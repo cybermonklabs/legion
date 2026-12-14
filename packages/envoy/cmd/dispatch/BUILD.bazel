@@ -265,6 +265,7 @@ go_test(
         "older_build_test.go",
         "one_answer_test.go",
         "openapi_document_e2e_test.go",
+        "openapi_index_description_test.go",
         "operating_limits_test.go",
         "ordinary_ci_repo_settlement_test.go",
         "outbox_load_steps_test.go",

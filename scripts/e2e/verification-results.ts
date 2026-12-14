@@ -2430,25 +2430,91 @@ async function assertMove(number: number, from: string, to: string): Promise<voi
   requireProof(failures.length === 0, failures.join("; "));
 }
 
-async function standingProof(key: string, check: string, sha: string, want: string): Promise<void> {
+type StandingWant =
+  | { readonly stands: "at_basis"; readonly pullRequest: number; readonly merged: boolean }
+  | { readonly stands: "other_commit" };
+
+async function standingProof(
+  key: string,
+  check: string,
+  sha: string,
+  want: StandingWant
+): Promise<void> {
   const answer = await checkOf(key, check);
   const row = (answer.results ?? []).find((result) => result.commit_sha === sha);
-  const actual = row === undefined ? "absent" : standsOf(row);
   note(`${key} API result standing ${JSON.stringify(answer)}`);
+  requireProof(row !== undefined, `${key} API has no ${check} result at ${sha}`);
+
+  const jsonRun = await runDispatch(["results", "--issue", key, "--json"]);
+  requireProof(jsonRun.code === 0, `${key} CLI JSON exited ${jsonRun.code}: ${jsonRun.stderr}`);
+  const json = JSON.parse(jsonRun.stdout) as { checks: CheckBlock[] };
+  const cliCheck = json.checks.find((candidate) => candidate.block_id === check);
+  requireProof(cliCheck !== undefined, `${key} CLI JSON has no check ${check}`);
+  const cliRow = (cliCheck.results ?? []).find((result) => result.commit_sha === sha);
+  requireProof(
+    cliRow?.id === row.id,
+    `${key} CLI JSON names a different ${check} result at ${sha}`
+  );
+
+  const matchesFixture = (basis: CheckBasis): boolean =>
+    want.stands === "at_basis" &&
+    basis.kind === "pull_request" &&
+    basis.commit === sha &&
+    basis.pull_request === want.pullRequest &&
+    (basis.repo ?? repo) === repo &&
+    (basis.merged ?? false) === want.merged;
+  for (const [surface, foundCheck, foundRow] of [
+    ["API", answer, row],
+    ["CLI JSON", cliCheck, cliRow],
+  ] as const) {
+    requireProof(
+      foundRow.commit_stands?.answer === want.stands,
+      `${key} ${surface} ${check} result stands ${standsOf(foundRow)}, want ${want.stands}`
+    );
+    if (want.stands === "at_basis") {
+      const basis = foundRow.commit_stands.basis;
+      requireProof(
+        basis !== undefined && matchesFixture(basis),
+        `${key} ${surface} ${check} result basis differs from fixture ${JSON.stringify(want)}`
+      );
+      requireProof(
+        (foundCheck.compared_with ?? []).some(matchesFixture),
+        `${key} ${surface} ${check} compared_with omits the fixture basis`
+      );
+      requireProof(
+        foundCheck.pass_stands.answer === "yes",
+        `${key} ${surface} ${check} has no standing pass`
+      );
+    }
+  }
+
   const printed = await resultsCommand(key);
   note(`dispatch results --issue ${key}:\n${printed}`);
-  requireProof(actual === want, `${key} result stands ${actual}, want ${want}`);
-  requireProof(
-    printed.includes(
-      want === "at_basis"
-        ? `That commit is the head of pull request #`
-        : "is none of the compared commits"
-    ),
-    `${key} CLI does not show ${want}`
+  const lines = printed.split("\n");
+  const start = lines.findIndex((line) => line.startsWith(`- ${check} (`));
+  requireProof(start !== -1, `${key} CLI text has no check ${check}`);
+  const following = lines.findIndex((line, index) => index > start && line.startsWith("- "));
+  const block = lines.slice(start, following === -1 ? undefined : following);
+  const resultLine = block.find(
+    (line) => line.startsWith(`  - ${row.verdict} by `) && line.endsWith(`Result ${row.id}.`)
   );
-  if (want === "at_basis") {
-    requireProof(answer.pass_stands.answer === "yes", `${key} has no standing pass`);
-    requireProof(printed.includes("A pass stands: yes"), `${key} CLI has no standing pass`);
+  requireProof(resultLine !== undefined, `${key} CLI ${check} omits result ${row.id}`);
+  requireProof(
+    resultLine.includes(` at ${sha}. `),
+    `${key} CLI ${check} result names another commit`
+  );
+  const offBasis = resultLine.includes("is none of the compared commits");
+  if (want.stands === "at_basis") {
+    requireProof(
+      new RegExp(`#${want.pullRequest}(?:\\D|$)`).test(resultLine) && !offBasis,
+      `${key} CLI ${check} result does not name fixture PR #${want.pullRequest}`
+    );
+    requireProof(
+      block[0]?.includes("A pass stands: yes") === true,
+      `${key} CLI ${check} has no standing pass`
+    );
+  } else {
+    requireProof(offBasis, `${key} CLI ${check} result does not read other_commit`);
   }
 }
 
@@ -2621,7 +2687,11 @@ await runCase("k-explicit-trailer-ownership", async () => {
     );
   });
   await recordProof(a, "head", pull.head_sha);
-  await standingProof(a, "head", pull.head_sha, "at_basis");
+  await standingProof(a, "head", pull.head_sha, {
+    stands: "at_basis",
+    pullRequest: number,
+    merged: false,
+  });
   const before = JSON.stringify([await movePayloads(a, number), await movePayloads(b, number)]);
   for (const edit of [1, 2]) {
     pull = {
@@ -2640,7 +2710,11 @@ await runCase("k-explicit-trailer-ownership", async () => {
         "prose edit was satisfied by the reconcile"
       );
     });
-    await standingProof(a, "head", pull.head_sha, "at_basis");
+    await standingProof(a, "head", pull.head_sha, {
+      stands: "at_basis",
+      pullRequest: number,
+      merged: false,
+    });
     requireProof(
       JSON.stringify([await movePayloads(a, number), await movePayloads(b, number)]) === before,
       "a prose-only edit appended an attribution move"
@@ -2648,14 +2722,22 @@ await runCase("k-explicit-trailer-ownership", async () => {
   }
   await refreshProof(number, pull);
   await expectProofOwner(number, a);
-  await standingProof(a, "head", pull.head_sha, "at_basis");
+  await standingProof(a, "head", pull.head_sha, {
+    stands: "at_basis",
+    pullRequest: number,
+    merged: false,
+  });
   const failures: string[] = [];
   await deliveryProof(number, pull, b, a, async (path, body) => {
     note(`path ${path}`);
     try {
       await body();
       await expectProofOwner(number, a);
-      await standingProof(a, "head", pull.head_sha, "at_basis");
+      await standingProof(a, "head", pull.head_sha, {
+        stands: "at_basis",
+        pullRequest: number,
+        merged: true,
+      });
     } catch (error) {
       failures.push(`${path}: ${error instanceof Error ? error.message : error}`);
     }
@@ -2705,8 +2787,12 @@ await runCase("k-attribution-move-explains-text", async () => {
       await recordProof(b, "head", initial.head_sha);
       if (path === "get-missing-merge-commit-refresh")
         await recordProof(a, "after", initial.head_sha);
-      await standingProof(a, "head", initial.head_sha, "at_basis");
-      await standingProof(b, "head", initial.head_sha, "other_commit");
+      await standingProof(a, "head", initial.head_sha, {
+        stands: "at_basis",
+        pullRequest: number,
+        merged: false,
+      });
+      await standingProof(b, "head", initial.head_sha, { stands: "other_commit" });
       // Only the deciding body line changes. The real PR's identity, head and other text stay.
       const moved: FakePullRequest = {
         ...initial,
@@ -2798,8 +2884,12 @@ await runCase("k-attribution-move-explains-text", async () => {
         });
       }
       await expectProofOwner(number, b);
-      await standingProof(a, "head", initial.head_sha, "other_commit");
-      await standingProof(b, "head", initial.head_sha, "at_basis");
+      await standingProof(a, "head", initial.head_sha, { stands: "other_commit" });
+      await standingProof(b, "head", initial.head_sha, {
+        stands: "at_basis",
+        pullRequest: number,
+        merged: path === "get-merged-time-refresh" || path === "get-missing-merge-commit-refresh",
+      });
       await assertMove(number, a, b);
 
       const before = JSON.stringify([await movePayloads(a, number), await movePayloads(b, number)]);

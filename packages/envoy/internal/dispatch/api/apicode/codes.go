@@ -335,7 +335,8 @@ var (
 	IssueClosed          = both("ISSUE_CLOSED", http.StatusConflict)
 	IssueNotFound        = both("ISSUE_NOT_FOUND", http.StatusNotFound)
 	// IssueCreateScopeRequired refuses issue creation when enforcement is on and the request's
-	// credential holds no issue-create scope; its challenge names issue-create.
+	// credential lacks issue-create or its creation grant is bound to another project;
+	// its challenge names issue-create.
 	IssueCreateScopeRequired = both("ISSUE_CREATE_SCOPE_REQUIRED", http.StatusForbidden)
 	JSONContentType          = both("JSON_CONTENT_TYPE", http.StatusUnsupportedMediaType)
 	LabelsInput              = both("LABELS_INPUT", http.StatusBadRequest)

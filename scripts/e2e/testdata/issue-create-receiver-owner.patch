@@ -1,11 +1,11 @@
 --- a/packages/envoy/internal/dispatch/api/issue_create_scope.go
 +++ b/packages/envoy/internal/dispatch/api/issue_create_scope.go
-@@ -13,7 +13,7 @@
- )
- 
- func refuseIssueCreateWithoutScope(on bool, writer issueWriter) error {
--	if !on || writer.credential.Holds(model.ScopeIssueCreate) {
+@@ -9,7 +9,7 @@
+ // access.CredentialCovers lets that token write in every public project. The person mark and a
+ // body's actor, role or session grant nothing.
+ func refuseIssueCreateWithoutScope(on bool, writer issueWriter, project string) error {
+-	if !on {
 +	if !on || writer.actor.Kind == "user" || (writer.actor.Owner != nil && *writer.actor.Owner != "") {
  		return nil
  	}
- 	refusal := missingScopeError(model.ScopeIssueCreate,
+ 	var message string

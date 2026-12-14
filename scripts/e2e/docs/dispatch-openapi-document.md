@@ -16,6 +16,7 @@ Its `introspection` subtest identifies each credential on a control route, reads
 Its `index-docs` subtest reads the head's `/api/v2` guide name and compares the complete `/api/v1` JSON with the base.
 Changed scopes must replace a base set holding `person` with the route's scopes in the checkout's committed `packages/contracts/schemas/dispatch-openapi.json`, without `person` and keeping every other base scope.
 Changed descriptions must match that committed operation and belong to a route whose base scopes held `person` or whose base description named `person` as a scope or as creation authority.
+The one other admitted change is on a route whose base declares no scope and that `openapi_index_description_test.go` lists with the scope its personal-token fallback reads: its description may insert ` holding the <scope> scope` after `a personal token`, naming that listed scope and changing nothing else.
 Methods, paths, authentication classes and every other field must stay equal.
 When the base answers `404 NO_ROUTE` for `GET /api/v2/openapi`, the test also checks the base's old `/api/v2` guide name and absence of the service-description links.
 When the base already serves the document route, the test logs that fact and does not check those old answers.

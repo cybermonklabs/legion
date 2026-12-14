@@ -22,7 +22,10 @@ var _ = declareRoute(routeDecl{
 		"returns the ten resource scopes and issue-create; one narrowed to reading returns the ten resource " +
 		"scopes and read. A Dispatch sign-in token returns the ten resource scopes and issue-create where its " +
 		"person approved person, issue-create where they approved only that word, and [\"p0\"] where they " +
-		"approved p0 alone; an approved p0 is added after either set, and no approval returns []. The shared " +
+		"approved p0 alone; an approved p0 is added after either set, and no approval returns []. A Legion " +
+		"daemon's own broker token returns [\"legion-status\"]. A project controller's own broker token, whose " +
+		"account entry the broker's BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS marks, returns [\"issue-create\"]: with " +
+		"DISPATCH_ISSUE_CREATE_SCOPE on, it creates issues only in the one project it names. The shared " +
 		"token and a service-account token return []. Every other broker-issued " +
 		"token that this route accepts returns [], except that a read-only token adds read. " +
 		"The route refuses an approve-only token with 403 APPROVE_ONLY_TOKEN. The `dispatch` client reads " +

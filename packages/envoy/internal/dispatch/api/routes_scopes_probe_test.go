@@ -493,6 +493,26 @@ func scopeRouteFixture(t *testing.T, tour *routeTour, steps []tourStep, route ap
 				t.Fatalf("snooze after %s = %v", route.Method, mark.SnoozedUntil)
 			}
 		}
+	case "GET /api/v1/me/asks/waiting-count", "GET /api/v2/me/asks/waiting-count",
+		"GET /api/v1/projects/{key}/asks/waiting-count", "GET /api/v2/projects/{key}/asks/waiting-count":
+		issue := tour.issue(t)
+		assignIssue(t, tour.handler, issue.Key, "alice")
+		tour.ask(t, issue)
+		perProject := strings.HasPrefix(pattern, "/projects/")
+		if perProject {
+			request.Path = map[string]string{"key": tour.projectOf(t, issue)}
+		}
+		result = func(t *testing.T, response *httptest.ResponseRecorder) {
+			count := decodeBody[asksWaitingCount](t, response).Count
+			// Earlier probes leave their asks in other projects, so only the project's count is exact.
+			if perProject && count != 1 || count < 1 {
+				t.Fatalf("the admitted waiting count = %d, want the ask waiting on alice", count)
+			}
+		}
+	case "GET /api/v1/me/asks/by-session", "GET /api/v2/me/asks/by-session":
+		issue := tour.issue(t)
+		tour.ask(t, issue)
+		result = probeContains(tourSession, issue.Key)
 	case "PUT /api/v1/me/threads/{id}/read", "POST /api/v1/me/inbox/read", "POST /api/v1/me/inbox/dismiss":
 		id := seedUnreadThread(t, tour.handler, "/api/v1/issues/"+tour.issue(t).Key+"/comments", "A thread the admission probe changes.")
 		cutoff := databaseNow(t, tour.database.Pool).UTC().Format(time.RFC3339Nano)

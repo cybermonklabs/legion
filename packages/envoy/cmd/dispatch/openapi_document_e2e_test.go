@@ -876,8 +876,10 @@ func compareOpenAPILiveIndexes(t *testing.T, head, base serviceDescReply) {
 		}
 		if !reflect.DeepEqual(route["description"], old["description"]) {
 			description, _ := old["description"].(string)
-			if !heldPerson && !openAPILivePersonPermission.MatchString(description) {
-				t.Fatalf("%s %s: description changed without a base person scope or permission description", method, path)
+			headDescription, _ := route["description"].(string)
+			fallback := len(was) == 0 && openAPIFallbackScopeNamed(method, path, description, headDescription)
+			if !heldPerson && !openAPILivePersonPermission.MatchString(description) && !fallback {
+				t.Fatalf("%s %s: description changed without a base person scope, a permission description or the route's listed fallback scope", method, path)
 			}
 			if operation.Description == "" || route["description"] != operation.Description {
 				t.Fatalf("%s %s: head description differs from the committed operation", method, path)

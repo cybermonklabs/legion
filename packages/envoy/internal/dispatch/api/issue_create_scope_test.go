@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -28,16 +29,9 @@ type issueCreateCaller struct {
 	holds          bool
 }
 
-// Both routes and their external-import form judge the authenticated credential before creating
-// anything, and with enforcement on only issue-create on that credential admits the create. A
-// personal token's person mark, the ten resource scopes, approve and p0 admit nothing, and neither
-// does a body's session name. Credentials that act as no person are refused alike: the shared
-// token, a pod's service-account token, an unmarked service-account broker token naming its one
-// project, the issue pod's broker token of the parent's architect, and the project's registered
-// controller, since no controller grant exists here. So are Dispatch sign-ins whose consent gave
-// no issue-create. Each caller first passes GET /api/v1/users, so the refusal is the permission's
-// and not authentication's, and with enforcement off every caller creates as before. issue-create
-// alone changes neither the actor nor the existing P0 rule.
+// The credential, not a body's session or published role, must supply issue-create.
+// Marked controller tokens also remain bound to their project. An unrelated read first
+// distinguishes a permission refusal from an authentication failure.
 func TestIssueCreationRequiresTheIssueCreateScopeWhenEnabled(t *testing.T) {
 	t.Parallel()
 	issuer := newServiceTokenIssuer(t)
@@ -52,8 +46,7 @@ func TestIssueCreationRequiresTheIssueCreateScopeWhenEnabled(t *testing.T) {
 				t.Fatalf("create parent: %d %s", parentResponse.Code, parentResponse.Body.String())
 			}
 			parent := decodeBody[model.Issue](t, parentResponse).Key
-			// The project's daemon publishes the issue pod's session as the parent's architect and
-			// registers the project's controller: two roles a create must not read as a grant.
+			// Published roles alone must not grant creation authority.
 			const architectSession, controllerSession = "ses_create_architect", "ses_create_controller"
 			published := rig.send(t, "daemon-"+brokerTestProject, http.MethodPut, "/api/v1/issues/"+parent+"/role-holders", map[string]any{
 				"holders": []issueRoleHolder{{Role: "architect", Session: architectSession}},
@@ -77,6 +70,7 @@ func TestIssueCreationRequiresTheIssueCreateScopeWhenEnabled(t *testing.T) {
 			controller := liveJobNamedToken(rig.caller.jkt)
 			controller.Session = controllerSession
 			rig.broker.Says("registered-controller", controller)
+			rig.broker.Says("marked-controller", liveIssueCreateToken(rig.caller.jkt, brokerTestProject, controllerSession))
 			emptyConsent := consentedToken(rig.caller.jkt, "")
 			emptyConsent.Session = "ses_create_empty_consent"
 			rig.broker.Says("empty-consent", emptyConsent)
@@ -123,6 +117,10 @@ func TestIssueCreationRequiresTheIssueCreateScopeWhenEnabled(t *testing.T) {
 				{
 					name: "the project's registered controller on its unmarked service-account broker token",
 					send: brokered("registered-controller"), session: controllerSession,
+				},
+				{
+					name: "the project's marked controller on its own broker token",
+					send: brokered("marked-controller"), session: controllerSession, owner: brokerTestPerson, holds: true,
 				},
 				{
 					name: "a Dispatch sign-in consenting no scopes",
@@ -250,6 +248,16 @@ func issueCreateRowCounts(t *testing.T, database *store.Store) map[string]int64 
 		"artifacts":            artifacts,
 		"near_copy_checks":     nearCopyChecks,
 	}
+}
+
+// A DPoP proof must be signed after pending writes settle so it is fresh when served.
+func (r *brokerTokenRig) requireCreateRefused(t *testing.T, request func() *http.Request) {
+	t.Helper()
+	awaitBackgroundWrites(t, r.served)
+	before := issueCreateRowCounts(t, r.database)
+	response := r.serve(request())
+	awaitBackgroundWrites(t, r.served)
+	requireIssueCreateScopeRefusal(t, r.database, response, before)
 }
 
 func TestIssueCreateIsATokenInputAndAWholeSetEditRevokesIt(t *testing.T) {
@@ -594,4 +602,214 @@ func TestPersonalIssueCreateTokensKeepAuthorityBoundaries(t *testing.T) {
 			t.Errorf("create with read-only token: status %d, want %d %s", readOnly.Code, http.StatusForbidden, apicode.ReadOnlyToken.V1Name())
 		}
 	}
+}
+
+func TestProjectScopedIssueCreateTokenIsBoundStrictlyToItsOneProject(t *testing.T) {
+	t.Parallel()
+	const (
+		projectA = "PROJA"
+		projectB = "PROJB"
+	)
+	rig := newBrokerTokenRigOn(t, testServerOptions{issueCreateScope: true})
+	createTestProject(t, rig.handler, projectA, projectB)
+
+	ctrlA := newBrokerCaller(t)
+	const ctrlAToken1 = "controller-a-session-1"
+	const ctrlAToken2 = "controller-a-session-2"
+	rig.broker.Says(ctrlAToken1, liveIssueCreateToken(ctrlA.jkt, projectA, "ses_ctrl_a_1"))
+	rig.broker.Says(ctrlAToken2, liveIssueCreateToken(ctrlA.jkt, projectA, "ses_ctrl_a_2"))
+
+	ctrlB := newBrokerCaller(t)
+	const ctrlBToken = "controller-b-session-1"
+	rig.broker.Says(ctrlBToken, liveIssueCreateToken(ctrlB.jkt, projectB, "ses_ctrl_b_1"))
+
+	workerA := newBrokerCaller(t)
+	const workerAToken = "issue-pod-a-unmarked"
+	workerAAnswer := liveNamedToken(workerA.jkt)
+	workerAAnswer.Session, workerAAnswer.Projects, workerAAnswer.Scope = "ses_worker_a_1", []string{projectA}, ""
+	rig.broker.Says(workerAToken, workerAAnswer)
+
+	sharedPublic := newBrokerCaller(t)
+	const sharedPublicToken = "shared-public-spoofed-issue-create"
+	sharedPublicAnswer := liveNamedToken(sharedPublic.jkt)
+	sharedPublicAnswer.Session, sharedPublicAnswer.Projects, sharedPublicAnswer.Scope = "ses_shared_pub", nil, ciphertoken.ScopeIssueCreate
+	rig.broker.Says(sharedPublicToken, sharedPublicAnswer)
+
+	spoofedBoth := newBrokerCaller(t)
+	const spoofedBothToken = "spoofed-legion-status-and-issue-create"
+	spoofedBothAnswer := liveNamedToken(spoofedBoth.jkt)
+	spoofedBothAnswer.Session = legionDaemonSessionPrefix + projectA
+	spoofedBothAnswer.Projects = []string{projectA}
+	spoofedBothAnswer.Scope = ciphertoken.ScopeLegionStatus + " " + ciphertoken.ScopeIssueCreate
+	rig.broker.Says(spoofedBothToken, spoofedBothAnswer)
+
+	t.Run("controller A whoami reports project and issue-create scope alone", func(t *testing.T) {
+		response := rig.serve(ctrlA.presenting(t, http.MethodGet, "/api/v1/whoami", ctrlAToken1, nil))
+		if response.Code != http.StatusOK {
+			t.Fatalf("whoami: %d %s", response.Code, response.Body.String())
+		}
+		got := decodeBody[whoamiAnswer](t, response)
+		if got.Project == nil || *got.Project != projectA {
+			t.Errorf("whoami project = %v, want %q", got.Project, projectA)
+		}
+		if got.Session == nil || *got.Session != "ses_ctrl_a_1" {
+			t.Errorf("whoami session = %v, want ses_ctrl_a_1", got.Session)
+		}
+		if !slices.Equal(got.Scopes, []string{model.ScopeIssueCreate}) {
+			t.Errorf("whoami scopes = %q, want [%s]", got.Scopes, model.ScopeIssueCreate)
+		}
+	})
+
+	serial := 0
+	for _, sess := range []struct{ name, token, id string }{
+		{"initial session", ctrlAToken1, "ses_ctrl_a_1"},
+		{"replacement session", ctrlAToken2, "ses_ctrl_a_2"},
+	} {
+		for _, path := range []string{"/api/v1/issues", "/api/v2/issues"} {
+			t.Run("controller A creates in A "+sess.name+" "+path, func(t *testing.T) {
+				serial++
+				response := rig.serve(ctrlA.presenting(t, http.MethodPost, path, sess.token, map[string]any{
+					"project": projectA, "title": fmt.Sprintf("Controller A create %d", serial), "force": true,
+				}))
+				if response.Code != http.StatusCreated {
+					t.Fatalf("create in %s: %d %s, want 201", projectA, response.Code, response.Body.String())
+				}
+				issue := decodeBody[model.Issue](t, response)
+				actor := latestEventActor(t, rig.database, issue.Key, "issue.created")
+				if actor.Kind != "session" || actor.ID != sess.id || !actor.Proven || actor.Owner == nil || *actor.Owner != brokerTestPerson {
+					t.Errorf("recorded actor = %+v, want proven session %s owned by %s", actor, sess.id, brokerTestPerson)
+				}
+				if actor.Act == nil || actor.Act.Session != sess.id || !actor.Act.SessionProven || !slices.Equal(actor.Act.Scopes, []string{model.ScopeIssueCreate}) {
+					t.Errorf("recorded actor.Act = %+v, want session %s proven with scopes [%s]", actor.Act, sess.id, model.ScopeIssueCreate)
+				}
+				if issue.CreatedBy == nil || !reflect.DeepEqual(*issue.CreatedBy, actor) {
+					t.Errorf("issue.CreatedBy = %+v, want event actor %+v", issue.CreatedBy, actor)
+				}
+			})
+		}
+	}
+
+	// access.CredentialCovers lets a token that names one project write in every public project,
+	// so these refusals come from the issue-create check's exact project comparison alone.
+	for _, path := range []string{"/api/v1/issues", "/api/v2/issues"} {
+		for _, external := range []bool{false, true} {
+			t.Run(fmt.Sprintf("controller A refused in public project B %s external=%t", path, external), func(t *testing.T) {
+				serial++
+				body := map[string]any{
+					"project": projectB, "title": fmt.Sprintf("Cross-project create %d", serial), "force": true,
+				}
+				if external {
+					body["external"] = fmt.Sprintf("example/repo#%d", serial)
+				}
+				rig.requireCreateRefused(t, func() *http.Request {
+					return ctrlA.presenting(t, http.MethodPost, path, ctrlAToken1, body)
+				})
+			})
+		}
+	}
+
+	for _, path := range []string{"/api/v1/issues", "/api/v2/issues"} {
+		t.Run("controller B creates in B "+path, func(t *testing.T) {
+			serial++
+			response := rig.serve(ctrlB.presenting(t, http.MethodPost, path, ctrlBToken, map[string]any{
+				"project": projectB, "title": fmt.Sprintf("Controller B create %d", serial), "force": true,
+			}))
+			if response.Code != http.StatusCreated {
+				t.Fatalf("controller B create in %s: %d %s, want 201", projectB, response.Code, response.Body.String())
+			}
+		})
+		t.Run("controller B refused in A "+path, func(t *testing.T) {
+			serial++
+			rig.requireCreateRefused(t, func() *http.Request {
+				return ctrlB.presenting(t, http.MethodPost, path, ctrlBToken, map[string]any{
+					"project": projectA, "title": fmt.Sprintf("Controller B cross-project %d", serial), "force": true,
+				})
+			})
+		})
+	}
+
+	for _, target := range []string{projectA, projectB} {
+		for _, path := range []string{"/api/v1/issues", "/api/v2/issues"} {
+			t.Run("unmarked issue pod refused in "+target+" "+path, func(t *testing.T) {
+				serial++
+				rig.requireCreateRefused(t, func() *http.Request {
+					return workerA.presenting(t, http.MethodPost, path, workerAToken, map[string]any{
+						"project": target, "title": fmt.Sprintf("Worker refused %d", serial), "force": true,
+					})
+				})
+			})
+		}
+	}
+
+	t.Run("controller A cannot mint personal tokens", func(t *testing.T) {
+		before := listedTokenScopes(t, rig.handler)
+		for _, path := range []string{"/api/v1/me/agent-tokens", "/api/v2/me/agent-tokens"} {
+			response := rig.serve(ctrlA.presenting(t, http.MethodPost, path, ctrlAToken1, map[string]any{"name": "controller-probe"}))
+			if response.Code != http.StatusForbidden {
+				t.Fatalf("mint with an issue-create-only token: status %d, want %d", response.Code, http.StatusForbidden)
+			}
+			requireRefused(t, response, http.StatusForbidden, apicode.OAuthScopeRequired.V1Name())
+		}
+		requireTokensUnchanged(t, rig.handler, before)
+	})
+	t.Run("controller A cannot set P0 without P0 scope or controller binding", func(t *testing.T) {
+		for _, path := range []string{"/api/v1/issues", "/api/v2/issues"} {
+			serial++
+			response := rig.serve(ctrlA.presenting(t, http.MethodPost, path, ctrlAToken1, map[string]any{
+				"project": projectA, "title": fmt.Sprintf("Controller A P0 probe %d", serial), "priority": 0, "force": true,
+			}))
+			requireP0Refusal(t, response)
+		}
+	})
+
+	// A personal token names no project, so no project binds its issue-create.
+	personalCreator := personalTokenHolding(t, rig.database, model.ScopeIssueCreate)
+	for _, target := range []string{projectA, projectB} {
+		for _, path := range []string{"/api/v1/issues", "/api/v2/issues"} {
+			t.Run("personal issue-create token creates in "+target+" "+path, func(t *testing.T) {
+				serial++
+				response := agentRequest(t, rig.handler, http.MethodPost, path, map[string]any{
+					"project": target, "title": fmt.Sprintf("Personal issue-create %d", serial), "force": true,
+					"actor": map[string]any{"kind": "session", "id": "ses_personal_creator"},
+				}, personalCreator)
+				if response.Code != http.StatusCreated {
+					t.Fatalf("personal issue-create in %s: %d %s, want 201", target, response.Code, response.Body.String())
+				}
+			})
+		}
+	}
+
+	t.Run("shared public-session named token gets no issue-create even if spoofed", func(t *testing.T) {
+		whoamiResp := rig.serve(sharedPublic.presenting(t, http.MethodGet, "/api/v1/whoami", sharedPublicToken, nil))
+		if whoamiResp.Code != http.StatusOK {
+			t.Fatalf("whoami: %d %s", whoamiResp.Code, whoamiResp.Body.String())
+		}
+		if got := decodeBody[whoamiAnswer](t, whoamiResp); len(got.Scopes) != 0 {
+			t.Errorf("shared public-session whoami scopes = %q, want empty", got.Scopes)
+		}
+		for _, target := range []string{projectA, projectB} {
+			serial++
+			rig.requireCreateRefused(t, func() *http.Request {
+				return sharedPublic.presenting(t, http.MethodPost, "/api/v1/issues", sharedPublicToken, map[string]any{
+					"project": target, "title": fmt.Sprintf("Shared public spoofed %d", serial), "force": true,
+				})
+			})
+		}
+	})
+
+	t.Run("legion-status and issue-create are never combined", func(t *testing.T) {
+		whoamiResp := rig.serve(spoofedBoth.presenting(t, http.MethodGet, "/api/v1/whoami", spoofedBothToken, nil))
+		if whoamiResp.Code != http.StatusOK {
+			t.Fatalf("whoami: %d %s", whoamiResp.Code, whoamiResp.Body.String())
+		}
+		if got := decodeBody[whoamiAnswer](t, whoamiResp); slices.Contains(got.Scopes, model.ScopeIssueCreate) {
+			t.Errorf("spoofed combined token whoami scopes = %q, must not hold issue-create beside legion-status", got.Scopes)
+		}
+		serial++
+		rig.requireCreateRefused(t, func() *http.Request {
+			return spoofedBoth.presenting(t, http.MethodPost, "/api/v1/issues", spoofedBothToken, map[string]any{
+				"project": projectA, "title": fmt.Sprintf("Combined scopes refused %d", serial), "force": true,
+			})
+		})
+	})
 }

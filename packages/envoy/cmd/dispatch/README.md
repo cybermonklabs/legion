@@ -69,6 +69,7 @@ A Dispatch sign-in holds what its person approved of the broker consent words it
 The credential's type decides whom it acts as; these scopes decide what it may do.
 Of the broker-issued tokens, only a Dispatch sign-in's may hold `p0`; its `p0` and its `issue-create` can each be requested without `person`.
 A Legion daemon's own token holds `legion-status` alone (below).
+A project controller's own token, whose account entry the broker's `BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS` marks, holds `issue-create` alone; with `DISPATCH_ISSUE_CREATE_SCOPE` on, it creates issues only in the one project it names.
 Every other broker token holds no OAuth scope except the limited tokens described below.
 
 On a broker that serves no approve capability, a box sign-in approves only after its person confirms it as Dispatch's human caller.
@@ -138,7 +139,7 @@ A Dispatch sign-in's broker-issued token holds `p0` only where its person ticked
 The page starts a requested `issue-create` ticked.
 Dispatch sign-ins and personal tokens can receive `issue-create` with `DISPATCH_ISSUE_CREATE_SCOPE` on or off.
 That setting controls enforcement, not grants, and is off by default.
-With it on, issue creation requires `issue-create` within existing project access; with it off, existing create behavior remains.
+With it on, issue creation requires `issue-create` within existing project access, and a marked controller's token creates only in the one project it names; with it off, existing create behavior remains.
 Neither scope bypasses P0 or parent rules.
 No broker-issued token other than a Dispatch sign-in's holds `p0`.
 No shared token or service-account token holds `p0` or `issue-create`.

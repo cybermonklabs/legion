@@ -60,13 +60,16 @@ export interface AuthenticatedUser {
  *  token acting for its person, and the scopes its person approved for a Dispatch sign-in's
  *  token. A personal token minted with no scopes holds what its maker holds of the ten resource
  *  scopes, `approve` and `issue-create`, and never `p0`.
+ *  A Legion daemon's own broker token answers `["legion-status"]`, the scope that proves it for
+ *  its step records, its plans and its role-holder publications. A project controller's own
+ *  broker token, whose account entry the broker's `BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS` marks,
+ *  answers `["issue-create"]`: where Dispatch runs with `DISPATCH_ISSUE_CREATE_SCOPE` on, it
+ *  creates issues only in the one project it names.
  *  The shared token, a verified service token and every other broker-issued token hold `[]`.
  *  A read-only credential, a broker's or a person's, is answered
  *  `read` after the scopes it holds, never beside `approve`, `p0` or `issue-create`
  *  (`DISPATCH_TOKEN_SCOPES`), and `cut` names the past time it reads at, null for none and for
- *  every credential that writes. A Dispatch older than read-only tokens names neither. A Legion
- *  daemon's own broker token answers `["legion-status"]`, the scope that proves it for its step
- *  records, its plans and its role-holder publications.
+ *  every credential that writes. A Dispatch older than read-only tokens names neither.
  *  The kind stays `agent` for a personal token, because the kind names the credential and not
  *  the act; the person it acts for is `owner`.
  *
