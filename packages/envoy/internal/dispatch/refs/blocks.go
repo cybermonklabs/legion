@@ -2216,8 +2216,11 @@ type OwedBlock struct {
 	// empty.
 	Seen bool
 	// Version is the owed version: the document's newest version holding markdown, the one the
-	// block-index reconciliation indexes (owedVersionJoin).
-	Version int
+	// block-index reconciliation indexes (owedVersionJoin). VersionAt and VersionBy are its time
+	// and its authors.
+	Version   int
+	VersionAt time.Time
+	VersionBy []model.Actor
 	// Stated is whether the store holds the node the block resolves through while the index is
 	// owed (writeStatedBlock) and the reader may see it, by the block's predicate (VisibleKind). A
 	// node the reader may not see is not Stated, and nothing of it is answered, so its block
@@ -2295,7 +2298,11 @@ func OwedBlockNode(ctx context.Context, q store.Queryer, who model.Actor, nodeID
 		return OwedBlock{}, true, nil
 	}
 	parent := document.parent()
-	block = OwedBlock{Seen: true, Version: version, Stated: stated, Node: model.GraphNode{
+	versionBy, err := storedActors(authors)
+	if err != nil {
+		return OwedBlock{}, true, fmt.Errorf("decode the authors of version %d of %s: %w", version, refKey, err)
+	}
+	block = OwedBlock{Seen: true, Version: version, VersionAt: versionAt, VersionBy: versionBy, Stated: stated, Node: model.GraphNode{
 		Kind: BlockNodeKind, ID: nodeID, BlockID: blockID, IssueKey: document.issueKey, Project: document.project,
 		Ref: BlockRef(parent.Ref, blockID), Document: parent.Ref, Parent: parent,
 	}}
@@ -2309,10 +2316,7 @@ func OwedBlockNode(ctx context.Context, q store.Queryer, who model.Actor, nodeID
 	if node.MadeBy, node.MadeAt, err = first.maker(); err != nil {
 		return OwedBlock{}, true, fmt.Errorf("decode the maker of block %s: %w", nodeID, err)
 	}
-	if node.ChangedBy, err = storedActors(authors); err != nil {
-		return OwedBlock{}, true, fmt.Errorf("decode the authors of version %d of %s: %w", version, refKey, err)
-	}
-	node.ChangedVersion, node.ChangedAt, node.ParentVersion = version, &versionAt, &version
+	node.ChangedBy, node.ChangedVersion, node.ChangedAt, node.ParentVersion = versionBy, version, &versionAt, &version
 	setStored(node, stored)
 	return block, true, nil
 }

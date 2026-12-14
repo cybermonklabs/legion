@@ -937,7 +937,7 @@ func lensReadNode(ctx context.Context, q store.Queryer, who model.Actor, kind, i
 		if readErr != nil || !held {
 			return model.GraphNode{}, false, readErr
 		}
-		removed, err = pinnedBlockNode(ctx, q, who, document, node, false, id, ref)
+		removed, err = pinnedBlockNode(ctx, q, who, document, node, false, id, ref, nil)
 	} else {
 		item, held, readErr := refs.Node(ctx, q, who, ref.Item, ref.ID, true)
 		if readErr != nil || !held {

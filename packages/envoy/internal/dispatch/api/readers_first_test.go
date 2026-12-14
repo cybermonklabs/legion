@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest/newerversion"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -203,13 +202,10 @@ func TestTheNewTypesAreReadButNotWrittenBeforeTheirNodePass(t *testing.T) {
 	// block with no typed tuple. This build is that pass, so the decision it writes beside the
 	// stored one is a decision node stating its uncertainty, under the readers-first manifest too.
 	// The block index holds no version the newer build stored, so each write since left its blocks
-	// to the block-index reconciliation (docs' indexDeferredVersion), which indexes them in order.
-	if _, err := documents.ReconcileBlockIndex(t.Context(), docs.BlockIndexCursors{}, nil); err != nil {
-		t.Fatalf("reconcile the block index: %v", err)
-	}
-	requireIndexedAt(t, database, id, stored+3)
+	// to the block-index reconciliation (docs' indexDeferredVersion), and that write's typed-node
+	// pass stated the node in the transaction that accepted it, at the block's address.
 	var address string
-	if err := database.Pool.QueryRow(t.Context(), `select node_id from document_blocks where artifact_id = $1 and block_id = 'another'`, id).Scan(&address); err != nil {
+	if err := database.Pool.QueryRow(t.Context(), `select ref_key || '#another' from artifacts where id = $1`, id).Scan(&address); err != nil {
 		t.Fatalf("read the second decision's block address: %v", err)
 	}
 	node, found, err := graphstore.ReadNode[graphstore.NoAttributes](t.Context(), database.Pool, "block", address)
