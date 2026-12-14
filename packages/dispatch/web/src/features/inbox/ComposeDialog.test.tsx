@@ -66,6 +66,7 @@ afterEach(() => {
 const planner = {
   capabilities: ["aside", "btw", "steer"],
   dir: "/workspaces/planner",
+  held_reason: null,
   host: "build-host",
   last_activity: new Date().toISOString(),
   last_seen: Date.now(),

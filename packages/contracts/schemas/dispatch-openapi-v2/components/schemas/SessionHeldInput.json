@@ -19,7 +19,8 @@
     "reason": {
       "enum": [
         "record_unsaved",
-        "behind_undecided"
+        "behind_undecided",
+        "output_unsaved"
       ],
       "type": "string"
     }

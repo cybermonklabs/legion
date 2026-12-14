@@ -1551,6 +1551,7 @@ test("a comment card names its agent by its current title and state, without a s
       {
         capabilities: [],
         dir: "/work",
+        held_reason: null,
         host: "m1",
         last_activity: null,
         last_seen: Date.now(),

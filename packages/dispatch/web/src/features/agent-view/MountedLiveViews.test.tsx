@@ -73,6 +73,7 @@ function agentOf(sessionId: string, title: string): Agent {
   return {
     capabilities: ["aside", "btw", "steer"],
     dir: "/workspaces/legion",
+    held_reason: null,
     host: "planner-host",
     last_activity: null,
     last_seen: Date.now(),

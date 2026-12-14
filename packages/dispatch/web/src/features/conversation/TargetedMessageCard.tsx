@@ -179,7 +179,7 @@ export function DeliveryStatus({
   const outcome = attemptOutcome(delivery);
   const hold =
     outcome === "pending" || outcome === "unconfirmed"
-      ? heldNotice(delivery?.heldReason)
+      ? heldNotice(delivery?.heldReason ?? null)
       : undefined;
   return (
     <>

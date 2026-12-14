@@ -145,6 +145,7 @@ function datedAgents() {
     {
       capabilities: ["aside", "btw"],
       dir: "/workspaces/planner",
+      held_reason: null,
       host: "build-host",
       last_activity: new Date(now - 60_000).toISOString(),
       last_seen: now - 30_000,
@@ -158,6 +159,7 @@ function datedAgents() {
     {
       capabilities: ["aside"],
       dir: "/workspaces/reviewer",
+      held_reason: null,
       host: "review-host",
       last_activity: new Date(now - 10 * 60_000).toISOString(),
       last_seen: now - 5 * 60_000,
@@ -3023,6 +3025,7 @@ test("a root targeted-message retry on the Agents page checks the role's current
   const newReviewer: Agent = {
     capabilities: ["btw"],
     dir: "/workspaces/reviewer",
+    held_reason: null,
     host: "review-host",
     last_activity: new Date(now - 60_000).toISOString(),
     last_seen: now - 30_000,
@@ -3104,6 +3107,7 @@ test("a reply's targeted-message retry on the Agents page checks the thread's cu
   const newReviewer: Agent = {
     capabilities: ["btw"],
     dir: "/workspaces/reviewer",
+    held_reason: null,
     host: "review-host",
     last_activity: new Date(now - 60_000).toISOString(),
     last_seen: now - 30_000,

@@ -226,7 +226,9 @@ for (const reason of ["record_unsaved", "behind_undecided"] as const) {
       const reloaded = openLiveView(structuredClone(read));
       expect(await screen.findByText(explanation)).toBeInTheDocument();
       const cleared = structuredClone(read);
-      Object.assign(cleared.message.deliveries[0]!, { held_reason: null, held_at: null });
+      const clearedDelivery = cleared.message.deliveries?.[0];
+      if (clearedDelivery === undefined) throw new Error("expected delivery");
+      Object.assign(clearedDelivery, { held_reason: null, held_at: null });
       await act(async () => {
         reloaded.setQueryData(["agents", SESSION, "messages"], [cleared]);
       });
@@ -272,7 +274,7 @@ test("the live view replays and clears the session held count for a Send behind 
 test("retiring a session's held count leaves its unresolved legacy attempt held", async () => {
   const read = withdrawnSend(false, {
     withdrawn_at: undefined,
-    write_receipt: null,
+    write_receipt: undefined,
     held_reason: "record_unsaved",
     held_at: "2026-09-27T21:16:17Z",
   });
@@ -326,7 +328,7 @@ for (const reason of ["record_unsaved", "behind_undecided"] as const) {
   test(`output draining preserves a legacy attempt held for ${reason} across reload and session clear`, async () => {
     const read = withdrawnSend(false, {
       withdrawn_at: undefined,
-      write_receipt: null,
+      write_receipt: undefined,
       held_reason: reason,
       held_at: "2026-09-27T21:16:17Z",
     });
@@ -383,7 +385,7 @@ for (const end of ["gone", "expired"] as const) {
     const read = withdrawnSend(false, {
       withdrawn_at: undefined,
       write_receipt: end === "expired" ? "unconfirmed" : "pending",
-      write_receipt_expired_at: end === "expired" ? "2026-09-27T21:16:18Z" : null,
+      write_receipt_expired_at: end === "expired" ? "2026-09-27T21:16:18Z" : undefined,
       state: end === "expired" ? "failed" : "sent",
       error: end === "expired" ? "The session ended without confirming a transcript write." : null,
       held_reason: "record_unsaved",

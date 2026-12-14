@@ -18,6 +18,7 @@ export function session(sessionId: string, overrides: Partial<Agent> = {}): Agen
   return {
     capabilities: ["steer"],
     dir: "/w",
+    held_reason: null,
     host: "host",
     last_activity: null,
     last_seen: NOW - 3 * 60_000,

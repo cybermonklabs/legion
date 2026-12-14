@@ -7,6 +7,7 @@ export function runningAgent(overrides: Partial<Agent> = {}): Agent {
   return {
     capabilities: [],
     dir: "/home/alice/legion",
+    held_reason: null,
     host: "devbox-alice",
     last_activity: null,
     last_seen: 1,

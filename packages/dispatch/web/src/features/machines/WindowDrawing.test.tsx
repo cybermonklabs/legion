@@ -24,6 +24,7 @@ function session(sessionId: string, title: string, lastSeen = NOW - 30_000): Age
   return {
     capabilities: [],
     dir: "/w",
+    held_reason: null,
     host: "sand-devbox",
     last_activity: null,
     last_seen: lastSeen,

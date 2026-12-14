@@ -136,7 +136,7 @@ for (const end of ["gone", "expired"] as const) {
     const held = row({
       withdrawn_at: undefined,
       write_receipt: end === "expired" ? "unconfirmed" : "pending",
-      write_receipt_expired_at: end === "expired" ? "2026-10-12T01:00:06Z" : null,
+      write_receipt_expired_at: end === "expired" ? "2026-10-12T01:00:06Z" : undefined,
       state: end === "expired" ? "failed" : "sent",
       error: end === "expired" ? "The session ended without confirming a transcript write." : null,
       held_reason: "record_unsaved",

@@ -193,6 +193,7 @@ test("a session reads by its registry title, else its stored title, else its sho
       {
         capabilities: [],
         dir: "/home/alice/legion",
+        held_reason: null,
         host: "devbox-alice",
         last_activity: null,
         last_seen: 1,

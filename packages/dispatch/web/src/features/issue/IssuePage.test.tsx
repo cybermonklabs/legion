@@ -168,6 +168,7 @@ function listedAgent(sessionId: string, title: string): Agent {
   return {
     capabilities: [],
     dir: "/workspaces/legion",
+    held_reason: null,
     host: "example-host-devbox",
     last_activity: null,
     last_seen: 1_700_000_000_000,
@@ -366,6 +367,7 @@ test("IssuePage shows a session creator's live title and personal-token owner", 
       {
         capabilities: [],
         dir: "/workspaces/chief-of-staff",
+        held_reason: null,
         host: "example-host-devbox",
         last_activity: null,
         last_seen: 1_700_000_000_000,

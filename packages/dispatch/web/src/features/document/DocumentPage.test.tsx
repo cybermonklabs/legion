@@ -354,6 +354,7 @@ test("shows Subscribed agents and unsubscribes after confirming the dialog", asy
       {
         capabilities: [],
         dir: "/workspaces/legion",
+        held_reason: null,
         host: "example-host-devbox",
         last_activity: null,
         last_seen: 1,

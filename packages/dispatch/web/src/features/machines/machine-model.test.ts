@@ -40,6 +40,7 @@ function session(overrides: Partial<Agent> & { session_id: string }): Agent {
   return {
     capabilities: [],
     dir: "/src/legion",
+    held_reason: null,
     host: "devbox",
     last_activity: null,
     last_seen: NOW - 30_000,

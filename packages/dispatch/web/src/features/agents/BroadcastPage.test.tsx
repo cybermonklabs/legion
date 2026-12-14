@@ -34,6 +34,7 @@ const agents: Agent[] = [
   {
     capabilities: ["aside", "btw", "steer"],
     dir: "/workspaces/planner",
+    held_reason: null,
     host: "build-host",
     last_activity: null,
     last_seen: Date.now(),

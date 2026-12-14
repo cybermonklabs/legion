@@ -8,6 +8,7 @@
       "enum": [
         "record_unsaved",
         "behind_undecided",
+        "output_unsaved",
         null
       ],
       "type": [

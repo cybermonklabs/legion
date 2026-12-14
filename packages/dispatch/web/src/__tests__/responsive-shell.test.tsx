@@ -294,6 +294,7 @@ function agent(sessionId: string, title: string): Agent {
   return {
     capabilities: ["aside"],
     dir: "/workspaces/legion",
+    held_reason: null,
     host: "build-host",
     last_activity: null,
     last_seen: Date.now(),

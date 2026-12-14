@@ -391,6 +391,7 @@ test("an agent's decision draws the session its entry names as its decider, by t
   const registered: Agent = {
     capabilities: [],
     dir: "/w",
+    held_reason: null,
     host: "host",
     last_activity: null,
     last_seen: Date.now(),

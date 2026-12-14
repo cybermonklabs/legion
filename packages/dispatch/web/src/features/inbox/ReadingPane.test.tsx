@@ -3448,6 +3448,7 @@ test("text typed and not sent in a thread's reply box waits there for the reader
 const planner: Agent = {
   capabilities: ["steer", "btw"],
   dir: "/work",
+  held_reason: null,
   host: "box",
   last_activity: "2026-10-12T00:00:00Z",
   last_seen: Date.now(),

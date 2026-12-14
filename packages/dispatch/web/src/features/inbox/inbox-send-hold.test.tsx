@@ -992,6 +992,7 @@ test.each(["initial Send", "retry via Send"] as const)(
             {
               capabilities: ["aside"],
               dir: "/workspaces/planner",
+              held_reason: null,
               host: "host-a",
               last_seen: null,
               machine_id: "host-a",

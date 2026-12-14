@@ -910,6 +910,7 @@ test("Inbox narrows to one agent's asks from ?agent and clears back to the whole
       {
         capabilities: [],
         dir: "/w",
+        held_reason: null,
         host: "m",
         last_activity: null,
         last_seen: Date.now(),
@@ -1059,6 +1060,7 @@ function plannerAgents(title = "Planner") {
       {
         capabilities: [],
         dir: "/w",
+        held_reason: null,
         host: "m",
         last_activity: null,
         last_seen: Date.now(),

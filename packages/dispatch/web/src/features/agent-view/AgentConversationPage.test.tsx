@@ -138,6 +138,7 @@ const OTHER = "01a0e0c1-0000-7000-8000-00000000b442";
 const agent: Agent = {
   capabilities: ["aside", "btw", "steer"],
   dir: "/workspaces/planner",
+  held_reason: null,
   host: "planner-host",
   last_activity: null,
   last_seen: Date.now(),

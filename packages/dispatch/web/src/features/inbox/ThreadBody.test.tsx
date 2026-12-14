@@ -81,6 +81,7 @@ function listed(agents: Agent[]): void {
 const session: Agent = {
   capabilities: ["steer", "btw"],
   dir: "/work",
+  held_reason: null,
   host: "box",
   last_activity: "2026-10-12T00:00:00Z",
   last_seen: Date.now(),
@@ -367,6 +368,8 @@ for (const [receipt, earlierWritten] of [
       duplicate: false,
       envelope_id: "envelope-1",
       error: receipt === "unconfirmed" ? "not confirmed" : null,
+      held_at: null,
+      held_reason: null,
       message_id: "message-1",
       reply_id: null,
       requested_by: null,
