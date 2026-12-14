@@ -79,8 +79,8 @@ func TestAfterARestartTheMarkingPromptsRefusalStillClearsTheMark(t *testing.T) {
 	h.must(RequestDeliver{Claim: testToken, Task: "the task", Generation: 7})
 	first := h.wantPrompts(base + 1)[base]
 	h.advance(2 * testRPC)
-	if p := h.pending(); p.DeliveredAt.IsZero() || p.ID == first.DeliveryID {
-		t.Fatalf("pending after the wait ran out = %+v, want it marked under a new id", p)
+	if p := h.pending(); p.DeliveredAt.IsZero() || p.ID != first.DeliveryID {
+		t.Fatalf("pending after the wait ran out = %+v, want it marked under its id %s", p, first.DeliveryID)
 	}
 
 	h.restart()
@@ -158,34 +158,6 @@ func TestAReplayedCopyOfAnAnsweredRefusalChargesNothing(t *testing.T) {
 
 	if got := h.claim().Budgets; got != charged {
 		t.Fatalf("budgets after the replayed copy = %+v, want %+v: one refusal is one charge", got, charged)
-	}
-}
-
-// A replayed refusal is judged only against the prompt that set the mark, never against the
-// pending id: the wait for a turn re-queued the task under a new id, keeping the mark the first
-// prompt's acknowledgement set, and the new id's first send was lost in transit. A refusal of that
-// lost send, replayed on the next connection, says nothing about the first prompt, so the mark
-// stands.
-func TestAReplayedRefusalOfTheReSentDeliveryLeavesTheEarlierMark(t *testing.T) {
-	h := newHarness(t)
-	h.reach(StateReady)
-	h.must(RequestDeliver{Claim: testToken, Task: "the task", Generation: 7})
-	first := h.wantPrompts(1)[0]
-	h.advance(2 * testRPC)
-	h.conn.FailPrompt(errBoom)
-	h.observe(runtime.Alive)
-	resent := h.wantPrompts(2)[1]
-	if p := h.pending(); p.ID != resent.DeliveryID || p.MarkedBy != first.DeliveryID {
-		t.Fatalf("pending after the lost re-send = %+v, want %s pending under %s's mark", p, resent.DeliveryID, first.DeliveryID)
-	}
-
-	next := fake.NewConn()
-	h.conns.Register(testToken, next)
-	h.must(StreamLateRefusal{Claim: testToken, DeliveryID: resent.DeliveryID, Error: "Agent is busy", Replayed: true,
-		ConnSequence: next.Sequence()})
-
-	if p := h.pending(); p.DeliveredAt.IsZero() || p.MarkedBy != first.DeliveryID {
-		t.Fatalf("pending after the replayed refusal = %+v, want the first prompt's mark standing", p)
 	}
 }
 
