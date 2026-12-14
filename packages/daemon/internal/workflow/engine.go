@@ -2141,8 +2141,8 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 		}
 		checking := check != nil && check.Open() && fact.Role == check.Role
 		if checking {
-			// Only the failure of the claim of the worker on the check role's step ends its look.
-			if checking, err = e.claimWorks(ctx, tx, *issue, fact.Role, fact.Claim); err != nil {
+			// Only the failure of the claim the check's looks run on ends its look.
+			if checking, err = e.checksOn(ctx, tx, *issue, *check, fact.Claim); err != nil {
 				return intake.Result{}, err
 			}
 		}
@@ -5372,15 +5372,6 @@ func claimOf(issue record.Issue, role claim.Role, named claim.Token) (claim.Toke
 		return "", err
 	}
 	return record.ClaimOrOwn(project, issue.Key, role, named)
-}
-
-func (e *Engine) claimWorks(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, named claim.Token) (bool, error) {
-	of, err := claimOf(issue, role, named)
-	if err != nil {
-		return false, err
-	}
-	worker, err := issueRoleWorker(ctx, e.store, tx, issue, role)
-	return err == nil && worker == of, err
 }
 
 func (e *Engine) claimWorksOn(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, named claim.Token) (bool, error) {

@@ -107,7 +107,7 @@ func TestAnIssueWhoseKeyNamesNoClaimReadsNoStepWorker(t *testing.T) {
 			t.Fatalf("the leave queued the issue closes %+v, want none: an issue whose key names no claim has no worker to close", closes)
 		}
 	})
-	t.Run("retroHoldsRole", func(t *testing.T) {
+	t.Run("retroHoldsCheck", func(t *testing.T) {
 		pool := migratedPool(t)
 		issue := stepRootOf(t, pool, key, phase.Done)
 		seedPhase(t, pool, record.PhaseRow{Issue: key, Role: claim.RoleTester})
@@ -125,7 +125,7 @@ func TestAnIssueWhoseKeyNamesNoClaimReadsNoStepWorker(t *testing.T) {
 			return records.OpenRetroAfterClose(ctx, tx, key, issue.Generation, issue.Tree, retroOpened, retroOpened.Add(time.Hour), agent, 0)
 		})
 		onStored(t, pool, engine, key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-			held, err := engine.retroHoldsRole(ctx, tx, issue, claim.RoleTester)
+			held, err := engine.retroHoldsCheck(ctx, tx, issue, record.ProductionCheck{Role: claim.RoleTester, Generation: issue.Generation})
 			if err == nil && held {
 				return fmt.Errorf("the tester holds the retro without a worker")
 			}

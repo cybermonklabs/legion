@@ -3883,9 +3883,11 @@ type Store interface {
 	// moves it.
 	DispatchIssueApplied(ctx context.Context, tx pgx.Tx, key string) (int64, error)
 	Phases(ctx context.Context, tx pgx.Tx, issue string) ([]PhaseRow, error)
-	// DeferredReviewRows lists, of this project's reviewing issues, each reviewer's row now
-	// (RoleRowNow, rowNowOrder) that holds an outstanding notice and a completion no later than
-	// completedBy, by issue. A notice outstanding on another row of the reviewer is not read.
+	// DeferredReviewRows lists, of this project's issues whose tree does not linger, each task's
+	// reviewer row now (rowNowOrder) that holds an outstanding notice and a completion no later
+	// than completedBy, by issue and task, whatever phase the issue stands in: the reader judges
+	// each row's task where it stands. A notice outstanding on another row of the reviewer is not
+	// read.
 	DeferredReviewRows(ctx context.Context, tx pgx.Tx, project string, completedBy time.Time) ([]PhaseRow, error)
 	// HasDeferredReviewRows checks the same deadline on the same rows, each reviewer's row now,
 	// without returning them.

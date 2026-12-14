@@ -1512,14 +1512,14 @@ func startAtOf(s TaskScope) *record.StartAt {
 // every writer of a start reads it. It names worker, the claim of the worker on role's step as a
 // supervise row names it (record.SuperviseClaimNamed: none for the role's own token), which each
 // caller reads, and the agent of the step the start is a run of (record.SuperviseRequest.Agent,
-// stepAgent of s's walk at the place s's issue stands in), so a start of a phase worker is never
+// stepAgent of s, at the place s's task stands in), so a start of a phase worker is never
 // built without either.
 func startRequest(s TaskScope, role claim.Role, worker claim.Token, task string, entry int64, marks startMarks) record.SuperviseRequest {
 	issue := s.issue
 	return record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: role, Claim: worker, Task: task, PlanTask: s.pullRequestTask(),
 		Generation: issue.GenerationOf("start", role), Phase: s.workPhase(), Entry: entry, ResendEntry: marks.resend,
 		ResumeTask: marks.resumeTask, RoundNamed: marks.roundNamed && NamesTheRound(role), RuleResume: marks.ruleResume,
-		FreshSession: marks.freshSession, AfterSignOff: marks.afterSignOff && role == claim.RoleMerger, Agent: stepAgent(s.walk, issue),
+		FreshSession: marks.freshSession, AfterSignOff: marks.afterSignOff && role == claim.RoleMerger, Agent: stepAgent(s),
 		Readmission: marks.readmission}
 }
 
@@ -1919,7 +1919,7 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.
 	if err != nil {
 		return 0, "", err
 	}
-	if err := e.baselineTold(ctx, tx, issue, w, agent, stepAgent(w, issue), token); err != nil {
+	if err := e.baselineTold(ctx, tx, issue, w, agent, stepAgent(*s), token); err != nil {
 		return 0, "", err
 	}
 	// Every entry a phase worker is handed is the start of a run of its step: a transition's start

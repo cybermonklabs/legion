@@ -55,7 +55,9 @@ func (e *Engine) checkRole() claim.Role { return e.cfg.ProductionCheckRole }
 // (record.ProductionCheck, bound at the project's ProductionCheckBound from now, carrying the role
 // that works it and the issue's generation, as Generation and as OpenedGeneration: the run the
 // check belongs to (checkGeneration), which tells a later leave whether the issue ran again since
-// (ranAgain)), the check_bound row due at that bound,
+// (ranAgain), and the task whose merge it reads (mergingTask), whose run of the role the looks run
+// on (checkWorker), since two tasks of a plan can each have run the role), the check_bound row due
+// at that bound,
 // then the look (startLook). A project whose `production_check` is off has no role to work a check
 // (checkRole), and opens nothing at all: no record, no bound row and no look, only the line saying
 // it had nothing to check.
@@ -107,9 +109,14 @@ func (e *Engine) openCheck(ctx context.Context, tx pgx.Tx, issue record.Issue, m
 			now = now.Add(time.Microsecond)
 		}
 	}
+	task, err := e.mergingTask(ctx, tx, issue)
+	if err != nil {
+		return err
+	}
 	check := record.ProductionCheck{
 		Issue: issue.Key, Project: issue.Project, Tree: issue.Tree, Repo: merge.Repo, Number: merge.Number, MergeSHA: merge.SHA,
 		OpenedAt: now, BoundAt: now.Add(e.cfg.ProductionCheckBound), Role: role, Generation: issue.Generation, OpenedGeneration: issue.Generation,
+		Task: task,
 	}
 	if err := e.enqueueAt(ctx, tx, issue.Key, record.CheckBound{OpenedAt: check.OpenedAt}, check.BoundAt); err != nil {
 		return err
@@ -230,6 +237,18 @@ func checkGeneration(check record.ProductionCheck) uint64 {
 	return check.OpenedGeneration
 }
 
+// mergingTask is the task whose merge a production check of issue's run reads, which openCheck
+// records on the check and the leave reads before it opens one: the plan's task that merges
+// (record.StoredPlan.MergingTask), "" for a run with no plan rows, whose one task needs no name.
+func (e *Engine) mergingTask(ctx context.Context, tx pgx.Tx, issue record.Issue) (string, error) {
+	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil || stored == nil {
+		return "", err
+	}
+	task, _ := stored.MergingTask()
+	return task, nil
+}
+
 // checkWorker is the claim of check's checking worker: the claim of the role's open or last run on
 // check.Task at checkGeneration, even after that run ended or a newer generation started at the
 // same place. A taskless check refuses ambiguous discovery. A missing run or another project's
@@ -238,8 +257,10 @@ func checkGeneration(check record.ProductionCheck) uint64 {
 // still respects a recorded task and refuses several matching open runs. The boot normally gives
 // an open check its generation before reissuing its look (RepairOpenChecks). It is the one rule of
 // which claim works a check's looks: their start, retirement and close (checkWorkerNamed), the
-// boot's read of the look task that claim holds (lookTaskGivesAnotherID), the claim a linger spares
-// for the check (beginLinger) and the one claim a wake between looks reaches (CheckWakeOf).
+// boot's read of the look task that claim holds (lookTaskGivesAnotherID), the claim failure that
+// ends a look (checksOn), the claim a retro (retroHoldsCheck, stopIssueAfterRetro), a leave and a
+// linger (beginLinger) spare for the check, and the one claim a wake between looks reaches
+// (CheckWakeOf).
 func checkWorker(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, check record.ProductionCheck) (claim.Token, error) {
 	generation := checkGeneration(check)
 	if !recordsSteps(issue) {
@@ -288,6 +309,17 @@ func (e *Engine) checkWorkerNamed(ctx context.Context, tx pgx.Tx, issue record.I
 		return "", err
 	}
 	return record.SuperviseClaimNamed(project, issue.Key, check.Role, worker)
+}
+
+// checksOn says whether named, a claim of check's role as a fact names it (claimOf: the role's own
+// token where it names none), is the claim check's looks run on (checkWorker).
+func (e *Engine) checksOn(ctx context.Context, tx pgx.Tx, issue record.Issue, check record.ProductionCheck, named claim.Token) (bool, error) {
+	of, err := claimOf(issue, check.Role, named)
+	if err != nil {
+		return false, err
+	}
+	worker, err := checkWorker(ctx, e.store, tx, issue, check)
+	return err == nil && worker == of, err
 }
 
 // ofRunBefore says whether check belongs to a run before generation: its checkGeneration is below
@@ -996,7 +1028,7 @@ func (e *Engine) checkClosed(ctx context.Context, tx pgx.Tx, check *record.Produ
 		return err
 	}
 	roleStillChecks := slices.ContainsFunc(openChecks, func(c record.ProductionCheck) bool { return c.Role == check.Role })
-	retro, err := e.retroHoldsRole(ctx, tx, issue, check.Role)
+	retro, err := e.retroHoldsCheck(ctx, tx, issue, *check)
 	if err != nil {
 		return err
 	}

@@ -634,19 +634,18 @@ func spareClaim(spared []claim.Token, agent claim.Token) []claim.Token {
 	return spared
 }
 
-// retroHoldsRole says whether the claim a row of role on issue reaches, the claim of the worker on
-// role's step (issueRoleLastWorker: its open run's, else its latest run's at the issue's
-// generation, else, for a role that ran none, its own), is the agent of the issue's open retro
-// after a close. When both name the same claim, the close or end of another work of the same role,
-// a production check under `production_check: implementer`, stops nothing of it, since the retro's
-// end does (finishRetroAfterClose). A step with no worker, an issue whose key names no claim,
-// holds no retro.
-func (e *Engine) retroHoldsRole(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role) (bool, error) {
+// retroHoldsCheck says whether the claim check's looks run on (checkWorker: the claim of the run of
+// the check's role on the check's task at its generation, else the role's own) is the agent of the
+// issue's open retro after a close. When both name the same claim, the close or end of the check,
+// a production check under `production_check: implementer` among them, stops nothing of it, since
+// the retro's end does (finishRetroAfterClose). A check with no worker, of an issue whose key names
+// no claim, holds no retro.
+func (e *Engine) retroHoldsCheck(ctx context.Context, tx pgx.Tx, issue record.Issue, check record.ProductionCheck) (bool, error) {
 	open, err := e.store.OpenRetroOfIssue(ctx, tx, issue.Key)
 	if err != nil || open == nil {
 		return false, err
 	}
-	worker, err := issueRoleLastWorker(ctx, e.store, tx, issue, role)
+	worker, err := checkWorker(ctx, e.store, tx, issue, check)
 	if err != nil {
 		return false, err
 	}
@@ -872,36 +871,23 @@ func (e *Engine) finishRetroAfterClose(ctx context.Context, tx pgx.Tx, issue rec
 // stopIssueAfterRetro stops what the retro after issue's close kept of issue, once ended ended it
 // by its report or its bound, root being the tree's root. The retro's agent is done with the
 // issue, so its claim is closed (retired, its session kept), by a row naming its role, unless it
-// is the claim of the worker on the step of the role of one of the issue's open production checks
-// (issueRoleLastWorker: the claim of the open run that role works, else of the latest run it
-// worked at the issue's generation, else, for a role that ran none, its own), the claim the
-// check's close stops (closeCheck). A check with no worker spares no claim. The pod goes with an
-// IssueSuspend, unless the check is still open: its close writes the suspension.
+// is the claim one of the issue's open production checks runs its looks on (checkWorker: the claim
+// of the run of the check's role on the check's task at its generation, else the role's own), the
+// claim the check's close stops (closeCheck). A check with no worker spares no claim. The pod goes
+// with an IssueSuspend, unless the check is still open: its close writes the suspension.
 func (e *Engine) stopIssueAfterRetro(ctx context.Context, tx pgx.Tx, issue, root record.Issue, ended record.RunRetro) error {
 	open, err := e.store.OpenProductionChecksOfIssue(ctx, tx, issue.Key)
 	if err != nil {
 		return err
 	}
 	checks := false
-	if len(open) > 0 && recordsSteps(issue) {
-		project, err := claim.ProjectToken(issue.Project)
+	for _, check := range open {
+		worker, err := checkWorker(ctx, e.store, tx, issue, check)
 		if err != nil {
 			return err
 		}
-		runs, err := e.store.Runs(ctx, tx, []string{issue.Key})
-		if err != nil {
-			return err
-		}
-		for _, check := range open {
-			last, found := record.RoleLastRun(runs, issue.Generation, check.Role)
-			worker, err := record.RunWorker(project, issue.Key, check.Role, last, found)
-			if err != nil {
-				return err
-			}
-			checks = worker != "" && worker == ended.Agent
-			if checks {
-				break
-			}
+		if checks = worker != "" && worker == ended.Agent; checks {
+			break
 		}
 	}
 	reason := fmt.Sprintf("the retro after %s's close ended %s", issue.Key, ended.Outcome)

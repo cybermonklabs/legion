@@ -242,11 +242,11 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 	}
 	// The close spares the claims that still work the issue after it: the retro agents it keeps
 	// (keptRetroAgents), which are the agent of the retro the close starts or keeps and the agent of
-	// a retro after an earlier close that is still open, and the claim of the worker on the checking
-	// role's step of a merged child whose close opens a production check or records a wait for one
-	// (issueRoleWorker: the claim of the open run the checking role works, and its own claim, which
-	// the check's start runs under, where it works none, as before its check opens; the claim the
-	// check's close reaches; none for a key that names no claim). A spared retro agent holds the pod.
+	// a retro after an earlier close that is still open, and the claim the looks of a merged child's
+	// production check run on, where its close opens that check or records a wait for one
+	// (checkWorker of the check openCheck opens now: the claim of the run of the checking role on the
+	// task that merges, else that role's own claim, which the check's start runs under; none for a
+	// key that names no claim). A spared retro agent holds the pod.
 	// The checking role's claim holds it while the child's check of this generation of any of its
 	// merges is still to open or open, or while a check waits for its base to merge; checks that
 	// closed already, as ones that closed while the child waited in verifying, closed the checking
@@ -263,7 +263,12 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 		if err != nil {
 			return err
 		}
-		if checking, err = issueRoleWorker(ctx, e.store, tx, issue, e.checkRole()); err != nil {
+		task, err := e.mergingTask(ctx, tx, issue)
+		if err != nil {
+			return err
+		}
+		next := record.ProductionCheck{Role: e.checkRole(), Generation: issue.Generation, Task: task}
+		if checking, err = checkWorker(ctx, e.store, tx, issue, next); err != nil {
 			return err
 		}
 		if checking != "" {
