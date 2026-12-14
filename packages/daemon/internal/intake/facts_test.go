@@ -2,12 +2,14 @@ package intake
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/reviewround"
 )
 
 // A Legion role appends a footer to a pull-request review it submits, naming the session that
@@ -174,6 +176,32 @@ func TestLegionEntryReadsTheEntryTheReviewSaysItIsOf(t *testing.T) {
 					tc.body, review.LegionSession(), review.LegionHead(), head)
 			}
 		})
+	}
+}
+
+// The footer each task gives the reviewer (reviewround.Contract), copied as its task shows it into
+// the end of a review's body, reads back as the session, head and entry it was filled in with, so
+// a review that copies it decides its round and moves the commit its reviewer read.
+func TestTheFooterEachReviewerTaskGivesReadsBackAsItWasFilledIn(t *testing.T) {
+	t.Parallel()
+	const (
+		session = "01a11940-9d2f-723c-b7de-d65a2e3ce427"
+		head    = "8848896da05779c592221b1199ee55ddb11cc3f3"
+	)
+	for _, entry := range []int64{7, 0} {
+		contract := reviewround.Contract(session, head, entry)
+		_, line, ok := strings.Cut(contract, "`<!-- legion:")
+		if ok {
+			line, _, ok = strings.Cut(line, "-->`")
+		}
+		if !ok {
+			t.Fatalf("the contract %q gives the reviewer no footer line", contract)
+		}
+		review := PullRequestReview{Body: "Round 2: APPROVE.\n\n<!-- legion:" + line + "-->"}
+		if review.LegionSession() != session || review.LegionHead() != head || review.LegionEntry() != entry {
+			t.Fatalf("the footer the contract gives, %q, reads the session %q, the head %q and the entry %d, want %s, %s and %d",
+				line, review.LegionSession(), review.LegionHead(), review.LegionEntry(), session, head, entry)
+		}
 	}
 }
 

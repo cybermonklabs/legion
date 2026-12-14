@@ -612,10 +612,13 @@ type sentences struct{ abandoned, ended bool }
 //
 // Each task of a reviewer carries, before that head and its two closing sentences, the rules of a
 // deciding round and its Legion footer, filled in with the claim's session, that head and the
-// round's entry (reviewround.Contract). Each task of a merger in merging ends with its rules
-// before a merge (MergingTask). Each is the daemon's because a repository role file in
-// `mode: replace` takes the place of the role's own text, and the daemon reads what these rules
-// produce.
+// round's entry (reviewround.Contract): the entry its sentences name, or, where they name none,
+// the newest the claim was given (Claim.GivenEntry). The relaunch's record carries them too,
+// filled in with the head the process was started again at, so a reviewer whose head moved
+// writes no footer of the old head. Each task of a merger ends with its rules before a merge
+// (MergingTask), unless the task is of a phase other than merging: a wake or an operator's task
+// names no phase. Each is the daemon's because a repository role file in `mode: replace` takes
+// the place of the role's own text, and the daemon reads what these rules produce.
 //
 // One case still sends a stale note: the previous release's upsert carries no out_of_memory
 // column, so if an image rollback takes a marked task back again for another end, the row keeps
@@ -639,13 +642,17 @@ func (d Delivery) message(c Claim) (string, sentences) {
 			recorded = "\n\n" + reviewround.LaunchHeadLabel + ": " + head + "."
 		}
 		if relaunch {
-			text += recorded
+			text += reviewround.Contract(c.Session, head, c.GivenEntry) + recorded
 		} else {
 			body, footer, _ := reviewround.Split(text)
-			text = body + reviewround.Contract(c.Session, head, reviewround.Entry(footer)) + recorded + footer
+			entry := reviewround.Entry(footer)
+			if entry == 0 {
+				entry = c.GivenEntry
+			}
+			text = body + reviewround.Contract(c.Session, head, entry) + recorded + footer
 		}
 	}
-	if c.Role == claim.RoleMerger && !relaunch && d.Phase == phase.Merging {
+	if c.Role == claim.RoleMerger && !relaunch && (d.Phase == phase.Merging || d.Phase == "") {
 		text = MergingTask(text, c.Issue)
 	}
 	again := !relaunch && c.sentAgain(d)
@@ -679,7 +686,7 @@ func (d Delivery) message(c Claim) (string, sentences) {
 	return d.StartAt.note() + prefix + text, carried
 }
 
-// MergingTask is task as a merger in merging is sent it (message): followed by its completion
+// MergingTask is task as a merger is sent it while it merges (message): followed by its completion
 // before each merge or enqueue, whose receipt the daemon keeps (record.MarkMergerCompletion), and
 // a merge bound to the head it read. issue is the key the `Dispatch:` line of a squash names. It
 // is exported for the tests of other packages that hold what a merger is sent to the task its
