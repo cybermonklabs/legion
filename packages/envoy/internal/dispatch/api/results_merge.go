@@ -52,11 +52,15 @@ type mergeAnswer struct {
 // mergeTimeFills is one results read's memo of the merged pull request rows it refreshed from
 // GitHub (refreshMerge), by the row's repository, lowercased, and number: listCheckResults makes it
 // before deriveCIResults, and the comparisonReader holds the same one (comparisonReader.fills), so
-// the read refreshes no row twice, whichever reader asked first.
+// the read refreshes no row twice, whichever reader asked first. messages is the read's memo of
+// its commit-message reads (comparisonReader.messages), which a refresh pages a pull request's
+// commits through, so a refresh and a discovery of one read that name one pull request page its
+// commits once.
 type mergeTimeFills struct {
 	refreshed map[mergeRow]refreshedMerge
 	readOnly  bool
 	answers   *delivery.HeadAnswers
+	messages  *delivery.CommitMessageReads
 	// generation changes after each once-per-row refresh, which may also change attribution.
 	generation uint64
 }
@@ -118,11 +122,11 @@ func (s *server) refreshMerge(ctx context.Context, fills *mergeTimeFills, repo s
 	}
 	var refreshErr error
 	if fills.readOnly {
-		pulls, err := s.deps.Attributor.ReadPullRequestHead(ctx, s.deps.Store.Pool, s.deps.GitHub, repo, number, s.resultsNow(), *fills.answers)
+		pulls, err := s.deps.Attributor.ReadPullRequestHead(ctx, s.deps.Store.Pool, s.deps.GitHub, fills.messages, repo, number, s.resultsNow(), *fills.answers)
 		fills.answers.Add(pulls)
 		refreshErr = err
 	} else {
-		refreshErr = s.deps.Attributor.RefreshPullRequestHead(ctx, s.deps.Store.Pool, s.deps.GitHub, s.deps.Events, repo, number, s.resultsNow())
+		refreshErr = s.deps.Attributor.RefreshPullRequestHead(ctx, s.deps.Store.Pool, s.deps.GitHub, s.deps.Events, fills.messages, repo, number, s.resultsNow())
 	}
 	if refreshErr != nil {
 		slog.Warn("dispatch: refresh a merged pull request a results read orders", "repo", repo, "number", number, "error", refreshErr)
