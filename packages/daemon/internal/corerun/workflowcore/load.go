@@ -141,9 +141,10 @@ func reportTask(s workflow.State, r workflow.Report) string {
 	return ""
 }
 
-// task is l's task as the core reads it: its line, place and standing, its counts of returns, the
-// owner's retro and the holds of its retro already told, its needs, heads and joins, what its step
-// waits for, and the state and head of its own pull request.
+// task is l's task as the core reads it: its line, each step's reason it is lost to the deployment
+// (Engine.LostSteps), place and standing, its counts of returns, the owner's retro and the holds of
+// its retro already told, its needs, heads and joins, what its step waits for, and the state and
+// head of its own pull request.
 func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (workflow.Task, error) {
 	steps, err := l.lineSteps(issue.Project, issue.Key)
 	if err != nil {
@@ -155,6 +156,13 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 		Pass: int64(counts.Pass), Rounds: int64(counts.Rounds), ConflictRounds: int64(counts.ConflictRounds), CapTold: int64(counts.CapTold)}
 	if !l.planned {
 		return t, nil
+	}
+	lost, err := c.flow.LostSteps(ctx, tx, issue, l.task.Task)
+	if err != nil {
+		return workflow.Task{}, err
+	}
+	for i := range t.Line {
+		t.Line[i].Lost = lost[l.taskPlace(int64(i+1))]
 	}
 	t.OwnersRetro = record.OwnersRetro(l.steps)
 	t.Needs = slices.Clone(l.task.Needs)
