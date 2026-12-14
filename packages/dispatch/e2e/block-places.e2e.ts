@@ -581,6 +581,7 @@ async function heldAsks(page: Page, issueKey: string) {
       for (const decision of decisions) {
         const card = decision.locator("[data-ask-card]");
         await expect(card, "the decision's answer card").toBeVisible();
+        // The card was visible a line earlier and carries its ask's id from its first draw.
         const id = await card.getAttribute("data-ask-card");
         if (id === null) throw new Error("the answer card carries no ask id");
         await expect
