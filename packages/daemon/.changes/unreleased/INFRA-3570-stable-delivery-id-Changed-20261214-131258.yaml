@@ -1,0 +1,5 @@
+kind: Changed
+body: 'A task keeps one delivery id for as long as it waits, across every take-back and resend, so a send after the wait for its turn ran out never runs the task twice: the worker shim answers a send of an id it holds from its record, the turn''s result included, and forgets the delivery once Oh My Pi''s answer says no turn ran or the turn ended in an error, so the next send reaches Oh My Pi as a real prompt. What the daemon knew of the shim''s record is stored with the delivery (`pending_task_deliveries.shim_record`, migration 20261214120500), so after a restart a turn''s confirmation credits exactly the news of the approved design the agent read.'
+time: 2026-12-14T13:12:58Z
+custom:
+    Issue: INFRA-3570

@@ -2165,13 +2165,15 @@ func (m *Machine) recordSessionAgent(ctx context.Context, p *Delivery) (recorded
 
 // takeAck is what every acknowledgement of a prompt of the pending task does, whatever the claim's
 // state: it ends the send's own marks (helloDuringSend, heldSend), records the prompt outstanding
-// with the news it carried (awaitResult), and, for a phase task, records the agent working in
-// that task's working copy (agentCopy), since the agent took the prompt that puts it there. It
-// answers the pending delivery.
+// with the news it carried (awaitResult), records that the shim holds its record of the id
+// (shimCopy.acknowledged), and, for a phase task, records the agent working in that task's
+// working copy (agentCopy), since the agent took the prompt that puts it there. It answers the
+// pending delivery.
 func (m *Machine) takeAck(_ Event) *Delivery {
 	m.helloDuringSend, m.heldSend = false, ""
 	p := m.claim.Pending
 	m.awaitResult(p.ID, m.promptCopy(p))
+	m.shimCopy.acknowledged(p.ID, m.claim.Generation)
 	if at, phase := p.phaseCopy(m.claim.Issue); phase {
 		m.agentCopy = at
 	}
@@ -2336,7 +2338,7 @@ func refused(m *Machine, ctx context.Context, ev Event) error {
 		return nil
 	}
 	if errors.Is(r.Err, runtime.ErrPromptRefused) {
-		m.shimCopy.forgot(r.DeliveryID)
+		m.forgetShimCopy(r.DeliveryID)
 	}
 	resend := m.helloDuringSend
 	m.helloDuringSend = false
@@ -2491,7 +2493,7 @@ func (m *Machine) answersAnEarlierSend(r StreamLateRefusal) bool {
 func refusedUnprompted(m *Machine, ctx context.Context, ev Event) error {
 	r := ev.(StreamLateRefusal)
 	if !m.answersAnEarlierSend(r) {
-		m.shimCopy.forgot(r.DeliveryID)
+		m.forgetShimCopy(r.DeliveryID)
 	}
 	if done, err := refusedElsewhere(m, ctx, r); done {
 		return err
@@ -2542,7 +2544,7 @@ func lateRefused(m *Machine, ctx context.Context, ev Event) error {
 		send.resulted = true
 	}
 	if !earlier {
-		m.shimCopy.forgot(r.DeliveryID)
+		m.forgetShimCopy(r.DeliveryID)
 	}
 	if done, err := refusedElsewhere(m, ctx, r); done {
 		return err
@@ -3219,7 +3221,7 @@ func promptResulted(m *Machine, ctx context.Context, ev Event) error {
 		send.resulted = true
 	}
 	if !r.AgentInvoked || r.Error != "" {
-		m.shimCopy.forgot(r.DeliveryID)
+		m.forgetShimCopy(r.DeliveryID)
 	}
 	if !r.AgentInvoked {
 		m.completedTask = ""

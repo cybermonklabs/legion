@@ -75,8 +75,8 @@ func earlierPromptsTurn(t *testing.T, r *newsPathRig, machine *supervise.Machine
 
 // theReopeningIsToldByTheNextNewsTask ends the earlier prompt's turn, whose result settled the
 // task, so the reviewer holds nothing; the sweep's news then queues a task of its own, which the
-// shim forwards under its new id and which leads with the opening the reopening owes, and that
-// task's confirmation raises the version and clears the opening.
+// shim forwards under that task's own id and which leads with the opening the reopening owes, and
+// that task's confirmation clears the opening.
 func theReopeningIsToldByTheNextNewsTask(t *testing.T, r *newsPathRig, machine *supervise.Machine, shim *shimConn) {
 	t.Helper()
 	shim.FailPrompt(nil)
@@ -106,8 +106,10 @@ func theReopeningIsToldByTheNextNewsTask(t *testing.T, r *newsPathRig, machine *
 // still owed that news, so its row owes a new opening. The booted daemon renders the task again with
 // the opening, asks the agent, which answers that it is not streaming, and sends the task. Under X
 // the shim answers that send from its record and the agent never reads it, so the turn that starts
-// is X's, with no opening; the daemon then records nothing of the opening for it. X's turn and its
-// result serve the task and leave the reviewer owed the opening, which the next news task tells.
+// is X's, with no opening; the delivery's row kept that the shim holds X's record (supervise's
+// Delivery.ShimRecord), so the daemon credits that turn with what X carried, version 4, and records
+// nothing of the opening. X's turn and its result serve the task and leave the reviewer owed the
+// opening, which the next news task tells.
 func TestARestartsResendTheShimAnswersFromItsRecordRecordsNoNewsTheAgentNeverRead(t *testing.T) {
 	t.Parallel()
 	r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Testing})
@@ -136,7 +138,7 @@ func TestARestartsResendTheShimAnswersFromItsRecordRecordsNoNewsTheAgentNeverRea
 	r.hello(restored)
 
 	earlierPromptsTurn(t, r, restored, first.ID)
-	r.wantTold("after the turn and the result of the prompt the earlier daemon sent", pathRoot, record.AudienceHolder, 3, true)
+	r.wantTold("after the turn and the result of the prompt the earlier daemon sent", pathRoot, record.AudienceHolder, 4, true)
 	theReopeningIsToldByTheNextNewsTask(t, r, restored, shim)
 }
 

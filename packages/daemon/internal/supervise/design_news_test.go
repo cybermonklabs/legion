@@ -444,6 +444,38 @@ func TestATaskCarryingNewsIsConfirmedByTheLateTurnOfItsFirstPrompt(t *testing.T)
 	}
 }
 
+// A restart keeps what the daemon knew of the news the shim's record of a task's id carries. The
+// task's first prompt was acknowledged, so the shim holds its record, and its turn did not start
+// within the wait; the record of the approved design moved, so the sweep's send rendered the news
+// again under the same id, which the shim answers from that record: the agent read the first
+// rendering. The delivery's row keeps that (Delivery.ShimRecord), so after a restart the turn that
+// starts confirms the task with the first rendering's news, neither the later rendering nor none.
+func TestARestartCreditsTheNewsOfTheShimsRecordOfTheTasksID(t *testing.T) {
+	tc := newsCarryingStarts()[0]
+	answer := &designNewsAnswer{task: tc.start.Task, news: tc.start.News}
+	h := newsHarness(t, answer)
+	h.reach(StateReady)
+	h.must(tc.start)
+	h.wantPrompts(1)
+	h.advance(testRPC)
+	answer.task, answer.news = tc.movedTask, []byte(tc.movedNews)
+	h.observe(runtime.Alive)
+	h.wantPrompts(2)
+	if stored, ok := h.store.delivery(testToken); !ok || stored.ShimRecord.Generation != h.generation() ||
+		!stored.ShimRecord.Stands || !bytes.Equal(stored.ShimRecord.News, tc.start.News) {
+		t.Fatalf("stored delivery after the send of the moved news = %+v (held %t), want it to record the shim's record of generation %d carrying %s", stored, ok, h.generation(), tc.start.News)
+	}
+
+	h.restart()
+	h.must(StreamHello{Claim: testToken, Generation: h.generation()})
+	h.wantPrompts(3)
+	h.must(StreamTurnStart{Claim: testToken})
+	stored, ok := h.store.delivery(testToken)
+	if !ok || stored.ConfirmedAt.IsZero() || !bytes.Equal(stored.Carried, tc.start.News) {
+		t.Fatalf("stored delivery after the restart's turn started = %+v (held %t), want it confirmed crediting %s", stored, ok, tc.start.News)
+	}
+}
+
 // A relaunched claim that holds nothing at its ready holds the daemon's own delivery of what the
 // relaunch ended (queueRelaunch), and a task carrying news that arrives while no prompt of that
 // delivery waits on a result takes its place (replaceable), as any newer task does. The relaunch

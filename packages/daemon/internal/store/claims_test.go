@@ -527,6 +527,48 @@ func TestARePutDeliveryKeepsThePhaseItWasQueuedFor(t *testing.T) {
 	}
 }
 
+// A delivery's row keeps what its last write knew of the shim's record of its id
+// (supervise.Delivery.ShimRecord): the record that stands with the news it carries, one whose news
+// may differ, and none, each as written. A row an older daemon wrote another delivery over without
+// naming the column holds a record of the earlier delivery's id, which reads as none.
+func TestADeliveryKeepsWhatItKnewOfTheShimsRecordOfItsID(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := migratedStore(t)
+	c := tmuxClaim("legion-LEGION-213-reviewer")
+	if err := store.PutClaim(ctx, c); err != nil {
+		t.Fatalf("put claim: %v", err)
+	}
+	d := supervise.Delivery{ID: "outbox:43", Task: "Review it.", Phase: phase.Reviewing, QueuedAt: at(1), Prompted: true}
+	for _, record := range []supervise.ShimRecord{
+		{Generation: 3, News: []byte(`{"task":"Review it."}`), Known: true, Stands: true},
+		{Generation: 3},
+		{},
+	} {
+		d.ShimRecord = record
+		if err := store.PutDelivery(ctx, c.Token, d); err != nil {
+			t.Fatalf("put the delivery recording %+v: %v", record, err)
+		}
+		if read := onlyClaim(t, store).Pending; read == nil || read.ID != d.ID || !reflect.DeepEqual(read.ShimRecord, record) {
+			t.Fatalf("delivery read back = %+v, want %s recording %+v", read, d.ID, record)
+		}
+	}
+
+	d.ShimRecord = supervise.ShimRecord{Generation: 3, News: []byte(`{"task":"Review it."}`), Known: true, Stands: true}
+	if err := store.PutDelivery(ctx, c.Token, d); err != nil {
+		t.Fatalf("put the delivery: %v", err)
+	}
+	if err := Transact(ctx, store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `update pending_task_deliveries set delivery_id = 'outbox:44' where claim_token = $1`, string(c.Token))
+		return err
+	}); err != nil {
+		t.Fatalf("write another delivery over the row as an older daemon does: %v", err)
+	}
+	if read := onlyClaim(t, store).Pending; read == nil || read.ID != "outbox:44" || !reflect.DeepEqual(read.ShimRecord, supervise.ShimRecord{}) {
+		t.Fatalf("delivery read back = %+v, want outbox:44 recording no shim record", read)
+	}
+}
+
 // The ladder a provider error puts a task on outlives the daemon that armed it: the count says
 // which step the next send waits, and the sentence is what that send puts in front of the task
 // (dispatch://INFRA-956 R2). The claim's own run of such turns is beside them, because that is
