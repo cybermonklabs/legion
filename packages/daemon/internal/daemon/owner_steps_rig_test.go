@@ -301,15 +301,11 @@ func (r *ownerStepsRig) runStep(step string, answer stepAnswer, next phase.Phase
 		}
 		r.work(claim.RoleImplementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, next)
 	case step == "tester":
-		// The tester completes without a verdict. The check state at the tested head decides its
-		// step, a pass for answerPass and a fail for answerFail. The store holds the state before
-		// the completion (testedAs); finish sets the passing state for a move into reviewing.
+		// The tester's check state decides the step, so preserve the caller's pass or fail.
 		c := r.worker(claim.RoleTester)
 		c.take()
-		if answer != answerPass || next != phase.Reviewing {
-			testedAs(t, r.st.Pool(), r.key, stepRecordsHead, answer == answerPass)
-		}
-		r.finish(c, "test", api.HandoffCompleteRequest{Summary: "the criteria read " + string(answer), Commit: stepRecordsHead}, next)
+		testedAs(t, r.st.Pool(), r.key, stepRecordsHead, answer == answerPass)
+		r.finishOfWithStates(r.key, c, "test", api.HandoffCompleteRequest{Summary: "the criteria read " + string(answer), Commit: stepRecordsHead}, next, false)
 	case step == "reviewer":
 		state := "APPROVED"
 		if answer == answerFail {

@@ -686,18 +686,19 @@ func (r *stepRecordsRig) finish(c *stepClaimant, word string, req api.HandoffCom
 	r.finishOf(r.key, c, word, req, next)
 }
 
-// finishOf is the end of c's turn on issue: it writes issue's handoff record of word to Dispatch
-// under c's own session (none for word ""), completes, ends its turn, and waits for issue to reach
-// next. A tester's round that moves the issue on (to reviewing, or past the task's last step when
-// the tester runs it) passes on the check state of the head it tests, which the store holds before
-// its completion, as Dispatch's event of the tester's result puts it there.
+// finishOf seeds the default passing state when a tester moves on. Rigs that set their own state
+// call finishOfWithStates so a failing state is not overwritten.
 func (r *stepRecordsRig) finishOf(issue string, c *stepClaimant, word string, req api.HandoffCompleteRequest, next phase.Phase) {
+	r.finishOfWithStates(issue, c, word, req, next, true)
+}
+
+func (r *stepRecordsRig) finishOfWithStates(issue string, c *stepClaimant, word string, req api.HandoffCompleteRequest, next phase.Phase, seedPassing bool) {
 	t := r.t
 	t.Helper()
 	if word != "" {
 		req.HandoffID, req.HandoffVersion = r.writeHandoffOf(issue, c.session, word)
 	}
-	if c.role == claim.RoleTester && next != phase.Testing {
+	if seedPassing && c.role == claim.RoleTester && next != phase.Testing {
 		testedAs(t, r.st.Pool(), issue, req.Commit, true)
 	}
 	if status, body := r.complete(c, req); status != http.StatusOK {
