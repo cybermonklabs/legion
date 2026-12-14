@@ -345,7 +345,7 @@ func (r *newsPathRig) requestChanges(key string) {
 	fact := intake.HandoffComplete{Generation: issue.Generation, Issue: key, Role: claim.RoleReviewer,
 		Claim: mustClaimToken(r.t, key, claim.RoleReviewer), Summary: "changes requested", Commit: pathHead(key),
 		HandoffRecord: fmt.Sprintf("%s-%d-entry-%d", word, issue.Generation, entry), HandoffVersion: 1}
-	applyFact(r.t, r.pool, "api", fmt.Sprintf("request-changes-%s-%d-%d", key, issue.Generation, entry), fact, r.engine, r.admission)
+	applyCompletion(r.t, r.pool, fmt.Sprintf("request-changes-%s-%d-%d", key, issue.Generation, entry), fact, r.engine, r.admission)
 	if after := readIssue(r.t, r.pool, key); after.Phase != phase.Implementing {
 		r.t.Fatalf("%s stands in %s after its reviewer requested changes, want implementing", key, after.Phase)
 	}

@@ -144,6 +144,7 @@
 //     over Store.TreeIssues), in key order.
 //   - Resting, by Key: each root still in the workflow whose design-gate step rests on the issue's
 //     approval (record.RestingRoots): its Steps that rest, by name (record.StepNames), and its Phase.
+//     A root that names no step still rests, and its hold's words name it by its Phase alone.
 //   - Of each task: State "held_for_children", held before its retro at its retro's place
 //     (plan_tasks held with hold reason children, record.HoldForChildren), or "awaiting_children",
 //     the owner of ChildrenWait at its start's place (record.Issue.WaitHolds); OwnersRetro, no step

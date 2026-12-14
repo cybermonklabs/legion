@@ -425,7 +425,7 @@ export interface LegionDaemonClient {
   readonly childRerun: (
     input: z.input<typeof LegionChildRequest>
   ) => Promise<z.output<typeof LegionEmptyResponse>>;
-  /** The architect's `assign_review` (`POST /legion/v1/reviews/assign`, entry 20261213110235,
+  /** The architect's `assign_review` (`POST /legion/v1/reviews/assign`, entry 20261214135022,
    * review-assignment): the reviewer of an issue of its tree, the agent of the one review step the
    * issue runs or else the issue's reviewer, reviews one pull request of the issue's repository at
    * one head, while that reviewer's own pull request, its task's, is not open. The daemon records

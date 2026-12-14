@@ -7,13 +7,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // refusalCode is the code of a fact's refusal, or "" when it was not refused.
@@ -123,10 +126,15 @@ func applyFacts(t *testing.T, pool *pgxpool.Pool, engine *Engine) func(id string
 // (bootBefore), as it comes before any fact the daemon applies, and what the fact left is kept
 // for the next pass's check (factLeft). A plan given carries the read of the plan in force that
 // register_plan makes before its fact (heldAsRead), from the plans given through the same apply.
+// A completion applies as the route applies it (completeRaw), so a table of facts of every kind
+// applies each as the daemon does.
 func applyFactsRaw(t *testing.T, pool *pgxpool.Pool, engine *Engine) func(id string, fact intake.Fact) intake.Result {
 	documents := map[string]plan.Plan{}
 	return func(id string, fact intake.Fact) intake.Result {
 		t.Helper()
+		if done, ok := fact.(intake.HandoffComplete); ok {
+			return completeRaw(t, pool, engine, id, done)
+		}
 		bootBefore(t, pool, engine)
 		fact = namedReport(t, pool, fact)
 		fact = heldAsRead(t, pool, documents, fact)
@@ -138,6 +146,65 @@ func applyFactsRaw(t *testing.T, pool *pgxpool.Pool, engine *Engine) func(id str
 		return result
 	}
 }
+
+// complete applies fact, a phase worker's completion, under id as the completion route applies
+// it (internal/api's handoff.go): the workflow core's runner over engine first (completion), then
+// engine and admission, in the fact's own transaction, with the boot's pass before it and the
+// joins its start waits for ended after it, as applyFacts gives every other fact.
+func complete(t *testing.T, pool *pgxpool.Pool, engine *Engine, id string, fact intake.HandoffComplete) intake.Result {
+	t.Helper()
+	result := completeRaw(t, pool, engine, id, fact)
+	joinsEndAll(t, pool, engine)
+	return result
+}
+
+// completeRaw is complete with the joins left waiting, as applyFactsRaw leaves them.
+func completeRaw(t *testing.T, pool *pgxpool.Pool, engine *Engine, id string, fact intake.HandoffComplete) intake.Result {
+	t.Helper()
+	bootBefore(t, pool, engine)
+	result, err := intake.ApplyFact(context.Background(), pool, "api", id, fact, completion(pool, engine, id), engine, admissionStub{})
+	if err != nil {
+		t.Fatalf("ApplyFact %s: %v", id, err)
+	}
+	factLeft(t, pool)
+	return result
+}
+
+// completion is the handler the completion route applies a completion under id through: the
+// workflow core's runner, built over engine's writes and on engine's clock as the daemon builds
+// it over its own engine, given each completion as the route sends it (routed).
+func completion(pool store.TxPool, engine *Engine, id string) intake.Handler {
+	return routedCompletion{workflowcore.Completion(workflowcore.Runner(pool, workflowcore.New(engine.store, engine)).WithClock(engineClock{engine}), id)}
+}
+
+// routedCompletion is runner, the runner's handler, given each completion routed.
+type routedCompletion struct{ runner intake.Handler }
+
+func (c routedCompletion) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
+	if done, ok := fact.(intake.HandoffComplete); ok {
+		fact = routed(done)
+	}
+	return c.runner.Apply(ctx, tx, fact)
+}
+
+// routed is fact as the route sends it: a test's completion names the generation of the run its
+// claim serves (Generation) and leaves Serving unset, where the route sets both to it; and a
+// completion naming the handoff record the route wrote carries the report it wrote the record
+// from, which a test that names a record leaves empty.
+func routed(fact intake.HandoffComplete) intake.HandoffComplete {
+	if fact.Serving == 0 {
+		fact.Serving = fact.Generation
+	}
+	if fact.Report == "" && fact.HandoffRecord != "" {
+		fact.Report = `{"head":` + strconv.Quote(fact.Commit) + `}`
+	}
+	return fact
+}
+
+// engineClock is engine's clock as the runner reads it.
+type engineClock struct{ engine *Engine }
+
+func (c engineClock) Now() time.Time { return c.engine.now() }
 
 // heldAsRead is fact, where it is a plan given that carries no read of the plan in force
 // (intake.PlanGiven.Held), with the read register_plan makes before its fact (api's heldAt): the

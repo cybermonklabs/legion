@@ -103,7 +103,7 @@ var plannerCompletes = reviveMove{
 	},
 	apply: func(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 		t.Helper()
-		if result := applyFacts(t, pool, engine)("planned-"+key, intake.HandoffComplete{Generation: 1, Issue: key, Role: claim.RolePlanner,
+		if result := complete(t, pool, engine, "planned-"+key, intake.HandoffComplete{Generation: 1, Issue: key, Role: claim.RolePlanner,
 			Claim: wakeTokenOf(t, key, claim.RolePlanner), Summary: "the plan", HandoffRecord: "plan-" + key, HandoffVersion: 1}); result.Refusal != nil {
 			t.Fatalf("the planner's completion of %s = %+v, want it recorded", key, result.Refusal)
 		}

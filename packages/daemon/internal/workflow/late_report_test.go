@@ -73,9 +73,8 @@ func TestALateReportIsTakenAfterAnEventAndRefusedAfterAStop(t *testing.T) {
 		reviewRequestsChanges(t, pool, engine, root.Key)
 		implementing := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
 		assertWalksAt(t, pool, engine, root.Key, phase.Implementing, implementing)
-		apply := applyFacts(t, pool, engine)
 
-		if result := apply("late", reportOf(claim.RoleReviewer, reviewer, "review-1")); result.Refusal != nil {
+		if result := complete(t, pool, engine, "late", reportOf(claim.RoleReviewer, reviewer, "review-1")); result.Refusal != nil {
 			t.Fatalf("the reviewer's first report after the changes request = %+v, want it taken", result.Refusal)
 		}
 		assertWalksAt(t, pool, engine, root.Key, phase.Implementing, implementing)
@@ -110,7 +109,7 @@ func TestALateReportIsTakenAfterAnEventAndRefusedAfterAStop(t *testing.T) {
 			t.Fatalf("%s after the stop stands in %s with hold %+v, want held %+v", root.Key, held.Phase, held.Hold, stopped)
 		}
 
-		if result := apply("late", reportOf(claim.RoleReviewer, reviewer, "review-1")); result.Refusal != nil {
+		if result := complete(t, pool, engine, "late", reportOf(claim.RoleReviewer, reviewer, "review-1")); result.Refusal != nil {
 			t.Fatalf("the reviewer's report of the run the changes request ended, after the stop = %+v, want it taken", result.Refusal)
 		}
 		if held := issueOf(t, pool, engine, root.Key); held.Phase != phase.Held || !reflect.DeepEqual(held.Hold, stopped) {
@@ -121,7 +120,7 @@ func TestALateReportIsTakenAfterAnEventAndRefusedAfterAStop(t *testing.T) {
 		}
 
 		before := reportedOf(t, pool, engine, root.Key, claim.RoleImplementer, true)
-		assertLateReport(t, pool, engine, claim.RoleImplementer, apply("late-implementer", reportOf(claim.RoleImplementer, implementer, "implement-2")), "TASK_STOPPED",
+		assertLateReport(t, pool, engine, claim.RoleImplementer, complete(t, pool, engine, "late-implementer", reportOf(claim.RoleImplementer, implementer, "implement-2")), "TASK_STOPPED",
 			"task a of LEGION-208 was stopped by its owner. Step 1 (implementer) has ended. This report moved nothing. dispatch steps --issue LEGION-208 shows how that run ended.",
 			"implement-2", before)
 	})
@@ -131,16 +130,15 @@ func TestALateReportIsTakenAfterAnEventAndRefusedAfterAStop(t *testing.T) {
 		engine := returnEngine()
 		tester := seedPhaseWorker(t, pool, "LEGION-208", claim.RoleTester, "")
 		root := stoppedAtTesting(t, pool, engine)
-		apply := applyFacts(t, pool, engine)
 		const stopped = "task a of LEGION-208 was stopped by its owner. Step 2 (tester) has ended. This report moved nothing. dispatch steps --issue LEGION-208 shows how that run ended."
 
 		// A late report that names no handoff record has none to count as used, and says so by
 		// saying nothing of one.
 		before := reportedOf(t, pool, engine, root.Key, claim.RoleTester, true)
-		assertLateReport(t, pool, engine, claim.RoleTester, apply("late-bare", reportOf(claim.RoleTester, tester, "")), "TASK_STOPPED", stopped, "", before)
+		assertLateReport(t, pool, engine, claim.RoleTester, complete(t, pool, engine, "late-bare", reportOf(claim.RoleTester, tester, "")), "TASK_STOPPED", stopped, "", before)
 
 		before = reportedOf(t, pool, engine, root.Key, claim.RoleTester, true)
-		assertLateReport(t, pool, engine, claim.RoleTester, apply("late", reportOf(claim.RoleTester, tester, "test-1")), "TASK_STOPPED", stopped, "test-1", before)
+		assertLateReport(t, pool, engine, claim.RoleTester, complete(t, pool, engine, "late", reportOf(claim.RoleTester, tester, "test-1")), "TASK_STOPPED", stopped, "test-1", before)
 	})
 
 	t.Run("a failed step with no step to return to stopped the task", func(t *testing.T) {
@@ -165,7 +163,7 @@ func TestALateReportIsTakenAfterAnEventAndRefusedAfterAStop(t *testing.T) {
 		}
 		before := reportedOf(t, pool, engine, root.Key, claim.RoleReviewer, true)
 
-		result := applyFacts(t, pool, engine)("late", reportOf(claim.RoleReviewer, reviewer, "review-1"))
+		result := complete(t, pool, engine, "late", reportOf(claim.RoleReviewer, reviewer, "review-1"))
 
 		assertLateReport(t, pool, engine, claim.RoleReviewer, result, "TASK_STOPPED",
 			"task a of LEGION-208 was stopped: step 3 (reviewer) failed and no earlier step of the type implementation can take the work. Step 3 (reviewer) has ended. This report moved nothing. dispatch steps --issue LEGION-208 shows how that run ended.",
@@ -183,12 +181,11 @@ func TestALateReportIsTakenAfterAnEventAndRefusedAfterAStop(t *testing.T) {
 		move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 		move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 		tester := seedPhaseWorker(t, pool, root.Key, claim.RoleTester, "")
-		apply := applyFacts(t, pool, engine)
 
 		stale := reportOf(claim.RoleTester, tester, "test-1")
 		stale.Generation = 2
 		before := reportedOf(t, pool, engine, root.Key, claim.RoleTester, true)
-		assertLateReport(t, pool, engine, claim.RoleTester, apply("another-run", stale), "HANDOFF_STALE_GENERATION",
+		assertLateReport(t, pool, engine, claim.RoleTester, complete(t, pool, engine, "another-run", stale), "HANDOFF_STALE_GENERATION",
 			"LEGION-208 is on generation 1 and this completion is generation 2's; the run it reports is over", "", before)
 
 		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
@@ -203,7 +200,7 @@ func TestALateReportIsTakenAfterAnEventAndRefusedAfterAStop(t *testing.T) {
 			t.Fatalf("task a after its issue left is %s, want left", task.State)
 		}
 		before = reportedOf(t, pool, engine, root.Key, claim.RoleTester, true)
-		assertLateReport(t, pool, engine, claim.RoleTester, apply("left", reportOf(claim.RoleTester, tester, "test-1")), "HANDOFF_NOT_CURRENT_PHASE",
+		assertLateReport(t, pool, engine, claim.RoleTester, complete(t, pool, engine, "left", reportOf(claim.RoleTester, tester, "test-1")), "HANDOFF_NOT_CURRENT_PHASE",
 			"the tester does not run phase done of LEGION-208; this completion changed nothing", "", before)
 	})
 }
@@ -256,7 +253,7 @@ func TestALateReportOfTheRetroOrTheMergeAfterAStopIsNotCurrent(t *testing.T) {
 			move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 			walksTodaysLine(t, pool, root.Key, root.Generation)
 			implementer := seedPhaseWorker(t, pool, root.Key, claim.RoleImplementer, "")
-			if result := apply("implemented", intake.HandoffComplete{Generation: 1, Issue: root.Key, Role: claim.RoleImplementer, Claim: implementer,
+			if result := complete(t, pool, engine, "implemented", intake.HandoffComplete{Generation: 1, Issue: root.Key, Role: claim.RoleImplementer, Claim: implementer,
 				Summary: "implemented", Commit: head, HandoffRecord: "implement-1", HandoffVersion: 1}); result.Refusal != nil {
 				t.Fatalf("the implementer's completion of implementing was refused: %+v", result.Refusal)
 			}
@@ -280,7 +277,7 @@ func TestALateReportOfTheRetroOrTheMergeAfterAStopIsNotCurrent(t *testing.T) {
 			}
 			before := reportedOf(t, pool, engine, root.Key, tc.role, true)
 
-			result := apply("late", intake.HandoffComplete{Generation: 1, Issue: root.Key, Role: tc.role, Claim: worker, Summary: "the late report",
+			result := complete(t, pool, engine, "late", intake.HandoffComplete{Generation: 1, Issue: root.Key, Role: tc.role, Claim: worker, Summary: "the late report",
 				Commit: head, HandoffRecord: tc.handoff, HandoffVersion: tc.version})
 
 			if result.Refusal == nil || result.Refusal.Status != 409 || result.Refusal.Code != "HANDOFF_NOT_CURRENT_PHASE" {

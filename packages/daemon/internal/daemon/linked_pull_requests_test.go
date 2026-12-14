@@ -963,7 +963,7 @@ func TestAChildMergedWhileTheBootReadsItsLinksWaitsInMergingForTheRead(t *testin
 			during: func(t *testing.T, rig *linkedRig) {
 				retro := intake.HandoffComplete{Generation: 1, Issue: "CAPTURE-2", Role: claim.RoleImplementer, Claim: "implement-claim",
 					Summary: "retro done", Commit: "own-head"}
-				result, err := intake.ApplyFact(ctx, rig.pool, "api", "retro-completed", retro, rig.w.handlers...)
+				result, err := complete(t, ctx, rig.pool, "retro-completed", retro, rig.w.handlers...)
 				if err != nil || result.Refusal != nil {
 					t.Fatalf("apply the implementer's completion of CAPTURE-2's retro = %+v, %v; want it applied", result.Refusal, err)
 				}
