@@ -78,9 +78,11 @@ const (
 // A firing reaches each role the hook names.
 //
 // The four cases hold what a firing writes: one role message for each role the hook names,
-// addressed to that role and naming the hook, the move and the count; the pull request named
-// where the issue has one and left out where it has none; and one message from each hook that
-// fired, never Legion's shipped default.
+// addressed to that role, naming the hook, the move and the count, and carrying the hook's own
+// words; the pull request named where the issue has one and left out where it has none; and one
+// message from each hook that fired, with its own words and not another hook's, never Legion's
+// shipped default. A message is read for the hook's words alone, not for the label before them
+// that names the task (taskLabel).
 func TestAFiringReachesEachRoleItNames(t *testing.T) {
 	t.Parallel()
 	// The hook of the first three cases: one role named twice, which reaches that role once, and
@@ -103,8 +105,8 @@ func TestAFiringReachesEachRoleItNames(t *testing.T) {
 		}
 		for _, prompt := range prompts {
 			if prompt.Hook != "work-back" || prompt.From != phase.Testing || prompt.To != phase.Implementing ||
-				prompt.Count != 1 || prompt.PullRequest != "sjawhar/legion#42" {
-				t.Fatalf("the %s's message = %+v, want the work-back hook's firing at 1 move back from testing to implementing, naming pull request sjawhar/legion#42",
+				prompt.Count != 1 || prompt.PullRequest != "sjawhar/legion#42" || !strings.Contains(prompt.Prompt, saySoFar) {
+				t.Fatalf("the %s's message = %+v, want the work-back hook's firing at 1 move back from testing to implementing, naming pull request sjawhar/legion#42 and carrying the hook's own words",
 					prompt.Role, prompt)
 			}
 			if count := prompt.Counts["testing-implementing"]; count != 1 || len(prompt.Counts) != 1 {
@@ -178,9 +180,17 @@ func TestAFiringReachesEachRoleItNames(t *testing.T) {
 			t.Fatalf("the two hooks wrote %d role messages, want one each: %+v", len(prompts), prompts)
 		}
 		for _, prompt := range prompts {
-			words := map[string]string{"work-back": saySoFar, "review-loop": readTheThreads}[prompt.Hook]
-			if words == "" {
+			words, other := saySoFar, readTheThreads
+			switch prompt.Hook {
+			case "work-back":
+			case "review-loop":
+				words, other = readTheThreads, saySoFar
+			default:
 				t.Fatalf("a message names hook %q, which no hook of this engine is called", prompt.Hook)
+			}
+			if !strings.Contains(prompt.Prompt, words) || strings.Contains(prompt.Prompt, other) {
+				t.Fatalf("the %s's message from hook %s carries %q, want its own hook's words %q and not the other hook's %q",
+					prompt.Role, prompt.Hook, prompt.Prompt, words, other)
 			}
 			if message := prompt.Message("LEGION-208"); strings.Contains(message, config.DefaultWorkBackPrompt) {
 				t.Fatalf("the %s reads %q, want the words of hook %s and not the ones Legion ships with no hooks configured", prompt.Role, message, prompt.Hook)
