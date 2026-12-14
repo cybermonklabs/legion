@@ -134,9 +134,16 @@ def part_services(services, tags, of_services):
     return of_services
 
 def service_test_tags(tags, job_services):
-    """Sandbox tags for an owner that may also read a retained job service."""
+    """The tags of an owner's service_test: tags less the sandbox exits, which the owner runs without.
+
+    An owner that reads no job's server runs under block-network, so its tests reach nothing but
+    the servers it starts. One that also reads a job's server (job_services) needs the runner's
+    network to reach it, and that server's state is an input of no key, so it stays external:
+    cacheable does not lift it."""
     kept = without(tags, _SANDBOX_EXITS + ["block-network"])
-    return kept if job_services else kept + ["block-network"]
+    if job_services:
+        return kept if "external" in kept else kept + ["external"]
+    return kept + ["block-network"]
 
 def job_services_error(name, services, job_services, tags):
     """An invalid mixed-ownership declaration's refusal, or an empty string."""
@@ -251,7 +258,7 @@ def go_test(name, data = [], tags = [], tools = [], cacheable = False, services 
       cacheable: opt out of automatic external tagging for this target only.
       services: the servers this target starts, using _SERVICES names; none by default.
       job_services: retained servers it reads beside those it starts, using _SERVICES names;
-        none by default.
+        none by default. A target that names one stays external (service_test_tags).
       **kwargs: rules_go's go_test attributes.
     """
     all_files()
@@ -337,7 +344,8 @@ def _test(name, data, tags, tools, cacheable, services = [], job_services = [], 
         args = kwargs.get("args", []),
         env_inherit = env_inherit,
         # test_tags first: a target that leaves the sandbox stays external unless it is cacheable,
-        # and service_test_tags then drops only the tags that leave the sandbox.
+        # and service_test_tags then drops only the tags that leave the sandbox, keeping external
+        # on a target that reads a job's server.
         tags = service_test_tags(test_tags(tags, cacheable = cacheable), job_services),
         visibility = kwargs.get("visibility"),
         **{attr: kwargs[attr] for attr in _SERVICE_RUN_ATTRS if attr in kwargs}
@@ -350,13 +358,9 @@ def anchored(names):
 
 # The attributes a part takes from `of` unless the part gives its own: what its tests read and
 # need from the runner (env, the variables it inherits, x_defs stamps) and how long and where they
-# may run (size, timeout, and tags but _OWN_TAGS). A part's tests are some of `of`'s, so each holds
-# for them as it holds for `of`.
+# may run (size, timeout, and tags). A part's tests are some of `of`'s, so each holds for them as
+# it holds for `of`.
 _PART_INHERITS = ["env", "env_inherit", "x_defs", "gc_goopts", "size", "timeout"]
-
-# The tags a part never takes from `of`: whether the scheduled run on main compares a target's
-# cached and fresh results (bazel-cache daily) is that target's own, as its tools are.
-_OWN_TAGS = ["daily-compare"]
 
 def _part_base(name, of):
     """The go_test of `of`, its public tags and its services. A tools or services wrapper's
@@ -380,11 +384,11 @@ def go_test_part(name, of, args, data = None, tools = [], cacheable = False, ser
     A test group of a package: `of` passes the complementary `-test.skip`, so a test added later
     lands in `of`. Gazelle writes `of`, and the part follows each change of it with no edit.
 
-    The part inherits `of`'s env, env_inherit, x_defs, gc_goopts, size, timeout and tags (but
-    daily-compare) unless it gives its own. When data is omitted, it takes the data of `of`'s
-    go_test; explicit data replaces it, with all_files and //:bazel_pins added. Where `of` names
-    tools or services, these are its `<of>_inner`'s but for its tags, which are `of`'s. Tools are
-    per target: a part runs only the tools it names.
+    The part inherits `of`'s env, env_inherit, x_defs, gc_goopts, size, timeout and tags unless it
+    gives its own. When data is omitted, it takes the data of `of`'s go_test; explicit data
+    replaces it, with all_files and //:bazel_pins added. Where `of` names tools or services, these
+    are its `<of>_inner`'s but for its tags, which are `of`'s. Tools are per target: a part runs
+    only the tools it names.
 
     The part starts the services part_services gives it: its own (`services`, as go_test takes
     them) where it names them, none where it is tagged NO_TEST_SERVICES, else `of`'s. A part whose
@@ -396,7 +400,7 @@ def go_test_part(name, of, args, data = None, tools = [], cacheable = False, ser
     if tags == None:
         # Opting out is per target, not inherited from `of`: a cacheable part discards its
         # inherited protection, but keeps an external tag supplied on this part itself.
-        tags = [tag for tag in base_tags if tag not in _OWN_TAGS and not (cacheable and tag == "external")]
+        tags = [tag for tag in base_tags if not (cacheable and tag == "external")]
     inherited = []
     for attr in _PART_INHERITS:
         if attr not in kwargs and base.get(attr):

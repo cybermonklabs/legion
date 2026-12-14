@@ -58,6 +58,11 @@ They carry `manual`, so `bazel-shards plan` leaves them out unless a configurati
 With both `services` and `tools`, `_run` also holds the declared tools, and runs `_inner` through `bazel/tools/with-tools.sh`.
 `services` defaults to empty, so existing targets keep their rules, tags, environment and job services.
 
+The wrapper drops the target's `no-sandbox` and `requires-network` and runs in the sandbox; unless the target also reads a job's server (`job_services`), it is tagged `block-network`, so under linux-sandbox its tests reach only the servers it started, on a loopback of their own.
+CI's jobs on a bare runner run every sandboxed action under linux-sandbox (`.github/ci-notes/ci-caches.md#the-sandbox`); a local run does so where the machine grants unprivileged user namespaces, and `bazel test //tools/testservices/sandboxcanary:sandboxcanary_test` fails where it does not.
+A target that names `services` and reads no job's server, with no `no-sandbox` or `requires-network` of its own, carries no `external`, so its results are reused like any other test's.
+One that also reads a job's server names it in `job_services` and stays `external`, and so does one tagged `no-sandbox` or `requires-network`.
+
 `bazel/postgres` supplies checksum-pinned PostgreSQL 18, PostgreSQL 16 and PgBouncer archives.
 `bazel/seaweedfs:weed` supplies checksum-pinned SeaweedFS.
 Cipher's `storetest` can read `BROKER_TEST_POSTGRES` as the runfiles path of `//bazel/postgres:bin_postgres`, with `//bazel/postgres:postgres` in `data`.
@@ -76,7 +81,7 @@ There is no `--run_under` wrapper.
 The Go `go_test` and `go_test_part` macros accept `tools = [...]`: a target that names tools but no services is a `with_tools_test` of that name around the go_test `<name>_inner`.
 `<name>_inner` keeps every other attribute, the run attributes too, and its one tag is `manual`, so no wildcard runs it alone; `.github/scripts/ci-bazel-jobs.test.sh` counts it as held by the unit that holds its wrapper.
 The wrapper also sets `GO_TEST_RUN_FROM_BAZEL=1`, which rules_go's go_test sets only for its own run, so the binary changes to its package's directory.
-A `go_test_part` whose `of` names tools reads its base from `<of>_inner` and its tags from `of`; a part takes every tag of `of` but `daily-compare`, which is each target's own.
+A `go_test_part` whose `of` names tools reads its base from `<of>_inner` and its tags from `of`; a part takes every tag of `of`.
 When `data` is omitted, a part takes the data of its base go_test; explicit `data` replaces it, with the package's `all_files` and `//:bazel_pins` added.
 Tool activation is per target; each part runs only the tools it names.
 A browser or shell suite can call `with_tools_test` itself.
@@ -111,9 +116,7 @@ That file's lines are `test:ci --test_env=NAME=value`: `--config=ci` on the comm
 A target whose `env_inherit` names a service key takes the client's value over the file's, so the API's targets inherit `LEGION_RUNNER_TOOLS` alone.
 Service connection addresses remain ordinary connection settings, never proof that a job-owned service belongs to a target.
 
-A test tagged `daily-compare` is registered for the scheduled comparison of its cached and fresh results (`bazel run //tools/bazelci/cmd/bazel-cache -- daily`); the registered set of a part of a job is `attr(tags, '\bdaily-compare\b', <part>)`, and no workflow step runs the comparison yet.
-
-The Go macros and shell `harness_test` and `step_test` macros accept the per-target `cacheable` opt-out of automatic `external` tagging.
-No target currently uses that opt-out.
-A later opt-out requires both target-owned service lifecycle from declared inputs and a matching scheduled comparison for the target's current configuration.
+The Go macros and shell `harness_test` and `step_test` macros accept the per-target `cacheable` opt-out of the `external` that `no-sandbox` and `requires-network` add.
+No target currently uses that opt-out, and it does not lift the `external` of a target that names `job_services`.
+Neither a test's duration nor a comparison of its own results decides whether its result is reused (`.github/ci-notes/ci-caches.md#test-result-inputs-and-execution-evidence`).
 An explicit `external` tag supplied on that target still wins; a part's opt-out is its own and is not inherited from the base target.
