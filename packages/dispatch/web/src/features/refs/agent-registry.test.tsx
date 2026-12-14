@@ -317,6 +317,10 @@ test("a name added to the set draws again only the readers of the chunk it joins
     expect(draws.get("nobody")).toBe(before.get("nobody"));
     expect(draws.get("first chunk")).toBe(before.get("first chunk"));
     expect(draws.get("last chunk")).toBeGreaterThan(before.get("last chunk") ?? 0);
+    // A later reader of that chunk's view reads the chunk as it stands now, not as it stood.
+    expect(registryOf(view.client).page.chunksOf(namesValues({ sessions: ["s-100"] }))).toEqual([
+      namesValues({ sessions: ["s-100", "s-101"] }),
+    ]);
   } finally {
     view.end();
   }
