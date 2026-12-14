@@ -208,6 +208,13 @@ func TestEveryWorkspaceActUnderAPaneUserRunsThroughTheSwitch(t *testing.T) {
 		rig.held(t, "workspace")
 	})
 
+	t.Run("the outbox removes an issue and its task copies", func(t *testing.T) {
+		t.Parallel()
+		rig := newPaneUserRig(t)
+		_ = rig.outbox(t).acts.RemoveIssue(ctx, rig.workspace, &sync.Mutex{}, paneuser.Lines{})
+		rig.held(t, "workspace")
+	})
+
 	t.Run("the outbox reads why a workspace needs provisioning", func(t *testing.T) {
 		t.Parallel()
 		rig := newPaneUserRig(t)

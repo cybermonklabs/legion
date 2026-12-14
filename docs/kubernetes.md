@@ -2378,6 +2378,14 @@ A version does not say which release added a migration: one that landed late can
 **In what order.**
 The ways back run newest first, whatever the version: in the reverse of the order the store applied the migrations, `order by applied_at desc, version desc` on `schema_version`.
 `Migrate` applies the migrations a store lacks in version order, each in a transaction of its own (`internal/store/store.go`), so this order takes the store back the way it came, and two migrations recorded at one moment come off the higher version first.
+When a rollback removes both, the way back of `20261211171401_saved_start_pull` drops its nine saved-selection columns and first-start marker (ten columns total) before `20261207052831_step_runs` folds the runs.
+The [saved-start rollback page](rollbacks/20261211171401_saved_start_pull.md) describes the selection and first-start metadata the rollback loses; it leaves all saved text unchanged.
+When a rollback removes `20261213032308_outbox_lifecycle_pause_indexes`, the way back in its header restores the earlier predicates of the partial indexes `outbox_project_kind_due` and `outbox_pause_due` and changes no queued row.
+It runs before the way back of `20261211095539_outbox_project`, which drops the `outbox.project` column both indexes read, since the store applied it after that migration.
+When a rollback removes `20261213172834_claim_pod_replacement_hold`, first resolve every preparation while a daemon that understands it still runs, as the [replacement-preparation rollback procedure](rollbacks/20261213172834_claim_pod_replacement_hold.md) requires.
+An older daemon does not honor the preparation.
+If the runtime's actual act cannot be resolved, retain the schema and current daemon and report the unresolved preparation rather than clear it to downgrade.
+Only after the read is empty may the daemons stop and the way back drop its three claim fields and constraint, before older ways back.
 
 **The command that prints them.**
 Run it from the root of a checkout of the release the rollback leaves, with `<tag>` the release it goes to, such as `legion-v26.95.0`, and the database as [Reaching the daemon's database by hand](#reaching-the-daemons-database-by-hand) gives it:
@@ -2934,6 +2942,7 @@ This section is a file of its own: [`docs/rollbacks/sections/rolling-back-the-re
 #### Rolling back the release whose owner's plan picks the steps
 
 This section is a file of its own: [`docs/rollbacks/20261117034837_issue_plans.md`](rollbacks/20261117034837_issue_plans.md#rolling-back-the-release-whose-owners-plan-picks-the-steps).
+Where the store also recorded the companion step-wait migrations, follow [`docs/rollbacks/20261204000201_waited_starts.md`](rollbacks/20261204000201_waited_starts.md) before [`docs/rollbacks/20261204000200_step_wait.md`](rollbacks/20261204000200_step_wait.md) in recorded application order.
 
 #### Rolling back the release that gives each owner the deployment's plan guidance
 
@@ -3338,16 +3347,20 @@ The commits already stamped keep their line: it is in their messages, which noth
 **The phase entry (daemon API contract 94).**
 A release at contract 94 holds the work a role is owed as numbers of the record rather than as one token carried on one outbox row.
 `phases` carries `entry`, `entry_task` and `entry_raised_at` — the entry the role of the issue's current phase stands on, the work of that entry, and when the transition raised it — and `claims` carries `given_entry` and `served_entry`, the entry of the last task the claim was queued and the entry its worker confirmed, with `pending_task_deliveries.entry` carrying the number from the start row to the claim.
-An issue of `GET /legion/v1/state` carries `phaseEntry` and `givenEntry` from those columns where a role works the issue's current phase (`internal/projection/project.go`).
-That role is the phase's role, or at `step` the role of the running step (`record.Issue.WorkerAt`).
-The daemon sends the entry's own work to every role whose claim stands below the entry its `phases` row names.
-It does so on each admission pass and on a sweep of its own each minute.
+An issue of `GET /legion/v1/state` carries `phaseEntry` and `givenEntry` for the role of its current phase (`record.Issue.RunWorkerAt` in `internal/record/step_starts.go`).
+At `step`, that is the selected running step's role, including a role the deployment defines.
+The daemon sends the entry's own work to every role whose claim stands below its entry, on each admission pass and on a sweep of its own each minute.
 Both keys are absent together for an issue in a phase no role works — `awaiting_person`, `awaiting_children`, `done` and `held` — and each is absent where it is 0 (`internal/api/state.go`), so an issue whose role the daemon holds no claim row of carries `phaseEntry` alone.
-A root at `admitted` carried neither key at contract 94, when `phase.RoleFor` named no role for that phase;
-from contract 146 that phase is the architect's, so such a root carries its architect's two numbers by the same rules, and the two times the next paragraph names by its own.
+A root at `admitted` carried neither key at contract 94, when that phase had no working role.
+From contract 146 that phase is the architect's, so such a root carries its architect's two numbers by the same rules, and the two times the next paragraph names by its own.
 A caller from a pod whose claims record a contract below 94 is served the issues without either key (`withoutPhaseEntries` in `internal/api/shaping.go`).
 Store migration 20261111225552_phase_entry adds the six columns, fills them from the assignment token the release before it minted at each phase change (a role that release had handed work stands at entry 1, with the task of the start row its issue still owes it), stamps that entry into the payload of each of those start rows, and drops the three columns that token was held in:
 `phases.assignment`, `claims.serving_assignment` and `pending_task_deliveries.assignment`.
+From store migration 20261207052831_step_runs on, a phase worker's entry is its run's (`step_starts.entry`, `entry_task` and `given_task`, with the run's start moment as the moment the entry was raised), and every reader of it reads the run: the `phases` entry columns of a worker's row keep what the release before wrote, and the architect, which runs no step, keeps its entry on its own `phases` row.
+From that migration on, `record.Issue.RunWorkerAt` selects the first running step at the issue's phase with an open run, in task id order.
+If none has an open run, it selects the first running step there.
+It uses the selected step's role.
+With no running step there, it uses the architect at `admitted` and no role elsewhere.
 
 **A root's architect in the phase entry (daemon API contract 146).**
 A release at contract 146 gives a root's own architect a `phases` row, and each start that hands that architect work it was not on raises the row's entry and writes the entry's task, as a phase worker's start does.
@@ -9486,7 +9499,7 @@ A release moves no issue and ends no phase.
 A wake brings the pod back and resumes, in its own session, each role the wake is for.
 The wakes are these:
 
-- a phase start, task, backward move, notice, merge-forward message, hook prompt, phase-ended message, review round cap's prompt, merge-queue removal message, production-check look or slot resume the daemon has for a role of the pod, a notice for a released sub-architect included, which stays that notice's owner;
+- a phase start, task, backward move, notice, merge-forward message, hook prompt, phase-ended message, kept prompt to an agent of a task, merge-queue removal message, production-check look or slot resume the daemon has for a role of the pod, a notice for a released sub-architect included, which stays that notice's owner;
 
 - a CI settlement the daemon records for the head of the issue's pull request, while a phase worker of the pod has its phase open (the Envoy listener's settlement fact: the daemon reads no check run of its own, and its own reads of a pull request run at the moments [Running Legion](https://cybermonklabs.github.io/legion/legion/running-legion/) names).
   While the issue stands in `accepting`, which no worker holds, the settlement wakes the architect that owns the acceptance instead: the issue's own architect while its claim holds its role, a released claim included, else the nearest one above it whose claim does, else the tree root's; its task names the settlement, the pull request and the `sign_off` or move back it owes, and the architect gets no `CI settled` role message of it.
@@ -9499,12 +9512,12 @@ The wakes are these:
   Envoy can also keep a copy without a sender session from a direct role-subject publish, a takeover of unread messages, or a Dispatch message or comment mention sent as the role moves to a new live holder.
   While a kept message has at least 20 minutes of its hour left and no live session holds the role, the listener's sweep reports it again every five minutes.
   A message that Envoy did not keep, such as one sent with `keep: false`, does not reach the woken role, and its sender must send it again.
-  The daemon sets `keep: false` on each of its publishes but three, a hook prompt, a phase-ended message and the review round cap's prompt, which it publishes with `keep: true` and no sender session, so Envoy keeps none of them for a role with no live holder and each one's outbox row keeps it instead.
+  The daemon sets `keep: false` on each of its publishes but three, a hook prompt, a phase-ended message and a kept prompt to an agent of a task, which it publishes with `keep: true` and no sender session, so Envoy keeps none of them for a role with no live holder and each one's outbox row keeps it instead.
   Its informational role messages to a released role (`outbox.roleMessage`, above) are neither published nor sent again, so they wake nothing and no next try reaches the role, except one that a project's pause held for a role that a pause stopped, which it publishes after the resume and sends again until the role's session holds its topic ([Pausing a project](#pausing-a-project)).
-  Its other messages to a role (a notice, a hook prompt, a phase-ended message, the review round cap's prompt, a merge-queue removal message, a merge-forward message) wake a released role themselves before they publish (`wakeForDelivery`, the first bullet).
+  Its other messages to a role (a notice, a hook prompt, a phase-ended message, a kept prompt to an agent of a task, a merge-queue removal message, a merge-forward message) wake a released role themselves before they publish (`wakeForDelivery`, the first bullet).
   While the wake pacing holds such a resume for its turn, the claim reads `launching` with no process, and each of these messages waits rather than publishing, because a kept copy's hour runs from its publish and can end before the pod starts.
   It looks again at its turn or five minutes later, whichever comes first, so a park that ends early, through an operator's resume or a restart, delays the message by five minutes at most.
-  A hook prompt, a phase-ended message or the review round cap's prompt is then published once the resume has launched, while the woken session has not claimed its role yet, so Envoy answers it `404`, and its row tries again on its backoff until the woken session holds the role and takes it; a merge-queue removal message and a merge-forward message wait the same way until the woken session holds the role.
+  A hook prompt, a phase-ended message or a kept prompt to an agent of a task is then published once the resume has launched, while the woken session has not claimed its role yet, so Envoy answers it `404`, and its row tries again on its backoff until the woken session holds the role and takes it; a merge-queue removal message and a merge-forward message wait the same way until the woken session holds the role.
 
   - A role-marked send with no sender session can find no live holder and no Legion daemon that takes it.
     Envoy keeps nothing, raises the role's wake, and returns `404 role_not_kept`.
@@ -9536,11 +9549,13 @@ The wakes are these:
     At its end it finishes with the log line `outbox phase-ended message finished undelivered: no live session holds the role` and a reason, and with no message on the issue, since the role's next task from the daemon names its phase anyway.
     A listener of an earlier release kept the message on the role's kept lane for the role's next holder, and the row ended there.
 
-  - The review round cap's prompt, which asks an agent of a task's planning, implementation, testing or review step to revise the plan and finish it with the task's other agents on Envoy, is published with keep and names no source session as a hook prompt is, to the claim of the worker on that agent's step, so the listener that refuses such a keep answers it `404` too.
+  - A kept prompt to an agent of a task is published with keep and names no source session as a hook prompt is, to the claim of the worker on that agent's step, so the listener that refuses such a keep answers it `404` too.
+    The workflow writes one for the review round cap, which asks an agent of a task's planning, implementation, testing or review step to revise the plan and finish it with the task's other agents on Envoy.
+    It writes one for an attestation too: the attested head of an input task to the implementation task that reads it, and a rejected review to its reviewer or to the implementation tasks it failed.
     Its row waits the same way and for the same hour, and reaches a session that holds the role inside it.
     It holds the pod from idle release only while the claim it carries runs, is starting, or was suspended by an idle release, which the row's own first attempt wakes.
-    That claim is the one the prompt is published to, which can be another role's, as the planner's can work the implementer's step, and a later change of the role's phases row, such as a new generation's, does not move it.
-    At its end it finishes with the log line `outbox cap prompt finished undelivered: no live session holds the role` and a reason, and with no message on the issue, since the cap's message there names each agent the prompt was for.
+    That claim is the one the prompt is published to, which can be another role's, as the planner's can work the implementer's step, and a later change of the role's run, such as a new generation's, does not move it.
+    At its end it finishes with the log line `outbox cap prompt finished undelivered: no live session holds the role` and a reason, and with no message on the issue; for the review round cap, the cap's message there names each agent the prompt was for.
     A listener of an earlier release keeps the prompt on the role's kept lane for the role's next holder, and the row ends there.
 
 - a message sent to the agent subject of a released session: an Envoy direct message, a person's answer, comment or message that a Dispatch claim routes to that session, or a person's targeted message that Dispatch queued on that subject itself because no store of the listener's held the session.
@@ -9615,7 +9630,7 @@ The release's teardown runs to its end, and the wake's start waits for it, becau
 The role then starts once, in the new pod.
 Its task says that its pod was released and that this wake brought it back, and the wake's resume is recorded against that release, or against no release where the teardown gave up on the release's record (above).
 A wake that a project's pause holds is recorded against no release, as every held wake is: the teardown's record moves only the release that wake saw and its times ([Pausing a project](#pausing-a-project)).
-A notice, hook prompt, phase-ended message, review round cap's prompt, merge-queue removal message or merge-forward message for a `released` role of the issue takes no wake while the release runs, whether or not the release stopped that role.
+A notice, hook prompt, phase-ended message, kept prompt to an agent of a task, merge-queue removal message or merge-forward message for a `released` role of the issue takes no wake while the release runs, whether or not the release stopped that role.
 It waits in its outbox row, reads the role again every 30 seconds, and wakes the role in the new pod once the teardown has finished.
 Such a message resumes the role inside the daemon, not through a start row, so nothing else keeps that resume out of the pod the teardown deletes.
 A wake of a role that the release did not stop still cancels the release, for example a role message to an architect that an earlier release left `released`.
@@ -9669,7 +9684,7 @@ While a committed release has not finished, the whole workflow of its issue wait
 
 - every start of a role of the issue waits behind the `issue_release` row: a phase start, an entry start, a wake's start and a cancel's resume;
 
-- every notice, hook prompt, phase-ended message, review round cap's prompt, merge-queue removal message and merge-forward message to a `released` role of the issue waits in its outbox row, and reads the role again every 30 seconds, at debug level;
+- every notice, hook prompt, phase-ended message, kept prompt to an agent of a task, merge-queue removal message and merge-forward message to a `released` role of the issue waits in its outbox row, and reads the role again every 30 seconds, at debug level;
 
 - the teardown row logs its error at each attempt, in its `outbox row failed` line.
 
@@ -10073,7 +10088,7 @@ Four gates hold the project's work:
 - no task leaves for a role but the controller, so a task that a claim holds stays with that claim, the retry of a turn that a provider refused included (`sendPending`, `internal/supervise/delivery.go`);
 
 - no outbox row that launches a role, hands it a task or a message, or starts or ends a production check's look is claimable (`pauseHolds`, `internal/record/outbox.go`).
-  These are the `supervise` rows whose op is `start`, and the rows of the kinds `notice`, `phase_ended`, `hook_prompt`, `cap_prompt` (the review round cap's prompt), `role_message`, `update_ask`, `merge_forward`, `merge_queue_removal`, `check_wake`, `check_look` and `check_bound`.
+  These are the `supervise` rows whose op is `start`, and the rows of the kinds `notice`, `phase_ended`, `hook_prompt`, `cap_prompt` (a kept prompt to an agent of a task, the review round cap's among them), `role_message`, `update_ask`, `merge_forward`, `merge_queue_removal`, `check_wake`, `check_look` and `check_bound`.
   A held row takes no lease, so it keeps its place and spends no retry.
 
 **What still runs.**
@@ -10251,7 +10266,7 @@ A wake that a pause held is marked with its pause (`pod_resumes.pause_id`).
 One rule says which pause holds a wake, and every wake but the stop's owed launch reads it (`PauseOfWake`, `internal/store/wake_take.go`): the project's open pause, else the pause that held the outbox row the wake is taken for, else the pause whose stop of the role is the role's newest stop and newer than both the issue's newest release, recorded or given up on its record, and the role's last ready (`StoppingPauseTx`, `internal/store/pause_stops.go`).
 The launch that a stop owes a role is a wake of the pause that made the stop, which the stop transaction takes with that pause (`pods.WakePause`).
 So a wake taken while the project is paused is the open pause's, the wake of a row that a lane took before the pause and ran while it stood among them.
-The resume marks each row that its pause holds with the pause, whatever the row's due time (`outbox.held_by_pause`, `MarkPauseHeldRows`, `internal/record/store.go`), and the wake that a notice, a hook's prompt, a phase-ended message, the review round cap's prompt, a merge-queue removal or a merge forward's message takes for such a row after the resume reads that mark (`Store.TakePodWake`, `internal/store/wake_take.go`, read by `wakeForDelivery`, `internal/daemon/wake.go`).
+The resume marks each row that its pause holds with the pause, whatever the row's due time (`outbox.held_by_pause`, `MarkPauseHeldRows`, `internal/record/store.go`), and the wake that a notice, a hook's prompt, a phase-ended message, a kept prompt to an agent of a task, a merge-queue removal or a merge forward's message takes for such a row after the resume reads that mark (`Store.TakePodWake`, `internal/store/wake_take.go`, read by `wakeForDelivery`, `internal/daemon/wake.go`).
 A listener's wake, a CI settlement's wake and a backstop's wake are taken for no row, so they read the open pause and the pause that stopped the role alone (`wakeReleased`, `internal/workflow/wake.go`).
 A role message takes no wake for its row: after the resume, the outbox publishes a role message that the pause held for a role that a pause stopped, and the listener's report of that publish wakes the role.
 After the resume, the wake of a role that the pause stopped is that pause's whichever path takes it, a delivery written after the resume and the listener's report of a role message that the pause held or of a message that another session sends included, until the role's agent is ready again or a release of its pod is recorded.
@@ -10423,7 +10438,7 @@ The launcher sends SIGTERM to that role's process, and SIGKILL once the stop gra
 It ends that role's process alone: the issue's other roles run on in the pod, which stays.
 Before a new generation of a role starts, the daemon sends the same stop to a launcher still running an earlier generation of it.
 Two generations of a role never run side by side (`relaunch`, `internal/runtime/sandbox/relaunch.go`).
-That role's next generation runs in the same issue pod, unless that pod is gone or must be replaced first, and shares its working copy with the other roles.
+That role's next generation runs in the same issue pod, unless that pod is gone or must be replaced first, and works in the working copy its step names: its task's, which that task's other roles share.
 Its Secret is `<sandbox>-<role>-boot`, holding its launcher token and gh bundle.
 The issue's release, close or pod replacement deletes the issue pod.
 

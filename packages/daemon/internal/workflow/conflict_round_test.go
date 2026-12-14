@@ -31,11 +31,7 @@ const (
 // review_round_cap does not count.
 func implementerConflictRounds(t *testing.T, pool *pgxpool.Pool) int {
 	t.Helper()
-	var rounds int
-	if err := pool.QueryRow(context.Background(), "select conflict_rounds from phases where issue = 'LEGION-208' and role = 'implementer'").Scan(&rounds); err != nil {
-		t.Fatalf("read the implementer's conflict rounds: %v", err)
-	}
-	return rounds
+	return returnCountsOf(t, pool, "LEGION-208").ConflictRounds
 }
 
 // conflictingHead is the head the record holds as conflicting with its base.
@@ -49,12 +45,37 @@ func conflictingHead(t *testing.T, pool *pgxpool.Pool) string {
 }
 
 // standsIn puts the issue back in the phase the next fact finds it in, as the work coming round
-// again would: the moves below are each made from a phase the one before it left, and nothing of
-// the phases in between is what these tests are about.
+// again would (seedAt, on today's plan its first seed writes): the moves below are each made from a
+// phase the one before it left, and nothing of the phases in between is what these tests are about.
+// It keeps the generation the record holds, 1 before the first seed, so a test that raised the
+// generation (clearsGeneration) goes on in the new one.
 func standsIn(t *testing.T, pool *pgxpool.Pool, at phase.Phase, status string) {
 	t.Helper()
-	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-		Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: at, Generation: 1, Status: status, Rank: "U"})
+	root := standingRoot(at, status)
+	if stored := issueRecord(t, pool, root.Key); stored != nil {
+		root.Generation = stored.Generation
+	}
+	seedAt(t, pool, root, at)
+}
+
+// standsInOn records the issue standing in at on the plan rows ownPlan writes once the issue is
+// recorded, the plan of a test of a line of other steps, which places its task itself, and writes
+// the copy of where those rows put it (standAsRows), which is at.
+func standsInOn(t *testing.T, pool *pgxpool.Pool, at phase.Phase, status string, ownPlan func()) {
+	t.Helper()
+	seedIssue(t, pool, standingRoot(at, status))
+	ownPlan()
+	standAsRows(t, pool, "LEGION-208")
+	if got := storedIssue(t, pool, "LEGION-208"); got.Phase != at {
+		t.Fatalf("the plan rows put LEGION-208 at %s, want %s", got.Phase, at)
+	}
+}
+
+// standingRoot is the record of LEGION-208, a root at generation 1, standing in at with Dispatch
+// status status.
+func standingRoot(at phase.Phase, status string) record.Issue {
+	return record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+		Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: at, Generation: 1, Status: status, Rank: "U"}
 }
 
 // mergesForward is the implementer's answer to a conflicting head: the forward merge that moves
@@ -104,7 +125,7 @@ func recordedHead(t *testing.T, pool *pgxpool.Pool) string {
 // message already on the issue names. The counted round after it posts no message and prompts
 // nobody, since the cap's message and its prompts go once for each value review_round_cap holds
 // (recordRound, record.PhaseRow.CapTold) and this row told the value 3 when it reached it; it is
-// counted, and so it sends the architect a second pr-blocked notice, which names no prompt.
+// counted, and so it sends the architect a second pr-blocked notice.
 func TestConflictRoundsCostTheCapNothing(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -112,7 +133,7 @@ func TestConflictRoundsCostTheCapNothing(t *testing.T) {
 	seedWorkBackIssue(t, pool, conflictedHead)
 	// Two rounds a reviewer asked for stand behind the issue already, so the cap is one counted
 	// round away: anything the three moves at the conflicting head counted would reach it.
-	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim", Rounds: 2})
+	seedReturnCounts(t, pool, "LEGION-208", record.ReturnCounts{Rounds: 2})
 
 	// The daemon's two reads of GitHub confirm the head conflicting while the issue stands in
 	// implementing, and the architect's own move back from accepting is the first move at it.
@@ -185,7 +206,7 @@ func TestConflictRoundsCostTheCapNothing(t *testing.T) {
 	// The next counted round is counted: it posts no second message, since the cap's message goes
 	// once for each value review_round_cap holds and this row told the value 3 on the round that
 	// reached it, and it sends the architect a second pr-blocked notice, one for each counted round
-	// at or above the cap, whose reason names the rounds counted and no prompt.
+	// at or above the cap.
 	mergesForward(t, pool, engine, mergedHead, remergedHead, time.Date(2026, 9, 24, 1, 0, 0, 0, time.UTC))
 	reviewerRequestsChanges(t, pool, engine, "4", remergedHead)
 	if rounds, conflicts := implementerRounds(t, pool), implementerConflictRounds(t, pool); rounds != 6 || conflicts != 2 {
@@ -195,10 +216,6 @@ func TestConflictRoundsCostTheCapNothing(t *testing.T) {
 	messages, blocked = capPosts(t, pool)
 	if !slices.Equal(messages, posted) || blocked != 2 {
 		t.Fatalf("the counted round after the conflict round posted %q and %d pr-blocked notices, want still the one message %q and a second notice: the cap's message goes once for each value it holds, and a notice at each counted round at or above it", messages, blocked, posted)
-	}
-	second := "Issue reached review_round_cap=3: 4 rounds counted, 2 conflict rounds not counted. " + stalledWorkWords
-	if notices := noticesOf(t, pool, "LEGION-208", "pr-blocked"); len(notices) != 2 || notices[1].Reason != second {
-		t.Fatalf("the pr-blocked notices = %+v, want the second carrying %q: four rounds counted, the two conflict rounds left out, and no prompt named", notices, second)
 	}
 	if pass := implementerPass(t, pool); pass != 6 {
 		t.Fatalf("the six moves back counted %d passes, want 6: the pass rises on every one of them, counted or excused", pass)

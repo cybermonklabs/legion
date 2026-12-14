@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -39,14 +40,17 @@ func TestOutboxForwardMergeReadCompletesRemoteNotReadAndAppliesCleanIdempotently
 		pushedHead   = "2222222222222222222222222222222222222222"
 	)
 
+	// seedPending stands LEGION-208 in merging on today's plan (seedIssueAt), so the read and its
+	// pull request's row name the plan's one task, planwords.DefaultTask, and records #42 with pending as
+	// its forward read and the read's outbox row leased.
 	seedPending := func(t *testing.T, pool *store.Pool, records record.Store, pending record.ForwardMergeRead) record.OutboxRow {
 		t.Helper()
 		if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
-			if err := records.PutIssue(ctx, tx, record.Issue{
+			if _, err := seedIssueAt(ctx, tx, records, record.Issue{
 				Key: "LEGION-208", Project: "LEGION", Tree: "LEGION-208", Repo: "acme/widgets",
 				GitHubRepo: "acme/widgets", DefaultBranch: "main", Title: "forward read",
 				Phase: phase.Merging, Generation: 1, Status: "retro", Rank: "U", LastDispatchSeq: 1,
-			}); err != nil {
+			}, phase.Merging); err != nil {
 				return err
 			}
 			return records.PutPullRequest(ctx, tx, record.PullRequest{
@@ -64,7 +68,7 @@ func TestOutboxForwardMergeReadCompletesRemoteNotReadAndAppliesCleanIdempotently
 		t.Helper()
 		var got *record.ForwardRead
 		if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
-			pr, err := records.PullRequest(ctx, tx, "LEGION-208")
+			pr, err := records.PullRequestByNumber(ctx, tx, "acme/widgets", 42)
 			if err != nil {
 				return err
 			}
@@ -83,7 +87,7 @@ func TestOutboxForwardMergeReadCompletesRemoteNotReadAndAppliesCleanIdempotently
 		pool := isolatedOutboxPool(t)
 		records := record.NewStore()
 		pending := record.ForwardMergeRead{
-			ID: "obs-404", Generation: 1, Repo: "acme/widgets", Number: 42,
+			ID: "obs-404", Generation: 1, Task: planwords.DefaultTask, Repo: "acme/widgets", Number: 42,
 			BaseBranch: "main", From: approvedHead, Head: pushedHead,
 		}
 		row := seedPending(t, pool, records, pending)
@@ -110,7 +114,7 @@ func TestOutboxForwardMergeReadCompletesRemoteNotReadAndAppliesCleanIdempotently
 		pool := isolatedOutboxPool(t)
 		records := record.NewStore()
 		pending := record.ForwardMergeRead{
-			ID: "obs-no-from", Generation: 1, Repo: "acme/widgets", Number: 42,
+			ID: "obs-no-from", Generation: 1, Task: planwords.DefaultTask, Repo: "acme/widgets", Number: 42,
 			BaseBranch: "main", From: "", Head: pushedHead,
 		}
 		row := seedPending(t, pool, records, pending)
@@ -135,7 +139,7 @@ func TestOutboxForwardMergeReadCompletesRemoteNotReadAndAppliesCleanIdempotently
 		pool := isolatedOutboxPool(t)
 		records := record.NewStore()
 		pending := record.ForwardMergeRead{
-			ID: "obs-clean", Generation: 1, Repo: "acme/widgets", Number: 42,
+			ID: "obs-clean", Generation: 1, Task: planwords.DefaultTask, Repo: "acme/widgets", Number: 42,
 			BaseBranch: "main", From: approvedHead, Head: pushedHead,
 		}
 		row := seedPending(t, pool, records, pending)

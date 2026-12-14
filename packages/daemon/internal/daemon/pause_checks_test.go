@@ -68,6 +68,7 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 	// F's pod was released earlier, with its backstop due twenty minutes after the pause.
 	r.seed(r.root(U, phase.Implementing), r.released(U, claim.RoleImplementer))
 	if err := r.st.ArmPodBackstop(r.ctx, store.PodWakeBackstop{Project: r.project, Issue: U, Role: claim.RoleImplementer,
+		Claim:   r.token(U, claim.RoleImplementer),
 		ArmedAt: now, DueAt: now.Add(20 * time.Minute)}); err != nil {
 		t.Fatalf("arm F's backstop: %v", err)
 	}

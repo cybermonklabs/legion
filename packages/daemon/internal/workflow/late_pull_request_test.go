@@ -40,7 +40,7 @@ func afterEvents(t *testing.T, state record.PullRequestState, facts ...intake.Fa
 func appliedEvents(t *testing.T, state record.PullRequestState, facts ...intake.Fact) *pgxpool.Pool {
 	t.Helper()
 	pool := migratedPool(t)
-	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Reviewing, Generation: 1, Status: "needs_review", Rank: "U"})
+	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Reviewing, Generation: 1, Status: "needs_review", Rank: "U"}, phase.Reviewing)
 	seedPR(t, pool, record.PullRequest{State: state, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208",
 		HeadSHA: "head-c", HeadUpdatedAt: lateApplied, CheckedHead: "head-c",
 		Failing: []string{}, CheckRuns: []record.AttemptRun{{Name: "ci", ID: 1}}})
@@ -64,7 +64,7 @@ func pullRequestAt(t *testing.T, pool *pgxpool.Pool) pullRequestView {
 		t.Fatalf("read the reviewer's decision: %v", err)
 	}
 	seedRecord(t, pool, func(tx pgx.Tx) error {
-		pr, err := record.NewStore().PullRequest(t.Context(), tx, "LEGION-208")
+		pr, err := record.NewStore().PullRequestOnBranch(t.Context(), tx, "LEGION-208", claim.IssueBranch("LEGION-208"))
 		if err != nil || pr == nil {
 			return fmt.Errorf("read pull request: %v", err)
 		}
@@ -224,7 +224,7 @@ func TestAReopenThatNamesNoHeadKeepsTheRecordedHead(t *testing.T) {
 			t.Fatal(err)
 		}
 		seedRecord(t, pool, func(tx pgx.Tx) error {
-			pr, err := record.NewStore().PullRequest(t.Context(), tx, "LEGION-208")
+			pr, err := record.NewStore().PullRequestOnBranch(t.Context(), tx, "LEGION-208", claim.IssueBranch("LEGION-208"))
 			if err != nil || pr == nil {
 				return fmt.Errorf("read pull request: %v", err)
 			}

@@ -47,7 +47,9 @@
 -- obligation, every reason and every claim's mark, and deletes this version row. The roll forward
 -- then runs this file again: the columns stay, and the backfill reads the sign-offs the earlier
 -- release made. Run it with every daemon of the database stopped, before the earlier release
--- starts.
+-- starts, in its place among the ways back the store's recorded application order determines
+-- ("The ways back a rollback runs" in docs/kubernetes.md). The step-run way back restores
+-- sign_off_generation and sign_off_unproved before this reads them.
 --
 -- begin;
 -- update outbox set payload = payload - 'afterSignOff' where kind = 'supervise' and payload ? 'afterSignOff';

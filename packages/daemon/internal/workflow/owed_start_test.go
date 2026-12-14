@@ -96,24 +96,24 @@ func startRowsOf(t *testing.T, pool *pgxpool.Pool, issue string, now time.Time) 
 }
 
 // assertTransitionApplied is A3's first assertion: the issue's phase, the role's phase entry on
-// its phases row and the Dispatch status write are all there the moment the fact's transaction
-// commits, whatever the admission cap is. ApplyFact commits one transaction and nothing else has
-// run, so what is readable here was written in the fact's own.
+// the run its start opened and the Dispatch status write are all there the moment the fact's
+// transaction commits, whatever the admission cap is. ApplyFact commits one transaction and
+// nothing else has run, so what is readable here was written in the fact's own.
 //
 // A start that hands the role work it was not already on raises that role's entry (enter); a held
-// phase's retry hands back the work its worker already has, so it raises none and the row keeps
+// phase's retry hands back the work its worker already has, so it raises none and the role keeps
 // the entry its worker is on.
 func assertTransitionApplied(t *testing.T, pool *pgxpool.Pool, want phase.Phase, role claim.Role, status string, keeps bool) int64 {
 	t.Helper()
 	if got := issuePhase(t, pool); got != want {
 		t.Fatalf("the issue is in %s, want %s: the transition applies in the fact's own transaction", got, want)
 	}
-	entry := entryRow(t, pool, role).Entry
+	entry := entryOf(t, pool, returnIssue, role).Entry.Entry
 	switch {
 	case keeps && entry != servedEntry:
-		t.Fatalf("the %s's row is at entry %d, want the %d its worker is still on: a retry hands back the work it has", role, entry, servedEntry)
+		t.Fatalf("the %s's run is at entry %d, want the %d its worker is still on: a retry hands back the work it has", role, entry, servedEntry)
 	case !keeps && entry <= servedEntry:
-		t.Fatalf("the %s's row is at entry %d, want one above the %d its worker is on: the transition hands it work it was not on", role, entry, servedEntry)
+		t.Fatalf("the %s's run is at entry %d, want one above the %d its worker is on: the transition hands it work it was not on", role, entry, servedEntry)
 	}
 	var written string
 	if err := pool.QueryRow(context.Background(), `select coalesce((select payload->>'status' from outbox
@@ -251,8 +251,8 @@ func TestEveryReturnAppliesAtOnceAndOwesItsWorkerOneStart(t *testing.T) {
 	t.Parallel()
 	readyRoot := func(t *testing.T, pool *pgxpool.Pool, at phase.Phase, status string) {
 		t.Helper()
-		seedIssue(t, pool, record.Issue{Key: returnIssue, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-			Tree: returnIssue, Project: "LEGION", Title: "root", Phase: at, Generation: 1, Status: status, Rank: "U", HandedOver: true})
+		seedAt(t, pool, record.Issue{Key: returnIssue, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+			Tree: returnIssue, Project: "LEGION", Title: "root", Phase: at, Generation: 1, Status: status, Rank: "U", HandedOver: true}, at)
 		seedTreeLifecycle(t, pool, returnIssue)
 		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: returnIssue, Repo: "sjawhar/legion",
 			Number: 42, Branch: "legion/" + returnIssue, HeadSHA: "head"})
@@ -260,8 +260,8 @@ func TestEveryReturnAppliesAtOnceAndOwesItsWorkerOneStart(t *testing.T) {
 	}
 	for _, tc := range []struct {
 		name string
-		// seed records the issue as the return finds it, with the phases row of the role the
-		// return starts naming the entry its worker is still on.
+		// seed records the issue as the return finds it, with the role the return starts standing
+		// on the entry its worker is still on, on its run (seedEntry).
 		seed func(t *testing.T, pool *pgxpool.Pool)
 		// fact is the return, and second a transition that lands before the slot does.
 		fact, second intake.Fact
@@ -284,9 +284,11 @@ func TestEveryReturnAppliesAtOnceAndOwesItsWorkerOneStart(t *testing.T) {
 			name: "a backward move, and a second one before the slot comes",
 			seed: func(t *testing.T, pool *pgxpool.Pool) {
 				readyRoot(t, pool, phase.Merging, "retro")
-				seedPhase(t, pool, record.PhaseRow{Issue: returnIssue, Role: claim.RoleReviewer, Claim: "review-claim", Entry: servedEntry,
+				seedPhase(t, pool, record.PhaseRow{Issue: returnIssue, Role: claim.RoleReviewer, Claim: "review-claim",
 					HandoffRecord: "review-1", HandoffVersion: 1, Summary: "reviewed"})
-				seedPhase(t, pool, record.PhaseRow{Issue: returnIssue, Role: claim.RoleImplementer, Claim: "implement-claim", Entry: servedEntry})
+				seedEntry(t, pool, returnIssue, claim.RoleReviewer, record.RunEntry{Entry: servedEntry}, seededRaisedAt)
+				seedPhase(t, pool, record.PhaseRow{Issue: returnIssue, Role: claim.RoleImplementer, Claim: "implement-claim"})
+				seedEntry(t, pool, returnIssue, claim.RoleImplementer, record.RunEntry{Entry: servedEntry}, seededRaisedAt)
 			},
 			fact:   intake.BackwardMove{Issue: returnIssue, Requester: claim.RoleMerger, To: phase.Reviewing, Reason: "the packet names no migration"},
 			second: intake.BackwardMove{Issue: returnIssue, Requester: claim.RoleReviewer, To: phase.Implementing, Reason: "the migration is still to be written"},
@@ -297,8 +299,9 @@ func TestEveryReturnAppliesAtOnceAndOwesItsWorkerOneStart(t *testing.T) {
 			name: "a backward move",
 			seed: func(t *testing.T, pool *pgxpool.Pool) {
 				readyRoot(t, pool, phase.Merging, "retro")
-				seedPhase(t, pool, record.PhaseRow{Issue: returnIssue, Role: claim.RoleReviewer, Claim: "review-claim", Entry: servedEntry,
+				seedPhase(t, pool, record.PhaseRow{Issue: returnIssue, Role: claim.RoleReviewer, Claim: "review-claim",
 					HandoffRecord: "review-1", HandoffVersion: 1, Summary: "reviewed"})
+				seedEntry(t, pool, returnIssue, claim.RoleReviewer, record.RunEntry{Entry: servedEntry}, seededRaisedAt)
 			},
 			fact:   intake.BackwardMove{Issue: returnIssue, Requester: claim.RoleMerger, To: phase.Reviewing, Reason: "the packet names no migration"},
 			engine: func() *Engine { return testEngine(config.DesignGateRootIssues, nil) },
@@ -307,11 +310,12 @@ func TestEveryReturnAppliesAtOnceAndOwesItsWorkerOneStart(t *testing.T) {
 		{
 			name: "a held worker's retry",
 			seed: func(t *testing.T, pool *pgxpool.Pool) {
-				seedIssue(t, pool, record.Issue{Key: returnIssue, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+				seedAt(t, pool, record.Issue{Key: returnIssue, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 					Tree: returnIssue, Project: "LEGION", Title: "root", Phase: phase.Held, Hold: &record.Hold{From: phase.Testing},
-					Generation: 1, Status: "testing", Rank: "U", HandedOver: true})
+					Generation: 1, Status: "testing", Rank: "U", HandedOver: true}, phase.Held)
 				seedTreeLifecycle(t, pool, returnIssue)
-				seedPhase(t, pool, record.PhaseRow{Issue: returnIssue, Role: claim.RoleTester, Claim: "test-claim", Entry: servedEntry})
+				seedPhase(t, pool, record.PhaseRow{Issue: returnIssue, Role: claim.RoleTester, Claim: "test-claim"})
+				seedEntry(t, pool, returnIssue, claim.RoleTester, record.RunEntry{Entry: servedEntry}, seededRaisedAt)
 			},
 			fact:   intake.RetryOrEscalate{Issue: returnIssue, Decision: intake.RetryDecision},
 			engine: func() *Engine { return testEngine(config.DesignGateRootIssues, nil) },
@@ -326,10 +330,10 @@ func TestEveryReturnAppliesAtOnceAndOwesItsWorkerOneStart(t *testing.T) {
 
 			applyRefusingNothing(t, pool, engine, tc.fact)
 			if tc.second != nil {
-				first := entryRow(t, pool, tc.role).Entry
+				first := entryOf(t, pool, returnIssue, tc.role).Entry.Entry
 				applyRefusingNothing(t, pool, engine, tc.second)
-				if again := entryRow(t, pool, tc.role).Entry; again <= first {
-					t.Fatalf("the second transition left the %s's row at entry %d, want one of its own above it", tc.role, first)
+				if again := entryOf(t, pool, returnIssue, tc.role).Entry.Entry; again <= first {
+					t.Fatalf("the second transition left the %s's run at entry %d, want one of its own above it", tc.role, first)
 				}
 			}
 

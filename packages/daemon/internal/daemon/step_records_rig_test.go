@@ -17,7 +17,9 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"slices"
 	"strconv"
@@ -38,6 +40,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -320,7 +323,7 @@ func (r *stepRecordsRig) seed(rank string, seq int64, spec string) {
 	ctx := context.Background()
 	approved := 1
 	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := r.records.PutIssue(ctx, tx, record.Issue{
+		if err := recordtest.WriteIssue(ctx, tx, r.records, record.Issue{
 			Key: r.key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: r.key, Project: r.cfg.Project,
 			Title: "One issue walks to done", Phase: phase.Admitted, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
 			Rank: rank, LastDispatchSeq: seq, HandedOver: true,
@@ -575,13 +578,15 @@ func (r *stepRecordsRig) implement() {
 	r.work(claim.RoleImplementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Testing)
 }
 
-// testCompletion is the tester's completion of a round it passes.
-var testCompletion = api.HandoffCompleteRequest{Summary: "every criterion holds", Verdict: "pass"}
+// testCompletion is the tester's passing completion at the implementation head it read.
+func testCompletion(head string) api.HandoffCompleteRequest {
+	return api.HandoffCompleteRequest{Summary: "every criterion holds", Verdict: "pass", Commit: head}
+}
 
 // test is one round of the tester, which passes.
 func (r *stepRecordsRig) test() {
 	r.t.Helper()
-	r.work(claim.RoleTester, "test", testCompletion, phase.Reviewing)
+	r.work(claim.RoleTester, "test", testCompletion(stepRecordsHead), phase.Reviewing)
 }
 
 // retro is the implementer's retro rating the plan 4 (rate, stepRecordsRating).
@@ -802,16 +807,24 @@ func (r *stepRecordsRig) signOff(issue string) phase.Phase {
 }
 
 // merge waits for the merger's launch and publishes GitHub's merge of the pull request
-// (publishMergeOf), which ends the walk's last step. The merge closes nothing by itself: the issue
-// waits in verifying for the checks of its goal, and the read of the checks the merge queues runs
-// on its own. An issue whose close waits for nothing closes at that read, often before a poll here
-// sees verifying, so merge waits for the issue to leave merging into either, and a caller that
-// needs one of them waits for it.
+// (publishMergeOf), which ends the walk's last step: the walk's own pull request at
+// stepRecordsHead, or, where the walk serves liveRepo as a real repository (serveRepository), the
+// pull request that repository opened from the issue's branch, at the commit the branch stands at
+// there (mergedServed). The merge closes nothing by itself: the issue waits in verifying for the
+// checks of its goal, and the read of the checks the merge queues runs on its own. An issue whose
+// close waits for nothing closes at that read, often before a poll here sees verifying, so merge
+// waits for the issue to leave merging into either, and a caller that needs one of them waits for
+// it.
 func (r *stepRecordsRig) merge() {
 	r.t.Helper()
 	r.awaitLaunch(r.token(claim.RoleMerger))
-	r.github.merged(r.number)
-	r.publishMergeOf(r.number, r.key, stepRecordsHead, "main")
+	number, head := r.number, stepRecordsHead
+	if r.github.servedRepository() != nil {
+		number, head = r.github.mergedServed(claim.IssueBranch(r.key))
+	} else {
+		r.github.merged(r.number)
+	}
+	r.publishMergeOf(number, r.key, head, "main")
 	r.waitPhaseOf(r.key, phase.Verifying, phase.Done)
 }
 
@@ -1350,6 +1363,21 @@ type stepClaimant struct {
 	// cut is the last connection the test closed itself (closeConn). A write that fails on it
 	// fails no test.
 	cut atomic.Pointer[shim]
+	// walksSteps, while true, has an architect's pane hand the walk each task it is given that
+	// tells a step of a task of a plan (taskStepOf), as the retro of a task with no implementation
+	// step, the owner's (tasksRig), rather than work it in a turn of its own (workAlone).
+	walksSteps atomic.Bool
+	// turnsAtArrival, while true, has the pane begin the turn of each prompt it is given while it
+	// is in no turn as the prompt arrives (beginAtArrival), as Oh My Pi starts a turn on a prompt at
+	// once, for a walk that takes a prompt later than the daemon waits for its turn to start
+	// (supervise's Timeouts.RPC), past which the daemon takes the task back and sends it again under
+	// a new delivery, so a later start of the first one's turn is stale (tasksRig, whose walk holds
+	// one agent's prompt while it works another's step).
+	turnsAtArrival atomic.Bool
+	// begun is, by prompt id, each prompt whose turn the pane began as it arrived, with the count of
+	// facts that its agent took the prompt's delivery the daemon had applied before (awaitTurn).
+	// mu guards it.
+	begun map[string]int
 	// exited is whether the pane's process has exited (exit) with no launch's pane come up since
 	// (attach), which a restart reconnects nothing of (reboot).
 	exited atomic.Bool
@@ -1418,7 +1446,7 @@ func (c *stepClaimant) reconnect() {
 func (c *stepClaimant) attach(launch runtime.SpawnSpec) {
 	t := c.r.t
 	t.Helper()
-	if launch.ResumeSessionFile != c.sessionFile() {
+	if launch.ResumeSessionFile != sessionFile(c.session) {
 		c.session = "ses_" + string(c.role) + "_" + randomSuffix(t)[:6]
 	}
 	c.r.built.mu.Lock()
@@ -1511,7 +1539,18 @@ func (c *stepClaimant) serve(sh *shim, d *daemon) {
 			}
 			c.mu.Lock()
 			c.open = append(c.open, f.ID)
+			begin := c.turnsAtArrival.Load() && !c.inTurn && f.DeliveryID != ""
+			if begin {
+				if c.begun == nil {
+					c.begun = map[string]int{}
+				}
+				c.begun[f.ID], _ = c.r.confirmations.read(c.token, f.DeliveryID)
+				c.inTurn = true
+			}
 			c.mu.Unlock()
+			if begin {
+				go c.beginAtArrival(f)
+			}
 			select {
 			case c.prompts <- f:
 			case <-sh.stopping:
@@ -1524,10 +1563,12 @@ func (c *stepClaimant) serve(sh *shim, d *daemon) {
 // workAlone is the architect's pane taking prompt to work in a turn of its own that ends, as Oh My
 // Pi runs a task the daemon sends a session in no turn (turnAlone). It answers false and does
 // nothing for every other role, whose task the walk takes (take) and whose turn the walk ends
-// (finish), and for a prompt that arrives while a turn the walk began on the architect's session
-// is open (inTurn), which joins that turn as the pane would run it.
+// (finish), for a prompt that arrives while a turn the walk began on the architect's session
+// is open (inTurn), which joins that turn as the pane would run it, and, where the pane walks steps
+// (walksSteps), for a task that tells a step of a task of a plan (taskStepOf), which the walk takes
+// as it takes a role's.
 //
-// The walk takes no task of the architect's: its steps are turns the walk begins itself (ownTurn).
+// The walk takes no other task of the architect's: its steps are turns the walk begins itself (ownTurn).
 // The architect's send in flight holds adoption of the issue's shared working copy
 // (supervise's IssueInTurn), but its live turn does not. These automatic architect turns still
 // run and settle their reports, without the walk taking their tasks. The model answers nothing
@@ -1541,6 +1582,9 @@ func (c *stepClaimant) serve(sh *shim, d *daemon) {
 // agent_end, so the walk's turn never begins or ends inside one of these.
 func (c *stepClaimant) workAlone(sh *shim, d *daemon, reply func(shimwire.Frame), prompt shimwire.Prompt) bool {
 	if c.role != claim.RoleArchitect {
+		return false
+	}
+	if _, step := taskStepOf(prompt); step && c.walksSteps.Load() {
 		return false
 	}
 	c.mu.Lock()
@@ -1696,14 +1740,21 @@ func (c *stepClaimant) takeQuietly() shimwire.Prompt {
 }
 
 // startTurn starts the turn that works prompt's delivery. It returns once the daemon holds the
-// claim working and has applied the fact that the agent took that delivery. The claim shows
-// working before that fact applies, on a goroutine of its own (workflowRuntime.taskConfirmed).
-// The fact first reads the calls of its issue's agents. So a read a test holds after take is the
-// read of a later fact, never of this one.
+// claim working and has applied the fact that the agent took that delivery (awaitTurn).
 func (c *stepClaimant) startTurn(prompt shimwire.Prompt) {
 	c.r.t.Helper()
 	before, _ := c.r.confirmations.read(c.token, prompt.DeliveryID)
 	c.send(shimwire.AgentStart{DeliveryID: prompt.DeliveryID})
+	c.awaitTurn(prompt, before)
+}
+
+// awaitTurn returns once the daemon holds the claim working and has applied more facts that the
+// agent took prompt's delivery than before, the count read before the turn's start. The claim
+// shows working before that fact applies, on a goroutine of its own
+// (workflowRuntime.taskConfirmed). The fact first reads the calls of its issue's agents. So a read
+// a test holds after take is the read of a later fact, never of this one.
+func (c *stepClaimant) awaitTurn(prompt shimwire.Prompt, before int) {
+	c.r.t.Helper()
 	c.waitState(supervise.StateWorking)
 	var applied int
 	var err error
@@ -1716,6 +1767,24 @@ func (c *stepClaimant) startTurn(prompt shimwire.Prompt) {
 	if err != nil {
 		c.r.t.Fatalf("the fact that %s took delivery %s failed: %v", c.token, prompt.DeliveryID, err)
 	}
+}
+
+// beginAtArrival begins the turn of prompt, which arrived while the pane was in no turn
+// (turnsAtArrival, whose hold of inTurn serve took): the agent's model answers and the turn starts
+// on the prompt's delivery, as take does, on a goroutine of its own, since serve goes on reading
+// the daemon's frames meanwhile.
+func (c *stepClaimant) beginAtArrival(prompt shimwire.Prompt) {
+	c.answer()
+	c.send(shimwire.AgentStart{DeliveryID: prompt.DeliveryID})
+}
+
+// begunAt says whether the pane began prompt's turn as it arrived (beginAtArrival), with the count
+// of facts that its agent took the prompt's delivery the daemon had applied before (awaitTurn).
+func (c *stepClaimant) begunAt(prompt shimwire.Prompt) (int, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	before, begun := c.begun[prompt.ID]
+	return before, begun
 }
 
 // receive waits for the daemon's next task of this claim, the prompt the pane has acknowledged
@@ -1855,13 +1924,13 @@ func (c *stepClaimant) grant() string {
 	return granted.GrantID
 }
 
-// register registers the claimant's session with the launch of bootToken, as its plugin does, and
-// answers the secret the daemon gave it.
+// register registers the claimant's session with the launch of bootToken, as its plugin does, its
+// file sessionFile's, and answers the secret the daemon gave it.
 func (c *stepClaimant) register(bootToken string) string {
 	t := c.r.t
 	t.Helper()
 	status, body := c.r.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
-		BootToken: bootToken, SessionID: c.session, OmpSessionFile: c.sessionFile(),
+		BootToken: bootToken, SessionID: c.session, OmpSessionFile: sessionFile(c.session),
 		AgentID: c.session, PluginContract: api.DaemonAPIVersion(),
 	}, false)
 	if status != http.StatusOK {
@@ -1874,8 +1943,8 @@ func (c *stepClaimant) register(bootToken string) string {
 	return registered.Secret
 }
 
-// sessionFile is the session file of c's session, which its agent registers.
-func (c *stepClaimant) sessionFile() string { return "/sessions/" + c.session + ".jsonl" }
+// sessionFile is the file the agent registers for its Oh My Pi session.
+func sessionFile(session string) string { return "/sessions/" + session + ".jsonl" }
 
 // ready is the claimant's agent saying it is ready at generation, its launch's.
 func (c *stepClaimant) ready(generation uint64) {
@@ -2036,8 +2105,11 @@ func countingHello(bootToken string) shimwire.Hello2 {
 // out, the person of the reviews with write access, and a GraphQL root that knows no pull request.
 // Every other route is a 404, so nothing reaches github.com. Where the walk serves liveRepo as a
 // real bare repository (serveRepository), that repository's githubtest.GitRepo.Handler answers
-// first each call it serves (the repository's read, the read and create of a branch's ref, a merge
-// and a compare), so the daemon's branch rows write real refs; every other route answers as above.
+// first each call it serves (the repository's read, the read and create of a branch's ref, a merge,
+// a compare, and the open and read of a pull request), so the daemon's branch rows write real refs;
+// a read of a pull request that repository opened answers it as the walk's own pull requests are
+// answered, merged once the walk merges it (servedPullRead, mergedServed); every other route
+// answers as above.
 type stepRecordsGitHub struct {
 	// t is the walk's test, which a merge of a pull request the walk never opened fails (merged).
 	t   *testing.T
@@ -2048,6 +2120,9 @@ type stepRecordsGitHub struct {
 	// repository is liveRepo as a real bare repository, nil where the walk serves none
 	// (serveRepository). It is read under mu.
 	repository *githubtest.GitRepo
+	// servedMerges is the commit GitHub's merge left on main of each pull request repository opened
+	// that the walk merged (mergedServed), by number. It is read under mu.
+	servedMerges map[int]string
 }
 
 // stepRecordsPull is one pull request of the walk: its number, the branch it is open on, whether
@@ -2075,7 +2150,7 @@ func newStepRecordsGitHub(t *testing.T) *stepRecordsGitHub {
 	t.Helper()
 	g := &stepRecordsGitHub{t: t}
 	g.url = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
-		if repository := g.servedRepository(); repository != nil && repository.Handler(w, r) {
+		if repository := g.servedRepository(); repository != nil && (g.servedPullRead(w, r, repository) || repository.Handler(w, r)) {
 			return
 		}
 		rest, isRepository := strings.CutPrefix(r.URL.Path, "/repos/"+liveRepo)
@@ -2106,6 +2181,16 @@ func newStepRecordsGitHub(t *testing.T) *stepRecordsGitHub {
 			_, _ = io.WriteString(w, `{"full_name":"`+parts[0]+"/"+parts[1]+`","default_branch":"main"}`)
 		case r.Method == http.MethodGet && isRepository && rest == "/git/ref/heads/main":
 			_, _ = io.WriteString(w, `{"ref":"refs/heads/main","object":{"sha":"base-main"}}`)
+		case r.Method == http.MethodGet && isRepository && strings.HasPrefix(rest, "/git/ref/heads/"):
+			branch := strings.TrimPrefix(rest, "/git/ref/heads/")
+			g.mu.Lock()
+			opened := slices.ContainsFunc(g.pulls, func(pull stepRecordsPull) bool { return pull.branch == branch })
+			g.mu.Unlock()
+			if !opened {
+				http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"ref": "refs/heads/" + branch, "object": map[string]string{"sha": stepRecordsHead, "type": "commit"}})
 		case r.Method == http.MethodPost && isRepository && rest == "/git/refs":
 			w.WriteHeader(http.StatusCreated)
 			_, _ = io.WriteString(w, `{}`)
@@ -2115,6 +2200,10 @@ func newStepRecordsGitHub(t *testing.T) *stepRecordsGitHub {
 			_, _ = io.WriteString(w, answer)
 		case r.Method == http.MethodGet && isRepository && known && reviews:
 			_, _ = io.WriteString(w, `[]`)
+		case r.Method == http.MethodGet && isRepository && rest == "/compare/"+stepRecordsHead+"..."+stepCommitsTested:
+			// The step-commits fixture reports stepCommitsTested after stepRecordsHead; every
+			// other compare pair still falls through to 404.
+			_, _ = io.WriteString(w, `{"status":"ahead","ahead_by":1,"behind_by":0}`)
 		case r.Method == http.MethodGet && isRepository && rest == "/collaborators/"+stepRecordsPerson+"/permission":
 			_, _ = io.WriteString(w, `{"permission":"write","user":{"login":"`+stepRecordsPerson+`"}}`)
 		default:
@@ -2138,6 +2227,117 @@ func (g *stepRecordsGitHub) servedRepository() *githubtest.GitRepo {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.repository
+}
+
+// servedPullRead answers a read of the pull requests repository opened as stepRecordsPull.answer
+// answers the walk's own: each at the commits its branches stand at in repository, mergeable,
+// clean while open and unknown once closed, last updated at stepRecordsPullUpdated, with no
+// review, and, once the walk merged it (mergedServed), closed and merged at the commit that merge
+// left, which the list of state open leaves out. It answers whether r was such a read; a read of a
+// number repository never gave is repository's own 404, and the reviews of such a number are left
+// to newStepRecordsGitHub's routes.
+func (g *stepRecordsGitHub) servedPullRead(w http.ResponseWriter, r *http.Request, repository *githubtest.GitRepo) bool {
+	rest, ok := strings.CutPrefix(r.URL.Path, "/repos/"+liveRepo+"/pulls")
+	if !ok || r.Method != http.MethodGet || rest != "" && !strings.HasPrefix(rest, "/") {
+		return false
+	}
+	if number, reviews := strings.CutSuffix(strings.TrimPrefix(rest, "/"), "/reviews"); reviews {
+		n, err := strconv.Atoi(number)
+		if err != nil || !slices.ContainsFunc(repository.PullRequests(), func(pull githubtest.PullRequest) bool { return pull.Number == n }) {
+			return false
+		}
+		_, _ = io.WriteString(w, `[]`)
+		return true
+	}
+	if _, err := strconv.Atoi(strings.TrimPrefix(rest, "/")); rest != "" && err != nil {
+		return false
+	}
+	recorded := httptest.NewRecorder()
+	repository.Handler(recorded, r)
+	if recorded.Code != http.StatusOK {
+		w.WriteHeader(recorded.Code)
+		_, _ = w.Write(recorded.Body.Bytes())
+		return true
+	}
+	var answer any
+	if err := json.Unmarshal(recorded.Body.Bytes(), &answer); err != nil {
+		g.t.Errorf("decode the served repository's pull requests %s: %v", recorded.Body, err)
+		w.WriteHeader(http.StatusInternalServerError)
+		return true
+	}
+	pulls, listed := answer.([]any)
+	if !listed {
+		pulls = []any{answer}
+	}
+	g.mu.Lock()
+	merges := maps.Clone(g.servedMerges)
+	g.mu.Unlock()
+	mergeOf := func(each any) (string, bool) {
+		pull, _ := each.(map[string]any)
+		number, _ := pull["number"].(float64)
+		sha, merged := merges[int(number)]
+		return sha, merged
+	}
+	if listed && cmp.Or(r.URL.Query().Get("state"), "open") == "open" {
+		pulls = slices.DeleteFunc(pulls, func(each any) bool {
+			_, merged := mergeOf(each)
+			return merged
+		})
+		answer = pulls
+	}
+	for _, each := range pulls {
+		pull, ok := each.(map[string]any)
+		if !ok {
+			continue
+		}
+		if sha, merged := mergeOf(pull); merged {
+			pull["state"], pull["merge_commit_sha"] = "closed", sha
+			if _, read := pull["merged"]; read {
+				pull["merged"] = true
+			}
+		}
+		pull["mergeable"], pull["mergeable_state"] = true, "unknown"
+		if pull["state"] == "open" {
+			pull["mergeable_state"] = "clean"
+		}
+		if _, ok := pull["updated_at"]; !ok {
+			pull["updated_at"] = stepRecordsPullUpdated.Format(time.RFC3339)
+		}
+	}
+	body, err := json.Marshal(answer)
+	if err != nil {
+		g.t.Errorf("encode the served repository's pull requests: %v", err)
+		w.WriteHeader(http.StatusInternalServerError)
+		return true
+	}
+	_, _ = w.Write(body)
+	return true
+}
+
+// mergedServed is GitHub's merge onto main of the open pull request the served repository opened
+// from branch, at the commit branch stands at there, its merge leaving merge-<head> on main as a
+// merge of the walk's own pull requests does (stepRecordsPull.answer): every read from now on
+// answers it closed and merged, and the list of open pull requests leaves it out
+// (servedPullRead). It answers the pull request's number and head. A branch from which the
+// repository holds no such pull request fails the walk's test.
+func (g *stepRecordsGitHub) mergedServed(branch string) (int, string) {
+	g.t.Helper()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	pulls := g.repository.PullRequests()
+	at := slices.IndexFunc(pulls, func(pull githubtest.PullRequest) bool {
+		_, merged := g.servedMerges[pull.Number]
+		return pull.Head == branch && pull.State == "open" && !merged
+	})
+	if at < 0 {
+		g.t.Fatalf("GitHub merged the pull request of %s, but the served repository holds no open pull request from it", branch)
+	}
+	head := g.repository.Head(g.t, branch)
+	if g.servedMerges == nil {
+		g.servedMerges = map[int]string{}
+	}
+	g.servedMerges[pulls[at].Number] = "merge-" + head
+	return pulls[at].Number, head
 }
 
 // open is the pull request number of branch, open at stepRecordsHead.

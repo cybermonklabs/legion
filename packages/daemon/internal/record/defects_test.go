@@ -1,4 +1,4 @@
-package record
+package record_test
 
 import (
 	"context"
@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	. "github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // A defect of the change is recorded, read back while it is open, withdrawn by the owner with a
@@ -32,8 +33,8 @@ func TestADefectRoundTrips(t *testing.T) {
 		Result: "result-7", ReportedAt: at.Add(time.Minute)}
 	var reportedID, failedID int64
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issue))
-		must(t, records.PutIssue(ctx, tx, other))
+		seedAt(t, tx, issue, issue.Phase)
+		seedAt(t, tx, other, other.Phase)
 		var err error
 		reportedID, err = records.PutDefect(ctx, tx, reported)
 		must(t, err)
@@ -132,7 +133,7 @@ func TestClearWaitWithdrawalsRemovesOnlyTheShownWithdrawals(t *testing.T) {
 		},
 	}
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issue))
+		seedAt(t, tx, issue, issue.Phase)
 		encoded, err := json.Marshal(stored)
 		must(t, err)
 		_, err = tx.Exec(ctx, "update issues set close_wait = $2 where key = $1", issue.Key, encoded)
@@ -186,8 +187,8 @@ func TestAPersonsDoneEndsEachOpenDefectAsClosedByThatPerson(t *testing.T) {
 		Head: head, ReportedAt: at}
 	ids := map[string]int64{}
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issue))
-		must(t, records.PutIssue(ctx, tx, other))
+		seedAt(t, tx, issue, issue.Phase)
+		seedAt(t, tx, other, other.Phase)
 		for name, defect := range map[string]Defect{"reported": reported, "failed": failed, "withdrawn": withdrawn, "merged": merged, "others": others} {
 			id, err := records.PutDefect(ctx, tx, defect)
 			must(t, err)
@@ -259,7 +260,7 @@ func TestTheNewestCheckReadStands(t *testing.T) {
 	answer := json.RawMessage(`{"checks": [{"id": "c-done", "answer": "yes"}]}`)
 	newest := CheckRead{Issue: issue.Key, Generation: 3, ReadAt: at.Add(time.Minute), Answer: answer, RecordedAt: at.Add(2 * time.Minute)}
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issue))
+		seedAt(t, tx, issue, issue.Phase)
 		if read, err := records.NewestCheckRead(ctx, tx, issue.Key); err != nil || read != nil {
 			t.Fatalf("the newest read before any = %+v, %v, want none", read, err)
 		}

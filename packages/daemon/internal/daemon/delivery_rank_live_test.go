@@ -323,7 +323,7 @@ func (r *rankProject) seedTree(issue scratchIssue, at phase.Phase) {
 	records := record.NewStore()
 	ctx := t.Context()
 	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutIssue(ctx, tx, record.Issue{Key: issue.Key, Tree: issue.Key, Project: r.cfg.Project, Title: issue.Key, Repo: liveRepo, GitHubRepo: liveRepo, DefaultBranch: "main", Phase: at, Generation: 1, Status: status, DispatchStatus: status, Rank: dispatchRow.Rank, Priority: priority, LastDispatchSeq: shown.LastSeq, HandedOver: true}); err != nil {
+		if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: issue.Key, Tree: issue.Key, Project: r.cfg.Project, Title: issue.Key, Repo: liveRepo, GitHubRepo: liveRepo, DefaultBranch: "main", Phase: at, Generation: 1, Status: status, DispatchStatus: status, Rank: dispatchRow.Rank, Priority: priority, LastDispatchSeq: shown.LastSeq, HandedOver: true}, at); err != nil {
 			return err
 		}
 		if at == phase.Admitted {

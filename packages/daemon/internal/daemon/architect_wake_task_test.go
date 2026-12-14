@@ -68,7 +68,8 @@ func (r *mainPathRig) wakeByRoleMessage(report string) string {
 func (r *mainPathRig) queueReleaseResume() entryStartRow {
 	r.t.Helper()
 	root := r.issue()
-	row, err := r.runner.releaseResume(r.key, r.key)(r.token, claim.RoleArchitect,
+	token := mustClaimToken(r.t, r.key, claim.RoleArchitect)
+	row, err := r.runner.releaseResume(r.key, r.key)(token, claim.RoleArchitect,
 		store.IssueRun{Tree: root.Tree, Generation: root.Generation, TreeGeneration: root.TreeGeneration}, store.DroppedWake{})
 	if err != nil {
 		r.t.Fatalf("build the release's resume: %v", err)
@@ -83,6 +84,7 @@ func (r *mainPathRig) queueReleaseResume() entryStartRow {
 			if got := start.request; got.Task != "" || got.Entry != 0 || got.Phase != "" {
 				r.t.Fatalf("the release's resume = %+v, want a start of no task, no entry and no phase", got)
 			}
+			assertClaimTarget(r.t, r.key, start.request, "", token)
 			return start
 		}
 	}

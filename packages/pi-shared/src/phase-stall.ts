@@ -222,6 +222,11 @@ export function reminderText(lastAssistantText: string, work: string): string {
   return TOOL_CALL_SHAPED.test(lastAssistantText) ? TEXT_TOOL_CALL + reminder : reminder;
 }
 
+/** A text-shaped call still needs correction during a declared wait, without a completion ask. */
+export function quietReminderText(lastAssistantText: string): string | undefined {
+  return TOOL_CALL_SHAPED.test(lastAssistantText) ? TEXT_TOOL_CALL.trimEnd() : undefined;
+}
+
 /**
  * The next state, and whether the settle has earned a reminder. The count moves only on
  * `reminded`, which the host applies once it has actually put the reminder in front of the worker,
@@ -427,6 +432,11 @@ function lastPhaseStallData(branch: readonly unknown[]): object | undefined {
  * keeps: a file and a transcript written on every settle hold no more than the notice can use. */
 export const LAST_MESSAGE_LIMIT = 500;
 
+export interface WaitNewsReport {
+  readonly waitId: string;
+  readonly deliveryKey?: string;
+}
+
 /** What one recorded entry carries. The machine never reads `reported`, `reportKey` and
  * `lastMessage`, and each host persists them its own way — the Oh My Pi transcript entry, the
  * Claude Code state file — but they ride the same record, so a relaunch mid-run neither repeats an
@@ -440,6 +450,8 @@ export interface PhaseStallEntry {
   /** The head (`LAST_MESSAGE_LIMIT`) of what the worker said as its last turn settled; absent
    * while it has said nothing, and in a record an earlier build wrote. */
   readonly lastMessage?: string;
+  readonly waitId?: string;
+  readonly unsentNews?: readonly WaitNewsReport[];
 }
 
 /** Whether the architect has already been told about the run of reminders one record belongs to,
@@ -467,12 +479,39 @@ export function phaseStallEntryFrom(data: object | undefined): PhaseStallEntry |
     "lastMessage" in data && typeof data.lastMessage === "string"
       ? data.lastMessage.slice(0, LAST_MESSAGE_LIMIT)
       : "";
+  const waitId =
+    "waitId" in data && typeof data.waitId === "string" && data.waitId !== ""
+      ? data.waitId
+      : undefined;
+  const unsentNews: WaitNewsReport[] = [];
+  if ("unsentNews" in data && Array.isArray(data.unsentNews)) {
+    for (const report of data.unsentNews) {
+      if (
+        typeof report !== "object" ||
+        report === null ||
+        !("waitId" in report) ||
+        typeof report.waitId !== "string" ||
+        report.waitId === ""
+      )
+        continue;
+      const deliveryKey =
+        "deliveryKey" in report && typeof report.deliveryKey === "string"
+          ? report.deliveryKey
+          : undefined;
+      unsentNews.push({
+        waitId: report.waitId,
+        ...(deliveryKey === undefined ? {} : { deliveryKey }),
+      });
+    }
+  }
   return {
     state: stall.state,
     count: stall.count,
     reported: report.reported,
     ...(report.reportKey === undefined ? {} : { reportKey: report.reportKey }),
     ...(lastMessage === "" ? {} : { lastMessage }),
+    ...(waitId === undefined ? {} : { waitId }),
+    ...(unsentNews.length === 0 ? {} : { unsentNews }),
   };
 }
 

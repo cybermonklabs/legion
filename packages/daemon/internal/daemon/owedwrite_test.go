@@ -132,6 +132,14 @@ func (s *switchStore) PutClaimStep(ctx context.Context, token claim.Token, step 
 	return s.now().PutClaimStep(ctx, token, step)
 }
 
+func (s *switchStore) HoldPodReplacement(ctx context.Context, token claim.Token, round string, opened time.Time, hold supervise.PodReplacementHold) (bool, error) {
+	return s.now().HoldPodReplacement(ctx, token, round, opened, hold)
+}
+
+func (s *switchStore) ReleasePodReplacement(ctx context.Context, token claim.Token, hold supervise.PodReplacementHold) error {
+	return s.now().ReleasePodReplacement(ctx, token, hold)
+}
+
 func (s *switchStore) HoldSessions(ctx context.Context, project string, token claim.Token, holds []supervise.Hold) ([]claim.Token, error) {
 	return s.now().HoldSessions(ctx, project, token, holds)
 }

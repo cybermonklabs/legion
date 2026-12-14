@@ -132,6 +132,7 @@ func samples(t *testing.T) map[string][]Event {
 		"PromptRefused":        {PromptRefused{}},
 		"PodUpdateOpen":        {PodUpdateOpen{}},
 		"PodUpdateEnded":       {PodUpdateEnded{}},
+		"RoundHoldReleased":    {RoundHoldReleased{}},
 		"StalePlugin":          {StalePlugin{}},
 		"RecordedDeath":        {RecordedDeath{}},
 		"StallBackstop":        {StallBackstop{}},
@@ -394,6 +395,8 @@ func fenced(ev Event, c Claim) Event {
 		return PodUpdateOpen{Claim: c.Token, Round: PodRound("a-pod-uid"), Reasons: "image"}
 	case PodUpdateEnded:
 		return PodUpdateEnded{Claim: c.Token}
+	case RoundHoldReleased:
+		return RoundHoldReleased{Claim: c.Token, Hold: PodReplacementHold{Incarnation: "an-incarnation", Operation: "an-operation", PodUID: "pod-uid"}}
 	case RequestSpawn:
 		return RequestSpawn{Claim: c.Token}
 	case RequestSpawnRetire:

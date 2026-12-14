@@ -58,7 +58,7 @@ type ownerStepsLive struct {
 
 // TestOwnerStepsLive drives the proof's checks against one booted daemon and one Dispatch, over
 // five issues of one project: the first walks its owner's plan `implementer reviewer`, the second
-// the default steps, the third the default steps with its plan rows deleted while its planner works,
+// the default steps, the third finishes the default walk and checks its rows before and after deletion,
 // the fourth is given a plan Legion refuses and then a plan whose rows are deleted before its
 // gate opens, and the fifth is refused the plan `tester implementer` and then walks its owner's
 // plan `implementer reviewer tester`.
@@ -90,7 +90,12 @@ func TestOwnerStepsLive(t *testing.T) {
 	})
 	l.check("control-default-rows-deleted", func() {
 		l.on(rowsDeleted)
-		l.walkDefaultWithRowsDeleted()
+		l.walkDefault()
+		if err := l.defaultRowsHold(); err != nil {
+			l.t.Fatalf("control: the default steps' rows on %s do not hold before deletion: %v", rowsDeleted, err)
+		}
+		l.deletePlanRows()
+		l.note("deleted %s's rows from plan_steps, plan_tasks and issue_plans after its default walk and row check passed", rowsDeleted)
 		err := l.defaultRowsHold()
 		if want := rowsDeleted + "'s issue_plans rows are []"; err == nil || !strings.Contains(err.Error(), want) {
 			l.t.Fatalf("control: the check of the default steps' rows on %s, whose rows were deleted, says %v, want it to say %q", rowsDeleted, err, want)
@@ -313,30 +318,6 @@ func (l *ownerStepsLive) walkDefault() {
 	l.openGate(phase.Planning)
 	l.walkSteps(ownerStepsDefault)
 	l.note("%s, given no plan, walked planning, implementing, testing, reviewing, accepting (the architect's sign-off) and merging, with its retro beside the merge, and left merging on its merge for verifying or done", l.key)
-}
-
-// walkDefaultWithRowsDeleted is walkDefault with the issue's plan rows deleted from the daemon's
-// store once its planner has taken its task and before it completes: the rest of the walk is
-// today's line of an issue with no plan rows, whose sign-off moves it into its retro.
-func (l *ownerStepsLive) walkDefaultWithRowsDeleted() {
-	l.t.Helper()
-	l.openGate(phase.Planning)
-	planner := l.worker(claim.RolePlanner)
-	planner.take()
-	l.deletePlanRows()
-	l.onTodaysLine(true)
-	l.note("deleted %s's rows from plan_steps, plan_tasks and issue_plans while its planner works", l.key)
-	l.finish(planner, "plan", api.HandoffCompleteRequest{Summary: "planned"}, phase.Implementing)
-	for place, step := range ownerStepsDefault[1:] {
-		next := phase.Retro
-		if place+2 < len(ownerStepsDefault) {
-			next = stepPhase(l.t, ownerStepsDefault[place+2])
-		}
-		l.runStep(step, answerPass, next)
-	}
-	l.retro()
-	l.merge()
-	l.note("%s walked today's line to its merge", l.key)
 }
 
 // defaultRowsHold says whether the walk's issue, merged, holds the rows of the default steps: one

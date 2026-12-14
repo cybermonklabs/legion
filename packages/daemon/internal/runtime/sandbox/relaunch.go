@@ -2062,9 +2062,10 @@ func (r *Runtime) gitHubBundles(ctx context.Context, l *launch) (map[claim.Role]
 }
 
 // builtSlotBundle reads each slot's App on the issue, including a plan role's type-selected App.
-// A plan agent with no running holder uses its first step. An undefined holder falls back to that
-// first step, then the slot's own role, except that the launching claim's own slot must refuse
-// its undefined role. Other plan reads and mint errors refuse the build without a fallback.
+// Without a running holder, a plan slot uses its own role from Store.PlanAgents: its stored
+// claim's role, or before that claim exists its first current step's role. An undefined holder
+// falls back to that own role, then the slot's name, except that the launching claim's own slot
+// must refuse its undefined role. Other plan-read and mint errors refuse the build.
 func (r *Runtime) builtSlotBundle(ctx context.Context, memo *appauth.Bundles, l *launch, holders map[slotKey]slotHolder, launching claim.Agent, role claim.Role) (ghconfig.Bundle, error) {
 	slot := slotOf(role)
 	first, planned := l.agentRoles[slot]

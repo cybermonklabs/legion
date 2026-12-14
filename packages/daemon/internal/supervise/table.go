@@ -537,6 +537,13 @@ type PodUpdateEnded struct {
 	Round string
 }
 
+// RoundHoldReleased follows an acknowledged durable release. A delayed event cannot release
+// another operation's preparation, including one on the same incarnation.
+type RoundHoldReleased struct {
+	Claim claim.Token
+	Hold  PodReplacementHold
+}
+
 // PodUpdateSignalled is the worker's answer to the round's ask (api's claims/ready-for-update):
 // it has pushed everything it wants kept, and the process holding this claim may now be replaced.
 // Round is the round the worker answers for, which the ask it read named (UpdateTask): an answer
@@ -662,10 +669,8 @@ type RequestSuspend struct {
 	NeverHold bool
 	Pause     int64
 	Asked     bool
-	// StepSuspend marks the suspension as the daemon's taking over a claim so its session can be
-	// left behind for the agent of the step, or of the retro after a close, that the start the
-	// suspension serves is for (the daemon's prepareClaimForStep). The claim records it, the rule
-	// Claim.StepSuspended owns.
+	// StepSuspend leaves the previous session behind for the agent of the step or retro that
+	// this start serves. Claim.StepSuspended records that ownership.
 	StepSuspend bool
 }
 
@@ -922,8 +927,15 @@ type RequestDeliver struct {
 	// task of no entry — an operator's own, and every start of no entry
 	// (record.SuperviseRequest.Entry, which lists them) — names none, and leaves the entry the
 	// claim is serving alone. It is also what decides a repeat: a request whose entry the claim
-	// has already been queued a task of (Claim.GivenEntry) queues nothing (queue).
+	// has already been queued a task of (Claim.GivenEntryOf, of Role below) queues nothing
+	// (queue).
 	Entry int64
+	// Role is the role of the step the task is of (record.SuperviseRequest.Role), whose entries
+	// Entry is numbered among. The claim weighs Entry against what it was given of that role
+	// alone (Claim.GivenEntryOf), since a claim whose agent works steps of two roles holds the
+	// entries of each apart (Claim.RoleEntries). "" names none, and is read as the claim's own
+	// role, as an operator's own task and the daemon's own are.
+	Role claim.Role
 	// PhaseAssignment identifies a workflow phase task independently of Entry, which is zero
 	// for a level-entry resume. PhaseAssignmentEntry is the entry that task belongs to.
 	PhaseAssignment      bool
@@ -958,6 +970,8 @@ type RequestDeliver struct {
 	// onto the delivery (Delivery.PlanTask). A start of a run with no plan rows, a retro after a
 	// close, an operator's own task and every other task name none.
 	PlanTask string
+	// WaitID identifies a wait-time task and survives queueing and relaunch.
+	WaitID string
 	// Row is the outbox row the task comes from (a workflow start), 0 for a task of no row (an
 	// operator's own, the controller's start message). It decides a repeat of a request that
 	// carries no entry: such a row the claim already queued a task from (Claim.DeliveredRows)
@@ -1080,6 +1094,7 @@ func (ReviewHeadMoved) isEvent()      {}
 func (TurnPastBound) isEvent()        {}
 func (PodUpdateOpen) isEvent()        {}
 func (PodUpdateEnded) isEvent()       {}
+func (RoundHoldReleased) isEvent()    {}
 func (PodUpdateSignalled) isEvent()   {}
 func (RequestSpawn) isEvent()         {}
 func (RequestRegister) isEvent()      {}
@@ -1175,6 +1190,7 @@ const (
 
 	onPodUpdateOpen      eventKind = "pod_update_open"
 	onPodUpdateEnded     eventKind = "pod_update_ended"
+	onRoundHoldReleased  eventKind = "round_hold_released"
 	onPodUpdateSignalled eventKind = "pod_update_signalled"
 
 	onResumePause eventKind = "resume_pause"
@@ -1228,6 +1244,8 @@ func kindOf(ev Event) eventKind {
 		return onPodUpdateOpen
 	case PodUpdateEnded:
 		return onPodUpdateEnded
+	case RoundHoldReleased:
+		return onRoundHoldReleased
 	case PodUpdateSignalled:
 		return onPodUpdateSignalled
 	case RequestSpawn:
@@ -1679,6 +1697,10 @@ func fillTable(t *builder) {
 	t.row(onPodUpdateEnded, "the update round is over: clear it, and relaunch the process or release the task it held", endPodUpdate,
 		[]ClaimState{StateLaunching, StateFailed, StateSuspended, StateWorking}, append(slices.Clone(inRound), StateFailed)...)
 	t.ignore(onPodUpdateEnded, "the claim is retired; its update round ended with it", StateRetired)
+	// Release may arrive after the claim leaves the prepared process, so every state accepts it;
+	// its operation/incarnation/pod fence decides whether anything is still held.
+	t.row(onRoundHoldReleased, "the update round's replacement took nothing: release its hold, retire a task whose turn ended under it, and send the task that waits", roundHoldReleased,
+		[]ClaimState{StateLaunching, StateFailed, StateSuspended, StateWorking}, slices.Concat(live, processless)...)
 
 	// The worker's answer to the round's ask: its work is pushed and its process may be
 	// replaced. Answering is every state a claim whose agent is registered can give an answer
@@ -2116,12 +2138,17 @@ func (m *Machine) recordSessionAgent(ctx context.Context, p *Delivery) (recorded
 }
 
 // takeAck is what every acknowledgement of a prompt of the pending task does, whatever the claim's
-// state: it ends the send's own marks (helloDuringSend, heldSend), and records the prompt
-// outstanding with the news it carried (awaitResult). It answers the pending delivery.
+// state: it ends the send's own marks (helloDuringSend, heldSend), records the prompt outstanding
+// with the news it carried (awaitResult), and, for a phase task, records the agent working in
+// that task's working copy (agentCopy), since the agent took the prompt that puts it there. It
+// answers the pending delivery.
 func (m *Machine) takeAck(_ Event) *Delivery {
 	m.helloDuringSend, m.heldSend = false, ""
 	p := m.claim.Pending
 	m.awaitResult(p.ID, p.News)
+	if at, phase := p.phaseCopy(m.claim.Issue); phase {
+		m.agentCopy = at
+	}
 	return p
 }
 

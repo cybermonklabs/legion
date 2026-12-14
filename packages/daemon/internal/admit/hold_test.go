@@ -39,7 +39,7 @@ func TestReconcileLeavesAnIssueTheStreamHoldsNewerEventsFor(t *testing.T) {
 			t.Fatalf("read the seeded issue: (%+v, %v)", stored, err)
 		}
 		stored.LastDispatchSeq = 10
-		if err := record.NewStore().PutIssue(context.Background(), tx, *stored); err != nil {
+		if err := seedPut(context.Background(), tx, record.NewStore(), *stored); err != nil {
 			t.Fatalf("seed the issue's applied sequence: %v", err)
 		}
 	})

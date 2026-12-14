@@ -1,7 +1,9 @@
 // Package ghbranch creates a branch on GitHub through its REST API, the way the daemon makes an
 // issue's branch exist before any role of the issue pushes to it, moves that branch to the head of
 // its base for the issue's next change (Reset), merges one branch into another on GitHub, the way a
-// task's branch takes the work of the tasks it needs, and reads the repository's default branch,
+// task's branch takes the work of the tasks it needs, opens the pull request of a task whose plan
+// gives it no implementation step, comments on and closes the pull request of a task the plan
+// removed or of each other task at the merge (pull.go), and reads the repository's default branch,
 // the base every issue's branch starts at.
 package ghbranch
 
@@ -11,8 +13,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
-	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
@@ -55,7 +55,7 @@ func Create(ctx context.Context, github githubrest.Client, repo ghrepo.Repositor
 			SHA string `json:"sha"`
 		} `json:"object"`
 	}
-	if err := github.Get(ctx, "/git/ref/heads/"+RefPath(base), &read); err != nil {
+	if err := github.Get(ctx, "/git/ref/heads/"+githubrest.RefPath(base), &read); err != nil {
 		return fmt.Errorf("read refs/heads/%s of %s: %w", base, repo, err)
 	}
 	head := read.Object.SHA
@@ -63,7 +63,26 @@ func Create(ctx context.Context, github githubrest.Client, repo ghrepo.Repositor
 		return fmt.Errorf("read refs/heads/%s of %s: %w", base, repo, errNoCommit)
 	}
 
-	err = github.Post(ctx, "/git/refs", map[string]string{"ref": ref, "sha": head}, nil)
+	return createAt(ctx, github, repo, ref, head)
+}
+
+// CreateAt creates a branch at an immutable commit. An existing branch keeps all of its work.
+func CreateAt(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, branch, head string, rules *leakguard.RuleSet) (err error) {
+	defer func() { err = withRefusal(err) }()
+	ref := "refs/heads/" + branch
+	if rules != nil {
+		if err := rules.Check(ctx, "the write", leakguard.RefRecord(ref)); err != nil {
+			return fmt.Errorf("create a branch of %s: %w", repo, err)
+		}
+	}
+	if head == "" {
+		return fmt.Errorf("create %s on %s: %w", ref, repo, errNoCommit)
+	}
+	return createAt(ctx, github, repo, ref, head)
+}
+
+func createAt(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, ref, head string) error {
+	err := github.Post(ctx, "/git/refs", map[string]string{"ref": ref, "sha": head}, nil)
 	if err == nil {
 		return nil
 	}
@@ -74,14 +93,16 @@ func Create(ctx context.Context, github githubrest.Client, repo ghrepo.Repositor
 	return fmt.Errorf("create %s on %s at %s: %w", ref, repo, head, err)
 }
 
-// RefPath is branch as a path under any route of GitHub's REST API that takes a branch name with
-// its slashes kept - /git/ref/heads/, /rules/branches/, /branches/: every character a URL path
-// would read as its own syntax (`#`, `?`, `%`, and the rest url.PathEscape escapes) escaped, and
-// each `/` kept, since GitHub reads a branch name's slashes as part of the name on each of those
-// routes, so GitHub reads the one branch named. A `%2F` written in the name stays itself: its `%`
-// is escaped with the rest, so no slash comes of it.
-func RefPath(branch string) string {
-	return strings.ReplaceAll(url.PathEscape(branch), "%2F", "/")
+// Head reads a branch after its joins. A missing ref is an error, not an empty proof.
+func Head(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, branch string) (string, error) {
+	head, found, err := refCommit(ctx, github, repo, branch)
+	if err != nil {
+		return "", err
+	}
+	if !found {
+		return "", fmt.Errorf("read refs/heads/%s of %s: %w", branch, repo, errNoCommit)
+	}
+	return head, nil
 }
 
 // DefaultBranch is repo's default branch as GitHub names it (Read's DefaultBranch).

@@ -44,6 +44,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -183,7 +184,7 @@ func (r *admissionIssuesLive) seedTrees() {
 	}
 	approved := 1
 	r.write("the two trees", func(tx pgx.Tx) error {
-		if err := r.records.PutIssue(ctx, tx, record.Issue{
+		if err := recordtest.WriteIssue(ctx, tx, r.records, record.Issue{
 			Key: r.root, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: r.root, Project: r.cfg.Project,
 			Title: "the parent whose children go first", Phase: phase.Admitted, Generation: 1, Status: "in_progress",
 			DispatchStatus: "in_progress", Rank: "A1", LastDispatchSeq: 1, HandedOver: true,
@@ -197,11 +198,11 @@ func (r *admissionIssuesLive) seedTrees() {
 		}); err != nil {
 			return err
 		}
-		if err := r.records.PutIssue(ctx, tx, record.Issue{
+		if _, err := seedIssueAt(ctx, tx, r.records, record.Issue{
 			Key: r.accepting, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: r.accepting, Project: r.cfg.Project,
 			Title: "the second tree, accepting", Phase: phase.Accepting, Generation: 1, Status: "needs_review",
 			DispatchStatus: "needs_review", Rank: "A2", LastDispatchSeq: 1, HandedOver: true,
-		}); err != nil {
+		}, phase.Accepting); err != nil {
 			return err
 		}
 		if err := r.records.PutPullRequest(ctx, tx, record.PullRequest{

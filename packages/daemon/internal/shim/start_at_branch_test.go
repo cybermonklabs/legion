@@ -69,16 +69,22 @@ func TestStartAtBranchRefusesABranchThatIsNotTheIssuesOwn(t *testing.T) {
 		shimwire.StartAtBranch{ID: "start-task", Bookmark: task, Base: "main", MergedHead: mergedHead, TimeoutMs: 120_000},
 		shimwire.StartAtBranch{ID: "start-other", Bookmark: other, Base: "main", MergedHead: mergedHead, TimeoutMs: 120_000})
 	for i, branch := range []string{task, other} {
-		if got[i].OK || !strings.Contains(got[i].Error, branch) || !strings.Contains(got[i].Error, "this shim starts only its issue's own branch") {
-			t.Fatalf("the start at %s answered %#v, want a refusal naming it and saying the shim takes only its issue's own branch", branch, got[i])
+		t.Run(branch, func(t *testing.T) {
+			if got[i].OK || !strings.Contains(got[i].Error, branch) || !strings.Contains(got[i].Error, "this shim starts only its issue's own branch") {
+				t.Fatalf("the start at %s answered %#v, want a refusal naming it and saying the shim takes only its issue's own branch", branch, got[i])
+			}
+		})
+	}
+	t.Run("operation", func(t *testing.T) {
+		if after := operation(); after != before {
+			t.Fatalf("the refused starts ran a jj command in the issue's working copy: its operation moved from %s to %s, want the refusal before any command runs", before, after)
 		}
-	}
-	if after := operation(); after != before {
-		t.Fatalf("the refused starts ran a jj command in the issue's working copy: its operation moved from %s to %s, want the refusal before any command runs", before, after)
-	}
-	if now := f.jjRead("parents(@)"); now != parents {
-		t.Fatalf("the working copy's parents are %s after the refused starts, want %s as before", now, parents)
-	}
+	})
+	t.Run("parents", func(t *testing.T) {
+		if now := f.jjRead("parents(@)"); now != parents {
+			t.Fatalf("the working copy's parents are %s after the refused starts, want %s as before", now, parents)
+		}
+	})
 }
 
 // startAt is the real shim's answer to each request, asked in order over the daemon's end of the

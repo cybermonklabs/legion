@@ -212,7 +212,9 @@ func TestTheGroupDefaultPassesOverEveryCopyOfItsOwnersPlanOnce(t *testing.T) {
 	drawnInto(t, pool, root.Key, "planning", "b", "default")
 
 	firstStep(t, pool, engine, root.Key)
-	execSQL(t, pool, `update issues set generation = generation + 1, phase = 'admitted' where key = $1`, root.Key)
+	next := issueRecord(t, pool, root.Key)
+	next.Generation, next.Phase = next.Generation+1, phase.Admitted
+	seedAt(t, pool, *next, phase.Admitted)
 	firstStep(t, pool, engine, root.Key)
 
 	want := []record.Notice{{Kind: "plan-not-taken", Role: claim.RoleArchitect, Reason: "The first step of " + root.Key +

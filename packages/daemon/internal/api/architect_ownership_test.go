@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
@@ -39,8 +40,8 @@ func TestASubArchitectReleasesAndRerunsOnlyIssuesUnderItsOwn(t *testing.T) {
 	seedTree(t, h, foreign)
 	// The record holds a child only once it is todo, so the triage grandchildren are Dispatch's
 	// alone, and the running and done ones are recorded under their parents.
-	records := record.NewStore()
 	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		records := record.NewStore()
 		for _, grandchild := range []struct {
 			key, parent, status string
 			at                  phase.Phase
@@ -49,16 +50,16 @@ func TestASubArchitectReleasesAndRerunsOnlyIssuesUnderItsOwn(t *testing.T) {
 			{siblingRunning, sibling, "in_progress", phase.Implementing}, {siblingDone, sibling, "done", phase.Done},
 		} {
 			parent := grandchild.parent
-			if err := records.PutIssue(context.Background(), tx, record.Issue{
+			if _, err := recordtest.SeedAt(ctx, tx, records, record.Issue{
 				Key: grandchild.key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject, Title: grandchild.key, Parent: &parent,
-				Phase: grandchild.at, Status: grandchild.status, DispatchStatus: grandchild.status,
-			}); err != nil {
+				Status: grandchild.status, DispatchStatus: grandchild.status,
+			}, grandchild.at); err != nil {
 				return err
 			}
 		}
 		return nil
 	}); err != nil {
-		t.Fatalf("record the grandchildren: %v", err)
+		t.Fatalf("seed the grandchildren of %s: %v", root, err)
 	}
 	// Each issue stands at its own Dispatch sequence, which the routes write it at.
 	view := func(key, status, parent string, seq int64) dispatch.Issue {

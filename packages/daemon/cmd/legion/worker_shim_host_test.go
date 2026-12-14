@@ -977,6 +977,37 @@ func TestTheRealSwitchRoundTripsEachOpWithTheHost(t *testing.T) {
 				t.Errorf("the removal took the store lock %d times and holds it %d times over at the end", store.taken(), store.held())
 			}
 		})
+
+		t.Run("an issue removal discovers and removes its owner's task copies", func(t *testing.T) {
+			if _, err := rig.provision(t, daemon.PaneAnswers{Store: &countingLock{}, Token: rig.mint}); err != nil {
+				t.Fatalf("provision the issue again: %v", err)
+			}
+			task, err := workspace.TaskLocation(rig.located, rig.located.Bookmark+".extra")
+			if err != nil {
+				t.Fatal(err)
+			}
+			aside, unrelated := task.Dir+".removing", rig.located.Dir+".join"
+			if made := asThePaneUser(t, t.Context(), rig.host, "mkdir", "-m", "0700", task.Dir, aside, unrelated); made.Exit != 0 {
+				t.Fatalf("make the pane user's task copy and interrupted removal: %+v", made)
+			}
+			store := &countingLock{}
+			if _, err := daemon.PaneAct(t.Context(), rig.host, paneuser.OpWorkspace,
+				paneuser.WorkspaceRequest{Act: paneuser.ActRemoveIssue, Tools: rig.tools, Workspace: rig.at()},
+				daemon.PaneAnswers{Store: store}); err != nil {
+				t.Fatalf("the issue and task workspace removal: %v", err)
+			}
+			for _, dir := range []string{task.Dir, aside, rig.located.Dir} {
+				if _, err := os.Lstat(dir); !os.IsNotExist(err) {
+					t.Errorf("the working copy or interrupted removal %s remains: %v", dir, err)
+				}
+			}
+			if _, err := os.Stat(unrelated); err != nil {
+				t.Errorf("the non-task directory %s was not kept: %v", unrelated, err)
+			}
+			if store.held() != 0 || store.taken() < 2 {
+				t.Errorf("the removal took the store lock %d times and holds it %d times over at the end, want both copies removed under it and none held", store.taken(), store.held())
+			}
+		})
 	})
 
 	t.Run("workspace at the configured git origin", func(t *testing.T) {

@@ -124,7 +124,7 @@ func TestAPassBuildsItsParentChainOnce(t *testing.T) {
 		}
 		// The accepted root's tree runs under an open gate, so its admitted child reaches the hold.
 		for _, issue := range tree {
-			must(t, records.PutIssue(ctx, tx, issue))
+			seedAt(t, tx, issue, issue.Phase)
 		}
 		approved := 1
 		must(t, records.PutGate(ctx, tx, DesignGate{Issue: acceptedRoot, ArtifactID: "spec", LatestVersion: 1, ApprovedVersion: &approved}))

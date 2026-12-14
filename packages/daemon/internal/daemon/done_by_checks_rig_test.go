@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -361,8 +362,8 @@ func (r *doneByChecksRig) seedIssue(issue doneByChecksIssueSpec, created madeIss
 			if err != nil || seeded == nil {
 				return fmt.Errorf("read the seeded %s: %v", r.key, err)
 			}
-			seeded.Title, seeded.Phase, seeded.Status, seeded.DispatchStatus = issue.title, phase.Reviewing, "needs_review", "needs_review"
-			if err := r.records.PutIssue(ctx, tx, *seeded); err != nil {
+			seeded.Title, seeded.Status, seeded.DispatchStatus = issue.title, "needs_review", "needs_review"
+			if _, err := seedIssueAt(ctx, tx, r.records, *seeded, phase.Reviewing); err != nil {
 				return err
 			}
 		}
@@ -452,7 +453,7 @@ func (r *doneByChecksRig) walkToReviewing(head string) {
 	r.t.Helper()
 	r.walkPlanning()
 	r.walkImplementing(head)
-	r.walkTesting()
+	r.walkTesting(head)
 }
 
 // walkReviewingToMerging walks the walk's issue from reviewing to merging on its pull request
@@ -481,10 +482,10 @@ func (r *doneByChecksRig) walkImplementing(head string) {
 	})
 }
 
-// walkTesting is one round of the tester, which passes.
-func (r *doneByChecksRig) walkTesting() {
+// walkTesting is one round of the tester, which passes at the implementation head it read.
+func (r *doneByChecksRig) walkTesting(head string) {
 	r.t.Helper()
-	r.walk("testing", func() { r.stepOn(claim.RoleTester, "test", testCompletion, phase.Reviewing) })
+	r.walk("testing", func() { r.stepOn(claim.RoleTester, "test", testCompletion(head), phase.Reviewing) })
 }
 
 // walkReview is the reviewer's round on pull request number at head, which it ends with its own
@@ -1926,7 +1927,7 @@ func (r *doneByChecksRig) seedProductionRepair() record.Defect {
 	failure := record.Defect{Issue: r.key, Generation: 1, Kind: record.DefectKindProduction,
 		Text: "The widget cache still serves stale pages in production.", Head: merge.SHA, ReportedAt: now, CarriedBy: 2}
 	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) (err error) {
-		if err = r.records.PutIssue(ctx, tx, issue); err != nil {
+		if err = recordtest.WriteIssue(ctx, tx, r.records, issue); err != nil {
 			return err
 		}
 		if _, err = r.records.PutMergeSnapshot(ctx, tx, r.key, merge); err != nil {

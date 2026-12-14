@@ -27,6 +27,9 @@ outside a Legion pane or the operator's controller its entry gives the session o
 - The Envoy messaging and Dispatch tools a session uses are pi-envoy's, and this plugin reaches them only through the interface pi-envoy publishes (`packages/pi-shared/src/interface.ts`).
   In a Legion session the entry refuses to run when no pi-envoy is loaded, when the loaded one speaks another interface version, or when the pre-split package is still installed beside it (`envoyPluginRefusal` in `extensions/legion.ts`).
 
+- The phase reminder tracks actual work through `agent_start`, because message storage and display can emit `message_start` without starting a run.
+  `message_start` accounts for inbound messages and news; `session_stop` or a closed run's `agent_end` settles the reminder.
+
 - Both plugins release from one commit, with one version, and the daemon's boot gate (`packages/daemon/internal/daemon/bootgate.go`) refuses a pair whose interface versions differ.
 
 - Every Legion session gets its row from `packages/pi-shared/src/role-skills.json`, with no profile selection.

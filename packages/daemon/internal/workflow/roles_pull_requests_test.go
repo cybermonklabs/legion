@@ -66,6 +66,7 @@ func TestEachRolesTaskNamesEachOpenPullRequest(t *testing.T) {
 		t.Helper()
 		pool, engine := migratedPool(t), textEngine()
 		root := stepRoot(t, pool, at)
+		seedAt(t, pool, root, at)
 		linkDeploy(t, pool, applyFacts(t, pool, engine), root.Key, "", 2, "fix/deploy")
 		return pool, engine, root
 	}
@@ -101,6 +102,7 @@ func TestEachRolesTaskNamesEachOpenPullRequest(t *testing.T) {
 		t.Parallel()
 		pool, engine := migratedPool(t), textEngine()
 		root := stepRoot(t, pool, phase.Reviewing)
+		seedAt(t, pool, root, phase.Reviewing)
 		seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: 42,
 			Branch: claim.IssueBranch(root.Key), HeadSHA: headOne, Failing: []string{}})
 		seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
@@ -134,15 +136,11 @@ func TestEachRolesTaskNamesEachOpenPullRequest(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			at, err := engine.standingPart(t.Context(), tx, s, nil)
+			at, err := engine.standingPart(t.Context(), tx, s, nil, taskPull{})
 			if err != nil {
 				return err
 			}
-			pr, err := engine.store.MergePullRequestRow(t.Context(), tx, root.Key)
-			if err != nil {
-				return err
-			}
-			taskText = retroAfterCloseTask(root, at, pr, "notifications.role.legion-legion-legion-208-architect")
+			taskText = retroAfterCloseTask(root, at, "notifications.role.legion-legion-legion-208-architect")
 			return nil
 		})
 		namesBoth(t, "retro after close", taskText)
@@ -158,6 +156,7 @@ func reviewingWithLink(t *testing.T) (*pgxpool.Pool, *Engine, func(string, intak
 	t.Helper()
 	pool, engine := migratedPool(t), noCheckEngine()
 	root := stepRoot(t, pool, phase.Reviewing)
+	seedAt(t, pool, root, phase.Reviewing)
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: 42,
 		Branch: claim.IssueBranch(root.Key), HeadSHA: headOne, Failing: []string{}})
 	seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
@@ -267,7 +266,7 @@ func TestEachOpenPullRequestIsReviewedAndMerged(t *testing.T) {
 		mustSpend(t, "sign-off", apply("sign-off", intake.SignOff{Issue: root.Key, Generation: 1,
 			By: claim.Token(treeRoleToken(t, root.Key, claim.RoleArchitect)), Entry: record.StepEntry{Place: placeOf("step", 5), Starts: 1}}))
 		mustSpend(t, "retro completes", apply("retro-done", intake.HandoffComplete{Generation: 1, Issue: root.Key,
-			Role: claim.RoleImplementer, Claim: "implement-claim", Summary: "retro done", Commit: headOne}))
+			Role: claim.RoleImplementer, Claim: claim.Token(treeRoleToken(t, root.Key, claim.RoleImplementer)), Summary: "retro done", Commit: headOne}))
 		merger := lastStart(t, pool, root.Key, claim.RoleMerger)
 		namesBoth(t, "started merger", merger)
 		if want := linkedPR + " (linked on the issue; an approval stands at its head, so merge it too)"; !strings.Contains(merger, want) {
@@ -343,6 +342,7 @@ func TestEachMergeOpensItsOwnProductionCheck(t *testing.T) {
 			clock := &checkClock{now: stepClock}
 			engine.cfg.Clock, engine.cfg.ProductionCheckRole, engine.cfg.ProductionCheckBound = clock.Now, claim.RoleTester, checkBound
 			root := stepRoot(t, pool, phase.Merging)
+			seedAt(t, pool, root, phase.Merging)
 			apply := applyFacts(t, pool, engine)
 			linkDeploy(t, pool, apply, root.Key, "", 2, "fix/deploy")
 
@@ -417,6 +417,7 @@ func TestEachMergeOpensItsOwnProductionCheck(t *testing.T) {
 		clock := &checkClock{now: stepClock}
 		engine.cfg.Clock, engine.cfg.ProductionCheckRole, engine.cfg.ProductionCheckBound = clock.Now, claim.RoleTester, checkBound
 		root := stepRoot(t, pool, phase.Merging)
+		seedAt(t, pool, root, phase.Merging)
 		apply := applyFacts(t, pool, engine)
 		mustSpend(t, "the link of "+linkedPR, apply("linked-6990", linkEvent(t, pool, root.Key, "", 2, deployLink)))
 		mustSpend(t, "the first read of "+linkedPR+", merged", apply("read-6990",
@@ -444,6 +445,7 @@ func TestEachMergeOpensItsOwnProductionCheck(t *testing.T) {
 		clock := &checkClock{now: stepClock}
 		engine.cfg.Clock, engine.cfg.ProductionCheckRole, engine.cfg.ProductionCheckBound = clock.Now, claim.RoleTester, checkBound
 		root := stepRoot(t, pool, phase.Merging)
+		seedAt(t, pool, root, phase.Merging)
 		apply := applyFacts(t, pool, engine)
 		linkDeploy(t, pool, apply, root.Key, "", 2, "fix/deploy")
 		own, linked := ownMerge, deployMerged

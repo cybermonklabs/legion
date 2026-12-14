@@ -114,7 +114,7 @@ func TestABootThatRunsAgainCountsNothingAgain(t *testing.T) {
 	var agent string
 	var run record.StepRun
 	var at *time.Time
-	if err := r.st.Pool().QueryRow(context.Background(), `select starts, agent, run, started_at from step_starts where issue = $1 and kind = 'step' and place = 1`, r.key).
+	if err := r.st.Pool().QueryRow(context.Background(), `select starts, claim, run, started_at from step_starts where issue = $1 and kind = 'step' and place = 1`, r.key).
 		Scan(&starts, &agent, &run, &at); err != nil {
 		t.Fatalf("read the row of planning after the boot: %v (rows %q)", err, opened)
 	}
@@ -136,8 +136,11 @@ func TestABootThatRunsAgainCountsNothingAgain(t *testing.T) {
 
 // plannerTheReleaseBeforeStarted walks the issue into planning, its planner at work, and leaves
 // the store as the release before this one left it: the daemon stopped, no row of step_starts for
-// the issue, and no record of its steps in the outbox or in Dispatch. It boots the daemon again on
-// that store, and answers the planner, whose pane outlived the daemon.
+// the issue, the planner's entry on its phases row, where that release kept a phase worker's
+// entry (this release keeps it on the run, record.RunEntry, and the way back of store migration
+// 20261207052831 copies it back there, the run's start as the moment it was raised), and no
+// record of its steps in the outbox or in Dispatch. It boots the daemon again on that store, and
+// answers the planner, whose pane outlived the daemon.
 func (r *stepRecordsRig) plannerTheReleaseBeforeStarted() *stepClaimant {
 	r.t.Helper()
 	planner := r.worker(claim.RolePlanner)
@@ -150,6 +153,18 @@ func (r *stepRecordsRig) plannerTheReleaseBeforeStarted() *stepClaimant {
 		return nil
 	})
 	r.d.stop()
+	entry := roleEntryRun(r.t, r.st.Pool(), r.key, claim.RolePlanner)
+	if entry.Entry.Entry == 0 || entry.StartedAt.IsZero() {
+		r.t.Fatalf("the planner of %s stands on no run whose start raised its entry at a moment, %+v, want the run its start raised", r.key, entry)
+	}
+	given, givenGeneration := int64(0), uint64(0)
+	if entry.Entry.Given != "" {
+		given, givenGeneration = entry.Entry.Entry, entry.Ref.Generation()
+	}
+	r.exec(`update phases set entry = $2, entry_task = $3, entry_given_task = $4, entry_given_entry = $5, entry_given_generation = $6,
+		entry_from = nullif($7, ''), entry_moved_back = $8, entry_raised_at = $9 where issue = $1 and role = 'planner'`,
+		r.key, entry.Entry.Entry, entry.Entry.Task, entry.Entry.Given, given, int64(givenGeneration), string(entry.Entry.From),
+		entry.Entry.MovedBack, entry.StartedAt)
 	r.exec(`delete from step_starts where issue = $1`, r.key)
 	r.exec(`delete from outbox where issue = $1 and kind = $2`, r.key, string(record.OutboxKindStepRecord))
 	r.deleteNode(started)
@@ -157,11 +172,12 @@ func (r *stepRecordsRig) plannerTheReleaseBeforeStarted() *stepClaimant {
 	return planner
 }
 
-// issueStartRows is every row of step_starts of the walk's issue, whole, in its key's order: the
+// issueStartRows is every run of step_starts of the walk's issue, whole, in its key's order: the
 // rows of another test's issue can stand in the same store.
 func (r *stepRecordsRig) issueStartRows() []string {
 	r.t.Helper()
-	rows, err := r.st.Pool().Query(context.Background(), `select row_to_json(s)::text from step_starts s where issue = $1 order by task, kind, place`, r.key)
+	rows, err := r.st.Pool().Query(context.Background(), `select row_to_json(s)::text from step_starts s where issue = $1
+		order by generation, task, kind, place, starts`, r.key)
 	if err != nil {
 		r.t.Fatalf("read the rows of step_starts of %s: %v", r.key, err)
 	}

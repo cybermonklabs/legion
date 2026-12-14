@@ -2182,7 +2182,15 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         ensureOnDisk: options.ensureOnDisk,
         extraRoutes: (url, _body, init) => {
           if (url.pathname === "/legion/v1/issues/REPO-43/record") {
-            return Response.json(state.issues["REPO-43"]);
+            // A read for the claim, the one handoff_complete makes, carries the daemon's
+            // completion metadata for that claim: REPO-43's implementer, the one role here that
+            // completes, runs the retro REPO-43 stands in, and its claim serves no retro of no
+            // phase.
+            const claimed =
+              url.searchParams.has("claim") && (options.role ?? "implementer") === "implementer"
+                ? { completionPhase: "retro", completionRetroReport: false }
+                : {};
+            return Response.json({ ...state.issues["REPO-43"], ...claimed });
           }
           if (url.pathname === "/legion/v1/claims/owed") return owed(init);
           if (url.pathname === "/legion/v1/grants") {
@@ -3269,6 +3277,54 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       expect(recorded(resumed)).toEqual([{ state: "active", count: 3, reported: false }]);
     });
 
+    test.each(["legion-workspace-recreated", "other-context-note"])(
+      "an idle context-only %s message preserves the owed resume reminder",
+      async (customType) => {
+        const resumed = await bootStalling({
+          branch: branchAt({ state: "active", count: 2, reported: false }),
+        });
+        expect(resumed.timers.map((timer) => timer.delayMs)).toEqual([
+          DEFAULT_STALL_LIMITS.resumeMs,
+        ]);
+        const message = {
+          role: "custom",
+          customType,
+          content: "Context for the next run.",
+          display: true,
+          timestamp: Date.now(),
+        };
+
+        await resumed.arrives({ message });
+        await hook(resumed.handlers, "message_end")(
+          { message: structuredClone(message) },
+          resumed.context
+        );
+        await fires(resumed);
+
+        expect(steered(resumed)).toHaveLength(1);
+        expect(steered(resumed)[0]?.options).toEqual({ deliverAs: "steer", triggerTurn: true });
+        expect(recorded(resumed)).toEqual([{ state: "active", count: 3, reported: false }]);
+        expect(turnOutcomes(resumed)).toEqual([]);
+        expect(
+          daemonRequests(resumed.requests).filter(
+            (request) => request.path === "/legion/v1/claims/owed"
+          )
+        ).toEqual([
+          {
+            path: "/legion/v1/claims/owed",
+            body: {
+              claimToken: resumed.claimToken,
+              sessionId: "ses_stall",
+              secret: resumed.registration.secret,
+            },
+          },
+        ]);
+
+        await fires(resumed);
+        expect(steered(resumed)).toHaveLength(1);
+      }
+    );
+
     // What the worker said before the relaunch rides the record with the count, so the architect
     // notice a resume reminder earns can still quote it: the process that heard it is gone.
     test("a resumed worker's record carries what it last said before the relaunch", async () => {
@@ -3293,11 +3349,8 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         branch: branchAt({ state: "active", count: 2, reported: false }),
       });
 
-      // Whatever started the turn — the daemon re-sending the task it interrupted, the worker's
-      // own first reply — every timer armed before it is stale.
-      await resumed.arrives({
-        message: { role: "assistant", content: [{ type: "text", text: "Picking it up." }] },
-      });
+      await resumed.starts();
+      await hook(resumed.handlers, "turn_start")({}, resumed.context);
       await fires(resumed);
 
       expect(steered(resumed)).toEqual([]);
@@ -3696,6 +3749,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       expect(result).toEqual({ content: [{ type: "text", text: "{}" }], details: {} });
       expect(hasUpdateAnswered("ses_stall")).toBe(true);
       expect(daemonRequests(worker.requests.slice(before)).map((call) => call.path)).toEqual([
+        "/legion/v1/issues/REPO-43/record",
         "/legion/v1/claims/ready-for-update",
       ]);
       expect(recorded(worker).at(-1)).toEqual({ state: "waiting", count: 0, reported: false });
@@ -4110,7 +4164,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         content: [
           {
             type: "text",
-            text: "handoff_complete is not available to a root architect session, which runs no phase",
+            text: "handoff_complete is not available to a root architect session, which runs no phase, but for the report of the retro it does as the owner of a task that merges with no implementation step, which carries plan_rating and plan_reason",
           },
         ],
       });

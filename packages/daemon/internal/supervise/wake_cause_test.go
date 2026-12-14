@@ -536,7 +536,7 @@ func TestEveryLoggedJoinThatNeverRunsWritesOneDropLine(t *testing.T) {
 	refusingOutside := &refusingStore{memStore: h.store, err: checkRefusal()}
 	refusingOutside.refuseWhere(func(method string, c Claim) bool { return method == "PutClaim" })
 	outside.deps.Store = refusingOutside
-	if err := outside.EntryGiven(h.ctx, 1); err == nil {
+	if err := outside.EntryGiven(h.ctx, "", 1); err == nil {
 		t.Fatal("the entry whose claim write the store refused answered nil, want the refusal")
 	}
 	if calls := refusingOutside.since(0); !slices.Contains(calls, "PutClaim"+refusedCall) {

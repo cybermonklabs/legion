@@ -407,6 +407,40 @@ func TestEveryRouteIsSearchedForTheLookID(t *testing.T) {
 				})
 			},
 		},
+		"POST /legion/v1/claims/wait": {
+			search: func(t *testing.T) {
+				// A declaration answers the wait on the claim's stored run with the id of the delivery
+				// whose work it took (WaitView.TakenDelivery), here the look task's, or its refusal:
+				// either is searched, on a fixture of its own, since a declaration writes the run.
+				wakeAt := time.Now().UTC().Add(time.Hour).Format(time.RFC3339)
+				fresh := newLookIDFixture(t, true)
+				assertBodyHidesLookID(t, "after send", fresh.h.request(http.MethodPost, "/legion/v1/claims/wait", WaitRequest{
+					ClaimToken: fresh.token, SessionID: fresh.session, Secret: fresh.secret, WaitingOn: "the look's result", WakeAt: wakeAt,
+				}, nil))
+				// Refusal with wrong secret (before and after send).
+				checkReadBoth(t, func(f *lookIDFixture, _ string) *httptest.ResponseRecorder {
+					return f.h.request(http.MethodPost, "/legion/v1/claims/wait", WaitRequest{
+						ClaimToken: f.token, SessionID: f.session, Secret: "wrong-secret", WaitingOn: "the look's result", WakeAt: wakeAt,
+					}, nil)
+				})
+			},
+		},
+		"POST /legion/v1/claims/wait-news": {
+			search: func(t *testing.T) {
+				// The news report applies its fact for the claim's session and answers whether it
+				// ended the wait it names, on a fixture of its own, since an ended wait is written.
+				fresh := newLookIDFixture(t, true)
+				assertBodyHidesLookID(t, "after send", fresh.h.request(http.MethodPost, "/legion/v1/claims/wait-news", WaitNewsRequest{
+					ClaimToken: fresh.token, SessionID: fresh.session, Secret: fresh.secret, WaitID: "no-such-wait",
+				}, nil))
+				// Refusal with wrong secret (before and after send).
+				checkReadBoth(t, func(f *lookIDFixture, _ string) *httptest.ResponseRecorder {
+					return f.h.request(http.MethodPost, "/legion/v1/claims/wait-news", WaitNewsRequest{
+						ClaimToken: f.token, SessionID: f.session, Secret: "wrong-secret", WaitID: "no-such-wait",
+					}, nil)
+				})
+			},
+		},
 		"POST /legion/v1/handoff/complete": {
 			search: func(t *testing.T) {
 				f := newLookIDFixture(t, true)

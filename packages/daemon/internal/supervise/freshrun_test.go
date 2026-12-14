@@ -19,7 +19,7 @@ func TestAFreshClaimsFirstTurnIsCreditedTheTaskTheDaemonHasNotSentYet(t *testing
 	h := newBareHarness(t)
 	issuePhase := phase.Testing
 	generation := uint64(0)
-	h.deps.PhaseHolds = func(_ context.Context, _ Claim, d Delivery) (bool, error) {
+	h.deps.StepStands = func(_ context.Context, _ Claim, d Delivery) (bool, error) {
 		return d.Phase == issuePhase && d.Generation == generation, nil
 	}
 	h.store.PutClaim(h.ctx, queuedClaim())

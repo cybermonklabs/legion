@@ -71,7 +71,8 @@ func TestARestartOnAVersionThatTakesTheImplementationFromTheRoleAskedWithdrawsIt
 		record.PullRequestOpen, key, "sjawhar/legion", 42, claim.IssueBranch(key), "main", conflictHead, []string{}
 	seedPR(t, pool, pr)
 	seedRecord(t, pool, func(tx pgx.Tx) error {
-		return record.NewStore().MoveTask(t.Context(), tx, key, generation, "a", stepPlace(2), record.TaskRunning)
+		records := record.NewStore()
+		return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, key, generation, "a"), stepPlace(2), record.TaskRunning)
 	})
 	seedPhase(t, pool, record.PhaseRow{Issue: key, Role: "prober", Claim: claim.Token("prober-claim"), Entry: 1})
 	confirmsConflict(t, pool, &record.BaseRules{Required: []string{"ci"}})
@@ -98,7 +99,8 @@ func TestARestartOnAVersionThatTakesTheImplementationFromTheRoleAskedWithdrawsIt
 		t.Errorf("a withdrawal to the builder at its own implementation step is delivered, want it ended undelivered")
 	}
 	seedRecord(t, pool, func(tx pgx.Tx) error {
-		return record.NewStore().MoveTask(t.Context(), tx, key, generation, "a", stepPlace(2), record.TaskRunning)
+		records := record.NewStore()
+		return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, key, generation, "a"), stepPlace(2), record.TaskRunning)
 	})
 	if left := queuedWithdrawalLeft(t, pool, engine.cfg.Deployment, key, "coder"); left != "" {
 		t.Errorf("the coder's withdrawal at its own step of the type testing ends undelivered (%s), want it delivered", left)
@@ -119,13 +121,16 @@ func TestAMergeForwardAtAStepOfADeploymentRoleTellsThatRole(t *testing.T) {
 		{name: "control: a tester's step", at: phase.Testing, status: "testing", steps: []string{"implementer", "tester"}, worker: claim.RoleTester},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			pool := seedConflictIssue(t, tc.at, tc.status, settledGreen("lint"))
-			seedStepsPlan(t, pool, "LEGION-208", 1, tc.steps...)
-			seedRecord(t, pool, func(tx pgx.Tx) error {
-				return record.NewStore().MoveTask(t.Context(), tx, "LEGION-208", 1, "a", record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning)
+			pool := seedConflictIssueOn(t, tc.at, tc.status, settledGreen("lint"), func(pool *pgxpool.Pool) {
+				seedStepsPlan(t, pool, "LEGION-208", 1, tc.steps...)
+				seedRecord(t, pool, func(tx pgx.Tx) error {
+					records := record.NewStore()
+					return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, "LEGION-208", 1, "a"), record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning)
+				})
 			})
 			if tc.at == phase.Step {
-				seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: tc.worker, Claim: claim.Token(string(tc.worker) + "-claim"), Entry: 1})
+				seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: tc.worker, Claim: claim.Token(string(tc.worker) + "-claim")})
+				seedStandingEntry(t, pool, "LEGION-208", tc.worker, record.RunEntry{Entry: 1}, firstConflictRead.Add(-time.Hour))
 			}
 
 			confirmsConflict(t, pool, requiresCI)
@@ -199,12 +204,15 @@ func TestAMergeForwardIsAskedAtADeploymentStepOnlyAfterTheImplementer(t *testing
 	} {
 		seed := func(t *testing.T) *pgxpool.Pool {
 			t.Helper()
-			pool := seedConflictIssue(t, phase.Step, "in_progress", settledGreen("lint"))
-			seedStepsPlan(t, pool, "LEGION-208", 1, "checker", "implementer", "linter")
-			seedRecord(t, pool, func(tx pgx.Tx) error {
-				return record.NewStore().MoveTask(t.Context(), tx, "LEGION-208", 1, "a", record.TaskPlace{Kind: record.PlaceStep, Position: tc.at}, record.TaskRunning)
+			pool := seedConflictIssueOn(t, phase.Step, "in_progress", settledGreen("lint"), func(pool *pgxpool.Pool) {
+				seedStepsPlan(t, pool, "LEGION-208", 1, "checker", "implementer", "linter")
+				seedRecord(t, pool, func(tx pgx.Tx) error {
+					records := record.NewStore()
+					return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, "LEGION-208", 1, "a"), record.TaskPlace{Kind: record.PlaceStep, Position: tc.at}, record.TaskRunning)
+				})
 			})
-			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: tc.role, Claim: claim.Token(string(tc.role) + "-claim"), Entry: 1})
+			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: tc.role, Claim: claim.Token(string(tc.role) + "-claim")})
+			seedStandingEntry(t, pool, "LEGION-208", tc.role, record.RunEntry{Entry: 1}, firstConflictRead.Add(-time.Hour))
 			return pool
 		}
 		// Every push of an issue in the workflow asks the read of its pull request (mergeStateOwed),
@@ -273,12 +281,15 @@ func TestAMergeForwardTellsNoRoleTheDeploymentLost(t *testing.T) {
 				}
 				return e
 			}
-			pool := seedConflictIssue(t, phase.Step, "in_progress", settledGreen("lint"))
-			seedStepsPlan(t, pool, "LEGION-208", 1, "implementer", "checker")
-			seedRecord(t, pool, func(tx pgx.Tx) error {
-				return record.NewStore().MoveTask(t.Context(), tx, "LEGION-208", 1, "a", record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning)
+			pool := seedConflictIssueOn(t, phase.Step, "in_progress", settledGreen("lint"), func(pool *pgxpool.Pool) {
+				seedStepsPlan(t, pool, "LEGION-208", 1, "implementer", "checker")
+				seedRecord(t, pool, func(tx pgx.Tx) error {
+					records := record.NewStore()
+					return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, "LEGION-208", 1, "a"), record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning)
+				})
 			})
-			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: "checker", Claim: claim.Token("checker-claim"), Entry: 1})
+			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: "checker", Claim: claim.Token("checker-claim")})
+			seedStandingEntry(t, pool, "LEGION-208", "checker", record.RunEntry{Entry: 1}, firstConflictRead.Add(-time.Hour))
 
 			applyRefusingNothing(t, pool, engine(0), conflictingRead(requiresCI))
 			applyRefusingNothing(t, pool, engine(conflictConfirmWait), conflictingRead(requiresCI))
@@ -295,14 +306,15 @@ func TestAMergeForwardTellsNoRoleTheDeploymentLost(t *testing.T) {
 	}
 }
 
-// coderThen writes the plan of LEGION-208, which seedConflictIssue seeded, whose task a has the
-// steps `coder <then>`, coder a role the plan defines of the type implementation, with that task
-// running at step place.
+// coderThen is the ownPlan of seedConflictIssueOn that writes the plan of LEGION-208 whose task a
+// has the steps `coder <then>`, coder a role the plan defines of the type implementation, with that
+// task running at step place: a seed at step stands on such a plan (recordtest.SeedAt).
 func coderThen(t *testing.T, pool *pgxpool.Pool, then string, place int) {
 	t.Helper()
 	seedStepsPlanDefining(t, pool, "LEGION-208", 1, map[string]plan.Type{"coder": plan.TypeImplementation}, "coder", then)
 	seedRecord(t, pool, func(tx pgx.Tx) error {
-		return record.NewStore().MoveTask(t.Context(), tx, "LEGION-208", 1, "a", stepPlace(place), record.TaskRunning)
+		records := record.NewStore()
+		return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, "LEGION-208", 1, "a"), stepPlace(place), record.TaskRunning)
 	})
 }
 
@@ -330,10 +342,11 @@ func TestAMergeForwardAtTheImplementationStepAsksItsAgentAlone(t *testing.T) {
 		{name: "control: the default steps, in implementing", at: phase.Implementing, asked: claim.RoleImplementer},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			pool := seedConflictIssue(t, tc.at, "in_progress", settledGreen("lint"))
+			var ownPlan func(pool *pgxpool.Pool)
 			if tc.plan {
-				coderThen(t, pool, "checker", 1)
+				ownPlan = func(pool *pgxpool.Pool) { coderThen(t, pool, "checker", 1) }
 			}
+			pool := seedConflictIssueOn(t, tc.at, "in_progress", settledGreen("lint"), ownPlan)
 			confirmsConflict(t, pool, &record.BaseRules{Required: []string{"ci"}})
 			asked := mergeForwardMessages(t, pool)
 			if want := []record.MergeForwardMessage{withChecks(toldOf(tc.asked, record.MergeForwardAsk, tc.at, record.ConflictCheckNotGreen), "ci")}; !reflect.DeepEqual(asked, want) {
@@ -385,14 +398,16 @@ func TestAnAskAtTheImplementationStepIsAskedAgainOnceTheTaskMovesOn(t *testing.T
 			}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			pool := seedConflictIssue(t, tc.at, "in_progress", settledGreen("lint"))
 			defined := map[string]plan.Type{}
 			if tc.first == "coder" {
 				defined["coder"] = plan.TypeImplementation
 			}
-			seedStepsPlanDefining(t, pool, "LEGION-208", 1, defined, tc.first, "checker")
-			seedRecord(t, pool, func(tx pgx.Tx) error {
-				return record.NewStore().MoveTask(t.Context(), tx, "LEGION-208", 1, "a", stepPlace(1), record.TaskRunning)
+			pool := seedConflictIssueOn(t, tc.at, "in_progress", settledGreen("lint"), func(pool *pgxpool.Pool) {
+				seedStepsPlanDefining(t, pool, "LEGION-208", 1, defined, tc.first, "checker")
+				seedRecord(t, pool, func(tx pgx.Tx) error {
+					records := record.NewStore()
+					return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, "LEGION-208", 1, "a"), stepPlace(1), record.TaskRunning)
+				})
 			})
 			confirmsConflict(t, pool, &record.BaseRules{Required: []string{"ci"}})
 			applyRefusingNothing(t, pool, readsAfter(2*time.Minute), tc.done(t))
@@ -435,10 +450,11 @@ func TestAMoveIntoTheImplementationStepDropsTheMergeForward(t *testing.T) {
 		{name: "control: the default steps, the tester's fail", back: phase.Implementing},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			pool := seedConflictIssue(t, phase.Testing, "testing", settledGreen("lint"))
+			var ownPlan func(pool *pgxpool.Pool)
 			if tc.plan {
-				coderThen(t, pool, "tester", 2)
+				ownPlan = func(pool *pgxpool.Pool) { coderThen(t, pool, "tester", 2) }
 			}
+			pool := seedConflictIssueOn(t, phase.Testing, "testing", settledGreen("lint"), ownPlan)
 			confirmsConflict(t, pool, &record.BaseRules{Required: []string{"ci"}})
 			if tc.plan {
 				asksWhereItStands(t, pool, record.ConflictCheckNotGreen)

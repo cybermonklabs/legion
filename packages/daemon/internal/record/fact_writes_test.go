@@ -26,18 +26,18 @@ func TestEachWriterOfAnEndInputKeepsItsIssue(t *testing.T) {
 	keys := []string{"LEGION-301", "LEGION-302", "LEGION-303", "LEGION-304", "LEGION-305"}
 	inTx(t, st, func(tx pgx.Tx) {
 		for _, key := range keys {
-			must(t, store.PutIssue(t.Context(), tx, issueFixture(key)))
+			must(t, writeIssue(t.Context(), tx, store, issueFixture(key)))
 		}
 	})
 	write := func(ctx context.Context, tx pgx.Tx) {
 		t.Helper()
-		must(t, store.PutIssue(ctx, tx, issueFixture(keys[0])))
+		must(t, writeIssue(ctx, tx, store, issueFixture(keys[0])))
 		must(t, store.PutPullRequest(ctx, tx, PullRequest{Issue: keys[1], Repo: "sjawhar/legion", Number: 1302, Branch: "legion/" + keys[1],
 			HeadSHA: "b1", State: PullRequestOpen, Failing: []string{}, Cancelled: []string{}}))
 		must(t, store.PutHandover(ctx, tx, Handover{Issue: keys[2], Tree: keys[2], Generation: 1}))
 		must(t, store.DeleteHandover(ctx, tx, keys[3]))
 		must(t, store.DeleteHandoverAt(ctx, tx, keys[4], keys[4], 1))
-		must(t, store.PutIssue(ctx, tx, issueFixture(keys[0])))
+		must(t, writeIssue(ctx, tx, store, issueFixture(keys[0])))
 	}
 	inTx(t, st, func(tx pgx.Tx) {
 		kept := WithIssueWrites(t.Context())
@@ -97,7 +97,7 @@ func TestEachWriterOfARecordThePassReadsKeepsTheMark(t *testing.T) {
 		marks, issue bool
 	}{
 		{name: "an issue's record", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
-			must(t, store.PutIssue(ctx, tx, issueFixture(key)))
+			must(t, writeIssue(ctx, tx, store, issueFixture(key)))
 		}, marks: true, issue: true},
 		{name: "its movement", write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
 			must(t, store.MarkIssueMoved(ctx, tx, key, at))
@@ -343,10 +343,10 @@ func TestEachWriterOfARecordThePassReadsKeepsTheMark(t *testing.T) {
 			must(t, store.DeleteTasks(ctx, tx, key, generation, []string{"a"}))
 		}, marks: true},
 		{name: "a plan's task moved", seed: seedPlan, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
-			must(t, store.MoveTask(ctx, tx, key, generation, "a", TaskPlace{Kind: PlaceStep, Position: 1}, TaskRunning))
+			must(t, store.MoveTask(ctx, tx, taskOf(t, tx, key, generation, "a").ID, TaskPlace{Kind: PlaceStep, Position: 1}, TaskRunning))
 		}, marks: true},
 		{name: "a plan's task stopped", seed: seedPlan, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
-			must(t, store.StopTask(ctx, tx, key, generation, "a", "its owner stopped it"))
+			must(t, store.StopTask(ctx, tx, taskOf(t, tx, key, generation, "a").ID, "its owner stopped it"))
 		}, marks: true},
 		{name: "a plan's task's counts", seed: seedPlan, write: func(t *testing.T, ctx context.Context, tx pgx.Tx) {
 			must(t, store.PutReturnCounts(ctx, tx, key, generation, "a", ReturnCounts{Pass: 1}))
@@ -354,7 +354,7 @@ func TestEachWriterOfARecordThePassReadsKeepsTheMark(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			inRolledBackTx(t, st, func(ctx context.Context, tx pgx.Tx) {
-				must(t, store.PutIssue(ctx, tx, issueFixture(key)))
+				must(t, writeIssue(ctx, tx, store, issueFixture(key)))
 				if tc.seed != nil {
 					tc.seed(t, ctx, tx)
 				}
@@ -371,7 +371,7 @@ func TestEachWriterOfARecordThePassReadsKeepsTheMark(t *testing.T) {
 	}
 	inTx(t, st, func(tx pgx.Tx) {
 		plain := t.Context()
-		must(t, store.PutIssue(plain, tx, issueFixture(key)))
+		must(t, writeIssue(plain, tx, store, issueFixture(key)))
 		if RecordsWritten(plain) {
 			t.Fatal("a ctx that keeps no writes kept the mark, want none")
 		}

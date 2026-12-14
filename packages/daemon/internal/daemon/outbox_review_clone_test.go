@@ -146,7 +146,7 @@ func TestAWorkspaceRemovalUnderAPaneUserRemovesTheReviewCloneInThisProcessUnderT
 	if err := rig.runner.execute(context.Background(), rig.row); err != nil {
 		t.Fatalf("execute workspace removal: %v", err)
 	}
-	if took, want := host.took(), []string{paneuser.OpWorkspace + " " + paneuser.ActRemove}; !slices.Equal(took, want) {
+	if took, want := host.took(), []string{paneuser.OpWorkspace + " " + paneuser.ActRemoveIssue}; !slices.Equal(took, want) {
 		t.Fatalf("the switch took %q, want the workspace's removal alone, %q", took, want)
 	}
 	rig.gone(t)

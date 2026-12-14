@@ -343,8 +343,12 @@ func (r *busRig) sessionReply(key, ask string, seq int64) busEvent {
 // approval takes one read, and once the writes are released one `todo` write for the root reaches
 // the fake.
 //
-// The second generation's architect asks its question while the daemon is down between the two
-// boots, which the store records as the workflow would.
+// The second generation takes the session's reply only once its promotion has handed it its tree
+// (record.Store.StartHandout, in the transaction that writes the root in_progress): a reply the
+// record holds before that handout is taken in by it, and the next boot's catch-up, which reads
+// from the handout, has nothing of that generation to apply. The second generation's architect
+// asks its question while the daemon is down between the two boots, which the store records as
+// the workflow would.
 func TestALiveEventTheCatchUpAppliedIsADuplicateWithNoRead(t *testing.T) {
 	t.Parallel()
 	r := newBusRig(t)
@@ -437,6 +441,14 @@ func TestALiveEventTheCatchUpAppliedIsADuplicateWithNoRead(t *testing.T) {
 		if root := r.recorded(later); root.Generation != 2 || root.Phase != phase.Admitted {
 			t.Fatalf("%s after it was set back to todo = generation %d in %s, want generation 2 admitted", later, root.Generation, root.Phase)
 		}
+		handed := testwait.Until(t, "the promotion of "+later+"'s second generation", func() (record.Issue, bool) {
+			root := r.recorded(later)
+			return root, root.Status == "in_progress"
+		})
+		if handed.HandoutSeq >= laterReply.Seq {
+			t.Fatalf("%s's second generation was handed its tree at %d, want below the reply's %d: the next boot's catch-up reads from the handout",
+				later, handed.HandoutSeq, laterReply.Seq)
+		}
 		r.store(laterReply)
 		r.board.feed(later, 11)
 		r.applied(laterReply)
@@ -485,7 +497,10 @@ func TestALiveEventTheCatchUpAppliedIsADuplicateWithNoRead(t *testing.T) {
 	r.restart(func() {
 		root := r.recorded(later)
 		root.Phase, root.Awaiting = phase.AwaitingPerson, &record.Awaiting{Ask: "ask-" + later, Since: record.EventMark{Seq: 10}}
-		r.seed("the second generation's wait of "+later, func(ctx context.Context, tx pgx.Tx) error { return r.records.PutIssue(ctx, tx, root) })
+		r.seed("the second generation's wait of "+later, func(ctx context.Context, tx pgx.Tx) error {
+			_, err := seedIssueAt(ctx, tx, r.records, root, phase.AwaitingPerson)
+			return err
+		})
 		r.openQuestion(later, "ask-"+later, 10)
 	})
 

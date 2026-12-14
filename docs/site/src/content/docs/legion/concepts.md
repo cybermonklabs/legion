@@ -256,8 +256,8 @@ The owner keeps that rule, which Legion does not check.
 Legion stores each key's identity and reserves the name it held across plan versions.
 An agent with no key belongs to its task and step.
 An agent that needs a reserved name instead gets a numbered name such as `implementer-2`.
-A step runs on that stored name only when it is its own role's name or a numbered name of that role.
-A keyed step on another role runs on that role's own claim.
+A step keeps its stored name when its agent belongs to that step's role, unless another configured role reserves that name.
+Otherwise it uses the step role's own claim.
 The shared key records identity, but does not implement arbitrary cross-role session reuse.
 The owner writes the plan as the issue's `plan.md` document, with one `plan_task` block such as
 `:::plan_task{#a steps="implementer reviewer"}` whose text says what the task must deliver, and
@@ -1015,7 +1015,9 @@ The next change is no deferral, because the issue stays open and Legion starts t
 
 **A next change's branch.**
 Before a next change's first task, the daemon moves the issue's branch to the head of the base its last pull request merged into, as the implement App.
-It reads the repository's node id over REST and moves the branch with GitHub's GraphQL mutation `updateRefs`, at `https://api.github.com/graphql`.
+It moves the branch only where it stands at the final head of that pull request, or at a commit that head holds, such as the head of another task that the task that merges joined.
+A branch that holds commits after the merge is left as it stands, and the owning architect is told by a `next-change-workspace` notice.
+For the move, the daemon reads the repository's node id over REST and moves the branch with GitHub's GraphQL mutation `updateRefs`, at `https://api.github.com/graphql`.
 Where GitHub refuses that call in a way a retry meets again, the `issue_branch` row ends rather than running again: the App's GraphQL access, a repository read that names no node id, and a coded 4xx are such refusals (`ghbranch.PermanentRefusal`).
 The row logs the ERROR line `outbox issue branch refused for good and dropped, and its architect is told once a generation`, with the write, the refusal's kind and GitHub's answer.
 It records the refusal in `branch_refusals`, and the owning architect is told by a `branch-refused` notice, once for each issue and generation.
@@ -1023,6 +1025,8 @@ It records the refusal in `branch_refusals`, and the owning architect is told by
 The change's roles then start on the branch as it stands, which is behind the base, so the change's first task must merge the base forward.
 A rate limit, a 5xx, a 401 or a GitHub that answers nothing is no such refusal: the row runs again on its backoff, and the roles wait for it.
 To fix a refusal, let the daemon reach GitHub's GraphQL endpoint, and give the implement App `Contents: Read and write` on the repository, which its write set already asks for.
+
+Each other task of a next change takes a branch name that no earlier generation of the issue gave, so its branch starts at the head of its base now, and not where an earlier generation left a branch of that name.
 
 Each role's start of a next change starts the working copy at the issue's branch with the final head the last pull request merged, which the start reads from the record, or from GitHub where the record names none.
 Where neither gives that head, the start waits: Legion starts no role and queues no task, and the owning architect is told once, by a `next-change-workspace` notice, which head is missing.

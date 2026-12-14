@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -56,13 +57,14 @@ func TestTheCapPromptReachesAReleasedRole(t *testing.T) {
 			Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean}); err != nil {
 			return err
 		}
-		if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewer, Entry: 1, EntryTask: "review this change"}); err != nil {
+		if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewer}); err != nil {
 			return err
 		}
-		return records.PutPhase(ctx, tx, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Rounds: 2})
+		return records.PutReturnCounts(ctx, tx, "LEGION-208", 1, planwords.DefaultTask, record.ReturnCounts{Rounds: 2})
 	}); err != nil {
 		t.Fatalf("seed the issue's pull request and rounds: %v", err)
 	}
+	seedEntryRun(t, pool, "LEGION-208", claim.RoleReviewer, record.RunEntry{Entry: 1, Task: "review this change"}, time.Time{})
 	seedReviewerSession(t, pool, "LEGION", "LEGION-208", "ses-reviewer")
 	tester := recordedReleasedClaim(t, runner, claim.RoleTester)
 	testerTopic := notify.RoleTopicPrefix + string(mustClaimToken(t, "LEGION-208", claim.RoleTester))

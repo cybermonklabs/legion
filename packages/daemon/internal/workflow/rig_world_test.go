@@ -124,7 +124,7 @@ func TestRigWorld(t *testing.T) {
 
 	// The outbox row id belongs to the envelope, not the notice payload. Every payload byte is
 	// compared: two independent builds from one owner request must give each arm the same task.
-	// Control: in rigWorld's seedIssue, replace Title: issue.Title with
+	// Control: in rigWorld's seedAt, replace Title: issue.Title with
 	// Title: issue.Title + pool.Config().ConnConfig.Database. migratedPool clones a fresh
 	// database for each build, so TreeCatchUp's issue titles make the byte comparison fail.
 	t.Run("one owner request composes identical catch-up payloads", func(t *testing.T) {
@@ -384,9 +384,9 @@ func writeRigWorldAnswer(t *testing.T, path string, answer rigWorldAnswer) {
 //   - the engine is returnEngine's, for the request's project, its repository and workspace.
 //     Gate entries carry the deployment's gated steps; criteria beside spec also joins by its
 //     registration (record.TreeSteps). An empty list keeps the default spec deployment;
-//   - each issue is recorded at its phase and status, the subject at its generation
-//     (generationOfSubject) and every other issue at 1, each root with its tree's lifecycle, then
-//     the gate and the subject's pull request;
+//   - each issue is recorded standing at its phase (seedAt) with its status, the subject at its
+//     generation (generationOfSubject) and every other issue at 1, each root with its tree's
+//     lifecycle, then the gate and the subject's pull request;
 //   - a plan is given as register_plan gives it (intake.PlanGiven), at version 2, whose one task
 //     is the request's id and text;
 //   - a subject at admitted with a plan, or at a step's moment, starts its first phase as the
@@ -421,10 +421,10 @@ func rigWorld(t *testing.T, req rigWorldRequest) rigWorldAnswer {
 		if issue.Key == req.Subject {
 			generation = req.generationOfSubject()
 		}
-		seedIssue(t, pool, record.Issue{Key: issue.Key, Tree: issue.Tree, Project: req.Project, Title: issue.Title, Parent: issue.Parent,
+		seedAt(t, pool, record.Issue{Key: issue.Key, Tree: issue.Tree, Project: req.Project, Title: issue.Title, Parent: issue.Parent,
 			Phase: at, Generation: generation, Status: issue.Status, DispatchStatus: issue.Status, Rank: fmt.Sprintf("R%04d", i),
 			LastDispatchSeq: 1, HandedOver: claim.IsTreeRoot(issue.Key, issue.Tree),
-			Repo: req.Repository, DefaultBranch: req.DefaultBranch, GitHubRepo: req.Repository})
+			Repo: req.Repository, DefaultBranch: req.DefaultBranch, GitHubRepo: req.Repository}, at)
 		if claim.IsTreeRoot(issue.Key, issue.Tree) {
 			seedTreeLifecycle(t, pool, issue.Key)
 		}
@@ -620,7 +620,7 @@ func (w rigWalk) pass(position int, step rigWorldStep) {
 			w.t.Fatalf("earlier step %d is a review with the verdict %q: this test passes a review by an approval alone", position, verdict)
 		}
 		verdict = ""
-		entry = roleRowOf(w.t, w.pool, w.engine, subject.Key, role).Entry
+		entry = roleEntryOf(w.t, w.pool, w.engine, subject.Key, role).Entry.Entry
 		if _, err := w.pool.Exec(context.Background(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
 			state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
 			values ($1, $2, $3, $4, 'reviewer', $5, $6, '', 'working', 0, 0, 0, 0)

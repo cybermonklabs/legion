@@ -35,13 +35,16 @@ var (
 func idleChild() pods.IdleView {
 	return pods.IdleView{
 		Issue: "LEGION-209", Project: "legion", Tree: "LEGION-208", Found: true,
-		StepStanding: pods.StepStanding{Phase: phase.Implementing}, Status: "in_progress", Generation: 3,
+		StepStanding: pods.StepStanding{Phase: phase.Implementing, Planned: true,
+			Running: []pods.RunningRow{{Task: "default", Kind: "step", Position: 2, Role: "implementer", Agent: "implementer"}}},
+		Status: "in_progress", Generation: 3,
 		Root: pods.IdleRoot{Phase: phase.Admitted, Status: "in_progress", Generation: 2},
 		Claims: []pods.IdleClaim{
 			{
 				Token: "legion-legion-legion-209-implementer", Role: claim.RoleImplementer,
 				State: supervise.StateIdle, PluginContract: idleContract, ServingGeneration: 3,
 				ServingEntry: 3, RowEntry: 3,
+				WorkTask: "default", WorkRole: claim.RoleImplementer, WorkPhase: phase.Implementing,
 				LastTurnAt: idleNow.Add(-20 * time.Minute),
 				ActivityAt: idleNow.Add(-15 * time.Minute), UpdatedAt: idleNow.Add(-15 * time.Minute),
 			},
@@ -62,6 +65,8 @@ func idleRoot() pods.IdleView {
 	view.Claims = view.Claims[:1]
 	view.Claims[0].Token, view.Claims[0].Role = "legion-legion-legion-208-architect", claim.RoleArchitect
 	view.Claims[0].ServingGeneration = 2
+	view.Planned, view.Running = false, nil
+	view.Claims[0].WorkTask, view.Claims[0].WorkRole, view.Claims[0].WorkPhase = "", "", ""
 	return view
 }
 
@@ -379,6 +384,7 @@ func TestTheIdleRuleNamesTheOneConditionThatHeldEachPod(t *testing.T) {
 			view: func() pods.IdleView {
 				v := idleChild()
 				v.Phase = phase.Reviewing
+				v.Running = []pods.RunningRow{{Task: "default", Kind: record.PlaceStep, Position: 4, Role: "reviewer", At: 4}}
 				v.Claims[0].ActivityNextReminderAt = idleNow.Add(-time.Minute)
 				return v
 			}(),
@@ -761,8 +767,10 @@ func TestIdleOfAClaimThatOwesNothingHoldsNoPodOnItsReminder(t *testing.T) {
 			name: "a reminder of a merger in merging whose pull request is merged",
 			view: func() pods.IdleView {
 				v := idleChild()
-				// The merger's own claim, which the record gives its phase (record.WorkerClaim).
+				// The merger's stored open run supplies its work projection.
 				v.Phase, v.Claims[0].Role, v.Claims[0].Token = phase.Merging, claim.RoleMerger, "legion-legion-legion-209-merger"
+				v.Running = []pods.RunningRow{{Task: "default", Kind: "merge", Role: "merger", Agent: "merger"}}
+				v.Claims[0].WorkRole, v.Claims[0].WorkPhase = claim.RoleMerger, phase.Merging
 				v.Claims[0].MergedInMerging = true
 				v.Claims[0].ActivityNextReminderAt = idleNow.Add(-time.Minute)
 				return v
@@ -774,6 +782,8 @@ func TestIdleOfAClaimThatOwesNothingHoldsNoPodOnItsReminder(t *testing.T) {
 			view: func() pods.IdleView {
 				v := idleChild()
 				v.Phase, v.Claims[0].Role, v.Claims[0].Token = phase.Merging, claim.RoleMerger, "legion-legion-legion-209-merger"
+				v.Running = []pods.RunningRow{{Task: "default", Kind: "merge", Role: "merger", Agent: "merger"}}
+				v.Claims[0].WorkRole, v.Claims[0].WorkPhase = claim.RoleMerger, phase.Merging
 				v.Claims[0].ActivityNextReminderAt = idleNow.Add(-time.Minute)
 				return v
 			}(),
@@ -817,9 +827,9 @@ func TestTheIdleRuleReleasesNoPodOfAnIssueAnotherProjectRecords(t *testing.T) {
 	}
 	t.Cleanup(st.Close)
 	const issue = "OTHER-8"
-	seedIssue(t, pool, record.Issue{Key: issue, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+	seedAt(t, pool, record.Issue{Key: issue, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: issue, Project: "OTHER", Title: "OTHER's root", Phase: phase.Implementing, Generation: 1,
-		Status: "in_progress", Rank: "U", LastDispatchSeq: 1})
+		Status: "in_progress", Rank: "U", LastDispatchSeq: 1}, phase.Implementing)
 	token, err := claim.NewToken("legion", issue, claim.RoleArchitect)
 	if err != nil {
 		t.Fatal(err)

@@ -37,9 +37,9 @@ func TestAFinishedMemberAPersonPutBackToWorkIsHandedOverWhenTheTreeCloses(t *tes
 		{key: revived, status: "in_progress"},
 		{key: finished, status: "done"},
 	} {
-		seedIssue(t, pool, record.Issue{Key: member.key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+		seedAt(t, pool, record.Issue{Key: member.key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 			Tree: root, Parent: &rootKey, Project: "LEGION", Title: member.key, Phase: phase.Done, Generation: 7,
-			Status: member.status, DispatchStatus: member.status, Rank: "V", LastDispatchSeq: 1})
+			Status: member.status, DispatchStatus: member.status, Rank: "V", LastDispatchSeq: 1}, phase.Done)
 	}
 
 	apply := applyFacts(t, pool, engine)

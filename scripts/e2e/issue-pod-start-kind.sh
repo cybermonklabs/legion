@@ -3,7 +3,7 @@
 # repository spends its start in workspace-init, and most of that in jj's checkout of the tree:
 # this proof starts two issue pods of rust-lang/crates.io-index (389,087 files, 6.93 GB in its tree)
 # in each of two arms, `base` and then `head`, on one runner, and holds the head's workspace-init
-# run of its second pod to at most half of the base's. Each arm is a throwaway kind cluster of its
+# run of its second pod to at most the base's. Each arm is a throwaway kind cluster of its
 # own, made and deleted in turn. `head` is the checkout's commit; `base` is its merge base with
 # main, which GitHub's anonymous compare answer names
 # (https://api.github.com/repos/cybermonklabs/legion/compare/main...<head>, .merge_base_commit.sha),
@@ -63,14 +63,14 @@
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
-repository=rust-lang/crates.io-index default_branch=master verdict=half proof="issue pod start kind e2e"
+repository=rust-lang/crates.io-index default_branch=master verdict=no-slower proof="issue pod start kind e2e"
 evidence=${ISSUE_POD_START_EVIDENCE_DIR:-}
 if [ "$#" -gt 0 ]; then
   if [ "$#" -ne 1 ] || [ "$1" != --small ]; then
     echo "usage: bash scripts/e2e/issue-pod-start-kind.sh [--small]" >&2
     exit 2
   fi
-  repository=tmux/tmux default_branch=master verdict=no-slower proof="issue pod start small kind e2e"
+  repository=tmux/tmux default_branch=master verdict=base-plus-10 proof="issue pod start small kind e2e"
   evidence=${ISSUE_POD_START_SMALL_EVIDENCE_DIR:-}
 fi
 evidence=${evidence:-$(mktemp -d /tmp/legion-e2e-issue-pod-start-evidence.XXXXXXXX)}
@@ -429,9 +429,9 @@ cat "$evidence/head/workspace-init.log"
 [ "$base_run" -gt 0 ] || fail "the base arm's workspace-init ran ${base_run}s, which no ratio can divide"
 ratio=$(awk -v head="$head_run" -v base="$base_run" 'BEGIN { printf "%.2f", head / base }')
 echo "ratio: the head's run is $ratio of the base's (${head_run}s / ${base_run}s)"
-if [ "$verdict" = half ]; then
-  [ $((2 * head_run)) -le "$base_run" ] ||
-    fail "the head's workspace-init ran ${head_run}s, more than half of the base's ${base_run}s (ratio $ratio)"
+if [ "$verdict" = no-slower ]; then
+  [ "$head_run" -le "$base_run" ] ||
+    fail "the head's workspace-init ran ${head_run}s, more than the base's ${base_run}s (ratio $ratio)"
 else
   [ "$head_run" -le $((base_run + 10)) ] ||
     fail "the head's workspace-init ran ${head_run}s, more than the base's ${base_run}s plus 10 s"

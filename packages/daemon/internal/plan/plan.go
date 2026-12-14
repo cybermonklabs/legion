@@ -96,17 +96,6 @@ func StoredAgentName(key string, stored claim.Agent) claim.Agent {
 	return stored
 }
 
-// RunsAsAgentName is the name of the agent whose claim runs a step of role whose agent key is key
-// and whose stored name is stored, a step that is not the key owner's: the stored name where it is
-// a name of role (claim.AgentOfRole), else role's own name. record.PlanStep.RunsAsAgent and the
-// store's slot inventory both read it, so the claim a start runs on and the slot never drift.
-func RunsAsAgentName(role claim.Role, key string, stored claim.Agent) claim.Agent {
-	if agent := StoredAgentName(key, stored); claim.AgentOfRole(agent, role) {
-		return agent
-	}
-	return claim.RoleAgentName(role)
-}
-
 // AgentOf is the agent of step place (from 1) of task, whose step is s.
 func AgentOf(task string, place int, s Step) Agent {
 	if s.Key != "" {
@@ -148,11 +137,12 @@ type Task struct {
 	// PartOf is the task this task is a part of, "" for a task at the top (Places): what Legion
 	// carries out. Owner is `owner` as the block writes it, "" when unset.
 	PartOf, Owner string
-	// ParentRef is who the block's parent is, as the read gave it at the version: before
-	// Dispatch serves the tree, the reference its `parent` writes, whole, "" for none. It names a
-	// parent of any document, so it tells two parents apart where PartOf is "" for both, such as
-	// two requirements. The record stores it with the task (record.PlanTask.ParentRef), and a later
-	// version is compared with it (sameParent), so a running task's parent does not change.
+	// ParentRef is who the block's parent is, as the read gave it at the version: the reference its
+	// `parent` attribute writes, whole, "" for none. It names a parent of any document, so it tells
+	// two parents apart where PartOf is "" for both, such as two requirements. No row stores it:
+	// the plan document is its one source, read again at the version in force before a later
+	// version's fact (intake.PlanGiven.Held), and a later version is compared with that read
+	// (sameParent), so a running task's parent does not change.
 	ParentRef string
 	// IssueRef is the canonical issue reference a declaration binds to, kept as qualified source
 	// information, not a stored execution handle. Supported refuses it until selection is built.
@@ -397,10 +387,23 @@ func BuiltinRoles() map[string]RoleDef {
 	return roles
 }
 
+// BuiltinRoleNames is the names of BuiltinRoles in byte order. The answer is the caller's own.
+func BuiltinRoleNames() []string {
+	names := make([]string, 0, len(builtinRoles))
+	for _, role := range builtinRoles {
+		names = append(names, role.Name)
+	}
+	slices.Sort(names)
+	return names
+}
+
 // BuiltinRolesInOrder is BuiltinRoles in the order of today's line, the order an architect is told
 // them in. The answer is a fresh slice, so a caller that changes it leaves the next caller's answer
-// whole.
-func BuiltinRolesInOrder() []RoleDef { return slices.Clone(builtinRoles) }
+// whole. It copies with append, not slices.Clone: the daemon's claim-read inventory runs it inside
+// pods' step-role SQL and runs no call outside the daemon's own packages (textcheck/claimwalk).
+func BuiltinRolesInOrder() []RoleDef {
+	return append(make([]RoleDef, 0, len(builtinRoles)), builtinRoles...)
+}
 
 // builtinRoles is BuiltinRoles, listed in the order of today's line (BuiltinRolesInOrder). No
 // check reads the order: a task names its steps in any order (Supported).
@@ -480,6 +483,27 @@ func ParseSteps(text string) ([]Step, error) {
 		steps = append(steps, Step{Role: role, Key: key})
 	}
 	return steps, nil
+}
+
+// DefaultStepWords is `default_steps` for a project that names none, as the file would write it:
+// today's line up to the owner's acceptance. With the retro and the merge Legion runs after them,
+// that is today's seven phases (phase.Order). It is the one definition of the default steps:
+// the configuration reads it for a project that names none (config's RunsByDefault), and the
+// record for the task default of a run with no plan rows (record.TodaysSteps).
+var DefaultStepWords = []string{"planner", "implementer", "tester", "reviewer", "acceptance:owner"}
+
+// defaultSteps is DefaultStepWords read as steps, once.
+var defaultSteps = func() []Step {
+	steps, err := ParseSteps(strings.Join(DefaultStepWords, " "))
+	if err != nil {
+		panic("plan: the default steps are outside the plan's grammar: " + err.Error())
+	}
+	return steps
+}()
+
+// DefaultSteps is DefaultStepWords as steps. The answer is the caller's own.
+func DefaultSteps() []Step {
+	return slices.Clone(defaultSteps)
 }
 
 // StepsOf is the steps task t runs: its own when its block names any, the project's defaults

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 // skippedSaid is the sentence each text the roles read of a head's CI says once where it names a
@@ -223,12 +224,16 @@ func TestAHeadWhoseOnlyNonSuccessRunsAreSkippedMovesNoIssueSkipped(t *testing.T)
 		t.Run(string(tc.from), func(t *testing.T) {
 			settle := func(runs []record.AttemptRun) (*pgxpool.Pool, settledOutcome) {
 				pool := migratedPool(t)
-				seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root",
-					Phase: tc.from, Generation: 1, Status: tc.status, Rank: "U"})
+				seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root",
+					Phase: tc.from, Generation: 1, Status: tc.status, Rank: "U"}, tc.from)
 				seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion",
 					Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head"})
 				seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim"})
-				if role := RoleFor(tc.from); role != "" && role != claim.RoleImplementer {
+				role := recordtest.LineRole(tc.from)
+				if tc.from == phase.Admitted {
+					role = claim.RoleArchitect
+				}
+				if role != "" && role != claim.RoleImplementer {
 					seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: role, Claim: claim.Token(string(role) + "-claim")})
 				}
 				applyRefusingNothing(t, pool, mergingEngine(), settledRunsAt("head", 1, runs))

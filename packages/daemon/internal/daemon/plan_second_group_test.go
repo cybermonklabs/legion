@@ -96,7 +96,7 @@ func TestTheSecondGroupTakesAChangeOfTheTextOfDefault(t *testing.T) {
 	r.finish(implementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: stepRecordsHead}, phase.Testing)
 	tester := r.worker(claim.RoleTester)
 	holdsText(t, "tester", takeText(tester), now, was)
-	r.finish(tester, "test", testCompletion, phase.Reviewing)
+	r.finish(tester, "test", testCompletion(stepRecordsHead), phase.Reviewing)
 	task := takeText(r.worker(claim.RoleReviewer))
 	holdsText(t, "reviewer", task, now, was)
 	if steps := " Steps: 1 planner, 2 implementer, 3 tester, 4 reviewer, 5 acceptance:owner then"; !strings.Contains(task, "Task: default. Step 4 of 5: reviewer.") ||

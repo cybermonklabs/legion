@@ -195,12 +195,9 @@ func TestAStackedRetroSendsItsFindingsToTheRootArchitect(t *testing.T) {
 					tc.base, got.State, got.MergedIntoIssueBase, tc.stacked)
 			}
 			mark := lastOutboxID(t, r.pool)
-			for _, step := range []struct {
-				to      phase.Phase
-				trigger TriggerKind
-			}{{phase.Reviewing, TriggerTesterPassed}, {phase.Accepting, TriggerReviewApproved}, {signedOff, TriggerSignOff}} {
-				move(t, r.pool, r.engine, "LEGION-210", step.trigger, record.TaskPlace{}, record.PhaseRow{})
-				issueStandsIn(t, r.pool, "LEGION-210", step.to)
+			for _, to := range []phase.Phase{phase.Reviewing, phase.Accepting, signedOff} {
+				r.walkTo(t, "LEGION-210", to)
+				issueStandsIn(t, r.pool, "LEGION-210", to)
 			}
 
 			starts := supervisesSince(t, r.pool, "LEGION-210", mark)

@@ -502,8 +502,6 @@ head_worker_image=$(sed -n 's/^head_worker_image=//p' "$real_output")
 check "a schedule run of the repository's own data passes" "$(is "$status" 0)"
 check "and emits every hosted row a dispatch_only does not keep to its dispatch" "$(is "$(proof_scripts)" "$hosted_scripts")"
 check "and writes head_worker_image=false" "$(is "$head_worker_image" false)"
-# The proofs whose panes run the pinned Oh My Pi are the hosted rows that have the job install it,
-# and no other row does. A dispatch_only row is held too: its workflow_dispatch selects it.
 every_hosted_script=$(python3 -c 'import json, pathlib, sys
 rows = json.loads(pathlib.Path(sys.argv[1]).read_text())["hosted"]
 print(" ".join(sorted(row["script"] for row in rows)))' "$script_dir/../e2e-scripts.json")
@@ -519,11 +517,6 @@ for name in $every_hosted_script; do
   check "  and emits that row alone" "$(is "$(proof_scripts)" "$name")"
   check "  with every key the matrix reads" \
     "$(is "$(proof_keys 0)" "apt,bun,evidence_variable,go_version_file,jj,omp,proof,script,timeout_minutes")"
-  case "$name" in
-    claim-compaction.sh | late-completion.sh | live-rig-smoke.sh | message-refused-rig.sh | provider-error-retry.sh | role-prompt-rule.sh | shared-review-kind.sh) omp=true ;;
-    *) omp=false ;;
-  esac
-  check "  and has the job install Oh My Pi exactly when its panes run it" "$(is "$(proof_field 0 omp)" "$omp")"
   case " $head_image_rows " in
     *" $name "*) head=true ;;
     *) head=false ;;

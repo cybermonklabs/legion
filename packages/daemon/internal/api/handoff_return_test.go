@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
 // returnToNeedsFail is the refusal of a returnTo on what names it, as returnToRefusal writes it.
@@ -90,7 +91,9 @@ func TestAFailedStepNamesTheStepItReturnsTo(t *testing.T) {
 	if want := []int{1, 2, 0}; !reflect.DeepEqual(named, want) {
 		t.Fatalf("the completions' ReturnTo = %v, want %v", named, want)
 	}
-	today := "handoff:LEGION-208:1:1:1:tester:testing:0:" + written + ":fail"
+	// The seed stands the issue on the default plan, whose one task its completion's key names
+	// (recordtest.SeedAt, answerCompletion).
+	today := "handoff:LEGION-208:1:1:1:tester:testing:" + plan.DefaultTask + ":0:" + written + ":fail"
 	if got, want := completionKeys(t, h, "LEGION-208"), []string{today, today + ":1", today + ":2"}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the completion keys = %q, want %q", got, want)
 	}

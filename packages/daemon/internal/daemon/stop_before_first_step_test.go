@@ -118,7 +118,8 @@ func TestAStopBeforeAReadmittedIssuesFirstStepSettlesItsPlan(t *testing.T) {
 					t.Fatalf("start the earlier run of %s at generation %d: %v", key, generation, err)
 				}
 				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-					return records.MoveTask(ctx, tx, key, generation, tc.task, record.TaskPlace{Kind: record.PlaceMerge}, record.TaskRunning)
+					task := storedTaskID(t, tx, records, key, generation, tc.task)
+					return records.MoveTask(ctx, tx, task, record.TaskPlace{Kind: record.PlaceMerge}, record.TaskRunning)
 				}); err != nil {
 					t.Fatalf("stand the earlier task at its merge: %v", err)
 				}

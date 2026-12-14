@@ -7,7 +7,10 @@
   `dispatch steps --issue <KEY>`, run as a person, prints task `a`'s two steps, then the retro and the merge;
   an issue given no plan walks the project's default steps and holds their rows;
   an issue given `implementer reviewer tester` launches its steps in that order and walks them to its merge;
-  its controls delete an issue's plan rows, during its planner's work and before its gate opens, give a plan with a role nobody defines, which is refused `409 PLAN_REFUSED`, and give the plan `tester implementer`, which is refused `409 PLAN_REFUSED` too.
+  One control finishes the default walk, checks its rows, deletes those rows, and requires the same check to fail.
+  Another deletes an issue's plan rows before its gate opens.
+  The refusal controls give a plan with an undefined role and the plan `tester implementer`.
+  Both plans are refused `409 PLAN_REFUSED`.
   No GitHub, no cluster
 
 ```sh
@@ -44,29 +47,34 @@ The owner writes with the real `dispatch` CLI under bun in the architect's sessi
 | `walk-implementer-reviewer` | the spec approved and registered; the walk of the plan: the implementer's completion, a person's approving review, the retro, GitHub's merge | the issue stands in implementing, reviewing, retro and merging in turn, then leaves merging for `verifying`, where its close waits for its checks, or for `done` once they pass, and no planner and no tester was ever launched | the walk runs today's line, or a step the plan does not name |
 | `steps-read` | `dispatch steps --issue <KEY>` as the person | the header `<KEY>: 4 steps in 1 tasks`, task `a`'s step 1 implementer and step 2 reviewer, then the retro and the merge, each ended `passed` with an agent | a step record names the task `default` or the place of today's line |
 | `walk-default-steps` | the second issue, given no plan, walked from planning to its merge, the architect signing off its acceptance | the seven phases from planning to merging in turn, then `verifying` or `done`; `issue_plans` version 0 of the source `default`, `plan_tasks` task `default` ending `done`, `plan_steps` at places 1 to 5, one start of each step in `step_starts`, and the seven records of task `default` in `dispatch steps` | an issue with no plan gets no rows of the default steps, or its walk drops one |
-| `control-default-rows-deleted` | the third issue, given no plan, with its rows deleted from `plan_steps`, `plan_tasks` and `issue_plans` while its planner works; it walks today's line to its merge | the check of `walk-default-steps`' rows fails on it, saying its `issue_plans` rows are `[]` | that check passes whatever the store holds |
+| `control-default-rows-deleted` | the third issue, given no plan, finishes the default walk and passes `defaultRowsHold`; then `deletePlanRows` deletes that issue's rows from `plan_steps`, `plan_tasks` and `issue_plans` | the same `defaultRowsHold` check passes before deletion and fails afterward, saying that issue's `issue_plans` rows are `[]` | that check passes whatever the store holds |
 | `control-refused` | `register_plan` of a plan whose task `a` names `implementer checker` | `409 PLAN_REFUSED` with the reason `step 2 of task a names the role checker, which neither the deployment nor the plan defines.`, and no plan rows | the route takes a role nobody defines |
 | `control-no-plan-rows` | the fourth issue given the plan `implementer reviewer`, with its rows deleted before its spec is registered | it starts a planner, and the check of `walk-implementer-reviewer` fails on it, naming planning as its first step | that check passes on an issue that walks today's line |
 | `control-tester-first` | `register_plan` of the fifth issue's plan whose task `a` names `tester implementer`, while it stands at admitted | `409 PLAN_REFUSED` with the one reason `step 1 of task a names tester, and no step before it names the role implementer, whose pull request tester reads; a role of this deployment that reports pass or fail needs none. This release of Legion does not carry it out yet.`, and no plan rows | the route takes a step that reads a pull request no step before it opens |
 | `walk-any-order` | the fifth issue given the plan `implementer reviewer tester`, its spec approved and registered; the walk of the plan: the implementer's completion, a person's approving review, the tester's pass, the retro, GitHub's merge | its implementer, its reviewer and its tester first launched in that order, then its merger; `dispatch steps --issue <KEY>` as the person prints the header `<KEY>: 5 steps in 1 tasks`, task `a`'s step 1 implementer, step 2 reviewer and step 3 tester, then the retro and the merge, each ended `passed` with an agent | the walk runs the steps in the order of the default steps rather than the plan's, or the route refuses a plan in another order |
 
-The control a person can run makes `walk-implementer-reviewer` fail with the code changed.
-In `packages/daemon/internal/workflow/line.go`, make `walk` read no stored plan, so an issue with plan rows walks today's line, by changing its first test to:
+The default-row control runs `walkDefault` to the merge before it deletes any rows.
+The unchanged `defaultRowsHold` must pass on that issue first.
+Then `deletePlanRows` deletes only that issue's rows from `plan_steps`, `plan_tasks` and `issue_plans`.
+The same checker must then report `<KEY>'s issue_plans rows are [], want one version 0 of the source default`.
+The deletion follows the merge because a running step's completion requires its stored task and run.
 
-```go
-	if err != nil || stored == nil || true {
+The manual negative control makes an owner's two-step plan run the project's default line instead.
+In `packages/daemon/internal/workflow/plan.go`, change only the condition in `planFirstStep`, immediately before its call to `passOverOwners`:
+
+```diff
+-	if takesNoPlan(group) {
++	if true {
 ```
 
-One run with that change printed, after `ok plan-written` and `ok plan-registered`:
-
-```text
-== walk-implementer-reviewer
-    owner_steps_live_test.go:75: OSACB644-1's gate opened and its first step is planning, want implementing, the first step of its owner's plan (planner launched [])
-FAIL walk-implementer-reviewer (0s)
-owner steps e2e: FAIL at proof after 47s (evidence: <dir>)
-```
-
-The planner's launch follows the move into planning, so the list the line names can still be empty when the check reads it.
+Do not change `takesNoPlan` itself or the plan-registration path.
+This forces the default-plan branch when the gate opens, after the owner registers `implementer reviewer`.
+The branch removes the owner's plan and stores the project's default plan before its first task starts.
+Run `bash scripts/e2e/owner-steps.sh` with the prerequisites above.
+`plan-written` and `plan-registered` must pass first.
+Expected failure (not recorded output): `walk-implementer-reviewer` fails with `first step is planning, want implementing`.
+A failure before that assertion does not establish the control.
+Restore the condition before the normal proof.
 
 What the proof stands in for is what [`step-records.sh`](./step-records.md#step-recordssh) stands in for.
 `OWNER_STEPS_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, kept and printed) keeps the transcript, the `nats-server`'s log, the daemon's own, Dispatch's (`dispatch.log`) and the driver's output.

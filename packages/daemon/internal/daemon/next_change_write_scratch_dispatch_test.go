@@ -137,7 +137,7 @@ func newNextChangeWriteRig(t *testing.T, tune func(*overrides)) *nextChangeWrite
 		number: nextChangeWriteChildPull, head: nextChangeWriteChildHead})
 	r.stepOf(r.child, claim.RolePlanner, "plan", api.HandoffCompleteRequest{Summary: "planned"}, phase.Implementing)
 	r.stepOf(r.child, claim.RoleImplementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: nextChangeWriteChildHead}, phase.Testing)
-	r.stepOf(r.child, claim.RoleTester, "test", testCompletion, phase.Reviewing)
+	r.stepOf(r.child, claim.RoleTester, "test", testCompletion(nextChangeWriteChildHead), phase.Reviewing)
 	r.reviewOf(r.child, nextChangeWriteChildPull, nextChangeWriteChildHead, phase.Accepting)
 	r.signOff(r.child)
 	r.stepOf(r.child, claim.RoleImplementer, "", r.retroAt(nextChangeWriteChildHead), phase.Merging)

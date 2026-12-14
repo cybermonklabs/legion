@@ -111,7 +111,7 @@ func TestEntryGivenWritesTheHandshakeOfTheTaskTheClaimHolds(t *testing.T) {
 	restored.Pending.QueuedAt = epoch.Add(-time.Minute)
 	h := newHarnessOf(t, restored)
 
-	if err := h.m.EntryGiven(h.ctx, 4); err != nil {
+	if err := h.m.EntryGiven(h.ctx, "", 4); err != nil {
 		t.Fatalf("record entry 4 as given: %v", err)
 	}
 	h.wantHandshake("once entry 4 was recorded as given,",

@@ -67,10 +67,10 @@ func seedCarry(t *testing.T, pool *pgxpool.Pool, ancestor func(context.Context, 
 	inTx(t, pool, func(tx pgx.Tx) {
 		ctx, records := context.Background(), record.NewStore()
 		puts := []error{
-			records.PutIssue(ctx, tx, record.Issue{Key: carryRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+			seedPut(ctx, tx, records, record.Issue{Key: carryRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 				Tree: carryRoot, Project: testProject, Title: carryRoot, Phase: phase.Done, Generation: 1, Status: "done", LingerUntil: &until,
 				ViewOf: carryAncestor}),
-			records.PutIssue(ctx, tx, record.Issue{Key: carryChild, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+			seedPut(ctx, tx, records, record.Issue{Key: carryChild, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 				Tree: carryRoot, Project: testProject, Title: carryChild, Parent: &parent, Phase: phase.Merging, Generation: 1, Status: "retro",
 				Rank: "B", LastDispatchSeq: 1}),
 			records.PutPullRequest(ctx, tx, record.PullRequest{Issue: carryChild, Repo: "acme/widgets", Number: 42, Branch: "legion/" + carryChild,
@@ -111,7 +111,12 @@ func TestACarriedHandOverKeepsItsOpenProductionChecksInTheClose(t *testing.T) {
 	opened := fixedNow.Add(-time.Minute).Truncate(time.Microsecond)
 	merge := record.Merge{Number: 42, SHA: "carried-merge", Base: "main", Repo: "acme/widgets", MergedAt: opened}
 	seedCarry(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
-		if _, err := tx.Exec(ctx, `update issues set phase = 'verifying', status = 'testing' where key = $1`, carryChild); err != nil {
+		issue, err := records.Issue(ctx, tx, carryChild)
+		if err != nil {
+			return err
+		}
+		issue.Status = "testing"
+		if err := seedIssueAt(ctx, tx, records, *issue, phase.Verifying); err != nil {
 			return err
 		}
 		if _, err := records.PutMergeSnapshot(ctx, tx, carryChild, merge); err != nil {
@@ -195,7 +200,7 @@ func mirrorAncestor(status string) func(context.Context, pgx.Tx, *record.Postgre
 // daemon writes Dispatch's status for that phase, and mirrors that status.
 func recordAncestor(at phase.Phase, status string) func(context.Context, pgx.Tx, *record.Postgres) error {
 	return func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
-		if err := records.PutIssue(ctx, tx, record.Issue{Key: carryAncestor, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		if err := seedPut(ctx, tx, records, record.Issue{Key: carryAncestor, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 			Tree: carryAncestor, Project: testProject, Title: carryAncestor, Phase: at, Generation: 1, Status: status, DispatchStatus: status,
 			Rank: "A", HandedOver: true, LastDispatchSeq: 5}); err != nil {
 			return err
@@ -408,8 +413,11 @@ func TestAHandOverCarriesAStepOpenOnABasisWithItsBasisAndItsRest(t *testing.T) {
 					mergerTasks = append(mergerTasks, start.task)
 				}
 			}
-			if len(mergerTasks) != 1 || strings.Contains(mergerTasks[0], carryAncestor) {
-				t.Fatalf("the carried merger's tasks = %q, want one that names no %s: the carry writes no view sentence", mergerTasks, carryAncestor)
+			// The carried pull request #42 is the merger's own task's, which a resume names, and the
+			// carry writes no view sentence, so the task names no ancestor.
+			want := "Working copy: branch legion/" + carryChild + ".\nContinue " + carryChild + ". Issue: " + carryChild + ". Phase: merging. Pull request: acme/widgets#42. Resume the existing phase work."
+			if len(mergerTasks) != 1 || mergerTasks[0] != want || strings.Contains(mergerTasks[0], carryAncestor) {
+				t.Fatalf("the carried merger's tasks = %q, want one resuming merging that names no %s: %q", mergerTasks, carryAncestor, want)
 			}
 		})
 	}

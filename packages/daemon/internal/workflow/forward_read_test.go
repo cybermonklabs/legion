@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -125,8 +126,10 @@ func TestAForwardMergeReadRecordsTheWorkersAnswerAndMovesNothing(t *testing.T) {
 					t.Fatalf("forward read after push = %+v, want a pending forward-merge read", pr.ForwardRead)
 				}
 				pending := pr.ForwardRead.ForwardMergeRead
+				// seedConflictIssue stands LEGION-208 on today's plan, whose one task is
+				// plan.DefaultTask, so its pull request's row and the read name that task.
 				wantPending := record.ForwardMergeRead{
-					ID: pending.ID, Generation: 1, Repo: "sjawhar/legion",
+					ID: pending.ID, Generation: 1, Task: plan.DefaultTask, Repo: "sjawhar/legion",
 					Number: 42, BaseBranch: "main", From: approvedHead, Head: forwardHead,
 				}
 				if pending != wantPending || pr.ForwardRead.Answer != nil || pr.ForwardRead.Clean {

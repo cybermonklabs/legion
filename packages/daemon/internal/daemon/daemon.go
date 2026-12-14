@@ -54,6 +54,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/omplaunch"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
@@ -539,6 +540,7 @@ func bootBudget(ctx context.Context) (context.Context, context.CancelFunc) {
 }
 
 func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) error {
+	ctx = pods.WithClaimRoles(ctx, pods.ClaimRolesOf(cfg.Deployment()))
 	if log == nil {
 		log = slog.Default()
 	}
@@ -805,10 +807,11 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// The arms a launch runs in are read from the daemon's own store (launchVariants), not
 		// from here: the operator's spawn draws a tree's experiments with no workflow
 		// configured, and the launch that follows it must honour the draw it made.
-		// Only a daemon with the workflow configured has issue records to read a phase or a tree
+		// Only a daemon with the workflow configured has issue records to read a step or a tree
 		// from; Stage 2's supervision runs on claims alone, where every delivery holds and every
 		// tree closes.
-		plan.phaseHolds, plan.rootHears, plan.treeClosable = workflow.phaseHolds, workflow.rootHears, workflow.treeClosable
+		plan.stepStands, plan.rootHears, plan.treeClosable = workflow.stepStands, workflow.rootHears, workflow.treeClosable
+		plan.waitHolds, plan.waitTaskCurrent = workflow.waitHolds, workflow.waitTaskCurrent
 		plan.lookHolds = workflow.lookHolds
 		plan.retroWakeHolds, plan.retroAfterCloseHolds = workflow.retroWakeHolds, workflow.retroAfterCloseHolds
 		plan.phaseRole = workflow.phaseRole
@@ -1783,8 +1786,8 @@ type plan struct {
 	// two commits (workflowRuntime.ensureReviewObjects); nil without a workflow.
 	prepareReview func(ctx context.Context, issue string, repo ghrepo.Repository, git, base, head string) error
 	// reviewHead fences delivery and held messages to the head in the store.
-	reviewHead    func(ctx context.Context, issue string) (string, error)
-	reviewCommits func(ctx context.Context, issue string) (head, base string, err error)
+	reviewHead    func(ctx context.Context, issue string, token claim.Token) (string, error)
+	reviewCommits func(ctx context.Context, issue string, token claim.Token) (head, base string, err error)
 	// roleFile is a repository's role file for a role at a branch, and controllerRoleFile the
 	// controller's, from the project's default repository (workflowRuntime.roleFiles: the reads of
 	// repositoryRoles), which every launch composes with Legion's role text as its mode says
@@ -1836,11 +1839,13 @@ type plan struct {
 	// launch's addressing (appOwners, over sandbox.PodAppRoles) and role identities
 	// (specs.deployed), and the workflow's git identity (workflowRuntime.roleApps).
 	deploymentApps appauth.DeploymentApps
-	// phaseHolds, lookHolds, retroWakeHolds, retroAfterCloseHolds, rootHears, rootTask, designNews,
+	// stepStands, lookHolds, retroWakeHolds, retroAfterCloseHolds, rootHears, rootTask, designNews,
 	// taskText, workingCopy and treeClosable are the workflow's answers to the supervisor's
 	// predicates; nil without a workflow, where every delivery is sent as it was queued and every
 	// tree closes.
-	phaseHolds           func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error)
+	stepStands           func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error)
+	waitHolds            func(context.Context, supervise.Claim, supervise.Delivery) (bool, error)
+	waitTaskCurrent      func(context.Context, supervise.Claim, string) (bool, error)
 	lookHolds            func(ctx context.Context, issue string, look supervise.CheckLook, lookID string) (bool, error)
 	retroWakeHolds       func(ctx context.Context, issue string) (bool, error)
 	retroAfterCloseHolds func(ctx context.Context, issue string, run supervise.RetroRun) (bool, error)
@@ -3084,7 +3089,7 @@ type supervision struct {
 	// workflow. The silence sweep reads it for the issues of the architects it finds idle, so the
 	// fact it mints for such an owner is keyed on the run it is silent over (ownerSilentEventID):
 	// a run that starts later is a new fact, and a run that has not started mints none.
-	openRuns func(ctx context.Context, issues []string) (map[string]record.IssueStepRun, error)
+	openRuns func(ctx context.Context, issues []string) (map[string]record.Run, error)
 	// backstopMu guards backstopOwed: the owner notices of turns the stall backstop ended that
 	// the store has refused, by claim, waiting for the next sweep to write them
 	// (stallBackstopped, tellStallsOwed). A mutex, because the machine's own goroutine records
@@ -3269,8 +3274,9 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		p.fleetAlerts(alerts)
 	}
 
-	supervising, cancel := context.WithCancel(context.Background())
-	draining, endDrain := context.WithCancel(context.Background())
+	background := pods.WithClaimRoles(context.Background(), pods.ClaimRolesOf(cfg.Deployment()))
+	supervising, cancel := context.WithCancel(background)
+	draining, endDrain := context.WithCancel(background)
 	tokens := api.NewBootTokens(st)
 	sup := newSupervisor(supervising, st, p.project, cfg.StateDir, log)
 	sup.beforeDecision = p.beforeDecision
@@ -3318,7 +3324,9 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		Secrets:                   p.secretsEnroller,
 		Registrar:                 p.secretsRegistrar,
 		ControllerOnlyExchange:    cfg.ControllerOnlyExchange,
-		PhaseHolds:                p.phaseHolds,
+		StepStands:                p.stepStands,
+		WaitHolds:                 p.waitHolds,
+		WaitTaskCurrent:           p.waitTaskCurrent,
 		LookHolds:                 p.lookHolds,
 		RetroWakeHolds:            p.retroWakeHolds,
 		RetroAfterCloseHolds:      p.retroAfterCloseHolds,
@@ -3386,7 +3394,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 			pauses.service.Paused, pauses.stopped, pauses.wakeLetOut, pauses.wakeQueued
 		pauses.supervisor = sup
 	}
-	stopping, beginStop := context.WithCancel(context.Background())
+	stopping, beginStop := context.WithCancel(background)
 	// The part the state route reads is newSupervision's, which the state fixtures build theirs
 	// with too; the rest is what runs the claims.
 	supervisionOf := newSupervision(cfg, log, p, rt, sup, claims, reports)
@@ -4299,15 +4307,16 @@ func (s *supervision) reconcileBootOrphans(ctx context.Context) bool {
 }
 
 // reconcileOrphans ends, every sweep interval, whatever the runtime holds that belongs to none of
-// the claims the daemon has not retired, once it has idled past the grace, re-posts StalePlugin
-// for every live claim whose contract still differs — the retry a relaunch the boot pass
-// (refreshStalePlugins) could not complete needs — carries every update round a step
-// (reconcilePodUpdates), ends the turn of every claim whose agent has stopped stepping
-// (backstopStalledTurns), and tells the workflow of every phase worker that nothing will prompt
-// (tellSilentPhaseWorkers). All four ride the sweep because it is the one periodic pass that
-// already reads the claims, rather than running a timer of their own; its minute is far below
-// the smallest backstop bound a configuration can hold, and far below the floor under
-// `worker_silence_minutes`. Every one of them takes the one list sweepClaims reads.
+// the claims the daemon has not retired, once it has idled past the grace, releases each hold a
+// pod replacement put on a claim's process whose act the runtime reads as not made
+// (reconcilePodReplacementHolds), re-posts StalePlugin for every live claim whose contract still
+// differs — the retry a relaunch the boot pass (refreshStalePlugins) could not complete needs —
+// carries every update round a step (reconcilePodUpdates), ends the turn of every claim whose
+// agent has stopped stepping (backstopStalledTurns), and tells the workflow of every phase worker
+// that nothing will prompt (tellSilentPhaseWorkers). All five ride the sweep because it is the one
+// periodic pass that already reads the claims, rather than running a timer of their own; its
+// minute is far below the smallest backstop bound a configuration can hold, and far below the
+// floor under `worker_silence_minutes`. Every one of them takes the one list sweepClaims reads.
 func (s *supervision) reconcileOrphans(ctx context.Context) {
 	ticker := time.NewTicker(s.plan.orphanSweep)
 	defer ticker.Stop()
@@ -4327,6 +4336,7 @@ func (s *supervision) reconcileOrphans(ctx context.Context) {
 		if err := s.runtime.ReconcileOrphans(ctx, knownClaims(claims), orphanGrace); err != nil && ctx.Err() == nil {
 			s.log.Error("reconcile orphans", "error", err)
 		}
+		s.reconcilePodReplacementHolds(ctx, claims)
 		s.refreshStalePlugins(ctx, claims, "sweep")
 		s.reconcilePodUpdates(ctx, claims)
 		s.backstopStalledTurns(ctx, claims)
@@ -4343,11 +4353,13 @@ func (s *supervision) reconcileOrphans(ctx context.Context) {
 // A token the read lacks was retired at the read, or made after it, so a claim made during the
 // read can appear a sweep early, as a retired entry. The orphan reconciliation knows every claim
 // that is not retired (knownClaims), the plugin refresh and the replacement recovery judge each
-// token by its machine as it stands when they run (refreshStalePlugins, finishReplacements), and
-// the stall backstop and the silence pass judge each claim by its listed state, so they pass a
-// machine-only entry over as they pass over a retired claim. A claim retired at the read and
-// retried during the reconciliation is refreshed in that same sweep: the list names its token,
-// and the refresh judges it by its machine.
+// token by its machine as it stands when they run (refreshStalePlugins, finishReplacements), the
+// hold recovery reads each entry's hold and, where it differs, the hold its token's machine
+// publishes when it runs (reconcilePodReplacementHolds), so a machine-only entry, which carries
+// none, is judged by its machine, and the stall backstop and the silence pass judge each claim by
+// its listed state, so they pass a machine-only entry over as they pass over a retired claim. A
+// claim retired at the read and retried during the reconciliation is refreshed in that same
+// sweep: the list names its token, and the refresh judges it by its machine.
 func (s *supervision) sweepClaims(ctx context.Context) ([]supervise.Claim, error) {
 	live, err := s.supervisor.LiveClaims(ctx)
 	if err != nil {
@@ -4531,6 +4543,10 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	// of an issue's status to coordinate with, and the server takes a set of its own.
 	var acceptance api.AcceptanceJudge
 	var issueLocks *issuelock.Locks
+	// The working copy a completion's remedy names is the one the engine's task text names
+	// (workflow.Engine.WorkingCopyArg); a daemon without a workflow names the issue's for every
+	// branch.
+	var workingCopyArg func(record.Issue, string) string
 	if workflow != nil {
 		catchUps = workflow.catchUps
 		records, handlers, client, tokens, grants = workflow.records, workflow.handlers, workflow.dispatch, workflow.apps, workflow.grants
@@ -4550,6 +4566,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		giveUps = replays
 		stateRun = workflow.stateRun
 		acceptance, issueLocks = workflow.engine, workflow.issueLocks
+		workingCopyArg = workflow.engine.WorkingCopyArg
 	}
 	// Under `controller: daemon` the keeper launches and keeps the project's controller, and takes
 	// its ready. The liveness sweep runs beside it under either mode, never behind it.
@@ -4617,6 +4634,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		Experiments:        cfg.ExperimentsDeclared(),
 		ClaimReady:         claimReadyHook(keeper, claimReady),
 		HandoffCompleted:   handoffCompleted,
+		WorkingCopyArg:     workingCopyArg,
 		PromptAgents:       promptAgents(p.roleReferences),
 		CapabilityReported: s.capabilityReported,
 		RoleHoldersChanged: roleHoldersChanged,
@@ -4911,10 +4929,11 @@ func stateSource(cfg config.Config, st *store.Store, records record.Store, start
 // route's reads, the stranded report and the project's pause (projectPause.stopped).
 //
 // And it is where the refresher learns that the live records may have changed: each write that can
-// add a record to the live set or take one out of it — PutIssue, which writes an issue's phase and
-// status, and ReleaseSlot, ReleaseSlotForWait and ReleaseTreeSlots, which take slots away, the
-// tree's close and its root's re-admission among them — and each correction that moves a record
-// onto another repository (CorrectIssueRepository, where it wrote the row), which changes the
+// add a record to the live set or take one out of it — PutStanding, which writes an issue's status
+// and its phase copy; and ReleaseSlot, ReleaseSlotForWait and
+// ReleaseTreeSlots, which take slots away, the tree's close and its root's re-admission among
+// them — and each correction that moves a record onto another repository
+// (CorrectIssueRepository, where it wrote the row), which changes the
 // repository a live record names, asks for one read of the live records once its transaction
 // commits (live, the workflow's wakeLive, which holds one request at most), so the repository
 // caches and legion state follow the records without a timer. live is nil where no refresher
@@ -4938,8 +4957,8 @@ func ProjectRecords(project string) record.Store {
 	return projectRecords{Store: record.NewStore(), project: project}
 }
 
-func (s projectRecords) PutIssue(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-	if err := s.Store.PutIssue(ctx, tx, issue); err != nil {
+func (s projectRecords) PutStanding(ctx context.Context, tx pgx.Tx, issue record.Issue, stands record.PhaseCopy) error {
+	if err := s.Store.PutStanding(ctx, tx, issue, stands); err != nil {
 		return err
 	}
 	s.liveOnCommit(ctx)
@@ -5306,10 +5325,9 @@ func (s projectRecords) wakeOnCommit(ctx context.Context, row record.OutboxRow) 
 // serializedTx runs write in one Transact under the lock every fact applies under
 // (intake.SerializeFacts), so no fact applies with a copy of a record read before write wrote it
 // or read it: the backfill's writes (fillRepositories, nameRepositories), the rename pass's
-// (renamePass.write), the refresher's read of the live records (refreshLive) and the write of a
-// task's join conflicts (writeJoinConflicts). write runs on the transaction's context, where its
-// commit hooks register (store.OnCommit). A lock not taken is the error what names, wrapping the
-// lock's own.
+// (renamePass.write) and the refresher's read of the live records (refreshLive). write runs on the
+// transaction's context, where its commit hooks register (store.OnCommit). A lock not taken is the
+// error what names, wrapping the lock's own.
 func serializedTx(ctx context.Context, pool *store.Pool, what string, write func(ctx context.Context, tx pgx.Tx) error) error {
 	return store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := intake.SerializeFacts(ctx, tx); err != nil {

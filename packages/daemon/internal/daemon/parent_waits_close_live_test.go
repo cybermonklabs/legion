@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -63,38 +64,65 @@ func newParentWaitsCloseLive(t *testing.T) *parentWaitsCloseLive {
 	t.Helper()
 	p := &parentWaitsLive{liveIssueProof: newLiveIssueProof(t, "scripts/e2e/parent-waits.sh", parentWaitsBase, "the parent whose child's close is not echoed yet")}
 	p.child, p.childPR, p.seq = p.cfg.Project+"-2", p.number+1, 1
-	p.serveGitHub(&liveGitHub{sha: parentWaitsHead})
+	p.serveGitHub(&liveGitHub{sha: parentWaitsHead, also: map[string]any{}})
 	p.seed()
-	// As waitRig.seedChild does, seed the child at merging, not planning:
-	// a GitHub merge enters verifying only once the child has reached its merge task.
+	// The merge advances the stored task and run, not an issue's phase copy.
 	ctx := context.Background()
-	merger, err := claim.NewToken(p.project, p.child, claim.RoleMerger)
-	if err != nil {
-		t.Fatal(err)
-	}
+	var mergeRun record.Run
+	var childPull *record.PullRequest
 	p.board.place(p.child, "retro", p.key, false)
 	p.write("the child merging with its merger row, open pull request and slot", func(tx pgx.Tx) error {
-		if err := p.records.PutIssue(ctx, tx, record.Issue{
+		child, err := seedIssueAt(ctx, tx, p.records, record.Issue{
 			Key: p.child, Repo: liveRepo, DefaultBranch: parentWaitsBase, GitHubRepo: liveRepo,
 			Tree: p.key, Parent: record.ParentOf(p.key), Project: p.cfg.Project, Title: p.child,
 			Phase: phase.Merging, Generation: 1, Status: "retro", DispatchStatus: "retro", Rank: "V", LastDispatchSeq: 1,
-		}); err != nil {
+		}, phase.Merging)
+		if err != nil {
 			return err
 		}
+		runs, err := p.records.OpenRuns(ctx, tx, []string{child.Key})
+		if err != nil {
+			return err
+		}
+		var found bool
+		mergeRun, found = recordtest.RunOfRole(runs, child.Key, claim.RoleMerger)
+		if !found || mergeRun.Ref.Generation() != child.Generation || mergeRun.Ref.Kind() != record.PlaceMerge {
+			return fmt.Errorf("the merging child has no current merger run: %+v", mergeRun)
+		}
 		if err := p.records.PutPhase(ctx, tx, record.PhaseRow{
-			Issue: p.child, Role: claim.RoleMerger, Claim: merger, HandoffCommit: parentWaitsChildHead,
+			Issue: child.Key, Role: claim.RoleMerger, Claim: mergeRun.Claim, HandoffCommit: parentWaitsChildHead,
+			StepTask: mergeRun.Ref.Task().String(), StepPlace: mergeRun.Ref.Position(),
 		}); err != nil {
 			return err
 		}
 		if err := p.records.PutPullRequest(ctx, tx, record.PullRequest{
-			State: record.PullRequestOpen, Issue: p.child, Repo: liveRepo, Number: p.childPR,
-			Branch: claim.IssueBranch(p.child), HeadSHA: parentWaitsChildHead, Base: parentWaitsBase, Failing: []string{},
+			State: record.PullRequestOpen, Issue: child.Key, Repo: liveRepo, Number: p.childPR,
+			Branch: mergeRun.Branch, HeadSHA: parentWaitsChildHead, Base: parentWaitsBase, Failing: []string{},
 		}); err != nil {
 			return err
 		}
-		return p.admit(ctx, tx, p.child)
+		childPull, err = p.records.PullRequestOfRun(ctx, tx, mergeRun.Ref)
+		if err != nil {
+			return err
+		}
+		if childPull == nil || childPull.Number != p.childPR || childPull.Task != mergeRun.Ref.Task().String() {
+			return fmt.Errorf("the child's merger run names pull request %+v, want its task's pull request #%d", childPull, p.childPR)
+		}
+		return p.admit(ctx, tx, child.Key)
 	})
-	writePrompt(t, p.cfg, merger)
+	p.github.mu.Lock()
+	path := fmt.Sprintf("/pulls/%d", childPull.Number)
+	p.github.also[path] = map[string]any{
+		"number": childPull.Number, "state": "open", "mergeable": true,
+		"base": map[string]string{"ref": childPull.Base, "sha": liveBaseSHA},
+		"head": map[string]string{"ref": childPull.Branch, "sha": childPull.HeadSHA},
+	}
+	p.github.also[path+"/reviews"] = []any{}
+	p.github.also["/git/ref/heads/"+childPull.Branch] = map[string]any{
+		"ref": "refs/heads/" + childPull.Branch, "object": map[string]string{"sha": childPull.HeadSHA},
+	}
+	p.github.mu.Unlock()
+	writePrompt(t, p.cfg, mergeRun.Claim)
 	p.note("seeded: %s merging on open pull request #%d at %s under %s; no close result is seeded",
 		p.child, p.childPR, parentWaitsChildHead, p.key)
 	r := &parentWaitsCloseLive{parentWaitsLive: p, closeBlocked: make(chan struct{}, 1), controllerTicks: make(chan time.Time)}
@@ -173,12 +201,12 @@ func (r *parentWaitsCloseLive) parentWork() parentWaitsWork {
 			return fmt.Errorf("no record of %s", r.key)
 		}
 		work.phase, work.status, work.generation = issue.Phase, issue.Status, issue.Generation
-		phases, err := r.records.Phases(ctx, tx, r.key)
+		runs, err := r.records.EntryRuns(ctx, tx, []string{r.key})
 		if err != nil {
 			return err
 		}
-		worker := record.PhaseRowOf(phases, claim.RoleImplementer)
-		work.entry, work.entryTask = worker.Entry, worker.EntryTask
+		worker, _ := record.RoleEntryRun(runs, r.key, claim.RoleImplementer)
+		work.entry, work.entryTask = worker.Entry.Entry, worker.Entry.Task
 		slots, err := r.records.Slots(ctx, tx)
 		if err != nil {
 			return err

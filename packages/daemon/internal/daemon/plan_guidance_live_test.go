@@ -35,7 +35,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 )
 
 // planGuidancePlanted is the text of the run's guidance file, which no prompt part holds.
@@ -194,6 +193,7 @@ func (g *planGuidanceLive) checkConfigNamesIt() (string, error) {
 	t := g.t
 	t.Helper()
 	dir := t.TempDir()
+	stateDir := filepath.Join(dir, "state")
 	legion := buildProofLegion(t, g.root, dir)
 	body := fmt.Sprintf(`project: DEMO
 port: 13370
@@ -205,7 +205,7 @@ github_apps:
   review: { app_id: "2", private_key: review-test-key }
 projects:
   DEMO: {}
-`, filepath.Join(dir, "state"))
+`, stateDir)
 	if g.cfg.PlanGuidancePath != "" {
 		body += "plan_guidance: " + g.cfg.PlanGuidancePath + "\n"
 	}
@@ -216,9 +216,7 @@ projects:
 		}
 	}
 	check := exec.Command(legion, "config", "check", "--config", file)
-	check.Env = append(os.Environ(),
-		"LEGION_OMP_PATH="+legion, "LEGION_GH_PATH="+legion, "XDG_STATE_HOME="+t.TempDir(),
-		"PATH="+workerbin.LauncherDir(filepath.Join(dir, "state"))+string(os.PathListSeparator)+os.Getenv("PATH"))
+	check.Env = append(os.Environ(), tmuxBootEnviron(stateDir, "XDG_STATE_HOME="+t.TempDir())...)
 	var stdout, stderr bytes.Buffer
 	check.Stdout, check.Stderr = &stdout, &stderr
 	code := 0
@@ -233,7 +231,7 @@ projects:
 	printed := slices.ContainsFunc(strings.Split(stdout.String(), "\n"), func(line string) bool { return strings.HasPrefix(line, "plan_guidance: ") })
 	observed := fmt.Sprintf("`legion config check` exited %d and printed a plan_guidance line: %t", code, printed)
 	if code != 0 {
-		return observed, fmt.Errorf("`legion config check` exited %d: %s", code, strings.TrimSpace(stderr.String()))
+		t.Fatalf("`legion config check` exited %d: %s", code, strings.TrimSpace(stderr.String()))
 	}
 	if !slices.Contains(strings.Split(stdout.String(), "\n"), want) {
 		return observed, fmt.Errorf("`legion config check` printed no line %q:\n%s", want, stdout.String())

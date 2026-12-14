@@ -22,9 +22,11 @@
 # EXIT trap and end mark are that shell's (lib/run-verdict.sh). A control that fails ends the
 # script with its status, before the proof's own run starts.
 #
-# Run it from a checkout on a Linux host with go, git, jj 0.38 or later (the daemon's boot refuses
-# to start without them), awk and python3, as
-#   LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
+# Run it from a checkout on a Linux host with go, git, gh, tmux, jj 0.38 or later (the daemon's
+# boot refuses to start without them), awk, python3 and the real Oh My Pi that LEGION_OMP_PATH
+# names, as
+#   LEGION_OMP_PATH=/absolute/path/to/omp \
+#     LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
 #     bash scripts/e2e/plan-guidance.sh [--control]
 # --control runs the control alone. The script takes no other argument, and refuses one with exit 2.
 # LEGION_TEST_PG_DSN is required and names the PostgreSQL the daemon migrates and runs on; the
@@ -51,6 +53,17 @@ case "$*" in
   '' | --control) ;;
   *) refuse "unknown arguments '$*': the one argument this script takes is --control, which runs the control alone" ;;
 esac
+# shellcheck source-path=SCRIPTDIR source=lib/process-tree.sh
+. "$root/scripts/e2e/lib/process-tree.sh"
+[ -n "${LEGION_OMP_PATH:-}" ] ||
+  refuse "LEGION_OMP_PATH is required: legion config check validates the real Oh My Pi launcher"
+LEGION_OMP_PATH=$(native_program "$LEGION_OMP_PATH") || refuse "$LEGION_OMP_PATH"
+export LEGION_OMP_PATH
+LEGION_GIT_PATH=$(first_native git) || refuse "$LEGION_GIT_PATH"
+LEGION_JJ_PATH=$(first_native jj) || refuse "$LEGION_JJ_PATH"
+LEGION_GH_PATH=$(first_native gh) || refuse "$LEGION_GH_PATH"
+LEGION_TMUX_PATH=$(first_native tmux) || refuse "$LEGION_TMUX_PATH"
+export LEGION_GIT_PATH LEGION_JJ_PATH LEGION_GH_PATH LEGION_TMUX_PATH
 # The library keeps its own `evidence`, which sourcing it resets, so the run's root is another name.
 evidence_root=${PLAN_GUIDANCE_EVIDENCE_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-plan-guidance-evidence.XXXXXXXX")}
 # The control is this script again, as a shell of its own (the header says why), and runs first.

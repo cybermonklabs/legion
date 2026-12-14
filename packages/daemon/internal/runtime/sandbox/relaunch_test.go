@@ -2318,7 +2318,30 @@ func (s *supervisedSandboxStore) AdmitClaim(_ context.Context, c supervise.Claim
 
 func (*supervisedSandboxStore) CheckLaunch(context.Context, supervise.Claim) error { return nil }
 
+func (s *supervisedSandboxStore) HoldPodReplacement(_ context.Context, token claim.Token, round string, opened time.Time, hold supervise.PodReplacementHold) (bool, error) {
+	c := &s.claim
+	if c.Token != token || !hold.Matches(c.Locator) ||
+		(!opened.IsZero() && (c.UpdateRound != round || c.UpdateOpenedAt == nil || !c.UpdateOpenedAt.Equal(opened))) ||
+		(c.PodReplacement != (supervise.PodReplacementHold{}) && c.PodReplacement != hold) {
+		return false, nil
+	}
+	c.PodReplacement = hold
+	return true, nil
+}
+
+func (s *supervisedSandboxStore) ReleasePodReplacement(_ context.Context, token claim.Token, hold supervise.PodReplacementHold) error {
+	if c := &s.claim; c.Token == token && c.PodReplacement == hold && hold.Matches(c.Locator) {
+		c.PodReplacement = supervise.PodReplacementHold{}
+	}
+	return nil
+}
+
 func (s *supervisedSandboxStore) PutClaim(_ context.Context, c supervise.Claim) error {
+	held := s.claim.PodReplacement
+	c.PodReplacement = supervise.PodReplacementHold{}
+	if held.Matches(c.Locator) {
+		c.PodReplacement = held
+	}
 	s.claim = c
 	return nil
 }
@@ -2332,13 +2355,11 @@ func (*supervisedSandboxStore) PutDelivery(context.Context, claim.Token, supervi
 }
 
 func (s *supervisedSandboxStore) PutClaimAndDelivery(_ context.Context, c supervise.Claim, _ supervise.Delivery) error {
-	s.claim = c
-	return nil
+	return s.PutClaim(context.Background(), c)
 }
 
 func (s *supervisedSandboxStore) RetireDelivery(_ context.Context, c supervise.Claim, _ string) error {
-	s.claim = c
-	return nil
+	return s.PutClaim(context.Background(), c)
 }
 
 // MarkDeliveryRan marks nothing: this store keeps no delivery.

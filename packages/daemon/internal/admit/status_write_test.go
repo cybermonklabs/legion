@@ -77,7 +77,7 @@ func TestWhoseStatusWriteTakesARunningRootOutOfTheWorkflow(t *testing.T) {
 					t.Fatalf("read root: %v", err)
 				}
 				root.Phase, root.Status, root.LastDispatchSeq = phase.Merging, "retro", 1
-				if err := records.PutIssue(ctx, tx, *root); err != nil {
+				if err := seedPut(ctx, tx, records, *root); err != nil {
 					t.Fatalf("put root: %v", err)
 				}
 				for _, c := range []struct{ token, tree, issue, role, session string }{
@@ -322,7 +322,7 @@ func TestOnlyAChangeFromTheStatusDispatchLastShowedIsAStatusWrite(t *testing.T) 
 						t.Fatalf("read root: %v", err)
 					}
 					root.Phase, root.Status = wantPhase, wantStatus
-					if err := records.PutIssue(ctx, tx, *root); err != nil {
+					if err := seedPut(ctx, tx, records, *root); err != nil {
 						t.Fatalf("put root: %v", err)
 					}
 					if tc.finished {

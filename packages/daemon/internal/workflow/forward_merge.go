@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"slices"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -68,7 +69,9 @@ func ForwardMergeReadAt(ctx context.Context, store record.Store, tx pgx.Tx, key 
 }
 
 // forwardMergeReadAt is the common fence for ForwardMergeReadAt (read-only, TaskPullRequestRows)
-// and Engine.forwardMergeComputed (which writes the pull request back, TaskPullRequests).
+// and Engine.forwardMergeComputed (which writes the pull request back, TaskPullRequests). The read
+// names its pull request by repository and number, so a linked pull request of another
+// repository that carries the same number is never the row the read is about.
 func forwardMergeReadAt(ctx context.Context, store record.Store, tx pgx.Tx,
 	rows func(context.Context, pgx.Tx, string) ([]record.PullRequest, error),
 	key string, row record.ForwardMergeRead) (*record.PullRequest, error) {
@@ -76,11 +79,18 @@ func forwardMergeReadAt(ctx context.Context, store record.Store, tx pgx.Tx,
 	if err != nil || issue == nil || issue.Generation != row.Generation {
 		return nil, err
 	}
-	pr, err := mergeForwardPullRequest(ctx, tx, rows, key, row.Number)
-	if err != nil || pr == nil {
+	prs, err := rows(ctx, tx, key)
+	if err != nil {
 		return nil, err
 	}
-	if pr.State != record.PullRequestOpen || pr.Task != row.Task || pr.Repo != row.Repo || pr.Base != row.BaseBranch ||
+	at := slices.IndexFunc(prs, func(pr record.PullRequest) bool {
+		return pr.Number == row.Number && pr.Repo == row.Repo
+	})
+	if at < 0 {
+		return nil, nil
+	}
+	pr := &prs[at]
+	if pr.State != record.PullRequestOpen || pr.Task != row.Task || pr.Base != row.BaseBranch ||
 		pr.HeadSHA != row.Head || pr.ForwardRead == nil {
 		return nil, nil
 	}

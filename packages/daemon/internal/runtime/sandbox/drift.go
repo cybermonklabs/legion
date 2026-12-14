@@ -945,7 +945,7 @@ func (r *Runtime) livePodOf(issue string) (*corev1.Pod, error) {
 
 // PodSlotsDrift satisfies runtime.PlanSlotsDrift: why the issue's live pod drifts from the slots
 // its plan in force names (slotsDrift), from one read of that plan's agents (Store.PlanAgents),
-// and a read of the App of each agent's first step whose name no role has (agentSlots). It
+// and a read of the App of each agent's own role whose name no runtime role has (agentSlots). It
 // reads the live pod's own spec once (livePodOf), as PodLacks does, so it and the launch's wait
 // judge one pod, and binds its answer to the pod the round reads: it answers nothing where the
 // issue has no live pod or where that pod's uid is not podUID, so a replacement between the round's
@@ -979,10 +979,9 @@ func (r *Runtime) PodSlotsDrift(ctx context.Context, issue, podUID string) (runt
 // longer names is no reason, since the pod still runs every agent there is, and neither is a pod no
 // launcher of this layout wrote, which binds none. Where the plan names no agent beside the
 // runtime's roles, as a plan of roles alone does, it reads nothing of the pod. Its slots are the
-// ones a launch builds (agentSlots, as issueSlots takes them), so an agent whose first step's role
-// names no App on issue, which no build gives a slot, is no reason either: a round over it would
-// build the same pod again, and the next sweep would open another. A read of the plan that fails
-// there is returned, as PodSlotsDrift returns its own.
+// ones a launch builds (agentSlots, as issueSlots takes them), so an agent whose own role names
+// no App on issue gets no slot and causes no drift: rebuilding would produce the same pod.
+// A failed plan read is returned, as PodSlotsDrift returns its own.
 func (r *Runtime) slotsDrift(ctx context.Context, issue string, agents map[claim.Agent]claim.Role, pod *corev1.Pod) (runtime.DriftReasons, error) {
 	agentSlots, err := r.agentSlots(ctx, issue, r.issueRoles, agents)
 	if err != nil {

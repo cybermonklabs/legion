@@ -1920,6 +1920,7 @@ func (s *supervision) replaceForRound(ctx context.Context, replace podReplacemen
 	if !ok {
 		return
 	}
+	read.operation = recorded.Operation
 	limited, done := context.WithTimeout(ctx, s.plan.orphanSweep)
 	defer done()
 	// ended is what the last word read of the round's end under the launch turn, which is the
@@ -2116,7 +2117,10 @@ func (s *supervision) roundReplaced(ctx context.Context, issue, round, pod, reas
 // issue's record has left it (roundMove, workspaceTakenMessage). confirmed is the person's
 // confirmation of the pod that lets the replacement go on over a read that found no path of the
 // pod that can read the workspace (roundConfirmed), nil where none does; the record holds it too
-// (heldRead.Confirmed), and the architect's notice names it.
+// (heldRead.Confirmed), and the architect's notice names it. operation is the identity of the
+// replacement's record written over the read (recordRoundReplacement), which the last word's holds
+// on the round's members name, so the read of that record's act can release them
+// (holdRoundMembers, finishReplacements).
 type workspaceRead struct {
 	round     string
 	by        roundReplacer
@@ -2127,6 +2131,7 @@ type workspaceRead struct {
 	origin    ghrepo.Repository
 	allHeads  bool
 	confirmed *heldConfirmation
+	operation string
 }
 
 // clean is whether the read was made and found nothing that origin does not hold: the one read a
@@ -2535,6 +2540,10 @@ var errReplacementNotDue = errors.New("the pod replacement is no longer due")
 // store's row stands for a claim no machine of this daemon holds. The activity report alone is
 // read from the store's row this call reads (roundGroup), so a report a session sent while the
 // runtime waited for the pod's launch turn is weighed here.
+//
+// Once every reading lets the replacement through, the last word holds each claim whose process
+// runs in the round's pod (holdRoundMembers), so the turn the suspension cuts off retires no task
+// when the dying agent reports its end.
 func (s *supervision) replacementDue(issue, round string, read workspaceRead, ended *roundEnd) func(context.Context) error {
 	return func(ctx context.Context) error {
 		claims, err := s.supervisor.IssueClaims(ctx, issue)
@@ -2569,8 +2578,75 @@ func (s *supervision) replacementDue(issue, round string, read workspaceRead, en
 		if background.holds() {
 			return fmt.Errorf("%w: %s", errReplacementNotDue, background.refusal())
 		}
-		return s.useRoundConfirmation(ctx, issue, round, read)
+		if err := s.useRoundConfirmation(ctx, issue, round, read); err != nil {
+			return err
+		}
+		return s.holdRoundMembers(ctx, round, read.operation, told)
 	}
+}
+
+// holdRoundMembers holds, for the replacement whose record is operation, each claim of group whose
+// process runs in round's pod (supervise.Machine.HoldForPodReplacement), last of the last word's
+// readings, one statement before the suspension. The suspension ends those processes with a signal,
+// and each dying agent reports the end of the turn it was in before the runtime reports its
+// process gone; under the hold that end retires no confirmed task, and the displacement takes the
+// task back for the relaunch in the same session (supervise's displaced). Without it the task of
+// the turn the bound cuts off is retired at that end, and the relaunched role is given nothing.
+//
+// It waits on no machine: it runs under the pod's launch turn, which a machine's launch may be
+// waiting for. A busy machine refuses the replacement even if the earlier view held no task:
+// a delivery or turn may have started since that read. A refusal releases the holds already put
+// (supervise.RoundHoldReleased), since that replacement ends nothing.
+func (s *supervision) holdRoundMembers(ctx context.Context, round, operation string, group []supervise.Claim) (result error) {
+	attempted := 0
+	defer func() {
+		if result != nil {
+			for i := range attempted {
+				c := &group[i]
+				if inRoundPod(*c, round) {
+					hold := supervise.PodReplacementHold{Operation: operation, Incarnation: c.Locator.Incarnation, PodUID: c.Locator.Sandbox.PodUID}
+					result = errors.Join(result, s.releasePodReplacementHold(ctx, c.Token, hold))
+				}
+			}
+		}
+	}()
+	for i := range group {
+		c := &group[i]
+		if !inRoundPod(*c, round) {
+			continue
+		}
+		m, ok := s.supervisor.supervisedMachine(c.Token)
+		if !ok {
+			return fmt.Errorf("%w: the %s has no machine", errReplacementNotDue, c.Role)
+		}
+		var opened time.Time
+		if c.UpdateRound == round && c.UpdateOpenedAt != nil {
+			opened = *c.UpdateOpenedAt
+		}
+		attempted = i + 1
+		if err := m.HoldForPodReplacement(ctx, round, opened, c.Locator.Incarnation, operation); err != nil {
+			return fmt.Errorf("%w: the %s's process cannot be held for the replacement: %w", errReplacementNotDue, c.Role, err)
+		}
+	}
+	return nil
+}
+
+func (s *supervision) releasePodReplacementHold(ctx context.Context, token claim.Token, hold supervise.PodReplacementHold) error {
+	if err := s.supervisor.deps.Store.ReleasePodReplacement(ctx, token, hold); err != nil {
+		return fmt.Errorf("release pod replacement preparation %s for %s: %w", hold.Operation, token, err)
+	}
+	s.supervisor.post(token, supervise.RoundHoldReleased{Claim: token, Hold: hold})
+	return nil
+}
+
+func (s *supervision) releaseRoundMembers(ctx context.Context, issue, operation string) error {
+	var result error
+	for _, c := range s.machinesGroup(issue) {
+		if hold := c.PodReplacement; hold.Operation == operation && hold.Matches(c.Locator) {
+			result = errors.Join(result, s.releasePodReplacementHold(ctx, c.Token, hold))
+		}
+	}
+	return result
 }
 
 // roundConfirmed is whether a person's confirmation lets a round's replacement of issue's pod pod

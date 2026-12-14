@@ -10,8 +10,10 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
 
 // observeDisplaced is the runtime's verdict that the claim's process ended with a pod the daemon
@@ -103,5 +105,161 @@ func TestAReplacementWithAHeldSuspensionSuspendsTheClaimChargingNothing(t *testi
 	h.wantCalls("Resume", 0)
 	if claim := h.claim(); claim.SuspensionHeld {
 		t.Fatalf("claim %+v after the replacement, want the held suspension ended", claim)
+	}
+}
+
+// An update round's replacement ends its pod's processes with a signal, and the dying agent
+// reports the end of the turn it was in, and the result of that turn's prompt, before the runtime
+// reports its process gone. The hold the replacement's last word put on the process
+// (HoldForPodReplacement) keeps the task of that turn through both, and through the round's end:
+// nothing is retired and nothing is sent to the dying process. The displacement then takes the
+// task back, and the relaunch resumes the claim's own session and is sent the task behind the
+// sentence of its turn cut off. Without the hold, the turn's end retires the task, and the
+// relaunched process is sent nothing.
+func TestAReplacementsHoldKeepsTheCutOffTurnsTaskForTheRelaunch(t *testing.T) {
+	const task = "push work 2 and verify"
+	h := newHarness(t)
+	h.inPod(testRoundPod)
+	h.openUpdate(testRound, testReasons)
+	h.must(RequestDeliver{Claim: h.token, ID: "outbox:42", Task: task})
+	h.must(StreamTurnStart{Claim: h.token})
+	cut := h.wantPrompts(1)[0].DeliveryID
+	ended := h.locator()
+
+	if err := h.m.HoldForPodReplacement(h.ctx, testRound, *h.claim().UpdateOpenedAt, ended.Incarnation, "replacement-1"); err != nil {
+		t.Fatalf("the hold of the claim's process = %v, want it held", err)
+	}
+	if err := h.handleQuiet(StreamTurnEnd{Claim: h.token}); err != nil {
+		t.Fatal(err)
+	}
+	h.must(StreamPromptResult{Claim: h.token, DeliveryID: cut, AgentInvoked: true, Status: "aborted"})
+	h.must(PodUpdateEnded{Claim: h.token, Round: testRound})
+
+	if p := h.claim().Pending; p == nil || p.ID != cut || p.ConfirmedAt.IsZero() {
+		t.Fatalf("the claim holds %+v after the dying process's turn ended, want %s still held confirmed", p, cut)
+	}
+	h.wantPrompts(1)
+
+	h.rt.ScriptResume(fake.SpawnResult{Locator: podProcess(testOtherPod, 2)})
+	h.observeDisplaced(runtime.Gone)
+	h.relaunched()
+
+	if resume := h.wantCalls("Resume", 1)[0]; resume.Previous == nil || *resume.Previous != ended || resume.Spec.ResumeSessionFile != sessionFile {
+		t.Fatalf("resumed %+v from %+v, want the claim's own session after the replaced incarnation", resume.Spec, resume.Previous)
+	}
+	resent, p := h.wantPrompts(2)[1], h.pending()
+	if resent.DeliveryID != p.ID || p.ID == cut || !p.Interrupted || !strings.HasSuffix(resent.Message, "\n\n"+task) {
+		t.Fatalf("the relaunch was sent %+v for %+v, want the interrupted task under a fresh id", resent, p)
+	}
+}
+
+// A hold whose replacement took nothing is released, and what it kept is decided as the turn's
+// end would have decided it: the turn that ended under the hold, with its prompt's result, retires
+// its task, and nothing is sent again. A release that names another replacement releases nothing,
+// and a hold is put only on the process, the pod and the round's opening the last word read.
+func TestAReleasedHoldSettlesTheTurnThatEndedUnderIt(t *testing.T) {
+	h := newHarness(t)
+	h.inPod(testRoundPod)
+	h.openUpdate(testRound, testReasons)
+	h.must(RequestDeliver{Claim: h.token, ID: "outbox:42", Task: "push work 2"})
+	h.must(StreamTurnStart{Claim: h.token})
+	done := h.wantPrompts(1)[0].DeliveryID
+	opened, incarnation := *h.claim().UpdateOpenedAt, h.locator().Incarnation
+
+	for _, stale := range []struct {
+		name        string
+		round       string
+		opened      time.Time
+		incarnation string
+	}{
+		{"another pod's round", PodRound(testOtherPod), opened, incarnation},
+		{"another process", testRound, opened, "another-incarnation"},
+		{"another opening of the round", testRound, opened.Add(time.Second), incarnation},
+	} {
+		if err := h.m.HoldForPodReplacement(h.ctx, stale.round, stale.opened, stale.incarnation, "replacement-0"); !errors.Is(err, ErrPodReplacementStale) {
+			t.Fatalf("a hold over %s = %v, want ErrPodReplacementStale", stale.name, err)
+		}
+	}
+	h.m.mu.Lock()
+	busy := h.m.HoldForPodReplacement(h.ctx, testRound, opened, incarnation, "replacement-0")
+	h.m.mu.Unlock()
+	if !errors.Is(busy, ErrMachineBusy) {
+		t.Fatalf("a hold while the machine decides = %v, want ErrMachineBusy", busy)
+	}
+
+	if err := h.m.HoldForPodReplacement(h.ctx, testRound, opened, incarnation, "replacement-1"); err != nil {
+		t.Fatalf("the hold of the claim's process = %v, want it held", err)
+	}
+	if err := h.handleQuiet(StreamTurnEnd{Claim: h.token}); err != nil {
+		t.Fatal(err)
+	}
+	h.must(StreamPromptResult{Claim: h.token, DeliveryID: done, AgentInvoked: true, Status: "completed"})
+	h.must(RoundHoldReleased{Claim: h.token, Hold: PodReplacementHold{Incarnation: incarnation, Operation: "replacement-0", PodUID: testRoundPod}})
+	if p := h.claim().Pending; p == nil || p.ID != done || p.ConfirmedAt.IsZero() {
+		t.Fatalf("the claim holds %+v after a release of another replacement, want %s still held confirmed", p, done)
+	}
+
+	hold := h.claim().PodReplacement
+	if err := h.store.ReleasePodReplacement(h.ctx, h.token, hold); err != nil {
+		t.Fatal(err)
+	}
+	h.must(RoundHoldReleased{Claim: h.token, Hold: hold})
+	if p := h.claim().Pending; p != nil {
+		t.Fatalf("the claim holds %+v after its hold was released, want the task its finished turn ran retired", p)
+	}
+	h.wantPrompts(1)
+}
+
+func TestAReplacementsHoldSurvivesAFailedTakeBack(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+	}{
+		{"owed write", errBoom},
+		{"refused write and rebuild", checkRefusal()},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.inPod(testRoundPod)
+			h.openUpdate(testRound, testReasons)
+			h.must(RequestDeliver{Claim: h.token, ID: "outbox:42", Task: "push work 2"})
+			h.must(StreamTurnStart{Claim: h.token})
+			ended := h.locator()
+			if err := h.m.HoldForPodReplacement(h.ctx, testRound, *h.claim().UpdateOpenedAt, ended.Incarnation, "replacement-1"); err != nil {
+				t.Fatal(err)
+			}
+			if err := h.handleQuiet(StreamTurnEnd{Claim: h.token}); err != nil {
+				t.Fatal(err)
+			}
+			h.must(StreamPromptResult{Claim: h.token, DeliveryID: "outbox:42", AgentInvoked: true, Status: "aborted"})
+
+			h.store.fail("PutDelivery", tc.err)
+			gone := RuntimeObservation{Observation: runtime.Observation{Locator: ended, Kind: runtime.Gone, At: h.clock.Now(), Displaced: true}}
+			if err := h.handle(gone); !errors.Is(err, tc.err) {
+				t.Fatalf("the failed take-back returned %v, want %v", err, tc.err)
+			}
+			h.store.fail("PutDelivery", nil)
+			h.must(StreamPromptResult{Claim: h.token, DeliveryID: "outbox:42", AgentInvoked: true, Status: "aborted"})
+			for where, c := range map[string]Claim{"memory": h.claim(), "store": h.store.load(h.token)} {
+				if p := c.Pending; p == nil || p.ID != "outbox:42" || p.ConfirmedAt.IsZero() || p.Interrupted {
+					t.Fatalf("%s holds %+v after the failed take-back and late result, want outbox:42 still confirmed", where, p)
+				}
+			}
+			h.wantCalls("Resume", 0)
+			h.wantPrompts(1)
+
+			h.clock.setNow(h.clock.Now().Add(testProbe))
+			h.rt.ScriptResume(fake.SpawnResult{Locator: podProcess(testOtherPod, 2)})
+			h.must(gone)
+			h.relaunched()
+			resent := h.wantPrompts(2)[1]
+			if resent.DeliveryID == "outbox:42" || !strings.HasSuffix(resent.Message, "\n\npush work 2") {
+				t.Fatalf("the retry sent %+v, want the task taken back under a fresh id", resent)
+			}
+			h.must(StreamPromptResult{Claim: h.token, DeliveryID: "outbox:42", AgentInvoked: true, Status: "completed"})
+			if p := h.claim().Pending; p == nil || p.ID != resent.DeliveryID || !p.ConfirmedAt.IsZero() {
+				t.Fatalf("the old result changed the retry's pending task: %+v", p)
+			}
+		})
 	}
 }

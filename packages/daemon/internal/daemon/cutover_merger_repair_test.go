@@ -548,23 +548,41 @@ func (r *cutoverRig) roots() []cutoverIssue {
 	return []cutoverIssue{r.a, r.g, r.e, r.d, r.op, r.b, r.n, r.c, r.te, r.s}
 }
 
-// cutoverMergerRow is what a repair that selects a merger can change on the merger's phases row:
-// the handoff it clears (workflow's clearHandoff empties the commit, the verdict, the summary and
-// the completion's time) and the entry a start is built from.
+// cutoverMergerRow is what a repair that selects a merger can change of it: the handoff it clears
+// on the merger's phases row (workflow's clearHandoff empties the commit, the verdict, the summary
+// and the completion's time) and the entry a start is built from, which a phase worker's run holds
+// (record.RunEntry, roleEntryRun).
 type cutoverMergerRow struct {
 	handoff, verdict, summary, completed string
 	entry                                int64
 	task                                 string
 }
 
-// mergerRow reads issue's merger phases row.
+// mergerRow reads issue's merger phases row, and the entry and task of the run that raised its
+// entry. With no such run, it reads the entry and task the row keeps from before runs held entries.
 func (r *cutoverRig) mergerRow(t *testing.T, issue cutoverIssue) cutoverMergerRow {
 	t.Helper()
 	var row cutoverMergerRow
+	var rowEntry int64
+	var rowTask string
 	if err := r.pool.QueryRow(context.Background(), `select handoff_commit, verdict, summary, completed_at::text, entry, entry_task
 		from phases where issue = $1 and role = $2`, issue.key, string(claim.RoleMerger)).Scan(
-		&row.handoff, &row.verdict, &row.summary, &row.completed, &row.entry, &row.task); err != nil {
+		&row.handoff, &row.verdict, &row.summary, &row.completed, &rowEntry, &rowTask); err != nil {
 		t.Fatalf("read %s's merger phases row: %v", issue.key, err)
+	}
+	var run record.Run
+	var found bool
+	if err := store.Transact(context.Background(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		runs, err := record.NewStore().EntryRuns(ctx, tx, []string{issue.key})
+		run, found = record.RoleEntryRun(runs, issue.key, claim.RoleMerger)
+		return err
+	}); err != nil {
+		t.Fatalf("read the entry runs of %s: %v", issue.key, err)
+	}
+	if found {
+		row.entry, row.task = run.Entry.Entry, run.Entry.Task
+	} else {
+		row.entry, row.task = rowEntry, rowTask
 	}
 	return row
 }
@@ -620,7 +638,10 @@ func newCutoverRig(t *testing.T) *cutoverRig {
 	// record still holds but which 20261110233602 unmarked before the fill read the marked starts.
 	// A merger left behind its entry would be sent the same resume task by another rule
 	// (workflow's sendOwedEntry, for an entry with no task), so the tasks the test counts would
-	// not tell the two records apart.
+	// not tell the two records apart. The fill wrote these entries on the phases rows, as every
+	// release before the runs held entries kept them, and the upgrade leaves no run of either role
+	// until the boot opens one (workflow's OpenUncountedRuns), so these reads are of the rows: the
+	// entries the next raise rises above (record.PhaseRowsEntry).
 	for _, issue := range rig.roots() {
 		var entry, given, served int64
 		var task string
@@ -880,7 +901,7 @@ func (r *cutoverRig) startOrOweMark(t *testing.T) bool {
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	control := startedAgainIssue(r.cfg, r.cfg.Project+"-99", r.cfg.Project+"-99", phase.Merging)
-	if err := r.records.PutIssue(ctx, tx, control); err != nil {
+	if _, err := seedIssueAt(ctx, tx, r.records, control, phase.Merging); err != nil {
 		t.Fatalf("record the control issue: %v", err)
 	}
 	s, err := r.engine.PromotedScope(ctx, tx, control, claim.RoleMerger)

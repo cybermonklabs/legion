@@ -295,7 +295,7 @@ func seedWaitingMember(t *testing.T, dsn string, member record.Issue, worker sup
 	defer st.Close()
 	records := record.NewStore()
 	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutIssue(ctx, tx, member); err != nil {
+		if _, err := seedIssueAt(ctx, tx, records, member, member.Phase); err != nil {
 			return err
 		}
 		row, err := record.NewOutboxRow(member.Key, owed, time.Now().UTC())

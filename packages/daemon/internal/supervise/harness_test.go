@@ -455,6 +455,10 @@ func (s *memStore) PutClaim(_ context.Context, c Claim) error {
 	} else {
 		c.CompletedPhase, c.WorkRevision, c.WorkRevisionOp = PhaseCompletion{}, 0, ""
 	}
+	c.PodReplacement = PodReplacementHold{}
+	if stored && held.PodReplacement.Matches(c.Locator) {
+		c.PodReplacement = held.PodReplacement
+	}
 	if len(c.WorkAdvance.IDs) > 0 {
 		next, operation, changed, err := c.WorkAdvance.Apply(c.WorkRevision, c.WorkRevisionOp, proposedRevision)
 		if err != nil {
@@ -490,6 +494,37 @@ func (s *memStore) AdmitClaim(ctx context.Context, c Claim) (Claim, error) {
 }
 
 func (s *memStore) CheckLaunch(context.Context, Claim) error { return nil }
+
+func (s *memStore) HoldPodReplacement(_ context.Context, token claim.Token, round string, opened time.Time, hold PodReplacementHold) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.failures["HoldPodReplacement"]; err != nil {
+		return false, err
+	}
+	c, found := s.claims[token]
+	if !found || !hold.Matches(c.Locator) ||
+		(!opened.IsZero() && (c.UpdateRound != round || c.UpdateOpenedAt == nil || !c.UpdateOpenedAt.Equal(opened))) ||
+		(c.PodReplacement != (PodReplacementHold{}) && c.PodReplacement != hold) {
+		return false, nil
+	}
+	c.PodReplacement = hold
+	s.claims[token] = c
+	return true, nil
+}
+
+func (s *memStore) ReleasePodReplacement(_ context.Context, token claim.Token, hold PodReplacementHold) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.failures["ReleasePodReplacement"]; err != nil {
+		return err
+	}
+	c := s.claims[token]
+	if c.PodReplacement == hold && hold.Matches(c.Locator) {
+		c.PodReplacement = PodReplacementHold{}
+		s.claims[token] = c
+	}
+	return nil
+}
 
 func (s *memStore) PutDelivery(_ context.Context, token claim.Token, d Delivery) error {
 	s.mu.Lock()

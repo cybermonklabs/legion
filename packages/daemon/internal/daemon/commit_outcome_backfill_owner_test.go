@@ -36,7 +36,7 @@ func newLaterRig(t *testing.T) *laterRig {
 	direct, faulted, fault := faultedPools(t)
 	if _, err := direct.Exec(context.Background(), `insert into issues
 		(key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
-		values ('LEGION-REVIEW', 'LEGION-REVIEW', 'LEGION', 'review', 'planning', 1, 'in_progress', 'A', 1)`); err != nil {
+		values ('LEGION-REVIEW', 'LEGION-REVIEW', 'LEGION', 'review', 'admitted', 1, 'in_progress', 'A', 1)`); err != nil {
 		t.Fatalf("seed the record: %v", err)
 	}
 	github := newRepositoryGitHub(t, "main")

@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -47,13 +48,13 @@ func TestTheBootsResumeRunsPastAReviewAndWaitsWhereTheIssueHoldsNoRow(t *testing
 		t.Fatal(err)
 	}
 	const unslotted, merging = "LEGION-208", "LEGION-209"
-	seedIssue(t, pool, record.Issue{Key: unslotted, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+	seedAt(t, pool, record.Issue{Key: unslotted, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: unslotted, Project: "LEGION", Title: "waiting for a slot", Phase: phase.Implementing, Generation: 1,
-		Status: "in_progress", Rank: "U"})
+		Status: "in_progress", Rank: "U"}, phase.Implementing)
 	seedTreeLifecycle(t, pool, unslotted)
-	seedIssue(t, pool, record.Issue{Key: merging, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+	seedAt(t, pool, record.Issue{Key: merging, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: merging, Project: "LEGION", Title: "merging its reviewed head", Phase: phase.Merging, Generation: 1,
-		Status: "retro", Rank: "V"})
+		Status: "retro", Rank: "V"}, phase.Merging)
 	seedRuleSuspendedOwner(t, pool, project, unslotted, claim.RoleImplementer)
 	seedRuleSuspendedOwner(t, pool, project, merging, claim.RoleMerger)
 	engine := testEngine(config.DesignGateRootIssues, nil)
@@ -96,12 +97,13 @@ func TestTheBootsResumeRunsPastAReviewAndWaitsWhereTheIssueHoldsNoRow(t *testing
 }
 
 // The boot's resume by rule leaves a root's architect alone, at admitted as in accepting, though
-// phase.RoleFor answers the architect for both (dispatch://INFRA-2614, R2). The architect's claim
+// the architect works both: admitted is its own, and accepting is the owner's acceptance, the step
+// its claim works (record.PlaceRole; dispatch://INFRA-2614, R2). The architect's claim
 // is started with its tree by admission and sent the work of its entry by admission's sweep, so
 // the phase owners the boot reads (suspendedPhaseOwners) name no architect, and the boot writes
 // no start for one whatever source suspended its claim. The control is a phase worker of a
 // running tree, which the same boot resumes.
-func TestTheBootsResumeReadsRoleForAndStartsNoArchitectAtAdmittedOrAccepting(t *testing.T) {
+func TestTheBootsResumeStartsNoArchitectAtAdmittedOrAccepting(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	project, err := claim.ProjectToken("LEGION")
@@ -118,9 +120,9 @@ func TestTheBootsResumeReadsRoleForAndStartsNoArchitectAtAdmittedOrAccepting(t *
 		{accepting, phase.Accepting, claim.RoleArchitect},
 		{working, phase.Implementing, claim.RoleImplementer},
 	} {
-		seedIssue(t, pool, record.Issue{Key: seeded.key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+		seedAt(t, pool, record.Issue{Key: seeded.key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 			Tree: seeded.key, Project: "LEGION", Title: "a root in " + string(seeded.stand), Phase: seeded.stand, Generation: 1,
-			Status: "in_progress", Rank: seeded.key})
+			Status: "in_progress", Rank: seeded.key}, seeded.stand)
 		seedTreeLifecycle(t, pool, seeded.key)
 		seedRuleSuspendedOwner(t, pool, project, seeded.key, seeded.role)
 	}
@@ -138,5 +140,77 @@ func TestTheBootsResumeReadsRoleForAndStartsNoArchitectAtAdmittedOrAccepting(t *
 	}
 	if rows := oneStartRowsOf(t, pool, working, now); len(rows) != 1 || rows[0].role != claim.RoleImplementer {
 		t.Fatalf("the start rows of %s after the boot = %+v, want the one resume of its implementer: the control that the boot ran", working, rows)
+	}
+}
+
+// The boot resumes both suspended agents when two open steps have the same role. The role's
+// current phases row deliberately belongs to b, not a. Each start must name its own claim, task
+// and entry work. Two steps sharing keyed agent k remain one owner and one start.
+//
+// Negative control: keep only the first open step before resolving suspended workers. Task b
+// then gets no start in the distinct-agents case.
+func TestTheBootResumesEachTasksSuspendedClaimOfOneRole(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		agents []claim.Agent
+		key    string
+	}{
+		{name: "two distinct claims", agents: []claim.Agent{"implementer-a", "implementer-b"}},
+		{name: "one shared keyed claim", agents: []claim.Agent{"k", "k"}, key: ":k"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			root := stepRoot(t, pool, phase.Implementing)
+			seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
+			seedTasks(t, pool, root.Key, root.Generation,
+				planTask{id: "a", steps: []string{"implementer" + tc.key}, agents: tc.agents[:1], state: record.TaskRunning, place: stepPlace(1)},
+				planTask{id: "b", steps: []string{"implementer" + tc.key}, agents: tc.agents[1:], state: record.TaskRunning, place: stepPlace(1)})
+			type resumed struct {
+				token claim.Token
+				task  string
+			}
+			var want []resumed
+			for i, task := range []string{"a", "b"} {
+				token := agentClaim(t, root.Key, tc.agents[i])
+				seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, Claim: token,
+					StepTask: task, StepPlace: 1, Entry: int64(i + 1), EntryTask: "work of " + task})
+				seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: task, Kind: record.PlaceStep, Place: 1}, token,
+					record.RunEntry{Entry: int64(i + 1), Task: "work of " + task}, stepClock, true)
+				if !slices.ContainsFunc(want, func(other resumed) bool { return other.token == token }) {
+					seedSuspendedAgent(t, pool, root.Key, claim.RoleImplementer, tc.agents[i])
+					want = append(want, resumed{token: token, task: task})
+				}
+			}
+			// This suspended role-level claim works neither task.
+			seedSuspendedAgent(t, pool, root.Key, claim.RoleImplementer, "implementer")
+			engine := testEngine(config.DesignGateRootIssues, nil)
+			var got []resumed
+			for _, owner := range bootOwners(t, pool, engine) {
+				if owner.role != claim.RoleImplementer || owner.scope.issue.Phase != phase.Implementing {
+					t.Fatalf("the boot's owner = %+v, want the implementer at implementing", owner)
+				}
+				got = append(got, resumed{token: owner.token, task: owner.scope.Task()})
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("the boot's owners = %+v, want %+v: each distinct task claim once", got, want)
+			}
+
+			if _, err := intake.ApplyFact(t.Context(), pool, "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine, admissionStub{}); err != nil {
+				t.Fatalf("apply the boot: %v", err)
+			}
+
+			got = nil
+			for _, start := range superviseRowsOf(t, pool, root.Key, "start") {
+				if start.Role != claim.RoleImplementer || start.Phase != phase.Implementing || !start.RuleResume || start.Task != "work of "+start.PlanTask {
+					t.Fatalf("the boot's start = %+v, want the implementer's rule resume on its own task's work", start)
+				}
+				got = append(got, resumed{token: start.Claim, task: start.PlanTask})
+			}
+			if !slices.Equal(got, want) {
+				t.Fatalf("the boot's resumes = %+v, want %+v: each distinct task claim on its own task", got, want)
+			}
+		})
 	}
 }

@@ -30,7 +30,7 @@ func putTasks(t *testing.T, tx pgx.Tx, issue string, generation uint64, version 
 // assign is the branch AssignTaskBranch gives task.
 func assign(t *testing.T, tx pgx.Tx, issue string, generation uint64, task string) string {
 	t.Helper()
-	branch, err := NewStore().AssignTaskBranch(context.Background(), tx, issue, generation, task)
+	branch, err := NewStore().AssignTaskBranch(context.Background(), tx, taskOf(t, tx, issue, generation, task).ID)
 	if err != nil {
 		t.Fatalf("assign the branch of task %s of %s at generation %d: %v", task, issue, generation, err)
 	}
@@ -40,7 +40,7 @@ func assign(t *testing.T, tx pgx.Tx, issue string, generation uint64, task strin
 // removeTask stops task and deletes it, as a later version that removes a running task does.
 func removeTask(t *testing.T, tx pgx.Tx, issue string, generation uint64, task string) {
 	t.Helper()
-	must(t, NewStore().StopTask(context.Background(), tx, issue, generation, task, "task "+task+" was removed by a later version"))
+	must(t, NewStore().StopTask(context.Background(), tx, taskOf(t, tx, issue, generation, task).ID, "task "+task+" was removed by a later version"))
 	must(t, NewStore().DeleteTasks(context.Background(), tx, issue, generation, []string{task}))
 }
 
@@ -54,15 +54,9 @@ func taskOf(t *testing.T, tx pgx.Tx, issue string, generation uint64, task strin
 	return stored
 }
 
-// releaseBeforeTheTaskCopies is a store on a database of its own that the release before the task
-// copies wrote, as the deploy of this release leaves it. Every embedded migration below
-// migrations.TaskCopies is applied with its version row, as store.apply applies it, with the version
-// column widened at the first timestamped one, as internal/daemon's preEntryStore does. Then the
-// plan of planIssue at generation 1 is written in that release's columns, which name no branch:
-// version 1 of task a alone, running at its first step, which works on the issue's branch and its
-// pull request. Migrate then runs as the deploy runs it. The test writes no row of plan_branches,
-// so each name the generation gave is a name the migration gave.
-func releaseBeforeTheTaskCopies(t *testing.T) *store.Store {
+// releaseBefore applies every embedded migration below version, recording each version as the
+// store does and widening the version column at the first timestamped migration.
+func releaseBefore(t *testing.T, version int) *store.Store {
 	t.Helper()
 	ctx := context.Background()
 	st := emptyStore(t)
@@ -70,7 +64,7 @@ func releaseBeforeTheTaskCopies(t *testing.T) *store.Store {
 	must(t, err)
 	widened := false
 	for _, migration := range all {
-		if migration.Version >= migrations.TaskCopies {
+		if migration.Version >= version {
 			break
 		}
 		if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -89,6 +83,21 @@ func releaseBeforeTheTaskCopies(t *testing.T) *store.Store {
 			t.Fatalf("apply %s: %v", migration.Name, err)
 		}
 	}
+	return st
+}
+
+// releaseBeforeTheTaskCopies is a store on a database of its own that the release before the task
+// copies wrote, as the deploy of this release leaves it. Every embedded migration below
+// migrations.TaskCopies is applied with its version row, as store.apply applies it, with the version
+// column widened at the first timestamped one, as internal/daemon's preEntryStore does. Then the
+// plan of planIssue at generation 1 is written in that release's columns, which name no branch:
+// version 1 of task a alone, running at its first step, which works on the issue's branch and its
+// pull request. Migrate then runs as the deploy runs it. The test writes no row of plan_branches,
+// so each name the generation gave is a name the migration gave.
+func releaseBeforeTheTaskCopies(t *testing.T) *store.Store {
+	t.Helper()
+	ctx := context.Background()
+	st := releaseBefore(t, migrations.TaskCopies)
 	inTx(t, st, func(tx pgx.Tx) {
 		_, err := tx.Exec(ctx, `insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
 			values ($1, 1, 1, 'owner', $2, $3, $4)`, planIssue, planAuthor, string(planOwner), planGivenAt)
@@ -123,7 +132,12 @@ func TestTheFirstTaskToStartTakesTheIssuesBranch(t *testing.T) {
 		}
 	})
 	if err := store.Transact(context.Background(), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		_, err := NewStore().AssignTaskBranch(context.Background(), tx, planIssue, 1, "z")
+		putTasks(t, tx, planIssue, 1, 2, "a", "b", "Task C", "z")
+		removed := taskOf(t, tx, planIssue, 1, "z").ID
+		if err := NewStore().DeleteTasks(ctx, tx, planIssue, 1, []string{"z"}); err != nil {
+			return err
+		}
+		_, err := NewStore().AssignTaskBranch(ctx, tx, removed)
 		return err
 	}); err == nil || !strings.Contains(err.Error(), "z") {
 		t.Fatalf("the branch of a task the plan does not hold = %v, want a refusal naming it", err)
@@ -266,9 +280,9 @@ func TestACarriedTaskKeepsItsBranch(t *testing.T) {
 	ctx := context.Background()
 	inTx(t, st, func(tx pgx.Tx) {
 		putTasks(t, tx, planIssue, 1, 1, "a", "b")
-		must(t, NewStore().MoveTask(ctx, tx, planIssue, 1, "a", TaskPlace{}, TaskRunning))
+		must(t, NewStore().MoveTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, TaskPlace{}, TaskRunning))
 		assign(t, tx, planIssue, 1, "a")
-		must(t, NewStore().SetJoinConflicts(ctx, tx, planIssue, 1, "a", []string{"c"}))
+		must(t, NewStore().SetJoinResult(ctx, tx, planIssue, 1, "a", []string{"c"}, false))
 		assign(t, tx, planIssue, 1, "b")
 		removeTask(t, tx, planIssue, 1, "b")
 		must(t, NewStore().CarryPlan(ctx, tx, planIssue, 1, 2, true))
@@ -292,7 +306,7 @@ func TestACarriedTaskKeepsItsBranch(t *testing.T) {
 		}
 	})
 	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return NewStore().SetJoinConflicts(ctx, tx, planIssue, 1, "z", []string{"c"})
+		return NewStore().SetJoinResult(ctx, tx, planIssue, 1, "z", []string{"c"}, false)
 	}); err == nil || !strings.Contains(err.Error(), "z") {
 		t.Fatalf("the join conflicts of a task the plan does not hold = %v, want a refusal naming it", err)
 	}
@@ -320,7 +334,7 @@ func TestTwoTasksThatStartAtOnceNeverShareTheIssuesBranch(t *testing.T) {
 		var got answer
 		got.err = store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 			var err error
-			got.branch, err = NewStore().AssignTaskBranch(ctx, tx, planIssue, 1, "b")
+			got.branch, err = NewStore().AssignTaskBranch(ctx, tx, taskOf(t, tx, planIssue, 1, "b").ID)
 			return err
 		})
 		second <- got
@@ -352,7 +366,7 @@ func TestTheTaskThatReplacesThePlansOneStoppedTaskTakesTheIssuesBranch(t *testin
 	ctx := context.Background()
 	inTx(t, st, func(tx pgx.Tx) {
 		putTasks(t, tx, planIssue, 1, 1, "a")
-		must(t, NewStore().MoveTask(ctx, tx, planIssue, 1, "a", TaskPlace{}, TaskRunning))
+		must(t, NewStore().MoveTask(ctx, tx, taskOf(t, tx, planIssue, 1, "a").ID, TaskPlace{}, TaskRunning))
 		if a := assign(t, tx, planIssue, 1, "a"); a != "legion/LEGION-208" {
 			t.Fatalf("task a, the one task of the plan, took %q, want the issue's branch", a)
 		}
@@ -367,6 +381,93 @@ func TestTheTaskThatReplacesThePlansOneStoppedTaskTakesTheIssuesBranch(t *testin
 		putTasks(t, tx, planIssue, 1, 3, "c")
 		if c := assign(t, tx, planIssue, 1, "c"); c != "legion/LEGION-208.c" {
 			t.Fatalf("task c, which a later version added beside task b, took %q, want legion/LEGION-208.c: b holds the issue's branch", c)
+		}
+	})
+}
+
+// A next change starts from the work an earlier generation merged, and GitHub keeps each branch that
+// generation gave at the head it stood at then, a head the merge left behind. So a task of a next
+// change takes no name an earlier generation of the issue gave, and its branch is made anew at its
+// base: b, whose slug's branch legion/LEGION-208.b went to b at generation 1, takes
+// legion/LEGION-208.b.2 at generation 2. The first task to start still takes the issue's own
+// branch, which the next change's issue_branch row moves to the head of its base. A generation that
+// is no next change, a re-admission's, gives the names as before, and b takes legion/LEGION-208.b
+// again.
+//
+// The fault it catches is the next change's task handed legion/LEGION-208.b, which stands where
+// generation 1 left it (its control: the same plan at a generation that is no next change).
+func TestANextChangesTaskTakesNoNameAnEarlierGenerationGave(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		nextChange uint64
+		b          string
+	}{
+		{name: "a next change", nextChange: 2, b: "legion/LEGION-208.b.2"},
+		{name: "a re-admission", b: "legion/LEGION-208.b"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := migratedStore(t)
+			ctx := context.Background()
+			inTx(t, st, func(tx pgx.Tx) {
+				issue := issueFixture(planIssue)
+				issue.Generation, issue.NextChange = 2, tc.nextChange
+				must(t, writeIssue(ctx, tx, NewStore(), issue))
+				putTasks(t, tx, planIssue, 1, 1, "a", "b")
+				assign(t, tx, planIssue, 1, "a")
+				if b := assign(t, tx, planIssue, 1, "b"); b != "legion/LEGION-208.b" {
+					t.Fatalf("premise: task b of generation 1 took %q, want legion/LEGION-208.b", b)
+				}
+				putTasks(t, tx, planIssue, 2, 1, "a", "b")
+				if a := assign(t, tx, planIssue, 2, "a"); a != "legion/LEGION-208" {
+					t.Fatalf("task a, the first task of generation 2 to start, took %q, want the issue's branch", a)
+				}
+				if b := assign(t, tx, planIssue, 2, "b"); b != tc.b {
+					t.Fatalf("task b of generation 2 took %q, want %s", b, tc.b)
+				}
+			})
+		})
+	}
+}
+
+// A re-admission after a next change gives no name a generation before that change gave: GitHub
+// keeps those branches at the heads the change's merge left behind, as it does through the change
+// itself. The re-admission clears the open change (Issue.NextChange), and the issue keeps which
+// generation its newest next change opened. So b, which took legion/LEGION-208.b at generation 1
+// and legion/LEGION-208.b.2 at generation 2, the next change, takes legion/LEGION-208.b.2 again at
+// generation 3, the re-admission, as a re-admission gives a task the name it held before; a, the
+// first task to start, takes the issue's own branch.
+//
+// The fault it catches is the re-admission's b handed legion/LEGION-208.b, which stands at
+// generation 1's head from before the merge (its control: AssignTaskBranch counting the earlier
+// generations' names only while issues.next_change names the generation, which the re-admission
+// cleared).
+func TestAReadmissionAfterANextChangeTakesNoNameTheGenerationsBeforeTheChangeGave(t *testing.T) {
+	st := migratedStore(t)
+	ctx := context.Background()
+	inTx(t, st, func(tx pgx.Tx) {
+		issue := issueFixture(planIssue)
+		issue.Generation = 1
+		must(t, writeIssue(ctx, tx, NewStore(), issue))
+		putTasks(t, tx, planIssue, 1, 1, "a", "b")
+		assign(t, tx, planIssue, 1, "a")
+		if b := assign(t, tx, planIssue, 1, "b"); b != "legion/LEGION-208.b" {
+			t.Fatalf("premise: task b of generation 1 took %q, want legion/LEGION-208.b", b)
+		}
+		issue.Generation, issue.NextChange = 2, 2
+		must(t, writeIssue(ctx, tx, NewStore(), issue))
+		putTasks(t, tx, planIssue, 2, 1, "a", "b")
+		assign(t, tx, planIssue, 2, "a")
+		if b := assign(t, tx, planIssue, 2, "b"); b != "legion/LEGION-208.b.2" {
+			t.Fatalf("premise: task b of generation 2, the next change, took %q, want legion/LEGION-208.b.2", b)
+		}
+		issue.Generation, issue.NextChange = 3, 0
+		must(t, writeIssue(ctx, tx, NewStore(), issue))
+		putTasks(t, tx, planIssue, 3, 1, "a", "b")
+		if a := assign(t, tx, planIssue, 3, "a"); a != "legion/LEGION-208" {
+			t.Fatalf("task a, the first task of generation 3 to start, took %q, want the issue's branch", a)
+		}
+		if b := assign(t, tx, planIssue, 3, "b"); b != "legion/LEGION-208.b.2" {
+			t.Fatalf("task b of generation 3, the re-admission after the next change, took %q, want legion/LEGION-208.b.2", b)
 		}
 	})
 }
