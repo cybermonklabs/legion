@@ -205,8 +205,7 @@ func laterVersion(t *testing.T, generation uint64) intake.PlanGiven {
 // (e) Nothing starts a paused child: not the controller's tick, a boot's resume by rule, a
 // project's resume, a later version of its plan nor a message to one of its roles. The version is
 // taken and moves its task b into its first step, which starts no agent of a paused issue and
-// writes the child no status of its phase. The message is applied through an engine that reads
-// the claims, as the daemon's does (workflow.Config.Pods).
+// writes the child no status of its phase.
 func TestNothingStartsAPausedChild(t *testing.T) {
 	t.Parallel()
 	rig := newChildArchitectRig(t)
@@ -217,14 +216,7 @@ func TestNothingStartsAPausedChild(t *testing.T) {
 	rig.apply("boot", intake.DaemonBooted{})
 	rig.apply("resumed", intake.ProjectResumed{})
 	rig.apply("plan-v2", laterVersion(t, paused.Generation))
-	pods, err := rig.sup.deps.Store.(*store.Store).PodRecordsOf("LEGION")
-	if err != nil {
-		t.Fatal(err)
-	}
-	listening := workflow.New(rig.records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
-		Linger: time.Hour, Pods: pods}, quietLogger())
-	applyFact(t, rig.pool, "listener", "role-message", intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: string(architect.Token),
-		At: time.Now(), Report: "role-message"}, listening)
+	messageRole(t, rig, architect.Token)
 	rig.drain()
 
 	if version := planVersionOf(t, rig, doorChild, paused.Generation); version != 2 {
@@ -239,9 +231,10 @@ func TestNothingStartsAPausedChild(t *testing.T) {
 }
 
 // (e) A todo on a paused child brings it back through admission alone: while every slot is taken,
-// a later version of its plan starts none of its agents and writes it no status of its phase, and
-// the slot that frees then resumes its claims.
-func TestAPausedChildBackInTodoWaitsForASlotWhateverItsPlanDoes(t *testing.T) {
+// neither a later version of its plan, a boot's resume by rule, a project's resume, the
+// controller's tick nor a message to one of its roles starts any of its agents or writes it a
+// status of its phase, and the slot that frees then resumes its claims.
+func TestAPausedChildBackInTodoWaitsForASlotWhateverComes(t *testing.T) {
 	t.Parallel()
 	rig := newChildArchitectRig(t)
 	paused, architect := pausedPlannedChild(t, rig)
@@ -260,7 +253,21 @@ func TestAPausedChildBackInTodoWaitsForASlotWhateverItsPlanDoes(t *testing.T) {
 	rig.apply("person-todo", intake.DispatchIssue{Key: doorChild, ResolvedRepo: "acme/widgets", Seq: 4, Type: "issue.updated",
 		Status: "todo", Title: doorChild, Parent: doorRoot, Rank: "V"})
 	rig.apply("plan-v2", laterVersion(t, paused.Generation))
+	rig.apply("boot", intake.DaemonBooted{})
+	rig.apply("resumed", intake.ProjectResumed{})
+	rig.apply("tick", intake.ControllerTick{})
+	messageRole(t, rig, architect.Token)
 	rig.drain()
+	// A start that waits for no slot runs as soon as it is due, as an architect's start does and the
+	// starts of accepting, retro and merging do (workflow's startOrOwe): only the pause holds it.
+	unslotted, err := record.NewOutboxRow(doorChild, record.SuperviseRequest{Op: "start", Tree: doorRoot, Role: claim.RoleArchitect,
+		Generation: architect.Generation}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rig.runner.execute(rig.ctx, unslotted); err != nil {
+		t.Fatalf("the start of the waiting child's architect = %v, want it finished without acting", err)
+	}
 
 	if got := readIssue(t, rig.pool, doorChild); got.Backlog == nil || got.Status != "todo" || slotHeld(t, rig.pool, doorChild) {
 		t.Fatalf("the child back in todo with every slot taken = %+v, slot held %t; want it paused at todo with no slot", got, slotHeld(t, rig.pool, doorChild))
@@ -282,6 +289,21 @@ func TestAPausedChildBackInTodoWaitsForASlotWhateverItsPlanDoes(t *testing.T) {
 	if launches := launchesSince(rig.rt, architect.Token, called); len(launches) != 1 || launches[0].Method != "Resume" {
 		t.Fatalf("the slot that freed launched the child's architect %+v, want one resume", launches)
 	}
+}
+
+// messageRole applies a listener's report of a message to token's role through an engine that
+// reads the claims, as the daemon's does (workflow.Config.Pods): the rig's own engine has none, and
+// without them the report wakes nothing.
+func messageRole(t *testing.T, rig *childArchitectRig, token claim.Token) {
+	t.Helper()
+	pods, err := rig.sup.deps.Store.(*store.Store).PodRecordsOf("LEGION")
+	if err != nil {
+		t.Fatal(err)
+	}
+	listening := workflow.New(rig.records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
+		Linger: time.Hour, Pods: pods}, quietLogger())
+	applyFact(t, rig.pool, "listener", "role-message", intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: string(token),
+		At: time.Now(), Report: "role-message"}, listening)
 }
 
 // planVersionOf is the version of issue's plan in force at generation, 0 for none.
