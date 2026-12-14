@@ -444,7 +444,9 @@ export async function openThreadStages(
       () => (window as SnapshotWindow).DD_RUM?.getInitConfiguration() !== undefined
     );
   await expect(selectedRow(page)).toHaveCount(1);
+  // The automatic selection has landed; which row it holds decides only whether to move it first.
   if ((await selectedRow(page).getAttribute("data-inbox-row")) === target.row) {
+    // Any settled listed row other than the target serves to leave the selection on.
     const other = await inboxList(page)
       .locator(`[data-inbox-row]:not([data-inbox-row="${target.row}"])`)
       .first()
@@ -466,6 +468,7 @@ export async function openThreadStages(
   });
   await selectRow(page, target.row);
   if (!marks) return { placed: await placedThreadSurface(page) };
+  // The page itself waits up to MARK_WAIT_MS for the mark, so this is that wait's outcome.
   const mark = await page.evaluate((limit) => {
     const state = (window as SnapshotWindow).__threadParity;
     if (state === undefined) throw new Error("thread observer not installed");
@@ -501,6 +504,7 @@ export async function openThreadStages(
  * has no completed result to hold a candidate to, and fails the row.
  */
 export async function placedThreadSurface(page: Page): Promise<StageCapture> {
+  // The page itself waits up to PLACEMENT_WAIT_MS for placement, so this is that wait's outcome.
   const settled = await page.evaluate((limit) => {
     const state = (window as SnapshotWindow).__threadParity;
     if (state === undefined) throw new Error("thread observer not installed");
@@ -560,16 +564,19 @@ export async function openPairedParityThreads(
       await watchThreadSurface(page, seed, threadSelector(thread));
       await expect(inboxPane(page)).toBeVisible();
       await expect(selectedRow(page)).toHaveCount(1);
+      // The automatic selection has landed; a press on it would open nothing, so it must differ.
       const selectedBefore = await selectedRow(page).getAttribute("data-inbox-row");
       if (selectedBefore === null || selectedBefore === thread.row)
         throw new Error("the paired press must open a different row from the automatic selection");
       const target = inboxRow(page, thread.row).locator("time").first();
       await target.click({ trial: true });
+      // The trial click waited for the row to be stable and actionable, so its box holds.
       const rect = await target.boundingBox();
       if (rect === null) throw new Error("the prepared row has no pointer target");
       const x = rect.x + rect.width / 2;
       const y = rect.y + rect.height / 2;
       await page.mouse.move(x, y);
+      // The setup is refused, not retried, when the stable row is not what the pointer would press.
       const hit = await page.evaluate(
         ({ x, y }) =>
           document
