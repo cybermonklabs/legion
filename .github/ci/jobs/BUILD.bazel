@@ -1029,8 +1029,9 @@ job_steps_test(
 # for a model, with its role. This target holds each such path whole, except a Go workspace
 # module or a Go replacement path, which it holds by its go.mod and go.sum; //:go_work supplies
 # those files for the workspace's modules. The list holds:
-# - the manifest and every file of the fixture model's directory, tests/models/fixture, its fault
-#   patch included (//tests/models:tree);
+# - the manifest and every file of the directories of the fixture and stall-notice-envoy models,
+#   tests/models/fixture and tests/models/stall-notice-envoy, their fault patches included
+#   (//tests/models:tree);
 # - every file of the airlock model's directory, internal/cipher/proxyrules/lean, its Lean
 #   toolchain pin among them, which the elan cache key hashes, with the code path it lists,
 #   airlock.go, its fuzz input (testdata/fuzz/FuzzAirlock) and its fault patches
@@ -1038,10 +1039,15 @@ job_steps_test(
 #   copies whole, the package proxyrulestest below it included (internal/cipher/proxyrules' tree);
 # - the other code paths the manifest lists: modelreplay/fixturelock/lock.go (that package's
 #   all_files) and the whole package internal/fold (its all_files);
+# - the stall-notice-envoy model's code paths, each by its package's all_files: the whole package
+#   internal/mergestate, internal/webhook (github.go), internal/dispatch/githubapp (client.go),
+#   cmd/listener (merge_state.go) and cmd/dispatch (merge_state.go and startup_github_loops.go);
 # - the airlock's axioms script, and the models command's Go sources, module files and the root
 #   workspace it runs a model's Go comparison under.
-# The unit's Go comparison targets (fixturelock_test, proxyrules_airlock_test and
-# proxyrules_fuzz_test) hold the closure of each package a comparison compiles.
+# The unit's Go comparison targets (fixturelock_test, mergestate_test, proxyrules_airlock_test and
+# proxyrules_fuzz_test) hold the closure of each package a comparison compiles. cmd/dispatch's
+# comparison is held by that package's files alone: the closure of dispatch_test is nearly the
+# whole Dispatch server, and the merge group runs this job on every tree.
 go_srcs(
     name = "formal_models_go_srcs",
     deps = ["//tools/models/cmd/models"],
@@ -1058,8 +1064,13 @@ job_steps_test(
         ":formal_models_go_srcs",
         ":postgres_service_settings",
         "//:go_work",
+        "//packages/envoy/cmd/dispatch:all_files",
+        "//packages/envoy/cmd/listener:all_files",
         "//packages/envoy/internal/cipher/proxyrules:tree",
+        "//packages/envoy/internal/dispatch/githubapp:all_files",
         "//packages/envoy/internal/fold:all_files",
+        "//packages/envoy/internal/mergestate:all_files",
+        "//packages/envoy/internal/webhook:all_files",
         "//packages/envoy/modelreplay/fixturelock:all_files",
         "//packages/envoy/scripts:airlock-lean-axioms.sh",
         "//tests/models:tree",
