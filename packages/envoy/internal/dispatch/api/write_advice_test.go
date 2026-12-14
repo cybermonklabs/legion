@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -861,7 +862,7 @@ func TestWriteAdviceStaysBoundedOnLongIssueHistory(t *testing.T) {
 	issue := createAdviceIssue(t, handler, "PERF", "Long event history", nil)
 	seedAdviceHistory(t, database, issue.Key, writer, seededEvents)
 	ctx := testwait.Context(t)
-	if _, err := database.Pool.Exec(ctx, `analyze events`); err != nil {
+	if err := testdb.ExecSetupMaintenance(ctx, database.Pool, `analyze events`); err != nil {
 		t.Fatalf("analyze events: %v", err)
 	}
 

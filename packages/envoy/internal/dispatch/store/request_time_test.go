@@ -31,7 +31,7 @@ func captureRequestLines(t *testing.T) *logtest.Buffer {
 
 // serveLogged serves one request to handle through an access-log line (accesslog.Handler).
 func serveLogged(handle http.HandlerFunc) {
-	accesslog.Handler("/r", handle).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
+	accesslog.Handler("/r", handle, nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/r", nil))
 }
 
 // requestTimingsOf is the four timings of the one access-log line logged holds, in the line's
