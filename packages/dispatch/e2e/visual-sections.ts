@@ -465,8 +465,7 @@ export const shotSections: Readonly<Record<string, readonly ShotSection[]>> = {
     },
     {
       id: "requirements",
-      // SpecRequirements renders `spec-no-requirements` when the spec has no requirement blocks, as on the review seed (SpecRequirements.tsx:71-88).
-      locate: (page) => testId(page, "spec-requirements").or(testId(page, "spec-no-requirements")),
+      locate: (page) => region(page, "Requirements empty state"),
       owner: "issue",
     },
     ...desktopMarginSections({ hasDecisions: true, projects: ["visual"] }),
@@ -481,8 +480,18 @@ export const shotSections: Readonly<Record<string, readonly ShotSection[]>> = {
     issueHeaderSection(),
     issueTabsSection(),
     {
+      id: "map",
+      locate: (page) =>
+        page.getByRole("tabpanel", { exact: true, name: "Children" }).getByRole("region", {
+          exact: true,
+          name: "Map",
+        }),
+      owner: "issue-map",
+    },
+    {
       id: "children",
-      locate: (page) => page.getByRole("tabpanel", { exact: true, name: "Children" }),
+      locate: (page) =>
+        page.getByRole("tabpanel", { exact: true, name: "Children" }).locator(":scope > ul"),
       owner: "issue",
     },
     ...desktopMarginSections(),

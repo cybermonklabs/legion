@@ -1815,7 +1815,7 @@ packages/dispatch/e2e/review-routes.ts, compared in light and in dark by section
 committed baselines under
 `packages/dispatch/web/src/features/<owner>/__screenshots__/<project>/` (each route's sections
 are listed in packages/dispatch/e2e/visual-sections.ts), plus two full-page shell layouts
-(desktop and phone `not-found`, in light and dark): 270 section PNGs and 4 layout PNGs, 274
+(desktop and phone `not-found`, in light and dark): 272 section PNGs and 4 layout PNGs, 276
 comparisons in all.
 
 The full lane only. A snapshot difference holds the merge queue, which is the point: a palette
