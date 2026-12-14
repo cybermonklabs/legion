@@ -1,0 +1,61 @@
+{
+  "id": "step-workflow",
+  "protocol": "the workflow core's application of a phase worker's report: the next task owed, the current entry's task for a stale entry, a stop with its notice, or nothing for an applied retry (internal/core/workflow)",
+  "owner": "INFRA-6532",
+  "limit": "5m",
+  "code": ["packages/daemon/internal/core/workflow/", "packages/daemon/internal/core/core.go"],
+  "lean": {
+    "modules": ["Cores.Workflow"],
+    "archive": "Cores.Workflow.Link"
+  },
+  "go": {
+    "packages": ["./internal/core/workflow/..."],
+    "fuzz": { "package": "./internal/core/workflow", "target": "FuzzStepAgreesWithLean" }
+  },
+  "theorems": [
+    {
+      "name": "Workflow.valid_report_advances",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_valid_report_advances"
+    }
+  ],
+  "faults": [
+    {
+      "id": "l15-two-call-stale-entry-fence",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.L15",
+      "refutes": "Workflow.valid_report_advances",
+      "witness": "Workflow.Faults.L15.refutes"
+    },
+    {
+      "id": "lean-moved-at",
+      "kind": "go",
+      "test": "TestStepAgreesWithLean_PlantedFault/lean_moved_at",
+      "refutes": "TestStepAgreesWithLean"
+    },
+    {
+      "id": "lean-moved-back",
+      "kind": "go",
+      "test": "TestStepAgreesWithLean_PlantedFault/lean_moved_back",
+      "refutes": "TestStepAgreesWithLean"
+    },
+    {
+      "id": "go-state-field",
+      "kind": "go",
+      "test": "TestStepAgreesWithLean_PlantedFault/go_state_field",
+      "refutes": "TestStepAgreesWithLean"
+    },
+    {
+      "id": "go-effect-field",
+      "kind": "go",
+      "test": "TestStepAgreesWithLean_PlantedFault/go_effect_field",
+      "refutes": "TestStepAgreesWithLean"
+    },
+    {
+      "id": "codec-swapped-fields",
+      "kind": "go",
+      "test": "TestCodecAgreesWithLean_PlantedFault",
+      "refutes": "TestCodecAgreesWithLean"
+    }
+  ]
+}
