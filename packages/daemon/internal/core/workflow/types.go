@@ -68,6 +68,8 @@ type State struct {
 	Lingers     bool
 	MergerOwed  bool
 	Attests     bool
+	Evidence    []Attestation
+	Told        []Told
 	PullRequest PullRequest
 	MovedAt     core.Time
 	Tasks       []Task
@@ -81,6 +83,11 @@ type State struct {
 type PullRequest struct {
 	State string
 	Head  string
+
+	Repo         string
+	Number       int64
+	Task         string
+	MergeForward MergeForward
 }
 
 type Task struct {
@@ -90,6 +97,15 @@ type Task struct {
 	State         TaskState
 	StoppedReason string
 	Pass          int64
+	Needs         []string
+	PassedHead    string
+	JoinedHead    string
+	JoinedInputs  []Input
+	JoinAttempt   int64
+	Wait          string
+	JoinBlocked   bool
+	PullState     string
+	PullHead      string
 }
 
 type LineStep struct {
@@ -97,6 +113,7 @@ type LineStep struct {
 	Role       string
 	Claim      string
 	Implements bool
+	Attests    bool
 }
 
 type Run struct {
@@ -125,6 +142,8 @@ type Row struct {
 	FailedTasks  []string
 	Decision     string
 	DecisionHead string
+	DecisionBody string
+	ByPerson     bool
 	Rating       int64
 	Reason       string
 }
@@ -193,6 +212,7 @@ type Report struct {
 	Rating       int64
 	Reason       string
 	MustRate     bool
+	Read         AttestationRead
 }
 
 func NewReport(at core.Time, r Report) Event {
