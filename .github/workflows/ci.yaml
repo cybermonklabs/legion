@@ -247,6 +247,10 @@ jobs:
       LEGION_CACHE_BUCKET: ${{ secrets.LEGION_CACHE_BUCKET }}
       LEGION_CACHE_REGION: ${{ secrets.LEGION_CACHE_REGION }}
       LEGION_CACHE_WRITER_ROLE: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
+      LEGION_CACHE_R2_ENDPOINT: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+      LEGION_CACHE_R2_BUCKET: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+      LEGION_CACHE_R2_ACCESS_KEY_ID: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+      LEGION_CACHE_R2_SECRET_ACCESS_KEY: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
     uses: ./.github/workflows/ci-job-lint.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
@@ -771,15 +775,11 @@ jobs:
     permissions: &image-build
       contents: read
       packages: write
-      actions: read
-      checks: write
       id-token: write
       attestations: write
     with:
       dockerfile: .github/docker/browser.Dockerfile
       context: .github/docker
-      job: browser-image
-      ci-ok-changes: ${{ toJSON(needs.changes) }}
 
   pgvector-textsearch-image:
     needs: changes
@@ -789,8 +789,6 @@ jobs:
     with:
       dockerfile: .github/pgvector-textsearch/pgvector-textsearch.Dockerfile
       context: .github/pgvector-textsearch
-      job: pgvector-textsearch-image
-      ci-ok-changes: ${{ toJSON(needs.changes) }}
 
   merge-window-image:
     needs: changes
