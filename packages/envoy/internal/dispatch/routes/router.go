@@ -252,8 +252,8 @@ type AppContextOptions struct {
 	// Metrics is the process's metrics registry (cmd/dispatch's /metrics); see api.Deps.Metrics.
 	Metrics *metrics.Registry
 	// Shares is the process's ledger of each caller's database time (cmd/dispatch builds one on
-	// Metrics), which every access line the router and the API write charges; nil charges
-	// nothing. See api.Deps.Shares.
+	// Metrics), which each request's own access line the router and the API write charges; a
+	// member's line (accesslog.Member) charges nothing. Nil charges nothing. See api.Deps.Shares.
 	Shares *accesslog.Shares
 	// AnswersLatency times the answers reads this process serves for the keyword fill's pause,
 	// which cmd/dispatch gives the fill too (textversions.Config.Latency); nil times none. See

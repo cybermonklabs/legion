@@ -219,10 +219,10 @@ func (startup *startupState) configureRuntime() {
 		return approxBytes
 	})
 	built.Metrics = met
-	// The process's one ledger of each caller's database time: every access line the router and
-	// the API write charges its db_ms to the request's caller, counted by caller kind on met, and
-	// its share loop (accesslog.Shares.Run, which prepareServer starts) logs each caller above a
-	// tenth of each minute.
+	// The process's one ledger of each caller's database time: each request's own access line the
+	// router and the API write charges its db_ms to the request's caller, counted by caller kind on
+	// met, and its share loop (accesslog.Shares.Run, which prepareServer starts) logs each caller
+	// above a tenth of each minute.
 	shares := accesslog.NewShares(met, clock.Real())
 	built.Shares = shares
 	if brokerTokens != nil {
