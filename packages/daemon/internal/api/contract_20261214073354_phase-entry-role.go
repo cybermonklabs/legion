@@ -14,13 +14,13 @@ import "slices"
 // `phaseEntryRole` is present, either number beside it is absent where it is 0.
 //
 // The issue gains `phaseEntryRole`, the role its own `phaseEntry` and `givenEntry` are of, where
-// that pair is no task's: on an issue with no plan rows, the role of its one running step, and
-// the architect at admitted, where no step runs. It is absent where no role works the issue's
-// phase, and on an issue whose plan serves its tasks wherever a step runs at the issue's phase:
-// there the issue's own pair is its first running step's, kept as it was for a caller before this
-// entry, which reads one worker per issue. Where it is present, either number beside it is absent
-// where it is 0, as each was before. A caller below this entry is served neither the issue's
-// `phaseEntryRole` nor the three keys of any task. No existing field or value is removed.
+// that pair is no task's: the architect at admitted, where no step runs. It is absent where no
+// role works the issue's phase, and on an issue whose plan serves its tasks wherever a step runs
+// at the issue's phase: there the issue's own pair is its first running step's, kept as it was
+// for a caller before this entry, which reads one worker per issue. Where it is present, either
+// number beside it is absent where it is 0, as each was before. A caller below this entry is
+// served neither the issue's `phaseEntryRole` nor the three keys of any task. No existing field or
+// value is removed.
 const phaseEntryRoleContract = 20261214073354
 
 func init() {

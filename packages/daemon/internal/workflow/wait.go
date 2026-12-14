@@ -223,7 +223,7 @@ func HandsNoNewWork(wait record.RunWait, entry int64, resume, interrupted bool) 
 
 // WaitHoldsSend is asked only after the machine's other send guards permit delivery. The task the
 // declaration took is no new work when it is sent again, whatever entry it carries: a task of no
-// entry, such as a wait time's, has no entry the declaration could compare.
+// entry has no entry the declaration could compare.
 func (e *Engine) WaitHoldsSend(ctx context.Context, tx pgx.Tx, c supervise.Claim, d supervise.Delivery) (string, bool, error) {
 	issue, err := e.store.Issue(ctx, tx, c.Issue)
 	if err != nil || issue == nil {

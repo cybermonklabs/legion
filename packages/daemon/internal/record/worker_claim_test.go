@@ -129,7 +129,7 @@ func TestARolesRowNowIsTheRowOfItsRunOfTheHighestEntry(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := rowNow(tc.rows, tc.runs, "INFRA-12", claim.RoleImplementer); got.StepPlace != tc.place {
-				t.Fatalf("RoleRowNow(implementer) = the row at place %d, want the row at place %d", got.StepPlace, tc.place)
+				t.Fatalf("RoleRowNowRun(implementer) = the row at place %d, want the row at place %d", got.StepPlace, tc.place)
 			}
 		})
 	}
