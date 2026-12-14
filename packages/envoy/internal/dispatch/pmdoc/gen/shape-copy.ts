@@ -45,17 +45,27 @@ function endsInParagraph(block: DocumentJSON | undefined): boolean {
   return block?.type === "paragraph" && Boolean(block.content?.length);
 }
 
-/** Whether list item `item` holds a block after a container: a table, or a quote or a list that
- *  ends in a paragraph holding something, followed by another block. */
-function holdsBlockAfterContainer(item: DocumentJSON): boolean {
-  const blocks = item.content ?? [];
-  return blocks.some(
-    (block, index) =>
-      index < blocks.length - 1 &&
-      (block.type === "table" ||
-        ((block.type === "blockquote" || isList(block)) && endsInParagraph(block)))
+/** Whether `blocks[index]`, a block of a list item, is a container that another block of the item
+ *  follows: a table, or a quote or a list that ends in a paragraph holding something. A list that
+ *  a list follows is none: both writers write a list on the line after a container, and a list
+ *  right after a list of its kind takes the other marker. */
+function isContainerBeforeBlock(blocks: readonly DocumentJSON[], index: number): boolean {
+  const block = blocks[index];
+  const next = blocks[index + 1];
+  if (next === undefined || (isList(block) && isList(next))) return false;
+  return (
+    block.type === "table" ||
+    ((block.type === "blockquote" || isList(block)) && endsInParagraph(block))
   );
 }
+
+/** The block the copy without shapes puts after each container that another block of its item
+ *  follows (withoutShapes). */
+const afterContainer: DocumentJSON = {
+  type: "code_block",
+  attrs: { language: null },
+  content: [{ type: "text", text: "neutral" }],
+};
 
 /** Whether `block` is a list whose last item holds only an empty paragraph: endsInEmptyItem in Go's
  *  render_list_spacing.go. */
@@ -193,15 +203,23 @@ export function withoutShapes(doc: DocumentJSON): { doc: DocumentJSON; shapes: S
     });
     return { ...node, content };
   });
-  // Each item that holds a block after a container is made spread at the list that holds it, so
-  // that the list is made spread too.
+  // A code block is put after each container that another block of its item follows. A writer
+  // puts a blank line after a container where the next line would read as more of the container's
+  // paragraph or table, and a code block's first line never would; so the lines between the
+  // container and that block are written alike at base and head, and the item keeps its own
+  // spacing elsewhere.
   neutral = rewriteTree(neutral, (node) => {
-    if (!isList(node) || !node.content?.some(holdsBlockAfterContainer)) return node;
+    const blocks = node.content ?? [];
+    if (
+      node.type !== "list_item" ||
+      !blocks.some((_, index) => isContainerBeforeBlock(blocks, index))
+    )
+      return node;
     held.add("block-after-a-container");
-    const content = node.content.map((item) =>
-      holdsBlockAfterContainer(item) ? { ...item, attrs: { ...item.attrs, spread: true } } : item
+    const content = blocks.flatMap((block, index) =>
+      isContainerBeforeBlock(blocks, index) ? [block, afterContainer] : [block]
     );
-    return { ...node, attrs: { ...node.attrs, spread: true }, content };
+    return { ...node, content };
   });
   return { doc: neutral, shapes: shapes.filter((shape) => held.has(shape)) };
 }

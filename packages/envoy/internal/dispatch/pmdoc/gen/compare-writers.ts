@@ -77,18 +77,22 @@
 //                            paragraph (as Go's endsInEmptyItem), followed by another block;
 //   block-after-a-container  a list item that holds a table, or a quote or a list that ends in a
 //                            paragraph holding something (directly, or in a quote or a list it
-//                            ends in, as Go's blockEndsInParagraph), followed by another block.
+//                            ends in, as Go's blockEndsInParagraph), followed by another block;
+//                            a list followed by a list is none, since both writers write a list
+//                            on the line after a container and a list right after a list of its
+//                            kind takes the other marker.
 // A document's copy without its shapes (withoutShapes) has the shapes taken out everywhere in it:
 // each qualifying text of spaces or tabs alone is replaced by the word `neutral`, keeping its
 // marks; then each final run of hard breaks and each quote line's whitespace, line feed included,
 // is taken off (its text dropped where nothing is left); then each empty first paragraph is given
 // `neutral`, a task's among them; then each empty item that ends a list before another block is
-// given that word too; then each item that holds a block after a container is made spread, and
-// its list, so every writer writes a blank line between its blocks at base and head alike. A
-// document holds the shapes these passes find in the tree the earlier passes left: a first
-// paragraph of hard breaks alone becomes an empty first paragraph, and a list whose empty last
-// item is given words ends in a paragraph holding something, so the block after it is a block
-// after a container.
+// given that word too; then a code block holding `neutral` is put after each container that
+// another block of its item follows, so every writer writes the lines between the container and
+// that block alike at base and head. The item keeps its own spacing, so a blank line put in or
+// taken out between two of its other blocks changes the copy. A document holds the shapes these
+// passes find in the tree the earlier passes left: a first paragraph of hard breaks alone becomes
+// an empty first paragraph, and a list whose empty last item is given words ends in a paragraph
+// holding something, so the block after it is a block after a container.
 // A block whose writing differs between base and head is, for each writer:
 //   span-content  when the block holds a span mark, on any node inside it, and these hold of the
 //                 two writings, those bytes left out, cut at their span tags (cutAtSpanTags). Base
