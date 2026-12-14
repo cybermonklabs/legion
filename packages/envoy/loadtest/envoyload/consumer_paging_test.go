@@ -195,9 +195,10 @@ func TestConsumerPagingCountsOfflineNamesBeyondTheStandaloneInfoLimit(t *testing
 
 // TestConsumerPagingAtScaleOne2169 reads the scale-1 population of 2169 consumers, and the 2140 of
 // the captured three-server run, within the unchanged ten-second bound. Every page of a sample is
-// requested together from STREAM.INFO's consumer count and sent once, and each missing name is read
-// once with CONSUMER.INFO, so pages that each wait out the server's four-second gather complete the
-// sample. The controls each fail it.
+// requested together from STREAM.INFO's consumer count, and each missing name is read with
+// CONSUMER.INFO, so pages that each wait out the server's four-second gather complete the sample
+// with each request sent once. The controls each fail it, a page answered after the bound sent once
+// more five seconds in and a direct read with no answer sent again each second.
 func TestConsumerPagingAtScaleOne2169(t *testing.T) {
 	t.Parallel()
 	captured := capturedBytes(t, "reads/013611-cluster-consumer-list-offset-0.json")
@@ -262,11 +263,14 @@ func TestConsumerPagingAtScaleOne2169(t *testing.T) {
 					}
 					replies[offset] = reply
 					request, delay := fmt.Sprintf("CONSUMER.LIST offset %d", offset), tc.pageDelay
+					// A page sent again before its resend time would draw the second reply at once.
+					again := sampledReply{raw: reply}
 					if slices.Contains(tc.late, offset) {
 						delay = bus.RequestTimeout + time.Second
+						again.delay = delay
 						unanswered = append(unanswered, request)
 					}
-					server.script[request] = []sampledReply{{delay: delay, raw: reply}, {raw: reply}}
+					server.script[request] = []sampledReply{{delay: delay, raw: reply}, again}
 				}
 				for _, name := range directNames {
 					request := "CONSUMER.INFO " + name
@@ -303,25 +307,40 @@ func TestConsumerPagingAtScaleOne2169(t *testing.T) {
 				if took != tc.took || w.consumerReads.Reads != 1 || w.consumerReads.Missed != missed {
 					t.Fatalf("sample took %v with reads %+v; want %v and %d missed", took, w.consumerReads, tc.took, missed)
 				}
-				sends := map[string]int{}
+				sends := map[string][]time.Time{}
 				for _, send := range server.sentRequests() {
-					sends[send.name]++
-					page, info := strings.HasPrefix(send.name, "CONSUMER.LIST "), strings.HasPrefix(send.name, "CONSUMER.INFO ")
-					if !send.locked || page && !send.began.Equal(start) || info && !send.began.Equal(start.Add(tc.pageDelay)) {
-						t.Fatalf("send %+v; want every page sent together at the sample's start %v, each direct read once its page answered, all under authReloadMu", send, start)
+					if !send.locked {
+						t.Fatalf("send %+v began without authReloadMu held", send)
 					}
-				}
-				for name, n := range sends {
-					if n != 1 {
-						t.Fatalf("%s was sent %d times, want once", name, n)
-					}
+					sends[send.name] = append(sends[send.name], send.began)
 				}
 				if len(sends) != tc.requests || len(record.Requests) != tc.requests {
 					t.Fatalf("%d requests sent, %d recorded; want %d", len(sends), len(record.Requests), tc.requests)
 				}
+				// Every page is sent together at the sample's start, and one with no answer once more five
+				// seconds later; each direct read once its page answered, and again each second while it has
+				// no answer.
+				for name, began := range sends {
+					first, again, times := start, 5*time.Second, 1
+					switch info := strings.HasPrefix(name, "CONSUMER.INFO "); {
+					case info && slices.Contains(unanswered, name):
+						first, again, times = start.Add(tc.pageDelay), time.Second, int((bus.RequestTimeout-tc.pageDelay)/time.Second)
+					case info:
+						first = start.Add(tc.pageDelay)
+					case slices.Contains(unanswered, name):
+						times = 2
+					}
+					var want []time.Time
+					for i := range times {
+						want = append(want, first.Add(time.Duration(i)*again))
+					}
+					if !slices.EqualFunc(began, want, time.Time.Equal) {
+						t.Fatalf("%s was sent at %v, want at %v", name, began, want)
+					}
+				}
 				for _, request := range record.Requests {
-					if request.Sends != 1 || (request.AnsweredAt == nil) != slices.Contains(unanswered, request.Name) {
-						t.Fatalf("request %+v; want one send, answered unless it is one of %v", request, unanswered)
+					if request.Sends != len(sends[request.Name]) || (request.AnsweredAt == nil) != slices.Contains(unanswered, request.Name) {
+						t.Fatalf("request %+v; want each of its %d sends, answered unless it is one of %v", request, len(sends[request.Name]), unanswered)
 					}
 				}
 				if len(record.Pages) != tc.pages {
@@ -407,8 +426,9 @@ func TestConsumerPagingRetainsAnInvalidAcceptedReply(t *testing.T) {
 	})
 }
 
-// Each answered page and direct read is stored after the timed sample, outside its duration and
-// under the caller's context, and the record with both validates against the schema.
+// Each answered send, STREAM.INFO's, the page's and the direct read's, is stored after the timed
+// sample, outside its duration and under the caller's context, and the record validates against
+// the schema.
 func TestConsumerPagingStoresRawPagesAfterTheTimedSample(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -436,7 +456,7 @@ func TestConsumerPagingStoresRawPagesAfterTheTimedSample(t *testing.T) {
 		})
 		start, err := w.sampleConsumers(t.Context(), time.Time{})
 		record := sampledRecords(t, store, 1)[0]
-		if err != nil || writes != 2 || time.Since(start) != 22*time.Second || record.DurationMS == nil || *record.DurationMS != 0 || !record.At.Equal(start) || w.consumerReads.Missed != 0 {
+		if err != nil || writes != 3 || time.Since(start) != 33*time.Second || record.DurationMS == nil || *record.DurationMS != 0 || !record.At.Equal(start) || w.consumerReads.Missed != 0 {
 			t.Fatalf("sample = %v, writes %d, elapsed %v, record %+v; want raw uploads outside the successful zero-duration sample", err, writes, time.Since(start), record)
 		}
 		if !slices.Equal(sampledNames(record), []string{"a", "b"}) || len(record.Pages) != 1 || record.Pages[0].Raw == nil || len(record.DirectReads) != 1 || record.DirectReads[0].Raw == nil {
@@ -476,8 +496,8 @@ func TestConsumerPagingPreservesMetadataWhenRawStorageFails(t *testing.T) {
 		})
 		_, err := w.sampleConsumers(t.Context(), time.Time{})
 		record := sampledRecords(t, store, 1)[0]
-		if !errors.Is(err, failed) || writes != 1 || len(record.Pages) != 1 || len(record.Values) != 1 || w.consumerReads.Missed != 0 {
-			t.Fatalf("sample = %v, writes %d, record %+v, reads %+v; want one failed upload without losing the timed read", err, writes, record, w.consumerReads)
+		if !errors.Is(err, failed) || writes != 2 || len(record.Pages) != 1 || len(record.Values) != 1 || w.consumerReads.Missed != 0 {
+			t.Fatalf("sample = %v, writes %d, record %+v, reads %+v; want the failed uploads of STREAM.INFO's and the page's answers without losing the timed read", err, writes, record, w.consumerReads)
 		}
 		if page := record.Pages[0]; page.Raw != nil || page.Error != failed.Error() || page.Total != 1 || page.Offset != 0 || page.Limit != 256 || page.ConsumerInfos != 1 {
 			t.Fatalf("page evidence = %+v, want retained metadata and the explicit missing-raw error", page)
@@ -1039,5 +1059,198 @@ func TestASurvivorServesOneSamplerJszReadAtATime(t *testing.T) {
 		if w.consumerReads.Reads != 3 || w.consumerReads.Missed != 2 {
 			t.Fatalf("consumer reads = %+v, want three reads, two missed", w.consumerReads)
 		}
+	})
+}
+
+// unanswered is a send's answer that comes after any sample has ended.
+const unanswered = time.Hour
+
+// streamInfoAnswer is a STREAM.INFO answer whose stream holds consumers consumers.
+func streamInfoAnswer(consumers int) []byte {
+	return workloadRaw(map[string]any{"type": "io.nats.jetstream.api.v1.stream_info_response", "config": map[string]any{"name": bus.Stream},
+		"state": map[string]any{"messages": 1, "consumer_count": consumers}})
+}
+
+// requireSends fails t unless request was sent at each of began after start, and each send's answer
+// came at its answered after start, or none came where it is negative, and is stored as raws gives.
+func requireSends(t *testing.T, store memoryStore, request ConsumerReadRequest, start time.Time, began, answered []time.Duration, raws [][]byte) {
+	t.Helper()
+	if request.Sends != len(began) || len(request.SendRecords) != len(began) || !request.StartedAt.Equal(start.Add(began[0])) {
+		t.Fatalf("%s = %+v, want %d sends, the first at %v", request.Name, request, len(began), began[0])
+	}
+	var first *time.Time
+	for i, send := range request.SendRecords {
+		if !send.StartedAt.Equal(start.Add(began[i])) {
+			t.Fatalf("%s send %d began at %v, want %v", request.Name, i, send.StartedAt.Sub(start), began[i])
+		}
+		if answered[i] < 0 {
+			if send.AnsweredAt != nil || send.Raw != nil {
+				t.Fatalf("%s send %d = %+v, want no answer", request.Name, i, send)
+			}
+			continue
+		}
+		if send.AnsweredAt == nil || !send.AnsweredAt.Equal(start.Add(answered[i])) {
+			t.Fatalf("%s send %d = %+v, want its answer at %v", request.Name, i, send, answered[i])
+		}
+		if first == nil || send.AnsweredAt.Before(*first) {
+			first = send.AnsweredAt
+		}
+		requireStoredReply(t, store, send.Raw, send.Error, raws[i])
+	}
+	if (first == nil) != (request.AnsweredAt == nil) || first != nil && !request.AnsweredAt.Equal(*first) {
+		t.Fatalf("%s answered at %v, want its first send's answer at %v", request.Name, request.AnsweredAt, first)
+	}
+}
+
+// A STREAM.INFO or CONSUMER.INFO that no server answers within a second is sent again, once a
+// second, and the first answer of any send is the one the sample uses. An info request answered
+// only on its third send completes the sample, and each send is recorded with its start, its
+// answer's time and its raw answer, including an earlier send's answer that came after a later
+// send's, which the sample does not use.
+func TestAnInfoRequestWithNoAnswerIsSentAgainEachSecond(t *testing.T) {
+	t.Parallel()
+	info := []byte(`{"type":"io.nats.jetstream.api.v1.consumer_info_response","stream_name":"ENVOY_NOTIFICATIONS","name":"load-b","config":{"durable_name":"load-b"},"num_pending":7}`)
+	page := consumerListReply(t, 2, 0, []string{"load-a"}, []string{"load-b"}, nil)
+	for _, tc := range []struct {
+		name     string
+		script   map[string][]sampledReply
+		request  int // the info request's place in the record
+		began    []time.Duration
+		answered []time.Duration
+		raws     [][]byte
+		took     time.Duration
+	}{
+		{name: "STREAM.INFO answered on its third send", script: map[string][]sampledReply{
+			"STREAM.INFO":            {{delay: unanswered}, {delay: unanswered}, {delay: 100 * time.Millisecond, raw: streamInfoAnswer(2)}},
+			"CONSUMER.LIST offset 0": {{raw: page}},
+			"CONSUMER.INFO load-b":   {{raw: info}},
+		}, request: 0, began: []time.Duration{0, time.Second, 2 * time.Second}, answered: []time.Duration{-1, -1, 2100 * time.Millisecond},
+			raws: [][]byte{nil, nil, streamInfoAnswer(2)}, took: 2100 * time.Millisecond},
+		{name: "CONSUMER.INFO answered on its third send", script: map[string][]sampledReply{
+			"STREAM.INFO":            {{raw: streamInfoAnswer(2)}},
+			"CONSUMER.LIST offset 0": {{raw: page}},
+			"CONSUMER.INFO load-b":   {{delay: unanswered}, {delay: unanswered}, {delay: 100 * time.Millisecond, raw: info}},
+		}, request: 2, began: []time.Duration{0, time.Second, 2 * time.Second}, answered: []time.Duration{-1, -1, 2100 * time.Millisecond},
+			raws: [][]byte{nil, nil, info}, took: 2100 * time.Millisecond},
+		{name: "an earlier send answering after a later one", script: map[string][]sampledReply{
+			"STREAM.INFO":            {{delay: 2500 * time.Millisecond, raw: streamInfoAnswer(300)}, {delay: 200 * time.Millisecond, raw: streamInfoAnswer(2)}},
+			"CONSUMER.LIST offset 0": {{delay: 2 * time.Second, raw: page}},
+			"CONSUMER.INFO load-b":   {{raw: info}},
+		}, request: 0, began: []time.Duration{0, time.Second}, answered: []time.Duration{2500 * time.Millisecond, 1200 * time.Millisecond},
+			raws: [][]byte{streamInfoAnswer(300), streamInfoAnswer(2)}, took: 3200 * time.Millisecond},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				server := &sampledConsumerServer{script: tc.script}
+				w, store := consumerSampler(t, server)
+				defer w.conn.Close()
+				start, err := w.sampleConsumers(t.Context(), time.Time{})
+				if err != nil || time.Since(start) != tc.took {
+					t.Fatalf("sample = %v after %v, want a complete sample after %v", err, time.Since(start), tc.took)
+				}
+				record := sampledRecords(t, store, 1)[0]
+				names := []string{"CONSUMER.LIST offset 0", "CONSUMER.INFO load-b"}
+				if len(record.Requests) != 3 || record.Requests[1].Name != names[0] || record.Requests[2].Name != names[1] {
+					t.Fatalf("requests = %+v, want STREAM.INFO, page 0 and load-b's direct read", record.Requests)
+				}
+				requireSends(t, store, record.Requests[tc.request], start, tc.began, tc.answered, tc.raws)
+				if !slices.Equal(sampledNames(record), []string{"load-a", "load-b"}) || len(record.Pages) != 1 || len(record.DirectReads) != 1 {
+					t.Fatalf("sample = %+v, want load-a from the one page asked for and load-b from its direct read", record)
+				}
+				if page, read := record.Requests[1].SendRecords[0], record.Requests[2].SendRecords[len(record.Requests[2].SendRecords)-1]; record.Pages[0].Raw == nil || *record.Pages[0].Raw != *page.Raw || record.DirectReads[0].Raw == nil || *record.DirectReads[0].Raw != *read.Raw {
+					t.Fatalf("page %+v and direct read %+v, want each to reference the stored answer its request used", record.Pages[0], record.DirectReads[0])
+				}
+				for _, send := range server.sentRequests() {
+					if !send.locked {
+						t.Fatalf("send %+v began without authReloadMu held", send)
+					}
+				}
+				value := sampledLine(t, store, 0)
+				if err := resultsSchema(t, "#/$defs/consumer_sample").Validate(value); err != nil {
+					t.Fatalf("the sample violates its schema: %v", err)
+				}
+			})
+		})
+	}
+}
+
+// A CONSUMER.LIST page that no server answers within a second of the server's four-second gather is
+// sent once more, never before, so two gathers of one page never overlap: a page whose first send
+// has no answer and whose second send, five seconds after the first, answers after a gather
+// completes the sample at nine seconds, with both sends recorded.
+func TestAPageWithNoAnswerIsSentOnceMoreAfterTheGather(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		page := consumerListReply(t, 1, 0, []string{"load-a"}, nil, nil)
+		server := &sampledConsumerServer{script: map[string][]sampledReply{
+			"STREAM.INFO":            {{total: 1}},
+			"CONSUMER.LIST offset 0": {{delay: unanswered}, {delay: 4 * time.Second, raw: page}},
+		}}
+		w, store := consumerSampler(t, server)
+		defer w.conn.Close()
+		start, err := w.sampleConsumers(t.Context(), time.Time{})
+		if err != nil || time.Since(start) != 9*time.Second {
+			t.Fatalf("sample = %v after %v, want a complete sample at nine seconds", err, time.Since(start))
+		}
+		made := server.sentRequests()
+		if len(made) != 3 || made[2].name != "CONSUMER.LIST offset 0" || !made[2].began.Equal(start.Add(5*time.Second)) {
+			t.Fatalf("sends = %+v, want page 0 sent once more five seconds after its first send", made)
+		}
+		record := sampledRecords(t, store, 1)[0]
+		requireSends(t, store, record.Requests[1], start, []time.Duration{0, 5 * time.Second}, []time.Duration{-1, 9 * time.Second}, [][]byte{nil, page})
+		if len(record.Pages) != 1 || record.Pages[0].Raw == nil || *record.Pages[0].Raw != *record.Requests[1].SendRecords[1].Raw || !slices.Equal(sampledNames(record), []string{"load-a"}) {
+			t.Fatalf("sample = %+v, want load-a from the second send's stored answer", record)
+		}
+	})
+}
+
+// Each control fails the sample: an info request that no send answers to the ten-second bound,
+// sent each second until then, and a page due to be sent again before the server's gather time
+// ends, which the sample fails at rather than send it and start a second gather.
+func TestASampleFailsWhereAnInfoRequestStaysUnansweredOrAPageIsSentAgainInItsGather(t *testing.T) {
+	t.Parallel()
+	t.Run("control: an info request unanswered to the bound", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			server := &sampledConsumerServer{script: map[string][]sampledReply{
+				"STREAM.INFO":            {{total: 2}},
+				"CONSUMER.LIST offset 0": {{raw: consumerListReply(t, 2, 0, []string{"load-a"}, []string{"load-b"}, nil)}},
+			}}
+			w, store := consumerSampler(t, server)
+			defer w.conn.Close()
+			start, err := w.sampleConsumers(t.Context(), time.Time{})
+			if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) != bus.RequestTimeout {
+				t.Fatalf("sample = %v after %v, want a miss at the bound", err, time.Since(start))
+			}
+			record := sampledRecords(t, store, 1)[0]
+			var began, answered []time.Duration
+			for i := range 10 {
+				began, answered = append(began, time.Duration(i)*time.Second), append(answered, -1)
+			}
+			requireSends(t, store, record.Requests[2], start, began, answered, make([][]byte, 10))
+			if w.consumerReads.Missed != 1 || record.Error != err.Error() {
+				t.Fatalf("sample = %+v, reads %+v; want one missed read", record, w.consumerReads)
+			}
+		})
+	})
+	t.Run("control: a page sent again before the gather time ends", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			server := &sampledConsumerServer{script: map[string][]sampledReply{
+				"STREAM.INFO":            {{total: 1}},
+				"CONSUMER.LIST offset 0": {{delay: unanswered}, {names: []string{"load-a"}, total: 1}},
+			}}
+			w, store := consumerSampler(t, server)
+			defer w.conn.Close()
+			w.listResendAfter = 2 * time.Second
+			start, err := w.sampleConsumers(t.Context(), time.Time{})
+			if err == nil || errors.Is(err, context.DeadlineExceeded) || time.Since(start) != 2*time.Second {
+				t.Fatalf("sample = %v after %v, want a miss once page 0 is due again two seconds into its gather", err, time.Since(start))
+			}
+			if made := server.sentRequests(); len(made) != 2 {
+				t.Fatalf("sends = %+v, want page 0 sent once, never during its gather", made)
+			}
+			if record := sampledRecords(t, store, 1)[0]; record.Error != err.Error() || record.Requests[1].Sends != 1 || w.consumerReads.Missed != 1 {
+				t.Fatalf("sample = %+v, reads %+v; want one missed read with its error and page 0's one send", record, w.consumerReads)
+			}
+		})
 	})
 }

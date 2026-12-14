@@ -370,7 +370,7 @@
       ]
     },
     "consumer_sample": {
-      "$comment": "A complete consumer read is STREAM.INFO, every CONSUMER.LIST page and a CONSUMER.INFO of each name a page answers in missing, within ten seconds: each missing name has its info or the server's consumer not found (gone), and no page names an offline consumer. Each page and direct read is sent once. Earlier accepted replies remain recoverable when a later request fails. In a planted server kill's window (kill_window) a sample is instead the /jsz of each server the kill left running (jsz_reads), complete when the answers together name as many consumers as any answer counts; it holds no API row, and its values hold null num_pending, num_waiting and cluster.leader. source names which read a sample is. Timing, page, direct-read, source and /jsz evidence are additive; older samples remain readable.",
+      "$comment": "A complete consumer read is STREAM.INFO, every CONSUMER.LIST page and a CONSUMER.INFO of each name a page answers in missing, within ten seconds: each missing name has its info or the server's consumer not found (gone), and no page names an offline consumer. A request with no answer is sent again (requests[].send_records), and the first answer of any of its sends is the one used. Earlier accepted replies remain recoverable when a later request fails. In a planted server kill's window (kill_window) a sample is instead the /jsz of each server the kill left running (jsz_reads), complete when the answers together name as many consumers as any answer counts; it holds no API row, and its values hold null num_pending, num_waiting and cluster.leader. source names which read a sample is. Timing, page, direct-read, send, source and /jsz evidence are additive; older samples remain readable.",
       "type": "object",
       "required": ["at", "values"],
       "properties": {
@@ -382,13 +382,38 @@
         "requests": {
           "type": "array",
           "items": {
+            "$comment": "One request: a STREAM.INFO or CONSUMER.INFO with no answer is sent again each second, and a CONSUMER.LIST page with no answer once more five seconds after its first send, after the server's four-second gather. answered_at is the first answer of any send, the one the sample uses. send_records holds each send in the order they began, with its answer's time and raw answer stored byte-for-byte after the timed read; it is absent from samples recorded before it.",
             "type": "object",
             "required": ["name", "started_at", "sends", "answered_at"],
             "properties": {
               "name": { "type": "string", "minLength": 1 },
               "started_at": { "$ref": "#/$defs/time" },
               "sends": { "type": "integer", "minimum": 1 },
-              "answered_at": { "$ref": "#/$defs/nullable_time" }
+              "answered_at": { "$ref": "#/$defs/nullable_time" },
+              "send_records": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "object",
+                  "required": ["started_at", "answered_at", "raw"],
+                  "properties": {
+                    "started_at": { "$ref": "#/$defs/time" },
+                    "answered_at": { "$ref": "#/$defs/nullable_time" },
+                    "raw": { "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/object_ref" }] },
+                    "error": { "type": "string", "minLength": 1 }
+                  },
+                  "allOf": [
+                    {
+                      "if": { "properties": { "answered_at": { "type": "null" } }, "required": ["answered_at"] },
+                      "then": { "properties": { "raw": { "type": "null" } } },
+                      "else": {
+                        "if": { "properties": { "raw": { "type": "null" } }, "required": ["raw"] },
+                        "then": { "required": ["error"] }
+                      }
+                    }
+                  ]
+                }
+              }
             }
           }
         },

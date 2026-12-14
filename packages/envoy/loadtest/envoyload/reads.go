@@ -396,12 +396,28 @@ type ConsumerReadRecord struct {
 }
 
 // ConsumerReadRequest is one request of a consumer sample, including its unanswered sends.
-// AnsweredAt is null when no send answered within the sample's bound.
+// AnsweredAt is null when no send answered within the sample's bound; otherwise it is the first
+// answer's, the one the sample uses (send used). SendRecords holds each send in the order they
+// began; object names where each answer is stored.
 type ConsumerReadRequest struct {
-	Name       string     `json:"name"`
+	Name        string             `json:"name"`
+	StartedAt   time.Time          `json:"started_at"`
+	Sends       int                `json:"sends"`
+	AnsweredAt  *time.Time         `json:"answered_at"`
+	SendRecords []ConsumerReadSend `json:"send_records"`
+	object      string
+	used        int
+}
+
+// ConsumerReadSend is one send of a consumer sample's request: when it began, when its answer
+// came, null where none came before the sample ended, and that answer as the server sent it,
+// stored after the timed sample (Raw), with Error where that storage failed.
+type ConsumerReadSend struct {
 	StartedAt  time.Time  `json:"started_at"`
-	Sends      int        `json:"sends"`
 	AnsweredAt *time.Time `json:"answered_at"`
+	Raw        *ObjectRef `json:"raw"`
+	Error      string     `json:"error,omitempty"`
+	reply      []byte
 }
 
 func CollectConsumerReads(ctx context.Context, now func() time.Time, sleep func(context.Context, time.Duration) error, read func(context.Context) (any, error), emit func(ConsumerReadRecord) error) error {

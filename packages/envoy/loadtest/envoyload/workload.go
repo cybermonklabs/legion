@@ -11,7 +11,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"maps"
 	"math"
 	"net"
@@ -152,14 +151,16 @@ type loadWorkload struct {
 	resources     map[string]*R3Process
 	serverSamples map[string]*serverProcessSample
 	consumerReads R3ConsumerReads
-	consumerLimit context.Context
-	answers       []workloadAnswer
-	answerID      atomic.Uint64
-	answerFile    *os.File
-	answerFileMu  sync.Mutex
-	answerSpills  sync.WaitGroup
-	answerErr     error
-	replayParts   []string
+	// listResendAfter is how long after its first send an unanswered CONSUMER.LIST page is sent
+	// once more, consumerListResendAfter where zero; only a control of the sampler sets another.
+	listResendAfter time.Duration
+	answers         []workloadAnswer
+	answerID        atomic.Uint64
+	answerFile      *os.File
+	answerFileMu    sync.Mutex
+	answerSpills    sync.WaitGroup
+	answerErr       error
+	replayParts     []string
 
 	replayAnswerSamples  []float64
 	replayAnswerStatuses map[string]int
@@ -1996,8 +1997,10 @@ type consumerDirectReadRecord struct {
 //
 // The read is the stream's STREAM.INFO, every page of its CONSUMER.LIST and a CONSUMER.INFO of each
 // name a page answers in missing (readConsumers), inside the whole sample's bus.RequestTimeout
-// bound. STREAM.INFO is read again while unanswered, under one run-long read limit; each page and
-// direct read is sent once. Only infos of answered pages and direct reads enter values.
+// bound. A STREAM.INFO or CONSUMER.INFO with no answer is sent again each second, and a page with
+// no answer once more after the server's gather; the first answer of each request is the one the
+// sample uses, and each send's answer is stored. Only infos of used pages and direct reads enter
+// values.
 // A server error or a sample not complete within the bound is missed and fails the step.
 // authReloadMu is held from before the read's start until its requests' contexts have ended.
 //
@@ -2012,10 +2015,7 @@ func (w *loadWorkload) sampleConsumers(ctx context.Context, previous time.Time) 
 		w.authReloadMu.Lock()
 	}
 	start := time.Now()
-	if w.consumerLimit == nil {
-		w.consumerLimit = bus.WithReadLimit(context.WithoutCancel(ctx))
-	}
-	readCtx, cancel := context.WithTimeout(consumerReadContext{Context: ctx, limits: w.consumerLimit}, bus.RequestTimeout)
+	readCtx, cancel := context.WithTimeout(ctx, bus.RequestTimeout)
 	var read consumerRead
 	var survivors killWindowRead
 	var err error
@@ -2065,15 +2065,27 @@ func (w *loadWorkload) sampleConsumers(ctx context.Context, previous time.Time) 
 		}
 		return &ref, ""
 	}
+	for i := range read.requests {
+		request := &read.requests[i]
+		for j := range request.SendRecords {
+			if send := &request.SendRecords[j]; send.reply != nil {
+				send.Raw, send.Error = store("cluster", request.Name, request.object, send.reply)
+			}
+		}
+	}
+	used := func(slot int) (*ObjectRef, string) {
+		send := read.requests[slot].SendRecords[read.requests[slot].used]
+		return send.Raw, send.Error
+	}
 	for _, page := range read.pages {
 		evidence := consumerPageRecord{Request: page.request, Total: page.Total, Offset: page.Offset, Limit: page.Limit,
 			ConsumerInfos: len(page.Consumers), Missing: page.Missing, Offline: page.Offline}
-		evidence.Raw, evidence.Error = store("cluster", page.request, fmt.Sprintf("consumer-list-offset-%d.json", page.offset), page.raw)
+		evidence.Raw, evidence.Error = used(page.slot)
 		record.Pages = append(record.Pages, evidence)
 	}
 	for _, info := range read.directReads {
 		evidence := consumerDirectReadRecord{Request: info.request, Name: info.name, Gone: info.gone}
-		evidence.Raw, evidence.Error = store("cluster", info.request, fmt.Sprintf("consumer-info-%s.json", info.name), info.raw)
+		evidence.Raw, evidence.Error = used(info.slot)
 		record.DirectReads = append(record.DirectReads, evidence)
 	}
 	if window != nil {
@@ -2414,58 +2426,6 @@ func (r killWindowRead) values() []any {
 	return values
 }
 
-// consumerReadContext keeps each sample's cancellation, deadline and values while sharing the
-// run of reads created at the first sample. A finished step's context cannot end later samples.
-type consumerReadContext struct {
-	context.Context
-	limits context.Context
-}
-
-func (c consumerReadContext) Value(key any) any {
-	if value := c.Context.Value(key); value != nil {
-		return value
-	}
-	return c.limits.Value(key)
-}
-
-// consumerRequestAnswer carries only the accepted send's answer time out of ReadAgain, so a
-// late answer from an abandoned send cannot change the sample's evidence.
-type consumerRequestAnswer[T any] struct {
-	value T
-	at    time.Time
-}
-
-// readConsumerRequest records the sends of one request and the answer ReadAgain accepted.
-// Sends may finish after their limit, so the count is protected and answer times travel with values.
-func readConsumerRequest[T any](ctx context.Context, name string, read func(context.Context) (T, error)) (T, ConsumerReadRequest, error) {
-	var mu sync.Mutex
-	request := ConsumerReadRequest{Name: name}
-	answer, err := bus.ReadAgain(ctx, slog.Default(), bus.Stream+" "+name, func(sendCtx context.Context) (consumerRequestAnswer[T], error) {
-		if err := sendCtx.Err(); err != nil {
-			return consumerRequestAnswer[T]{}, err
-		}
-		mu.Lock()
-		if request.Sends == 0 {
-			request.StartedAt = time.Now().UTC()
-		}
-		request.Sends++
-		mu.Unlock()
-		value, err := read(sendCtx)
-		result := consumerRequestAnswer[T]{value: value}
-		if consumerAnswered(err) {
-			result.at = time.Now().UTC()
-		}
-		return result, err
-	})
-	mu.Lock()
-	record := request
-	mu.Unlock()
-	if !answer.at.IsZero() {
-		record.AnsweredAt = &answer.at
-	}
-	return answer.value, record, err
-}
-
 // consumerAnswered reports whether err, what one send of a consumer read came to, is the server's
 // answer: an ended context, a timeout or a lost or reconnecting connection is no answer.
 func consumerAnswered(err error) bool {
@@ -2486,8 +2446,8 @@ func consumerListPages(total int) int {
 	return (total + consumerListLimit - 1) / consumerListLimit
 }
 
-// consumerRead is what one sample read: the healthy consumer infos, each request with its times,
-// and each page and direct read the server answered.
+// consumerRead is what one sample read: the healthy consumer infos, each request with each of its
+// sends, and each page and direct read whose first answer the sample used.
 type consumerRead struct {
 	values      []any
 	requests    []ConsumerReadRequest
@@ -2495,75 +2455,137 @@ type consumerRead struct {
 	directReads []*consumerInfoReply
 }
 
-// consumerAnswer is the outcome of the one send of a page or a direct read: the server's answer,
-// which came at at, or the error that ended the send, with at zero where no answer came. slot is
-// its request in consumerRead.requests.
+// consumerAnswer is the outcome of one send of a request: the server's answer, which came at at as
+// reply, or the error that ended the send, with at zero where no answer came. slot is its request in
+// consumerRead.requests, and send its place among the request's sends.
 type consumerAnswer struct {
-	slot int
-	at   time.Time
-	page *consumerListPage
-	info *consumerInfoReply
-	err  error
+	slot   int
+	send   int
+	at     time.Time
+	reply  []byte
+	stream *streamInfoReply
+	page   *consumerListPage
+	info   *consumerInfoReply
+	err    error
 }
+
+// streamInfoReply is a STREAM.INFO answer: the consumers its stream holds, or the server's refusal.
+type streamInfoReply struct {
+	State struct {
+		Consumers int `json:"consumer_count"`
+	} `json:"state"`
+	Error *jetstream.APIError `json:"error"`
+}
+
+// consumerListGather is how long nats-server's clustered CONSUMER.LIST waits for the infos of the
+// consumers a page lists before it answers with the rest in missing (jsClusteredConsumerListRequest).
+const consumerListGather = 4 * time.Second
+
+// consumerListResendAfter is when, after its first send, a page with no answer is sent once more: a
+// second after that send's gather ended, so two gathers of one page never overlap.
+const consumerListResendAfter = consumerListGather + time.Second
+
+// consumerInfoResendEvery is how often a STREAM.INFO or CONSUMER.INFO with no answer is sent again.
+// Neither starts a gather.
+const consumerInfoResendEvery = time.Second
 
 // readConsumers reads the stream's STREAM.INFO, requests together every page of its CONSUMER.LIST
 // that the stream's consumer count needs, and reads each name a page answers in missing with
 // CONSUMER.INFO, all under ctx's one sample bound. A clustered list answers once it has gathered
 // each listed consumer's info, after at most four seconds, with each consumer that did not answer
-// in missing, and a list sent again before that answer starts another gather. So each page and
-// direct read is sent once and waits for the server's own answer, and the server gathers the pages
-// of a sample at the same time. While the last page is full, or its total reaches past the pages
-// requested, the pages after it that the total needs, at least one, are requested together.
+// in missing, and a list sent again before that answer starts another gather. So a page with no
+// answer is sent once more only after its gather ended (consumerListResendAfter), and the server
+// gathers the pages of a sample at the same time. A STREAM.INFO or CONSUMER.INFO starts no gather,
+// and one with no answer is sent again each second. Every send stays open until the read ends, and
+// the first answer of any send of a request is the one the sample uses. While the last page is
+// full, or its total reaches past the pages requested, the pages after it that the total needs, at
+// least one, are requested together.
 //
-// The sample is complete once every page and direct read answered, each missing name with its info
-// or consumer not found, and no page listed an offline consumer. A refused or undecodable answer,
-// or a page below its total that holds no position, ends the sample at once.
+// The sample is complete once every request answered, each missing name with its info or consumer
+// not found, and no page listed an offline consumer. A refused or undecodable first answer, a page
+// below its total that holds no position, and a page due again before its gather ended, which is
+// then not sent, each end the sample at once.
 func (w *loadWorkload) readConsumers(ctx context.Context) (consumerRead, error) {
 	read := consumerRead{values: []any{}}
-	stream, request, err := readConsumerRequest(ctx, "STREAM.INFO", func(ctx context.Context) (jetstream.Stream, error) {
-		return w.js.Stream(ctx, bus.Stream)
-	})
-	if request.Sends > 0 {
-		read.requests = append(read.requests, request)
-	}
-	if err != nil {
-		return read, err
-	}
 	sendCtx, cancel := context.WithCancel(ctx)
 	answers := make(chan consumerAnswer)
+	resends := make(chan int)
 	var sends sync.WaitGroup
 	defer func() {
 		cancel()
 		sends.Wait()
 	}()
-	waiting := 0
-	send := func(name, subject string, body []byte, decode func([]byte) consumerAnswer) {
-		slot := len(read.requests)
-		read.requests = append(read.requests, ConsumerReadRequest{Name: name, StartedAt: time.Now().UTC(), Sends: 1})
-		waiting++
+	type query struct {
+		subject string
+		body    []byte
+		again   time.Duration
+		every   bool
+		decode  func([]byte) consumerAnswer
+	}
+	var queries []query
+	resend := func(slot int, after time.Duration) {
 		sends.Go(func() {
-			message, err := w.conn.RequestWithContext(sendCtx, subject, body)
+			timer := time.NewTimer(after)
+			defer timer.Stop()
+			select {
+			case <-timer.C:
+			case <-sendCtx.Done():
+				return
+			}
+			select {
+			case resends <- slot:
+			case <-sendCtx.Done():
+			}
+		})
+	}
+	send := func(slot int) {
+		request, q := &read.requests[slot], queries[slot]
+		index := len(request.SendRecords)
+		request.SendRecords = append(request.SendRecords, ConsumerReadSend{StartedAt: time.Now().UTC()})
+		request.Sends++
+		sends.Go(func() {
+			message, err := w.conn.RequestWithContext(sendCtx, q.subject, q.body)
 			answer := consumerAnswer{err: err}
 			if err == nil {
-				answer = decode(message.Data)
+				answer = q.decode(message.Data)
+				answer.reply = message.Data
 			}
 			if consumerAnswered(err) {
 				answer.at = time.Now().UTC()
 			}
-			answer.slot = slot
+			answer.slot, answer.send = slot, index
 			select {
 			case answers <- answer:
 			case <-sendCtx.Done():
 			}
 		})
+		if index == 0 || q.every {
+			resend(slot, q.again)
+		}
 	}
+	waiting := 0
+	ask := func(name, object, subject string, body []byte, again time.Duration, every bool, decode func([]byte) consumerAnswer) {
+		read.requests = append(read.requests, ConsumerReadRequest{Name: name, StartedAt: time.Now().UTC(), object: object})
+		queries = append(queries, query{subject: subject, body: body, again: again, every: every, decode: decode})
+		waiting++
+		send(len(read.requests) - 1)
+	}
+	ask("STREAM.INFO", "consumer-stream-info.json", "$JS.API.STREAM.INFO."+bus.Stream, nil, consumerInfoResendEvery, true, func(data []byte) consumerAnswer {
+		stream := &streamInfoReply{}
+		err := json.Unmarshal(data, stream)
+		if err == nil && stream.Error != nil {
+			err = stream.Error
+		}
+		return consumerAnswer{stream: stream, err: err}
+	})
+	listAgain := cmp.Or(w.listResendAfter, consumerListResendAfter)
 	requested := 0
 	requestPages := func(through int) {
 		for ; requested < through; requested++ {
 			offset := requested * consumerListLimit
 			name := fmt.Sprintf("CONSUMER.LIST offset %d", offset)
-			send(name, "$JS.API.CONSUMER.LIST."+bus.Stream, fmt.Appendf(nil, `{"offset":%d}`, offset), func(data []byte) consumerAnswer {
-				page := &consumerListPage{raw: data, request: name, offset: offset}
+			ask(name, fmt.Sprintf("consumer-list-offset-%d.json", offset), "$JS.API.CONSUMER.LIST."+bus.Stream, fmt.Appendf(nil, `{"offset":%d}`, offset), listAgain, false, func(data []byte) consumerAnswer {
+				page := &consumerListPage{request: name, offset: offset}
 				err := json.Unmarshal(data, page)
 				if err == nil && page.Error != nil {
 					err = page.Error
@@ -2577,8 +2599,8 @@ func (w *loadWorkload) readConsumers(ctx context.Context) (consumerRead, error) 
 	}
 	readInfo := func(consumer string) {
 		name := "CONSUMER.INFO " + consumer
-		send(name, "$JS.API.CONSUMER.INFO."+bus.Stream+"."+consumer, nil, func(data []byte) consumerAnswer {
-			info := &consumerInfoReply{raw: data, request: name, name: consumer}
+		ask(name, fmt.Sprintf("consumer-info-%s.json", consumer), "$JS.API.CONSUMER.INFO."+bus.Stream+"."+consumer, nil, consumerInfoResendEvery, true, func(data []byte) consumerAnswer {
+			info := &consumerInfoReply{request: name, name: consumer}
 			err := json.Unmarshal(data, info)
 			switch {
 			case err != nil:
@@ -2594,13 +2616,22 @@ func (w *loadWorkload) readConsumers(ctx context.Context) (consumerRead, error) 
 			return consumerAnswer{info: info, err: err}
 		})
 	}
-	requestPages(max(1, consumerListPages(stream.CachedInfo().State.Consumers)))
 	direct := map[string]bool{}
 	var incomplete error
 	for waiting > 0 {
 		var answer consumerAnswer
 		select {
 		case answer = <-answers:
+		case slot := <-resends:
+			request := &read.requests[slot]
+			if deadline, bounded := ctx.Deadline(); request.AnsweredAt != nil || bounded && !time.Now().Before(deadline) {
+				continue
+			}
+			if since := time.Since(request.SendRecords[0].StartedAt); !queries[slot].every && since < consumerListGather {
+				return read.collect(), errors.Join(incomplete, fmt.Errorf("consumer sample: %s was due again %v after its first send, before the server's %v gather ended", request.Name, since, consumerListGather))
+			}
+			send(slot)
+			continue
 		case <-ctx.Done():
 			ended := []error{incomplete}
 			for _, request := range read.requests {
@@ -2610,19 +2641,30 @@ func (w *loadWorkload) readConsumers(ctx context.Context) (consumerRead, error) 
 			}
 			return read.collect(), errors.Join(ended...)
 		}
-		waiting--
-		request := &read.requests[answer.slot]
-		if !answer.at.IsZero() {
-			request.AnsweredAt = &answer.at
+		if answer.at.IsZero() {
+			continue
 		}
+		request := &read.requests[answer.slot]
+		request.SendRecords[answer.send].AnsweredAt, request.SendRecords[answer.send].reply = &answer.at, answer.reply
+		if request.AnsweredAt != nil {
+			continue
+		}
+		request.AnsweredAt, request.used = &answer.at, answer.send
+		waiting--
 		if answer.page != nil {
+			answer.page.slot = answer.slot
 			read.pages = append(read.pages, answer.page)
 		}
 		if answer.info != nil {
+			answer.info.slot = answer.slot
 			read.directReads = append(read.directReads, answer.info)
 		}
 		if answer.err != nil {
 			return read.collect(), errors.Join(incomplete, fmt.Errorf("%s %s: %w", bus.Stream, request.Name, answer.err))
+		}
+		if answer.stream != nil {
+			requestPages(max(1, consumerListPages(answer.stream.State.Consumers)))
+			continue
 		}
 		page := answer.page
 		if page == nil {
@@ -2670,8 +2712,9 @@ func (r consumerRead) collect() consumerRead {
 	return r
 }
 
-// consumerListPage is one CONSUMER.LIST answer to request, which asked for offset. healthy and
-// positions are set by count on a page the server did not refuse.
+// consumerListPage is one CONSUMER.LIST answer to request, which asked for offset, the answer of
+// the send the sample used of its request at slot. healthy and positions are set by count on a page
+// the server did not refuse.
 type consumerListPage struct {
 	Total     int                       `json:"total"`
 	Offset    int                       `json:"offset"`
@@ -2680,7 +2723,7 @@ type consumerListPage struct {
 	Missing   []string                  `json:"missing"`
 	Offline   map[string]string         `json:"offline"`
 	Error     *jetstream.APIError       `json:"error"`
-	raw       []byte
+	slot      int
 	request   string
 	offset    int
 	healthy   []*jetstream.ConsumerInfo
@@ -2713,12 +2756,12 @@ func (p *consumerListPage) count() {
 }
 
 // consumerInfoReply is one CONSUMER.INFO answer of name, a consumer a page answered in missing, to
-// request: value is the consumer's info, or gone is true where the server answered consumer not
-// found.
+// request, the answer of the send the sample used of its request at slot: value is the consumer's
+// info, or gone is true where the server answered consumer not found.
 type consumerInfoReply struct {
 	*jetstream.ConsumerInfo
 	Error   *jetstream.APIError `json:"error"`
-	raw     []byte
+	slot    int
 	request string
 	name    string
 	gone    bool
