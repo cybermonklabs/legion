@@ -349,10 +349,10 @@ func TestNativeOptionWordingKeepsMarksLinksAndOnlyWholeFormulas(t *testing.T) {
 				"- $a: b$: Tail\n" +
 				"- $u\n- v$\n" +
 				"- &#x2003;&#13;&#10;**Wide**&#x2003;: &#13;&#10;  trimmed&#x2003;\n:::\n"
-			renderings, err := AskBlockOptionRenderings(markdown, []string{"price", "missing"}, new(pmdoc.MathRendererVersion))
+			renderings := AskBlockOptionRenderings(markdown, []string{"price", "missing"}, new(pmdoc.MathRendererVersion))
 			options := renderings["price"]
-			if err != nil || len(options) != 6 {
-				t.Fatalf("native options = %+v, %v, want six", options, err)
+			if len(options) != 6 {
+				t.Fatalf("native options = %+v, want six", options)
 			}
 			if missing, held := renderings["missing"]; held {
 				t.Fatalf("a missing ask block returned native labels %+v", missing)

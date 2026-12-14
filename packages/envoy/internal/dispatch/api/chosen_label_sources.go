@@ -8,7 +8,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -45,8 +44,12 @@ func chosenKey(askID string, answer model.AskAnswer) chosenAnswerKey {
 }
 
 // queueChosenLabelSources stores, in the answer's own transaction, the rendering of each label the
-// answer chose: a block ask's from the first option of its document that carries the label, any
-// other ask's from the label's own text.
+// answer chose. A block ask's label takes the first option of its document that carries it, and
+// keeps that option's native Markdown only where it reads math; every other block ask label - one
+// whose option reads no math, or that the document no longer carries, or whose block is missing
+// or cannot be read - stores the plain label with no math grammar. The answer is validated
+// against the ask row before this runs, so no state of the document refuses it. Any other ask's
+// label stores its own text.
 func (s *server) queueChosenLabelSources(ctx context.Context, ledger *docs.Ledger, ask model.Ask) error {
 	if ask.Answer == nil || len(ask.Answer.Selected) == 0 {
 		return nil
@@ -58,21 +61,17 @@ func (s *server) queueChosenLabelSources(ctx context.Context, ledger *docs.Ledge
 		if err != nil {
 			return err
 		}
-		var held bool
-		if options, held = renderings[*ask.BlockID]; !held {
-			return fmt.Errorf("%w: ask block %q", pmdoc.ErrTargetNotFound, *ask.BlockID)
-		}
+		options = renderings[*ask.BlockID]
 	}
 	sources := make([]chosenLabelSource, len(ask.Answer.Selected))
 	for index, label := range ask.Answer.Selected {
-		source := chosenLabelSource{Label: label}
+		source := chosenLabelSource{Label: label, Markdown: label}
 		var math bool
 		if native {
 			at := slices.IndexFunc(options, func(option docs.AskOptionRendering) bool { return option.Option.Label == label })
-			if at < 0 {
-				return errorf(apicode.InvalidAnswer, "the document's ask holds no option labelled %q", label)
+			if at >= 0 && options[at].Label.Read.ReadsMath() {
+				source.Markdown, math = options[at].Label.Markdown, true
 			}
-			source.Markdown, math = options[at].Label.Markdown, options[at].Label.Read.ReadsMath()
 		} else {
 			markdown, writes, err := pmdoc.RenderWritingMath(pmdoc.ReadForDisplay(label, pmdoc.DisplayLatest))
 			if err != nil {

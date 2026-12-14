@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // The labels of one ask's options, each holding markdown of its own, so a tree read from one
@@ -353,20 +354,25 @@ func TestChosenNativeLabelsStayWithTheAnsweredOptionAfterANativeOnlyEdit(t *test
 	}
 }
 
-func TestBaseNativeChosenLabelsKeepTheirRichMarkdownSource(t *testing.T) {
+// A block ask whose document holds no math draws its options and the labels its answer chose as
+// main draws them: the row's plain label and description, not the marks and links of the
+// document's option line.
+func TestBaseNativeLabelsDrawAsTheirRowsDo(t *testing.T) {
 	t.Parallel()
 	handler, _ := blockAskHandler(t)
 	_, askID := seedBlockAsk(t, handler, "Base native labels", "plain",
-		":::ask{#plain urgency=\"med\"}\nWhich label?\n\n- **Pick** [now](https://price.test/base)\n:::\n",
+		":::ask{#plain urgency=\"med\"}\nWhich label?\n\n- **Pick** [now](https://price.test/base): A **bold** reason\n:::\n",
 		"Which label?")
 	answerSearchAsk(t, handler, askID, map[string]any{"selected": []string{"Pick now"}})
-	for _, surface := range []struct{ target, path string }{
-		{"/api/v1/asks/" + askID, "ask.answer.selected_trees.0"},
-		{"/api/v1/me/answers", "rows.0.answer.selected_trees.0"},
+	for _, surface := range []struct{ target, path, text string }{
+		{"/api/v1/asks/" + askID, "ask.options.0.label_tree", "Pick now"},
+		{"/api/v1/asks/" + askID, "ask.options.0.description_tree", "A bold reason"},
+		{"/api/v1/asks/" + askID, "ask.answer.selected_trees.0", "Pick now"},
+		{"/api/v1/me/answers", "rows.0.answer.selected_trees.0", "Pick now"},
 	} {
-		tree, _ := valueAt(t, treesRequest(t, handler, surface.target, true), surface.path)
-		if !strings.Contains(string(tree), `"strong"`) || !strings.Contains(string(tree), "https://price.test/base") {
-			t.Fatalf("%s lost its native chosen-label rendering: %s", surface.target, tree)
+		tree, held := valueAt(t, treesRequest(t, handler, surface.target, true), surface.path)
+		if !held || !jsonEqual(t, tree, string(pmdoc.DisplayJSON(surface.text, pmdoc.DisplayLatest))) {
+			t.Fatalf("%s %s drew %s, want the row's plain %q", surface.target, surface.path, tree, surface.text)
 		}
 	}
 }
@@ -705,5 +711,66 @@ func TestARemovedBlockAsksOptionsReadTheirRetainedLabels(t *testing.T) {
 		if !held || !jsonEqual(t, tree, string(pmdoc.DisplayJSON(label, pmdoc.DisplayLatest))) {
 			t.Fatalf("removed option %d drew %s, want its retained label %q", index, tree, label)
 		}
+	}
+}
+
+// An answer is checked against the ask row, as on main, so no state of the live document refuses
+// it or fails a read of the ask: neither a block settlement cannot parse nor an answered ask's
+// block that a person removed. Each label then draws from its row.
+func TestAnAnswerIsTakenWhateverTheDocumentHoldsOfItsBlock(t *testing.T) {
+	t.Parallel()
+	for _, state := range []struct {
+		name   string
+		change func(t *testing.T, handler http.Handler, documents *docs.Service, issueKey, artifactID string)
+	}{
+		{"unparseable block", func(t *testing.T, _ http.Handler, documents *docs.Service, _, artifactID string) {
+			peer := connectBrowserPeer(t, documents, artifactID)
+			testcleanup.Add(t, peer.close)
+			peer.edit(t, func(tree *pmdoc.Node) error {
+				for _, block := range tree.Children {
+					if block.ID() != "decision" {
+						continue
+					}
+					for _, list := range block.Children {
+						if list.Type == "bullet_list" {
+							list.Children = append(list.Children, &pmdoc.Node{Type: "list_item", Children: []*pmdoc.Node{{Type: "paragraph"}}})
+							return nil
+						}
+					}
+				}
+				return fmt.Errorf("the document holds no option list in block %q", "decision")
+			})
+			peer.barrier(t)
+		}},
+		{"removed block", func(t *testing.T, handler http.Handler, documents *docs.Service, issueKey, artifactID string) {
+			removeBlockAsABrowserDoes(t, documents, artifactID, "decision")
+			settleDocument(t, handler, artifactID, issueKey, "after-answered-block-removal")
+		}},
+	} {
+		t.Run(state.name, func(t *testing.T) {
+			t.Parallel()
+			handler, _, documents := blockAskHandlerWithDocuments(t)
+			issue, askID := seedBlockAsk(t, handler, "Answer beside "+state.name, "decision", transportAsk, "Which transport?")
+			first := answerSearchAsk(t, handler, askID, map[string]any{"selected": []string{"REST"}})
+			state.change(t, handler, documents, issue.Key, issue.PrimaryArtifactID)
+			answerSearchAsk(t, handler, askID, map[string]any{"selected": []string{"gRPC"}, "expected_answer_at": timestampValue(first.At)})
+			for _, target := range []string{"/api/v1/asks/" + askID, "/api/v2/asks/" + askID, "/api/v1/issues/" + issue.Key + "/asks"} {
+				if read := treesRequest(t, handler, target, true); read.Code != http.StatusOK {
+					t.Fatalf("%s returned %d %s", target, read.Code, read.Body)
+				}
+			}
+			read := treesRequest(t, handler, "/api/v1/asks/"+askID, true)
+			for _, want := range []struct{ path, text string }{
+				{"ask.options.0.label_tree", "REST"},
+				{"ask.options.1.label_tree", "gRPC"},
+				{"ask.answer.selected_trees.0", "gRPC"},
+				{"answers.0.selected_trees.0", "REST"},
+			} {
+				tree, held := valueAt(t, read, want.path)
+				if !held || !jsonEqual(t, tree, string(pmdoc.DisplayJSON(want.text, pmdoc.DisplayLatest))) {
+					t.Fatalf("%s drew %s, want the row's %q", want.path, tree, want.text)
+				}
+			}
+		})
 	}
 }
