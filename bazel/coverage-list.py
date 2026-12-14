@@ -100,7 +100,8 @@ output shapes of the CI before Bazel chose the jobs' work):
 name both hold dashes). Its testResult events are the targets the leg ran; its canonical command
 line, which holds the build settings each --config expands to (`--@@rules_go+//go/config:race=true`),
 says the tags and race those Go targets ran under. The tests each target holds are read from the
-head's graph, as --from-graph reads them (`bazel query` of those labels).
+head's graph, as --from-graph reads them (`bazel query` of those labels). A service owner's test
+and, for a Go service runner, its Go test are read from the owner's dependencies.
 
 --from-graph: the head's list from its graph: `bazel query --output=streamed_jsonproto
 'tests("//...")'` (each test target's srcs, data and args) and `bazel_patterns.configured_units`
@@ -109,6 +110,7 @@ A target holds, by its rule:
   go_test              its package, under each tag set and race flag a step of its unit gives it
                        (the configurations of .bazelrc its --config flags name, --config=ci among
                        them);
+  service_test         the test its service runner executes, attributed to the public owner;
   bun_test             (bazel/bun/runner.sh with --junit) the test files of its data its `bun test`
                        picks, as bun does: the words after `bun test`, through the package.json
                        script `bun run <script>` runs, are path filters from its directory;
@@ -202,7 +204,10 @@ PYTHON_UNITTEST = "//bazel/sh:python-unittest.sh"
 HARNESS_RUNNER = "//bazel/sh:harness.sh"
 CHECKOUT_RUNNER = "//bazel/sh:checkout.sh"
 JOB_STEPS = "//bazel/sh:job-steps.sh"
-RUNNERS = {BUN_RUNNER, PYTHON_UNITTEST, HARNESS_RUNNER, CHECKOUT_RUNNER, JOB_STEPS}
+# The sh_test `<name>_run` that a go_test with services runs through: its one src carries no test of
+# its own (bazel/go/service-test-run.sh runs the wrapped `<name>_inner`).
+SERVICE_TEST_RUN = "//bazel/go:service-test-run.sh"
+RUNNERS = {BUN_RUNNER, PYTHON_UNITTEST, HARNESS_RUNNER, CHECKOUT_RUNNER, JOB_STEPS, SERVICE_TEST_RUN}
 
 BUN_FILE = re.compile(r"\.test\.tsx?$")
 # The files `bun test` finds by itself (bun's test file patterns).
@@ -881,21 +886,55 @@ def from_run(directory, checkout):
 
 
 def query_rules(text):
-    """{label: {kind, srcs, data, args}} of the rules a query names, from bazel query
-    --output=streamed_jsonproto read a line at a time (a line is a rule with all its
-    attributes; the whole graph's output is tens of megabytes)."""
-    rules = {}
-    try:
-        for line in bazel_patterns.query_lines(text, output="streamed_jsonproto"):
-            target = json.loads(line)
-            rule = target.get("rule")
-            if target.get("type") != "RULE" or not rule:
-                continue
-            attributes = {a["name"]: a.get("stringListValue", []) for a in rule.get("attribute", [])
-                          if a["name"] in ("srcs", "data", "args")}
-            rules[rule["name"]] = {"kind": rule.get("ruleClass"), **{k: attributes.get(k, []) for k in ("srcs", "data", "args")}}
-    except bazel_patterns.QueryFailed as error:
-        raise Failed(error.reason if isinstance(error.__cause__, OSError) else str(error)) from error
+    """Rules named by a query, with the actual test behind each service owner attached."""
+    def read_rules(query):
+        found = {}
+        try:
+            for line in bazel_patterns.query_lines(query, output="streamed_jsonproto"):
+                target = json.loads(line)
+                rule = target.get("rule")
+                if target.get("type") != "RULE" or not rule:
+                    continue
+                attributes = {a["name"]: a for a in rule.get("attribute", [])}
+                found[rule["name"]] = {
+                    "kind": rule.get("ruleClass"),
+                    **{k: attributes.get(k, {}).get("stringListValue", []) for k in ("srcs", "data", "args")},
+                    "test": attributes.get("test", {}).get("stringValue"),
+                }
+        except bazel_patterns.QueryFailed as error:
+            raise Failed(error.reason if isinstance(error.__cause__, OSError) else str(error)) from error
+        return found
+
+    rules = read_rules(text)
+    services = [label for label, rule in rules.items() if rule["kind"] == "service_test"]
+    runners = [label for label, rule in rules.items()
+               if rule["kind"] == "sh_test" and rule["srcs"] == [SERVICE_TEST_RUN]]
+    if services or runners:
+        dependencies = read_rules("tests(deps(set(" + " ".join(services + runners) + ")))")
+        for label in services:
+            rule = rules[label]
+            runner_label = rule["test"]
+            runner = dependencies.get(runner_label)
+            if not runner:
+                raise Failed(f"{label}: service test's test {runner_label} is absent from its dependencies")
+            rule["wrapped_label"] = runner_label
+            rule["wrapped"] = runner
+            if runner["srcs"] == [SERVICE_TEST_RUN]:
+                inner_label = label + "_inner"
+                inner = dependencies.get(inner_label)
+                if inner_label not in runner["data"] or not inner or inner["kind"] != "go_test":
+                    raise Failed(f"{label}: Go service runner does not hold {inner_label} as a go_test")
+                rule["wrapped_label"] = inner_label
+                rule["wrapped"] = inner
+                rule["runner_label"] = runner_label
+        for label in runners:
+            runner = rules[label]
+            inner_label = label.removesuffix("_run") + "_inner"
+            inner = dependencies.get(inner_label)
+            if not label.endswith("_run") or inner_label not in runner["data"] or not inner or inner["kind"] != "go_test":
+                raise Failed(f"{label}: Go service runner does not hold its inner go_test")
+            runner["wrapped_label"] = inner_label
+            runner["wrapped"] = inner
     return rules
 
 
@@ -945,6 +984,10 @@ def holds(label, rule, modes, checkout):
     if kind == "go_test":
         package = label[2:].partition(":")[0] or "."
         held |= {("go", go_test(package, tags, race)) for tags, race in modes}
+    elif kind == "service_test" and "wrapped" in rule:
+        inner = rule["wrapped"]
+        effective = {**inner, "args": args, "data": inner["data"] + data}
+        held |= holds(rule["wrapped_label"], effective, modes, checkout)
     elif srcs == [BUN_RUNNER]:
         split = args.index("--") if "--" in args else len(args)
         directory = os.path.normpath(args[2]) if len(args) > 2 else "."
@@ -1301,6 +1344,10 @@ def held_by_units(units, rules, checkout, listing):
             for label in sorted(tests):
                 if label in rules:
                     covered.add(label)
+                    if rules[label]["kind"] == "service_test":
+                        covered.update(name for name in
+                                       (rules[label].get("wrapped_label"), rules[label].get("runner_label"))
+                                       if name in rules)
                     for kind, test in holds(label, rules[label], modes, checkout):
                         listing.add(kind, test, f"{job}/{unit}", label)
     return covered

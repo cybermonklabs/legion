@@ -1013,6 +1013,7 @@ The URLs of the job's servers reach a test only through its macro, which adds th
 
 The BEP artifact retains reused logs but records their provenance in `test-results.jsonl`.
 Only results with neither `cachedLocally` nor `executionInfo.cachedRemotely` become this run's Go execution events.
+A Go result is a `go_test`'s, or a `service_test`'s whose own `<name>_inner` is a `go_test`; the leg's `go-targets.txt` lists those labels, and a shell `service_test` is not among them.
 The CPU wrapper is not executed on a cache hit, and its old CPU evidence is not replayed.
 `docs/testing/which-tests-a-ci-job-ran.md` explains the distinction.
 A reused result keeps its undeclared outputs: on a local hit and on a disk-cache hit in a new output base, Bazel 8.9.0 lists `test.outputs/<file>` among the result's `testActionOutput` and writes it under the target's testlogs directory, so the pack targets' tarballs are under `test.outputs` whether the result ran or was reused.
