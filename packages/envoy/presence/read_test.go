@@ -208,6 +208,16 @@ func TestReadSessionUnderTheKVReadGrant(t *testing.T) {
 		require.Contains(t, err.Error(), "named 2 distinct subjects of the 3")
 	})
 
+	t.Run("a page that holds fewer subjects than its limit and the rest of the total is an outage", func(t *testing.T) {
+		first, _, _ := instanceVectors(t)
+		// The page counts three subjects and may hold two, yet holds one, as a member answering
+		// while the stream changes under the read can send it.
+		session, err := standInRead(t, "ses_a", infoPage(3, 0, 2, "n1", first.Key))
+		var outage *presence.Outage
+		require.ErrorAs(t, err, &outage, "the read of a page short of its limit answered %+v", session)
+		require.Contains(t, err.Error(), "a page of at most 2, holds 1")
+	})
+
 	t.Run("an enumeration whose total shrinks between pages is an outage", func(t *testing.T) {
 		first, second, _ := instanceVectors(t)
 		// The first page counts three subjects and holds two; the second counts two, so it holds

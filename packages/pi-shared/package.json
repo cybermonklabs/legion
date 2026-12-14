@@ -93,6 +93,14 @@
       "types": "./src/claim-first-turn-bound.ts",
       "bun": "./src/claim-first-turn-bound.ts"
     },
+    "./role-claim-retry-delay": {
+      "types": "./src/role-claim-retry-delay.ts",
+      "bun": "./src/role-claim-retry-delay.ts"
+    },
+    "./shorter-interval": {
+      "types": "./src/shorter-interval.ts",
+      "bun": "./src/shorter-interval.ts"
+    },
     "./phase-stall": {
       "types": "./src/phase-stall.ts",
       "bun": "./src/phase-stall.ts"

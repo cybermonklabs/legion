@@ -114,7 +114,7 @@ func TestAClosedAddressRefusesEveryDialWhileTheProcessStartsChildren(t *testing.
 					// at once, but a dial bounded by a second of its own can end on a loaded
 					// machine with "i/o timeout" before the process reads that answer, in the
 					// control row as in the row with children.
-					conn, err := (&net.Dialer{}).DialContext(Context(t), "tcp", address)
+					conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", address)
 					switch {
 					case err == nil, errors.Is(err, syscall.ECONNRESET):
 						if err == nil {

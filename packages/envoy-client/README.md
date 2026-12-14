@@ -394,18 +394,18 @@ new version.
 `@legion/envoy-client/test/stall-scenario` (Bun only, not built, in `test/`) are what the stall
 tests run: a TCP proxy whose `freeze()` stops forwarding on, and stops reading, the connections
 open at that moment without closing either side, and which records when each connection was
-accepted, first subscribed and closed; a real natsd and listener that each stack builds with
-`go build` from `packages/envoy` into its own scratch directory, or starts from the directory
-`LEGION_ENVOY_STACK_BIN` names (its `monitorUrl` is natsd's monitoring port); and
+accepted, first subscribed and closed; a real natsd and listener on loopback, with the copied
+key-value buckets provisioned by `fixturebuckets` before the listener starts (`monitorUrl` is
+natsd's monitoring port); and
 `runFreezeScenario`, the freeze both plugins' stall tests put their session through. The stack's
 `exited()` names natsd or the listener once either has exited, with its exit code or signal, and
 each live wait (`@legion/test-fixtures/wait`'s `until`) checks it on every
 poll, so a process that exits mid-row fails the wait by name rather than at the command's guard.
-A `signal` handed to `startEnvoyStack` stops a start still in progress: the start ends its build or
-its wait, stops the processes it started and rejects. `startStoppableEnvoyStack` keeps a start with
-that stop: a live describe's `beforeAll` starts the stack with it and its `afterAll` calls the
-`stop` it answers, which aborts a start still running and stops a stack that started, so a
-`beforeAll` the guard cut off leaves nothing running.
+A `signal` handed to `startEnvoyStack` stops a start still in progress: the start ends its build,
+provisioning or wait, stops the processes it started and rejects. `startStoppableEnvoyStack` keeps
+a start with that stop: a live describe's `beforeAll` starts the stack with it and its `afterAll`
+calls the `stop` it answers, which aborts a start still running and stops a stack that started,
+so a `beforeAll` the guard cut off leaves nothing running.
 The stack's listener answers `consumer`, so the scenario checks consumer delivery across the
 freeze: the connection nats.js dials in place of the frozen one subscribes the relay subject again
 (`/connz`), the session's `envoy_sessions` entry names a new epoch, and the message sent during the
@@ -421,19 +421,22 @@ target (`//packages/envoy-client:bun_test_nats_stall`, `:bun_test_session_stall`
 session-stall suites with Bazel" runs, with the one guard of that command, its `--timeout`, under
 the step's `--test_timeout=900`, and the row-deadline preload. `bun run test` is not that
 command: its first command's guard, 45000 ms, is far shorter than the stack's start when it builds
-natsd and the listener itself: under the calibrated load a run of the pi-envoy freeze row spent up
+its own binaries: under the calibrated load a run of the pi-envoy freeze row spent up
 to 558.0 s outside its row, most of it that start (the tester's Job infra-6556-t-fza-nrpfj).
 
-`LEGION_ENVOY_STACK_BIN`, when set and not empty, names an absolute directory holding `natsd` and
-`listener` built from this checkout (from `packages/envoy`,
-`go build -o <dir>/ ./internal/testnats/cmd/natsd ./cmd/listener`): each stack starts those two
-and builds nothing, and refuses to start when the value is not absolute or either binary is not a
-regular file there. The `envoy-session-stall` job links the two once into such a directory in a
-step before its Bazel step, which passes the variable to each target it runs
-(`--test_env=LEGION_ENVOY_STACK_BIN`), so none of those suites links them beside rows that read
-real clocks. The three scripts' guards are sized on stacks started that way, so run them as the
-job does: link the two first and add `LEGION_ENVOY_STACK_BIN=<dir>` to each command above. A start
-that builds the two itself can take longer under load than the guard leaves it.
+`LEGION_ENVOY_STACK_BIN`, when nonempty, names an absolute directory containing `natsd`,
+`fixturebuckets` and `listener` as regular files. Build them from this checkout in `packages/envoy`:
+
+```bash
+go build -o <dir>/ ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets ./cmd/listener
+```
+
+The `envoy-session-stall` job builds them once before its Bazel step, which passes the directory
+to each target it runs (`--test_env=LEGION_ENVOY_STACK_BIN`). Each stack provisions its own natsd
+and builds nothing. A start refuses a relative directory or a binary that is not a regular file.
+Run the stall commands above with `LEGION_ENVOY_STACK_BIN=<dir>` to use the same setup.
+Without it, each stack builds its own binaries in its scratch directory, which can take longer
+under load than the guard allows.
 
 `test/dispatch-stack.ts` (Bun source, imported by relative path, not a package export) starts
 a real Dispatch server: by default it builds `./cmd/dispatch` with `go build` from `packages/envoy` into its
@@ -620,8 +623,9 @@ named that session as its source and the listener did not drop it more than an h
 listener of an earlier release sends no `keptUntil`. 404 is nothing kept, thrown as an
 `EnvoyApiError`, and the sender's own fallback must run. A sender that
 keeps a queue of its own passes `keep: false` to get the 404. Network failures, timeouts (5 s an
-attempt, the answer's body included), a 408 and 5xx responses retry once after 250 ms, under the
-same idempotency key; a 4xx whose body does not arrive is still a refusal. A send any attempt of
+attempt, the answer's body included), a 408 and 5xx responses retry once after a uniform random
+wait of 125–250 ms, under the same idempotency key; a 4xx whose body does not arrive is still a
+refusal. A send any attempt of
 which got no answer, an unreadable 2xx, a 5xx or a 408 throws `EnvoySendUnconfirmedError`, even
 when a later attempt was refused: the message may or may not have arrived. The listener writes no
 408, so one is a hop's timeout, and a hop can send one after it forwarded the whole request (an
@@ -2005,17 +2009,23 @@ the save holds, so of two logins made at once the one kept second names the othe
 whose `AGENT_SECRETS_MACHINE_IDENTITY` is not `device-login`, it says to set that variable.
 
 With `--scope`, a comma-separated list of the scopes a Dispatch sign-in may hold (contracts'
-`DISPATCH_SIGN_IN_SCOPES`: `person` and `p0`) or `none`, the login is a Dispatch sign-in: the
+`DISPATCH_SIGN_IN_SCOPES`: `person`, `p0` and `issue-create`) or `none`, the login is a Dispatch sign-in: the
 device request asks for the scope `dispatch` and names those scopes, sorted and distinct, as the
 actions of its `launcher_credential` detail, beside `--reason` as the request's reason. A scope no
 sign-in may ask for, or a reason over `BROKER_REQUEST_REASON_MAX` (400) characters, is a usage
 error before any request (`startDeviceLogin`'s `RangeError`). The person ticks some or all of the
-scopes on Dispatch's machine-login page, which starts `person` ticked and `p0` unticked; whatever
-is ticked, the session writes in Dispatch and works on Envoy as its own session within its
-person's projects, `person` adds acting as the person, and `p0` adds making work P0: setting P0,
-or moving, clearing or filing work under a P0 issue. A broker whose `BROKER_DISPATCH_SIGNIN` is
-off answers the request `400 invalid_scope` in its own words, which the command prints as it got
-them:
+scopes on Dispatch's machine-login page, which offers only the requested scopes and starts
+`person` and `issue-create` ticked and `p0` unticked. Whatever is ticked, the session writes in
+Dispatch and works on Envoy as its own session within its person's projects. `person` adds
+acting as the person, and `p0` adds making work P0: setting P0, or moving, clearing or filing work
+under a P0 issue. `--scope issue-create` asks only for issue creation within existing project
+access, without acting as the person on other routes. The machine-login page and personal-token
+APIs can grant `issue-create` whether `DISPATCH_ISSUE_CREATE_SCOPE` is on or off.
+The setting controls enforcement, not grants, and is off by default.
+With it on, issue creation requires `person` or `issue-create`; with it off, existing create behavior
+remains. Neither scope bypasses P0 or parent rules.
+A broker whose `BROKER_DISPATCH_SIGNIN` is off answers the request `400 invalid_scope` in its own
+words, which the command prints as it got them:
 "DISPATCH_SIGNIN_OFF: this broker serves no Dispatch sign-in: BROKER_DISPATCH_SIGNIN is off". A
 broker that predates sign-ins answers `400 invalid_scope` in its OAuth library's words, which
 this client does not know, and the command prints its own sentence in their place: "this broker
@@ -2449,9 +2459,9 @@ answers) reads as any other. At a cut before the retirement the document is in i
 and reads as it stood then.
 
 For issue documents, every other command resolves among the documents the issue lists, as before:
-`doc-edit`, `request-approval`, `review`, `plan-approve`, `spec-form`, comments, suggestions, asks, and `readDocumentBlocks`.
+`doc-edit`, `artifact-rename`, `request-approval`, `review`, `plan-approve`, `spec-form`, comments, suggestions, asks, and `readDocumentBlocks`.
 These callers refuse a retired issue document's slug or id as one the issue does not hold.
-Project documents still use the existing slug route, which can resolve a retired document and let Dispatch refuse the write.
+Project documents still use the existing slug route, which can resolve a retired document: Dispatch then refuses the write, but takes a rename (`artifact-rename`) of a retired project document found by its slug, since a rename writes no new text.
 An upload under a retired document's name also reaches Dispatch, which refuses it.
 
 ### `dispatch proxy`
@@ -2736,10 +2746,9 @@ sends `POST /api/v1/issues/{key}/status-change` (`DispatchClient.changeIssueStat
 the PATCH. The three flags go with `--status` alone, with `--reason` beside `done`, which is
 posted first as for every close, and with `--expected-sequence` beside any other status, which
 the status change route reads as the PATCH does. The schema refuses them beside any other field,
-`--include-children` beside `--unlink-children`, and `--include-children` with `--status done`,
-before anything is sent (exit 2). Only a person who is signed in at a browser can close the open
-issues under an issue together with it, and the command presents a token: that person does it on
-the issue's page in Dispatch (Close issue, then Move them with it). The answer names each issue
+and `--include-children` beside `--unlink-children`, before anything is sent (exit 2).
+`--include-children` with `--status done` closes the open issues under the issue together with
+it, from any credential that may write the project. The answer names each issue
 the call changed with its status after the call, so the command reads before it writes: the
 issue's own read names its children, with `--include-children` it reads the project's issues too,
 and with `--include-parent` alone it reads each issue above the issue, one parent at a time. It
@@ -2836,6 +2845,21 @@ answers that request and records the same verdict on every document the request 
 the version the request names. The output names the state, the version and the actor that
 Dispatch recorded, and says when the review also answered an open request. A refusal starts with
 Dispatch's code.
+
+`dispatch artifact-rename --issue <KEY> --artifact <document> --name <name>` (or `--project
+<KEY>` in place of `--issue`) corrects a document's name: it resolves the document among the
+documents its owner lists, as a document write does, and sends `PATCH /api/v1/artifacts/{id}`
+with `{name, actor}` (`DispatchClient.renameArtifact`). The document keeps its slug, its
+`dispatch://` reference and the part it plays, and the output names the old name, the new one
+and the slug. `dispatch
+reopen-comment --comment <comment>`, `dispatch accept-suggestion --comment <comment>` and
+`dispatch reject-suggestion --comment <comment>` read `--comment` as `dispatch resolve-comment`
+reads it and send `POST /api/v1/comments/{id}/reopen`, `/accept` and `/reject` with `{actor}`
+(`reopenComment`, `acceptSuggestion`, `rejectSuggestion`). An accept's output also says when its
+answer's `lost` reports that the live document no longer holds the accepted text, or could not
+tell. Dispatch takes each of the four from any credential that may write the owner, and records
+the session as its writer. None of them posts text, so AskGate reviews none of them. A
+refusal starts with Dispatch's code.
 
 `dispatch answer --ask <id> [--option <label>]... [--text-file <path>] --edited-at <time|null>`
 answers an open ask in the name of the person the credential names: what that person's answer on

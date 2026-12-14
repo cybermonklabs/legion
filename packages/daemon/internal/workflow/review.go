@@ -110,7 +110,7 @@ func (e *Engine) checks(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 // whatever the wake's task names in its place.
 func settlementCandidate(fact intake.PullRequestChecks) classify.SettlementCandidate {
 	return classify.SettlementCandidate{Head: fact.HeadSHA, CheckRuns: fact.CheckRuns, Generation: fact.Generation, Snapshot: fact.Snapshot,
-		Failing: fact.Failing, Cancelled: fact.Cancelled, Statuses: fact.Statuses}
+		Failing: fact.Failing, Cancelled: fact.Cancelled, Concluded: fact.Concluded, Statuses: fact.Statuses}
 }
 
 // logUnappliedSettlement names a settlement checks does not apply to pr, the record as it stood
@@ -531,16 +531,18 @@ func (v settledView) line() string {
 // with the jobs that depend on it, which skip again under new run ids; a full re-run gives each
 // skipped job a new run; and a review or an edit can land while the re-run runs. The worker that
 // re-ran the red check is woken by that settlement (wakeOnSettlement), even where its line, which
-// keeps the failed check's word, is told's already, so that tellChecks tells it to no role.
+// keeps the failed check's word, is told's already, so that tellChecks tells it to no role. So is
+// a newer run GitHub skipped of a check told failed or cancelled: the check keeps that word, since
+// a skipped run says nothing of it (record.AttemptRun.RanNothing), and the run is a newer run of it.
 //
 // A settlement in which no run changed - a newer generation of the same runs, or one whose commit
 // statuses the decoder could not read - is never this, and neither is one whose only change is
 // newer runs that keep their word, with no skipped run among them: tellChecks tells none whose
 // line is told's already, and the wake (wakeOnSettlement) wakes on it. A head's first settlement,
 // where none stood before it (told.head "") or the one that stood is another head's, is never
-// this; nor is one in which a skipped run replaces a run told by another word, since that check's
-// word changed, nor one that adds a run of a check new to the head that is not skipped, nor one
-// that changes a commit status beside its skipped runs.
+// this; nor is one in which a skipped run replaces a run of a check told neither failed nor
+// cancelled, since that check's word changed, nor one that adds a run of a check new to the head
+// that is not skipped, nor one that changes a commit status beside its skipped runs.
 func (v settledView) changesOnlySkippedRuns(told settledView) bool {
 	if told.head == "" || v.head != told.head || v.statuses != told.statuses {
 		return false
@@ -858,8 +860,8 @@ func (e *Engine) owningArchitect(ctx context.Context, tx pgx.Tx, issue record.Is
 const answerSkew = 10 * time.Second
 
 // byReviewer says whether review is the reviewer's own review-App session, not merely a review the
-// review App submitted: the controller now holds the review App's token too, so every role's
-// review arrives under the same bot login (Config.ReviewAppLogin). What tells the reviewer's
+// review App submitted: the controller now holds the review App's token too, so every review-App
+// role's review arrives under the same bot login (Config.ReviewAppLogin). What tells the reviewer's
 // review from any other review-App session's - the controller's, an architect's, a sibling tree's
 // role - is the Legion footer every Legion role appends to a pull-request review
 // (intake.PullRequestReview.LegionSession), matched against reviewerSession, the session the
@@ -1710,10 +1712,11 @@ func (e *Engine) heldImplementationReady(ctx context.Context, tx pgx.Tx, s TaskS
 
 // settleRound acts on what the review round of s's task comes to (reviewRound, with row its
 // reviewer's and pulls the pull requests of its round as the fact left them), and says whether it
-// moved the issue. An ended round moves on, its request for changes back to implementing; a stuck
-// round is told to the architect, in a notice whose summary is by, the fact that wrote it. A
-// technical handoff can defer its notice to a decisive read or the deadline (finishDeferredReview).
-// Other undecided or mismatched reviews use the prior round for deduplication (stuckAs).
+// moved the issue. An ended round moves on, its request for changes back to the first step of the
+// type implementation before the reviewer's; a stuck round is told to the architect, in a notice
+// whose summary is by, the fact that wrote it. A technical handoff can defer its notice to a decisive
+// read or the deadline (finishDeferredReview). Other undecided or mismatched reviews use the prior
+// round for deduplication (stuckAs).
 //
 // A round GitHub will not merge from (stuckMergeState) is the one cause the reviewer cannot
 // decide, and the whole of its path - its own dedup, its own message to the reviewer, a notice
@@ -2066,8 +2069,9 @@ func settlementRedecidesConflict(issue record.Issue, line []phase.Phase, reviewe
 // "<from>-<to>" pair, spelled as phase.MovePairs() spells the pairs (phase.Pair): a review
 // that sends the work back and a test that sends it back are two counts and never one. Both rise
 // here, where every backward move passes, rather than beside the review round, which only a
-// review requesting changes opens (recordRound): a hook standing on that count would never see a
-// tester's fail or a worker's own move back.
+// review requesting changes or the fail of a step of the type review whose agent is not the owner
+// opens (recordRound): a hook standing on that count would never see a tester's fail or a
+// worker's own move back.
 //
 // A conflict with an outstanding merge request raises the pass for the completion key alone.
 // A recorded conflict without an outstanding request does not suppress a real backward move
@@ -2133,14 +2137,15 @@ func taskSentence(w Walk) string {
 	return fmt.Sprintf(" %s: %s.", planTaskLabel, w.Task)
 }
 
-// recordRound counts the task of w, the walk the move reads, one more review round, which only a
-// review that requested changes ends. From review_round_cap on it tells the architect at each
-// counted round with a pr-blocked notice, which names the task before its reason (taskLabel), and
-// posts the cap's message on the issue and prompts the agents of the task once for each value the
-// cap holds. The counts are the task's, where recordPass keeps them. The move's own pair and the
-// deployment's hooks are counted where every backward move passes (recordPass), so a round and a
-// move are counted apart: this one is the cap's, and everything it writes it writes in the move's
-// own transaction. The cap's message on the issue keeps its fixed start, which a reader of a fleet
+// recordRound counts the task of w, the walk the move reads, one more review round, which a review
+// that requested changes ends, as the fail of a step of the type review whose agent is not the
+// owner does. From review_round_cap on it tells the architect at each counted round with a
+// pr-blocked notice, which names the task before its reason (taskLabel), and posts the cap's
+// message on the issue and prompts the agents of the task once for each value the cap holds. The
+// counts are the task's, where recordPass keeps them. The move's own pair and the deployment's
+// hooks are counted where every backward move passes (recordPass), so a round and a move are
+// counted apart: this one is the cap's, and everything it writes it writes in the move's own
+// transaction. The cap's message on the issue keeps its fixed start, which a reader of a fleet
 // counts the cap by, and ends naming the task (taskSentence).
 //
 // The cap excludes rounds with an open, unwithdrawn merge request at the current head, the

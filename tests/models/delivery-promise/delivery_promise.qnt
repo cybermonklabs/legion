@@ -16,7 +16,7 @@ module promise {
   pure val WINDOW = 1
   // Each run starts from one profile: its contexts, its starting state and the environment
   // events it may take (README.md, "Profiles").
-  pure val PROFILES = Set("window", "takeover", "move", "restore", "authority", "absence")
+  pure val PROFILES = Set("window", "takeover", "move", "restore", "restartRestore", "restartFanoutRestore", "authority", "absence")
   pure val NEVER = 1000
   // The restored_through of a mailbox stream identity that no restore created: catch-up's tail
   // answer names none for it.
@@ -40,28 +40,31 @@ module promise {
   // boundary). term is the fan-out term that wrote it under the mailbox fence; at is the epoch it
   // was stored in.
   type Item = { ctx: str, kind: str, src: int, cover: Set[int], term: int, at: int, expired: bool }
+  // A fence: the term it holds and the stream length when that term installed it.
+  type Fence = { term: int, at: int }
   // ENVOY_MAILBOXES under its identity sid. restoredThrough is the restored_through of the
   // restore that created sid, from its recovery record: the restored stream's last sequence, so
   // each message at or below it is one the restore kept. It is NO_RESTORE for an identity that
-  // no restore created.
-  type Mailboxes = { sid: int, restoredThrough: int, items: List[Item] }
+  // no restore created. Fence publications are represented at boundaries between mailbox items;
+  // restoring a prefix keeps the fences at or below that boundary.
+  type Mailboxes = { sid: int, restoredThrough: int, fences: List[Fence], items: List[Item] }
   // A fan-out process of one owner term. role: "idle", "acquiring", "active" (in its own
   // belief) or "stopped" after a refused write. It handles the record at cur in two steps:
   // "copy", then "commit" with the acknowledgement. applied holds the context and authority
   // records it applied; orev is the owner-key revision its state batches are conditional on.
-  type Proc = { role: str, cur: int, step: str, applied: Set[int], orev: int }
-  // A fence: the term it holds and the stream length when that term installed it.
-  type Fence = { term: int, at: int }
+  // fence is the stream length at which it installed its mailbox fence: its writes to
+  // ENVOY_MAILBOXES name that fence, and land only while it is the stream's newest.
+  type Proc = { role: str, cur: int, step: str, applied: Set[int], orev: int, fence: int }
   type OwnerKey = { term: int, phase: str, rev: int }
   type Checkpoint = { seq: int, applied: Set[int], term: int, rev: int }
-  // The envoy_fanout owner key and checkpoint (one KV stream, revisions from kvRev), both
-  // fences, the processes, the source acknowledgement floor, and copied: the sources whose copy
+  // The envoy_fanout owner key and checkpoint (one KV stream, revisions from kvRev), the copy
+  // fence, the processes, the source acknowledgement floor, and copied: the sources whose copy
   // step completed, which only ackAfterDurable reads, as it reads cpBefore: the checkpoint seq
   // before a restore of envoy_fanout returned it to an older one, 0 when none. After a restore,
   // rebuildAt is the next source the rebuild copies again and rebuildTo the restore boundary;
   // rebuildTo is 0 when no rebuild runs.
   type Fanout = {
-    owner: OwnerKey, cp: Checkpoint, kvRev: int, copyFence: Fence, mboxFence: Fence,
+    owner: OwnerKey, cp: Checkpoint, kvRev: int, copyFence: Fence,
     procs: int -> Proc, acked: int, copied: Set[int], cpBefore: int, rebuildAt: int, rebuildTo: int,
   }
   // A context's client and its position record. st: "idle" (not started), "up", "waiting" (its
@@ -73,7 +76,7 @@ module promise {
   // watermark. live holds the mailbox sequences of buffered live frames.
   type Client = {
     st: str, sid: int, restoredThrough: int, mseq: int, rseq: int, reg: int, srcSeq: int,
-    reading: bool, gapFlag: bool, accAt: int, offAt: int, live: List[int],
+    reading: bool, gapFlag: bool, accAt: int, offAt: int, live: List[int], streamGaps: int,
   }
   type Env = { profile: str, now: int, budget: str -> int }
 
@@ -94,26 +97,34 @@ module promise {
   pure def newItem(c: str, kind: str, i: int, cover: Set[int], term: int, at: int): Item =
     { ctx: c, kind: kind, src: i, cover: cover, term: term, at: at, expired: false }
   pure def max2(a: int, b: int): int = if (a > b) a else b
+  // The fence of a stream that holds none: no process's writes name it.
+  pure val NO_FENCE: Fence = { term: 0, at: -1 }
+  pure def newestFence(fs: List[Fence]): Fence = fs.foldl(NO_FENCE, (f, g) => g)
   pure def min2(a: int, b: int): int = if (a < b) a else b
   pure def markGap(f: (str, int) -> str, s: str, srcs: Set[int], kind: str): (str, int) -> str =
     srcs.fold(f, (g, i) => if (g.keys().contains((s, i))) g else g.put((s, i), kind))
 
   pure val IDLE: Client = {
     st: "idle", sid: 1, restoredThrough: NO_RESTORE, mseq: 0, rseq: 0, reg: 0, srcSeq: 0,
-    reading: false, gapFlag: false, accAt: 0, offAt: 0, live: [],
+    reading: false, gapFlag: false, accAt: 0, offAt: 0, live: [], streamGaps: 0,
   }
   pure val UP: Client = { ...IDLE, st: "up" }
   pure val START_PROCS: int -> Proc = Map(
-    1 -> { role: "active", cur: 1, step: "copy", applied: Set(), orev: 1 },
-    2 -> { role: "idle", cur: 0, step: "copy", applied: Set(), orev: 0 },
+    1 -> { role: "active", cur: 1, step: "copy", applied: Set(), orev: 1, fence: 0 },
+    2 -> { role: "idle", cur: 0, step: "copy", applied: Set(), orev: 0, fence: -1 },
   )
   pure val START_FANOUT: Fanout = {
     owner: { term: 1, phase: "active", rev: 1 }, cp: { seq: 0, applied: Set(), term: 1, rev: 0 }, kvRev: 1,
-    copyFence: { term: 1, at: 0 }, mboxFence: { term: 1, at: 0 },
+    copyFence: { term: 1, at: 0 },
     procs: START_PROCS, acked: 0, copied: Set(), cpBefore: 0, rebuildAt: 0, rebuildTo: 0,
   }
 
   // ------------------------------------------------------------------ profiles
+
+  // The profiles that start after O handled two direct messages under stream 1 and take one
+  // restore: restore of either form, or, after a restart of the owner's process, the form the
+  // restart profile names.
+  pure def restoreProfile(p: str): bool = p == "restore" or p == "restartRestore" or p == "restartFanoutRestore"
 
   pure def initialTopics(p: str, c: str): Set[str] =
     if (p == "window") (if (c == "N") Set() else Set("A"))
@@ -126,7 +137,7 @@ module promise {
     if (p == "window") Set(msg("A"))
     else if (p == "takeover") Set(follow("O", "B"), msg("B"))
     else if (p == "move") Set(msg("A"), msg("B"))
-    else if (p == "restore") Set(msg("D"))
+    else if (restoreProfile(p)) Set(msg("D"))
     else if (p == "authority") Set(msg("G"))
     else Set(msg("A"))
 
@@ -136,29 +147,30 @@ module promise {
     else if (p == "takeover") Map("publish" -> 2, "takeover" -> 1, "pass" -> 1)
     else if (p == "move") Map("publish" -> 2, "register" -> 1, "retire" -> 1)
     else if (p == "restore") Map("publish" -> 1, "register" -> 1, "restore" -> 1)
+    else if (restoreProfile(p)) Map("publish" -> 1, "register" -> 1, "restart" -> 1, "restore" -> 1)
     else if (p == "authority") Map("publish" -> 2, "tick" -> 1, "pass" -> 1)
     else Map("publish" -> 2, "off" -> 1, "tick" -> 1, "expire" -> 1, "retire" -> 1)
 
   action initProfile(p: str): bool = all {
     PROFILES.contains(p),
     env' = { profile: p, now: 0, budget: budgetsOf(p) },
-    // The restore profile starts after O handled two direct messages under stream 1.
-    stream' = if (p == "restore") [msg("D"), msg("D")] else [],
+    stream' = if (restoreProfile(p)) [msg("D"), msg("D")] else [],
     mailbox' = {
       sid: 1,
       restoredThrough: NO_RESTORE,
-      items: if (p == "restore") [newItem("O", "copy", 1, Set(), 1, 0), newItem("O", "copy", 2, Set(), 1, 0)] else [],
+      fences: [{ term: 1, at: 0 }],
+      items: if (restoreProfile(p)) [newItem("O", "copy", 1, Set(), 1, 0), newItem("O", "copy", 2, Set(), 1, 0)] else [],
     },
-    fanout' = if (p == "restore") {
+    fanout' = if (restoreProfile(p)) {
       ...START_FANOUT,
       cp: { seq: 2, applied: Set(), term: 1, rev: 3 }, kvRev: 3, acked: 2, copied: Set(1, 2),
       procs: START_PROCS.set(1, { ...START_PROCS.get(1), cur: 3 }),
     } else START_FANOUT,
     clients' = CONTEXTS.mapBy(c =>
-      if (p == "restore" and c == "O") { ...UP, mseq: 2, rseq: 2, srcSeq: 2 }
+      if (restoreProfile(p) and c == "O") { ...UP, mseq: 2, rseq: 2, srcSeq: 2 }
       else if (initialTopics(p, c) != Set()) UP
       else IDLE),
-    fate' = if (p == "restore") Map(("s1", 1) -> "delivered", ("s1", 2) -> "delivered") else Map(),
+    fate' = if (restoreProfile(p)) Map(("s1", 1) -> "delivered", ("s1", 2) -> "delivered") else Map(),
   }
 
   // ------------------------------------------------------------------ reads
@@ -170,6 +182,11 @@ module promise {
   def itemAt(q: int): Item = mailbox.items[q - 1]
   def proc(t: int): Proc = fanout.procs.get(t)
   def client(c: str): Client = clients.get(c)
+  // The mailbox fence in force: the newest fence ENVOY_MAILBOXES holds.
+  def mboxFence: Fence = newestFence(mailbox.fences)
+  // The mailbox fence in force where mailbox message q landed: the newest one installed before it.
+  def fenceBefore(q: int): Fence = mailbox.fences.foldl(NO_FENCE, (f, g) => if (g.at < q) g else f)
+  def holdsMboxFence(t: int): bool = mboxFence == { term: t, at: proc(t).fence }
   def allowed(k: str): bool = env.budget.keys().contains(k) and env.budget.get(k) > 0
   def spend(k: str): Env = { ...env, budget: env.budget.set(k, env.budget.get(k) - 1) }
   def everything: Set[int] = 1.to(stream.length())
@@ -261,6 +278,22 @@ module promise {
   def isRepeat(b: int): bool =
     items.indices().exists(a => a < b and items[a].ctx == items[b].ctx and items[a].kind == items[b].kind and items[a].src == items[b].src)
 
+  // The stream_replaced markers fan-out stores after a restore of ENVOY_MAILBOXES that kept the
+  // messages kept and lost the source records lost: one in the mailbox of each context that the
+  // records in known register before position before. Each covers the unhandled messages among
+  // the lost records of which no mailbox of the context's session keeps a copy: a context reads a
+  // copy kept in another mailbox of its session through its merged view, which it leaves only at
+  // an activation point above restored_through, so the loss of its own copy is no store loss.
+  def replacedMarkers(t: int, known: Set[int], before: int, kept: List[Item], lost: Set[int]): List[Item] =
+    COPY_ORDER.foldl([], (acc, c) =>
+      if (not(registeredIn(known, c, before))) acc
+      else acc.append(newItem(c, "stream_replaced", 0,
+        lost.filter(i =>
+          src(i).kind == "msg" and acceptsMsg(everything, c, i) and
+          not(fate.keys().contains((sessionOf(c), i))) and
+          not(kept.indices().exists(a => sessionOf(kept[a].ctx) == sessionOf(c) and kept[a].src == i))),
+        t, now)))
+
   def startRead(k: Client): Client = if (k.reading) k else { ...k, reading: true, gapFlag: now > k.accAt }
 
   // The live subject republishes mailbox message q to its context. A subscribed client buffers
@@ -288,7 +321,7 @@ module promise {
     val out = appendItems(ws)
     all {
       copyEnabled(t),
-      if (ws.length() > 0 and fanout.mboxFence.term != t) all {
+      if (ws.length() > 0 and not(holdsMboxFence(t))) all {
         fanout' = setProc(t, { ...p, role: "stopped" }),
         mailbox' = mailbox,
         clients' = clients,
@@ -322,7 +355,7 @@ module promise {
 
   def acquireEnabled(t: int): bool =
     proc(t).role == "acquiring" and (
-      fanout.copyFence.term < t or fanout.mboxFence.term < t or fanout.owner.rev == proc(t).orev)
+      fanout.copyFence.term < t or mboxFence.term < t or fanout.owner.rev == proc(t).orev)
 
   // Acquisition after the owner key's compare-and-set: both fences, in either order, then the
   // owner key active and recovery from the checkpoint.
@@ -333,15 +366,16 @@ module promise {
   }
 
   action installMailboxFence(t: int): bool = all {
-    proc(t).role == "acquiring", fanout.mboxFence.term < t,
-    fanout' = { ...fanout, mboxFence: { term: t, at: items.length() } },
-    env' = env, stream' = stream, mailbox' = mailbox, clients' = clients, fate' = fate,
+    proc(t).role == "acquiring", mboxFence.term < t,
+    mailbox' = { ...mailbox, fences: mailbox.fences.append({ term: t, at: items.length() }) },
+    fanout' = setProc(t, { ...proc(t), fence: items.length() }),
+    env' = env, stream' = stream, clients' = clients, fate' = fate,
   }
 
   action activate(t: int): bool = all {
-    proc(t).role == "acquiring", fanout.copyFence.term == t, fanout.mboxFence.term == t, fanout.owner.rev == proc(t).orev,
+    proc(t).role == "acquiring", fanout.copyFence.term == t, mboxFence.term == t, fanout.owner.rev == proc(t).orev,
     fanout' = {
-      ...setProc(t, { role: "active", cur: fanout.cp.seq + 1, step: "copy", applied: fanout.cp.applied, orev: fanout.kvRev + 1 }),
+      ...setProc(t, { role: "active", cur: fanout.cp.seq + 1, step: "copy", applied: fanout.cp.applied, orev: fanout.kvRev + 1, fence: proc(t).fence }),
       owner: { term: t, phase: "active", rev: fanout.kvRev + 1 },
       kvRev: fanout.kvRev + 1,
     },
@@ -354,6 +388,11 @@ module promise {
 
   // The records a process has passed: those before cur, and cur too once its copy step ran.
   def boundary(p: Proc): int = if (p.step == "commit") p.cur + 1 else p.cur
+
+  // The newest source whose copy or source marker a mailbox stream holds. One partition writes
+  // every copy in source order, so the stream holds every copy of each older source, and a
+  // rebuild from this source misses none; 1 where it holds none.
+  def rebuildFrom(kept: List[Item]): int = kept.foldl(1, (m, w) => max2(m, w.src))
 
   // The process after the rebuild passed the record at i: that record applied, and cur past it
   // where the process starts again at the rebuild's position after a restore of envoy_fanout.
@@ -379,7 +418,7 @@ module promise {
     val out = appendItems(ws)
     all {
       rebuildEnabled(t),
-      if (ws.length() > 0 and fanout.mboxFence.term != t) all {
+      if (ws.length() > 0 and not(holdsMboxFence(t))) all {
         fanout' = setProc(t, { ...p, role: "stopped" }),
         mailbox' = mailbox,
         clients' = clients,
@@ -487,7 +526,10 @@ module promise {
     all {
       readEnabled(c),
       if (k.sid != mailbox.sid) all {
-        clients' = clients.set(c, { ...k, sid: mailbox.sid, restoredThrough: mailbox.restoredThrough, mseq: 0, rseq: 0 }),
+        clients' = clients.set(c, {
+          ...k, sid: mailbox.sid, restoredThrough: mailbox.restoredThrough, mseq: 0, rseq: 0,
+          srcSeq: 0, accAt: -1, gapFlag: true, live: [], streamGaps: k.streamGaps + 1,
+        }),
         fate' = fate,
       } else if (q == 0) all {
         clients' = clients.set(c, { ...k, rseq: items.length(), reading: false, gapFlag: false, accAt: now, live: [] }),
@@ -637,6 +679,43 @@ module promise {
     env' = spend("takeover"), stream' = stream, mailbox' = mailbox, clients' = clients, fate' = fate,
   }
 
+  // Whether the owner's process stopped on a refused write while it still holds the owner key, as
+  // where a restore of ENVOY_MAILBOXES put back an older mailbox fence, or none.
+  def fencedOut(t: int): bool = proc(t).role == "stopped" and fanout.owner.term == t and fanout.owner.rev == proc(t).orev
+
+  // The owner's process restarts, keeps the owner key and installs a new mailbox fence. It knows
+  // no position beyond its checkpoint, so it goes on from there with the checkpoint's context and
+  // follow state, and handles again each source it had passed after the checkpoint.
+  // A restart with the streams kept is optional, and happens only where the process had passed a
+  // source after the checkpoint: anywhere else its position and state are the checkpoint's. The
+  // copy-id check drops each copy the mailbox stream holds, and a later restore rebuilds only up
+  // to the checkpoint, leaving those sources to normal copying after rebuild_complete.
+  // A forced restart follows a write refused because a restore of ENVOY_MAILBOXES put back an
+  // older fence. Only the contexts its checkpoint registers get the restore's stream_replaced
+  // markers, and the rebuild runs up to the checkpoint; normal copying then handles every source
+  // above it again, a registration's included.
+  action restartOwner: bool =
+    val t = fanout.owner.term
+    val markers = replacedMarkers(t, fanout.cp.applied, fanout.cp.seq + 1, items, everything.filter(i => src(i).lost))
+    val out = appendItems(markers)
+    val fenced = { ...mailbox, fences: mailbox.fences.append({ term: t, at: items.length() }) }
+    all {
+      if (fencedOut(t)) all {
+        fanout' = {
+          ...setProc(t, { ...proc(t), role: "active", cur: fanout.cp.seq + 1, step: "copy", applied: fanout.cp.applied, fence: items.length() }),
+          rebuildAt: rebuildFrom(items), rebuildTo: fanout.cp.seq + 1,
+        },
+        mailbox' = { ...fenced, items: out._1 },
+        env' = env, clients' = out._2,
+      } else all {
+        allowed("restart"), proc(t).role == "active", boundary(proc(t)) > fanout.cp.seq + 1,
+        fanout' = setProc(t, { ...proc(t), cur: fanout.cp.seq + 1, step: "copy", applied: fanout.cp.applied, fence: items.length() }),
+        mailbox' = fenced,
+        env' = spend("restart"), clients' = clients,
+      },
+      stream' = stream, fate' = fate,
+    }
+
   // Step 1 of a change of scope: the library registers N, wider than O.
   action registerN: bool = all {
     allowed("register"),
@@ -684,61 +763,63 @@ module promise {
     env' = spend("expire"), stream' = stream, fanout' = fanout, clients' = clients, fate' = fate,
   }
 
-  // The newest source whose copy or source marker a mailbox stream holds. One partition writes
-  // every copy in source order, so the stream holds every copy of each older source, and a
-  // rebuild from this source misses none; 1 where it holds none.
-  def rebuildFrom(kept: List[Item]): int = kept.foldl(1, (m, w) => max2(m, w.src))
-
   def lastContextRecord: int = everything.fold(0, (m, i) => if (isContextRecord(src(i))) max2(m, i) else m)
+
+  // Whether the profile allows a restore of the form, "streams" or "fanout", now: within its
+  // budget, and in a restart profile only after the restart and only in the form it names.
+  def restoreAllowed(form: str): bool =
+    allowed("restore") and not(allowed("restart")) and
+    (if (profile == "restartRestore") form == "streams" else if (profile == "restartFanoutRestore") form == "fanout" else true)
 
   // ENVOY_MAILBOXES is restored from a snapshot of its first k messages under a new
   // mailbox_stream_id, whose next messages reuse the lost sequences, and whose recovery record
-  // names k as restored_through; ENVOY_NOTIFICATIONS is restored from a snapshot of its first j
-  // records, which loses the later ones; j is at or after the last context record (README.md,
-  // "What it leaves out"). Fan-out stores a stream_replaced marker in each registered mailbox
-  // before any later copy, covering the unhandled sources whose record is lost and of which no
-  // mailbox of that session keeps a copy: a context reads a copy kept in another mailbox of its
-  // session through its merged view, which it leaves only at an activation point above
-  // restored_through, so the loss of its own copy is no store loss. Fan-out rebuilds from the
-  // newest source the restored mailbox stream holds, never from its own newer checkpoint, up to
-  // the source it had reached. The live frames of the old stream are discarded.
+  // names k as restored_through; the snapshot holds the mailbox fences installed at or below k, so
+  // the fence in force becomes the newest of them, or none. ENVOY_NOTIFICATIONS is restored from a
+  // snapshot of its first j records, which loses the later ones; j is at or after the last context
+  // record (README.md, "What it leaves out"). Fan-out stores a stream_replaced marker in each
+  // registered mailbox before any later copy (replacedMarkers), and rebuilds from the newest source
+  // the restored mailbox stream holds, never from its own newer checkpoint, up to the source it had
+  // reached. Its markers land only under the fence it installed: where the snapshot holds an older
+  // fence, or none, they are refused and the owner stops, and restartOwner restarts it from its
+  // checkpoint; with no marker to store, its rebuild's first write is the refused one. The live
+  // frames of the old stream are discarded.
   action restore(k: int, j: int): bool =
     val t = if (proc(1).role == "active") 1 else 2
     val p = proc(t)
     val kept = items.slice(0, k)
-    val markers = COPY_ORDER.foldl([], (acc, c) =>
-      if (not(registeredIn(p.applied, c, boundary(p)))) acc
-      else acc.append(newItem(c, "stream_replaced", 0,
-        (j + 1).to(stream.length()).filter(i =>
-          src(i).kind == "msg" and acceptsMsg(everything, c, i) and
-          not(fate.keys().contains((sessionOf(c), i))) and
-          not(kept.indices().exists(a => sessionOf(kept[a].ctx) == sessionOf(c) and kept[a].src == i))),
-        t, now)))
+    val fences = mailbox.fences.select(f => f.at <= k)
+    val markers = replacedMarkers(t, p.applied, boundary(p), kept, (j + 1).to(stream.length()))
     val cleared = CONTEXTS.mapBy(c => { ...client(c), live: [] })
     val written = markers.foldl((kept, cleared), (acc, w) =>
       (acc._1.append(w), acc._2.set(w.ctx, frame(acc._2.get(w.ctx), acc._1.length() + 1))))
     all {
-      allowed("restore"), k >= 0, k <= items.length(), j >= lastContextRecord, j <= stream.length(),
+      restoreAllowed("streams"), k >= 0, k <= items.length(), j >= lastContextRecord, j <= stream.length(),
       stream' = stream.foldl([], (acc, e) => acc.append(if (acc.length() < j) e else { ...e, lost: true })),
-      mailbox' = { sid: mailbox.sid + 1, restoredThrough: k, items: written._1 },
-      clients' = written._2,
-      fanout' = { ...fanout, rebuildAt: rebuildFrom(kept), rebuildTo: boundary(p) },
+      if (newestFence(fences) == { term: t, at: p.fence } or markers.length() == 0) all {
+        mailbox' = { sid: mailbox.sid + 1, restoredThrough: k, fences: fences, items: written._1 },
+        clients' = written._2,
+        fanout' = { ...fanout, rebuildAt: rebuildFrom(kept), rebuildTo: boundary(p) },
+      } else all {
+        mailbox' = { sid: mailbox.sid + 1, restoredThrough: k, fences: fences, items: kept },
+        clients' = cleared,
+        fanout' = setProc(t, { ...p, role: "stopped" }),
+      },
       env' = spend("restore"), fate' = fate,
     }
 
   // envoy_fanout is restored from an older snapshot that holds the checkpoint at s and the
-  // context and follow state applied by then. Its owner key is the one in force, since the
-  // restore profile takes no takeover. The restore stops the old writers, and the owner's process
-  // starts again from the restored state: it rebuilds from the source after s, at or before the
-  // oldest source whose copies the mailbox stream may lack, up to the source it had reached,
-  // never from that newer position.
+  // context and follow state applied by then. Its owner key is the one in force, since no profile
+  // with a restore takes a takeover and a restart keeps the owner key. The restore stops the old
+  // writers, and the owner's process starts again from the restored state: it rebuilds from the
+  // source after s, at or before the oldest source whose copies the mailbox stream may lack, up to
+  // the source it had reached, never from that newer position.
   action restoreFanout(s: int): bool =
     val t = if (proc(1).role == "active") 1 else 2
     val p = proc(t)
     val applied = fanout.cp.applied.filter(i => i <= s)
     val from = s + 1
     all {
-      allowed("restore"), p.role == "active", s >= 0, s < fanout.cp.seq,
+      restoreAllowed("fanout"), p.role == "active", s >= 0, s < fanout.cp.seq,
       fanout' = {
         ...setProc(t, { ...p, cur: from, step: "copy", applied: applied }),
         cp: { ...fanout.cp, seq: s, applied: applied },
@@ -763,7 +844,7 @@ module promise {
     any { loseFrame(c), stall(c), goOff(c) },
     nondet named = 0.to(stream.length()).oneOf()
     absenceRetire(fanout.owner.term, "O", named),
-    any { takeover, registerN, retireO, tick },
+    any { takeover, restartOwner, registerN, retireO, tick },
     nondet k = 0.to(items.length()).oneOf()
     any { nondet j = 0.to(stream.length()).oneOf() restore(k, j), expire(k) },
     nondet s = 0.to(stream.length()).oneOf()
@@ -787,10 +868,12 @@ module promise {
   // ------------------------------------------------------------------ fairness and the promise
 
   // Fairness: every action below is weakly fair, so a run stops only where none is enabled.
-  // Environment events (publishing, frame loss, stalls, absence, takeover, restore, expiry,
-  // the clock, optional passes) are not; a stalled handler and an absent session come back.
+  // Environment events (publishing, frame loss, stalls, absence, takeover, restart, restore,
+  // expiry, the clock, optional passes) are not; a stalled handler and an absent session come back,
+  // and an owner that a refused write stopped while it holds the owner key restarts.
   def fanoutBusy: bool =
-    Set(1, 2).exists(t => copyEnabled(t) or commitEnabled(t) or acquireEnabled(t) or rebuildEnabled(t)) or passRequired
+    Set(1, 2).exists(t => copyEnabled(t) or commitEnabled(t) or acquireEnabled(t) or rebuildEnabled(t)) or passRequired or
+    fencedOut(fanout.owner.term)
 
   def clientBusy(c: str): bool = clientCanAct(c) or (c == "N" and startNEnabled)
 
@@ -845,8 +928,7 @@ module deliveryPromise {
   // force where it landed.
   invariant formerOwnerRefused = and {
     fanout.cp.rev > fanout.owner.rev implies fanout.cp.term == fanout.owner.term,
-    items.indices().forall(a => items[a].term > 0 implies (
-      if (a + 1 > fanout.mboxFence.at) items[a].term == fanout.mboxFence.term else items[a].term < fanout.mboxFence.term)),
+    items.indices().forall(a => items[a].term > 0 implies items[a].term == fenceBefore(a + 1).term),
     1.to(stream.length()).forall(i => src(i).term > 0 implies (
       if (i > fanout.copyFence.at) src(i).term == fanout.copyFence.term else src(i).term < fanout.copyFence.term)),
   }
@@ -983,6 +1065,72 @@ module deliveryPromise {
     .expect(settled and promiseFor("s1") and fate.get(("s1", 4)) == "delivered" and sourceOrder and
       items.indices().exists(b => isRepeat(b)))
 
+  // The owner copied D3 past its checkpoint, then restarted, installing a new mailbox fence: its
+  // position returns to the checkpoint. A restore that keeps two messages loses O's copy of D3,
+  // keeps its record and puts back the fence from before the restart, so the owner's
+  // stream_replaced write is refused and it restarts from its checkpoint again. The rebuild stores
+  // O's copy of D2 once more, a repeat, and stops at the checkpoint, not at the position the owner
+  // had reached before the restart; normal copying after rebuild_complete copies D3 again.
+  run restartRestoreTest = initProfile("restartRestore")
+    .then(publish(msg("D"))).then(copyStep(1)).then(restartOwner).then(restore(2, 3))
+    .expect(proc(1).role == "stopped" and items.length() == 2)
+    .then(restartOwner)
+    .expect(fanout.rebuildAt == 2 and fanout.rebuildTo == 3)
+    .then(rebuildStep(1)).then(rebuildStep(1)).then(copyStep(1)).then(commitStep(1))
+    .then(readNext("O")).then(readNext("O")).then(readNext("O")).then(readNext("O"))
+    .then(readNext("O")).then(readNext("O")).then(readNext("O")).then(readNext("O"))
+    .expect(settled and promiseFor("s1") and fate.get(("s1", 3)) == "delivered" and sourceOrder)
+
+  // The owner stored N's registration marker and restarted before its checkpoint took the
+  // registration: its position and context state return to the checkpoint. The restore of
+  // envoy_fanout then rebuilds from the restored checkpoint, storing O's copy of D2 once more, up
+  // to the restarted owner's checkpoint, not to the position it had reached before the restart;
+  // normal copying after rebuild_complete applies N's registration again, dropping the marker the
+  // mailbox stream holds, and N gets its own copy of D4.
+  run restartFanoutRestoreTest = initProfile("restartFanoutRestore")
+    .then(registerN).then(copyStep(1)).then(restartOwner).then(restoreFanout(1))
+    .expect(fanout.rebuildAt == 2 and fanout.rebuildTo == 3)
+    .then(rebuildStep(1)).then(rebuildStep(1)).then(copyStep(1)).then(commitStep(1))
+    .then(publish(msg("D"))).then(copyStep(1)).then(commitStep(1))
+    .then(startN).then(readNext("N")).then(readNext("N")).then(readNext("N"))
+    .expect(settled and promiseFor("s1") and fate.get(("s1", 4)) == "delivered" and sourceOrder and
+      items.indices().exists(b => isRepeat(b)))
+
+  // N registered above the checkpoint, and the owner restarted after it stored N's registration
+  // marker, then passed the registration again. A restore that keeps two messages puts back the
+  // fence from before the restart, so the owner's stream_replaced writes are refused and it stops.
+  // It restarts from its checkpoint, which registers only O, so only O's mailbox gets a
+  // stream_replaced marker and a rebuild_complete. Normal copying stores N's registration marker
+  // again, above restored_through, and N's copy of D4 after it. N's first read under the new
+  // mailbox_stream_id starts its view again from the new stream's first message, and N reads its
+  // merged view up to that marker, its activation point, then its own copy of D4.
+  run forcedRestartTest = initProfile("restartRestore")
+    .then(registerN).then(startN).then(copyStep(1)).then(restartOwner).then(copyStep(1)).then(restore(2, 3))
+    .expect(proc(1).role == "stopped" and items.length() == 2 and
+      mboxFence == { term: 1, at: 0 } and proc(1).fence == 3 and formerOwnerRefused)
+    .then(restartOwner)
+    .expect(proc(1).cur == 3 and fanout.rebuildAt == 2 and fanout.rebuildTo == 3 and
+      itemAt(3).ctx == "O" and itemAt(3).kind == "stream_replaced")
+    .then(rebuildStep(1)).then(rebuildStep(1)).then(copyStep(1)).then(commitStep(1))
+    .then(publish(msg("D"))).then(copyStep(1)).then(commitStep(1))
+    .expect(itemAt(6).ctx == "N" and itemAt(6).kind == "register" and
+      itemAt(8).ctx == "N" and itemAt(8).kind == "copy" and itemAt(8).src == 4 and
+      items.indices().forall(a => not(items[a].ctx == "N" and items[a].kind == "stream_replaced")))
+    .then(readNext("N"))
+    .expect(client("N").sid == mailbox.sid and client("N").restoredThrough == 2 and
+      client("N").rseq == 0 and client("N").mseq == 0 and client("N").srcSeq == 0 and
+      client("N").accAt == -1 and client("N").streamGaps == 1 and actPoint("N") == 6)
+    .then(readNext("N")).then(readNext("N")).then(readNext("N")).then(readNext("N")).then(readNext("N"))
+    .expect(client("N").rseq == 6 and activated("N"))
+    .then(readNext("N")).then(readNext("N"))
+    .expect(settled and promiseFor("s1") and fate.get(("s1", 4)) == "delivered" and sourceOrder and formerOwnerRefused)
+
+  // A restore that keeps the fence the restart installed, at sequence 3, leaves the owner's writes
+  // landing: it stores O's stream_replaced marker at once and stays active.
+  run keptFenceTest = initProfile("restartRestore")
+    .then(publish(msg("D"))).then(copyStep(1)).then(restartOwner).then(restore(3, 3))
+    .expect(proc(1).role == "active" and mboxFence == { term: 1, at: 3 } and holdsMboxFence(1) and formerOwnerRefused)
+
   // The new owner recovers a quiet follow from the checkpoint and copies the next B message;
   // the former owner's next state batch is refused.
   run quietFollowTest = initProfile("takeover")
@@ -1042,4 +1190,22 @@ module repositoryWithheldTrace {
   import promise.*
   action init = initProfile("authority")
   action step = traceStep(settledWith("repository_withheld"))
+}
+
+// restartRestore starts with D1 and D2 delivered, so its trace stops only once the restore of both
+// streams, which comes after the restart, is behind a settled state.
+module restartTrace {
+  import promise.*
+  action init = initProfile("restartRestore")
+  action step = traceStep(settledWith("delivered") and mailbox.sid > 1)
+}
+
+// restartRestore starts with two mailbox messages, and its restart, which installs a new mailbox
+// fence, comes after a copy step that stored a third. A restore that keeps at most two messages so
+// puts back the fence from before the restart, and this trace stops only after the owner's forced
+// restart from its checkpoint and the rebuild that follows it.
+module forcedRestartTrace {
+  import promise.*
+  action init = initProfile("restartRestore")
+  action step = traceStep(settledWith("delivered") and mailbox.sid > 1 and mailbox.restoredThrough <= 2)
 }

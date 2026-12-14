@@ -192,6 +192,7 @@ import {
   ownerWalk,
   ownerWalkCaseCell,
   ownerWalkCells,
+  runEvidenceDir,
   scoreControllerP0Run,
   separatePod,
   separatePodCaseCell,
@@ -930,7 +931,7 @@ function testerProof(runDir: string, run: string, label: string, heads: string[]
         refusedIds.has(part.id ?? "")
       );
     }).length;
-  const complete = parsed(path.join(runDir, "daemon.log"), DaemonLine).find(
+  const complete = parsed(path.join(runEvidenceDir(runDir), "daemon.log"), DaemonLine).find(
     (line) => line.path === "/legion/v1/handoff/complete" && line.status === 200
   );
   const completedAt =
@@ -4083,7 +4084,7 @@ export function pathCheck(runDir: string): string {
   if (call === undefined) return PATH_FAILURES.noCall;
   if (call.status !== 200) return PATH_FAILURES.status(call.status);
   const id = text(call.answer, "defect");
-  const result = parsed(path.join(runDir, "model-standin.jsonl"), StandinLine).find(
+  const result = parsed(path.join(runEvidenceDir(runDir), "model-standin.jsonl"), StandinLine).find(
     (line) => typeof line.toolResult === "string"
   )?.toolResult;
   if (id === "" || result == null || !result.includes(id) || !result.includes("recorded"))
@@ -5104,7 +5105,7 @@ function scoreForwardRun(
     if (smoke) {
       stages.firstTurn =
         entries.some((entry) => entry.message?.role === "assistant") &&
-        lines(path.join(dir, "model-standin.jsonl")).some((line) => {
+        lines(path.join(runEvidenceDir(dir), "model-standin.jsonl")).some((line) => {
           const event = JSON.parse(line);
           return event.answered != null;
         });

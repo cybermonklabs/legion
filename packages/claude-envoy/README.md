@@ -297,9 +297,9 @@ Three envelope fields the server acts on and shows nowhere:
 ## Envoy tools
 
 The server exposes the shared Envoy messaging contract, every tool of `envoyToolSpecs`: the ten
-`envoy_*` tools, `envoy_inbox` and `envoy_role_get` among them, and `slack_post`, a reply in a Slack
-thread. It exposes no Dispatch tool: a `dispatch_*` call is an unknown
-tool.
+`envoy_*` tools, `envoy_inbox` and `envoy_role_get` among them, and `slack_post`, a new message in a
+Slack channel or a reply in one of its threads. It exposes no Dispatch tool: a `dispatch_*` call is
+an unknown tool.
 A tool that fails answers a tool result with `isError: true` whose text is the error, so the model
 reads the listener's own sentence for a refused send or publish, a refusal for the sender's rate
 among them. An unknown tool, and a call before the server has started, answer a JSON-RPC error.
@@ -746,9 +746,9 @@ Link another root skill here only when a standalone Claude Code session needs it
 
 ## Legion phase workers
 
-A Legion daemon can run a phase worker (planner, implementer, tester, reviewer or merger) on
-Claude Code when `legion.yaml` sets `worker_backends: {<role>: claude}` (tmux runtime only; see
-`docs/deployment.md`, "Phase workers on Claude Code"). The daemon launches
+A Legion daemon can run a phase worker (planner, implementer, tester, reviewer, merger or a role
+the deployment defines) on Claude Code when `legion.yaml` sets `worker_backends: {<role>: claude}`,
+under either runtime (see `docs/deployment.md`, "Phase workers on Claude Code"). The daemon launches
 `legion claude-bridge -- claude -p …` with this package and, as plugin directories, the
 role's three generated plugins under `legion/roles/<role>/` (for a role the deployment defines,
 the implementer's Legion plugin alone), and a per-claim

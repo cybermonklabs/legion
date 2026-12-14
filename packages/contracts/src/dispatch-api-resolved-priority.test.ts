@@ -122,6 +122,20 @@ describe("the contract's issue schemas carry the priority an issue takes", () =>
   });
 });
 
+test("issue schemas retain equal dependency spellings and read an earlier server's blocked_by alone", () => {
+  const body = {
+    ...ISSUE,
+    blocked_by: ["ACME-3"],
+    needs: ["ACME-3"],
+    verification_artifact_id: "verification-1",
+    plan_artifact_id: "plan-1",
+  };
+  for (const schema of [IssueSchema, WrittenIssueEventPayloadSchema]) {
+    expect(parsed(schema, body)).toEqual({ problems: [], data: body });
+    expect(parsed(schema, ISSUE)).toEqual({ problems: [], data: ISSUE });
+  }
+});
+
 const SCHEMAS: Record<string, Record<string, unknown>> = document.components.schemas;
 
 function typesOf(property: unknown): string[] {
