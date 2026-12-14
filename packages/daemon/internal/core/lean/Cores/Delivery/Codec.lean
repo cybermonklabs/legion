@@ -54,7 +54,8 @@ instance : Wire Facts where
     Wire.put x.controller <|
     Wire.put x.owner <|
     Wire.put x.owners <|
-    Wire.put x.waiting <| rest
+    Wire.put x.waiting <|
+    Wire.put x.role <| rest
   get bs := do
     let (f1, bs) ← Wire.get bs
     let (f2, bs) ← Wire.get bs
@@ -66,7 +67,8 @@ instance : Wire Facts where
     let (f8, bs) ← Wire.get bs
     let (f9, bs) ← Wire.get bs
     let (f10, bs) ← Wire.get bs
-    pure (⟨f1, f2, f3, f4, f5, f6, f7, f8, f9, f10⟩, bs)
+    let (f11, bs) ← Wire.get bs
+    pure (⟨f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Mark Facts where
@@ -79,7 +81,8 @@ instance : Mark Facts where
     Mark.mark 7 x.controller,
     Mark.mark 8 x.owner,
     Mark.mark 9 x.owners,
-    Mark.mark 10 x.waiting⟩
+    Mark.mark 10 x.waiting,
+    Mark.mark 11 x.role⟩
 
 instance : Wire Work where
   put x rest :=
@@ -911,6 +914,23 @@ instance : Mark AgentFacts where
   mark _ x := ⟨Mark.mark 1 x.agent,
     Mark.mark 2 x.facts⟩
 
+instance : Wire WorkPoint where
+  put x rest :=
+    Wire.put x.kind <|
+    Wire.put x.subject <|
+    Wire.put x.episode <| rest
+  get bs := do
+    let (f1, bs) ← Wire.get bs
+    let (f2, bs) ← Wire.get bs
+    let (f3, bs) ← Wire.get bs
+    pure (⟨f1, f2, f3⟩, bs)
+  get_put x rest := by simp [bind, Option.bind]
+
+instance : Mark WorkPoint where
+  mark _ x := ⟨Mark.mark 1 x.kind,
+    Mark.mark 2 x.subject,
+    Mark.mark 3 x.episode⟩
+
 instance : Wire Event where
   put x rest :=
     Wire.put x.kind <|
@@ -935,7 +955,8 @@ instance : Wire Event where
     Wire.put x.compactOK <|
     Wire.put x.up <|
     Wire.put x.down <|
-    Wire.put x.facts <| rest
+    Wire.put x.facts <|
+    Wire.put x.workPoint <| rest
   get bs := do
     let (f1, bs) ← Wire.get bs
     let (f2, bs) ← Wire.get bs
@@ -960,7 +981,8 @@ instance : Wire Event where
     let (f21, bs) ← Wire.get bs
     let (f22, bs) ← Wire.get bs
     let (f23, bs) ← Wire.get bs
-    pure (⟨f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, f12, f13, f14, f15, f16, f17, f18, f19, f20, f21, f22, f23⟩, bs)
+    let (f24, bs) ← Wire.get bs
+    pure (⟨f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, f12, f13, f14, f15, f16, f17, f18, f19, f20, f21, f22, f23, f24⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Mark Event where
@@ -986,7 +1008,8 @@ instance : Mark Event where
     Mark.mark 20 x.compactOK,
     Mark.mark 21 x.up,
     Mark.mark 22 x.down,
-    Mark.mark 23 x.facts⟩
+    Mark.mark 23 x.facts,
+    Mark.mark 24 x.workPoint⟩
 
 instance : Wire TaskInvocation where
   put x rest :=

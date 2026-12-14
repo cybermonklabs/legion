@@ -57,6 +57,7 @@ def EventDown : EventKind := "down"
 def EventFacts : EventKind := "facts"
 def EventTick : EventKind := "tick"
 def EventRestart : EventKind := "restart"
+def EventWorkPoint : EventKind := "work_point"
 def PrepareOK : String := "ok"
 def PrepareBusy : String := "busy"
 def PrepareRefused : String := "refused"
@@ -114,6 +115,7 @@ structure Facts where
   owner : String
   owners : List String
   waiting : Bool
+  role : String
   deriving DecidableEq, Repr, Inhabited
 
 /-- `delivery.Work` -/
@@ -441,6 +443,13 @@ structure AgentFacts where
   facts : Facts
   deriving DecidableEq, Repr, Inhabited
 
+/-- `delivery.WorkPoint` -/
+structure WorkPoint where
+  kind : String
+  subject : String
+  episode : Int64
+  deriving DecidableEq, Repr, Inhabited
+
 /-- `delivery.Event` -/
 structure Event where
   kind : EventKind
@@ -466,6 +475,7 @@ structure Event where
   up : Up
   down : Down
   facts : AgentFacts
+  workPoint : WorkPoint
   deriving DecidableEq, Repr, Inhabited
 
 /-- `delivery.TaskInvocation` -/
