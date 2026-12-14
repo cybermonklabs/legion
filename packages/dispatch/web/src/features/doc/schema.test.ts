@@ -56,9 +56,9 @@ function versionsOf(element: BlockElementVersions): { creatable: number; since: 
 }
 
 // R is the newest `since` among elements this page may create, not the manifest's
-// version. Task metadata makes version 16 the page's creatable version. The page reads
-// plan_role, check's ci_repo and check's branches and creates each from V+1.
-test("the compiled manifest creates task metadata at 16 but not plan_role, ci_repo or branches", () => {
+// version. Task metadata makes version 16 the page's creatable version. The page reads the
+// task's issue, plan_role, check's ci_repo and check's branches and creates each from V+1.
+test("the compiled manifest creates task metadata at 16 but not the task's issue, plan_role, ci_repo or branches", () => {
   expect(compiledBlockSchema.nodes?.map(({ name }) => name)).toContain("paragraph");
   expect(compiledBlockSchema.types.map(({ name }) => name)).toEqual([
     "callout",
@@ -71,7 +71,7 @@ test("the compiled manifest creates task metadata at 16 but not plan_role, ci_re
     "plan_role",
   ]);
   const version = compiledBlockSchema.version;
-  expect(version).toBe(17);
+  expect(version).toBe(18);
   const task = compiledBlockSchema.types.find(({ name }) => name === "plan_task");
   const merges = task?.attributes.merges;
   const owner = task?.attributes.owner;
@@ -120,7 +120,7 @@ test("the compiled manifest creates task metadata at 16 but not plan_role, ci_re
   }
   expect(versionsOf(planRole)).toEqual({ creatable: version + 1, since: 13 });
   expect(versionsOf(ciRepo)).toEqual({ creatable: version + 1, since: 14 });
-  expect(versionsOf(branches)).toEqual({ creatable: version + 1, since: 17 });
+  expect(versionsOf(branches)).toEqual({ creatable: version + 1, since: 18 });
   const withoutBranches = (schema: BlockSchema): BlockSchema =>
     withoutAttributes(schema, "check", ["branches"]);
   const withoutCIRepo = (schema: BlockSchema): BlockSchema =>
@@ -138,8 +138,10 @@ test("the compiled manifest creates task metadata at 16 but not plan_role, ci_re
   });
   const withoutTaskMetadata = (schema: BlockSchema): BlockSchema =>
     withoutAttributes(schema, "plan_task", ["size", "skills", "docs"]);
+  const withoutTaskIssue = (schema: BlockSchema): BlockSchema =>
+    withoutAttributes(schema, "plan_task", ["issue"]);
   const withoutStagedElements = (schema: BlockSchema): BlockSchema =>
-    withoutBranches(withoutCIRepo(withoutPlanRole(schema)));
+    withoutTaskIssue(withoutBranches(withoutCIRepo(withoutPlanRole(schema))));
   const taskMetadata: [string, BlockAttributeKind][] = [
     ["size", "minutes"],
     ["skills", "string[]"],
@@ -152,6 +154,12 @@ test("the compiled manifest creates task metadata at 16 but not plan_role, ci_re
       creatable_since: 16,
     });
   }
+  // The task's issue is read from 17 and created only from V+1.
+  expect(task.attributes.issue).toEqual({
+    kind: "issue",
+    since: 17,
+    creatable_since: version + 1,
+  });
 
   expect(merges).toMatchObject({ choices: ["true", "false"], kind: "enum" });
   expect(owner.kind).toBe("string");
@@ -187,9 +195,9 @@ test("the compiled manifest creates task metadata at 16 but not plan_role, ci_re
   // Version 15 creates the decision group, whose first reader is version 12.
   expect(schemaCreatable({ ...compiledBlockSchema, version: 15 })).toBe(12);
 
-  // Task metadata sets R at 16, and plan_role, `ci_repo` and `branches` count for nothing.
-  // Without it, the decision group still sets R at 12; removing that group exposes the
-  // previously created task attributes.
+  // Task metadata sets R at 16, and the task's issue, plan_role, `ci_repo` and `branches` count
+  // for nothing. Without it, the decision group still sets R at 12; removing that group exposes
+  // the previously created task attributes.
   expect(schemaCreatable(compiledBlockSchema)).toBe(16);
   expect(schemaCreatable(withoutStagedElements(compiledBlockSchema))).toBe(16);
   expect(schemaCreatable(withoutTaskMetadata(compiledBlockSchema))).toBe(12);
@@ -197,15 +205,18 @@ test("the compiled manifest creates task metadata at 16 but not plan_role, ci_re
     versionsOf(merges).since
   );
 
-  // At V+1, `branches` sets R at 17, with or without task metadata; without `branches`, task
-  // metadata sets R at 16. Removing both exposes ci_repo, then plan_role, then the decision
-  // group, in their original reader order.
+  // At V+1, `branches` sets R to V, with or without task metadata; without `branches`, the task's
+  // issue sets R at 17; without both, task metadata sets R at 16. Removing those exposes ci_repo,
+  // then plan_role, then the decision group, in their original reader order.
   const next = raisedByOne(compiledBlockSchema);
-  expect(schemaCreatable(next)).toBe(17);
-  expect(schemaCreatable(withoutTaskMetadata(next))).toBe(17);
-  expect(schemaCreatable(withoutBranches(next))).toBe(16);
-  expect(schemaCreatable(withoutTaskMetadata(withoutBranches(next)))).toBe(14);
-  expect(schemaCreatable(withoutCIRepo(withoutTaskMetadata(withoutBranches(next))))).toBe(13);
+  expect(schemaCreatable(next)).toBe(version);
+  expect(schemaCreatable(withoutTaskMetadata(next))).toBe(version);
+  expect(schemaCreatable(withoutBranches(next))).toBe(17);
+  expect(schemaCreatable(withoutTaskIssue(withoutBranches(next)))).toBe(16);
+  expect(schemaCreatable(withoutTaskMetadata(withoutTaskIssue(withoutBranches(next))))).toBe(14);
+  expect(
+    schemaCreatable(withoutCIRepo(withoutTaskMetadata(withoutTaskIssue(withoutBranches(next)))))
+  ).toBe(13);
   expect(schemaCreatable(withoutTaskMetadata(withoutStagedElements(next)))).toBe(12);
 });
 

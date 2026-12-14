@@ -743,15 +743,15 @@ func TestTheNATSSOCKS5ProxyCarriesTheConnect(t *testing.T) {
 // so that it runs beside the other tests: it reads no process
 // environment and no log.
 //
-// A subprocess runs the shipped manifest alone, so this test writes the elements the shipped
-// manifest stages now that stand in a document by themselves: plan_role, check's ci_repo and a
-// check's branches, the three elements it stages. The check carrying ci_repo keeps the rules of a
-// check CI proves (ci_check set, no run, no when but the default before_merge, and a negative
-// control), so the setting alone decides the answer. It moves to the next staged element at the
-// version that makes them creatable. The hook on a made-up element is pmdoc's
-// TestATestProcessCreatesAStagedElementOnlyWhenTold. This manifest creates the decision block and
-// plan_task's merges, so each process, with the setting or without it, takes a document that puts
-// a decision, and a plan that puts merges, into a document that holds none.
+// A subprocess runs the shipped manifest alone, so this test writes three elements the shipped
+// manifest stages that stand in a document by themselves: plan_role, check's ci_repo and a check's
+// branches. The check carrying ci_repo keeps the rules of a check CI proves (ci_check set, no run,
+// no when but the default before_merge, and a negative control), so the setting alone decides the
+// answer. It moves to the next staged element at the version that makes them creatable. The hook
+// on a made-up element is pmdoc's TestATestProcessCreatesAStagedElementOnlyWhenTold. This manifest
+// creates the decision block and plan_task's merges, so each process, with the setting or without
+// it, takes a document that puts a decision, and a plan that puts merges, into a document that
+// holds none.
 func TestAProcessCreatesAStagedElementOnlyWhenTold(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)

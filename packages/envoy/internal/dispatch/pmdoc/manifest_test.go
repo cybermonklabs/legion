@@ -536,7 +536,7 @@ func TestTheTaskOwnerIsReadAtNAndWrittenFromNPlusOne(t *testing.T) {
 }
 
 // The check block's branches attribute (the branches whose pull requests a before_merge check
-// compares with, a string) is read from manifest version 17, N, and created from the version after
+// compares with, a string) is read from manifest version 18, N, and created from the version after
 // this build's: this build reads branches and is not its writer. A build at each version from N to
 // this build's reads a stored check carrying branches and edits a document that already holds one,
 // and it refuses a write that puts one into a document that holds none, saying it cannot write it
@@ -549,7 +549,7 @@ func TestCheckBranchesAreReadAtNAndCreatedFromALaterVersion(t *testing.T) {
 	// Not parallel: it installs the process-wide manifest at each version from N-1 to the one after
 	// this build's.
 	// n is the version that added branches, which no raise moves.
-	const n = 17
+	const n = 18
 	const markdown = ":::check{#c1 branches=\"legion/ACME-1-p1\"}\nCheck the part.\n:::\n"
 	element := Element{Kind: AttributeElement, Block: "check", Name: "branches"}
 	requireReadFromAndWrittenFrom(t, element, n, SchemaVersion()+1, markdown,
@@ -725,7 +725,7 @@ func TestThisBuildCreatesTheTaskMerges(t *testing.T) {
 // This build creates the decision and reading blocks, every attribute of decision and an ask's
 // shaped, each read from version 12 and created from version 15, the release of the typed-node
 // pass that writes their nodes. It reads the plan_role block, read from version 13, check's
-// ci_repo, read from version 14, and check's branches, read from version 17, and creates none of
+// ci_repo, read from version 14, and check's branches, read from version 18, and creates none of
 // them: each is created only from the version after this build's. A raise of the version by a
 // change that is not an element's writer sets that element's creatable_since to the new version
 // plus one, so each raise that writes none of the three keeps them created from the version after
@@ -748,7 +748,7 @@ func TestThisBuildCreatesTheDecisionBlocksAndNotThePlanRoleOrCIRepo(t *testing.T
 		{Kind: AttributeElement, Block: "ask", Name: "shaped"}:     decisionGroup,
 		{Kind: TypedBlockElement, Name: "plan_role"}:               {Since: 13, CreatableSince: version + 1},
 		{Kind: AttributeElement, Block: "check", Name: "ci_repo"}:  {Since: 14, CreatableSince: version + 1},
-		{Kind: AttributeElement, Block: "check", Name: "branches"}: {Since: 17, CreatableSince: version + 1},
+		{Kind: AttributeElement, Block: "check", Name: "branches"}: {Since: 18, CreatableSince: version + 1},
 	}
 	for _, name := range []string{"uncertainty", "uncertainty_reason", "shaped", "from_ask", "replaced", "decided_by", "kept_by", "kept_text_sum"} {
 		want[Element{Kind: AttributeElement, Block: "decision", Name: name}] = decisionGroup
