@@ -499,7 +499,10 @@ test("a restored declared wait reports the launch's background work at boot with
   })
   try {
     boot()
-    await waitFor(async () => reports.length === 1, "the restored wait's boot activity report")
+    await waitFor(async () => {
+      expect(inbox).toEqual([])
+      return reports.length === 1
+    }, "the restored wait's boot activity report with no reminder")
     expect(reports[0]?.activity.phase).toEqual({ nextReminderAt: null })
     expect(reports[0]?.activity.backgroundWork).toEqual({
       running: true,
