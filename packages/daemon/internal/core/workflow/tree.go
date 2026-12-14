@@ -56,8 +56,9 @@ const (
 // retroHold is the hold on an issue's acceptance that holds its retro: its code and the issues it
 // names, as its words name them.
 type retroHold struct {
-	code  string
-	names string
+	code   string
+	names  string
+	before string
 }
 
 // holdsStart says whether the move that put t at its place holds the start there rather than
@@ -73,7 +74,7 @@ func (st *stepping) holdsStart(t Task, movedBack bool, carried Handoff, ended No
 		st.awaitChildren(ti, t, movedBack, carried, ended)
 		return true
 	}
-	if t.Line[t.At-1].Phase == Retro && t.RetroHeldTold != nil {
+	if _, at := heldBefore(t); at && t.RetroHeldTold != nil {
 		t.RetroHeldTold = nil
 		st.s.Tasks = putTask(st.s.Tasks, ti, t)
 	}
@@ -81,22 +82,40 @@ func (st *stepping) holdsStart(t Task, movedBack bool, carried Handoff, ended No
 }
 
 // retroHoldOf is the first of the three holds that holds the acceptance of t's issue where t has
-// moved into its retro. A sign-off takes no acceptance while any of them holds it, which exempts a
-// task whose last step is the owner's acceptance; no report moves a task out of that step, since the
-// architect's completion is refused, so every report's move into a retro is one the holds read.
+// moved past its steps (heldBefore). A sign-off takes no acceptance while any of them holds it,
+// which exempts a task whose last step is the owner's acceptance; no report moves a task out of that
+// step, since the architect's completion is refused, so every report's move past the steps is one
+// the holds read.
 func retroHoldOf(s State, t Task) (retroHold, bool) {
-	if t.Line[t.At-1].Phase != Retro {
+	before, at := heldBefore(t)
+	if !at {
 		return retroHold{}, false
 	}
 	switch {
 	case len(s.Beneath) > 0:
-		return retroHold{code: signOffChildInWorkflow, names: strings.Join(s.Beneath, ", ")}, true
+		return retroHold{code: signOffChildInWorkflow, names: strings.Join(s.Beneath, ", "), before: before}, true
 	case len(s.Resting) > 0:
-		return retroHold{code: signOffRestingRoot, names: restingNames(s.Resting)}, true
+		return retroHold{code: signOffRestingRoot, names: restingNames(s.Resting), before: before}, true
 	case len(s.OpenChildren) > 0:
-		return retroHold{code: signOffChildOpen, names: openChildNames(s.OpenChildren)}, true
+		return retroHold{code: signOffChildOpen, names: openChildNames(s.OpenChildren), before: before}, true
 	}
 	return retroHold{}, false
+}
+
+// heldBefore says whether t stands at the place the pass of its last step moves it into, where the
+// holds on the acceptance hold it (the engine's retroHeld at Walk.afterSteps), and what the hold
+// holds it before: its retro, or, on the line of the retro beside the merge, which holds no retro
+// place, its merge and its retro.
+func heldBefore(t Task) (string, bool) {
+	switch t.Line[t.At-1].Phase {
+	case Retro:
+		return heldBeforeRetro, true
+	case Merging:
+		if !slices.ContainsFunc(t.Line, func(step LineStep) bool { return step.Phase == Retro }) {
+			return heldBeforeMerge, true
+		}
+	}
+	return "", false
 }
 
 // holdRetro holds t at its retro, which starts nothing: the owner is told the step finished, and

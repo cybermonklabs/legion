@@ -2,6 +2,8 @@ package workflow
 
 import (
 	"reflect"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
@@ -148,6 +150,11 @@ func treeSequences() []sequence {
 	reviewingOpen := with(atReviewing(DecisionChangesRequested, "h2"), openChildren(leg8))
 
 	approvedBeneath := with(atReviewing(DecisionApproved, "h2"), func(s *State) { s.Beneath = []string{"LEG-9"} })
+	// besideMerge is approvedBeneath on the line of the retro beside the merge: no retro place, the
+	// merge at place 5.
+	besideMerge := with(approvedBeneath, func(s *State) {
+		s.Tasks[0].Line = slices.Delete(slices.Clone(s.Tasks[0].Line), 4, 5)
+	})
 	heldBefore := func(start State, told string, last core.EffectID) State {
 		return with(start, func(s *State) {
 			s.Applied = []Applied{{Key: "reviewer", Report: reviewBody}}
@@ -314,6 +321,19 @@ func treeSequences() []sequence {
 				{NewReport(200, reviewerReport()), heldBefore(approvedBeneath, signOffChildInWorkflow, 3), []Effect{reviewFinished,
 					retroHeld(heldNoticeWords("these issues beneath it are still in the workflow: LEG-9",
 						"A parent is accepted only once no issue beneath it is still in the workflow and not in verifying. Run each one to done, or end it.", true)),
+					reviewerEnd(3, ResultPassed, 0)}},
+			},
+		},
+		{
+			name: "on the line of the retro beside the merge, the approval of the last step, with an issue beneath still in the workflow, " +
+				"holds the task before its merge and its retro and tells the owner",
+			control: "the holds on the acceptance are read only at a retro place",
+			start:   besideMerge,
+			steps: []step{
+				{NewReport(200, reviewerReport()), heldBefore(besideMerge, signOffChildInWorkflow, 3), []Effect{reviewFinished,
+					retroHeld(strings.Replace(heldNoticeWords("these issues beneath it are still in the workflow: LEG-9",
+						"A parent is accepted only once no issue beneath it is still in the workflow and not in verifying. Run each one to done, or end it.", true),
+						"before its retro", "before its merge and its retro", 1)),
 					reviewerEnd(3, ResultPassed, 0)}},
 			},
 		},
