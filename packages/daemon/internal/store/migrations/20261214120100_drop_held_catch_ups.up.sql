@@ -1,4 +1,4 @@
--- 20261214072641_drop_held_catch_ups.up.sql — no catch-up waits on the wake pacing.
+-- 20261214120100_drop_held_catch_ups.up.sql — no catch-up waits on the wake pacing.
 --
 -- A daemon of an earlier release wrote the catch-up a start made in place of a launch held, at
 -- next_at 2100-01-01, until its wake pacing let the row out. This release writes every catch-up due
@@ -13,7 +13,7 @@
 -- Run it with every daemon sharing the database stopped.
 --
 -- begin;
--- delete from schema_version where version = 20261214072641;
+-- delete from schema_version where version = 20261214120100;
 -- commit;
 delete from outbox where kind = 'notice' and payload->>'kind' = 'catch-up' and next_at = '2100-01-01T00:00:00Z';
 update outbox

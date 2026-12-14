@@ -10,9 +10,9 @@ import (
 )
 
 // dropHeldCatchUpsVersion is the version of the migration this file tests.
-const dropHeldCatchUpsVersion = 20261214072641
+const dropHeldCatchUpsVersion = 20261214120100
 
-// 20261214072641 deletes every catch-up an earlier release left held on its wake pacing, at
+// 20261214120100 deletes every catch-up an earlier release left held on its wake pacing, at
 // next_at 2100-01-01, and takes the keys of the pacing's account of a catch-up's wait off every
 // queued notice, which this release's notice refuses on decode. A catch-up due at a moment of its
 // own and a held row of another kind stand; a notice that never carried the keys is left as it
