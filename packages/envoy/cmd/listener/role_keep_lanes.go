@@ -72,20 +72,28 @@ func keptRoleLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, role 
 
 // handOverKeptRole discovers and walks the role's lanes under the guard its caller holds.
 // It still offers the default lane if discovery of the keep-time lanes fails, including when
-// discovery reaches roleKeepDrainWindow before the handover's own context ends.
+// discovery reaches roleKeepDrainWindow before the handover's own context ends. Its error is
+// handOverKeptLanes', with discovery's failure in it while that context has not ended.
 func handOverKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, now func() time.Time) error {
 	lanes, err := keptRoleLanes(ctx, cfg, role)
 	_, walkErr := handOverKeptLanes(ctx, cfg, lanes, now)
 	if err == nil || ctx.Err() != nil {
 		return walkErr
 	}
-	return errors.Join(err, walkErr)
+	var failure *keptRoleDrainError
+	if !errors.As(walkErr, &failure) {
+		failure = &keptRoleDrainError{}
+	}
+	failure.discovery = err
+	return failure
 }
 
 // handOverKeptLanes walks the lanes in order under their role's guard, one pass per lane
 // per turn. A lane that must pause waits while the other lanes are walked. Each lane's
 // result can inform a wake without changing whether any other lane is walked. Results
-// come in completion order, followed by the lanes still running when the context ended.
+// come in completion order, followed by the lanes still running when the context ended. Its
+// error holds each lane's failure that still stands at its end (keptRoleDrainError), and is nil
+// where none does.
 func handOverKeptLanes(ctx context.Context, cfg listenerDeliveryHandlerConfig, lanes []keptLane, now func() time.Time) ([]keptLaneOutcome, error) {
 	walks := make([]keptLaneHandover, len(lanes))
 	outcomes := make([]keptLaneOutcome, 0, len(lanes))
@@ -133,20 +141,20 @@ rounds:
 		}
 	}
 
-	var failed error
+	failure := endedKeptRoleDrain(ctx)
 	for i := range walks {
 		walk := &walks[i]
 		if !walk.done {
 			outcomes = append(outcomes, keptLaneOutcome{lane: walk.lane, handover: walk.outcome})
 		}
-		err := walk.failure()
-		if failed == nil {
-			failed = err
-		} else if err != nil {
-			failed = errors.Join(failed, err)
+		if lane := walk.failure(); lane.err != nil {
+			failure.lanes = append(failure.lanes, lane)
 		}
 	}
-	return outcomes, failed
+	if len(failure.lanes) == 0 {
+		return outcomes, nil
+	}
+	return outcomes, failure
 }
 
 // keptLaneOutcome pairs a lane with its handover result so the sweep can find the copy to read.
@@ -165,6 +173,49 @@ type keptRoleHandover struct {
 	// waiting is the stream sequence of the copy the last pass's walk with no live holder stopped
 	// at (roleKeepDrainResult.waiting), 0 when that walk stopped at none.
 	waiting uint64
+}
+
+// keptRoleDrainError is the error of a handover of a role's kept lanes that ended with a failure
+// still standing (handOverKeptLanes, handOverKeptRole), which its report reads to decide the level
+// of each (reportKeptRoleDrain). Its text is its failures' own, discovery's first, one to a line.
+type keptRoleDrainError struct {
+	// discovery is the failure of the discovery of the role's keep-time lanes (keptRoleLanes),
+	// whose lanes the handover did not hand over.
+	discovery error
+	lanes     []keptLaneFailure
+	// shutDown is whether the listener's shutdown had ended the handover (handoverShutDown), and
+	// windowEnded whether its window had.
+	shutDown, windowEnded bool
+}
+
+// keptLaneFailure is one lane's failure that still stands at the end of its handover
+// (keptLaneHandover.failure): what failed, its error, and whether the walk it is from left a copy
+// it forwarded, or sent the dead letter of, unconfirmed (roleKeepDrainResult.unconfirmed).
+type keptLaneFailure struct {
+	failed      string
+	err         error
+	unconfirmed bool
+}
+
+// keptLaneWalkFailed names a walk's failure where a read's is named by its line (retry).
+const keptLaneWalkFailed = "listener kept role drain could not walk the role's kept lane"
+
+// endedKeptRoleDrain is the error of a handover whose context is ctx, with no failure in it yet.
+func endedKeptRoleDrain(ctx context.Context) *keptRoleDrainError {
+	return &keptRoleDrainError{shutDown: handoverShutDown(ctx), windowEnded: errors.Is(ctx.Err(), context.DeadlineExceeded)}
+}
+
+func (e *keptRoleDrainError) Error() string { return errors.Join(e.Unwrap()...).Error() }
+
+func (e *keptRoleDrainError) Unwrap() []error {
+	errs := make([]error, 0, 1+len(e.lanes))
+	if e.discovery != nil {
+		errs = append(errs, e.discovery)
+	}
+	for _, lane := range e.lanes {
+		errs = append(errs, lane.err)
+	}
+	return errs
 }
 
 // keptLaneHandover keeps one lane's result and retry state between passes so other lanes can
@@ -239,16 +290,21 @@ type keptRoleHandover struct {
 // listener's shutdown, which cancels ctx, is asked before the read and after it.
 //
 // The one failure carried out of nothing is a read's, or a walk's that forwarded nothing it did
-// not confirm, that this handover's own cancellation ended: the listener's shutdown cancels its
-// handovers (roleKeepGuards.end, sweepKeptRoleLanes), where an Error line would raise one on every
-// deploy. A deadline is not a shutdown, and this window usually ends inside a read, whose failure
-// it carries out as any other pass does.
+// not confirm, that the shutdown made itself (shutdownOwnFailure): the listener's shutdown cancels
+// its handovers (roleKeepGuards.end, sweepKeptRoleLanes), where an Error line would raise one on
+// every deploy. A deadline is not a shutdown, and this window usually ends inside a read, whose
+// failure it carries out as any other pass does. A failure that the shutdown finds standing, in a
+// pause or in a later read, is carried out, and its report decides its level (reportKeptRoleDrain).
 //
-// The handover reports the error of its last walk, the walk with no holder included, or, while
-// that walk has not failed, that of the read it was still retrying when its time ran out, so
-// either is logged where every failed handover is (reportKeptRoleDrain): a pass that reads again
-// drops the read before it. ctx - roleKeepHandoverWindow in the listener - bounds the whole
-// handover, pauses included.
+// The handover reports only a failure that still stands at its end: the error of its last walk,
+// the walk with no holder included, or, while that walk has not failed, that of the read it was
+// still retrying when its time ran out, so either is logged where every failed handover is
+// (reportKeptRoleDrain). A pass that reads again drops the read before it, and a pass whose read
+// of the lane answers drops the failure of the walk before it too, unless that walk left a copy it
+// forwarded, or sent the dead letter of, unconfirmed: the answer says nothing of that copy, whose
+// confirm can still be missing from a cursor that answers (roleKeepLaneCursor.confirm), so that
+// failure stands until a later walk sets the lane's result. ctx - roleKeepHandoverWindow in the
+// listener - bounds the whole handover, pauses included.
 //
 // now is the clock a copy's age is measured against, the listener's own (cfg.now, which main.go
 // sets to time.Now) wherever the claim route, a registration, a keep or the sweep starts the
@@ -256,10 +312,15 @@ type keptRoleHandover struct {
 // the stream's own store time, which no caller may choose. An outstanding claim's age is measured
 // the same way, against the time the stream stored the cursor that carries it.
 type keptLaneHandover struct {
-	lane           keptLane
-	cfg            *listenerDeliveryHandlerConfig
-	now            func() time.Time
-	err, readErr   error
+	lane         keptLane
+	cfg          *listenerDeliveryHandlerConfig
+	now          func() time.Time
+	err, readErr error
+	// unconfirmed is whether the walk whose failure err is left a copy it forwarded, or sent the
+	// dead letter of, unconfirmed (roleKeepDrainResult.unconfirmed), and read the line of the read
+	// whose failure readErr is (retry).
+	unconfirmed    bool
+	read           string
 	idle           int
 	backoff, pause time.Duration
 	// outcome is what the pass under way has found, which the handover returns at its end.
@@ -268,12 +329,12 @@ type keptLaneHandover struct {
 	done    bool
 }
 
-// failure is the error this handover reports at every exit, by the rule above.
-func (s *keptLaneHandover) failure() error {
+// failure is the failure this handover reports at every exit, by the rule above.
+func (s *keptLaneHandover) failure() keptLaneFailure {
 	if s.err != nil {
-		return s.err
+		return keptLaneFailure{failed: keptLaneWalkFailed, err: s.err, unconfirmed: s.unconfirmed}
 	}
-	return s.readErr
+	return keptLaneFailure{failed: s.read, err: s.readErr}
 }
 
 // waitOut earns the next of this handover's widening pauses (roleKeepDrainBackoff).
@@ -284,6 +345,16 @@ func (s *keptLaneHandover) waitOut() {
 
 // handoverShutDown reports whether the listener's shutdown, and not a deadline, ended ctx.
 func handoverShutDown(ctx context.Context) bool { return errors.Is(ctx.Err(), context.Canceled) }
+
+// shutdownOwnFailure reports whether err, the failure of a read or walk that the listener's
+// shutdown ended, is the shutdown's own and no fault: its cancellation, or a publish it left
+// unconfirmed (bus.ErrPublishUnconfirmed). A stored request whose publish NATS disconnected during
+// returns that error alone once its context ends, with no cancellation in it. A failure its
+// connection caused (unanswered) or the grant refused is not, whatever else it holds.
+func shutdownOwnFailure(err error) bool {
+	return (errors.Is(err, context.Canceled) || errors.Is(err, bus.ErrPublishUnconfirmed)) &&
+		!unanswered(err) && !errors.Is(err, bus.ErrPublishDenied)
+}
 
 // retry is what a pass does with a read that failed - it did not answer, or answered something
 // that does not decode: it writes a line for that read and reports whether this handover reads
@@ -301,18 +372,24 @@ func (s *keptLaneHandover) retry(ctx context.Context, line string, bound time.Du
 		slog.String("role", role),
 		slog.String("error", cause.Error()))
 	if errors.Is(cause, bus.ErrPublishDenied) {
-		s.readErr = cause
+		s.readErr, s.read = cause, line
 		return false
 	}
 	if handoverShutDown(ctx) {
+		if !shutdownOwnFailure(cause) {
+			s.readErr, s.read = cause, line
+		}
 		return false
 	}
 	claimed, claimErr := readRoleClaimHolder(context.WithoutCancel(ctx), *s.cfg, role)
 	if handoverShutDown(ctx) {
+		if !shutdownOwnFailure(cause) {
+			s.readErr, s.read = cause, line
+		}
 		return false
 	}
 	if claimErr == nil && claimed != "" {
-		s.readErr = cause
+		s.readErr, s.read = cause, line
 		s.waitOut()
 		return true
 	}
@@ -334,12 +411,17 @@ func (s *keptLaneHandover) pass(ctx context.Context) bool {
 	const unresolved = "listener kept role message could not resolve the role's holder"
 	// Past that pause, the read before this pass is behind this handover, answered or not,
 	// and so is what the pass before this one found.
-	s.readErr, s.outcome = nil, keptRoleHandover{}
+	s.readErr, s.read, s.outcome = nil, "", keptRoleHandover{}
 	headCtx, cancelHead := context.WithTimeout(ctx, keptLaneHeadReadBound())
 	head, headErr := readKeptLaneHead(headCtx, cfg.client, s.lane)
 	cancelHead()
 	if headErr != nil {
 		return !s.retry(ctx, "listener kept role message could not read the role's kept lane", keptLaneHeadReadBound(), headErr)
+	}
+	// The lane answered, so the failure of the walk before this pass no longer stands, unless
+	// that walk left a copy unconfirmed (the rule above).
+	if !s.unconfirmed {
+		s.err = nil
 	}
 	if !head.left {
 		return true
@@ -360,13 +442,15 @@ func (s *keptLaneHandover) pass(ctx context.Context) bool {
 		}
 	}
 	result, err := walkKeptRole(ctx, *cfg, s.lane, holder, entry, head, s.now)
-	s.err = err
+	s.err, s.unconfirmed = err, result.unconfirmed
 	s.outcome.waiting = result.waiting
-	// A walk the listener's shutdown cancelled is as quiet as a read it cancelled (retry),
-	// unless it left a copy it forwarded or sent the dead letter of unconfirmed, which the
+	// A walk the listener's shutdown ended on its own failure is as quiet as a read it ended
+	// (retry), unless it left a copy it forwarded or sent the dead letter of unconfirmed, which the
 	// next walk forwards or sends again.
 	if err != nil && !result.unconfirmed && handoverShutDown(ctx) {
-		s.err = nil
+		if shutdownOwnFailure(err) {
+			s.err = nil
+		}
 		return true
 	}
 	// A walk the grant refused ends the handover whatever else this pass found, a holder
