@@ -350,7 +350,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -359,9 +358,9 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
@@ -1195,7 +1194,7 @@ func (g *Guard) begin() bool {
 	}
 	if h, err := g.signal.Open(g.self); err == nil {
 		_ = h.Close()
-	} else if errors.Is(err, errors.ErrUnsupported) {
+	} else if f := fault.ProcError(fault.ProcSignal, err); f.Code == fault.ProcUnsupported {
 		g.die(fmt.Sprintf("pidfd_open is not supported here: %v", err))
 		return false
 	}
@@ -1910,7 +1909,7 @@ func (g *Guard) startedSince(sr *startedSearch, now time.Time, oneAtATime, goOn 
 			}
 			p, err := readProcess(g.proc, pid, cmdline)
 			if err != nil {
-				if p == nil && (errors.Is(err, fs.ErrNotExist) || errors.Is(err, errExited)) {
+				if p == nil && (fault.ProcScanClass(err) == fault.Gone || errors.Is(err, errExited)) {
 					continue
 				}
 				t.unread[pid] = err
@@ -3162,10 +3161,11 @@ func (g *Guard) signalKill(target candidate) Handle {
 // the guard off, a process that has ended (ESRCH) leaves the guard to decide again (signalKill),
 // and any other failure is noted against the process (noteKillFailure).
 func (g *Guard) killFailed(p *Process, err error) {
+	f := fault.ProcError(fault.ProcSignal, err)
 	switch {
-	case errors.Is(err, errors.ErrUnsupported):
+	case f != nil && f.Code == fault.ProcUnsupported:
 		g.die(fmt.Sprintf("pidfd is not supported here: %v", err))
-	case errors.Is(err, syscall.ESRCH):
+	case f != nil && f.Class == fault.Gone:
 	default:
 		g.noteKillFailure(p, err)
 	}
@@ -3457,7 +3457,7 @@ func (g *Guard) assess(now time.Time, again readAgain) (assessment, error) {
 		if !reread {
 			var err error
 			if size, err = g.size(p.PID, g.memfds); err != nil {
-				if !errors.Is(err, fs.ErrNotExist) && !endedSince(filepath.Join(g.proc, strconv.Itoa(p.PID)), p.StartTime) {
+				if fault.ProcScanClass(err) != fault.Gone && !endedSince(filepath.Join(g.proc, strconv.Itoa(p.PID)), p.StartTime) {
 					t.unread[p.PID] = fmt.Errorf("read the smaps: %w", err)
 				}
 				continue
@@ -4751,7 +4751,7 @@ func (g *Guard) sizeEvery(t *Table, smaps *[]byte, counted map[memfdID]bool, shm
 		data, err := readAll(g.smapsPath(p.PID), *smaps)
 		*smaps = data
 		if err != nil {
-			if !errors.Is(err, fs.ErrNotExist) && !endedSince(filepath.Join(g.proc, strconv.Itoa(p.PID)), p.StartTime) {
+			if fault.ProcScanClass(err) != fault.Gone && !endedSince(filepath.Join(g.proc, strconv.Itoa(p.PID)), p.StartTime) {
 				unread++
 			}
 			continue

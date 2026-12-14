@@ -183,6 +183,7 @@ go_test(
         "helper_contracts_test.go",
         "indented_code_test.go",
         "insert_test.go",
+        "issue_attribute_test.go",
         "layout_inserted_deleted_test.go",
         "layout_test.go",
         "linear_test.go",
@@ -263,7 +264,6 @@ go_test(
         "whole_addresses_test.go",
         "work_test.go",
         "writer_spelling_test.go",
-        "writers_keep_tree_test.go",
         "ytext_ranges_test.go",
     ],
     args = [

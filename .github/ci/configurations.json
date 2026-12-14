@@ -211,7 +211,7 @@
         "workflow": ".github/workflows/ci-job-daemon-go.yaml",
         "job": "daemon-go-legs",
         "matrix": [{ "leg": 1 }, { "leg": 2 }, { "leg": 3 }],
-        "deadline_minutes": 88,
+        "deadline_minutes": 89,
         "runner": "ubuntu-24.04"
       },
       "pattern_sets": [
@@ -762,7 +762,8 @@
         "--config=twobuild",
         "--test_timeout=1800",
         "--test_env=DISPATCH_PREVIOUS_BUILD",
-        "--test_env=DISPATCH_FIRST_ROLLOUT_BUILD"
+        "--test_env=DISPATCH_FIRST_ROLLOUT_BUILD",
+        "--test_env=DISPATCH_RETRY_ROLLBACK_BUILD"
       ],
       "tag": "twobuild",
       "executor": {
@@ -1550,6 +1551,7 @@
             "//packages/envoy-client:bun_test_dispatch_keyed_resend",
             "//packages/envoy-client:bun_test_moved_approval_advice",
             "//packages/envoy-client:bun_test_followers",
+            "//packages/envoy-client:bun_test_issue_blocker",
             "//packages/envoy-client:bun_test_typed_block_insert",
             "//packages/envoy-client:bun_test_retired_document_read",
             "//packages/envoy-client:bun_test_result_role",

@@ -84,10 +84,10 @@ type layoutWriter struct {
 	openings map[int][]opening
 	held     map[int]bool
 	closing  map[int]any
-	// otherListMarker and listAfterTable are the renderer's fields of those names; opened is a
-	// quote whose lone marker line itemBlocks wrote, so the quote opened there.
-	otherListMarker, listAfterTable bool
-	opened                          *Node
+	// otherListMarker is the renderer's field of that name; opened is a quote whose lone marker
+	// line itemBlocks wrote, so the quote opened there.
+	otherListMarker bool
+	opened          *Node
 }
 
 func (w *layoutWriter) write(text string) {
@@ -131,7 +131,6 @@ func (w *layoutWriter) blocksNoTrailing(nodes []*Node, prefix string) {
 func (w *layoutWriter) itemBlocks(blocks []*Node, spread bool, prefix, indent string) {
 	otherMarkers := otherListMarkers(blocks)
 	for index, child := range blocks {
-		afterTable := false
 		if index > 0 {
 			blanks, quoteLine := w.r.itemBlockBlanks(blocks, index, spread)
 			w.write("\n" + blankLines(prefix, blanks) + indent)
@@ -140,10 +139,8 @@ func (w *layoutWriter) itemBlocks(blocks []*Node, spread bool, prefix, indent st
 				w.opened = child
 				w.write(">\n" + indent)
 			}
-			afterTable = blanks == 0 && blocks[index-1].Type == "table"
 		}
 		w.otherListMarker = otherMarkers[index]
-		w.listAfterTable = afterTable && isList(child)
 		w.block(child, indent)
 	}
 }
@@ -203,8 +200,7 @@ func (w *layoutWriter) block(n *Node, prefix string) {
 }
 
 func (w *layoutWriter) list(n *Node, prefix string) {
-	other, afterTable := w.otherListMarker, w.listAfterTable
-	w.listAfterTable = false
+	other := w.otherListMarker
 	start := 1
 	if n.Type == "ordered_list" {
 		start = IntOr(attrsOf[OrderedListAttrs](n.Attrs.Core).Order, 1)
@@ -224,14 +220,10 @@ func (w *layoutWriter) list(n *Node, prefix string) {
 		}
 		indent := prefix + strings.Repeat(" ", len(marker))
 		children := item.Children
-		skipped, bare := itemOpening(item, index == 0 && afterTable)
-		if skipped {
+		if opensWithUnwrittenParagraph(item) {
 			children = children[1:]
 		}
 		w.r.enterItem(item, indent, readsLoose)
-		if bare {
-			w.write("\n" + indent)
-		}
 		w.itemBlocks(children, listSpread(item).Value(), prefix, indent)
 		w.r.leave()
 	}
