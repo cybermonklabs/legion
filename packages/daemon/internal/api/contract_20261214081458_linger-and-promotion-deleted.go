@@ -5,9 +5,9 @@ package api
 // (dispatch://INFRA-3570). A root's done closes its tree at once; a root's backlog, icebox or
 // triage parks the tree until the root comes back or closes. So `GET /legion/v1/state` and the
 // issue record serve no issue `lingerUntil` from this entry. A caller below it is served
-// `lingerUntil` on each root whose tree has left the workflow, closed or parked, as the time the
-// daemon last saw that root move (withLingerUntil): such a caller reads the key's presence as a
-// tree whose held issues carry no `holdReason`, which stays true. `GET /legion/v1/settings` serves
+// `lingerUntil` as the Unix epoch on each root at phase done, whose tree has left the workflow,
+// closed or parked (withLingerUntil): such a caller reads the key's presence as a tree whose held
+// issues carry no `holdReason`, which stays true. `GET /legion/v1/settings` serves
 // no `linger_hours`, and the daemon warns of the key in legion.yaml and ignores it. The refusal of
 // a request on a tree whose root has left the workflow (rerun_child, stop_task, register_plan, the
 // defect calls) is `409 TREE_LEFT_WORKFLOW`, which was `409 TREE_LINGERING`; every plugin reads a

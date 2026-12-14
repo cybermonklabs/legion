@@ -1,7 +1,0 @@
-kind: Removed
-body: |-
-  The state's issue schema no longer declares `lingerUntil`: from contract entry 20261214081458
-  no tree lingers, and the daemon serves the key only to a caller below that entry.
-time: 2026-12-14T08:24:15Z
-custom:
-    Issue: INFRA-3570

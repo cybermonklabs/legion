@@ -84,7 +84,6 @@
       "tree": "LEGION-207",
       "repo": "acme/widgets",
       "defaultBranch": "main",
-      "lingerUntil": "2126-09-22T10:10:12Z",
       "workers": {
         "implementer": {
           "claim": {
@@ -141,7 +140,8 @@
         },
         "nextWakeAt": "2126-10-06T08:40:12Z",
         "last": false
-      }
+      },
+      "lingerUntil": "1970-01-01T00:00:00Z"
     },
     "LEGION-208": {
       "key": "LEGION-208",
@@ -1443,7 +1443,6 @@
         }
       }
     },
-    "linger_hours": 1.5,
     "production_check_hours": 240,
     "pod_update_grace_minutes": 30,
     "stalled_tree_notice_hours": 6,

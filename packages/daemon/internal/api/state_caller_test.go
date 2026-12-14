@@ -10,9 +10,11 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -1408,6 +1410,10 @@ func servedShape(want map[string]any, contract int) {
 	}
 	for _, issue := range want["issues"].(map[string]any) {
 		issue := issue.(map[string]any)
+		if contract >= recordFieldsContract && contract < entryNumber(lingerAndPromotionDeletedContract) &&
+			issue["tree"] == issue["key"] && issue["phase"] == string(phase.Done) {
+			issue["lingerUntil"] = lingerUntilStandIn.Format(time.RFC3339)
+		}
 		if contract < entryNumber(tasksContract) {
 			delete(issue, "tasks")
 		}

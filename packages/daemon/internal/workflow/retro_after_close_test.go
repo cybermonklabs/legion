@@ -332,10 +332,12 @@ func (r *retroRig) report(t *testing.T, key string, generation uint64) intake.Re
 }
 
 // closeTree is the close of the root's tree at generation 1 coming due, as the outbox applies the
-// close_tree row the root's done queued, under its event (CloseTreeEventID). It fails the test
-// unless the close applies and is spent.
+// close_tree row the root's done queued, under its event (CloseTreeEventID). The root's record
+// first takes the done Dispatch shows (recordTheStatusAMoveShows), which admission writes in the
+// done's own fact and the close reads. It fails the test unless the close applies and is spent.
 func (r *retroRig) closeTree(t *testing.T) {
 	t.Helper()
+	recordTheStatusAMoveShows(t, r.pool, "LEGION-208", record.DoneStatus)
 	result, err := intake.ApplyFact(context.Background(), r.pool, "outbox", CloseTreeEventID("LEGION-208", 1),
 		intake.CloseTree{Issue: "LEGION-208", Generation: 1}, r.engine, admissionStub{})
 	if err != nil || result.Unspent {
@@ -1677,7 +1679,6 @@ func TestATreesCloseDefersOnlyTheCloseOfAnOpenRetrosIssue(t *testing.T) {
 	r.member(t, "LEGION-209", "LEGION-208", phase.Admitted, 43)
 	r.runTo(t, "LEGION-208", phase.Implementing)
 	r.person(t, "LEGION-208", "done")
-	recordTheStatusAMoveShows(t, r.pool, "LEGION-208", "done")
 	rootLeft(t, r.pool, "LEGION-208")
 	if row, found := runRetroOf(t, r.pool, "LEGION-208", 1); !found || !row.open() {
 		t.Fatalf("the root's run_retros row after its close = %+v (found %t), want its retro after the close open", row, found)

@@ -129,15 +129,13 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	showIssue := func(key string) bool { return in.Issue == "" || key == in.Issue }
 	knownIssues := make(map[string]struct{}, len(issues))
 	keys := make([]string, 0, len(issues))
-	// leftTrees is every tree whose root has left the workflow (record.Issue.Left), with the time
-	// the daemon last saw that root move (record.Issue.MovedAt), which a caller below the
-	// linger-and-promotion-deleted entry is served as the root's `lingerUntil` (api.Issue.SetLeftAt).
-	leftTrees := make(map[string]time.Time)
+	// leftTrees is every tree whose root has left the workflow (record.Issue.Left).
+	leftTrees := make(map[string]bool)
 	for _, issue := range issues {
 		knownIssues[issue.Key] = struct{}{}
 		keys = append(keys, issue.Key)
 		if claim.IsTreeRoot(issue.Key, issue.Tree) && issue.Left() {
-			leftTrees[issue.Key] = issue.MovedAt
+			leftTrees[issue.Key] = true
 		}
 	}
 	// Every experiment answer the record holds for this project's issues, by issue key, in one
@@ -431,15 +429,11 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		// `phase: held` names the phase that stopped wherever the record knows it. A hold whose
 		// origin the record does not know (record.Hold.From "") names none, and its empty heldFrom
 		// is left out of the body (api.Issue.HeldFrom).
-		_, treeLeft := leftTrees[issue.Tree]
 		if issue.Hold != nil {
 			view.HeldFrom = string(issue.Hold.From)
-			if !treeLeft {
+			if !leftTrees[issue.Tree] {
 				view.HoldReason = string(issue.Hold.Reason)
 			}
-		}
-		if at, left := leftTrees[issue.Key]; left {
-			view.SetLeftAt(at)
 		}
 		// What the issue's close waits for, from its stored wait (closeWaitView): an issue in
 		// verifying, and one before its merge that holds a reported defect.

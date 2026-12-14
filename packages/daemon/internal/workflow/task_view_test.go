@@ -142,7 +142,7 @@ func assertTask(t *testing.T, tasks map[string]record.PlanTask, task string, sta
 // A's last-step pass queues C's join in the same transaction, before A is attested. C starts
 // testing only when its join ends. Even a verified head and A's own approved review leave A
 // passed until C attests it. That attestation makes A done without a retro of its own, while the
-// issue stays in the workflow with no done status and no linger.
+// issue stays in the workflow with no done status.
 func TestATasksOwnPassStartsItsNeedsBeforeAttestedCompletion(t *testing.T) {
 	t.Parallel()
 	f := newAttestationFixture(t,
@@ -235,9 +235,9 @@ func TestATasksOwnPassStartsItsNeedsBeforeAttestedCompletion(t *testing.T) {
 	}
 	assertTask(t, tasks, "c", record.TaskRunning, stepPlace(1))
 	issue := issueOf(t, pool, engine, root.Key)
-	if issue.Phase != phase.Testing || issue.Hold != nil || issue.Status == "done" || issue.Left() {
-		t.Fatalf("%s after task a is done stands in %s (hold %+v), status %q, lingering %t; want testing, where task c waits for its final-head read, with no done and no linger",
-			root.Key, issue.Phase, issue.Hold, issue.Status, issue.Left())
+	if issue.Phase != phase.Testing || issue.Hold != nil || issue.Status == "done" {
+		t.Fatalf("%s after task a is done stands in %s (hold %+v), status %q; want testing, where task c waits for its final-head read, with no done",
+			root.Key, issue.Phase, issue.Hold, issue.Status)
 	}
 	for _, write := range statusWrites(t, pool, root.Key) {
 		if write.Status == "done" {

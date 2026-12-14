@@ -2359,10 +2359,7 @@ test("a claim and an issue carry the fields the record decides they serve", () =
     pendingCause?: string;
   };
   const state = fixture("state.json") as {
-    issues: Record<
-      string,
-      { ancestry?: string[]; workers: Record<string, { claim: claimView }> }
-    >;
+    issues: Record<string, { ancestry?: string[]; workers: Record<string, { claim: claimView }> }>;
   };
   const working = state.issues["LEGION-208"]?.workers.implementer?.claim;
   const failed = state.issues["LEGION-210"]?.workers.implementer?.claim;
@@ -4295,6 +4292,11 @@ test("a reader at contract 152 parses the repositories block served below 202", 
         ...kept
       } = issue;
       const narrowed: Record<string, unknown> = { ...kept };
+      // A caller below the linger-and-promotion-deleted entry is served `lingerUntil` as the Unix
+      // epoch on each root at phase done (the daemon's `withLingerUntil`).
+      if (kept.tree === key && kept.phase === "done") {
+        narrowed.lingerUntil = "1970-01-01T00:00:00Z";
+      }
       const line = kept.waitingLine;
       if (isJsonObject(line)) {
         const { priority: _placed, ...placed } = line;

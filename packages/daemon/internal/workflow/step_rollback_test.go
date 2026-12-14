@@ -121,7 +121,7 @@ func TestAStepTheEarlierReleaseStartedEndsInARecordOfItsOwn(t *testing.T) {
 	}
 }
 
-// A member's merge runs on through the linger of its tree and the re-admission of its root, and
+// A member's merge runs on through its root's park and the re-admission of its root, and
 // only the promotion that starts its merger again ends it (admit's startMidPhaseMembers). So an
 // earlier release that re-admits the root after a rollback, and has not promoted the tree by the
 // roll forward, ended no run of the member: the roll forward writes nothing of its merge, and the
@@ -145,9 +145,9 @@ func TestAMembersMergeRunsOnThroughARootReadmittedAcrossARollback(t *testing.T) 
 	}
 	merge := writes[1].ID
 	rollBackStepRecords(t, pool)
-	// The earlier release re-admits the root (admit's readmit): a new generation, its linger
-	// cleared, and no promotion yet.
-	execSQL(t, pool, `update issues set generation = generation + 1, linger_until = null, phase = 'admitted', status = 'todo' where key = $1`, root.Key)
+	// The earlier release re-admits the root (admit's readmit): a new generation, and no
+	// promotion yet.
+	execSQL(t, pool, `update issues set generation = generation + 1, phase = 'admitted', status = 'todo' where key = $1`, root.Key)
 	rollForwardStepRecords(t, pool)
 	if after := stepWrites(t, pool, "LEGION-209")[len(writes):]; len(after) != 0 {
 		t.Fatalf("the roll forward wrote %+v for LEGION-209, whose merge still runs", after)

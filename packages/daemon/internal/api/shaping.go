@@ -18,6 +18,7 @@ import (
 	"net/netip"
 	"slices"
 	"strconv"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -2339,17 +2340,19 @@ func stripRecordFields(view ClaimView) ClaimView {
 }
 
 // withoutRecordFields is the issue with no claim view carrying any of the keys
-// stripRecordFields takes off and no `heldFrom` or `ancestry`, which is every key still served
-// that recordFieldsContract added to an issue; the `contract` mark, the one key it added to the body
-// itself, is withoutContractMark's. The issue's own two are cleared on the value this
-// function was handed. Its architect and its worker map are copied only where a claim view of
-// that issue carries one of the strip's keys (withEachClaimView), as withoutBackwardMoves copies
-// only the worker maps that carry the counts, because this runs on every state read of every pod
-// below the contract. `ancestry` is asked its length: it is `omitempty`, so an empty list is no
-// key on the wire.
+// stripRecordFields takes off and no `heldFrom`, `lingerUntil` or `ancestry`, which is every key
+// that recordFieldsContract added to an issue; `lingerUntil` reaches a caller below
+// lingerAndPromotionDeletedContract only as its stand-in (withLingerUntil), which runs before this
+// band. The `contract` mark, the one key it added to the body itself, is withoutContractMark's. The
+// issue's own three are cleared on the value this function was handed. Its architect and its
+// worker map are copied only where a claim view of that issue carries one of the strip's keys
+// (withEachClaimView), as withoutBackwardMoves copies only the worker maps that carry the counts,
+// because this runs on every state read of every pod below the contract. `ancestry` is asked its
+// length: it is `omitempty`, so an empty list is no key on the wire.
 func withoutRecordFields(issue Issue) (Issue, bool) {
-	moved := issue.HeldFrom != "" || len(issue.Ancestry) > 0
+	moved := issue.HeldFrom != "" || issue.lingerUntilShown || len(issue.Ancestry) > 0
 	issue.HeldFrom = ""
+	issue.lingerUntilShown = false
 	issue.Ancestry = nil
 	issue, viewsMoved := withEachClaimView(issue, stripRecordFields)
 	return issue, moved || viewsMoved
@@ -2666,15 +2669,20 @@ func withMaxFixAttempts(state State) State {
 	return state
 }
 
+// lingerUntilStandIn is the `lingerUntil` a caller below lingerAndPromotionDeletedContract is
+// served on a root whose tree has left the workflow: the Unix epoch, an instant every reader's
+// schema parses and that is past, since no linger runs and the record keeps no moment one ended.
+// No plugin reads its value: a reader below the entry took the key's presence as a tree whose held
+// issues carry no `holdReason`, which this daemon still serves for such a tree. One value stands
+// for every root, so it is a constant, as fixAttemptsStandIn is.
+var lingerUntilStandIn = time.Unix(0, 0).UTC()
+
 // withLingerUntil is the issue carrying `lingerUntil`, the key lingerAndPromotionDeletedContract
-// took off this route, for a reader below that contract: on a root whose tree has left the
-// workflow, the time the daemon last saw that root move (Issue.SetLeftAt). Such a reader took the
-// key as the end of the root's linger and its presence as the tree's having left, which suppresses
-// `holdReason` on the tree's held issues, as this daemon still does; a tree closes at its root's
-// done now, so that moment is the end the key names. The issue is a copy, so the state the source
-// answered is left as it was.
+// took off this route, for a reader below that contract: on a root that stands at phase done,
+// whose tree has left the workflow. The issue is a copy, so the state the source answered is left
+// as it was.
 func withLingerUntil(issue Issue) Issue {
-	issue.lingerUntilShown = issue.leftAt != nil
+	issue.lingerUntilShown = issue.Tree != "" && issue.Tree == issue.Key && issue.Phase == phase.Done
 	return issue
 }
 

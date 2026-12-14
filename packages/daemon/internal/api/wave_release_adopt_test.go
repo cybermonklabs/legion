@@ -473,7 +473,7 @@ func TestReleaseRefusesAChildItCannotAdopt(t *testing.T) {
 				})
 				a.shows(adoptionChild, "todo", adoptionTree, 2, true)
 			}},
-		{name: "a root carrying a handed-over run", child: adoptionChild, code: "CHILD_NOT_ADOPTABLE", reason: "it carries a run handed over to it as a root of its own",
+		{name: "a root carrying a carried run", child: adoptionChild, code: "CHILD_NOT_ADOPTABLE", reason: "it carries a run into a tree of its own",
 			seed: func(a *adoptionHarness) {
 				// An orphan admitted as a root of its own carries a run only from a phase, whose
 				// start marked the run (record.Issue.TakenBack); re-admission keeps the mark with
@@ -486,8 +486,8 @@ func TestReleaseRefusesAChildItCannotAdopt(t *testing.T) {
 				})
 				a.shows(adoptionChild, "todo", adoptionTree, 2, true)
 			}},
-		{name: "a root handed over without a run", child: adoptionChild, code: "CHILD_NOT_ADOPTABLE",
-			reason: adoptionChild + " cannot join the tree of " + adoptionTree + ": it was handed over as a root of its own",
+		{name: "a root admitted as a root of its own without a run", child: adoptionChild, code: "CHILD_NOT_ADOPTABLE",
+			reason: adoptionChild + " cannot join the tree of " + adoptionTree + ": it was admitted as a root of its own",
 			seed: func(a *adoptionHarness) {
 				// A child admitted as a root of its own when Dispatch showed it todo, labelled and
 				// with no parent, carrying no run: it stands admitted with no mark and took no slot,

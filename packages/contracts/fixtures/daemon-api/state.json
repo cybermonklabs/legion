@@ -143,7 +143,6 @@
       "treeRuns": false,
       "repo": "acme/widgets",
       "defaultBranch": "main",
-      "lingerUntil": "2126-09-22T10:10:12Z",
       "priority": null,
       "resolvedPriority": 2,
       "priorityFrom": "OTHER-5",
@@ -1896,7 +1895,6 @@
         }
       }
     },
-    "linger_hours": 1.5,
     "production_check_hours": 240,
     "pod_update_grace_minutes": 30,
     "stalled_tree_notice_hours": 6,

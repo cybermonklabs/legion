@@ -1166,10 +1166,8 @@ type Issue struct {
 	// off. The list stays, so the band of startWaitTokenContract, which rewrites it in the shape of the
 	// contracts between, finds the same list and writes its own line whichever of the two runs first.
 	startWaitsHidden bool
-	// leftAt is when the daemon last saw this root move, set only on a root whose tree has left
-	// the workflow (SetLeftAt). It is served as `lingerUntil` to a caller below
-	// lingerAndPromotionDeletedContract alone (withLingerUntil), where lingerUntilShown is set.
-	leftAt           *time.Time
+	// lingerUntilShown is whether the copy served a caller below lingerAndPromotionDeletedContract
+	// carries `lingerUntil` (withLingerUntil).
 	lingerUntilShown bool
 	// Tasks is the current plan's tasks in task ID order. An issue without plan rows omits it.
 	Tasks []TaskView `json:"tasks,omitempty"`
@@ -1444,16 +1442,10 @@ func (i Issue) MarshalJSON() ([]byte, error) {
 		out.StartWaitsForPod = nil
 	}
 	if i.lingerUntilShown {
-		out.LingerUntil = i.leftAt
+		standIn := lingerUntilStandIn
+		out.LingerUntil = &standIn
 	}
 	return json.Marshal(out)
-}
-
-// SetLeftAt records at, when the daemon last saw this root move, on a root whose tree has left
-// the workflow, for the stand-in a caller below lingerAndPromotionDeletedContract is served.
-func (i *Issue) SetLeftAt(at time.Time) {
-	at = at.UTC()
-	i.leftAt = &at
 }
 
 // ClaimView is one role claim as the record holds it: the session its agent registered as, where

@@ -487,7 +487,7 @@ func TestTheDailyTurnNamesEachTermThatStands(t *testing.T) {
 		rig.fact(intake.ControllerTick{})
 		rig.fact(intake.ControllerTick{})
 		told := noticesOfKind(t, rig.pool, waitChild, "close-wait-standing")
-		for _, says := range []string{"waits since " + waitMergedAt.Add(time.Minute).Format("2006-01-02"), "does not run while its root lingers"} {
+		for _, says := range []string{"waits since " + waitMergedAt.Add(time.Minute).Format("2006-01-02"), "does not run while its root is out of the workflow"} {
 			if len(told) != 1 || !strings.Contains(told[0].Reason, says) {
 				t.Fatalf("close-wait-standing notices after two ticks in one day = %+v, want one saying %q", told, says)
 			}
