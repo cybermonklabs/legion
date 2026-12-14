@@ -45,6 +45,7 @@ import {
   isEventHeadUnavailable,
   isGitHubTokenUnavailable,
   isUnauthorized,
+  landingOpenedComments,
   REFERENCE_TARGETS_MAX,
   REFERENCE_TARGETS_MAX_QUERY_CHARS,
 } from "./client";
@@ -58,6 +59,7 @@ import type {
   ArtifactText,
   AskWithTrees,
   AuthenticatedUser,
+  CommentWithTrees,
   DecisionEntry,
   DeliveryLiveView,
   DeliveryMeasuresResponse,
@@ -330,13 +332,44 @@ export const ownerCommentsQuery = (owner: ListOwner | undefined) =>
       owner === undefined || "issue" in owner
         ? ["comments", owner?.issue]
         : ["artifact", owner.artifact, "comments"],
-    queryFn: () => {
+    queryFn: async ({ client, queryKey }) => {
       if (owner === undefined) throw new Error("A comments read needs its issue or document.");
+      const later = takeLaterComments(client, queryKey);
+      if (later !== undefined) {
+        try {
+          return (await later()) as CommentWithTrees[];
+        } catch {
+          // The landing's body broke off before the list: the route answers it.
+        }
+      }
       return "issue" in owner
         ? api.listComments(owner.issue)
         : api.listArtifactComments(owner.artifact);
     },
   });
+
+/** The comment lists an Inbox landing wrote after the rest of its answer
+ *  (`landingOpenedComments`), each held for the entry of its key until that entry's first read
+ *  takes it, so a list costs the page no parse before its column asks for it. */
+const laterComments = new WeakMap<CacheEntry, () => Promise<unknown>>();
+
+/** Holds `read` for the first read of `owner`'s comments. The entry is made now, so an event that
+ *  invalidates the key before that read marks it, and the read then reads the route rather than a
+ *  list older than the event. */
+function deferComments(client: QueryClient, owner: ListOwner, read: () => Promise<unknown>) {
+  laterComments.set(client.getQueryCache().build(client, ownerCommentsQuery(owner)), read);
+}
+
+function takeLaterComments(
+  client: QueryClient,
+  queryKey: QueryKey
+): (() => Promise<unknown>) | undefined {
+  const entry = client.getQueryCache().find({ exact: true, queryKey });
+  if (entry === undefined) return undefined;
+  const read = laterComments.get(entry);
+  laterComments.delete(entry);
+  return entry.state.isInvalidated ? undefined : read;
+}
 
 /** Every ask of the owner in every state: the issue's, each with its newest reply and without
  *  its thread (`GET /api/v1/issues/{key}/asks?state=all`), or a project document's own
@@ -1631,7 +1664,7 @@ export async function readLanding(
   const { board, document, inbox, issue } = answer.page;
   if (issue !== null && read.key !== undefined) seedIssuePage(client, read.key, issue);
   if (board !== null && read.project !== undefined) seedBoardPage(client, read.project, board);
-  if (inbox !== null) seedInboxPage(client, inbox);
+  if (inbox !== null) seedInboxPage(client, inbox, landingOpenedComments(answer));
   // Broker changes have no Dispatch event: this is the existing shared query, whose poll stays
   // responsible for freshness. Only an Inbox response may supply its initial value.
   if (read.page === "inbox" && answer.page.credential_requests != null) {
@@ -1831,8 +1864,13 @@ function seedBoardPage(client: QueryClient, project: string, page: LandingBoardP
 }
 
 /** The Inbox page: the threads it lists, the first page of dismissed threads under
- *  `show=dismissed`, and what its reading column reads of the row it opens. */
-function seedInboxPage(client: QueryClient, page: LandingInboxPage): void {
+ *  `show=dismissed`, and what its reading column reads of the row it opens; `laterComments` reads
+ *  the opened thread's comment list where the landing wrote it after the rest. */
+function seedInboxPage(
+  client: QueryClient,
+  page: LandingInboxPage,
+  laterComments: (() => Promise<unknown>) | undefined
+): void {
   seedPaneLanding(client, page);
   if (page.inbox !== null) client.setQueryData(inboxQuery().queryKey, page.inbox);
   if (page.threads !== null) client.setQueryData(inboxThreadsQuery().queryKey, page.threads);
@@ -1845,7 +1883,7 @@ function seedInboxPage(client: QueryClient, page: LandingInboxPage): void {
     });
   }
   const opened = page.opened_reads ?? null;
-  if (opened !== null) seedInboxOpenedReads(client, opened);
+  if (opened !== null) seedInboxOpenedReads(client, opened, laterComments);
   seedCited(client, page.cited ?? null);
 }
 
@@ -1859,7 +1897,11 @@ function seedInboxPage(client: QueryClient, page: LandingInboxPage): void {
  * column's (`features/inbox/ReadingPane.tsx`, `PaneDocument.tsx`, `ThreadPane.tsx` and
  * `ThreadBody.tsx`); a read the row does not make is null in the part, and is not seeded.
  */
-function seedInboxOpenedReads(client: QueryClient, reads: LandingInboxOpenedReads): void {
+function seedInboxOpenedReads(
+  client: QueryClient,
+  reads: LandingInboxOpenedReads,
+  laterComments: (() => Promise<unknown>) | undefined
+): void {
   const { artifact_id: artifactId, issue_key: issueKey, session_id: sessionId } = reads;
   // The issue the row is on (`issueQuery`), which the document the column opens, a comment
   // thread and a message thread each read.
@@ -1889,10 +1931,13 @@ function seedInboxOpenedReads(client: QueryClient, reads: LandingInboxOpenedRead
     client.setQueryData(ownerAsksQuery({ artifact: artifactId }).queryKey, reads.document_asks);
   }
   // A comment thread's owner's whole list (`ownerCommentsQuery`): the issue's where the thread is
-  // on one, else its project document's.
+  // on one, else its project document's. A list the landing wrote after the rest is not in
+  // `reads`, and its first read takes it from the landing's body (`deferComments`).
   const owner =
     issueKey !== null ? { issue: issueKey } : artifactId !== null ? { artifact: artifactId } : null;
-  if (owner !== null && reads.comments !== null) {
+  if (owner !== null && laterComments !== undefined) {
+    deferComments(client, owner, laterComments);
+  } else if (owner !== null && reads.comments !== null) {
     client.setQueryData(ownerCommentsQuery(owner).queryKey, reads.comments);
   }
   // A message thread's issue's threads (`issueMessagesQuery`).

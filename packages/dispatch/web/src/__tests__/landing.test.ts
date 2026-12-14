@@ -593,6 +593,53 @@ test("an inbox landing seeds what the reading column reads of the row it opens",
   }
 });
 
+// An Inbox landing writes the opened thread's comment list after the rest of its answer, a line
+// break and a flush (`writeLanding` in `landing_write.go`), so the page draws before the list
+// arrives. The column's first read of that list takes it from the landing's body and sends none
+// of its own; a key an event invalidated before that read reads its route, since the list in the
+// body is older than the event.
+test("an inbox landing's later comment list answers the column's first read of it", async () => {
+  const reads = readsBehindTheLanding();
+  const { page, ...viewerAndShell } = landing();
+  const { inbox: _inbox, ...otherPages } = page;
+  const { comments: _comments, ...opened_reads } = openedReads({ issue, issue_key: "CORE-1" });
+  const written = JSON.stringify({
+    ...viewerAndShell,
+    page: {
+      ...otherPages,
+      inbox: { dismissed: null, inbox: [], opened: "reply:comment-root", threads, opened_reads },
+    },
+  });
+  const body = `${written.slice(0, -4)}\n,"comments":${JSON.stringify([comment])}}}}}\n`;
+  const fetched = spyOn(globalThis, "fetch").mockImplementation(async () => new Response(body));
+  const owner = { issue: "CORE-1" };
+  const landed = async (): Promise<QueryClient> => {
+    const client = dashboardClient();
+    await client.fetchQuery({
+      ...whoAmIQuery(),
+      queryFn: ({ client: on }) => readLanding(on, "/"),
+    });
+    return client;
+  };
+  const clients: QueryClient[] = [];
+  try {
+    const first = await landed();
+    clients.push(first);
+    expect(await first.fetchQuery(ownerCommentsQuery(owner))).toEqual([comment]);
+    expect(reads.whatWentOut()).toEqual([]);
+
+    const evented = await landed();
+    clients.push(evented);
+    await evented.invalidateQueries({ queryKey: ownerCommentsQuery(owner).queryKey });
+    expect(await evented.fetchQuery(ownerCommentsQuery(owner))).toEqual([]);
+    expect(reads.listComments.mock.calls.map(([key]) => key)).toEqual(["CORE-1"]);
+  } finally {
+    fetched.mockRestore();
+    reads.restore();
+    for (const client of clients) client.clear();
+  }
+});
+
 test("a part the landing leaves out is read from its own route", async () => {
   // Failed database and service parts remain null and read from their own routes.
   const answer = issueLanding();

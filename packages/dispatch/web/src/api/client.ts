@@ -81,6 +81,7 @@ import type {
   IssueAskThreadRow,
   IssueReferencesAnswer,
   IssueSummaryPage,
+  LandingResponse,
   MessageRead,
   NewIssueSettings,
   ParentStatusConflictIssue,
@@ -1187,6 +1188,109 @@ function watchBody(response: Response, arrived: () => void, quiet?: () => void):
     status: response.status,
     statusText: response.statusText,
   });
+}
+
+/** The members a landing writes its later part under, outermost first, and that part's own
+ *  member: the comment list of the thread an Inbox landing opens, which can be megabytes, so the
+ *  server writes it after the rest of the answer, a line break and a flush (`writeLanding` in
+ *  `packages/envoy/internal/dispatch/api/landing_write.go`, which names the same path). */
+const LANDING_LATER_PATH = ["page", "inbox", "opened_reads"] as const;
+const LANDING_LATER_MEMBER = "comments";
+
+/** How long a later part's parse waits for the page to go idle before it parses anyway. */
+const LANDING_LATER_IDLE_MS = 500;
+
+const landingLaters = new WeakMap<LandingResponse, () => Promise<unknown>>();
+
+/** The read of the comment list a landing wrote after the rest of its answer (`readLandingBody`),
+ *  or undefined where the landing wrote none so; a list it wrote with the rest stands in
+ *  `page.inbox.opened_reads.comments` as every part stands in its member. The read waits for the
+ *  whole body and then for the page to go idle before it parses the list, so its megabytes cost
+ *  nothing before the page has drawn. It rejects where the body broke off or the list is not in
+ *  the form `writeLanding` writes, and the list's reader then reads its route. */
+export function landingOpenedComments(
+  answer: LandingResponse
+): (() => Promise<unknown>) | undefined {
+  return landingLaters.get(answer);
+}
+
+/** Resolves once the browser finds the page idle, or after its next frame where it offers no idle
+ *  callback, so work started here waits behind the render already under way. */
+function onceIdle(): Promise<void> {
+  const { promise, resolve } = Promise.withResolvers<void>();
+  if (typeof requestIdleCallback === "function") {
+    requestIdleCallback(() => resolve(), { timeout: LANDING_LATER_IDLE_MS });
+  } else if (typeof requestAnimationFrame === "function") {
+    requestAnimationFrame(() => setTimeout(resolve, 0));
+  } else {
+    setTimeout(resolve, 0);
+  }
+  return promise;
+}
+
+const LINE_BREAK = 0x0a;
+
+/** Reads a landing's body as it comes. Dispatch writes it compact, so a line break stands in it
+ *  only at its end, where every answer `WriteJSON` writes ends, or before a later part
+ *  (`writeLanding`): what precedes that line break, closed with a brace for each object along
+ *  `LANDING_LATER_PATH` and one for the body, is the answer without the part, and the page draws
+ *  from it while the part is still on its way (`landingOpenedComments`). A body with a line break
+ *  in any other form is read whole. */
+async function readLandingBody(response: Response): Promise<LandingResponse> {
+  const body = response.body;
+  if (body === null) return (await response.json()) as LandingResponse;
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let head = "";
+  const rest: Uint8Array<ArrayBuffer>[] = [];
+  while (rest.length === 0) {
+    const piece = await reader.read();
+    if (piece.done) return JSON.parse(head + decoder.decode()) as LandingResponse;
+    const at = piece.value.indexOf(LINE_BREAK);
+    if (at === -1) {
+      head += decoder.decode(piece.value, { stream: true });
+    } else {
+      head += decoder.decode(piece.value.subarray(0, at));
+      rest.push(piece.value.subarray(at + 1));
+    }
+  }
+  // An ordinary body ends at its line break.
+  while (rest.every((piece) => piece.length === 0)) {
+    const piece = await reader.read();
+    if (piece.done) return JSON.parse(head) as LandingResponse;
+    rest.push(piece.value);
+  }
+  const whole = (async () => {
+    for (;;) {
+      const piece = await reader.read();
+      if (piece.done) return new Blob(rest).text();
+      rest.push(piece.value);
+    }
+  })();
+  // Each read of the part meets the body's failure itself.
+  whole.catch(() => undefined);
+  const closers = "}".repeat(LANDING_LATER_PATH.length + 1);
+  let answer: LandingResponse;
+  try {
+    answer = JSON.parse(head + closers) as LandingResponse;
+  } catch {
+    return JSON.parse(`${head}\n${await whole}`) as LandingResponse;
+  }
+  landingLaters.set(answer, async () => {
+    const text = (await whole).trim();
+    await onceIdle();
+    const member = `${JSON.stringify(LANDING_LATER_MEMBER)}:`;
+    const start = text.startsWith(`,${member}`)
+      ? member.length + 1
+      : text.startsWith(member)
+        ? member.length
+        : -1;
+    if (start === -1 || !text.endsWith(closers)) {
+      throw new Error("The landing's later part is not the comment list writeLanding writes.");
+    }
+    return JSON.parse(text.slice(start, text.length - closers.length));
+  });
+  return answer;
 }
 
 export class DispatchApiClient {
@@ -2776,9 +2880,26 @@ export class DispatchApiClient {
    *  Sent once, without the no-route retry every other request has (`answered`): that 404 is
    *  answered by the caller's fallback, the reads the page made before this route, so sending it
    *  again through the retry's waits only kept a cold page on its skeleton for them, during the
-   *  very rolling deploy that puts such a Dispatch in front of the browser. */
-  getLanding(read: Query<"/api/v1/landing", "get">, init: { signal?: AbortSignal } = {}) {
-    return this.read("/api/v1/landing", {}, read, { ...init, ...readsAsks }, undefined, false);
+   *  very rolling deploy that puts such a Dispatch in front of the browser.
+   *
+   *  It answers once the body holds the whole answer but a part written after it, whose read
+   *  `landingOpenedComments` gives (`readLandingBody`). The body is read on the caller's clock
+   *  (`response`), so a stall in that later part costs nothing the page waits on. */
+  async getLanding(
+    read: Query<"/api/v1/landing", "get">,
+    init: { signal?: AbortSignal } = {}
+  ): Promise<LandingResponse> {
+    const response = await this.exchange(
+      routeUrl("/api/v1/landing", {}, read),
+      { ...init, ...readsAsks },
+      undefined,
+      async (answer) => answer,
+      undefined,
+      undefined,
+      "caller",
+      false
+    );
+    return readLandingBody(response);
   }
 
   /** Ends this browser's session. `/auth/logout` sits outside Dispatch's keyed layer and is the

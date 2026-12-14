@@ -509,7 +509,7 @@ func (s *server) getLanding(w http.ResponseWriter, r *http.Request) {
 	// Every part a page waited on has answered by now; join waits for any part none waited on, so
 	// no part's goroutine is still reading once the answer is written.
 	parts.join()
-	WriteJSON(w, http.StatusOK, answer)
+	writeLanding(w, answer)
 }
 
 // landingShellParts is what every page draws from the database, each part on its way

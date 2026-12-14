@@ -19,6 +19,7 @@ import {
   isRetryableQueryError,
   isSearchTimeout,
   isUnauthorized,
+  landingOpenedComments,
   NetworkError,
   REQUEST_DEADLINE_MS,
   RequestTimeoutError,
@@ -1214,6 +1215,37 @@ test("API client reads the text routes and the landing under Dispatch-Asks and n
     ["/api/v1/landing?page=issue&key=CORE-1", readsAsks],
     ["/api/v1/artifacts/artifact-1", [["Dispatch-Trees", "1"]]],
   ]);
+});
+
+test("API client answers a landing before the comment list written after it, and reads that list when asked", async () => {
+  const encoder = new TextEncoder();
+  const { promise: opened, resolve: open } =
+    Promise.withResolvers<ReadableStreamDefaultController<Uint8Array>>();
+  const body = new ReadableStream<Uint8Array>({ start: open });
+  const api = createApiClient(stubFetch(() => new Response(body)).fetch);
+  const send = await opened;
+  // As `writeLanding` writes it: the answer without the list, a line break, then the list's member
+  // and a closing brace for opened_reads, inbox, page and the body.
+  const head =
+    '{"viewer":{"event_head":"1","kind":"user","login":"alice"},"shell":{},' +
+    '"page":{"issue":null,"inbox":{"opened":"reply:t","opened_reads":{"issue_key":"CORE-1"';
+  send.enqueue(encoder.encode(`${head}\n,"comments":`));
+
+  const answer = await api.getLanding({ page: "inbox" });
+  expect(answer.page.inbox?.opened_reads).toEqual({ issue_key: "CORE-1" } as never);
+  const list = landingOpenedComments(answer)?.();
+  send.enqueue(encoder.encode('[{"id":"c1"}'));
+  send.enqueue(encoder.encode(',{"id":"c2"}]}}}}\n'));
+  send.close();
+  expect(await list).toEqual([{ id: "c1" }, { id: "c2" }]);
+
+  // A body that ends at its one line break, as every other landing does, is read whole.
+  const whole = createApiClient(
+    stubFetch(() => new Response('{"viewer":{},"shell":{},"page":{"inbox":null}}\n')).fetch
+  );
+  const plain = await whole.getLanding({ page: "shell" });
+  expect(plain.page).toEqual({ inbox: null } as never);
+  expect(landingOpenedComments(plain)).toBeUndefined();
 });
 
 test("API client encodes list filters and artifact version query parameters", async () => {
