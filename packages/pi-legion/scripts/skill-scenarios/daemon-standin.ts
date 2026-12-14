@@ -20,15 +20,15 @@
  * The grant rule mirrors the real daemon's: a grant lives for 60 seconds and redeems any number of
  * times while it lives; an unknown or expired grant id answers 403
  * `{"error":"Invalid or expired grant"}`. Nothing is single-use. A completion of a phase that ends
- * with a handoff record (daemon-pane.go's handoff word for the role's phase) must name one,
- * `handoffId` and a positive `handoffVersion`, and is refused 400 `HANDOFF_RECORD_REQUIRED`
- * otherwise; a completion of a phase that ends with none and names one is refused 409
- * `HANDOFF_RECORD_MISMATCH`; both as the real daemon refuses them (`L/api/handoff.go`). Any other
- * completion, and every sign-off, move back, task stop, release and gate registration, answers `{}`:
- * the stand-in moves no phase, so an issue's record keeps the phase it started in. The stand-in
- * reads no handoff record from Dispatch: the `legion` tool found the newest record of the phase its
- * own session wrote on Dispatch before posting, and the rig's scorer reads that record back from
- * Dispatch and holds it to the run's session (score.ts testerProof).
+ * with a handoff record (daemon-pane.go's handoff word for the role's phase) must carry its
+ * handoff report, `report`, and is refused 400 `HANDOFF_REPORT_REQUIRED` otherwise; a completion
+ * of a phase that ends with none and carries one is refused 400 `HANDOFF_REPORT_UNEXPECTED`; both
+ * as the real daemon refuses them (`L/api/handoff.go`). Any other completion, and every sign-off,
+ * move back, task stop, release and gate registration, answers `{}`: the stand-in moves no phase,
+ * so an issue's record keeps the phase it started in. The stand-in writes no handoff record to
+ * Dispatch: it logs the report the completion carried, which the real daemon writes as the record
+ * under the claim's session, and the rig's scorer reads that report from the log (score.ts
+ * testerProof).
  *
  * `register_plan` is answered by the label's own route: the stand-in reads the plan's document from
  * the run's Dispatch (`--dispatch`), its latest version and the blocks of the version given, as the
@@ -57,8 +57,8 @@
  * daemon's mux reads it, each escape unescaped.
  *
  * Every request appends one JSON line to the log file: `{at, path, status, grantId?, sessionId?,
- * mintedGrantId?, handoffId?, handoffVersion?, body?}` (C3's `StandinLogLine`), the run's record of
- * what reached the daemon. A completion's line carries the record it named; the line of an owner's
+ * mintedGrantId?, report?, body?}` (C3's `StandinLogLine`), the run's record of what reached the
+ * daemon. A completion's line carries the report it carried; the line of an owner's
  * route carries its whole parsed body (`ownerBody`), and an activity report's line the
  * report's activity, `{at, backgroundWork, phase}`, with no claim token, session id or secret.
  *
@@ -504,12 +504,6 @@ function stringField(body: unknown, key: string): string | undefined {
   return typeof value === "string" ? value : undefined;
 }
 
-function numberField(body: unknown, key: string): number | undefined {
-  if (typeof body !== "object" || body === null) return undefined;
-  const value = (body as Record<string, unknown>)[key];
-  return typeof value === "number" ? value : undefined;
-}
-
 /** A body parsed with its route's schema, or the 400 that names the schema it is not. */
 function parseBody<T>(
   schema: string,
@@ -916,23 +910,22 @@ async function handleTreePost(route: string, body: unknown): Promise<Answer> {
           ),
         };
       }
-      const { handoffId, handoffVersion } = parsed.data;
-      if (HANDOFF_WORD !== "" && (handoffId === undefined || handoffVersion === undefined)) {
-        const write = `\`dispatch handoff-write --issue ${issue} --phase ${HANDOFF_WORD} --body-file <file>\``;
+      const { report } = parsed.data;
+      if (HANDOFF_WORD !== "" && report === undefined) {
         return {
           response: failure(
             400,
-            "HANDOFF_RECORD_REQUIRED",
-            `phase ${PHASE} of ${issue} ends with its ${HANDOFF_WORD} handoff recorded on the Dispatch issue, and this completion names no record (handoffId and a positive handoffVersion): write it with ${write}, then complete again; this completion changed nothing`
+            "HANDOFF_REPORT_REQUIRED",
+            `phase ${PHASE} of ${issue} ends with its ${HANDOFF_WORD} handoff recorded on the Dispatch issue, and this completion carries no report: complete again with \`report\`, the text of your ${HANDOFF_WORD} handoff as one JSON object; this completion changed nothing`
           ),
         };
       }
-      if (HANDOFF_WORD === "" && (handoffId !== undefined || handoffVersion !== undefined)) {
+      if (HANDOFF_WORD === "" && report !== undefined) {
         return {
           response: failure(
-            409,
-            "HANDOFF_RECORD_MISMATCH",
-            `phase ${PHASE} of ${issue} ends with no handoff record, and this completion names one: complete without handoffId and handoffVersion; this completion changed nothing`
+            400,
+            "HANDOFF_REPORT_UNEXPECTED",
+            `phase ${PHASE} of ${issue} ends with no handoff record, and this completion carries a report: complete without \`report\`; this completion changed nothing`
           ),
         };
       }
@@ -1052,8 +1045,7 @@ const server = Bun.serve({
     );
     const grantId = stringField(body, "grantId");
     const sessionId = stringField(body, "sessionId");
-    const handoffId = stringField(body, "handoffId");
-    const handoffVersion = numberField(body, "handoffVersion");
+    const report = stringField(body, "report");
     const line: StandinLogLine = {
       at: new Date().toISOString(),
       path: route,
@@ -1061,8 +1053,7 @@ const server = Bun.serve({
       ...(grantId === undefined ? {} : { grantId }),
       ...(sessionId === undefined ? {} : { sessionId }),
       ...(mintedGrantId === undefined ? {} : { mintedGrantId }),
-      ...(handoffId === undefined ? {} : { handoffId }),
-      ...(handoffVersion === undefined ? {} : { handoffVersion }),
+      ...(report === undefined || route !== "/legion/v1/handoff/complete" ? {} : { report }),
       ...(logged === undefined ? {} : { body: logged }),
     };
     await appendFile(logFile, `${JSON.stringify(line)}\n`);
