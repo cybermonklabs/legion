@@ -76,7 +76,7 @@ export GOMAXPROCS=2
 export GOFLAGS="${GOFLAGS:-} -p=1"
 if [ ! -d "$root/node_modules" ]; then
   stage=dependencies
-  (cd "$root" && retry_fetch "the repository's dependencies" 180 -- bun install --frozen-lockfile --ignore-scripts)
+  (cd "$root" && retry_fetch "the repository's dependencies" 180 -- bun install --frozen-lockfile --ignore-scripts >&2)
 fi
 absolute_binary() {
   [ -f "$1" ] && [ -x "$1" ] || fail 'a binary override is not an executable file'

@@ -115,12 +115,12 @@ old_cli=$work/release/package/bin/dispatch
 bun -e 'const p=await Bun.file(process.argv[1]).json(); if(p.name!=="@sjawhar/pi-envoy"||p.version!==process.argv[2])process.exit(1)' "$work/release/package/package.json" "$released_cli_version" || fail 'wrong released package name/version'
 stage=dependencies
 if [ ! -d "$root/node_modules" ]; then
-  (cd "$root" && timed dependencies retry_fetch "the repository's dependencies" 180 -- bun install --frozen-lockfile --ignore-scripts) || fail 'install repository dependencies'
+  (cd "$root" && timed dependencies retry_fetch "the repository's dependencies" 180 -- bun install --frozen-lockfile --ignore-scripts >&2) || fail 'install repository dependencies'
 fi
 if [ -z "$chromium" ]; then
   chromium=$(cd "$root/packages/dispatch" && bun -e 'const { chromium } = await import("@playwright/test"); console.log(chromium.executablePath())') || chromium=''
   if [ -z "$chromium" ] || [ ! -x "$chromium" ]; then
-    (cd "$root/packages/dispatch" && timed chromium-install retry_fetch "Playwright's Chromium" 300 -- bunx playwright install chromium) || fail 'install pinned Playwright Chromium'
+    (cd "$root/packages/dispatch" && timed chromium-install retry_fetch "Playwright's Chromium" 300 -- bunx playwright install chromium >&2) || fail 'install pinned Playwright Chromium'
     chromium=$(cd "$root/packages/dispatch" && bun -e 'const { chromium } = await import("@playwright/test"); console.log(chromium.executablePath())') || fail 'resolve Playwright Chromium'
   fi
 fi
@@ -206,7 +206,7 @@ stage=control-sources
 mkdir "$work/source" || fail 'create private control source tree'
 # Same private-copy convention as issue-create-receiver.sh. No mutation edits the checkout.
 (set -o pipefail; tar -C "$root" --exclude=.git --exclude=.jj --exclude=node_modules --exclude=.codegraph --exclude=e2e-evidence --exclude=dist -cf - . | tar -x -C "$work/source") || fail 'copy control build inputs'
-(cd "$work/source" && timed control-dependencies retry_fetch "the control tree's dependencies" 180 -- bun install --frozen-lockfile --ignore-scripts) || fail 'install private control dependencies'
+(cd "$work/source" && timed control-dependencies retry_fetch "the control tree's dependencies" 180 -- bun install --frozen-lockfile --ignore-scripts >&2) || fail 'install private control dependencies'
 (cd "$work/source" && timed control-gen-api bun packages/contracts/scripts/gen-api.ts) || fail 'generate private control API types'
 for control in signin-scopes old-constraint edit-drops read-beside p0 mint-authority read-only settings-drops; do
   stage="control-$control"
