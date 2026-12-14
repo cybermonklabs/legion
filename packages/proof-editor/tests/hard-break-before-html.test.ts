@@ -1719,7 +1719,8 @@ describe("Go's grid", () => {
             // text holds, which no reader reads back.
             const readings: (readonly [markdown: string, want: DocumentJSON])[] = [];
             if (!row.asHeld) readings.push([row.markdown, row.read]);
-            if (!row.asHeld && row.editor !== row.markdown) readings.push([written, row.editorRead]);
+            if (!row.asHeld && row.editor !== row.markdown)
+              readings.push([written, row.editorRead]);
             for (const [markdown, want] of readings) {
               const read = withoutBlockIds(engine.parseMarkdown(markdown).toJSON() as DocumentJSON);
               const wanted = documentFromJSON(engine.schema, want).toJSON() as DocumentJSON;
