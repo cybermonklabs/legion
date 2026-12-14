@@ -4,7 +4,8 @@ import { useLocation } from "react-router-dom";
 
 import { primarySpec, roleDocument } from "../../../api/issue-cache";
 import { artifactBlocksQuery } from "../../../api/queries";
-import { standsFailed } from "../../refs/reference-target";
+import { standsFailed } from "../../../api/read-failure";
+import { useReadRetry } from "../../../api/read-retry";
 import { useAddressTarget } from "../address-target";
 import { useOutlineEditing } from "../IssuePresetPanels";
 import { issueAddress } from "../issue-address";
@@ -57,39 +58,43 @@ export function ViewPlanSlot({
   // written in (`PlanFilterBody`) - is watched under the key `useIssueTree` fills, by an observer
   // that is never enabled: staleness is an observer's own, so an enabled one mounted past the
   // app's stale time would fetch again. So the view sends no request of its own and sees
-  // whatever the tree's observer fetches; `refetch` still fetches, which is what Retry asks. A
-  // document the issue does not name needs no read.
+  // whatever the tree's observer fetches; `refetch` still fetches, which is what Retry asks, as
+  // the reader's read that joins and promotes a fetch out (`useReadRetry`). A document the issue
+  // does not name needs no read.
   //
   // A read has answered where it holds data, whatever its status, and has failed where it stands
-  // failed (`refs/reference-target.ts`'s `standsFailed`, the one rule, which says why neither
+  // failed (`api/read-failure.ts`'s `standsFailed`, the one rule, which says why neither
   // is read from the status). Each failed read draws one line, which stays while the read runs
-  // again or waits for the network, its Retry busy while it runs (`retrying`), and says each
-  // failure again (`failure`). The view draws its tasks, its switch and its empty line once both
-  // reads hold data, so it never says the issue has no plan tasks before they are in; until then
-  // its tree holds nothing, and each read that failed is one line over the tree, in the order
-  // plan, statements, with a Retry that asks that read alone again (`PlanFilterBody`). The view
-  // stays mounted through all of it, as the outline does (`slots/body.tsx`), so no read takes
-  // from the reader the press of "Steps", the focused row and its mark, a step being edited, or
-  // the address's step having taken the focus, which it takes once.
+  // again or waits for the network, its Retry busy while a read the reader waits on runs
+  // (`retrying`), and says each failure again (`failure`). The view draws its tasks, its switch
+  // and its empty line once both reads hold data, so it never says the issue has no plan tasks
+  // before they are in; until then its tree holds nothing, and each read that failed is one line
+  // over the tree, in the order plan, statements, with a Retry that asks that read alone again
+  // (`PlanFilterBody`). The view stays mounted through all of it, as the outline does
+  // (`slots/body.tsx`), so no read takes from the reader the press of "Steps", the focused row and
+  // its mark, a step being edited, or the address's step having taken the focus, which it takes
+  // once.
   const planId = roleDocument(issue, "plan")?.id;
   const planBlocks = useQuery({ ...artifactBlocksQuery(planId ?? ""), enabled: false });
   const specId = spec?.id;
   const specBlocks = useQuery({ ...artifactBlocksQuery(specId ?? ""), enabled: false });
+  const planRetry = useReadRetry(planBlocks, artifactBlocksQuery(planId ?? "").queryKey);
+  const specRetry = useReadRetry(specBlocks, artifactBlocksQuery(specId ?? "").queryKey);
   const answered =
     (planId === undefined || planBlocks.data !== undefined) &&
     (specId === undefined || specBlocks.data !== undefined);
   const watched = [
-    { id: planId, query: planBlocks, read: "plan" },
-    { id: specId, query: specBlocks, read: "statements" },
+    { id: planId, query: planBlocks, read: "plan", retry: planRetry },
+    { id: specId, query: specBlocks, read: "statements", retry: specRetry },
   ] as const;
-  const failed = watched.flatMap(({ id, query, read }): PlanFailedRead[] =>
+  const failed = watched.flatMap(({ id, query, read, retry }): PlanFailedRead[] =>
     id !== undefined && standsFailed(query)
       ? [
           {
             failure: query.errorUpdateCount,
             read,
-            retry: query.refetch,
-            retrying: query.isFetching,
+            retry: () => void retry.retry(),
+            retrying: retry.retrying,
           },
         ]
       : []

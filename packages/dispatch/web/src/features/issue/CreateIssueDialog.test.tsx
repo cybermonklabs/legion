@@ -1,5 +1,5 @@
 import { beforeAll, expect, jest, mock, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: this file keeps fireEvent for the dialog form's own submit, which user-event has no form for
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
@@ -10,9 +10,11 @@ import { MemoryRouter, useLocation } from "react-router-dom";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { pressHeld } from "../../__tests__/held-press";
 import { listOf, panelOf, pickNamed, textBoxes } from "../../__tests__/list-picks";
+import { api } from "../../__tests__/shared-api";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, NetworkError } from "../../api/client";
+import { ApiError, NetworkError } from "../../api/client";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { CreateIssueInput, Issue, Project } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -83,7 +85,7 @@ function renderDialog(
     related: [],
     search: "keywords_only",
   });
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   const view = render(

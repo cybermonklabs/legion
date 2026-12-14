@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  `DISPATCH_WEB_BROWSER_HEADER` (`Dispatch-Web-Browser`), `DISPATCH_WEB_TAB_HEADER`
+  (`Dispatch-Web-Tab`) and `DISPATCH_WEB_READ_HEADER` (`Dispatch-Web-Read`) name a page's browser,
+  tab and read purpose on HTTP requests.
+  `DISPATCH_WEB_READ_KINDS` lists the four purposes: `initial`, `interactive`, `background` and `write`.
+  `WEB_SOCKET_BROWSER_PARAM` (`web_browser`) and `WEB_SOCKET_TAB_PARAM` (`web_tab`) name the browser
+  and tab on `/ws/live` and `/ws/doc`.
+  `LIVE_SOCKET_WEB_BUILD_PARAM` (`web_build`) now names the build on both sockets.
+  Each string constant is generated into Go.
+time: 2026-12-05T13:45:00Z
+custom:
+  Issue: pr7269

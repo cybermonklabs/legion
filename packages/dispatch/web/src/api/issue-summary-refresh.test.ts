@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, expect, jest, test } from "bun:test";
-import { QueryClient, QueryObserver } from "@tanstack/react-query";
+import { QueryObserver } from "@tanstack/react-query";
 
 import { ApiError } from "./client";
 import { eventRefreshTargets } from "./event-refresh";
+import { DispatchQueryClient } from "./query-client";
 import { MIN_REFETCH_INTERVAL_MS, refreshQueries, trackQueryFetches } from "./query-refresh";
 import type { DispatchEvent } from "./types";
 
@@ -43,7 +44,7 @@ function issueEvent(type: "issue.created" | "issue.updated", key: string): Dispa
 }
 
 test("a key whose summary answered 404 is not asked again on issue.updated, and is on issue.created", async () => {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   trackQueryFetches(queryClient);
   let fetches = 0;
   // The summary read of a key-shaped word a body writes bare that names no issue: it answers

@@ -1,11 +1,12 @@
 import { expect, jest, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 
 import { jump, realClock } from "../../__tests__/fake-clock";
 import { keptLongAgo, keyMinted } from "../../__tests__/kept-sends-harness";
 import { ApiError, api } from "../../api/client";
+import { DispatchQueryClient } from "../../api/query-client";
 import { enqueueBroadcast } from "../agents/broadcast-queue";
 import { heldSends } from "../conversation/held-sends";
 import { agentKey, agentSend, request } from "../conversation/held-sends-fixture";
@@ -16,7 +17,7 @@ import { plainWrite, writesOf } from "./write-store";
 /** The sign-in page's list of what a lapsed session keeps, over one app's write queue, which the
  *  test drives directly: the rows are the queue's, whichever surface made them. */
 function mountKept(): { client: QueryClient; unmount: () => void } {
-  const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { mutations: { retry: false } } });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>

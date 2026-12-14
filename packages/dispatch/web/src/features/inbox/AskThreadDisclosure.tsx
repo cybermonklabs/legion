@@ -1,6 +1,9 @@
 import { hashKey } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useId, useRef, useState } from "react";
 
+import { askThreadQuery } from "../../api/queries";
+import { drawsFailure } from "../../api/read-failure";
+import { useReadRetry } from "../../api/read-retry";
 import { linkHoverText, linkText } from "../../theme/shell-classes";
 import { quoteWaiting } from "../threads/quote-reply";
 import { composerFirst } from "../threads/thread-layout";
@@ -61,9 +64,10 @@ export function AskThreadDisclosure({
     toggle,
   });
   const unsentReply = useUnsentReply(ask);
-  if (thread.isError) {
+  const threadRetry = useReadRetry(thread, askThreadQuery(ask.id).queryKey);
+  if (drawsFailure(thread)) {
     const message =
-      thread.error instanceof Error ? thread.error.message : "Unable to load replies.";
+      threadRetry.error instanceof Error ? threadRetry.error.message : "Unable to load replies.";
     return (
       <QuoteRecoveryPlace pending={false} quiet={quietQuote} ref={recoveryPlace} region={region}>
         <button
@@ -71,7 +75,7 @@ export function AskThreadDisclosure({
           className={`mt-3 min-h-11 text-sm font-medium ${linkText} ${linkHoverText}`}
           onClick={() => {
             retried();
-            void thread.refetch();
+            void threadRetry.retry();
           }}
           ref={retry}
           title={message}

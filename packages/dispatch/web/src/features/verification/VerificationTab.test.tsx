@@ -1,9 +1,10 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
-import { api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
+import { DispatchQueryClient } from "../../api/query-client";
 import type {
   Artifact,
   CheckBasis,
@@ -124,7 +125,7 @@ function renderTab(artifact: Artifact | undefined, checks: CheckBlock[]) {
     issue: "CORE-1",
     verification_artifact_id: artifact?.id ?? "",
   });
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <MemoryRouter>
       <QueryClientProvider client={client}>

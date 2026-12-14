@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useMemo } from "react";
 
 import { artifactBlocksQuery } from "../../api/queries";
+import { drawsFailure } from "../../api/read-failure";
 import type { Artifact, ArtifactBlock } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { textMutedOnCanvas } from "../../theme/classes";
@@ -105,17 +106,17 @@ function Tasks({ artifact }: { artifact: Artifact }): ReactNode {
       });
   }, [artifact, data]);
 
+  if (drawsFailure(blocks)) {
+    return (
+      <p className={dangerText} data-testid="plan-error">
+        Could not load the plan's tasks.
+      </p>
+    );
+  }
   if (blocks.isPending) {
     return (
       <p className={textMutedOnCanvas} data-testid="plan-loading">
         Loading tasks…
-      </p>
-    );
-  }
-  if (blocks.isError) {
-    return (
-      <p className={dangerText} data-testid="plan-error">
-        Could not load the plan's tasks.
       </p>
     );
   }

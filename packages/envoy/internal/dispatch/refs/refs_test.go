@@ -804,9 +804,13 @@ func TestCountedChangesNamesCitedDocumentsWithinTheCap(t *testing.T) {
 // that holds the issue's references read refreshes it (R6). Each content target of an issue X,
 // given alone, names X as a target of kind issue, once, after what it names today: a document of X
 // and a block of it name themselves, an ask of X and a part of it name the ask, and a comment, a
-// message and a block of either, which nothing counts, name X alone. A document of a project,
-// which no issue holds, names no issue. A write that moves the content of more issues than
-// CountedChangeLimit names none of them and lists issue in TruncatedKinds.
+// message and a block of either, which nothing counts, name X alone. X named only so is marked as
+// the owner of what changed (IssueKey equal to its ID), so a reader leaves X's own panel, which
+// lists no edge into its content, alone; X named directly is not marked, whether or not its content
+// changed too, and wherever in the write it is named. Two issues' content names each issue once,
+// marked, in the order of its first content target. A document of a project, which no issue holds,
+// names no issue. A write that moves the content of more issues than CountedChangeLimit names none
+// of them and lists issue in TruncatedKinds.
 func TestCountedChangesNameTheIssueOfAChangedContentTarget(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -817,49 +821,64 @@ func TestCountedChangesNameTheIssueOfAChangedContentTarget(t *testing.T) {
 	}
 	defer tx.Rollback(ctx)
 	createReferenceProject(t, tx, "CORE")
+	createReferenceProject(t, tx, "OPS")
 	createReferenceIssue(t, tx, "CORE-1", "CORE")
+	createReferenceIssue(t, tx, "OPS-1", "OPS")
 	specID, specKey := createReferenceArtifact(t, tx, "CORE-1", "CORE", "spec")
 	runbookID, runbookKey := createReferenceArtifact(t, tx, "", "CORE", "runbook")
-	askID, commentID, messageID := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	askID, commentID, messageID, opsAskID := uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString()
 	insertItemWithID(t, tx, ItemAsk, askID, "CORE-1")
 	insertItemWithID(t, tx, ItemComment, commentID, "CORE-1")
 	insertItemWithID(t, tx, ItemMessage, messageID, "CORE-1")
+	insertItemWithID(t, tx, ItemAsk, opsAskID, "OPS-1")
 
-	issueKey := "CORE-1"
-	issue := model.ChangedReference{Kind: "issue", ID: issueKey}
+	issueKey, opsKey := "CORE-1", "OPS-1"
+	direct := model.ChangedReference{Kind: "issue", ID: issueKey}
+	owner := model.ChangedReference{Kind: "issue", ID: issueKey, IssueKey: &issueKey}
+	opsOwner := model.ChangedReference{Kind: "issue", ID: opsKey, IssueKey: &opsKey}
 	ask := model.ChangedReference{Kind: "ask", ID: askID, IssueKey: &issueKey}
+	opsAsk := model.ChangedReference{Kind: "ask", ID: opsAskID, IssueKey: &opsKey}
+	block := model.ChangedReference{Kind: "block", ID: specKey + "#b1", ArtifactID: &specID, Ref: BlockRef("dispatch://CORE-1/spec", "b1")}
 	blockOf := func(kind ItemKind, id string) Target {
 		return Target{Kind: kind.BlockKind(), ID: itemBlockNodeID(kind, id, "b1")}
 	}
+	issueTarget := Target{Kind: "issue", ID: issueKey}
 	for _, test := range []struct {
-		name   string
-		target Target
-		want   []model.ChangedReference
+		name    string
+		targets []Target
+		want    []model.ChangedReference
 	}{
-		{"a document of the issue", Target{Kind: "artifact", ID: specKey}, []model.ChangedReference{
-			{Kind: "artifact", ID: specID, Ref: "dispatch://CORE-1/spec"}, issue,
+		{"a document of the issue", []Target{{Kind: "artifact", ID: specKey}}, []model.ChangedReference{
+			{Kind: "artifact", ID: specID, Ref: "dispatch://CORE-1/spec"}, owner,
 		}},
-		{"a block of that document", Target{Kind: "block", ID: specKey + "#b1"}, []model.ChangedReference{
-			{Kind: "block", ID: specKey + "#b1", ArtifactID: &specID, Ref: BlockRef("dispatch://CORE-1/spec", "b1")}, issue,
-		}},
-		{"an ask of the issue", Target{Kind: "ask", ID: askID}, []model.ChangedReference{ask, issue}},
-		{"a part of that ask", blockOf(ItemAsk, askID), []model.ChangedReference{ask, issue}},
-		{"a comment of the issue", Target{Kind: "comment", ID: commentID}, []model.ChangedReference{issue}},
-		{"a block of that comment", blockOf(ItemComment, commentID), []model.ChangedReference{issue}},
-		{"a message of the issue", Target{Kind: "message", ID: messageID}, []model.ChangedReference{issue}},
-		{"a block of that message", blockOf(ItemMessage, messageID), []model.ChangedReference{issue}},
-		{"a document of a project, which no issue holds", Target{Kind: "artifact", ID: runbookKey}, []model.ChangedReference{
+		{"a block of that document", []Target{{Kind: "block", ID: specKey + "#b1"}}, []model.ChangedReference{block, owner}},
+		{"an ask of the issue", []Target{{Kind: "ask", ID: askID}}, []model.ChangedReference{ask, owner}},
+		{"a part of that ask", []Target{blockOf(ItemAsk, askID)}, []model.ChangedReference{ask, owner}},
+		{"a comment of the issue", []Target{{Kind: "comment", ID: commentID}}, []model.ChangedReference{owner}},
+		{"a block of that comment", []Target{blockOf(ItemComment, commentID)}, []model.ChangedReference{owner}},
+		{"a message of the issue", []Target{{Kind: "message", ID: messageID}}, []model.ChangedReference{owner}},
+		{"a block of that message", []Target{blockOf(ItemMessage, messageID)}, []model.ChangedReference{owner}},
+		{"a document of a project, which no issue holds", []Target{{Kind: "artifact", ID: runbookKey}}, []model.ChangedReference{
 			{Kind: "artifact", ID: runbookID, Ref: "dispatch://CORE/artifact/runbook"},
 		}},
+		{"the issue itself, named directly", []Target{issueTarget}, []model.ChangedReference{direct}},
+		{"the issue named directly before a block of its document", []Target{issueTarget, {Kind: "block", ID: specKey + "#b1"}},
+			[]model.ChangedReference{direct, block}},
+		{"the issue named directly after a block of its document", []Target{{Kind: "block", ID: specKey + "#b1"}, issueTarget},
+			[]model.ChangedReference{block, direct}},
+		{"the issue named directly after a comment on it", []Target{{Kind: "comment", ID: commentID}, issueTarget},
+			[]model.ChangedReference{direct}},
+		{"the content of two issues", []Target{{Kind: "comment", ID: commentID}, {Kind: "ask", ID: opsAskID}, {Kind: "ask", ID: askID}},
+			[]model.ChangedReference{opsAsk, ask, owner, opsOwner}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			changes, err := CountedChanges(ctx, tx, []Target{test.target})
+			changes, err := CountedChanges(ctx, tx, test.targets)
 			if err != nil {
-				t.Fatalf("name what a change of %s %s moved: %v", test.target.Kind, test.target.ID, err)
+				t.Fatalf("name what a change of %v moved: %v", test.targets, err)
 			}
 			if !reflect.DeepEqual(changes.Targets, test.want) || len(changes.TruncatedKinds) > 0 {
-				t.Errorf("a change of %s %s names %q (truncated kinds %v); want %q",
-					test.target.Kind, test.target.ID, changedLines(changes.Targets), changes.TruncatedKinds, changedLines(test.want))
+				t.Errorf("a change of %v names %q (truncated kinds %v); want %q",
+					test.targets, changedLines(changes.Targets), changes.TruncatedKinds, changedLines(test.want))
 			}
 		})
 	}
@@ -958,5 +977,69 @@ func TestMergeChangesNamesEachTargetOnceWithinTheCap(t *testing.T) {
 		Targets: []model.ChangedReference{ask}, TruncatedKinds: []string{"issue"},
 	}) {
 		t.Fatalf("%d issues over two parts merged = %#v, want the issue kind truncated and the ask named", CountedChangeLimit+1, pastCap)
+	}
+
+	// An issue a part names only as the owner of changed content carries the owner's mark, and one a
+	// part names directly does not: in either order of the parts the direct entry is kept, in the
+	// place of the first entry of that issue, so no part's mark hides a direct change of the other.
+	// An issue key that is not the entry's own is no mark, and is kept as a direct entry is.
+	owner := func(key string) model.ChangedReference {
+		return model.ChangedReference{Kind: "issue", ID: key, IssueKey: &key}
+	}
+	otherKey := "CORE-2"
+	mismatched := model.ChangedReference{Kind: "issue", ID: "CORE-1", IssueKey: &otherKey}
+	for _, test := range []struct {
+		name          string
+		first, second []model.ChangedReference
+		want          []model.ChangedReference
+	}{
+		{"an owner's mark, then the issue named directly",
+			[]model.ChangedReference{owner("CORE-1"), ask}, []model.ChangedReference{issue("CORE-1")},
+			[]model.ChangedReference{issue("CORE-1"), ask}},
+		{"the issue named directly, then an owner's mark",
+			[]model.ChangedReference{issue("CORE-1")}, []model.ChangedReference{ask, owner("CORE-1")},
+			[]model.ChangedReference{issue("CORE-1"), ask}},
+		{"an owner's mark in both parts",
+			[]model.ChangedReference{owner("CORE-1")}, []model.ChangedReference{ask, owner("CORE-1")},
+			[]model.ChangedReference{owner("CORE-1"), ask}},
+		{"the marks of two owners",
+			[]model.ChangedReference{owner("CORE-1"), ask}, []model.ChangedReference{owner("CORE-2"), owner("CORE-1")},
+			[]model.ChangedReference{owner("CORE-1"), ask, owner("CORE-2")}},
+		{"an owner's mark, then an issue key that is not the entry's own",
+			[]model.ChangedReference{owner("CORE-1"), ask}, []model.ChangedReference{mismatched},
+			[]model.ChangedReference{mismatched, ask}},
+		{"an issue key that is not the entry's own, then an owner's mark",
+			[]model.ChangedReference{mismatched, ask}, []model.ChangedReference{owner("CORE-1")},
+			[]model.ChangedReference{mismatched, ask}},
+	} {
+		got := MergeChanges(model.ReferenceChanges{Targets: test.first}, model.ReferenceChanges{Targets: test.second})
+		if !reflect.DeepEqual(got, model.ReferenceChanges{Targets: test.want}) {
+			t.Errorf("%s: merged %q (truncated kinds %v); want %q",
+				test.name, changedLines(got.Targets), got.TruncatedKinds, changedLines(test.want))
+		}
+	}
+
+	// A direct entry that takes the place of an owner's mark is still one target of its kind:
+	// CountedChangeLimit issues marked in one part and named directly in the other are each named
+	// once, directly, in either order, and nothing is cut.
+	marked, direct := model.ReferenceChanges{}, model.ReferenceChanges{}
+	for index := range CountedChangeLimit {
+		key := "CORE-" + strconv.Itoa(index+10)
+		marked.Targets = append(marked.Targets, owner(key))
+		direct.Targets = append(direct.Targets, issue(key))
+	}
+	for _, parts := range [][2]model.ReferenceChanges{{marked, direct}, {direct, marked}} {
+		if atCap := MergeChanges(parts[0], parts[1]); !reflect.DeepEqual(atCap, direct) {
+			t.Errorf("%d issues marked in one part and named in the other merged %d targets (truncated kinds %v), first %q; want each named once, directly",
+				CountedChangeLimit, len(atCap.Targets), atCap.TruncatedKinds, changedLines(atCap.Targets[:min(1, len(atCap.Targets))]))
+		}
+	}
+	// A kind one part truncated names no owner of it from the other.
+	if cut := MergeChanges(
+		model.ReferenceChanges{Targets: []model.ChangedReference{owner("CORE-1"), ask}},
+		model.ReferenceChanges{TruncatedKinds: []string{"issue"}},
+	); !reflect.DeepEqual(cut, model.ReferenceChanges{Targets: []model.ChangedReference{ask}, TruncatedKinds: []string{"issue"}}) {
+		t.Errorf("an owner's mark beside a part that cut issues merged %q (truncated kinds %v); want the ask alone and the issue kind truncated",
+			changedLines(cut.Targets), cut.TruncatedKinds)
 	}
 }

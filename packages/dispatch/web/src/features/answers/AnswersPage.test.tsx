@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, beforeEach, expect, type Mock, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
@@ -7,7 +7,8 @@ import { MemoryRouter } from "react-router-dom";
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { answerAskAnswers } from "../../__tests__/send-answers";
-import { api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
+import { DispatchQueryClient } from "../../api/query-client";
 import type {
   AnswerAskInput,
   Ask,
@@ -112,7 +113,7 @@ function answeredAsk(answer: AskAnswer, overrides: Partial<Ask> = {}): Ask {
 }
 
 function renderPage() {
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   const view = render(
@@ -594,7 +595,7 @@ test("q and d act on the selected words of the card a Change answer opens, the f
     <MemoryRouter initialEntries={["/answers"]}>
       <QueryClientProvider
         client={
-          new QueryClient({
+          new DispatchQueryClient({
             defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
           })
         }

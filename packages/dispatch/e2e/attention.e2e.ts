@@ -335,8 +335,9 @@ async function verifyGapDetection(
     // `New` row. Only a refocus re-reads it, as a tab left open overnight would.
     await putIssueState(issue.key, { last_read_seq: 0 });
     await page.evaluate(() => {
-      const now = Date.now();
-      Date.now = () => now + 31_000;
+      // See focusAfterStaleness (e2e/inbox-pane-scroll.ts): the shifted clock must keep advancing.
+      const reading = Date.now.bind(Date);
+      Date.now = () => reading() + 31_000;
       window.dispatchEvent(new Event("visibilitychange"));
       window.dispatchEvent(new Event("focus"));
     });

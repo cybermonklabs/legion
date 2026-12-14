@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, expect, spyOn } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor } from "@testing-library/react";
 import { http, type RequestHandler } from "msw";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
-import { api } from "../api/client";
+import { DispatchQueryClient } from "../api/query-client";
 import type {
   Artifact,
   ArtifactText,
@@ -19,6 +19,7 @@ import { MarginProvider, useMargin } from "../features/margin/margin-context";
 import type { MarginOwner, MarkPlacement } from "../features/margin/useMarginItems";
 import { RefPreviewHost } from "../features/refs/RefPreview";
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "./document-runtime";
+import { api } from "./shared-api";
 
 /** The ProofDocument suites' shared page: an issue's spec, rendered with a fake document runtime,
  * the margin, and the reference preview host, as the issue page renders it. */
@@ -38,8 +39,8 @@ export const artifact: Artifact = {
   versions: [],
 };
 
-export function createQueryClient(): QueryClient {
-  return new QueryClient({
+export function createQueryClient(): DispatchQueryClient {
+  return new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
 }

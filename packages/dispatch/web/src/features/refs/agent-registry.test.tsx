@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
-import { onlineManager, QueryClient } from "@tanstack/react-query";
+import { onlineManager } from "@tanstack/react-query";
 import { act, screen } from "@testing-library/react";
 import { type ReactNode, StrictMode, useMemo } from "react";
 import { Route, Routes, useLocation } from "react-router-dom";
@@ -7,7 +7,9 @@ import { tick } from "../../__tests__/fake-clock";
 import { restorePageVisibility, setPageHidden } from "../../__tests__/page-visibility";
 import { NOW, page, session } from "../../__tests__/registry-page";
 import { seedChunk, statesOf } from "../../__tests__/registry-states";
-import { ApiError, api, createApiClient, NetworkError } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
+import { ApiError, createApiClient, NetworkError } from "../../api/client";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { Agent, AgentStateRow } from "../../api/types";
 import { CachedAuthor } from "../conversation/CachedAuthor";
 import { actorLabelText, useAgentText, useCachedAgentText } from "./AgentName";
@@ -272,7 +274,7 @@ test("101 ids are read in two chunks, the first of 100 and the second of one, an
  *  the address the api client sends for it (`createApiClient` over a stubbed fetch). `held`: a
  *  route's hold keeps the page from cutting, so the press chunks its names outside the last cut. */
 async function pressedChunks(names: RegistryNames, held: boolean) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const addresses: string[] = [];
   const sender = createApiClient(async (input) => {
     addresses.push(input.toString());

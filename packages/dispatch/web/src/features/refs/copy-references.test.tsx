@@ -1,12 +1,14 @@
 import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { render, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
 import { TEST_ORIGIN } from "../../__tests__/register-dom";
-import { ApiError, api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
+import { ApiError } from "../../api/client";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { CommentRead, IssueReferenceSummary } from "../../api/types";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { Publisher, publishedNames } from "../issue-page/projection-fixture";
@@ -110,7 +112,7 @@ afterEach(() => {
 function page(content: ReactNode) {
   return render(
     <QueryClientProvider
-      client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+      client={new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } })}
     >
       <MemoryRouter>{content}</MemoryRouter>
     </QueryClientProvider>

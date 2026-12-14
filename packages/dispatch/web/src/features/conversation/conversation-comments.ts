@@ -14,8 +14,8 @@ import { MAX_THREAD_PAGE_LIMIT } from "@legion/contracts/dispatch-api-constants"
 import { type InfiniteData, infiniteQueryOptions, replaceEqualDeep } from "@tanstack/react-query";
 import { useMemo } from "react";
 
-import { api } from "../../api/client";
 import { pageRetry } from "../../api/query-client";
+import { readerOf } from "../../api/read-purpose";
 import type { CommentWithTrees } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
 import { EVENT_FRESH } from "../refs/reference-target";
@@ -206,25 +206,26 @@ function shareWithFlatList(page: CommentThreadPage, flat: unknown): CommentThrea
 
 /** The Conversation's read of `issueKey`'s comment threads, every thread whoever wrote in it, the
  *  most a page holds (`MAX_THREAD_PAGE_LIMIT`), so the largest issue's walk is a dozen requests:
- *  each page's parameter is the `before` of the page above it. A build from before the pages
- *  answers a read with every comment, which the read holds as one page (`wholeListPage`). Each
- *  page shares its comments with the issue's flat list where the two hold them alike
- *  (`shareWithFlatList`). Under `["comments", key]`, so every refresh of the issue's comments
- *  (`api/event-refresh.ts`, a write's own) reads it again, and a correction writes into its pages
- *  (`THREADS_PAGE_FAMILIES`, `api/corrected-post.ts`). */
+ *  each page's parameter is the `before` of the page above it, and each page is read through the
+ *  client its fetch is handed (`readerOf`), so it names what its fetch reads for. A build from
+ *  before the pages answers a read with every comment, which the read holds as one page
+ *  (`wholeListPage`). Each page shares its comments with the issue's flat list where the two hold
+ *  them alike (`shareWithFlatList`). Under `["comments", key]`, so every refresh of the issue's
+ *  comments (`api/event-refresh.ts`, a write's own) reads it again, and a correction writes into
+ *  its pages (`THREADS_PAGE_FAMILIES`, `api/corrected-post.ts`). */
 export const conversationCommentsQuery = (issueKey: string) =>
   infiniteQueryOptions({
     ...EVENT_FRESH,
     initialPageParam: null as string | null,
     queryKey: ["comments", issueKey, "threads", { view: "conversation" }],
-    queryFn: async ({ client, pageParam }): Promise<ConversationCommentPage> =>
+    queryFn: async (context): Promise<ConversationCommentPage> =>
       shareWithFlatList(
-        await api.listCommentThreads(
+        await readerOf(context).listCommentThreads(
           issueKey,
-          { before: pageParam ?? undefined, limit: MAX_THREAD_PAGE_LIMIT },
+          { before: context.pageParam ?? undefined, limit: MAX_THREAD_PAGE_LIMIT },
           wholeListPage
         ),
-        client.getQueryData(["comments", issueKey])
+        context.client.getQueryData(["comments", issueKey])
       ),
     getNextPageParam: (page) => page.before ?? undefined,
     retry: pageRetry,

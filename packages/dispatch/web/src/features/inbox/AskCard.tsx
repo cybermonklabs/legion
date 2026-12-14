@@ -9,6 +9,7 @@ import {
   useState,
 } from "react";
 
+import type { DispatchApiClient } from "../../api/client";
 import { askThreadQuery } from "../../api/queries";
 import type { AskRead, AskUrgency, OpenAskOwner } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
@@ -58,7 +59,7 @@ export interface AskCardProps {
    *  composer or the record. */
   frame?: AskFrame;
   /** The thread read's seam for tests; defaults to the real API. */
-  getAskThread?: (id: string) => Promise<AskRead>;
+  getAskThread?: (id: string, reader: DispatchApiClient) => Promise<AskRead>;
   /** Data the Inbox response already hydrated for the first card render. */
   initialThread?: AskRead;
   /** Timestamp of the Inbox snapshot that supplied initialThread. */

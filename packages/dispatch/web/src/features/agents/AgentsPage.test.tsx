@@ -8,7 +8,7 @@ import {
 import {
   focusManager,
   onlineManager,
-  QueryClient,
+  type QueryClient,
   QueryClientProvider,
 } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the composer's own form submit, and the presses a held clock delivers inside one `act`
@@ -29,12 +29,12 @@ import { ownReplies } from "../../__tests__/own-replies";
 import { answerRegistry, type ListenerAnswer } from "../../__tests__/registry-states";
 import { architectureTree, issueCollaborators } from "../../__tests__/search-fixture";
 import { answerAgentMessages, answerAgentStates } from "../../__tests__/send-answers";
+import { api } from "../../__tests__/shared-api";
 import { userOnFakeClock } from "../../__tests__/user";
 import { wholeText } from "../../__tests__/whole-text";
 import {
   AGENT_LIST_REFILLING,
   ApiError,
-  api,
   NetworkError,
   REQUEST_DEADLINE_MS,
   RequestTimeoutError,
@@ -227,7 +227,7 @@ function renderAgents({
   listedAgents = agents,
   issues = [],
   messages = [],
-  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+  queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } }),
 }: {
   agentState?: UserAgentStates;
   /** Records every commit of the app (`recordCommits`), for a row that counts them. */
@@ -6803,7 +6803,7 @@ test("the Agents page draws no row until the viewer's agent state answers, and t
 test("a session count read asked again on mount over a stale kept answer holds the list until it answers", async () => {
   // On the held clock, so the page's 2 s bound on the hold cannot end it while the row reads it.
   jest.useFakeTimers();
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   // The counts stay fresh as long as the app keeps them (`APP_QUERY_DEFAULTS`), so what makes the
   // kept answer stale is the event alone.
   queryClient.setQueryDefaults(sessionAskCountsQuery().queryKey, {
@@ -6845,7 +6845,7 @@ test("a session count read asked again on mount over a stale kept answer holds t
 test("a session count read whose kept answer is fresh is not asked on mount, and the rows draw with the rows read's answer", async () => {
   // On the held clock, so a hold for the counts would still be on when the row reads the list.
   jest.useFakeTimers();
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   queryClient.setQueryDefaults(sessionAskCountsQuery().queryKey, {
     staleTime: APP_QUERY_DEFAULTS.staleTime,
   });
@@ -6914,7 +6914,7 @@ test("a session count read that fails draws the rows, with no heading's count an
 // retry that answers within the hold has each row first drawn in the group its answer gives.
 test("a session count read tried again after a failure holds the list until the retry answers", async () => {
   jest.useFakeTimers();
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   // The count read is tried once more after a failure, with no wait.
   queryClient.setQueryDefaults(sessionAskCountsQuery().queryKey, { retry: 1, retryDelay: 0 });
   const failed = Promise.withResolvers<{ sessions: SessionAskCount[] }>();
@@ -7062,7 +7062,7 @@ test("a first count read the network paused keeps every row and its draft when i
   const online = onlineManager.isOnline();
   jest.useFakeTimers();
   const user = userOnFakeClock();
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   // The count read is tried once more after a failure, with no wait, once the network is there.
   queryClient.setQueryDefaults(sessionAskCountsQuery().queryKey, { retry: 1, retryDelay: 0 });
   const failed = Promise.withResolvers<{ sessions: SessionAskCount[] }>();

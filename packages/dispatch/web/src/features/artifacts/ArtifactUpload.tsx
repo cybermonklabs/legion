@@ -21,6 +21,7 @@ import {
   type WriteBounds,
   type WriteMethod,
 } from "../../api/client";
+import { INTERACTIVE_READ } from "../../api/read-purpose";
 import type { Artifact, Version } from "../../api/types";
 import { ARM_ON_PRESS, useFocusPlace } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
@@ -103,6 +104,9 @@ export type UploadBase = { readonly token: string | undefined } | { readonly unr
  * is a file or an image), so the name counts for nothing here and a base sent for anything else
  * is refused `400 INVALID_PRECONDITION`. A conversation holds files and images and no document
  * at all.
+ *
+ * Every caller reads it for a person's gesture - a file dropped, picked or pasted, a staged file
+ * sent - before the write that gesture makes, so the read is theirs (`INTERACTIVE_READ`).
  */
 export async function captureUploadBase(
   owner: ArtifactOwner,
@@ -113,7 +117,8 @@ export async function captureUploadBase(
     return { token: undefined };
   }
   try {
-    return { token: (await api.ownerArtifactText(owner, uploadName(file, name))).token };
+    const reader = api.reading(INTERACTIVE_READ);
+    return { token: (await reader.ownerArtifactText(owner, uploadName(file, name))).token };
   } catch (error) {
     if (isArtifactNotFound(error) || isDocumentSchemaError(error)) {
       return { token: undefined };

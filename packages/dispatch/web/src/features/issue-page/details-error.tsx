@@ -125,11 +125,12 @@ export function useRetryHandOff(to: Parameters<typeof useFocusHandOff>[0]): Retr
 
 /** The Retry of a row's names read of titles (`IssueMargin.tsx`), whose key changes with the set
  *  of issues the row lists, spread on its line (`DetailsErrorLine`): it sends the read under
- *  `queryKey` again, joining one that is out (`retryRead`), and notes its press and that key as
- *  the read it was pressed for; as Retry leaves the page with the focus after that press
- *  (`useRetryHandOff`), it hands the focus on to what `to` returns only where the read now drawn
- *  is under that key. A line that goes under another key went with the set of issues the row
- *  lists. It keeps `useRetryHandOff`'s press itself and does not hand it to the line (`retried`):
+ *  `queryKey` again through `retry`, the read's own Retry, which joins one that is out and
+ *  promotes it (`useReadRetry`), and notes its press and that key as the read it was pressed for;
+ *  as Retry leaves the page with the focus after that press (`useRetryHandOff`), it hands the
+ *  focus on to what `to` returns only where the read now drawn is under that key. A line that
+ *  goes under another key went with the set of issues the row lists. It keeps
+ *  `useRetryHandOff`'s press itself and does not hand it to the line (`retried`):
  *  the row keeps one line across a change of the set, and that line says the failures of the read
  *  it draws now, so its failure changes as the set does, while the press's read is still out. A
  *  later press under another key replaces the earlier one, whose read answering then hands nothing
@@ -152,7 +153,7 @@ export function useRetryHandOff(to: Parameters<typeof useFocusHandOff>[0]): Retr
  *  fails over that answer before the page draws it draws no line, and the focus goes on all the
  *  same. */
 export function useTitlesRetry(
-  read: Parameters<typeof retryRead<{ readonly isError: boolean }>>[0],
+  retry: () => Promise<{ readonly isError: boolean }>,
   queryKey: QueryKey,
   to: Parameters<typeof useFocusHandOff>[0]
 ): Pick<RetryHandOff, "retryRef"> & { readonly onRetry: () => void } {
@@ -168,7 +169,7 @@ export function useTitlesRetry(
     const pressedKey = key;
     pressedFor.current = pressedKey;
     pressed.current = true;
-    void retryRead(read)().then((answer) => {
+    void retry().then((answer) => {
       // A press made since under another key is answered by its own read.
       if (pressedFor.current !== pressedKey) return;
       // `answer` is the state of the read the row draws now, which is the read pressed for while
@@ -181,24 +182,6 @@ export function useTitlesRetry(
     });
   };
   return { onRetry, retryRef };
-}
-
-/** The Retry of a read of Details that failed: it sends the read again, and a press while that
- *  read is still out joins it (`cancelRefetch: false`) rather than ending it and sending another,
- *  as the app's other refetches do (`DispatchQueryClient` in `api/query-client.ts`, `drive` in
- *  `api/query-refresh.ts`). The query itself decides that as the press lands. A gate on the
- *  render's `isFetching` would not hold: a second press can arrive before React draws the
- *  first one's fetch (`hooks/useSubmitGuard.ts`). Retry reads busy while the read is out (the
- *  query's `isFetching`) but stays enabled, because Chromium moves the focus of a control that
- *  turns disabled to the page's body, which would lose a reader who pressed Retry by keyboard. A
- *  read that fails again is drawn afresh (`errorUpdateCount`), so a screen reader says it again
- *  even in the same words. It returns the read's promise, which, once that read ends, holds the
- *  state of the read the caller draws then: another key's, where the caller's key changed
- *  meanwhile. */
-export function retryRead<Answer>(read: {
-  readonly refetch: (options: { cancelRefetch: boolean }) => Promise<Answer>;
-}): () => Promise<Answer> {
-  return () => read.refetch({ cancelRefetch: false });
 }
 
 /** What a row reads of a write whose failure it says: `useMutation`'s state of its last press. */

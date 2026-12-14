@@ -468,7 +468,10 @@ function controls({
   actual: { conversation, history },
   link,
 }: Pick<Mount, "actual" | "link">): Controls {
-  // The hook holds every control while a read is loading and while a press still reads on.
+  // The hook holds every control while a read is loading and while a press still reads on. The
+  // model sends no read through the browser's budget, so no read of the view's own waits for its
+  // start here: that case, which frees the controls (`held` in useAgentStream.ts), is the hook's
+  // own rows' (useAgentStream.test.tsx).
   const disabled =
     link !== "live" ||
     history.beforeReplay !== undefined ||

@@ -1,16 +1,17 @@
 import { expect, spyOn, test } from "bun:test";
 import type { IssueMapResponse } from "@legion/contracts";
-import { focusManager, onlineManager, QueryClient, QueryObserver } from "@tanstack/react-query";
+import { focusManager, onlineManager, QueryObserver } from "@tanstack/react-query";
 
 import { onFakeClock, settle, tick } from "../__tests__/fake-clock";
+import { api } from "../__tests__/shared-api";
 import {
   ApiError,
-  api,
   createApiClient,
   type FetchImplementation,
   isRetryableQueryError,
 } from "./client";
 import { issueMapQuery } from "./issue-map";
+import { DispatchQueryClient } from "./query-client";
 
 /** A fetch that answers each request with the next of `answers`, recording the paths it was sent
  *  to. */
@@ -98,7 +99,7 @@ test("a refusal that names no bound carries none", async () => {
 // the map holds it against all three. The control is the 503 beside it, refused for a reason that
 // can pass: it is read again on each, so the focus and the reconnect did reach these queries.
 test("a map refused at the bound is read once through a focus and a reconnect, where a 503 is read again", async () => {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   // Mounted, as the page's provider mounts it, so its queries hear the tab's focus and the network.
   queryClient.mount();
   const reads = { busy: 0, tooLarge: 0 };
@@ -146,7 +147,7 @@ test("a map refused at the bound is read once through a focus and a reconnect, w
 });
 
 test("a bounded refusal survives successive observers until invalidation, but a 503 retries on mount", async () => {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const reads = { busy: 0, tooLarge: 0 };
   const getIssueMap = spyOn(api, "getIssueMap").mockImplementation(async (key) => {
     if (key === "CORE-1") {
@@ -198,7 +199,7 @@ test("a bounded refusal survives successive observers until invalidation, but a 
 
 test("a bounded refusal remains cached while the map is hidden beyond normal query collection", async () => {
   await onFakeClock(async () => {
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
     const getIssueMap = spyOn(api, "getIssueMap").mockRejectedValue(tooLarge());
     let close = new QueryObserver(client, issueMapQuery("CORE-1")).subscribe(() => {});
     try {
@@ -221,7 +222,7 @@ test.each([false, true])(
   "successful map payloads use the client's normal collection, including after refusal (%s)",
   async (refusedFirst) => {
     await onFakeClock(async () => {
-      const client = new QueryClient({
+      const client = new DispatchQueryClient({
         defaultOptions: { queries: { gcTime: 100, retry: false } },
       });
       const getIssueMap = spyOn(api, "getIssueMap").mockResolvedValue(EMPTY_MAP);

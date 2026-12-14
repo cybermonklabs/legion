@@ -23,7 +23,7 @@ import {
   drawRequirement as drawRequirementBlock,
   requirementSchema,
 } from "../../__tests__/requirement-blocks";
-import { api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
 import type { RequirementCoverage } from "../../api/types";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";

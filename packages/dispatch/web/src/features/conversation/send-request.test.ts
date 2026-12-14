@@ -1,8 +1,8 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 
+import { api } from "../../__tests__/shared-api";
 import {
   ApiError,
-  api,
   commentBodyRequest,
   isPreconditionFailed,
   type WriteRequest,

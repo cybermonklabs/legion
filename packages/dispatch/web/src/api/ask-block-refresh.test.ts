@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
-import { QueryClient } from "@tanstack/react-query";
 
 import { eventRefreshTargets } from "./event-refresh";
+import { DispatchQueryClient } from "./query-client";
 import { refreshQueries } from "./query-refresh";
 import type { DispatchEvent } from "./types";
 
@@ -63,7 +63,7 @@ test.each(["ask.answered", "ask.resolved", "ask.opened"])(
 test.each(["ask.answered", "ask.resolved", "ask.opened"])(
   "%s refreshes every project document's live text whose asks hold a copy of an ask, and no other",
   (type) => {
-    const queryClient = new QueryClient();
+    const queryClient = new DispatchQueryClient();
     const copy = ["artifact", "artifact-3", "text"];
     const plain = ["artifact", "artifact-4", "text"];
     queryClient.setQueryData(copy, {
@@ -95,7 +95,7 @@ test.each(["ask.answered", "ask.resolved", "ask.opened"])(
 test.each(["ask.answered", "ask.resolved", "ask.opened"])(
   "%s refreshes every live text a Dispatch of the release before renders a copy of an ask in, and no other",
   (type) => {
-    const queryClient = new QueryClient();
+    const queryClient = new DispatchQueryClient();
     const copy = ["artifact", "artifact-3", "text"];
     const plain = ["artifact", "artifact-4", "text"];
     queryClient.setQueryData(copy, {

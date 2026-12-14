@@ -1,5 +1,5 @@
 import { afterEach, expect, jest, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render } from "@testing-library/react";
 import { http } from "msw";
 import type { ReactNode } from "react";
@@ -10,6 +10,7 @@ import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerRequests } from "../../__tests__/network";
 import { answerThreadReads } from "../../__tests__/send-answers";
 import { myRepliesOwnerQuery, whoAmIQuery } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { MyRepliesResponse, MyReplyRow } from "../../api/types";
 import { replyRow as row } from "./replies-fixture";
 import { useMarkThreadRead } from "./useMarkThreadRead";
@@ -42,7 +43,7 @@ function renderThread(set: MyRepliesResponse, props: { at: string | undefined; t
   // the shell's answer is an empty page, which would retire a thread this test still holds
   // unread. The set under test is what that read answers, as the server's would.
   answerRequests(http.get("/api/v1/me/replies", () => Response.json(set)));
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: {
       mutations: { retry: false },
       queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },

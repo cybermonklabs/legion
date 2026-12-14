@@ -1,9 +1,10 @@
 import { expect, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
 import { seedChunk } from "../../__tests__/registry-states";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { IssueChild } from "../../api/types";
 import { namesValues } from "../refs/agent-registry";
 import { ChildIssueFacts, ChildIssueTag } from "./IssueChildren";
@@ -30,7 +31,7 @@ const child: IssueChild = {
 };
 
 function drawChild(one: IssueChild): void {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(["whoami"], { kind: "user", login: "alice" });
   const holder = one.claim?.actor.kind === "session" ? [one.claim.actor.id] : [];
   if (holder.length > 0) seedChunk(client, namesValues({ sessions: holder }), []);

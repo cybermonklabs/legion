@@ -1,7 +1,7 @@
 import { spyOn } from "bun:test";
 
-import { api } from "../api/client";
 import type { AskRead } from "../api/types";
+import { api } from "./shared-api";
 
 /** The ask a `#q2` names in the rows that answer it here, and the question that ask asks. */
 export const NAMED_ASK_ID = "2a7f1c90-1f4e-4a2b-9c3d-5e6f70819a2b";

@@ -1,6 +1,8 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { render, renderHook } from "@testing-library/react";
 import type { ReactNode } from "react";
+
+import { DispatchQueryClient } from "../../api/query-client";
 
 import type { ArtifactBlock, IssueDetails } from "../../api/types";
 import type { CitedPost } from "../refs/post-citation";
@@ -35,7 +37,7 @@ import { ACTOR, chipNaming, targetNaming } from "./target-naming";
 /** The one line a row draws for `node` (`useNodeLine`), each reference in it read as the words
  *  its author wrote, since no page has named it; `""` for a node whose words hold none. */
 export function nodeLineOf(node: Parameters<typeof useNodeLine>[0]): string {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = renderHook(() => useNodeLine(node, { surface: "node-row-first-line" }), {
     wrapper: ({ children }) => (
       <QueryClientProvider client={client}>{children}</QueryClientProvider>
@@ -152,7 +154,7 @@ export function publishedTree(root: TreeNode): PublishedReferences {
 export function publishingNames(
   names: ReadonlyMap<string, string>
 ): (props: { children: ReactNode }) => ReactNode {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const published = publishedNames(names);
   return ({ children }) => (
     <QueryClientProvider client={client}>

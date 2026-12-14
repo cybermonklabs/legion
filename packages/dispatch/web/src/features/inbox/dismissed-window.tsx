@@ -68,6 +68,7 @@ interface DismissedWindowProps {
   readonly handle: RefObject<DismissedWindowHandle | null>;
   /** Undefined while rows are being adopted, a page is loading, or there is no next page. */
   readonly nextCursor: string | undefined;
+  /** Automatic prefetch while the loaded rows stay usable; never the person's Show more path. */
   readonly onNearEnd: (() => void) | undefined;
   readonly renderRow: (row: InboxListRow) => ReactNode;
   readonly rowHeight: number;

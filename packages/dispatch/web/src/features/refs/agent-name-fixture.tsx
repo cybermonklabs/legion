@@ -1,8 +1,9 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { type RenderResult, render, within } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { DispatchQueryClient } from "../../api/query-client";
 import type { Agent } from "../../api/types";
 import { useAgentRows } from "./agent-registry";
 
@@ -28,7 +29,7 @@ export function listed(
 }
 
 export function newClient(): QueryClient {
-  return new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
 }
 
 export function renderWith(

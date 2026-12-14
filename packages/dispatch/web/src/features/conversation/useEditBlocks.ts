@@ -1,6 +1,7 @@
 import { type RefObject, useEffect, useRef, useState } from "react";
 
 import { api } from "../../api/client";
+import { BACKGROUND_READ, INTERACTIVE_READ } from "../../api/read-purpose";
 import { type FollowedBlocks, followEdit, spansFromBlocks, textareaValue } from "./block-spans";
 
 /** The read of a comment's body a save of its edit is held to: the comment, the ETag Dispatch
@@ -82,34 +83,38 @@ export function useEditBlocks({
   const latest = useRef({ changedSave, editBody, newer });
   latest.current = { changedSave, editBody, newer };
 
-  const read = (id: string): (() => void) => {
+  const blocksReadFor = useRef<{ readonly body: string; readonly id: string }>(undefined);
+  const read = (id: string, interactive: boolean): (() => void) => {
     let current = true;
     const save = latest.current.changedSave;
     setOutcome({ reading: true, save });
-    api.getCommentBody(id).then(
-      ({ answer, etag }) => {
-        if (!current) return;
-        const opened = latest.current.editBody ?? answer.body;
-        const value = textareaValue(answer.body);
-        const spans = answer.indexed
-          ? spansFromBlocks(answer.body, value, answer.blocks ?? [])
-          : undefined;
-        const blocks = spans === undefined ? undefined : { etag, spans, value };
-        // The body the field opened on: what the reader typed while the read was out moves its
-        // blocks. Another body is the newer, which the field takes as it stands.
-        followedBlocks.current =
-          answer.body === opened
-            ? followEdit(blocks, previousBody.current, undefined, undefined)
-            : blocks;
-        held.current = { body: answer.body, etag, id };
-        setSnapshot(held.current);
-        setOutcome({ reading: false, save });
-        if (answer.body !== opened) latest.current.newer(id, answer.body);
-      },
-      (error: unknown) => {
-        if (current) setOutcome({ error, reading: false, save });
-      }
-    );
+    api
+      .reading(interactive ? INTERACTIVE_READ : BACKGROUND_READ)
+      .getCommentBody(id)
+      .then(
+        ({ answer, etag }) => {
+          if (!current) return;
+          const opened = latest.current.editBody ?? answer.body;
+          const value = textareaValue(answer.body);
+          const spans = answer.indexed
+            ? spansFromBlocks(answer.body, value, answer.blocks ?? [])
+            : undefined;
+          const blocks = spans === undefined ? undefined : { etag, spans, value };
+          // The body the field opened on: what the reader typed while the read was out moves its
+          // blocks. Another body is the newer, which the field takes as it stands.
+          followedBlocks.current =
+            answer.body === opened
+              ? followEdit(blocks, previousBody.current, undefined, undefined)
+              : blocks;
+          held.current = { body: answer.body, etag, id };
+          setSnapshot(held.current);
+          setOutcome({ reading: false, save });
+          if (answer.body !== opened) latest.current.newer(id, answer.body);
+        },
+        (error: unknown) => {
+          if (current) setOutcome({ error, reading: false, save });
+        }
+      );
     return () => {
       current = false;
     };
@@ -117,18 +122,29 @@ export function useEditBlocks({
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: the edited comment and the body it opened on are the triggers; the reads and the field are read as they stand
   useEffect(() => {
-    if (editId === undefined || editBody === undefined) return;
+    if (editId === undefined || editBody === undefined) {
+      blocksReadFor.current = undefined;
+      return;
+    }
+    // StrictMode's second effect for the same opening remains the person's read.
+    const last = blocksReadFor.current;
+    const opening = last?.id !== editId || last.body === editBody;
+    blocksReadFor.current = { body: editBody, id: editId };
     // A read already holds this body - the one that gave it to the field - and the blocks followed
     // from it stand.
     if (held.current?.id === editId && held.current.body === editBody) return;
     followedBlocks.current = undefined;
-    return read(editId);
+    // Save waits on a read while none holds this comment, so that read is the person's and waits
+    // for no budget of background starts, the read of a newer body the host gives meanwhile
+    // included. Once one holds it, a read of a body that changed under the open edit is a
+    // background read.
+    return read(editId, opening || held.current?.id !== editId);
   }, [editBody, editId]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: a save that waits beside the comment and a Retry are the triggers; the comment is read as it stands
   useEffect(() => {
     if (editId === undefined || (changedSave === undefined && retries === 0)) return;
-    return read(editId);
+    return read(editId, true);
   }, [changedSave, retries]);
 
   const shown = snapshot?.id === editId ? snapshot : undefined;

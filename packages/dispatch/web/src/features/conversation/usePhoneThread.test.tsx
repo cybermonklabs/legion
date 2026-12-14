@@ -1,9 +1,10 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
-import { type MutationKey, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type MutationKey, type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 
 import { ApiError, api } from "../../api/client";
+import { DispatchQueryClient } from "../../api/query-client";
 import { pastDeadlineKey } from "../../hooks/useSending";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import type { ReplyTarget } from "./composer-model";
@@ -72,7 +73,7 @@ async function refuseReply(queryClient: QueryClient, mutationKey: MutationKey): 
 }
 
 function renderPhoneThread() {
-  const queryClient = new QueryClient({ defaultOptions: { mutations: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { mutations: { retry: false } } });
   const view = renderHook(
     ({ isPhoneViewport }: { isPhoneViewport: boolean }) =>
       usePhoneThread({

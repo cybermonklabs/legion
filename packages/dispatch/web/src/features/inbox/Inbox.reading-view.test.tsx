@@ -26,7 +26,8 @@ import {
   answerInboxDismisses,
   answerIssuePatches,
 } from "../../__tests__/send-answers";
-import { ApiError, api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
+import { ApiError } from "../../api/client";
 import { inboxQuery, myRepliesKey } from "../../api/queries";
 import type { Comment, InboxRow, Issue, MyRepliesResponse, MyReplyRow } from "../../api/types";
 import { firstVisibleTarget } from "../../lib/browser-timing-draws";

@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, jest, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import type { RenderResult } from "@testing-library/react";
 // biome-ignore lint/style/noRestrictedImports: a paste and a drop of files, a form's own submit, the same-task pair of presses, a press on a control the send holds disabled, and a key that must not press the button it reaches
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -7,7 +7,8 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
-import { ApiError, api } from "../api/client";
+import { ApiError } from "../api/client";
+import { DispatchQueryClient } from "../api/query-client";
 import type {
   AnswerAskInput,
   Artifact,
@@ -41,6 +42,7 @@ import {
   answerAskAnswers,
   answerIssueComments,
 } from "./send-answers";
+import { api } from "./shared-api";
 import { specFormRefusal, specFormRefusalBody } from "./spec-form-fixture";
 import { userOnFakeClock } from "./user";
 
@@ -141,7 +143,7 @@ function emptyThread(input: Ask): () => Promise<AskRead> {
 }
 
 function renderCard(node: ReactNode) {
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   // The asker is an `AgentName`, whose live link needs a router.
@@ -218,7 +220,7 @@ test("AskCard links a non-primary block ask to its owning artifact", async () =>
     block_artifact: { id: "artifact-design", primary: false, slug: "design-notes" },
     block_id: "decision-1",
   });
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   // The card reads the block's document for the question's marks; this one holds no such block,
   // so the card shows the ask's own question.
   const documentRead = spyOn(api, "getArtifactTextWithBlocks").mockResolvedValue({
@@ -260,7 +262,7 @@ test("AskCard shows a quote anchor's document and quote", async () => {
       slug: "design-notes",
     },
   };
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
@@ -322,7 +324,7 @@ test("AskCard routes an unlinked quote anchor to its project document", async ()
       slug: "design-notes",
     },
   };
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
@@ -355,7 +357,7 @@ test("AskCard omits a fragment for a legacy quote anchor without a block ID", as
       slug: "spec",
     },
   } as unknown as Ask;
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
@@ -393,7 +395,7 @@ test("AskCard keeps an anchored document link after an answer", async () => {
     },
     ["Ship"]
   );
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
@@ -2081,7 +2083,7 @@ test("a form refusal of Approve that lands after the card moves to another reque
     answered.push(id);
     return refusal.promise;
   });
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   const draw = (input: OwnedAsk) => (
@@ -3045,7 +3047,7 @@ test("a reply composer remounted while its send is out shows the draft held and 
     bodies.push(body.body);
     return sent.promise;
   });
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   const composer = () => (
@@ -3295,7 +3297,7 @@ test("a document ask links its project and document page", async () => {
   });
   // The card the Inbox opens reads its document's subscribers, which this document has none of.
   const getArtifactSubscribers = spyOn(api, "getArtifactSubscribers").mockResolvedValue([]);
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   // A document has no assignee, so the Inbox lists its question under the Unassigned filter
   // rather than in the reader's own default list.
   const view = render(

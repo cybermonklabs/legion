@@ -2,14 +2,15 @@ import { afterEach, beforeAll, beforeEach, expect, type Mock, spyOn, test } from
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { EditorView, NodeView, ProseMirrorNode } from "@legion/proof-editor/testing";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { render, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { graphNode } from "../../__tests__/graph-fixture";
 import { requirementSchema } from "../../__tests__/requirement-blocks";
-import { api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
+import { DispatchQueryClient } from "../../api/query-client";
 import { collectClassTokens } from "../../theme/classes-in-build-css";
 import { ruleDeclarations, topLevelBlocks, withoutComments } from "../../theme/css-source";
 import { isRawColorUtility } from "../../theme/raw-color-pattern";
@@ -141,7 +142,7 @@ function slotClasses(host: RequirementBlockHost): string[] {
 test("every colour the coverage marks draw is an exported constant's or a theme token's", async () => {
   const user = userEvent.setup();
   const { host, view } = await requirementHost();
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const drawn = render(
     <MemoryRouter>
       <QueryClientProvider client={client}>

@@ -1,5 +1,10 @@
 import { expect, setSystemTime, spyOn } from "bun:test";
-import { QueryClient, QueryClientProvider, type QueryKey, useQuery } from "@tanstack/react-query";
+import {
+  type QueryClient,
+  QueryClientProvider,
+  type QueryKey,
+  useQuery,
+} from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 
@@ -7,6 +12,7 @@ import { markCorrectedPost } from "../api/corrected-post";
 import { useEventFeed } from "../api/event-feed";
 import { liveSocketFor } from "../api/live-socket";
 import { whoAmIQuery } from "../api/queries";
+import { DispatchQueryClient } from "../api/query-client";
 import { MIN_REFETCH_INTERVAL_MS } from "../api/query-refresh";
 import type { DispatchEvent } from "../api/types";
 import { tick } from "./fake-clock";
@@ -175,7 +181,7 @@ export async function readAroundAFailedRefetch<T, R>(
     reads += 1;
     return reads === 1 ? Promise.resolve(answer) : Promise.reject(new Error("the read failed"));
   };
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
   const feed = correctionFeed(client);
   const hook = renderHook(

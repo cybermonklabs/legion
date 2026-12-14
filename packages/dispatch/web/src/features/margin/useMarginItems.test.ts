@@ -1,6 +1,6 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import type { AcceptSuggestionResponse } from "@legion/contracts";
-import { hashKey, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { hashKey, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, renderHook, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { createElement, type ReactNode } from "react";
@@ -9,9 +9,10 @@ import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { realClock } from "../../__tests__/fake-clock";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { api } from "../../__tests__/shared-api";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, NetworkError } from "../../api/client";
+import { ApiError, NetworkError } from "../../api/client";
 import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
 import type {
   Artifact,
@@ -195,7 +196,7 @@ function OrderedItems() {
 
 test("useMarginItems orders found and missing document anchors", () => {
   const listArtifactAsks = answerNoArtifactAsks();
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   queryClient.setQueryData(
@@ -257,7 +258,7 @@ test("useMarginItems groups replies flat under their root and separates resolved
     ...comment("resolved", "mark-resolved", "2026-09-09T00:03:00Z"),
     resolved: true,
   };
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   queryClient.setQueryData(["user-state"], {});
@@ -286,7 +287,7 @@ test("useMarginItems groups replies flat under their root and separates resolved
 
 /** A standalone document's margin over `comments`, none of them placed. */
 function renderDocumentMargin(comments: Comment[]) {
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   queryClient.setQueryData(["artifact", artifact.id, "comments"], comments);
@@ -446,7 +447,7 @@ test("a document owner loads asks and comments from the artifact routes, hides p
     documentComment,
   ]);
   const getMyState = spyOn(api, "getMyState").mockResolvedValue({});
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   const view = render(
@@ -556,7 +557,7 @@ async function openAsksOf(
       ? spyOn(api, "listComments").mockResolvedValue(comments)
       : spyOn(api, "listArtifactComments").mockResolvedValue(comments),
   ];
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   const view = render(
@@ -691,7 +692,7 @@ function ActionButtons() {
 }
 
 function renderActionButtons() {
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: {
       mutations: { retry: false },
       queries: { retry: false, staleTime: Number.POSITIVE_INFINITY },
@@ -1345,7 +1346,7 @@ function DecisionItems({ document, issue }: { document: Artifact; issue?: Decisi
 }
 
 function renderDecisionItems(document: Artifact, issue?: DecisionDocuments) {
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   queryClient.setQueryData(["comments", "CORE-1"], []);

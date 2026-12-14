@@ -12,6 +12,9 @@ import {
   whoAmIQuery,
 } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
+import { drawsFailure } from "../../api/read-failure";
+import { useReadOnReach } from "../../api/read-purpose";
+import { useReadRetry } from "../../api/read-retry";
 import type {
   CreateProjectInput,
   Project,
@@ -79,6 +82,8 @@ export function ProjectsSection(): ReactNode {
   const [projectAssignee, setProjectAssignee] = useState<string | null>(null);
   const projectSubmitGuard = useSubmitGuard();
   const projects = useQuery(projectsQuery());
+  const projectsRetry = useReadRetry(projects, projectsQuery().queryKey);
+  const projectsFailed = drawsFailure(projects);
   // The form shows a refused create beside the key it was refused over.
   const createProject = useKeyedWrite({
     inline: true,
@@ -99,10 +104,13 @@ export function ProjectsSection(): ReactNode {
     },
   });
   const defaults = useQuery(projectDefaultAssigneesQuery());
+  const defaultsRetry = useReadRetry(defaults, projectDefaultAssigneesQuery().queryKey);
+  const defaultsFailed = drawsFailure(defaults);
   // The people list is read only once a reader reaches for a picker, as `AssigneeControl` does
   // it, so opening Settings makes no request for it.
-  const [wantUsers, setWantUsers] = useState(false);
-  const users = useQuery({ ...usersQuery(), enabled: wantUsers });
+  const usersRead = usersQuery();
+  const [wantUsers, reachUsers] = useReadOnReach(usersRead.queryKey);
+  const users = useQuery({ ...usersRead, enabled: wantUsers });
   const defaultAssignees = new Map((defaults.data ?? []).map((row) => [row.project, row.assignee]));
   const logins = (users.data ?? []).map((user) => user.login);
   // The server takes the person creating the project when the call names nobody, so that is what
@@ -133,13 +141,15 @@ export function ProjectsSection(): ReactNode {
         Native issues are grouped under a project key, such as CORE-1.
       </p>
 
-      {projects.isPending ? <p className={`mt-6 ${textMutedOnCanvas}`}>Loading projects…</p> : null}
-      {projects.isError ? (
+      {projects.isPending && !projectsFailed ? (
+        <p className={`mt-6 ${textMutedOnCanvas}`}>Loading projects…</p>
+      ) : null}
+      {projectsFailed ? (
         <div className="mt-6">
           <QueryError
             message="Couldn't load projects."
-            onRetry={() => void projects.refetch()}
-            retrying={projects.isFetching}
+            onRetry={() => void projectsRetry.retry()}
+            retrying={projectsRetry.retrying}
           />
         </div>
       ) : null}
@@ -171,10 +181,10 @@ export function ProjectsSection(): ReactNode {
                     <TableCell>
                       <DefaultAssigneeCell
                         logins={logins}
-                        onReach={() => setWantUsers(true)}
+                        onReach={reachUsers}
                         people={users.status}
                         project={candidate.key}
-                        readFailed={defaults.isError}
+                        readFailed={defaultsFailed}
                         // A project the defaults read has not answered for - one created since
                         // that read - reads as not read yet rather than as nobody: every project
                         // names a person, and the read behind this cell is the one place it is.
@@ -204,12 +214,12 @@ export function ProjectsSection(): ReactNode {
             repository is optional. An issue takes it when it and its parent issues name no
             repository.
           </p>
-          {defaults.isError ? (
+          {defaultsFailed ? (
             <div className="mt-4">
               <QueryError
                 message="Couldn't load the default assignees."
-                onRetry={() => void defaults.refetch()}
-                retrying={defaults.isFetching}
+                onRetry={() => void defaultsRetry.retry()}
+                retrying={defaultsRetry.retrying}
               />
             </div>
           ) : null}
@@ -264,7 +274,7 @@ export function ProjectsSection(): ReactNode {
                 disabled={createProject.isPending || newProjectAssignee === ""}
                 label="Default assignee"
                 onPick={setProjectAssignee}
-                onReach={() => setWantUsers(true)}
+                onReach={reachUsers}
                 options={assigneeOptions(
                   newProjectAssignee === "" ? undefined : newProjectAssignee,
                   logins

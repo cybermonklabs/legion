@@ -141,7 +141,7 @@ const API_QUERY_EXCEPTIONS = [
   },
   {
     file: "features/issue/GitHubLink.tsx",
-    text: `api.githubRest(\`\${path}\${separator}per_page=\${pageSize}&page=\${page}\`)`,
+    text: `\`\${path}\${separator}per_page=\${pageSize}&page=\${page}\``,
     reason: "The pagination parameters belong to a GitHub API request, not a page.",
   },
   {

@@ -16,9 +16,9 @@
  */
 import { infiniteQueryOptions, replaceEqualDeep } from "@tanstack/react-query";
 
-import { api } from "../../../api/client";
 import { type EventPages, mergeEventPages } from "../../../api/event-feed";
 import { pageRetry } from "../../../api/query-client";
+import { readerOf } from "../../../api/read-purpose";
 import { EVENT_FRESH } from "../../refs/reference-target";
 
 /** How many threads a page of a route holds, and how many rows a page of a choice draws (R2,
@@ -36,10 +36,10 @@ export const commentThreadsQuery = (key: string, author?: string) =>
     ...EVENT_FRESH,
     initialPageParam: null as string | null,
     queryKey: ["comments", key, "threads", { author, person: "in" }],
-    queryFn: ({ pageParam }) =>
-      api.listCommentThreads(key, {
+    queryFn: (context) =>
+      readerOf(context).listCommentThreads(key, {
         author,
-        before: pageParam ?? undefined,
+        before: context.pageParam ?? undefined,
         limit: THREADS_PAGE,
         person: "in",
       }),
@@ -54,10 +54,10 @@ export const messageThreadsQuery = (key: string, person: "in" | "none", author?:
     ...EVENT_FRESH,
     initialPageParam: null as string | null,
     queryKey: ["issue-messages", key, "threads", { author, person }],
-    queryFn: ({ pageParam }) =>
-      api.listMessageThreads(key, {
+    queryFn: (context) =>
+      readerOf(context).listMessageThreads(key, {
         author,
-        before: pageParam ?? undefined,
+        before: context.pageParam ?? undefined,
         limit: THREADS_PAGE,
         person,
       }),
@@ -72,10 +72,10 @@ export const askThreadsQuery = (key: string, author?: string) =>
     ...EVENT_FRESH,
     initialPageParam: null as string | null,
     queryKey: ["asks", key, "threads", { author }],
-    queryFn: ({ pageParam }) =>
-      api.listAskThreads(key, {
+    queryFn: (context) =>
+      readerOf(context).listAskThreads(key, {
         author,
-        before: pageParam ?? undefined,
+        before: context.pageParam ?? undefined,
         limit: THREADS_PAGE,
         thread: "1",
       }),
@@ -95,12 +95,12 @@ export const threadEventsQuery = (key: string) =>
   infiniteQueryOptions({
     initialPageParam: null as number | null,
     queryKey: ["events", key],
-    queryFn: ({ pageParam }) =>
-      api.getIssueEvents(
+    queryFn: (context) =>
+      readerOf(context).getIssueEvents(
         key,
-        pageParam === null
+        context.pageParam === null
           ? { limit: EVENTS_PAGE, order: "desc" }
-          : { before: pageParam, limit: EVENTS_PAGE }
+          : { before: context.pageParam, limit: EVENTS_PAGE }
       ),
     // A page can hold more than the server's 200 once streamed events sit above a full response
     // (mergeEventPages, prependEventToLog). It is still a full page with older events beneath it.

@@ -10,14 +10,15 @@
  */
 
 import { afterEach, expect, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: adoption must follow a bare outside pointerup, without user-event's mouseup or click.
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useRef } from "react";
 
 import { correction, correctionFeed, DELETION } from "../../__tests__/correction-feed";
-import { ApiError, api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
+import { ApiError } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import {
   dismissedThreadsQuery,
@@ -25,6 +26,7 @@ import {
   inboxThreadsQuery,
   whoAmIQuery,
 } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { MyRepliesResponse, MyReplyRow } from "../../api/types";
 import type { InboxShow } from "../refs/routes";
 import { replyRow } from "../threads/replies-fixture";
@@ -51,7 +53,7 @@ function dismissedPage(rows: readonly MyReplyRow[]): MyRepliesResponse {
  *  renders over pages it never has to fetch. */
 function seeded(rows: readonly MyReplyRow[]): QueryClient {
   restores.push(spyOn(api, "listMyReplies").mockResolvedValue(dismissedPage(rows)));
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
@@ -141,7 +143,7 @@ test("a refused thread read stays refused through a write by hand, a refetch and
     return held;
   };
   restores.push(spyOn(api, "listMyReplies").mockImplementation(() => reply()));
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
@@ -260,7 +262,7 @@ test("a thread row whose refetch fails after its post's edit and delete reads as
       return dismissedPage([page.state === "dismissed" ? messageThread : commentThread]);
     })
   );
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
@@ -329,7 +331,7 @@ test("a sign-in that is no person answers the thread side with none, once the si
   restores.push(spyOn(api, "whoAmI").mockReturnValue(whoAmI.promise as never));
   const listMyReplies = spyOn(api, "listMyReplies");
   restores.push(listMyReplies);
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <QueryClientProvider client={client}>
       <Harness show="inbox" />
@@ -352,7 +354,7 @@ test("a sign-in that is no person answers the thread side with none, once the si
 
 test("a first refusal and the first rows after it adopt their readiness and refusal with the rows", async () => {
   const threads = holdThreadsRead();
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
   const view = render(
     <QueryClientProvider client={client}>
@@ -412,7 +414,7 @@ test.each([
     const signIn = spyOn(api, "whoAmI").mockRejectedValue(
       new ApiError(401, { error: "not a person" })
     );
-    const client = new QueryClient({
+    const client = new DispatchQueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
     });
     if (person) {

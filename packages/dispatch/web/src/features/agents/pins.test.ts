@@ -1,11 +1,11 @@
 import { expect, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 
 import { settle } from "../../__tests__/fake-clock";
 import { answerAgentStates } from "../../__tests__/send-answers";
-import { api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
 import { userAgentStateQuery } from "../../api/queries";
 import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
 import type { DispatchEvent, UserAgentState, UserAgentStates } from "../../api/types";
@@ -118,7 +118,7 @@ function readAgentStatesAgain(client: QueryClient): void {
 // states before the press. When it lands after the press, the session the reader just pinned
 // must not drop out of the rail again while the pin is still out.
 test("a read asked before a pin press does not take the session out of the rail when it answers", async () => {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const reads = heldAgentStateReads();
   const write = Promise.withResolvers<UserAgentState>();
   const putAgentState = answerAgentStates().mockImplementation(() => write.promise);

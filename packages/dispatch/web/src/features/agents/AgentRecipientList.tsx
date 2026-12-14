@@ -24,7 +24,7 @@ export function AgentRecipientList({
   selected,
   triggerClassName,
 }: AgentRecipientListProps): ReactNode {
-  const { agents, isError, isPending, refetch } = useAgentRows();
+  const { agents, isError, isPending, retry } = useAgentRows();
   const text = useCachedAgentText();
   const [open, setOpen] = useState(false);
   const seen = useRef<Map<string, string> | null>(null);
@@ -53,8 +53,9 @@ export function AgentRecipientList({
       onOpenChange={(next) => {
         setOpen(next);
         // The list reads the registry again as it opens, inside the shell poller's 15 s,
-        // so a session started or ended since the last poll is listed as it is now.
-        if (next) void refetch();
+        // so a session started or ended since the last poll is listed as it is now. The read is
+        // the reader's: it joins a poll out and promotes it (`useAgentRows`' `retry`).
+        if (next) void retry();
       }}
       open={open}
       optionLabel={(sessionId) => text.sessionText(sessionId, titles.get(sessionId))}

@@ -2,8 +2,8 @@
  * The origins of this Dispatch, as the page knows them. A deployment may serve addresses beside
  * its canonical one, and still read links at addresses it served before; `/auth/whoami` names
  * them all (`AuthenticatedUser.origins`: the canonical one, each served address, each former
- * address) and `api.whoAmI` hands them here, so the page reads them from the server at run time
- * and never from its build. A dashboard URL of any of them is a reference
+ * address) and `DispatchApiClient.whoAmI` hands them here, so the page reads them from the
+ * server at run time and never from its build. A dashboard URL of any of them is a reference
  * (`referenceRouteFromHref`), and opens on the origin the page is on (`hereHref`), where the
  * reader holds a session.
  *

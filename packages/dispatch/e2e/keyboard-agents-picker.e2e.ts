@@ -793,11 +793,12 @@ test.describe("agents page", () => {
       await patchIssue(issueKey, { status: "done" });
       await toggle.click();
       await expect(picker).toBeVisible();
-      // The reader comes back to the tab once the list has gone stale (30 s), which refetches it -
-      // the page's own way to learn of the close, since no event names this list.
+      // The reader comes back to the tab once the list has gone stale (30 s): this simulates a
+      // focus refresh after staleness. The shifted clock keeps advancing, as focusAfterStaleness
+      // (e2e/inbox-pane-scroll.ts) explains.
       await page.evaluate(() => {
-        const now = Date.now();
-        Date.now = () => now + 31_000;
+        const reading = Date.now.bind(Date);
+        Date.now = () => reading() + 31_000;
         window.dispatchEvent(new Event("visibilitychange"));
         window.dispatchEvent(new Event("focus"));
       });

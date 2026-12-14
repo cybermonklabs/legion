@@ -9,8 +9,11 @@ import {
   useState,
 } from "react";
 
-import { api, type WriteMethod } from "../../api/client";
+import type { WriteMethod } from "../../api/client";
 import { agentMessagesQuery, broadcastQuery } from "../../api/queries";
+import { drawsFailure } from "../../api/read-failure";
+import { readerOf } from "../../api/read-purpose";
+import { useReadRetry } from "../../api/read-retry";
 import type {
   Agent,
   BroadcastCreated,
@@ -267,17 +270,20 @@ function SentOutcomes({
   const broadcastId = sent.kind === "broadcast" ? sent.answer?.id : undefined;
   // Keyed under the session's conversation, which every event of an issue-less message to that
   // session refreshes, so a delivery receipt redraws the outcome with no poll.
+  const messageKey = [...agentMessagesQuery(one?.sessionId ?? "").queryKey, "message", messageId];
   const message = useQuery({
     enabled: messageId !== undefined,
-    queryFn: () => api.getMessageThread(messageId ?? ""),
-    queryKey: [...agentMessagesQuery(one?.sessionId ?? "").queryKey, "message", messageId],
+    queryFn: (context) => readerOf(context).getMessageThread(messageId ?? ""),
+    queryKey: messageKey,
   });
-  const comment = useQuery({ ...commentQuery(commentId), enabled: commentId !== undefined });
+  const commentRead = commentQuery(commentId);
+  const comment = useQuery({ ...commentRead, enabled: commentId !== undefined });
   // The Agents page's broadcast page reads the same key (`broadcastQuery`).
-  const broadcast = useQuery({
-    ...broadcastQuery(broadcastId ?? ""),
-    enabled: broadcastId !== undefined,
-  });
+  const broadcastRead = broadcastQuery(broadcastId ?? "");
+  const broadcast = useQuery({ ...broadcastRead, enabled: broadcastId !== undefined });
+  const messageRetry = useReadRetry(message, messageKey);
+  const commentRetry = useReadRetry(comment, commentRead.queryKey);
+  const broadcastRetry = useReadRetry(broadcast, broadcastRead.queryKey);
 
   let rows: OutcomeRow[];
   if (sent.kind === "broadcast") {
@@ -303,7 +309,12 @@ function SentOutcomes({
     const deliveries = message.data?.message.deliveries ?? sent.answer?.deliveries ?? [];
     rows = [{ outcome: attemptOutcome(deliveries.at(-1)), sessionId: sent.sessionId }];
   }
-  const read = [message, comment, broadcast].find((each) => each.isError);
+  // A failed read keeps its failure and Retry while it is read again (`standsFailed`).
+  const failed = [
+    { read: message, retry: messageRetry },
+    { read: comment, retry: commentRetry },
+    { read: broadcast, retry: broadcastRetry },
+  ].find(({ read }) => drawsFailure(read))?.retry;
 
   return (
     <section aria-label="Where your message went" className="space-y-3">
@@ -330,12 +341,12 @@ function SentOutcomes({
           </li>
         ))}
       </ul>
-      {read === undefined ? null : (
+      {failed === undefined ? null : (
         <QueryError
-          error={read.error}
-          message={`Could not read where it went since: ${read.error instanceof Error ? read.error.message : "network error"}. These are the outcomes Dispatch answered the send with.`}
-          onRetry={() => void read.refetch()}
-          retrying={read.isFetching}
+          error={failed.error}
+          message={`Could not read where it went since: ${failed.error instanceof Error ? failed.error.message : "network error"}. These are the outcomes Dispatch answered the send with.`}
+          onRetry={() => void failed.retry()}
+          retrying={failed.retrying}
         />
       )}
     </section>

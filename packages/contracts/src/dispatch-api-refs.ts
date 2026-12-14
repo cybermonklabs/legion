@@ -1,14 +1,30 @@
 import { z } from "zod";
 import { ActorOriginSchema, ActorSchema } from "./dispatch-api-core";
 
+/**
+ * The members of one `references_changed` entry (`ChangedReferenceSchema`, mirroring the server's
+ * `model.ChangedReference`). `issue_key` means one thing for each kind that carries it: on an
+ * `ask`, the issue whose ask list holds the ask's row; on an `issue`, the owner's mark, equal to
+ * the entry's own `id`, set where the write named the issue only as the owner of content it
+ * changed (its document or a block of one, its ask or a part of one, its comment, its message or a
+ * block of either) and not the issue itself (`refs.CountedChanges`). A marked issue's count and
+ * references read move, but not its own Referenced by panel, which lists only the edges into the
+ * issue. An `issue` entry with no `issue_key`, or with another key, names the issue directly, as
+ * every entry an older server wrote does.
+ */
 export const changedReferenceFields = {
   kind: z.enum(["issue", "ask", "artifact", "block"]),
   id: z.string(),
+  /** On an `ask`, the issue whose ask list holds its row; on an `issue`, the owner's mark, equal
+   *  to `id` (`changedReferenceFields`). */
   issue_key: z.string().nullable().optional(),
   artifact_id: z.string().nullable().optional(),
   ref: z.string().optional(),
 };
 
+/** One `references_changed` entry, strict: `changedReferenceFields`, whose `issue_key` names an
+ *  ask's issue on an `ask` entry and marks an issue named only as the owner of changed content on
+ *  an `issue` entry (`issue_key` equal to `id`). */
 export const ChangedReferenceSchema = z.strictObject(changedReferenceFields).readonly();
 
 /**

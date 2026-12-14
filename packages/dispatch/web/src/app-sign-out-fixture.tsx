@@ -1,12 +1,14 @@
 import { spyOn } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
 import { installFakeLiveSockets } from "./__tests__/live-socket-harness";
 import { answerIssuePatches } from "./__tests__/send-answers";
-import { ApiError, api, NetworkError } from "./api/client";
+import { api } from "./__tests__/shared-api";
+import { ApiError, NetworkError } from "./api/client";
 import { liveSocketFor } from "./api/live-socket";
+import { DispatchQueryClient } from "./api/query-client";
 import { AuthGate } from "./app";
 import type { UnsentChange } from "./features/shell/sign-in-channel";
 import { plainWrite, writesOf } from "./features/writes/write-store";
@@ -21,7 +23,7 @@ export function renderApp({
   at = "/",
   confirm = () => true,
   logout = async () => ({ ok: true as const }),
-  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+  queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } }),
   whoAmI,
 }: {
   at?: string;

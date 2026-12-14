@@ -1,10 +1,10 @@
 import { expect, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { renderHook, waitFor } from "@testing-library/react";
 import { http } from "msw";
 import type { ReactNode } from "react";
 
-import { api } from "../api/client";
+import { DispatchQueryClient } from "../api/query-client";
 import { searchAnswer } from "../features/search/search-fixture";
 import {
   KEYSTROKE_DEBOUNCE_MS,
@@ -13,6 +13,7 @@ import {
 } from "../features/search/useTieredSearch";
 import { onFakeClock, tick } from "./fake-clock";
 import { answerRequests } from "./network";
+import { api } from "./shared-api";
 
 // The keystroke's tier asks for the keyword leg alone (`useTieredSearch`, `keywords_only: true`),
 // which `everyBuildReadsSearch` does not keep on `/api/v1/search`, so that tier always asks for
@@ -29,7 +30,7 @@ test("the keystroke tier asks for the results path, and an unnarrowed pause tier
   };
   answerRequests(http.get("/api/v1/search/results", record), http.get("/api/v1/search", record));
 
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const wrapper = ({ children }: { children: ReactNode }): ReactNode => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
   );
@@ -51,7 +52,7 @@ test("the keystroke tier asks for the results path, and an unnarrowed pause tier
 test("enabling search starts both waits even when the words have not changed", async () => {
   await onFakeClock(async () => {
     const search = spyOn(api, "search").mockResolvedValue(searchAnswer([]));
-    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
     const wrapper = ({ children }: { children: ReactNode }): ReactNode => (
       <QueryClientProvider client={client}>{children}</QueryClientProvider>
     );

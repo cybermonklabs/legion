@@ -1,12 +1,13 @@
 import { expect, jest, spyOn, test } from "bun:test";
-import { environmentManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { environmentManager, type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import { Fragment, type ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { jump, realClock, tick } from "../../__tests__/fake-clock";
 import { seedChunk, statesOf } from "../../__tests__/registry-states";
-import { ApiError, api } from "../../api/client";
-import { queryRetry } from "../../api/query-client";
+import { api } from "../../__tests__/shared-api";
+import { ApiError } from "../../api/client";
+import { DispatchQueryClient, queryRetry } from "../../api/query-client";
 import type { Actor, Agent, AgentStateRow } from "../../api/types";
 import { liveDotBg, offlineDotBorder, unknownDotBorder } from "../../theme/shell-classes";
 import { AgentName, AskResolutionLine, askResolutionParts, useAgentText } from "./AgentName";
@@ -254,7 +255,7 @@ test("names that mount on a failed registry read cost one run of tries, not one 
   const agents = spyOn(api, "listAgentStates").mockRejectedValue(
     new ApiError(503, { code: "UNAVAILABLE", error: "listener down" })
   );
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: { queries: { retry: queryRetry, retryDelay: 0 } },
   });
   // The tries of one read: the request and the two retries `queryRetry` allows a 503.

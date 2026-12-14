@@ -581,7 +581,9 @@ export function PriorityDescription({
           onClick={followReference}
         >
           <div ref={root} />
-          <DocumentReferences editor={editor} source={undefined} />
+          {/* Drawn only while the editor is on its way or open: a text it could not draw takes
+              this with it (`drawn`). */}
+          <DocumentReferences editor={editor} opening source={undefined} />
           <DocumentRefPicker editor={editor} enabled={writes} writing={DESCRIPTION_BOX} />
         </div>
       ) : null}

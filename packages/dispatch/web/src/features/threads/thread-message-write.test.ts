@@ -1,16 +1,17 @@
 import { expect, spyOn, test } from "bun:test";
-import { QueryClient } from "@tanstack/react-query";
+import type { QueryClient } from "@tanstack/react-query";
 
 import { onFakeClock, settle } from "../../__tests__/fake-clock";
 import { keptTab, memoryFiles } from "../../__tests__/kept-sends-harness";
 import { api } from "../../api/client";
+import { DispatchQueryClient } from "../../api/query-client";
 import "../writes/kinds";
 import { Writes } from "../writes/write-store";
 import { threadMessageWrite } from "./thread-message-write";
 
 /** A page's query client with the reader signed in, whose login stamps each write. */
 function signedIn(): QueryClient {
-  const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { mutations: { retry: false } } });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
   return client;
 }

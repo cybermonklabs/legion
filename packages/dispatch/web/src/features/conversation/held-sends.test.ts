@@ -3,19 +3,17 @@ import {
   DELIVERY_CAPABILITIES,
   IDEMPOTENCY_KEY_TTL_MS,
   IDEMPOTENCY_REPLAYED_HEADER,
+  sleep,
 } from "@legion/contracts/dispatch-api-constants";
 import {
   DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
   DISPATCH_TIMING_HEADER,
   DISPATCH_TIMING_ID_HEADER,
 } from "@legion/contracts/dispatch-api-limits";
-import {
-  type MutationKey,
-  onlineManager,
-  QueryClient,
-  QueryClientProvider,
-} from "@tanstack/react-query";
+import { until } from "@legion/test-fixtures/wait";
+import { type MutationKey, onlineManager, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, renderHook, waitFor } from "@testing-library/react";
+import { IDBFactory } from "fake-indexeddb";
 import { createElement, type ReactNode } from "react";
 
 import { onFakeClock, settle } from "../../__tests__/fake-clock";
@@ -28,8 +26,11 @@ import {
   UnloadTarget,
 } from "../../__tests__/kept-sends-harness";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
-import { ApiError, api, commentBodyRequest, createApiClient, NetworkError } from "../../api/client";
+import { api, installSharedApiClient } from "../../__tests__/shared-api";
+import { BackgroundAdmission } from "../../api/background-admission";
+import { ApiError, commentBodyRequest, createApiClient, NetworkError } from "../../api/client";
 import { agentMessagesQuery } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { Comment, Message } from "../../api/types";
 import { useSending } from "../../hooks/useSending";
 import { identifyBrowserUser, startBrowserVisit } from "../../lib/browser-timings";
@@ -623,6 +624,160 @@ async function takenUpIn(tab: KeptTab): Promise<TakenUp> {
     tab,
   };
 }
+
+test("comment checks for a press and Retry bypass denied background admission while a resumed edit waits", async () => {
+  let visible = false;
+  let visibilityChanged: ((focused: boolean) => void) | undefined;
+  const admission = new BackgroundAdmission({
+    indexedDB: new IDBFactory(),
+    locks: undefined,
+    now: Date.now,
+    visibility: {
+      isFocused: () => visible,
+      subscribe: (listener) => {
+        visibilityChanged = listener;
+        return () => {
+          visibilityChanged = undefined;
+        };
+      },
+    },
+    wait: sleep,
+  });
+  const seedSave = Promise.withResolvers<Response>();
+  let seeding = true;
+  let storedBody = "Alpha";
+  let bodyReads = 0;
+  const sent: string[] = [];
+  const restoreApi = installSharedApiClient(
+    createApiClient(
+      async (input, init) => {
+        const path = String(input);
+        if (path !== "/api/v2/comments/comment-1/body") {
+          throw new Error(`unexpected comment-check request ${path}`);
+        }
+        const method = init?.method ?? "GET";
+        const read = new Headers(init?.headers).get("Dispatch-Web-Read");
+        sent.push(`${method} ${read}`);
+        if (method === "PUT") {
+          if (seeding) return seedSave.promise;
+          return Response.json(
+            { code: "PRECONDITION_FAILED", error: "the comment changed since the editor read it" },
+            { status: 409 }
+          );
+        }
+        if (method !== "GET") throw new Error(`unexpected comment-check method ${method}`);
+        bodyReads += 1;
+        return bodyReads === 3
+          ? Response.json({ code: "UNAVAILABLE", error: "the read failed" }, { status: 503 })
+          : Response.json(bodyRead(storedBody).answer, { headers: { ETag: '"4"' } });
+      },
+      undefined,
+      undefined,
+      "refuse",
+      admission
+    )
+  );
+  const foregroundTab = keptTab();
+  const foreground = heldOf(foregroundTab);
+  const foregroundOutcomes: HeldSendOutcome[] = [];
+  const stopForeground = foreground.held.onOutcome((outcome) => foregroundOutcomes.push(outcome));
+  let resumedTab: KeptTab | undefined;
+  let background: { readonly held: HeldSends; readonly writes: Writes } | undefined;
+  const backgroundOutcomes: HeldSendOutcome[] = [];
+  let stopBackground: (() => void) | undefined;
+  try {
+    // Seed the older page's real save while its HTTP answer is still out, then let that page go.
+    resumedTab = await olderPageTab({ status: "sending" });
+    seeding = false;
+    seedSave.resolve(Response.json(bodyRead(editBody).answer));
+    background = heldOf(resumedTab);
+    const resumed = background;
+    stopBackground = resumed.held.onOutcome((outcome) => backgroundOutcomes.push(outcome));
+    const keptBeforeCheck = resumedTab.storage.getItem("dispatch.write:send-edit");
+    resumed.writes.resume("alice");
+    const show = await until(
+      "the resumed comment check waits for background admission",
+      () => visibilityChanged
+    );
+    expect(sent).toEqual(["PUT write"]);
+
+    // The stale save's real GET must finish, and refuse the edit, while the other check is held.
+    foreground.held.send(editKey, { ...editSend, sendKey: "foreground-edit" });
+    await until(
+      "the pressed edit reports the newer comment",
+      () => foreground.held.get(editKey)?.status === "refused"
+    );
+    expect(foreground.held.get(editKey)).toMatchObject({
+      refusal: { code: "PRECONDITION_FAILED" },
+      status: "refused",
+    });
+    storedBody = editBody;
+    foreground.held.retry(editKey);
+    await until("the edit's Retry confirms its saved body", () =>
+      foregroundOutcomes.some((outcome) => outcome.kind === "landed")
+    );
+    expect(foreground.held.get(editKey)).toBeUndefined();
+    expect(backgroundOutcomes).toEqual([]);
+    expect(resumedTab.storage.getItem("dispatch.write:send-edit")).toBe(keptBeforeCheck);
+    expect(sent).toEqual([
+      "PUT write",
+      "PUT write",
+      "GET interactive",
+      "PUT write",
+      "GET interactive",
+    ]);
+
+    // Admit only the automatic check; its real failed GET leaves Check again for the person.
+    visible = true;
+    show(true);
+    await until(
+      "the admitted automatic check reports its read failure",
+      () => resumed.held.get(editKey)?.status === "refused"
+    );
+    expect(resumed.held.get(editKey)).toMatchObject({
+      refusal: { name: "KeptEditUncheckedError" },
+      status: "refused",
+    });
+    visible = false;
+    resumed.held.retry(editKey);
+    await until("Check again confirms the kept edit without background admission", () =>
+      backgroundOutcomes.some((outcome) => outcome.kind === "landed")
+    );
+    expect(resumed.held.get(editKey)).toBeUndefined();
+    expect(resumedTab.storage.getItem("dispatch.write:send-edit")).toBeNull();
+    expect(sent).toEqual([
+      "PUT write",
+      "PUT write",
+      "GET interactive",
+      "PUT write",
+      "GET interactive",
+      "GET background",
+      "GET interactive",
+    ]);
+  } finally {
+    seedSave.resolve(Response.json(bodyRead(editBody).answer));
+    visible = true;
+    visibilityChanged?.(true);
+    try {
+      if (background !== undefined) {
+        const resumed = background;
+        await until("the automatic comment check settles before transport cleanup", () =>
+          resumed.writes
+            .rows()
+            .every((write) => write.status === "refused" || write.status === "made")
+        );
+      }
+    } finally {
+      stopForeground();
+      stopBackground?.();
+      foreground.writes.clear();
+      background?.writes.clear();
+      foregroundTab.close();
+      resumedTab?.close();
+      restoreApi();
+    }
+  }
+});
 
 /** The edits the writes `tab` keeps hold, as kept. */
 function keptEdits(tab: KeptTab): unknown[] {
@@ -2424,7 +2579,7 @@ test("a late send can be stopped, and its Retry goes under its key", async () =>
 /** A held send's turn, as the live view draws it: under a query client, since the draft is drawn
  *  through the plain-text projection, which names what the draft references. */
 function heldTurn(held: HeldSend, sends: Pick<SessionSends, "discard" | "retry" | "stop">) {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     createElement(QueryClientProvider, { client }, createElement(PendingSendTurn, { held, sends }))
   );

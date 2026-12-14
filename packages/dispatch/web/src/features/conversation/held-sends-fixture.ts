@@ -1,7 +1,8 @@
-import { type MutationKey, QueryClient } from "@tanstack/react-query";
+import type { MutationKey, QueryClient } from "@tanstack/react-query";
 
 import { keptTab, memoryFiles } from "../../__tests__/kept-sends-harness";
 import { ApiError } from "../../api/client";
+import { DispatchQueryClient } from "../../api/query-client";
 import { Writes } from "../writes/write-store";
 import { HeldSends } from "./held-sends";
 import type { SentRequest } from "./send-request";
@@ -37,7 +38,7 @@ export const verdict = new ApiError(400, { code: "COMMENT_INPUT", error: "the bo
 /** A page's query client, signed in: the store stamps every send with this login at its press
  *  and resumes only this login's, as the app's does. */
 export function signedIn(login = "alice"): QueryClient {
-  const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { mutations: { retry: false } } });
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login });
   return client;
 }

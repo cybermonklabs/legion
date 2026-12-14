@@ -1,6 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
 import type { CommentThreadPage } from "@legion/contracts";
-import { QueryClient, useInfiniteQuery } from "@tanstack/react-query";
+import { useInfiniteQuery } from "@tanstack/react-query";
 import { act, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
@@ -9,8 +9,10 @@ import { commentThreadPage } from "../../__tests__/comment-fixture";
 import { correction, DELETION, EDITED_AT } from "../../__tests__/correction-feed";
 import { newQueryClient, stubLists, tab } from "../../__tests__/draft-matrix-fixture";
 import { answerRequests } from "../../__tests__/network";
-import { ApiError, api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
+import { ApiError } from "../../api/client";
 import { markCorrectedPost } from "../../api/corrected-post";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { Comment } from "../../api/types";
 import { comment } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -38,7 +40,7 @@ test("a new thread at the top of the Conversation's comments keeps every unchang
   const read = spyOn(api, "listCommentThreads").mockImplementation(async () =>
     commentThreadPage(structuredClone(answer))
   );
-  const client = new QueryClient();
+  const client = new DispatchQueryClient();
   try {
     const query = conversationCommentsQuery("CORE-1");
     const initial = await client.fetchInfiniteQuery(query);
@@ -91,7 +93,7 @@ test("a page's comment deep-equal to the issue's flat list's comes out as the fl
       structuredClone(flat.map((row) => (row.id === "b" ? { ...row, body: "edited" } : row)))
     )
   );
-  const client = new QueryClient();
+  const client = new DispatchQueryClient();
   try {
     client.setQueryData(["comments", "CORE-1"], flat);
     const stored = await client.fetchInfiniteQuery(conversationCommentsQuery("CORE-1"));
@@ -127,7 +129,7 @@ function heldPages(...pages: CommentThreadPage[]): ConversationCommentPages {
 
 /** Applies the production query's sharing before drawing each synthetic cache answer. */
 function renderRows(pages: ConversationCommentPages) {
-  const client = new QueryClient();
+  const client = new DispatchQueryClient();
   const query = conversationCommentsQuery("CORE-1");
   client.setQueryDefaults(query.queryKey, { structuralSharing: query.structuralSharing });
   client.setQueryData(query.queryKey, pages);
@@ -295,7 +297,7 @@ test("a returned tombstone replaces a carried root and keeps its unchanged repli
 });
 
 test("retained comments belong to their issue query rather than the next issue", () => {
-  const client = new QueryClient();
+  const client = new DispatchQueryClient();
   try {
     for (const key of ["CORE-1", "CORE-2"]) {
       const query = conversationCommentsQuery(key);
@@ -345,7 +347,7 @@ test("an older build's bare list on the first page or a later one holds each com
       );
     })
   );
-  const client = new QueryClient();
+  const client = new DispatchQueryClient();
   const query = conversationCommentsQuery("CORE-1");
   const view = renderHook(() => {
     const read = useInfiniteQuery(query, client);

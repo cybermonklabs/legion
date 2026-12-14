@@ -20,6 +20,8 @@ import {
   issueCoverageQuery,
   issueResultsQuery,
 } from "../../../api/queries";
+import { standsFailed } from "../../../api/read-failure";
+import { useReadRetries } from "../../../api/read-retry";
 import type { Actor, DisplayTree, IssueDetails } from "../../../api/types";
 import { abortOnReaderAct } from "../../../components/reader-acts";
 import { KEPT_SCROLLER } from "../../../components/scroll-box-names";
@@ -45,7 +47,6 @@ import { issueDecisionsQuery } from "../../doc/spec-marks";
 import { useAgentText } from "../../refs/AgentName";
 import { blockFragment } from "../../refs/block-reference";
 import { PublishedReferenceNames, type PublishedReferences } from "../../refs/reference-names";
-import { standsFailed } from "../../refs/reference-target";
 import {
   buildReferencePath,
   type PagedReferenceRoute,
@@ -290,9 +291,10 @@ export function SpecFilterBody({
   // read (`STATE_LINES`), under the key it is drawn by: the coverage's and the spec's blocks' as
   // the statements', the results' and the Verification document's blocks' as the results', which
   // leave every statement unmarked alike, then the decisions' and the asks', in the outline's
-  // words for those two reads. A line stays, its Retry busy, while a read of it that stands
-  // failed runs again, until the read answers. A line's Retry asks again the reads of that line
-  // that stand failed (`failed`), and no other, and none of them while it is read again already.
+  // words for those two reads. A line stays, its Retry busy while the reader waits on each read
+  // of it, while a read of it that stands failed runs again, until the read answers. A line's
+  // Retry asks again the reads of that line that stand failed (`failed`), and no other, as the
+  // reader's reads: each joins a fetch of its read out and promotes it (`useReadRetries`).
   // Each read of a line is paired with its key's hash (`lineRead`), and each line carries the
   // refusals of its reads it has counted while the body lives, each once under its key
   // (`useLineRefusals`), which keys its alert, whether it stands, which draws it, and whether it
@@ -323,10 +325,13 @@ export function SpecFilterBody({
     },
   ] as const;
   const counted = useLineRefusals(lines.map(({ reads }) => reads));
+  const retries = useReadRetries();
   const unreadable = lines
     .map((group, at) => ({
       ...group,
-      failed: group.reads.flatMap(({ failing, read }) => (failing ? [read] : [])),
+      failed: group.reads.flatMap(({ failing, queryKey, read }) =>
+        failing ? [{ queryKey, read }] : []
+      ),
       refusals: counted[at].refusals,
       speaks: counted[at].speaks,
       stands: counted[at].stands,
@@ -713,9 +718,13 @@ export function SpecFilterBody({
           key={line}
           message={message}
           onRetry={() => {
-            for (const read of failed) if (!read.isFetching) void read.refetch();
+            for (const { queryKey, read } of failed) {
+              void retries.retry<unknown>(queryKey, read.refetch);
+            }
           }}
-          retrying={failed.every((read) => read.isFetching)}
+          retrying={failed.every(({ queryKey, read }) =>
+            retries.retrying(queryKey, read.isFetching)
+          )}
           // Whether the line speaks (`useLineRefusals`): a line that stands again for refusals
           // it counted draws without speaking, since it said them as it counted them.
           speaks={speaks}
@@ -917,16 +926,17 @@ export function SpecFilterBody({
 /**
  * A read of a failed-read line as `useLineRefusals` counts it, paired with its key's hash
  * (`hashKey`) in one object: it is failing while it stands failed (`standsFailed`). `read` is the
- * read itself, which the line's Retry asks again.
+ * read itself, which the line's Retry asks again under its key (`queryKey`).
  */
 function lineRead<Read extends Parameters<typeof standsFailed>[0]>(
   options: { readonly queryKey: QueryKey },
   read: Read
-): LineRead & { readonly read: Read } {
+): LineRead & { readonly queryKey: QueryKey; readonly read: Read } {
   return {
     errorUpdateCount: read.errorUpdateCount,
     failing: standsFailed(read),
     hash: hashKey(options.queryKey),
+    queryKey: options.queryKey,
     read,
   };
 }

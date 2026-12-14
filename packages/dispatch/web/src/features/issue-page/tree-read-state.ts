@@ -1,8 +1,8 @@
-import type { QueryObserverResult } from "@tanstack/react-query";
+import type { QueryKey, QueryObserverResult } from "@tanstack/react-query";
 
 import { primarySpec, roleDocument } from "../../api/issue-cache";
+import { standsFailed } from "../../api/read-failure";
 import type { IssueDetails } from "../../api/types";
-import { standsFailed } from "../refs/reference-target";
 import { STATE_LINES } from "./page-words";
 
 /** One line drawn over the tree with a Retry. A source read has one while it stands failed
@@ -20,10 +20,13 @@ export interface FailedRead {
   readonly message: string;
   /** Whether the read places rows: every source read does, but the names do not. */
   readonly placesRows: boolean;
-  /** Asks this source read alone again; the names line asks every names read without an answer
-   *  under its current set, including a first read of a new set. */
+  /** Asks that read alone again as the reader's read, joining and promoting a fetch of it out
+   *  (`useReadRetries`); the names line's asks again every names read that holds no answer
+   *  under its set of addresses (`NamesFailure.retry`). */
   readonly retry: () => void;
-  /** Whether that source read, or one of those names reads, runs (`isFetching`). */
+  /** Whether a read of it the reader waits on runs (`useReadRetries`); for the names line,
+   *  whether one of the names reads that hold no answer under their set runs so, again or as a
+   *  first read of a new set (`NamesFailure.retrying`). */
   readonly retrying: boolean;
   /** Whether the line says its failure; the names use `NamesFailure.speaks`. */
   readonly speaks: boolean;
@@ -77,23 +80,31 @@ export type ReadKey = (typeof SOURCE_LINES)[keyof typeof SOURCE_LINES]["key"] | 
 /** The key the line of the blocks read of the document `id` is drawn under. */
 export const blocksKey = (id: string): ReadKey => `blocks:${id}`;
 
+/** A line's Retry, and whether it is busy, for the read under `queryKey` (`useIssueTree`). */
+export type LineRetry = (
+  queryKey: QueryKey,
+  read: QueryObserverResult<unknown>
+) => Pick<FailedRead, "retry" | "retrying">;
+
 /** The line of each read that stands failed, in the order given, each with the line it is
- *  paired with. Read the failure count only without held data (`standsFailed`), and Retry's
- *  fields only while a failure stands: eagerly reading them subscribes held content to fetching
- *  changes it never draws. Each owner's `combine` structurally shares unchanged lines, including
- *  the observer's stable `refetch`. */
+ *  paired with, and its Retry for the read under the key it is paired with (`lineRetry`): that
+ *  read alone again as the reader's read, busy while the reader waits on it. Read the failure
+ *  count only without held data (`standsFailed`), and Retry's fields only while a failure
+ *  stands: eagerly reading them subscribes held content to fetching changes it never draws.
+ *  Each owner's `combine` structurally shares unchanged lines, including the Retry, which is
+ *  one function for as long as its read's observer is (`useIssueTree`). */
 export function failedLines(
-  reads: readonly (readonly [QueryObserverResult<unknown>, ReadLine])[]
+  reads: readonly (readonly [QueryObserverResult<unknown>, QueryKey, ReadLine])[],
+  lineRetry: LineRetry
 ): FailedRead[] {
-  return reads.flatMap(([answer, line]) => {
+  return reads.flatMap(([answer, queryKey, line]) => {
     if (!standsFailed(answer)) return [];
     return [
       {
         ...line,
         failure: answer.errorUpdateCount,
         placesRows: true,
-        retry: answer.refetch,
-        retrying: answer.isFetching,
+        ...lineRetry(queryKey, answer),
         speaks: true,
       },
     ];

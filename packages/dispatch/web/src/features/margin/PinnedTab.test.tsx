@@ -1,5 +1,5 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
@@ -7,9 +7,10 @@ import { MemoryRouter } from "react-router-dom";
 
 import { correction, correctionFeed } from "../../__tests__/correction-feed";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
-import { api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
 import { useEventFeed } from "../../api/event-feed";
 import { whoAmIQuery } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { Comment, DispatchEvent, MessageWithTrees } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { comment as commentFixture } from "./margin-fixture";
@@ -45,7 +46,7 @@ const messageEvent: DispatchEvent = {
 };
 
 test("PinnedTab renders pinned event bodies as Markdown", async () => {
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   const view = render(
@@ -69,7 +70,7 @@ test("PinnedTab renders pinned event bodies as Markdown", async () => {
 
 test("a pinned lifecycle event remains removable", async () => {
   const user = userEvent.setup();
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   const lifecycleEvent: Extract<DispatchEvent, { type: "comment.resolved" }> = {
@@ -133,7 +134,7 @@ test("a pinned card's agent byline links to its live conversation", () => {
     kind: "session" as const,
     origin: { session_title: "Implementer" },
   };
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   const view = render(
@@ -175,7 +176,7 @@ test("a pinned card's agent byline links to its live conversation", () => {
 });
 
 test("a pinned conversation whose post was deleted says so in place of its body", () => {
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   const view = render(
@@ -238,7 +239,7 @@ test("a pinned message event its author edited marks its byline edited, and one 
     seq: 2,
     type: "message.created",
   };
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   const view = render(
@@ -305,7 +306,7 @@ test("a pinned message event of a post edited and then deleted reads as deleted,
       id: "message-2",
     },
   };
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   const view = render(
@@ -392,7 +393,7 @@ function openPinnedTab(pins: readonly string[], events: readonly DispatchEvent[]
     spyOn(api, "getMessage").mockImplementation(refusing({ message: pinnedMessage, replies: [] })),
     spyOn(api, "getIssueEvents").mockImplementation(refusing([...events])),
   ];
-  const client = new QueryClient({
+  const client = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });

@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the in-the-step row submits and checks in one synchronous step, which user-event has no form for
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -8,10 +8,11 @@ import { realClock, settle } from "../../__tests__/fake-clock";
 import { pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { listOf, pickFromLabelled, textBoxes } from "../../__tests__/list-picks";
+import { api } from "../../__tests__/shared-api";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { TABLE_SHELL } from "../../__tests__/table-shell";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, NetworkError } from "../../api/client";
+import { ApiError, NetworkError } from "../../api/client";
 import { legionDaemonQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { AuthenticatedUser, LegionSetting } from "../../api/types";
@@ -84,7 +85,7 @@ function legionServer(initial: readonly LegionSetting[]): LegionServer {
 async function renderSection(
   server: LegionServer,
   human = true,
-  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } })
 ) {
   const whoAmI = spyOn(api, "whoAmI").mockResolvedValue(
     human
@@ -353,7 +354,7 @@ test("a daemon save the reader stopped says Retry sends it again, not that it fa
     new NetworkError("/api/v1/projects/ACME/legion/daemon", new TypeError("Failed to fetch"))
   );
   spies.push(putLegionDaemon);
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const section = await renderSection(legionServer([]), true, queryClient);
   await pickFromLabelled(userEvent.setup(), "Legion project", "ACME · ACME");
 
@@ -385,7 +386,7 @@ test("a daemon removal the reader stopped says Retry makes it again, not that it
     new NetworkError("/api/v1/projects/ACME/legion/daemon", new TypeError("Failed to fetch"))
   );
   spies.push(deleteLegionDaemon);
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const section = await renderSection(legionServer([setting]), true, queryClient);
   const remove = await section.findByRole("button", { name: "Remove the Legion daemon of ACME" });
 

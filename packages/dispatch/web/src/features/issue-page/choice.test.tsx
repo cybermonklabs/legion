@@ -1,11 +1,12 @@
 import { expect, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactElement, ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { whoAmIQuery } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
 import { userPreferenceStorageKey } from "../shell/userPreference";
 import { useIssuePageChoice } from "./choice";
 
@@ -27,7 +28,7 @@ function ChoiceProbe({ name }: { name: string }): ReactNode {
 
 /** A client that never asks a read again once it holds an answer, and never retries one. */
 function newClient(): QueryClient {
-  return new QueryClient({
+  return new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
 }

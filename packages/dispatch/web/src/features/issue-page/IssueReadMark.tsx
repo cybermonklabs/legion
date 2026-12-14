@@ -1,8 +1,9 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 
-import { api, issueStateRequest } from "../../api/client";
+import { issueStateRequest } from "../../api/client";
 import { issueAsksQuery, userStateQuery } from "../../api/queries";
+import { readerOf } from "../../api/read-purpose";
 import type { UserState } from "../../api/types";
 import { stateForIssue } from "../issue/pins";
 import { useDwell } from "../shell/useDwell";
@@ -31,7 +32,7 @@ export function IssueReadMark({ issueKey }: { issueKey: string }): ReactNode {
   const lastReadSeq = stateForIssue(state.data, issueKey).last_read_seq;
   // The issue's head: what a dwell on the end marks read.
   const head = useQuery({
-    queryFn: () => api.getIssueEvents(issueKey, { limit: 1, order: "desc" }),
+    queryFn: (context) => readerOf(context).getIssueEvents(issueKey, { limit: 1, order: "desc" }),
     queryKey: ["events", issueKey, "head"],
   });
   const headSeq = head.data?.[0]?.seq ?? 0;

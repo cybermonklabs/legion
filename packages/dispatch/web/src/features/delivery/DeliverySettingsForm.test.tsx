@@ -1,19 +1,20 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
 import { type HeldNotifications, holdNotifications, recordCommits } from "../../__tests__/commits";
-
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressHeld } from "../../__tests__/held-press";
 import { seedDeliveryReads } from "../../__tests__/live-socket-harness";
 import { boxTakes, serverTakes } from "../../__tests__/repository-rows";
+import { api } from "../../__tests__/shared-api";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, NetworkError } from "../../api/client";
+import { ApiError, NetworkError } from "../../api/client";
 import { deliverySettingsQuery } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { DeliverySettings } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -44,11 +45,11 @@ const record: DeliverySettings = {
   updated_by: { id: "alice@example.com", kind: "user" },
 };
 
-/** The form as the Settings page draws it, reading its record through `queryClient`, a plain
- *  client unless the case needs the app's own; `inMain` draws it in the shell's main content, as
- *  the app shell draws it. */
+/** The form as the Settings page draws it, reading its record through `queryClient`, the app's
+ *  own client (`DispatchQueryClient`), whose query functions read through the client it hands
+ *  them; `inMain` draws it in the shell's main content, as the app shell draws it. */
 function renderForm({
-  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
+  queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } }),
   inMain = false,
 }: {
   readonly queryClient?: QueryClient;
@@ -356,7 +357,7 @@ test("a refused save shows the server's message as it wrote it, and the draft st
 // take the new record.
 test("another writer's save keeps the fields the reader changed and refreshes the rest", async () => {
   const user = userEvent.setup();
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const form = (initial: DeliverySettings) => (
     <QueryClientProvider client={queryClient}>
       <DeliverySettingsForm initial={initial} />
@@ -381,7 +382,7 @@ test("another writer's save keeps the fields the reader changed and refreshes th
 // staying over it and going back to the server with the next save.
 test("a list saved with a trailing line break follows the record, and shows a later writer's change", async () => {
   const user = userEvent.setup();
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const form = (initial: DeliverySettings) => (
     <QueryClientProvider client={queryClient}>
       <DeliverySettingsForm initial={initial} />
@@ -424,7 +425,7 @@ test("a list saved with a trailing line break follows the record, and shows a la
 // entry run into the third.
 test("another writer's save keeps the line break a reader typed after a list's last entry", async () => {
   const user = userEvent.setup();
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const form = (initial: DeliverySettings) => (
     <QueryClientProvider client={queryClient}>
       <DeliverySettingsForm initial={initial} />
@@ -555,8 +556,8 @@ test("a second Save before the read a landed save started answers sends the firs
     .mockReturnValue(reread.promise);
   const putDeliverySettings = spyOn(api, "putDeliverySettings").mockResolvedValue(saved);
 
+  const queryClient = renderForm();
   try {
-    const queryClient = renderForm();
     await screen.findByDisplayValue("acme/widgets");
     await replace(user, "Population authors", "alice, bob\n");
     await user.click(screen.getByRole("button", { name: "Save delivery settings" }));
@@ -568,8 +569,12 @@ test("a second Save before the read a landed save started answers sends the firs
     });
     expect(field("Population authors").value).toBe("alice\nbob");
   } finally {
-    reread.resolve(saved);
+    // The second save's landing asked for the record again while the first save's read was out,
+    // and the page's client holds that read back until the one out answers (`DispatchQueryClient`).
+    // The cache is emptied before that answer, so nothing is read once the stubs are gone.
     cleanup();
+    queryClient.clear();
+    reread.resolve(saved);
     getDeliverySettings.mockRestore();
     putDeliverySettings.mockRestore();
   }
@@ -595,7 +600,7 @@ test("every commit from a save's landing draws the saved value, while the form's
     .mockResolvedValueOnce(record)
     .mockReturnValue(new Promise<DeliverySettings>(() => {}));
   const putDeliverySettings = spyOn(api, "putDeliverySettings").mockReturnValue(answer.promise);
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   render(
     <QueryClientProvider client={queryClient}>
       <commits.Recorded host={null}>
@@ -677,7 +682,7 @@ test("a landed save's fields show its answer before the read its landing started
 // next is an entry of its own and the next Save sends three entries.
 test("a refused save keeps a list's trailing line break over another writer's record of that list", async () => {
   const user = userEvent.setup();
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const form = (initial: DeliverySettings) => (
     <QueryClientProvider client={queryClient}>
       <DeliverySettingsForm initial={initial} />
@@ -719,7 +724,7 @@ test("a refused save keeps a list's trailing line break over another writer's re
 // entries, and follows the record once the save lands.
 test("a record that arrives while the save is out keeps a list's trailing line break until the save lands", async () => {
   const user = userEvent.setup();
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const form = (initial: DeliverySettings) => (
     <QueryClientProvider client={queryClient}>
       <DeliverySettingsForm initial={initial} />
@@ -869,7 +874,7 @@ test("a held Save keeps the keyboard focus, and a press or a submit while it is 
     updated_at: "2026-10-08T09:00:00Z",
   });
   const restoreFocus = emulateChromiumFocusFixup();
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   try {
     render(
       <QueryClientProvider client={queryClient}>
@@ -913,7 +918,7 @@ test("Enter in the Deploy workflow box submits, and the box keeps the focus thro
     ...record,
     updated_at: "2026-10-08T09:00:00Z",
   });
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   try {
     render(
       <QueryClientProvider client={queryClient}>
@@ -943,7 +948,7 @@ test("Save stays held, with the focus, after its save is answered and before its
     updated_at: "2026-10-08T09:00:00Z",
   });
   const restoreFocus = emulateChromiumFocusFixup();
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   try {
     render(
       <QueryClientProvider client={queryClient}>
@@ -979,7 +984,7 @@ test("on the Delivery page, Save let go at its hold's deadline with no timeline 
   const putDeliverySettings = spyOn(api, "putDeliverySettings").mockImplementation(
     () => saved.promise
   );
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   try {
     render(
       <QueryClientProvider client={queryClient}>

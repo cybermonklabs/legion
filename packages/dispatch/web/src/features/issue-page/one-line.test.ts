@@ -1,11 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
 import { until } from "@legion/test-fixtures/wait";
-import {
-  environmentManager,
-  QueryClient,
-  QueryClientProvider,
-  useQueryClient,
-} from "@tanstack/react-query";
+import { environmentManager, QueryClientProvider, useQueryClient } from "@tanstack/react-query";
 import { act, cleanup, render, renderHook, screen } from "@testing-library/react";
 import {
   createElement,
@@ -30,7 +25,8 @@ import {
 import { tick } from "../../__tests__/fake-clock";
 import { page, session } from "../../__tests__/registry-page";
 import { seedChunk, statesOf } from "../../__tests__/registry-states";
-import { api } from "../../api/client";
+import { api } from "../../__tests__/shared-api";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { Actor, Agent } from "../../api/types";
 import { type AgentText, useAgentText } from "../refs/AgentName";
 import {
@@ -425,7 +421,7 @@ test("a plain line's names are kept while a registry poll names the deleted post
   // does.
   const cited = new Map([[comment, { author: { id: helper, kind: "session" } }]]);
   const published = publishedNames(new Map([[comment, ""]]), { cited, deleted });
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const poll = (agents: readonly Agent[]) =>
     seedChunk(client, namesValues({ sessions: [writer, helper] }), agents);
   poll([listed(writer, "Planner", 1), listed(helper, "Helper", 1)]);
@@ -997,7 +993,7 @@ async function onMovedPage<Answer>(
     reads.push([...sessions]);
     return statesAnswer(sessions, roles);
   });
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const control: MoveControl = {};
   try {
     render(

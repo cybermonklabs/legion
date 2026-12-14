@@ -3,6 +3,8 @@ import { Fragment, type ReactNode, useEffect, useSyncExternalStore } from "react
 
 import { issueStepsQuery } from "../../api/queries";
 import { ownQuery } from "../../api/query-refresh";
+import { standsFailed } from "../../api/read-failure";
+import { useReadRetry } from "../../api/read-retry";
 import { EmptyState } from "../../components/EmptyState";
 import { QueryError } from "../../components/QueryError";
 import {
@@ -373,7 +375,9 @@ const CATCH_UP_READS_MS = [2_000, 5_000, 15_000, 45_000, 120_000, 300_000] as co
  * shown, or a hidden page, reads nothing and holds no timer. Each read is asked of the event
  * refresh's scheduler, which holds the read while the tab is shown (`ownQuery` in
  * `api/query-refresh.ts`): a read never cancels one already out, and the tab reads at most once a
- * second, however its starts and the feed's batches fall.
+ * second, however its starts and the feed's batches fall. The read at once as the tab or the page
+ * is shown opens the view (`QueryOwner.open`): while the query holds no steps, the person waits on
+ * that read, so it is theirs. Every other read is a background read.
  */
 export function useCatchUp(issueKey: string, shown: boolean): void {
   const queryClient = useQueryClient();
@@ -389,13 +393,15 @@ export function useCatchUp(issueKey: string, shown: boolean): void {
         window.clearTimeout(timer);
       }
     };
-    const start = () => {
+    const start = (readNow: () => void) => {
       stop();
-      owner.read();
+      readNow();
       timers = CATCH_UP_READS_MS.map((ms) => window.setTimeout(owner.read, ms));
     };
-    const owner = ownQuery(queryClient, issueStepsQuery(issueKey).queryKey, start);
-    start();
+    const owner = ownQuery(queryClient, issueStepsQuery(issueKey).queryKey, () =>
+      start(owner.read)
+    );
+    start(owner.open);
     return () => {
       owner.stop();
       stop();
@@ -420,13 +426,20 @@ export function useCatchUp(issueKey: string, shown: boolean): void {
 export function StepsTab({ active, issueKey }: { active: boolean; issueKey: string }): ReactNode {
   const query = useQuery({ ...issueStepsQuery(issueKey), enabled: false, retry: false });
   useCatchUp(issueKey, active);
-  const failure = query.isError ? (
-    <QueryError
-      message={`Couldn't load the steps of ${issueKey}: ${query.error.message}`}
-      onRetry={() => void query.refetch()}
-      retrying={query.isFetching}
-    />
-  ) : null;
+  const retry = useReadRetry(query, issueStepsQuery(issueKey).queryKey);
+  const failure =
+    query.isError || standsFailed(query) ? (
+      <QueryError
+        error={retry.error}
+        message={
+          retry.error === null
+            ? `Couldn't load the steps of ${issueKey}.`
+            : `Couldn't load the steps of ${issueKey}: ${retry.error.message}`
+        }
+        onRetry={() => void retry.retry()}
+        retrying={retry.retrying}
+      />
+    ) : null;
   if (query.data === undefined) {
     return failure ?? <p className={textMutedOnCanvas}>Loading steps…</p>;
   }
