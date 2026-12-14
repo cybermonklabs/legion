@@ -87,7 +87,7 @@ jobs:
             --commit "$HEAD_SHA" --limit 20 --json conclusion,headSha,workflowName)
           export RUNS
           BOT_CHECKS=$(gh_wait_reset gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/check-runs?check_name=merge-bot&filter=all&per_page=100" \
-            --jq '[.[].check_runs[] | {name, conclusion, head_sha, app: {id: .app.id}}]')
+            | jq '[.[].check_runs[] | {name, conclusion, head_sha, app: {id: .app.id}}]')
           export BOT_CHECKS
 
           set +e

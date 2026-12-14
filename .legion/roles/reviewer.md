@@ -10,6 +10,10 @@
   A change that puts a slow suite on the pull request outside its `lane:<output>` label is a smaller finding.
   So is a job that runs the same tests twice on one tree.
 
+- **Required-check exceptions on `main`.**
+  Exclude `Legion verification` and `merge-bot` from step 6's gate: they depend on the review and the tested group (INFRA-4192, INFRA-7964).
+  Read `ci-ok` together with the required checks; a red or running `ci-ok` holds your approval.
+
 - **Heavy runs outside the pod and CI** use the deployment repository's `legion/remote-test/legion-remote-test.sh` at a pushed commit.
   Read `legion-remote-test.md` beside it, and write no Job runner of your own.
 

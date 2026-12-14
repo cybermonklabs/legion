@@ -23,7 +23,6 @@ Start at step 1 on each wake, and take the first case that matches. If none fits
 
 1. **REQUIRED: read the pull request** as `skill://legion-pr-state` says: its state, head, merge state, queue state, stack and the base's rules.
    - Merged: go to step 8.
-   - For `cybermonklabs/legion` on `main`, if the head is queued and needs a fix, tell the architect and wait for the bot to remove it before pushing. Otherwise resolve a confirmed conflict or failed head check as steps 4 to 6 say. Make the head ready: its review approves the head, `ci-ok` and its required checks other than `merge-bot` pass, and issue acceptance and applicable before-merge checks pass. Call `handoff_complete` for that head. Dispatch's merge bot groups, tests and enters ready pull requests; end with a `WAITING` line until GitHub reports the merge. Do not enter, remove or re-enter a queue entry, or send a `STACKED` or `READY` line to the merge train. This route replaces steps 2 and 3 for this repository (INFRA-7964).
    - Queued: judge the queue as `skill://legion-pr-state/references/merge-queue.md` says. While the entry stands, end the turn with a `WAITING` line.
    - Read the newest `merge-window` check of the head. Go on at success or with no run. On any other verdict, or a failed read, end the turn with `WAITING merge-window:` and the cause. Do nothing more until the next CI wake.
    - A `Waiting for the queue cap:` title means capacity, not failure. A `Waiting for #` title means a lower stack layer must enter first. Enqueue nothing until the check passes.

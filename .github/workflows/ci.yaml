@@ -975,9 +975,9 @@ jobs:
       - merge-window-image
     if: ${{ !cancelled() && github.event_name != 'merge_group' }}
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 189 # 10 min verdict + 175 min hold + 4 min other steps; reconcile replaces hold.
+    timeout-minutes: 14 # 10 min verdict + 4 min other steps.
     env:
-      JOB_TIMEOUT_MINUTES: 189 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 14 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     permissions:
       actions: read
       checks: write
@@ -995,13 +995,6 @@ jobs:
           echo "::error::ci-ok is failure because this pull request is a draft: the jobs required by ci-ok did not run. Mark the pull request ready for review: that starts a run which selects by the same diff and concludes a real verdict over it."
           exit 1
 
-      - name: Refuse a re-run attempt of a merge-group run
-        if: ${{ github.event_name == 'merge_group' && github.run_attempt != '1' }}
-        env:
-          RUN_ATTEMPT: ${{ github.run_attempt }}
-        run: |
-          echo "::error::ci-ok is failure on attempt $RUN_ATTEMPT of this merge-group run, whatever the jobs of it did: a merge group is tested once, the queue builds a new group rather than re-running one, and this attempt judges a tree the queue is no longer waiting on."
-          exit 1
 
       - name: Read ci-ok's classes off each job's condition
         id: classes
@@ -1025,22 +1018,9 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: .github/scripts/ci-ok.sh
 
-      - name: Hold a failing verdict until this group is the front of the queue
-        if: ${{ !cancelled() && steps.verdict.outcome == 'failure' && github.event_name == 'merge_group' && github.run_attempt == '1' }}
-        timeout-minutes: 175 # 170 min hold age + last 30 s poll pause + three 30 s read attempts and their 10 s and 20 s pauses (150 s)
-        env:
-          STEP_TIMEOUT_MINUTES: 175 # this step's timeout-minutes, for gh-read.sh's wait
-          GH_TOKEN: ${{ github.token }}
-          BASE_SHA: ${{ github.event.merge_group.base_sha }}
-          BASE_REF: ${{ github.event.merge_group.base_ref }}
-          HEAD_SHA: ${{ github.event.merge_group.head_sha }}
-          HEAD_REF: ${{ github.event.merge_group.head_ref }}
-          CI_OK_HOLD_AGE_SECONDS: 10200
-          CI_OK_HOLD_RUN_SECONDS: 3330
-        run: .github/scripts/ci-ok-hold.sh
 
       - name: Set every other ci-ok on this head to this job's conclusion
-        if: ${{ always() && !(github.event_name == 'workflow_dispatch' && (inputs.formal-models-deep || needs.changes.outputs.ref_is_main != 'true')) && !(github.event_name == 'workflow_dispatch' && inputs.merge-bot-staging == 'true') && !(steps.verdict.outcome == 'failure' && github.event_name == 'merge_group' && github.run_attempt == '1') }}
+        if: ${{ always() && !(github.event_name == 'workflow_dispatch' && (inputs.formal-models-deep || needs.changes.outputs.ref_is_main != 'true')) && !(github.event_name == 'workflow_dispatch' && inputs.merge-bot-staging == 'true') }}
         timeout-minutes: 10
         env:
           STEP_TIMEOUT_MINUTES: 10 # this step's timeout-minutes, for gh-read.sh's wait

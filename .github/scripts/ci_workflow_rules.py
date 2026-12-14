@@ -2385,16 +2385,14 @@ PR_TITLE_IF = "${{ !github.event.pull_request.draft }}"
 # The verdict job's step that sets every other ci-ok on the head to its conclusion, and the one
 # `if:` it carries (reconcile_condition): it runs after a failed verdict (always()), on no limited
 # dispatch, since every other ci-ok on such a head is a pull request's or the queue's, and
-# not where the hold step runs (HOLD_TERM): a merge group's first attempt whose verdict failed,
-# where every ci-ok posted on the head is failure already and the hold must be the job's last
-# step (.github/scripts/ci-ok-hold.sh's header).
+# not where the hold step once ran: a merge group's first attempt whose verdict failed,
+# where every ci-ok posted on the head is failure already.
 RECONCILE_STEP = "Set every other ci-ok on this head to this job's conclusion"
-HOLD_TERM = "steps.verdict.outcome == 'failure' && github.event_name == 'merge_group' && github.run_attempt == '1'"
 
 
 def reconcile_condition(limited: str, staging: bool = False) -> str:
     staging_guard = f" && !({STAGING_CHECK_IF})" if staging else ""
-    return f"${{{{ always() && !({limited}){staging_guard} && !({HOLD_TERM}) }}}}"
+    return f"${{{{ always() && !({limited}){staging_guard} }}}}"
 
 
 # Jobs outside ci-ok's accounting include the canceller and the independent name checks.

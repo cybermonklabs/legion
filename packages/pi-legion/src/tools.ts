@@ -1128,7 +1128,8 @@ export function createLegionTool(deps: {
         "The daemon tells a kept phase turn that its phase work stops. " +
         "For a retro's agent, the notice also says the retro follows. " +
         "Unless the work of the child's open pull request should land, close that pull request with your own App (gh pr close). " +
-        "When it is in the merge queue, first take it out (GraphQL dequeuePullRequest). " +
+        "On cybermonklabs/legion main, convert the pull request to a draft first (gh pr ready --undo) and let the merge bot remove any queue entry. " +
+        "On other repositories, when the pull request is in the merge queue, first take it out (GraphQL dequeuePullRequest). " +
         "Do this before done, or at once after a done that you wrote first. " +
         "Write backlog or icebox only when a person asked for that move, or as the first step of a restart. " +
         "A restart is backlog, then rerun_child. " +

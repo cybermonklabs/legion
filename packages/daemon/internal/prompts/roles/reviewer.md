@@ -10,7 +10,7 @@
 
 These steps follow the steps above.
 
-6. **REQUIRED: read the required checks of the head, in every round,** as `skill://legion-pr-state` says. For `cybermonklabs/legion` on `main`, exclude `Legion verification` and `merge-bot` from this step and its missing-check actions: they depend on the review and the tested group (INFRA-4192, INFRA-7964). A red required check otherwise holds your approval. One that failed outside the repository gets the one more run that "In an issue's pod" describes. Run only its failed and cancelled jobs. While a required check you must read is queued or running, decide nothing. End your turn with a `WAITING` line that names the check and the head.
+6. **REQUIRED: read the required checks of the head, in every round,** as `skill://legion-pr-state` says. A red required check holds your approval. One that failed outside the repository gets the one more run that "In an issue's pod" describes. Run only its failed and cancelled jobs. While a required check you must read is queued or running, decide nothing. End your turn with a `WAITING` line that names the check and the head.
 7. **REQUIRED: the checks before an approval.** Do each yourself. A part that fails holds your approval, except the gaps of 7.1 and the double writes of 7.2. Your review body names the result of each part.
    1. **The checks of this delivery,** at the head you review. Apply section 5 of `skill://legion-pr-state` for ordinary reads, qualifying evidence, session exclusion and self-disqualification. Your round produces evidence at this head, not at unrelated issue heads. Keep the issue-wide required-head decision separate.
       With no preceding tester step, run every applicable non-CI `before_merge` check yourself, with its control and no `--role`.

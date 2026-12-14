@@ -670,9 +670,7 @@ class StagingDispatch(unittest.TestCase):
         ctx["steps"] = {"verdict": {"outcome": "failure"}}
         self.assertFalse(runs(CI_DOC["jobs"]["cancel-started"], Evaluator(ctx), "cancel-started"))
         steps = CI_DOC["jobs"]["ci-ok"]["steps"]
-        hold = next(s for s in steps if s.get("name", "").startswith("Hold a failing verdict"))
         reconcile = next(s for s in steps if s.get("name", "").startswith("Set every other ci-ok"))
-        self.assertFalse(runs(hold, Evaluator(ctx), "hold"))
         self.assertFalse(runs(reconcile, Evaluator(ctx), "reconcile"))
         ctx["inputs"]["merge-bot-staging"] = "false"
         self.assertTrue(runs(reconcile, Evaluator(ctx), "ordinary main reconcile"))

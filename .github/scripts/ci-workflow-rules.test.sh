@@ -125,7 +125,7 @@ jobs:
       - name: Judge every job of this run
         run: echo verdict
       - name: Set every other ci-ok on this head to this job's conclusion
-        if: ${{ always() && !(github.event_name == 'workflow_dispatch' && needs.changes.outputs.ref_is_main != 'true') && !(steps.verdict.outcome == 'failure' && github.event_name == 'merge_group' && github.run_attempt == '1') }}
+        if: ${{ always() && !(github.event_name == 'workflow_dispatch' && needs.changes.outputs.ref_is_main != 'true') }}
         run: echo reconcile
 YAML
   echo "$root"
@@ -374,7 +374,7 @@ check "names the job and the check" \
 # check_ci_ok holds them and prints them.
 ciok_name="\${{ github.event_name == 'workflow_dispatch' && needs.changes.outputs.ref_is_main != 'true' && 'ci-ok (dispatch)' || 'ci-ok' }}"
 prtitle_name="\${{ github.event_name == 'workflow_dispatch' && 'pr-title (dispatch)' || github.event_name == 'schedule' && 'pr-title (schedule)' || 'pr-title' }}"
-reconcile_if="\${{ always() && !(github.event_name == 'workflow_dispatch' && needs.changes.outputs.ref_is_main != 'true') && !(steps.verdict.outcome == 'failure' && github.event_name == 'merge_group' && github.run_attempt == '1') }}"
+reconcile_if="\${{ always() && !(github.event_name == 'workflow_dispatch' && needs.changes.outputs.ref_is_main != 'true') }}"
 ref_run='if [ "$GITHUB_REF" = refs/heads/main ]; then echo is_main=true; else echo is_main=false; fi >> "$GITHUB_OUTPUT"'
 # has <text> <string>: true/false for check, a fixed-string match: these strings hold [ and $,
 # which contains would read as a regex.
@@ -517,7 +517,7 @@ workflow="$root/.github/workflows/ci.yaml"
 replace "$workflow" "on: [pull_request]" $'on:\n  pull_request:\n  workflow_dispatch:\n    inputs:\n      formal-models-deep:\n        type: boolean\n        default: false'
 limited_dispatch="github.event_name == 'workflow_dispatch' && (inputs.formal-models-deep || needs.changes.outputs.ref_is_main != 'true')"
 deep_name="\${{ $limited_dispatch && 'ci-ok (dispatch)' || 'ci-ok' }}"
-deep_if="\${{ always() && !($limited_dispatch) && !(steps.verdict.outcome == 'failure' && github.event_name == 'merge_group' && github.run_attempt == '1') }}"
+deep_if="\${{ always() && !($limited_dispatch) }}"
 replace "$workflow" "    name: $ciok_name" "    name: $deep_name"
 replace "$workflow" "        if: $reconcile_if" "        if: $deep_if"
 run_check "$root"
@@ -656,8 +656,8 @@ staging_fixture() {
     "    if: (github.event_name == 'merge_group' && github.run_attempt == '1') || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.merge-bot-staging == 'true')"
   replace "$root/.github/workflows/ci.yaml" "    needs: [changes, app, image, lint]" "    needs: [changes, app, image, lint, private-names]"
   replace "$root/.github/workflows/ci.yaml" \
-    " && !(steps.verdict.outcome == 'failure' && github.event_name == 'merge_group'" \
-    " && !(github.event_name == 'workflow_dispatch' && inputs.merge-bot-staging == 'true') && !(steps.verdict.outcome == 'failure' && github.event_name == 'merge_group'"
+    " && !(github.event_name == 'workflow_dispatch' && needs.changes.outputs.ref_is_main != 'true') }}" \
+    " && !(github.event_name == 'workflow_dispatch' && needs.changes.outputs.ref_is_main != 'true') && !(github.event_name == 'workflow_dispatch' && inputs.merge-bot-staging == 'true') }}"
   echo "$root"
 }
 

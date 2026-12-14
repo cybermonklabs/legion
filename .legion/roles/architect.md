@@ -23,6 +23,13 @@
   A pull request runs the fast checks, and the merge queue runs a slow suite when the queue's generator selects it.
   A slow suite runs on a pull request only under its `lane:<output>` label.
 
+- **The merge bot on `main`.**
+  Make the pull request ready at its current head: an approval stands, `ci-ok` and required checks other than `merge-bot` pass, and its issue acceptance and applicable before-merge checks pass.
+  Dispatch's merge bot groups, tests and enters it.
+  Do not enter, remove or re-enter it in the queue, or send a `STACKED` or `READY` line to the merge train.
+  Wait for GitHub to report its merge.
+  This replaces the shared prompt's queue and deployment routes for `main` (INFRA-7964).
+
 - **A live proof of a launch, a pod or the daemon's run** is a script of `scripts/e2e/`.
   Some of these scripts run only on a hosted runner.
 

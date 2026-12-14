@@ -43,7 +43,7 @@ mg_run() {
 }
 
 bot_check() {
-  jq -n --arg conclusion "$1" --arg head "$2" --argjson app "${3:-5341240}" \
+  jq -n --arg conclusion "$1" --arg head "$2" --argjson app "${3:-5341305}" \
     '{name: "merge-bot", head_sha: $head, app: {id: $app},
       conclusion: (if $conclusion == "" then null else $conclusion end)}'
 }
@@ -97,7 +97,8 @@ check "says the push needs no run" \
 echo "case: a check from another app or another head cannot attest the merged head"
 for check in "$(bot_check success "$queued" 1)" "$(bot_check success "$elsewhere")" \
              "$(jq -nc --arg head "$queued" '{name:"merge-bot", head_sha:$head, conclusion:"success"}')" \
-             "$(jq -nc --arg head "$queued" '{name:"ci-ok", head_sha:$head, app:{id:5341240}, conclusion:"success"}')"; do
+             "$(jq -nc --arg head "$queued" '{name:"ci-ok", head_sha:$head, app:{id:5341305}, conclusion:"success"}')" \
+             "$(bot_check success "$queued" 5341240)"; do
   run_bypass "$queued" "feat: one" "$(list "$(mg_run "$queued" success)")" "$(list "$check")"
   check "untrusted evidence starts the run" "$(is "$out" "dispatch $queued")"
 done
@@ -277,5 +278,14 @@ shape "the words with no empty line above them" \
 shape "the words as the whole message, which makes them its subject" 'skip-checks: true' read
 shape "skip-checks: false, which is no marker of GitHub's" \
   "$(printf 'plan: record the handoff\n\nCo-authored-by: a <a@example.com>\nskip-checks: false\n')" read
+
+echo "case: the workflow's gh api calls never combine --slurp with --jq or --template"
+slurp_jq_lines=$(awk '/--slurp/{slurp=1} /--jq|--template/{if(slurp)print NR": "$0; slurp=0} /[^\\]$/{slurp=0}' "$script_dir/../workflows/main-bypass-check.yaml")
+if [ -n "$slurp_jq_lines" ]; then
+  check "no --slurp with --jq" false
+  printf '  found: %s\n' "$slurp_jq_lines"
+else
+  check "no --slurp with --jq" true
+fi
 
 summary "the main bypass check's decision"
