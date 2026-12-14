@@ -3,15 +3,73 @@
   "protocol": "the sessions core's step: agents' starts, stops and relaunches, their pods and the park and replacement of a pod, declared waits (internal/core/sessions)",
   "owner": "INFRA-6532",
   "limit": "5m",
-  "code": ["packages/daemon/internal/core/sessions/", "packages/daemon/internal/core/core.go"],
+  "code": [
+    "packages/daemon/internal/core/sessions/",
+    "packages/daemon/internal/core/core.go"
+  ],
   "lean": {
-    "modules": ["Cores.Sessions.Codec", "Cores.Sessions.Step", "Cores.Sessions.Link"],
+    "modules": [
+      "Cores.Sessions.Codec",
+      "Cores.Sessions.Step",
+      "Cores.Sessions.Link",
+      "Cores.Sessions.Properties",
+      "Cores.Sessions.Faults.L7",
+      "Cores.Sessions.Faults.L8",
+      "Cores.Sessions.Faults.L12",
+      "Cores.Sessions.Faults.LateAdmitted"
+    ],
     "archive": "Cores.Sessions.Link"
   },
   "go": {
-    "packages": ["./internal/core/sessions/..."],
-    "fuzz": {"package": "./internal/core/sessions", "target": "FuzzStepAgreesWithLean"}
+    "packages": [
+      "./internal/core/sessions/..."
+    ],
+    "fuzz": {
+      "package": "./internal/core/sessions",
+      "target": "FuzzStepAgreesWithLean"
+    }
   },
   "theorems": [],
-  "faults": []
+  "faults": [
+    {
+      "id": "l7-idle-release",
+      "kind": "lean",
+      "module": "Cores.Sessions.Faults.L7",
+      "refutes": "Sessions.NoIdlePodStop",
+      "witness": "Sessions.Faults.L7.refutes"
+    },
+    {
+      "id": "l8-suspension-keeps-slot",
+      "kind": "lean",
+      "module": "Cores.Sessions.Faults.L8",
+      "refutes": "Sessions.SlotHoldersJustified",
+      "witness": "Sessions.Faults.L8.refutes"
+    },
+    {
+      "id": "l12-displaced-owes-nothing",
+      "kind": "lean",
+      "module": "Cores.Sessions.Faults.L12",
+      "refutes": "Sessions.RelaunchOnlyDesired",
+      "witness": "Sessions.Faults.L12.owed_refutes"
+    },
+    {
+      "id": "l12-second-queue",
+      "kind": "lean",
+      "module": "Cores.Sessions.Faults.L12",
+      "refutes": "Sessions.RelaunchOnlyDesired",
+      "witness": "Sessions.Faults.L12.queue_refutes"
+    },
+    {
+      "id": "go-wait-owner-is-the-agent",
+      "kind": "go",
+      "test": "TestStepAgreesWithLean_PlantedFault/wait-owner-is-the-agent",
+      "refutes": "TestStepAgreesWithLean"
+    },
+    {
+      "id": "go-now-not-advanced",
+      "kind": "go",
+      "test": "TestStepAgreesWithLean_PlantedFault/now-not-advanced",
+      "refutes": "TestStepAgreesWithLean"
+    }
+  ]
 }
