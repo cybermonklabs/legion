@@ -682,11 +682,9 @@ func TestASessionsTodoOnAHeldRootKeepsTheHold(t *testing.T) {
 // implementing. The release writes the status of the phase it ends in, in_progress over the todo
 // Dispatch shows, beside the move's own row, which observes the record's needs_review.
 //
-// A todo on a root held for its stopped task is no such release either (planHold), and it takes
-// one of two roads. A task whose work ran starts again at its first step and raises its pass
-// (startAtFirstStep; TestATodoOnAStoppedRootStartsItsTaskAtStepOne). A task stopped before its first
-// step went out waits for that step again and raises nothing (waitForFirstStep;
-// TestAStopBeforeTheFirstStepSettlesThePlanAndStopsItsTask reads where it then stands).
+// A todo on a root whose task is stopped is no such release either: a stop holds nothing, so the
+// todo starts nothing (TestATodoReleasesAHoldAndStartsNoStoppedTask), and only a later version of
+// the plan that changes the task starts it again, at its place (restartTask).
 func TestATodoOnARootWithAHoldNoPlanMadeKeepsTheCountsUntilAReviewRoundSettles(t *testing.T) {
 	t.Parallel()
 	const root = "LEGION-208"

@@ -28,12 +28,13 @@ const (
 	staleDroppedLine = "supervise: this stale-plugin relaunch is dropped, since its claim speaks this daemon's contract or is in a turn"
 )
 
-// stale makes the daemon of h speak the next plugin contract, onto which it can relaunch, so the
-// claim the walk brought up on the harness's own contract is stale. The harness's own
-// registrations record the new contract (register), so a process a relaunch starts comes up
-// current.
+// stale makes the daemon of h speak the next plugin contract and serve from it, onto which it can
+// relaunch, so the claim the walk brought up on the harness's own contract is below the floor. The
+// harness's own registrations record the new contract (register), so a process a relaunch starts
+// comes up current.
 func stale(h *harness) {
 	h.deps.PluginContract, h.m.deps.PluginContract = refreshContract, refreshContract
+	h.deps.PluginFloor, h.m.deps.PluginFloor = refreshContract, refreshContract
 	h.m.deps.PluginRelaunchable = true
 }
 
@@ -233,7 +234,7 @@ func TestAStaleClaimInEveryStateAndEvent(t *testing.T) {
 				h.conns.Remove(h.token)
 				h.must(RequestDeliver{Claim: h.token, Task: next, ID: "outbox:42", Row: 42, Generation: 7})
 				h.wantNoStaleRelaunch(0)
-				h.deps.PluginContract, h.deps.PluginRelaunchable = refreshContract, true
+				h.deps.PluginContract, h.deps.PluginFloor, h.deps.PluginRelaunchable = refreshContract, refreshContract, true
 				h.restart()
 
 				h.observe(runtime.Uncertain)

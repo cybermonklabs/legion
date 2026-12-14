@@ -506,18 +506,19 @@ var stateEnumeratedFields = []EnumeratedField{
 	// `reason` of one row of the admission's held list, the one word for why nothing of that
 	// issue runs (api.HeldIssue, record.HeldReason). It arrived with `admission.held`, which is
 	// served down below that contract whole (shaping.go's withoutHeld), so no body below 98
-	// carries a value of it. Its list grew: `children_before_retro` and `task_stopped` arrived
-	// at OwnerPlanContract, after the field, and a row of either word is served as
-	// `unclassified` below that contract (shaping.go's withoutUnadmittedHeldWords);
-	// `awaiting_children` arrived at gateBasisContract, and a row of it is served as
-	// `children_first` below that contract; and `close_waits` arrived at defectCallsContract, and a
-	// row of it is served as `at_work` below that contract. Those are the two words the strip stands
-	// another in for (shaping.go's heldReasonStandIn).
+	// carries a value of it. Its list grew: `children_before_retro` and `task_stopped` arrived at
+	// OwnerPlanContract, after the field, and a row of either word is served as `unclassified` below
+	// that contract (shaping.go's withoutUnadmittedHeldWords); `awaiting_children` arrived at
+	// gateBasisContract, and a row of it is served as `children_first` below that contract;
+	// `close_waits` arrived at defectCallsContract, and a row of it is served as `at_work` below
+	// that contract; and `tasks_stopped` arrived at stoppedTaskHoldsNothingContract, and a row of it
+	// is served as `unclassified` below that contract. `awaiting_children` and `close_waits` are the
+	// two words the strip stands another in for (shaping.go's heldReasonStandIn).
 	{Answer: AnswerState, KeyPath: "admission.held.*.reason", Values: heldReasons},
 	// `holdReason` of a held issue, why it is held (api.Issue.HoldReason, record.HoldReason).
 	// Older than the floor, and read with a literal of its one value until OwnerPlanContract,
-	// which added `task-stopped` and `children`; an issue held for either is served without
-	// its `holdReason` below that contract (shaping.go's withoutUnadmittedHoldReason).
+	// which added `task-stopped` and `children`; an issue held for either is served without its
+	// `holdReason` below that contract (shaping.go's withoutUnadmittedHoldReason).
 	{Answer: AnswerState, KeyPath: "issues.*.holdReason", Values: holdReasons},
 	// `reason` of one open give-up of the intake, why it gave the message up (api.IntakeGiveUpView,
 	// record.IntakeGiveUpReason). It arrived with `intakeGiveUps`, which is served down below that
@@ -670,10 +671,14 @@ var lineKinds = []EnumeratedValue{
 // `task_stopped`, a task its owner stopped, arrived at OwnerPlanContract (version.go's 219). So
 // it is written out value by value, sorted by value, as waitAnswers is. The gate-basis entry adds
 // `awaiting_children`, a parent waiting on its open children (record.HeldAwaitingChildren), in its
-// own file, and the defect-calls entry adds `close_waits`, a merged issue whose close waits in
-// verifying (record.HeldCloseWaits), in its own file. It names each constant rather than
-// reading record.HeldReasons, because a word added to the ladder later arrives at its own
-// contract.
+// own file, the defect-calls entry adds `close_waits`, a merged issue whose close waits in
+// verifying (record.HeldCloseWaits), in its own file, and the stopped-task-holds-nothing entry
+// adds `tasks_stopped`, an issue whose tasks are each stopped, done or left
+// (record.HeldTasksStopped), in its own file. It names each constant rather than reading
+// record.HeldReasons, because a word added to the ladder later arrives at its own contract.
+// `task_stopped` is no word of the ladder since that entry, so no answer of this daemon carries
+// it; it stays recorded because a value, once a contract admits it, stays admitted, and a reader
+// of this build still parses an older daemon's row of it, as designSteps keeps `decisions`.
 var heldReasons = []EnumeratedValue{
 	{Value: string(record.HeldAcceptedAncestor), Since: heldContract},
 	{Value: string(record.HeldAncestry), Since: heldContract},
@@ -684,7 +689,7 @@ var heldReasons = []EnumeratedValue{
 	{Value: string(record.HeldDispatchBlocker), Since: heldContract},
 	{Value: string(record.HeldLabelOff), Since: heldContract},
 	{Value: string(record.HeldRootAwaitingPerson), Since: heldContract},
-	{Value: string(record.HeldTaskStopped), Since: OwnerPlanContract},
+	{Value: "task_stopped", Since: OwnerPlanContract},
 	{Value: string(record.HeldTreeClosed), Since: heldContract},
 	{Value: string(record.HeldTreeParked), Since: heldContract},
 	{Value: string(record.HeldUnclassified), Since: heldContract},
@@ -694,10 +699,12 @@ var heldReasons = []EnumeratedValue{
 // than the floor; `children`, a parent whose last step is not the owner's acceptance, waiting
 // before its retro for the issues beneath it, and `task-stopped`, a task its owner stopped,
 // arrived at OwnerPlanContract. Written out value by value, sorted by value, as waitAnswers is.
+// No issue is held `task-stopped` since stoppedTaskHoldsNothingContract, and the reason stays
+// recorded for the reason heldReasons keeps `task_stopped`.
 var holdReasons = []EnumeratedValue{
 	{Value: string(record.HoldForChildren), Since: OwnerPlanContract},
 	{Value: string(record.HoldEscalated), Since: ServingFloor},
-	{Value: string(record.HoldTaskStopped), Since: OwnerPlanContract},
+	{Value: "task-stopped", Since: OwnerPlanContract},
 }
 
 // claimViewStates is every value of a claim view's `state`, in the order a launch reaches them.

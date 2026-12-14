@@ -107,7 +107,8 @@ const registerPlanRoute = "register_plan"
 // routes register_plan and stop_task with register_plan's answer (answers.go's
 // AnswerPlanRegister) and the `reasons` of its refusal (PlanRefusal), a failed step's returnTo on
 // handoff_complete, the hold reasons task-stopped and children of an issue's holdReason, and the
-// words of those two holds in `admission.held` (children_before_retro and task_stopped). The
+// words of those two holds in `admission.held` (children_before_retro and task_stopped), the
+// stopped task's two of which no answer carries since stoppedTaskHoldsNothingContract. The
 // declared table records the four values at it (answers.go's holdReasons and heldReasons), and
 // the value strips hold each back from a caller below it (shaping.go's valueStrips).
 //

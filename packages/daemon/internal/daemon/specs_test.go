@@ -262,7 +262,7 @@ func TestTheStalePluginRuleReadsThePlanOnlyForAClaimItsContractFindsStale(t *tes
 	noInstall := func(ctx context.Context, c supervise.Claim) (bool, error) {
 		return noPluginInstall(ctx, cfg, backends, c)
 	}
-	older := api.DaemonAPIVersion() - 1
+	older := api.PluginFloor() - 1
 	claimOf := func(role claim.Role, contract int, round string) supervise.Claim {
 		return supervise.Claim{Issue: "LEGION-43", Role: role, PluginContract: contract, UpdateRound: round}
 	}
@@ -280,7 +280,7 @@ func TestTheStalePluginRuleReadsThePlanOnlyForAClaimItsContractFindsStale(t *tes
 		{"the checker on an older contract", claimOf("checker", older, ""), true, true, 0},
 	} {
 		reads = nil
-		if got, err := supervise.RelaunchReplacesStalePlugin(call, tc.claim, api.DaemonAPIVersion(), tc.relaunchable, noInstall); err != nil || got != tc.refused {
+		if got, err := supervise.RelaunchReplacesStalePlugin(call, tc.claim, api.PluginFloor(), api.DaemonAPIVersion(), tc.relaunchable, noInstall); err != nil || got != tc.refused {
 			t.Errorf("%s: refused = %t, %v; want %t", tc.name, got, err, tc.refused)
 		}
 		if len(reads) != tc.reads {
@@ -1193,6 +1193,37 @@ func TestSpawnSpecPluginsIsSetOnlyForAStaleKubernetesClaimWithASession(t *testin
 				t.Fatalf("Plugins = %+v, want nil", spec.Plugins)
 			}
 		})
+	}
+}
+
+// A claim on an older plugin that this daemon still serves takes the daemon's pair at its next
+// start, though nothing relaunches it for its contract: the launch compares the claim's contract
+// with the pair's, which is the daemon's own. The pair here stands one contract ahead of the
+// claim, as a daemon one entry later than the claim's plugin holds it, with the claim at or above
+// the floor.
+func TestSpawnSpecPluginsInstallsThePairOnAServedOlderClaim(t *testing.T) {
+	t.Parallel()
+	composer, err := prompts.New(t.TempDir())
+	if err != nil {
+		t.Fatalf("compose the shipped prompts: %v", err)
+	}
+	pair := &runtime.PluginInstall{PiLegion: "9.7.0", PiEnvoy: "9.6.1", Contract: api.DaemonAPIVersion() + 1}
+	token, err := claim.NewToken("s1", "S1-2", claim.RoleImplementer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	served := supervise.Claim{Token: token, Issue: "S1-2", Tree: "S1-1", Role: claim.RoleImplementer, Session: "sess-1",
+		PluginContract: api.DaemonAPIVersion()}
+	if !supervise.ServesPlugin(served.PluginContract, api.PluginFloor(), pair.Contract) {
+		t.Fatalf("contract %d is not served between floor %d and %d: this test proves nothing", served.PluginContract, api.PluginFloor(), pair.Contract)
+	}
+	s := specs{stateDir: t.TempDir(), project: "s1", prompts: composer, runtimeName: "kubernetes", plugins: pair, appOwners: noAppOwners}
+	spec, err := s.SpawnSpec(context.Background(), served)
+	if err != nil {
+		t.Fatalf("SpawnSpec: %v", err)
+	}
+	if spec.Plugins == nil || *spec.Plugins != *pair {
+		t.Fatalf("Plugins = %+v, want the daemon's pair %+v", spec.Plugins, pair)
 	}
 }
 

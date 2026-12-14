@@ -59,7 +59,7 @@ func newLeftPodRig(t *testing.T, parked bool) *idleRig {
 
 	rt := &releaseRuntime{Runtime: fake.NewRuntime(), image: runtime.PodImageConfigured}
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	sup.deps.Runtime, sup.deps.Store, sup.deps.PluginContract = rt, st, api.DaemonAPIVersion()
+	sup.deps.Runtime, sup.deps.Store, sup.deps.PluginContract, sup.deps.PluginFloor = rt, st, api.DaemonAPIVersion(), api.PluginFloor()
 	// The planner's machine reads its clock from here, so a test can stamp a turn at a moment of its
 	// own (turnedBeforeQuiet). The clock is the wall clock until a test sets one.
 	sup.deps.Clock = &heldClock{}

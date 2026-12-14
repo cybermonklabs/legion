@@ -107,7 +107,7 @@ func TestALateReportIsTakenAfterAnEventAndRefusedAfterAStop(t *testing.T) {
 	// The owner stops the task at the step a review's request for changes sent it back to, before
 	// the reviewer's report of the run that request ended arrives. That run is one an event ended
 	// before the stop, so its report is taken as the row above takes it: recorded on the reviewer's
-	// row, moving nothing, the issue still held for its stopped task. The report of the step the
+	// row, moving nothing, the issue still at the stopped task's place. The report of the step the
 	// stop ended, the implementer's, is still refused as late.
 	t.Run("a review that requested changes, then the owner's stop at the step it went back to", func(t *testing.T) {
 		pool := migratedPool(t)
@@ -122,19 +122,13 @@ func TestALateReportIsTakenAfterAnEventAndRefusedAfterAStop(t *testing.T) {
 		assertWalksAt(t, pool, engine, root.Key, phase.Implementing, record.TaskPlace{Kind: record.PlaceStep, Position: 1})
 		implementer := seedPhaseWorker(t, pool, root.Key, claim.RoleImplementer, "")
 		apply := applyFacts(t, pool, engine)
-		if result := apply("stop", ownersStop(t, root, "a")); result.Refusal != nil {
-			t.Fatalf("the owner's stop was refused: %+v", result.Refusal)
-		}
-		stopped := &record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped, Since: new(stepClock)}
-		if held := issueOf(t, pool, engine, root.Key); held.Phase != phase.Held || !reflect.DeepEqual(held.Hold, stopped) {
-			t.Fatalf("%s after the stop stands in %s with hold %+v, want held %+v", root.Key, held.Phase, held.Hold, stopped)
-		}
+		mustTake(t, "the owner's stop", apply("stop", ownersStop(t, root, "a")))
 
 		if result := apply("late", reportOf(claim.RoleReviewer, reviewer, "review-1")); result.Refusal != nil {
 			t.Fatalf("the reviewer's report of the run the changes request ended, after the stop = %+v, want it taken", result.Refusal)
 		}
-		if held := issueOf(t, pool, engine, root.Key); held.Phase != phase.Held || !reflect.DeepEqual(held.Hold, stopped) {
-			t.Fatalf("the taken report moved %s to %s with hold %+v, want it held %+v still", root.Key, held.Phase, held.Hold, stopped)
+		if after := issueOf(t, pool, engine, root.Key); after.Phase != phase.Implementing || after.Hold != nil {
+			t.Fatalf("the taken report moved %s to %s with hold %+v, want it in implementing with no hold still", root.Key, after.Phase, after.Hold)
 		}
 		if row := roleRowOf(t, pool, engine, root.Key, claim.RoleReviewer); row.HandoffRecord != "review-1" || row.LastHandoff != "review-1" {
 			t.Fatalf("the reviewer's row = %+v, want the taken report recorded on it", row)
@@ -180,9 +174,6 @@ func TestALateReportIsTakenAfterAnEventAndRefusedAfterAStop(t *testing.T) {
 		}
 		reviewer := seedPhaseWorker(t, pool, root.Key, claim.RoleReviewer, "")
 		reviewRequestsChanges(t, pool, engine, root.Key)
-		if held := issueOf(t, pool, engine, root.Key); !reflect.DeepEqual(held.Hold, &record.Hold{From: phase.Reviewing, Reason: record.HoldTaskStopped, Since: new(stepClock)}) {
-			t.Fatalf("%s stands in %s with hold %+v, want held from reviewing for the stopped task since %s", root.Key, held.Phase, held.Hold, stepClock)
-		}
 		before := reportedOf(t, pool, engine, root.Key, claim.RoleReviewer, true)
 
 		result := applyFacts(t, pool, engine)("late", reportOf(claim.RoleReviewer, reviewer, "review-1"))
@@ -231,15 +222,15 @@ func TestALateReportIsTakenAfterAnEventAndRefusedAfterAStop(t *testing.T) {
 // A task stopped in its retro or in its merge stands at no step of its plan: the retro and the
 // merge are the acts of its line after its steps (record.PlaceRetro, record.PlaceMerge). The late
 // report of the role that worked it, the implementer's of the retro and the merger's of the merge,
-// is refused HANDOFF_NOT_CURRENT_PHASE, as a report of a phase no role works while the issue is
-// held, and never TASK_STOPPED, which answers only the report of a step the stop ended
-// (lateReport). Each report is of the phase of the run its role's claim last ran at the generation
-// (reportedRun, record.Run.Phase): the merger's of merging and the implementer's of its
-// retro, each the phase the hold is from, so each reports the run the stop ended (pastReportOf),
-// and lateReport answers it nothing because neither the merge nor the retro is a step. The
+// is refused HANDOFF_NOT_CURRENT_PHASE, as a report of a phase no role works, and never
+// TASK_STOPPED, which answers only the report of a step the stop ended (lateReport). Each report is
+// of the phase of the run its role's claim last ran at the generation (reportedRun,
+// record.Run.Phase): the merger's of merging and the implementer's of its retro, each the phase
+// its stopped task stands at, so each reports the run the stop ended (pastReportOf), and
+// lateReport answers it nothing because neither the merge nor the retro is a step. The
 // implementer's completion of implementing is the fact the completion route applies, so its row
 // keeps that completion's handoff record as its last one, as a real run leaves it. Each late
-// report has the fields the role's `legion` tool sends while the issue is held
+// report has the fields the role's `legion` tool sends after the stop
 // (packages/pi-shared/src/handoff-record.ts, findHandoffReport) and the completion route requires
 // (api's handoffComplete: a commit from the implementer and from the merger). The implementer's
 // names its newest handoff record, implementing's, at that record's version and with the head
@@ -285,13 +276,7 @@ func TestALateReportOfTheRetroOrTheMergeAfterAStopIsNotCurrent(t *testing.T) {
 			}
 			assertWalksAt(t, pool, engine, root.Key, tc.at, tc.place)
 			worker := seedPhaseWorker(t, pool, root.Key, tc.role, "")
-			if result := apply("stop", ownersStop(t, root, "a")); result.Refusal != nil {
-				t.Fatalf("the owner's stop was refused: %+v", result.Refusal)
-			}
-			stopped := &record.Hold{From: tc.at, Reason: record.HoldTaskStopped, Since: new(stepClock)}
-			if held := issueOf(t, pool, engine, root.Key); held.Phase != phase.Held || !reflect.DeepEqual(held.Hold, stopped) {
-				t.Fatalf("%s after the stop stands in %s with hold %+v, want held %+v", root.Key, held.Phase, held.Hold, stopped)
-			}
+			mustTake(t, "the owner's stop", apply("stop", ownersStop(t, root, "a")))
 			if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskStopped || task.Place != tc.place {
 				t.Fatalf("task a after the stop is %s at %+v, want stopped at %+v", task.State, task.Place, tc.place)
 			}

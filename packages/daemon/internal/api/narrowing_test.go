@@ -87,25 +87,28 @@ func contractServed(t *testing.T, body []byte) (mark map[string]any, carried boo
 	return mark, true
 }
 
-// narrowingState is the state golden with two more issues and its record's pause: LEGION-213, a
+// narrowingState is the state golden with three more issues and its record's pause: LEGION-213, a
 // member of the waiting line that is a started issue that gave its slot back to wait on another
-// issue (waitingOnIssueContract), LEGION-230, an issue held because its owner stopped its task
-// (OwnerPlanContract's `task-stopped`), with its row of `admission.held` under `task_stopped`, and
-// `paused` as the same record serves it ten seconds into a pause (pausedState). The golden itself
-// stands none of these values, so without them the strips of the waiting line's `kind`, of
+// issue (waitingOnIssueContract), childrenIssue, a parent held before its retro for the issues
+// beneath it (OwnerPlanContract's `children`), LEGION-230, an issue whose one task its owner
+// stopped, with its row of `admission.held` under `tasks_stopped` (stoppedTaskHoldsNothingContract),
+// and `paused` as the same record serves it ten seconds into a pause (pausedState). The golden
+// itself stands none of these values, so without them the strips of the waiting line's `kind`, of
 // `holdReason`, of the held words and of the pause would find nothing to take and write no line,
 // and the rows below could not say that every strip writes its own. Each entry's band finds its
 // keys there too, written by the entry's own test rows (entryTestRows.carry).
 func narrowingState(t *testing.T) State {
 	t.Helper()
+	const tasksStopped = "LEGION-230"
 	state := carriedState(t)
-	issues := make(map[string]Issue, len(state.Issues)+2)
+	issues := make(map[string]Issue, len(state.Issues)+3)
 	maps.Copy(issues, state.Issues)
 	issues["LEGION-213"] = waitingOnIssueMember()
-	issues[taskStoppedIssue] = heldFor(taskStoppedIssue, phase.Testing, record.HoldTaskStopped)
+	issues[childrenIssue] = heldFor(childrenIssue, phase.Retro, record.HoldForChildren)
+	issues[tasksStopped] = Issue{Key: tasksStopped, Generation: 1, Phase: phase.Testing, Status: "testing", Tree: tasksStopped, Repo: "acme/widgets"}
 	state.Issues = issues
 	state.Admission.Held = append(slices.Clone(state.Admission.Held),
-		HeldIssue{Issue: taskStoppedIssue, Reason: record.HeldTaskStopped})
+		HeldIssue{Issue: tasksStopped, Reason: record.HeldTasksStopped})
 	state.Paused = pausedState(t).Paused
 	return state
 }
@@ -152,8 +155,8 @@ func droppedAt(t *testing.T, contract int) string {
 // (tookOff), the one place their conditions are written, in the order of their table. The
 // fixture carries a retired stranded entry, no wait answered by a value younger than the floor,
 // and the repository-cache-room row of the source `caches`, and narrowingState adds a member of
-// the kind `waiting_on_issue` and an issue held for `task-stopped` with its held row under
-// `task_stopped`. So a caller below 56 is expected the stranded entries' line, a caller from
+// the kind `waiting_on_issue`, an issue held for `children` and a held row under
+// `tasks_stopped`. So a caller below 56 is expected the stranded entries' line, a caller from
 // whyAndLineFieldsContract up to below waitingOnIssueContract the line of the waiting line's
 // `kind`, and no caller both: below whyAndLineFieldsContract the band of that contract takes
 // `kind` first, and the strip finds nothing left to take. Every caller a pod places is below
@@ -643,7 +646,7 @@ func TestANarrowedBodySaysSo(t *testing.T) {
 	// Every narrowing says what it dropped, not only the mark's own: a caller below every row of
 	// stateNarrowings is served one line per row that finds something of its own, each naming its
 	// own keys, and three more for the value strips that took the retired entries out of its body,
-	// LEGION-230's `holdReason` and the `caches` source off the repository-cache-room row; a caller
+	// childrenIssue's `holdReason` and the `caches` source off the repository-cache-room row; a caller
 	// at quietTimeContract is served the line of every row above it, the line of the value strip
 	// that took LEGION-213's `kind`, the `waiting_on_issue` the first caller's body no longer
 	// carries, since a band below it has taken `kind` already, the lines of the strips of

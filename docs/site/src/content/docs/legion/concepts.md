@@ -710,9 +710,10 @@ Legion uses GitHub's own review mechanisms rather than labels:
   the first such completion, which moves nothing, unless that entry was raised before the issue's
   last wait for its children, and refuses a later one with `HANDOFF_NOT_CURRENT_PHASE`. An issue
   on the backlog, closed, at `admitted`, in `awaiting_children` or under any other hold refuses
-  even the first. Two holds are the exception: a parent held for its children and a stopped task
-  are read at the phase they stand at (`record.StandsAt`), and a stopped task with plan rows
-  refuses the report of the step its stop ended (`TASK_STOPPED`).
+  even the first. A parent held for its children is the exception: it is read at the phase it
+  stands at (`record.StandsAt`). A stopped task holds nothing: its issue stands where its tasks
+  put it, and a stopped task with plan rows refuses the report of the step its stop ended
+  (`TASK_STOPPED`).
   `HANDOFF_STALE_ENTRY` comes once the issue has handed that role the phase again, and only
   while the issue stands in that phase. A completion of another entry than the role's phases row
   names, from a role whose phase the issue is no longer in, is answered
@@ -1086,12 +1087,12 @@ Work that is owed after the merge and is no defect is a check of the Verificatio
 Legion keeps no second list.
 The owning architect's `done` on a child whose pull request merged is set back: such a child closes
 by its checks.
-A child held with its task stopped before its merge does not await its merge, so the merge moves it
+A child whose task was stopped before its merge does not await its merge, so the merge moves it
 nowhere, and its owning architect's `done` then stands it in `verifying` at that merge, where its
 checks decide its close.
 Where that cannot be done (a next change of it has merged no pull request of its own, another task
 of its plan is not done, a pull request of its set holds the close, or the daemon's boot has still
-to take the running issues' links), the child stays held and the set-back says why.
+to take the running issues' links), the child stays where it stands and the set-back says why.
 `close_root` is refused for a root whose own pull request merged, which closes by its checks.
 Where its architect judges the rest moot, it withdraws each defect with its reason and asks a
 person, whose `done` closes the root.

@@ -75,8 +75,8 @@ func TestTheBindingEndsWhereTheApprovalOfTheCurrentHeadNoLongerHolds(t *testing.
 	stop := func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 		t.Helper()
 		pwApplied(t, pool, admission, "api", "stop-task", intake.TaskStopped{Issue: work, Task: "a", By: architectClaim(t, work), Generation: 1})
-		if got := issue(t, pool, work); !record.HeldFor(got, record.HoldTaskStopped) || got.Hold.From != phase.Accepting {
-			t.Fatalf("stopped task stands in %s with hold %+v, want a stopped task held from accepting", got.Phase, got.Hold)
+		if got := issue(t, pool, work); got.Phase != phase.Accepting || got.Hold != nil || !got.TasksStopped {
+			t.Fatalf("stopped task stands in %s with hold %+v (tasks stopped %t), want accepting, its place, with no hold", got.Phase, got.Hold, got.TasksStopped)
 		}
 	}
 	version := func(t *testing.T, number int, task string, steps ...plan.Step) intake.PlanGiven {
@@ -109,27 +109,24 @@ func TestTheBindingEndsWhereTheApprovalOfTheCurrentHeadNoLongerHolds(t *testing.
 	})
 
 	t.Run("a restart of the task", func(t *testing.T) {
-		pool, admission, binding, kept := setup(t, true, false)
+		pool, admission, binding, _ := setup(t, true, false)
 		stop(t, pool, admission)
 		assertLiveApproval(t, pool, work, binding)
-		pwApplied(t, pool, admission, "dispatch", "person-restarts-stopped-task", status(work, "todo", 2))
-		assertEndedApproval(t, pool, work, "the same task restarted at its first step")
-		standsIn(t, pool, work, phase.Implementing, "a person's todo restarts the stopped task")
-		if task := taskOf(t, pool, work); task.Task != binding.Task || task.Place.Position != 1 {
-			t.Fatalf("restarted task = %s at %+v, want task %s at step 1", task.Task, task.Place, binding.Task)
+		applyOwnersCall(t, pool, admission, "restart-stopped-task",
+			version(t, 2, "a", plan.Step{Role: "implementer"}, plan.Step{Role: "reviewer"}, plan.Step{Role: "acceptance", Key: "owner"}))
+		assertEndedApproval(t, pool, work, "a later version changed the task and restarted it at its place")
+		standsIn(t, pool, work, phase.Accepting, "a later version restarts the stopped task at its place")
+		if task := taskOf(t, pool, work); task.Task != binding.Task || task.State != record.TaskRunning || task.Place.Position != 3 {
+			t.Fatalf("restarted task = %s %s at %+v, want task %s running at step 3, where it stopped", task.Task, task.State, task.Place, binding.Task)
 		}
-		assertSlots(t, pool, []record.Slot{kept})
-		assertBindingEndsStartHeld(t, pool, competitor)
-		assertBindingEndsStart(t, pool, work, phase.Implementing, true)
-		if got := workerStarts(t, pool, work); len(got) != 0 {
-			t.Fatalf("starts after claiming the restarted first step = %v, want no starts past review", got)
-		}
+		takesSlot(t, pool)
 	})
 
 	t.Run("a replacement of the task", func(t *testing.T) {
-		pool, admission, binding, kept := setup(t, true, false)
+		pool, admission, binding, _ := setup(t, true, false)
 		stop(t, pool, admission)
 		assertLiveApproval(t, pool, work, binding)
+		takesSlot(t, pool)
 		// Observe the real deletion in this fact's transaction. The restart that follows the
 		// plan write also clears the binding, so an outside read could not distinguish the two.
 		records := &bindingAtTaskDeletion{Store: record.NewStore(), key: work, task: binding.Task}
@@ -144,9 +141,8 @@ func TestTheBindingEndsWhereTheApprovalOfTheCurrentHeadNoLongerHolds(t *testing.
 			t.Fatalf("replacement task = %s at %+v of version %d, want task b at step 1 of version 2", task.Task, task.Place, task.PlanVersion)
 		}
 		standsIn(t, pool, work, phase.Implementing, "the replacement first step needs an ordinary slot")
-		assertSlots(t, pool, []record.Slot{kept})
-		assertBindingEndsStartHeld(t, pool, competitor)
-		assertBindingEndsStart(t, pool, work, phase.Implementing, true)
+		assertSlots(t, pool, []record.Slot{{Issue: competitor, Index: 0, AdmittedAt: fixedNow}})
+		assertBindingEndsStartHeld(t, pool, work)
 
 		// Task b has no reviewer. Finishing its first step starts its retro on no slot. The
 		// completion comes from the claim that runs the step, the only one the step-worker fence
@@ -157,7 +153,6 @@ func TestTheBindingEndsWhereTheApprovalOfTheCurrentHeadNoLongerHolds(t *testing.
 		standsIn(t, pool, work, phase.Retro, "the replacement has no review or acceptance step")
 		assertEndedApproval(t, pool, work, "the replacement reached retro without a review")
 		assertBindingEndsStart(t, pool, work, phase.Retro, false)
-		takesSlot(t, pool)
 	})
 
 	t.Run("a reset of the tree generation", func(t *testing.T) {

@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -30,8 +29,8 @@ import (
 // the same plan with checker next, and issue C of the default steps has its planner at work. The
 // daemon restarts with checker taken out
 // of the settings. It boots; A's task and B's are stopped with `step 2 names the role checker,
-// which the deployment no longer defines`, each issue held task-stopped from the phase its task
-// stood in, its owner told once; A's checker claim, in its turn, holds the daemon's suspension for
+// which the deployment no longer defines`, each issue standing at its stopped task's place with no
+// hold, its owner told once; A's checker claim, in its turn, holds the daemon's suspension for
 // that turn's end and is suspended with its session kept once the turn ends; and C goes on to
 // done, its retro rating the plan 4 with its reason, which the retro's step record names.
 //
@@ -39,7 +38,7 @@ import (
 // control is a mutation of the release's code, run by hand, since the read tree cannot be the
 // control (it refuses a file with `roles:` at its load, and takes no claim of checker): booted
 // without its call of stopLostRoles (workflow/resume.go, after sweepMerged). At the restart A's
-// task is then not stopped and holds no task-stopped hold, and the assertion of A's stop fails.
+// task is then not stopped, and the assertion of A's stop fails.
 func TestARestartWithoutARoleStopsItsTasksAndBoots(t *testing.T) {
 	t.Parallel()
 	roles := deploymentRoles(t)
@@ -74,11 +73,11 @@ func TestARestartWithoutARoleStopsItsTasksAndBoots(t *testing.T) {
 
 	const why = "step 2 names the role checker, which the deployment no longer defines"
 	for _, stopped := range []struct {
-		key  string
-		from phase.Phase
+		key string
+		at  phase.Phase
 	}{{running, phase.Step}, {waiting, phase.Implementing}} {
 		r.on(stopped.key)
-		if err := r.taskStoppedHolds(stopped.from, why); err != nil {
+		if err := r.taskStoppedAt(stopped.at, why); err != nil {
 			t.Fatal(err)
 		}
 		said := fmt.Sprintf("task a of %s was stopped: %s", stopped.key, why)
@@ -136,9 +135,9 @@ func TestARestartWithoutARoleStopsItsTasksAndBoots(t *testing.T) {
 	})
 }
 
-// taskStoppedHolds waits for the walk's issue to stand held task-stopped from from, its task a
-// stopped with why in the daemon's store, and answers what does not hold once the wait runs out.
-func (r *deploymentRolesRig) taskStoppedHolds(from phase.Phase, why string) error {
+// taskStoppedAt waits for the walk's issue to stand at at with no hold, its task a stopped with why
+// in the daemon's store, and answers what does not hold once the wait runs out.
+func (r *deploymentRolesRig) taskStoppedAt(at phase.Phase, why string) error {
 	r.t.Helper()
 	var last error
 	if testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
@@ -150,8 +149,8 @@ func (r *deploymentRolesRig) taskStoppedHolds(from phase.Phase, why string) erro
 			return false
 		}
 		switch {
-		case issue.Phase != phase.Held || issue.HoldReason != string(record.HoldTaskStopped) || issue.HeldFrom != string(from):
-			last = fmt.Errorf("%s stands in %s held %q from %q, want held %s from %s", r.key, issue.Phase, issue.HoldReason, issue.HeldFrom, record.HoldTaskStopped, from)
+		case issue.Phase != at || issue.HoldReason != "" || issue.HeldFrom != "":
+			last = fmt.Errorf("%s stands in %s held %q from %q, want %s with no hold", r.key, issue.Phase, issue.HoldReason, issue.HeldFrom, at)
 		case state != "stopped" || reason != why:
 			last = fmt.Errorf("%s's task a is %s with the reason %q, want stopped with %q", r.key, state, reason, why)
 		default:

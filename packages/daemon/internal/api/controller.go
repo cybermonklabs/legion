@@ -400,8 +400,9 @@ func (s *server) controllerCapabilityCurrent(r *http.Request, secret string) (bo
 // otherwise): it registers req's session as the project's controller when the token is the current
 // controller capability, and answers the one refusal an unknown token gets otherwise. No boot gate
 // checks the operator's Oh My Pi — the daemon gates only the panes it launches — so a controller
-// whose plugin speaks another daemon API contract is refused here, naming both, and nothing is
-// recorded. The registration is issued a secret of its own, persisted by its hash before this
+// whose plugin speaks a daemon API contract this daemon does not serve (PluginFloor) is refused
+// here, naming both, and nothing is recorded. The registration is issued a secret of its own,
+// persisted by its hash before this
 // answers, which the session's controller grants authenticate with. It answers no `replaces`:
 // the operator's controller holds no claim, so no forget records a session it left behind.
 func (s *server) registerController(w http.ResponseWriter, r *http.Request, req claim.RegisterRequest) {
@@ -418,7 +419,7 @@ func (s *server) registerController(w http.ResponseWriter, r *http.Request, req 
 		s.writeAnswer(w, r, AnswerRefusal, claim.InvalidBootToken.Status, claim.InvalidBootToken)
 		return
 	}
-	if req.PluginContract != DaemonAPIVersion() {
+	if !supervise.ServesPlugin(req.PluginContract, PluginFloor(), DaemonAPIVersion()) {
 		s.log.Warn("api: refused a controller registration: its plugin speaks another daemon API contract",
 			"session", req.SessionID, "pluginContract", req.PluginContract, "daemonApiVersion", DaemonAPIVersion())
 		s.refuse(w, r, http.StatusConflict, fmt.Sprintf(
@@ -550,10 +551,10 @@ func controllerSessionRegistered(stored controller.Record, session, secret strin
 // sentence — no machine recorded means nothing is stale. Otherwise (the operator's own `legion
 // controller start`) the daemon never relaunches the operator's controller, so there is no
 // relaunch to wait for: it is stale, with claim.StaleControllerContract's sentence, whenever its
-// recorded contract differs at all.
+// recorded contract is one this daemon does not serve (PluginFloor).
 func (s *server) refuseIfStaleController(w http.ResponseWriter, r *http.Request, stored controller.Record) bool {
 	if !s.controllerLaunched {
-		if stored.PluginContract == DaemonAPIVersion() {
+		if supervise.ServesPlugin(stored.PluginContract, PluginFloor(), DaemonAPIVersion()) {
 			return false
 		}
 		s.logStaleRefusal(r, "session", stored.Session, stored.PluginContract)
@@ -575,14 +576,15 @@ func (s *server) refuseIfStaleController(w http.ResponseWriter, r *http.Request,
 	return true
 }
 
-// The daemon relaunches a stale controller without waiting for a task, so its ready and idle
-// calls are refused unlike a worker's. A working controller still needs its grants to push before
-// the relaunch held for its turn's end. A failed plan read establishes no relaunch to wait for.
+// The daemon relaunches a stale controller out of a turn without waiting for a task, so its ready
+// and idle calls are refused unlike a worker's. A working controller keeps its turn, whose end
+// runs the relaunch, and needs its grants to push until then. A failed plan read establishes no
+// relaunch to wait for.
 func (s *server) staleController(ctx context.Context, c supervise.Claim) bool {
 	if c.State == supervise.StateWorking {
 		return false
 	}
-	stale, err := supervise.RelaunchReplacesStalePlugin(ctx, c, DaemonAPIVersion(), s.pluginRelaunchable, s.noPluginInstall)
+	stale, err := supervise.RelaunchReplacesStalePlugin(ctx, c, PluginFloor(), DaemonAPIVersion(), s.pluginRelaunchable, s.noPluginInstall)
 	if err != nil {
 		if ctx.Err() == nil {
 			s.log.Warn("api: the read of whether this claim's launch installs a plugin failed, so the call is not refused as one from a stale plugin",

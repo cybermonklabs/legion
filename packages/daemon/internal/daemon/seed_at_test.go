@@ -24,6 +24,17 @@ func seedIssueAt(ctx context.Context, tx pgx.Tx, records record.Store, issue rec
 	return seeded, writesAsSeeded(ctx, tx, records, seeded)
 }
 
+// seedStoppedAt seeds issue in tx, through records, with the one task of its plan stopped at the
+// place of at, as its owner's stop leaves it (recordtest.SeedStoppedAt), held to the workflow's one
+// writer as seedIssueAt is.
+func seedStoppedAt(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, at phase.Phase) (record.Issue, error) {
+	seeded, err := recordtest.SeedStoppedAt(ctx, tx, records, issue, at)
+	if err != nil {
+		return record.Issue{}, err
+	}
+	return seeded, writesAsSeeded(ctx, tx, records, seeded)
+}
+
 // writesAsSeeded writes seeded again through the workflow's one writer (workflow.Engine.WriteIssue),
 // which writes the copy of its phase and its hold where the one function of where an issue stands
 // puts it (record.Store.PutStanding), and refuses a seed that function puts at another phase or

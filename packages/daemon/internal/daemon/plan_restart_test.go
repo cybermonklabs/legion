@@ -189,12 +189,12 @@ func (r *ownerStepsRig) waitBoots(count int) {
 // The real boot: a task stopped at testing, whose tester the outbox has suspended
 // (step_stop), and a parent held before its retro for the child beneath it. The daemon stops and a
 // second one boots on the same store: once its boot has applied its resume by rule, neither issue
-// has a start queued or a launch, the tester is still suspended by the daemon, and each hold stands.
-// The control clears the stop before the second boot as the workflow writes and clears it together
-// (stopTask, startAtFirstStep), the issue's hold and its task's stopped state: task a running at
-// testing again, the issue standing in testing on it (seedIssueAt), where a stopped task's step is
-// no running step (record.Issue.Running), whatever the issue's phase. The boot's resume by rule
-// then starts the tester again.
+// has a start queued or a launch, the tester is still suspended by the daemon, the stopped task's
+// issue still stands at testing with no hold, and the parent's hold stands. The control puts task
+// a running at testing again before the second boot, the issue standing in testing on it
+// (seedIssueAt), as a later version's restart leaves it: a stopped task's step is no running step
+// (record.Issue.Running), and a running one is. The boot's resume by rule then starts the tester
+// again.
 func TestABootResumesNoStoppedStepAndNoHeldParent(t *testing.T) {
 	t.Parallel()
 	t.Run("the boot", func(t *testing.T) {
@@ -207,14 +207,14 @@ func TestABootResumesNoStoppedStepAndNoHeldParent(t *testing.T) {
 		for deadline := time.Now().Add(liveSettle); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
 			for _, key := range []string{stopped, parent} {
 				if launches := r.issueLaunches(key); len(launches) != 0 {
-					t.Fatalf("the second boot launched %v on %s, want nothing: it is held", launches, key)
+					t.Fatalf("the second boot launched %v on %s, want nothing: its task is stopped or it is held", launches, key)
 				}
 				if starts := r.startsQueued(key); starts != 0 {
-					t.Fatalf("the second boot queued %d starts on %s, want none: it is held", starts, key)
+					t.Fatalf("the second boot queued %d starts on %s, want none: its task is stopped or it is held", starts, key)
 				}
 			}
 		}
-		r.holds(stopped, record.HoldTaskStopped)
+		r.standsStopped(stopped, phase.Testing)
 		r.holds(parent, record.HoldForChildren)
 		if tester := r.d.claim(r.tokenOf(stopped, claim.RoleTester)); tester.State != string(supervise.StateSuspended) || tester.SuspendedBy != string(supervise.SuspendedByDaemon) {
 			t.Fatalf("after the second boot %s's tester is %s by %q, want suspended by the daemon", stopped, tester.State, tester.SuspendedBy)
@@ -238,14 +238,15 @@ func TestABootResumesNoStoppedStepAndNoHeldParent(t *testing.T) {
 		})
 		r.waitBoots(2)
 		r.awaitLaunch(r.tokenOf(stopped, claim.RoleTester))
-		t.Logf("control: with the hold cleared, the second boot launched %s's tester: %v", stopped, r.launchesOfRole(claim.RoleTester))
+		t.Logf("control: with the stop cleared, the second boot launched %s's tester: %v", stopped, r.launchesOfRole(claim.RoleTester))
 	})
 }
 
 // stopAtTesting walks the walk's issue on the plan `implementer tester` to testing, has its tester
 // take its task, and has its owner stop task a there (stop_task). Once the tester's turn ends, the
-// outbox's step_stop suspends it, by the daemon, and the issue stands held from testing. The
-// tester's pane has stopped, so the walk forgets its claimant. It answers the issue's key.
+// outbox's step_stop suspends it, by the daemon, and the issue stands at testing with no hold
+// (standsStopped). The tester's pane has stopped, so the walk forgets its claimant. It answers
+// the issue's key.
 func (r *ownerStepsRig) stopAtTesting() string {
 	t := r.t
 	t.Helper()
@@ -265,7 +266,7 @@ func (r *ownerStepsRig) stopAtTesting() string {
 		last = r.d.claim(tester.token)
 		return last.State == string(supervise.StateSuspended) && last.SuspendedBy == string(supervise.SuspendedByDaemon)
 	})
-	r.holds(r.key, record.HoldTaskStopped)
+	r.standsStopped(r.key, phase.Testing)
 	delete(r.claims, tester.token)
 	return r.key
 }
@@ -291,6 +292,27 @@ func (r *ownerStepsRig) holds(key string, reason record.HoldReason) {
 	if got := r.d.state().Issues[key]; string(got.Phase) != string(phase.Held) || got.HoldReason != string(reason) {
 		r.t.Fatalf("%s stands in %s held for %q, want held for %q", key, got.Phase, got.HoldReason, reason)
 	}
+}
+
+// standsStopped waits for key to stand at at with no hold and for the admission's held list to read
+// it tasks_stopped, which it reads once a pass has taken back the slot a stopped task keeps no
+// longer: a stop is a state of its task, never a hold of its issue. It fails the test where the
+// wait runs out.
+func (r *ownerStepsRig) standsStopped(key string, at phase.Phase) {
+	r.t.Helper()
+	var got api.Issue
+	var listed bool
+	if testwait.Holds(stepRecordsWait, 100*time.Millisecond, func() bool {
+		state := r.d.state()
+		got = state.Issues[key]
+		listed = slices.ContainsFunc(state.Admission.Held, func(row api.HeldIssue) bool {
+			return row.Issue == key && row.Reason == record.HeldTasksStopped
+		})
+		return string(got.Phase) == string(at) && got.HoldReason == "" && listed
+	}) {
+		return
+	}
+	r.t.Fatalf("%s stands in %s held for %q (listed tasks_stopped %t), want %s with no hold, listed tasks_stopped", key, got.Phase, got.HoldReason, listed, at)
 }
 
 // issueLaunches is every launch of a claim of key the daemon running now has made.

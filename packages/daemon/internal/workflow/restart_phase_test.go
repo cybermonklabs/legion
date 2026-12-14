@@ -180,20 +180,20 @@ func TestARestartOfAPhaseNotHeldLogsNoRelease(t *testing.T) {
 }
 
 // The operator's restart of a role whose step no task runs, but a stopped task stands at, is read
-// on that stopped task (scopeOfRole, through its fallback heldOrStoppedOf) and refused as a
-// retry of a stopped task is (planHoldRefusal): 409 TASK_STOPPED naming the task, nothing started
-// and the issue where it stood. Each row stops task b, `implementer reviewer`, at its review, and
-// restarts the reviewer. In the row of two tasks, task a runs at its implementer's step, so the
-// issue stands in implementing; in the twin b is the plan's one task, and the issue is held from
-// reviewing for it.
+// on that stopped task (scopeOfRole, through its fallback heldOrStoppedOf) and refused
+// PHASE_NOT_RESTARTED naming the task, nothing started and the issue where it stood: only its
+// owner's later version of the plan starts a stopped task again. Each row stops task b,
+// `implementer reviewer`, at its review, and restarts the reviewer. In the row of two tasks, task a
+// runs at its implementer's step, so the issue stands in implementing; in the twin b is the plan's
+// one task, and the issue stands in reviewing, its place, with no hold.
 //
-// The fault it catches is the stopped task's role read at the phase its copy stands in, held,
-// where no role works, so the restart is read on the task that stands where the issue stands (its
-// control: heldOrStoppedOf reading s.walk.endingRole(s.issue.Phase), which refuses the row of two
-// tasks PHASE_NOT_RESTARTED, on a's implementing, and never reaches b's stop).
+// The fault it catches is the stopped task's role read at the phase its issue stands in, so the
+// restart is read on the task that stands where the issue stands (its control: heldOrStoppedOf
+// reading s.walk.endingRole(s.issue.Phase), which refuses the row of two tasks
+// PHASE_NOT_RESTARTED on a's implementing, naming no stopped task).
 func TestTheOperatorsRestartOfAStoppedTasksRoleIsReadOnThatTask(t *testing.T) {
 	t.Parallel()
-	const stopped = "task b of LEGION-208 was stopped by its owner"
+	const stopped = "task b of LEGION-208 is stopped"
 	b := planTask{id: "b", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer-2", "reviewer-2"},
 		state: record.TaskRunning, place: stepPlace(2)}
 	for _, tc := range []struct {
@@ -206,7 +206,7 @@ func TestTheOperatorsRestartOfAStoppedTasksRoleIsReadOnThatTask(t *testing.T) {
 		{"task a runs at its implementer's step", []planTask{
 			{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: stepPlace(1)},
 			b}, phase.Implementing, nil},
-		{"the twin: b is the plan's one task", []planTask{b}, phase.Held, &record.Hold{From: phase.Reviewing, Reason: record.HoldTaskStopped}},
+		{"the twin: b is the plan's one task", []planTask{b}, phase.Reviewing, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -225,8 +225,8 @@ func TestTheOperatorsRestartOfAStoppedTasksRoleIsReadOnThatTask(t *testing.T) {
 
 			result := applyFacts(t, pool, engine)("restart", intake.RestartPhase{Issue: root.Key, Role: claim.RoleReviewer})
 
-			if result.Refusal == nil || result.Refusal.Code != "TASK_STOPPED" || !strings.HasPrefix(result.Refusal.Message, stopped) {
-				t.Fatalf("the reviewer's restart = %+v, want TASK_STOPPED naming task b's stop", result.Refusal)
+			if result.Refusal == nil || result.Refusal.Code != "PHASE_NOT_RESTARTED" || !strings.HasPrefix(result.Refusal.Message, stopped) {
+				t.Fatalf("the reviewer's restart = %+v, want PHASE_NOT_RESTARTED naming task b's stop", result.Refusal)
 			}
 			if issue := issueOf(t, pool, engine, root.Key); issue.Phase != tc.at || len(roleStartsOf(t, pool, root.Key, claim.RoleReviewer)) != 0 {
 				t.Fatalf("the refused restart left %s in %s with the reviewer's starts %+v, want %s and nothing started",

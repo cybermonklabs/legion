@@ -172,15 +172,17 @@ func (s *Postgres) Processed(ctx context.Context, tx pgx.Tx, source, eventID str
 // 20261111045636_experiment_assignments. The merge snapshot reads as the empty Merge where none
 // stands. After the slot binding comes the time the issue's hold began (Hold.Since), read off
 // issue_holds, which only the engine's four moves into held write (MarkHoldBegan: a failed claim's
-// hold, the stop of a task, a parent's hold before its retro and the move of a task that leaves the
+// hold, the stop of a task that leaves the issue held for another task's hold, a parent's hold
+// before its retro and the move of a task that leaves the
 // issue held for another task's hold); the lookup runs only where the copy names the phase the
 // hold came from (held_from), so a hold whose origin the record does not know, which began before
 // this release and which no move of it begins, reads no time an earlier hold left in the table
-// (Hold). Its last column is no column of issues: it is the read of the
-// issue's running steps from the plan rows of its generation (pods.RunningColumn), one row for each
-// task whose step runs, which scanIssue reads as Issue.Running. So issueColumns is no constant, and
-// each statement that selects it is a package variable built once (issueByKeySQL and those beside
-// each reader below), never text built again at every call.
+// (Hold). Its two last columns are no columns of issues: the read of the issue's running steps
+// from the plan rows of its generation (pods.RunningColumn), one row for each task whose step runs,
+// which scanIssue reads as Issue.Running, and whether its tasks there are each stopped, done or
+// left with one stopped (tasksStoppedColumn, Issue.TasksStopped). So issueColumns is no constant,
+// and each statement that selects it is a package variable built once (issueByKeySQL and those
+// beside each reader below), never text built again at every call.
 var issueColumns = builtSQL(`key, tree, project, title, parent, phase, issues.issue_state, generation, status, rank, handed_over, taken_back, linger_until, held_from, last_dispatch_seq, coalesce(hold_reason, ''), dispatch_status, repo, default_branch, github_repo, repo_before, repo_corrected_at, repo_change_pending, repo_change_reason, awaiting_ask, awaiting_gate_version, coalesce(awaiting_artifact, ''), awaiting_answered_at, coalesce(awaiting_answered_by, ''), coalesce(awaiting_answered_detail, ''), coalesce(awaiting_answered_document_at = awaiting_answered_at, false), coalesce(awaiting_answered_version, 0), coalesce(awaiting_answered_artifact, ''), coalesce(awaiting_answered_step, ''), awaiting_since_seq, awaiting_since, handout_seq, coalesce(declared_seq, 0), declared_at, nullif(ancestry, '{}'), handed_over_from, coalesce(told_parent, ''), moved_at, tree_stalled_told_at, released_for_wait_at, coalesce(view_of, ''), children_wait_start, children_wait_task, children_wait_reason, children_wait_since, nullif(children_wait_children, '{}'), children_waited_at, members_owed, priority, resolved_known, resolved_priority, priority_from, ` +
 	`coalesce(merge_number, 0), coalesce(merge_head, ''), coalesce(merge_sha, ''), coalesce(merge_base, ''), coalesce(merge_repo, ''), merged_at, ` +
 	`close_wait_since, close_wait, closed_on_checks_at, coalesce(next_change, 0), coalesce(next_change_follows, 0), coalesce(next_change_follows_repo, ''), coalesce(next_change_start_number, 0), coalesce(next_change_start_base, ''), coalesce(next_change_start_head, ''), branch_started_generation, next_changes, merger_completion_owed, standing_told_at, ` + string(observedStepRoleColumn) + `, tree_generation, readmitted_generation, readmitted_seq, children_wait_readmission, children_wait_owner, claim_left, ` +
@@ -189,7 +191,14 @@ var issueColumns = builtSQL(`key, tree, project, title, parent, phase, issues.is
 	`slot_binding_head, slot_binding_at, slot_binding_owed, ` +
 	`backlog_paused_at, backlog_saved_at, backlog_released_at, backlog_save_failure, backlog_saved_heads, saved_work_generation, ` +
 	`case when held_from is not null then (select held_at from issue_holds where issue_holds.issue = issues.key) end, ` +
-	pods.RunningColumn("issues.key", "issues.generation"))
+	pods.RunningColumn("issues.key", "issues.generation") + `, ` + string(tasksStoppedColumn))
+
+// tasksStoppedColumn is whether a task of the run generation of the issue of the outer row of
+// issues stands stopped and none there stands other than stopped, done or left
+// (Issue.TasksStopped).
+var tasksStoppedColumn = builtSQL(`exists (select 1 from plan_tasks t where t.issue = issues.key and t.generation = issues.generation
+	and t.state = '` + string(TaskStopped) + `') and not exists (select 1 from plan_tasks t where t.issue = issues.key
+	and t.generation = issues.generation and t.state not in ('` + string(TaskStopped) + `', '` + string(TaskDone) + `', '` + string(TaskLeft) + `'))`)
 
 // observedStepRoleColumn is the step role of the issue of the outer row of issues, as its read
 // computes it from the issue's step-run rows (stepRoleSQL, the one function of it), where those
@@ -725,7 +734,8 @@ func (s *Postgres) MarkIssueMoved(ctx context.Context, tx pgx.Tx, key string, at
 // MarkHoldBegan records at as when key's hold began (Hold.Since), the time the slots reading
 // dates a held holder by. It is the one writer of issue_holds, and its callers are the engine's
 // four moves of an issue into held from a phase that is not held (workflow's holdBegan): a failed
-// claim's hold (claimFailed), the stop of a task (stopTask), a parent's hold before its retro
+// claim's hold (claimFailed), the stop of a task that leaves the issue held for another task's hold
+// (stopTask), a parent's hold before its retro
 // (holdBeforeRetro) and the move of a task that leaves the issue held for another task's hold
 // (arrive), each in the transaction that writes the hold. A later hold of the same issue replaces
 // the time, so the row always dates the hold the issue stands in, and a hold's end deletes nothing,
@@ -1063,7 +1073,7 @@ func scanIssue(ctx context.Context, row scanner) (*Issue, error) {
 		&observedStepRole, &treeGeneration, &readmittedGeneration, &issue.ReadmittedSeq, &childrenWaitReadmission, &childrenWaitOwner, &claimLeft,
 		&childrenWaitPull.Known, &childrenWaitPull.Repo, &childrenWaitPull.Number,
 		&bindingTree, &bindingGeneration, &bindingTask, &bindingPR, &bindingEntry,
-		&bindingHead, &bindingAt, &bindingOwed, &backlogAt, &backlogSavedAt, &backlogReleasedAt, &backlogFailure, &backlogHeads, &savedWorkGeneration, &heldSince, &running); err != nil {
+		&bindingHead, &bindingAt, &bindingOwed, &backlogAt, &backlogSavedAt, &backlogReleasedAt, &backlogFailure, &backlogHeads, &savedWorkGeneration, &heldSince, &running, &issue.TasksStopped); err != nil {
 		return nil, err
 	}
 	issue.Merge.MergedAt = utcOrZero(mergedAt)
@@ -1196,12 +1206,9 @@ func scanIssue(ctx context.Context, row scanner) (*Issue, error) {
 	return &issue, nil
 }
 
-// runningStepsSQL and stoppedStepSQL read the running steps of one issue at one generation, and
-// the step its stop ended, from its plan rows alone (RunningSteps, StoppedStep).
-var (
-	runningStepsSQL = builtSQL("select " + pods.RunningColumn("$1::text", "$2::bigint"))
-	stoppedStepSQL  = builtSQL("select " + pods.StoppedColumn("$1::text", "$2::bigint"))
-)
+// runningStepsSQL reads the running steps of one issue at one generation from its plan rows alone
+// (RunningSteps).
+var runningStepsSQL = builtSQL("select " + pods.RunningColumn("$1::text", "$2::bigint"))
 
 // RunningSteps is the running steps of issue as a fresh read of it would answer them
 // (Issue.Running), read in tx at issue.Key and issue.Generation from the plan rows alone, with the
@@ -1221,8 +1228,8 @@ func (s *Postgres) RunningSteps(ctx context.Context, tx pgx.Tx, issue Issue, sta
 }
 
 // readStepRows is the read query makes of issue's plan rows at issue.Key and issue.Generation
-// (runningStepsSQL, stoppedStepSQL), decoded as pods.DecodeRunning reads it; what names what the
-// read is of in its error. query is one of the SQL texts built at init.
+// (runningStepsSQL), decoded as pods.DecodeRunning reads it; what names what the read is of in its
+// error. query is one of the SQL texts built at init.
 func readStepRows(ctx context.Context, tx pgx.Tx, query builtSQL, what string, issue Issue) ([]pods.RunningRow, bool, error) {
 	var raw []byte
 	if err := tx.QueryRow(ctx, string(query), issue.Key, int64(issue.Generation)).Scan(&raw); err != nil {
@@ -1233,50 +1240,6 @@ func readStepRows(ctx context.Context, tx pgx.Tx, query builtSQL, what string, i
 		return nil, false, fmt.Errorf("read %s of %s at generation %d: %w", what, issue.Key, issue.Generation, err)
 	}
 	return rows, planned, nil
-}
-
-// StoppedStep is the step that the stop of task, a task of issue's run, ended, read in tx from the
-// plan rows of its generation as a running step is read (pods.StoppedColumn, stepOfRow): the step
-// task stands stopped at, since a stopped task keeps its place, whatever the issue's other tasks
-// do. For task "", the read of a reader that holds the issue and names no task of it (a start that
-// names no plan task, admission's stalled-tree notice, the stranded claims), it is the step of the
-// first stopped task, in task id order, whose phase is the one the issue's hold is from, while a
-// task-stopped hold holds the issue (HoldTaskStopped, on the copy of its standing issue was read
-// with, which the workflow's one function wrote: a stop holds the issue only while no task of it
-// runs). A run with no plan rows has no task row a stop holds, since a stop settles the plan of its
-// first step first (workflow's stopTask); for task "" such a run walks the one task default on
-// today's line, as its running steps are read (RunningOf), so the step its stop ended is that
-// task's step at the phase the hold is from. A stopped task's step is no running step
-// (Issue.Running), and its role still answers for the step the stop ended: the role a stop stopped
-// and that starts again only with its task, and the role a late report, a failed claim and an
-// operator's retry of that step each meet the stop with. ok is false for a task that is not
-// stopped, for a stop at no act, for task "" where no stop holds the issue, and for a named task of
-// a run with no plan rows.
-func (s *Postgres) StoppedStep(ctx context.Context, tx pgx.Tx, issue Issue, task string) (step RunningStep, ok bool, err error) {
-	if task == "" && !HeldFor(issue, HoldTaskStopped) {
-		return RunningStep{}, false, nil
-	}
-	rows, planned, err := readStepRows(ctx, tx, stoppedStepSQL, "the stopped step", issue)
-	if err != nil {
-		return RunningStep{}, false, err
-	}
-	if !planned {
-		if task != "" {
-			return RunningStep{}, false, nil
-		}
-		standing := RunningOf(PhaseCopy{Phase: issue.Hold.From}, false, nil)
-		if len(standing) == 0 {
-			return RunningStep{}, false, nil
-		}
-		return standing[0], true, nil
-	}
-	for _, row := range rows {
-		step := stepOfRow(row)
-		if task == "" && step.Phase == issue.Hold.From || task != "" && step.Task == task {
-			return step, true, nil
-		}
-	}
-	return RunningStep{}, false, nil
 }
 
 // TaskActsOf reads the current task places in one statement.
@@ -1313,25 +1276,6 @@ func (s *Postgres) TaskActsOf(ctx context.Context, tx pgx.Tx, project string) (m
 		return nil, fmt.Errorf("list the task acts of %s: %w", project, err)
 	}
 	return acts, nil
-}
-
-// WorkingRoles reads the roles of the issue's running steps and any step its stop ended.
-func WorkingRoles(ctx context.Context, s Store, tx pgx.Tx, issue Issue, p phase.Phase) ([]claim.Role, error) {
-	roles := issue.RolesAt(p)
-	if StandsAt(issue) != p {
-		return roles, nil
-	}
-	stopped, ok, err := s.StoppedStep(ctx, tx, issue, "")
-	if err != nil || !ok {
-		return roles, err
-	}
-	return append(roles, stopped.Role), nil
-}
-
-// WorksAt says whether role works a step of issue at p (WorkingRoles).
-func WorksAt(ctx context.Context, s Store, tx pgx.Tx, issue Issue, p phase.Phase, role claim.Role) (bool, error) {
-	roles, err := WorkingRoles(ctx, s, tx, issue, p)
-	return slices.Contains(roles, role), err
 }
 
 // PutMergeSnapshot writes merge on issue's row where no snapshot stands or merge is the later one,
@@ -7365,7 +7309,7 @@ func (s *Postgres) DropUnfencedCheckWakes(ctx context.Context, tx pgx.Tx, check 
 	return nil
 }
 
-func (s *Postgres) DropCatchUps(ctx context.Context, tx pgx.Tx, issue string) ([]int64, error) {
+func (s *Postgres) DropCatchUps(ctx context.Context, tx pgx.Tx, issue string) error {
 	// The claims of the issue's catch-ups are serialized with this drop by an advisory lock keyed
 	// by the issue, which a catch-up's claim takes too (ClaimRow). The claim check below is a
 	// subquery over the outbox, and Postgres rechecks a concurrently updated row's new version
@@ -7382,82 +7326,22 @@ func (s *Postgres) DropCatchUps(ctx context.Context, tx pgx.Tx, issue string) ([
 	// spentKept lock them through UnclaimedKept before they queue a catch-up), so a row lock here
 	// would close a deadlock (TestDroppingCatchUpsWaitsOnNoRowAFinishIsDeleting).
 	if err := LockCatchUps(ctx, tx, issue); err != nil {
-		return nil, err
+		return err
 	}
 	// A catch-up that carries kept decisions and one of whose telling's rows (itself, the row it
 	// copies, or a copy of either) holds a claim (a lease token) is kept, whatever its lease_until
 	// says: a lane runs the row it claimed to its settle even past its lease, and the decisions
 	// this one claims are that telling's to settle.
-	rows, err := tx.Query(ctx, `delete from outbox where kind = $1 and issue = $2 and payload->>'kind' = 'catch-up'
+	if _, err := tx.Exec(ctx, `delete from outbox where kind = $1 and issue = $2 and payload->>'kind' = 'catch-up'
 		and not exists (select 1 from processed_events where source = $3
 			and event_id = $4 || coalesce((outbox.payload->>'resend_of')::bigint, outbox.id))
 		and not (payload->'catch_up'->'kept' is not null and exists (select 1 from outbox live
 			where live.kind = outbox.kind and live.issue = outbox.issue
 			and coalesce((live.payload->>'resend_of')::bigint, live.id) = coalesce((outbox.payload->>'resend_of')::bigint, outbox.id)
-			and live.lease_token <> ''))
-		returning id`, string(OutboxKindNotice), issue, KeptToldSource, outboxKeyPrefix)
-	if err != nil {
-		return nil, fmt.Errorf("drop the queued catch-ups of %s: %w", issue, err)
+			and live.lease_token <> ''))`, string(OutboxKindNotice), issue, KeptToldSource, outboxKeyPrefix); err != nil {
+		return fmt.Errorf("drop the queued catch-ups of %s: %w", issue, err)
 	}
-	ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
-	if err != nil {
-		return nil, fmt.Errorf("read the dropped catch-ups of %s: %w", issue, err)
-	}
-	return ids, nil
-}
-
-// CatchUpLetOut is how the wake pacing let a held catch-up out, which its let-out writes on the
-// notice for the line its wake writes (ReleaseHeldCatchUp): the moment and the turns it waited
-// (Notice.PacedAt, PacedTurns), and for a row that waited in the queue, the due time its join was
-// given, the wakes that passed it and that left ahead of it, and how late its turn came
-// (Notice.PacedDue, PacedPassedBy, PacedLeftAhead, PacedLate).
-type CatchUpLetOut struct {
-	At                  time.Time
-	Turns               int
-	Due                 time.Time
-	PassedBy, LeftAhead int
-	Late                time.Duration
-}
-
-// ReleaseHeldCatchUp makes the held catch-up row id due at out.At, the moment the wake pacing let
-// its place out, and records that let-out on the notice for the line its wake writes: PacedAt
-// becomes out.At, and PacedTurns out.Turns, the turns it waited (Notice.PacedAt). PacedAt is the
-// real let-out moment for a row let out at its join too: such a row waited no turn (turns 0),
-// and its line reads no wait from PacedTurns (the daemon's wakeRan), so the time from the engine's
-// write to the join, which is the fact's commit, is neither a wait nor, from the let-out to the
-// publish, a turn's lateness. The account of a wait — the due time, the passes, the leaves and the
-// turn's lateness — is written only where it holds something, so a row let out at its join carries
-// none of those keys (Notice.PacedDue). It answers whether the row was held. A row a newer
-// catch-up dropped, or one let out already, is left as it is, so a let-out made twice, or made
-// after the drop, changes nothing.
-func ReleaseHeldCatchUp(ctx context.Context, tx pgx.Tx, id int64, out CatchUpLetOut) (bool, error) {
-	var due any
-	if !out.Due.IsZero() {
-		due = out.Due.UTC()
-	}
-	tag, err := tx.Exec(ctx, `update outbox set next_at = $3,
-		payload = payload || jsonb_build_object('paced_turns', $4::int, 'paced_at', to_jsonb($3::timestamptz))
-			|| jsonb_strip_nulls(jsonb_build_object('paced_due', $5::timestamptz, 'paced_passed_by', nullif($6::int, 0),
-				'paced_left_ahead', nullif($7::int, 0), 'paced_late', nullif($8::bigint, 0)))
-		where id = $1 and next_at = $2 and kind = 'notice' and payload->>'kind' = 'catch-up'`,
-		id, CatchUpHeldAt, out.At.UTC(), out.Turns, due, out.PassedBy, out.LeftAhead, int64(out.Late))
-	if err != nil {
-		return false, fmt.Errorf("release held catch-up row %d: %w", id, err)
-	}
-	return tag.RowsAffected() != 0, nil
-}
-
-// CatchUpHeld is whether the catch-up row id still stands held, with no due moment
-// (CatchUpHeldAt): false for a row a newer catch-up dropped and for one the wake pacing has let
-// out. The daemon reads it before it gives a held row a place in the pacing's queue, so a row that
-// is gone takes none.
-func CatchUpHeld(ctx context.Context, tx pgx.Tx, id int64) (bool, error) {
-	var held bool
-	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox where id = $1 and next_at = $2
-		and kind = 'notice' and payload->>'kind' = 'catch-up')`, id, CatchUpHeldAt).Scan(&held); err != nil {
-		return false, fmt.Errorf("read whether catch-up row %d is still held: %w", id, err)
-	}
-	return held, nil
+	return nil
 }
 
 // OutboxLeased is whether leaseToken still holds row id, a lease an enqueue marked queued again

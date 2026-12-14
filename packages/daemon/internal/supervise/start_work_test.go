@@ -201,7 +201,7 @@ func TestAParkedStartOfWorkTheIssueLeftStartsNoProcessAtItsTurn(t *testing.T) {
 			h.wantStarts(secondToken, 0)
 
 			holds = tc.holds
-			h.clock.Advance(wakeInterval + wakePart)
+			h.clock.Advance(wakeInterval)
 			h.settle(second)
 
 			got := h.claimOf(second)
@@ -301,7 +301,7 @@ func TestAParkedBroughtBackStartGoesOnForTheNewerTaskItsClaimHolds(t *testing.T)
 				t.Fatalf("the parked claim holds %+v, want the newer task %q pending", p, newer.Task)
 			}
 
-			h.advance(wakeInterval + wakePart)
+			h.advance(wakeInterval)
 
 			got := h.claim()
 			if !tc.goesOn {
@@ -378,7 +378,7 @@ func TestAFailedReadOfAParkedStartsWorkIsLoggedAsThatRead(t *testing.T) {
 	h.wantStarts(secondToken, 0)
 
 	failing = true
-	h.clock.Advance(wakeInterval + wakePart)
+	h.clock.Advance(wakeInterval)
 	h.settle(second)
 
 	h.wantStarts(secondToken, 0)

@@ -95,9 +95,8 @@ func TestAStoppedTasksOldEntryIsNotDeliveredAfterAReplacementPlan(t *testing.T) 
 	oldDelivery, oldLaunch := pending.ID, launched.Generation
 
 	applyFact(t, pool, "api", "stop-task-a", intake.TaskStopped{Issue: issue.Key, Task: "a", By: owner, Generation: issue.Generation}, engine)
-	if stopped := readIssue(t, pool, issue.Key); stopped == nil || stopped.Phase != phase.Held || stopped.Hold == nil ||
-		stopped.Hold.From != phase.Implementing || stopped.Hold.Reason != record.HoldTaskStopped {
-		t.Fatalf("issue after stop_task = %+v, want held from implementing for its stopped task", stopped)
+	if stopped := readIssue(t, pool, issue.Key); stopped == nil || stopped.Phase != phase.Implementing || stopped.Hold != nil || !stopped.TasksStopped {
+		t.Fatalf("issue after stop_task = %+v, want at implementing, its stopped task's place, with no hold", stopped)
 	}
 	stop := record.OutboxRow{Issue: issue.Key, Kind: record.OutboxKindSupervise}
 	if err := pool.QueryRow(ctx, `select id, payload from outbox where issue = $1 and kind = 'supervise'

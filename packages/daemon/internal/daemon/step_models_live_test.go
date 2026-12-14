@@ -1528,7 +1528,7 @@ func (r *stepModelsLive) architectGrant(issue *stepModelsIssue) string {
 
 // driveChain gives each issue its plan of task a, and opens each issue's gate, which starts its
 // implementer. It drives the turns until each issue's task is stopped. Then it waits for each issue
-// to stand held for that task and for each record to reach Dispatch ended. Whatever it reached, it
+// to stand with no hold, listed tasks_stopped, and for each record to reach Dispatch ended. Whatever it reached, it
 // keeps the run's evidence.
 func (r *stepModelsLive) driveChain() {
 	defer r.keepEvidence()
@@ -1540,11 +1540,13 @@ func (r *stepModelsLive) driveChain() {
 	}
 	r.driveTurns()
 	for _, issue := range r.issues {
-		r.await(issue.key+" held for its stopped task", stepModelsWait, func() bool {
-			got := r.d.state().Issues[issue.key]
-			return string(got.Phase) == string(phase.Held) && got.HoldReason == string(record.HoldTaskStopped)
+		r.await(issue.key+" listed for its stopped task", stepModelsWait, func() bool {
+			state := r.d.state()
+			return state.Issues[issue.key].HoldReason == "" && slices.ContainsFunc(state.Admission.Held, func(row api.HeldIssue) bool {
+				return row.Issue == issue.key && row.Reason == record.HeldTasksStopped
+			})
 		})
-		r.note("read back: %s stands held for its stopped task", issue.key)
+		r.note("read back: %s stands with no hold, listed tasks_stopped", issue.key)
 	}
 	for _, issue := range r.issues {
 		r.readSteps(issue)

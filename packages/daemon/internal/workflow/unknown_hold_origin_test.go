@@ -108,14 +108,15 @@ func legacyTaskAt(t *testing.T, pool *pgxpool.Pool, key string, generation uint6
 // and stands at admitted under both rules, so no act is no unknown origin. The state route serves
 // no heldFrom for the hold of no known origin and admitted for the other. Admission's
 // TestAPromotionPreservesAHeldRootsUnknownOriginWithoutStartingAStep covers the promotion and its
-// held notice on this task datum. The owner's escalation and its stop of the task keep the unknown
-// origin, each with its reason on the issue's copy, read back. The way back keeps the copies, each
-// null held_from with it, and the plan of the hold from admitted, and gives each hold of no phase
-// back the record the release before held of it, a hold with no plan rows, which that release's
-// writer takes as given. The roll forward, with no write of the release before between, writes
-// their plans of one task again from the copies, held where the copy names no reason and stopped
-// where it names task-stopped, and knows the origin unknown again, of the held task and of the
-// stopped one, which stand as they stood.
+// held notice on this task datum. The owner's escalation keeps the unknown origin, with its reason
+// on the issue's copy, read back; its stop of the task holds nothing, so the
+// stopped one stands at admitted, the phase of its place at no act, with no hold, so the way back
+// keeps the copies of the two holds, each null held_from with it, and the plan of the hold from
+// admitted and of the stopped task, and gives each hold of no phase back the record the release
+// before held of it, a hold with no plan rows, which that release's writer takes as given. The roll
+// forward, with no write of the release before between, writes the held plans of one task again
+// from the copies and knows the origin unknown again, and the stopped task, whose rows the way back
+// kept, stands as it stood.
 //
 // The fault it catches is an unknown origin read as the admitted of no act (its control:
 // record.TaskStanding's `from = ""` read as `from = phase.Admitted`,
@@ -156,7 +157,22 @@ func TestALegacyHoldOfNoKnownOriginKeepsTheHeldRuleThroughTheStepRunUpgrade(t *t
 		By: claim.Token(treeRoleToken(t, stopped, claim.RoleArchitect)), Generation: 1}); result.Refusal != nil {
 		t.Fatalf("the owner's stop of %s was refused: %+v", stopped, result.Refusal)
 	}
-	assertLegacyHold(t, pool, stopped, record.Hold{Reason: record.HoldTaskStopped}, phase.Held, record.TaskStopped, true)
+	// A stop of the legacy held task holds nothing: the issue stands at admitted, the phase of a
+	// place at no act, and keeps no slot under either rule, its task stopped. unknown is whether
+	// its row still names its hold's unknown origin, which the way back's drop of that column ends.
+	stoppedStands := func(unknown bool) {
+		t.Helper()
+		issue := storedIssue(t, pool, stopped)
+		heldKeeps, admittedKeeps := legacyHoldRules()
+		if issue.Phase != phase.Admitted || issue.Hold != nil || heldKeeps.KeepsSlot(issue) || admittedKeeps.KeepsSlot(issue) {
+			t.Fatalf("%s after its stop stands in %s with hold %+v, keeping a slot %t/%t; want admitted with no hold and no slot",
+				stopped, issue.Phase, issue.Hold, heldKeeps.KeepsSlot(issue), admittedKeeps.KeepsSlot(issue))
+		}
+		if task := soleTask(t, pool, stopped); task.State != record.TaskStopped || task.Place != (record.TaskPlace{}) || task.HoldOriginUnknown != unknown {
+			t.Fatalf("the task of %s after its stop = %+v, want stopped at no act with its unknown origin %t", stopped, task, unknown)
+		}
+	}
+	stoppedStands(true)
 
 	// A rollback runs the ways back newest first: the legacy reviewer runs', which deletes its
 	// version row alone, then those of the owner of a wait on open children and of the waits on step
@@ -171,12 +187,12 @@ func TestALegacyHoldOfNoKnownOriginKeepsTheHeldRuleThroughTheStepRunUpgrade(t *t
 	}
 	if got, want := textRows(t, pool, `select concat_ws(' ', key, phase, coalesce(held_from, '-'), coalesce(hold_reason, '-'))
 		from issues where key = any($1) order by key`, keys), []string{"LEGION-321 held - -", "LEGION-322 held admitted -",
-		"LEGION-323 held - task-stopped"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("the copies after the way back = %q, want %q: each hold as it stood, its null held_from with it", got, want)
+		"LEGION-323 admitted - -"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the copies after the way back = %q, want %q: each hold as it stood, its null held_from with it, and the stopped issue unheld", got, want)
 	}
 	if got, want := textRows(t, pool, `select concat_ws(' ', issue, task, state, quote_literal(running_kind), position)
-		from plan_tasks where issue = any($1) order by issue`, keys), []string{"LEGION-322 default held '' 0"}; !reflect.DeepEqual(got, want) {
-		t.Fatalf("the plan tasks after the way back = %q, want %q: the plan of the hold from admitted stays, each hold of no phase has none", got, want)
+		from plan_tasks where issue = any($1) order by issue`, keys), []string{"LEGION-322 default held '' 0", "LEGION-323 default stopped '' 0"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("the plan tasks after the way back = %q, want %q: the plans of the hold from admitted and of the stopped task stay, each hold of no phase has none", got, want)
 	}
 	if got := textRows(t, pool, `select count(*)::text from information_schema.columns
 		where table_schema = current_schema() and table_name = 'plan_tasks' and column_name = 'hold_origin_unknown'`); !reflect.DeepEqual(got, []string{"0"}) {
@@ -192,7 +208,7 @@ func TestALegacyHoldOfNoKnownOriginKeepsTheHeldRuleThroughTheStepRunUpgrade(t *t
 	}
 	assertLegacyHold(t, pool, unknown, record.Hold{}, phase.Held, record.TaskHeld, true)
 	assertLegacyHold(t, pool, admitted, record.Hold{From: phase.Admitted}, phase.Admitted, record.TaskHeld, false)
-	assertLegacyHold(t, pool, stopped, record.Hold{Reason: record.HoldTaskStopped}, phase.Held, record.TaskStopped, true)
+	stoppedStands(false)
 }
 
 // The unknown origin of a legacy hold lives as long as the hold on its task: a hand-over that

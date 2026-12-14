@@ -533,7 +533,7 @@ func TestDeleteTasksRemovesTheirStepsAndLeavesTheRest(t *testing.T) {
 // MoveTask writes where one task stands and its state, the place one function of the walk keeps
 // (workflow's moveTask): a task at a step, at its retro or at its merge, or at no act. A move takes
 // a stopped task's reason away, since the task is no longer stopped: the one move of a stopped
-// task that keeps it in the workflow is its start again at step 1 (workflow's startAtFirstStep). A stop
+// task that keeps it in the workflow is its start again at its place (workflow's restartTask). A stop
 // is StopTask's, which keeps the place and records why. A task the plan does not hold, a place no
 // plan has and a stop without its reason are refused.
 func TestMoveTaskAndStopTaskWriteWhereATaskStands(t *testing.T) {
@@ -993,25 +993,23 @@ func TestGenerationClearsKeepHistoricalTaskCounters(t *testing.T) {
 	}
 }
 
-// An owner's plan holds an issue for two more reasons: its owner stopped its task, and it waits
-// before its retro for the issues beneath it. Each is written and read back as any reason of a
-// hold is, each issue seeded with its task stopped or held at its retro for that reason (seedAt).
+// An owner's plan holds an issue for one more reason: it waits before its retro for the issues
+// beneath it. It is written and read back as any reason of a hold is, the issue seeded with its
+// task held at its retro for that reason (seedAt).
 func TestAHoldKeepsEachNewReason(t *testing.T) {
 	st := migratedStore(t)
 	ctx := context.Background()
-	for key, reason := range map[string]HoldReason{"LEGION-720": HoldTaskStopped, "LEGION-721": HoldForChildren} {
-		issue := issueFixture(key)
-		issue.Phase, issue.Hold = phase.Held, &Hold{From: phase.Retro, Reason: reason}
-		inTx(t, st, func(tx pgx.Tx) {
-			seedAt(t, tx, issue, issue.Phase)
-			got, err := NewStore().Issue(ctx, tx, issue.Key)
-			must(t, err)
-			if got == nil || got.Hold == nil || *got.Hold != *issue.Hold {
-				t.Fatalf("the hold of %s = %+v, want %+v", issue.Key, got, issue.Hold)
-			}
-		})
-	}
-	if HoldTaskStopped != "task-stopped" || HoldForChildren != "children" {
-		t.Fatalf("the reasons are %q and %q, want task-stopped and children, the values the state serves", HoldTaskStopped, HoldForChildren)
+	issue := issueFixture("LEGION-721")
+	issue.Phase, issue.Hold = phase.Held, &Hold{From: phase.Retro, Reason: HoldForChildren}
+	inTx(t, st, func(tx pgx.Tx) {
+		seedAt(t, tx, issue, issue.Phase)
+		got, err := NewStore().Issue(ctx, tx, issue.Key)
+		must(t, err)
+		if got == nil || got.Hold == nil || *got.Hold != *issue.Hold {
+			t.Fatalf("the hold of %s = %+v, want %+v", issue.Key, got, issue.Hold)
+		}
+	})
+	if HoldForChildren != "children" {
+		t.Fatalf("the reason is %q, want children, the value the state serves", HoldForChildren)
 	}
 }

@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -49,20 +48,11 @@ import (
 // phase with no work pending (supervise.HoldsWork, readyWorkerTask). The ask and the task are the
 // work of the stored run that this claim works. Each task answers its own worker's ready.
 //
-// The catch-up a start writes in place of a launch (intake.ClaimReady.Paced) is a wake of the
-// architect, which the pacing bounds as it bounds a launch, so it takes its turn in the daemon's
-// pacing: it is written held, with no due moment (record.CatchUpHeldAt), and joins the pacing's
-// queue once this fact commits (Config.HoldCatchUp), whose let-out makes it due. The join is the
-// commit's hook rather than a step of the fact, so a fact that rolls back spends no turn, and a
-// start row that runs again after a crash joins once: the fact applies once for the row that
-// wrote it. A launch's own ready is held to nothing, since the launch took its turn at the
-// machine's gate (supervise's reserveWake); nor is any ready while the pacing is off.
-//
 // A launch's ready that carries the sentence of what the last let-go of the architect's process
 // ended (intake.ClaimReady.Relaunch) has its catch-up open with it (QueueCatchUp): the first turn
 // of a relaunched architect can be this catch-up's rather than its prompt's, and the
 // architect then reads that its subagent died before it reads its issues. A prompt the claim's
-// machine sends tells the same record and is what marks it told, so a catch-up that is held,
+// machine sends tells the same record and is what marks it told, so a catch-up that is
 // superseded or never queued here costs nothing (dispatch://INFRA-3276 R3).
 func (e *Engine) claimReady(ctx context.Context, tx pgx.Tx, fact intake.ClaimReady) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
@@ -139,11 +129,7 @@ func (e *Engine) claimReady(ctx context.Context, tx pgx.Tx, fact intake.ClaimRea
 			return intake.Result{}, err
 		}
 	}
-	var hold func(id int64, issue string)
-	if fact.Paced {
-		hold = e.cfg.HoldCatchUp
-	}
-	if err := queueCatchUp(ctx, tx, e.store, e.cfg.Steps, *issue, fact.Launch, fact.Relaunch, e.now(), hold); err != nil {
+	if err := QueueCatchUp(ctx, tx, e.store, e.cfg.Steps, *issue, fact.Launch, fact.Relaunch, e.now()); err != nil {
 		return intake.Result{}, err
 	}
 	return intake.Result{}, e.tellOwedAfterCatchUp(ctx, tx, *issue, fact.Launch, toldByCatchUp)
@@ -187,31 +173,15 @@ func (e *Engine) claimReady(ctx context.Context, tx pgx.Tx, fact intake.ClaimRea
 // tree) and stays the root architect's, so a child's catch-up carries no Decided and no Kept. The
 // notice goes through the outbox like any other, so it is held and re-held as they are.
 //
-// The catch-up is due now. The one the wake pacing holds is the paced ready's alone (claimReady,
-// queueCatchUp): every other caller writes one no pacing holds (CatchUpTheTreesOwed for
-// HandOverKept). Each writer of a catch-up tells the owner its owed acceptance after it by the
-// ready's one rule (tellOwedAfterCatchUp): claimReady and Engine.CatchUpTheTreesOwed.
-func QueueCatchUp(ctx context.Context, tx pgx.Tx, store record.Store, steps []record.DesignStep, issue record.Issue, launch uint64, relaunch string, now time.Time) error {
-	return queueCatchUp(ctx, tx, store, steps, issue, launch, relaunch, now, nil)
-}
-
-// queueCatchUp is QueueCatchUp, and with a hold it writes the catch-up held instead: the row's
-// next_at and the moment the notice carries are record.CatchUpHeldAt, which is no due moment,
-// with now beside it as the moment the hold began (record.Notice.PacedAt, PacedFrom), and hold is
-// called with the row's id once the transaction commits, which is where the daemon joins the row
-// to its wake pacing's queue (Config.HoldCatchUp). The row keeps the moment of its own because a
-// failed attempt rewrites next_at to its backoff: the moment is what keeps a ready from pulling
-// the row forward before its turn (the daemon's releaseWaiting), and with the moment the hold
-// began it is the wait in the line that wake writes when it runs (the daemon's wakeRan). Neither
-// is written on a catch-up no pacing holds, which reports no wait, having had none.
-func queueCatchUp(ctx context.Context, tx pgx.Tx, records record.Store, steps []record.DesignStep, issue record.Issue, launch uint64,
-	relaunch string, now time.Time, hold func(id int64, issue string)) error {
+// The catch-up is due now. Each writer of a catch-up tells the owner its owed acceptance after it
+// by the ready's one rule (tellOwedAfterCatchUp): claimReady and Engine.CatchUpTheTreesOwed.
+func QueueCatchUp(ctx context.Context, tx pgx.Tx, records record.Store, steps []record.DesignStep, issue record.Issue, launch uint64, relaunch string, now time.Time) error {
 	tree, reason, err := TreeCatchUp(ctx, tx, records, steps, issue)
 	if err != nil {
 		return err
 	}
 	catchUp := record.CatchUp{Generation: issue.Generation, Launch: launch, Relaunch: relaunch, CatchUpTree: tree}
-	if _, err := records.DropCatchUps(ctx, tx, issue.Key); err != nil {
+	if err := records.DropCatchUps(ctx, tx, issue.Key); err != nil {
 		return err
 	}
 	var kept *record.KeptDecisions
@@ -231,16 +201,7 @@ func queueCatchUp(ctx context.Context, tx pgx.Tx, records record.Store, steps []
 		catchUp.Decided, catchUp.Kept = decided, kept
 	}
 	notice := record.Notice{Kind: "catch-up", Role: claim.RoleArchitect, Reason: CatchUpReason(relaunch, reason), CatchUp: &catchUp}
-	if hold == nil {
-		return EnqueueNaming(ctx, tx, records, issue.Key, issue.Tree, notice, kept, now)
-	}
-	notice.PacedAt, notice.PacedFrom = record.CatchUpHeldAt, now
-	id, err := enqueueNamingID(ctx, tx, records, issue.Key, issue.Tree, notice, kept, record.CatchUpHeldAt)
-	if err != nil {
-		return err
-	}
-	store.OnCommit(ctx, func() { hold(id, issue.Key) })
-	return nil
+	return EnqueueNaming(ctx, tx, records, issue.Key, issue.Tree, notice, kept, now)
 }
 
 // CatchUpReason is a catch-up's reason: the reason of the issues its architect owns

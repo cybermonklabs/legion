@@ -74,7 +74,7 @@ func (r *onItsWayRig) machine(role claim.Role, state supervise.ClaimState, shape
 		st: &onItsWayStore{Store: r.st}}
 	m.rt.Now = m.clock.Now
 	m.deps = supervise.Deps{Runtime: m.rt, Conns: fake.NewConns(), Store: m.st, Specs: outboxSpecs{}, Clock: m.clock,
-		Log: quietLogger(), PluginContract: 24, PluginRelaunchable: true,
+		Log: quietLogger(), PluginContract: 24, PluginFloor: 24, PluginRelaunchable: true,
 		ClaimActivity: r.st.ClaimActivity,
 		Limits:        supervise.Limits{LaunchFailures: 6, PromptFailures: 3, PromptRetires: 3},
 		Timeouts: supervise.Timeouts{Boot: time.Hour, RegistrationIntervals: 2, RPC: time.Second,
@@ -86,7 +86,7 @@ func (r *onItsWayRig) machine(role claim.Role, state supervise.ClaimState, shape
 
 func (h *onItsWayMachine) open(c supervise.Claim) {
 	h.r.t.Helper()
-	h.deps.WakePace = wakePaceOf(wakepace.New(testWakeRate, testWakeBurst, nil), h.clock)
+	h.deps.WakePace = wakePaceOf(wakepace.New(testWakeRate, testWakeBurst), h.clock)
 	if _, out := h.deps.WakePace.Pacer.Join(wakepace.Second, wakepace.Rank{}).Let(); !out {
 		h.r.t.Fatal("the fresh bucket did not let its burst out")
 	}

@@ -345,11 +345,11 @@ func runningRefusal() *intake.Refusal {
 // its steps is refused naming a, and writes nothing. A version that leaves a's block as it is, and
 // changes only the prose outside the task and role blocks, is taken, a goes on at its step, and
 // the run's plan node is written again at that version. A version at or below the one in force,
-// and a version of another document, are refused. A version given while a is stopped that leaves
-// its block as it is
-// is taken and a stays stopped; one with other steps is taken, and starts a again at its first
-// step on the new steps: the hold is cleared, the issue stands in that step's phase, its role is
-// started at a raised entry told why, the pass rises by one, and no pair, round or hook is counted.
+// and a version of another document, are refused. A version given while a is stopped at step 1
+// that leaves its block as it is is taken, a stays stopped and the issue stays at its place with no
+// hold; one with other steps is taken, and starts a again at its place, step 1, on the new steps:
+// the issue stands in that step's phase, its role is started at a raised entry told why, the pass
+// rises by one, and no pair, round or hook is counted.
 // A version that changes a task that is done, or one whose issue left the workflow, is refused.
 func TestALaterVersionChangesAWaitingOrStoppedTask(t *testing.T) {
 	t.Parallel()
@@ -411,10 +411,10 @@ func TestALaterVersionChangesAWaitingOrStoppedTask(t *testing.T) {
 		// and the one row queued is the run's plan node at version 5.
 		mustTake(t, "version 5 with a's block as it is", apply(planID(key, gen, 5), ownersPlan(t, key, gen, 5, built)))
 		still := planStandingOf(t, pool, engine, key, gen)
-		if task := still.task(t); task.State != record.TaskStopped || task.Place != stopped.task(t).Place || still.issue.Phase != phase.Held ||
-			still.outbox != stopped.outbox+1 {
-			t.Fatalf("task a after version 5 = %+v, %s %s, %d outbox rows queued, want it stopped where it stood, the issue held, one row, the plan node",
-				task, key, still.issue.Phase, still.outbox-stopped.outbox)
+		if task := still.task(t); task.State != record.TaskStopped || task.Place != stopped.task(t).Place || still.issue.Phase != phase.Implementing ||
+			still.issue.Hold != nil || still.outbox != stopped.outbox+1 {
+			t.Fatalf("task a after version 5 = %+v, %s %s (hold %+v), %d outbox rows queued, want it stopped where it stood, the issue at its place with no hold, one row, the plan node",
+				task, key, still.issue.Phase, still.issue.Hold, still.outbox-stopped.outbox)
 		}
 		node.Version = 5
 		if nodes := planWrites(t, pool, key); len(nodes) == 0 || !reflect.DeepEqual(nodes[len(nodes)-1], node) {
@@ -545,11 +545,11 @@ func seedDefaultPlan(t *testing.T, pool *pgxpool.Pool, key string, generation ui
 // A version that replaces the stopped task of the default steps starts the new task. An issue on
 // the project's default steps runs its planner. While the task default runs, a
 // version whose one block is a, which removes default, is refused naming default and writes
-// nothing. The owner stops default: the issue is held from planning for the stopped task, and the
+// nothing. The owner stops default: the issue stays in planning with no hold, and the
 // planner's process is stopped. The same version given again is taken: the default version stays
 // beside the owner's, the task default and its steps are gone, a alone holds the version's steps
 // and runs at step 1 with every count 0 (a new task, so no pass is raised and no pair or round is
-// counted), the hold is cleared, the planner's start the issue still owed gives way to the
+// counted), the planner's start the issue still owed gives way to the
 // implementer's, and the implementer is started at a raised entry and told which version started
 // it. A version that keeps default and adds a, where neither needs the other, has two tasks that no
 // task needs, which the route refuses (plan.Supported, api's
@@ -579,9 +579,8 @@ func TestAVersionThatReplacesTheStoppedDefaultTaskStartsTheNewTask(t *testing.T)
 		if result := apply("stop", ownersStop(t, root, plan.DefaultTask)); result.Refusal != nil {
 			t.Fatalf("the owner's stop of default was refused: %+v", result.Refusal)
 		}
-		held := issueOf(t, pool, engine, key)
-		if held.Phase != phase.Held || !reflect.DeepEqual(held.Hold, &record.Hold{From: phase.Planning, Reason: record.HoldTaskStopped, Since: new(stepClock)}) {
-			t.Fatalf("%s after the stop stands in %s with hold %+v, want held from planning for the stopped task since %s", key, held.Phase, held.Hold, stepClock)
+		if stopped := issueOf(t, pool, engine, key); stopped.Phase != phase.Planning || stopped.Hold != nil {
+			t.Fatalf("%s after the stop stands in %s with hold %+v, want planning with no hold", key, stopped.Phase, stopped.Hold)
 		}
 		if stops := superviseRowsOf(t, pool, key, "step_stop"); len(stops) != 1 || stops[0].Role != claim.RolePlanner || stops[0].Generation != gen {
 			t.Fatalf("the step stops = %+v, want one of the planner", stops)

@@ -364,39 +364,23 @@ func (e *Engine) ParkedDecisionTask(ctx context.Context, tx pgx.Tx, root record.
 // whose task the claim queued leaves them to that delivery's confirmation, each but a kept
 // approval that the told standing alone withholds from the text the architect is given, which it
 // leaves KEPT (KeptApprovalWithheld), and a row that reached no architect hands them over
-// (HandOverKept). A nil kept enqueues payload as enqueueAt does.
+// (HandOverKept). A nil kept enqueues payload as enqueueAt does. A row that names kept is written
+// with its id kept (Store.EnqueueID), which refuses another project's key where Store.Enqueue
+// skips it, since the claim of kept names that row.
 func EnqueueNaming(ctx context.Context, tx pgx.Tx, store record.Store, issue, tree string, payload record.OutboxPayload,
 	kept *record.KeptDecisions, at time.Time) error {
-	if kept == nil {
-		row, err := queuedRow(ctx, tx, store, issue, payload, at)
-		if err != nil {
-			return err
-		}
-		return store.Enqueue(ctx, tx, row)
-	}
-	_, err := enqueueNamingID(ctx, tx, store, issue, tree, payload, kept, at)
-	return err
-}
-
-// enqueueNamingID is EnqueueNaming for a caller that needs the id of the row it writes: the row
-// is always written with that id kept (Store.EnqueueID), which refuses another project's key where
-// Store.Enqueue skips it, and kept, where it is not nil, is claimed for that row.
-func enqueueNamingID(ctx context.Context, tx pgx.Tx, store record.Store, issue, tree string, payload record.OutboxPayload,
-	kept *record.KeptDecisions, at time.Time) (int64, error) {
 	row, err := queuedRow(ctx, tx, store, issue, payload, at)
 	if err != nil {
-		return 0, err
+		return err
+	}
+	if kept == nil {
+		return store.Enqueue(ctx, tx, row)
 	}
 	id, err := store.EnqueueID(ctx, tx, row)
 	if err != nil {
-		return 0, err
+		return err
 	}
-	if kept != nil {
-		if err := store.ClaimKeptDecisions(ctx, tx, tree, *kept, id); err != nil {
-			return 0, err
-		}
-	}
-	return id, nil
+	return store.ClaimKeptDecisions(ctx, tx, tree, *kept, id)
 }
 
 // EnqueueNaming is EnqueueNaming over the engine's store.

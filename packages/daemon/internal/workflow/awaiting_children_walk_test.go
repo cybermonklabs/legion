@@ -189,52 +189,55 @@ func TestAStopOfAWaitingParentsTaskIsRefused(t *testing.T) {
 	}
 }
 
-// A restart of a stopped task at its first step is a phase start like any other
-// (dispatch://INFRA-3320 R9): a person's todo on a root held for its stopped task, with a Dispatch
-// child of the root open, moves the task to step 1 and the root to awaiting_children holding the
-// start of implementing, step 1's phase, with the task its worker would have been given, and
-// starts nobody. Dispatch is written the status of awaiting_children over the todo, and the
-// architect is told once. When the child is done the return starts the implementer on the task
-// the restart held, which names why.
+// A restart of a stopped task is a phase start like any other (dispatch://INFRA-3320 R9): a later
+// version that changes a task its owner stopped at step 1, with a Dispatch child of the root open,
+// moves the task to running at step 1 and the root to awaiting_children holding the start of
+// implementing, with the task its worker would have been given, and starts nobody. Dispatch keeps
+// in_progress, the status of awaiting_children, and the architect is told once. When the child is
+// done the return starts the implementer on the task the restart held, which names why.
 func TestARestartUnderAnOpenChildWaitsOnTheChild(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := returnEngine()
-	root := stoppedAtTesting(t, pool, engine)
+	root := stoppedAtImplementing(t, pool, engine)
 	mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
+	// Dispatch shows the in_progress the gate's move wrote; this test runs the engine alone.
+	if _, err := pool.Exec(t.Context(), "update issues set dispatch_status = 'in_progress' where key = $1", root.Key); err != nil {
+		t.Fatalf("record the status Dispatch shows: %v", err)
+	}
 	implementers, statuses := len(roleStartsOf(t, pool, root.Key, claim.RoleImplementer)), len(statusWrites(t, pool, root.Key))
 
-	if result := applyFacts(t, pool, engine)("todo", personsTodo(root.Key)); result.Refusal != nil {
-		t.Fatalf("the todo was refused: %+v", result.Refusal)
-	}
+	mustTake(t, "version 3", applyFacts(t, pool, engine)("version-3", restartVersion(t, root.Key, root.Generation)))
 
 	waiting := issueOf(t, pool, engine, root.Key)
 	if waiting.Phase != phase.AwaitingChildren || waiting.Hold != nil || waiting.ChildrenWait == nil ||
 		waiting.ChildrenWait.Start != phase.Implementing || !strings.Contains(waiting.ChildrenWait.Task, restartedBy) {
-		t.Fatalf("%s after the todo stands in %s (hold %+v) holding %+v, want awaiting_children holding implementing on a task that holds %q",
+		t.Fatalf("%s after version 3 stands in %s (hold %+v) holding %+v, want awaiting_children holding implementing on a task that holds %q",
 			root.Key, waiting.Phase, waiting.Hold, waiting.ChildrenWait, restartedBy)
 	}
-	if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskRunning || task.StoppedReason != "" ||
-		task.Place != (record.TaskPlace{Kind: record.PlaceStep, Position: 1}) {
-		t.Fatalf("task a after the todo is %s (%q) at %+v, want running at step 1 with no stop reason", task.State, task.StoppedReason, task.Place)
+	if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskRunning || task.StoppedReason != "" || task.Place != stepPlace(1) {
+		t.Fatalf("task a after version 3 is %s (%q) at %+v, want running at step 1 with no stop reason", task.State, task.StoppedReason, task.Place)
 	}
 	if got := len(roleStartsOf(t, pool, root.Key, claim.RoleImplementer)); got != implementers {
-		t.Fatalf("the todo started the implementer %d times, want never while the child is open", got-implementers)
+		t.Fatalf("version 3 started the implementer %d times, want never while the child is open", got-implementers)
 	}
-	if got := statusWrites(t, pool, root.Key)[statuses:]; len(got) != 1 || got[0] != record.OrdinaryStatusWrite("in_progress", "todo", "") {
-		t.Fatalf("the todo queued the status writes %+v, want the one of awaiting_children over the todo Dispatch shows", got)
+	if got := statusWrites(t, pool, root.Key)[statuses:]; len(got) != 0 {
+		t.Fatalf("version 3 queued the status writes %+v, want none: Dispatch shows in_progress, the status of awaiting_children", got)
 	}
-	if told := noticesOfKind(t, pool, root.Key, AwaitingChildrenNoticeKind); len(told) != 1 || told[0].Phase != phase.Testing ||
-		!strings.Contains(told[0].Reason, "holding the start of implementing: the issue was set to todo while its task was stopped.") {
-		t.Fatalf("the awaiting-children notices = %+v, want one of the restart held, from testing", told)
+	if told := noticesOfKind(t, pool, root.Key, AwaitingChildrenNoticeKind); len(told) != 1 || told[0].Phase != phase.Implementing ||
+		!strings.Contains(told[0].Reason, "holding the start of implementing: "+restartedBy+".") {
+		t.Fatalf("the awaiting-children notices = %+v, want one of the restart held, from implementing", told)
 	}
 
+	mark := lastOutboxID(t, pool)
 	returnsFromChildren(t, pool, engine, root.Key)
 
 	assertWalksAt(t, pool, engine, root.Key, phase.Implementing, record.TaskPlace{Kind: record.PlaceStep, Position: 1})
-	started := roleStartsOf(t, pool, root.Key, claim.RoleImplementer)
-	if len(started) != implementers+1 || !strings.Contains(started[len(started)-1].Task, restartedBy) {
-		t.Fatalf("the implementer's starts = %+v, want one more, on the task the restart held, which holds %q", started, restartedBy)
+	// The gate's start of the implementer was never sent, so the return's start takes its place in
+	// the queue (record.Postgres.EnqueueStart); the starts since the mark count the return's alone.
+	if started := startsSince(t, pool, root.Key, mark); len(started) != 1 || started[0].Role != claim.RoleImplementer ||
+		!strings.Contains(started[0].Task, restartedBy) {
+		t.Fatalf("the starts of the return = %+v, want the implementer's one, on the task the restart held, which holds %q", started, restartedBy)
 	}
 }
 

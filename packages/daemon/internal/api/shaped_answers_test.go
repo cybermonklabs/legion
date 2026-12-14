@@ -624,8 +624,8 @@ func valueStripCases() map[string]valueStripCase {
 				Architect: &ClaimView{Session: "ses_architect_215", PendingTask: &PendingTaskView{Phase: phase.Phase(undeclaredValue), QueuedAt: answeredAt}}},
 		},
 		// A pod recording the contract before shapedAnswersContract is served every issue held for
-		// `task-stopped` or `children` without its `holdReason`: the two arrived at
-		// OwnerPlanContract, and the pod's process reads the key with `z.literal("escalated")`.
+		// `children` without its `holdReason`: the reason arrived at OwnerPlanContract, and the pod's
+		// process reads the key with `z.literal("escalated")`.
 		// The hold's `heldFrom` stays, served as implementing where it is step, since such a pod is
 		// below deploymentRolesContract too, and so does every escalated hold. No pod's reckoning holds
 		// a claim at or above shapedAnswersContract, since a build from that contract on states
@@ -636,7 +636,7 @@ func valueStripCases() map[string]valueStripCase {
 			state: heldIssues, low: shapedAnswersContract - 1, high: OwnerPlanContract,
 			carries: func(t *testing.T, body []byte) bool {
 				for _, hold := range holdsServed(t, body) {
-					if hold[0] == string(record.HoldTaskStopped) || hold[0] == string(record.HoldForChildren) {
+					if hold[0] == string(record.HoldForChildren) {
 						return true
 					}
 				}
@@ -646,7 +646,7 @@ func valueStripCases() map[string]valueStripCase {
 				served := holdsServed(t, mixed)
 				for key, hold := range holdsServed(t, whole) {
 					want := hold
-					if hold[0] == string(record.HoldTaskStopped) || hold[0] == string(record.HoldForChildren) {
+					if hold[0] == string(record.HoldForChildren) {
 						want[0] = ""
 					}
 					// The pod is below deploymentRolesContract too, so a hold from step is served as
@@ -664,9 +664,9 @@ func valueStripCases() map[string]valueStripCase {
 			undeclaredIssue: Issue{Key: "SHAPES-3", Phase: "held", HoldReason: undeclaredValue, HeldFrom: "testing"},
 		},
 		// A pod recording the contract before shapedAnswersContract is served each row of
-		// `admission.held` under `children_before_retro` or `task_stopped` as `unclassified` with
-		// no `heldBy`: the two arrived at OwnerPlanContract, after the field, and the pod's process
-		// reads `reason` with a `z.enum` of the eleven words before them, and a row of the
+		// `admission.held` under `children_before_retro` as `unclassified` with no `heldBy`: the
+		// word arrived at OwnerPlanContract, after the field, and the pod's process reads `reason`
+		// with a `z.enum` of the eleven words before it, and a row of the
 		// `awaiting_children` gateBasisContract added as `children_first`, the word that wait took
 		// over, with its `heldBy`, which names what that word names (heldReasonStandIn). Every
 		// other row stays as it stands. The pod's claim at OwnerPlanContract moves neither half,
@@ -1484,7 +1484,7 @@ func TestTheHeaderRefusesNoCallerAndMovesNoStaleRefusal(t *testing.T) {
 	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
 	session := "ses_implementer"
 	current := h.registerContract(boot, session, DaemonAPIVersion(), true)
-	recorded := DaemonAPIVersion() - 1
+	recorded := PluginFloor() - 1
 	h.makeStale(t, token, session, current.Secret, recorded)
 	stated := http.Header{pluginContractHeader: []string{strconv.Itoa(ServingFloor)}}
 
@@ -1511,7 +1511,7 @@ func TestTheHeaderRefusesNoCallerAndMovesNoStaleRefusal(t *testing.T) {
 // claim stored ready, idle or working, and every claim of a daemon that can relaunch nothing is
 // served on the contract its registration recorded.
 func TestTheExemptionsFromTheStaleRefusalStandWithAHeader(t *testing.T) {
-	recorded := DaemonAPIVersion() - 1
+	recorded := PluginFloor() - 1
 	stated := http.Header{pluginContractHeader: []string{strconv.Itoa(ServingFloor)}}
 
 	for _, tc := range []struct {

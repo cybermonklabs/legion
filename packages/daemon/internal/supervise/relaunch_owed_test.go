@@ -72,12 +72,12 @@ func TestWhenPodsGoOnlyClaimsThatOweWorkAreRelaunchedInTheRankOfTheirIssues(t *t
 			t.Fatalf("%s was asked whether it owes work %d times, want once", token, n)
 		}
 	}
-	h.clock.Advance(wakeInterval + wakePart)
+	h.clock.Advance(wakeInterval)
 	h.settle(machines[highWorker])
 	h.settle(machines[lowWorker])
 	h.wantStarts(highWorker, 1)
 	h.wantStarts(lowWorker, 0)
-	h.clock.Advance(wakeInterval + wakePart)
+	h.clock.Advance(wakeInterval)
 	h.settle(machines[lowWorker])
 	h.wantStarts(lowWorker, 1)
 

@@ -180,9 +180,9 @@ func (s *Postgres) SetJoinResult(ctx context.Context, tx pgx.Tx, issue string, g
 // whether its hold's origin is unknown (PlanTask.HoldOriginUnknown): a new reason is no new hold. A
 // running task holds no unknown origin, so the hold of one is from its place. The table refuses a
 // hold for children of a task whose hold's origin is unknown (plan_tasks_hold_origin_unknown_check):
-// that hold stands at the place of the task's retro or merge, never at no act. The reason of a
-// stop is StopTask's, and any other reason, a task that is not running or held, and a task the plan
-// does not hold are refused, naming it.
+// that hold stands at the place of the task's retro or merge, never at no act. A stop is
+// StopTask's, and any other reason, a task that is not running or held, and a task the plan does
+// not hold are refused, naming it.
 func (s *Postgres) HoldTask(ctx context.Context, tx pgx.Tx, task TaskID, reason HoldReason) error {
 	describe := fmt.Sprintf("hold task %s of %s at generation %d for %q", task.id, task.issue, task.generation, reason)
 	if task.zero() {
@@ -190,8 +190,6 @@ func (s *Postgres) HoldTask(ctx context.Context, tx pgx.Tx, task TaskID, reason 
 	}
 	switch reason {
 	case "", HoldEscalated, HoldForChildren:
-	case HoldTaskStopped:
-		return fmt.Errorf("%s: a stop is StopTask's, which records why", describe)
 	default:
 		return fmt.Errorf("%s: a task is held for no such reason", describe)
 	}
@@ -313,8 +311,8 @@ func (s *Postgres) KeepWaitedStart(ctx context.Context, tx pgx.Tx, issue string,
 
 // SetStartReadmission writes r as the person's re-admission the next start of task of the plan of
 // issue at generation names (PlanTask.WaitedStart.Readmission), where the task waits at no act for
-// that start: a person's todo on a held root that leaves a stopped task waiting for its first step,
-// or for the tasks it needs, writes it (workflow's waitAtNoAct), so the start of that step, which
+// that start: a person's todo on a held root that leaves a held task waiting at no act for its
+// first step, or for the tasks it needs, writes it (workflow's waitAtNoAct), so the start of that step, which
 // admission or a need's completion makes on a later fact (workflow's startReady), names it too.
 // The task's arrival at that step clears it (MoveTask), and a nil r
 // writes none. A task that is not waiting at no act, or that the plan does not hold, is refused,

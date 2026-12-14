@@ -71,6 +71,17 @@ func seedAt(t *testing.T, tx pgx.Tx, issue record.Issue, at phase.Phase) record.
 	return seeded
 }
 
+// seedStopped writes issue with its one task stopped at the place of at in tx, by
+// recordtest.SeedStoppedAt, as seedAt writes an issue at a phase.
+func seedStopped(t *testing.T, tx pgx.Tx, issue record.Issue, at phase.Phase) record.Issue {
+	t.Helper()
+	seeded, err := recordtest.SeedStoppedAt(context.Background(), tx, record.NewStore(), issue, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return seeded
+}
+
 // seedEntry writes the entry on its run and fails t if the seed is refused.
 func seedEntry(t *testing.T, tx pgx.Tx, issue string, role claim.Role, entry record.RunEntry, at time.Time) record.Run {
 	t.Helper()
