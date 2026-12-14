@@ -3182,7 +3182,7 @@ The per-feature listeners (the delivery live hub, the event stream relay and the
 Each pass of the settlement resumption arms at most 50 owed documents, closed and open issues' alike: first the documents that no pass tried, then the documents that a pass tried, oldest try first.
 The pass records each try in the database (`doc_settlements_pending.tried_at`), so the process that takes the lease next reads the same record.
 
-**The search table's worker and fill** (`api.RunSearchItemsWorker`, `api.RunSearchItemsFill`, Search below) keep `search_items`, and neither has one of the three shapes above.
+**The search table's worker and fills** (`api.RunSearchItemsWorker`, `api.RunSearchItemsFill`, `api.RunBM25CountsFill`, Search below) keep `search_items` and the BM25 word counts of its long texts, and none has one of the three shapes above.
 The worker runs in every process with no lease: every second it drains `search_items_queue`, at once again while a batch of 500 queue rows (`store.SearchItemsQueueBatch`) comes back full.
 It polls because nothing notifies: inside a person's transaction a trigger writes at most one queue row and nothing else.
 Each batch is one transaction that first takes one advisory lock, `pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0)`, and only then reads the live tables, so two processes' workers and the fill write the table one batch at a time, and no row read earlier lands over a row read later.
@@ -3192,6 +3192,8 @@ It walks the five kinds in key order, each batch one transaction under the same 
 A batch reads at most 200 items (`store.SearchItemsFillBatch`), and the pass sizes each batch by how long the one before it held the lock, since a worker batch waits behind the fill batch that holds it: a pass, a resumed one too, starts at one item, and so does each kind after the first, because the next kind's items cost what the pass has not measured; a batch past 250 ms (`store.SearchItemsFillBatchTarget`) sets the next to its size scaled down by 250 ms over the time it held, down to one item, so one long batch is corrected at once; and a batch under half of that doubles it, up to 200.
 It logs `dispatch: the search items fill began` with its cursor, `dispatch: the search items fill is writing` every 30 s while it runs with the size of its next batch, and `dispatch: the search items fill finished` with its rows, batches and duration; a pass whose record reads done logs `dispatch: the search items fill has nothing to do: every searchable item has its row` and reads nothing else.
 A failure is logged at ERROR and the process serves on, and a record that is gone, its row or its table, is logged once and the process does not try again.
+Once the search items fill's pass returns, the same goroutine makes the BM25 counts fill's pass (migration `20261213152844_search_items_bm25_counts`, Database migrations below) under the same lease `search-items-fill` and its reservation, so at most one process makes either pass at a time.
+That pass takes nothing and writes nothing until the process serves, as the keyword fill (below) waits, because its pause before each batch reads the answers reads this process serves, and a process that does not serve times none.
 
 **Coverage maintenance** starts after the server listens and the registry admits the process, with an embedder or with none.
 No startup waits for a coverage count.
@@ -4846,7 +4848,7 @@ The foreign key and the two triggers take `SHARE ROW EXCLUSIVE` on `search_items
 A database that holds no search item records the fill done at once.
 An insert of a long text writes its counts, and an update that changes the text replaces them or, at or below the threshold, deletes them; a write that leaves the text as it was fires neither trigger, and older binaries' writes fire them the same way.
 A check refuses a NULL vector or length, and a row whose vectors and lengths differ in number.
-The background fill runs after the search items fill, under its lease, resumes from its committed cursor, rests after each batch and waits while answers reads are slow.
+The background fill runs after the search items fill, under its lease, once the process serves, resumes from its committed cursor, rests after each batch and waits while answers reads are slow.
 It writes the counts of each long text that has none or carries another fingerprint, deletes those of each text at or below the threshold, and holds each item it writes `FOR SHARE`, so a text written meanwhile is the one counted or replaces the fill's counts through its trigger.
 A finished fill costs each boot one read of its record and takes no lease.
 Search continues to score the original text.

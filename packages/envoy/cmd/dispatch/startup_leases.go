@@ -195,11 +195,13 @@ func (startup *startupState) reserveLeases() {
 	// loop, and it holds its connection for the one pass of one to two hours it makes, so it
 	// reserves a caller of its own here as the loops do.
 	leases.embeddingProjectKeyFill = reserve("embeddings project key fill")
-	// The search items fill (api.RunSearchItemsFill): leased like the embeddings fill above it,
-	// it holds its connection for the whole of its one pass over every searchable item and gives
-	// it back for good once its record reads done, so it reserves a caller of its own here. The
-	// search items worker beside it takes no lease and so no caller: it writes through the shared
-	// pool, its batches serialised by their own transaction lock.
+	// The search items fill (api.RunSearchItemsFill) and, once its record reads done, the BM25
+	// counts fill (api.RunBM25CountsFill), made one after the other on one goroutine under the one
+	// lease search-items-fill: leased like the embeddings fill above, each holds the connection for
+	// the whole of its one pass, so they reserve a caller of their own here, which goes back for good
+	// once the BM25 counts fill's record reads done too. The search items worker beside them takes no
+	// lease and so no caller: it writes through the shared pool, its batches serialised by their own
+	// transaction lock.
 	leases.searchItemsFill = reserve("search items fill")
 	// The display tree fill (texttreefill.Run): a leased loop like the rest, reserved here so
 	// that this process's count is the same whether or not it has work to do.

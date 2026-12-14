@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "commands.go",
         "latency.go",
+        "pause.go",
         "sessionanswers.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/sessionanswers",
@@ -27,6 +28,7 @@ go_test(
         "latency_test.go",
         "main_query_test.go",
         "parallel_rule_test.go",
+        "pause_test.go",
         "sessionanswers_test.go",
         "statement_timing_test.go",
     ],
@@ -45,6 +47,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/explaintest",
+        "//packages/envoy/internal/logtest",
         "//packages/envoy/testparallel",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",

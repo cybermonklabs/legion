@@ -3152,18 +3152,21 @@ const (
 // either pace.
 const quickProcessHeartbeat = time.Second
 
-// A process that the registry of live server processes refuses writes no keyword version. A live
-// peer does not share the signing keys of the process, so the process waits for admission
-// (processes.Register: until a live window and a heartbeat after its first refusal, at
-// quickProcessHeartbeat's pace), serves nothing and exits 1. Its keyword fill starts only after
-// the registry admits it: the pause of the fill reads the answers reads that this process serves,
-// and a process that is not admitted serves none. So for the whole wait, and after the exit, the
-// fill has no hold, no row and no cursor, although 200 events wait for their rows.
+// A process that the registry of live server processes refuses writes no keyword version and no
+// BM25 word count. A live peer does not share the signing keys of the process, so the process waits
+// for admission (processes.Register: until a live window and a heartbeat after its first refusal,
+// at quickProcessHeartbeat's pace), serves nothing and exits 1. Its keyword fill and its BM25 counts
+// fill start only after the registry admits it: the pause of each fill reads the answers reads that
+// this process serves, and a process that is not admitted serves none. So for the whole wait, and
+// after the exit, the keyword fill has no hold, no row and no cursor, although 200 events wait for
+// their rows, and the BM25 counts fill's record stays at its first key, not done, although a long
+// search item waits for its counts (owesBM25Counts).
 func TestAProcessTheRegistryRefusesWritesNoKeywordVersion(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	textversionstest.SeedIssue(t, database)
 	writeKeywordFillComments(t, database, 200)
+	owesBM25Counts(t, database)
 	// The heartbeat of the peer is an hour ahead of the database's clock, so the peer stays live
 	// (processes.Live) for the whole test with no heartbeat of its own. The peer has the owner
 	// lock protocol of this build, as a peer of this build registers it (processes.admit), so the
@@ -3189,6 +3192,7 @@ func TestAProcessTheRegistryRefusesWritesNoKeywordVersion(t *testing.T) {
 	stillRunning := observed.Add(wait + 30*time.Second)
 	for waiting := true; waiting; {
 		requireNoKeywordFillWrite(t, database, fmt.Sprintf("%v into the wait for admission", time.Since(observed).Round(time.Millisecond)))
+		requireNoBM25CountsFillWrite(t, database, fmt.Sprintf("%v into the wait for admission", time.Since(observed).Round(time.Millisecond)))
 		select {
 		case <-process.Exited:
 			waiting = false
@@ -3214,9 +3218,10 @@ func TestAProcessTheRegistryRefusesWritesNoKeywordVersion(t *testing.T) {
 	}
 
 	requireNoKeywordFillWrite(t, database, "after the refused process exited")
-	for _, line := range []string{keywordFillTookLine, keywordFillStandbyLine} {
+	requireNoBM25CountsFillWrite(t, database, "after the refused process exited")
+	for _, line := range []string{keywordFillTookLine, keywordFillStandbyLine, bm25CountsFillBeganLine} {
 		if process.logged(line) {
-			t.Fatalf("the refused process logged %s; want a keyword fill that never started:\n%s", line, process.Output.String())
+			t.Fatalf("the refused process logged %s; want a keyword fill and a BM25 counts fill that never started:\n%s", line, process.Output.String())
 		}
 	}
 }
@@ -3248,6 +3253,54 @@ func readKeywordFillWrites(t *testing.T, database *store.Store) keywordFillWrite
 		t.Fatalf("read the hold, the rows and the cursor row of the keyword fill: %v", err)
 	}
 	return writes
+}
+
+// bm25CountsFillBeganLine is the line the BM25 counts fill logs as a pass that has work begins
+// (store.FillBM25CountsWhen).
+const bm25CountsFillBeganLine = `msg="dispatch: BM25 count fill began"`
+
+// bm25OwedItem is the id of the comment search item owesBM25Counts leaves without its counts.
+const bm25OwedItem = "registry-refused-long-comment"
+
+// owesBM25Counts writes a comment search item longer than the counts' threshold
+// (search_items_bm25_min_bytes) with no counts, as an item stored before migration
+// 20261213152844 is, and reopens the BM25 counts fill's record at its first key, so that fill owes
+// the item its counts. No queue row names the item, so the search items worker does not write it.
+func owesBM25Counts(t *testing.T, database *store.Store) {
+	t.Helper()
+	ctx := context.Background()
+	for _, statement := range []struct {
+		what, sql string
+		args      []any
+	}{
+		{"write a long comment search item", `insert into search_items (kind, id, written_at, node_kind, node_id, text, search)
+			values ('comment', $1, now(), 'comment', $1, repeat('The signing keys rotate on Monday. ', 200), ''::tsvector)`, []any{bm25OwedItem}},
+		{"delete the counts its trigger wrote", `delete from search_items_bm25_counts where kind = 'comment' and id = $1`, []any{bm25OwedItem}},
+		{"reopen the BM25 counts fill", `update search_items_bm25_fill set kind = '', id = '', done = false, force = false, completed_at = null`, nil},
+	} {
+		if _, err := database.Pool.Exec(ctx, statement.sql, statement.args...); err != nil {
+			t.Fatalf("%s: %v", statement.what, err)
+		}
+	}
+}
+
+// requireNoBM25CountsFillWrite fails the test when the BM25 counts fill wrote: its record moved
+// from its first key or reads done, or the item owesBM25Counts left without counts has them. when
+// says at which moment the test reads them.
+func requireNoBM25CountsFillWrite(t *testing.T, database *store.Store, when string) {
+	t.Helper()
+	var kind, id string
+	var done, counted bool
+	if err := database.Pool.QueryRow(context.Background(), `
+		select f.kind, f.id, f.done,
+		       exists (select from search_items_bm25_counts c where c.kind = 'comment' and c.id = $1)
+		  from search_items_bm25_fill f`, bm25OwedItem).Scan(&kind, &id, &done, &counted); err != nil {
+		t.Fatalf("read the BM25 counts fill's record and the owed item's counts: %v", err)
+	}
+	if kind != "" || id != "" || done || counted {
+		t.Fatalf("%s, the BM25 counts fill's record is at (%q, %q) with done %t, and the owed item has counts: %t; want the record at its first key, not done, and no counts",
+			when, kind, id, done, counted)
+	}
 }
 
 // writeKeywordFillComments commits count comment.created events of textversionstest.Issue, each a

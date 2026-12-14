@@ -13,11 +13,11 @@ import (
 
 // fillLoop is what one boot fill names of its own for the loop that makes its pass, a pass the
 // boot starts in the background (cmd/dispatch/startup_store_loops.go) and that is over for good once the fill's
-// record reads done. runEmbeddingProjectKeyFillOn (the project_key labels of embeddings) and
-// runSearchItemsFillOn (search_items) each build one, running its fill on a given clock, and hand it
-// to runLeasedFill with the lease the pass is made under; runUnleasedFill builds its own from a
-// store.CursorFill (priority_members, the fields and order it stores, issue_resolved), whose names
-// it takes, and takes no lease.
+// record reads done. runEmbeddingProjectKeyFillOn (the project_key labels of embeddings),
+// runSearchItemsFillOn (search_items) and runBM25CountsFillOn (search_items_bm25_counts) each
+// build one, running its fill on a given clock, and hand it to runLeasedFill with the lease the
+// pass is made under; runUnleasedFill builds its own from a store.CursorFill (priority_members, the
+// fields and order it stores, issue_resolved), whose names it takes, and takes no lease.
 type fillLoop struct {
 	// fill makes the pass and answers how much of it its own batches did, the count the loop's
 	// failure line carries: the rows it wrote for a leased fill, the issues it processed for an
@@ -39,8 +39,9 @@ type fillLoop struct {
 
 // runLeasedFill makes fill's pass under lease, and keeps trying for that lease until the pass
 // reads done, whichever process finishes it, the progress row is gone, or ctx ends. Its wait
-// between two tries runs on c. The embeddings project_key fill (RunEmbeddingProjectKeyFill) and
-// the search items fill (RunSearchItemsFill) make their passes through it.
+// between two tries runs on c. The embeddings project_key fill (RunEmbeddingProjectKeyFill), the
+// search items fill (RunSearchItemsFill) and the BM25 counts fill (RunBM25CountsFill) make their
+// passes through it.
 //
 // Why it tries again rather than making one attempt. duty.Exclusive makes exactly one: a
 // process that finds the lease held logs duty's own "leased pass skipped" line and is done with
@@ -135,39 +136,44 @@ func (fill fillLoop) waitThenDone(ctx context.Context, c clock.Clock) bool {
 }
 
 // progressRowGone answers whether err is the fill's progress row not being there to read - the
-// row gone, or the table it lives in gone (fill.gone, the store's sentinel for that fill:
-// store.ErrEmbeddingProjectKeyProgressGone, store.ErrSearchItemsFillGone, or the Gone of a
-// store.CursorFill: store.ErrPriorityMembersProgressGone, store.ErrPriorityMembersFieldsProgressGone,
+// row gone, the table it lives in gone, or a function the fill's migration made gone (fill.gone,
+// the store's sentinel for that fill: store.ErrEmbeddingProjectKeyProgressGone,
+// store.ErrSearchItemsFillGone, store.ErrBM25CountsFillGone, or the Gone of a store.CursorFill:
+// store.ErrPriorityMembersProgressGone, store.ErrPriorityMembersFieldsProgressGone,
 // store.ErrPriorityMembersOrderProgressGone or store.ErrIssueResolvedProgressGone) - and writes the
 // line that says so when it is, which is why it is called in place of each failure's own log line
-// rather than beside it. Both loops call it, for all six fills: runLeasedFill and runUnleasedFill
-// on a failure of the pass, and waitThenDone, the tail both end a try with, on a failure of the
-// read of done; the loop stops when
-// it answers true. What the two absences mean is the store's to say, and it says it in one sentinel
-// every read of that row answers with (store's progressRowGone), rather than in a SQLSTATE this
-// package would have to match for itself.
+// rather than beside it. Both loops call it, for every fill: runLeasedFill and runUnleasedFill on a
+// failure of the pass, and waitThenDone, the tail both end a try with, on a failure of the read of
+// done; the loop stops when it answers true. runBM25CountsFillOn calls it too, on a failure of the
+// reopen and of the read of done it makes before it tries for the lease, and returns when it
+// answers true. What each absence means is the store's to say, and it says it in one sentinel every
+// read of that row answers with (store's progressRowGone), rather than in a SQLSTATE this package
+// would have to match for itself: the row gone (no row), its table gone (undefined_table), or a
+// function the fill's migration made gone (undefined_function), which only the BM25 counts fill's
+// statements call (search_items_bm25_fingerprint and the functions beside it, 20261213152844).
 //
-// It is a reason to stop rather than to try again. Nothing in this release deletes any of the six
+// It is a reason to stop rather than to try again. Nothing in this release deletes any of these
 // records: one migration creates each table and inserts its one row -
 // embeddings_project_key_backfill (20261109120100), search_items_fill (20261201082431),
 // priority_members_fill (20261203101734), issue_resolved_fill (20261205103102),
-// priority_members_fields_fill (20261206010102) and priority_members_order_fill (20261206095644) -
-// and no statement outside the tests removes any of
-// them. So a database without one is one somebody repaired by hand, one restored from a dump taken
-// before that migration, or one somebody is in the middle of moving; it is not a binary newer than
-// its database, since the boot migrates before it serves (cmd/dispatch/startup_database.go). Waiting does not
-// bring either back: the pass cannot read the progress row it starts from and the loop's own check
-// cannot read its done, so both of them fail every time. Left to try again, the embeddings
-// project_key fill's process logged two errors and took the lease every
-// embeddingProjectKeyFillRetry for the rest of its life. It says so once and stops. Each reader
-// meanwhile answers as it does before its fill finishes: a project-scoped meaning search by the
-// owner each arm joins, as it does whenever the embeddings fill's row cannot be read
-// (api/search.go, embeddingProjectKeysFilled); the priorities read by the walk
-// (priorityMembersFilled), or by the fields from issues (priorityMembersFieldsFilled), a page of one
-// priority's issues by the listing's text (priorityMembersOrderFilled), and the
-// listings that read issue_resolved by the walk (issueResolvedFilled), as each does whenever a read
-// of its fill's record fails (fillRecordRead.done); and a search of the present reads
-// search_items only once it reads the search items fill's record done (searchItemsReady).
+// priority_members_fields_fill (20261206010102), priority_members_order_fill (20261206095644) and
+// search_items_bm25_fill (20261213152844), which also creates the functions the BM25 counts fill
+// calls - and no statement outside the tests removes any of them. So a database without one is one
+// somebody repaired by hand, one restored from a dump taken before that migration, or one somebody
+// is in the middle of moving; it is not a binary newer than its database, since the boot migrates
+// before it serves (cmd/dispatch/startup_database.go). Waiting does not bring any of them back: the
+// pass cannot read the progress row it starts from and the loop's own check cannot read its done,
+// so both of them fail every time. Left to try again, the embeddings project_key fill's process
+// logged two errors and took the lease every embeddingProjectKeyFillRetry for the rest of its life.
+// It says so once and stops. Each reader meanwhile answers as it does before its fill finishes: a
+// project-scoped meaning search by the owner each arm joins, as it does whenever the embeddings
+// fill's row cannot be read (api/search.go, embeddingProjectKeysFilled); the priorities read by the
+// walk (priorityMembersFilled), or by the fields from issues (priorityMembersFieldsFilled), a page
+// of one priority's issues by the listing's text (priorityMembersOrderFilled), and the listings
+// that read issue_resolved by the walk (issueResolvedFilled), as each does whenever a read of its
+// fill's record fails (fillRecordRead.done); and a search of the present reads search_items only
+// once it reads the search items fill's record done (searchItemsReady). No read takes the BM25
+// counts yet: a search scores each item's text.
 func (fill fillLoop) progressRowGone(err error) bool {
 	if !errors.Is(err, fill.gone) {
 		return false
