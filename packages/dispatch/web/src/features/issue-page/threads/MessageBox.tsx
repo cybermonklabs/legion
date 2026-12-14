@@ -155,7 +155,7 @@ export function MessageBox({
   // `deliveryPlan` reads `/btw` and `/aside` only at the start of the body.
   const words = body.trimStart().startsWith("/") ? body.trim() : body;
   // A quote alone (`> ` lines) is the words a reply answers, not the reader's own.
-  const empty = ownWords(body).trim() === "";
+  const empty = ownWords(body) === "";
   const send = () => {
     if (empty || sending || address === undefined) return;
     write.mutate({ body, input: messageInput(words, address) });

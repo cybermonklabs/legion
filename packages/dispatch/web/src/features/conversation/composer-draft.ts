@@ -33,7 +33,7 @@ export function submittedAskOptions(options: readonly AskOptionDraft[]): AskOpti
     const label = option.label.trim();
     if (label !== "") {
       const { description } = option;
-      submitted.push(description.trim() === "" ? { label } : { description, label });
+      submitted.push(description === "" ? { label } : { description, label });
     }
   }
   return submitted;
