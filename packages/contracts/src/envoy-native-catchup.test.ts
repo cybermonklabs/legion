@@ -39,8 +39,12 @@ import {
   roleCatchupSubject,
   roleMailboxSubject,
 } from "./envoy-native-subjects";
+import { textBytes } from "./envoy-native-text";
+import { refusalOf, type VectorSplice, vectorBody } from "./envoy-native-vectors.test-support";
 
-// Both languages read these committed inputs, bytes, decoded values and refusals.
+// Both languages read these committed inputs, bytes, decoded values and refusals. Each decoder
+// reads a form's bytes as it reads its text, and refuses each refusal for its reason where it names
+// one, a form that is not UTF-8 among them.
 function read<T>(name: string): T {
   return JSON.parse(
     readFileSync(path.join(import.meta.dir, `../fixtures/envoy-native/${name}.json`), "utf8")
@@ -64,6 +68,8 @@ interface AnswerVector {
 interface RefusalVector {
   name: string;
   encoded: string;
+  splice?: VectorSplice;
+  reason?: string;
 }
 interface FrameVector {
   name: string;
@@ -212,24 +218,30 @@ describe("TestInheritedReadVectors", () => {
     test(vector.name, () => {
       expect(encodeProgressReport(entries(vector.report))).toBe(vector.encoded);
       expect(asVector(decodeProgressReport(vector.encoded))).toEqual(vector.report);
+      expect(asVector(decodeProgressReport(textBytes(vector.encoded)))).toEqual(vector.report);
     });
   }
   for (const vector of inherited.predecessor_mail) {
     test(vector.name, () => {
       expect(encodePredecessorMail(vector.held)).toBe(vector.encoded);
       expect(decodePredecessorMail(vector.encoded)).toBe(vector.held);
+      expect(decodePredecessorMail(textBytes(vector.encoded))).toBe(vector.held);
     });
   }
   for (const vector of inherited.requests) {
     test(vector.name, () => {
       expect(encodeInheritedReadRequest(request(vector.request))).toBe(vector.encoded);
       expect(asVector(decodeInheritedReadRequest(vector.encoded))).toEqual(vector.request);
+      expect(asVector(decodeInheritedReadRequest(textBytes(vector.encoded)))).toEqual(
+        vector.request
+      );
     });
   }
   for (const vector of inherited.answers) {
     test(vector.name, () => {
       expect(encodeInheritedReadAnswer(answer(vector.answer))).toBe(vector.encoded);
       expect(asVector(decodeInheritedReadAnswer(vector.encoded))).toEqual(vector.answer);
+      expect(asVector(decodeInheritedReadAnswer(textBytes(vector.encoded)))).toEqual(vector.answer);
     });
   }
   for (const [vectors, decode] of [
@@ -239,7 +251,10 @@ describe("TestInheritedReadVectors", () => {
     [inherited.answer_refusals, decodeInheritedReadAnswer],
   ] as const) {
     for (const vector of vectors) {
-      test(`refuses ${vector.name}`, () => expect(() => decode(vector.encoded)).toThrow());
+      test(`refuses ${vector.name}`, () => {
+        const body = vectorBody(vector.encoded, vector.splice);
+        expect(refusalOf(() => decode(body))).toEndWith(vector.reason ?? "");
+      });
     }
   }
   for (const vector of inherited.within) {
@@ -375,6 +390,7 @@ describe("TestRoleCatchupVectors", () => {
       expect(roleCatchupSubject(vector.session, vector.context)).toBe(vector.subject);
       expect(encodeRoleCatchupRequest(roleRequest(vector.request))).toBe(vector.encoded);
       expect(asVector(decodeRoleCatchupRequest(vector.encoded))).toEqual(vector.request);
+      expect(asVector(decodeRoleCatchupRequest(textBytes(vector.encoded)))).toEqual(vector.request);
     });
   }
   test("the frames of the request keep one catch-up chain and the answer names its last frame", () => {
@@ -402,6 +418,9 @@ describe("TestRoleCatchupVectors", () => {
       const req = roleRequest(first.request);
       const decoded = decodeRoleCatchupAnswer(vector.encoded, req);
       expect(asVector(decoded)).toEqual(vector.answer);
+      expect(asVector(decodeRoleCatchupAnswer(textBytes(vector.encoded), req))).toEqual(
+        vector.answer
+      );
       expect(encodeRoleCatchupAnswer(decoded, req)).toBe(vector.encoded);
       for (const gap of decoded.gaps) {
         expect(gap).not.toHaveProperty("copy");
@@ -422,14 +441,19 @@ describe("TestRoleCatchupVectors", () => {
     });
   }
   for (const vector of role.request_refusals) {
-    test(`refuses ${vector.name}`, () =>
-      expect(() => decodeRoleCatchupRequest(vector.encoded)).toThrow());
+    test(`refuses ${vector.name}`, () => {
+      const body = vectorBody(vector.encoded, vector.splice);
+      expect(refusalOf(() => decodeRoleCatchupRequest(body))).toEndWith(vector.reason ?? "");
+    });
   }
   for (const vector of role.answer_refusals) {
     test(`refuses ${vector.name}`, () => {
       const first = role.requests[0];
       if (first === undefined) throw new Error("no role request");
-      expect(() => decodeRoleCatchupAnswer(vector.encoded, roleRequest(first.request))).toThrow();
+      const body = vectorBody(vector.encoded, vector.splice);
+      expect(refusalOf(() => decodeRoleCatchupAnswer(body, roleRequest(first.request)))).toEndWith(
+        vector.reason ?? ""
+      );
     });
   }
 });

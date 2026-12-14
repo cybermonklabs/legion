@@ -83,13 +83,13 @@ body: |-
   the daemon's `claim.ProjectToken` now delegates to. `contracts.SubjectProject` answers no project
   for each native family and for a transfer key, and the bus census holds every native family to a
   row.
-  `DecodeEnvelope` and its envelope types are schema-generated in both `listenerwire` and
-  `listenerwire/native`, without a runtime import between them. They read optional `format`
-  first, default absence to 1, and distinguish `UnsupportedEnvelopeFormatError` from malformed
+  `listenerwire` gains a schema-generated `DecodeEnvelope`, which reads optional `format` first,
+  defaults absence to 1, and distinguishes `UnsupportedEnvelopeFormatError` from malformed
   supported bodies while ignoring unknown delivered fields.
-  Typed JSON readers ignore case variants of `format` and retain the lowercase field on output.
+  `listenerwire.Envelope` ignores case variants of `format` and retains the lowercase field on output.
   `StatedSender` reads the sender by the
-  TypeScript `EnvelopeSchema`'s rules from the raw fields, never a typed `Envelope`, so it agrees
+  TypeScript `EnvelopeSchema`'s rules from the raw fields, with code generated from the schema into
+  `listenerwire/native`, which holds no typed envelope, so it agrees
   with `statedSender` on zero, white space, numeric spellings and bounds, key case, repeated keys,
   reply values and text that is not UTF-8; `SourcePublicationID` falls back to the source position
   for an absent or invalid-UTF-8 message id and returns whether `msg_id_refused` should be counted. `DeadLetter`,

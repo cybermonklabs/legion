@@ -24,13 +24,11 @@ const (
 	keyPrefix      = "$KV." + native.PresenceBucket + "."
 )
 
-// kvOperationHeader is the header nats.go marks a KV delete or purge marker with, and
-// kvDeleteMarker the value of a delete (nats.go v1.55.0 jetstream/kv.go:497-499). A message whose
-// header names any operation is a marker, never an entry.
-const (
-	kvOperationHeader = "KV-Operation"
-	kvDeleteMarker    = "DEL"
-)
+// kvOperationHeader is the header nats.go marks a KV delete or purge marker with (nats.go v1.55.0
+// jetstream/kv.go:497-499). A message whose header names any operation is a marker, never an
+// entry, and so is one that names the reason a stream with subject delete markers wrote it in
+// place of a message that left the stream (jetstream.MarkerReasonHeader).
+const kvOperationHeader = "KV-Operation"
 
 // readSession is the read of session sid's presence that ReadSession answers and StopIf decides
 // from, made for op, and answered by the presence bucket's stream leader alone, which holds every
@@ -40,59 +38,77 @@ const (
 // cached:
 //   - one stream info of the bucket's stream, $JS.API.STREAM.INFO.KV_envoy_presence, with
 //     subjects_filter $KV.envoy_presence.<sid>.*, page after page until every key it counts is
-//     read. The stream's leader answers it, and a page that names no leader came from a member
-//     answering while the stream has none (server/jetstream_api.go:2100-2133), so it is a failed
-//     read, an *Outage, never a session with no keys;
+//     read (sessionSubjects). The stream's leader answers it, and a page that names no leader came
+//     from a member answering while the stream has none (server/jetstream_api.go:2100-2133), so it
+//     is a failed read, an *Outage, never a session with no keys;
 //   - one stream message get of each key's last message, $JS.API.STREAM.MSG.GET.KV_envoy_presence
 //     with last_by_subj, which only the stream's leader answers (server/jetstream_api.go:3956-3959),
-//     leaderGetsInFlight of them at a time (leaderMessages). A key whose last message is a delete or
-//     purge marker, or which holds none any more, holds no entry.
+//     leaderGetsInFlight of them at a time (leaderMessages). A key whose last message is a marker
+//     (kvOperationHeader), or which holds none any more, holds no entry.
+//
+// A key that is no presence key of sid (instanceOf) is none of its instances: no writer through
+// Write makes one, and the read passes over it unread.
 //
 // The stream info is a request of this package's own, since nats.go's stream info gathers every
 // page and keeps only the last page's cluster; the message get is nats.go's legacy GetLastMsg,
 // which sends the stream message get unless it is asked for a direct get (nats.go v1.55.0
 // jsm.go:1304-1334), as internal/bus's KeyValue.NewestFromLeader reads a key for a conditional
 // stop. Both go out under js's API prefix, within ctx, or within js's default timeout where ctx
-// carries no deadline.
+// carries no deadline. A permissions violation is the read's refusal only where it names the
+// subject of the request that failed: one of another subject is another request's on the same
+// connection.
 func readSession(ctx context.Context, js jetstream.JetStream, sid, op string) ([]PresenceEntry, error) {
 	if !native.ValidNativeSessionID(sid) {
 		return nil, &Refused{Op: op, Err: fmt.Errorf("%q is not a session id of the native path", sid)}
 	}
-	options := js.Options()
-	if _, bounded := ctx.Deadline(); !bounded && options.DefaultTimeout > 0 {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, options.DefaultTimeout)
-		defer cancel()
-	}
+	ctx, cancel := withinDefault(ctx, js)
+	defer cancel()
 	conn := js.Conn()
 	before := conn.LastError()
-	prefix := apiPrefix(options)
-	subjects, err := sessionSubjects(ctx, conn, prefix, keyPrefix+sid+".*")
+	prefix := apiPrefix(js.Options())
+	info := prefix + "STREAM.INFO." + presenceStream
+	subjects, err := sessionSubjects(ctx, conn, info, keyPrefix+sid+".*")
 	if err != nil {
-		return nil, failure(op+": read the session's keys from the stream's leader", err, conn, before)
+		return nil, failure(op+": read the session's keys from the stream's leader", err, conn, before, info)
+	}
+	var keys []string
+	var instances []PresenceEntry
+	for _, subject := range subjects {
+		if id, missing, ok := instanceOf(sid, strings.TrimPrefix(subject, keyPrefix)); ok {
+			keys = append(keys, subject)
+			instances = append(instances, PresenceEntry{ClientInstanceID: id, InstanceMissing: missing})
+		}
 	}
 	legacy, err := conn.JetStream(nats.APIPrefix(prefix))
 	if err != nil {
-		return nil, failure(op, err, conn, before)
+		return nil, failure(op, err, nil, nil)
 	}
-	messages, err := leaderMessages(ctx, legacy, subjects)
+	messages, err := leaderMessages(ctx, legacy, keys)
 	if err != nil {
-		return nil, failure(op, err, conn, before)
+		return nil, failure(op, err, conn, before, prefix+"STREAM.MSG.GET."+presenceStream)
 	}
-	entries := make([]PresenceEntry, 0, len(subjects))
+	entries := make([]PresenceEntry, 0, len(keys))
 	for i, message := range messages {
-		if message == nil || message.Header.Get(kvOperationHeader) != "" {
+		if message == nil || message.Header.Get(kvOperationHeader) != "" || message.Header.Get(jetstream.MarkerReasonHeader) != "" {
 			continue
 		}
-		key := strings.TrimPrefix(subjects[i], keyPrefix)
-		id, missing, ok := instanceOf(sid, key)
-		if !ok {
-			return nil, &Refused{Op: op, Err: fmt.Errorf("the bucket holds the key %s, which is no presence key of %s", key, sid)}
-		}
-		entries = append(entries, PresenceEntry{ClientInstanceID: id, InstanceMissing: missing, Revision: message.Sequence, StoredAt: message.Time})
+		entry := instances[i]
+		entry.Revision, entry.StoredAt = message.Sequence, message.Time
+		entries = append(entries, entry)
 	}
 	slices.SortFunc(entries, func(a, b PresenceEntry) int { return cmp.Compare(a.Revision, b.Revision) })
 	return entries, nil
+}
+
+// withinDefault is ctx, bounded by js's default timeout where it carries no deadline, as js bounds
+// each request of its own (nats.go v1.55.0 jetstream/jetstream.go:1277-1282), and the function
+// that releases it.
+func withinDefault(ctx context.Context, js jetstream.JetStream) (context.Context, context.CancelFunc) {
+	timeout := js.Options().DefaultTimeout
+	if _, bounded := ctx.Deadline(); bounded || timeout <= 0 {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, timeout)
 }
 
 // leaderGetsInFlight is how many leader message gets one read keeps in flight: one after another a
@@ -167,10 +183,10 @@ func apiPrefix(options jetstream.JetStreamOptions) string {
 }
 
 // streamInfoPage is the part of one page of a stream info answer the read takes: the refusal, the
-// leader of the stream's group, the page's subjects, and the paging the server set on it, the
-// offset it answered from, the most subjects it puts on a page and how many the filter matches in
-// all. The server sets the limit itself (JSMaxSubjectDetails, 100,000 in nats-server v2.15.1
-// server/jetstream_api.go:495) and takes no limit from the request.
+// leader of the stream's group, the stream's state and the page's subjects, and the paging the
+// server set on it, the offset it answered from, the most subjects it puts on a page and how many
+// the filter matches in all. The server sets the limit itself (JSMaxSubjectDetails, 100,000 in
+// nats-server v2.15.1 server/jetstream_api.go:495) and takes no limit from the request.
 type streamInfoPage struct {
 	Error   *jetstream.APIError `json:"error"`
 	Total   int                 `json:"total"`
@@ -180,27 +196,65 @@ type streamInfoPage struct {
 		Leader string `json:"leader"`
 	} `json:"cluster"`
 	State struct {
+		streamState
 		Subjects map[string]uint64 `json:"subjects"`
 	} `json:"state"`
+}
+
+// streamState is the part of a stream info answer's state that each message the stream stores or
+// removes changes: a store raises the sequence of its last message, and a removal lowers the count
+// of its messages, which only a store raises again. Two answers of equal states came from a stream
+// that stored and removed nothing between them.
+type streamState struct {
+	Messages uint64 `json:"messages"`
+	LastSeq  uint64 `json:"last_seq"`
 }
 
 // errNoLeader is a page of the stream info that names no leader of the stream.
 var errNoLeader = errors.New("a page of the presence stream's info names no leader")
 
-// sessionSubjects are the subjects of the presence stream that filter matches, sorted. The server
-// answers them a page at a time, sorted, each page the subjects from the offset it was asked for to
-// at most its limit past it (server/jetstream_api.go:2205-2245), so a session's live key can sort
-// past a first page of its delete markers. The read asks page after page, each from the offset the
-// pages before it reached, until it has read the total the server counts. A page the stream
-// refused is its refusal. Anything short of the whole enumeration is a failed read, never fewer
-// keys: a page that names no leader, answers another offset than the one asked, counts another
-// total than the pages before it, or holds other than its limit or the rest of the total, and an
-// enumeration whose distinct subjects are not the total.
-func sessionSubjects(ctx context.Context, conn *nats.Conn, prefix, filter string) ([]string, error) {
-	request := prefix + "STREAM.INFO." + presenceStream
+// leaderPage is the answer to the stream info request, $JS.API.STREAM.INFO.<stream>, with body: the
+// stream's refusal is its error, and an answer that names no leader is errNoLeader.
+func leaderPage(ctx context.Context, conn *nats.Conn, request string, body []byte) (streamInfoPage, error) {
+	reply, err := conn.RequestWithContext(ctx, request, body)
+	if err != nil {
+		return streamInfoPage{}, err
+	}
+	var page streamInfoPage
+	if err := json.Unmarshal(reply.Data, &page); err != nil {
+		return streamInfoPage{}, fmt.Errorf("decode a page of the presence stream's info: %w", err)
+	}
+	switch {
+	case page.Error != nil:
+		return streamInfoPage{}, page.Error
+	case page.Cluster == nil || page.Cluster.Leader == "":
+		return streamInfoPage{}, errNoLeader
+	}
+	return page, nil
+}
+
+// sessionSubjects are the subjects of the presence stream that filter matches, sorted, read by the
+// stream info request. The server answers them a page at a time, sorted, each page the subjects
+// from the offset it was asked for to at most its limit past it (server/jetstream_api.go:2205-2245),
+// so a session's live key can sort past a first page of its delete markers. The read asks page
+// after page, each from the offset the pages before it reached, until it has read the total the
+// server counts. A page the stream refused is its refusal. Anything short of the whole enumeration
+// is a failed read, never fewer keys: a page that names no leader, answers another offset than the
+// one asked, counts another total than the pages before it, or holds other than its limit or the
+// rest of the total, and an enumeration whose distinct subjects are not the total.
+//
+// A message stored or removed between two pages shifts the subjects past it, so a later page can
+// pass over a key with the total unchanged, a removal before the key and a store after it. A page
+// carries the stream's state, which the server reads before the page's subjects
+// (server/jetstream_api.go:2192, 2207), so after more than one page the read asks the stream's
+// state once more: a state other than the first page's is a failed read too. Equal, they show that
+// the stream stored and removed nothing while the pages were read (streamState). One page is one
+// reading of the stream's subjects and needs no such check.
+func sessionSubjects(ctx context.Context, conn *nats.Conn, request, filter string) ([]string, error) {
 	seen := map[string]bool{}
-	total := -1
-	for offset := 0; ; {
+	total, pages := -1, 0
+	var first streamState
+	for offset := 0; total < 0 || offset < total; pages++ {
 		body, err := json.Marshal(struct {
 			SubjectsFilter string `json:"subjects_filter"`
 			Offset         int    `json:"offset,omitempty"`
@@ -208,20 +262,12 @@ func sessionSubjects(ctx context.Context, conn *nats.Conn, prefix, filter string
 		if err != nil {
 			return nil, err
 		}
-		reply, err := conn.RequestWithContext(ctx, request, body)
+		page, err := leaderPage(ctx, conn, request, body)
 		if err != nil {
 			return nil, err
 		}
-		var page streamInfoPage
-		if err := json.Unmarshal(reply.Data, &page); err != nil {
-			return nil, fmt.Errorf("decode a page of the presence stream's info: %w", err)
-		}
 		held := len(page.State.Subjects)
 		switch {
-		case page.Error != nil:
-			return nil, page.Error
-		case page.Cluster == nil || page.Cluster.Leader == "":
-			return nil, errNoLeader
 		case offset == 0 && page.Total == 0 && held == 0:
 			// The filter matches no subject, for which the server sets no paging at all.
 			return nil, nil
@@ -232,17 +278,26 @@ func sessionSubjects(ctx context.Context, conn *nats.Conn, prefix, filter string
 		case page.Limit <= 0 || held != min(page.Limit, page.Total-offset):
 			return nil, fmt.Errorf("the presence stream's info at offset %d of %d subjects, a page of at most %d, holds %d", offset, page.Total, page.Limit, held)
 		}
-		total = page.Total
+		if total < 0 {
+			total, first = page.Total, page.State.streamState
+		}
 		for subject := range page.State.Subjects {
 			seen[subject] = true
 		}
 		offset += held
-		if offset >= total {
-			break
-		}
 	}
 	if len(seen) != total {
 		return nil, fmt.Errorf("the presence stream's info named %d distinct subjects of the %d it counts", len(seen), total)
+	}
+	if pages > 1 {
+		after, err := leaderPage(ctx, conn, request, nil)
+		if err != nil {
+			return nil, err
+		}
+		if state := after.State.streamState; state != first {
+			return nil, fmt.Errorf("the presence stream held %d messages to sequence %d at the first page of its info and %d to sequence %d after the last, so a page may have shifted",
+				first.Messages, first.LastSeq, state.Messages, state.LastSeq)
+		}
 	}
 	subjects := make([]string, 0, len(seen))
 	for subject := range seen {

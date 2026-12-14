@@ -24,7 +24,11 @@
             ["Envoy-Origin-Project", "INFRA"],
             ["Envoy-Mailbox-Stream-Id", "mbx-2026a"],
             ["Envoy-Source-Stream-Id", "src-1"],
-            ["Envoy-Source-Seq", "41"]
+            ["Envoy-Source-Seq", "41"],
+            [
+              "Envoy-Session-Contexts",
+              "9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e"
+            ]
           ]
         },
         "read_stream_id": "0123456789abcdef0123456789abcdef",
@@ -50,7 +54,11 @@
         ["Envoy-Origin-Subject", "notifications.agent.INFRA.ses_a"],
         ["Envoy-Origin-Project", "INFRA"],
         ["Envoy-Source-Stream-Id", "src-1"],
-        ["Envoy-Source-Seq", "41"]
+        ["Envoy-Source-Seq", "41"],
+        [
+          "Envoy-Session-Contexts",
+          "9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e"
+        ]
       ]
     },
     {
@@ -255,6 +263,10 @@
             ["Envoy-Mailbox-Stream-Id", "mbx-2026a"],
             ["Envoy-Source-Stream-Id", "src-1"],
             ["Envoy-Source-Seq", "41"],
+            [
+              "Envoy-Session-Contexts",
+              "9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e"
+            ],
             ["Envoy-Keep-For", "3h0m0s"]
           ]
         },
@@ -281,7 +293,11 @@
         ["Envoy-Origin-Subject", "notifications.agent.INFRA.ses_a"],
         ["Envoy-Origin-Project", "INFRA"],
         ["Envoy-Source-Stream-Id", "src-1"],
-        ["Envoy-Source-Seq", "41"]
+        ["Envoy-Source-Seq", "41"],
+        [
+          "Envoy-Session-Contexts",
+          "9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e"
+        ]
       ]
     },
     {
@@ -616,7 +632,7 @@
       ]
     },
     {
-      "name": "the largest catch-up frame of a session copy",
+      "name": "the largest catch-up frame of a session copy, its Envoy-Session-Contexts at a context cap of 1",
       "input": {
         "kind": "catchup",
         "stored": {
@@ -651,7 +667,11 @@
               "Envoy-Source-Stream-Id",
               "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss"
             ],
-            ["Envoy-Source-Seq", "18446744073709551615"]
+            ["Envoy-Source-Seq", "18446744073709551615"],
+            [
+              "Envoy-Session-Contexts",
+              "9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e"
+            ]
           ]
         },
         "read_stream_id": "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss",
@@ -688,6 +708,10 @@
           "ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss"
         ],
         ["Envoy-Source-Seq", "18446744073709551615"],
+        [
+          "Envoy-Session-Contexts",
+          "9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e"
+        ],
         ["Envoy-Gap-Kind", "retention"],
         ["Envoy-Gap-First-Seq", "18446744073709551615"]
       ]
@@ -928,7 +952,11 @@
             ["Envoy-Origin-Project", "INFRA"],
             ["Envoy-Mailbox-Stream-Id", "mbx-2026a"],
             ["Envoy-Source-Stream-Id", "src-1"],
-            ["Envoy-Source-Seq", "41"]
+            ["Envoy-Source-Seq", "41"],
+            [
+              "Envoy-Session-Contexts",
+              "9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e"
+            ]
           ]
         },
         "read_stream_id": "0123456789abcdef0123456789abcdef",
@@ -956,6 +984,10 @@
         ["Envoy-Origin-Project", "INFRA"],
         ["Envoy-Source-Stream-Id", "src-1"],
         ["Envoy-Source-Seq", "41"],
+        [
+          "Envoy-Session-Contexts",
+          "9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e"
+        ],
         ["Envoy-Gap-Kind", "retention"],
         ["Envoy-Gap-First-Seq", "42"]
       ]
@@ -1046,6 +1078,10 @@
             ["Envoy-Mailbox-Stream-Id", "mbx-2026a"],
             ["Envoy-Source-Stream-Id", "src-1"],
             ["Envoy-Source-Seq", "41"],
+            [
+              "Envoy-Session-Contexts",
+              "9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e"
+            ],
             ["Envoy-Gap-Kind", "retention"]
           ]
         },
@@ -1080,6 +1116,10 @@
         ["Envoy-Mailbox-Stream-Id", "0123456789abcdef0123456789abcdef"],
         ["Envoy-Source-Stream-Id", "src-1"],
         ["Envoy-Source-Seq", "41"],
+        [
+          "Envoy-Session-Contexts",
+          "9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e"
+        ],
         ["Nats-Stream", "ENVOY_MAILBOXES"],
         [
           "Nats-Subject",
@@ -1106,7 +1146,8 @@
             "origin_subject": "notifications.agent.INFRA.ses_a",
             "origin_project": "INFRA",
             "source_stream_id": "src-1",
-            "source_seq": "41"
+            "source_seq": "41",
+            "session_contexts": ["9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e"]
           }
         }
       }
@@ -1237,7 +1278,11 @@
         ["Envoy-Origin-Subject", "notifications.agent.INFRA.ses_a"],
         ["Envoy-Origin-Project", "INFRA"],
         ["Envoy-Source-Stream-Id", "src-1"],
-        ["Envoy-Source-Seq", "41"]
+        ["Envoy-Source-Seq", "41"],
+        [
+          "Envoy-Session-Contexts",
+          "9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e"
+        ]
       ],
       "frame": {
         "kind": "catchup",
@@ -1257,7 +1302,8 @@
             "origin_subject": "notifications.agent.INFRA.ses_a",
             "origin_project": "INFRA",
             "source_stream_id": "src-1",
-            "source_seq": "41"
+            "source_seq": "41",
+            "session_contexts": ["9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e"]
           }
         }
       }
@@ -1654,7 +1700,11 @@
         ["Envoy-Origin-Subject", "notifications.agent.INFRA.ses_a"],
         ["Envoy-Origin-Project", "INFRA"],
         ["Envoy-Source-Stream-Id", "src-1"],
-        ["Envoy-Source-Seq", "41"]
+        ["Envoy-Source-Seq", "41"],
+        [
+          "Envoy-Session-Contexts",
+          "9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e"
+        ]
       ],
       "refused": {
         "reason": "missing_header",
@@ -1678,7 +1728,11 @@
         ["Envoy-Origin-Subject", "notifications.agent.INFRA.ses_a"],
         ["Envoy-Origin-Project", "INFRA"],
         ["Envoy-Source-Stream-Id", "src-1"],
-        ["Envoy-Source-Seq", "41"]
+        ["Envoy-Source-Seq", "41"],
+        [
+          "Envoy-Session-Contexts",
+          "9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e"
+        ]
       ],
       "refused": {
         "reason": "missing_header",
@@ -1705,7 +1759,11 @@
         ["Envoy-Origin-Subject", "notifications.agent.INFRA.ses_a"],
         ["Envoy-Origin-Project", "INFRA"],
         ["Envoy-Source-Stream-Id", "src-1"],
-        ["Envoy-Source-Seq", "41"]
+        ["Envoy-Source-Seq", "41"],
+        [
+          "Envoy-Session-Contexts",
+          "9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e"
+        ]
       ],
       "refused": {
         "reason": "missing_header",
@@ -1732,7 +1790,11 @@
         ["Envoy-Origin-Subject", "notifications.agent.INFRA.ses_a"],
         ["Envoy-Origin-Project", "INFRA"],
         ["Envoy-Source-Stream-Id", "src-1"],
-        ["Envoy-Source-Seq", "41"]
+        ["Envoy-Source-Seq", "41"],
+        [
+          "Envoy-Session-Contexts",
+          "9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e"
+        ]
       ],
       "refused": {
         "reason": "missing_header",
@@ -1759,7 +1821,11 @@
         ["Envoy-Origin-Subject", "notifications.agent.INFRA.ses_a"],
         ["Envoy-Origin-Project", "INFRA"],
         ["Envoy-Source-Stream-Id", "src-1"],
-        ["Envoy-Source-Seq", "41"]
+        ["Envoy-Source-Seq", "41"],
+        [
+          "Envoy-Session-Contexts",
+          "9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e"
+        ]
       ],
       "refused": {
         "reason": "missing_header",
@@ -1786,7 +1852,11 @@
         ["Envoy-Origin-Subject", "notifications.agent.INFRA.ses_a"],
         ["Envoy-Origin-Project", "INFRA"],
         ["Envoy-Source-Stream-Id", "src-1"],
-        ["Envoy-Source-Seq", "41"]
+        ["Envoy-Source-Seq", "41"],
+        [
+          "Envoy-Session-Contexts",
+          "9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e"
+        ]
       ],
       "refused": {
         "reason": "missing_header",
@@ -1813,7 +1883,11 @@
         ["Envoy-Origin-Subject", "notifications.agent.INFRA.ses_a"],
         ["Envoy-Origin-Project", "INFRA"],
         ["Envoy-Source-Stream-Id", "src-1"],
-        ["Envoy-Source-Seq", "41"]
+        ["Envoy-Source-Seq", "41"],
+        [
+          "Envoy-Session-Contexts",
+          "9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e"
+        ]
       ],
       "refused": {
         "reason": "missing_header",
@@ -1837,7 +1911,11 @@
         ["Envoy-Origin-Subject", "notifications.agent.INFRA.ses_a"],
         ["Envoy-Origin-Project", "INFRA"],
         ["Envoy-Source-Stream-Id", "src-1"],
-        ["Envoy-Source-Seq", "41"]
+        ["Envoy-Source-Seq", "41"],
+        [
+          "Envoy-Session-Contexts",
+          "9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e"
+        ]
       ],
       "refused": {
         "reason": "missing_header",
@@ -1864,7 +1942,11 @@
         ],
         ["Envoy-Origin-Project", "INFRA"],
         ["Envoy-Source-Stream-Id", "src-1"],
-        ["Envoy-Source-Seq", "41"]
+        ["Envoy-Source-Seq", "41"],
+        [
+          "Envoy-Session-Contexts",
+          "9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e"
+        ]
       ],
       "refused": {
         "reason": "missing_header",
@@ -1891,7 +1973,11 @@
         ],
         ["Envoy-Origin-Subject", "notifications.agent.INFRA.ses_a"],
         ["Envoy-Source-Stream-Id", "src-1"],
-        ["Envoy-Source-Seq", "41"]
+        ["Envoy-Source-Seq", "41"],
+        [
+          "Envoy-Session-Contexts",
+          "9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e"
+        ]
       ],
       "refused": {
         "reason": "missing_header",
@@ -1918,7 +2004,11 @@
         ],
         ["Envoy-Origin-Subject", "notifications.agent.INFRA.ses_a"],
         ["Envoy-Origin-Project", "INFRA"],
-        ["Envoy-Source-Seq", "41"]
+        ["Envoy-Source-Seq", "41"],
+        [
+          "Envoy-Session-Contexts",
+          "9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e"
+        ]
       ],
       "refused": {
         "reason": "missing_header",
@@ -1945,11 +2035,43 @@
         ],
         ["Envoy-Origin-Subject", "notifications.agent.INFRA.ses_a"],
         ["Envoy-Origin-Project", "INFRA"],
-        ["Envoy-Source-Stream-Id", "src-1"]
+        ["Envoy-Source-Stream-Id", "src-1"],
+        [
+          "Envoy-Session-Contexts",
+          "9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e"
+        ]
       ],
       "refused": {
         "reason": "missing_header",
         "header": "Envoy-Source-Seq"
+      }
+    },
+    {
+      "name": "a catch-up frame of a session copy missing Envoy-Session-Contexts",
+      "headers": [
+        ["Nats-Stream", "ENVOY_MAILBOXES"],
+        [
+          "Nats-Subject",
+          "notifications.envoy.mailbox.session.ses_a.9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e"
+        ],
+        ["Nats-Sequence", "42"],
+        ["Nats-Time-Stamp", "2025-12-11T22:37:00.123456789Z"],
+        ["Nats-Last-Sequence", "40"],
+        ["Envoy-Mailbox-Stream-Id", "0123456789abcdef0123456789abcdef"],
+        ["Envoy-Frame", "catchup"],
+        ["Envoy-Frame-Request", "5f0c9a7e3b2d4c1f8e6a0b9d7c5e3f21"],
+        [
+          "Envoy-Publication-Digest",
+          "3ccff9d6d7701045749915dd42fdefa3001e8a941677629419c11759ce124467"
+        ],
+        ["Envoy-Origin-Subject", "notifications.agent.INFRA.ses_a"],
+        ["Envoy-Origin-Project", "INFRA"],
+        ["Envoy-Source-Stream-Id", "src-1"],
+        ["Envoy-Source-Seq", "41"]
+      ],
+      "refused": {
+        "reason": "missing_header",
+        "header": "Envoy-Session-Contexts"
       }
     },
     {
@@ -1972,7 +2094,11 @@
         ["Envoy-Origin-Subject", "notifications.agent.INFRA.ses_a"],
         ["Envoy-Origin-Project", "INFRA"],
         ["Envoy-Source-Stream-Id", "src-1"],
-        ["Envoy-Source-Seq", "41"]
+        ["Envoy-Source-Seq", "41"],
+        [
+          "Envoy-Session-Contexts",
+          "9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e"
+        ]
       ],
       "refused": {
         "reason": "forbidden_header",
@@ -2354,6 +2480,10 @@
         ["Envoy-Origin-Project", "INFRA"],
         ["Envoy-Source-Stream-Id", "src-1"],
         ["Envoy-Source-Seq", "41"],
+        [
+          "Envoy-Session-Contexts",
+          "9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e"
+        ],
         ["Nats-TTL", "72h"]
       ],
       "refused": {
@@ -2408,6 +2538,10 @@
         ["Envoy-Origin-Project", "INFRA"],
         ["Envoy-Source-Stream-Id", "src-1"],
         ["Envoy-Source-Seq", "41"],
+        [
+          "Envoy-Session-Contexts",
+          "9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e"
+        ],
         ["Nats-Msg-Id", "x"]
       ],
       "refused": {
@@ -2434,6 +2568,10 @@
         ["Envoy-Mailbox-Stream-Id", "0123456789abcdef0123456789abcdef"],
         ["Envoy-Source-Stream-Id", "src-1"],
         ["Envoy-Source-Seq", "41"],
+        [
+          "Envoy-Session-Contexts",
+          "9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e"
+        ],
         ["Nats-Stream", "ENVOY_MAILBOXES"],
         [
           "Nats-Subject",
@@ -2549,7 +2687,11 @@
         ["Envoy-Origin-Subject", "notifications.agent.INFRA.ses_a"],
         ["Envoy-Origin-Project", "INFRA"],
         ["Envoy-Source-Stream-Id", "src-1"],
-        ["Envoy-Source-Seq", "41"]
+        ["Envoy-Source-Seq", "41"],
+        [
+          "Envoy-Session-Contexts",
+          "9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e"
+        ]
       ],
       "refused": {
         "reason": "invalid_header",
@@ -2577,7 +2719,11 @@
         ["Envoy-Origin-Subject", "notifications.agent.INFRA.ses_a"],
         ["Envoy-Origin-Project", "INFRA"],
         ["Envoy-Source-Stream-Id", "src-1"],
-        ["Envoy-Source-Seq", "41"]
+        ["Envoy-Source-Seq", "41"],
+        [
+          "Envoy-Session-Contexts",
+          "9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e"
+        ]
       ],
       "refused": {
         "reason": "invalid_header",
@@ -2606,6 +2752,10 @@
         ["Envoy-Origin-Project", "INFRA"],
         ["Envoy-Source-Stream-Id", "src-1"],
         ["Envoy-Source-Seq", "41"],
+        [
+          "Envoy-Session-Contexts",
+          "9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e"
+        ],
         ["Nats-Sequence", "43"]
       ],
       "refused": {
@@ -2635,6 +2785,10 @@
         ["Envoy-Origin-Project", "INFRA"],
         ["Envoy-Source-Stream-Id", "src-1"],
         ["Envoy-Source-Seq", "41"],
+        [
+          "Envoy-Session-Contexts",
+          "9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e"
+        ],
         ["X-Forwarded", "1"]
       ],
       "refused": {
@@ -2664,6 +2818,10 @@
         ["Envoy-Origin-Project", "INFRA"],
         ["Envoy-Source-Stream-Id", "src-1"],
         ["Envoy-Source-Seq", "41"],
+        [
+          "Envoy-Session-Contexts",
+          "9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e"
+        ],
         ["Envoy-Keep-For", "3h0m0s"]
       ],
       "frame": {
@@ -2684,7 +2842,8 @@
             "origin_subject": "notifications.agent.INFRA.ses_a",
             "origin_project": "INFRA",
             "source_stream_id": "src-1",
-            "source_seq": "41"
+            "source_seq": "41",
+            "session_contexts": ["9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e"]
           }
         }
       }
@@ -2711,6 +2870,10 @@
         ["Envoy-Origin-Project", "INFRA"],
         ["Envoy-Source-Stream-Id", "src-1"],
         ["Envoy-Source-Seq", "41"],
+        [
+          "Envoy-Session-Contexts",
+          "9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e"
+        ],
         ["Envoy-Role-Predecessor", "40"]
       ],
       "refused": {
@@ -2892,7 +3055,11 @@
         ["Envoy-Origin-Subject", "notifications.agent.INFRA.ses_a"],
         ["Envoy-Origin-Project", "INFRA"],
         ["Envoy-Source-Stream-Id", "src-1"],
-        ["Envoy-Source-Seq", "41"]
+        ["Envoy-Source-Seq", "41"],
+        [
+          "Envoy-Session-Contexts",
+          "9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e"
+        ]
       ],
       "refused": {
         "reason": "invalid_header",
@@ -2920,7 +3087,11 @@
         ["Envoy-Origin-Subject", "notifications.agent.INFRA.ses_a"],
         ["Envoy-Origin-Project", "INFRA"],
         ["Envoy-Source-Stream-Id", "src-1"],
-        ["Envoy-Source-Seq", "41"]
+        ["Envoy-Source-Seq", "41"],
+        [
+          "Envoy-Session-Contexts",
+          "9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e"
+        ]
       ],
       "refused": {
         "reason": "invalid_header",
@@ -2948,7 +3119,11 @@
         ["Envoy-Origin-Subject", "notifications.agent.INFRA.ses_a"],
         ["Envoy-Origin-Project", "INFRA"],
         ["Envoy-Source-Stream-Id", "src-1"],
-        ["Envoy-Source-Seq", "41"]
+        ["Envoy-Source-Seq", "41"],
+        [
+          "Envoy-Session-Contexts",
+          "9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e"
+        ]
       ],
       "refused": {
         "reason": "invalid_header",
@@ -2976,7 +3151,11 @@
         ["Envoy-Origin-Subject", "notifications.agent.INFRA.ses_a"],
         ["Envoy-Origin-Project", "INFRA"],
         ["Envoy-Source-Stream-Id", "src-1"],
-        ["Envoy-Source-Seq", "41"]
+        ["Envoy-Source-Seq", "41"],
+        [
+          "Envoy-Session-Contexts",
+          "9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e"
+        ]
       ],
       "refused": {
         "reason": "invalid_header",
@@ -3007,7 +3186,11 @@
         ["Envoy-Origin-Subject", "notifications.agent.INFRA.ses_a"],
         ["Envoy-Origin-Project", "INFRA"],
         ["Envoy-Source-Stream-Id", "src-1"],
-        ["Envoy-Source-Seq", "41"]
+        ["Envoy-Source-Seq", "41"],
+        [
+          "Envoy-Session-Contexts",
+          "9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e"
+        ]
       ],
       "refused": {
         "reason": "invalid_header",
@@ -3398,6 +3581,10 @@
         ["Envoy-Origin-Project", "INFRA"],
         ["Envoy-Source-Stream-Id", "src-1"],
         ["Envoy-Source-Seq", "41"],
+        [
+          "Envoy-Session-Contexts",
+          "9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e"
+        ],
         ["Envoy-Gap-Kind", "retention"],
         ["Envoy-Gap-First-Seq", "42"]
       ],
@@ -3423,7 +3610,8 @@
             "origin_subject": "notifications.agent.INFRA.ses_a",
             "origin_project": "INFRA",
             "source_stream_id": "src-1",
-            "source_seq": "41"
+            "source_seq": "41",
+            "session_contexts": ["9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e"]
           }
         }
       }
@@ -3450,6 +3638,10 @@
         ["Envoy-Origin-Project", "INFRA"],
         ["Envoy-Source-Stream-Id", "src-1"],
         ["Envoy-Source-Seq", "41"],
+        [
+          "Envoy-Session-Contexts",
+          "9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e"
+        ],
         ["Envoy-Gap-Kind", "retention"]
       ],
       "refused": {
@@ -3479,6 +3671,10 @@
         ["Envoy-Origin-Project", "INFRA"],
         ["Envoy-Source-Stream-Id", "src-1"],
         ["Envoy-Source-Seq", "41"],
+        [
+          "Envoy-Session-Contexts",
+          "9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e"
+        ],
         ["Envoy-Gap-First-Seq", "42"]
       ],
       "refused": {
@@ -3508,6 +3704,10 @@
         ["Envoy-Origin-Project", "INFRA"],
         ["Envoy-Source-Stream-Id", "src-1"],
         ["Envoy-Source-Seq", "41"],
+        [
+          "Envoy-Session-Contexts",
+          "9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e"
+        ],
         ["Envoy-Gap-Kind", "retention"],
         ["Envoy-Gap-First-Seq", "41"]
       ],
@@ -3538,6 +3738,10 @@
         ["Envoy-Origin-Project", "INFRA"],
         ["Envoy-Source-Stream-Id", "src-1"],
         ["Envoy-Source-Seq", "41"],
+        [
+          "Envoy-Session-Contexts",
+          "9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e"
+        ],
         ["Envoy-Gap-Kind", "retention"],
         ["Envoy-Gap-First-Seq", "042"]
       ],
@@ -3568,6 +3772,10 @@
         ["Envoy-Origin-Project", "INFRA"],
         ["Envoy-Source-Stream-Id", "src-1"],
         ["Envoy-Source-Seq", "41"],
+        [
+          "Envoy-Session-Contexts",
+          "9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e"
+        ],
         ["Envoy-Gap-Kind", "stream_replaced"],
         ["Envoy-Gap-First-Seq", "42"]
       ],
@@ -3598,6 +3806,10 @@
         ["Envoy-Origin-Project", "INFRA"],
         ["Envoy-Source-Stream-Id", "src-1"],
         ["Envoy-Source-Seq", "41"],
+        [
+          "Envoy-Session-Contexts",
+          "9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e"
+        ],
         ["Envoy-Gap-Kind", "retention"],
         ["Envoy-Gap-First-Seq", "42"],
         ["Envoy-Gap-Seq", "42"]
@@ -3626,6 +3838,10 @@
         ["Envoy-Mailbox-Stream-Id", "0123456789abcdef0123456789abcdef"],
         ["Envoy-Source-Stream-Id", "src-1"],
         ["Envoy-Source-Seq", "41"],
+        [
+          "Envoy-Session-Contexts",
+          "9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e9d3f0c1e"
+        ],
         ["Nats-Stream", "ENVOY_MAILBOXES"],
         [
           "Nats-Subject",

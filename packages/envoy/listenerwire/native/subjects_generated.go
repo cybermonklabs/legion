@@ -130,6 +130,9 @@ const (
 	AgentInputRefusalMalformed                = "malformed"
 )
 
+// agentInputRefusalCases is every case, in AGENT_INPUT_REFUSAL_CASES's order.
+var agentInputRefusalCases = []string{AgentInputRefusalRoleMailbox, AgentInputRefusalOtherSession, AgentInputRefusalProjectMismatch, AgentInputRefusalUnsupportedVersionOrKind, AgentInputRefusalMalformed}
+
 // ContextDomain is the first member of the array a context id hashes. Generated from
 // ENVOY_CONTEXT_DOMAIN.
 const ContextDomain = "envoy-context-v1"

@@ -148,6 +148,9 @@ func DecodeEnvelope(body []byte) (Envelope, error) {
 		if err := json.Unmarshal(raw, &format); err != nil {
 			return Envelope{}, err
 		}
+		// format has its own rule, EnvelopeFormat's, which takes any JSON spelling of a whole number
+		// such as 1.0; the shape judges the remaining fields, whose integers are decimal.
+		delete(fields, "format")
 	}
 	if format > 1 {
 		return Envelope{}, &UnsupportedEnvelopeFormatError{Format: float64(format)}
@@ -259,10 +262,6 @@ func (s envelopeShape) holds(raw json.RawMessage) bool {
 		}
 		return true
 	case "integer":
-		if s.minimum > 0 {
-			var value EnvelopeFormat
-			return json.Unmarshal(raw, &value) == nil
-		}
 		_, err := strconv.ParseInt(string(raw), 10, 64)
 		return err == nil
 	case "array":

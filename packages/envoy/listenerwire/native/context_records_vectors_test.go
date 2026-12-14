@@ -352,7 +352,7 @@ func manifestFields(m native.ContextManifest) map[string]any {
 // a commit answer naming registration_seq and registration_stream, a part request whose items give
 // back their bytes unchanged (one of them no UTF-8 text), a manifest of each kind, a part answer and
 // a refusal answer of each of the nine words, retired and unknown among them; and each refused
-// vector is refused.
+// vector is refused, for its reason where it names one, a body that is not UTF-8 among them.
 func TestContextChangeCodecVectors(t *testing.T) {
 	t.Parallel()
 	vectors := readContextRecordVectors(t)
@@ -468,8 +468,8 @@ func TestContextChangeCodecVectors(t *testing.T) {
 
 	refused := func(form string, rows []refusedVector, decode func([]byte) error) {
 		for _, row := range rows {
-			if err := decode([]byte(row.Value)); err == nil {
-				t.Errorf("%s %s: decoded, want a refusal", form, row.Name)
+			if err := decode(row.body()); !refusedFor(err, row.Reason) {
+				t.Errorf("%s %s: decoded (%v), want a refusal %s", form, row.Name, err, row.Reason)
 			}
 		}
 	}

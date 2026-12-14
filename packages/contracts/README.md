@@ -23,9 +23,10 @@ Run each from this directory.
 
 Change the source and regenerate; never edit these by hand.
 
-- `scripts/gen-go.ts` writes, in `packages/envoy`, `listenerwire/envelope_generated.go` and
-  `listenerwire/native/envelope_generated.go` (independent envelopes and format-first decoders from
-  `schemas/envelope.schema.json`), `internal/contracts/generated.go` (the aliases and shared constants),
+- `scripts/gen-go.ts` writes, in `packages/envoy`, `listenerwire/envelope_generated.go` (the
+  envelope's types and format-first decoder, from `schemas/envelope.schema.json`),
+  `listenerwire/native/envelope_generated.go` (only the schema's raw-field reading that
+  `StatedSender` uses), `internal/contracts/generated.go` (the aliases and shared constants),
   `internal/contracts/dispatch_tool_*_generated.go` (one per `src/dispatch-tools.ts` tool)
   and `dispatch_tools_head_generated.go` (the first tool; each entry links to its successor),
   `internal/dispatch/pmdoc/schema_generated.go` (from `schemas/block-schema.schema.json`),
@@ -73,8 +74,8 @@ An absent format means 1; a JSON integer spelling such as `1.0` or `1e0` also me
 An invalid format or supported body throws a malformed-body error.
 A higher format throws `UnsupportedEnvelopeFormatError`, whose `format` tells the caller which reader it needs.
 Supported delivered envelopes still ignore unknown keys, including keys nested in `sender`.
-The Go twins, `DecodeEnvelope` and `UnsupportedEnvelopeFormatError`, are generated independently into `listenerwire` and `listenerwire/native` so neither imports the other.
-Go's typed JSON readers take `format` only by that exact key, leave case variants as unknown fields, and still encode the lowercase field when it is set.
+The Go twins, `DecodeEnvelope` and `UnsupportedEnvelopeFormatError`, are generated into `listenerwire`.
+`listenerwire.Envelope` takes `format` only by that exact key, leaves case variants as unknown fields, and still encodes the lowercase field when it is set.
 `EnvelopeSchema` and its inferred TypeScript type come from the same schema; no handwritten envelope validator remains.
 
 `statedSender(body)` and `native.StatedSender(body)` return `sender.session_id`, unchanged, only from a supported envelope as the generated `EnvelopeSchema` reads it.
@@ -84,7 +85,7 @@ a timestamp is any JSON number whose double is whole and within ±(2^53 − 1), 
 a nonempty string may be white space;
 known keys match by case, unknown keys are ignored, and the last of a repeated key counts;
 and `expects_reply` is `false`, `"optional"` or `"required"`.
-The Go reader validates the raw fields that the generator writes from the schema and builds no typed `Envelope`.
+The Go reader validates the raw fields with code that the generator writes from the schema into `listenerwire/native`, which holds no typed envelope.
 A body that is not UTF-8, or that opens more than 10,000 objects and arrays, is no envelope, and a sender with no UTF-8 encoding gives the empty string.
 `statedSender` takes the body's bytes, which it decodes strictly, or a string, which it refuses when it holds a lone surrogate.
 An envelope's sender id remains any nonempty envelope string, not a native session-id token.
@@ -101,6 +102,11 @@ A session or inherited recipient names `session_id` and `context`; a role recipi
 Sender routing names `session_id` and the concrete notification `subject` on which to tell that sender.
 `deadLetterIdentity` and `DeadLetterIdentity` return the canonical JSON identity, excluding the mailbox stream incarnation.
 Two predecessor mailboxes at one sequence therefore remain distinct, while a repeated report retains its identity.
+
+Every decoder of a native record's body in `src/envoy-native-*.ts` (presence, positions, transfer states and topics, dead letters, role receipt answers, the catch-up forms and the context operation's JSON forms) reads it with one reader, `RecordReader` in `src/envoy-native-record-reader.ts`, the twin of Go's `readRecord` in `listenerwire/native/records.go`.
+Each takes the body's bytes, which it decodes strictly, or a string, which it refuses when it holds a lone surrogate, and refuses a body that is not UTF-8, as Go does, where a lenient decoder would read U+FFFD in place of the bytes.
+Of two fields a record does not name, the refusal names the first in the byte order of their UTF-8, as Go's does, so one body is refused alike in both languages.
+The shared vectors in `fixtures/envoy-native/` hold both readers to these refusals; a vector's `splice` puts raw bytes in place of a marker in its text, and its `reason` ends each decoder's refusal.
 
 
 ## GitHub Topic Hierarchy

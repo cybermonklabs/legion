@@ -8,7 +8,8 @@ At run time it depends on `zod` and `uuid`, and it imports no other workspace pa
 ## Where each contract's source is
 
 - The Envoy envelope and subjects, the limits both languages enforce, the Dispatch specs the `dispatch` command is built from and the typed-block schema (`schemas/block-schema.schema.json`) are written here.
-  `scripts/gen-go.ts` writes the envelope's TypeScript schema and format-first decoder from `schemas/envelope.schema.json`, and its independent Go types and decoders into `packages/envoy/listenerwire` and `listenerwire/native`.
+  `scripts/gen-go.ts` writes the envelope's TypeScript schema and format-first decoder from `schemas/envelope.schema.json`, its Go types and decoder into `packages/envoy/listenerwire`, and into `listenerwire/native` the schema's raw-field reading that `StatedSender` uses.
+  It writes the words and bounds of `src/envoy-native-*.ts` into `listenerwire/native` too, and `LegionProjectToken` into `listenerwire`.
   It also writes shared Go contracts into `packages/envoy/internal/contracts` and `packages/envoy/internal/dispatch/pmdoc`, and the constants of Dispatch's keyed-write layer into `packages/daemon/internal/dispatch/keyed_generated.go`.
 
 - Dispatch's HTTP API is written in Go, in the Dispatch server's route table.
@@ -35,7 +36,8 @@ At run time it depends on `zod` and `uuid`, and it imports no other workspace pa
 
 ## Principles
 
-- A limit that both the server and a client enforce is one exported constant here, which `scripts/gen-go.ts` emits into Go as `contracts.<Name>`.
+- A limit that both the server and a client enforce is one exported constant here, which `scripts/gen-go.ts` emits into Go as `contracts.<Name>`, or as `native.<Name>` for a word or bound of native delivery.
+  `listenerwire/native` imports the standard library alone, so it gets its own generated copy of a bound it shares with `contracts`, such as `SubjectMaxBytes`.
   Never write the number a second time.
 
 - A delivery mode goes into `DELIVERY_CAPABILITIES` before any server, adapter or UI accepts it.

@@ -31,6 +31,8 @@ import {
   ENVOY_SESSION_ID_MAX_BYTES,
   transferKeySubject,
 } from "./envoy-native-subjects";
+import { textBytes } from "./envoy-native-text";
+import { refusalOf, type VectorSplice, vectorBody } from "./envoy-native-vectors.test-support";
 import { NO_PROJECT, SUBJECT_MAX_BYTES } from "./subject";
 import { subjectProject } from "./subject-project";
 
@@ -64,11 +66,11 @@ const transfer = JSON.parse(
   readFileSync(path.join(import.meta.dir, "../fixtures/envoy-native/transfer.json"), "utf8")
 ) as {
   valid: State[];
-  refused: { name: string; value: string }[];
+  refused: { name: string; value: string; splice?: VectorSplice; reason?: string }[];
   reasons: { reason: string; transfer_id: string | null }[];
   topic_keys: TopicKey[];
   topic_key_refused: { name: string; sid: string; transfer: string; topic: string }[];
-  topic_value_refused: { name: string; topic: string; value: string }[];
+  topic_value_refused: { name: string; topic: string; value: string; splice?: VectorSplice }[];
   transfer_keys: { name: string; sid: string; key: string; subject: string }[];
   transfer_key_refused: { name: string; sid: string }[];
 };
@@ -108,6 +110,12 @@ test("each transfer state decodes to its record and encodes to its committed byt
   for (const row of transfer.valid) {
     const decoded = decodeEnvoyTransfer(row.value);
     expect<unknown>({ name: row.name, decoded }).toEqual({ name: row.name, decoded: row.record });
+    expect<unknown>({ name: row.name, decoded: decodeEnvoyTransfer(textBytes(row.value)) }).toEqual(
+      {
+        name: row.name,
+        decoded: row.record,
+      }
+    );
     expect({ name: row.name, encoded: encodeEnvoyTransfer(decoded) }).toEqual({
       name: row.name,
       encoded: row.value,
@@ -143,9 +151,13 @@ test("each transfer state decodes to its record and encodes to its committed byt
   expect([...reasons].sort()).toEqual([...ENVOY_TRANSFER_FLOOR_UNKNOWN_REASONS].sort());
 });
 
-test("each refused transfer state is refused", () => {
+test("each refused transfer state is refused, for its reason where it names one", () => {
   for (const row of transfer.refused) {
-    expect(() => decodeEnvoyTransfer(row.value), row.name).toThrow();
+    const body = vectorBody(row.value, row.splice);
+    expect(
+      refusalOf(() => decodeEnvoyTransfer(body)),
+      row.name
+    ).toEndWith(row.reason ?? "");
   }
 });
 
@@ -184,6 +196,7 @@ test("each transfer topic key is t.<tkey>.<topic> of its subject, 151 bytes as a
     expect(subjectProject(row.key_subject)).toEqual({ project: NO_PROJECT, repo: "", ok: true });
     expect(utf8Bytes(row.subject)).toBeLessThanOrEqual(SUBJECT_MAX_BYTES);
     expect(decodeEnvoyTransferTopic(row.subject, row.topic)).toBe(row.subject);
+    expect(decodeEnvoyTransferTopic(textBytes(row.subject), row.topic)).toBe(row.subject);
     sessionBytes.add(utf8Bytes(row.sid));
   }
   for (const bytes of [1, ENVOY_SESSION_ID_MAX_BYTES + 1, ENVOY_NATIVE_SESSION_ID_MAX_BYTES]) {
@@ -206,7 +219,8 @@ test("each transfer topic key is t.<tkey>.<topic> of its subject, 151 bytes as a
     expect(() => transferTopicKeySubject(row.sid, row.transfer, row.topic), row.name).toThrow();
   }
   for (const row of transfer.topic_value_refused) {
-    expect(() => decodeEnvoyTransferTopic(row.value, row.topic), row.name).toThrow();
+    const body = vectorBody(row.value, row.splice);
+    expect(() => decodeEnvoyTransferTopic(body, row.topic), row.name).toThrow();
   }
   for (const row of transfer.transfer_keys) {
     expect({ key: envoyTransferKey(row.sid), subject: transferKeySubject(row.sid) }).toEqual({

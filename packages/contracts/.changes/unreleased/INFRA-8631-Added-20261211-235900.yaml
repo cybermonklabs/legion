@@ -95,7 +95,8 @@ body: |-
   The envelope's optional `format` and its TypeScript schema now come from
   `schemas/envelope.schema.json`. Generated format-first decoders distinguish a higher format
   from malformed supported bodies, default absence to 1 and keep unknown delivered fields
-  compatible. Go's typed readers ignore case variants of `format` without dropping the real field on output.
+  compatible. Go's typed envelope, `listenerwire.Envelope`, ignores case variants of `format`
+  without dropping the real field on output.
   Context commit answers accept a watermark at the Unix epoch in both languages.
   `statedSender` takes a body's bytes or string and returns `sender.session_id`,
   unchanged, only from a supported envelope as `EnvelopeSchema` reads it, with no restriction to

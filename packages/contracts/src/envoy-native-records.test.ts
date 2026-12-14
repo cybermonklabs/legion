@@ -24,12 +24,17 @@ import {
   ENVOY_NATIVE_SESSION_ID_MAX_BYTES,
   ENVOY_SESSION_MAILBOX_PREFIX,
 } from "./envoy-native-subjects";
+import { textBytes } from "./envoy-native-text";
+import { refusalOf, type VectorSplice, vectorBody } from "./envoy-native-vectors.test-support";
 
 // The record vectors, fixtures/envoy-native/presence.json and position.json, which the Go codecs
 // run too (packages/envoy/listenerwire/native's presence_vectors_test.go and
 // position_vectors_test.go); the transfer vectors run in envoy-native-transfer.test.ts. Each valid
 // vector's value is the bytes Go's encoder writes, which the presence and native position encoders
-// here write too, and its record what both decoders read from them.
+// here write too, and its record what both decoders read from them, as text and as bytes. Each
+// refused vector is refused, for its reason where it names one: a body that is not UTF-8, which a
+// lenient decoder would read with U+FFFD in place of the bytes, and two unknown fields, of which the
+// refusal names the first in the byte order of their UTF-8, as Go's does.
 
 interface Valid {
   name: string;
@@ -44,6 +49,8 @@ interface Refused {
   kind?: string;
   name: string;
   value: string;
+  splice?: VectorSplice;
+  reason?: string;
 }
 
 function vectors<T>(name: string): T {
@@ -111,34 +118,49 @@ test("each presence decodes to its record under its key, and a missing instance 
   for (const row of presence.valid) {
     const decoded = decodeEnvoyPresence(row.value);
     expect<unknown>({ name: row.name, decoded }).toEqual({ name: row.name, decoded: row.record });
+    expect<unknown>({ name: row.name, decoded: decodeEnvoyPresence(textBytes(row.value)) }).toEqual(
+      { name: row.name, decoded: row.record }
+    );
     const key = envoyPresenceKey(decoded.session_id, decoded.client_instance_id);
     expect({ name: row.name, key }).toEqual({ name: row.name, key: row.key });
     expect(keys.has(key)).toBe(false);
     keys.add(key);
   }
   for (const row of presence.refused) {
-    expect(() => decodeEnvoyPresence(row.value), row.name).toThrow();
+    const body = vectorBody(row.value, row.splice);
+    expect(
+      refusalOf(() => decodeEnvoyPresence(body)),
+      row.name
+    ).toEndWith(row.reason ?? "");
   }
 });
 
 test("each position decodes to its record, every sequence in its own field", () => {
   for (const row of position.legacy) {
-    expect<unknown>({ name: row.name, decoded: decodeEnvoyLegacyPosition(row.value) }).toEqual({
-      name: row.name,
-      decoded: row.record,
-    });
+    for (const body of [row.value, textBytes(row.value)]) {
+      expect<unknown>({ name: row.name, decoded: decodeEnvoyLegacyPosition(body) }).toEqual({
+        name: row.name,
+        decoded: row.record,
+      });
+    }
     expect(envoyLegacyPositionKey(row.sid ?? "")).toBe(row.key);
   }
   for (const row of position.native) {
-    expect<unknown>({ name: row.name, decoded: decodeEnvoyNativePosition(row.value) }).toEqual({
-      name: row.name,
-      decoded: row.record,
-    });
+    for (const body of [row.value, textBytes(row.value)]) {
+      expect<unknown>({ name: row.name, decoded: decodeEnvoyNativePosition(body) }).toEqual({
+        name: row.name,
+        decoded: row.record,
+      });
+    }
     expect(envoyNativePositionKey(row.sid ?? "", row.ctx ?? "")).toBe(row.key);
   }
   for (const row of position.refused) {
     const decode = row.kind === "legacy" ? decodeEnvoyLegacyPosition : decodeEnvoyNativePosition;
-    expect(() => decode(row.value), row.name).toThrow();
+    const body = vectorBody(row.value, row.splice);
+    expect(
+      refusalOf(() => decode(body)),
+      row.name
+    ).toEndWith(row.reason ?? "");
   }
 });
 

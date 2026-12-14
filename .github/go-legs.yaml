@@ -276,6 +276,7 @@ packages/envoy:
       - listenerwire/native
       - presence
       - positions
+      - internal/kvpublish
       - cmd/dispatch-grant
       - topology
       - internal/topology

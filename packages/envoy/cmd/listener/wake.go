@@ -284,9 +284,8 @@ func newWakesWithoutProjectCounter(met *metrics.Registry) *metrics.Counter {
 // project copy, or, where the listener knows no project for the report, cause, the reason it knows
 // none (wakeCauseNotALegionRole, wakeCauseNoEntry, wakeCauseUnread), under which the report is
 // counted (count). The zero wakeProject is listener_ready's, which names no project: stored on
-// the shared subject alone and counted under no cause. contracts has no private form of a wake
-// subject (contracts.LegionWakeSubject is its one form), so a private project's copy goes on
-// notifications.legion.<token>.wake as any project's does.
+// the shared subject alone and counted under no cause. The listener puts each project's copy, a
+// private project's included, on the lane of contracts.LegionWakeSubject.
 type wakeProject struct {
 	token string
 	cause string

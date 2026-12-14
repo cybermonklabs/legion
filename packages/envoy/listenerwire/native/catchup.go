@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 )
 
 // The wire forms of two catch-up reads, the pieces of catch-up's tail check that this package
@@ -334,10 +335,16 @@ func EncodeInheritedReadAnswer(a InheritedReadAnswer) ([]byte, error) {
 	return out, nil
 }
 
-// InheritedReadPageTake is the number of predecessor entries one answer takes, in chain order.
-// It counts their exact encoded bytes, including the continuation, against
-// StoredReadPageBudgetBytes(sourceLimit). The first entry that would exceed that budget belongs
-// to the next page.
+// inheritedReadPageRequest stands for the request id of the answer InheritedReadPageTake measures:
+// every request id is randomIDHexLength lowercase hexadecimal characters, which JSON writes as they
+// are, so any one gives an answer its size. The TypeScript twin measures with the same id.
+var inheritedReadPageRequest = strings.Repeat("0", randomIDHexLength)
+
+// InheritedReadPageTake is the number of predecessor entries one answer takes, in chain order: the
+// most whose answer, as EncodeInheritedReadAnswer writes it with the first predecessor left out as
+// its next, fits StoredReadPageBudgetBytes(sourceLimit). The first entry that would pass that
+// budget belongs to the next page. An answer grows with each entry it covers, so a search by
+// doubling and then halving finds the count, encoding O(k log k) entries for a page of k.
 func InheritedReadPageTake(predecessors []PredecessorSeq, sourceLimit int64) (int, error) {
 	budget, err := StoredReadPageBudgetBytes(sourceLimit)
 	if err != nil {
@@ -353,24 +360,39 @@ func InheritedReadPageTake(predecessors []PredecessorSeq, sourceLimit int64) (in
 		}
 		seen[entry.Session] = struct{}{}
 	}
-	used := int64(len(`{"v":`+strconv.Itoa(CatchupFormVersion)+`,"request":"","covered":[],"next":}`) + randomIDHexLength)
-	taken := 0
-	for _, entry := range predecessors {
-		size := int64(len(`{"session":"","last_seq":}`) + len(entry.Session) + len(strconv.FormatUint(entry.LastSeq, 10)))
-		if taken > 0 {
-			size++
+	fits := func(taken int) (bool, error) {
+		answer := InheritedReadAnswer{Request: inheritedReadPageRequest, Covered: predecessors[:taken]}
+		if taken < len(predecessors) {
+			answer.Next = predecessors[taken].Session
 		}
-		next := int64(len("null"))
-		if taken+1 < len(predecessors) {
-			next = int64(len(predecessors[taken+1].Session) + 2)
+		raw, err := EncodeInheritedReadAnswer(answer)
+		return int64(len(raw)) <= budget, err
+	}
+	fitting, past := 0, len(predecessors)+1
+	for taken := 1; taken < past; taken *= 2 {
+		ok, err := fits(taken)
+		if err != nil {
+			return 0, err
 		}
-		if used+size+next > budget {
+		if !ok {
+			past = taken
 			break
 		}
-		used += size
-		taken++
+		fitting = taken
 	}
-	return taken, nil
+	for past-fitting > 1 {
+		taken := fitting + (past-fitting)/2
+		ok, err := fits(taken)
+		if err != nil {
+			return 0, err
+		}
+		if ok {
+			fitting = taken
+		} else {
+			past = taken
+		}
+	}
+	return fitting, nil
 }
 
 // BuildInheritedReadAnswer builds one answer within R5's stored-read page budget. Next names the
