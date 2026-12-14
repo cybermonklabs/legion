@@ -36,10 +36,11 @@ const (
 	// workflow (admission's releaseUnslotted leaves one at in_progress): it is nobody's parked
 	// tree, so nothing is kept and nobody is told.
 	RelayNotParked
-	// RelayReplaced is a person's decision on an issue that keeps a newer decision of the same
-	// reference (Store.AddParkedDecision): an older review reaching a parked tree late, or
-	// replayed. The newer decision stays kept as it stood, claim included, and nobody is told
-	// again, since the newer decision was relayed when it was kept.
+	// RelayReplaced is a person's review of a design document on an issue that keeps a newer
+	// decision of the same reference (Store.AddParkedDecision): an older review reaching a parked
+	// tree late, or replayed. The newer decision stays kept as it stood, claim included, and nobody
+	// is told again, since the newer decision was relayed when it was kept and the older review's
+	// word is superseded by it.
 	RelayReplaced
 )
 
@@ -88,9 +89,10 @@ func WaitsForSlot(ctx context.Context, tx pgx.Tx, store Store, root Issue) (bool
 //     moved back into the workflow is nobody's parked tree (RelayNotParked): either keeps nothing.
 //   - Only a person decides (PersonActor): a session's write, the daemon's own included, is no
 //     decision to relay (RelayNoPerson).
-//   - A decision older than the one issue keeps of its reference is neither kept nor told
-//     (RelayReplaced): the keep is newest per reference (Store.AddParkedDecision), and the newer
-//     decision was told when it was kept.
+//   - A person's review of a design document older than the decision issue keeps of its
+//     reference is neither kept nor told (RelayReplaced): the keep is newest per reference
+//     (Store.AddParkedDecision), and the newer decision was told when it was kept. A reply on an
+//     ask is the person's words whatever its place, so an older one is told though not kept.
 //   - What is kept is kept under issue, the issue it was decided on, never under a root: the tree
 //     that owes the person an answer is the tree that issue stands in whenever a start or a
 //     catch-up names it, so a child handed over into a tree of its own, a parked child a person
@@ -139,7 +141,7 @@ func RelayParkedDecision(ctx context.Context, tx pgx.Tx, store Store, issue stri
 	if err != nil {
 		return RelayNone, err
 	}
-	if !kept {
+	if !kept && designReview(decision.Decision) {
 		return RelayReplaced, nil
 	}
 	if waiting {

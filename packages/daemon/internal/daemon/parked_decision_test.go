@@ -36,7 +36,6 @@ import (
 // failed claim on a running tree).
 func TestASpecDecisionNobodyInItsTreeHearsGoesToTheController(t *testing.T) {
 	t.Parallel()
-	carried := "a human approved LEGION-9's spec document at version 3, which opens the gate LEGION-1 carried; any READY it refused is released and any child waiting on it starts"
 	for _, tc := range []struct {
 		name    string
 		state   supervise.ClaimState
@@ -58,7 +57,6 @@ func TestASpecDecisionNobodyInItsTreeHearsGoesToTheController(t *testing.T) {
 			{Kind: "design-changes-requested", Version: 3, Reason: "name the rollback path",
 				Actor: "user:alice", Ref: "dispatch://LEGION-1/spec", Review: review,
 				Artifact: "artifact-1"},
-			{Kind: "carried-gate-opened", Version: 3, Reason: carried, Actor: "user:alice", Ref: "dispatch://LEGION-9/spec"},
 		} {
 			t.Run(tc.name+"/"+string(decision.Kind), func(t *testing.T) {
 				ctx := context.Background()

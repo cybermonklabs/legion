@@ -1273,13 +1273,12 @@ type ParkedDecision struct {
 	Ref      string
 	Decision DecisionKind
 	Actor    string
-	// At and Seq place the decision: for a spec decision, where Dispatch recorded the person's
-	// review (the notice's Review: Dispatch's time of it and its event's sequence, Seq 0 when
-	// Dispatch gave none), so it is judged against the approval's mark by Dispatch's own order
-	// (workflow.SupersedingApproval); the daemon's clock at keep time only where the notice carried
-	// no time of the review. For an answer, resolution or reply on an ask, the daemon's clock at
-	// keep time and no sequence: those are never judged against an approval. At is also the row's
-	// identity with Ref (DecisionMark).
+	// At and Seq place the decision where Dispatch recorded it: Dispatch's time of the event and
+	// its sequence (Seq 0 when Dispatch gave none), the daemon's clock at keep time only where the
+	// event carried no time. They order the decisions of one ref (Store.AddParkedDecision), and a
+	// spec decision is judged against the approval's mark by Dispatch's own order
+	// (workflow.SupersedingApproval); an answer, resolution or reply on an ask is never judged
+	// against an approval. At is also the row's identity with Ref (DecisionMark).
 	At  time.Time
 	Seq int64
 	// Artifact is the Dispatch artifact id of the document a spec decision's review is of (the

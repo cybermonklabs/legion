@@ -264,7 +264,7 @@ func (e *Engine) dispatchAskClosed(ctx context.Context, tx pgx.Tx, fact intake.D
 		decision = record.DecisionAskAnswered
 	}
 	return intake.Result{}, e.relayParkedDecision(ctx, tx, fact.Key, fact.Ask, record.ParkedDecision{Ref: itemRef(fact.Key, "ask", fact.Ask),
-		Decision: decision, Actor: fact.Actor.Name(), At: e.decidedAt(fact.Mark)})
+		Decision: decision, Actor: fact.Actor.Name(), At: e.decidedAt(fact.Mark), Seq: fact.Mark.Seq})
 }
 
 // decidedAt is the time a person's decision at mark is kept at among the decisions of its ref
@@ -353,7 +353,7 @@ func (e *Engine) dispatchAskReply(ctx context.Context, tx pgx.Tx, fact intake.Di
 		ref = itemRef(fact.Key, "comment", fact.Comment)
 	}
 	return intake.Result{}, e.relayParkedDecision(ctx, tx, fact.Key, fact.Ask, record.ParkedDecision{Ref: ref, Decision: record.DecisionAskReply,
-		Actor: fact.Actor.Name(), At: e.decidedAt(fact.Mark)})
+		Actor: fact.Actor.Name(), At: e.decidedAt(fact.Mark), Seq: fact.Mark.Seq})
 }
 
 // replyToAsk applies a reply on an ask of the root, or Dispatch's hand-back of an approval
