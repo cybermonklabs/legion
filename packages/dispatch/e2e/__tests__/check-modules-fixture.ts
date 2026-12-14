@@ -110,6 +110,9 @@ export function fixtureRepository(scratch: (label: string) => string) {
       const config = JSON.parse(readFileSync(join(repoRoot, "biome.json"), "utf8"));
       config.vcs.enabled = false; // This fixture has no VCS ignore rules.
       write("biome.json", JSON.stringify(config));
+      // Biome refuses a configuration whose `extends` names a missing file.
+      const lengths = "packages/dispatch/biome-lengths.json";
+      write(lengths, readFileSync(join(repoRoot, lengths), "utf8"));
     },
     rules: () => readModuleRules(root),
     async capture(): Promise<CruiseResult> {
