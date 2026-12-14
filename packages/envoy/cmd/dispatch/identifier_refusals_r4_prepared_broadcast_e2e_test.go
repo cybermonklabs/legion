@@ -72,6 +72,22 @@ func r4PreparedJSON(t *testing.T, value any) string {
 	return string(body)
 }
 
+// r4PreparedAwaitBroadcastSettled waits until every message of broadcastID has an attempt that
+// settled with an envelope or an error, so a later read of its attempts reads them as they stay.
+func r4PreparedAwaitBroadcastSettled(t *testing.T, s *r4PreparedStack, what, broadcastID string) {
+	t.Helper()
+	r4PreparedPoll(t, what+" first sends settled", r4PreparedWait, func() (string, bool) {
+		var owed int
+		if err := s.Pool.QueryRow(context.Background(), `
+			select count(*) from messages m where m.broadcast_id = $1 and not exists (
+				select 1 from message_deliveries d
+				where d.message_id = m.id and (d.envelope_id is not null or d.error is not null))`, broadcastID).Scan(&owed); err != nil {
+			return err.Error(), false
+		}
+		return fmt.Sprintf("owed=%d", owed), owed == 0
+	})
+}
+
 func r4PreparedKeySnapshot(t *testing.T, s *r4PreparedStack, key string) string {
 	t.Helper()
 	var row string
@@ -396,18 +412,9 @@ func r4PreparedBroadcast(t *testing.T, h *identifierRefusalsHarness, version, na
 				}
 			case name == "new-recovery":
 				// The replay reads every recipient's attempt as it stands, so it waits until each
-				// copy the send owed has settled with an envelope or an error on this program.
+				// copy the send owed has settled on this program.
 				broadcastID, _ := r4PreparedDecodeMember(answer.body, "id").(string)
-				r4PreparedPoll(t, role.Name+" broadcast "+prefix+" first sends settled", r4PreparedWait, func() (string, bool) {
-					var owed int
-					if err := s.Pool.QueryRow(context.Background(), `
-						select count(*) from messages m where m.broadcast_id = $1 and not exists (
-							select 1 from message_deliveries d
-							where d.message_id = m.id and (d.envelope_id is not null or d.error is not null))`, broadcastID).Scan(&owed); err != nil {
-						return err.Error(), false
-					}
-					return fmt.Sprintf("owed=%d", owed), owed == 0
-				})
+				r4PreparedAwaitBroadcastSettled(t, s, role.Name+" broadcast "+prefix, broadcastID)
 				if _, err := s.Pool.Exec(context.Background(), `update request_keys set status=null,headers=null,response=null,leased_at=$2 where idempotency_key=$1`, key, r4PreparedClaimedAt); err != nil {
 					t.Fatal(err)
 				}

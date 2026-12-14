@@ -4,7 +4,6 @@ package main
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -39,6 +38,10 @@ func init() {
 			Run: func(t *testing.T, h *identifierRefusalsHarness) { r4PreparedHistorical(t, h, name) },
 		})
 	}
+	registerR4Case(r4Case{
+		Name: "historical/broadcast-id-slot", PRow: "P17", DRows: []string{"D37", "D38"},
+		Run: r4PreparedHistoricalBroadcastIDSlot,
+	})
 }
 
 // r4PreparedHistoryDocument is the historical issue's document; each historical comment quotes
@@ -355,9 +358,6 @@ type r4PreparedHistoryVariant struct {
 	resumeCommentID     string
 	storedResumeError   string
 	storedResumeReceipt []string
-	// slot, when set, is the lone-CR session id the stored diagnostics of an id-slot variant name
-	// in place of sessionID, the clean unregistered id B wrote them for.
-	slot string
 }
 
 type r4PreparedHistoryFixture struct {
@@ -420,25 +420,26 @@ func r4PreparedHistory(t *testing.T, h *identifierRefusalsHarness) *r4PreparedHi
 	}); edited.status != http.StatusOK {
 		t.Fatalf("B write the historical issue's document: status=%d code=%s", edited.status, edited.code())
 	}
-	// id-slot is an attempt to a session the listener holds no record of. B refuses a lone-CR id
-	// in the message route (400 MESSAGE_INPUT, an existing check) and quotes one in a mention's
-	// route error, so no B write stores a raw lone CR in a diagnostic's identifier slot: B writes
-	// for the clean id, and its stored diagnostics are then given the lone-CR id, as bytes an
-	// older writer left.
-	for _, v := range []struct{ name, title, slot string }{
-		{"lone-cr", "R4P17HISTA\rR4P17HISTB", ""},
-		{"crlf", "R4P17HCRLF\r\nX", ""},
-		{"lf", "R4P17HLF\nX", ""},
-		{"literal", `R4P17HLIT\rX`, ""},
-		{"id-slot", "", "r4p17-hist-id\rslot"},
+	// These variants put the lone CR in a title. A delivery diagnostic's session-id slot has no
+	// producer: every message and mention target is read by model.ParseRoute, whose session pattern
+	// is ^session:([A-Za-z0-9_-]+)$ at the pre-stage build 02efb736 (model.go:4839), at W 6cece6d2
+	// (model.go:4846) and at B 9e78cb99 (model.go:4903). The message route refuses any other target
+	// 400 MESSAGE_INPUT (validateMessageDelivery, messages.go:834, 825 and 828), a comment refuses it
+	// 400 MENTION_INPUT (checkMentionRoute, comment_create.go:138), and a mention's own resolve error
+	// is ParseRoute's "invalid route %q", which writes the CR escaped (model.go:4850, 4857, 4914). So
+	// historical/broadcast-id-slot covers the identifier slot through broadcast exclusions, which W
+	// and B do store.
+	for _, v := range []struct{ name, title string }{
+		{"lone-cr", "R4P17HISTA\rR4P17HISTB"},
+		{"crlf", "R4P17HCRLF\r\nX"},
+		{"lf", "R4P17HLF\nX"},
+		{"literal", `R4P17HLIT\rX`},
 	} {
 		variant := &r4PreparedHistoryVariant{
-			name: v.name, title: v.title, sessionID: "r4p17-hist-" + v.name, idemKey: "r4p17-msg-" + v.name, slot: v.slot,
+			name: v.name, title: v.title, sessionID: "r4p17-hist-" + v.name, idemKey: "r4p17-msg-" + v.name,
 			storedEvents: map[int64]string{}, storedCommentEvents: map[int64]string{},
 		}
-		if v.title != "" {
-			r4PreparedRegister(t, base, variant.sessionID, map[string]any{"title": v.title, "capabilities": []string{"aside"}})
-		}
+		r4PreparedRegister(t, base, variant.sessionID, map[string]any{"title": v.title, "capabilities": []string{"aside"}})
 		sent := base.call(t, credPersonalPerson, http.MethodPost, "/api/v1/agents/"+url.PathEscape(variant.sessionID)+"/messages",
 			r4PreparedJSON(t, map[string]any{"body": "R4 historical message " + v.name, "delivery": "steer"}),
 			http.Header{"Idempotency-Key": {variant.idemKey}})
@@ -494,23 +495,9 @@ func r4PreparedHistory(t *testing.T, h *identifierRefusalsHarness) *r4PreparedHi
 			variant.storedMessageError, variant.storedCommentError, variant.storedResumeError = *messageError, *commentError, *resumeError
 			return "", true
 		})
-		if variant.slot != "" {
-			r4PreparedSeedIDSlot(t, base, variant)
-			if err := base.Pool.QueryRow(ctx, `select error from message_deliveries where message_id = $1 and attempt = 1`, variant.messageID).Scan(&variant.storedMessageError); err != nil {
-				t.Fatal(err)
-			}
-			if err := base.Pool.QueryRow(ctx, `select coalesce(resolve_error, error) from comment_deliveries where comment_id = $1 and attempt = 1`, variant.commentID).Scan(&variant.storedCommentError); err != nil {
-				t.Fatal(err)
-			}
-		}
-		carried := cmp.Or(variant.title, variant.slot)
-		stored := []string{variant.storedMessageError, variant.storedCommentError, variant.storedResumeError}
-		if variant.slot != "" {
-			stored = stored[:2]
-		}
-		for _, value := range stored {
-			if !strings.Contains(value, carried) {
-				t.Fatalf("B's historical %s attempts do not carry the raw value (%s)", variant.name, r4PreparedShape(value))
+		for _, stored := range []string{variant.storedMessageError, variant.storedCommentError, variant.storedResumeError} {
+			if !strings.Contains(stored, variant.title) {
+				t.Fatalf("B's historical %s attempts do not carry the raw listener title (%s)", variant.name, r4PreparedShape(stored))
 			}
 		}
 		variant.storedEvents = storedEventsOf("message.delivery", variant.messageID)
@@ -557,33 +544,146 @@ func r4PreparedHistory(t *testing.T, h *identifierRefusalsHarness) *r4PreparedHi
 	return fixture
 }
 
-// r4PreparedSeedIDSlot gives variant's stored diagnostics its lone-CR id in place of the clean id
-// B wrote them for: the message attempt's error, the comment attempt's diagnostics, their
-// delivery events and the kept answer. The resumed comment keeps B's clean diagnostic, since H
-// resolves that owed attempt again for the clean target.
-func r4PreparedSeedIDSlot(t *testing.T, s *r4PreparedStack, variant *r4PreparedHistoryVariant) {
+// r4PreparedHistoryIDForms are broadcast session ids no listener holds a session for: the lone CR
+// and its controls. A send leaves each out and its keyed answer names it by its raw id.
+var r4PreparedHistoryIDForms = []struct{ name, id string }{
+	{"lone-cr", "r4p17-hbc-id\rlone"},
+	{"lf", "r4p17-hbc-id\nlf"},
+	{"crlf", "r4p17-hbc-id\r\ncrlf"},
+	{"literal", `r4p17-hbc-id\rliteral`},
+}
+
+// r4PreparedHistoricalBroadcastIDSlot has W and then B store, through their own broadcast
+// producer, keyed broadcasts whose session_ids name each id form: one beside a live session (201,
+// the id in excluded[].session_id) and one alone (400 BROADCAST_EMPTY, the id in its sentence).
+// Each key is stored twice. A B process replays one copy and H, on the same database, the other,
+// under both Prefer settings; H must answer B's bytes exactly, with the stored rows unchanged.
+func r4PreparedHistoricalBroadcastIDSlot(t *testing.T, h *identifierRefusalsHarness) {
+	roles := r4PreparedRolesOf(h)
+	if roles.Base == nil || roles.Warning == nil {
+		t.Fatal("historical broadcast identifier slots need W and B producers (complete mode)")
+	}
+	for _, producer := range []r4PreparedRole{*roles.Warning, *roles.Base} {
+		t.Run(producer.Name, func(t *testing.T) {
+			bObs, hObs := r4PreparedNewObservation(roles.Base.Name), r4PreparedNewObservation(roles.Head.Name)
+			stack := r4PreparedStart(t, h, producer, r4PreparedStackOptions{Listener: true, Label: "history-bc-" + producer.Name})
+			const live = "r4p17-hbc-live"
+			r4PreparedRegister(t, stack, live, nil)
+			type stored struct {
+				prefix, body string
+				keys         map[*r4Observation]string
+				broadcasts   map[*r4Observation]string
+			}
+			var all []stored
+			for _, form := range r4PreparedHistoryIDForms {
+				for _, shape := range []string{"mixed", "empty"} {
+					ids := []string{form.id}
+					if shape == "mixed" {
+						ids = []string{live, form.id}
+					}
+					entry := stored{
+						prefix:     form.name + "|" + shape + "|",
+						body:       r4PreparedJSON(t, map[string]any{"body": "R4 historical broadcast " + form.name, "delivery": "aside", "session_ids": ids}),
+						keys:       map[*r4Observation]string{},
+						broadcasts: map[*r4Observation]string{},
+					}
+					for obs, side := range map[*r4Observation]string{bObs: "b", hObs: "h"} {
+						key := fmt.Sprintf("r4p17-hbc-%s-%s-%s-%s", producer.Name, form.name, shape, side)
+						entry.keys[obs] = key
+						first := stack.call(t, credPersonalPerson, http.MethodPost, "/api/v2/broadcasts", entry.body, http.Header{"Idempotency-Key": {key}})
+						r4PreparedRequireStoredIDSlot(t, stack, producer.Name, entry.prefix, form.name, form.id, shape, key, first)
+						if id, _ := r4PreparedDecodeMember(first.body, "id").(string); id != "" {
+							entry.broadcasts[obs] = id
+							r4PreparedAwaitBroadcastSettled(t, stack, producer.Name+" "+entry.prefix+side, id)
+						}
+					}
+					all = append(all, entry)
+				}
+			}
+			replay := func(obs *r4Observation, s *r4PreparedStack) {
+				for _, entry := range all {
+					key := entry.keys[obs]
+					before := r4PreparedKeySnapshot(t, s, key)
+					for _, prefer := range []string{"", "return=representation"} {
+						r4PreparedSendBroadcast(t, obs, entry.prefix+"replay|prefer="+prefer, s, "v2", entry.body, key, prefer)
+					}
+					s.quiesce(t, s.Role+" after historical broadcast replays "+entry.prefix)
+					r4PreparedObserveRequestKey(t, obs, entry.prefix+"request_keys", "historical", s, key)
+					if r4PreparedKeySnapshot(t, s, key) != before {
+						t.Errorf("%s historical/broadcast-id-slot %s: the stored request-key row changed during replay", s.Role, entry.prefix)
+					}
+				}
+			}
+			stack.Process.Terminate(t)
+			stack.Process.WaitExit(t, "stop producer "+producer.Name)
+			reader := r4PreparedStart(t, h, *roles.Base, r4PreparedStackOptions{Peer: stack, Label: "history-bc-b-on-" + producer.Name})
+			replay(bObs, reader)
+			reader.Process.Terminate(t)
+			reader.Process.WaitExit(t, "stop the B reader on "+producer.Name+"'s keys")
+			head := r4PreparedStart(t, h, roles.Head, r4PreparedStackOptions{Peer: stack, Label: "history-bc-h-on-" + producer.Name})
+			replay(hObs, head)
+
+			bToH := r4ComparisonConfig{IDBinder: newIdentifierIDBinder()}
+			facts := map[*r4Observation]map[string]r4PreparedBroadcastFacts{bObs: {}, hObs: {}}
+			for _, entry := range all {
+				if err := bToH.IDBinder.BindPair(entry.keys[bObs], entry.keys[hObs], "idempotency key"); err != nil {
+					t.Fatal(err)
+				}
+				for obs, id := range entry.broadcasts {
+					facts[obs][entry.prefix] = r4PreparedReadBroadcastFacts(t, head, id)
+				}
+			}
+			factsOf := func(obs *r4Observation) func(string) (r4PreparedBroadcastFacts, bool) {
+				return func(name string) (r4PreparedBroadcastFacts, bool) {
+					parts := strings.SplitN(name, "|", 3)
+					if len(parts) < 3 {
+						return r4PreparedBroadcastFacts{}, false
+					}
+					got, ok := facts[obs][parts[0]+"|"+parts[1]+"|"]
+					return got, ok
+				}
+			}
+			if err := r4PreparedDeclareBroadcastFacts(&bToH, bObs, hObs, factsOf(bObs), factsOf(hObs)); err != nil {
+				t.Errorf("historical/broadcast-id-slot/%s: stored facts: %v", producer.Name, err)
+			}
+			r4PreparedCompare(t, "historical/broadcast-id-slot/"+producer.Name, nil, nil, bObs, hObs, r4ComparisonConfig{}, bToH)
+		})
+	}
+}
+
+// r4PreparedRequireStoredIDSlot checks one producer's first send and stored answer: the id is left
+// out by its raw bytes, in excluded[].session_id beside a live session and in the BROADCAST_EMPTY
+// sentence alone. A lone-CR id that is not stored so is no writer evidence and stops the case.
+func r4PreparedRequireStoredIDSlot(t *testing.T, s *r4PreparedStack, producer, prefix, form, id, shape, key string, first httpAnswer) {
 	t.Helper()
-	ctx := context.Background()
-	encoded, err := json.Marshal(variant.slot)
-	if err != nil {
-		t.Fatal(err)
+	wantStatus, wantCode := http.StatusCreated, ""
+	if shape == "empty" {
+		wantStatus, wantCode = http.StatusBadRequest, "BROADCAST_EMPTY"
 	}
-	slotJSON := strings.Trim(string(encoded), `"`)
-	for _, statement := range []struct {
-		sql  string
-		args []any
-	}{
-		{`update message_deliveries set error = replace(error, $1, $2) where message_id = $3`, []any{variant.sessionID, variant.slot, variant.messageID}},
-		{`update comment_deliveries set resolve_error = replace(resolve_error, $1, $2), error = replace(error, $1, $2) where comment_id = $3`, []any{variant.sessionID, variant.slot, variant.commentID}},
-		{`update events set payload = replace(payload::text, $1, $2)::jsonb
-			where type in ('message.delivery', 'comment.delivery') and (payload::text like '%' || $3 || '%' or payload::text like '%' || $4 || '%')`,
-			[]any{variant.sessionID, slotJSON, variant.messageID, variant.commentID}},
-		{`update request_keys set response = convert_to(replace(convert_from(response, 'UTF8'), $1, $2), 'UTF8') where idempotency_key = $3`, []any{variant.sessionID, slotJSON, variant.idemKey}},
-	} {
-		if _, err := s.Pool.Exec(ctx, statement.sql, statement.args...); err != nil {
-			t.Fatalf("seed the %s identifier-slot diagnostic: %v", variant.name, err)
+	var response []byte
+	err := s.Pool.QueryRow(context.Background(), `select response from request_keys where idempotency_key = $1`, key).Scan(&response)
+	var named bool
+	if shape == "mixed" {
+		var stored struct {
+			Excluded []struct {
+				SessionID string `json:"session_id"`
+			} `json:"excluded"`
 		}
+		named = err == nil && json.Unmarshal(response, &stored) == nil && len(stored.Excluded) == 1 && stored.Excluded[0].SessionID == id
+	} else {
+		errorText, _ := r4PreparedDecodeMember(response, "error").(string)
+		named = err == nil && strings.Contains(errorText, id)
 	}
+	r4PreparedEvidence(t, []string{"D37"}, fmt.Sprintf("producer=%s %s status=%d code=%s stored answer names the raw id=%t", producer, prefix, first.status, first.code(), named))
+	if first.status == wantStatus && first.code() == wantCode && named {
+		return
+	}
+	report := t.Errorf
+	if form == "lone-cr" {
+		report = t.Fatalf
+	}
+	report("%s historical/broadcast-id-slot %s: status=%d code=%s stored_names_raw_id=%t, want %d %s and the raw id stored (%s)",
+		producer, prefix, first.status, first.code(), named, wantStatus, wantCode, r4PreparedShape(id))
 }
 
 // r4PreparedHistoryReadCases are the historical cases whose reads B can make on the same

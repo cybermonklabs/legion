@@ -5,6 +5,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -410,6 +412,9 @@ func r4PreparedRoster(t *testing.T, h *identifierRefusalsHarness, name string) {
 	hObs := r4PreparedRosterObserve(t, h, roles.Head, writer, name, sessions)
 
 	r4PreparedRosterCheckModels(t, name, wObs, bObs, hObs)
+	for _, obs := range []*r4Observation{bObs, hObs} {
+		r4PreparedRosterCheckETags(t, name, obs)
+	}
 
 	var permitted []r4PermittedTransform
 	if bObs != nil {
@@ -459,6 +464,28 @@ func r4PreparedRoster(t *testing.T, h *identifierRefusalsHarness, name string) {
 		wObs, wBase = r4PreparedRosterWithout(wObs, "|states"), r4PreparedRosterWithout(bObs, "|states")
 	}
 	r4PreparedCompare(t, "roster/"+name, wObs, wBase, bObs, hObs, wToB, bToH)
+}
+
+// r4PreparedRosterCheckETags holds every tagged agents answer of obs to the tag Dispatch's
+// conditional-read layer derives: the quoted hex SHA-256 of the bytes the answer sends
+// (api/conditional_reads.go, taggingWriter.finish and quotedTag). The client asks for no content
+// coding, so the observed body is those bytes; a body a preparation changed must carry its own
+// body's tag.
+func r4PreparedRosterCheckETags(t *testing.T, name string, obs *r4Observation) {
+	t.Helper()
+	if obs == nil {
+		return
+	}
+	for answerName, answer := range obs.Answers {
+		tag := answer.Header.Get("ETag")
+		if tag == "" || !(strings.HasSuffix(answerName, "|v1") || strings.HasSuffix(answerName, "|v2") || strings.HasSuffix(answerName, "|states")) {
+			continue
+		}
+		sum := sha256.Sum256(answer.Body)
+		if want := `"` + hex.EncodeToString(sum[:]) + `"`; tag != want {
+			t.Errorf("roster/%s %s on %s: ETag %s is not the SHA-256 of the answer's own body (%s)", name, answerName, obs.Role, tag, want)
+		}
+	}
 }
 
 // r4PreparedRosterWithout is obs without the answers and probes whose names hold suffix.
