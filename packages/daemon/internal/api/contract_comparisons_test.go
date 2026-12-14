@@ -199,6 +199,9 @@ var contractComparisonRows = []contractComparisonRow{
 		// serves, which no relaunch replaces for its contract; and for the fresh agent that
 		// replaces a resume the runtime refused for an unknown --resume-in-cwd.
 		comparedIn("internal/daemon/specs.go", "specs.stalePluginInstall", "c.PluginContract == s.plugins.Contract"),
+		// A floor above the daemon's own contract serves no plugin, so a machine refuses to build
+		// over it.
+		comparedIn("internal/supervise/machine.go", "Deps.check", "d.PluginFloor > d.PluginContract"),
 	}, declares: []declarationSite{
 		{"internal/api/version.go", "PluginFloor"},
 		{"internal/supervise/plugin.go", "Machine.servesPlugin"},
