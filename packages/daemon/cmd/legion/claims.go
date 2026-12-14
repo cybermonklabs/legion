@@ -339,9 +339,6 @@ func issuesOrNone(name string, issues []string) string {
 // refused with because the shared public leak check could not be installed in its pod, quoted so
 // the line stays one line per claim (`-` for a claim no leak check refused). This listing is
 // where the controller's cause is read, since its claim is on no claim view of the state. A
-// claim whose idle pod the daemon released prints `suspended:released` for its state
-// (claimStateWord): it is not a suspension anyone is waiting to lift — its next delivery resumes
-// its agent in a pod of its own — so an operator reading the list must not read it as one. A
 // claim whose agent the project's controller suspended prints `suspended:controller`, so the
 // operator tells it from a suspension of its own.
 func writeClaimLine(w io.Writer, c api.OperatorClaim) {

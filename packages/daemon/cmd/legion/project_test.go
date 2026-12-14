@@ -17,7 +17,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	legionclaim "github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/pause"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -102,11 +101,7 @@ func newPauseCommandDaemon(t *testing.T) *pauseCommandDaemon {
 	st := testpg.CloneStore(t, "legion_cmd_pause")
 	clock := &pauseCommandClock{at: time.Date(2026, 11, 16, 9, 0, 0, 0, time.UTC)}
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
-	// A configuration that can hold a pause: runtime: kubernetes with the idle release on
-	// (pause.Unavailable), with a wake pacing of 8 a minute that this test chose.
-	capable := config.Config{Runtime: config.Runtime{Name: "kubernetes", Kubernetes: &config.Kubernetes{IdleRelease: config.DefaultIdleRelease()}},
-		WorkerWakesPerMinute: 8}
-	svc, err := pause.New(pause.Options{Store: st, Records: record.NewStore(), Project: "LEGION", Config: capable, Log: quiet, Now: clock.now})
+	svc, err := pause.New(pause.Options{Store: st, Records: record.NewStore(), Project: "LEGION", Log: quiet, Now: clock.now})
 	if err != nil {
 		t.Fatalf("build the pause service: %v", err)
 	}
@@ -264,20 +259,17 @@ func TestPauseCommands(t *testing.T) {
 		}
 	})
 
-	// `legion config check` names the gap under each setting that turns the pause off, and says
-	// nothing of the pause for a file that can hold one, a file with no wake pacing among them; the
-	// exit stays 0 either way.
-	t.Run("config check names the setting that turns the pause off", func(t *testing.T) {
+	// `legion config check` names no pause gap for any file, tmux's among them: a pause holds on
+	// every runtime. The exit stays 0.
+	t.Run("config check names no pause gap", func(t *testing.T) {
 		legionState(t)
 		tmux, _ := workflowConfig(t, 13370, "")
 		for _, tc := range []struct {
-			name, config, want string
+			name, config string
 		}{
-			{"runtime: tmux", tmux, tmuxPauseUnavailable},
-			{"idle_minutes: 0", kubernetesCheckConfig(t, "    idle_release: {idle_minutes: 0}\n"),
-				"pause unavailable: runtime.kubernetes.idle_release.idle_minutes: 0\n"},
-			{"worker_wakes_per_minute: 0", kubernetesCheckConfig(t, "worker_wakes_per_minute: 0\n"), ""},
-			{"a file that can hold a pause", kubernetesCheckConfig(t, ""), ""},
+			{"runtime: tmux", tmux},
+			{"worker_wakes_per_minute: 0", kubernetesCheckConfig(t, "worker_wakes_per_minute: 0\n")},
+			{"a kubernetes file", kubernetesCheckConfig(t, "")},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				var out, errb bytes.Buffer
@@ -285,10 +277,8 @@ func TestPauseCommands(t *testing.T) {
 				if code != 0 || errb.Len() != 0 {
 					t.Fatalf("legion config check = %d, stderr %q; want 0", code, errb.String())
 				}
-				if named := strings.Count(out.String(), "pause unavailable: "); tc.want == "" && named != 0 {
-					t.Fatalf("stdout %q names a pause gap for a file that can hold a pause", out.String())
-				} else if tc.want != "" && (named != 1 || !strings.Contains(out.String(), tc.want)) {
-					t.Fatalf("stdout %q names the pause gap %d times, want the one line %q", out.String(), named, tc.want)
+				if strings.Contains(out.String(), "pause unavailable") {
+					t.Fatalf("stdout %q names a pause gap, want none", out.String())
 				}
 			})
 		}

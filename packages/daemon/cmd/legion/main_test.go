@@ -1099,11 +1099,6 @@ github_apps:
 const tmuxCapabilityGaps = "capability secrets is open: the tmux runtime enrolls no process with the secrets broker; to record a decision, add to legion.yaml: capabilities.decided.secrets: \"<reason>\"\n" +
 	"capability resource-limits is open: the tmux runtime sets no requests or limits on a pane; to record a decision, add to legion.yaml: capabilities.decided.resource-limits: \"<reason>\"\n"
 
-// tmuxPauseUnavailable is the line `legion config check` prints after the capability gaps for
-// every tmux configuration: a pause stops and wakes roles through the idle release, which runs
-// only under kubernetes (pause.Unavailable, TestPauseCommands).
-const tmuxPauseUnavailable = "pause unavailable: runtime: tmux\n"
-
 // productionCheckTesterLine is the production-check line `legion config check` prints
 // for a project that names no `production_check` and so gets the tester, defaultStepsTodayLine
 // the default-steps line it prints for a project that names no `default_steps` and so runs
@@ -1234,7 +1229,7 @@ func TestConfigCheckWarnsForEveryProjectThatStillSetsDeploys(t *testing.T) {
 	code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
 	want := "Config OK: project=DEMO design-gate-steps=spec\n" + deploysIgnoredLine("DEMO") + deploysIgnoredLine("OTHER") +
-		demoProjectLines + projectLines("OTHER") + modelsNoneLine + tmuxCapabilityGaps + tmuxPauseUnavailable
+		demoProjectLines + projectLines("OTHER") + modelsNoneLine + tmuxCapabilityGaps
 	if code != 0 || out.String() != want || errb.Len() != 0 {
 		t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
 	}
@@ -1356,7 +1351,7 @@ func TestConfigCheckPrintsEachProjectsProductionCheck(t *testing.T) {
 
 	want := "Config OK: project=DEMO design-gate-steps=spec\n" + demoProjectLines +
 		"projects.OTHER.production_check: off — a merge that closes one of its issues opens no production check\n" + defaultStepsTodayLine("OTHER") +
-		modelsNoneLine + tmuxCapabilityGaps + tmuxPauseUnavailable
+		modelsNoneLine + tmuxCapabilityGaps
 	if code != 0 || out.String() != want || errb.Len() != 0 {
 		t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
 	}
@@ -1377,7 +1372,7 @@ func TestConfigCheckPrintsEachProjectsDefaultSteps(t *testing.T) {
 	want := "Config OK: project=DEMO design-gate-steps=spec\n" +
 		productionCheckTesterLine("DEMO") + "projects.DEMO.default_steps: [planner, implementer, tester, reviewer, acceptance:owner]" + runs +
 		productionCheckTesterLine("OTHER") + "projects.OTHER.default_steps: [implementer, reviewer]" + runs +
-		modelsNoneLine + tmuxCapabilityGaps + tmuxPauseUnavailable
+		modelsNoneLine + tmuxCapabilityGaps
 	if code != 0 || out.String() != want || errb.Len() != 0 {
 		t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
 	}
@@ -1398,7 +1393,7 @@ func TestConfigCheckPrintsEachProjectsWatchedWorkflows(t *testing.T) {
 
 	head := "Config OK: project=DEMO design-gate-steps=spec\n" + demoProjectLines
 	entries := `projects.DEMO.watched_workflows: ["acme/widgets/x.yaml@schedule,push", "acme/widgets/y.yml@schedule"] — `
-	tail := projectLines("OTHER") + modelsNoneLine + tmuxCapabilityGaps + tmuxPauseUnavailable
+	tail := projectLines("OTHER") + modelsNoneLine + tmuxCapabilityGaps
 	got := out.String()
 	line, rest, cut := strings.Cut(strings.TrimPrefix(got, head), "\n")
 	if code != 0 || errb.Len() != 0 || !strings.HasPrefix(got, head) || !cut || !strings.HasPrefix(line, entries) || rest != tail {
@@ -1424,7 +1419,7 @@ func TestConfigCheckPrintsThePlanGuidance(t *testing.T) {
 
 		want := demoCheckConfigOK +
 			"plan_guidance: " + guidance + " — each owner's system prompt carries this guidance after its addressing; Legion requires none of it\n" +
-			tmuxCapabilityGaps + tmuxPauseUnavailable
+			tmuxCapabilityGaps
 		if code != 0 || out.String() != want || errb.Len() != 0 {
 			t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
 		}
@@ -1477,7 +1472,7 @@ func TestConfigCheckValidatesAndStartsNothing(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("legion config check = %d, stderr %q", code, errb.String())
 	}
-	if want := demoCheckConfigOK + tmuxCapabilityGaps + tmuxPauseUnavailable; out.String() != want {
+	if want := demoCheckConfigOK + tmuxCapabilityGaps; out.String() != want {
 		t.Fatalf("stdout = %q, want %q", out.String(), want)
 	}
 	if _, err := os.Stat(marker); !os.IsNotExist(err) {
@@ -1605,7 +1600,7 @@ func TestConfigCheckWarnsOnAnAcceptedKeyAndExitsZero(t *testing.T) {
 	var out, errb bytes.Buffer
 	code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
-	head, tail := "Config OK: project=DEMO design-gate-steps=spec\n", demoProjectLines+modelsNoneLine+tmuxCapabilityGaps+tmuxPauseUnavailable
+	head, tail := "Config OK: project=DEMO design-gate-steps=spec\n", demoProjectLines+modelsNoneLine+tmuxCapabilityGaps
 	warning, opens := strings.CutPrefix(out.String(), head)
 	warning, closes := strings.CutSuffix(warning, tail)
 	if code != 0 || !opens || !closes || strings.Count(warning, "\n") != 1 || !strings.HasSuffix(warning, "\n") ||
@@ -1807,7 +1802,7 @@ func TestConfigCheckReadsTheLaunchSecretsAsBootDoes(t *testing.T) {
 			if tc.key == seedKey {
 				want = "Config OK: project=DEMO design-gate-steps=spec nats-nkey-user=" + public + "\n" + demoProjectLines + modelsNoneLine
 			}
-			want += tmuxCapabilityGaps + tmuxPauseUnavailable
+			want += tmuxCapabilityGaps
 			if tc.refusal == nil {
 				if code != 0 || out.String() != want || errb.Len() != 0 {
 					t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
@@ -1867,7 +1862,7 @@ func TestConfigCheckReadsTheDaemonNATSSeedAsBootDoes(t *testing.T) {
 				t.Fatalf("the check printed a seed: stdout %q stderr %q", out.String(), errb.String())
 			}
 			if tc.refusal == nil {
-				if want := "Config OK: project=DEMO design-gate-steps=spec nats-nkey-user=" + paneUser + " nats-daemon-nkey-user=" + daemonUser + "\n" + demoProjectLines + modelsNoneLine + tmuxCapabilityGaps + tmuxPauseUnavailable; code != 0 || out.String() != want || errb.Len() != 0 {
+				if want := "Config OK: project=DEMO design-gate-steps=spec nats-nkey-user=" + paneUser + " nats-daemon-nkey-user=" + daemonUser + "\n" + demoProjectLines + modelsNoneLine + tmuxCapabilityGaps; code != 0 || out.String() != want || errb.Len() != 0 {
 					t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
 				}
 			} else if want := "legion config check: " + tc.refusal(path); code != 1 || out.Len() != 0 || !strings.HasPrefix(errb.String(), want) {
@@ -1937,7 +1932,7 @@ func TestConfigCheckNamesTheAccountOfTheDaemonsServiceToken(t *testing.T) {
 				}
 			}
 			if tc.refusal == "" {
-				if want := "Config OK: project=DEMO design-gate-steps=spec nats-nkey-user=" + paneUser + " nats-daemon-service-account=" + account + "\n" + demoProjectLines + modelsNoneLine + tmuxCapabilityGaps + tmuxPauseUnavailable; code != 0 || out.String() != want || errb.Len() != 0 {
+				if want := "Config OK: project=DEMO design-gate-steps=spec nats-nkey-user=" + paneUser + " nats-daemon-service-account=" + account + "\n" + demoProjectLines + modelsNoneLine + tmuxCapabilityGaps; code != 0 || out.String() != want || errb.Len() != 0 {
 					t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
 				}
 			} else if want := "legion config check: " + tc.refusal; code != 1 || out.Len() != 0 || !strings.HasPrefix(errb.String(), want) {
@@ -2319,7 +2314,7 @@ func TestConfigCheckNamesTheDerivedProbeBudget(t *testing.T) {
 		config, _ := workflowConfig(t, 13370, "")
 		var out, errb bytes.Buffer
 		code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
-		if want := demoCheckConfigOK + tmuxCapabilityGaps + tmuxPauseUnavailable; code != 0 || out.String() != want || errb.Len() != 0 {
+		if want := demoCheckConfigOK + tmuxCapabilityGaps; code != 0 || out.String() != want || errb.Len() != 0 {
 			t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
 		}
 	})
@@ -3638,7 +3633,7 @@ func TestPlainStateCountsTheMemoryLineFromTheMemoryFieldsOfADaemonThatServesNoAs
 // contract, and one whose answer side predates INFRA-1048 refuses a key it does not know — so the
 // command reads that from the operator claim list, with the bearer
 // --operator-token-file names (strandedSuspenders). Read without that flag, as a pane reads,
-// there is no bearer and a released claim reads as the suspended worker it is.
+// there is no bearer, and every suspended worker reads as one.
 //
 // Each case serves the record its stranded claims stand in: the daemon names a stranded claim
 // only on an issue it records, and every claim of an issue is on that issue's view (projection's
@@ -3679,8 +3674,7 @@ func TestPlainStateNamesTheClaimsNothingWillWake(t *testing.T) {
 		return `{` + strings.Join(records, ",") + `}`
 	}
 	// listOf is the operator claim list over the same claims, the one surface that names a
-	// suspender. A claim released and then retired keeps `suspendedBy: released`
-	// (api.StrandedClaim.Move).
+	// suspender. A claim suspended and then retired keeps the source of its suspension.
 	listOf := func(claims []recorded) string {
 		entries := make([]string, len(claims))
 		for i, c := range claims {
@@ -3694,17 +3688,17 @@ func TestPlainStateNamesTheClaimsNothingWillWake(t *testing.T) {
 		return `{"claims":[` + strings.Join(entries, ",") + `]}`
 	}
 	// The record two cases read, one with the bearer and one without: LEGION-208's implementer
-	// is one whose idle pod the daemon released, LEGION-209's tester one an operator suspended,
-	// and LEGION-210's reviewer failed.
-	releasedClaims := []recorded{
+	// is one the daemon suspended, LEGION-209's tester one an operator suspended, and LEGION-210's
+	// reviewer failed.
+	suspendedClaims := []recorded{
 		{"LEGION-208", "implementing", "architect", "ready", ""},
-		{"LEGION-208", "implementing", "implementer", "suspended", "released"},
+		{"LEGION-208", "implementing", "implementer", "suspended", "daemon"},
 		{"LEGION-209", "testing", "architect", "ready", ""},
 		{"LEGION-209", "testing", "tester", "suspended", "operator"},
 		{"LEGION-210", "reviewing", "architect", "ready", ""},
 		{"LEGION-210", "reviewing", "reviewer", "failed", ""},
 	}
-	released := `[{"issue":"LEGION-208","role":"implementer","state":"suspended"},` +
+	suspended := `[{"issue":"LEGION-208","role":"implementer","state":"suspended"},` +
 		`{"issue":"LEGION-209","role":"tester","state":"suspended"},` +
 		`{"issue":"LEGION-210","role":"reviewer","state":"failed"}]`
 	// The phrase `legion state` puts before the claims a workflow start brings back
@@ -3743,28 +3737,24 @@ func TestPlainStateNamesTheClaimsNothingWillWake(t *testing.T) {
 			stranded: `[{"issue":"LEGION-210","role":"reviewer","state":"failed"}]`,
 			want:     "claims nothing will wake: 1 — " + workflowStart + " LEGION-210 reviewer\n",
 		},
-		// INFRA-945 R6: a claim whose idle pod the daemon released and whose wake never brought
-		// the pod back reads as that, under a move of its own, never as a suspension to resume or
-		// a failure to retry.
 		{
-			name: "a released claim apart from a suspended and a failed one", bearer: true,
-			claims: releasedClaims, stranded: released,
-			want: "claims nothing will wake: 3 — suspended workers, each brought back as its suspendedBy calls for (legion claims list --json) LEGION-209 tester; " +
-				"released, woken over ten minutes ago and the pod never came back LEGION-208 implementer; " + workflowStart + " LEGION-210 reviewer\n",
-		},
-		{
-			name: "no bearer to read the suspensions with", claims: releasedClaims, stranded: released,
+			name: "a daemon's suspension beside an operator's and a failed claim", bearer: true,
+			claims: suspendedClaims, stranded: suspended,
 			want: "claims nothing will wake: 3 — suspended workers, each brought back as its suspendedBy calls for (legion claims list --json) LEGION-208 implementer, LEGION-209 tester; " +
 				workflowStart + " LEGION-210 reviewer\n",
 		},
-		// INFRA-1480: a retired claim needs the same workflow start a failed worker does, and the
-		// operator claim list still names the one a release suspended before its close retired it
-		// as released: the line names it under the workflow start, never as a pod coming back.
+		{
+			name: "no bearer to read the suspensions with", claims: suspendedClaims, stranded: suspended,
+			want: "claims nothing will wake: 3 — suspended workers, each brought back as its suspendedBy calls for (legion claims list --json) LEGION-208 implementer, LEGION-209 tester; " +
+				workflowStart + " LEGION-210 reviewer\n",
+		},
+		// A retired claim needs the same workflow start a failed worker does, whatever suspended
+		// it before its close retired it.
 		{
 			name: "a retired claim beside a failed one", bearer: true,
 			claims: []recorded{
 				{"LEGION-208", "implementing", "architect", "ready", ""},
-				{"LEGION-208", "implementing", "implementer", "retired", "released"},
+				{"LEGION-208", "implementing", "implementer", "retired", "daemon"},
 				{"LEGION-210", "reviewing", "architect", "ready", ""},
 				{"LEGION-210", "reviewing", "reviewer", "failed", ""},
 			},

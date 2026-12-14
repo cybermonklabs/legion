@@ -39,7 +39,7 @@ func putIdleClaim(t *testing.T, st *Store, state supervise.ClaimState) {
 
 // releaseRows is a release of the root's implementer, as the idle rule writes it.
 func releaseRows(view pods.IdleView) IdleReleaseMark {
-	return IdleReleaseMark{Generation: view.Generation, Role: claim.RoleImplementer, Rows: []IdleReleaseRow{
+	return IdleReleaseMark{Generation: view.Generation, Rows: []IdleReleaseRow{
 		{Kind: "issue_bundle", Payload: []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1,"role":"implementer"}`)},
 		{Kind: "supervise", Payload: []byte(`{"op":"release","tree":"LEGION-208","role":"implementer","generation":1}`), Boundary: true},
 		{Kind: "issue_release", Payload: []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1}`)},
