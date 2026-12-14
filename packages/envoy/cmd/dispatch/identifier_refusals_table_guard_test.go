@@ -6,6 +6,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -48,8 +50,9 @@ type identifierTableFingerprint struct {
 }
 
 // captureEffectTables reads the storage of one effect snapshot from pool: every row of
-// defaultSnapshotTables and of extraTables, the case's compared set, and the fingerprint of every
-// other table of schema public, which identifierTableGuard holds unchanged between two snapshots.
+// defaultSnapshotTables and of extraTables, the case's compared set, the render stamp witness of
+// each artifact_versions row it reads (RenderStamps), and the fingerprint of every other table of
+// schema public, which identifierTableGuard holds unchanged between two snapshots.
 func captureEffectTables(ctx context.Context, pool *pgxpool.Pool, extraTables []string) (identifierEffectSnapshot, error) {
 	tableSet := map[string]struct{}{}
 	for _, tbl := range defaultSnapshotTables {
@@ -107,7 +110,23 @@ func captureEffectTables(ctx context.Context, pool *pgxpool.Pool, extraTables []
 			return identifierEffectSnapshot{}, fmt.Errorf("iterate primary key columns of %s: %w", tbl, err)
 		}
 
-		rows, err := pool.Query(ctx, fmt.Sprintf(`SELECT row_to_json(r)::text FROM %s r ORDER BY 1`, tbl))
+		query := fmt.Sprintf(`SELECT row_to_json(r)::text, NULL::text FROM %s r ORDER BY 1`, tbl)
+		if tbl == "artifact_versions" {
+			// A version's doc_update_row is the xmin of the doc_updates row standing at its
+			// head_version (docs' RenderStampValues), a system column no row the snapshot reads
+			// carries, so the snapshot reads it beside each version row. A build that stamps no
+			// version has no head_version.
+			var stamped bool
+			if err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'artifact_versions' AND column_name = 'head_version')`).Scan(&stamped); err != nil {
+				return identifierEffectSnapshot{}, fmt.Errorf("check the render stamp of artifact_versions: %w", err)
+			}
+			if stamped {
+				query = `SELECT row_to_json(r)::text,
+					(SELECT u.xmin::text FROM doc_updates u WHERE u.artifact_id = r.artifact_id AND u.version = r.head_version)
+					FROM artifact_versions r ORDER BY 1`
+			}
+		}
+		rows, err := pool.Query(ctx, query)
 		if err != nil {
 			return identifierEffectSnapshot{}, fmt.Errorf("snapshot table %s: %w", tbl, err)
 		}
@@ -116,7 +135,8 @@ func captureEffectTables(ctx context.Context, pool *pgxpool.Pool, extraTables []
 		rowMap := map[string]map[string]json.RawMessage{}
 		for rows.Next() {
 			var line string
-			if err := rows.Scan(&line); err != nil {
+			var stamp *string
+			if err := rows.Scan(&line, &stamp); err != nil {
 				rows.Close()
 				return identifierEffectSnapshot{}, fmt.Errorf("scan snapshot row of %s: %w", tbl, err)
 			}
@@ -134,6 +154,12 @@ func captureEffectTables(ctx context.Context, pool *pgxpool.Pool, extraTables []
 				return identifierEffectSnapshot{}, fmt.Errorf("key snapshot row of %s: %w", tbl, err)
 			}
 			rowMap[rowKey] = cols
+			if stamp != nil {
+				if snap.RenderStamps == nil {
+					snap.RenderStamps = map[string]string{}
+				}
+				snap.RenderStamps[rowKey] = *stamp
+			}
 		}
 		rows.Close()
 		if err := rows.Err(); err != nil {
@@ -479,4 +505,247 @@ func TestIdentifierTableGuardNamesEachUnlistedTableThatChanged(t *testing.T) {
 			t.Fatalf("the finding must be recorded at its table with the rows before and after: %s", lines[0])
 		}
 	})
+}
+
+// TestIdentifierSnapshotWitnessesEachVersionsRenderStamp holds the snapshot's render stamp witness
+// to a real database (captureEffectTables): an artifact_versions row is witnessed by the xmin of
+// the doc_updates row standing at its head_version, which its doc_update_row holds where the
+// version was written beside that row; a version whose head row does not stand has no witness; a
+// head row written again, as a compaction rewrites it, is witnessed anew, apart from the version's
+// doc_update_row; and a database whose versions hold no render stamp reads none.
+func TestIdentifierSnapshotWitnessesEachVersionsRenderStamp(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	pool, err := pgxpool.New(ctx, storetest.Empty(t))
+	if err != nil {
+		t.Fatalf("open the snapshot's database: %v", err)
+	}
+	t.Cleanup(pool.Close)
+	exec := func(t *testing.T, statement string, args ...any) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, statement, args...); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	const (
+		artifact = "0195d1a0-0000-7000-8000-0000000000a1"
+		stamped  = "0195d1a0-0000-7000-8000-0000000000f1"
+		headless = "0195d1a0-0000-7000-8000-0000000000f2"
+	)
+	exec(t, `create table doc_updates (artifact_id uuid not null, version bigint not null, update bytea not null, primary key (artifact_id, version))`)
+	exec(t, `create table artifact_versions (id uuid primary key, artifact_id uuid not null, head_version bigint, doc_update_row text)`)
+	exec(t, `insert into doc_updates values ($1, 1, '\x00'), ($1, 2, '\x01')`, artifact)
+	exec(t, `insert into artifact_versions values
+		($1, $2, 2, (select u.xmin::text from doc_updates u where u.artifact_id = $2 and u.version = 2)),
+		($3, $2, 3, null)`, stamped, artifact, headless)
+
+	key := func(t *testing.T, id string) string {
+		t.Helper()
+		raw, err := json.Marshal(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		k, err := identifierSnapshotRowKey([]string{"id"}, map[string]json.RawMessage{"id": raw})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return k
+	}
+	snapshot := func(t *testing.T) identifierEffectSnapshot {
+		t.Helper()
+		snap, err := captureEffectTables(ctx, pool, []string{"artifact_versions"})
+		if err != nil {
+			t.Fatalf("snapshot: %v", err)
+		}
+		return snap
+	}
+	headRow := func(t *testing.T) string {
+		t.Helper()
+		var xmin string
+		if err := pool.QueryRow(ctx, `select xmin::text from doc_updates where artifact_id = $1 and version = 2`, artifact).Scan(&xmin); err != nil {
+			t.Fatal(err)
+		}
+		return xmin
+	}
+	stored := func(t *testing.T, snap identifierEffectSnapshot) string {
+		t.Helper()
+		var row string
+		if err := json.Unmarshal(snap.Rows["artifact_versions"].Rows[key(t, stamped)]["doc_update_row"], &row); err != nil {
+			t.Fatal(err)
+		}
+		return row
+	}
+
+	snap := snapshot(t)
+	if got := snap.RenderStamps[key(t, stamped)]; got == "" || got != headRow(t) || got != stored(t, snap) {
+		t.Fatalf("witness %q, want the head row's xmin %q, which the version's doc_update_row %q holds", got, headRow(t), stored(t, snap))
+	}
+	if got, has := snap.RenderStamps[key(t, headless)]; has {
+		t.Fatalf("a version whose head row does not stand is witnessed %q, want none", got)
+	}
+	exec(t, `update doc_updates set update = update where artifact_id = $1 and version = 2`, artifact)
+	rewritten := snapshot(t)
+	if got := rewritten.RenderStamps[key(t, stamped)]; got != headRow(t) || got == stored(t, rewritten) {
+		t.Fatalf("witness %q of a head row written again, want its new xmin %q, apart from doc_update_row %q", got, headRow(t), stored(t, rewritten))
+	}
+	exec(t, `alter table artifact_versions drop column head_version`)
+	if unstamped := snapshot(t); unstamped.RenderStamps != nil {
+		t.Fatalf("versions with no render stamp are witnessed %v, want none", unstamped.RenderStamps)
+	}
+}
+
+// The compaction schedule of Dispatch's documents (internal/dispatch/docs: compactMinRows,
+// compactMaxTailAge and compactTail, the same in W's build), by which a settle reads when a
+// document falls due a compaction.
+const (
+	identifierCompactMinRows    = 16
+	identifierCompactMaxTailAge = 15 * time.Minute
+	identifierCompactTail       = 2 * time.Minute
+	// identifierCompactionGrace is how long past its due moment a document's compaction may still
+	// wait on the compaction queue's worker, which retries a compaction that did not finish at a
+	// backoff growing to a minute (docs' defaultCompactionTiming).
+	identifierCompactionGrace = time.Minute
+)
+
+// identifierCompactionDueIn is how long until Dispatch's compaction queue is due to compact a
+// document, read from the ages of its rows after its first, oldest first, of which it needs the
+// identifierCompactMinRows oldest: due once the oldest has stood identifierCompactMaxTailAge, or
+// the identifierCompactMinRows-th oldest identifierCompactTail (docs' checkCompaction). A document
+// with no row after its first has nothing to fold, and ok is false.
+func identifierCompactionDueIn(ages []time.Duration) (dueIn time.Duration, ok bool) {
+	if len(ages) == 0 {
+		return 0, false
+	}
+	dueIn = identifierCompactMaxTailAge - ages[0]
+	if len(ages) >= identifierCompactMinRows {
+		dueIn = min(dueIn, identifierCompactTail-ages[identifierCompactMinRows-1])
+	}
+	return dueIn, true
+}
+
+// identifierCompactionOwed reports whether a settle with lead waits for the compaction of a
+// document due in dueIn. A compaction rewrites the document's doc_updates rows, outside every
+// case's compared set, so one inside a capture window fails its case (identifierTableGuard): the
+// settle waits out one due within the lead, and one due less than identifierCompactionGrace ago,
+// which may still be on the queue's worker. One past due by more is taken for one the queue does
+// not hold, as no process has noted the document since its rows were written, and is not waited for.
+func identifierCompactionOwed(dueIn, lead time.Duration) bool {
+	return dueIn <= lead && dueIn > -identifierCompactionGrace
+}
+
+// TestIdentifierCompactionSettleWaitsOutADueCompaction holds the settle's compaction decision to
+// docs' due rule, with a 20s lead: a document whose oldest row after its first reaches the tail
+// age, or whose identifierCompactMinRows-th oldest leaves the tail, within the lead is waited out,
+// and so is one due less than the grace ago; one due later, one due longer ago and one with no
+// row after its first are not.
+func TestIdentifierCompactionSettleWaitsOutADueCompaction(t *testing.T) {
+	t.Parallel()
+	const lead = 20 * time.Second
+	rows := func(n int, age time.Duration) []time.Duration { return slices.Repeat([]time.Duration{age}, n) }
+	for _, c := range []struct {
+		name string
+		ages []time.Duration
+		owed bool
+	}{
+		{"a row 14m50s old", rows(1, 14*time.Minute+50*time.Second), true},
+		{"a row 10m old", rows(1, 10*time.Minute), false},
+		{"16 rows 1m50s old", rows(16, time.Minute+50*time.Second), true},
+		{"15 rows 1m50s old", rows(15, time.Minute+50*time.Second), false},
+		{"a row due 30s ago", rows(1, 15*time.Minute+30*time.Second), true},
+		{"a row due 5m ago", rows(1, 20*time.Minute), false},
+		{"no row after the first", nil, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dueIn, ok := identifierCompactionDueIn(c.ages)
+			if owed := ok && identifierCompactionOwed(dueIn, lead); owed != c.owed {
+				t.Errorf("owed=%v (due in %s), want %v", owed, dueIn, c.owed)
+			}
+		})
+	}
+}
+
+// identifierFixtureTokenRow is one row of a fixture token's name on one side: the table that keeps
+// it, agent_tokens or for a read-only token agent_read_tokens, and its id.
+type identifierFixtureTokenRow struct{ Table, ID string }
+
+// identifierBindFixtureTokens binds the id of each fixture token on the left to its counterpart on
+// the right (bindFixtureTokenRows): each side's rows map a token name to the rows of that name the
+// fixture person holds there. Each stack's fixtures mint each name once, so a name binds only where
+// each side holds exactly one row of it, in one table: one owner's token of one name, the identity
+// identifierBindActTokenIDs binds a token id an answer carries by. A name either side holds twice,
+// holds in another table or does not hold binds nothing, and so does a pair the binder refuses, one
+// of whose ids it holds with another.
+func identifierBindFixtureTokens(lRows, rRows map[string][]identifierFixtureTokenRow, binder *identifierIDBinder) {
+	for _, name := range slices.Sorted(maps.Keys(lRows)) {
+		l, r := lRows[name], rRows[name]
+		if len(l) != 1 || len(r) != 1 || l[0].Table != r[0].Table {
+			continue
+		}
+		_ = binder.BindPair(l[0].ID, r[0].ID, l[0].Table+".id")
+	}
+}
+
+// TestIdentifierFixtureTokensBindToEachSidesOwnRow holds the fixture tokens' binding to each
+// side's own minting row, through the W-to-B comparison of a message each side's request stored:
+// the id of the token each side sent with, under the actor's act.token_id and as a bare token_id,
+// binds, while the right side's other fixture token, two right rows of the name, the right row
+// under another name and the right row in another table each leave it unbound.
+func TestIdentifierFixtureTokensBindToEachSidesOwnRow(t *testing.T) {
+	t.Parallel()
+	const (
+		lPerson  = "0195d1a0-0000-7000-8000-00000000a001"
+		lApprove = "0195d1a0-0000-7000-8000-00000000a002"
+		rPerson  = "0195d1a0-0000-7000-8000-00000000b001"
+		rApprove = "0195d1a0-0000-7000-8000-00000000b002"
+		rOther   = "0195d1a0-0000-7000-8000-00000000b003"
+	)
+	tokens := func(table string, ids ...string) []identifierFixtureTokenRow {
+		out := make([]identifierFixtureTokenRow, 0, len(ids))
+		for _, id := range ids {
+			out = append(out, identifierFixtureTokenRow{Table: table, ID: id})
+		}
+		return out
+	}
+	start := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	lWin := identifierTimeWindow{Start: start, End: start.Add(2 * time.Second)}
+	rWin := identifierTimeWindow{Start: start.Add(time.Minute), End: start.Add(time.Minute + 2*time.Second)}
+	answer := func(win identifierTimeWindow, head int64, token string) identifierObservedAnswer {
+		data := fmt.Sprintf(`{"actor":{"act":{"token_id":%q}},"token_id":%q}`, token, token)
+		return identifierObservedAnswer{
+			Method: http.MethodPost, Status: http.StatusOK, Header: http.Header{}, Body: []byte("{}"), Window: win,
+			RequestEffects: &identifierRequestEffectDelta{
+				Tables: map[string][]r4TableRow{}, Probes: map[string]int64{}, Window: win, StreamHead: head,
+				Calls: map[string][]map[string]any{"nats": {{
+					"stream": "S", "sequence": json.Number(fmt.Sprint(head + 1)), "subject": "notifications.dispatch.issue.K-1.comment.created",
+					"headers": map[string]any{}, "data": identifierEffectPayload([]byte(data)),
+				}}},
+			},
+		}
+	}
+	lRows := map[string][]identifierFixtureTokenRow{"idref-person": tokens("agent_tokens", lPerson), "actrow-approve": tokens("agent_tokens", lApprove)}
+	bound := func(rRows map[string][]identifierFixtureTokenRow, rToken string) bool {
+		binder := newIdentifierIDBinder()
+		identifierBindFixtureTokens(lRows, rRows, binder)
+		return compareIdentifierAnswersUnrecorded(answer(lWin, 10, lPerson), answer(rWin, 40, rToken), identifierComparisonConfig{Mode: compareWToB, IDBinder: binder}).Equal
+	}
+	own := map[string][]identifierFixtureTokenRow{"idref-person": tokens("agent_tokens", rPerson), "actrow-approve": tokens("agent_tokens", rApprove)}
+	if !bound(own, rPerson) {
+		t.Fatal("the token each side's request was sent with must bind to its own side's row")
+	}
+	for _, c := range []struct {
+		name   string
+		rRows  map[string][]identifierFixtureTokenRow
+		rToken string
+	}{
+		{"the right side's other fixture token", own, rApprove},
+		{"two right rows of the name", map[string][]identifierFixtureTokenRow{"idref-person": tokens("agent_tokens", rPerson, rOther)}, rPerson},
+		{"the right row under another name", map[string][]identifierFixtureTokenRow{"idref-read": tokens("agent_tokens", rPerson)}, rPerson},
+		{"the right row in another table", map[string][]identifierFixtureTokenRow{"idref-person": tokens("agent_read_tokens", rPerson)}, rPerson},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if bound(c.rRows, c.rToken) {
+				t.Errorf("the right side's %s bound to the left's %s", c.rToken, lPerson)
+			}
+		})
+	}
 }
