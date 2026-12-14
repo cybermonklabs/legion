@@ -160,7 +160,6 @@ func TestTheResultsActionWritesTheChecksOfItsCheckRunsJob(t *testing.T) {
 	t.Run("the job envoy-go (alone) writes its own check and none of envoy-go / envoy-go", s.writesTheAloneJobsCheck)
 	t.Run("a pull request's leg writes at its check run's head_sha, from the spec files there", s.writesAPullRequestsLegAtItsHead)
 	t.Run("a pull request into another branch asks GitHub for nothing, writes nothing and never reaches the join", s.stopsAPullRequestIntoAnotherBranch)
-	t.Run("a pull request review's leg approval / envoy-go / envoy-go (leg 3) writes each check of envoy-go / envoy-go", s.writesAReviewsLeg)
 	t.Run("a pull request review into another branch asks GitHub for nothing, writes nothing and never reaches the join", s.stopsAReviewIntoAnotherBranch)
 	t.Run("a job no check names writes nothing and never reaches the join", s.stopsAJobNoCheckNames)
 	t.Run("a job no check names writes nothing and never reaches the join, whatever its config holds", s.stopsAJobNoCheckNamesWhateverItsConfig)

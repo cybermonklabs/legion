@@ -389,16 +389,11 @@ STEP_INPUT 400 # #4400, record each phase of an issue as a step
 STEP_OTHER_ISSUE 409 # #4400, record each phase of an issue as a step
 STEP_WRITER 403 # #4400, record each phase of an issue as a step
 SUPERTAG_NOT_HELD 409 # #4193, a node of a type the store holds no supertag row of
-TESTED_BASE_NOT_DEFAULT 403 # INFRA-6586, a CI job's own GitHub Actions token writes its project's results and nothing else
-TESTED_BASE_NOT_SHOWN 403 # INFRA-6586, a CI job's own GitHub Actions token writes its project's results and nothing else
-TESTED_BASE_UNREADABLE 503 # INFRA-6586, a CI job's own GitHub Actions token writes its project's results and nothing else
-TESTED_HEAD_NOT_THE_CHECK_RUNS 403 # INFRA-6586, a CI job's own GitHub Actions token writes its project's results and nothing else
 TEST_MODEL_REFUSED 400 # a request names a test model only on a server with its test hooks
 VERSION_NOT_FOUND 404 # #4179, refuse an approval request that breaks the form of The Spec
 VISIBILITY_NOT_ADMITTED 400 # #4193, author-only visibility on a kind that does not admit it
 VISIBILITY_WIDER_THAN_PARENT 400 # #4193, a wider-visibility node under or on an author-only parent
 WORKFLOW_NOT_CI 403 # INFRA-6586, a CI job's own GitHub Actions token writes its project's results and nothing else
-WORKFLOW_NOT_LARGE_PR_LANES 403 # INFRA-6586, a CI job's own GitHub Actions token writes its project's results and nothing else
 WORKFLOW_NOT_SHOWN 409 # #4184, a CI run's token writes its project's results and nothing else
 WORKFLOW_UNREADABLE 503 # #4184, a CI run's token writes its project's results and nothing else
 
@@ -411,3 +406,8 @@ WORKFLOW_UNREADABLE 503 # #4184, a CI run's token writes its project's results a
 # Added on main after c8a44f97 and no longer answered, since a merge on main dropped the refusal.
 # DOCUMENT_WRITER_NOT_ARCHITECT 403 # #4725's refusal is gone: any credential that may write a project writes the spec and Verification document, the children and the parent of an issue Legion runs
 # LEGION_STATUS_SCOPE_REQUIRED 403 # #4601's refusal is gone: any credential that may write a project writes a Legion issue's status, its legion label and its parent
+# TESTED_BASE_NOT_DEFAULT 403 # #7710's refusal is gone: the results route takes no pull_request_review run
+# TESTED_BASE_NOT_SHOWN 403 # #7710's refusal is gone: the results route takes no pull_request_review run
+# TESTED_BASE_UNREADABLE 503 # #7710's refusal is gone: the results route takes no pull_request_review run
+# TESTED_HEAD_NOT_THE_CHECK_RUNS 403 # #7710's refusal is gone: the results route takes no pull_request_review run
+# WORKFLOW_NOT_LARGE_PR_LANES 403 # #7710's refusal is gone: the results route takes no pull_request_review run

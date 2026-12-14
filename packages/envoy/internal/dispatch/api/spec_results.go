@@ -67,10 +67,9 @@ type specCheckResults struct {
 // or a GitHub Actions token, and the body names the four fields alone, well formed; then a result
 // is judged by its credential's rules, a results token's (recordResultsTokenResult) or a GitHub
 // Actions token's (recordActionsTokenResult), each check before anything is read of GitHub that
-// it does not need. GitHub's 403 or 404 for the repository's default branch, a pull request
-// review run's merge commit or its compare with that branch, the check run or a workflow file is
-// a final refusal (githubReadRefusal), and any other failure of GitHub's, the spec files' read
-// among them, a 503 that asks for the write again (githubUnanswered). The project
+// it does not need. GitHub's 403 or 404 for the repository's default branch, the check run or a
+// workflow file is a final refusal (githubReadRefusal), and any other failure of GitHub's, the
+// spec files' read among them, a 503 that asks for the write again (githubUnanswered). The project
 // check of the path is withinProjectScope's, which register puts in front of this handler.
 func (s *server) recordSpecCheckResult(w http.ResponseWriter, r *http.Request) {
 	actor, _, err := s.optionalActor(r)
@@ -164,70 +163,44 @@ func (s *server) recordResultsTokenResult(w http.ResponseWriter, r *http.Request
 }
 
 // actionsResultEvents are the events whose runs a GitHub Actions token writes the results of: a
-// pull request's, a merge queue's and a scheduled run of ci.yaml, and a pull request review's run
-// of large-pr-lanes.yaml, a caller of ci.yaml at a large pull request's approval. No workflow of
-// this repository starts that last run, so its admission and the mapping of its check-run names
-// serve no caller.
-var actionsResultEvents = []string{"pull_request", "merge_group", "schedule", "pull_request_review"}
+// pull request's, a merge queue's and a scheduled run of ci.yaml.
+var actionsResultEvents = []string{"pull_request", "merge_group", "schedule"}
 
 // actionsResultWorkflow is the workflow file whose pull_request, merge_group and schedule runs a
 // GitHub Actions token writes the results of, the token's workflow_ref: the file its run entered
 // through.
 const actionsResultWorkflow = ".github/workflows/ci.yaml"
 
-// actionsReviewWorkflow is the workflow file whose pull_request_review runs a GitHub Actions token
-// writes the results of, the token's workflow_ref: large-pr-lanes.yaml, whose job that calls
-// ci.yaml (checkrunjob.CICall) starts the name of each check run of the run.
-const actionsReviewWorkflow = ".github/workflows/large-pr-lanes.yaml"
-
 // recordActionsTokenResult judges and writes input, the result a CI job's own GitHub Actions token
 // of run wrote. The checks run in this order, each refusal its own code:
 //
-//   - the run is a pull_request, merge_group, schedule or pull_request_review run (403
-//     RUN_EVENT_REFUSED);
-//   - its workflow_ref is the repository's ci.yaml, or on pull_request_review its
-//     large-pr-lanes.yaml, and its job_workflow_ref a workflow file of the repository, both at the
-//     run's own ref (403 WORKFLOW_NOT_CI; on pull_request_review 403 WORKFLOW_NOT_LARGE_PR_LANES),
-//     so a job of a file ci.yaml calls at the run's ref is admitted, and the path of the job's file
-//     is read here, never taken as a branch's (oauthwire.WorkflowPath, not JobWorkflowPath);
+//   - the run is a pull_request, merge_group or schedule run (403 RUN_EVENT_REFUSED);
+//   - its workflow_ref is the repository's ci.yaml and its job_workflow_ref a workflow file of the
+//     repository, both at the run's own ref (403 WORKFLOW_NOT_CI), so a job of a file ci.yaml calls
+//     at the run's ref is admitted, and the path of the job's file is read here, never taken as a
+//     branch's (oauthwire.WorkflowPath, not JobWorkflowPath);
 //   - the run's repository is the project's default repository (403 REPOSITORY_NOT_THE_PROJECTS);
-//   - on pull_request, and on pull_request_review where the token names a base_ref, that base_ref
-//     is the repository's default branch, which Dispatch reads of GitHub (403
-//     PULL_REQUEST_BASE_NOT_DEFAULT, an empty base_ref of a pull_request run among them; 403
+//   - on pull_request, the token's base_ref is the repository's default branch, which Dispatch
+//     reads of GitHub (403 PULL_REQUEST_BASE_NOT_DEFAULT, an empty base_ref among them; 403
 //     DEFAULT_BRANCH_NOT_SHOWN or 503 DEFAULT_BRANCH_UNREADABLE where GitHub refuses that read or
 //     does not answer it): a run of a pull request into another branch tests its head merged into
 //     code the default branch does not hold, and its check run's head_sha can be the head of
 //     another pull request, so its result would stand at a commit whose own code it did not test;
-//   - on pull_request_review where the token names no base_ref, as GitHub writes it (run
-//     47834167184), the first parent of the merge commit the run tested, the token's sha, which
-//     Dispatch reads of GitHub, is a commit of the default branch: GitHub's compare of the two reads
-//     behind or identical (403 TESTED_BASE_NOT_DEFAULT, a merge commit with no parent among them;
-//     403 TESTED_BASE_NOT_SHOWN or 503 TESTED_BASE_UNREADABLE where GitHub refuses either read or
-//     does not answer it). It is the base the run tested on that decides, never the pull
-//     request's base read now, which a person can change after the run started. These come
-//     before the check run's read, since they need only the token and the repository;
 //   - GitHub names the token's check run, whose head_sha is the result's commit: the input's
 //     commit is that head_sha (403 COMMIT_NOT_THE_CHECK_RUNS), and on merge_group and schedule
-//     that head_sha is the token's sha too (403 CHECK_RUN_NOT_THE_RUNS). A pull request's run, of
-//     either pull request event, tested its merge commit, the token's sha, and GitHub names the
-//     pull request's head as the check run's head_sha. GitHub's answer of a check run always names
-//     a whole commit (githubapp.Client.CheckRun refuses one that does not);
-//   - on pull_request_review where the token names no base_ref, the merge commit the run tested,
-//     read above, has exactly two parents, the second of them that head_sha (403
-//     TESTED_HEAD_NOT_THE_CHECK_RUNS): a stale refs/pull/<n>/merge could run an older head while
-//     the run's check runs name the newer one;
+//     that head_sha is the token's sha too (403 CHECK_RUN_NOT_THE_RUNS). A pull request's run
+//     tested its merge commit, the token's sha, and GitHub names the pull request's head as the
+//     check run's head_sha. GitHub's answer of a check run always names a whole commit
+//     (githubapp.Client.CheckRun refuses one that does not);
 //   - the graph logic takes the files at that commit, and they hold the check;
 //   - the check run's name maps to a job of the file the job ran, read at the token's
-//     job_workflow_sha (checkrunjob.JobOf; on pull_request_review JobOf maps the name
-//     checkrunjob.CalledName gives, the name after the name of large-pr-lanes.yaml's job that
-//     calls ci.yaml, read at the token's workflow_sha, which checkrunjob.LegOf reads the leg from
-//     too; 409 WORKFLOW_NOT_SHOWN or 503 WORKFLOW_UNREADABLE for either file's read): 409
-//     CHECK_RUN_TWO_JOBS where the name reads two ways, two of its candidates giving two outcomes,
-//     else the one outcome that every candidate a job can make gives, by the rule for one
-//     candidate: 409 CHECK_RUN_JOB_NAME_SHARED where the job name it would map to is the job name
-//     of two jobs of the file, a matrix job one of them, else 409 CHECK_RUN_TWO_JOBS where two or
-//     more jobs of the file can make it, else 409 CHECK_RUN_NO_JOB, each with the function's
-//     reason; and that job is the check's test.job (409 CHECK_NOT_THIS_JOBS).
+//     job_workflow_sha (checkrunjob.JobOf; 409 WORKFLOW_NOT_SHOWN or 503 WORKFLOW_UNREADABLE for
+//     its read): 409 CHECK_RUN_TWO_JOBS where the name reads two ways, two of its candidates
+//     giving two outcomes, else the one outcome that every candidate a job can make gives, by the
+//     rule for one candidate: 409 CHECK_RUN_JOB_NAME_SHARED where the job name it would map to is
+//     the job name of two jobs of the file, a matrix job one of them, else 409 CHECK_RUN_TWO_JOBS
+//     where two or more jobs of the file can make it, else 409 CHECK_RUN_NO_JOB, each with the
+//     function's reason; and that job is the check's test.job (409 CHECK_NOT_THIS_JOBS).
 //
 // The row is written as a results token's is: the run, the attempt and the check run from the
 // token, the commit the check run's head_sha, and as recorder the session and the principal a
@@ -236,22 +209,17 @@ const actionsReviewWorkflow = ".github/workflows/large-pr-lanes.yaml"
 func (s *server) recordActionsTokenResult(w http.ResponseWriter, r *http.Request, token model.ActionsRun, input specCheckResultInput) {
 	if !slices.Contains(actionsResultEvents, token.EventName) {
 		writeError(w, r, apicode.RunEventRefused, fmt.Sprintf(
-			"this token's run was started by the event %s, and a GitHub Actions token writes the results of a pull_request, merge_group or schedule run, or a pull_request_review run, alone",
+			"this token's run was started by the event %s, and a GitHub Actions token writes the results of a pull_request, merge_group or schedule run alone",
 			token.EventName))
 		return
-	}
-	review := token.EventName == "pull_request_review"
-	entry, notEntry := actionsResultWorkflow, apicode.WorkflowNotCI
-	if review {
-		entry, notEntry = actionsReviewWorkflow, apicode.WorkflowNotLargePRLanes
 	}
 	caller, isCaller := oauthwire.WorkflowPath(token.WorkflowRef, token.Repository, token.Ref)
 	workflow, isWorkflow := oauthwire.WorkflowPath(token.JobWorkflowRef, token.Repository, token.Ref)
 	file, inWorkflows := strings.CutPrefix(workflow, ".github/workflows/")
-	if !isCaller || caller != entry || !isWorkflow || !inWorkflows || file == "" || strings.Contains(file, "/") {
-		writeError(w, r, notEntry, fmt.Sprintf(
+	if !isCaller || caller != actionsResultWorkflow || !isWorkflow || !inWorkflows || file == "" || strings.Contains(file, "/") {
+		writeError(w, r, apicode.WorkflowNotCI, fmt.Sprintf(
 			"this token's %s run entered through %s and its job is written in %s, and a GitHub Actions token writes the results of a %s run only for a run of %s/%s@%s whose job is written in a file of %s/.github/workflows/ at %s",
-			token.EventName, token.WorkflowRef, token.JobWorkflowRef, token.EventName, token.Repository, entry, token.Ref, token.Repository, token.Ref))
+			token.EventName, token.WorkflowRef, token.JobWorkflowRef, token.EventName, token.Repository, actionsResultWorkflow, token.Ref, token.Repository, token.Ref))
 		return
 	}
 	project := r.PathValue("key")
@@ -267,12 +235,8 @@ func (s *server) recordActionsTokenResult(w http.ResponseWriter, r *http.Request
 		return
 	}
 	reader := specresults.NewRepository(s.deps.GitHub, token.Repository)
-	// merged is the parents of the merge commit a pull_request_review run whose token names no
-	// base_ref tested, which pullRequestBaseRefusal reads, and nil for every other run.
-	var merged []string
-	if token.EventName == "pull_request" || review {
-		var refused error
-		if merged, refused = s.pullRequestBaseRefusal(ctx, reader, token); refused != nil {
+	if token.EventName == "pull_request" {
+		if refused := s.pullRequestBaseRefusal(ctx, reader, token); refused != nil {
 			s.writeHandlerError(w, r, refused)
 			return
 		}
@@ -299,12 +263,6 @@ func (s *server) recordActionsTokenResult(w http.ResponseWriter, r *http.Request
 			checkRun.HeadSHA, fmt.Sprintf("check run %d", token.CheckRun), "this token's "+token.EventName+" run", token.SHA))
 		return
 	}
-	if review && token.BaseRef == "" && (len(merged) != 2 || merged[1] != checkRun.HeadSHA) {
-		writeError(w, r, apicode.TestedHeadNotTheCheckRuns, fmt.Sprintf(
-			"this token names no base_ref, and the merge commit %s of %s, which its pull_request_review run tested, has the parents %s, and GitHub names commit %s for this token's check run %d: a pull request's merge commit has two parents, the base the run tested on and the head it tested, and a run writes results only where that head is its check run's, which a stale refs/pull/<n>/merge is not",
-			token.SHA, token.Repository, strings.Join(merged, ", "), checkRun.HeadSHA, token.CheckRun))
-		return
-	}
 	// The result's commit is its check run's, which for a pull request's run is the pull request's
 	// head and not the merge commit the run tested (the token's sha).
 	run.SHA = checkRun.HeadSHA
@@ -321,25 +279,7 @@ func (s *server) recordActionsTokenResult(w http.ResponseWriter, r *http.Request
 			apicode.WorkflowNotShown, apicode.WorkflowUnreadable))
 		return
 	}
-	// named is the check run's name as a run of ci.yaml names it: on pull_request_review, the name
-	// after the name of large-pr-lanes.yaml's job that calls ci.yaml. LegOf reads the leg from it
-	// below, so the route maps it with JobOf, not with JobOfCalled, which answers no name.
-	named := checkRun.Name
-	if review {
-		calling, readErr := s.specReads.CallerAt(ctx, reader, token.WorkflowSHA, caller)
-		if readErr != nil {
-			s.writeHandlerError(w, r, githubReadRefusal(readErr,
-				fmt.Sprintf("%s of %s at %s, the workflow file the run entered through", caller, run.Repository, token.WorkflowSHA),
-				fmt.Sprintf("whose job that calls ci.yaml names the start of the check run %d, %q", run.CheckRun, checkRun.Name),
-				apicode.WorkflowNotShown, apicode.WorkflowUnreadable))
-			return
-		}
-		named, err = checkrunjob.CalledName(checkRun.Name, calling)
-	}
-	var job string
-	if err == nil {
-		job, err = checkrunjob.JobOf(named, jobs)
-	}
+	job, err := checkrunjob.JobOf(checkRun.Name, jobs)
 	if err != nil {
 		code := apicode.CheckRunNoJob
 		var twoJobs *checkrunjob.TwoJobsError
@@ -367,7 +307,7 @@ func (s *server) recordActionsTokenResult(w http.ResponseWriter, r *http.Request
 	}
 	// A leg's check run is the job's name and the leg's matrix values in parentheses, as JobOf
 	// reads it; a job with no matrix has the job's own name and no leg.
-	leg, _ := checkrunjob.LegOf(named, job)
+	leg, _ := checkrunjob.LegOf(checkRun.Name, job)
 	s.insertSpecCheckResult(w, r, specresults.Row{
 		Project: project, Check: input.Check, ProcedureDigest: check.Digest, Job: job, Leg: leg,
 		Run: run, Verdict: input.Verdict, Observed: specresults.CutObserved(input.Observed),
@@ -383,54 +323,21 @@ func (s *server) recordActionsTokenResult(w http.ResponseWriter, r *http.Request
 }
 
 // pullRequestBaseRefusal is the refusal of a result of token, the GitHub Actions token of a
-// pull_request or a pull_request_review run, whose pull request's base is not proven the default
-// branch of reader's repository, or nil where it is proven (recordActionsTokenResult's order). A
-// token that names a base_ref, as every pull_request run's does, is judged by it, and an empty
-// one is refused; a pull_request_review run's token names none (run 47834167184), so its base is
-// the first parent of the merge commit the run tested, the token's sha, which must be a commit of
-// the default branch: a person can change the pull request's base after the run started, so the
-// base it reads at the write is no evidence of the one the run tested on. For such a token it
-// answers the parents of that merge commit too, which recordActionsTokenResult holds to the check
-// run's head_sha once it has read the check run; for every other token, none.
-func (s *server) pullRequestBaseRefusal(ctx context.Context, reader *specresults.Repository, token model.ActionsRun) ([]string, error) {
+// pull_request run, whose base_ref is not the default branch of reader's repository, an empty
+// base_ref among them, or nil where it is (recordActionsTokenResult's order).
+func (s *server) pullRequestBaseRefusal(ctx context.Context, reader *specresults.Repository, token model.ActionsRun) error {
 	defaultBranch, err := s.specReads.DefaultBranch(ctx, reader)
 	if err != nil {
-		return nil, githubReadRefusal(err, "the repository "+token.Repository,
+		return githubReadRefusal(err, "the repository "+token.Repository,
 			"which names its default branch, the one base of a pull request whose run writes results",
 			apicode.DefaultBranchNotShown, apicode.DefaultBranchUnreadable)
 	}
-	if token.EventName == "pull_request" || token.BaseRef != "" {
-		if token.BaseRef != defaultBranch {
-			return nil, errorf(apicode.PullRequestBaseNotDefault,
-				"this token's pull request is into the branch %q, and the default branch of %s is %q: a GitHub Actions token writes the results of a pull request into the default branch alone, since a run of a pull request into another branch tests its head merged into code the default branch does not hold",
-				token.BaseRef, token.Repository, defaultBranch)
-		}
-		return nil, nil
+	if token.BaseRef != defaultBranch {
+		return errorf(apicode.PullRequestBaseNotDefault,
+			"this token's pull request is into the branch %q, and the default branch of %s is %q: a GitHub Actions token writes the results of a pull request into the default branch alone, since a run of a pull request into another branch tests its head merged into code the default branch does not hold",
+			token.BaseRef, token.Repository, defaultBranch)
 	}
-	tested := fmt.Sprintf("the merge commit %s of %s, which this token's %s run tested", token.SHA, token.Repository, token.EventName)
-	parents, err := s.specReads.Parents(ctx, reader, token.SHA)
-	if err != nil {
-		return nil, githubReadRefusal(err, tested, "whose first parent is the base the run tested on, which must be a commit of the default branch",
-			apicode.TestedBaseNotShown, apicode.TestedBaseUnreadable)
-	}
-	if len(parents) == 0 {
-		return nil, errorf(apicode.TestedBaseNotDefault,
-			"this token names no base_ref, and %s, has no parent, so it names no base the run tested on: a GitHub Actions token writes the results of a pull request into the default branch alone",
-			tested)
-	}
-	base := parents[0]
-	onDefault, err := s.specReads.OnBranch(ctx, reader, defaultBranch, base)
-	if err != nil {
-		return nil, githubReadRefusal(err, fmt.Sprintf("the compare of %s, the first parent of %s, with %s, the default branch of %s", base, token.SHA, defaultBranch, token.Repository),
-			"which says whether the base the run tested on is a commit of the default branch",
-			apicode.TestedBaseNotShown, apicode.TestedBaseUnreadable)
-	}
-	if !onDefault {
-		return nil, errorf(apicode.TestedBaseNotDefault,
-			"this token names no base_ref, and the base its run tested on, %s, the first parent of %s, is no commit of %q, the default branch of %s: a GitHub Actions token writes the results of a pull request into the default branch alone, since a run of a pull request into another branch tests its head merged into code the default branch does not hold, whatever its base reads now",
-			base, tested, defaultBranch, token.Repository)
-	}
-	return parents, nil
+	return nil
 }
 
 // checkRunRefusal is the refusal of a result whose read of run's check run, GitHub's, failed with

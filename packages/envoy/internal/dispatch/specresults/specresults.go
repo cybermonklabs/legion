@@ -2,11 +2,8 @@
 // of the spec): the reads of GitHub a result is judged by, which the process holds (Reads): the
 // check run a job's run names (Reads.CheckRun), what the spec files at a commit hold
 // (Reads.FilesAt), whether the workflow file a job ran shows a check run to be a run of a check's
-// job (Reads.JobOfCheckRun), the jobs that file holds (Reads.JobsAt), the job of a caller
-// workflow file that calls ci.yaml (Reads.CallerAt) and a commit's parents
-// (Reads.Parents), each for the life of the process, the default branch of a repository, for
-// a few minutes (Reads.DefaultBranch), and whether a commit is on a branch, read anew each time
-// (Reads.OnBranch);
+// job (Reads.JobOfCheckRun) and the jobs that file holds (Reads.JobsAt), each for the life of the
+// process, and the default branch of a repository, for a few minutes (Reads.DefaultBranch);
 // whether a run's repository is its project's default repository, and which projects default to
 // a repository (IsProjectsDefaultRepository, DefaultRepositoryProjects); what a result keeps of
 // what the job observed
@@ -126,14 +123,12 @@ type workflowJobs checkrunjob.Jobs
 
 // Reads keeps what a recorder reads of GitHub for the life of the process, since none of it
 // changes: a check run's name and commit, by repository and id, what the spec files hold, by
-// repository and commit, what a workflow file says of its jobs, and of its job that calls ci.yaml,
-// by repository, commit and path, and a commit's parents, by repository and commit. A
-// repository's default branch can change, since its owner can rename it or name another, so it
-// is kept by repository and the defaultBranchWindow it was read in, and read again in the next
-// (DefaultBranch); whether a commit is on a branch can change each time the branch moves, so it
-// is kept not at all (OnBranch). Each read that is kept is held as JSON in a byte-bounded cache,
-// so many runs and commits cannot grow it without bound (bytelru). The zero value is ready: its
-// first read makes the caches. The API's server holds one for the results route (package api's
+// repository and commit, and what a workflow file says of its jobs, by repository, commit and
+// path. A repository's default branch can change, since its owner can rename it or name another,
+// so it is kept by repository and the defaultBranchWindow it was read in, and read again in the
+// next (DefaultBranch). Each read that is kept is held as JSON in a byte-bounded cache, so many
+// runs and commits cannot grow it without bound (bytelru). The zero value is ready: its first read
+// makes the caches. The API's server holds one for the results route (package api's
 // server.specReads).
 type Reads struct {
 	once            sync.Once
@@ -141,22 +136,18 @@ type Reads struct {
 	checks          *bytelru.Cache[string, []byte]
 	workflows       *bytelru.Cache[string, []byte]
 	defaultBranches *bytelru.Cache[string, []byte]
-	parents         *bytelru.Cache[string, []byte]
 }
 
-// The bounds of the five caches: a check run is a hundred bytes, a commit's checks a few hundred
+// The bounds of the four caches: a check run is a hundred bytes, a commit's checks a few hundred
 // bytes each, and a workflow file's jobs a name each. The names are a part of a file of at most
-// notes.MaxFileSize, so the jobs of every file within that bound fit the workflow cache, which
-// holds a caller file's one job name too. A default branch is a name of a few bytes, charged its
-// JSON alone, so its cache holds some thousands of reads, a repository's reads of earlier windows
-// among them until newer ones push them out; a commit's parents are a commit's name or two, so
-// the parents' cache holds some ten thousand commits' parents.
+// notes.MaxFileSize, so the jobs of every file within that bound fit the workflow cache. A default
+// branch is a name of a few bytes, charged its JSON alone, so its cache holds some thousands of
+// reads, a repository's reads of earlier windows among them until newer ones push them out.
 const (
 	specCheckRunCacheBytes      = 1 << 20
 	specChecksCacheBytes        = 16 << 20
 	specWorkflowCacheBytes      = 4 << 20
 	specDefaultBranchCacheBytes = 16 << 10
-	specParentCacheBytes        = 1 << 20
 )
 
 // defaultBranchWindow is how long DefaultBranch holds what GitHub named a repository's default
@@ -170,7 +161,6 @@ func (c *Reads) init() {
 		c.checks = bytelru.New[string, []byte](specChecksCacheBytes)
 		c.workflows = bytelru.New[string, []byte](specWorkflowCacheBytes)
 		c.defaultBranches = bytelru.New[string, []byte](specDefaultBranchCacheBytes)
-		c.parents = bytelru.New[string, []byte](specParentCacheBytes)
 	})
 }
 
@@ -242,8 +232,7 @@ func (c *Reads) CheckRun(ctx context.Context, reader *Repository, id int64) (git
 // the window it was read in, so the first read in each later window asks GitHub again, and a
 // rename of the default branch reaches the reader within one window; a failed read is kept not at
 // all, and reads that miss together each ask GitHub. The results route reads it for a
-// pull_request and a pull_request_review run, whose base must be that branch (package api's
-// spec_results.go).
+// pull_request run, whose base must be that branch (package api's spec_results.go).
 func (c *Reads) DefaultBranch(ctx context.Context, reader *Repository) (string, error) {
 	c.init()
 	window := time.Now().Truncate(defaultBranchWindow).Unix()
@@ -254,36 +243,6 @@ func (c *Reads) DefaultBranch(ctx context.Context, reader *Repository) (string, 
 		}
 		return reader.github.DefaultBranch(ctx, token, reader.owner, reader.name)
 	})
-}
-
-// Parents is the parents of commit in reader's repository, first parent first, none for a commit
-// with none: the process's cached answer, or GitHub's (githubapp.Client.CommitParents, whose 403
-// or 404 is githubapp.ErrRepositoryUnreadable, which the caller judges). A commit never changes,
-// so its parents are kept for the life of the process. The results route reads them of the merge
-// commit a pull_request_review run tested, whose first parent is the base that run tested on and
-// whose second is the head it tested (package api's spec_results.go).
-func (c *Reads) Parents(ctx context.Context, reader *Repository, commit string) ([]string, error) {
-	c.init()
-	return readCached(c.parents, reader.full+"@"+commit, func() ([]string, error) {
-		token, err := reader.installationToken(ctx)
-		if err != nil {
-			return nil, err
-		}
-		return reader.github.CommitParents(ctx, token, reader.owner, reader.name, commit)
-	})
-}
-
-// OnBranch is whether commit is a commit of branch in reader's repository, its head or one of its
-// ancestors, as GitHub's compare of the two reads `identical` or `behind`
-// (githubapp.Client.CommitOnBranch, whose errors the caller judges: its 404 is
-// githubapp.ErrRepositoryUnreadable). GitHub is asked each time, and nothing is kept: a branch
-// moves, so a commit that is not on it can be on it a moment later.
-func (c *Reads) OnBranch(ctx context.Context, reader *Repository, branch, commit string) (bool, error) {
-	token, err := reader.installationToken(ctx)
-	if err != nil {
-		return false, err
-	}
-	return reader.github.CommitOnBranch(ctx, token, reader.owner, reader.name, branch, commit)
 }
 
 // FilesAt is what the spec files of reader's repository at commit hold: the process's cached
@@ -630,27 +589,6 @@ func (r *Repository) workflowFile(ctx context.Context, commit, path string) (con
 func (c *Reads) JobsAt(ctx context.Context, reader *Repository, commit, path string) (checkrunjob.Jobs, error) {
 	jobs, err := c.workflowAt(ctx, reader, commit, path)
 	return checkrunjob.Jobs(jobs), err
-}
-
-// CallerAt is what the workflow file at path in reader's repository at commit, the file a run
-// entered through, says of its job that calls ci.yaml (checkrunjob.ReadCaller): the process's
-// cached answer, held in the workflow cache beside the jobs of the files jobs ran, or the file
-// GitHub serves read so, whose Problem is set too where the file is over notes.MaxFileSize or
-// GitHub's answer for it over the response limit, as JobsAt's. An error is GitHub's failure to
-// answer, which the caller judges. The results route reads with it large-pr-lanes.yaml at the
-// token's workflow_sha for a pull_request_review run, whose check runs' names start with that
-// job's name (checkrunjob.JobOfCalled).
-func (c *Reads) CallerAt(ctx context.Context, reader *Repository, commit, path string) (checkrunjob.Caller, error) {
-	c.init()
-	// "caller:" starts no key of the jobs of a file, each of which starts with a repository's name,
-	// which holds no ":".
-	return readCached(c.workflows, "caller:"+reader.full+"@"+commit+":"+path, func() (checkrunjob.Caller, error) {
-		content, problem, err := reader.workflowFile(ctx, commit, path)
-		if err != nil || problem != "" {
-			return checkrunjob.Caller{Problem: problem}, err
-		}
-		return checkrunjob.ReadCaller(content), nil
-	})
 }
 
 // CutObserved is what a result keeps of what a job observed: the text with line feeds alone

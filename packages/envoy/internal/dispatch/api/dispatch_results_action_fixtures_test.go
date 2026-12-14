@@ -378,10 +378,8 @@ func (s *resultsActionSuite) inputsOf(served, project string, given map[string]s
 }
 
 // newRig is a Dispatch of the results route on a test Postgres, served on a port of its own,
-// whose GitHub holds the check runs of these cases, the spec files at each commit, the
-// workflow file and the caller file at each commit a job ran them at, and the merge commit's
-// two parents: the base, a commit of the default branch, as GitHub's compare reads it, and the
-// pull request's head, the head_sha of the pull request's check runs.
+// whose GitHub holds the check runs of these cases, the spec files at each commit, and the
+// workflow file and the caller file at each commit a job ran them at.
 func (s *resultsActionSuite) newRig(t *testing.T) (*actionsResultsRig, string) {
 	t.Helper()
 	rig := newActionsResultsRig(t)
@@ -403,8 +401,6 @@ func (s *resultsActionSuite) newRig(t *testing.T) (*actionsResultsRig, string) {
 	for _, commit := range []string{s.repo.queue, s.repo.merged} {
 		rig.github.workflows[commit] = map[string]string{resultsActionCalledPath: resultsActionWorkflow, resultsActionCallerPath: resultsActionCaller}
 	}
-	rig.github.parents[s.repo.merged] = []string{s.repo.base, s.repo.head}
-	rig.github.compares[resultsActionDefaultBranch+"..."+s.repo.base] = "behind"
 	served := httptest.NewServer(rig.handler)
 	testcleanup.Add(t, served.Close)
 	return rig, served.URL

@@ -231,11 +231,10 @@ type specCheckRunAnswer struct {
 
 // specGitHub is the GitHub the route reads: the installation of the repository, the repository
 // with its default branch, defaultBranch, its check runs by id, the tree and blobs of
-// .dispatch/spec at a commit, workflow files by commit and path, the parents of a commit by its
-// sha, the status of GitHub's compare of a branch with a commit by "<branch>...<commit>", and the
-// base branch of a pull request by its number. A status set in repositoryStatus, checkRunStatus,
-// filesStatus, workflowStatus, commitStatus or compareStatus answers every read of that kind with
-// it, and one set in pathStatus every read of the workflow file at that path, at any commit.
+// .dispatch/spec at a commit, workflow files by commit and path, and the base branch of a pull
+// request by its number. A status set in repositoryStatus, checkRunStatus, filesStatus or
+// workflowStatus answers every read of that kind with it, and one set in pathStatus every read of
+// the workflow file at that path, at any commit.
 // truncated marks each tree listing truncated, as GitHub marks one past its own bounds, and
 // padding lists that many entries beside the files that are no spec files (nested directories).
 // It counts each read of the repository, of a check run, of a tree, of a blob and of a pull
@@ -247,16 +246,12 @@ type specGitHub struct {
 	checkRuns        map[int64]specCheckRunAnswer
 	files            map[string]map[string]string
 	workflows        map[string]map[string]string
-	parents          map[string][]string
-	compares         map[string]string
 	pulls            map[string]string
 	repositoryStatus int
 	checkRunStatus   int
 	filesStatus      int
 	workflowStatus   int
 	pathStatus       map[string]int
-	commitStatus     int
-	compareStatus    int
 	truncated        bool
 	padding          int
 	repositoryReads  int
@@ -296,40 +291,6 @@ func (g *specGitHub) serve(t *testing.T) string {
 			return
 		}
 		fmt.Fprintf(w, `{"full_name":%q,"default_branch":%q}`, r.PathValue("owner")+"/"+r.PathValue("repo"), g.defaultBranch)
-	})
-	// The Git database's commit, which names the commit's parents.
-	mux.HandleFunc("GET /repos/{owner}/{repo}/git/commits/{sha}", func(w http.ResponseWriter, r *http.Request) {
-		g.mu.Lock()
-		defer g.mu.Unlock()
-		if specGitHubRefusal(w, g.commitStatus) {
-			return
-		}
-		parents, ok := g.parents[r.PathValue("sha")]
-		if !ok {
-			w.WriteHeader(http.StatusNotFound)
-			fmt.Fprint(w, `{"message":"Not Found"}`)
-			return
-		}
-		answer := map[string]any{"sha": r.PathValue("sha"), "parents": []map[string]string{}}
-		for _, parent := range parents {
-			answer["parents"] = append(answer["parents"].([]map[string]string), map[string]string{"sha": parent})
-		}
-		_ = json.NewEncoder(w).Encode(answer)
-	})
-	// The compare's second page, as CommitOnBranch asks for it: its status alone.
-	mux.HandleFunc("GET /repos/{owner}/{repo}/compare/{basehead}", func(w http.ResponseWriter, r *http.Request) {
-		g.mu.Lock()
-		defer g.mu.Unlock()
-		if specGitHubRefusal(w, g.compareStatus) {
-			return
-		}
-		status, ok := g.compares[r.PathValue("basehead")]
-		if !ok {
-			w.WriteHeader(http.StatusNotFound)
-			fmt.Fprint(w, `{"message":"Not Found"}`)
-			return
-		}
-		fmt.Fprintf(w, `{"status":%q,"commits":[],"files":[]}`, status)
 	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}", func(w http.ResponseWriter, r *http.Request) {
 		g.mu.Lock()
