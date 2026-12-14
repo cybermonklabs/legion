@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"strconv"
 	"strings"
 	"sync"
@@ -25,13 +26,132 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
+
+// previousRun is what a previous daemon of cfg's project left: issue records, the admission slots
+// of the roots that ran, the claims on them, and outbox rows. Every claim is bound to its tree's
+// open lifecycle under the workflow's authority, as the workflow's starts bind theirs.
+type previousRun struct {
+	issues []record.Issue
+	slots  []string
+	claims []supervise.Claim
+	rows   []record.OutboxRow
+}
+
+func putPreviousRun(t *testing.T, cfg config.Config, run previousRun) {
+	t.Helper()
+	ctx := context.Background()
+	st, err := store.Open(ctx, cfg.PostgresDSN)
+	if err != nil {
+		t.Fatalf("open the store: %v", err)
+	}
+	defer st.Close()
+	if _, err := st.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	records := record.NewStore()
+	now := time.Now().UTC()
+	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		// A slot's index is unique across every project's slots, so this run's take indices above
+		// any the shared database already holds.
+		taken, err := records.Slots(ctx, tx)
+		if err != nil {
+			return err
+		}
+		base := 0
+		for _, slot := range taken {
+			base = max(base, slot.Index+1)
+		}
+		// Each issue stands at its phase on the rows the daemon computes it from (seedIssueAt).
+		for _, issue := range run.issues {
+			if _, err := seedIssueAt(ctx, tx, records, issue, issue.Phase); err != nil {
+				return err
+			}
+		}
+		for i, key := range run.slots {
+			if err := records.PutSlot(ctx, tx, record.Slot{Issue: key, Index: base + i, AdmittedAt: now}); err != nil {
+				return err
+			}
+		}
+		for _, row := range run.rows {
+			if err := records.Enqueue(ctx, tx, row); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("record the previous run's issues: %v", err)
+	}
+	for _, c := range run.claims {
+		if _, err := st.OpenTreeLifecycle(ctx, c.Project, c.Tree, treelifecycle.AuthorityWorkflow); err != nil {
+			t.Fatalf("open the tree of %s: %v", c.Token, err)
+		}
+		if _, err := st.AdmitClaim(ctx, c); err != nil {
+			t.Fatalf("put %s: %v", c.Token, err)
+		}
+		if c.Pending != nil {
+			if err := st.PutDelivery(ctx, c.Token, *c.Pending); err != nil {
+				t.Fatalf("put the task %s kept: %v", c.Token, err)
+			}
+		}
+	}
+}
+
+// previousClaim is the claim role held on issue of tree when the previous daemon stopped.
+func previousClaim(t *testing.T, cfg config.Config, tree, issue string, role claim.Role, state supervise.ClaimState) supervise.Claim {
+	t.Helper()
+	project, err := claim.ProjectToken(cfg.Project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := claim.NewToken(project, issue, role)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return supervise.Claim{
+		Token: token, Project: project, Tree: tree, Issue: issue, Role: role, Generation: 1, State: state,
+		Session: "ses_" + string(token), SessionFile: "/sessions/" + string(token) + ".jsonl",
+	}
+}
+
+// runningRoot is a root admitted at generation 1 and working phase p, showing the status that
+// phase shows (workflow.PhaseStatus): what the daemon that ran it recorded, and what the boot's
+// correction of a status that is not its phase's leaves alone.
+func runningRoot(key string, p phase.Phase) record.Issue {
+	return record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: key, Project: projectOf(key), Title: key, Phase: p, Generation: 1, Status: workflow.PhaseStatus(p), Rank: "m", HandedOver: true}
+}
+
+// projectOf is the Dispatch project key an issue key names.
+func projectOf(key string) string {
+	for i := len(key) - 1; i >= 0; i-- {
+		if key[i] == '-' {
+			return key[:i]
+		}
+	}
+	return key
+}
+
+// bootState is the state document a booted daemon serves, decoded as JSON, so the test reads the
+// wire rather than the Go type that writes it.
+func bootState(t *testing.T, d *daemon) map[string]json.RawMessage {
+	t.Helper()
+	status, body := d.request(http.MethodGet, "/legion/v1/state", nil, false)
+	if status != http.StatusOK {
+		t.Fatalf("GET the state = %d; body %s", status, body)
+	}
+	var state map[string]json.RawMessage
+	if err := json.Unmarshal(body, &state); err != nil {
+		t.Fatalf("decode the state %s: %v", body, err)
+	}
+	return state
+}
 
 // refreshCountSource is a source over cfg's project reading st, for a daemon process that began at
 // started, with the one rule the claims do not carry: a claim of role reviewer is a role whose
 // launch installs no plugin, which is what a Claude Code role under Kubernetes is to the daemon's
-// own source (noPluginInstall). Nothing else of the source matters to the count, and the rest is
-// what stranded_test.go's bare source holds.
+// own source (noPluginInstall). Nothing else of the source matters to the count.
 func refreshCountSource(t *testing.T, cfg config.Config, st *store.Store, started time.Time) *source {
 	t.Helper()
 	project, err := claim.ProjectToken(cfg.Project)

@@ -93,7 +93,7 @@ func TestAClaimLeavingItsRunningStatesRevokesItsSecretAndGrants(t *testing.T) {
 			case "died":
 				h.relaunch(token)
 			case "suspended":
-				if err := machine.Handle(h.ctx, supervise.RequestSuspend{Claim: token, By: supervise.SuspendedByOperator}); err != nil {
+				if err := machine.Handle(h.ctx, supervise.RequestSuspend{Claim: token, By: supervise.SuspendedByDaemon}); err != nil {
 					t.Fatalf("suspend: %v", err)
 				}
 			case "stopped":

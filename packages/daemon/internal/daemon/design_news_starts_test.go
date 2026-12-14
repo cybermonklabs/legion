@@ -53,9 +53,8 @@ func TestANewsOnlyStartIsQueuedForALiveReviewer(t *testing.T) {
 // A news-only start goes only where nothing else will carry the news, and never where the record
 // says nothing may: not to a claim owed its phase start (that start carries the news), not to a
 // retired or failed claim (the phase's own repair revives it with a start that carries the news),
-// not to an agent a suspension that holds is over (the operator's or the controller's, which no
-// start the daemon queues gets past), and not into a tree that lingers or to an issue not at work,
-// which are owed nothing. The reconcile queues none for such a claim, and a
+// and not into a tree that lingers or to an issue not at work, which are owed nothing. The
+// reconcile queues none for such a claim, and a
 // news-only start that meets one when it runs finishes without acting. The live claim is the
 // control: the same reconcile queues its start, and the same start hands it the news.
 func TestNoNewsOnlyStartGoesWhereTheRecordSaysNoNewsMay(t *testing.T) {
@@ -63,7 +62,6 @@ func TestNoNewsOnlyStartGoesWhereTheRecordSaysNoNewsMay(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		state supervise.ClaimState
-		by    supervise.SuspendSource
 		given int64
 		// lingers puts the tree in its linger, and held stands the member in held.
 		lingers, held bool
@@ -73,8 +71,6 @@ func TestNoNewsOnlyStartGoesWhereTheRecordSaysNoNewsMay(t *testing.T) {
 		{name: "a claim owed its phase start", state: supervise.StateIdle, given: 0},
 		{name: "a retired claim", state: supervise.StateRetired, given: 1},
 		{name: "a failed claim", state: supervise.StateFailed, given: 1},
-		{name: "an operator-suspended claim", state: supervise.StateSuspended, by: supervise.SuspendedByOperator, given: 1},
-		{name: "an agent the controller suspended", state: supervise.StateSuspended, by: supervise.SuspendedByController, given: 1},
 		{name: "a lingering tree", state: supervise.StateIdle, given: 1, lingers: true},
 		{name: "an issue not at work", state: supervise.StateIdle, given: 1, held: true},
 	} {
@@ -82,7 +78,7 @@ func TestNoNewsOnlyStartGoesWhereTheRecordSaysNoNewsMay(t *testing.T) {
 			r := newNewsReconcileRig(t)
 			root := r.member(reconcileRoot, "", phase.Reviewing)
 			r.told(reconcileRoot, record.AudienceHolder, 4)
-			r.holder(reconcileRoot, claim.RoleReviewer, tc.state, tc.by, tc.given)
+			r.holder(reconcileRoot, claim.RoleReviewer, tc.state, "", tc.given)
 			if tc.lingers {
 				lingers := time.Now().Add(time.Hour)
 				root.LingerUntil = &lingers
@@ -105,7 +101,7 @@ func TestNoNewsOnlyStartGoesWhereTheRecordSaysNoNewsMay(t *testing.T) {
 			}
 
 			// The start as it would meet the claim when it runs, queued or not.
-			machine := r.machine(reconcileRoot, claim.RoleReviewer, tc.state, tc.by, tc.given)
+			machine := r.machine(reconcileRoot, claim.RoleReviewer, tc.state, "", tc.given)
 			row := mustOutboxRow(t, reconcileRoot, record.SuperviseRequest{Op: "start", Tree: reconcileRoot, Role: claim.RoleReviewer,
 				Generation: 1, Phase: phase.Reviewing, News: true}, time.Now())
 			if tc.held {

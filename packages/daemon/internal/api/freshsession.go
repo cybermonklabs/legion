@@ -395,9 +395,6 @@ func (s *server) freshSession(w http.ResponseWriter, r *http.Request, m *supervi
 		}
 		forgot = session
 	}
-	if s.beforeFreshSessionResume != nil {
-		s.beforeFreshSessionResume()
-	}
 	if m.Claim().State != supervise.StateSuspended {
 		status, notRestarted, started, ok := s.retryStart(w, r, m, token, true, forgot, by)
 		return status, notRestarted, outcomeOf(started), ok

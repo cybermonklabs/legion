@@ -1390,12 +1390,3 @@ func heldIn(held []api.PauseHeldView, kind string, issue string) []api.PauseHeld
 	}
 	return of
 }
-
-// strandedRoles is the claims a state names stranded, each spelled `<issue> <role>`.
-func strandedRoles(state api.State) []string {
-	roles := make([]string, 0, len(state.StrandedClaims))
-	for _, c := range state.StrandedClaims {
-		roles = append(roles, c.Issue+" "+string(c.Role))
-	}
-	return roles
-}

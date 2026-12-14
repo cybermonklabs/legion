@@ -1152,8 +1152,7 @@ func TestTheStateRouteServesAPodItsPluginContractsClaimViews(t *testing.T) {
 			// keys — `admission.trees` and each issue's `tree` — gone (tree_test.go holds that
 			// half), with `wakesWaiting` gone, the key a reader before contract 53 refuses
 			// empty as surely as filled (withoutWakesWaiting), with the gated steps gone, the
-			// field contract 55 added, with contract 56's retired entries under
-			// `strandedClaims` gone (strandedWithoutRetired below), with each claim view's
+			// field contract 55 added, with each claim view's
 			// `step` gone, the record contract 57 added (withoutStallRecord), with the
 			// places in the admission line gone, the field contract 58 added, with the
 			// workers' counts of the moves back gone, the field contract 62 added
@@ -1218,7 +1217,6 @@ func TestTheStateRouteServesAPodItsPluginContractsClaimViews(t *testing.T) {
 			withoutSlotsReadingKeys(want)
 			if !tc.rounds {
 				delete(want["admission"].(map[string]any), "trees")
-				want["strandedClaims"] = strandedWithoutRetired(t, want["strandedClaims"])
 			}
 			if !tc.held {
 				delete(want["admission"].(map[string]any), "held")
@@ -1375,8 +1373,13 @@ func withoutLowestContract(t *testing.T, body []byte) string {
 // contract decides the stand-ins, because the two sides of a caller's shaping part only below
 // ServingFloor, which is below fixAttemptsContract as every number this is called with is.
 // Below deliveryRankContract the caller sees no admission.rank and sees the root's board place as rootRank.
+// Below the suspension-removed entry the caller is served `strandedClaims: []`, the stand-in its
+// reader requires (withStrandedClaimsStandIn).
 func servedShape(want map[string]any, contract int) {
 	settings := want["settings"].(map[string]any)
+	if contract < entryNumber(suspensionRemovedContract) {
+		want["strandedClaims"] = []any{}
+	}
 	if contract < entryNumber(p0BoundContract) {
 		if admission, carries := want["admission"].(map[string]any); carries {
 			delete(admission, "p0Holders")

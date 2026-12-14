@@ -549,8 +549,6 @@ test("posts every Stage 3 workflow request through its matching route", async ()
     readonly compact: (body: object) => Promise<unknown>;
     readonly stopAgent: (body: object) => Promise<unknown>;
     readonly retryAgent: (body: object) => Promise<unknown>;
-    readonly suspendAgent: (body: object) => Promise<unknown>;
-    readonly resumeAgent: (body: object) => Promise<unknown>;
     readonly issuePodUpdate: (body: object) => Promise<unknown>;
     readonly podReleaseConfirmation: (body: object) => Promise<unknown>;
     readonly projectPause: (body: object) => Promise<unknown>;
@@ -625,9 +623,9 @@ test("posts every Stage 3 workflow request through its matching route", async ()
       { grantId: "grant-208", issue: "LEGION-209", role: "implementer" },
       "compact.json",
     ],
-    // Four of the six agent actions (stop, retry, suspend, resume) take the body of the other
-    // two, the recoveries, and answer the claim's state after each, with who holds a suspension
-    // over the agent.
+    // Two of the four agent actions (stop, retry) take the body of the other two, the
+    // recoveries, and answer the claim's state after each, with whose suspension is over the
+    // agent.
     [
       "stopAgent",
       "/legion/v1/agents/stop",
@@ -639,18 +637,6 @@ test("posts every Stage 3 workflow request through its matching route", async ()
       "/legion/v1/agents/retry",
       { grantId: "grant-208", issue: "LEGION-209", role: "implementer" },
       "agent-retry.json",
-    ],
-    [
-      "suspendAgent",
-      "/legion/v1/agents/suspend",
-      { grantId: "grant-208", issue: "LEGION-209", role: "implementer" },
-      "agent-suspend.json",
-    ],
-    [
-      "resumeAgent",
-      "/legion/v1/agents/resume",
-      { grantId: "grant-208", issue: "LEGION-209", role: "implementer" },
-      "agent-resume.json",
     ],
     // The controller's replace_pod: the daemon's update round over the issue's pod, its reasons,
     // and whether this request opened it.

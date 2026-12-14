@@ -1446,28 +1446,6 @@
   },
   "pendingStatusWrites": [],
   "heldOutboxRows": [],
-  "strandedClaims": [
-    {
-      "issue": "LEGION-210",
-      "role": "implementer",
-      "state": "failed"
-    },
-    {
-      "issue": "LEGION-218",
-      "role": "architect",
-      "state": "suspended"
-    },
-    {
-      "issue": "LEGION-219",
-      "role": "architect",
-      "state": "retired"
-    },
-    {
-      "issue": "LEGION-241",
-      "role": "checker",
-      "state": "failed"
-    }
-  ],
   "wakesWaiting": [
     {
       "claim": "legion-legion-legion-207-implementer",

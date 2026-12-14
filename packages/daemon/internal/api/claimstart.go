@@ -438,17 +438,12 @@ func (s *server) refusedAfterTheForget(w http.ResponseWriter, r *http.Request, m
 // forgetRecordedSession has the claim drop the session it recorded, for a caller that is
 // starting the agent in a new one (freshSession), and hands back the machine's refusal, if any, for
 // that caller to answer: an agent running the session, which no fresh session reaches, one whose
-// claim recorded another session since the route read it, one a suspension above by — the caller,
-// whose resume would start the agent — took over since the route read it
-// (supervise.RequestForgetSession.By), or a forget the store would not write. What such a
-// refusal means depends on what the caller did before it — a fresh session that had already
-// stopped the agent gives it as a sentence of its answer (notStartedAgain) — so this writes no
-// answer of its own.
+// claim recorded another session since the route read it, or a forget the store would not write.
+// What such a refusal means depends on what the caller did before it — a fresh session that had
+// already stopped the agent gives it as a sentence of its answer (notStartedAgain) — so this
+// writes no answer of its own.
 func (s *server) forgetRecordedSession(r *http.Request, m *supervise.Machine, token claim.Token, session string,
 	by supervise.Asker) error {
-	if s.beforeForgetSessionHandle != nil {
-		s.beforeForgetSessionHandle()
-	}
 	ctx, decided := s.decision(r, token)
 	defer decided()
 	if err := m.Handle(ctx, supervise.RequestForgetSession{Claim: token, Session: session, By: by}); err != nil {

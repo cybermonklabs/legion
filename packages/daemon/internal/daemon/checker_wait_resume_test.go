@@ -258,7 +258,7 @@ func checkerWaitRejectedResume(t *testing.T, r *retroOutboxRig, resume, other in
 		t.Fatalf("resumes selected at the warning bound = %+v, %v; want only other claim's resume %d", stuck, err, other)
 	}
 	w := &workflowRuntime{idleStore: r.st, projectID: "legion", log: quietLogger()}
-	w.warnStuckResumes(t.Context(), clock.Add(workflow.StrandedReleaseWake))
+	w.warnStuckResumes(t.Context(), clock.Add(workflow.NoTurnBound))
 	if stuckMark(t, r.pool, resume) || !stuckMark(t, r.pool, other) {
 		t.Fatal("the warning pass marked the rejected wake or failed to mark the other claim's unfinished wake")
 	}

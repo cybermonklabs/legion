@@ -60,19 +60,18 @@ func freshSessionHarnessStopping(t *testing.T, handler intake.Handler, stopping 
 // `legion claims retry --fresh-session`, which names the claim by its token, and the
 // controller's fresh_session, which names it by its issue and role and carries a controller
 // grant. One effect stands behind both (api's freshSession), so every case runs through both.
-// by is who asks through the door, which decides the suspensions it is refused at the door
-// itself (wantHeldRefusal). stated is the header the request carries beside the door's own
-// credential, such as the contract a caller states (pluginContractHeader), and nil for a request
-// that carries none.
+// by is who asks through the door. stated is the header the request carries beside the door's
+// own credential, such as the contract a caller states (pluginContractHeader), and nil for a
+// request that carries none.
 type freshSessionDoor struct {
 	name string
-	by   supervise.SuspendSource
+	by   supervise.Asker
 	ask  func(t *testing.T, h *harness, issue string, role claim.Role, stated http.Header) *httptest.ResponseRecorder
 }
 
 func freshSessionDoors() []freshSessionDoor {
 	return []freshSessionDoor{
-		{"the operator's retry --fresh-session", supervise.SuspendedByOperator, func(t *testing.T, h *harness, issue string, role claim.Role, stated http.Header) *httptest.ResponseRecorder {
+		{"the operator's retry --fresh-session", supervise.AskedByOperator, func(t *testing.T, h *harness, issue string, role claim.Role, stated http.Header) *httptest.ResponseRecorder {
 			t.Helper()
 			header := stated.Clone()
 			if header == nil {
@@ -82,28 +81,13 @@ func freshSessionDoors() []freshSessionDoor {
 			return h.request(http.MethodPost, "/legion/v1/operator/claims/"+string(freshSessionToken(t, issue, role))+"/retry",
 				RetryRequest{FreshSession: true}, header)
 		}},
-		{"the controller's fresh_session", supervise.SuspendedByController, func(t *testing.T, h *harness, issue string, role claim.Role, stated http.Header) *httptest.ResponseRecorder {
+		{"the controller's fresh_session", supervise.AskedByController, func(t *testing.T, h *harness, issue string, role claim.Role, stated http.Header) *httptest.ResponseRecorder {
 			t.Helper()
 			grant := controllerGrant(t, h)
 			return h.request(http.MethodPost, "/legion/v1/claims/fresh-session",
 				ClaimRequest{GrantID: grant.GrantID, Issue: issue, Role: string(role)}, stated)
 		}},
 	}
-}
-
-// wantHeldRefusal holds the answer this door gave the fresh session of token's agent, over which
-// a suspension by heldBy is held, to the refusal it gives such an agent: the held suspension's
-// own, code and message (refuseHeldSuspension), except where the suspension outranks the door's
-// caller. The agent door refuses the controller the operator's suspension, held or landed,
-// before the fresh session reads anything of the claim (agentDoor, SUSPENDED_BY_OPERATOR), and
-// nothing outranks the operator.
-func (d freshSessionDoor) wantHeldRefusal(t *testing.T, recorder *httptest.ResponseRecorder, token claim.Token,
-	heldBy supervise.SuspendSource, code, message string) {
-	t.Helper()
-	if d.by == supervise.SuspendedByController && heldBy == supervise.SuspendedByOperator {
-		code, message = suspendedByOperator, operatorHoldRefusal(token, "a fresh session", "the controller")
-	}
-	refusedSaying(t, recorder, http.StatusConflict, code, message)
 }
 
 func freshSessionToken(t *testing.T, issue string, role claim.Role) claim.Token {
@@ -161,19 +145,31 @@ func readyImplementer(t *testing.T, h *harness) claim.Token {
 }
 
 // suspendedImplementer is readyImplementer suspended by source: what the daemon's own suspend
-// leaves, and what the release of an idle issue pod leaves. Neither suspension holds against a
-// rule, so a start the phase's restart queues can reach such a claim while this route works.
+// leaves, and what the release of an idle issue pod leaves. A rule resumes either, so a start the
+// phase's restart queues can reach such a claim while this route works.
 func suspendedImplementer(t *testing.T, h *harness, by supervise.SuspendSource) claim.Token {
 	t.Helper()
 	token := readyImplementer(t, h)
+	suspendedBy(t, h, token, by)
+	return token
+}
+
+// suspendedBy suspends token's claim by source and fails the test unless the suspension landed.
+func suspendedBy(t *testing.T, h *harness, token claim.Token, by supervise.SuspendSource) {
+	t.Helper()
 	m, _ := h.supervisor.Machine(token)
 	if err := m.Handle(h.ctx, supervise.RequestSuspend{Claim: token, Reason: string(by) + " suspended the claim", By: by}); err != nil {
 		t.Fatalf("suspend %s by %s: %v", token, by, err)
 	}
 	if got := h.stored(token); got.State != supervise.StateSuspended || got.SuspendedBy != by {
-		t.Fatalf("the worker is %s suspended by %q, want it suspended by %q", got.State, got.SuspendedBy, by)
+		t.Fatalf("%s is %s suspended by %q, want it suspended by %q", token, got.State, got.SuspendedBy, by)
 	}
-	return token
+}
+
+// daemonSuspendedImplementer is readyImplementer under the daemon's own suspension.
+func daemonSuspendedImplementer(t *testing.T, h *harness) claim.Token {
+	t.Helper()
+	return suspendedImplementer(t, h, supervise.SuspendedByDaemon)
 }
 
 // freshSessionCase is one claim the operation reaches, in the state `c-r3-operator` names.
@@ -200,13 +196,8 @@ func freshSessionCases() []freshSessionCase {
 			start: idleOnTheLadder,
 		},
 		{
-			// The controller's suspension, which both doors lift: the operator's lifts every
-			// suspension, and the controller's its own. The operator's own suspension is the
-			// controller door's SUSPENDED_BY_OPERATOR, which
-			// TestTheControllerCannotGetPastTheOperatorsSuspension holds, and the operator's door
-			// is held to it in TestTheOperatorLiftsItsOwnSuspensionAndTheControllers.
 			name: "a suspended phase worker", issue: "LEGION-209", role: claim.RoleImplementer, facts: 1, launches: true,
-			start: controllerSuspendedImplementer,
+			start: daemonSuspendedImplementer,
 		},
 		{
 			name: "a phase worker an operator stopped", issue: "LEGION-209", role: claim.RoleImplementer, facts: 1,
@@ -504,20 +495,14 @@ func freshSessionNote(t *testing.T, recorder *httptest.ResponseRecorder) string 
 // answer names the refused restart, because nothing in the claim's state records that its phase
 // was not restarted. A refusal here instead would tell the caller nothing happened for a worker
 // this route had just relaunched, and, for the worker it suspended itself, leave it stopped
-// behind a hold no rule of the daemon's can lift. The hold here is the controller's, which both
-// doors lift; the controller's door refuses the operator's own
-// (TestTheControllerCannotGetPastTheOperatorsSuspension).
+// until a start of its phase or a fresh session asked again brought it back.
 func TestAFreshSessionStartsTheClaimWhenThePhaseRestartIsRefused(t *testing.T) {
 	for _, door := range freshSessionDoors() {
 		for _, tc := range []struct {
 			name  string
 			start func(t *testing.T, h *harness) claim.Token
 		}{
-			{"an agent the controller suspended", controllerSuspendedImplementer},
-			{"a claim the daemon suspended", func(t *testing.T, h *harness) claim.Token {
-				t.Helper()
-				return suspendedImplementer(t, h, supervise.SuspendedByDaemon)
-			}},
+			{"a claim the daemon suspended", daemonSuspendedImplementer},
 			{"a claim an idle release suspended", func(t *testing.T, h *harness) claim.Token {
 				t.Helper()
 				return suspendedImplementer(t, h, supervise.SuspendedByReleased)
@@ -811,13 +796,11 @@ func TestAFreshSessionIsRefusedForAClaimInATurn(t *testing.T) {
 }
 
 // A ready claim a suspension is held over is answered in this route's own words rather than
-// started: a fresh session suspends a ready claim as the operator and then resumes it, and
-// the suspension it runs lets the held request go with the process (supervise's letGo), so
-// the operator's own suspend — answered 202 and still waiting on its retry — would be
-// dropped unrun and the worker started again in a new session. The hold is the operator's, so
-// the controller's door refuses it first, in the hold's own code (wantHeldRefusal). The
-// compaction's answer to the same claim is its own route's (compact_test.go), and the fixture
-// both read is shared (recovery_refusals_test.go).
+// started: a fresh session suspends a ready claim and then resumes it, and the suspension it
+// runs lets the held request go with the process (supervise's letGo), so the daemon's own
+// suspend, still waiting on its retry, would be dropped unrun and the worker started again in a
+// new session. The compaction's answer to the same claim is its own route's (compact_test.go),
+// and the fixture both read is shared (recovery_refusals_test.go).
 func TestAFreshSessionOfAReadyClaimUnderAHeldSuspensionIsRefused(t *testing.T) {
 	for _, door := range freshSessionDoors() {
 		t.Run(door.name, func(t *testing.T) {
@@ -827,11 +810,11 @@ func TestAFreshSessionOfAReadyClaimUnderAHeldSuspensionIsRefused(t *testing.T) {
 
 			recorder := door.ask(t, h, "LEGION-209", claim.RoleImplementer, nil)
 
-			door.wantHeldRefusal(t, recorder, token, supervise.SuspendedByOperator, claimUnsettled,
+			refusedSaying(t, recorder, http.StatusConflict, claimUnsettled,
 				heldSuspensionRefusal(token, freshSessionName, "a fresh session", wantFreshSessionLive))
 			m, _ := h.supervisor.Machine(token)
 			if view := m.View(); view.State != supervise.StateReady || !view.SuspensionHeld {
-				t.Errorf("the refused claim is %s holding %v, want the ready claim with the operator's own hold, still waiting on its retry",
+				t.Errorf("the refused claim is %s holding %v, want the ready claim with the daemon's own hold, still waiting on its retry",
 					view.State, view.SuspensionHeld)
 			}
 			if after := h.stored(token); after.Session != "ses_implementer" {
@@ -1024,151 +1007,6 @@ func TestTheControllersFreshSessionNeedsAControllerGrantAndAClaim(t *testing.T) 
 	refused(t, h.request(http.MethodPost, "/legion/v1/claims/fresh-session",
 		ClaimRequest{GrantID: controllerGrant(t, h).GrantID, Issue: "LEGION-777", Role: string(claim.RoleTester)}, nil),
 		http.StatusNotFound, "NO_CLAIM")
-}
-
-// Each step of a fresh session is a decision of its own, so the operator's suspension can take the
-// agent over between them: after the controller's own suspension of a live agent, and after the
-// read at the request of an agent the controller suspended earlier. The forget reads the hold
-// again in its own decision (supervise.RequestForgetSession.By) and is refused, so the claim keeps
-// the session it recorded under the operator's suspension, nothing is started, and the controller
-// is answered that hold's refusal, which says whether its own suspension ran. Let through, the
-// forget would drop the session of an agent whose resume the machine then refuses, and the
-// controller would read a 200 for an agent only the operator can start.
-func TestAFreshSessionKeepsTheSessionOfAnAgentASuspensionAboveTheCallerTookOver(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		start  func(t *testing.T, h *harness) claim.Token
-		by     supervise.SuspendSource
-		holder supervise.SuspendSource
-		code   string
-		want   func(token claim.Token) string
-	}{
-		{
-			name: "the operator's over the controller's own suspension of a ready worker", start: readyImplementer,
-			by: supervise.SuspendedByController, holder: supervise.SuspendedByOperator, code: suspendedByOperator,
-			want: func(token claim.Token) string {
-				return string(token) + " is held by the operator's own suspension, which only the operator lifts, so a fresh session " +
-					"by the controller went no further than its own suspension of the agent, which that suspension then took over, " +
-					"and the agent keeps the session its claim recorded. Ask the operator: `legion claims resume --claim " + string(token) +
-					"` is theirs to run"
-			},
-		},
-		{
-			name: "the operator's over an agent the controller suspended before the request", start: controllerSuspendedImplementer,
-			by: supervise.SuspendedByController, holder: supervise.SuspendedByOperator, code: suspendedByOperator,
-			want: func(token claim.Token) string {
-				return operatorHoldRefusal(token, "a fresh session", "the controller")
-			},
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			h := freshSessionHarness(t, &phaseRestarter{})
-			token := tc.start(t, h)
-			m, _ := h.supervisor.Machine(token)
-			s := routeServer(h)
-			tookOver := false
-			s.beforeForgetSessionHandle = func() {
-				tookOver = true
-				if err := m.Handle(h.ctx, supervise.RequestSuspend{
-					Claim: token, Reason: "a suspension above the caller takes the agent over", By: tc.holder,
-				}); err != nil {
-					t.Errorf("the takeover before the forget: %v", err)
-				}
-			}
-			launches := len(h.runtime.CallsOf("Resume")) + len(h.runtime.CallsOf("Spawn"))
-			recorder := httptest.NewRecorder()
-
-			_, _, _, ok := s.freshSession(recorder, httptest.NewRequest(http.MethodPost, "/", nil), m, token, tc.by)
-
-			if !tookOver {
-				t.Fatalf("the fresh session reached no forget, so nothing took the agent over before one; body %s", recorder.Body)
-			}
-			if ok {
-				t.Fatalf("the fresh session reported success; body %s", recorder.Body)
-			}
-			refusedSaying(t, recorder, http.StatusConflict, tc.code, tc.want(token))
-			if got := h.stored(token); got.State != supervise.StateSuspended || got.SuspendedBy != tc.holder || got.Session != "ses_implementer" {
-				t.Fatalf("the claim is %s suspended by %q on session %q, want it suspended by %s on ses_implementer",
-					got.State, got.SuspendedBy, got.Session, tc.holder)
-			}
-			if got := len(h.runtime.CallsOf("Resume")) + len(h.runtime.CallsOf("Spawn")); got != launches {
-				t.Errorf("the runtime was asked for %d launches, want the %d made before the request", got, launches)
-			}
-		})
-	}
-}
-
-// A suspension above the caller can take the agent over after the fresh session's forget dropped
-// the session it recorded and before its resume: the resume is refused that hold. The forget has
-// changed the claim, so the refusal is answered as every refusal after the forget is
-// (dispatch://INFRA-5649 R2): 200, with the hold, who lifts it and the session left behind in
-// phaseNotRestarted. Said as an error, or as "nothing of the claim changed", the caller would read
-// the agent as resumable on the session it can no longer reach.
-func TestAFreshSessionWhoseResumeAHoldRefusesAfterTheForgetSaysTheSessionWasLeftBehind(t *testing.T) {
-	h := freshSessionHarness(t, &phaseRestarter{})
-	token := controllerSuspendedImplementer(t, h)
-	m, _ := h.supervisor.Machine(token)
-	s := routeServer(h)
-	tookOver := false
-	s.beforeFreshSessionResume = func() {
-		tookOver = true
-		if err := m.Handle(h.ctx, supervise.RequestSuspend{
-			Claim: token, Reason: "a suspension above the caller takes the agent over", By: supervise.SuspendedByOperator,
-		}); err != nil {
-			t.Errorf("the takeover before the resume: %v", err)
-		}
-	}
-	launches := len(h.runtime.CallsOf("Resume")) + len(h.runtime.CallsOf("Spawn"))
-	recorder := httptest.NewRecorder()
-
-	status, notRestarted, _, ok := s.freshSession(recorder, httptest.NewRequest(http.MethodPost, "/", nil), m, token, supervise.SuspendedByController)
-
-	if !tookOver {
-		t.Fatalf("the fresh session reached no resume, so nothing took the agent over before one; body %s", recorder.Body)
-	}
-	if !ok || status != http.StatusOK {
-		t.Fatalf("the fresh session = %d (ok %v), want 200: the forget changed the claim; body %s", status, ok, recorder.Body)
-	}
-	if want := string(token) + " left its recorded session ses_implementer behind for a fresh session, and its start was refused: " +
-		"it is held by the operator's own suspension, which only the operator lifts. Ask the operator: `legion claims resume --claim " +
-		string(token) + "` is theirs to run. It is suspended now, with no session recorded; `read_state` (`legion claims list`) shows its state"; notRestarted != want {
-		t.Fatalf("the answer says %q, want %q", notRestarted, want)
-	}
-	if got := h.stored(token); got.State != supervise.StateSuspended || got.SuspendedBy != supervise.SuspendedByOperator || got.Session != "" {
-		t.Fatalf("the claim is %s suspended by %q on session %q, want it suspended by the operator with no session",
-			got.State, got.SuspendedBy, got.Session)
-	}
-	if got := len(h.runtime.CallsOf("Resume")) + len(h.runtime.CallsOf("Spawn")); got != launches {
-		t.Errorf("the runtime was asked for %d launches, want the %d made before the request", got, launches)
-	}
-}
-
-// The same hold, to a caller below the claim start entry: it is answered as before that entry,
-// the hold's own refusal, 409 with the session left behind (dispatch://INFRA-5649 R3).
-func TestAFreshSessionWhoseResumeAHoldRefusesAfterTheForgetAnswersACallerBelowTheEntryAsBefore(t *testing.T) {
-	h := freshSessionHarness(t, &phaseRestarter{})
-	token := controllerSuspendedImplementer(t, h)
-	m, _ := h.supervisor.Machine(token)
-	s := routeServer(h)
-	s.beforeFreshSessionResume = func() {
-		if err := m.Handle(h.ctx, supervise.RequestSuspend{
-			Claim: token, Reason: "a suspension above the caller takes the agent over", By: supervise.SuspendedByOperator,
-		}); err != nil {
-			t.Errorf("the takeover before the resume: %v", err)
-		}
-	}
-	request := httptest.NewRequest(http.MethodPost, "/", nil)
-	request.Header = stating(slotBaseContract())
-	recorder := httptest.NewRecorder()
-
-	if _, _, _, ok := s.freshSession(recorder, request, m, token, supervise.SuspendedByController); ok {
-		t.Fatalf("the fresh session asked at %d reported success; body %s", slotBaseContract(), recorder.Body)
-	}
-	refusedSaying(t, recorder, http.StatusConflict, suspendedByOperator, string(token)+
-		" is held by the operator's own suspension, which only the operator lifts, so a fresh session by the controller "+
-		"went no further than leaving behind the session the claim recorded before that suspension took the agent over, "+
-		"so the agent starts in a new session once it is started. Ask the operator: `legion claims resume --claim "+
-		string(token)+"` is theirs to run")
 }
 
 // A plugin below contract 104 reads the 200 of a fresh session as a claim that runs again

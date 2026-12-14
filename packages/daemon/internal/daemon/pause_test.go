@@ -548,56 +548,6 @@ func TestAListenersWakeAfterTheResumeOfARoleThePauseStoppedIsThatPausesHeldWake(
 	}
 }
 
-// The bound of a held role message's wait through the listener's gone answer for the role the
-// pause stopped (TestARoleMessageThePauseHeldForARoleItStoppedIsDeliveredOnceAfterTheResume): it
-// waits only while that role can come back for it (outbox.heldMessageOwed). An operator's
-// suspension of the stopped role while the project is paused takes the suspension over from the
-// pause's release (supervise.SuspendedByOperator), and nothing of the daemon's brings that role
-// back, so once the resume lets the row run it takes main's path: it is published, the listener
-// answers that the role's session is gone, and the row ends undelivered, with no launch and no
-// wake.
-//
-// The negative control is the wait counted whatever the claim's state: the row waits for a role
-// that is not coming back, and the test fails where it waits for the row to end.
-func TestAHeldRoleMessageForARoleAnOperatorSuspendedDuringThePauseEndsUndelivered(t *testing.T) {
-	t.Parallel()
-	r := newPauseDaemonRig(t, nil)
-	issue := r.issue(1)
-	worker := r.token(issue, claim.RoleImplementer)
-	r.seed(r.root(issue, phase.Implementing), r.running(issue, claim.RoleImplementer, supervise.StateIdle))
-	r.envoy.gone(worker)
-	r.boot()
-
-	r.pauseProject()
-	r.awaitState(worker, supervise.StateSuspended, "the pause stops the idle implementer")
-	message := r.enqueue(issue, record.RoleMessage{Role: string(worker), Body: "The checks of your head settled."})
-	if status, body := r.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(worker)+"/suspend", nil, true); status != http.StatusOK {
-		t.Fatalf("the operator's suspension of the implementer = %d; body %s", status, body)
-	}
-	if c := r.claim(worker); c.State != supervise.StateSuspended || c.SuspendedBy != supervise.SuspendedByOperator {
-		t.Fatalf("the implementer after the operator's suspension is %s by %s, want suspended by the operator", c.State, c.SuspendedBy)
-	}
-	before := len(r.rt.launches())
-	r.resumeProject()
-	testwait.Eventually(t, "the held role message for the role the operator suspended to end after the resume", func() bool {
-		return r.count(`select count(*) from outbox where id = $1`, message) == 0
-	})
-	time.Sleep(time.Second)
-
-	if sent := r.envoy.publishedTo(worker); len(sent) != 0 {
-		t.Fatalf("the role message was taken %d times for a role the operator suspended, want none", len(sent))
-	}
-	if launched := len(r.rt.launches()) - before; launched != 0 || len(r.state().WakesWaiting) != 0 {
-		t.Fatalf("the held role message launched %d roles and left %d wakes waiting, want none", launched, len(r.state().WakesWaiting))
-	}
-	if wakes := r.count(`select count(*) from pod_resumes where issue = $1 and role = 'implementer'`, issue); wakes != 0 {
-		t.Fatalf("the implementer took %d wakes, want none", wakes)
-	}
-	if c := r.claim(worker); c.State != supervise.StateSuspended || c.SuspendedBy != supervise.SuspendedByOperator {
-		t.Fatalf("the implementer after the resume is %s by %s, want still suspended by the operator", c.State, c.SuspendedBy)
-	}
-}
-
 // The wake of a role the pause stopped owing nothing is that pause's whichever path takes it
 // (store.PodRecords.PauseOfWake), a delivery's as a listener's: the pause, not a release, kept the
 // role down. A notice queued after the resume carries no pause's mark, and its wake of the stopped

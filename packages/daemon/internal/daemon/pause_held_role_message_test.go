@@ -444,7 +444,7 @@ func TestAHeldRoleMessageIsOwedUntilAnEndEventOfItsDebt(t *testing.T) {
 	}
 	// Every source of a suspension supervise declares, which exports no list of them: owed for a
 	// release alone, whose issue here can be woken.
-	for _, by := range []supervise.SuspendSource{supervise.SuspendedByUnknown, supervise.SuspendedByOperator,
+	for _, by := range []supervise.SuspendSource{supervise.SuspendedByUnknown,
 		supervise.SuspendedByDaemon, supervise.SuspendedByExit, supervise.SuspendedByReleased} {
 		want := int64(0)
 		if by == supervise.SuspendedByReleased {

@@ -441,7 +441,9 @@ func stateCarryingEveryDeclaredValue(t *testing.T) State {
 	partWords := []record.LinePart{record.PartReturned, record.PartStarting}
 	kindWords := []record.LineKind{record.LineReturning, record.LineAnswered, record.LineQueuedRoot,
 		record.LineFirstPhase, record.LineWaitingOnIssue}
-	whyWords := []WhyState{WhyClaimStopped, WhyWaiting, WhyBlocked, WhyUnlisted}
+	// `claim_stopped`, which the readers' enumeration names and no WhyState constant spells since
+	// the suspension-removed entry (answers.go's whyStates).
+	whyWords := []WhyState{"claim_stopped", WhyWaiting, WhyBlocked, WhyUnlisted}
 	groupWords := []string{config.MemoryVariantMemory, config.MemoryVariantNone}
 	modeWords := []config.ExperimentMode{config.ExperimentOff, config.ExperimentOn, config.ExperimentRandom}
 	heldWords := []record.HeldReason{record.HeldTreeClosed, record.HeldTreeParked, record.HeldLabelOff,
@@ -2119,22 +2121,19 @@ func TestTheGateCatchesAShapeChangeWithNoServingDown(t *testing.T) {
 
 	t.Run("a value is declared and served past its strip", func(t *testing.T) {
 		// Each row is a field whose values a strip moves, and each strip reads the values the
-		// table declares (withoutUnadmittedWaitAnswer, withoutUnadmittedStrandedStates). So
-		// declaring a tenth `answeredBy` or a fourth stranded state at the scratch entry is the
-		// whole of that strip's serving-down: the daemon would drop the wait's answered pair, or
-		// the entry of a claim in that state, from every caller below it. So each row proves a
-		// strip that is bypassed: the value is declared and served to every caller anyway.
-		// `-update` then records the widened domain in the scratch entry's fixture, and every
-		// older contract's record holds the domain it always held, which is the reader this
-		// change exists for, so the gate catches the value at every contract below the scratch
-		// entry.
+		// table declares (withoutUnadmittedWaitAnswer). So declaring a tenth `answeredBy` at the
+		// scratch entry is the whole of that strip's serving-down: the daemon would drop the
+		// wait's answered pair from every caller below it. So each row proves a strip that is
+		// bypassed: the value is declared and served to every caller anyway. `-update` then
+		// records the widened domain in the scratch entry's fixture, and every older contract's
+		// record holds the domain it always held, which is the reader this change exists for, so
+		// the gate catches the value at every contract below the scratch entry.
 		for _, tc := range []struct {
 			name  string
 			field string
 			added string
 		}{
 			{name: "a tenth answeredBy", field: "issues.*.waitingOn.answeredBy", added: "recalled"},
-			{name: "a fourth stranded state", field: "strandedClaims.*.state", added: "parked"},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				widened := withDeclaredValue(t, EnumeratedFields(), AnswerState, tc.field, tc.added, next)
@@ -2147,52 +2146,6 @@ func TestTheGateCatchesAShapeChangeWithNoServingDown(t *testing.T) {
 					}
 				}
 			})
-		}
-	})
-
-	t.Run("a deployment role served below the entry, its drop taken away", func(t *testing.T) {
-		// The control of the drop (shaping.go's withoutDeploymentRoleClaims): this build's own
-		// entries, with the band of deploymentRolesContract's entry keeping every stranded claim,
-		// waiting wake and pause stop, as a daemon that opened the four role rows and left the drop
-		// out would serve them. The golden state carries the checker's stranded claim on
-		// LEGION-241, so each contract below the entry is served `checker` at
-		// `strandedClaims.*.role`, where the record's domain is Legion's six, and the gate names it
-		// there once each. From the entry on the row is open (answers.go's claimRoles), and the
-		// gate names nothing, though the checker is served there too.
-		added := entryNumber(deploymentRolesContract)
-		checker := func(c StrandedClaim) bool { return c.Role == "checker" }
-		if !slices.ContainsFunc(populatedState(t).StrandedClaims, checker) {
-			t.Fatal("the golden state carries no stranded claim of the checker; this proves nothing")
-		}
-		entries := slices.Clone(registeredEntries)
-		at := slices.IndexFunc(entries, func(entry contractEntry) bool {
-			return entry.id == deploymentRolesContract
-		})
-		if at < 0 {
-			t.Fatalf("this package registers no entry %d", deploymentRolesContract)
-		}
-		bands := slices.Clone(entries[at].bands)
-		for place := range bands {
-			bands[place].state, bands[place].left = nil, nil
-		}
-		entries[at].bands = bands
-		installContractRegistry(t, testRegistry(t, "", entries...))
-		undropped := servedShapes(t, callerKinds[0])
-		problems := allShapeProblems(recordsByKey(onFile), undropped, SupportedContracts())
-		var below []int
-		for _, contract := range SupportedContracts() {
-			if contract < added {
-				below = append(below, contract)
-			}
-		}
-		wantProblemsNaming(t, problems, "strandedClaims.*.role", below, 0)
-		for _, problem := range problems {
-			var contract int
-			if _, err := fmt.Sscanf(problem, "contract %d, ", &contract); err != nil || contract >= added ||
-				!strings.Contains(problem, "`checker`") {
-				t.Errorf("the gate reported a problem other than `checker` below the entry's number %d: %s",
-					added, problem)
-			}
 		}
 	})
 

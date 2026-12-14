@@ -391,47 +391,6 @@ func TestPodUpdateNamesNoPassedOverClaimThatAnsweredWhileItsMachineDecides(t *te
 	wantToldTaken(t, rig)
 }
 
-// R3's last round: a claim an operator suspended, restored as a boot restores it, beside a worker
-// that answered. A person's hold is not the daemon's, so the round still asks for it and waits
-// for it whatever its bound (dispatch://INFRA-2981 R5): the pod is not replaced before the bound
-// or an hour past it, and the operator's side is told once, at the bound, naming the suspension.
-// Once the operator resumes the claim and it answers, the pod is replaced, and nobody is told
-// again.
-func TestAnUpdateRoundStillWaitsPastItsBoundForAnOperatorSuspension(t *testing.T) {
-	t.Parallel()
-	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), suspendedRole(claim.RoleTester, supervise.SuspendedByOperator))
-	rig.drifts(podUpdateDrift)
-
-	rig.tick()
-	rig.awaitAsked(claim.RoleImplementer, podUpdateRound)
-	rig.awaitRound(claim.RoleTester, podUpdateRound)
-	rig.signal(claim.RoleImplementer, "a1b2c3d")
-
-	for _, at := range []time.Time{podUpdateStart, podUpdateBound.Add(-time.Minute), podUpdateBound, podUpdateBound.Add(time.Hour)} {
-		rig.clockAt(at)
-		rig.tick()
-		rig.tick()
-		if calls := rig.replacements(); len(calls) != 0 {
-			t.Fatalf("at %s the pod was replaced %d times under the operator's suspension of the tester (bound %s)", at, len(calls), podUpdateBound)
-		}
-		if notices := rig.notices(); at.Before(podUpdateBound) && len(notices) != 0 {
-			t.Fatalf("at %s, before the bound, the controller was told %+v", at, notices)
-		}
-	}
-	notices := rig.notices()
-	if len(notices) != 1 || !strings.Contains(notices[0].Reason, "An operator suspended") {
-		t.Fatalf("the controller was told %+v, want one notice naming the operator's suspension", notices)
-	}
-	wantWaiting(t, notices[0], map[claim.Role]bool{claim.RoleImplementer: true, claim.RoleTester: false})
-
-	rig.resumeInPod(claim.RoleTester)
-	rig.signal(claim.RoleTester, "e4f5a6b")
-	rig.awaitReplacement(1, "once the operator resumed the tester and it answered")
-	if notices := rig.notices(); len(notices) != 1 {
-		t.Fatalf("the controller was told %d times, want the one notice: %+v", len(notices), notices)
-	}
-}
-
 // The read of the workspace is made before every replacement the round asks for (R7 of
 // #5285), afresh each time, through the role whose process the pod is replaced
 // through: a turn after a read voids it, so no read is kept for a later sweep.

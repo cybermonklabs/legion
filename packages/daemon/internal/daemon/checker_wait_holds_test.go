@@ -35,7 +35,7 @@ import (
 // the pause holds the message's wake, and resumes the project (checkerWaitStoppedWhilePaused).
 func TestAWaitingCheckerPreservesIndependentHoldsOnTheRealDaemon(t *testing.T) {
 	t.Parallel()
-	names := []string{"operator", "controller", "failed", "retired", "closed-check", "other-role", "running-again", "running-again-open-look", "retro", "paused"}
+	names := []string{"failed", "retired", "closed-check", "other-role", "running-again", "running-again-open-look", "retro", "paused"}
 	plans := map[string]idleRigPlan{}
 	for _, name := range names {
 		plans[name] = idleRigPlan{TakeTurn: true, ExitsAsReleasedInProduction: true}
@@ -60,29 +60,23 @@ func TestAWaitingCheckerPreservesIndependentHoldsOnTheRealDaemon(t *testing.T) {
 			wake := time.Now().Add(time.Hour).UTC().Truncate(time.Microsecond)
 			checkerWaitReport(t, rig, issue, check, "pending", &wake)
 			switch issue.name {
-			case "operator":
-				checkerWaitOperator(t, rig, issue, "suspend")
-				checkerWaitState(t, rig, issue, supervise.StateSuspended, supervise.SuspendedByOperator)
-			case "controller":
-				checkerWaitHolderAsks(t, rig, issue, supervise.SuspendedByController, "suspend")
-				checkerWaitState(t, rig, issue, supervise.StateSuspended, supervise.SuspendedByController)
 			case "failed":
 				checkerWaitOperator(t, rig, issue, "stop")
-				checkerWaitState(t, rig, issue, supervise.StateRetired, "")
+				checkerWaitState(t, rig, issue, supervise.StateRetired)
 				rig.agents.setPlan(issue.key, string(issue.role), idleRigPlan{TakeTurn: true, ExitBeforeReady: true})
 				checkerWaitOperator(t, rig, issue, "retry")
-				checkerWaitState(t, rig, issue, supervise.StateFailed, "")
+				checkerWaitState(t, rig, issue, supervise.StateFailed)
 				// Supervision fails the claim before the workflow applies ClaimFailed to its check.
 				idleRigEventually(t, "the failed checker's between-look failure to be recorded", func() bool {
 					return readCheckOpenedAt(t, rig.pool, rig.records, check).FailedLooks == 1
 				})
 			case "retired":
 				checkerWaitOperator(t, rig, issue, "stop")
-				checkerWaitState(t, rig, issue, supervise.StateRetired, "")
+				checkerWaitState(t, rig, issue, supervise.StateRetired)
 				checkerWaitRetiredRoleFreed(t, rig, issue)
 			case "closed-check":
 				checkerWaitReport(t, rig, issue, readCheckOpenedAt(t, rig.pool, rig.records, check), "pass", nil)
-				checkerWaitState(t, rig, issue, supervise.StateRetired, "")
+				checkerWaitState(t, rig, issue, supervise.StateRetired)
 				idleRigEventually(t, "no-open-check pod cleanup", func() bool { return !rig.kube.pod(issue.pod) && rig.kube.sandbox(issue.pod) == nil })
 				checkerWaitRetiredRoleFreed(t, rig, issue)
 			case "other-role":
@@ -166,11 +160,10 @@ func checkerWaitOperator(t *testing.T, r *idleWakeRig, issue idleRigIssue, op st
 	}
 }
 
-func checkerWaitState(t *testing.T, r *idleWakeRig, issue idleRigIssue, state supervise.ClaimState, source supervise.SuspendSource) {
+func checkerWaitState(t *testing.T, r *idleWakeRig, issue idleRigIssue, state supervise.ClaimState) {
 	t.Helper()
-	idleRigEventually(t, fmt.Sprintf("%s to be %s by %s", issue.key, state, source), func() bool {
-		got := r.api.claim(r.token(issue))
-		return got.State == string(state) && (source == "" || got.SuspendedBy == string(source))
+	idleRigEventually(t, fmt.Sprintf("%s to be %s", issue.key, state), func() bool {
+		return r.api.claim(r.token(issue)).State == string(state)
 	})
 }
 
@@ -384,7 +377,7 @@ func checkerWaitTurnKept(t *testing.T, r *idleWakeRig, issue idleRigIssue, check
 func checkerWaitStoppedWhilePaused(t *testing.T, r *idleWakeRig, issue idleRigIssue, check record.ProductionCheck, message string) {
 	t.Helper()
 	checkerWaitOperator(t, r, issue, "stop")
-	checkerWaitState(t, r, issue, supervise.StateRetired, "")
+	checkerWaitState(t, r, issue, supervise.StateRetired)
 	if held, err := checkerWaitPauseHeldStart(t.Context(), r.pool, issue.key); err != nil || !held {
 		t.Fatalf("after the stop of %s the pause holds no wake of it: held=%t, error=%v", issue.key, held, err)
 	}

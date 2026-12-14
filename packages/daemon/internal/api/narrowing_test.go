@@ -317,9 +317,9 @@ func TestANarrowedBodySaysSo(t *testing.T) {
 
 	// The wait strip, read on the fixture that carries what it takes: a pod at 64 is served the
 	// wait of a root a person declined without its answered pair, and one line says so, naming
-	// the pod's lowest contract as the number that strip followed. The report of claims nothing
-	// will wake is empty in this state and no issue of it stands in the waiting line, so no other
-	// value strip writes anything and this is the one value line of the request.
+	// the pod's lowest contract as the number that strip followed. No issue of this state stands
+	// in the waiting line, so no other value strip writes anything and this is the one value line
+	// of the request.
 	t.Run("a value the caller does not admit is recorded as dropped", func(t *testing.T) {
 		const behind = 64
 		body, narrowings := stateNarrowed(t, stateCarryingTheRestOfTheShape(t), statePodAddr+":41000", podClaims(behind))
@@ -331,9 +331,6 @@ func TestANarrowedBodySaysSo(t *testing.T) {
 		for _, line := range narrowings {
 			if line.Dropped == droppedWaitAnswer {
 				written = append(written, line)
-			}
-			if line.Dropped == droppedStrandedState {
-				t.Errorf("the daemon says it dropped %q from a state whose report of claims nothing will wake is empty", line.Dropped)
 			}
 		}
 		if len(written) != 1 {
@@ -725,7 +722,7 @@ func TestANarrowedBodySaysSo(t *testing.T) {
 				t.Errorf("no caller was told the row of contract %d dropped %q", narrowing.contract, narrowing.dropped)
 			}
 		}
-		for _, value := range []string{droppedStrandedState, droppedLineKind, droppedCapabilitySource, droppedHoldReason, droppedHeldWord} {
+		for _, value := range []string{droppedLineKind, droppedCapabilitySource, droppedHoldReason, droppedHeldWord} {
 			if !told[value] {
 				t.Errorf("no caller was told the value strip dropped %q", value)
 			}

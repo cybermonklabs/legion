@@ -1019,23 +1019,6 @@
       "waitsOn": 2
     }
   ],
-  "strandedClaims": [
-    {
-      "issue": "LEGION-210",
-      "role": "implementer",
-      "state": "failed"
-    },
-    {
-      "issue": "LEGION-218",
-      "role": "architect",
-      "state": "suspended"
-    },
-    {
-      "issue": "LEGION-219",
-      "role": "architect",
-      "state": "retired"
-    }
-  ],
   "controllerLocator": {
     "runtime": "kubernetes",
     "external": true,
@@ -1553,5 +1536,6 @@
       "dueAt": "2126-09-22T09:18:11Z"
     }
   ],
-  "claimsToRefresh": 0
+  "claimsToRefresh": 0,
+  "strandedClaims": []
 }

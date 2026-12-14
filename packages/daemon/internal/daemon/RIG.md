@@ -345,7 +345,6 @@ The schedule stage advances the workflow and supervision clocks, while the outbo
 It brings each named timer and newly queued immediate effect due through `next_at`, leaving timer payloads, saved check times, retry backoffs and live leases unchanged.
 A message must leave the issue's phase, status, generation and exact linger deadline as they were stored before it.
 The safety case keeps an active role's pod and an unpushed workspace until those conditions clear.
-In a done issue and a lingering tree, where only the open check makes the pod the release's, it also keeps the pod for the operator's or the controller's suspension of another role, until that holder resumes the role.
 The fence cases preserve independent holds, failed or retired claims, other roles and closed checks.
 A checker's wake queued while its claim was `released` and run after the claim failed or was stopped, a wake a pause held among them, leaves the claim's state, budgets, failed launches, session and last start as that end left them.
 An independent hold may keep the pod.
@@ -353,7 +352,7 @@ A release that retains an otherwise idle checker pod, or relabels its claim with
 A message that changes a check, or a scheduled look that is dropped, fails the saved-record or receiver assertion.
 The tagged `scripts/e2e/production-check-look-id.sh` proof remains the separate check of report identity and ended-task retirement.
 
-`TestAWaitingCheckerPreservesIndependentHoldsOnTheRealDaemon` also drives operator and controller suspensions, real failed launches, retirement, closed-check cleanup, another done-role, two new runs, an independent retro and project pause on the Sandbox rig.
+`TestAWaitingCheckerPreservesIndependentHoldsOnTheRealDaemon` also drives real failed launches, retirement, closed-check cleanup, another done-role, two new runs, an independent retro and project pause on the Sandbox rig.
 It captures the real listener's wake report and waits for the daemon to commit it before inspecting blocked starts.
 A retirement sends no clean stop of its session, so the listener would forward a message to the retired session as a live holder and report no wake; the retired and closed-check cases free that stale role claim through the listener's forced release first.
 In the `running-again` case, the new run's checker may still hold its role live, and then the listener's 200 delivery, with no wake, ends the message's effects before its receipt is read.

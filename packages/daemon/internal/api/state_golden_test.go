@@ -906,10 +906,6 @@ func TestTask310RouteGoldens(t *testing.T) {
 		State:             string(supervise.StateFailed),
 		PhaseNotRestarted: "legion-legion-legion-209-tester stays failed, and the start of its phase testing waits for an admission slot of LEGION-209, which holds none; `read_state` (`legion claims list`) shows its state",
 	})
-	golden(t, "agent-suspend.json", AgentActionResponse{
-		State: string(supervise.StateSuspended), SuspendedBy: string(supervise.SuspendedByController),
-	})
-	golden(t, "agent-resume.json", AgentActionResponse{State: string(supervise.StateLaunching)})
 	golden(t, "gate-register.json", GateRegisterResponse{})
 	golden(t, "wave-release.json", WaveReleaseResponse{Released: []string{"LEGION-209"}})
 	golden(t, "phase-backward.json", PhaseBackwardResponse{})

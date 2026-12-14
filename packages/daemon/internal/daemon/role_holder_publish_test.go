@@ -472,8 +472,6 @@ var suspensionsKeepTheirRole = []struct {
 	keeps bool
 }{
 	{supervise.SuspendedByReleased, true},
-	{supervise.SuspendedByOperator, false},
-	{supervise.SuspendedByController, false},
 	{supervise.SuspendedByDaemon, false},
 	{supervise.SuspendedByExit, false},
 	{supervise.SuspendedByUnknown, false},

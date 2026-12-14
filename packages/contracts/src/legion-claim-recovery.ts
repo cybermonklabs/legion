@@ -25,39 +25,20 @@ export const legionStepRole = z.string().refine(isStepRole, {
 
 /** `api.ClaimRequest`, what either of the two recoveries names: the agent on `role` of
  * `issue`, under the caller's controller grant. The two are actions on an agent (stop, retry,
- * suspend, resume_agent, compact and fresh session of one agent, named by its issue and role); the
- * controller's other four (`POST /legion/v1/agents/stop|retry|suspend|resume`, the agent-actions
- * contract) take the same body and the same door, and answer `LegionAgentActionResponse`
- * (`legion-api.ts`). The
+ * compact and fresh session of one agent, named by its issue and role); the controller's other
+ * two (`POST /legion/v1/agents/stop|retry`, the agent-actions contract) take the same body and the
+ * same door, and answer `LegionAgentActionResponse` (`legion-api.ts`). The
  * project's controller is no role here, so no body can name its agent (`INVALID_ROLE`);
  * `NOT_THE_CONTROLLER`, the daemon's refusal of the controller's own agent, belongs to the
  * operator's door, and this one never gives it. Nor can a body name another project's agent: the
  * daemon builds the token from its own project, so such a claim is one it does not supervise
  * (`NO_CLAIM`).
  *
- * The controller's door gives `SUSPENDED_BY_OPERATOR` (409) to every request that would get past a
- * suspension the operator holds, held for the agent's turn or landed, before it reads anything else
- * of the claim: a resume of an agent that suspension holds, a suspension of such an agent, and a
- * stop, a retry or a `fresh_session` of one. Only the operator lifts the operator's suspension. The
- * request leaves the agent as it was, but where `fresh_session` went further before that suspension
- * took the agent over: its own suspension of the agent ran, which that suspension then took over,
- * and the agent keeps the session its claim recorded; or it left behind the session its claim
- * recorded, so the agent starts in a new session once it is started. One request is answered no
- * code: a `fresh_session` of an agent that was suspended before it, whose forget had already left
- * the session behind when the operator's suspension refused its resume, answers 200 with that
- * refusal, naming the operator's command, in `phaseNotRestarted` (dispatch://INFRA-5649 R2), as
- * every refusal after that forget does; a plugin below the claim-start contract entry still reads
- * `SUSPENDED_BY_OPERATOR` there. `compact` alone is let past the operator's suspension, since a
- * compaction lifts nothing: an agent that suspension holds takes the compaction's own refusal
- * below, whose sentence names the operator's `legion claims resume` as what starts the agent.
- *
  * While the project is paused, every action of the door that would start a turn of an agent —
- * `resume_agent`, `retry` and `fresh_session`, which start its session again, and `compact`,
- * whose end sends its task again — is refused `PROJECT_PAUSED` (409, agent-actions contract) with
- * the `pause` that stands, and nothing of the claim changes: an agent the pause stopped is the
- * project's resume's to bring back. A suspension above the caller is refused in its own code
- * first, bar under the controller's `compact`, which the door lets past it. `stop` and `suspend`
- * start nothing and still run.
+ * `retry` and `fresh_session`, which start its session again, and `compact`, whose end sends its
+ * task again — is refused `PROJECT_PAUSED` (409, agent-actions contract) with the `pause` that
+ * stands, and nothing of the claim changes: an agent the pause stopped is the project's resume's
+ * to bring back. `stop` starts nothing and still runs.
  *
  * `claim` (the agent-door-claim contract entry) names the claim by its token, as a notice of
  * provider errors names it: two claims of one issue can hold one role — the agent of a key on a
@@ -107,13 +88,11 @@ export const legionStepRole = z.string().refine(isStepRole, {
  * working when read after it (for example because the read gave the claim back from a compaction a
  * false death dropped), both doors still give `CLAIM_IN_A_TURN`, with a sentence saying the claim
  * is no longer stored working and naming its state. An agent whose claim is stored working and
- * that a suspension is held over takes that code too, in the words of the hold, except where the
- * door refuses that suspension first, held or landed, because it outranks the caller: the
- * operator's for the controller's `fresh_session` (`SUSPENDED_BY_OPERATOR`). No agent with no
+ * that a suspension is held over takes that code too, in the words of the hold. No agent with no
  * process behind it takes it at either door, and nor does an agent whose process nobody read. Both
  * give `CLAIM_UNSETTLED` for an agent whose claim has no settled state: one queued, one with a
- * launch in flight, one a suspension is held over in any state but working (a suspension the door
- * refuses first again excepted), and three whose claims are stored working that take this code
+ * launch in flight, one a suspension is held over in any state but working, and three whose
+ * claims are stored working that take this code
  * rather than the turn's — one left working under a relaunch the daemon is pacing, one whose
  * process the runtime would not answer for, and one whose claim records no process to read. The
  * last two are left exactly as the request found them and told which read did not happen;
@@ -125,8 +104,7 @@ export const legionStepRole = z.string().refine(isStepRole, {
  * The compaction adds three refusals of its own: `CLAIM_NOT_RUNNING` for an agent whose claim is
  * suspended, failed or retired, and for one whose claim is stored working and that no process
  * stands behind, which has no live agent to ask either; all four run no session at all and
- * `fresh_session` reaches them, bar an agent a suspension that outranks the caller holds, which
- * `fresh_session` would be refused and whose sentence names that suspension's resume instead.
+ * `fresh_session` reaches them.
  * `CLAIM_NOT_ON_OMP` is for a role running on Claude Code, which has no Oh My Pi session; and
  * `COMPACTION_FAILED` for an ask that did not happen, an end the daemon could not write, an agent
  * that lost its process while its session was being compacted, and an end a suspension held over
@@ -158,13 +136,13 @@ export const LegionClaimRequest = z.strictObject({
  * suspended with no session, and the sentence names the refusal. The fourth is the machine's:
  * this request stopped the claim, and a step that would have brought it back was refused — the
  * forget of the session it recorded, or the start of it in a new session. That sentence names the
- * state the step left the claim in: a suspended claim is one nothing starts by itself, so a fresh
- * session asked again is what starts it, and a claim in any other state is read in `read_state`
- * before anything more is asked of it. Each rides a success answer, because the request changed
- * the claim either way. A reader of the claim cannot tell the first three, since the state
- * records nowhere that the restart did not run or that the start waits. A plugin below the daemon
- * contract entry claim-start (dispatch://INFRA-5649) is answered the second and the third as
- * before: no sentence, and the refusal as an error. */
+ * state the step left the claim in: a suspended claim stays suspended until its phase's next
+ * start or task resumes it, so a fresh session asked again is what starts it now, and a claim in
+ * any other state is read in `read_state` before anything more is asked of it. Each rides a
+ * success answer, because the request changed the claim either way. A reader of the claim cannot
+ * tell the first three, since the state records nowhere that the restart did not run or that the
+ * start waits. A plugin below the daemon contract entry claim-start (dispatch://INFRA-5649) is
+ * answered the second and the third as before: no sentence, and the refusal as an error. */
 export const LegionFreshSessionResponse = z.object({
   phaseNotRestarted: nonEmptyString.optional(),
 });

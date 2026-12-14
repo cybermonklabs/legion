@@ -17,7 +17,7 @@ import (
 
 func TestAnOpenCheckWakesOnlyItsWaitingClaimWithoutBypassingIndependentHolds(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"eligible", "active-look", "closed-check", "other-role", "running-again", "operator", "controller", "failed", "retired", "no-open-check", "paused", "retro"} {
+	for _, name := range []string{"eligible", "active-look", "closed-check", "other-role", "running-again", "failed", "retired", "no-open-check", "paused", "retro"} {
 		t.Run(name, func(t *testing.T) {
 			root := checkRoot()
 			if name == "running-again" {
@@ -26,10 +26,6 @@ func TestAnOpenCheckWakesOnlyItsWaitingClaimWithoutBypassingIndependentHolds(t *
 			r := newRetroOutboxRig(t, []record.Issue{root})
 			state, by, role := supervise.StateSuspended, supervise.SuspendedByReleased, claim.RoleImplementer
 			switch name {
-			case "operator":
-				by = supervise.SuspendedByOperator
-			case "controller":
-				by = supervise.SuspendedByController
 			case "failed":
 				state, by = supervise.StateFailed, ""
 			case "retired":
@@ -166,8 +162,8 @@ func TestACheckerWakeQueuedBeforeAStopOrAFailureLeavesTheClaimAsItEnded(t *testi
 					want = supervise.StateFailed
 					refused := fake.SpawnResult{Err: errors.New("the pod did not start")}
 					r.rt.ScriptResume(refused, refused)
-					_ = machine.Handle(t.Context(), supervise.RequestResume{Claim: token, By: supervise.SuspendedByOperator})
-				} else if err := machine.Handle(t.Context(), supervise.RequestStop{Claim: token, By: supervise.SuspendedByOperator, Asked: true}); err != nil {
+					_ = machine.Handle(t.Context(), supervise.RequestResume{Claim: token, By: supervise.AskedByOperator})
+				} else if err := machine.Handle(t.Context(), supervise.RequestStop{Claim: token, By: supervise.AskedByOperator, Asked: true}); err != nil {
 					t.Fatalf("the operator's stop of %s: %v", token, err)
 				}
 				machine.Wait()

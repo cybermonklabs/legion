@@ -183,11 +183,11 @@ func (h *harness) wantRecords(token claim.Token, state supervise.ClaimState, ses
 	}
 }
 
-// suspend has the operator suspend the claim.
+// suspend has the daemon suspend the claim.
 func (h *harness) suspend(token claim.Token) {
 	h.t.Helper()
 	m, _ := h.supervisor.Machine(token)
-	if err := m.Handle(h.ctx, supervise.RequestSuspend{Claim: token, By: supervise.SuspendedByOperator}); err != nil {
+	if err := m.Handle(h.ctx, supervise.RequestSuspend{Claim: token, By: supervise.SuspendedByDaemon}); err != nil {
 		h.t.Fatalf("suspend %s: %v", token, err)
 	}
 }

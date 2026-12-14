@@ -103,28 +103,6 @@ func saysNoRoleComesBack(t *testing.T, logs *syncBuffer, line, why string) {
 	}
 }
 
-// suspendedByOperator leaves the rig's one live claim as an operator's own suspension leaves it:
-// suspended by the operator, holding no process, and backdated with the rest of the pod. It is
-// the one suspension no daemon rule undoes (supervise.Claim.RuleMayResume), and the operator's
-// resume brings that role back into this very pod, so the rule keeps the pod for it
-// (workflow.IdleHoldUnownedSuspensionHolds).
-func (r *idleRig) suspendedByOperator(t *testing.T) {
-	t.Helper()
-	r.suspendedAs(t, supervise.SuspendedByOperator)
-}
-
-// suspendedAs leaves the rig's one live claim suspended by by, as suspendedByOperator does: the
-// operator and the project's controller each hold a suspension no daemon rule undoes
-// (supervise.SuspendSource.Holds).
-func (r *idleRig) suspendedAs(t *testing.T, by supervise.SuspendSource) {
-	t.Helper()
-	if _, err := r.pool.Exec(context.Background(), `update claims set state = $2, suspended_by = $3,
-		locator = null, updated_at = now() - interval '30 minutes' where token = $1`,
-		string(r.token), string(supervise.StateSuspended), string(by)); err != nil {
-		t.Fatalf("suspend the implementer as %s: %v", by, err)
-	}
-}
-
 // startQueuedAt queues a start for a role of the issue at the outbox id row, due in an hour so
 // that a drain runs the release's own rows and leaves this one standing. It is the shape of row
 // the idle release's own cancel tests queue: the daemon's `start` request, written straight into
@@ -242,9 +220,9 @@ func TestAReleaseOfAnIssueWithNoLiveClaimRecordsItself(t *testing.T) {
 	})
 
 	// One pass per hold this rule can reach on a pod that stands, and what each pass records.
-	// Three of them are a pod standing past the quiet period with its reservation (2 CPU and
+	// Two of them are a pod standing past the quiet period with its reservation (2 CPU and
 	// 8 GiB at the defaults) held by something that is not work, and each is recorded under its
-	// own name, so a deployment reading the records can tell which of the three it is paying for.
+	// own name, so a deployment reading the records can tell which of the two it is paying for.
 	// The other three are no such pod — one whose Sandbox is already gone, one whose release is
 	// already running, and one that is simply not quiet yet — and a row for any of them would say
 	// a pod was kept where nothing was kept (recordableHold).
@@ -263,11 +241,6 @@ func TestAReleaseOfAnIssueWithNoLiveClaimRecordsItself(t *testing.T) {
 				name: "a stopped claim still records a process in the pod",
 				hold: workflow.IdleHoldUnownedClaimProcess, recorded: true,
 				seed: func(t *testing.T, rig *idleRig) { rig.stoppedImplementer(t, true) },
-			},
-			{
-				name: "an operator's own suspension holds a claim of the pod",
-				hold: workflow.IdleHoldUnownedSuspensionHolds, recorded: true,
-				seed: func(t *testing.T, rig *idleRig) { rig.suspendedByOperator(t) },
 			},
 			{
 				name: "a start waits for delivery to a role of the pod",

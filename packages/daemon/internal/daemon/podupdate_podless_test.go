@@ -142,22 +142,17 @@ func wantRoundPodEnd(t *testing.T, rig *podUpdateRig, by string, bounded bool, l
 // is logged as the round's own, and writes one message on the issue that names each member that
 // had not answered and says that no process could read the workspace.
 //
-// The pod is kept, and no replacement by issue is asked for, where something holds it: an
-// operator's suspension of a member, before and past the bound, which past the bound is told to
-// the controller once; before the bound, a member the round waits for that holds an ask it has
-// not answered, since its process went while it held the ask; a project pause's hold on the pod,
-// past the bound too; and, before the bound, a member a project's pause stopped that the round
-// never asked, while the pause still keeps the pod after its hold ended: before its held start
-// runs, and while the wake pacing parks its launch.
+// The pod is kept, and no replacement by issue is asked for, where something holds it: before the
+// bound, a member the round waits for that holds an ask it has not answered, since its process went
+// while it held the ask; a project pause's hold on the pod, past the bound too; and, before the
+// bound, a member a project's pause stopped that the round never asked, while the pause still keeps
+// the pod after its hold ended: before its held start runs, and while the wake pacing parks its
+// launch.
 func TestAPodlessRoundIsReplacedByIssueOnceNothingHoldsIt(t *testing.T) {
 	t.Parallel()
-	var (
-		// heldAsk is a member that holds the round's ask: its process went while it held the ask,
-		// and no launch has run since, so the boot restored it as launch_uncertain.
-		heldAsk = podlessMember(claim.RoleImplementer, supervise.StateLaunchUncertain, "", false)
-		// operatorHeld is a member an operator suspended.
-		operatorHeld = podlessMember(claim.RoleImplementer, supervise.StateSuspended, supervise.SuspendedByOperator, false)
-	)
+	// heldAsk is a member that holds the round's ask: its process went while it held the ask, and
+	// no launch has run since, so the boot restored it as launch_uncertain.
+	heldAsk := podlessMember(claim.RoleImplementer, supervise.StateLaunchUncertain, "", false)
 	for _, tc := range []struct {
 		name  string
 		roles []podUpdateRole
@@ -172,8 +167,6 @@ func TestAPodlessRoundIsReplacedByIssueOnceNothingHoldsIt(t *testing.T) {
 		// lost is every member the replacement names as not having answered, and answered every
 		// member it names nowhere.
 		lost, answered []claim.Role
-		// told is whether the controller is told of the round, once.
-		told bool
 	}{
 		{
 			name: "before the bound with every member answered or passed over",
@@ -192,16 +185,6 @@ func TestAPodlessRoundIsReplacedByIssueOnceNothingHoldsIt(t *testing.T) {
 			name:  "not before the bound while a member the round waits for holds an unanswered ask",
 			roles: []podUpdateRole{heldAsk, answeredThenSuspended(claim.RoleTester)},
 			at:    podUpdateBound.Add(-time.Minute),
-		},
-		{
-			name:  "not while an operator holds a member, before the bound",
-			roles: []podUpdateRole{operatorHeld, answeredThenSuspended(claim.RoleTester)},
-			at:    podUpdateStart,
-		},
-		{
-			name:  "not while an operator holds a member, past the bound",
-			roles: []podUpdateRole{operatorHeld, answeredThenSuspended(claim.RoleTester)},
-			at:    podUpdateBound.Add(time.Hour), told: true,
 		},
 		{
 			name: "a member suspended after its ask holds nothing",
@@ -242,11 +225,7 @@ func TestAPodlessRoundIsReplacedByIssueOnceNothingHoldsIt(t *testing.T) {
 				if messages := rig.messages(); len(messages) != 0 {
 					t.Errorf("the issue was written %q of a pod that is kept", messages)
 				}
-				notices := rig.notices()
-				switch {
-				case tc.told && (len(notices) != 1 || !strings.Contains(notices[0].Reason, "An operator suspended")):
-					t.Errorf("the controller was told %+v, want once of the operator's suspension that holds the round past its bound", notices)
-				case !tc.told && len(notices) != 0:
+				if notices := rig.notices(); len(notices) != 0 {
 					t.Errorf("the controller was told %+v, want nothing", notices)
 				}
 				return
@@ -902,23 +881,22 @@ func (r *podUpdateRig) launchedAgain(role claim.Role) {
 // for holds the round's ask and has not answered it: its process went while it held the ask, so
 // its unpushed work may be on the disk. Before the bound too, a project's pause keeps the pod for a
 // member it stopped, after the pause's hold has ended, while the wake pacing parks that member's
-// held launch until its let-out. At any time, an operator's suspension holds the round
-// (dispatch://INFRA-2981 R5), and a project's pause holds the pod (dispatch://INFRA-3759's
-// decision 12). This guards against a launch that always replaces the pod first, which would
-// delete that work; at the base, where every launch keeps a live issue pod, it may pass.
+// held launch until its let-out. At any time, a project's pause holds the pod
+// (dispatch://INFRA-3759's decision 12). This guards against a launch that always replaces the pod
+// first, which would delete that work; at the base, where every launch keeps a live issue pod, it
+// may pass.
 //
 // Each case is a row of the state table of the plan. The launching member holds the ask itself:
 // it is launched into the round's pod and asked nothing a second time. Another member holds the
 // ask: the launching claim is launched into the round's pod and asked once it is ready. The member
 // that holds the ask got a fresh session, which never saw the ask and never answers it, and its
-// mark stays, so it is asked nothing a second time and the round keeps the pod until its bound. An
-// operator's suspension holds a member, before the bound and past it, and the launching claim is
-// asked. A project's pause holds the pod past the bound. A project's pause keeps the pod before
+// mark stays, so it is asked nothing a second time and the round keeps the pod until its bound. A
+// project's pause holds the pod past the bound. A project's pause keeps the pod before
 // the bound for a member it stopped and the round never asked: its hold ended, at the resume or at
 // a role's ready, and the wake pacing parks that member's held launch until its let-out, which is
 // still ahead. The member's own launch at that let-out keeps the pod too. In each, nothing
-// replaces the pod before what the round waits for: the answers and the turns, the operator's
-// resume, the bound for the fresh session, or, for the pause, the end of its hold or the let-out.
+// replaces the pod before what the round waits for: the answers and the turns, the bound for the
+// fresh session, or, for the pause, the end of its hold or the let-out.
 // Each claim launched into the kept pod is then launched a second time, which is what keeping the
 // pod costs.
 func TestALaunchUnderARoundWithNoProcessKeepsThePodForAMemberThatHoldsItsAsk(t *testing.T) {
@@ -998,9 +976,8 @@ func TestALaunchUnderARoundWithNoProcessKeepsThePodForAMemberThatHoldsItsAsk(t *
 		token := rig.tokens[holder]
 		recorded := rig.claimOf(holder).Session
 
-		// The fresh session, as its route runs it: the operator's suspension it may not hold, the
-		// forget, and the operator's resume, which spawns a new agent since the claim records no
-		// session now.
+		// The fresh session, as its route runs it: the suspension it may not hold, the forget, and
+		// the resume, which spawns a new agent since the claim records no session now.
 		rig.handle(holder, supervise.RequestSuspend{Claim: token, Reason: "fresh session", By: supervise.SuspendedByOperator, NeverHold: true})
 		rig.awaitClaim(holder, "the fresh session's suspension to let its process go",
 			func(c supervise.Claim) bool { return c.State == supervise.StateSuspended && c.Locator == nil })
@@ -1039,52 +1016,6 @@ func TestALaunchUnderARoundWithNoProcessKeepsThePodForAMemberThatHoldsItsAsk(t *
 			t.Errorf("the replacement was logged at the bound %d times, want once: %+v", len(bound), bound)
 		}
 		rig.launchedAgain(holder)
-	})
-
-	t.Run("an operator's hold, before and past the bound", func(t *testing.T) {
-		const launching, held = claim.RoleTester, claim.RoleImplementer
-		for _, tc := range []struct {
-			name string
-			at   time.Time
-		}{
-			{name: "before the bound", at: podUpdateStart},
-			{name: "past the bound", at: podUpdateBound.Add(time.Hour)},
-		} {
-			t.Run(tc.name, func(t *testing.T) {
-				rig := newPodUpdateRig(t, releasedUnasked(launching),
-					podlessMember(held, supervise.StateSuspended, supervise.SuspendedByOperator, false))
-				rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
-				rig.clockAt(tc.at)
-
-				rig.intoRoundPod(launching)
-				rig.handle(launching, rig.lookStart(launching))
-				rig.launchedIntoRoundPod(launching)
-				rig.registerInto(launching, podUpdatePod)
-				rig.awaitAsked(launching, podUpdateRound)
-				rig.wantPodKept("the operator's resume")
-
-				// The operator resumes the member, into the pod a process of the issue runs in.
-				rig.intoRoundPod(held)
-				rig.handle(held, supervise.RequestResume{Claim: rig.tokens[held], By: supervise.AskedByOperator})
-				if c := rig.awaitClaim(held, "its launch to record its process", func(c supervise.Claim) bool { return c.Locator != nil }); podOf(c.Locator) != podUpdatePod {
-					t.Fatalf("the operator's resume launched the %s into pod %q, want the round's pod %s", held, podOf(c.Locator), podUpdatePod)
-				}
-				rig.registerInto(held, podUpdatePod)
-				rig.answersInATurn(launching)
-				if tc.at.Before(podUpdateBound) {
-					rig.wantPodKept(fmt.Sprintf("the %s's answer", held))
-				}
-				rig.handle(launching, supervise.StreamTurnEnd{Claim: rig.tokens[launching]})
-				rig.answersInATurn(held)
-				if tc.at.Before(podUpdateBound) {
-					rig.wantPodKept(fmt.Sprintf("the %s's turn ends", held))
-				}
-				rig.handle(held, supervise.StreamTurnEnd{Claim: rig.tokens[held]})
-				rig.awaitReplacement(1, "after the operator's resume, the answers and the turns")
-				rig.launchedAgain(launching)
-				rig.launchedAgain(held)
-			})
-		}
 	})
 
 	t.Run("the project's pause holds the pod", func(t *testing.T) {

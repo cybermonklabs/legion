@@ -41,9 +41,7 @@ type roundShape struct {
 // in the wait set and not in the ask set holds the pod until the round's bound for an answer
 // nobody asked for: that is how a claim the daemon suspended held BET-1182's, OSSV-300's and
 // OSSV-313's pods to their bounds. A claim the daemon suspended (daemon, exit, released, unknown)
-// is in neither set, because it runs no process and no turn in the pod (R1). A suspension that
-// holds (the operator's or the controller's) is in both, as dispatch://INFRA-2981 R5 made the
-// operator's.
+// is in neither set, because it runs no process and no turn in the pod (R1).
 //
 // A claim a project's pause stopped is suspended released, and it is the pause's, not R1's,
 // while the pause still owes its role a launch: the pause kept the pod for the work on its disk
@@ -59,7 +57,7 @@ type roundShape struct {
 // clock over the pause's holds the row names. The ask side is roundAsks: a claim the round asks,
 // or asks once its agent is ready (askRound reads it through unaskedClaims and SaidReady). The
 // wait side is the readings that hold the replacement for a claim before the bound:
-// waitingClaims, heldClaims and readRoundEnd's holding. The replacement's hold (holding) also
+// waitingClaims and readRoundEnd's holding. The replacement's hold (holding) also
 // holds a claim that a project's pause still keeps and that the round does not ask (R8,
 // unansweredClaims). That claim is in neither of the round's two sets, and this table's wait side
 // would read it as waited for. No row of this table has that shape:
@@ -126,8 +124,6 @@ func TestEveryClaimShapeIsInBothRoundSetsOrNeither(t *testing.T) {
 		{name: "idle", claim: member(supervise.StateIdle), want: inBoth},
 		{name: "failed", claim: member(supervise.StateFailed), want: inNeither},
 		{name: "retired", claim: member(supervise.StateRetired), want: inNeither},
-		{name: "suspended by operator", claim: suspendedBy(supervise.SuspendedByOperator), want: inBoth},
-		{name: "suspended by controller", claim: suspendedBy(supervise.SuspendedByController), want: inBoth},
 		{name: "suspended by daemon", claim: suspendedBy(supervise.SuspendedByDaemon), want: inNeither},
 		{name: "suspended by exit", claim: suspendedBy(supervise.SuspendedByExit), want: inNeither},
 		{name: "suspended by released", claim: suspendedBy(supervise.SuspendedByReleased), want: inNeither},
@@ -153,9 +149,6 @@ func TestEveryClaimShapeIsInBothRoundSetsOrNeither(t *testing.T) {
 			}, owingTheClaim), want: inNeither},
 		{name: "suspended by daemon under a pause hold that stands", claim: suspendedBy(supervise.SuspendedByDaemon),
 			holds: pauseHold(owingTheClaim), want: inNeither},
-		{name: "an operator suspension held over a running turn", claim: member(supervise.StateWorking, func(c *supervise.Claim) {
-			c.SuspensionHeld, c.SuspensionHeldBy = true, supervise.SuspendedByOperator
-		}), want: inBoth},
 		{name: "a daemon suspension held over a running turn", claim: member(supervise.StateWorking, func(c *supervise.Claim) {
 			c.SuspensionHeld, c.SuspensionHeldBy = true, supervise.SuspendedByDaemon
 		}), want: inBoth},
@@ -193,9 +186,9 @@ func TestEveryClaimShapeIsInBothRoundSetsOrNeither(t *testing.T) {
 			// The background hold is a wait on the pod's processes, not on an answer, and it never
 			// names a suspended or failed claim (backgroundClaims): the answer side is what R2 sets.
 			unanswered, _, _ := readRoundEnd(group, round, clock).holding()
-			waiting, held, holding := named(waitingClaims(group, round, clock)), named(heldClaims(group, round, clock)), named(unanswered)
-			t.Logf("over %d claims: waitingClaims %t, heldClaims %t, holding %t", len(group), waiting, held, holding)
-			read = append(read, waiting || held || holding)
+			waiting, holding := named(waitingClaims(group, round, clock)), named(unanswered)
+			t.Logf("over %d claims: waitingClaims %t, holding %t", len(group), waiting, holding)
+			read = append(read, waiting || holding)
 		}
 		if read[0] != read[1] {
 			t.Errorf("the wait side over the claim alone is %t, and beside an answered worker in the pod %t; want one answer", read[0], read[1])
@@ -284,7 +277,7 @@ type owedLaunchState struct {
 // wait.
 //
 // The keep is read from the reason that each reading answers (a project's pause owes the
-// implementer a launch), because a suspension that holds holds the pod for a reason of its own.
+// implementer a launch).
 //
 // The last check walks supervise.States() and supervise.SuspendSources(). A state or a source
 // added to supervise without a row here fails it.
@@ -320,10 +313,6 @@ func TestEveryClaimShapeOfARoleThePauseOwesALaunchIsReadByOneRule(t *testing.T) 
 		{state: supervise.StateSuspended, by: supervise.SuspendedByDaemon},
 		{state: supervise.StateSuspended, by: supervise.SuspendedByExit},
 		{state: supervise.StateSuspended, by: supervise.SuspendedByUnknown},
-		// A suspension that holds (the operator's or the controller's) holds the pod for its
-		// holder, never for the pause.
-		{state: supervise.StateSuspended, by: supervise.SuspendedByOperator, sets: true, answeredAsked: true},
-		{state: supervise.StateSuspended, by: supervise.SuspendedByController, sets: true, answeredAsked: true},
 		{state: supervise.StateFailed},
 		{state: supervise.StateRetired},
 	}

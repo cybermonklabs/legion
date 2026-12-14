@@ -159,7 +159,7 @@ func (r *readyWorkerRig) bootSession(session string) {
 // delivery's life ends at its StreamPromptResult rather than at any turn end. The session then
 // reports that nothing of its own runs, as Oh My Pi's does at every turn's end, so a come-back
 // ends no work of it. The tester is then the phase holder the issue waits on, idle with nothing
-// pending, where CI, a review or an operator's resume leaves one.
+// pending, where CI or a review leaves one.
 func (r *readyWorkerRig) workTheTask() { r.workTheTaskWithStatus("completed") }
 
 func (r *readyWorkerRig) workTheTaskWithStatus(status string) {
@@ -246,16 +246,6 @@ func (r *readyWorkerRig) observe(kind runtime.ObservationKind, displaced bool) {
 // comeBacks are the ways a phase holder's claim comes back to ready, each ending in the relaunched
 // process booting its agent.
 var comeBacks = map[string]func(*readyWorkerRig){
-	"an operator's suspend and resume": func(r *readyWorkerRig) {
-		r.t.Helper()
-		ctx := context.Background()
-		operatorSuspend(r.t, r.sup, r.token)
-		if err := r.machine.Handle(ctx, supervise.RequestResume{Claim: r.token, By: supervise.AskedByOperator}); err != nil {
-			r.t.Fatalf("the operator's resume: %v", err)
-		}
-		r.machine.Wait()
-		r.boot()
-	},
 	"a relaunch after a death": func(r *readyWorkerRig) {
 		r.t.Helper()
 		r.observe(runtime.Gone, false)
@@ -607,12 +597,12 @@ func TestTheDaemonDoesNotRepeatACompletedTaskOnResume(t *testing.T) {
 	})
 	previous := lastLaunch(t, rig.rt, tester.token)
 	route := "/legion/v1/operator/claims/" + string(tester.token)
-	if status, body := rig.d.request(http.MethodPost, route+"/suspend", nil, true); status != http.StatusOK && status != http.StatusAccepted {
-		t.Fatalf("suspend the tester = %d %s", status, body)
+	if status, body := rig.d.request(http.MethodPost, route+"/stop", nil, true); status != http.StatusOK && status != http.StatusAccepted {
+		t.Fatalf("stop the tester = %d %s", status, body)
 	}
-	tester.waitState(supervise.StateSuspended)
-	if status, body := rig.d.request(http.MethodPost, route+"/resume", nil, true); status != http.StatusOK && status != http.StatusAccepted {
-		t.Fatalf("resume the tester = %d %s", status, body)
+	tester.waitState(supervise.StateRetired)
+	if status, body := rig.d.request(http.MethodPost, route+"/retry", nil, true); status != http.StatusOK && status != http.StatusAccepted {
+		t.Fatalf("retry the tester = %d %s", status, body)
 	}
 	var launch runtime.SpawnSpec
 	testwait.WithinPolling(t, stepRecordsWait, 20*time.Millisecond, "the tester's new launch", func() bool {
@@ -628,9 +618,9 @@ func TestTheDaemonDoesNotRepeatACompletedTaskOnResume(t *testing.T) {
 	})
 	held, found, err := rig.st.ReadClaim(context.Background(), tester.token)
 	if err != nil || !found || held.Pending != nil {
-		t.Fatalf("the resumed tester holds %+v, found %v, err %v; want no repeated task", held.Pending, found, err)
+		t.Fatalf("the retried tester holds %+v, found %v, err %v; want no repeated task", held.Pending, found, err)
 	}
-	const control = "An explicit task after resume."
+	const control = "An explicit task after the retry."
 	if status, body := rig.d.request(http.MethodPost, route+"/deliver", api.DeliverRequest{Task: control}, true); status != http.StatusOK {
 		t.Fatalf("deliver the explicit control = %d %s", status, body)
 	}
