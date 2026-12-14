@@ -754,24 +754,30 @@ func (l launch) agentArgv(agent []string) []string {
 	return append(argv, "--mode", "rpc", "--append-system-prompt", systemPromptPath(l.spec.Generation))
 }
 
-// The image carries no Claude Code, so this names the one this generation's start script
-// installed. A pod cannot read the daemon's prompt files, so the daemon composes the text and the
-// start command carries it; Claude Code sends the whole file and refuses to start on a missing
-// one. Claude Code resumes by id and never by path, so the recorded file name itself is never
-// passed. Options.Agent, the operator's Oh My Pi override, does not reach here: the Claude command
-// is the runtime's.
+// claudeArgv selects the plugin layout in the worker after the start script's install and setup,
+// then execs the bridge. The daemon cannot inspect the image a kept pod still runs.
+// The image carries no Claude Code, so both layouts name this generation's installed copy.
+// A pod cannot read the daemon's prompt files, so the start command carries their composed text;
+// Claude Code sends the whole file and refuses a missing one. It resumes by id, never by the
+// recorded file's path. Options.Agent overrides Oh My Pi alone, not this runtime-owned command.
 func (l launch) claudeArgv() []string {
 	slot := l.slot()
 	claude := claudeCodeBinary(roleStateHome(slot), l.spec.Generation)
 	paths := claudelaunch.Paths{Legion: l.claude.legion, Claude: claude, PluginDir: claudePluginDir}
-	return claudelaunch.Argv(paths, claudelaunch.Args{
+	args := claudelaunch.Args{
 		Role:       l.spec.Role,
 		MCPConfig:  generationDir(l.spec.Generation) + "/" + claudeMCPFile,
 		Session:    l.claude.session,
 		Resume:     l.claude.resume,
 		PromptFile: systemPromptPath(l.spec.Generation),
 		Model:      l.spec.Model,
-	})
+	}
+	current, legacy := claudelaunch.Layouts(paths, args)
+	argv := make([]string, 0, 8+len(current.Argv)+len(legacy.Argv))
+	argv = append(argv, "/bin/sh", "-c", claudePluginSelector, "legion-claude-plugins",
+		claudePluginDir, current.Manifest, legacy.Manifest, strconv.Itoa(len(current.Argv)))
+	argv = append(argv, current.Argv...)
+	return append(argv, legacy.Argv...)
 }
 
 func (r *Runtime) labels(l launch) map[string]string { return l.kind.labels(r.project, l) }

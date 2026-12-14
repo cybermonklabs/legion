@@ -2704,7 +2704,7 @@ type SessionStoreFault struct {
 func (f SessionStoreFault) namedIssue() (string, bool) { return f.Issue, true }
 
 // ClaimWriteRefused is a claim write the store refused for good (supervise's refusedWrite and
-// SortClaimWriteFailure): the store, the server or the driver judged the row the daemon's memory
+// fault.ClaimWrite): the store, the server or the driver judged the row the daemon's memory
 // held, so the daemon put the claim back to the row the store holds and asks the agent for its
 // state. It is told to the issue's architect and to the controller once for each claim, generation,
 // SQLSTATE and constraint, which the event id names (the daemon's
@@ -3235,6 +3235,15 @@ func MergeMovedFromRunningTask(task string, needers []string) plan.Refusal {
 	}
 	return plan.Refusal{Task: task, Reason: fmt.Sprintf("task %s is running and is the task that merges, and this version makes %s need it, "+
 		"which moves the merge away from it. Stop it with stop_task before you give it a task that needs it.", task, named)}
+}
+
+// MergeMovedToPassedTask is the reason a later version of the plan is refused when it makes task,
+// a task that does not merge and whose own steps passed, the task that merges: no task of the
+// version needs it. Its line ended at its last step, which it passed, so nothing would take its
+// work to a merge; a task of the version that needs it keeps the merge where it is.
+func MergeMovedToPassedTask(task string) plan.Refusal {
+	return plan.Refusal{Task: task, Reason: fmt.Sprintf("task %s passed its own steps as a task that does not merge, and this version makes it the task that merges, "+
+		"since no task needs it, so its work would never merge. Keep a task that needs it.", task)}
 }
 
 // PlanVersionOld is the 409 PLAN_VERSION_OLD refusal of version given of issue's plan document,

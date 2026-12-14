@@ -151,7 +151,7 @@ func wantsTheSecondStepsStart(t *testing.T, pool *pgxpool.Pool, numbered claim.T
 //
 // The fault each row catches is that repair read on the role's newest entry with the scope of the
 // role's first open step (its control, one for each row: phaseWorkersOf naming each step's worker
-// and entry by the role's run, record.RunOfRole or record.RoleEntryRun, on the first open step of
+// and entry by the role's run, the role's first open run or record.RoleEntryRun, on the first open step of
 // its role; suspendedPhaseOwners the same; phaseWorkerRecord taking the role's first open step and
 // its newest entry; upgradedStart naming the claim of the role's open run), under which that row's
 // start is built on a's scope, on the reviewer's own claim, or a's run names reviewer-2, and only

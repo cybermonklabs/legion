@@ -582,6 +582,10 @@ const legionTaskView = z.object({
   position: z.number().int().positive().optional(),
   role: nonEmptyString.optional(),
   agent: nonEmptyString.optional(),
+  /** The token of the claim that works the task's current step, by which a worker finds the task
+   * of its own step: `agent` is the plan's name, which is not that claim's where the step is of
+   * another role than its agent's own. */
+  claim: nonEmptyString.optional(),
   holdReason: nonEmptyString.optional(),
   stoppedReason: nonEmptyString.optional(),
   wait: nonEmptyString.optional(),
@@ -1175,18 +1179,19 @@ const legionIssue = z.object({
   generation: z.number().int().nonnegative().optional(),
   phase: z.enum(LEGION_PHASES),
   /** The phase a completion by the claim named in `GET /legion/v1/issues/{key}/record?claim=<token>`
-   * is of (entry 20261207105549 (completion-phase)): the phase of the stored run that claim runs,
-   * or last ran, at the issue's generation, else for an architect claim the phase its task stands
-   * in, which the daemon's completion route reads that claim's completion against. It describes
-   * the completion and grants no right to complete it. Present only on a record whose query names
-   * a stored claim of that issue in the daemon's project for which the daemon selects a phase:
-   * none is guessed for another claim with no stored run or a claim of no task of the plan, which
-   * still reads `completionRetroReport`. Absent from every issue of the state and from a record
-   * whose query names no such claim. A caller below
-   * that entry is served the record without the key. `handoff_complete` reads it to find the
-   * handoff record it reports (`packages/pi-shared/src/handoff-record.ts`). The fourteen words are
-   * the phases the daemon stores, frozen at that entry, which is why they are listed here rather
-   * than taken from `LEGION_PHASES`. */
+   * is of (entry 20261207105549 (completion-phase), read as entry 20261214065839
+   * (completion-run-phase) says): the phase of the stored run that claim runs, or last ran, at the
+   * issue's generation, else for an architect claim the phase its task stands in, which the
+   * daemon's completion route reads that claim's completion against. It describes the completion
+   * and grants no right to complete it. Present only on a record whose query names a stored claim
+   * of that issue in the daemon's project for which the daemon selects a phase: none is guessed for
+   * another claim with no stored run or a claim of no task of the plan, which still reads
+   * `completionRetroReport`. Absent from every issue of the state and from a record whose query
+   * names no such claim. A caller below the completion-phase entry is served the record without
+   * the key. `handoff_complete` reads it to find the handoff record it reports
+   * (`packages/pi-shared/src/handoff-record.ts`). The fourteen words are the phases the daemon
+   * stores, frozen at the completion-phase entry, which is why they are listed here rather than
+   * taken from `LEGION_PHASES`. */
   completionPhase: z
     .enum([
       "admitted",
@@ -1395,6 +1400,12 @@ const legionIssue = z.object({
    * which is why a reader takes both as optional. */
   phaseEntry: z.number().int().nonnegative().optional(),
   givenEntry: z.number().int().nonnegative().optional(),
+  /** The role `phaseEntry` and `givenEntry` are of (contract 20261214073354): the role of the step
+   * whose open run raised `phaseEntry`, else of the running step the plan names at the issue's
+   * phase, and the architect at `admitted`. Several tasks of one issue at several steps leave the
+   * issue's phase naming no role, so a reader names the two numbers' role by this. Absent for a
+   * phase no role works, and from a daemon or for a caller before that contract. */
+  phaseEntryRole: z.string().optional(),
   /** The two times of a claim's handshake of the last entry it was queued a task of (contract
    * 146): when a task of that entry was first queued to the claim, and when a turn of that
    * claim's worker first confirmed one. The claim keeps both in a record of its own, so they
@@ -3879,7 +3890,7 @@ const ISSUE_RECORD_READS = [
   // The same wait view is read by id in the owed and declare_wait answers.
   "waits[].id",
   "tasks",
-  "tasks[].agent",
+  "tasks[].claim",
   "tasks[].state",
   "tasks[].wait",
   "tasks[].branch",

@@ -188,6 +188,7 @@
   "memoryDrawnAt": "2126-09-20T11:04:05Z",
   "phaseEntry": 4,
   "givenEntry": 4,
+  "phaseEntryRole": "implementer",
   "entryQueuedAt": "2126-09-22T08:58:14Z",
   "entryConfirmedAt": "2126-09-22T08:58:51Z",
   "treeMovedAt": "2126-09-22T09:17:12Z",
@@ -217,6 +218,7 @@
       "position": 2,
       "role": "implementer",
       "agent": "implementer",
+      "claim": "legion-legion-legion-208-implementer",
       "pullRequest": {
         "repo": "acme/widgets",
         "number": 1247,

@@ -99,6 +99,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planwords "github.com/sjawhar/legion/daemon/internal/plan" // the package's own `plan` type holds the bare name
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -218,7 +219,7 @@ func (r *heldMergeCloseLive) seed() {
 		r.board.place(c.key, "todo", r.key, true)
 		r.write("the held child "+c.key+" and its plan", func(tx pgx.Tx) error {
 			child := r.child(c, phase.Held, "todo")
-			if err := r.records.PutIssue(ctx, tx, child); err != nil {
+			if err := recordtest.WriteIssue(ctx, tx, r.records, child); err != nil {
 				return err
 			}
 			if err := r.seedPlan(ctx, tx, c, record.TaskStopped, record.TaskPlace{}); err != nil {
@@ -232,7 +233,7 @@ func (r *heldMergeCloseLive) seed() {
 	r.board.place(running.key, "in_progress", r.key, true)
 	r.write("the running child "+running.key+", its plan and its slot", func(tx pgx.Tx) error {
 		child := r.child(running, phase.Implementing, "in_progress")
-		if err := r.records.PutIssue(ctx, tx, child); err != nil {
+		if err := recordtest.WriteIssue(ctx, tx, r.records, child); err != nil {
 			return err
 		}
 		if err := r.seedPlan(ctx, tx, running, record.TaskWaiting, record.TaskPlace{}); err != nil {

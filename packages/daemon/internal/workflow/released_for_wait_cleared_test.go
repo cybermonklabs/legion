@@ -20,7 +20,7 @@ import (
 // workflow is in neither half of that read (record.Postgres.LiveIssues): it holds no row, so the
 // loop never sees it and the mark stands for good.
 //
-// record.Store.PutIssue carries the stored mark through, by design, so the leave that writes
+// record.Store.PutStanding carries the stored mark through, by design, so the leave that writes
 // phase.Done (leave, which does it for every issue of a tree that is not its root) leaves the
 // mark behind. A person who closes a waiting child and later reopens it to todo re-enters it at
 // admitted inside its live tree, where the first loop of record.Waiting reads that stale mark

@@ -218,6 +218,7 @@ go_test(
         "role_entries_test.go",
         "role_runs_order_test.go",
         "role_runs_two_roles_test.go",
+        "roles_fixture_test.go",
         "root_ancestors_test.go",
         "root_ask_test.go",
         "run_retro_test.go",
@@ -245,6 +246,7 @@ go_test(
         "step_stands_test.go",
         "step_starts_test.go",
         "store_test.go",
+        "task_lookups_test.go",
         "tick_slots_notice_test.go",
         "todo_wake_test.go",
         "tree_generation_test.go",
@@ -255,6 +257,7 @@ go_test(
         "waiting_line_priority_test.go",
         "worker_claim_test.go",
         "workspace_no_reader_test.go",
+        "write_issue_fixture_test.go",
     ],
     data = [
         "//packages/contracts:files_fixtures_dispatch_results_any",  # keep

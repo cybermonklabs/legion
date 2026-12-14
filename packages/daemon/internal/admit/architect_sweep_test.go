@@ -707,7 +707,7 @@ func TestTheArchitectSweepTellsACarriedRootThePhaseItStandsInNow(t *testing.T) {
 // Every role of Legion's is inside the rule. It is read from claim.Roles, so a role added to Legion
 // fails this test until somebody decides where it stands. Deployment roles are covered by
 // step_role_test.go through their stored runs. Five of Legion's are reached as the role of the
-// default line's phase (record.TodaysRole, record.AtWork); the architect is
+// default line's phase (recordtest.LineRole, record.AtWork); the architect is
 // reached by a reading of its own, which is wider at admitted and narrower everywhere else
 // (workflow.ArchitectAtWork):
 //

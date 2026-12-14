@@ -861,7 +861,8 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 // that a task of its plan holds. Only the pull request of the task that merges closes the others:
 // the one that task's run names where its place has one, ended or not, and before it the one the
 // record ranks (record.Store.MergeRunPullRequestRow); pull requests that no current task holds are
-// left as they are.
+// left as they are. The close GitHub reports for each is no close without a merge, and tells
+// nobody (closed, closedAfterMerge).
 func (e *Engine) closeOtherTaskPullRequests(ctx context.Context, tx pgx.Tx, merged record.PullRequest, issue record.Issue) error {
 	own, err := e.store.MergeRunPullRequestRow(ctx, tx, merged.Issue)
 	if err != nil {
@@ -1353,6 +1354,11 @@ func (e *Engine) takeMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr, appl
 // its updated_at (a webhook's), places it before the run (the link read places its close the same
 // way, linkReadChangedAt) and says whether it repeats the close the record holds. A close with no
 // clock is of the run.
+//
+// The close of another task's pull request after the own pull request of the task that merges has
+// merged is the close that merge queued, which Legion makes itself (closeOtherTaskPullRequests,
+// closingMerge): no close without a merge, so it tells nobody and reads no branch
+// (closedAfterMerge).
 func (e *Engine) closed(ctx context.Context, tx pgx.Tx, fact intake.PullRequestClosed) (intake.Result, error) {
 	pr, err := e.pullRequest(ctx, tx, fact.Repo, fact.Number)
 	if err != nil {
@@ -1387,10 +1393,51 @@ func (e *Engine) closed(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 	if err != nil {
 		return intake.Result{}, err
 	}
+	merging, err := e.closingMerge(ctx, tx, *pr)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	if merging != nil {
+		return intake.Result{}, e.closedAfterMerge(ctx, tx, issue, *pr, *merging, held)
+	}
 	if held {
 		return intake.Result{}, e.tellOthersOpen(ctx, tx, s, prName(pr.Repo, pr.Number), others)
 	}
 	return intake.Result{}, e.queueBranchRead(ctx, tx, s, *pr)
+}
+
+// closingMerge is the own pull request of the task that merges of closed's issue, merged, whose
+// merge queued the close of closed, the pull request of another task of the plan
+// (closeOtherTaskPullRequests reads the same row, record.Store.MergeRunPullRequestRow): nil where
+// closed is no task's, is that pull request itself, or that pull request has not merged.
+func (e *Engine) closingMerge(ctx context.Context, tx pgx.Tx, closed record.PullRequest) (*record.PullRequest, error) {
+	if closed.Task == "" {
+		return nil, nil
+	}
+	own, err := e.store.MergeRunPullRequestRow(ctx, tx, closed.Issue)
+	if err != nil || own == nil || own.State != record.PullRequestMerged || e.samePullRequest(*own, closed) {
+		return nil, err
+	}
+	return own, nil
+}
+
+// closedAfterMerge applies the close of closed, the pull request of another task of issue's plan,
+// after merging, the own pull request of the task that merges, merged (closingMerge): the work
+// closed holds merged in merging. It tells nobody of it and queues no read of the task branches,
+// which decide a close without a merge. Where no other open pull request of the set holds the
+// issue's close (held, openOthers), the wait of the issue's merge is judged again, as the last close
+// without a merge judges it (lastClosed): a pull request the issue links holds that wait while it
+// is open.
+func (e *Engine) closedAfterMerge(ctx context.Context, tx pgx.Tx, issue record.Issue, closed, merging record.PullRequest, held bool) error {
+	name := prName(closed.Repo, closed.Number)
+	e.logOnCommit(ctx, "workflow: the pull request of another task closed after the merge of the task that merges; the work it holds merged there, so the close tells nobody",
+		"issue", issue.Key, "pullRequest", name, "task", closed.Task, "merged", prName(merging.Repo, merging.Number), "held", held)
+	if held {
+		return nil
+	}
+	_, err := e.judgeMergeWait(ctx, tx, issue.Key, nil, fmt.Sprintf("the pull request %s of task %q closed after its work merged in %s",
+		name, closed.Task, prName(merging.Repo, merging.Number)))
+	return err
 }
 
 // earlierRunChange applies to pr, a pull request whose merge or close (what: "merged" or "closed")

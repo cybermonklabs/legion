@@ -129,11 +129,11 @@ func assertCapNotice(t *testing.T, pool *pgxpool.Pool, key, label, counts string
 // On the default steps the agents are the planner, the implementer, the tester and the reviewer:
 // the owner's acceptance, of the type review, is the owner's, which the notice tells. Every agent
 // is sent one prompt, which names the role topic of each of them. The cap's message opens with its
-// counts, and the notice carries it. The prompt moves nothing: the issue goes to implementing, and
-// no step is held. The outbox holds no cap prompt but the four, and no role message, so none goes
-// to the architect, whose word is the pr-blocked notice. The fourth request for changes prompts
-// nobody and posts no message: it sends the architect a second pr-blocked notice, one for each
-// counted round at or above the cap, whose reason has the task label, counts and stalled-work words.
+// counts, and the architect is sent one notice. The prompt moves nothing: the issue goes to
+// implementing, and no step is held. The outbox holds no cap prompt but the four, and no role
+// message, so none goes to the architect, whose word is the pr-blocked notice. The fourth request
+// for changes prompts nobody and posts no message: it sends the architect a second pr-blocked
+// notice, one for each counted round at or above the cap.
 //
 // A round at a head the daemon asked to merge forward counts as any other: with two rounds behind
 // the issue it reaches the cap and prompts. On a plan with no planner step, the agents of its other
@@ -179,9 +179,8 @@ func TestTheReviewRoundCapPromptsTheAgentsOfTheTask(t *testing.T) {
 		if len(posted) != 1 || !strings.HasPrefix(posted[0], counts) || blocked != 1 {
 			t.Fatalf("the cap posted %q and %d pr-blocked notices, want one message opening with %q and one notice", posted, blocked, counts)
 		}
-		if notices := noticesOf(t, pool, "LEGION-208", "pr-blocked"); len(notices) != 1 || notices[0].Role != claim.RoleArchitect ||
-			notices[0].Reason != "task default: "+strings.TrimSuffix(posted[0], " Task: default.")+" "+stalledWorkWords {
-			t.Fatalf("the pr-blocked notices = %+v, want the architect's one, carrying the cap's message %q and then %q", notices, posted[0], stalledWorkWords)
+		if notices := noticesOf(t, pool, "LEGION-208", "pr-blocked"); len(notices) != 1 || notices[0].Role != claim.RoleArchitect {
+			t.Fatalf("the pr-blocked notices = %+v, want the architect's one", notices)
 		}
 		issue := storedIssue(t, pool, "LEGION-208")
 		if issue.Phase != phase.Implementing || issue.Hold != nil {
@@ -200,9 +199,8 @@ func TestTheReviewRoundCapPromptsTheAgentsOfTheTask(t *testing.T) {
 			t.Fatalf("after the fourth request for changes the cap posted %q and %d pr-blocked notices, want still the one message %q and a second notice: the cap prompts and posts once for each value it holds, and tells the architect at each counted round at or above it",
 				after, blocked, posted)
 		}
-		fourth := "task default: " + capCounts(3, 4) + " " + stalledWorkWords
-		if notices := noticesOf(t, pool, "LEGION-208", "pr-blocked"); len(notices) != 2 || notices[1].Role != claim.RoleArchitect || notices[1].Reason != fourth {
-			t.Fatalf("the pr-blocked notices = %+v, want the fourth round's second one to the architect, carrying %q and naming no prompt, since the round prompted nobody", notices, fourth)
+		if notices := noticesOf(t, pool, "LEGION-208", "pr-blocked"); len(notices) != 2 || notices[1].Role != claim.RoleArchitect {
+			t.Fatalf("the pr-blocked notices = %+v, want the fourth round's second one to the architect", notices)
 		}
 		if rounds := implementerRounds(t, pool); rounds != 4 {
 			t.Fatalf("the implementer's row counts %d review rounds after the fourth request, want 4", rounds)

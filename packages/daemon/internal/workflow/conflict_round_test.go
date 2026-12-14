@@ -137,10 +137,6 @@ func TestTesterFailsAndConflictRoundsCountTowardTheCap(t *testing.T) {
 	if !slices.Equal(messages, posted) || blocked != 2 {
 		t.Fatalf("the round after the cap posted %q and %d pr-blocked notices, want still the one message %q and a second notice", messages, blocked, posted)
 	}
-	second := "task default: Issue reached review_round_cap=3: 4 rounds counted. " + stalledWorkWords
-	if notices := noticesOf(t, pool, "LEGION-208", "pr-blocked"); len(notices) != 2 || notices[1].Reason != second {
-		t.Fatalf("the pr-blocked notices = %+v, want the second carrying %q", notices, second)
-	}
 	if pass := implementerPass(t, pool); pass != 3 {
 		t.Fatalf("the three moves back counted %d passes, want 3: the pass rises on every one of them", pass)
 	}

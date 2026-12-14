@@ -45,7 +45,7 @@ func placeOf(kind string, step int) record.StepPlace {
 }
 
 // stepRoot is the root LEGION-208, generation 1, with its open pull request #42, recorded as
-// PutIssue writes it: the record handed back names at, and the store stands it at admitted until
+// recordtest.WriteIssue writes it: the record handed back names at, and the store stands it at admitted until
 // its caller seeds where it stands (seedAt, or a plan of its own whose copy standAsRows writes).
 func stepRoot(t *testing.T, pool *pgxpool.Pool, at phase.Phase) record.Issue {
 	t.Helper()

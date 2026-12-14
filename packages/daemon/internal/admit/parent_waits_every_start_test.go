@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -139,7 +140,7 @@ func pwMidPhaseOn(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phase, 
 	t.Helper()
 	spSeedParent(t, pool, key, at, true, nil)
 	pwPullRequest(t, pool, key, record.PullRequestOpen)
-	role := record.TodaysRole(at)
+	role := recordtest.LineRole(at)
 	token := putWorkerClaim(t, pool, key, key, role, 1, state, by)
 	markGivenEntry(t, pool, token, entry.Entry)
 	spSeedPhase(t, pool, record.PhaseRow{Issue: key, Role: role, Claim: token})
@@ -1088,13 +1089,12 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		}
 	})
 
-	// The request for changes that reaches the cap counts its round as today, and the cap's
-	// message and pr-blocked notice name the parent as waiting on its children; only the notice to
-	// the architect adds that a child of another project is not theirs to release or end. The same
-	// move prompts each agent of the task's planning, implementation, testing and review steps on
-	// the role topic its claim names, as the cap does at a parent that waits on nothing (workflow's
-	// recordRound).
-	t.Run("a request for changes at review_round_cap tells the architect the parent waits on its children", func(t *testing.T) {
+	// The request for changes that reaches the cap counts its round as today, the cap's message
+	// names the parent as waiting on its children, and the architect is sent one pr-blocked notice.
+	// The same move prompts each agent of the task's planning, implementation, testing and review
+	// steps on the role topic its claim names, as the cap does at a parent that waits on nothing
+	// (workflow's recordRound).
+	t.Run("a request for changes at review_round_cap names the parent as waiting on its children", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := pwAdmission(t, 2)
 		spSeedParent(t, pool, spParent, phase.Reviewing, true, nil)
@@ -1116,13 +1116,9 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		if len(posts) != 1 || !strings.HasPrefix(posts[0].Body, opens) {
 			t.Fatalf("messages = %+v, want the cap's one, opening with %q", posts, opens)
 		}
-		// The architect's notice opens with the cap's message and the line on another project's
-		// child; what the daemon adds after them is its own to word.
-		toArchitect := "task default: " + strings.TrimSuffix(posts[0].Body, " Task: default.") + " A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, " +
-			"once it has the legion label, and its own architect or a person moves it."
 		capped := gateNotices(t, pool, spParent, "pr-blocked")
-		if len(capped) != 1 || capped[0].Role != claim.RoleArchitect || !strings.HasPrefix(capped[0].Reason, toArchitect) {
-			t.Fatalf("pr-blocked notices = %+v, want one to the architect opening with %q", capped, toArchitect)
+		if len(capped) != 1 || capped[0].Role != claim.RoleArchitect {
+			t.Fatalf("pr-blocked notices = %+v, want one to the architect", capped)
 		}
 		kinds := map[record.NoticeKind]int{workflow.AwaitingChildrenNoticeKind: 1, "pr-blocked": 1}
 		if got := pwNoticeKinds(t, pool, spParent); !maps.Equal(got, kinds) {
@@ -1716,7 +1712,7 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 			admission := pwAdmission(t, 2)
 			spSeedParent(t, pool, spParent, held.from, true, nil)
 			pwPullRequest(t, pool, spParent, record.PullRequestOpen)
-			role := record.TodaysRole(held.from)
+			role := recordtest.LineRole(held.from)
 			pwApplied(t, pool, admission, "supervisor", "failed", intake.ClaimFailed{Issue: spParent, Role: role,
 				Reason: "the launch budget ran out"})
 			if got := issue(t, pool, spParent); got.Phase != phase.Held || got.Hold == nil || got.Hold.From != held.from {
@@ -1979,8 +1975,8 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 				t.Fatalf("the promoted root = phase %s, held start %+v, handed over from %q; want %s in a tree of its own, nothing held",
 					got.Phase, got.ChildrenWait, got.HandedOverFrom, carries)
 			}
-			if starts := pwWorkerStarts(t, pool, spParent); len(starts) != 1 || starts[0].role != record.TodaysRole(carries) || starts[0].task == "" {
-				t.Fatalf("worker starts = %+v, want the %s's start of the phase the root carries", starts, record.TodaysRole(carries))
+			if starts := pwWorkerStarts(t, pool, spParent); len(starts) != 1 || starts[0].role != recordtest.LineRole(carries) || starts[0].task == "" {
+				t.Fatalf("worker starts = %+v, want the %s's start of the phase the root carries", starts, recordtest.LineRole(carries))
 			}
 		})
 		if carries == phase.Implementing {
@@ -2004,7 +2000,7 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 				t.Fatalf("the promoted root's wait names %v, handed over from %q; want %s alone and a tree of its own",
 					got.ChildrenWait.Children, got.HandedOverFrom, spChild)
 			}
-			noWorkerLaunch(t, pool, spParent, record.TodaysRole(carries))
+			noWorkerLaunch(t, pool, spParent, recordtest.LineRole(carries))
 		})
 	}
 

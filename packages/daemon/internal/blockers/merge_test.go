@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 var mergedAt = time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
@@ -173,7 +174,7 @@ func TestAStartedIssueKeepsItsSlotAfterTheTurnsReadRegressesItsBlocker(t *testin
 		for _, key := range []string{started, waiting} {
 			issue := record.Issue{Key: key, Tree: key, Project: testProject, Title: key, Status: "todo", Phase: phase.Admitted, Generation: 2,
 				Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", HandedOver: true}
-			if err := records.PutIssue(ctx, tx, issue); err != nil {
+			if err := recordtest.WriteIssue(ctx, tx, records, issue); err != nil {
 				t.Fatalf("put %s: %v", key, err)
 			}
 			if err := records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: key, Project: testProject, Seq: 1,
@@ -261,7 +262,7 @@ func seedMergeWaiter(t *testing.T, tx pgx.Tx, records record.Store, key, blocker
 	ctx := context.Background()
 	issue := record.Issue{Key: key, Tree: key, Project: testProject, Title: key, Status: "todo", Phase: phase.Admitted, Generation: 1,
 		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", HandedOver: true}
-	if err := records.PutIssue(ctx, tx, issue); err != nil {
+	if err := recordtest.WriteIssue(ctx, tx, records, issue); err != nil {
 		t.Fatalf("put %s: %v", key, err)
 	}
 	if err := records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: key, Project: testProject, Seq: 1,
@@ -421,7 +422,7 @@ func TestARecordedBlockerIsJudgedFromItsPullRequestRecords(t *testing.T) {
 		}
 		recorded := record.Issue{Key: blocker, Tree: blocker, Project: testProject, Title: blocker, Status: "verifying", Phase: phase.Merging, Generation: 1,
 			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", HandedOver: true}
-		if err := records.PutIssue(ctx, tx, recorded); err != nil {
+		if err := recordtest.WriteIssue(ctx, tx, records, recorded); err != nil {
 			t.Fatal(err)
 		}
 		if err := records.PutPullRequest(ctx, tx, pull(7, record.PullRequestMerged)); err != nil {
@@ -457,7 +458,7 @@ func TestARecordedBlockerIsJudgedFromItsPullRequestRecords(t *testing.T) {
 		seedMergeWaiter(t, tx, records, waiting, blocker, "done")
 		recorded := record.Issue{Key: blocker, Tree: blocker, Project: testProject, Title: blocker, Status: "done", Phase: phase.Done, Generation: 1,
 			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", HandedOver: true}
-		if err := records.PutIssue(ctx, tx, recorded); err != nil {
+		if err := recordtest.WriteIssue(ctx, tx, records, recorded); err != nil {
 			t.Fatal(err)
 		}
 		if err := records.PutPullRequest(ctx, tx, pull(7, record.PullRequestMerged)); err != nil {
@@ -493,7 +494,7 @@ func TestALinkedPullRequestReopenedTakesNoSlotFromAStartedIssue(t *testing.T) {
 		if err := records.PutSlot(ctx, tx, record.Slot{Issue: started, Index: 0, AdmittedAt: now}); err != nil {
 			t.Fatal(err)
 		}
-		if err := records.PutIssue(ctx, tx, record.Issue{Key: blocker, Tree: blocker, Project: testProject, Title: blocker, Status: "verifying",
+		if err := recordtest.WriteIssue(ctx, tx, records, record.Issue{Key: blocker, Tree: blocker, Project: testProject, Title: blocker, Status: "verifying",
 			Phase: phase.Merging, Generation: 1, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", HandedOver: true}); err != nil {
 			t.Fatal(err)
 		}
@@ -534,7 +535,7 @@ func TestARecordedBlockersLinkedMergeCountsOnceItsDefaultBranchIsKept(t *testing
 	const waiting, blocker = "LEGION-1", "LEGION-9"
 	inTx(t, pool, func(tx pgx.Tx) {
 		seedMergeWaiter(t, tx, records, waiting, blocker, "verifying")
-		if err := records.PutIssue(ctx, tx, record.Issue{Key: blocker, Tree: blocker, Project: testProject, Title: blocker, Status: "verifying",
+		if err := recordtest.WriteIssue(ctx, tx, records, record.Issue{Key: blocker, Tree: blocker, Project: testProject, Title: blocker, Status: "verifying",
 			Phase: phase.Merging, Generation: 1, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", HandedOver: true}); err != nil {
 			t.Fatal(err)
 		}
@@ -701,7 +702,7 @@ func seedRecordedMergedBlocker(t *testing.T, tx pgx.Tx, records record.Store, wa
 	t.Helper()
 	ctx := context.Background()
 	seedMergeWaiter(t, tx, records, waiting, blocker, "verifying")
-	if err := records.PutIssue(ctx, tx, record.Issue{Key: blocker, Tree: blocker, Project: testProject, Title: blocker, Status: "verifying",
+	if err := recordtest.WriteIssue(ctx, tx, records, record.Issue{Key: blocker, Tree: blocker, Project: testProject, Title: blocker, Status: "verifying",
 		Phase: phase.Merging, Generation: 1, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", HandedOver: true}); err != nil {
 		t.Fatal(err)
 	}

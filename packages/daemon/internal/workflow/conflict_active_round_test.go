@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 func TestConflictDoesNotInterruptActiveRound(t *testing.T) {
@@ -27,7 +28,7 @@ func TestConflictDoesNotInterruptActiveRound(t *testing.T) {
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					pool := seedConflictIssue(t, at, PhaseStatus(at), record.PullRequest{})
-					worker := record.TodaysRole(at)
+					worker := recordtest.LineRole(at)
 					entry, run := entryRow(t, pool, worker), entryRunOf(t, pool, worker)
 					var reads []string
 					applyRefusingNothing(t, pool, readingEngine(&reads), basePushOntoMain)

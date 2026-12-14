@@ -11,9 +11,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	. "github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
-// The deferred-review statements pick the row RoleRowNow picks over the same rows (Phases) and
+// The deferred-review statements pick the row RoleRowNowRun picks over the same rows (Phases) and
 // runs (EntryRuns). The handed-off read instead picks the task's current implementer step, here
 // step 1, whose row also happens to be that role's row now. A row now is the row of the step whose
 // run raised the role's highest entry (rowNowOrder), and a phase worker's row holds no entry of
@@ -93,7 +94,7 @@ func TestEveryStatementOfARolesRowAnswersFromItsRowNow(t *testing.T) {
 	inTx(t, st, func(tx pgx.Tx) {
 		runs, err := records.EntryRuns(ctx, tx, []string{"LEGION-401", "RVW-402", "LEGION-403"})
 		must(t, err)
-		// The row now of each role, as RoleRowNow picks it over the rows Phases reads back and the
+		// The row now of each role, as RoleRowNowRun picks it over the rows Phases reads back and the
 		// issue's runs: the fixture's own claim, so the rows stand as this test says.
 		now := map[string]PhaseRow{}
 		for _, want := range []struct {
@@ -107,7 +108,7 @@ func TestEveryStatementOfARolesRowAnswersFromItsRowNow(t *testing.T) {
 		} {
 			read, err := records.Phases(ctx, tx, want.issue)
 			must(t, err)
-			row := RoleRowNow(read, runs, want.issue, want.role)
+			row := recordtest.RowNow(read, runs, want.issue, want.role)
 			if row.Claim != want.claim {
 				t.Fatalf("RoleRowNow(%s's %s) = the row of %q, want %q", want.issue, want.role, row.Claim, want.claim)
 			}

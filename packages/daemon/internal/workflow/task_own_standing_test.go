@@ -1,0 +1,160 @@
+package workflow
+
+import (
+	"context"
+	"reflect"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/classify"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
+)
+
+// The decisions of one task read that task's own standing, not the issue's phase, which names the
+// least finished task of a plan of several (issuePhaseOfTasks). Each case runs task a ahead of
+// task b, which keeps the issue at b's phase.
+
+// aheadOfB is LEGION-208 holding tasks a and b, each `implementer reviewer` with agents of its
+// own (a: implementer-2 and reviewer-2, b: implementer-3 and reviewer-3), each running at its
+// implementer's step, and c, needing both, waiting. a's own pull request is #44, on the branch the
+// first start gives it; stepRoot's #42 is gone, so #44 is the one row of a's branch.
+func aheadOfB(t *testing.T) (*Engine, record.Issue, *pgxpool.Pool) {
+	t.Helper()
+	pool := migratedPool(t)
+	root := stepRoot(t, pool, phase.Implementing)
+	seedTasks(t, pool, root.Key, root.Generation,
+		planTask{id: "a", steps: []string{"implementer:a", "reviewer:ar"}, agents: []claim.Agent{"implementer-2", "reviewer-2"}, state: record.TaskRunning, place: stepPlace(1)},
+		planTask{id: "b", steps: []string{"implementer:b", "reviewer:br"}, agents: []claim.Agent{"implementer-3", "reviewer-3"}, state: record.TaskRunning, place: stepPlace(1)},
+		planTask{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"impl-c"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		return record.NewStore().DeletePullRequest(t.Context(), tx, "sjawhar/legion", 42)
+	})
+	seedTaskPRs(t, pool, root.Key, "a")
+	return returnEngine(), root, pool
+}
+
+// A start of a's reviewer while b still implements names the agent of a's reviewer step
+// (record.SuperviseRequest.Agent), so the claim it reaches starts that agent in a session of its
+// own. The fault: the start read the step at the issue's phase, implementing, which a's walk does
+// not stand in, and named no agent, so the claim kept a session another agent may hold (its
+// control: stepAgent reading record.StandsAt of the issue).
+func TestTheStartOfATaskAheadOfAnotherNamesItsStepsAgent(t *testing.T) {
+	t.Parallel()
+	engine, root, pool := aheadOfB(t)
+	taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
+	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Implementing {
+		t.Fatalf("UNKNOWN: %s stands in %s once a moved to its review, want implementing, where b stands: the case's premise", root.Key, issue.Phase)
+	}
+	step := planStandingOf(t, pool, engine, root.Key, root.Generation).plan.Steps["a"][1]
+	want := step.PlanAgent().ID()
+	if want == "" {
+		t.Fatalf("UNKNOWN: a's reviewer step %+v names no agent: the case's premise", step)
+	}
+	assertStartAgent(t, pool, root.Key, claim.RoleReviewer, want)
+}
+
+// A confirmed conflict on a's pull request while a reviews and b implements is told to the agent
+// of a's reviewer step, at reviewing, the phase a stands in. The fault: the notice read the
+// issue's phase, implementing, and went to the implementer's claim at implementing, a step a no
+// longer stands at (its control: tellConfirmedConflict reading record.StandsAt of the issue).
+func TestAConflictOfATaskAheadOfAnotherIsToldToThatTasksStep(t *testing.T) {
+	t.Parallel()
+	engine, root, pool := aheadOfB(t)
+	taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
+	reviewer := agentClaim(t, root.Key, "reviewer-2")
+	seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 2}, reviewer,
+		record.RunEntry{}, stepClock, true)
+	conflicting := pullRequestsOf(t, pool, root.Key)[44]
+	conflicting.ConflictingHead = conflicting.HeadSHA
+	seedPR(t, pool, conflicting)
+	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Implementing {
+		t.Fatalf("UNKNOWN: %s stands in %s, want implementing, where b stands: the case's premise", root.Key, issue.Phase)
+	}
+	onTask(t, pool, engine, root.Key, "a", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+		pr, err := engine.scopePullRequest(ctx, tx, s)
+		if err != nil {
+			return err
+		}
+		if pr == nil || pr.Number != 44 {
+			t.Fatalf("UNKNOWN: a's pull request is %+v, want #44", pr)
+		}
+		return engine.tellConfirmedConflict(ctx, tx, s, pr)
+	})
+	told := record.ConflictDelivery{Generation: root.Generation, Phase: phase.Reviewing, Repo: conflicting.Repo, Number: 44, Head: conflicting.HeadSHA}
+	if got := conflictDeliveries(t, pool); !reflect.DeepEqual(got, []record.ConflictDelivery{told}) {
+		t.Fatalf("the conflict notices queued = %+v, want %+v alone", got, told)
+	}
+	if messages := roleMessagesOf(t, pool, root.Key); len(messages) != 1 || messages[0].Role != string(reviewer) {
+		t.Fatalf("the role messages = %+v, want one to a's reviewer %s", messages, reviewer)
+	}
+}
+
+// While the parent waits in awaiting_children for the start of b, the wait's owner, and no task
+// runs, the owner's stop of a, a waiting task that is not the owner, stops a and leaves the wait
+// standing; the stop of b, the owner, is still refused WAITING_ON_CHILDREN, since the wait holds
+// it and no hold is from awaiting_children. The fault: the stop read the parent's phase, and
+// refused every task's stop with a reason false for a (its control: taskStopped refusing every
+// stop while issue.Phase is awaiting_children).
+func TestAStopOfATaskThatIsNotTheWaitsOwnerIsTakenInAwaitingChildren(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Reviewing)
+	seedTasks(t, pool, root.Key, root.Generation,
+		planTask{id: "a", steps: []string{"implementer:a", "tester"}, agents: []claim.Agent{"impl-a", "tester-a"}, state: record.TaskWaiting},
+		planTask{id: "b", steps: []string{"implementer:b", "reviewer"}, agents: []claim.Agent{"impl-b", "reviewer-b"}, state: record.TaskRunning, place: stepPlace(2)},
+		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"tester-c"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+	seedTaskPRs(t, pool, root.Key, "b")
+	mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
+	wait := cwOwnedWait(t, pool, root.Key, "b", phase.Reviewing, phase.AwaitingChildren, "in_progress")
+	apply := applyFacts(t, pool, engine)
+
+	mustTake(t, "the owner's stop of a", apply("stop-a", ownersStop(t, root, "a")))
+	if a := tasksOf(t, pool, engine, root.Key)["a"]; a.State != record.TaskStopped {
+		t.Fatalf("task a after its stop is %s, want stopped", a.State)
+	}
+	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.AwaitingChildren || !sameOwnedWait(issue.ChildrenWait, &wait) {
+		t.Fatalf("%s after a's stop stands in %s with the wait %+v, want awaiting_children with b's wait %+v", root.Key, issue.Phase, issue.ChildrenWait, wait)
+	}
+	refusedWith(t, apply("stop-b", ownersStop(t, root, "b")), waitingOnChildren)
+	if b := tasksOf(t, pool, engine, root.Key)["b"]; b.State != record.TaskRunning {
+		t.Fatalf("task b after its refused stop is %s, want running", b.State)
+	}
+}
+
+// The expiry of a deferred review on task b's reviewer step tells the architect of b's stuck round
+// while task a, behind it, implements and keeps the issue in implementing: the due rows are read
+// of every issue of the project, and each row's task is judged where it stands. The fault: the
+// due rows were read only of issues whose phase is reviewing, so b's stuck review was not read
+// until a reached its review too (its control: dueReviewRows keeping `member.phase =
+// 'reviewing'`).
+func TestADeferredReviewOfATaskAheadOfAnotherExpires(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := twoAgentTasks(t, pool, phase.Reviewing, []claim.Agent{"impl-b", "test-b", "rev-b"}, nil)
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		records := record.NewStore()
+		return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, "LEGION-208", 1, "a"), stepPlace(1), record.TaskRunning)
+	})
+	standAsRows(t, pool, "LEGION-208")
+	if issue := issueOf(t, pool, engine, "LEGION-208"); issue.Phase != phase.Implementing {
+		t.Fatalf("UNKNOWN: LEGION-208 stands in %s once a is back at its implementer, want implementing: the case's premise", issue.Phase)
+	}
+	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: agentClaim(t, "LEGION-208", "rev-b"),
+		StepTask: "b", StepPlace: 3, Entry: 1, CompletedAt: engine.now().Add(-classify.NullMergeableTellAfter - time.Minute),
+		HandoffRecord: "review-b", HandoffVersion: 1, Decision: &record.ReviewDecision{State: "approved", Head: ownTaskHeadB,
+			DeferredStuck: &record.DeferredReviewStuck{Repo: "sjawhar/legion", Number: 45, Head: ownTaskHeadB, HandoffRecord: "review-b", HandoffVersion: 1}}})
+	if err := pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
+		return engine.expireDeferredReviews(t.Context(), tx)
+	}); err != nil {
+		t.Fatalf("expireDeferredReviews: %v", err)
+	}
+	if notices := noticesOf(t, pool, "LEGION-208", "review-stuck"); len(notices) != 1 {
+		t.Fatalf("the review-stuck notices = %+v, want one of b's stuck round", notices)
+	}
+}

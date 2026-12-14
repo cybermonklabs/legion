@@ -114,18 +114,22 @@ func todaysWalk() Walk {
 	return Walk{Task: defaultTask, Steps: record.TodaysSteps, Line: phase.Order, Merges: true}
 }
 
-// LineOf is the line of phases of the task of issue's run that stands where issue stands
-// (Walk.Line, standingScopeOn), as store holds it in tx, and today's line for a run with no plan
-// rows. It is the one order a reader outside the engine names the task's steps in, such as the news
-// of an approved design, whose answer for an issue in accepting names the phases a move back
-// reaches (acceptingAnswer).
-func LineOf(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue) ([]phase.Phase, error) {
+// LineOf is the line of phases of task, a task of issue's run (Walk.Line, scopeOn), as store holds
+// it in tx, and today's line for a run with no plan rows. It is the one order a reader outside the
+// engine names a task's steps in, such as the news of an approved design, whose answer for the
+// agent of a task's acceptance names the phases a move back reaches (acceptingAnswer): the task is
+// named, since the issue's phase names the least finished task of a plan of several. A task the
+// plan does not hold is an error.
+func LineOf(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, task string) ([]phase.Phase, error) {
 	stored, err := store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil || stored == nil {
 		return todaysWalk().Line, err
 	}
-	s, err := standingScopeOn(issue, stored)
-	return s.walk.Line, err
+	s, ok := scopeOn(issue, stored, task)
+	if !ok {
+		return nil, fmt.Errorf("the line of task %q of %s at generation %d: its plan holds no such task", task, issue.Key, issue.Generation)
+	}
+	return s.walk.Line, nil
 }
 
 // readWalks is the walk of each task of issue's run as store holds it in tx (walksOf, over

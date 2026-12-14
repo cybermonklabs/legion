@@ -27,7 +27,7 @@ func TestAttestationsSurvivePhaseClearsAndCarriedRuns(t *testing.T) {
 	a := Attestation{Issue: planIssue, Generation: gen, Task: "a", Attester: "c", Position: 1, Entry: 2, Attempt: 3,
 		SourceHead: "implementation-a", ReadHead: "joined-a", Verdict: "pass", Report: "test-report"}
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issue))
+		must(t, writeIssue(ctx, tx, records, issue))
 		putPlan(t, tx, v, tasks, steps)
 		must(t, records.MarkRunStarted(ctx, tx, planIssue, gen, planIssue, planGivenAt, true))
 		must(t, records.SetPassedHead(ctx, tx, planIssue, gen, "a", a.SourceHead))
@@ -83,7 +83,7 @@ func TestAttestationModeIsChosenOncePerRun(t *testing.T) {
 	inTx(t, st, func(tx pgx.Tx) {
 		issue := issueFixture(planIssue)
 		issue.Generation = 1
-		must(t, records.PutIssue(ctx, tx, issue))
+		must(t, writeIssue(ctx, tx, records, issue))
 		putPlan(t, tx, v, tasks, steps)
 		if readPlan(t, tx, planIssue, 1).TaskAttestations {
 			t.Fatal("a missing run row enabled attestation")
@@ -144,6 +144,34 @@ func TestAttestationInputsFollowNonImplementingChainsAndExcludeAcceptance(t *tes
 	last, ok := StepOfPlace(p.Steps["a"], TaskPlace{Kind: PlaceRetro})
 	if !ok || last.Position != 2 {
 		t.Fatalf("the return target was not the last recorded implementation step: %+v", last)
+	}
+}
+
+// A testing or review step that comes before its task's last implementation step attests no
+// input: the task's own passed head is recorded only at that implementation step, so its completion
+// is taken with the task's joined inputs alone. The steps after it attest the task's own work. In
+// `critic implementer reviewer`, a plan the validator takes, the critic's completion is ready while
+// the task has no passed head, and the reviewer's waits for it. The fault: the critic attested its
+// own task, whose passed head is empty, so every completion of it was refused
+// ATTESTATION_INPUT_RUNNING and the task stalled at its first step (its control: AttestedInputs
+// answering the task itself for every attesting step of an implementing task).
+func TestAStepBeforeTheLastImplementationStepAttestsNothing(t *testing.T) {
+	t.Parallel()
+	p := &StoredPlan{TaskAttestations: true, Tasks: []PlanTask{{Task: "a"}}, Steps: map[string][]PlanStep{
+		"a": {{Position: 1, Role: "critic", Type: "review"}, {Position: 2, Role: "implementer", Type: "implementation"},
+			{Position: 3, Role: "reviewer", Type: "review"}},
+	}}
+	if got := p.AttestedInputs("a", 1); len(got) != 0 {
+		t.Fatalf("the critic before the implementer attests %v, want nothing", got)
+	}
+	if _, ready := p.CompletionInputs("a", 1); !ready {
+		t.Fatal("the critic's completion before the implementer is not ready, want it ready with the task's joined inputs")
+	}
+	if got := p.AttestedInputs("a", 3); !reflect.DeepEqual(got, []string{"a"}) {
+		t.Fatalf("the reviewer after the implementer attests %v, want its own task a", got)
+	}
+	if _, ready := p.CompletionInputs("a", 3); ready {
+		t.Fatal("the reviewer's completion is ready with no passed head of a, want it to wait for the implementation's pass")
 	}
 }
 

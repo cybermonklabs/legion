@@ -269,6 +269,114 @@ func TestAWaitTimeWithoutIdleReleaseQueuesTheWorkersOriginalBranchAndText(t *tes
 	}
 }
 
+// A worker that declares a wait in the turn of a task of no entry, such as the task a wait's time
+// sends, still works the entry its role last served, and the declaration records that entry beside
+// the task it took. So the level resume a relaunch queues for that entry, and that task sent again,
+// hand the worker no new work, and neither ends the wait.
+func TestAWaitDeclaredInATurnOfNoEntryKeepsTheEntryItsRoleServes(t *testing.T) {
+	h, engine, _ := newEntryHarness(t)
+	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
+	seedEntry(t, h, "LEGION-208", claim.RoleImplementer, 2)
+	worker := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
+	run := storedWorkerRun(t, worker)
+	entry, generation := run.Entry.Entry, run.Ref.Generation()
+	if entry != 2 {
+		t.Fatalf("the worker's run %+v stands on entry %d, want the seeded 2", run, entry)
+	}
+	takeTask(t, h, worker.token, "outbox:entry", "the phase's task", entry, generation)
+	takeTask(t, h, worker.token, "outbox:wait-time", "the time of the last wait came", 0, generation)
+
+	wait := declareWorkerWait(t, worker, "the remote check")
+	if wait.TakenEntry != entry || wait.TakenDelivery != "outbox:wait-time" {
+		t.Fatalf("the declaration took entry %d and delivery %q, want entry %d and outbox:wait-time", wait.TakenEntry, wait.TakenDelivery, entry)
+	}
+	standing := func(after string) {
+		t.Helper()
+		if stored := storedWorkerRun(t, worker); stored.Wait == nil || stored.Wait.ID != wait.ID || stored.Wait.EndedAt != nil {
+			t.Fatalf("%s ended the wait: %+v", after, stored.Wait)
+		}
+	}
+
+	held := worker.claimNow(t)
+	if held.Pending == nil || held.Pending.ID != "outbox:wait-time" {
+		t.Fatalf("the claim holds %+v, want the task it took", held.Pending)
+	}
+	if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		id, holds, err := engine.WaitHoldsSend(ctx, tx, held, *held.Pending)
+		if err != nil || holds {
+			return err
+		}
+		return engine.EndWaitAtSend(ctx, tx, held, *held.Pending, id)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	standing("the send of the task the worker took")
+
+	if err := store.Transact(t.Context(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return workflow.StartOrOwe(ctx, tx, record.NewStore(), worker.issue, record.SuperviseRequest{Op: "start", Tree: worker.issue,
+			Role: claim.RoleImplementer, Generation: generation, Phase: phase.Implementing, Task: "the phase's task", Entry: entry,
+			ResumeTask: true}, time.Now().UTC())
+	}); err != nil {
+		t.Fatal(err)
+	}
+	standing("the level resume of the entry the role serves")
+}
+
+// Each refusal of a wait route that no workflow judges writes one log line, which names the route,
+// the claim, and the refusal's code or sentence, and never the secret. The workflow logs each
+// refusal of a declaration it judges itself.
+func TestEachWaitRefusalTheWorkflowDoesNotJudgeLogsOneLine(t *testing.T) {
+	h, _, worker := newWaitWorker(t)
+	idle := newLiveClaim(t, h, worker.issue, claim.RoleTester)
+	// A daemon that runs no workflow (no Options.Handlers) records no wait.
+	plain := newHarness(t)
+	alone := newLiveClaim(t, plain, worker.issue, claim.RoleImplementer)
+	wake := time.Now().UTC().Add(time.Hour).Format(time.RFC3339)
+	const waitRoute, newsRoute = "/legion/v1/claims/wait", "/legion/v1/claims/wait-news"
+	for _, tc := range []struct {
+		name, route string
+		h           *harness
+		body        any
+		status      int
+		token       claim.Token
+		names       string
+	}{
+		{name: "a wake time that is no time", route: waitRoute, h: h, status: http.StatusBadRequest, token: worker.token, names: "code=WAIT_TIME_INVALID",
+			body: WaitRequest{ClaimToken: worker.token, SessionID: worker.session, Secret: worker.secret, WaitingOn: "the check", WakeAt: "tomorrow"}},
+		{name: "no wake time", route: waitRoute, h: h, status: http.StatusBadRequest, token: worker.token, names: `reason="wakeAt is required"`,
+			body: WaitRequest{ClaimToken: worker.token, SessionID: worker.session, Secret: worker.secret, WaitingOn: "the check"}},
+		{name: "a wrong secret", route: waitRoute, h: h, status: claim.InvalidSecret.Status, token: worker.token,
+			names: `reason="` + claim.InvalidSecret.Message + `"`,
+			body:  WaitRequest{ClaimToken: worker.token, SessionID: worker.session, Secret: "wrong", WaitingOn: "the check", WakeAt: wake}},
+		{name: "another session", route: waitRoute, h: h, status: claim.SameAgentRefusal.Status, token: worker.token,
+			names: `reason="` + claim.SameAgentRefusal.Message + `"`,
+			body:  WaitRequest{ClaimToken: worker.token, SessionID: "another-session", Secret: worker.secret, WaitingOn: "the check", WakeAt: wake}},
+		{name: "a claim that works no stored run", route: waitRoute, h: h, status: http.StatusConflict, token: idle.token, names: "code=WAIT_NOT_OPEN_PHASE",
+			body: WaitRequest{ClaimToken: idle.token, SessionID: idle.session, Secret: idle.secret, WaitingOn: "the check", WakeAt: wake}},
+		{name: "a daemon that runs no workflow", route: waitRoute, h: plain, status: http.StatusInternalServerError, token: alone.token,
+			names: "code=FACTS_UNAVAILABLE",
+			body:  WaitRequest{ClaimToken: alone.token, SessionID: alone.session, Secret: alone.secret, WaitingOn: "the check", WakeAt: wake}},
+		{name: "news with a wrong secret", route: newsRoute, h: h, status: claim.InvalidSecret.Status, token: worker.token,
+			names: `reason="` + claim.InvalidSecret.Message + `"`,
+			body:  WaitNewsRequest{ClaimToken: worker.token, SessionID: worker.session, Secret: "wrong", WaitID: "wait-1"}},
+		{name: "news that names no wait", route: newsRoute, h: h, status: http.StatusBadRequest, token: worker.token, names: `reason="waitId is required"`,
+			body: WaitNewsRequest{ClaimToken: worker.token, SessionID: worker.session, Secret: worker.secret}},
+	} {
+		response := tc.h.request(http.MethodPost, tc.route, tc.body, nil)
+		if response.Code != tc.status {
+			t.Fatalf("%s = %d: %s, want %d", tc.name, response.Code, response.Body, tc.status)
+		}
+		if lines := tc.h.serverLog.lines(`msg="api: refused a wait request"`, "route="+tc.route+" ", "claim="+string(tc.token)+" ", tc.names); len(lines) != 1 {
+			t.Fatalf("%s logged %q, want one line naming %s; the whole log is %s", tc.name, lines, tc.names, tc.h.serverLog.String())
+		}
+	}
+	for _, logged := range []string{h.serverLog.String(), plain.serverLog.String()} {
+		if strings.Contains(logged, worker.secret) || strings.Contains(logged, idle.secret) || strings.Contains(logged, alone.secret) {
+			t.Fatalf("the log %s carries a claim's secret", logged)
+		}
+	}
+}
+
 // requireWaitOnMergeRun fails t unless view, what reader answers of a wait, names the wait id on
 // run, the merge run the merger works: its issue, generation, task, the merge kind, its position
 // and attempt, and its claim.

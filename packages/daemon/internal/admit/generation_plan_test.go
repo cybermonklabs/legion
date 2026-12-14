@@ -59,8 +59,11 @@ func openStepOf(t *testing.T, pool *pgxpool.Pool, key string) record.StepEntry {
 	t.Helper()
 	var entry record.StepEntry
 	inTx(t, pool, func(tx pgx.Tx) {
-		var err error
-		if entry, err = record.NewStore().OpenStep(context.Background(), tx, key); err != nil {
+		recorded, err := record.NewStore().Issue(context.Background(), tx, key)
+		if err != nil || recorded == nil {
+			t.Fatalf("read %s: %v (recorded %t)", key, err, recorded != nil)
+		}
+		if entry, err = record.NewStore().OpenStep(context.Background(), tx, key, recorded.Generation, ""); err != nil {
 			t.Fatalf("read the open step of %s: %v", key, err)
 		}
 	})
