@@ -397,8 +397,8 @@ sh_binary(
             lane,
             str(_SHARDS),
         ]],
-        data = _FULL_BUILT_DATA if lane == "full" else _BUILT_DATA,
         cacheable = lane == "full",
+        data = _FULL_BUILT_DATA if lane == "full" else _BUILT_DATA,
         tags = [
             "browser",
             "cpu:4",

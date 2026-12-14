@@ -4,9 +4,8 @@
 # differential.sh's refusals of the no-base fact, run as a run outside CI runs
 # the script: before it reads the corpus or builds a revision it refuses CI_COMPARISON_KIND of
 # another value and the fact beside --base, given even empty, each by name and with exit 2, and a
-# run with neither still needs --base. A --base the checkout does not hold and an --out of the
-# harness's own keep a script that read past its arguments from building or writing anything
-# else.
+# run with neither still needs --base. A failing Git stand-in shows a valid invocation reaches Git
+# and the refused invocations do not.
 #
 # Run from anywhere: bash packages/envoy/internal/dispatch/pmdoc/gen/differential.test.sh
 set -euo pipefail
