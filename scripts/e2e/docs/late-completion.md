@@ -38,8 +38,6 @@ The broker is the run's own.
 CI's `step-models-chain` job runs the test of the Claude Code mode through Bazel (`//packages/daemon/internal/daemon:daemon_step_models_chain_test`) and not through this script.
 There the job's PostgreSQL service is the store, the job's installs name `LEGION_TEST_OMP` and `LEGION_TEST_CLAUDE`, and, with `LEGION_E2E_NATS_URL` unset, the test takes the package's own broker (`workflowNATS`).
 The job's `LEGION_E2E_DAEMON_LOG` names a file in the evidence directory of `TestStepModelsLive`, which runs after this test, so this test makes `late-completion/` inside that directory first and writes its daemon, Dispatch and pane logs there, apart from that test's own.
-An earlier six-step version of the default proof took 134 s measured in a Legion worker pod (omp/18.16.0) with a warm Go build cache: 50 s building the driver and 78 s of proof, of which building Dispatch was 12 s and those six steps 23 s, the first of them waiting for the implementer's pane to start; the 9f1d4789 negative control's historical run below took 141 s the same way.
-These are not measurements of the current seven-step proof or its explicit-tree modes.
 The completion checks watch for a second request for 3 s after each tool answer.
 The four checks are [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md#liblive-daemon-proofsh)'s;
 before them the script refuses an unknown argument or a missing option value with exit 2, a `--claude` run whose `LEGION_TEST_CLAUDE` names no executable, and a host with no `bun`, no `jj`, no `git` or no `node_modules`, and exports `LEGION_E2E_REPO_ROOT`, the checkout the driver builds Dispatch from.
@@ -93,13 +91,6 @@ Step 2 then puts the tester's commit on top of it, pushed nowhere.
 | `step7-the-merger-completes-after-the-merge-in-verifying` | the real OMP architect's `sign_off` starts the merger; its turn is held while a real Dispatch child holds the eventual close and the GitHub merge event moves the issue to `verifying`; the merger then calls `handoff_complete`, repeats it, and calls once more at another commit | first completion: one `200` answer at the merge commit with no handoff id, the owed mark cleared, and a receipt matching the actual merging API `phaseEntry` and held delivery generation/entry; repeat: one `409 HANDOFF_ALREADY_RECORDED`; other commit: one `409 HANDOFF_NOT_CURRENT_PHASE`; the receipt, unrelated issue/task records and the cleared owed mark remain unchanged |
 
 Steps 2, 4 and 5 judge no answer, and step 6 names every answer that is not this branch's in one failure, so a negative control's run reads every answer.
-In the historical six-step run with `packages/pi-shared/src/handoff-record.ts` at `9f1d4789`, whose tool holds every implementer completion to the commit its workspace stands on, steps 1 to 5 passed and step 6 failed on the implementer's repeat alone, which the tool refused itself, naming the push of the tester's commit and the rewrite of its record:
-``the commit this workspace stands on, 045db71a44fd33a31415458fd9df56337ada41b0, is not on legion/LC490B78-1@origin: push it with `jj bookmark set legion/LC490B78-1 -r @- && jj git push --bookmark legion/LC490B78-1`; the handoff's `head` must name that pushed commit, and the newest implement handoff of LC490B78-1 (version 1) names cec03e71d2a48b1858a9710cab8964b60e4e953d, so when that is another commit, write the handoff again with `head` set to 045db71a44fd33a31415458fd9df56337ada41b0 (`dispatch handoff-write --issue LC490B78-1 --phase implement --body-file <file>`); then complete again``.
-That call never reaches the daemon: step 2 reads no line for the implementer's claim, and the daemon's only `role=implementer` line of the run is step 1's `status=200`.
-Before steps 1 and 2 were in the proof, the run with `packages/pi-shared/src/handoff-record.ts` at `14a2ca93` and the completion route's choice of the phase and its record in `internal/api/handoff.go` at `14a2ca93`, the log line kept, passed the tester's and the reviewer's steps and failed the judging step on both their answers:
-the tool names no record of the phase the role left and sends the commit `jj` reads for `@-` instead, and both calls are refused `400 HANDOFF_RECORD_REQUIRED`, one request each:
-`api: handoff completion answered issue=LC7F99C1-1 role=tester handoffId="" handoffVersion=0 commit="0000000000000000000000000000000000000000" status=400 code="HANDOFF_RECORD_REQUIRED"`, and the same for `role=reviewer`, with the reviewer's `handoffRecord` absent from the state.
-That historical line predates `took` and `started`; each current answer includes `took` and `started=""` where no next-step worker start was queued.
 What the proof stands in for lies outside the completion: the broker is the script's native `nats-server` (in CI, the package's own broker), GitHub is the REST stand-in the issue proofs share (`liveGitHub`, in `internal/daemon/live_issue_proof_test.go`), which this driver starts for the one pull request (no reviews, mergeable, its merge state `clean`, and listed open on the issue's branch for the implementer's completion to read), the origin is a bare git repository of the run's own, the review is the GitHub envelope Envoy relays, Envoy's listener is the package's `noticeListener`, the two Apps' tokens are placeholders, and each pane's provider is a stand-in of the driver's own.
 `LATE_COMPLETION_EVIDENCE_DIR` (default a fresh directory under `TMPDIR`, or `/tmp` when it is unset, kept and printed) keeps the transcript, the `nats-server`'s log, the daemon's own, Dispatch's (`dispatch.log`), each pane's (`panes/`) and the driver's output;
 the run's work directory, the driver binary among it, is under `TMPDIR` too.
@@ -128,8 +119,7 @@ bash scripts/e2e/late-completion.sh --server-ref "$H" --plugins-ref "$OLD" --cla
 
 Canonical R/H support uses [completion-rollback.sh](completion-rollback.md), on both hosts, rather than requiring a fresh H pane to register on R.
 That driver retains actual H reviewer and merger turns across a coordinated return to R and separately proves idle-H refusal, R-owned replacement and full R-served record/completion/next-start behavior.
-The earlier `--server-ref "$R"` runs forced new H launches on R and remain historical fence evidence with their real failures.
-The option can still diagnose that unsupported pairing; a refusal is not relabelled a pass.
+A `--server-ref "$R"` run forces new H launches on R, a pairing the option can still diagnose; a refusal is not relabelled a pass.
 The tmux rollback explicitly changes both the daemon and the future-launch bundle.
 It does not install that bundle automatically or establish whether a selected deployment uses Kubernetes+Claude's `noPluginInstall` branch or R's `!PluginRelaunchable` branch.
 R also keeps a fresh registration when it has no plugin pair to relaunch onto.
@@ -226,7 +216,7 @@ Each boot records its selected and running executable, health contract, native p
 The continuous receipt records final `server=H`, retained `client=OLD`, `nextClient=H`, `intermediateSupport=R` and `viaSupport=true`.
 `expectedBuilds.server` still declares R, `expectedBuilds.client` still declares H and `expectedBuilds.old` still declares OLD.
 These names preserve the independent build-slot declarations rather than deriving expectations from the receipt's final serving build.
-Earlier two-boot receipts stay unchanged and supply no three-boot evidence.
+A two-boot receipt supplies no three-boot evidence.
 
 After integrating and pushing the source, run the following on the existing provisioned real-host runner, once on each host.
 Set the expected values from the retained OLD/R identities and the pushed H record before invoking it.

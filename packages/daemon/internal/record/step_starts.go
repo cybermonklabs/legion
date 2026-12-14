@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 )
@@ -185,7 +186,7 @@ func PullRequestOfRunIn(prs []PullRequest, named *RunPullRequest) *PullRequest {
 // commit its end named (EndCommit, EndRun), each "" for none, and EndCommit "" until the run ends
 // (workflow's startStep and endRun).
 //
-// Role is the role the run's step runs as, which the run stores (pods.RunRoleSQL): its start wrote
+// Role is the role the run's step runs as, which the run stores (runRoleSQL): its start wrote
 // it from the plan rows in force then, by the one rule of the role that works a place (PlaceRole),
 // and no write changes it after (StartRun): the merger for a merge, the implementer for a retro,
 // the issue's own architect for a step of the key owner (OwnerClaim), the role of the plan step at
@@ -193,7 +194,7 @@ func PullRequestOfRunIn(prs []PullRequest, named *RunPullRequest) *PullRequest {
 // its place on today's line (TodaysSteps); "" for a step no plan step named when the store's
 // upgrade filled the run (store migration 20261207052831). A later version of the plan that puts
 // another role at the run's place, or takes its step off the line, leaves the run its role. It is
-// what tells which run of an issue a role works (RunOfRole), and the claim of that
+// what tells which runs of an issue a role works, and the claim of that
 // run is the claim of the agent that works the role's step: a step's agent can be the agent of a
 // key, whose claim is the one it started on an earlier step of another role, so neither the role's
 // own token nor the claim's role names it.
@@ -240,40 +241,6 @@ func RunWorker(project, issue string, role claim.Role, run Run, found bool) (cla
 	return claim.NewToken(project, issue, role)
 }
 
-// RunOfRole is the first of runs that is of issue and that role works (Run.Role), in the order runs
-// come in, and true; the zero Run and false where role works none of them. runs is one read of the
-// issues' runs a caller made once for every role it asks of them (Store.OpenRuns, by task, kind and
-// place), so a pass over many roles or many issues reads the runs in one statement; a role that
-// works two open runs reads as the first in that order to every reader of a role's worker.
-func RunOfRole(runs []Run, issue string, role claim.Role) (Run, bool) {
-	for _, run := range runs {
-		if run.Ref.Issue() == issue && run.Role == role {
-			return run, true
-		}
-	}
-	return Run{}, false
-}
-
-// RoleLastRun is the run that role works (Run.Role) now or worked last at generation, among runs,
-// the latest run of each place of one issue (Store.Runs): its first open run in input order, else
-// its run whose start came last; and true. It is the zero Run and false where role ran none at generation.
-func RoleLastRun(runs []Run, generation uint64, role claim.Role) (Run, bool) {
-	var last Run
-	found := false
-	for _, run := range runs {
-		if run.Role != role || run.Ref.Generation() != generation {
-			continue
-		}
-		if run.Mark == RunOpen {
-			return run, true
-		}
-		if !found || run.StartedAt.After(last.StartedAt) {
-			last, found = run, true
-		}
-	}
-	return last, found
-}
-
 // RunOfStep is the first of runs that is of issue at the place of step, a running step of issue
 // (Issue.Running): of step's task, at the kind and the position of its place (TaskPlace.StepPlace);
 // and true. It is the zero Run and false where runs hold none there: a step whose run is not among
@@ -288,22 +255,19 @@ func RunOfStep(runs []Run, issue string, step RunningStep) (Run, bool) {
 	return Run{}, false
 }
 
-// RunWorkerAt is the role that works the issue at p: the role of the first of its running steps at
-// p (Running, in task id order), of task where task is not "", whose run is open among runs, the
-// issue's open runs as one read gave them (Store.OpenRuns); where no such run is open, the role of
-// the first of those steps, the step the plan names there, whose run has not started yet (the
-// worker a promotion or a transition starts next) or is a merge GitHub made, which no agent runs;
-// and where no step runs at p, the architect at admitted, which no step of a plan runs and the
-// issue's architect works, and the role that works p on today's line (TodaysRole) at any other
-// phase, none at a wait. Outside step that is the role of every step there either way, since a
-// running step at any other phase is the role of Legion's own step there (RunningStep.Role); at
-// step, where every role the deployment defines runs and the plan names the role, it is the role
-// of the open run, where two tasks stand at step with different roles.
+// RunWorkerAt is the role that works the issue at p: the role of the step whose open run RunAt
+// reads, where one is open; else the role of the first of its running steps at p (Running, in task
+// id order), of task where task is not "", the step the plan names there, whose run has not started
+// yet (the worker a promotion or a transition starts next) or is a merge GitHub made, which no agent
+// runs; and where no step runs at p, the architect at admitted, which no step of a plan runs and the
+// issue's architect works, and none at any other phase: a role is read from a step the issue runs,
+// never from the phase alone.
 func (i Issue) RunWorkerAt(runs []Run, task string, p phase.Phase) claim.Role {
-	named, found := TodaysRole(p), false
+	var named claim.Role
 	if p == phase.Admitted {
 		named = claim.RoleArchitect
 	}
+	found := false
 	for _, step := range i.Running {
 		if step.Phase != p || task != "" && step.Task != task {
 			continue
@@ -316,6 +280,21 @@ func (i Issue) RunWorkerAt(runs []Run, task string, p phase.Phase) claim.Role {
 		}
 	}
 	return named
+}
+
+// RunAt is the open run among runs of the first running step of the issue at p, of task where task
+// is not "", whose run is open: the run whose step RunWorkerAt answers the role of, and true; the
+// zero Run and false where no such run is open.
+func (i Issue) RunAt(runs []Run, task string, p phase.Phase) (Run, bool) {
+	for _, step := range i.Running {
+		if step.Phase != p || task != "" && step.Task != task {
+			continue
+		}
+		if run, open := RunOfStep(runs, i.Key, step); open {
+			return run, true
+		}
+	}
+	return Run{}, false
 }
 
 // RunStart is what a start writes beside its task identity, place and allocated attempt:
@@ -334,9 +313,97 @@ type RunStart struct {
 	PullRequest     *PullRequest
 }
 
+// runRoleSQL is the role a run's step runs as, over row, the SQL name of its step_starts row: the
+// role the run stores (step_starts.role), which the statement that inserts the run writes from the
+// plan rows in force at its start and no write changes after (Postgres.StartRun, by the database
+// function step_run_role of store migration 20261207052831, the one statement of the rule
+// PlaceRole states): the merger for a merge, the implementer for a retro, the issue's own
+// architect for a step of the key owner (the owner's acceptance, OwnerClaim), the role of the
+// plan step at the run's place otherwise, and on the task default of a generation with no plan
+// rows the role of its place on today's line. A later version of the plan that puts another role
+// at the run's place, or takes its step off the line, so leaves the run the role it ran as: the
+// claim cannot give it, since the agent of a key on a step of one role can run a step of another.
+// It is the empty string for a run no plan step named when that migration filled it.
+//
+// Every reader of that role embeds this text: the run reads (Run.Role, runRole), the rowRunEntry
+// entry read, the run phase and standing read (stepStandsFence), and the step role of an issue
+// (stepRoleSQL).
+func runRoleSQL(row string) string {
+	return row + `.role`
+}
+
 // runRole is the role the run's step runs as, of a row of step_starts named by its table's name, as
-// the run stores it (pods.RunRoleSQL, Run.Role).
-var runRole = builtSQL(pods.RunRoleSQL("step_starts"))
+// the run stores it (runRoleSQL, Run.Role).
+var runRole = builtSQL(runRoleSQL("step_starts"))
+
+// stepRoleSQL is the role of the custom step an issue stands at, over key and generation, SQL
+// expressions of the issue's key and generation, read from its step-run rows (step_starts). Only
+// a run whose stored role runs as phase.Step participates: a built-in step of another task can
+// precede it in task id order without replacing the role the issue serves at step.
+// It reads the first open custom-step run in task id order, including a held task's open run,
+// else the latest run of the custom step a stopped task stands at. A step waiting for its agent
+// has no run until its start is delivered. The subquery finds at most one row, and a later plan
+// version that changes or removes the step leaves the stored run's role unchanged.
+//
+// It is the one function of that role, and both its readers embed this text: the issue's own read,
+// which computes the role the state route serves (observedStepRoleColumn,
+// Issue.ObservedStepRole), and each write of an issue, which records the same function's answer
+// in issues.observed_step_role (Postgres.PutStanding), the copy the state events compare before and
+// after a write, since a move writes the rows before the issue.
+func stepRoleSQL(key, generation string) string {
+	return `coalesce((select ` + runRoleSQL("r") + ` from step_starts r
+		where r.issue = ` + key + ` and r.generation = ` + generation + ` and r.kind = 'step'
+		and (case ` + runRoleSQL("r") + string(stepRolePhasesSQL) + `) = 'step'
+		and (r.run = 'open' or exists (select 1 from plan_tasks t where t.issue = r.issue and t.generation = r.generation
+			and t.task = r.task and t.state = 'stopped' and t.running_kind = 'step' and t.position = r.place))
+		order by r.run = 'open' desc, r.task, r.starts desc limit 1), '')`
+}
+
+// stepRolePhasesSQL projects pods.RunPhase's step-role mapping into SQL once, from the same
+// built-in role definitions. An unknown, nonempty role runs as step.
+var stepRolePhasesSQL = builtSQL(func() string {
+	cases := " when '' then null when '" + string(claim.RoleArchitect) + "' then '" + string(phase.Accepting) + "'"
+	for _, role := range plan.BuiltinRolesInOrder() {
+		at, _ := pods.RunPhase("step", claim.Role(role.Name))
+		cases += " when '" + role.Name + "' then '" + string(at) + "'"
+	}
+	return cases + " else '" + string(phase.Step) + "' end"
+}())
+
+// stepStandsFence is the shared fence of a start or delivery: the actual claim token runs an open
+// run of issue at generation in current, and its task is neither held nor stopped. issue,
+// generation, token and current are SQL expressions; taskMatches is the condition on the run's
+// task that follows them, empty for a reader with no selected task (queuedStartStandsSQL writes
+// the queued plan task's, where an empty name keeps legacy starts claim-scoped).
+func stepStandsFence(issue, generation, token, current, taskMatches string) string {
+	runPhase := `case r.kind when 'retro' then 'retro' when 'merge' then 'merging'
+		when 'step' then case ` + runRoleSQL("r") + string(stepRolePhasesSQL) + ` else null end`
+	return `exists (select 1 from step_starts r where r.issue = ` + issue + ` and r.generation = ` + generation + `
+		and r.claim = ` + token + ` and r.run = 'open' and (` + runPhase + `) = ` + current + taskMatches + `
+		and not exists (select 1 from plan_tasks t where t.issue = r.issue and t.generation = r.generation
+			and t.task = r.task and t.state in ('held', 'stopped')))`
+}
+
+// queuedStartClaimSQL is the claim the queued supervise row starts: its explicit claim, else the
+// role's own token under the row's project, as SuperviseRequest.ClaimOf resolves it. row is an
+// outbox row, whose project column is generated from its issue key's project.
+func queuedStartClaimSQL(row string) string {
+	return `coalesce(nullif(` + row + `.payload->>'claim', ''),
+		'legion-' || lower(` + row + `.project) || '-' || lower(` + row + `.issue) || '-' || coalesce(` + row + `.payload->>'role', ''))`
+}
+
+// queuedStartStandsSQL is stepStandsFence for the queued row's selected task and actual claim,
+// with its issue's current generation fence. Admission projects the answer beside each owed row
+// (OwedStarts), and the slot wait of a backstop asks the same predicate (WaitsForItsSlot) rather
+// than comparing aggregate phases.
+func queuedStartStandsSQL(row string) string {
+	generation := `coalesce((` + row + `.payload->>'generation')::bigint, 0)`
+	task := `coalesce(` + row + `.payload->>'planTask', '')`
+	return `exists (select 1 from issues current_issue where current_issue.key = ` + row + `.issue
+		and current_issue.generation = ` + generation + ` and ` +
+		stepStandsFence(row+".issue", generation, queuedStartClaimSQL(row), row+".payload->>'phase'",
+			` and (`+task+` = '' or r.task = `+task+`)`) + `)`
+}
 
 // runColumns is every column of step_starts in the order scanRun reads them, and the role that
 // works the run (runRole) last. Each statement that reads them names the table step_starts with no
@@ -529,8 +596,7 @@ func (s *Postgres) LatestRun(ctx context.Context, tx pgx.Tx, issue string, place
 
 // OpenRuns is every open run of each of issues, by issue, task, kind and place, in one read: what
 // the end of a step's run reads of the issues one fact touched (workflow's settleRuns), and every
-// other reader of the runs that have no end yet. A role that works two open runs is read the first
-// in that order (RunOfRole). No issues read nothing.
+// other reader of the runs that have no end yet. No issues read nothing.
 func (s *Postgres) OpenRuns(ctx context.Context, tx pgx.Tx, issues []string) ([]Run, error) {
 	if len(issues) == 0 {
 		return nil, nil
@@ -560,8 +626,8 @@ func (s *Postgres) Runs(ctx context.Context, tx pgx.Tx, issues []string) ([]Run,
 
 // LastRunOfRole is the run role works now or worked last on task of issue at generation: an open
 // run first, of open runs the one whose start came last, else the ended run whose start came
-// last. RoleLastRun instead takes the first open run in its input order. The generation is
-// selected before the run, so a later generation at the same place cannot hide it as Runs does.
+// last. The generation is selected before the run, so a later generation at the same place cannot
+// hide it as Runs does.
 // The role is the one the run stored at its start, not the role a later plan gives its place.
 // An empty task discovers the task only where one task has a run of role at that generation;
 // several tasks are refused, naming their runs, rather than guessing which task's worker to use.
@@ -655,9 +721,33 @@ func (s *Postgres) StepStands(ctx context.Context, tx pgx.Tx, issue string, gene
 	return stands, nil
 }
 
-// stepStandsSQL reads the same task/run fence that admission and the slot-wait reader apply to
-// queued starts, without a selected plan task for a claim's delivery.
-var stepStandsSQL = builtSQL(`select ` + pods.StepStandsSQL("$1", "$2", "$3", "$4", ""))
+// stepStandsSQL reads the same task/run fence that admission and the slot wait apply to queued
+// starts (queuedStartStandsSQL), without a selected plan task for a claim's delivery.
+var stepStandsSQL = builtSQL(`select ` + stepStandsFence("$1", "$2", "$3", "$4", ""))
+
+// WaitsForItsSlot reports whether issue owes a worker a current start that waits for its admission
+// slot while no slot of the issue stands (startWaitsForSlot, outboxInOrder's rule). The outbox
+// holds such a start back until the slot comes, so a backstop must not wake the worker while the
+// admission cap says the issue may not run.
+//
+// Only a start whose selected task and actual claim still have an open run at its phase and
+// current generation counts (queuedStartStandsSQL), as admission's finishFencedStarts reads it
+// (OwedStarts). A stale row stays in the outbox until admission finishes it, which a pause defers
+// and a dead lane's lease delays; such a row brings no worker back and must not silence the
+// backstop. This shared fence leaves the other refusals to their callers. The backstop's wake
+// refuses a left issue or a lingering tree itself (the workflow's wakeReleased reads
+// InWorkflowNotLingering), and a retired claim is never the released claim the backstop wakes.
+func (s *Postgres) WaitsForItsSlot(ctx context.Context, tx pgx.Tx, issue string) (bool, error) {
+	var waits bool
+	if err := tx.QueryRow(ctx, string(waitsForSlotSQL), issue).Scan(&waits); err != nil {
+		return false, fmt.Errorf("read whether %s waits for its admission slot: %w", issue, err)
+	}
+	return waits, nil
+}
+
+var waitsForSlotSQL = builtSQL(`select exists (select 1 from outbox where issue = $1
+	and outbox.kind = '` + string(OutboxKindSupervise) + `' and ` + startWaitsForSlot + `
+	and ` + queuedStartStandsSQL("outbox") + `)`)
 
 // queryRuns is every run query answers on args, each read by scanRun.
 // Callers add their read's context only on failure.
@@ -804,27 +894,29 @@ type StepEntry struct {
 	Starts int64
 }
 
-// OpenStep is the run of a step of issue that has no end yet whose start wrote the latest moment,
-// a run whose start wrote none coming after every one that wrote one. A start of the step the
-// issue stands in is such a start: it first ends each run of the issue that is over (workflow's
-// startStep), then writes the moment now. An issue can have several runs open at once, of several
-// places, since the fact's settle ends each run when its own end rule holds (workflow's
-// settleRuns): a run whose place no step of its walk holds stays open beside the issue's current
-// run until a settle of the issue ends it (workflow's endOffWalk). A run the daemon's boot opened
-// for a step that started under an earlier release (OpenUncountedStep) is open as any other, and is
-// answered with the count it was opened at: 0 where the place had no run. It is the zero StepEntry
-// where no run is open. An architect's request about the step an issue stands in names the run its
-// route read here, and the fact refuses it where another run stands under the fact lock (sign_off,
-// request_backward_move).
-func (s *Postgres) OpenStep(ctx context.Context, tx pgx.Tx, issue string) (StepEntry, error) {
+// OpenStep is the run of a step of issue at generation, of task where task is not "", that has no
+// end yet whose start wrote the latest moment, a run whose start wrote none coming after every one
+// that wrote one. A start of a step is such a start: it first ends each run of the issue that is
+// over (workflow's startStep), then writes the moment now. An issue can have several runs open at
+// once, of several places and of several tasks, since the fact's settle ends each run when its own
+// end rule holds (workflow's settleRuns), and each task of a plan runs its own step. A run the
+// daemon's boot opened for a step that started under an earlier release (OpenUncountedStep) is open
+// as any other, and is answered with the count it was opened at: 0 where the place had no run. It is
+// the zero StepEntry where no run is open. An architect's request about the step a task stands in
+// names the run its route read here, and the fact reads that run's task again at the same generation
+// and refuses the request where another run of that task stands under the fact lock (sign_off,
+// request_backward_move), so a start of another task's step between the two reads refuses nothing.
+func (s *Postgres) OpenStep(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string) (StepEntry, error) {
 	var entry StepEntry
-	err := tx.QueryRow(ctx, `select task, kind, place, starts from step_starts where issue = $1 and run = 'open'
-		order by started_at desc nulls last, task, kind, place limit 1`, issue).Scan(&entry.Place.Task, &entry.Place.Kind, &entry.Place.Place, &entry.Starts)
+	err := tx.QueryRow(ctx, `select task, kind, place, starts from step_starts
+		where issue = $1 and generation = $2 and ($3 = '' or task = $3) and run = 'open'
+		order by started_at desc nulls last, task, kind, place limit 1`, issue, int64(generation), task).
+		Scan(&entry.Place.Task, &entry.Place.Kind, &entry.Place.Place, &entry.Starts)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return StepEntry{}, nil
 	}
 	if err != nil {
-		return StepEntry{}, fmt.Errorf("read the open step of %s: %w", issue, err)
+		return StepEntry{}, fmt.Errorf("read the open step of %s at generation %d on task %q: %w", issue, generation, task, err)
 	}
 	return entry, nil
 }

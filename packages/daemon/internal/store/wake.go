@@ -12,7 +12,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -645,6 +644,41 @@ func CloseRoleOpenResumeTx(ctx context.Context, tx pgx.Tx, project, issue string
 	return tag.RowsAffected() > 0, nil
 }
 
+// FinishRejectedWakeResume closes a rejected wake's unfinished resume unless a newer queued
+// wake (wakeStartRow) or cancelled-release resume (resumeStartRow with ReleaseResume) brings the
+// same claim back, and answers whether that newer start kept the resume open. A cancelled
+// release's resume need not carry a WakeKind.
+//
+// A pause closes before retaking its owed wake (internal/daemon's projectPause.stopTx), and a new
+// run's wake need not share the rejected start's generation (workflow's wakeReleased). Lock the
+// unique open resume while reading its newer queued start, so a concurrent replacement cannot
+// pass between that read and CloseRoleOpenResumeTx. Another claim of the role is untouched.
+// A missing or already closed resume is a no-op, so a retry changes no earlier close or first turn.
+// project is the project token, as pod_resumes holds it.
+func FinishRejectedWakeResume(ctx context.Context, pool *Pool, project, issue string, token claim.Token, rowID int64, at time.Time) (kept bool, err error) {
+	err = Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		err := tx.QueryRow(ctx, `select exists (select 1 from outbox
+			where outbox.issue = $2 and outbox.id > $4
+			and (`+wakeStartRow+` or (`+resumeStartRow+` and outbox.payload->>'releaseResume' = 'true'))
+			and `+startNamesClaim("$3")+`)
+			from pod_resumes resume where resume.project = $1 and resume.issue = $2 and resume.claim = $3
+			and resume.first_turn_at is null and resume.closed_at is null for update of resume`,
+			project, issue, string(token), rowID).Scan(&kept)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("read the unfinished resume of rejected checker wake row %d: %w", rowID, err)
+		}
+		if kept {
+			return nil
+		}
+		_, err = CloseRoleOpenResumeTx(ctx, tx, project, issue, token, at)
+		return err
+	})
+	return kept, err
+}
+
 // SetResumeClock advances this claim's resume clock after pacing lets its launch out.
 func (s *Store) SetResumeClock(ctx context.Context, project, issue string, token claim.Token, at time.Time) (bool, error) {
 	var changed bool
@@ -910,26 +944,3 @@ func (p *PodRecords) OpenPodBackstop(ctx context.Context, tx pgx.Tx, issue strin
 	}
 	return open, nil
 }
-
-// WaitsForItsSlot reports whether issue owes a worker a current start that waits for its admission
-// slot while no slot of the issue stands (slotWaitingStart). The outbox holds such a start back
-// until the slot comes, so a backstop must not wake the worker while the admission cap says the
-// issue may not run.
-//
-// Only a start whose selected task and actual claim still have an open run at its phase and
-// current generation counts (pods.QueuedStartStandsSQL), as admission's finishFencedStarts reads
-// it. A stale row stays in the outbox until admission finishes it, which a pause defers and a dead
-// lane's lease delays; such a row brings no worker back and must not silence the backstop. This
-// shared fence leaves the other refusals to their callers. The backstop's wake refuses a left
-// issue or a lingering tree itself (the workflow's wakeReleased reads InWorkflowNotLingering),
-// and a retired claim is never the released claim the backstop wakes.
-func (p *PodRecords) WaitsForItsSlot(ctx context.Context, tx pgx.Tx, issue string) (bool, error) {
-	var waits bool
-	if err := tx.QueryRow(ctx, string(waitsForSlotSQL), issue).Scan(&waits); err != nil {
-		return false, fmt.Errorf("read whether %s waits for its admission slot: %w", issue, err)
-	}
-	return waits, nil
-}
-
-var waitsForSlotSQL = builtSQL(`select exists (select 1 from outbox where issue = $1 and ` + slotWaitingStart + `
-	and ` + pods.QueuedStartStandsSQL("outbox") + `)`)

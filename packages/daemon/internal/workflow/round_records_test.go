@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 // taskRecordsAt keeps the round tests' report snapshots, but obtains every run identity from a
@@ -38,7 +39,7 @@ func taskRecordsAt(t *testing.T, issue record.Issue, stored *record.StoredPlan, 
 	if kept.Phase == "" && stored != nil {
 		kept.Phase, kept.Hold = issuePhaseOfTasks(walksOf(kept.Key, stored))
 	}
-	if err := records.PutIssue(t.Context(), tx, kept); err != nil {
+	if err := recordtest.WriteIssue(t.Context(), tx, records, kept); err != nil {
 		t.Fatal(err)
 	}
 	var tasks []record.PlanTask
@@ -60,7 +61,7 @@ func taskRecordsAt(t *testing.T, issue record.Issue, stored *record.StoredPlan, 
 			steps[row.StepTask] = append(steps[row.StepTask], record.PlanStep{Task: row.StepTask, Position: position,
 				Role: string(row.Role), Type: plan.BuiltinRoles()[string(row.Role)].Type, Agent: claim.Agent(row.Role)})
 		}
-		if stored == nil && row.Role == record.TodaysRole(issue.Phase) {
+		if stored == nil && row.Role == recordtest.LineRole(issue.Phase) {
 			at := slices.IndexFunc(tasks, func(task record.PlanTask) bool { return task.Task == row.StepTask })
 			tasks[at].State, tasks[at].Place = record.TaskRunning, stepPlace(row.StepPlace)
 		}

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	. "github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -28,22 +29,22 @@ var _ Store = NewStore()
 
 // fixtureRunning is the running steps an issue of issueFixture reads back with once seedAt seeds it
 // in implementing: the one step of the task default of the default plan at implementing's place on
-// today's line, worked by the implementer, whose agent is named for its role (NameAgents). PutIssue
+// today's line, worked by the implementer, whose agent is named for its role (NameAgents). PutStanding
 // writes nothing of them, and every read of the issue gives them back with it
 // (TestAnIssueReadsEachOfItsRunningSteps holds that read), so a round trip of such an issue wants
-// them beside the fields PutIssue writes.
+// them beside the fields PutStanding writes.
 var fixtureRunning = []RunningStep{{Task: plan.DefaultTask, Place: TaskPlace{Kind: PlaceStep, Position: 2},
 	Role: claim.RoleImplementer, Phase: phase.Implementing, Agent: claim.Agent(claim.RoleImplementer), RunsAsAgent: claim.Agent(claim.RoleImplementer)}}
 
 // An issue's repository, its default branch and GitHub's spelling of the repository are taken
 // when the daemon first records the issue: the store refuses a record without any of them, or
 // whose GitHub spelling names another repository. A later record of the issue moves none of the
-// three, whatever it carries, because PutIssue names them nowhere in its update: a path that
+// three, whatever it carries, because PutStanding names them nowhere in its update: a path that
 // rebuilt the record from an observation prepared before a correction writes the old repository
 // over nothing. CorrectIssueRepository is the one writer that moves an issue onto another
 // repository, and the one-time rename pass writes a pair's new name beside it
 // (RenameIssueRepository).
-func TestPutIssueRefusesAMissingRepositoryAndMovesNoRecordedOne(t *testing.T) {
+func TestPutStandingRefusesAMissingRepositoryAndMovesNoRecordedOne(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -61,7 +62,7 @@ func TestPutIssueRefusesAMissingRepositoryAndMovesNoRecordedOne(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			issue := issueFixture("LEGION-301")
 			tc.change(&issue)
-			err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error { return records.PutIssue(ctx, tx, issue) })
+			err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error { return recordtest.WriteIssue(ctx, tx, records, issue) })
 			if err == nil || err.Error() != tc.want {
 				t.Fatalf("PutIssue = %v, want %q", err, tc.want)
 			}
@@ -81,7 +82,7 @@ func TestPutIssueRefusesAMissingRepositoryAndMovesNoRecordedOne(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			moved := recorded
 			tc.change(&moved)
-			if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error { return records.PutIssue(ctx, tx, moved) }); err != nil {
+			if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error { return recordtest.WriteIssue(ctx, tx, records, moved) }); err != nil {
 				t.Fatalf("PutIssue carrying %s = %v, want it recorded: no write of an issue is refused for its repository", tc.name, err)
 			}
 		})
@@ -199,7 +200,7 @@ func TestCorrectIssueRepositoryWritesNothingOnARecordWithNoRepository(t *testing
 // correction. So the write goes through, everything it carries but the repository is recorded,
 // and the corrected repository stands with the marks of its correction. A refusal of this write
 // would keep a repository a person corrected in Dispatch from ever reaching a running tree.
-func TestPutIssueCarryingTheOldRepositoryLeavesTheCorrectedRepositoryStanding(t *testing.T) {
+func TestPutStandingCarryingTheOldRepositoryLeavesTheCorrectedRepositoryStanding(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
@@ -214,7 +215,7 @@ func TestPutIssueCarryingTheOldRepositoryLeavesTheCorrectedRepositoryStanding(t 
 		}
 	})
 	stale.Title, stale.LastDispatchSeq = "Persist every workflow fact, corrected", 42
-	inTx(t, st, func(tx pgx.Tx) { must(t, records.PutIssue(ctx, tx, stale)) })
+	inTx(t, st, func(tx pgx.Tx) { must(t, recordtest.WriteIssue(ctx, tx, records, stale)) })
 	inTx(t, st, func(tx pgx.Tx) {
 		got, err := records.Issue(ctx, tx, "LEGION-602")
 		must(t, err)
@@ -313,7 +314,7 @@ func TestQueuedRootsUnderListsTheLabelledTodoRootsWhoseChainHoldsTheKey(t *testi
 			issue("LEGION-306", "LEGION-300", "todo", true, "LEGION-400"),
 			issue("LEGION-307", "LEGION-307", "todo", true),
 		} {
-			must(t, records.PutIssue(ctx, tx, recorded))
+			must(t, recordtest.WriteIssue(ctx, tx, records, recorded))
 		}
 	})
 	inTx(t, st, func(tx pgx.Tx) {
@@ -489,7 +490,7 @@ func TestAForwardReadRoundTripsIndependentlyOfTheAsk(t *testing.T) {
 	records := NewStore()
 	issue := issueFixture("LEGION-208")
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issue))
+		must(t, recordtest.WriteIssue(ctx, tx, records, issue))
 	})
 	pending := ForwardRead{ForwardMergeRead: ForwardMergeRead{ID: "obs-store", Generation: issue.Generation,
 		Repo: "acme/widgets", Number: 42, BaseBranch: "main", From: "approved", Head: "pushed"}}
@@ -696,7 +697,7 @@ func TestStoreRoundTripsEveryRecord(t *testing.T) {
 	// close_wait is jsonb, read back with its keys reordered, so `written` takes it off the record
 	// the struct comparisons check: take it off the fixture too, and compare the wait decoded.
 	issue.CloseWait = nil
-	// Every read of the issue gives it back with the running step of its phase, which PutIssue
+	// Every read of the issue gives it back with the running step of its phase, which PutStanding
 	// writes nothing of (fixtureRunning).
 	want := issue
 	want.Running = fixtureRunning
@@ -779,7 +780,7 @@ func TestStoreRoundTripsEveryRecord(t *testing.T) {
 		}
 	})
 
-	// PutIssue names none of the merge_* columns, so a merge snapshot written onto the row by hand
+	// PutStanding names none of the merge_* columns, so a merge snapshot written onto the row by hand
 	// survives a whole new record of the issue and reads back through scanIssue. Write the six
 	// columns by raw SQL, each of the four text ones apart, and read the snapshot back: a swap of
 	// two of them (merge_head, merge_sha, merge_base, merge_repo) in issueColumns or scanIssue
@@ -891,7 +892,7 @@ func TestAPullRequestKeepsASkippedRunAndItsWordThroughTheStore(t *testing.T) {
 }
 
 // The mark that an issue has stood in a phase of its own is what promotion reads when a tree that
-// ran comes up again on a later pass, long after its run, so it has to survive the write: PutIssue
+// ran comes up again on a later pass, long after its run, so it has to survive the write: PutStanding
 // stores it and Issue, like every read behind issueColumns, gives it back. The store keeps
 // whatever the record says, both ways — the workflow never clears the mark, but a record written
 // without it, as every issue that never ran is, must read back without it.
@@ -903,7 +904,7 @@ func TestStoreRoundTripsATreeTakenBack(t *testing.T) {
 	taken.Phase, taken.Status, taken.TakenBack = phase.Admitted, "todo", true
 
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, taken))
+		must(t, recordtest.WriteIssue(ctx, tx, records, taken))
 		got, err := records.Issue(ctx, tx, taken.Key)
 		must(t, err)
 		if !reflect.DeepEqual(written(t, got), &taken) {
@@ -919,7 +920,7 @@ func TestStoreRoundTripsATreeTakenBack(t *testing.T) {
 	cleared := taken
 	cleared.TakenBack = false
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, cleared))
+		must(t, recordtest.WriteIssue(ctx, tx, records, cleared))
 		got, err := records.Issue(ctx, tx, cleared.Key)
 		must(t, err)
 		if !reflect.DeepEqual(written(t, got), &cleared) {
@@ -929,7 +930,7 @@ func TestStoreRoundTripsATreeTakenBack(t *testing.T) {
 }
 
 // The tree a root left is what keeps it its own tree on every later pass of the admission sweep
-// and every release of children (workflow's RanAsRoot), so PutIssue stores it and every read
+// and every release of children (workflow's RanAsRoot), so PutStanding stores it and every read
 // behind issueColumns gives it back.
 func TestStoreRoundTripsTheTreeARootLeft(t *testing.T) {
 	ctx := context.Background()
@@ -939,7 +940,7 @@ func TestStoreRoundTripsTheTreeARootLeft(t *testing.T) {
 	left.Phase, left.Status, left.HandedOverFrom = phase.Admitted, "todo", "LEGION-200"
 
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, left))
+		must(t, recordtest.WriteIssue(ctx, tx, records, left))
 		got, err := records.Issue(ctx, tx, left.Key)
 		must(t, err)
 		if !reflect.DeepEqual(written(t, got), &left) {
@@ -976,7 +977,7 @@ func TestGateRoundTripsTheReviewsItRecords(t *testing.T) {
 	stray := DesignGate{Issue: issue.Key, Step: DesignStepSpec, ArtifactID: "artifact-209", LatestVersion: 5, ApprovedMark: EventMark{Seq: 15}, ToldChangesReason: "no version", ToldChangesMark: EventMark{Seq: 16}}
 
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issue))
+		must(t, recordtest.WriteIssue(ctx, tx, records, issue))
 		read := func() *DesignGate {
 			t.Helper()
 			got, err := records.GatesOf(ctx, tx, issue.Key)
@@ -1399,7 +1400,7 @@ func foldedEntry(row PhaseRow, runs []Run) int64 {
 }
 
 // A new generation clears the step each row ran, so the rows of one role's steps would share one
-// key: the clear folds them first, keeping the role's row now (RoleRowNow, rowNowOrder), the row of
+// key: the clear folds them first, keeping the role's row now (RoleRowNowRun, rowNowOrder), the row of
 // the step whose run raised the role's highest entry, the number the role's next entry rises
 // above, and where the role's runs raised none above the entry a release before this one raised on
 // its rows, the row of that entry, of two on one entry the later step; and then clears its step
@@ -3358,7 +3359,7 @@ func TestHolderClaimsReadsEachStartForTheClaimItStandsFor(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			st := migratedStore(t)
 			inTx(t, st, func(tx pgx.Tx) {
-				must(t, records.PutIssue(ctx, tx, issue))
+				must(t, recordtest.WriteIssue(ctx, tx, records, issue))
 				must(t, records.PutSlot(ctx, tx, Slot{Issue: issue.Key, AdmittedAt: time.Now()}))
 			})
 			for _, token := range []claim.Token{own, keyed} {
@@ -3723,7 +3724,7 @@ func TestEveryClearKeepsTheMergeSnapshot(t *testing.T) {
 		{"a PutIssue of a whole new record", func(tx pgx.Tx) error {
 			fresh := issueFixture(issue.Key)
 			fresh.Parent, fresh.Generation, fresh.Phase, fresh.Status = nil, 9, "admitted", "todo"
-			return records.PutIssue(ctx, tx, fresh)
+			return recordtest.WriteIssue(ctx, tx, records, fresh)
 		}},
 		{"a PutMergeSnapshot of an older merge", func(tx pgx.Tx) error {
 			older := Merge{Number: 40, Head: strings.Repeat("c", 40), SHA: strings.Repeat("d", 40), Base: "main", Repo: issue.Repo,
@@ -3897,7 +3898,7 @@ func TestPutNextChangeStartReplacesTheStartMergeWhole(t *testing.T) {
 	issue.Parent = nil
 	issue.NextChange = issue.Generation
 	issue.NextChangeStart = Merge{Number: 41, Base: "main"}
-	inTx(t, st, func(tx pgx.Tx) { must(t, records.PutIssue(ctx, tx, issue)) })
+	inTx(t, st, func(tx pgx.Tx) { must(t, recordtest.WriteIssue(ctx, tx, records, issue)) })
 	before := readIssue(t, st, records, issue.Key)
 	if before.NextChangeStart != issue.NextChangeStart {
 		t.Fatalf("premise: the recorded start merge = %+v, want %+v", before.NextChangeStart, issue.NextChangeStart)
@@ -3971,7 +3972,7 @@ func TestCompleteMergeSnapshotFillsOnlyTheEmptyFields(t *testing.T) {
 	seed := Merge{Number: 41, SHA: sha, Base: "main", Repo: partial.Repo, MergedAt: mergedAt}
 	inTx(t, st, func(tx pgx.Tx) {
 		for _, issue := range []Issue{partial, empty, confirmed} {
-			must(t, records.PutIssue(ctx, tx, issue))
+			must(t, recordtest.WriteIssue(ctx, tx, records, issue))
 		}
 		written, err := records.PutMergeSnapshot(ctx, tx, partial.Key, seed)
 		if err != nil || !written {
@@ -4234,7 +4235,7 @@ func TestTheConfirmationIsUsedOnce(t *testing.T) {
 		{name: "no write between", kept: true},
 		{name: "a PutIssue of its whole record", kept: true, write: func(tx pgx.Tx, issue Issue) error {
 			issue.Rank = "00099U"
-			return records.PutIssue(ctx, tx, issue)
+			return recordtest.WriteIssue(ctx, tx, records, issue)
 		}},
 		{name: "a PutMergeSnapshot", write: func(tx pgx.Tx, issue Issue) error {
 			_, err := records.PutMergeSnapshot(ctx, tx, issue.Key, merge)
@@ -4398,7 +4399,7 @@ func TestAChangeGenerationKeepsTheGate(t *testing.T) {
 // A next change clears the step each phases row of the issue ran (ClearChangeGeneration), and a
 // role keeps a row for each step it ran, the implementer one for its retro beside its step's, so
 // the cleared rows of one role would share one key: the clear folds the rows of each role it
-// clears first, keeping the role's row now (RoleRowNow, rowNowOrder), the row of the step whose run
+// clears first, keeping the role's row now (RoleRowNowRun, rowNowOrder), the row of the step whose run
 // raised its highest entry, and where its runs raised none above the entry a release before raised
 // on its rows, the row of that entry, of two on one entry the later step (raiseFoldEntries); and
 // then clears its step and its report, as a new generation's clear does

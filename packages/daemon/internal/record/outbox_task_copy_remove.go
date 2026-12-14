@@ -9,8 +9,6 @@ package record
 // branch name to one task (Store.AssignTaskBranch), so a task the version adds back takes a
 // branch, and a working copy, of its own.
 type TaskCopyRemove struct {
-	// Generation is the issue generation of the version that removed the task.
-	Generation uint64 `json:"generation"`
 	// Task is the id of the task the version removed, as the plan's rows named it.
 	Task string `json:"task"`
 	// Branch is the branch the removed task held (PlanTask.BranchOf).

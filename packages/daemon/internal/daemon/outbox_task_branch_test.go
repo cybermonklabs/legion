@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -226,6 +227,68 @@ func TestATaskWithNoNeedsStartsAtTheDefaultBranch(t *testing.T) {
 	}
 	if got, want := rig.branch(t, "b"), "legion/LEGION-208.b"; got != want {
 		t.Fatalf("task b's branch = %s, want %s", got, want)
+	}
+}
+
+// A next change starts its tasks on the work its issue's earlier generation merged, so a task of
+// the change starts at its base's head now. Generation 1 gave task b legion/LEGION-208.b, which
+// GitHub keeps at b's head of then, and main moved on with the merge. At generation 2, the issue's
+// next change, b's start gives it a branch GitHub does not have, and its branch row makes that
+// branch at main's head, leaving legion/LEGION-208.b where it stood.
+//
+// The fault it catches is the next change's b handed legion/LEGION-208.b again, which its row finds
+// on GitHub and leaves at generation 1's head (its control: TestATaskWithNoNeedsStartsAtTheDefaultBranch,
+// where a generation that gave the name no task before makes the branch at main's head).
+func TestANextChangesTaskStartsAtItsBasesHeadNow(t *testing.T) {
+	t.Parallel()
+	rig := newTaskBranchRig(t, plannedTask{id: "a"}, plannedTask{id: "b"})
+	rig.runner.handlers = []intake.Handler{&outboxFactHandler{}}
+	old := rig.github.Commit(t, rig.branch(t, "b"), map[string]string{"b.txt": "b\n"}, "b at generation 1")
+	main := rig.github.Commit(t, "main", map[string]string{"b.txt": "b\n"}, "the merge of generation 1")
+	next := taskBranchIssue
+	next.Generation, next.NextChange = 2, 2
+	rows, steps := plannedRows(1, []plannedTask{{id: "a"}, {id: "b"}})
+	for i := range rows {
+		rows[i].Generation = next.Generation
+	}
+	for i := range steps {
+		steps[i].Generation = next.Generation
+	}
+	v := record.PlanVersion{Issue: next.Key, Generation: next.Generation, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner, GivenAt: time.Now()}
+	if err := store.Transact(context.Background(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := recordtest.WriteIssue(ctx, tx, rig.records, next); err != nil {
+			return err
+		}
+		if err := rig.records.PutPlan(ctx, tx, v, rows, record.NameAgents(nil, nil, nil, steps)); err != nil {
+			return err
+		}
+		for _, id := range []string{"a", "b"} {
+			task := storedTaskID(t, tx, rig.records, next.Key, next.Generation, id)
+			if _, err := rig.records.AssignTaskBranch(ctx, tx, task); err != nil {
+				return err
+			}
+			if err := rig.records.MoveTask(ctx, tx, task, record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
+				return err
+			}
+		}
+		_, err := rig.records.WaitForJoin(ctx, tx, next.Key, next.Generation, "b", time.Now())
+		return err
+	}); err != nil {
+		t.Fatalf("start the next change of %s: %v", next.Key, err)
+	}
+	row, err := rig.rowOf(next.Generation, "b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := rig.runner.execute(context.Background(), row); err != nil {
+		t.Fatalf("execute the branch row of task b of the next change: %v", err)
+	}
+	branch := rig.taskAt(t, next.Generation, "b").BranchOf(next.Key)
+	if head := rig.github.Head(t, branch); head != main {
+		t.Fatalf("task b of the next change was given %s, which stands at %q, want main's head %s (generation 1 left b at %s)", branch, head, main, old)
+	}
+	if head := rig.github.Head(t, "legion/LEGION-208.b"); head != old {
+		t.Fatalf("legion/LEGION-208.b stands at %q after the next change's row, want generation 1's head %s left as it stood", head, old)
 	}
 }
 

@@ -15,12 +15,15 @@ import (
 
 // The commits of a next change's branch: mergedCommit is the head of the merge the next change
 // starts from (O), baseHead the base's head after its squash (M), laterCommit a commit pushed on
-// the branch after the merge, and holdingCommit a commit that descends from the base's head.
+// the branch after the merge, holdingCommit a commit that descends from the base's head, and
+// joinedCommit the head of another task's branch that the merged head holds (the task that merges
+// joined it).
 const (
 	mergedCommit  = "0000000000000000000000000000000000000001"
 	baseHead      = "0000000000000000000000000000000000000002"
 	laterCommit   = "0000000000000000000000000000000000000003"
 	holdingCommit = "0000000000000000000000000000000000000004"
+	joinedCommit  = "0000000000000000000000000000000000000005"
 )
 
 const resetBranch = "legion/ACME-1"
@@ -68,6 +71,32 @@ func TestResetMovesABranchAtTheMergedHeadToTheBase(t *testing.T) {
 	}
 	if want := []string{"/repos/acme/widgets/git/ref/heads/main", "/repos/acme/widgets/git/ref/heads/" + resetBranch, "/repos/acme/widgets"}; !slices.Equal(g.reads(), want) {
 		t.Fatalf("reads %v, want %v", g.reads(), want)
+	}
+}
+
+// A branch whose tip is a commit the merged head holds, the head of a task the task that merges
+// joined, holds nothing the merge left out: it moves to the base's head as a branch at the merged
+// head does, with force, and only while it still points at that tip.
+//
+// The fault it catches is the issue's branch, held by a task other than the one that merges, left
+// at its old head after every merge of a plan of several tasks (its control:
+// TestResetLeavesABranchWithCommitsAfterTheMerge, a tip the merged head does not hold).
+func TestResetMovesABranchWhoseTipTheMergedHeadHolds(t *testing.T) {
+	g := &github{refs: map[string]string{"main": baseHead, resetBranch: joinedCommit},
+		compared: map[string]string{baseHead + "..." + joinedCommit: "diverged", joinedCommit + "..." + mergedCommit: "ahead"}}
+	got, err := g.reset(t, "main", "main")
+	if err != nil {
+		t.Fatalf("Reset: %v", err)
+	}
+	if want := (Result{Outcome: Moved, Base: "main", Head: baseHead, Tip: joinedCommit}); got != want {
+		t.Fatalf("Reset = %+v, want %+v", got, want)
+	}
+	if len(g.patches) != 1 || g.patches[0].branch != resetBranch || g.patches[0].body["sha"] != baseHead ||
+		g.patches[0].body["before"] != joinedCommit || g.patches[0].body["force"] != true {
+		t.Fatalf("moves = %+v, want one of %s from %s to %s with force", g.patches, resetBranch, joinedCommit, baseHead)
+	}
+	if len(g.creates) != 0 {
+		t.Fatalf("creates %v, want none", g.creates)
 	}
 }
 
@@ -180,15 +209,15 @@ func TestResetMakesAMissingBranchAtTheBase(t *testing.T) {
 	}
 }
 
-// A branch whose tip is not the merged head and does not hold the base's head is left as it
-// stands: it holds commits after the merge (GitHub's compare answers `diverged`), or it stands
-// behind the base. Nothing is written, and the answer names the tip, so the caller can tell whoever
-// must merge the base forward.
+// A branch whose tip is not the merged head, does not hold the base's head and is not held by the
+// merged head is left as it stands: it holds commits after the merge (GitHub's compare answers
+// `diverged`), or it stands behind the base. Nothing is written, and the answer names the tip, so
+// the caller can tell whoever must merge the base forward.
 func TestResetLeavesABranchWithCommitsAfterTheMerge(t *testing.T) {
 	for _, status := range []string{"diverged", "behind"} {
 		t.Run(status, func(t *testing.T) {
 			g := &github{refs: map[string]string{"main": baseHead, resetBranch: laterCommit},
-				compared: map[string]string{baseHead + "..." + laterCommit: status}}
+				compared: map[string]string{baseHead + "..." + laterCommit: status, laterCommit + "..." + mergedCommit: "diverged"}}
 			got, err := g.reset(t, "main", "main")
 			if err != nil {
 				t.Fatalf("Reset: %v", err)
@@ -197,7 +226,7 @@ func TestResetLeavesABranchWithCommitsAfterTheMerge(t *testing.T) {
 				t.Fatalf("Reset = %+v, want %+v", got, want)
 			}
 			g.wantNoWrite(t)
-			if want := []string{baseHead + "..." + laterCommit + "?per_page=1"}; !slices.Equal(g.compares, want) {
+			if want := []string{baseHead + "..." + laterCommit + "?per_page=1", laterCommit + "..." + mergedCommit + "?per_page=1"}; !slices.Equal(g.compares, want) {
 				t.Fatalf("compares %v, want %v", g.compares, want)
 			}
 		})

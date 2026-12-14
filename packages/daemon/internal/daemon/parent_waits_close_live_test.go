@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -84,7 +85,7 @@ func newParentWaitsCloseLive(t *testing.T) *parentWaitsCloseLive {
 			return err
 		}
 		var found bool
-		mergeRun, found = record.RunOfRole(runs, child.Key, claim.RoleMerger)
+		mergeRun, found = recordtest.RunOfRole(runs, child.Key, claim.RoleMerger)
 		if !found || mergeRun.Ref.Generation() != child.Generation || mergeRun.Ref.Kind() != record.PlaceMerge {
 			return fmt.Errorf("the merging child has no current merger run: %+v", mergeRun)
 		}

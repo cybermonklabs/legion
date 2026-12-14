@@ -308,7 +308,7 @@ func TestAReadyWorkerThatDoesNotHoldTheIssuesPhaseIsGivenNothing(t *testing.T) {
 
 // R2: a phase worker whose claim becomes ready while its issue stands at admitted is given
 // nothing. Admitted is the architect's own phase (its admission; today's line names no step's role
-// there, record.TodaysRole), and the architect's ready never reaches this path (claimReady sends it
+// there, record.Issue.RunWorkerAt), and the architect's ready never reaches this path (claimReady sends it
 // the catch-up instead), so a worker's ready there finds a phase no phase worker holds.
 func TestArchitectUnchangedByAReadyWorkerOfAnIssueAtAdmitted(t *testing.T) {
 	t.Parallel()

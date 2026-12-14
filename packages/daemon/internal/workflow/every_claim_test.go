@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 // An issue can hold two stored claims of one role: `…-implementer` works the tester's step in the
@@ -46,7 +47,7 @@ func TestEveryClaimWritesARowForEachStoredClaim(t *testing.T) {
 		}
 	}
 	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		if err := store.PutIssue(ctx, tx, issue); err != nil {
+		if err := recordtest.WriteIssue(ctx, tx, store, issue); err != nil {
 			return err
 		}
 		return store.PutPhase(ctx, tx, record.PhaseRow{Issue: issue.Key, Role: claim.RoleTester, Claim: keyed, StepTask: "a", StepPlace: 2})
@@ -130,7 +131,7 @@ func TestEveryClaimNamesTheWorkerOfARoleThatNoStoredClaimIs(t *testing.T) {
 	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION",
 		Title: "Workflow", Tree: "LEGION-208", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", LastDispatchSeq: 1}
 	const agent claim.Token = "legion-legion-legion-208-a"
-	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error { return store.PutIssue(ctx, tx, issue) }); err != nil {
+	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error { return recordtest.WriteIssue(ctx, tx, store, issue) }); err != nil {
 		t.Fatalf("write %s: %v", issue.Key, err)
 	}
 	seedStepRun(t, pool, issue.Key, issue.Generation, []claim.Role{claim.RoleImplementer, claim.RoleTester}, 2, agent)

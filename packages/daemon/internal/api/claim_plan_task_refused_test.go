@@ -46,7 +46,7 @@ func readyPlanAgent(t *testing.T, h *harness, agent claim.Agent) claim.Token {
 // among them, which the role's row names.
 //
 // The fault it catches is an invalid explicit selector reaching another task's worker. The
-// control is workerToken replacing its explicit-task branch with OpenRuns, record.RunOfRole and
+// control is workerToken replacing its explicit-task branch with OpenRuns, the role's first open run and
 // record.RunWorker, propagating the read error but skipping planTaskOfRole and ambiguity
 // selection. The first implementer run is impl-a's, so an unclaimed invalid request reaches it
 // instead of being refused, and a named request is judged against that wrong selection.
