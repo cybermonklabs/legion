@@ -16,8 +16,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
-// leave is an issue leaving the workflow for status (done, backlog, icebox, or triage). A root
-// takes its tree with it into linger.
+// leave is an issue leaving the workflow for status (done, icebox, or triage). A root takes its
+// tree with it into linger. A move to backlog of an issue in the workflow pauses it instead
+// (pauseForBacklog), root and child alike.
 // A stacked merge does not delay the close. Only its production check waits for the merge
 // that carries the change to the default branch.
 // The root's production checks (openChecksIfMerged) open behind the linger's rows: the root's own
@@ -26,7 +27,7 @@ import (
 // it leaves the table, its phase parked in done, so no transition or status write follows the
 // human's move; the architect above it is told, and decides what the rest of its tree does, as the
 // shipped daemon routes a child's close to the architect. A later todo re-enters the child. What
-// becomes of the child's claims is the status's: a child parked in backlog, icebox or triage has
+// becomes of the child's claims is the status's: a child parked in icebox or triage has
 // every claim suspended with its session, for a later todo to resume; a child closed as done with
 // no merge of its set in hand (close_root, a human's done) is finished, so each of its claims is
 // closed (issue_close: retired, its session kept for a later todo). Its pod goes either way, and
@@ -82,7 +83,7 @@ import (
 // between them for a member below it, so the leave queues a read of the checks of every ancestor in
 // verifying the departing issue stood beneath, which reads the children from Dispatch after the
 // leave, and judges each of them (judgeClose). Every way a member stops holding one runs this
-// function — a status moving to backlog, icebox, triage or done (dispatchIssue), a phase reaching
+// function — a status moving to icebox, triage or done (dispatchIssue), a phase reaching
 // done (transition), the architect's close_root, and LeaveUnslotted — and the controller's tick is
 // the backstop. The child's check opens after that close, so its start row follows the linger's
 // suspends and resumes the checking role as a root's own check does, rather than being stopped by
@@ -92,9 +93,9 @@ import (
 // from awaiting_children stands at done holding nothing (record.Issue.ChildrenWait, the children
 // of the wait among it, which the record's shape ties to that phase), as a held issue's hold goes
 // with its leave, while the fact of its run that outlives the phase, the moment it last waited,
-// stays on the record. A root a person moves to the backlog while it waits on its children leaves
-// like any root moved to the backlog, and a person's todo re-admits it as a new generation
-// (admit's readmit).
+// stays on the record. A root a person moves to icebox while it waits on its children leaves
+// like any root moved there, and a person's todo re-admits it as a new generation (admit's
+// readmit).
 //
 // Whatever the departure, the issue carries no mark of a slot released for a wait afterwards.
 // The mark is the daemon's answer to "this issue was started and its row is gone because it
