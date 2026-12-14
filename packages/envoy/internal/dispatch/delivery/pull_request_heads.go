@@ -2028,7 +2028,7 @@ func (a *Attributor) headAttribution(ctx context.Context, logger *slog.Logger, d
 			attributed.reason = "the head branch is in " + headRepo + ", not " + facts.Repo
 		}
 	}
-	inputs := a.attributionInputsFrom(facts)
+	inputs := attributionInputsFrom(facts)
 	candidates, err := a.resolveAttributionCandidates(ctx, db, facts.Repo, facts.URL, inputs)
 	if err != nil || len(candidates) == 0 {
 		return attributed, err

@@ -874,7 +874,7 @@ func (a *Attributor) completePullRequest(ctx context.Context, waits pageClock, p
 		}
 		messages = paged
 	}
-	inputs := a.attributionInputsFrom(attributionFacts{
+	inputs := attributionInputsFrom(attributionFacts{
 		Repo: repoFull, URL: fetched.URL, Title: fetched.Title, Body: fetched.Body,
 		HeadRef: fetched.HeadRef, CommitMessages: messages,
 	})
