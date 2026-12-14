@@ -951,6 +951,7 @@ async function theConstruction(
     // A click that focuses the editor keeps its caret through ProseMirror's focus timer
     .use(caretOnFocusPlugin)
     // A redraw that writes the editor's selection over a caret the browser has not reported puts it back
+    // Its focus handler must run before any plugin that dispatches from a focus handler, the reference plugins among them
     .use(caretThroughRedrawsPlugin)
     // The composer's own record-mark writes are never undo steps
     .use(recordMarkHistoryPlugin)

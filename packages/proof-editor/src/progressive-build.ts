@@ -486,7 +486,7 @@ const POINTER_CARET_MS = 300;
  *   other plugins' code, and this lets a throw from one through to its caller
  *   (`readTheUnreadCaret` catches it).
  */
-export function pageSelectionProseMirrorWouldTake(
+function pageSelectionProseMirrorWouldTake(
   view: EditorView
 ): { anchor: number; head: number } | undefined {
   if (view.isDestroyed) return undefined;

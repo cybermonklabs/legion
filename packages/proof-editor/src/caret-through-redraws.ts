@@ -60,11 +60,14 @@ const PLUGIN = "caretThroughRedrawsPlugin";
  * first round read.
  *
  * Where it reads nothing: wherever ProseMirror's own read of the page does not decide the caret.
- * - While a DOM change is in flight, waiting in ProseMirror's DOM observer or being applied: the
- *   page then holds text the document does not, and a position read off it names another place
- *   (`canReadTheCaret`). The transactions ProseMirror dispatches inside its read of such a change,
- *   an input rule's among them, change the document, so this reads nothing for them in any case;
- *   the guard is a second defence.
+ * - While a DOM change is in flight (`canReadTheCaret`): the page then holds text the document
+ *   does not, and a position read off it names another place. While the change waits in
+ *   ProseMirror's DOM observer for ProseMirror's own timer, the check of the observer's queue is
+ *   the only guard, since a redraw in that window changes neither the document nor the
+ *   selection. While ProseMirror applies the change, the transactions it dispatches inside its
+ *   read, an input rule's among them, change the document or set the selection, so "Which
+ *   transactions" above already leaves them alone, and the check of the document view's `dirty`
+ *   is a second defence.
  * - While the reader composes (`canReadTheCaret`), and while the editor has no focus.
  * - While the editable takes the focus. Until the script the focus came in ends, the page's
  *   selection is the one from before the focus: `EditorView.focus()` writes the selection its

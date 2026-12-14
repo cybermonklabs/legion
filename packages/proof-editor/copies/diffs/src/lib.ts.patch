@@ -954,7 +954,7 @@
      .use(heatmapPlugin)
      .use(agentCursorPlugin)
      .use(suggestionsPlugins);
-@@ -304,49 +911,107 @@ export async function createProofEditor(
+@@ -304,49 +911,108 @@ export async function createProofEditor(
      builder.use(
        dispatchMarkEventsPlugin({ onMarkClick: opts.onMarkClick, onMarkHover: opts.onMarkHover })
      );
@@ -1006,6 +1006,7 @@
 +    // A click that focuses the editor keeps its caret through ProseMirror's focus timer
 +    .use(caretOnFocusPlugin)
 +    // A redraw that writes the editor's selection over a caret the browser has not reported puts it back
++    // Its focus handler must run before any plugin that dispatches from a focus handler, the reference plugins among them
 +    .use(caretThroughRedrawsPlugin)
 +    // The composer's own record-mark writes are never undo steps
 +    .use(recordMarkHistoryPlugin)
@@ -1083,7 +1084,7 @@
  
    // --- Collab binding -------------------------------------------------
    // Adapted from ProofEditorImpl's initFromShare() collab-activation block.
-@@ -354,91 +1019,223 @@ export async function createProofEditor(
+@@ -354,91 +1020,223 @@ export async function createProofEditor(
    // connecting without it: y-prosemirror's cursor plugin can throw (nodeSize
    // on undefined) if it evaluates awareness state before the ySync plugin's
    // mapping is populated.
@@ -1358,7 +1359,7 @@
      },
      blockIdAtSelection(): string | null {
        const $head = view.state.selection.$head;
-@@ -448,16 +1245,147 @@ export async function createProofEditor(
+@@ -448,16 +1246,147 @@ export async function createProofEditor(
        }
        return null;
      },
