@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/programfile"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -164,13 +165,18 @@ func roleWorkspace(ctx context.Context, cfg RoleInitConfig) error {
 
 // prepareReviewObjects fills, for a reviewer told a recorded head (workspace.ReviewHeadEnv), the
 // launch commits the shared object store of the workspace dir lacks, through the first compiled
-// git on PATH in the role's own unprivileged user namespace, from the git origin the daemon tells
-// it (workspace.GitBaseURLVariable, GitHub where it tells none), and tells the reviewer that git
+// git on PATH in the role's own unprivileged user namespace, from the repository of the pull
+// request under review (workspace.ReviewRepositoryEnv) at the git origin the daemon tells it
+// (workspace.GitBaseURLVariable, GitHub where it tells none), and tells the reviewer that git
 // (workspace.ReviewGitExecEnv). A reviewer told no head prepares nothing.
 func prepareReviewObjects(ctx context.Context, dir string) error {
 	head := os.Getenv(workspace.ReviewHeadEnv)
 	if head == "" {
 		return nil
+	}
+	reviewed, err := ghrepo.Parse(workspace.ReviewRepositoryEnv, os.Getenv(workspace.ReviewRepositoryEnv))
+	if err != nil {
+		return fmt.Errorf("prepare the recorded review commits: %w", err)
 	}
 	git := CompiledOnPath("git")
 	if git == "" {
@@ -178,7 +184,7 @@ func prepareReviewObjects(ctx context.Context, dir string) error {
 	}
 	run := workspace.NewRunnerEntering(roleSetupStarter, workspace.CommandTimeout, map[string]string{"git": git}, enterRoleUserNamespace(0))
 	base := os.Getenv(workspace.ReviewBaseEnv)
-	if err := workspace.PreparePodReviewObjects(ctx, run, dir, base, head, os.Getenv(workspace.GitBaseURLVariable)); err != nil {
+	if err := workspace.PreparePodReviewObjects(ctx, run, dir, reviewed, base, head, os.Getenv(workspace.GitBaseURLVariable)); err != nil {
 		return fmt.Errorf("prepare the recorded review commits: %w", err)
 	}
 	// The pod log records the verified launch commits, not the shared checkout's HEAD.

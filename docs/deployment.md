@@ -2228,6 +2228,7 @@ The reviewer can inspect and edit tracked and untracked files, build, run tests 
 The daemon takes the pull request's base tip from the same GitHub response that confirms its recorded head.
 Before it starts the reviewer, the daemon fills missing commits in the issue's object store with the existing read credential.
 It fetches each commit by its full ID, never by a branch, so the last head of a merged pull request whose branch was deleted is still read.
+It fetches from the repository of the pull request under review, with the implement App's read token for that repository's owner: an issue's pull request can be of another repository than the issue's, and only its own repository holds its commits.
 The fetch does not change shared refs, the index or the working tree.
 Under `runtime.tmux.pane_user`, that preparation runs as the pane user through the helper's `prepare-review` act, because the shared clone and its object store belong to that user.
 The daemon keeps the store lock and read token, which the helper asks for over its own pipe.

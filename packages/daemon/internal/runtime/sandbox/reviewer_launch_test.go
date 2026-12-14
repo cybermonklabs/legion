@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -43,7 +44,7 @@ func TestAPodRejectsOverridesOfItsReviewEvidenceInputs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{workspace.ReviewHeadEnv, workspace.ReviewBaseEnv, workspace.ReviewGitExecEnv} {
+	for _, name := range []string{workspace.ReviewHeadEnv, workspace.ReviewBaseEnv, workspace.ReviewRepositoryEnv, workspace.ReviewGitExecEnv} {
 		spec := testSpec(t, otherToken, claim.RoleReviewer, testTree)
 		spec.Env[name] = "x"
 		if _, err := r.prepare(spec); err == nil || !strings.Contains(err.Error(), "Env sets "+name) {
@@ -80,11 +81,12 @@ func TestAPodKeepsPublishedGitEnvironmentNamesReserved(t *testing.T) {
 }
 
 // A pod's reviewer is told the issue's workspace as every role is, the pull request's head and
-// base the daemon recorded (workspace.ReviewHeadEnv, workspace.ReviewBaseEnv, from the spec's
-// ReviewHead and ReviewBase), and the same shared Git configuration as every other role.
-// Its role-init, not the runtime, tells it workspace.ReviewGitExecEnv, and nothing tells it
-// LEGION_DEFAULT_BRANCH. A reviewer given no head is told neither commit. A tester given a head
-// and a base is told none of the reviewer's variables.
+// base the daemon recorded and the repository of that pull request, which its role-init fetches
+// them from (workspace.ReviewHeadEnv, workspace.ReviewBaseEnv, workspace.ReviewRepositoryEnv, from
+// the spec's ReviewHead, ReviewBase and ReviewRepository), and the same shared Git configuration
+// as every other role. Its role-init, not the runtime, tells it workspace.ReviewGitExecEnv, and
+// nothing tells it LEGION_DEFAULT_BRANCH. A reviewer given no head is told none of the three. A
+// tester given a head, a base and a repository is told none of the reviewer's variables.
 func TestAPodReviewerIsToldTheIssueWorkspaceItsRecordedCommitsAndItsGit(t *testing.T) {
 	t.Parallel()
 	r, err := configure(goldenOptions())
@@ -101,13 +103,13 @@ func TestAPodReviewerIsToldTheIssueWorkspaceItsRecordedCommitsAndItsGit(t *testi
 		return env
 	}
 	reviewer := testSpec(t, otherToken, claim.RoleReviewer, testTree)
-	reviewer.ReviewHead, reviewer.ReviewBase = head, base
+	reviewer.ReviewHead, reviewer.ReviewBase, reviewer.ReviewRepository = head, base, ghrepo.MustParse("partner/deploy")
 	located, err := workspace.Location(TreeRoot, reviewer.Repository, reviewer.Issue)
 	if err != nil {
 		t.Fatal(err)
 	}
 	want := map[string]string{
-		"LEGION_WORKSPACE": located.Dir, workspace.ReviewHeadEnv: head, workspace.ReviewBaseEnv: base,
+		"LEGION_WORKSPACE": located.Dir, workspace.ReviewHeadEnv: head, workspace.ReviewBaseEnv: base, workspace.ReviewRepositoryEnv: "partner/deploy",
 		"GIT_CONFIG_COUNT": strconv.Itoa(len(gitConfigPairs)),
 	}
 	for i, pair := range gitConfigPairs {
@@ -133,13 +135,13 @@ func TestAPodReviewerIsToldTheIssueWorkspaceItsRecordedCommitsAndItsGit(t *testi
 	}
 	reviewer.ReviewHead, reviewer.ReviewBase = "", ""
 	for name, value := range environment(reviewer) {
-		if name == workspace.ReviewHeadEnv || name == workspace.ReviewBaseEnv {
+		if name == workspace.ReviewHeadEnv || name == workspace.ReviewBaseEnv || name == workspace.ReviewRepositoryEnv {
 			t.Errorf("a reviewer given no head is told %s=%q", name, value)
 		}
 	}
 
 	tester := workerSpec(t)
-	tester.ReviewHead, tester.ReviewBase = head, base
+	tester.ReviewHead, tester.ReviewBase, tester.ReviewRepository = head, base, ghrepo.MustParse("partner/deploy")
 	env = environment(tester)
 	if env["LEGION_WORKSPACE"] != located.Dir {
 		t.Errorf("the tester's LEGION_WORKSPACE = %q, want the issue's workspace %s", env["LEGION_WORKSPACE"], located.Dir)
@@ -147,7 +149,7 @@ func TestAPodReviewerIsToldTheIssueWorkspaceItsRecordedCommitsAndItsGit(t *testi
 	if env["GIT_CONFIG_COUNT"] != strconv.Itoa(len(gitConfigPairs)) {
 		t.Errorf("the tester's GIT_CONFIG_COUNT = %q, want the %d pairs every role's git reads", env["GIT_CONFIG_COUNT"], len(gitConfigPairs))
 	}
-	for _, name := range []string{workspace.ReviewHeadEnv, workspace.ReviewBaseEnv, workspace.ReviewGitExecEnv, "LEGION_DEFAULT_BRANCH", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM"} {
+	for _, name := range []string{workspace.ReviewHeadEnv, workspace.ReviewBaseEnv, workspace.ReviewRepositoryEnv, workspace.ReviewGitExecEnv, "LEGION_DEFAULT_BRANCH", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM"} {
 		if value, told := env[name]; told {
 			t.Errorf("the tester is told unexpected %s=%q", name, value)
 		}

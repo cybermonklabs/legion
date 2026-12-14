@@ -83,7 +83,7 @@ func TestAHelperThatFloodsItsLogIsRelayedWithinTheBound(t *testing.T) {
 				supervisor: &supervisor{deps: supervise.Deps{Runtime: fake.NewRuntime(), RefreshGate: supervise.NewRefreshGate(0)}},
 			}
 			base, head := strings.Repeat("b", 40), strings.Repeat("a", 40)
-			if err := r.ensureReviewObjects(ctx, "DEMO-1", acmeWidgets, rig.tools["git"], base, head); err != nil {
+			if err := r.ensureReviewObjects(ctx, "DEMO-1", acmeWidgets, acmeWidgets, rig.tools["git"], base, head); err != nil {
 				t.Fatalf("the review preparation whose helper flooded its log: %v", err)
 			}
 		}},

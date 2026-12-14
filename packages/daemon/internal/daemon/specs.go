@@ -195,13 +195,15 @@ type specs struct {
 	hostWorkspaces  bool
 	ensureWorkspace func(ctx context.Context, issue string, repo ghrepo.Repository, defaultBranch string) error
 	// prepareReview fills the issue workspace's shared object store with the two commits a tmux
-	// reviewer's launch reads, base and head, where it lacks them (outbox.ensureReviewObjects,
-	// through the workflow); nil for a daemon with no workflow. reviewGit is the compiled Git
-	// used for both preparation and the reviewer's reads.
-	prepareReview func(ctx context.Context, issue string, repo ghrepo.Repository, git, base, head string) error
+	// reviewer's launch reads, base and head, where it lacks them, fetching them from reviewed, the
+	// repository of the pull request under review (outbox.ensureReviewObjects, through the
+	// workflow); nil for a daemon with no workflow. reviewGit is the compiled Git used for both
+	// preparation and the reviewer's reads.
+	prepareReview func(ctx context.Context, issue string, repo, reviewed ghrepo.Repository, git, base, head string) error
 	reviewGit     string
-	// reviewCommits binds the recorded head and the forge's base tip to one launch.
-	reviewCommits func(ctx context.Context, issue string, token claim.Token) (head, base string, err error)
+	// reviewCommits binds the recorded head, the forge's base tip and the repository of the pull
+	// request they are of to one launch.
+	reviewCommits func(ctx context.Context, issue string, token claim.Token) (reviewed ghrepo.Repository, head, base string, err error)
 	// roleFile is the role a launch composes of repo's role file for role,
 	// `.legion/roles/<role>.md`, at branch, with no text where repo holds none
 	// (workflowRuntime.roleFiles.read), and controllerRoleFile the controller's, from the project's
@@ -404,7 +406,7 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 	}
 	spec.IssueTrailer = s.issueTrailer(spec.Repository, c.Issue)
 	if c.Role == claim.RoleReviewer && s.reviewCommits != nil && !spec.Repository.IsZero() {
-		spec.ReviewHead, spec.ReviewBase, err = s.reviewCommits(ctx, c.Issue, c.Token)
+		spec.ReviewRepository, spec.ReviewHead, spec.ReviewBase, err = s.reviewCommits(ctx, c.Issue, c.Token)
 		if err != nil {
 			return runtime.SpawnSpec{}, fmt.Errorf("the commits %s reviews: %w", c.Token, err)
 		}
@@ -506,7 +508,7 @@ func (s specs) reviewerEnvironment(ctx context.Context, c supervise.Claim, spec 
 		if executable == "" {
 			return nil, fmt.Errorf("prepare review of %s: review requires a compiled Git executable; set LEGION_GIT_PATH to its absolute path", c.Token)
 		}
-		if err := s.prepareReview(ctx, c.Issue, spec.Repository, executable, spec.ReviewBase, spec.ReviewHead); err != nil {
+		if err := s.prepareReview(ctx, c.Issue, spec.Repository, spec.ReviewRepository, executable, spec.ReviewBase, spec.ReviewHead); err != nil {
 			return nil, fmt.Errorf("prepare review of %s: %w", c.Token, err)
 		}
 	}
@@ -539,16 +541,19 @@ func (w *workflowRuntime) reviewHead(ctx context.Context, issue string, token cl
 	return pr.HeadSHA, nil
 }
 
-func (w *workflowRuntime) reviewCommits(ctx context.Context, issue string, token claim.Token) (head, base string, err error) {
+func (w *workflowRuntime) reviewCommits(ctx context.Context, issue string, token claim.Token) (reviewed ghrepo.Repository, head, base string, err error) {
 	pr, err := w.recordedReviewPR(ctx, issue, token)
 	if err != nil {
-		return "", "", err
+		return ghrepo.Repository{}, "", "", err
 	}
 	if pr == nil {
-		return "", "", fmt.Errorf("no pull request is recorded for %s", issue)
+		return ghrepo.Repository{}, "", "", fmt.Errorf("no pull request is recorded for %s", issue)
+	}
+	if reviewed, err = ghrepo.Parse("the reviewed pull request's repository", pr.Repo); err != nil {
+		return ghrepo.Repository{}, "", "", err
 	}
 	base, err = w.readReviewBase(ctx, *pr)
-	return pr.HeadSHA, base, err
+	return reviewed, pr.HeadSHA, base, err
 }
 
 // roleIdentities is the table of every role's identity a launch of c carries

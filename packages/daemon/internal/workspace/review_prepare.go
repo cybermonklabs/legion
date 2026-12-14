@@ -9,15 +9,18 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 )
 
-// The reviewer's launch variables: the recorded pull request head, its base tip, and the compiled
-// Git that prepared them, which the optional `legion review-read` helper also uses.
+// The reviewer's launch variables: the recorded pull request head, its base tip, the repository of
+// that pull request, which a pod's role-init fetches the two from, and the compiled Git that
+// prepared them, which the optional `legion review-read` helper also uses.
 const (
-	ReviewHeadEnv    = "LEGION_REVIEW_HEAD"
-	ReviewBaseEnv    = "LEGION_REVIEW_BASE"
-	ReviewGitExecEnv = "LEGION_REVIEW_GIT"
+	ReviewHeadEnv       = "LEGION_REVIEW_HEAD"
+	ReviewBaseEnv       = "LEGION_REVIEW_BASE"
+	ReviewRepositoryEnv = "LEGION_REVIEW_REPOSITORY"
+	ReviewGitExecEnv    = "LEGION_REVIEW_GIT"
 )
 
 // ReviewOrigin holds the forge URL and the read credential used to fill missing review objects.
@@ -88,13 +91,15 @@ func PrepareReviewObjects(ctx context.Context, run Runner, dir, base, head strin
 	return store.prepare(ctx, base, head, origin)
 }
 
-// PreparePodReviewObjects uses the pod's existing GitHub helper for the repository in the
-// workspace layout, never a URL from the workspace config. Every Git command it starts runs through
-// run. gitBase is the git base URL the daemon tells the reviewer (GitBaseURLVariable), "" for
-// GitHub: under a base the fetch reaches the repository there (GitOrigin.URL) and trusts the copy
-// of the origin's CA bundle the shared clone keeps (keptOriginCA), where it keeps one. A base
-// ParseGitBaseURL refuses is refused, naming the variable.
-func PreparePodReviewObjects(ctx context.Context, run Runner, dir, base, head, gitBase string) error {
+// PreparePodReviewObjects uses the pod's existing GitHub helper for reviewed, the repository of the
+// pull request under review, never a URL from the workspace config: an issue's pull request can
+// be of another repository than its shared clone's, and only its own repository holds its commits.
+// Every Git command it starts runs through run. gitBase is the git base URL the daemon tells the
+// reviewer (GitBaseURLVariable), "" for GitHub: under a base the fetch reaches reviewed there
+// (GitOrigin.URL) and trusts the copy of the origin's CA bundle the shared clone keeps
+// (keptOriginCA), where it keeps one. A base ParseGitBaseURL refuses is refused, naming the
+// variable.
+func PreparePodReviewObjects(ctx context.Context, run Runner, dir string, reviewed ghrepo.Repository, base, head, gitBase string) error {
 	var origin GitOrigin
 	if gitBase != "" {
 		var err error
@@ -112,7 +117,7 @@ func PreparePodReviewObjects(ctx context.Context, run Runner, dir, base, head, g
 		return err
 	}
 	defer store.close()
-	return store.prepare(ctx, base, head, OriginWithHelper(origin.URL(store.repo)).Trusting(origin))
+	return store.prepare(ctx, base, head, OriginWithHelper(origin.URL(reviewed)).Trusting(origin))
 }
 
 func (store *reviewObjectStore) prepare(ctx context.Context, base, head string, origin ReviewOrigin) error {
