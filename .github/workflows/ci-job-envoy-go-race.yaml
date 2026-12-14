@@ -353,16 +353,23 @@ jobs:
       # here: a t.Skip left in one of them, or a skip on a variable this job does not set, would
       # otherwise pass unseen. A result the remote cache served has its test.log downloaded too
       # (setup-bazel's --remote_download_regex), so its skips are counted as an executed run's are.
-      # The leg that does not hold the part leaves no test.log of the package, and the step then
-      # counts nothing.
+      # Whether this leg runs the part is read from the leg's own list of targets, which
+      # .github/actions/bazel-test writes beside the logs: a leg that runs it counts its skips, and
+      # a missing log then fails the count (database-skips-targets.py) rather than passing as a leg
+      # that was given no such target.
       - name: Count database skips of the Dispatch API's no-database tests
         env:
           LEG_LOGS: ${{ runner.temp }}/bazel-test/envoy-go-race-store-${{ matrix.leg }}
+          PART: //packages/envoy/internal/dispatch/api:api_no_database_test
         run: |
-          if compgen -G "$LEG_LOGS/testlogs/packages/envoy/internal/dispatch/api/*/test.log" >/dev/null; then
+          if [ ! -r "$LEG_LOGS/targets.txt" ]; then
+            echo "::error::$LEG_LOGS/targets.txt is missing or unreadable, so which targets this leg ran is unknown"
+            exit 1
+          fi
+          if grep -qxF -- "$PART" "$LEG_LOGS/targets.txt"; then
             packages/envoy/scripts/database-skips-targets.py "$LEG_LOGS" internal/dispatch/api
           else
-            echo "no test.log of packages/envoy/internal/dispatch/api in this leg, so no skip to count"
+            echo "this leg runs no $PART, so it has no skip of its tests to count"
           fi
       - name: Report the service's peak connections
         if: always()
