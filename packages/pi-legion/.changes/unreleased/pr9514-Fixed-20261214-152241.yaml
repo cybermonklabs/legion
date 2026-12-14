@@ -4,6 +4,7 @@ body: |-
   The owner's daemon stand-in holds each planned issue of the case that the catch-up record lacks, a backlog child in no phase of the owner's tree, as the sub-owner's stand-in already did. Its `register_plan` of an issue the owner's turn filed after the moment no longer answers `403 ISSUE_OUTSIDE_TREE`, which the daemon does not give once it observes the filing.
   The stage reads a catch-up or a resting-root notice only from a card the daemon sent (`from: agent`), and passes over one another session sent under its session id.
   Each case of `worlds/owner-cases/cases.json` that names its served commit names `until`, when the deployment's next successful apply of Dispatch ended. Without it `owner-cases-run.ts` refused every such case before any session started.
+  The rig's GitHub stand-in answers the read of the token's own login (`gh api graphql -f query={viewer{login}}`), which pi-legion's capability report makes at each session's start, with the world's login where no route of the world names it. Before, every owner-cases run recorded that call under `noRoute`.
 time: 2026-12-14T15:22:41Z
 custom:
-    Issue: owner-cases-session-world
+    Issue: pr9514
