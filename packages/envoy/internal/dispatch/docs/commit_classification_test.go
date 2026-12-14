@@ -121,6 +121,7 @@ func (r *deliveryRecord) loads() []recordedLoad {
 func cloneLoggedUpdate(logged crdt.LoggedUpdate) crdt.LoggedUpdate {
 	logged.Update = bytes.Clone(logged.Update)
 	logged.Parked = bytes.Clone(logged.Parked)
+	logged.Guarded = bytes.Clone(logged.Guarded)
 	return logged
 }
 
@@ -180,10 +181,12 @@ type streamEntry struct {
 	// logged is the entry as the stream's log handed it over, its byte slices the stream's own.
 	logged crdt.LoggedUpdate
 	// replay says the entry commits nothing of the document's state: its update is the empty
-	// update (emptyUpdateV1), and its update and parked bytes, applied to the replay, change
-	// neither the replay's encoded state nor what it holds parked. ygo logs one, with no note,
-	// for a commit that changed nothing and parked only delete ranges the document already held
-	// parked (crdt/live_document_test.go, "parked delete without new clocks").
+	// update (emptyUpdateV1), it guards no struct (crdt.LoggedUpdate.Guarded), and its update and
+	// parked bytes, applied to the replay, change neither the replay's encoded state nor what it
+	// holds parked. ygo logs one, with no note, for a commit that changed nothing and parked only
+	// delete ranges the document already held parked (crdt/live_document_test.go, "parked delete
+	// without new clocks"). A commit that guards a page's structs (crdt.Doc.SetGuardedParking,
+	// installPageUpdateCheck) parks something new, and ygo notes it.
 	replay bool
 	// seq is the entry's commit position by this tree's rule (replayTakesAPosition): the count of
 	// the instance's entries since its load that take one. A replay that takes none has 0, and so
@@ -201,7 +204,9 @@ type streamEntry struct {
 // (recordedLoad.stream), which ygo appends every logged commit to under the document's lock, in
 // commit order, and which the test drains itself, so its entries are the commits the room made,
 // counted apart from any delivery. It applies each entry, its update and then its parked bytes, to
-// a replay of its own seeded with the stream's base, and renders the replay whole after each.
+// a replay of its own seeded with the stream's base, and renders the replay whole after each. It
+// never applies an entry's guarded bytes: ygo restores those only through a landing of its own
+// (crdt.GuardedLanding), whose commit's update carries what it landed.
 type commitStream struct {
 	load recordedLoad
 	// mu guards taken against a commit note hook, which reads under the document's lock how many
@@ -278,7 +283,7 @@ func (s *commitStream) add(t testing.TB, logged crdt.LoggedUpdate) {
 		}
 	}
 	entry := streamEntry{logged: logged}
-	entry.replay = empty && bytes.Equal(before, crdt.EncodeStateAsUpdateV1(s.replay, nil)) && samePending(pending, s.replay.PendingStats())
+	entry.replay = empty && len(logged.Guarded) == 0 && bytes.Equal(before, crdt.EncodeStateAsUpdateV1(s.replay, nil)) && samePending(pending, s.replay.PendingStats())
 	if !entry.replay || replayTakesAPosition {
 		s.position++
 		entry.seq = s.position
@@ -326,8 +331,8 @@ func (s *commitStream) delivered(t *testing.T, record *deliveryRecord) []deliver
 
 // describeEntry names entry for a failure.
 func describeEntry(index int, entry streamEntry) string {
-	return fmt.Sprintf("stream entry %d (origin %T, %d update bytes, %d parked bytes, replay %t, position %d, changed %t, verdict %s, asks %q)",
-		index+1, entry.logged.Origin, len(entry.logged.Update), len(entry.logged.Parked), entry.replay, entry.seq,
+	return fmt.Sprintf("stream entry %d (origin %T, %d update bytes, %d parked bytes, %d guarded bytes, replay %t, position %d, changed %t, verdict %s, asks %q)",
+		index+1, entry.logged.Origin, len(entry.logged.Update), len(entry.logged.Parked), len(entry.logged.Guarded), entry.replay, entry.seq,
 		entry.changed, entry.rendering.verdict, entry.rendering.asks)
 }
 
@@ -361,7 +366,7 @@ func (s *commitStream) checkDeliveries(t *testing.T, record *deliveryRecord) {
 	delivered := s.delivered(t, record)
 	for index, entry := range s.entries {
 		got := delivered[index]
-		if !bytes.Equal(got.logged.Update, entry.logged.Update) || !bytes.Equal(got.logged.Parked, entry.logged.Parked) || !sameOrigin(got.logged.Origin, entry.logged.Origin) {
+		if !bytes.Equal(got.logged.Update, entry.logged.Update) || !bytes.Equal(got.logged.Parked, entry.logged.Parked) || !bytes.Equal(got.logged.Guarded, entry.logged.Guarded) || !sameOrigin(got.logged.Origin, entry.logged.Origin) {
 			t.Errorf("delivery %d is of another commit than its stream entry: %s, want %s", index+1, describeDelivery(got), describeEntry(index, entry))
 			continue
 		}
@@ -1255,6 +1260,14 @@ const (
 	originRemote    = "*docs.remoteUpdateOrigin"
 	originRepair    = "*docs.identityClosureOrigin"
 	originApply     = "*websocket.applyOriginSentinel"
+	// originLanding is ygo's origin for its judged landing of guarded structs, a commit of its
+	// own once what they waited for is in the room (crdt.GuardedLanding).
+	originLanding = "*crdt.GuardedLanding"
+	// directPeerOrigin is the origin a test applies an update to the room itself under, as
+	// editAsPeer does: an origin the page update check does not judge (judgedOrigin), so what the
+	// update waits for parks in ygo's ordinary queue, as a trusted apply's does. Its type is
+	// originDirectPeer.
+	directPeerOrigin = "peer"
 )
 
 // publishedWriteRows is what the rows of a published live write exercise.
@@ -1384,27 +1397,62 @@ func liveCommitRows() []liveCommitRow {
 		{name: "the drain of parked structs", run: func(t *testing.T) classifiedRow {
 			room := newClassifiedRoom(t, identifiedFixture(t, classifiedProse))
 			room.load(t)
+			from, touchesFrom := room.marks(t)
+			waits, predecessor := parkedParagraph(t, room.live(t), "blk-parked", "A paragraph that waited.")
+			for sent, update := range [][]byte{waits, predecessor} {
+				if err := crdt.ApplyUpdateV1(room.live(t), update, directPeerOrigin); err != nil {
+					t.Fatalf("apply update %d to the room: %v", sent+1, err)
+				}
+				room.stream.awaitEntries(t, from+sent+1)
+			}
+			pending := room.live(t).PendingStats()
+			// An apply the page update check does not judge parks in ygo's ordinary queue, and the
+			// commit that brings what it waited for drains it: the first commit only parks the
+			// text, which changes no type; the second integrates the paragraph the text waited for,
+			// which it inserts.
+			return classifiedRow{room: room, from: from, touchesFrom: touchesFrom,
+				touches: []touchExpect{{whole: true}},
+				touched: [][]touchedJSON{{}, {{ID: "blk-parked", Kind: "inserted"}}},
+				both: func(t *testing.T) {
+					room.stream.requireOrigins(t, from, originDirectPeer, originDirectPeer)
+					parked, drained := room.stream.entries[from], room.stream.entries[from+1]
+					if !bytes.Equal(parked.logged.Update, emptyUpdateV1) || len(parked.logged.Parked) == 0 || len(parked.logged.Guarded) != 0 {
+						t.Errorf("%s, want a commit that only parks, in the ordinary queue", describeEntry(from, parked))
+					}
+					if drained.rendering.markdown == nil || !strings.Contains(*drained.rendering.markdown, "A paragraph that waited.") || pending.Items != 0 {
+						t.Errorf("%s, with %+v left parked in the room: want the one commit to integrate both updates", describeEntry(from+1, drained), pending)
+					}
+				}}
+		}},
+		{name: "the landing of a browser's guarded structs", run: func(t *testing.T) classifiedRow {
+			room := newClassifiedRoom(t, identifiedFixture(t, classifiedProse))
+			room.load(t)
 			peer := room.connect(t, "alice")
 			waits, predecessor := parkedParagraph(t, room.live(t), "blk-parked", "A paragraph that waited.")
 			from, touchesFrom := room.marks(t)
 			sendRaw(t, peer, waits)
 			room.stream.awaitEntries(t, from+1)
 			sendRaw(t, peer, predecessor)
-			room.stream.awaitEntries(t, from+2)
+			room.stream.awaitEntries(t, from+3)
 			pending := room.live(t).PendingStats()
+			// The page update check guards what a browser's update parks (installPageUpdateCheck),
+			// so the first commit guards the text and changes no type; the second integrates the
+			// paragraph the text waited for, which it inserts, and leaves the text guarded; ygo's
+			// landing of the guarded text, judged, is the third commit, and changes the paragraph.
 			return classifiedRow{room: room, from: from, touchesFrom: touchesFrom,
-				touches: []touchExpect{{whole: true}},
-				// The first commit only parks the browser's text, which changes no type; the second
-				// integrates the paragraph the text waited for, which it inserts.
-				touched: [][]touchedJSON{{}, {{ID: "blk-parked", Kind: "inserted"}}},
+				touches: []touchExpect{{whole: true}, {blocks: []string{"blk-parked"}}},
+				touched: [][]touchedJSON{{}, {{ID: "blk-parked", Kind: "inserted"}}, {{ID: "blk-parked", Kind: "changed"}}},
 				both: func(t *testing.T) {
-					room.stream.requireOrigins(t, from, originPeer, originPeer)
-					parked, drained := room.stream.entries[from], room.stream.entries[from+1]
-					if !bytes.Equal(parked.logged.Update, emptyUpdateV1) || len(parked.logged.Parked) == 0 {
-						t.Errorf("%s, want a commit that only parks", describeEntry(from, parked))
+					room.stream.requireOrigins(t, from, originPeer, originPeer, originLanding)
+					guarded, predecessor, landed := room.stream.entries[from], room.stream.entries[from+1], room.stream.entries[from+2]
+					if !bytes.Equal(guarded.logged.Update, emptyUpdateV1) || len(guarded.logged.Parked) != 0 || len(guarded.logged.Guarded) == 0 {
+						t.Errorf("%s, want a commit that only guards the browser's text", describeEntry(from, guarded))
 					}
-					if drained.rendering.markdown == nil || !strings.Contains(*drained.rendering.markdown, "A paragraph that waited.") || pending.Items != 0 {
-						t.Errorf("%s, with %+v left parked in the room: want the one commit to integrate both updates", describeEntry(from+1, drained), pending)
+					if predecessor.rendering.markdown == nil || strings.Contains(*predecessor.rendering.markdown, "A paragraph that waited.") {
+						t.Errorf("%s, want the paragraph integrated without the guarded text", describeEntry(from+1, predecessor))
+					}
+					if landed.rendering.markdown == nil || !strings.Contains(*landed.rendering.markdown, "A paragraph that waited.") || pending.Items != 0 || pending.Guarded != 0 {
+						t.Errorf("%s, with %+v left parked in the room: want the landing to integrate the guarded text", describeEntry(from+2, landed), pending)
 					}
 				}}
 		}},
@@ -1629,7 +1677,7 @@ func liveCommitRows() []liveCommitRow {
 					room.stream.requireOrigins(t, from, originApply, originPeer, "<nil>", originPeer)
 				}}
 		}},
-		{name: "a commit that only parks", run: func(t *testing.T) classifiedRow {
+		{name: "a commit that only guards a browser's update", run: func(t *testing.T) classifiedRow {
 			room := newClassifiedRoom(t, identifiedFixture(t, classifiedProse))
 			room.load(t)
 			peer := room.connect(t, "alice")
@@ -1638,13 +1686,16 @@ func liveCommitRows() []liveCommitRow {
 			from, touchesFrom := room.marks(t)
 			sendRaw(t, peer, waits)
 			room.stream.awaitEntries(t, from+1)
-			testwait.Until(t, "storeParked to store the parked bytes", func() (int, bool) {
+			testwait.Until(t, "storeParked to store the guarded bytes", func() (int, bool) {
 				count := storedUpdateCount(t, room.database, room.artifactID)
 				return count, count >= stored+1
 			})
-			parked := room.stream.entries[from]
-			queued := queuedClassAt(room.service, room.artifactID, room.stream.load.instance, parked.seq)
-			loaded, err := room.service.persistence.Load(context.Background(), room.artifactID)
+			guarded := room.stream.entries[from]
+			queued := queuedClassAt(room.service, room.artifactID, room.stream.load.instance, guarded.seq)
+			// A reload as a room loads (loadRoomHistory): the stored history, which holds none of
+			// the guarded bytes, since no ordinary apply may take them, and its guarded part, which
+			// the reload guards again (onRoomReady) and holds while the paragraph is missing.
+			loaded, err := loadRoomHistory(context.Background(), room.service.persistence, room.artifactID)
 			if err != nil {
 				t.Fatalf("load the stored history: %v", err)
 			}
@@ -1652,29 +1703,85 @@ func liveCommitRows() []liveCommitRow {
 			if err := crdt.ApplyUpdateV1(reloaded, loaded.Update, nil); err != nil {
 				t.Fatalf("decode the stored history: %v", err)
 			}
+			history := reloaded.PendingStats()
+			if err := reloaded.ApplyGuardedUpdateV1(loaded.guarded); err != nil {
+				t.Fatalf("guard the stored history's guarded part: %v", err)
+			}
 			held := reloaded.PendingStats()
-			// The update the parked commit waited for: the commit that integrates it is classified
-			// as the replay says, as every other.
+			// The update the guarded commit waited for: the commit that integrates it, and the
+			// landing of the guarded text after it, are classified as the replay says, as every
+			// other.
+			sendRaw(t, peer, predecessor)
+			room.stream.awaitEntries(t, from+3)
+			// The commit that only guards changes no type: only the two after it are recorded.
+			// The first note touches no block; the second names the paragraph its commit inserts,
+			// and the landing's the paragraph its text changes.
+			return classifiedRow{room: room, from: from, touchesFrom: touchesFrom,
+				touches: []touchExpect{{whole: true}, {blocks: []string{"blk-parked"}}},
+				touched: [][]touchedJSON{{}, {{ID: "blk-parked", Kind: "inserted"}}, {{ID: "blk-parked", Kind: "changed"}}},
+				both: func(t *testing.T) {
+					room.stream.requireOrigins(t, from, originPeer, originPeer, originLanding)
+					if !bytes.Equal(guarded.logged.Update, emptyUpdateV1) || len(guarded.logged.Parked) != 0 || len(guarded.logged.Guarded) == 0 {
+						t.Errorf("%s, want a commit that only guards the browser's text", describeEntry(from, guarded))
+					}
+					if queued {
+						t.Errorf("the room queued a class at the guarded commit's position %d, want none", guarded.seq)
+					}
+					if count := storedUpdateCount(t, room.database, room.artifactID); count < stored+1 {
+						t.Errorf("the store holds %d updates, want the guarded bytes among them", count)
+					}
+					if history.Items != 0 || history.Guarded != 0 {
+						t.Errorf("the stored history without its guarded part parks %+v, want nothing: no ordinary apply takes guarded bytes", history)
+					}
+					if held.Guarded == 0 {
+						t.Errorf("a reload of the stored history with its guarded part parks %+v, want the text guarded", held)
+					}
+				}}
+		}},
+		{name: "the restore of a stored guarded part at the room's load", exercises: []string{"Service.onRoomReady"}, run: func(t *testing.T) classifiedRow {
+			room := newClassifiedRoom(t, identifiedFixture(t, classifiedProse))
+			ctx := context.Background()
+			fixture, err := room.service.persistence.Load(ctx, room.artifactID)
+			if err != nil {
+				t.Fatalf("load the stored fixture: %v", err)
+			}
+			stored := newDocumentCopy()
+			if err := crdt.ApplyUpdateV1(stored, fixture.Update, nil); err != nil {
+				t.Fatalf("decode the stored fixture: %v", err)
+			}
+			waits, predecessor := parkedParagraph(t, stored, "blk-restored", "A paragraph restored at load.")
+			if _, err := NewPgVersioned(room.database).AppendGuardedUpdate(ctx, room.artifactID, waits); err != nil {
+				t.Fatalf("store the paragraph's text guarded: %v", err)
+			}
+			room.load(t)
+			guarded := room.live(t).PendingStats()
+			from, touchesFrom := room.marks(t)
+			peer := room.connect(t, "alice")
 			sendRaw(t, peer, predecessor)
 			room.stream.awaitEntries(t, from+2)
-			// The commit that only parks changes no type: only the one that integrates it is
-			// recorded. The first note touches no block; the second names the paragraph its commit
-			// inserts.
-			return classifiedRow{room: room, from: from, touchesFrom: touchesFrom, touches: []touchExpect{{whole: true}}, touched: [][]touchedJSON{{}, {{ID: "blk-parked", Kind: "inserted"}}}, both: func(t *testing.T) {
-				room.stream.requireOrigins(t, from, originPeer, originPeer)
-				if !bytes.Equal(parked.logged.Update, emptyUpdateV1) || len(parked.logged.Parked) == 0 {
-					t.Errorf("%s, want a commit that only parks", describeEntry(from, parked))
-				}
-				if queued {
-					t.Errorf("the room queued a class at the parked commit's position %d, want none", parked.seq)
-				}
-				if count := storedUpdateCount(t, room.database, room.artifactID); count < stored+1 {
-					t.Errorf("the store holds %d updates, want the parked bytes among them", count)
-				}
-				if held.Items == 0 {
-					t.Errorf("a reload of the stored history parks %+v, want the parked text", held)
-				}
-			}}
+			testwait.Until(t, "the landing's store to move the text out of its guarded rows", func() (int, bool) {
+				count := guardedMarkerCount(t, room.database, room.artifactID)
+				return count, count == 0
+			})
+			pending := room.live(t).PendingStats()
+			// The load decodes the stored history and cuts the guarded text out (loadRoomHistory);
+			// the room's readiness guards it again (onRoomReady), which commits nothing while the
+			// paragraph it waits on is missing. The browser's paragraph is the first commit, which
+			// inserts it, and ygo's landing of the restored text, judged, the second, which changes
+			// it.
+			return classifiedRow{room: room, from: from, touchesFrom: touchesFrom,
+				touches: []touchExpect{{whole: true}, {blocks: []string{"blk-restored"}}},
+				touched: [][]touchedJSON{{{ID: "blk-restored", Kind: "inserted"}}, {{ID: "blk-restored", Kind: "changed"}}},
+				both: func(t *testing.T) {
+					room.stream.requireOrigins(t, from, originPeer, originLanding)
+					if from != 0 || guarded.Guarded == 0 {
+						t.Errorf("the load made %d commits and guards %+v, want none and the restored text guarded", from, guarded)
+					}
+					landed := room.stream.entries[from+1]
+					if landed.rendering.markdown == nil || !strings.Contains(*landed.rendering.markdown, "A paragraph restored at load.") || pending.Items != 0 || pending.Guarded != 0 {
+						t.Errorf("%s, with %+v left parked in the room: want the landing to integrate the restored text", describeEntry(from+1, landed), pending)
+					}
+				}}
 		}},
 		{name: "a replayed parked delete", run: func(t *testing.T) classifiedRow {
 			ids := topBlockIDs(identifiedFixture(t, classifiedProse))
@@ -2121,8 +2228,9 @@ func TestEveryCommitIntoALiveRoomIsClassifiedOnce(t *testing.T) {
 }
 
 // commitCallNames are the calls that commit into a document by name: the service's writers into a
-// room and the rewrite under its repairs.
-var commitCallNames = []string{"applyCaptured", "applySuppressed", "applyRemoteBatch", "publishLiveUpdate", "rewriteLive"}
+// room, the rewrite under its repairs, and ygo's restore of guarded structs, whose landing commits
+// what it restored once its group is complete (crdt.Doc.ApplyGuardedUpdateV1).
+var commitCallNames = []string{"applyCaptured", "applySuppressed", "applyRemoteBatch", "publishLiveUpdate", "rewriteLive", "ApplyGuardedUpdateV1"}
 
 // transactionCallNames are ygo's transactions (crdt/doc.go, Transact, TransactE and the
 // TransactContext forms).
@@ -2159,6 +2267,7 @@ var nonRoomCommitSites = map[string]string{
 	"appendTextEmbed":                             "a stored document's decode, written back to the store",
 	"encodeDocumentTreeHolding":                   "a fresh document it encodes a tree from",
 	"servicePersistenceAdapter.StoreUpdateStored": "a fresh copy of the update it checks",
+	"restoreGuardedScratch":                       "a scratch copy of a stored history that a read materializes with its guarded part",
 }
 
 // commitNothingApplies are the functions whose Server.Apply commits nothing to the room: each
@@ -2951,17 +3060,20 @@ func transactEdit(t *testing.T, doc *crdt.Doc, what string, edit docEdit) {
 	}
 }
 
-// parkOnTheWritesItems parks in the room, through peer, a browser's update that waits on what the
-// joined transaction's write to the room's document is to make, before that write's first
-// operation reads its fork (forkLive). It opens the write (JoinWrite), whose client id each of its
-// operations authors its items under (openLiveWrite, warmFork); makes on scratch - the room's state
-// decoded as that client, as a fork's decode is built (buildFork) - what the write's operations
-// will make (predict), whose items are the write's own, of the same ids, since an operation's
-// change is the same on the same state; and makes the browser's edit (browse) on a copy holding
-// scratch. The update carries what browse made alone, and the room parks all of it: a struct that
-// waits on the write's items and every later struct of the browser's, since a client's structs
-// integrate in clock order, and a deletion of the write's items. It returns once the room has
-// logged the commit that parked it.
+// parkOnTheWritesItems parks in the room a browser's update that waits on what the joined
+// transaction's write to the room's document is to make, before that write's first operation reads
+// its fork (forkLive). It opens the write (JoinWrite), whose client id each of its operations
+// authors its items under (openLiveWrite, warmFork); makes on scratch - the room's state decoded as
+// that client, as a fork's decode is built (buildFork) - what the write's operations will make
+// (predict), whose items are the write's own, of the same ids, since an operation's change is the
+// same on the same state; and makes the browser's edit (browse) on a copy holding scratch. The
+// update carries what browse made alone, and the room parks all of it: a struct that waits on the
+// write's items and every later struct of the browser's, since a client's structs integrate in
+// clock order, and a deletion of the write's items. Sent through peer, the page update check judges
+// the update, so the room guards its structs (crdt.LoggedUpdate.Guarded) and parks its deletions in
+// ygo's ordinary queue (installPageUpdateCheck); with peer nil, the update is applied to the room
+// itself under directPeerOrigin, which the check does not judge, and all of it parks in the
+// ordinary queue. It returns once the room has logged the commit that parked it.
 func parkOnTheWritesItems(t *testing.T, ctx context.Context, room *classifiedRoom, peer *docstest.Peer, predict, browse docEdit) {
 	t.Helper()
 	if err := room.service.JoinWrite(ctx, room.artifactID); err != nil {
@@ -2987,20 +3099,36 @@ func parkOnTheWritesItems(t *testing.T, ctx context.Context, room *classifiedRoo
 	transactEdit(t, browser, "the browser's edit", browse)
 	room.stream.take(t)
 	parks := len(room.stream.entries)
-	sendRaw(t, peer, crdt.EncodeStateAsUpdateV1(browser, predicted))
+	update := crdt.EncodeStateAsUpdateV1(browser, predicted)
+	origin := originPeer
+	if peer == nil {
+		origin = originDirectPeer
+		if err := crdt.ApplyUpdateV1(room.live(t), update, directPeerOrigin); err != nil {
+			t.Fatalf("apply the browser's update to the room: %v", err)
+		}
+	} else {
+		sendRaw(t, peer, update)
+	}
 	room.stream.awaitEntries(t, parks+1)
-	if parked := room.stream.entries[parks]; fmt.Sprintf("%T", parked.logged.Origin) != originPeer ||
-		!bytes.Equal(parked.logged.Update, emptyUpdateV1) || len(parked.logged.Parked) == 0 {
+	parked := room.stream.entries[parks]
+	// The socket's park holds its structs guarded and its deletions in the ordinary queue; the
+	// direct apply's holds all of it in the ordinary queue and guards nothing.
+	held := len(parked.logged.Parked) > 0 || len(parked.logged.Guarded) > 0
+	if peer == nil {
+		held = len(parked.logged.Parked) > 0 && len(parked.logged.Guarded) == 0
+	}
+	if fmt.Sprintf("%T", parked.logged.Origin) != origin || !bytes.Equal(parked.logged.Update, emptyUpdateV1) || !held {
 		t.Fatalf("%s, want the browser's update parked whole, waiting on the write's items", describeEntry(parks, parked))
 	}
 }
 
-// requireReleased fails the test unless the room holds nothing parked once the write has published
-// and the replay of the room's commits renders released: the publish released the browser's edit.
+// requireReleased fails the test unless the room holds nothing parked or guarded once the write
+// has published and the replay of the room's commits renders released: the publish, or the guarded
+// landing it let run, released the browser's edit.
 func requireReleased(t *testing.T, room *classifiedRoom, released string) {
 	t.Helper()
-	if pending := room.live(t).PendingStats(); pending.Items != 0 || pending.DeleteRanges != 0 {
-		t.Fatalf("the room parks %+v once the write has published, want nothing: the publish released none of the browser's edit", pending)
+	if pending := room.live(t).PendingStats(); pending.Items != 0 || pending.Guarded != 0 || pending.DeleteRanges != 0 {
+		t.Fatalf("the room parks %+v once the write has published, want nothing: the browser's edit was not released", pending)
 	}
 	room.stream.take(t)
 	if current := room.stream.current.markdown; current == nil || !strings.Contains(*current, released) {
@@ -3125,8 +3253,12 @@ type releasedParkRow struct {
 	park func(ids []string) (predict, browse docEdit)
 	// write is the write's operations, made once the browser's edit is parked.
 	write joinedOperations
-	// origins are the origins of the measured commits: the park, then the write's publishes.
-	origins []string
+	// direct are the origins of the measured commits where an apply the page update check does not
+	// judge parks the browser's edit in ygo's ordinary queue: the park, then the write's publishes,
+	// the first of which releases it. guarded are their origins where the browser sends the edit
+	// through its socket, so the room guards its structs: the park, then the write's publishes, with
+	// ygo's landing of the guarded structs after the first publish, which the landing waited on.
+	direct, guarded []string
 	// released is a text the replay renders once a publish released the browser's edit.
 	released string
 	// check is the row's own assertions, of the room's commits from stream entry from on.
@@ -3147,7 +3279,8 @@ func releasedParkRows() []releasedParkRow {
 						typeInto("Released ", ids[3]))
 			},
 			write:    marginRecordOf("c-released"),
-			origins:  []string{originPeer, originLiveWrite},
+			direct:   []string{originDirectPeer, originLiveWrite},
+			guarded:  []string{originPeer, originLiveWrite, originLanding},
 			released: "Released Charlie paragraph holds words.",
 		},
 		{
@@ -3155,7 +3288,8 @@ func releasedParkRows() []releasedParkRow {
 			markdown: classifiedProse + "\n" + classifiedAsk,
 			park:     func([]string) (docEdit, docEdit) { return releasedAskEdits() },
 			write:    agentOperations(askEdit),
-			origins:  []string{originPeer, originLiveWrite},
+			direct:   []string{originDirectPeer, originLiveWrite},
+			guarded:  []string{originPeer, originLiveWrite, originLanding},
 			released: releasedQuestion,
 		},
 		{
@@ -3163,7 +3297,8 @@ func releasedParkRows() []releasedParkRow {
 			markdown: classifiedProse + "\n" + classifiedAsk,
 			park:     func([]string) (docEdit, docEdit) { return releasedAskEdits() },
 			write:    agentOperations(askEdit, replaceOp("Bravo paragraph holds", "Bravo paragraph now holds")),
-			origins:  []string{originPeer, originLiveWrite, originLiveWrite},
+			direct:   []string{originDirectPeer, originLiveWrite, originLiveWrite},
+			guarded:  []string{originPeer, originLiveWrite, originLanding, originLiveWrite},
 			released: releasedQuestion,
 			check: func(t *testing.T, room *classifiedRoom, from int) {
 				last := len(room.stream.entries) - 1
@@ -3179,46 +3314,62 @@ func releasedParkRows() []releasedParkRow {
 }
 
 // TestAPublishThatReleasesAParkedEditIsClassifiedByItsState holds that a published write's commit is
-// classified by the state it left where its apply released a browser's parked edit. In each row a
-// browser's edit is parked in the room before the write reads its fork, waiting on an item only the
-// write's published update carries (parkOnTheWritesItems), and the write's publish releases it:
-// a margin write's publish that releases a parked edit of a paragraph; an agent edit's publish that
-// releases a parked edit of an ask block; and a write of two operations whose first publish
-// releases the parked edit of an ask block and whose second publish changes another block, where
-// the second commit's ask ids still hold the released ask. Each delivery is compared with the
-// replay at its position, and logged beside it. At the head every row matches the replay. At the
-// base the margin row is expected to report the commit unchanged (changedBy's marginOnly return)
-// and the agent rows the write's own rendering, where the replica still stands at the fork's mark
-// (the park came before the fork read): it fails there, and its log is the base's result, which
-// decides nothing.
+// classified by the state it left where its apply released a browser's parked edit, and so is the
+// commit that releases it where the room guarded it. In each row a browser's edit is parked in the
+// room before the write reads its fork, waiting on an item only the write's published update carries
+// (parkOnTheWritesItems): a margin write's publish that releases a parked edit of a paragraph; an
+// agent edit's publish that releases a parked edit of an ask block; and a write of two operations
+// whose first publish releases the parked edit of an ask block and whose second publish changes
+// another block, where the second commit's ask ids still hold the released ask. Each row runs twice.
+// Where an apply the page update check does not judge parks the edit, in ygo's ordinary queue, the
+// write's publish releases it in its own commit. Where the browser sends it through its socket, the
+// check guards its structs, and its deletions park in the ordinary queue: the publish's commit
+// integrates the write and those deletions, and ygo's landing of the guarded structs, judged, is the
+// commit after it. Each delivery is compared with the replay at its position, and logged beside it.
+// At the head every row matches the replay. At the base the margin row is expected to report the
+// commit unchanged (changedBy's marginOnly return) and the agent rows the write's own rendering,
+// where the replica still stands at the fork's mark (the park came before the fork read): it fails
+// there, and its log is the base's result, which decides nothing.
 func TestAPublishThatReleasesAParkedEditIsClassifiedByItsState(t *testing.T) {
 	t.Parallel()
 	for _, row := range releasedParkRows() {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			fixture := identifiedFixture(t, row.markdown)
-			ids := topBlockIDs(fixture)
-			room := newClassifiedRoom(t, fixture)
-			room.load(t)
-			peer := room.connect(t, "alice")
-			if row.prepare != nil {
-				row.prepare(t, room)
-			}
-			from, _ := room.marks(t)
-			predict, browse := row.park(ids)
-			writeJoined(t, room, func(ctx context.Context, room *classifiedRoom) error {
-				parkOnTheWritesItems(t, ctx, room, peer, predict, browse)
-				return row.write(ctx, room)
+		for _, route := range []struct {
+			name    string
+			socket  bool
+			origins []string
+		}{
+			{name: "parked by an apply the check does not judge", origins: row.direct},
+			{name: "sent through the browser's socket", socket: true, origins: row.guarded},
+		} {
+			t.Run(row.name+"/"+route.name, func(t *testing.T) {
+				t.Parallel()
+				fixture := identifiedFixture(t, row.markdown)
+				ids := topBlockIDs(fixture)
+				room := newClassifiedRoom(t, fixture)
+				room.load(t)
+				var peer *docstest.Peer
+				if route.socket {
+					peer = room.connect(t, "alice")
+				}
+				if row.prepare != nil {
+					row.prepare(t, room)
+				}
+				from, _ := room.marks(t)
+				predict, browse := row.park(ids)
+				writeJoined(t, room, func(ctx context.Context, room *classifiedRoom) error {
+					parkOnTheWritesItems(t, ctx, room, peer, predict, browse)
+					return row.write(ctx, room)
+				})
+				room.stream.awaitEntries(t, from+len(route.origins))
+				room.stream.requireOrigins(t, from, route.origins...)
+				requireReleased(t, room, row.released)
+				logDeliveries(t, room, from)
+				room.stream.checkDeliveries(t, room.record)
+				if row.check != nil {
+					row.check(t, room, from)
+				}
 			})
-			room.stream.awaitEntries(t, from+len(row.origins))
-			room.stream.requireOrigins(t, from, row.origins...)
-			requireReleased(t, room, row.released)
-			logDeliveries(t, room, from)
-			room.stream.checkDeliveries(t, room.record)
-			if row.check != nil {
-				row.check(t, room, from)
-			}
-		})
+		}
 	}
 }
 
@@ -3347,8 +3498,9 @@ func warmWriteRows() []warmWriteRow {
 		return func(t *testing.T, room *classifiedRoom, from int) { room.stream.requireOrigins(t, from, origins...) }
 	}
 	// parkedPeer connects a browser that sends the room a paragraph's text before the paragraph,
-	// which the room parks, and then, where integrate says so, the paragraph, which integrates
-	// both (parkedParagraph).
+	// which the room guards (installPageUpdateCheck), and then, where integrate says so, the
+	// paragraph, which integrates, and after which ygo lands the guarded text in a commit of its
+	// own (parkedParagraph).
 	parkedPeer := func(t *testing.T, room *classifiedRoom, integrate bool) {
 		t.Helper()
 		peer := room.connect(t, "alice")
@@ -3359,18 +3511,24 @@ func warmWriteRows() []warmWriteRow {
 		room.stream.awaitEntries(t, sent+1)
 		if integrate {
 			sendRaw(t, peer, predecessor)
-			room.stream.awaitEntries(t, sent+2)
+			room.stream.awaitEntries(t, sent+3)
+			room.stream.requireOrigins(t, sent, originPeer, originPeer, originLanding)
 		}
-		if parked := room.live(t).PendingStats().Items > 0; parked == integrate {
-			t.Fatalf("the room parks %+v before the write, want the paragraph's text parked %t", room.live(t).PendingStats(), !integrate)
+		if pending := room.live(t).PendingStats(); (pending.Items+pending.Guarded > 0) == integrate {
+			t.Fatalf("the room parks %+v before the write, want the paragraph's text parked %t", pending, !integrate)
 		}
 	}
 	// parkedOnTheWrite is a row whose write's publish meets the browser's edit browse makes of the
 	// paragraph id names, parked before the write's fork read and waiting on the agent edit's own
-	// items: "now " inserted into the paragraph (parkOnTheWritesItems).
-	parkedOnTheWrite := func(browse func(id string) blockEdit) func(*testing.T, *classifiedRoom, []string) func(*testing.T) {
+	// items: "now " inserted into the paragraph (parkOnTheWritesItems). The browser sends it
+	// through its socket where socket says so, and the room guards its structs; otherwise an
+	// apply the page update check does not judge parks it in ygo's ordinary queue.
+	parkedOnTheWrite := func(socket bool, browse func(id string) blockEdit) func(*testing.T, *classifiedRoom, []string) func(*testing.T) {
 		return func(t *testing.T, room *classifiedRoom, ids []string) func(*testing.T) {
-			peer := room.connect(t, "alice")
+			var peer *docstest.Peer
+			if socket {
+				peer = room.connect(t, "alice")
+			}
 			predict := onFragment(insertIntoBlock(ids[0], len("Only paragraph "), "now "))
 			return func(t *testing.T) {
 				writeJoined(t, room, func(ctx context.Context, room *classifiedRoom) error {
@@ -3422,8 +3580,8 @@ func warmWriteRows() []warmWriteRow {
 			renders: 1, reused: 1,
 			check: func(t *testing.T, room *classifiedRoom, from int) {
 				room.stream.requireOrigins(t, from, originLiveWrite)
-				if pending := room.live(t).PendingStats(); pending.Items == 0 {
-					t.Errorf("the room parks %+v after the write, want the peer's text still parked: it waits on the peer's own paragraph", pending)
+				if pending := room.live(t).PendingStats(); pending.Items+pending.Guarded == 0 {
+					t.Errorf("the room parks %+v after the write, want the peer's text still guarded: it waits on the peer's own paragraph", pending)
 				}
 			},
 		},
@@ -3479,22 +3637,37 @@ func warmWriteRows() []warmWriteRow {
 			check: origins(originLiveWrite, "<nil>", originLiveWrite),
 		},
 		{
-			name:     "an agent edit of a one-paragraph document whose publish releases a peer's parked struct that waited on the write's own item",
+			name:     "an agent edit of a one-paragraph document whose publish releases a struct an unjudged apply parked on the write's own item",
 			markdown: paragraph,
-			prepare: parkedOnTheWrite(func(id string) blockEdit {
+			prepare: parkedOnTheWrite(false, func(id string) blockEdit {
 				return insertIntoBlock(id, len("Only paragraph now "), "really ")
 			}),
 			// The write's render, and the note's whole render of the state its publish left.
 			renders: 2, reused: 0, headOnly: true,
 			check: func(t *testing.T, room *classifiedRoom, from int) {
-				room.stream.requireOrigins(t, from, originPeer, originLiveWrite)
+				room.stream.requireOrigins(t, from, originDirectPeer, originLiveWrite)
+				requireReleased(t, room, "Only paragraph now really holds words.")
+			},
+		},
+		{
+			name:     "an agent edit of a one-paragraph document whose publish lets ygo land a browser's struct the room guarded on the write's own item",
+			markdown: paragraph,
+			prepare: parkedOnTheWrite(true, func(id string) blockEdit {
+				return insertIntoBlock(id, len("Only paragraph now "), "really ")
+			}),
+			// The publish leaves the guarded struct out of the room's state, which is the fork's,
+			// so it takes the write's rendering; the write's render, and the note's render of the
+			// landing's commit after the publish.
+			renders: 2, reused: 1, headOnly: true,
+			check: func(t *testing.T, room *classifiedRoom, from int) {
+				room.stream.requireOrigins(t, from, originPeer, originLiveWrite, originLanding)
 				requireReleased(t, room, "Only paragraph now really holds words.")
 			},
 		},
 		{
 			name:     "an agent edit of a one-paragraph document in a room that holds a parked delete range of the write's own items at the fork read",
 			markdown: paragraph,
-			prepare: parkedOnTheWrite(func(id string) blockEdit {
+			prepare: parkedOnTheWrite(true, func(id string) blockEdit {
 				return deleteFrom(id, len("Only paragraph "), len("now "))
 			}),
 			// The write's render, and the note's whole render of the state its publish left.
@@ -3522,19 +3695,21 @@ func warmWriteRows() []warmWriteRow {
 // The rows where the publish takes its rendering make at most one render for each operation of the
 // write: an agent edit of a one-paragraph document; one of the 100 KiB prose fixture's footnote
 // definition, which a splice guard declines; a write of two operations; and an agent edit in a room
-// that parked a peer's update and integrated it before the write's fork read, and in one that holds
-// a peer's struct parked on another client's clock, which the publish leaves parked, so the two
+// that guarded a peer's update and landed it before the write's fork read, and in one that holds
+// a peer's struct guarded on another client's clock, which the publish leaves guarded, so the two
 // state vectors are equal. A margin write takes no rendering, and the note renders nothing for its
 // publish, so it and the reads render at most once. The rows where the publish does not take its
 // rendering make the note's whole render on top of the write's, and the two renders of the write's
 // shadow that measures the foreign commit (warmWriteRow.renders): a browser keystroke between the
 // write's fork read and its publish, and a write of two operations whose first publish is followed
-// by ygo's format cleanup commit. These pass in both trees. Two rows are head only, since the base
-// takes the write's rendering in both: a publish that releases a peer's struct parked on the
-// write's own item, so the room's state vector is ahead of the fork's, and a room that holds a
-// parked deletion of the write's own items at the fork read (noPendingDeletes). Each row's
-// noteReused (NoteReusedForTest) rises by one for each publish that takes a rendering and by none
-// for any other: head only.
+// by ygo's format cleanup commit. These pass in both trees. Three rows are head only: a publish that
+// releases a struct an apply the page update check does not judge parked on the write's own item,
+// so the room's state vector is ahead of the fork's, and a room that holds a parked deletion of the
+// write's own items at the fork read (noPendingDeletes), where the base takes the write's rendering;
+// and a publish in a room that guarded a browser's struct on the write's own item, which leaves the
+// room's state the fork's and so takes the write's rendering, after which ygo lands the struct in a
+// commit the note renders (installPageUpdateCheck). Each row's noteReused (NoteReusedForTest)
+// rises by one for each publish that takes a rendering and by none for any other: head only.
 func TestAWarmWritesPublishTakesItsRenderingOnlyOnItsForksState(t *testing.T) {
 	// Not parallel: countRenders records every document render the process makes, in the package variable documentRenders.
 	for _, row := range warmWriteRows() {

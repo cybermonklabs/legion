@@ -21,6 +21,7 @@ import { unified } from "unified";
 import type { BlockSchema, HostBlockRenderer } from "./block-schema.js";
 import { type BlockIdGenerator, mintBlockId, withBlockIds } from "./editor/schema/block-ids";
 import { withoutLeafMarks } from "./editor/schema/leaf-marks";
+import { withoutRefusedMarks } from "./editor/schema/refused-marks";
 import type { RawHtml, SoftBreaks } from "./markdown-policies.js";
 import { markdownWriterOptions } from "./markdown-writer-options.js";
 import { createProofSchema, type MarkdownParsedSpec } from "./proof-schema.js";
@@ -171,8 +172,9 @@ export async function createHeadlessProof(
     }
     try {
       // Beside `withBlockIds`, never inside it: that walk returns its input unchanged when no
-      // id was missing (see ./editor/schema/leaf-marks.ts).
-      return withoutLeafMarks(withBlockIds(parse(markdown), mint));
+      // id was missing (see ./editor/schema/leaf-marks.ts). It holds no mark Go's reader
+      // refuses, as the live editor's parses hold none (./editor/schema/refused-marks.ts).
+      return withoutLeafMarks(withoutRefusedMarks(withBlockIds(parse(markdown), mint)));
     } catch (error) {
       // A throw leaves this ParserState's stack open, so its next parses would throw too. Drop
       // it; the next parse of this policy builds a fresh one (about 0.03 ms).

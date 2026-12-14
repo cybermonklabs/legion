@@ -173,15 +173,20 @@ func sendUpdate(t *testing.T, connection *gws.Conn, artifactID string, update []
 // socket opens.
 func sendToken(t *testing.T, connection *gws.Conn, artifactID, token string) {
 	t.Helper()
-	frame := encoding.EncodeBytes(func(encoder *encoding.Encoder) {
+	if err := connection.WriteMessage(gws.BinaryMessage, hocuspocusTokenMessage(artifactID, token)); err != nil {
+		t.Fatalf("send the token: %v", err)
+	}
+}
+
+// hocuspocusTokenMessage is the Hocuspocus authentication message carrying token for artifactID's
+// document, as the provider sends it once its socket opens.
+func hocuspocusTokenMessage(artifactID, token string) []byte {
+	return encoding.EncodeBytes(func(encoder *encoding.Encoder) {
 		encoder.WriteVarString(artifactID)
 		encoder.WriteVarUint(2) // Hocuspocus authentication message.
 		encoder.WriteVarUint(0) // Token authentication payload.
 		encoder.WriteVarString(token)
 	})
-	if err := connection.WriteMessage(gws.BinaryMessage, frame); err != nil {
-		t.Fatalf("send the token: %v", err)
-	}
 }
 
 // readUntil reads the room's messages, until rowDeadline, until it sends one of kind
