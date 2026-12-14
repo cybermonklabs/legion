@@ -751,11 +751,12 @@ harness_test(
     ],
 )
 
-# Job test: the main bypass check's decision. A case reads the workflow that runs the check.
+# Job test: the main bypass check's decision. A case reads the workflow that runs the check, and
+# the merge-train cases read a real landing's histories under testdata/main-bypass-check.
 harness_test(
     name = "main_bypass_check_test",
     src = "main-bypass-check.test.sh",
-    data = [
+    data = glob(["testdata/main-bypass-check/**"]) + [
         "main-bypass-check.sh",
         "test-lib.sh",
         "//:.github/workflows/main-bypass-check.yaml",
