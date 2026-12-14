@@ -20,7 +20,17 @@ go_library(
 
 go_test(
     name = "leancopy_test",
-    srcs = ["lean_test.go"],
+    srcs = [
+        "codec_lean_test.go",
+        "lean_test.go",
+        "step_lean_test.go",
+    ],
+    data = glob(["testdata/**"]),
     embed = [":leancopy"],
-    deps = ["//packages/daemon/internal/core/leanlink"],
+    deps = [
+        "//packages/daemon/internal/core",
+        "//packages/daemon/internal/core/leancodec",
+        "//packages/daemon/internal/core/leanlink",
+        "//packages/daemon/internal/core/workflow",
+    ],
 )

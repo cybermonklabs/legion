@@ -26,11 +26,9 @@ go_library(
 go_test(
     name = "workflow_test",
     srcs = [
-        "codec_lean_test.go",
         "resting_root_test.go",
         "step_attest_test.go",
         "step_held_test.go",
-        "step_lean_test.go",
         "step_merger_test.go",
         "step_review_test.go",
         "step_techread_test.go",
@@ -38,14 +36,10 @@ go_test(
         "step_tree_test.go",
         "words_test.go",
     ],
-    data = glob(["testdata/**"]),
     embed = [":workflow"],
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/core",
-        "//packages/daemon/internal/core/leancodec",
-        "//packages/daemon/internal/core/leanlink",
-        "//packages/daemon/internal/core/workflow/leancopy",
         "//packages/daemon/internal/intake",
         "//packages/daemon/internal/notify",
         "//packages/daemon/internal/phase",

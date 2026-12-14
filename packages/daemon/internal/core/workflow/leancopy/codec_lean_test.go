@@ -1,4 +1,4 @@
-package workflow_test
+package leancopy_test
 
 import (
 	"math"
@@ -159,7 +159,7 @@ func (g *codecGen) task() workflow.Task {
 		RetroHeldTold: codecList(g, (*codecGen).text), Needs: codecList(g, (*codecGen).text),
 		PassedHead: g.text(), JoinedHead: g.text(), JoinedInputs: codecList(g, (*codecGen).input),
 		JoinAttempt: g.num(), Wait: g.text(), JoinBlocked: g.flag(), PullState: g.text(), PullHead: g.text(),
-		Rounds: g.num(), ConflictRounds: g.num(), CapTold: g.num()}
+		PullMergeForward: g.mergeForward(), Rounds: g.num(), ConflictRounds: g.num(), CapTold: g.num()}
 }
 
 func (g *codecGen) input() workflow.Input {
@@ -173,7 +173,8 @@ func (g *codecGen) lineStep() workflow.LineStep {
 
 func (g *codecGen) run() workflow.Run {
 	return workflow.Run{Task: g.text(), Place: g.num(), Role: g.text(), Claim: g.text(), Entry: g.num(),
-		MovedBack: g.flag(), Given: g.flag(), Reviewed: g.text(), ReviewType: g.flag(), BeforeWait: g.flag()}
+		MovedBack: g.flag(), Given: g.flag(), Reviewed: g.text(), Phase: workflow.Phase(g.text()), ReviewType: g.flag(),
+		BeforeWait: g.flag()}
 }
 
 func (g *codecGen) row() workflow.Row {
