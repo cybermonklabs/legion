@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	envoyaws "github.com/sjawhar/envoy/infra/aws"
+	awsprovider "github.com/sjawhar/envoy/infra/aws-provider"
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 	envoynats "github.com/sjawhar/envoy/infra/nats"
@@ -50,9 +51,11 @@ const (
 // would for what a component reads back: an arn for a task definition, a Cloud Map service, a file
 // system and each resource a component makes, a name for a role, an allocation for an address and
 // a version for a secret's; for an ECS service, which the component does not name, an autoname and
-// its ARN as its id; and the reads a component makes through its aws provider (mockAnswer).
+// its ARN as its id; and the reads a component makes through its aws provider (mockAnswer). The
+// engine records the corrected aws plugin's version for every aws provider, as for a consumer's
+// provider that selects it, which NatsService requires.
 func newMocks() *pulumitest.Mocks {
-	return &pulumitest.Mocks{Computed: func(args pulumi.MockResourceArgs) (string, resource.PropertyMap) {
+	return &pulumitest.Mocks{ProviderVersions: map[string]string{"aws": awsprovider.Read().Version}, Computed: func(args pulumi.MockResourceArgs) (string, resource.PropertyMap) {
 		switch args.TypeToken {
 		case taskDefinitionType, cloudMapServiceType, fileSystemType, clusterType, topicType, secretType:
 			return "", resource.PropertyMap{"arn": resource.NewProperty("arn:example:" + args.Name)}

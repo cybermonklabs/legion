@@ -97,8 +97,8 @@ Legion's event transport (webhooks in, NATS JetStream routing, delivery to agent
 - `infra/AGENTS.md`, "Writing a component", says how a component resolves its inputs, refuses an input and registers its resources.
 
 - `infra/aws-provider/` builds a corrected Pulumi AWS plugin from pinned upstream sources.
-  `.github/workflows/release-envoy-infra.yaml` publishes its platform archives and corresponding source with the Envoy-infra release's checksums and provenance.
-  The consumer's explicit AWS provider selects that plugin's version and download URL; the component only inherits the provider.
+  `.github/workflows/release-envoy-infra.yaml` publishes its platform archives and corresponding source under a release tag of their own, with checksums and provenance.
+  The consumer's explicit AWS provider selects that plugin's version and download URL; the component only inherits the provider and refuses any other version.
 
 ## Dependency rules
 

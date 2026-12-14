@@ -94,6 +94,8 @@ go_test(
     data = glob(["testdata/**"]) + [
         # TestTheComponentsBundleIsTheImagesBundle compares the embedded bundle with the image's.
         "//packages/envoy:docker/rds-global-bundle.pem",  # keep
+        # The pin test compares the embedded provider manifest with this module's go.mod.
+        "//packages/envoy/infra:go.mod",  # keep
     ],
     embed = [":aws"],
     deps = [

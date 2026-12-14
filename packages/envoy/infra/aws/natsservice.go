@@ -178,6 +178,9 @@ func NewNatsService(ctx *pulumi.Context, name string, args *NatsServiceArgs, opt
 	if err := providers.Require(ctx.Context(), natsServiceType, "aws", opts...); err != nil {
 		return nil, err
 	}
+	if err := requirePatchedAWS(ctx.Context(), opts...); err != nil {
+		return nil, fmt.Errorf("%s %s: %w", natsServiceType, name, err)
+	}
 	checked := *args
 	refuseSeedInputs(&checked, natsServiceType+" "+name)
 	args = &checked

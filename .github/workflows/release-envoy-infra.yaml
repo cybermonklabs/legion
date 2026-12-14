@@ -5,18 +5,25 @@ name: Release envoy-infra
 # (build's build step says what each holds). The plugin's schema names that release as its download
 # URL, so `pulumi package add envoy-infra@<version> --server <that URL>` installs it, and
 # packages/envoy/infra/README.md ("Install") gives the commands that verify each archive first.
+# Each release also carries the corrected AWS provider plugin that aws:NatsService needs
+# (packages/envoy/infra/aws-provider): its four archives, its corresponding source archive and its
+# build record, under the version that plugin's pins.json names, which a consumer's own explicit AWS
+# provider selects. aws-provider takes those files from the earlier release that holds that version,
+# or aws-provider-build builds them first; publish waits for one of the two, so a release never
+# ships without them and a failed provider build stops it.
 # Nothing is committed: a Go module carries no version file, so the tag alone records the version,
 # which the plugin's schema and `envoy-infra --version` carry.
 on:
   push:
     branches: [main]
     # Every input the plugin's and the command's builds read: packages/envoy (their module, and the
-    # Envoy module whose packages they compile in), the root go.work and go.work.sum and the go.mod
-    # and go.sum of the workspace's other modules, which choose the versions they build with, the
-    # notices script that writes their archives' notices, the list of the targets they build, the
-    # Pulumi CLI install the smoke test runs, with the tool manifest that names both sources of that
-    # CLI's row and the fetch helper the install reads them through, and this workflow. Which of
-    # them cut a version, the version step decides from what the two compile.
+    # Envoy module whose packages they compile in, and the AWS provider's build), the root go.work
+    # and go.work.sum and the go.mod and go.sum of the workspace's other modules, which choose the
+    # versions they build with, the notices script that writes their archives' notices, the list of
+    # the targets they build, the Pulumi CLI install the smoke test runs, with the tool manifest that
+    # names both sources of that CLI's row and the fetch helper the install reads them through, the
+    # AWS provider's build workflow, and this workflow. Which of them cut a version, the version step
+    # decides from what the two compile and from the AWS provider's source identity.
     paths:
       - "packages/envoy/**"
       - "go.work"
@@ -30,6 +37,7 @@ on:
       - ".github/actions/install-pulumi/**"
       - ".github/ci-tools.yaml"
       - ".github/scripts/ci-tools.sh"
+      - ".github/workflows/aws-provider.yaml"
       - ".github/workflows/release-envoy-infra.yaml"
   workflow_dispatch:
 
@@ -117,11 +125,14 @@ jobs:
           # .github/envoy-infra-targets.json lists, since GOOS and GOARCH decide which files, and so
           # which imports, a build compiles in; the go.mod and go.sum of each of those modules and
           # the go.work and go.work.sum binding them, which set the versions they build with; and
-          # the notices script and the target list, which decide what the archives hold. A commit
-          # touching none of them, such as one to the module's README or its live-test harness, cuts
-          # no version.
+          # the notices script and the target list, which decide what the archives hold; and the AWS
+          # provider's directory, every file of which, with the notices script and the go.mod above,
+          # makes its source identity (build.sh identity), so a change ships new AWS archives. A
+          # commit touching none of them, such as one to the module's README or its live-test
+          # harness, cuts no version.
           infra=packages/envoy/infra
-          paths=(scripts/go-third-party-notices.sh .github/envoy-infra-targets.json)
+          aws=$infra/aws-provider
+          paths=(scripts/go-third-party-notices.sh .github/envoy-infra-targets.json "$aws")
           # add <absolute path>: the path relative to the checkout. Every path the plugin builds
           # from must be one the push paths cover (packages/envoy, the root go.work and go.work.sum,
           # and the go.mod and go.sum of the workspace's other modules): any other path is refused,
@@ -162,12 +173,15 @@ jobs:
           # accepts its own tag at this commit and its "Create GitHub release" reuses a published
           # release and publishes a draft one. The workflow tags the commit it checked out and
           # commits no bump, so no package directory is given. Otherwise it bumps from the newest
-          # envoy-infra-v* tag. The notices script and the target list are runtime inputs of the
-          # archives, so any change to one needs a new tag rather than a CI-only rebuild.
+          # envoy-infra-v* tag. The notices script, the target list and the AWS provider's directory
+          # are runtime inputs of the archives, so any change to one needs a new tag rather than a
+          # CI-only rebuild.
           # release-bump.sh reads a --patch-path only when it is also one of the paths after --.
-          .github/scripts/release-push.sh version envoy-infra-v \
-            --patch-path scripts/go-third-party-notices.sh --patch-path .github/envoy-infra-targets.json \
-            -- "${paths[@]}" >> "$GITHUB_OUTPUT"
+          patch_args=()
+          for path in scripts/go-third-party-notices.sh .github/envoy-infra-targets.json "$aws"; do
+            patch_args+=(--patch-path "$path")
+          done
+          .github/scripts/release-push.sh version envoy-infra-v "${patch_args[@]}" -- "${paths[@]}" >> "$GITHUB_OUTPUT"
       # The module's vet, both live-test tags included, and its unit tests, before anything is
       # built: ci.yaml's envoy-infra-build job runs them on a pull request only when Bazel selects
       # the job, so the release checks the behaviour it publishes itself, as
@@ -279,18 +293,73 @@ jobs:
       - name: Check this job holds no credential (tripwire)
         run: .github/scripts/release-push.sh no-credential
 
-  # Checks what build hands over, writes SHA256SUMS, tags the commit, attests build's archives and
-  # releases them. It runs no Go, no Pulumi CLI, no plugin and no command, only release-push.sh, jq,
-  # sha256sum and the pinned actions below, so the scopes and the deploy key it holds never meet the
-  # code build runs.
-  publish:
-    needs: build
-    # build carries an `if:` (main only), so this condition runs on `always()` and tests build's
-    # result, else GitHub's implicit `success()` would skip it with build whatever the skip output
-    # says; a skipped build gives `result == 'skipped'`, false.
-    if: always() && needs.build.result == 'success' && needs.build.outputs.skip != 'true'
+  # The corrected AWS plugin's files under the version its pins.json names, for publish:
+  # build.sh reuse looks for the newest envoy-infra release that holds that version. With one, it
+  # takes that release's files after checking each against the release's SHA256SUMS and this
+  # workflow's provenance attestation, and checking that the source archive records this checkout's
+  # source identity (build.sh identity); a version held for other inputs fails here, so every
+  # published build has a version of its own. With none, aws-provider-build builds the files. It
+  # runs beside build: both are needed before publish, and neither reads the other.
+  aws-provider:
+    needs: ref
+    if: needs.ref.outputs.main == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      attestations: read
+    outputs:
+      mode: ${{ steps.reuse.outputs.mode }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: reuse
+        name: Take the AWS plugin's files from the release that holds its version
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: >-
+          packages/envoy/infra/aws-provider/build.sh reuse --output-dir "$RUNNER_TEMP/aws-provider-assets"
+          --repository "$GITHUB_REPOSITORY" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: steps.reuse.outputs.mode == 'reuse'
+        with:
+          name: aws-provider-assets
+          path: ${{ runner.temp }}/aws-provider-assets/
+          if-no-files-found: error
+      - name: Check this job holds no credential (tripwire)
+        run: .github/scripts/release-push.sh no-credential
+
+  # Builds the AWS plugin's files when no release holds its version, and hands them over as
+  # aws-provider-assets (.github/workflows/aws-provider.yaml says how). Its jobs read the
+  # repository and its attestations and hold nothing else.
+  aws-provider-build:
+    needs: aws-provider
+    # aws-provider carries an `if:` (main only), so this condition runs on `always()` and tests its
+    # result before it reads its output.
+    if: always() && needs.aws-provider.result == 'success' && needs.aws-provider.outputs.mode == 'build'
+    permissions:
+      contents: read
+      attestations: read
+    uses: ./.github/workflows/aws-provider.yaml
+
+  # Checks what build and the AWS jobs hand over, writes SHA256SUMS, tags the commit, attests the
+  # archives built in this run and releases them. It runs no Go, no Pulumi CLI, no plugin and no
+  # command, only release-push.sh, jq, sha256sum and the pinned actions below, so the scopes and the
+  # deploy key it holds never meet the code build runs.
+  publish:
+    needs: [build, aws-provider, aws-provider-build]
+    # build and aws-provider carry an `if:` (main only), so this condition runs on `always()` and
+    # tests their results, else GitHub's implicit `success()` would skip it with them whatever their
+    # outputs say; a skipped job gives `result == 'skipped'`, false. aws-provider-build runs only
+    # when aws-provider found no release to take the AWS files from.
+    if: >-
+      always() && needs.build.result == 'success' && needs.build.outputs.skip != 'true' &&
+      needs.aws-provider.result == 'success' &&
+      (needs.aws-provider.outputs.mode == 'reuse' || needs.aws-provider-build.result == 'success')
+    runs-on: ubuntu-24.04
+    # The AWS plugin's archives make the release about a gigabyte to download, attest and upload.
+    timeout-minutes: 20
     # The deploy key lives in the release Environment, which admits runs from main alone.
     environment:
       name: release
@@ -305,7 +374,7 @@ jobs:
     # No cache is restored in a job that holds a credential.
     cache-mode: none
     env:
-      JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, which gh-read.sh's wait for a spent API budget stays within
+      JOB_TIMEOUT_MINUTES: 20 # this job's timeout-minutes, which gh-read.sh's wait for a spent API budget stays within
     steps:
       # For release-push.sh and the tag, with every tag (the existing-tag check below reads them).
       # No credential is left in the checkout: the deploy key reaches the "Tag release" step alone.
@@ -317,18 +386,31 @@ jobs:
         with:
           name: envoy-infra-assets
           path: assets
-      # build chooses the archives' bytes, and hands over only them and the version. publish names
-      # the archives itself, from that version and its own checkout of the target list, one
-      # `archives+=` line per kind of archive; release-push.sh handed refuses a version that is not
-      # X.Y.Z and an artifact that is not exactly those archives, each a regular file, and prints the
-      # tag. publish then writes SHA256SUMS over them, for a consumer that pins an archive by digest,
-      # and hands the tag and the explicit lists to the steps below.
+      # From aws-provider when it took them from an earlier release, else from aws-provider-build.
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: aws-provider-assets
+          path: assets
+      # build and the AWS jobs choose the files' bytes, and hand over only them and the version.
+      # publish names the files itself, from that version, the AWS plugin's version in its own
+      # checkout of pins.json and its own checkout of the target list, one `archives+=` or `aws+=`
+      # line per kind of file; release-push.sh handed refuses a version that is not X.Y.Z and an
+      # artifact that is not exactly those files, each a regular file, and prints the tag. publish
+      # then writes SHA256SUMS over them, for a consumer that pins a file by digest, and hands the
+      # tag and the explicit lists to the steps below. An AWS file taken from an earlier release
+      # keeps the attestation of the run that built it, which aws-provider checked, so only the
+      # files built in this run are attested.
       - name: Check build's archives and write SHA256SUMS
         id: assets
         env:
           VERSION: ${{ needs.build.outputs.version }}
+          AWS_MODE: ${{ needs.aws-provider.outputs.mode }}
         run: |
           archives=()
+          aws=()
+          aws_version=$(jq -er .version packages/envoy/infra/aws-provider/pins.json)
+          [[ $aws_version =~ ^[0-9]+\.[0-9]+\.[0-9]+-infra[0-9]+\.[1-9][0-9]*$ ]] ||
+            { echo "::error::packages/envoy/infra/aws-provider/pins.json's version is not <Pulumi AWS version>-infra<n>.<n>"; exit 1; }
           targets=$(jq -r '.["envoy-infra"][]' .github/envoy-infra-targets.json)
           [ -n "$targets" ] || { echo "::error::.github/envoy-infra-targets.json lists no envoy-infra target"; exit 1; }
           for target in $targets; do
@@ -336,16 +418,24 @@ jobs:
             arch=${target#*/}
             archives+=("pulumi-resource-envoy-infra-v$VERSION-$os-$arch.tar.gz")
             archives+=("envoy-infra-$os-$arch.tar.gz")
+            aws+=("pulumi-resource-aws-v$aws_version-$os-$arch.tar.gz")
           done
-          tag=$("$GITHUB_WORKSPACE/.github/scripts/release-push.sh" handed envoy-infra-v "$VERSION" assets "${archives[@]}")
-          (cd assets && sha256sum -- "${archives[@]}" > SHA256SUMS)
+          aws+=("pulumi-resource-aws-v$aws_version-source.tar.gz" "pulumi-resource-aws-v$aws_version-build.json")
+          case $AWS_MODE in
+            build) subjects=("${archives[@]}" "${aws[@]}") ;;
+            reuse) subjects=("${archives[@]}") ;;
+            *) echo "::error::aws-provider handed over the mode '$AWS_MODE', neither build nor reuse"; exit 1 ;;
+          esac
+          handed=("${archives[@]}" "${aws[@]}")
+          tag=$("$GITHUB_WORKSPACE/.github/scripts/release-push.sh" handed envoy-infra-v "$VERSION" assets "${handed[@]}")
+          (cd assets && sha256sum -- "${handed[@]}" > SHA256SUMS)
           {
             echo "tag=$tag"
             echo "subjects<<SUBJECTS"
-            printf 'assets/%s\n' "${archives[@]}"
+            printf 'assets/%s\n' "${subjects[@]}"
             echo "SUBJECTS"
             echo "files<<FILES"
-            printf 'assets/%s\n' "${archives[@]}" SHA256SUMS
+            printf 'assets/%s\n' "${handed[@]}" SHA256SUMS
             echo "FILES"
           } >> "$GITHUB_OUTPUT"
       # The only step that holds the deploy key. release-push.sh push-tag writes it to a directory
@@ -358,13 +448,13 @@ jobs:
         run: |
           "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" tag "$VERSION" "$TAG"
           "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" push-tag "$TAG"
-      # Build provenance for both kinds of archive the check above lists: the plugin's, which Pulumi
-      # installs, and the command's, which writes seeds under its operator's credentials. The release
-      # below uploads them exactly, with SHA256SUMS. A consumer verifies an archive against this
-      # workflow's signing identity before installing it, with the commands
-      # packages/envoy/infra/README.md ("Install") gives for each. It runs after "Tag release", so a
-      # run whose tag step refuses (the tag already names another commit) leaves no attestation for
-      # archives no release carries.
+      # Build provenance for the archives this run built that the check above lists: the plugin's,
+      # which Pulumi installs, the command's, which writes seeds under its operator's credentials,
+      # and the AWS plugin's files when aws-provider-build built them. The release below uploads the
+      # files exactly, with SHA256SUMS. A consumer verifies an archive against this workflow's
+      # signing identity before installing it, with the commands packages/envoy/infra/README.md
+      # ("Install") gives for each. It runs after "Tag release", so a run whose tag step refuses (the
+      # tag already names another commit) leaves no attestation for archives no release carries.
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: ${{ steps.assets.outputs.subjects }}

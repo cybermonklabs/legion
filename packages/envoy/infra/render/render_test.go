@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	envoyaws "github.com/sjawhar/envoy/infra/aws"
+	awsprovider "github.com/sjawhar/envoy/infra/aws-provider"
 	"github.com/sjawhar/envoy/infra/internal/pulumitest"
 	envoynats "github.com/sjawhar/envoy/infra/nats"
 	"github.com/sjawhar/envoy/infra/render"
@@ -36,11 +37,12 @@ func run(args ...string) (stdout, stderr string, code int) {
 	return out.String(), errs.String(), code
 }
 
-// registered runs construct on pulumitest's mock engine, handing it an aws provider, and returns
-// what it registered. render's tests read only inputs back, so the engine computes nothing.
+// registered runs construct on pulumitest's mock engine, handing it an aws provider of the
+// corrected aws plugin aws:NatsService requires, and returns what it registered. render's tests read
+// only inputs back, so the engine computes nothing else.
 func registered(t *testing.T, construct func(*pulumi.Context, pulumi.ResourceOption) error) *pulumitest.Mocks {
 	t.Helper()
-	m := &pulumitest.Mocks{}
+	m := &pulumitest.Mocks{ProviderVersions: map[string]string{"aws": awsprovider.Read().Version}}
 	require.NoError(t, m.Run(func(ctx *pulumi.Context) error {
 		prov, err := aws.NewProvider(ctx, "example-aws", &aws.ProviderArgs{Region: pulumi.String("example-region-1")})
 		if err != nil {
