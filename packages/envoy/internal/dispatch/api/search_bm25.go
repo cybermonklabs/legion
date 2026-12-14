@@ -264,11 +264,12 @@ func searchBM25NameQuery(p searchBM25Params) string { return "$" + strconv.Itoa(
 // each run.
 //
 // missing is the set of search indexes that are not built. A scan naming a missing bm25 index
-// fails, and a list without its index may scan the whole table (store/README.md gives the measured
-// cost). The read uses only valid indexes: each kind's body scan needs its own index, so its body
-// list holds no item of a kind whose index is missing; the title list needs all three name indexes,
-// and the newest list needs the btree index. While the all-kind text index is missing, candidates
-// are scored on their own kind's index, so scores across kinds compare less well. A read the built
+// fails, and a list without its index may scan the whole table (cmd/dispatch/README.md gives the
+// measured cost in its paragraph "The search indexes are built after the boot's migrations."). The
+// read uses only valid indexes: each kind's body scan needs its own index, so its body list holds
+// no item of a kind whose index is missing; the title list needs all three name indexes, and the
+// newest list needs the btree index. While the all-kind text index is missing, candidates are
+// scored on their own kind's index, so scores across kinds compare less well. A read the built
 // indexes answer nothing of is "", and readBM25 runs no query. names says whether read uses the
 // optional name-query argument; it depends only on kinds and missing, not project scope or window,
 // so all four reads use the same flag.
