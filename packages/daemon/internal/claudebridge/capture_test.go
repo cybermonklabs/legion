@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -120,7 +121,7 @@ func newCaptureRig(t *testing.T, provider http.Handler, opts captureRigOptions) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	rig := &captureRig{id: "capture-" + t.Name(), gate: &CaptureGate{}, files: &journalFiles{}, path: JournalPath(t.TempDir(), "session"), log: &captureLog{}}
+	rig := &captureRig{id: "capture-" + t.Name(), gate: &CaptureGate{}, files: &journalFiles{}, path: claudelaunch.JournalPath(t.TempDir(), "session"), log: &captureLog{}}
 	jopts := JournalOptions{Path: rig.path, openFile: rig.files.open}
 	if opts.openFile != nil {
 		jopts.openFile = opts.openFile
@@ -839,7 +840,7 @@ func TestCaptureListensOnLoopbackAlone(t *testing.T) {
 func TestCaptureStartIsDurableBeforeItsURL(t *testing.T) {
 	t.Parallel()
 	files := &journalFiles{}
-	j := journalOpen(t, JournalOptions{Path: JournalPath(t.TempDir(), "session"), openFile: files.open})
+	j := journalOpen(t, JournalOptions{Path: claudelaunch.JournalPath(t.TempDir(), "session"), openFile: files.open})
 	upstream, err := url.Parse("http://127.0.0.1:9/provider")
 	if err != nil {
 		t.Fatal(err)

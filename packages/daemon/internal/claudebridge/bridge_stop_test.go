@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -1123,7 +1124,7 @@ func TestAStopWithdrawsASendRefusedUnrecorded(t *testing.T) {
 func (r *rig) crashed(files *journalFiles, clock Clock, configure func(*Config), cut ...journalHeld) *rig {
 	r.t.Helper()
 	files.restore(r.t)
-	data, err := os.ReadFile(JournalPath(filepath.Dir(r.record), sessionID))
+	data, err := os.ReadFile(claudelaunch.JournalPath(filepath.Dir(r.record), sessionID))
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -1132,7 +1133,7 @@ func (r *rig) crashed(files *journalFiles, clock Clock, configure func(*Config),
 	}
 	r.end()
 	return startRigWith(r.t, readAhead, clock, func(cfg *Config) {
-		path := JournalPath(envValue(cfg.Env, "CLAUDE_CONFIG_DIR"), sessionID)
+		path := claudelaunch.JournalPath(envValue(cfg.Env, "CLAUDE_CONFIG_DIR"), sessionID)
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 			r.t.Fatal(err)
 		}

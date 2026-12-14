@@ -12,6 +12,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 )
 
 // settledUUID is the attempt of a delivery no other UUID of a test is a family of (uuidFamily).
@@ -151,7 +153,7 @@ func TestAHandoverWaitingOnTheCaptureKeepsReadingClaudeCodesOutput(t *testing.T)
 	first.writeLine(marked("first", dispatchUUID,
 		"script queued,started,init,model:hold,gate:queued,echo,assistant,completed,result:self:1,flood:400,readmodel"))
 	r.waitFor("the model call's answer to start", func() bool { return strings.Contains(r.recorded(), "model 200 held") })
-	journal := JournalPath(filepath.Dir(r.record), sessionID)
+	journal := claudelaunch.JournalPath(filepath.Dir(r.record), sessionID)
 	var size int64
 	var grew time.Time
 	r.waitFor("the capture's write of the answer to stall", func() bool {
@@ -226,7 +228,7 @@ func TestARestartReplaysAHandoverNoModelAnswerFollowedAfterACompaction(t *testin
 				if start, handover := kinds(sink.stored(t)); !start || !handover {
 					t.Fatalf("the store lost the capture's start (%v) or the hand-over (%v)", start, handover)
 				}
-				if err := os.Remove(JournalPath(config, sessionID)); err != nil {
+				if err := os.Remove(claudelaunch.JournalPath(config, sessionID)); err != nil {
 					t.Fatal(err)
 				}
 			}

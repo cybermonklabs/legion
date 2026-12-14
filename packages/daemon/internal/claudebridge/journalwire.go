@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+
+	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 )
 
 // The bridge's use of its journal (journal.go). The loop never waits on the journal: it queues
@@ -101,14 +103,14 @@ func (t *transcriptRows) holds(a JournalAttempt) (bool, error) {
 	return held, nil
 }
 
-// JournalPath is where this bridge's journal lies: JournalPath under the Claude configuration
-// directory the transcript read resolves (claudeConfigDir), for the session cfg names.
+// JournalPath is where this bridge's journal lies: claudelaunch.JournalPath under the Claude
+// configuration directory the transcript read resolves (claudeConfigDir), for the session cfg names.
 func (cfg Config) JournalPath() (string, error) {
 	config, err := claudeConfigDir(cfg.Env)
 	if err != nil {
 		return "", err
 	}
-	return JournalPath(config, cfg.SessionID), nil
+	return claudelaunch.JournalPath(config, cfg.SessionID), nil
 }
 
 // openJournal opens the journal apart from the loop, which takes the outcome from journalOpening.

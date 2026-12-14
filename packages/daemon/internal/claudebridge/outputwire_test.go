@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -190,13 +191,13 @@ func TestARestartAfterHeldOutputWasRecordedDoesNotHandTheFrameOverAgain(t *testi
 	if name := first.tool(); name != "toolu_a" {
 		t.Fatalf("the bridge forwarded tool %q, want toolu_a", name)
 	}
-	data, err := os.ReadFile(JournalPath(filepath.Dir(first.record), sessionID))
+	data, err := os.ReadFile(claudelaunch.JournalPath(filepath.Dir(first.record), sessionID))
 	if err != nil {
 		t.Fatal(err)
 	}
 	first.end()
 	second := restartRig(t, &journalFiles{}, nil, readAhead, nil, func(config string) {
-		path := JournalPath(config, sessionID)
+		path := claudelaunch.JournalPath(config, sessionID)
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -304,7 +305,7 @@ func TestAKillBeforeAToolUsesRecordIsSyncedLeavesTheFrameUndecided(t *testing.T)
 	first.expect("agent_start", nil)
 	first.quiet()
 	files.restore(t)
-	data, err := os.ReadFile(JournalPath(filepath.Dir(first.record), sessionID))
+	data, err := os.ReadFile(claudelaunch.JournalPath(filepath.Dir(first.record), sessionID))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -314,7 +315,7 @@ func TestAKillBeforeAToolUsesRecordIsSyncedLeavesTheFrameUndecided(t *testing.T)
 		t.Fatalf("the restored journal holds an output record or no answer:\n%s", data)
 	}
 	second := restartRig(t, &journalFiles{}, nil, readAhead, nil, func(config string) {
-		path := JournalPath(config, sessionID)
+		path := claudelaunch.JournalPath(config, sessionID)
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -335,7 +336,7 @@ func TestAKillBeforeAToolUsesRecordIsSyncedLeavesTheFrameUndecided(t *testing.T)
 // first line may proceed when its own batch finishes; neither later line may proceed then.
 func TestOutputReadDuringASyncSharesTheNextBatch(t *testing.T) {
 	files, sink := &journalFiles{}, &journalStore{}
-	j, err := OpenJournal(context.Background(), JournalOptions{Path: JournalPath(t.TempDir(), "session"), Sink: sink, openFile: files.open})
+	j, err := OpenJournal(context.Background(), JournalOptions{Path: claudelaunch.JournalPath(t.TempDir(), "session"), Sink: sink, openFile: files.open})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -527,7 +528,7 @@ func TestNonOutputMetadataLinesWaitAfterAnUnrelatedAppendFails(t *testing.T) {
 		for _, kind := range []string{"plain assistant", "lifecycle", "control response"} {
 			t.Run(fmt.Sprintf("local_failure_%t/%s", local, kind), func(t *testing.T) {
 				files, sink := &journalFiles{}, &journalStore{}
-				j, err := OpenJournal(context.Background(), JournalOptions{Path: JournalPath(t.TempDir(), "session"), Sink: sink, openFile: files.open})
+				j, err := OpenJournal(context.Background(), JournalOptions{Path: claudelaunch.JournalPath(t.TempDir(), "session"), Sink: sink, openFile: files.open})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -964,12 +965,12 @@ func (r *rig) restarted() *rig {
 func (r *rig) restartedWith(prepare func(config string)) *rig {
 	r.t.Helper()
 	r.end()
-	data, err := os.ReadFile(JournalPath(filepath.Dir(r.record), sessionID))
+	data, err := os.ReadFile(claudelaunch.JournalPath(filepath.Dir(r.record), sessionID))
 	if err != nil {
 		r.t.Fatal(err)
 	}
 	return restartRig(r.t, &journalFiles{}, nil, readAhead, nil, func(config string) {
-		path := JournalPath(config, sessionID)
+		path := claudelaunch.JournalPath(config, sessionID)
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 			r.t.Fatal(err)
 		}

@@ -33,6 +33,7 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/claudelaunch",
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/shimwire",
@@ -82,6 +83,7 @@ go_test(
     ],  # keep
     deps = [
         "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/claudelaunch",
         "//packages/daemon/internal/fixtureenv",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/runtime/shellprefix",

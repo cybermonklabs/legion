@@ -18,7 +18,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/claudebridge"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
@@ -213,7 +212,7 @@ func TestAClaudeResumeRestoresBeforeTheChildStartsAndNeverShortensALongerFile(t 
 func TestAClaudeResumeRestoresTheBridgeJournalOverAMissingOrOlderFile(t *testing.T) {
 	t.Parallel()
 	c := newClaudeRig(t, Config{})
-	journal := claudebridge.JournalPath(c.configDir, claudeSession)
+	journal := claudelaunch.JournalPath(c.configDir, claudeSession)
 	store, err := ompsessions.OpenJournalStore([]string{ompsessions.StorageVariable + "=" + ompsessions.SQLStorage,
 		ompsessions.DSNFileVariable + "=" + c.dsnFile}, journal)
 	if err != nil || store == nil {

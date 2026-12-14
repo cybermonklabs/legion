@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -17,7 +18,7 @@ import (
 // it. The test takes the end of each append as the loop does (settleJournal).
 func withTestJournal(t *testing.T, b *bridge) *Journal {
 	t.Helper()
-	j, err := OpenJournal(context.Background(), JournalOptions{Path: JournalPath(t.TempDir(), "session")})
+	j, err := OpenJournal(context.Background(), JournalOptions{Path: claudelaunch.JournalPath(t.TempDir(), "session")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +97,7 @@ func seedJournal(t *testing.T, cfg Config, seed []JournalRecord) {
 // journal is every record the bridge's journal file holds, durable or not.
 func (r *rig) journal() []JournalRecord {
 	r.t.Helper()
-	data, err := os.ReadFile(JournalPath(filepath.Dir(r.record), sessionID))
+	data, err := os.ReadFile(claudelaunch.JournalPath(filepath.Dir(r.record), sessionID))
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		r.t.Fatal(err)
 	}
@@ -239,7 +240,7 @@ func TestConfigJournalPathUsesTheTranscriptsConfigDirectory(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if want := JournalPath(row.dir, sessionID); got != want {
+			if want := claudelaunch.JournalPath(row.dir, sessionID); got != want {
 				t.Fatalf("journal path = %q, want %q", got, want)
 			}
 		})

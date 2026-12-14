@@ -14,7 +14,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/claudebridge"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
@@ -138,7 +137,7 @@ func closeSessions(conn *ompsessions.Conn) {
 // (claudelaunch.SessionVariable). Two files are kept, each a row keyed by its absolute path: the
 // transcript, `<CLAUDE_CONFIG_DIR>/projects/<dir>/<id>.jsonl`, and the phase-reminder record,
 // `<CLAUDE_CONFIG_DIR>/legion-phase-stall-<id>.json` (packages/claude-envoy,
-// src/legion-phase-hook.ts). A third row, the bridge's journal (claudebridge.JournalPath), the
+// src/legion-phase-hook.ts). A third row, the bridge's journal (claudelaunch.JournalPath), the
 // bridge writes itself as each record becomes durable (ompsessions.JournalStore); the keeper only
 // restores it on a resume, and never saves it. It holds one connection to the session database
 // for the generation's life, the one a resume's lookup made or one reached as that lookup reaches
@@ -238,7 +237,7 @@ func newClaudeKeeper(env []string, resume, clientURL string, log io.Writer) (*cl
 	if err != nil {
 		return nil, refuse("%v", err)
 	}
-	k := &claudeKeeper{log: log, sessions: sessions, configDir: configDir, session: session, journal: claudebridge.JournalPath(configDir, session),
+	k := &claudeKeeper{log: log, sessions: sessions, configDir: configDir, session: session, journal: claudelaunch.JournalPath(configDir, session),
 		appendRow: ompsessions.Append, replaceRow: ompsessions.Replace, quit: make(chan struct{}), done: make(chan struct{}),
 		transcript: &keptFile{lines: true, marker: resume == "", keptState: keptState{saved: ompsessions.Absent}},
 		record:     &keptFile{path: filepath.Join(configDir, "legion-phase-stall-"+session+".json"), keptState: keptState{saved: ompsessions.Absent}}}

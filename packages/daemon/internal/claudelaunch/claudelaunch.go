@@ -266,3 +266,10 @@ func ResumeSession(configDir, file string) (string, error) {
 	}
 	return session, nil
 }
+
+// JournalPath is where the Claude Code bridge of sessionID keeps its delivery journal, config
+// being the Claude configuration directory. It is defined here because the bridge, which writes the
+// journal, and the launcher, which restores it on a resume, are separate processes.
+func JournalPath(config, sessionID string) string {
+	return filepath.Join(config, "legion-bridge", sessionID+".jsonl")
+}

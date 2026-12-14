@@ -2,7 +2,7 @@ package claudebridge
 
 // The journal is the bridge's durable record of each frame it hands to Claude Code and of what
 // it decided about it, read again by the next bridge of the session. It is one file,
-// JournalPath, created 0600 in a 0700 directory, of one JSON object per line:
+// claudelaunch.JournalPath, created 0600 in a 0700 directory, of one JSON object per line:
 // {"seq":<n>,"kind":"<kind>","at":"<RFC 3339>", ...}, the fields of JournalRecord. seq rises by
 // one for each record appended, and a rewrite keeps each record's seq. A rewrite that drops the
 // newest record adds a checkpoint record, {"seq":<n>,"kind":"checkpoint","at":"<RFC 3339>"}, at
@@ -342,12 +342,6 @@ var (
 )
 
 const journalRewriteEvery = 256
-
-// JournalPath is where the bridge of sessionID keeps its journal, config being the Claude
-// configuration directory the transcript read resolves.
-func JournalPath(config, sessionID string) string {
-	return filepath.Join(config, "legion-bridge", sessionID+".jsonl")
-}
 
 type journalEntry struct {
 	record JournalRecord

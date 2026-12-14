@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -78,7 +79,7 @@ func journalKinds(records []JournalRecord) []JournalKind {
 
 func TestJournalPrivateModesOnCreationAndRewrite(t *testing.T) {
 	t.Parallel()
-	path := JournalPath(t.TempDir(), "session")
+	path := claudelaunch.JournalPath(t.TempDir(), "session")
 	files := &journalFiles{}
 	opts := JournalOptions{Path: path, openFile: files.open}
 	j := journalOpen(t, opts)
@@ -132,7 +133,7 @@ func TestJournalPrivateModesOnCreationAndRewrite(t *testing.T) {
 
 func TestJournalSettledThousandShrinkAndOwedSurvives(t *testing.T) {
 	t.Parallel()
-	opts := JournalOptions{Path: JournalPath(t.TempDir(), "session"), Holds: func(a JournalAttempt) (bool, error) { return a.ID != "owed", nil }}
+	opts := JournalOptions{Path: claudelaunch.JournalPath(t.TempDir(), "session"), Holds: func(a JournalAttempt) (bool, error) { return a.ID != "owed", nil }}
 	j := journalOpen(t, opts)
 	journalAppend(t, j, journalFrame("owed"), journalRow(JournalOwed, "owed"))
 	owed := journalRead(t, opts.Path)
@@ -168,7 +169,7 @@ func TestJournalHeldRecordRetiresOnceWithdrawnOrSettled(t *testing.T) {
 	held := func(id string) JournalRecord {
 		return JournalRecord{Kind: JournalHeld, ID: id, UUID: "attempt-" + id, Message: "message-" + id, Line: []byte("stdin " + id + "\n")}
 	}
-	opts := JournalOptions{Path: JournalPath(t.TempDir(), "session"), Holds: func(a JournalAttempt) (bool, error) { return a.ID == "taken", nil }}
+	opts := JournalOptions{Path: claudelaunch.JournalPath(t.TempDir(), "session"), Holds: func(a JournalAttempt) (bool, error) { return a.ID == "taken", nil }}
 	j := journalOpen(t, opts)
 	journalAppend(t, j, held("waiting"), held("withdrawn"), held("taken"),
 		JournalRecord{Kind: JournalWithdrawn, ID: "withdrawn", UUID: "attempt-withdrawn", Message: "message-withdrawn", Reason: "withdrawn by a stop of turn t"})
@@ -193,7 +194,7 @@ func TestJournalHeldRecordRetiresOnceWithdrawnOrSettled(t *testing.T) {
 
 func TestJournalFailingPredicateDropsNothing(t *testing.T) {
 	t.Parallel()
-	opts := JournalOptions{Path: JournalPath(t.TempDir(), "session")}
+	opts := JournalOptions{Path: claudelaunch.JournalPath(t.TempDir(), "session")}
 	j := journalOpen(t, opts)
 	taken := journalRow(JournalDecided, "first")
 	taken.Outcome = JournalOutcomeTaken
@@ -234,7 +235,7 @@ func TestJournalFailingPredicateDropsNothing(t *testing.T) {
 func TestJournalRestartReadFailsOwedRewriteKillRestart(t *testing.T) {
 	t.Parallel()
 	files := &journalFiles{}
-	opts := JournalOptions{Path: JournalPath(t.TempDir(), "session"), openFile: files.open}
+	opts := JournalOptions{Path: claudelaunch.JournalPath(t.TempDir(), "session"), openFile: files.open}
 	j := journalOpen(t, opts)
 	frame := journalFrame("kept")
 	output := JournalRecord{Kind: JournalOutput, Handovers: []JournalAttempt{{ID: frame.ID, UUID: frame.UUID}}, MessageID: "assistant-one", ToolUseIDs: []string{"tool-one"}}
@@ -267,7 +268,7 @@ func TestJournalRestartReadFailsOwedRewriteKillRestart(t *testing.T) {
 func TestJournalRestoreDiscardsOnlyUnconfirmedSync(t *testing.T) {
 	t.Parallel()
 	files := &journalFiles{}
-	opts := JournalOptions{Path: JournalPath(t.TempDir(), "session"), openFile: files.open}
+	opts := JournalOptions{Path: claudelaunch.JournalPath(t.TempDir(), "session"), openFile: files.open}
 	j := journalOpen(t, opts)
 	journalAppend(t, j, journalFrame("answered"), journalRow(JournalOwed, "answered"))
 	files.restore(t)
@@ -308,7 +309,7 @@ func TestJournalGroupCommitNextBatchDuringSync(t *testing.T) {
 	t.Parallel()
 	files := &journalFiles{}
 	sink := &journalStore{}
-	j := journalOpen(t, JournalOptions{Path: JournalPath(t.TempDir(), "session"), Sink: sink, openFile: files.open})
+	j := journalOpen(t, JournalOptions{Path: claudelaunch.JournalPath(t.TempDir(), "session"), Sink: sink, openFile: files.open})
 	files.holdSyncs(t)
 	first, second := make(chan error, 1), make(chan error, 1)
 	go func() { first <- j.Append(journalFrame("first")) }()
@@ -351,7 +352,7 @@ func TestJournalGroupCommitNextBatchDuringSync(t *testing.T) {
 func TestJournalSinkErrorFailsAppendAndRetryKeepsBatchIdentity(t *testing.T) {
 	t.Parallel()
 	sink := &journalStore{failure: errors.New("store unavailable"), commitOnFailure: true}
-	j := journalOpen(t, JournalOptions{Path: JournalPath(t.TempDir(), "session"), Sink: sink})
+	j := journalOpen(t, JournalOptions{Path: claudelaunch.JournalPath(t.TempDir(), "session"), Sink: sink})
 	if err := j.Append(journalFrame("first")); !errors.Is(err, ErrJournalUnconfirmed) {
 		t.Fatalf("an append the store failed returned %v, want unconfirmed", err)
 	}
@@ -389,7 +390,7 @@ func TestJournalLocalSyncErrorDoesNotReachSink(t *testing.T) {
 	t.Parallel()
 	files := &journalFiles{}
 	sink := &journalStore{}
-	opts := JournalOptions{Path: JournalPath(t.TempDir(), "session"), Sink: sink, openFile: files.open}
+	opts := JournalOptions{Path: claudelaunch.JournalPath(t.TempDir(), "session"), Sink: sink, openFile: files.open}
 	j := journalOpen(t, opts)
 	files.mu.Lock()
 	files.failSync = errors.New("disk sync failed")
@@ -411,7 +412,7 @@ func TestJournalLocalSyncErrorDoesNotReachSink(t *testing.T) {
 
 func TestJournalTornFinalTakeSkippedEarlierObligationSurvives(t *testing.T) {
 	t.Parallel()
-	opts := JournalOptions{Path: JournalPath(t.TempDir(), "session")}
+	opts := JournalOptions{Path: claudelaunch.JournalPath(t.TempDir(), "session")}
 	j := journalOpen(t, opts)
 	journalAppend(t, j, journalFrame("earlier"), journalRow(JournalOwed, "earlier"))
 	if err := j.Close(); err != nil {
@@ -451,7 +452,7 @@ func TestJournalDamagedFinalLineSkippedDamageBeforeRecordRefused(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			opts := JournalOptions{Path: JournalPath(t.TempDir(), "session")}
+			opts := JournalOptions{Path: claudelaunch.JournalPath(t.TempDir(), "session")}
 			j := journalOpen(t, opts)
 			journalAppend(t, j, journalFrame("earlier"), journalRow(JournalOwed, "earlier"))
 			if err := j.Close(); err != nil {
@@ -486,7 +487,7 @@ func TestJournalDamagedFinalLineSkippedDamageBeforeRecordRefused(t *testing.T) {
 
 func TestJournalRewriteKeepsResultOnlyFrameAndUndecidedEffectsWhole(t *testing.T) {
 	t.Parallel()
-	opts := JournalOptions{Path: JournalPath(t.TempDir(), "session")}
+	opts := JournalOptions{Path: claudelaunch.JournalPath(t.TempDir(), "session")}
 	j := journalOpen(t, opts)
 	frame := journalFrame("result-only")
 	frame.Line = []byte("{\"uuid\":\"attempt-result-only\",\"content\":[{\"type\":\"image\",\"data\":\"AAH/\"}]}\n\x00\xff")
@@ -515,7 +516,7 @@ func TestJournalRewriteKeepsResultOnlyFrameAndUndecidedEffectsWhole(t *testing.T
 
 func TestJournalReplayWrittenSettlesNothingDecidedTakenAndFoldSettle(t *testing.T) {
 	t.Parallel()
-	opts := JournalOptions{Path: JournalPath(t.TempDir(), "session")}
+	opts := JournalOptions{Path: claudelaunch.JournalPath(t.TempDir(), "session")}
 	j := journalOpen(t, opts)
 	replay := journalRow(JournalDecided, "replay")
 	replay.Outcome = JournalOutcomeWritten
@@ -536,7 +537,7 @@ func TestJournalRestoresMissingAndOlderLocalFromSink(t *testing.T) {
 		t.Run(fmt.Sprintf("missing=%t", missing), func(t *testing.T) {
 			t.Parallel()
 			sink := &journalStore{}
-			opts := JournalOptions{Path: JournalPath(t.TempDir(), "session"), Sink: sink}
+			opts := JournalOptions{Path: claudelaunch.JournalPath(t.TempDir(), "session"), Sink: sink}
 			j := journalOpen(t, opts)
 			journalAppend(t, j, journalFrame("one"))
 			old, err := os.ReadFile(opts.Path)
@@ -596,7 +597,7 @@ func journalRefusal(id string, count int) JournalRecord {
 
 func TestJournalRefusedLinesOwedOncePerCount(t *testing.T) {
 	t.Parallel()
-	opts := JournalOptions{Path: JournalPath(t.TempDir(), "session"), Holds: func(JournalAttempt) (bool, error) { return false, nil }}
+	opts := JournalOptions{Path: claudelaunch.JournalPath(t.TempDir(), "session"), Holds: func(JournalAttempt) (bool, error) { return false, nil }}
 	j := journalOpen(t, opts)
 	journalAppend(t, j, journalCapable("held"), journalRow(JournalOwed, "held"), journalRefusal("held", 1))
 	if err := j.Close(); err != nil {
@@ -641,7 +642,7 @@ func TestJournalRefusedLinesOwedOncePerCount(t *testing.T) {
 
 func TestJournalDirectOkTakeRetiresDeferredTakeSurvivesUntilAck(t *testing.T) {
 	t.Parallel()
-	opts := JournalOptions{Path: JournalPath(t.TempDir(), "session"), Holds: func(JournalAttempt) (bool, error) { return true, nil }}
+	opts := JournalOptions{Path: claudelaunch.JournalPath(t.TempDir(), "session"), Holds: func(JournalAttempt) (bool, error) { return true, nil }}
 	j := journalOpen(t, opts)
 	refusal := journalRow(JournalRefused, "held")
 	refusal.Count = 1
@@ -704,7 +705,7 @@ func TestJournalDirectOkTakeRetiresDeferredTakeSurvivesUntilAck(t *testing.T) {
 func TestJournalLateMarkerOwesReceiptOnceDurable(t *testing.T) {
 	t.Parallel()
 	sink := &journalStore{}
-	j := journalOpen(t, JournalOptions{Path: JournalPath(t.TempDir(), "session"), Sink: sink})
+	j := journalOpen(t, JournalOptions{Path: claudelaunch.JournalPath(t.TempDir(), "session"), Sink: sink})
 	journalAppend(t, j, journalCapable("late"), journalRow(JournalTake, "late"))
 	if got := j.Receipts(); len(got) != 0 {
 		t.Fatalf("a direct take owes a receipt from its capability alone: %+v", got)
@@ -739,7 +740,7 @@ func TestJournalLateMarkerOwesReceiptOnceDurable(t *testing.T) {
 func TestJournalReceiptRequiresStoreDurabilityForTakeAndAck(t *testing.T) {
 	t.Parallel()
 	sink := &journalStore{}
-	j := journalOpen(t, JournalOptions{Path: JournalPath(t.TempDir(), "session"), Sink: sink})
+	j := journalOpen(t, JournalOptions{Path: claudelaunch.JournalPath(t.TempDir(), "session"), Sink: sink})
 	frame := journalFrame("marked")
 	frame.ReceiptRequired = true
 	journalAppend(t, j, frame, journalRow(JournalUndecided, "marked"))
@@ -792,7 +793,7 @@ func TestJournalReceiptRequiresStoreDurabilityForTakeAndAck(t *testing.T) {
 
 func TestJournalFailedReadKeepsEvenDecidedRecords(t *testing.T) {
 	t.Parallel()
-	opts := JournalOptions{Path: JournalPath(t.TempDir(), "session")}
+	opts := JournalOptions{Path: claudelaunch.JournalPath(t.TempDir(), "session")}
 	j := journalOpen(t, opts)
 	decision := journalRow(JournalDecided, "decided")
 	decision.Outcome = JournalOutcomeTaken
@@ -807,7 +808,7 @@ func TestJournalFailedReadKeepsEvenDecidedRecords(t *testing.T) {
 func TestJournalStoreStaysBoundedToTheKeptRecords(t *testing.T) {
 	t.Parallel()
 	sink := &journalStore{}
-	opts := JournalOptions{Path: JournalPath(t.TempDir(), "session"), Sink: sink, Holds: func(a JournalAttempt) (bool, error) {
+	opts := JournalOptions{Path: claudelaunch.JournalPath(t.TempDir(), "session"), Sink: sink, Holds: func(a JournalAttempt) (bool, error) {
 		return a.ID[0] != 'k', nil
 	}}
 	j := journalOpen(t, opts)
@@ -851,7 +852,7 @@ func TestJournalStoreStaysBoundedToTheKeptRecords(t *testing.T) {
 func TestJournalFailedStoreReplaceDropsNothing(t *testing.T) {
 	t.Parallel()
 	sink := &journalStore{}
-	opts := JournalOptions{Path: JournalPath(t.TempDir(), "session"), Sink: sink}
+	opts := JournalOptions{Path: claudelaunch.JournalPath(t.TempDir(), "session"), Sink: sink}
 	j := journalOpen(t, opts)
 	journalAppend(t, j, journalFrame("kept"), journalRow(JournalOwed, "kept"), journalFrame("settled"), journalRow(JournalTake, "settled"))
 	local, err := os.ReadFile(opts.Path)
@@ -897,7 +898,7 @@ func TestJournalFailedStoreReplaceDropsNothing(t *testing.T) {
 func TestJournalCrashBetweenStoreReplaceAndRenameRestoresUnsettled(t *testing.T) {
 	t.Parallel()
 	sink := &journalStore{}
-	opts := JournalOptions{Path: JournalPath(t.TempDir(), "session"), Sink: sink}
+	opts := JournalOptions{Path: claudelaunch.JournalPath(t.TempDir(), "session"), Sink: sink}
 	j := journalOpen(t, opts)
 	journalAppend(t, j, journalFrame("row-old"))
 	if err := j.Rewrite(func(a JournalAttempt) (bool, error) { return a.ID == "row-old", nil }); err != nil {
@@ -948,7 +949,7 @@ func TestJournalReopenEmptyAfterCompactionNeverReusesASeq(t *testing.T) {
 	for _, withStore := range []bool{false, true} {
 		t.Run(fmt.Sprintf("store=%t", withStore), func(t *testing.T) {
 			t.Parallel()
-			opts := JournalOptions{Path: JournalPath(t.TempDir(), "session"), Holds: func(JournalAttempt) (bool, error) { return true, nil }}
+			opts := JournalOptions{Path: claudelaunch.JournalPath(t.TempDir(), "session"), Holds: func(JournalAttempt) (bool, error) { return true, nil }}
 			sink := &journalStore{}
 			if withStore {
 				opts.Sink = sink
@@ -996,7 +997,7 @@ func TestJournalCrashBeforeLocalRenameNeverReusesASeq(t *testing.T) {
 	t.Parallel()
 	sink := &journalStore{}
 	holds := func(a JournalAttempt) (bool, error) { return a.ID[0] == 's', nil }
-	opts := JournalOptions{Path: JournalPath(t.TempDir(), "session"), Sink: sink, Holds: holds}
+	opts := JournalOptions{Path: claudelaunch.JournalPath(t.TempDir(), "session"), Sink: sink, Holds: holds}
 	j := journalOpen(t, opts)
 	for _, id := range []string{"s1", "s2", "s3"} {
 		journalAppend(t, j, journalFrame(id), journalRow(JournalTake, id))
@@ -1042,7 +1043,7 @@ func TestJournalCrashBeforeLocalRenameNeverReusesASeq(t *testing.T) {
 
 func TestJournalDecidedNotTakenSettlesErrNotTakenAloneDoesNot(t *testing.T) {
 	t.Parallel()
-	opts := JournalOptions{Path: JournalPath(t.TempDir(), "session"), Holds: func(JournalAttempt) (bool, error) { return false, nil }}
+	opts := JournalOptions{Path: claudelaunch.JournalPath(t.TempDir(), "session"), Holds: func(JournalAttempt) (bool, error) { return false, nil }}
 	j := journalOpen(t, opts)
 	notTaken := func(id string) JournalRecord {
 		decided := journalRow(JournalDecided, id)
@@ -1088,7 +1089,7 @@ func journalResponse(request uint64, toolUse bool) JournalRecord {
 
 func TestJournalResponseSinceCountsOnlyItsCapturesResponsesAfterTheHandover(t *testing.T) {
 	t.Parallel()
-	after := journalOpen(t, JournalOptions{Path: JournalPath(t.TempDir(), "session")})
+	after := journalOpen(t, JournalOptions{Path: claudelaunch.JournalPath(t.TempDir(), "session")})
 	journalAppend(t, after, journalFrame("handed"), journalResponse(1, true))
 	if forwarded, toolUse := after.ResponseSince("capture", after.Records()[0].Seq); !forwarded || !toolUse {
 		t.Fatalf("a tool-use response after the handover: forwarded=%t toolUse=%t, want both", forwarded, toolUse)
@@ -1096,7 +1097,7 @@ func TestJournalResponseSinceCountsOnlyItsCapturesResponsesAfterTheHandover(t *t
 	if forwarded, toolUse := after.ResponseSince("another", after.Records()[0].Seq); forwarded || toolUse {
 		t.Fatalf("another capture's response after the handover: forwarded=%t toolUse=%t, want neither", forwarded, toolUse)
 	}
-	before := journalOpen(t, JournalOptions{Path: JournalPath(t.TempDir(), "session")})
+	before := journalOpen(t, JournalOptions{Path: claudelaunch.JournalPath(t.TempDir(), "session")})
 	journalAppend(t, before, journalResponse(1, true), journalFrame("handed"))
 	handover := before.Records()[1].Seq
 	if forwarded, toolUse := before.ResponseSince("capture", handover); forwarded || toolUse {
@@ -1111,7 +1112,7 @@ func TestJournalResponseSinceCountsOnlyItsCapturesResponsesAfterTheHandover(t *t
 func TestJournalResponseSinceSkipsAnUnconfirmedBatch(t *testing.T) {
 	t.Parallel()
 	sink := &journalStore{}
-	opts := JournalOptions{Path: JournalPath(t.TempDir(), "session"), Sink: sink}
+	opts := JournalOptions{Path: claudelaunch.JournalPath(t.TempDir(), "session"), Sink: sink}
 	j := journalOpen(t, opts)
 	journalAppend(t, j, journalFrame("handed"))
 	handover := j.Records()[0].Seq
@@ -1138,7 +1139,7 @@ func TestJournalResponseSinceSkipsAnUnconfirmedBatch(t *testing.T) {
 func TestJournalRewriteKeepsResponsesAfterAnUnsettledHandover(t *testing.T) {
 	t.Parallel()
 	holds := func(a JournalAttempt) (bool, error) { return a.ID != "unsettled", nil }
-	opts := JournalOptions{Path: JournalPath(t.TempDir(), "session"), Holds: holds}
+	opts := JournalOptions{Path: claudelaunch.JournalPath(t.TempDir(), "session"), Holds: holds}
 	j := journalOpen(t, opts)
 	settledFrame, unsettledFrame := journalFrame("settled-first"), journalFrame("unsettled")
 	settledFrame.CaptureID, unsettledFrame.CaptureID = "old-capture", "capture"
@@ -1201,7 +1202,7 @@ func TestJournalRewriteKeepsTheRunningCapturesStart(t *testing.T) {
 	t.Parallel()
 	sink := &journalStore{}
 	holds := func(a JournalAttempt) (bool, error) { return a.ID == "settled", nil }
-	opts := JournalOptions{Path: JournalPath(t.TempDir(), "session"), Sink: sink, Holds: holds}
+	opts := JournalOptions{Path: claudelaunch.JournalPath(t.TempDir(), "session"), Sink: sink, Holds: holds}
 	j := journalOpen(t, opts)
 	settled, next := journalFrame("settled"), journalFrame("next")
 	settled.CaptureID, next.CaptureID = "capture", "capture"
@@ -1240,7 +1241,7 @@ func TestJournalRewriteKeepsTheRunningCapturesStart(t *testing.T) {
 func TestJournalResponseDataSurvivesLocalAndStoreRestore(t *testing.T) {
 	t.Parallel()
 	sink := &journalStore{}
-	opts := JournalOptions{Path: JournalPath(t.TempDir(), "session"), Sink: sink}
+	opts := JournalOptions{Path: claudelaunch.JournalPath(t.TempDir(), "session"), Sink: sink}
 	j := journalOpen(t, opts)
 	data := []byte("{\"type\":\"content_block_delta\",\"delta\":{\"text\":\"already shown\"}}\n\x00\xff\r\n")
 	response := JournalRecord{Kind: JournalResponse, CaptureID: "capture", Request: 1, Bytes: len(data), Data: data, Final: true}
@@ -1270,7 +1271,7 @@ func TestJournalResponseDataSurvivesLocalAndStoreRestore(t *testing.T) {
 func TestJournalCaptureStartIsThePositiveWitness(t *testing.T) {
 	t.Parallel()
 	sink := &journalStore{}
-	j := journalOpen(t, JournalOptions{Path: JournalPath(t.TempDir(), "session"), Sink: sink})
+	j := journalOpen(t, JournalOptions{Path: claudelaunch.JournalPath(t.TempDir(), "session"), Sink: sink})
 	frame := journalFrame("handed")
 	frame.CaptureID = "capture"
 	journalAppend(t, j, JournalRecord{Kind: JournalCaptureStart, CaptureID: "another"}, frame, JournalRecord{Kind: JournalCaptureStart, CaptureID: "capture"})
@@ -1304,7 +1305,7 @@ func TestJournalCaptureStartIsThePositiveWitness(t *testing.T) {
 
 func TestJournalResponseLineFormat(t *testing.T) {
 	t.Parallel()
-	path := JournalPath(t.TempDir(), "session")
+	path := claudelaunch.JournalPath(t.TempDir(), "session")
 	j := journalOpen(t, JournalOptions{Path: path})
 	final := JournalRecord{Kind: JournalResponse, CaptureID: "capture", Request: 7, Bytes: 4, Data: []byte("hi\n\x00"), ToolUse: true, MessageID: "msg_probe_1", Final: true}
 	empty := JournalRecord{Kind: JournalResponse, CaptureID: "capture", Request: 8}
@@ -1336,7 +1337,7 @@ func TestJournalResponseLineFormat(t *testing.T) {
 
 func TestJournalLineFormat(t *testing.T) {
 	t.Parallel()
-	path := JournalPath(t.TempDir(), "session")
+	path := claudelaunch.JournalPath(t.TempDir(), "session")
 	j := journalOpen(t, JournalOptions{Path: path})
 	frame := journalFrame("format")
 	frame.ReceiptRequired = true
@@ -1372,7 +1373,7 @@ func TestJournalLineFormat(t *testing.T) {
 
 func TestJournalHandoverProcessFieldsRoundTrip(t *testing.T) {
 	t.Parallel()
-	path := JournalPath(t.TempDir(), "session")
+	path := claudelaunch.JournalPath(t.TempDir(), "session")
 	j := journalOpen(t, JournalOptions{Path: path})
 	frame := journalFrame("process")
 	frame.ClaudePID, frame.ClaudeStart, frame.ClaudeVersion = 4242, "8a2c1f0e-boot:123456789", "2.1.311"
@@ -1402,7 +1403,7 @@ func TestJournalHandoverProcessFieldsRoundTrip(t *testing.T) {
 
 func TestJournalWrongInputRejectedWithoutConsumingSequence(t *testing.T) {
 	t.Parallel()
-	j := journalOpen(t, JournalOptions{Path: JournalPath(t.TempDir(), "session")})
+	j := journalOpen(t, JournalOptions{Path: claudelaunch.JournalPath(t.TempDir(), "session")})
 	for _, bad := range []JournalRecord{
 		{Kind: "not-a-record", ID: "id", UUID: "uuid"},
 		{Kind: JournalHandover, ID: "id", UUID: "uuid"},
