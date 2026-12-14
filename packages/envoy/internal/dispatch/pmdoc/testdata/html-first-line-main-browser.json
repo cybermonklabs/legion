@@ -1,6 +1,6 @@
 {
   "base": "49c6a355c8d3758573cd917e23fd7599fdb0198b",
-  "inputs": "93a1045f70ab77d6bd94cd71670eb298211e36fe37d1bc2a59fb89ddd4c92626",
+  "inputs": "f84eb410fc38a64c75c315b37cc16be9b400ee047f73c20dd56d50d8d8fefc1a",
   "live": {
     "enter": "* Alpha <kbd>Ctrl\n* </kbd>\n  * Bravo\n* Charlie\n",
     "controls": [
