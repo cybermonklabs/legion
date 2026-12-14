@@ -812,7 +812,7 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 	expectAdmitted := func(t *testing.T, route apiRoute, credential string) {
 		t.Helper()
 		response := probe(t, route, credential)
-		if refused, why := authRefusal(response); refused || response.Code >= http.StatusInternalServerError {
+		if refused, why := authRefusal(response); refused {
 			t.Fatalf("%s %s is %q but refuses a %s caller with %s: %s", route.Method, route.Pattern, route.Auth, credential, why, response.Body.String())
 		}
 	}

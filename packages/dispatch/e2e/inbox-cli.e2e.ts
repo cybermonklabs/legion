@@ -367,7 +367,8 @@ test("dispatch inbox under the person's own token lists the Inbox page's own row
     // spec's own rather than whatever the project's device leaves.
     await page.setViewportSize({ height: 900, width: READING_PANE_WIDTH });
 
-    // The person mints the token on the Settings page with every resource and Approve selected.
+    // The person mints the token on the Settings page with its defaults: every resource, Approve and
+    // Create issues.
     // Step 6 reads those boxes again before narrowing the same token.
     await page.goto("/settings");
     for (const [, label] of RESOURCE_SCOPES) {
@@ -573,7 +574,7 @@ test("dispatch inbox under the person's own token lists the Inbox page's own row
     });
     expect(narrowed.status).toBe(200);
     expect(await narrowed.json()).toMatchObject({
-      scopes: RESOURCE_SCOPES.map(([scope]) => scope),
+      scopes: [...RESOURCE_SCOPES.map(([scope]) => scope), "issue-create"],
     });
 
     const approvalBody = { expected_edited_at: null, selected: ["Approve"] };

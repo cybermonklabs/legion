@@ -26,7 +26,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"session, so a caller whose credential proves no session and acts for no person, such as the shared "+
 			"token, can name the session of the issue's project's daemon, and so can the daemon's own broker token, "+
 			"which holds legion-status and proves that session, and a credential that acts for a person, a sign-in, "+
-			"a personal agent token or a broker token that acts for a person, is 403 ROLE_HOLDER_FORBIDDEN whatever "+
+			"a personal agent token or a broker token that holds person, is 403 ROLE_HOLDER_FORBIDDEN whatever "+
 			"session it names, as is a broker token that proves the session of the issue's project's daemon and "+
 			"holds no legion-status. While the project's proven_sessions is on (PATCH /api/v2/projects/{key}), the "+
 			"route takes a write only on a credential that proves that session, a broker token of it, and any other "+

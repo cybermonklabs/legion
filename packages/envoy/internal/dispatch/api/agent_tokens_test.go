@@ -513,11 +513,10 @@ func TestAMintTakesOnlyTheScopesOfTheListAndOfItsMaker(t *testing.T) {
 			}
 		})
 		t.Run("the PATCH answer", func(t *testing.T) {
+			// A whole-set edit that left out issue-create would revoke it, so the edit names the
+			// token's whole set and the answer must still hold no legacy word.
 			response := agentRequest(t, handler, http.MethodPatch, "/api/v1/me/agent-tokens/"+token.ID,
-				map[string]any{"scopes": []string{
-					"inbox", "asks", "messages", "people", "subscribers",
-					"documents", "comments", "credentials", "claims", "results", "approve",
-				}}, token.Token)
+				map[string]any{"scopes": want}, token.Token)
 			if response.Code != http.StatusOK {
 				t.Fatalf("change the legacy-compatible token: status=%d body=%s", response.Code, response.Body.String())
 			}

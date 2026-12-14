@@ -389,7 +389,7 @@ func scopeRouteFixture(t *testing.T, tour *routeTour, steps []tourStep, route ap
 		request.Path = map[string]string{"id": id}
 		switch route.Method + " " + pattern {
 		case "POST /asks/{id}/answer":
-			request.Body = map[string]any{"text": "The scoped answer."}
+			request.Body = map[string]any{"text": "The scoped answer.", "expected_edited_at": nil}
 			result = func(t *testing.T, _ *httptest.ResponseRecorder) {
 				ask := readBlockAsk(t, tour.handler, id)
 				if ask.State != "answered" || ask.Answer == nil || ask.Answer.Text == nil || *ask.Answer.Text != "The scoped answer." {
@@ -513,7 +513,8 @@ func scopeRouteFixture(t *testing.T, tour *routeTour, steps []tourStep, route ap
 		issue := tour.issue(t)
 		tour.ask(t, issue)
 		result = probeContains(tourSession, issue.Key)
-	case "PUT /api/v1/me/threads/{id}/read", "POST /api/v1/me/inbox/read", "POST /api/v1/me/inbox/dismiss":
+	case "PUT /api/v1/me/threads/{id}/read", "POST /api/v1/me/inbox/read", "POST /api/v1/me/inbox/dismiss",
+		"POST /api/v1/me/inbox/read-by-type", "POST /api/v1/me/inbox/dismiss-by-type":
 		id := seedUnreadThread(t, tour.handler, "/api/v1/issues/"+tour.issue(t).Key+"/comments", "A thread the admission probe changes.")
 		cutoff := databaseNow(t, tour.database.Pool).UTC().Format(time.RFC3339Nano)
 		request.Path = map[string]string{"id": id}
@@ -537,6 +538,20 @@ func scopeRouteFixture(t *testing.T, tour *routeTour, steps []tourStep, route ap
 			result = func(t *testing.T, response *httptest.ResponseRecorder) {
 				if dismissedBy(t, response) != 1 {
 					t.Fatal("the admitted dismissal did not dismiss its real thread")
+				}
+			}
+		case "/me/inbox/read-by-type":
+			request.Body = map[string]any{"read_through": cutoff, "type": []string{"comment"}}
+			result = func(t *testing.T, response *httptest.ResponseRecorder) {
+				if markedBy(t, response) < 1 {
+					t.Fatal("the admitted mark-all by type changed no real unread comment thread")
+				}
+			}
+		case "/me/inbox/dismiss-by-type":
+			request.Body = map[string]any{"dismiss_through": cutoff, "type": []string{"comment"}}
+			result = func(t *testing.T, response *httptest.ResponseRecorder) {
+				if dismissedBy(t, response) < 1 {
+					t.Fatal("the admitted dismissal by type dismissed no real comment thread")
 				}
 			}
 		}
