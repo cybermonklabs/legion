@@ -215,9 +215,8 @@ packages/envoy:
       - internal/dispatch/pmdoc/pmdoctest/crafted
       - internal/dispatch/refs/refstest
       - internal/dispatch/textversions/textversionstest
-    # internal/dispatch/pmdoc, whose serial engine-cost rows alone passed the 20-minute -timeout in
-    # leg 4: its heavy-body rows, its other engine-cost and linear rows, and the rest of its tests,
-    # each group alone on a runner (.github/go-legs/packages/envoy/internal/dispatch/pmdoc.yaml).
+    # pmdoc's serial engine-cost rows can exceed the 20-minute -timeout together, so its measured
+    # test groups each get a runner (.github/go-legs/packages/envoy/internal/dispatch/pmdoc.yaml).
     5:
       - internal/dispatch/pmdoc: 1
     6:

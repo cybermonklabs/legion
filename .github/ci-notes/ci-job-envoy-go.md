@@ -53,8 +53,9 @@ On an error it prints no test arguments, so the caller's `pipefail` and `xargs -
 The entry must name a job under `unlisted` whose last leg runs whole packages.
 A package in the current listing but in no placement runs in that job's last leg, after its listed packages, with a warning in every leg.
 For Envoy this is leg 8 of `envoy-go`; a new package therefore still runs before its assignment is added.
-`internal/dispatch/pmdoc` runs in three groups (`.github/go-legs/packages/envoy/internal/dispatch/pmdoc.yaml`), each in a leg of its own: its heavy-body rows, its other engine-cost and linear rows, and the rest.
-Its engine-cost rows each run their children one at a time on one core, so the package's serial tests alone passed the unit step's 20-minute `-timeout` in one leg.
+`internal/dispatch/pmdoc` runs in three groups (`.github/go-legs/packages/envoy/internal/dispatch/pmdoc.yaml`), each in a leg of its own.
+Its engine-cost rows run their children one at a time on one core, so the package can exceed the unit step's 20-minute `-timeout` in one leg.
+`go_legs_groups.py` balances the groups by measured time: each group's serial tests' sum plus its parallel tests' sum over four.
 Add, remove, rename or move its assignment in the same change as the package so its chosen leg and timing remain explicit.
 The document-service test groups have their own [native validation rules](ci-job-envoy-go-race-docs.md#how-the-native-test-groups-are-validated).
 

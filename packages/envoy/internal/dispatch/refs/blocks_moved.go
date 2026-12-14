@@ -188,7 +188,7 @@ func (b *BlockIndexing) movedReadings(ctx context.Context, q store.Queryer, inde
 func readNow(source *indexedSource, nodes []model.ArtifactBlock, parents []int, position int) (*pmdoc.SyntaxNode, error) {
 	block := nodes[position]
 	if source.syntax != nil {
-		return spanningNode(source.syntax, source.markdown, block.From, block.To), nil
+		return spanningNode(source.syntax, block.From, block.To), nil
 	}
 	top := position
 	for parents[top] >= 0 {
@@ -210,7 +210,7 @@ func readNow(source *indexedSource, nodes []model.ArtifactBlock, parents []int, 
 	if !read.safe {
 		return nil, nil
 	}
-	return spanningNode(read.tree, read.source, block.From-container.From+1, block.To-container.From+1), nil
+	return spanningNode(read.tree, block.From-container.From+1, block.To-container.From+1), nil
 }
 
 // placeEarlier places the earlier block chain names, its top-level block first, in the indexed
@@ -229,14 +229,14 @@ func placeEarlier(held *indexedSource, earlier map[string]aloneRead, rows map[st
 		if !read.safe {
 			return nil, false
 		}
-		text, node = read.source, spanningNode(read.tree, read.source, 1, len(read.source))
+		text, node = read.source, spanningNode(read.tree, 1, len(read.source))
 		chain = chain[1:]
 	default:
 		read, found := earlier[top]
 		if !found || !read.safe {
 			return nil, false
 		}
-		text, node = read.source, spanningNode(read.tree, read.source, 1, len(read.source))
+		text, node = read.source, spanningNode(read.tree, 1, len(read.source))
 		chain = chain[1:]
 	}
 	for _, id := range chain {
@@ -282,9 +282,11 @@ func nodesHolding(root *pmdoc.SyntaxNode, text, sum string, children bool) []*pm
 		if node.Type != "listItem" && node.From >= 0 && node.From <= node.To && node.To <= len(text) {
 			blockTextSum(&hex, text[node.From:node.To])
 			held := string(hex[:]) == sum
-			if end := ownEnd(text, node.From, node.To); !held && end < node.To {
-				blockTextSum(&hex, text[node.From:end])
-				held = string(hex[:]) == sum
+			if !held {
+				if end := ownEnd(node); end < node.To {
+					blockTextSum(&hex, text[node.From:end])
+					held = string(hex[:]) == sum
+				}
 			}
 			if held {
 				matches = append(matches, node)
@@ -462,10 +464,10 @@ func readsAloneAsInPlace(text string, tree *pmdoc.SyntaxNode, definitions bool) 
 	return safe
 }
 
-// spanningNode is the outermost node below tree's root that spans from to to in text exactly, or
-// whose own bytes do (ownEnd), nil for none: a list of one item spans the bytes its item does,
-// and the list is the block.
-func spanningNode(tree *pmdoc.SyntaxNode, text string, from, to int) *pmdoc.SyntaxNode {
+// spanningNode is the outermost node below tree's root that spans from to to exactly, or whose
+// own bytes do (ownEnd), nil for none: a list of one item spans the bytes its item does, and the
+// list is the block.
+func spanningNode(tree *pmdoc.SyntaxNode, from, to int) *pmdoc.SyntaxNode {
 	if tree == nil {
 		return nil
 	}
@@ -475,7 +477,7 @@ func spanningNode(tree *pmdoc.SyntaxNode, text string, from, to int) *pmdoc.Synt
 			return false
 		}
 		if node != tree && node.From == from &&
-			(node.To == to || node.To > to && node.To <= len(text) && ownEnd(text, node.From, node.To) == to) {
+			(node.To == to || node.To > to && ownEnd(node) == to) {
 			found = node
 			return false
 		}
@@ -484,22 +486,17 @@ func spanningNode(tree *pmdoc.SyntaxNode, text string, from, to int) *pmdoc.Synt
 	return found
 }
 
-// ownEnd is where the bytes from from to to in text end once the lines closing them that hold
-// nothing but container markers and spaces are left out. The parser ends a list in a quote that
-// another block follows on the `>` of the blank line between the two, a line no block holds,
-// where the index's offsets end the list at its last item.
-func ownEnd(text string, from, to int) int {
-	for to > from {
-		line := strings.LastIndexByte(text[from:to], '\n')
-		if line < 0 || strings.TrimLeft(text[from+line+1:to], "> \t") != "" {
-			break
-		}
-		to = from + line
-		if to > from && text[to-1] == '\r' {
-			to--
+// ownEnd leaves out a list's closing tail beyond its last item's end. In a quote, the parser
+// ends a list that another block follows on the `>` of the blank line between them, where the
+// index ends the list at its last item. Code content, including literal `>` lines, belongs to
+// its code node and to the list item enclosing it, so no byte spelling decides where to stop.
+func ownEnd(node *pmdoc.SyntaxNode) int {
+	if node.Type == "list" && len(node.Children) > 0 {
+		if end := node.Children[len(node.Children)-1].To; end >= node.From && end < node.To {
+			return end
 		}
 	}
-	return to
+	return node.To
 }
 
 // sameReading reports whether two syntax nodes read as one tree: the same node with the same
