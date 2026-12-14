@@ -77,6 +77,17 @@ const (
 )
 
 const (
+	idRefHistoricalBaseSeedBinEnv         = "IDENTIFIER_REFUSALS_E2E_HISTORICAL_BASE_SEED_BIN"
+	idRefHistoricalBaseSeedCommitEnv      = "IDENTIFIER_REFUSALS_E2E_HISTORICAL_BASE_SEED_COMMIT"
+	idRefHistoricalBaseSeedCLIEnv         = "IDENTIFIER_REFUSALS_E2E_HISTORICAL_BASE_SEED_CLI"
+	idRefHistoricalBaseSeedListenerBinEnv = "IDENTIFIER_REFUSALS_E2E_HISTORICAL_BASE_SEED_LISTENER_BIN"
+	idRefHistoricalWarningSeedBinEnv      = "IDENTIFIER_REFUSALS_E2E_HISTORICAL_WARNING_SEED_BIN"
+	idRefHistoricalWarningSeedCommitEnv   = "IDENTIFIER_REFUSALS_E2E_HISTORICAL_WARNING_SEED_COMMIT"
+	idRefHistoricalWarningSeedCLIEnv      = "IDENTIFIER_REFUSALS_E2E_HISTORICAL_WARNING_SEED_CLI"
+	idRefHistoricalWarningSeedListenerEnv = "IDENTIFIER_REFUSALS_E2E_HISTORICAL_WARNING_SEED_LISTENER_BIN"
+)
+
+const (
 	idRefModeComplete    = "complete"
 	idRefModeWarningOnly = "warning-only"
 	idRefModeProduction  = "production"
@@ -405,16 +416,18 @@ type identifierSeedBuildInput struct {
 }
 
 type identifierRefusalsInputs struct {
-	Mode               string
-	Warning            identifierRoleInput
-	Base               identifierRoleInput
-	Head               identifierRoleInput
-	PreStageSeed       identifierSeedBuildInput
-	WarningSeedAPIHost identifierSeedBuildInput
-	IssuerBin          string
-	EvidenceDir        string
-	Manifest           string
-	DevSelector        string
+	Mode                  string
+	Warning               identifierRoleInput
+	Base                  identifierRoleInput
+	Head                  identifierRoleInput
+	HistoricalBaseSeed    identifierRoleInput
+	HistoricalWarningSeed identifierRoleInput
+	PreStageSeed          identifierSeedBuildInput
+	WarningSeedAPIHost    identifierSeedBuildInput
+	IssuerBin             string
+	EvidenceDir           string
+	Manifest              string
+	DevSelector           string
 }
 
 func loadIdentifierRefusalsInputs(t *testing.T) identifierRefusalsInputs {
@@ -451,13 +464,17 @@ func loadIdentifierRefusalsInputs(t *testing.T) identifierRefusalsInputs {
 		if !idRefFullCommitRe.MatchString(commit) {
 			t.Fatalf("%s=%q must be a full 40-char lowercase hex commit SHA for role %s", commitEnv, commit, role)
 		}
+		apiHostBin := ""
+		if apihostEnv != "" {
+			apiHostBin = requireExecutableFile(t, apihostEnv, strings.TrimSpace(os.Getenv(apihostEnv)))
+		}
 		return identifierRoleInput{
 			Role:           role,
 			DispatchBin:    requireExecutableFile(t, binEnv, strings.TrimSpace(os.Getenv(binEnv))),
 			DispatchCommit: commit,
 			DispatchCLI:    requireReadableFile(t, cliEnv, strings.TrimSpace(os.Getenv(cliEnv))),
 			ListenerBin:    requireExecutableFile(t, listenerEnv, strings.TrimSpace(os.Getenv(listenerEnv))),
-			APIHostBin:     requireExecutableFile(t, apihostEnv, strings.TrimSpace(os.Getenv(apihostEnv))),
+			APIHostBin:     apiHostBin,
 		}
 	}
 	loadSeedBuild := func(label, binEnv, commitEnv string) identifierSeedBuildInput {
@@ -478,12 +495,16 @@ func loadIdentifierRefusalsInputs(t *testing.T) identifierRefusalsInputs {
 		in.Head = loadRole("P", idRefDispatchBinEnv, idRefDispatchCommitEnv, idRefDispatchCLIEnv, idRefListenerBinEnv, idRefHAPIHostBinEnv)
 		in.PreStageSeed = loadSeedBuild("pre-first-stage seeder", idRefPreStageSeedBinEnv, idRefPreStageSeedCommitEnv)
 		in.WarningSeedAPIHost = loadSeedBuild("warning-stage fixture seeder", idRefWAPIHostBinEnv, idRefWarningCommitEnv)
+		in.HistoricalBaseSeed = loadRole("HISTORICAL-BASE-SEED", idRefHistoricalBaseSeedBinEnv, idRefHistoricalBaseSeedCommitEnv, idRefHistoricalBaseSeedCLIEnv, idRefHistoricalBaseSeedListenerBinEnv, "")
+		in.HistoricalWarningSeed = loadRole("HISTORICAL-WARNING-SEED", idRefHistoricalWarningSeedBinEnv, idRefHistoricalWarningSeedCommitEnv, idRefHistoricalWarningSeedCLIEnv, idRefHistoricalWarningSeedListenerEnv, "")
 	case idRefModeComplete:
 		in.Warning = loadRole("W", idRefWarningBinEnv, idRefWarningCommitEnv, idRefWarningCLIEnv, idRefWarningListenerBinEnv, idRefWAPIHostBinEnv)
 		in.Base = loadRole("B", idRefBaseBinEnv, idRefBaseCommitEnv, idRefBaseCLIEnv, idRefBaseListenerBinEnv, idRefBAPIHostBinEnv)
 		in.Head = loadRole("H", idRefDispatchBinEnv, idRefDispatchCommitEnv, idRefDispatchCLIEnv, idRefListenerBinEnv, idRefHAPIHostBinEnv)
 		in.PreStageSeed = loadSeedBuild("pre-first-stage seeder", idRefPreStageSeedBinEnv, idRefPreStageSeedCommitEnv)
 		in.WarningSeedAPIHost = identifierSeedBuildInput{Bin: in.Warning.APIHostBin, Commit: in.Warning.DispatchCommit}
+		in.HistoricalBaseSeed = in.Base
+		in.HistoricalWarningSeed = in.Warning
 	}
 	return in
 }
@@ -557,6 +578,8 @@ type listenerProxyCall struct {
 	Method string
 	Path   string
 	Status int
+
+	Request *identifierCapturedRequest `json:"-"`
 }
 
 type listenerCutRule struct {
@@ -570,12 +593,13 @@ type listenerCutRule struct {
 // identifierListenerProxy fronts a real native envoy-listener so tests count every
 // request/send and can arm a deterministic count/barrier-triggered cut after N reads.
 type identifierListenerProxy struct {
-	server        *httptest.Server
-	mu            sync.Mutex
-	calls         []listenerProxyCall
-	totalRequests atomic.Int64
-	sendRequests  atomic.Int64
-	cutRule       *listenerCutRule
+	server         *httptest.Server
+	inventoryCalls []listenerProxyCall
+	mu             sync.Mutex
+	calls          []listenerProxyCall
+	totalRequests  atomic.Int64
+	sendRequests   atomic.Int64
+	cutRule        *listenerCutRule
 }
 
 func startIdentifierListenerProxy(t *testing.T, targetURL string) *identifierListenerProxy {
@@ -587,6 +611,19 @@ func startIdentifierListenerProxy(t *testing.T, targetURL string) *identifierLis
 	lp := &identifierListenerProxy{}
 	rp := httputil.NewSingleHostReverseProxy(parsed)
 	lp.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var request *identifierCapturedRequest
+		if identifierInventoryEnabled() {
+			request = captureIdentifierHTTPRequest(r)
+		}
+		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		defer func() {
+			if request == nil {
+				return
+			}
+			lp.mu.Lock()
+			lp.inventoryCalls = append(lp.inventoryCalls, listenerProxyCall{Method: r.Method, Path: r.URL.Path, Status: rec.status, Request: request})
+			lp.mu.Unlock()
+		}()
 		lp.totalRequests.Add(1)
 		if r.Method == http.MethodPost && strings.Contains(r.URL.Path, "/messages") {
 			lp.sendRequests.Add(1)
@@ -594,14 +631,14 @@ func startIdentifierListenerProxy(t *testing.T, targetURL string) *identifierLis
 		if lp.shouldCut(r) {
 			if hj, ok := w.(http.Hijacker); ok {
 				if conn, _, err := hj.Hijack(); err == nil {
+					rec.status = 0
 					_ = conn.Close()
 					return
 				}
 			}
-			w.WriteHeader(http.StatusBadGateway)
+			rec.WriteHeader(http.StatusBadGateway)
 			return
 		}
-		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 		rp.ServeHTTP(rec, r)
 		lp.mu.Lock()
 		lp.calls = append(lp.calls, listenerProxyCall{Method: r.Method, Path: r.URL.Path, Status: rec.status})
@@ -747,6 +784,8 @@ type githubProxyCall struct {
 	Path       string `json:"path"`
 	BodySHA256 string `json:"body_sha256"`
 	Status     int    `json:"status"`
+
+	Request *identifierCapturedRequest `json:"-"`
 }
 
 type brokerRelayCall struct {
@@ -754,6 +793,8 @@ type brokerRelayCall struct {
 	Path       string `json:"path"`
 	BodySHA256 string `json:"body_sha256"`
 	Status     int    `json:"status"`
+
+	Request *identifierCapturedRequest `json:"-"`
 }
 
 type identifierBrokerFront struct {
@@ -764,6 +805,8 @@ type identifierBrokerFront struct {
 	mu             sync.Mutex
 	handlers       map[string]http.HandlerFunc
 	calls          []brokerRelayCall
+
+	introspectionCalls []brokerRelayCall
 }
 
 func startIdentifierBrokerFront(t *testing.T, stub *ciphertokentest.StubBroker) *identifierBrokerFront {
@@ -778,20 +821,24 @@ func startIdentifierBrokerFront(t *testing.T, stub *ciphertokentest.StubBroker) 
 		handlers: map[string]http.HandlerFunc{},
 	}
 	bf.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		request := captureIdentifierHTTPRequest(r)
 		if r.URL.Path == ciphertoken.IntrospectPath {
 			bf.introspections.Add(1)
-			rp.ServeHTTP(w, r)
+			rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+			rp.ServeHTTP(rec, r)
+			bf.mu.Lock()
+			bf.introspectionCalls = append(bf.introspectionCalls, brokerRelayCall{
+				Method: r.Method, Path: r.URL.Path, BodySHA256: request.BodySHA256, Status: rec.status, Request: identifierInventoryRequest(request),
+			})
+			bf.mu.Unlock()
 			return
 		}
-		bodyBytes, _ := io.ReadAll(r.Body)
-		sum := sha256.Sum256(bodyBytes)
 		bf.relays.Add(1)
 		bf.mu.Lock()
 		handler := bf.handlers[r.Method+" "+r.URL.Path]
 		bf.mu.Unlock()
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 		if handler != nil {
-			r.Body = io.NopCloser(strings.NewReader(string(bodyBytes)))
 			handler(rec, r)
 		} else {
 			rec.Header().Set("Content-Type", "application/json")
@@ -802,8 +849,9 @@ func startIdentifierBrokerFront(t *testing.T, stub *ciphertokentest.StubBroker) 
 		bf.calls = append(bf.calls, brokerRelayCall{
 			Method:     r.Method,
 			Path:       r.URL.Path,
-			BodySHA256: hex.EncodeToString(sum[:]),
+			BodySHA256: request.BodySHA256,
 			Status:     rec.status,
+			Request:    identifierInventoryRequest(request),
 		})
 		bf.mu.Unlock()
 	}))
@@ -845,6 +893,7 @@ type identifierExternalProbes struct {
 	githubCalls      []githubProxyCall
 	AgentStreamStops *atomic.Int64
 	BlobStore        *filestest.S3
+	BlobProxy        *identifierListenerProxy
 	BlobBucket       string
 	NATSConn         *natsgo.Conn
 	NATSJetStream    natsgo.JetStreamContext
@@ -1015,6 +1064,19 @@ func captureEffectSnapshotResult(ctx context.Context, pool *pgxpool.Pool, probes
 					return "", err
 				}
 				return msg.Subject, nil
+			}
+			if calls {
+				snap.StreamMessageAt = func(seq uint64) (map[string]any, error) {
+					msg, err := probes.NATSJetStream.GetMsg(bus.Stream, seq, natsgo.Context(ctx))
+					if err != nil {
+						return nil, err
+					}
+					return map[string]any{
+						"stream": bus.Stream, "sequence": json.Number(strconv.FormatUint(msg.Sequence, 10)),
+						"stored_at": msg.Time.UTC().Format(time.RFC3339Nano), "subject": msg.Subject,
+						"headers": identifierEffectHeaders(msg.Header), "data": identifierEffectPayload(msg.Data),
+					}, nil
+				}
 			}
 		}
 	}
@@ -1240,6 +1302,7 @@ func startIdentifierRoleStackWith(t *testing.T, role string, input identifierRol
 	probes.BlobStore = blobStore
 	probes.BlobBucket = blobBucket
 	s3Endpoint := *blobStore.Config().BaseEndpoint
+	probes.BlobProxy = startIdentifierListenerProxy(t, s3Endpoint)
 	noneAWS := filepath.Join(t.TempDir(), "aws-none")
 
 	env := map[string]string{
@@ -1264,7 +1327,7 @@ func startIdentifierRoleStackWith(t *testing.T, role string, input identifierRol
 		"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START": "0",
 		"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL":   "24h",
 		"DISPATCH_TEST_EDIT_NOTICE_QUIET":            "24h",
-		"AWS_ENDPOINT_URL_S3":                        s3Endpoint,
+		"AWS_ENDPOINT_URL_S3":                        probes.BlobProxy.URL(),
 		"AWS_REGION":                                 "us-east-1",
 		"AWS_ACCESS_KEY_ID":                          "test",
 		"AWS_SECRET_ACCESS_KEY":                      "test",
@@ -1564,9 +1627,7 @@ func startIdentifierGitHubStandIn(t *testing.T, probes *identifierExternalProbes
 	repoBase := "/repos/" + idRefGitHubOwner + "/" + idRefGitHubRepo
 	installTokenPath := fmt.Sprintf("/app/installations/%d/access_tokens", idRefGitHubInstallationID)
 	return githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
-		bodyBytes, _ := io.ReadAll(r.Body)
-		sum := sha256.Sum256(bodyBytes)
-		bodySHA := hex.EncodeToString(sum[:])
+		request := captureIdentifierHTTPRequest(r)
 		probes.GitHubRequests.Add(1)
 
 		status := http.StatusOK
@@ -1623,8 +1684,9 @@ func startIdentifierGitHubStandIn(t *testing.T, probes *identifierExternalProbes
 		probes.recordGitHubCall(githubProxyCall{
 			Method:     r.Method,
 			Path:       r.URL.Path,
-			BodySHA256: bodySHA,
+			BodySHA256: request.BodySHA256,
 			Status:     status,
+			Request:    identifierInventoryRequest(request),
 		})
 	}})
 }
@@ -3516,31 +3578,55 @@ func captureIdentifierProbeCalls(probes *identifierExternalProbes) map[string][]
 	if probes == nil {
 		return out
 	}
-	if lp := probes.ListenerProxy; lp != nil {
-		lp.mu.Lock()
-		out["listener"] = make([]map[string]any, 0, len(lp.calls))
-		for _, call := range lp.calls {
-			out["listener"] = append(out["listener"], map[string]any{"method": call.Method, "path": call.Path, "status": call.Status})
+	for _, proxy := range []struct {
+		name string
+		lp   *identifierListenerProxy
+	}{{"listener", probes.ListenerProxy}, {"blob", probes.BlobProxy}} {
+		if lp := proxy.lp; lp != nil {
+			lp.mu.Lock()
+			out[proxy.name] = make([]map[string]any, 0, len(lp.inventoryCalls))
+			for i := range lp.inventoryCalls {
+				call := &lp.inventoryCalls[i]
+				out[proxy.name] = append(out[proxy.name], identifierProbeCall(call.Method, call.Path, call.Status, call.Request))
+				call.Request = nil
+			}
+			lp.mu.Unlock()
 		}
-		lp.mu.Unlock()
 	}
-	if probes.BrokerFront != nil {
-		out["broker"] = []map[string]any{}
-		for _, call := range probes.BrokerFront.RelayCalls() {
-			out["broker"] = append(out["broker"], map[string]any{"method": call.Method, "path": call.Path, "status": call.Status})
+	if bf := probes.BrokerFront; bf != nil {
+		bf.mu.Lock()
+		for name, calls := range map[string][]brokerRelayCall{"broker": bf.calls, "broker-introspection": bf.introspectionCalls} {
+			out[name] = make([]map[string]any, 0, len(calls))
+			for i := range calls {
+				call := &calls[i]
+				out[name] = append(out[name], identifierProbeCall(call.Method, call.Path, call.Status, call.Request))
+				call.Request = nil
+			}
 		}
+		bf.mu.Unlock()
 	}
 	if probes.GitHubRequests != nil {
-		out["github"] = []map[string]any{}
-		for _, call := range probes.GitHubCalls() {
-			out["github"] = append(out["github"], map[string]any{"method": call.Method, "path": call.Path, "status": call.Status})
+		probes.githubMu.Lock()
+		out["github"] = make([]map[string]any, 0, len(probes.githubCalls))
+		for i := range probes.githubCalls {
+			call := &probes.githubCalls[i]
+			out["github"] = append(out["github"], identifierProbeCall(call.Method, call.Path, call.Status, call.Request))
+			call.Request = nil
 		}
+		probes.githubMu.Unlock()
 	}
-	if probes.BlobStore != nil {
+	if probes.BlobStore != nil && probes.BlobProxy == nil {
 		out["blob"] = []map[string]any{}
 		for _, request := range probes.BlobStore.Requests() {
 			out["blob"] = append(out["blob"], map[string]any{"request": fmt.Sprint(request)})
 		}
 	}
 	return out
+}
+
+func identifierInventoryRequest(request *identifierCapturedRequest) *identifierCapturedRequest {
+	if identifierInventoryEnabled() {
+		return request
+	}
+	return nil
 }
