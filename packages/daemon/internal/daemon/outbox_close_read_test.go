@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -523,6 +525,207 @@ func TestACloseReadKeepsTheGenerationOfItsIssueSnapshot(t *testing.T) {
 			if read == nil || read.Generation != generation || !read.ReadAt.Equal(readAt) {
 				t.Fatalf("the stored read = %+v, want captured generation %d and ReadAt %s", read, generation, readAt)
 			}
+		})
+	}
+}
+
+// A child's merge into its parent's branch reaches the default branch only through a merge that
+// contains the child's merge commit (R12, R28). The close read asks GitHub whether a later merge of
+// that branch into the default branch contains it, so neither a later merge time nor a pull
+// request's record is that route: a carrier that diverged from the child's merge leaves the child
+// open, until a replacement that contains it merges; and a comparison GitHub cannot answer fails
+// the read, so the outbox reads again, and grants nothing until it answers. A carrier that
+// contains the merge closes the child, after its production check on that carrier's merge where
+// the project runs one.
+func TestAStackedChildClosesOnlyOnACarrierThatContainsItsMerge(t *testing.T) {
+	t.Parallel()
+	const root, child, repoName = "LEGION-300", "LEGION-301", "acme/widgets"
+	rootBranch, childBranch := claim.IssueBranch(root), claim.IssueBranch(child)
+	for _, tc := range []struct {
+		name       string
+		carrier    string
+		production bool
+	}{
+		{"containing_without_production", "containing", false},
+		{"containing_with_production", "containing", true},
+		{"divergent_without_production", "divergent", false},
+		{"divergent_with_production", "divergent", true},
+		{"unavailable_without_production", "unavailable", false},
+		{"unavailable_with_production", "unavailable", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := testwait.Context(t)
+			pool, records := isolatedOutboxPool(t), record.NewStore()
+			repo := githubtest.GitRepository(t, "acme", "widgets", "main")
+			git := func(method, path string, body any, want int) map[string]any {
+				t.Helper()
+				encoded, err := json.Marshal(body)
+				if err != nil {
+					t.Fatal(err)
+				}
+				recorder := httptest.NewRecorder()
+				request := httptest.NewRequest(method, "/repos/acme/widgets"+path, strings.NewReader(string(encoded)))
+				if !repo.Handler(recorder, request) || recorder.Code != want {
+					t.Fatalf("%s %s = %d %s, want %d", method, path, recorder.Code, recorder.Body, want)
+				}
+				var answer map[string]any
+				if err := json.Unmarshal(recorder.Body.Bytes(), &answer); err != nil {
+					t.Fatalf("decode %s %s: %v", method, path, err)
+				}
+				return answer
+			}
+			merge := func(base, head string) string {
+				t.Helper()
+				sha, _ := git(http.MethodPost, "/merges", map[string]string{"base": base, "head": head}, http.StatusCreated)["sha"].(string)
+				if sha == "" {
+					t.Fatalf("the merge of %s into %s answered no commit", head, base)
+				}
+				return sha
+			}
+			rootTip := repo.Commit(t, rootBranch, map[string]string{"root.txt": "root\n"}, "root work")
+			git(http.MethodPost, "/git/refs", map[string]string{"ref": "refs/heads/stale-root", "sha": rootTip}, http.StatusCreated)
+			childHead := repo.Commit(t, childBranch, map[string]string{"child.txt": "child\n"}, "child work")
+			childMerge := merge(rootBranch, childBranch)
+			assertContains := func(candidate, want string) {
+				t.Helper()
+				answer := git(http.MethodGet, "/compare/"+childMerge+"..."+candidate+"?per_page=1", nil, http.StatusOK)
+				if got := answer["status"]; got != want {
+					t.Fatalf("fixture comparison %s...%s = %v, want %s", childMerge, candidate, got, want)
+				}
+			}
+
+			now := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+			clock := func() time.Time { return now }
+			cfg := workflow.Config{Project: "LEGION", Repositories: testRepositories, Clock: clock}
+			if tc.production {
+				cfg.ProductionCheckRole = claim.RoleTester
+			}
+			engine := workflow.New(records, cfg, quietLogger())
+			putOutboxIssue(t, pool, records, record.Issue{Key: root, Tree: root, Project: "LEGION", Repo: repoName, GitHubRepo: repoName,
+				DefaultBranch: "main", Title: "root", Phase: phase.Implementing, Status: "in_progress", Generation: 1, Rank: "A"})
+			putOutboxIssue(t, pool, records, record.Issue{Key: child, Parent: new(root), Tree: root, Project: "LEGION", Repo: repoName,
+				GitHubRepo: repoName, DefaultBranch: "main", Title: "child", Phase: phase.Merging, Status: "retro", Generation: 1, Rank: "B"})
+			putPull := func(pr record.PullRequest) {
+				t.Helper()
+				pr.Repo, pr.State, pr.Failing, pr.MergeState = repoName, record.PullRequestOpen, []string{}, record.MergeStateClean
+				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error { return records.PutPullRequest(ctx, tx, pr) }); err != nil {
+					t.Fatalf("put pull request #%d: %v", pr.Number, err)
+				}
+			}
+			putPull(record.PullRequest{Issue: root, Number: 42, Branch: rootBranch, Base: "main", HeadSHA: rootTip})
+			putPull(record.PullRequest{Issue: child, Number: 43, Branch: childBranch, Base: rootBranch, HeadSHA: childHead})
+			apply := func(id string, fact intake.Fact) {
+				t.Helper()
+				if result, err := intake.ApplyFact(ctx, pool, "test", id, fact, engine); err != nil || result.Refusal != nil {
+					t.Fatalf("apply %s = %+v, %v", id, result, err)
+				}
+			}
+
+			var down atomic.Bool
+			api := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+				if down.Load() && strings.Contains(r.URL.Path, "/compare/") {
+					http.Error(w, `{"message":"Service unavailable"}`, http.StatusServiceUnavailable)
+					return
+				}
+				if !repo.Handler(w, r) {
+					githubtest.Unexpected(t, w, r)
+				}
+			}})
+			runner := &outbox{log: quietLogger(), pool: pool, records: records,
+				dispatch: &closeReadBoard{outboxDispatch: &outboxDispatch{}, results: dispatch.IssueResults{Issue: child}},
+				handlers: []intake.Handler{engine}, now: clock, tokens: roleTokens{}, githubAPI: api}
+			reads := int64(0)
+			read := func(when string) {
+				t.Helper()
+				now = now.Add(time.Minute)
+				reads++
+				row := mustOutboxRow(t, child, record.CloseRead{Generation: 1}, now)
+				row.ID = 900 + reads
+				err := runner.execute(ctx, row)
+				if !down.Load() {
+					if err != nil {
+						t.Fatalf("the read %s: %v", when, err)
+					}
+					return
+				}
+				if err == nil || permanentRefusal(row, err) {
+					t.Fatalf("the read %s while GitHub cannot compare = %v, want a failure the outbox reads again on", when, err)
+				}
+			}
+			stands := func(when string, want phase.Phase) {
+				t.Helper()
+				if issue := readIssue(t, pool, child); issue == nil || issue.Phase != want {
+					t.Fatalf("%s %s = %+v, want it in %s", child, when, issue, want)
+				}
+			}
+			noCheck := func(when string) {
+				t.Helper()
+				var checks []record.ProductionCheck
+				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+					var err error
+					checks, err = records.ProductionChecksOfIssue(ctx, tx, child)
+					return err
+				}); err != nil {
+					t.Fatal(err)
+				}
+				if len(checks) != 0 {
+					t.Fatalf("production checks of %s %s = %+v, want none", child, when, checks)
+				}
+			}
+
+			apply("child-merged", intake.PullRequestMerged{Repo: repoName, Number: 43, HeadSHA: childHead, MergeSHA: childMerge,
+				Base: rootBranch, MergedAt: now})
+			stands("before any merge carries its change to main", phase.Verifying)
+			noCheck("before any merge carries its change to main")
+
+			carrier, carrierHead, carrierMerge := 42, childMerge, ""
+			if tc.carrier == "divergent" {
+				carrierHead, carrierMerge = rootTip, merge("main", "stale-root")
+			} else {
+				carrierMerge = merge("main", rootBranch)
+			}
+			wantComparison := "ahead"
+			if tc.carrier == "divergent" {
+				wantComparison = "diverged"
+			}
+			assertContains(carrierMerge, wantComparison)
+			now = now.Add(time.Minute)
+			apply("carrier-merged", intake.PullRequestMerged{Repo: repoName, Number: carrier, HeadSHA: carrierHead, MergeSHA: carrierMerge,
+				Base: "main", MergedAt: now})
+			down.Store(tc.carrier == "unavailable")
+			read("after the first carrier merged")
+			switch tc.carrier {
+			case "unavailable":
+				stands("while GitHub cannot compare its carrier", phase.Verifying)
+				noCheck("while GitHub cannot compare its carrier")
+				down.Store(false)
+				read("after GitHub compares again")
+			case "divergent":
+				stands("after a later merge that does not contain its merge commit", phase.Verifying)
+				noCheck("after a later merge that does not contain its merge commit")
+				putPull(record.PullRequest{Issue: root, Number: 44, Branch: rootBranch, Base: "main", HeadSHA: childMerge})
+				carrier, carrierMerge = 44, merge("main", rootBranch)
+				assertContains(carrierMerge, "ahead")
+				now = now.Add(time.Minute)
+				apply("replacement-merged", intake.PullRequestMerged{Repo: repoName, Number: carrier, HeadSHA: childMerge,
+					MergeSHA: carrierMerge, Base: "main", MergedAt: now})
+				read("after a replacement that contains its merge commit merged")
+			}
+			if !tc.production {
+				stands("after a merge that contains its merge commit", phase.Done)
+				return
+			}
+			stands("with the production check of its carrier owed", phase.Verifying)
+			check := readProductionCheck(t, pool, records, child)
+			if !check.Open() || check.Number != carrier || check.MergeSHA != carrierMerge {
+				t.Fatalf("production check of %s = %+v, want it open on #%d at %s, the merge that contains %s", child, check, carrier, carrierMerge, childMerge)
+			}
+			now = now.Add(time.Minute)
+			apply("production-passed", intake.CheckReport{Issue: child, Look: check.Looks, OpenedAt: check.OpenedAt, Verdict: "pass",
+				Summary: "seen in production"})
+			read("after its production check passed")
+			stands("after the production check of the merge that contains it passed", phase.Done)
 		})
 	}
 }
