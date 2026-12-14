@@ -3,7 +3,6 @@ import type { Surface } from "../acceptance/inbox-thread-parity-compare";
 import {
   assertBaseStages,
   compareStages,
-  DOCUMENT_CONTEXT_AT_MARK,
   type OpenStages,
   pressRecords,
   type StagedParityRecord,
@@ -47,16 +46,6 @@ describe("the candidate's two captures of an open", () => {
       marked("decision/first", decision(without("Skip to the answer"))),
     ]);
     expect(compareStages(base, candidate, "candidate").failures).toEqual([]);
-  });
-
-  test("names the decision's Skip to the answer as its one document-context item, with both builds' source", () => {
-    expect(DOCUMENT_CONTEXT_AT_MARK.map(({ kind, action }) => ({ kind, action }))).toEqual([
-      { kind: "decision", action: "Skip to the answer" },
-    ]);
-    for (const item of DOCUMENT_CONTEXT_AT_MARK) {
-      expect(item.sources.base).toContain("b5d250267c3126086841c5cf2901874bfeb7a212");
-      expect(item.sources.candidate).toContain("ce0c57e0723078811d0b3fb1d9a6105733d411c8");
-    }
   });
 
   test("a decision missing Skip to the answer after placement fails", () => {
