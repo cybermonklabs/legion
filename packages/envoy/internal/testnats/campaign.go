@@ -2,6 +2,12 @@
 
 package testnats
 
+import (
+	"testing"
+
+	natsserver "github.com/nats-io/nats-server/v2/server"
+)
+
 // Campaign has the running members start a vote in each Raft group that knows no leader, from the
 // one peer of the group with the least ID, at a campaign's timeout rather than at the end of the
 // group's 4 to 9 s election timeout (natsserver.Server.MeasureCampaign, which only the hooked
@@ -18,4 +24,29 @@ func (c *Cluster) Campaign() int {
 		}
 	}
 	return started
+}
+
+// ObserveFollowers puts each running member's copy of consumer's Raft group, on stream in the
+// global account, into observer mode, except the copy of the consumer's leader
+// (natsserver.Server.MeasureObserveConsumer, which only the hooked server forced-order.sh builds
+// declares), and answers those members' names. An observer starts no vote, so its copy goes on
+// naming the leader after that leader deletes its own copy, as the leader does on applying the
+// consumer's removal. A copy that may start one loses the leader then, and its member, while it
+// still holds the assignment, answers a read of the consumer with the 503 of error code 10008
+// rather than nothing (nats-server v2.15.1 jsConsumerInfoRequest, isGroupLeaderless). It fails t
+// when a running member that does not lead the consumer holds no copy of its group.
+func (c *Cluster) ObserveFollowers(t testing.TB, stream, consumer string) []string {
+	t.Helper()
+	var observed []string
+	for i, server := range c.Servers {
+		srv := server.natsServer()
+		if srv == nil || srv.JetStreamIsConsumerLeader(natsserver.DEFAULT_GLOBAL_ACCOUNT, stream, consumer) {
+			continue
+		}
+		if !srv.MeasureObserveConsumer(natsserver.DEFAULT_GLOBAL_ACCOUNT, stream, consumer) {
+			t.Fatalf("member %s holds no copy of consumer %s on %s to observe, or leads it", c.Name(i), consumer, stream)
+		}
+		observed = append(observed, c.Name(i))
+	}
+	return observed
 }

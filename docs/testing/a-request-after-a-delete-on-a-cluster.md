@@ -1,7 +1,8 @@
 # A request after a delete on a cluster
 
 On a cluster, the leader of a stream's or a consumer's own group sends a successful delete acknowledgement once that member has applied the removal, and the JetStream meta leader can apply it later (nats-server v2.15.1 `processClusterDeleteStream`, `processClusterDeleteConsumer`).
-Until the meta leader applies it, no member may answer a read of that stream or consumer: the meta leader still holds the assignment and its copy still counts the deleted leader as the group's, and the members that applied the removal hold no assignment to answer for (`jsStreamInfoRequest`, `jsConsumerInfoRequest`).
+Until the meta leader applies it, no member answers a read of that stream or consumer with what it holds: the members that applied the removal hold no assignment to answer for, and the meta leader holds the assignment but answers nothing while its copy still names the deleted leader (`jsStreamInfoRequest`, `jsConsumerInfoRequest`).
+A member whose copy knows no leader answers the read at once with the cluster's no-leader error (10008) once its JetStream has run 10 s (`isGroupLeaderless`), and a copy loses the deleted leader when its election timeout ends, or, for a consumer, when the leader hands it the group as it steps down on applying the removal (`consumer.go` `stopWithFlags`).
 nats.go's `AddConsumer` reads the consumer before it creates it, so a delete and a create of the same consumer meet this at once.
 
 After a successful delete acknowledgement, a test can wait for every running member to apply the removal (`testnats.Cluster.AwaitMetaApplied`) before it sends the next request.
@@ -23,6 +24,6 @@ Do not retry or mask `ErrConsumerNameAlreadyInUse` as a substitute for confirmin
 
 Two real three-member-hub proofs cover these orders in `packages/envoy/internal/topology/`:
 
-- `TestForcedOrderTheRemakeSendsAgainTheConsumerReadNoMemberAnswers` in `remake_forced_order_test.go` holds the meta leader after another member acknowledges deletion, leaving `AddConsumer`'s pre-read unanswered.
+- `TestForcedOrderTheRemakeSendsAgainTheConsumerReadNoMemberAnswers` in `remake_forced_order_test.go` holds the meta leader after another member acknowledges deletion, with every copy that does not lead the consumer in observer mode so that none loses its leader, leaving `AddConsumer`'s pre-read unanswered.
 
 - `TestForcedOrderTheRemakeConfirmsAnUnansweredDelete` in `remake_delete_forced_order_test.go` holds every member before an earlier assignment, observes the unanswered delete and its retry's real not-found answer while the old consumer is still readable, and releases the holds when the remake reads that old consumer to confirm removal.

@@ -43,24 +43,32 @@ const (
 // One early cycle forces the order in which no member answers AddConsumer's read of the durable
 // after the delete. The durable's leader answers the delete once it has applied the removal
 // (nats-server v2.15.1 processClusterDeleteConsumer), and the meta leader can apply it later. Until
-// it does, it holds the assignment and its own copy still counts the deleted leader as the group's,
-// so it answers no read of the durable, and the other members hold no assignment to answer for
-// (jsConsumerInfoRequest). The cycle moves the durable's leadership off the meta leader, so that a
-// member the hold does not park answers the delete, and holds the meta leader's apply of an earlier
-// entry, a decoy consumer's assignment (testnats.MetaApply): each member applies the meta group's
-// entries in order (applyMetaEntries), so the removal waits behind the decoy on the meta leader
-// alone, while the meta group still commits and the other members apply. The admin's JetStream
-// context traces each request (nats.ClientTrace). Once AddConsumer has drawn no answer within its
-// wait, it releases the hold, waits until every member has applied the meta group
-// (testnats.Cluster.AwaitMetaApplied) and gives remakeConsumer that send's error, naming the request
-// that drew no answer. The cycle then requires that request to be AddConsumer's read of the durable,
-// the one request with no answer, its send to have ended within unansweredWait, and the remake to
-// have made the durable all the same.
+// it does, it holds the assignment, and it answers no read of the durable while its own copy still
+// names the deleted leader; the other members hold no assignment to answer for
+// (jsConsumerInfoRequest). A copy that knows no leader answers the read at once instead, with the
+// 503 of error code 10008, once its server's JetStream has run 10 s (isGroupLeaderless), and a copy
+// loses the leader when the leader hands it the group as it steps down on applying the removal
+// (consumer.go stopWithFlags, raft.go StepDown) or when its election timeout ends. So the cycle
+// moves the durable's leadership off the meta leader, so that a member the hold does not park
+// answers the delete, and puts every copy that does not lead the durable into observer mode
+// (testnats.Cluster.ObserveFollowers), which starts no vote, so each goes on naming the deleted
+// leader. It holds the meta leader's apply of an earlier entry, a decoy consumer's assignment
+// (testnats.MetaApply): each member applies the meta group's entries in order (applyMetaEntries),
+// so the removal waits behind the decoy on the meta leader alone, while the meta group still
+// commits and the other members apply. The admin's JetStream context traces each request
+// (nats.ClientTrace). Once AddConsumer has drawn no answer within its wait, it releases the hold,
+// waits until every member has applied the meta group (testnats.Cluster.AwaitMetaApplied) and
+// gives remakeConsumer that send's error, naming the request that drew no answer. The cycle then
+// requires that request to be AddConsumer's read of the durable, the one request with no answer,
+// its send to have ended within unansweredWait, and the remake to have made the durable all the
+// same.
 //
-// The controls are testnats.AwaitReply without its second send, and remakeConsumer's AddConsumer
-// without its bound: the forced cycle then fails, the first once the read's wait (testnats'
-// readWait, 10 s) ends, the second once the read has waited past unansweredWait for the test's
-// deadline, each naming the read of the durable that drew no answer.
+// The controls are testnats.AwaitReply without its second send, remakeConsumer's AddConsumer
+// without its bound, and holdTheMetaLeaderBehindADecoy without ObserveFollowers with a 10 s pause
+// before AddConsumer, past nats-server's longest election timeout (9 s): the forced cycle then
+// fails, the first once the read's wait (testnats' readWait, 10 s) ends, the second once the read
+// has waited past unansweredWait for the test's deadline, each naming the read of the durable that
+// drew no answer, and the third at once, on the meta leader's 503.
 func TestForcedOrderTheRemakeSendsAgainTheConsumerReadNoMemberAnswers(t *testing.T) {
 	// Not parallel: testnats.Hook installs the linked server's process-wide hook.
 	h := startHub(t)
@@ -144,9 +152,12 @@ func checkRemadeConsumer(t *testing.T, previous, remade *nats.ConsumerInfo, chan
 // holdTheMetaLeaderBehindADecoy readies the forced cycle. While the meta leader leads Dispatch's
 // durable, it asks the durable's leader to step down for another member, until a member other than
 // the meta leader leads it with every copy current, so that a member the hold does not park applies
-// the removal and answers the delete. It then holds the meta leader's apply of the decoy's
-// assignment (testnats.MetaApply), sends the decoy's create through setup, and returns once the hold
-// has parked the meta leader, with the channel the create's answer comes on.
+// the removal and answers the delete. It puts every other copy of the durable into observer mode
+// (testnats.Cluster.ObserveFollowers), the meta leader's among them, so that no copy elects a leader
+// or forgets the one it names once that leader has deleted its own copy. It then holds the meta
+// leader's apply of the decoy's assignment (testnats.MetaApply), sends the decoy's create through
+// setup, and returns once the hold has parked the meta leader, with the channel the create's answer
+// comes on.
 func holdTheMetaLeaderBehindADecoy(t *testing.T, h *hub, hooks *testnats.Hooks, conn *nats.Conn, setup nats.JetStreamContext, copies int) (*testnats.Hold, <-chan error) {
 	t.Helper()
 	const (
@@ -171,13 +182,17 @@ func holdTheMetaLeaderBehindADecoy(t *testing.T, h *hub, hooks *testnats.Hooks, 
 		_, err := conn.Request("$JS.API.CONSUMER.LEADER.STEPDOWN."+revisions+"."+durable, stepDown, stepDownWait)
 		return fmt.Sprintf("led by the meta leader; its step-down for %s drew %v", preferred, err), false
 	})
+	observed := h.cluster.ObserveFollowers(t, revisions, durable)
+	if len(observed) != copies-1 || !slices.Contains(observed, metaName) {
+		t.Fatalf("observer mode took the copies of durable %s on %v, want the %d copies its leader does not hold, the meta leader %s's among them", durable, observed, copies-1, metaName)
+	}
 	hold := hooks.Hold(testnats.MetaApply, testnats.OnServer(h.cluster.Servers[meta]), testnats.Stream(revisions), testnats.Consumer(remakeDecoy))
 	made := make(chan error, 1)
 	go func() {
 		_, err := setup.AddConsumer(revisions, &nats.ConsumerConfig{Durable: remakeDecoy, AckPolicy: nats.AckExplicitPolicy})
 		made <- err
 	}()
-	t.Logf("the meta leader %s is held before it applies the assignment of %s: %s", metaName, remakeDecoy, hold.Reached(t))
+	t.Logf("the copies of %s on %v observe its leader; the meta leader %s is held before it applies the assignment of %s: %s", durable, observed, metaName, remakeDecoy, hold.Reached(t))
 	return hold, made
 }
 

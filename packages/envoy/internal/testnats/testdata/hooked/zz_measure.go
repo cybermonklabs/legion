@@ -114,6 +114,30 @@ func (s *Server) MeasureCampaign() int {
 	return started
 }
 
+// MeasureObserveConsumer puts s's copy of consumer's Raft group, on stream in account, into
+// observer mode, as nats-server puts every group of a server in lame duck (transferRaftLeaders),
+// and answers whether s held a copy that does not lead the group; a copy that leads it is left as
+// it is. An observer starts no vote, neither when its election timeout ends (switchToCandidate) nor
+// when the leader hands it the group as it steps down (processAppendEntry's EntryLeaderTransfer),
+// so it goes on naming that leader after the leader has deleted its own copy. The lookups are
+// JetStreamStepdownConsumer's.
+func (s *Server) MeasureObserveConsumer(account, stream, consumer string) bool {
+	acc, err := s.LookupAccount(account)
+	if err != nil {
+		return false
+	}
+	mset, err := acc.lookupStream(stream)
+	if err != nil {
+		return false
+	}
+	n := mset.lookupConsumer(consumer).raftNode()
+	if n == nil || n.Leader() {
+		return false
+	}
+	n.SetObserver(true)
+	return true
+}
+
 func (o *consumerFileStore) mev(point string, buf []byte, seq uint64, err error) *MeasureEvent {
 	var store string
 	if o.fs != nil {
