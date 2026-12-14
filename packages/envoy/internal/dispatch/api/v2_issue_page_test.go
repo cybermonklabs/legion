@@ -136,8 +136,9 @@ type v2PageForm struct {
 	// projects $1 names: each filter is written in SQL over the issues' rows and their parent
 	// chains, with no text of the server's, as routes-INFRA-7548-v2-tenfold.counts.sql writes them.
 	// countArguments are its parameters after $1, and where readable is set, the projects the reader
-	// may read follow them: the priority form climbs only through issues of those projects, as a
-	// reader's view of a chain ends at the first issue it may not read (J1 with the cut rule).
+	// may read follow them: the priority and advances forms walk only through issues of those
+	// projects, as a reader's view of a chain ends at the first issue it may not read (J1 with the
+	// cut rule, which holds for inherited advances too).
 	count          string
 	countArguments []any
 	readable       bool
@@ -211,25 +212,26 @@ func v2PageForms(corpus issuelistseed.Corpus) []v2PageForm {
 			select count(distinct start) from climb where priority = 0`,
 		},
 		{
-			name: "advances", values: url.Values{"advances": {priority}}, chains: true,
+			name: "advances", values: url.Values{"advances": {priority}}, chains: true, readable: true,
 			count: stated + `, below as (
-				select s.key, 0 as depth from seeds s
+				select s.key, 0 as depth from seeds s join issues i on i.key = s.key where i.project_key = any($3::text[])
 				union all
-				select c.key, b.depth + 1 from below b join issues c on c.parent_key = b.key where b.depth < ` + depth + `
+				select c.key, b.depth + 1 from below b join issues c on c.parent_key = b.key
+				where b.depth < ` + depth + ` and c.project_key = any($3::text[])
 			)
 			` + issues + ` and i.key in (select key from below)`,
 			countArguments: []any{priority},
 		},
 		{
-			name: "advances own", values: url.Values{"advances": {priority}, "own": {"true"}}, chains: true,
+			name: "advances own", values: url.Values{"advances": {priority}, "own": {"true"}}, chains: true, readable: true,
 			count: stated + `, above as (
-				select s.key as start, i.parent_key as key, 1 as depth
-				from seeds s join issues i on i.key = s.key
-				where i.parent_key is not null
+				select s.key as start, p.key, p.parent_key, 1 as depth
+				from seeds s join issues i on i.key = s.key join issues p on p.key = i.parent_key
+				where p.project_key = any($3::text[])
 				union all
-				select a.start, p.parent_key, a.depth + 1
-				from above a join issues p on p.key = a.key
-				where p.parent_key is not null and a.depth < ` + depth + `
+				select a.start, p.key, p.parent_key, a.depth + 1
+				from above a join issues p on p.key = a.parent_key
+				where p.project_key = any($3::text[]) and a.depth < ` + depth + `
 			)
 			` + issues + ` and i.key in (select key from seeds)
 				and not exists (select 1 from above a where a.start = i.key and a.key in (select key from seeds))`,
@@ -577,7 +579,11 @@ func TestEveryV2FormsTotalIsTheCountOfItsReadableIssues(t *testing.T) {
 							target := route.target(form, v2PageLimit, offset, 0)
 							page := readV2Page(t, c.handler, reader, target)
 							if page.Total == nil || *page.Total != want {
-								t.Errorf("%s as %s: total %v, want %d, the issues of %v the %s form keeps", target, reader, page.Total, want, scope, form.name)
+								got := "null"
+								if page.Total != nil {
+									got = strconv.Itoa(*page.Total)
+								}
+								t.Errorf("%s as %s: total %s, want %d, the issues of %v the %s form keeps", target, reader, got, want, scope, form.name)
 								break
 							}
 							if len(page.Items) < v2PageLimit {

@@ -823,17 +823,29 @@ const issueListAdvancesJoin = issueAdvancesJoin + ` collate "C"`
 //
 // `advances_originating` is advancesOriginTerms over the issues that state a matched priority,
 // read only under `?own=true`: a request without the key climbs from no issue.
-var issueAdvancesFilterTerms = issueAdvancesFilterTermsJoining(`priority_nodes n on n.kind = '` + prioritystore.KindPriority + `' and n.id = newest.to_id
-			and n.state = '` + prioritystore.StateLive + `'`)
+var issueAdvancesFilterTerms = issueAdvancesFilterTermsJoining(advancesLiveNow, nil)
+
+// advancesLiveNow joins the priority that a relation names (newest.to_id) to the priority live
+// now, aliased n.
+const advancesLiveNow = `priority_nodes n on n.kind = '` + prioritystore.KindPriority + `' and n.id = newest.to_id
+			and n.state = '` + prioritystore.StateLive + `'`
 
 // issueAdvancesFilterTermsAtCut are issueAdvancesFilterTerms for a read at a cut (asof): the
 // priority of a relation is live when it was live at the cut (prioritiesLiveAtCutTerm), which the
 // statement defines before these terms.
-var issueAdvancesFilterTermsAtCut = issueAdvancesFilterTermsJoining(`priorities_live_at_cut n on n.id = newest.to_id`)
+var issueAdvancesFilterTermsAtCut = issueAdvancesFilterTermsJoining(`priorities_live_at_cut n on n.id = newest.to_id`, nil)
 
 // issueAdvancesFilterTermsJoining writes issueAdvancesFilterTerms with live, the join of the
-// priority that a relation names (newest.to_id) to a live priority, aliased n.
-func issueAdvancesFilterTermsJoining(live string) string {
+// priority that a relation names (newest.to_id) to a live priority, aliased n, and seen, the
+// reader's test of the issue a FROM item names, or nil for a text read as if every issue were
+// readable. With seen, `advances_spread` starts only at an issue the reader may read and steps
+// only into a child it may read, so `advancing` holds what the reader reads each issue to
+// advance, and own=true's climb stops at the first issue it may not read (advancesOriginTerms).
+func issueAdvancesFilterTermsJoining(live string, seen func(alias string) string) string {
+	seedJoin, seedSeen, childSeen := "", "", ""
+	if seen != nil {
+		seedJoin, seedSeen, childSeen = ` join issues si on si.key = s.key`, ` and `+seen("si"), ` and `+seen("c")
+	}
 	return `advances_relations as (
 		select newest.from_id as key, newest.to_id as priority
 		from (
@@ -846,16 +858,16 @@ func issueAdvancesFilterTermsJoining(live string) string {
 		from advances_relations
 		group by key
 	), advances_spread as (
-		select s.key, s.named, 0 as depth from advances_stated s where not $15::boolean and (s.named or $12::boolean or $13::boolean)
+		select s.key, s.named, 0 as depth from advances_stated s` + seedJoin + ` where not $15::boolean and (s.named or $12::boolean or $13::boolean)` + seedSeen + `
 		union all
 		select c.key, a.named, a.depth + 1
 		from advances_spread a join issues c on c.parent_key = a.key
-		where a.depth < ` + parentDepthCapSQL + `
+		where a.depth < ` + parentDepthCapSQL + childSeen + `
 	), advancing as (
 		select key, bool_or(named) as named from advances_spread group by key
 	), advances_origin_keys as (
 		select key from advances_stated where $15::boolean and (named or $13::boolean)
-	), ` + advancesOriginTerms("advances_relations", "advances_origin_keys") + `, advances_originating as (
+	), ` + advancesOriginTerms("advances_relations", "advances_origin_keys", seen) + `, advances_originating as (
 		select key, bool_or(priority = any($11::text[])) as named
 		from advances_origins
 		group by key
@@ -903,8 +915,17 @@ var issueAdvancesFilterTermsStored = `advances_originating as (
 //
 // `advances_above` climbs from each key to every issue above it, bounded by parentDepthCap like
 // every walk of the chain, so a raced reparent that ever committed a cycle still terminates.
-// `advances_origins` keeps each relation of a key that no issue of its climb states too.
-func advancesOriginTerms(relations, keys string) string {
+// `advances_origins` keeps each relation of a key that no issue of its climb states too. seen,
+// where it is given, is the reader's test of an issue: the climb steps past an issue only where
+// the reader may read it, and an issue of the climb counts only where the reader may read it, so
+// a relation stated at or above the first issue it may not read is not carried to that reader.
+func advancesOriginTerms(relations, keys string, seen func(alias string) string) string {
+	stepSeen, aboveSeen := "", ""
+	if seen != nil {
+		stepSeen = ` and ` + seen("p")
+		aboveSeen = `
+				join issues ua on ua.key = a.above and ` + seen("ua")
+	}
 	return `advances_above as (
 		select k.key, i.parent_key as above, 1 as depth
 		from ` + keys + ` k join issues i on i.key = k.key
@@ -912,7 +933,7 @@ func advancesOriginTerms(relations, keys string) string {
 		union all
 		select a.key, p.parent_key, a.depth + 1
 		from advances_above a join issues p on p.key = a.above
-		where p.parent_key is not null and a.depth < ` + parentDepthCapSQL + `
+		where p.parent_key is not null and a.depth < ` + parentDepthCapSQL + stepSeen + `
 	), advances_origins as (
 		select r.key, r.priority
 		from ` + relations + ` r
@@ -920,7 +941,7 @@ func advancesOriginTerms(relations, keys string) string {
 			and not exists (
 				select 1
 				from advances_above a
-				join ` + relations + ` up on up.key = a.above and up.priority = r.priority
+				join ` + relations + ` up on up.key = a.above and up.priority = r.priority` + aboveSeen + `
 				where a.key = r.key
 			)
 	)`

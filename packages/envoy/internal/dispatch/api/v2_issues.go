@@ -169,7 +169,9 @@ var issueListText = fmt.Sprintf("Only issues of projects the reader may see are 
 	"naming %d); an unknown or unreadable key adds no item, and no key matching answers an empty page. "+
 	"changed_after=<event id>, an integer of 0 or more, keeps the issues whose last_event_id is above it and not "+
 	"above the commit-safe horizon, in the order of last_event_id, then key, in place of the lifecycle order; each "+
-	"such read examines at most %d issues after the cursor in that order, whatever filters it combines, and answers "+
+	"such read examines at most %d issues after the cursor in that order, each of a project the reader may see (a "+
+	"project= the reader may not see is left out, and one naming only such projects answers no item, complete at the "+
+	"horizon), whatever filters it combines, and answers "+
 	"beside items changed_through, the caller's next cursor (the last item's last_event_id where the page filled, "+
 	"else the largest last_event_id it examined, or the horizon where it examined every issue up to the horizon), "+
 	"and changed_complete, true where it examined every issue up to the horizon; total is null, changed_after=0 "+
@@ -199,9 +201,13 @@ var issueListText = fmt.Sprintf("Only issues of projects the reader may see are 
 	"route_status_reason), closed_at, null while it is open, open_asks, how many open asks it has, and progress "+
 	"{tasks, children}, tasks and children each null when it has none. To its reader a row's parent is null where "+
 	"the reader may not see it, so the row reads as a root; blocked_by and needs list only the blockers the reader may "+
-	"see; progress counts only the children it may see; and resolved_priority and priority_from are null where the "+
+	"see; progress counts only the children it may see; resolved_priority and priority_from are null where the "+
 	"priority comes from, or passes through, an issue the reader may not see, which priority= reads alike (none "+
-	"answers such a row and no level does). limit 1 to %d (default %d) and "+
+	"answers such a row and no level does); and advances lists no entry inherited from, or through, such an issue, "+
+	"which advances= and own= read alike (none answers a row whose every entry is dropped so, and own=true counts a "+
+	"priority as carried from above only where the reader may see the issue that states it and each issue between), "+
+	"while what a row takes from the issues the reader may see below the first one it may not stays. limit 1 to %d "+
+	"(default %d) and "+
 	"offset; total counting every readable issue the filters match (null under changed_after).",
 	refs.IssueDepthCap, contracts.MaxIssuePageLimit, contracts.MaxIssuePageLimit, changedAfterExamined,
 	issuePriorityFields, contracts.MaxIssuePageLimit, contracts.DefaultIssuePageLimit)
@@ -756,6 +762,14 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 		WriteJSON(w, http.StatusOK, newIssueListPageV2(nil, 0, filters.pageQuery))
 		return
 	}
+	// A changed_after read examines the changes of the projects it scans one by one, so a named
+	// project its reader may not see is left out before the scan rather than walked and passed over
+	// entry by entry; a read that names only such projects scans none (noProjectSeen).
+	noProjectSeen := false
+	if filterSet.ChangedAfter && len(projects) > 0 && !viewer.All {
+		projects = slices.DeleteFunc(projects, func(project string) bool { return !slices.Contains(viewer.Sees, project) })
+		noProjectSeen = len(projects) == 0
+	}
 	// Every text of the list but a plain index text binds these first ($1 to $19): the filters'
 	// parameters (issuePlainFiltersV2), then the reader's visibility (issueListAccessFilterV2).
 	common := []any{
@@ -773,7 +787,7 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, viewe
 			filters: filterSet, common: common,
 			anchor: anchor, keys: keySet, projects: projects, viewer: viewerArg,
 			moved: filters.Moved, pinned: filters.Pinned, login: login,
-			routeStatus: routeStatus, page: filters.pageQuery,
+			routeStatus: routeStatus, page: filters.pageQuery, noProjectSeen: noProjectSeen,
 		}
 		if filterSet.ChangedAfter {
 			s.answerChangedAfterIssueListV2(w, r, read, *filters.ChangedAfter)

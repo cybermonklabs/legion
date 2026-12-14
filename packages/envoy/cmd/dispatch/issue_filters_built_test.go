@@ -141,7 +141,11 @@ type builtIssuePage struct {
 		PriorityFrom     *string  `json:"priority_from"`
 		BlockedBy        []string `json:"blocked_by"`
 		Needs            []string `json:"needs"`
-		Progress         struct {
+		Advances         []struct {
+			ID        string `json:"id"`
+			Inherited bool   `json:"inherited"`
+		} `json:"advances"`
+		Progress struct {
 			Children *struct {
 				Total int `json:"total"`
 			} `json:"children"`
@@ -350,6 +354,98 @@ func TestTheV2IssueFiltersAnswerOnABuiltServer(t *testing.T) {
 					found := slices.Contains(read(route+"?key="+corpus.VisibleChild+"&priority="+filter).keys(), corpus.VisibleChild)
 					if want := reader.member == (filter != "none"); found != want {
 						t.Errorf("%s?key=%s&priority=%s as %s answered %s: %v, want %v", route, corpus.VisibleChild, filter, reader.login, corpus.VisibleChild, found, want)
+					}
+				}
+			}
+		}
+	})
+
+	// The advances through the hidden middle and the hidden link, access-03, which the hidden link
+	// states itself, what the outsider still takes from the stating child below the hidden middle,
+	// and the restating child under the hidden link, which originates access-01 to the outsider
+	// alone (own=true): entries are written id:inherited.
+	t.Run("advances and priorities through a hidden issue on both routes", func(t *testing.T) {
+		var statingLevel int
+		if err := database.Pool.QueryRow(ctx, `select priority from issues where key = $1`, corpus.StatingChild).Scan(&statingLevel); err != nil {
+			t.Fatalf("read %s's priority: %v", corpus.StatingChild, err)
+		}
+		level := strconv.Itoa(statingLevel)
+		for _, reader := range []struct {
+			login  string
+			member bool
+		}{{corpus.Member, true}, {corpus.Outsider, false}} {
+			// read answers every item of path's pages of 250, in their order.
+			read := func(path string) builtIssuePage {
+				t.Helper()
+				var all builtIssuePage
+				for offset := 0; ; offset += 250 {
+					paged := path + "&limit=250&offset=" + strconv.Itoa(offset)
+					page := builtPage(t, paged+" as "+reader.login, process.send(t, http.MethodGet, paged, "", asUser(reader.login)))
+					all.Items = append(all.Items, page.Items...)
+					if len(page.Items) < 250 {
+						return all
+					}
+				}
+			}
+			throughHidden, pastLink, restating, belowStating := "", "", "access-01:false", "access-02:true"
+			if reader.member {
+				throughHidden, pastLink = "access-01:true", "access-01:true,access-03:true"
+				restating, belowStating = "access-01:false,access-03:true", "access-01:true,access-02:true"
+			}
+			for _, route := range []string{"/api/v2/issues?", project + "?"} {
+				// texts are the plain list, key= of the issue and, where the reader reaches the issue
+				// under the anchor, ancestor= of that anchor.
+				texts := func(key, anchor string, reaches bool) []string {
+					paths := []string{route, route + "key=" + key}
+					if reaches {
+						paths = append(paths, route+"ancestor="+anchor)
+					}
+					return paths
+				}
+				for _, row := range []struct {
+					key, anchor, entries, level, from string
+					reaches                           bool
+					filters                           map[string]bool
+				}{
+					{corpus.VisibleChild, corpus.AboveHidden, throughHidden, "", "", reader.member,
+						map[string]bool{"advances=access-01": reader.member, "advances=none": !reader.member}},
+					{corpus.BelowHiddenLink, corpus.PriorityTop, pastLink, "", "", reader.member,
+						map[string]bool{"advances=access-01": reader.member, "advances=access-03": reader.member, "advances=none": !reader.member}},
+					{corpus.RestatingChild, corpus.PriorityTop, restating, "", "", reader.member,
+						map[string]bool{"advances=access-01&own=true": !reader.member, "advances=access-03": reader.member, "advances=access-01": true}},
+					{corpus.BelowStatingChild, corpus.StatingChild, belowStating, level, corpus.StatingChild, true,
+						map[string]bool{"advances=access-02": true, "priority=" + level: true, "advances=access-01": reader.member, "advances=none": false}},
+				} {
+					for _, path := range texts(row.key, row.anchor, row.reaches) {
+						var found bool
+						for _, item := range read(path).Items {
+							if item.Key != row.key {
+								continue
+							}
+							found = true
+							entries := make([]string, len(item.Advances))
+							for i, entry := range item.Advances {
+								entries[i] = entry.ID + ":" + strconv.FormatBool(entry.Inherited)
+							}
+							if got := strings.Join(entries, ","); got != row.entries {
+								t.Errorf("%s as %s: %s answers advances %q, want %q", path, reader.login, row.key, got, row.entries)
+							}
+							if row.level == "" {
+								continue
+							}
+							if item.ResolvedPriority == nil || strconv.Itoa(*item.ResolvedPriority) != row.level || item.PriorityFrom == nil || *item.PriorityFrom != row.from {
+								t.Errorf("%s as %s: %s answers resolved_priority %v from %v, want %s from %s",
+									path, reader.login, row.key, item.ResolvedPriority, item.PriorityFrom, row.level, row.from)
+							}
+						}
+						if !found {
+							t.Errorf("%s as %s did not answer %s", path, reader.login, row.key)
+						}
+						for filter, want := range row.filters {
+							if found := slices.Contains(read(path+"&"+filter).keys(), row.key); found != want {
+								t.Errorf("%s&%s as %s answered %s: %v, want %v", path, filter, reader.login, row.key, found, want)
+							}
+						}
 					}
 				}
 			}

@@ -8,7 +8,9 @@ body: |-
     issue with no event; its `total` is nullable, and null on a `changed_after` page; and it holds
     the optional `changed_through` (an integer) and `changed_complete` (a boolean), which only a
     `changed_after` page carries. The two routes' descriptions say that no row names or counts an
-    issue its reader may not see and that `ancestor` stops at the first such issue, and the
+    issue its reader may not see, that a priority or an `advances` entry inherited from or through
+    such an issue reads as none, that a `changed_after` read examines only the changes of projects
+    the reader may see, and that `ancestor` stops at the first such issue, and the
     description of `GET /api/v1/issues` (`schemas/dispatch-openapi/`) says which unpaged listings
     stream.
 time: 2026-12-03T22:44:33Z

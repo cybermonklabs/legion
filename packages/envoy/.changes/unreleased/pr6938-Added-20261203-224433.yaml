@@ -5,7 +5,9 @@ body: |-
   projects, that the reader reaches through issues it may see; `key=`, repeated up to 250 times,
   the issues it names; and `changed_after=<event id>`,
   the issues changed after that event, in the order of their newest event, each read examining at
-  most 1,000 issues and answering `changed_through`, the next cursor, and `changed_complete`, with
+  most 1,000 issues of the projects its reader may see (a project the reader may not see that
+  `project=` names is left out, and one that names only such projects answers no item, complete at
+  the horizon) and answering `changed_through`, the next cursor, and `changed_complete`, with
   `total` null. Each item carries `last_event_id`, the id of the issue's newest event, from the new
   table `issue_last_event`, one row for each issue with an event, and not from a column of
   `issues`, so an event's update of its issue changes no indexed column and can stay a heap-only
@@ -16,8 +18,10 @@ body: |-
   not see. No row of it names or counts an issue its reader may not see: a row whose parent the
   reader may not see answers no `parent`, `parent=` and `ancestor=` of such an issue answer what a
   key of no issue answers, `blocked_by`, `needs` and `progress` list and count only the issues the
-  reader may see, and a priority inherited from such an issue, or through one, reads as none in
-  `resolved_priority`, `priority_from` and `priority=` alike. A page of it with none of the three
+  reader may see, and a priority or an `advances` entry inherited from such an issue, or through
+  one, reads as none in `resolved_priority`, `priority_from`, `advances` and the `priority=`,
+  `advances=` and `own=` filters alike, while what the row inherits from the issues it may see
+  below the first one it may not stays. A page of it with none of the three
   filters reads, from one snapshot, its keys in the
   list's order through the indexes `issues_list_order` and `issues_project_list_order`, stopping at
   its offset and limit, their count, and the summaries of its own issues alone, and under

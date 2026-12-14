@@ -169,7 +169,7 @@ type Corpus struct {
 	PinnedBy string `json:"pinned_by"`
 	Pinned   int    `json:"pinned"`
 
-	// AccessTree's own: Root is the root of its 900 issues, HiddenMiddle an issue of the private
+	// AccessTree's own: Root is the root of its 903 issues, HiddenMiddle an issue of the private
 	// project whose parent AboveHidden and child VisibleChild are of the public one, ChainTop and
 	// ChainEnd the top of the chain and its issue refs.IssueDepthCap links below the top, and
 	// Eventless the issue with no event. Owner owns both projects, Member is on the private
@@ -181,6 +181,15 @@ type Corpus struct {
 	// that and UnderBelowHiddenLink below that, of the public project, all holding none, inherit it.
 	// BlockedByHidden and BlockedThrice are roots of the public project with no child, the first
 	// blocked by HiddenMiddle alone and the second by HiddenMiddle, AboveHidden and PriorityTop.
+	// StatingChild, of the public project under HiddenMiddle, holds a priority of its own, and
+	// BelowStatingChild below it, holding none, inherits it. RestatingChild, of the public project
+	// under HiddenLink, holds none.
+	//
+	// Its `advances` relations: AboveHidden and PriorityTop state access-01, which VisibleChild,
+	// BelowHiddenLink and the issues below them inherit through the private project, and which
+	// RestatingChild states too; HiddenLink states access-03, which BelowHiddenLink and the issues
+	// below it inherit from the private project itself; and StatingChild states access-02, which
+	// BelowStatingChild inherits from it alone.
 	Root                 string `json:"root,omitempty"`
 	AboveHidden          string `json:"above_hidden,omitempty"`
 	HiddenMiddle         string `json:"hidden_middle,omitempty"`
@@ -192,6 +201,9 @@ type Corpus struct {
 	UnderBelowHiddenLink string `json:"under_below_hidden_link,omitempty"`
 	BlockedByHidden      string `json:"blocked_by_hidden,omitempty"`
 	BlockedThrice        string `json:"blocked_thrice,omitempty"`
+	StatingChild         string `json:"stating_child,omitempty"`
+	BelowStatingChild    string `json:"below_stating_child,omitempty"`
+	RestatingChild       string `json:"restating_child,omitempty"`
 	ChainTop             string `json:"chain_top,omitempty"`
 	ChainEnd             string `json:"chain_end,omitempty"`
 	Eventless            string `json:"eventless,omitempty"`

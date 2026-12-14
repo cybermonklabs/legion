@@ -349,20 +349,21 @@ func TestTheProductionProfileHoldsProductionsShape(t *testing.T) {
 	checkCorpusReads(t, database, corpus, projects)
 }
 
-// AccessTree holds its tree of 900 issues 6 levels deep under one root, part of it in the private
+// AccessTree holds its tree of 903 issues 6 levels deep under one root, part of it in the private
 // project, a visible issue under a hidden one, the two chains through the private project with
-// the priorities its corpus names, a chain of refs.IssueDepthCap links and no deeper, the two roots
-// blocked across into the private project, a leaf and an issue with no event, and its private
-// project's access as the access package stores it.
+// the priorities its corpus names, the stating child under the hidden middle with its own priority
+// and the issue below it, each `advances` relation its corpus names, a chain of refs.IssueDepthCap
+// links and no deeper, the two roots blocked across into the private project, a leaf and an issue
+// with no event, and its private project's access as the access package stores it.
 //
 // Not parallel: it logs how long the seed took, as Production's test does.
 func TestTheAccessTreeProfileHoldsItsTreeAndItsPrivateProject(t *testing.T) {
 	database, corpus := seeded(t, AccessTree)
 	projects := corpus.ProjectKeys()
-	if got, depth := below(t, database, corpus.Root); got != 900 || depth != 6 {
-		t.Errorf("%s has %d issues below it, the deepest %d levels down, want 900 and 6", corpus.Root, got, depth)
+	if got, depth := below(t, database, corpus.Root); got != accessTreeIssues+3 || depth != 6 {
+		t.Errorf("%s has %d issues below it, the deepest %d levels down, want %d and 6", corpus.Root, got, depth, accessTreeIssues+3)
 	}
-	if inPrivate := number(t, database, "the tree's issues in the private project", `select count(*) from issues where project_key = $1`, corpus.PrivateProject); inPrivate < 100 || inPrivate >= 900 {
+	if inPrivate := number(t, database, "the tree's issues in the private project", `select count(*) from issues where project_key = $1`, corpus.PrivateProject); inPrivate < 100 || inPrivate >= accessTreeIssues {
 		t.Errorf("%d of the tree's issues are in %s, want a part of it", inPrivate, corpus.PrivateProject)
 	}
 	var visibility, owner string
@@ -407,6 +408,9 @@ func TestTheAccessTreeProfileHoldsItsTreeAndItsPrivateProject(t *testing.T) {
 		{corpus.HiddenLink, corpus.PriorityTop, corpus.PrivateProject, nil},
 		{corpus.BelowHiddenLink, corpus.HiddenLink, corpus.PublicProject, nil},
 		{corpus.UnderBelowHiddenLink, corpus.BelowHiddenLink, corpus.PublicProject, nil},
+		{corpus.StatingChild, corpus.HiddenMiddle, corpus.PublicProject, new(accessStatingChildPriority)},
+		{corpus.BelowStatingChild, corpus.StatingChild, corpus.PublicProject, nil},
+		{corpus.RestatingChild, corpus.HiddenLink, corpus.PublicProject, nil},
 	} {
 		var parent, project string
 		var priority *int16
@@ -420,6 +424,31 @@ func TestTheAccessTreeProfileHoldsItsTreeAndItsPrivateProject(t *testing.T) {
 	if top := number(t, database, "the priority top's own priority", `select count(*) from issues where key = $1 and project_key = $2 and priority = $3`,
 		corpus.PriorityTop, corpus.PublicProject, accessPriorityTopPriority); top != 1 {
 		t.Errorf("%s is not an issue of %s with priority %d of its own", corpus.PriorityTop, corpus.PublicProject, accessPriorityTopPriority)
+	}
+	for _, stated := range []struct {
+		key      string
+		priority []string
+	}{
+		{corpus.Root, nil},
+		{corpus.AboveHidden, []string{"access-01"}},
+		{corpus.PriorityTop, []string{"access-01"}},
+		{corpus.HiddenMiddle, nil},
+		{corpus.HiddenLink, []string{"access-03"}},
+		{corpus.VisibleChild, nil},
+		{corpus.BelowHiddenLink, nil},
+		{corpus.StatingChild, []string{"access-02"}},
+		{corpus.BelowStatingChild, nil},
+		{corpus.RestatingChild, []string{"access-01"}},
+	} {
+		var priorities []string
+		if err := database.Pool.QueryRow(context.Background(), `
+			select coalesce(array_agg(to_id order by to_id), '{}') from priority_tuples
+			where from_kind = 'issue' and from_id = $1 and kind = 'advances' and asserted`, stated.key).Scan(&priorities); err != nil {
+			t.Fatalf("read the advances relations of %s: %v", stated.key, err)
+		}
+		if !slices.Equal(priorities, stated.priority) {
+			t.Errorf("%s states advances %v, want %v", stated.key, priorities, stated.priority)
+		}
 	}
 	for _, blocked := range []struct {
 		key      string

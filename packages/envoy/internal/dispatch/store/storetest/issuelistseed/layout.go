@@ -750,16 +750,23 @@ func encodeActor(actor seedActor) string {
 }
 
 // count plans the events (planEvents), fills each priority's counts, down the trees its roots
-// stand at the top of, each project's and the corpus's totals and windows, and picks person-0's
-// pins. Seed calls it once, on the profile's whole layout, before it writes a row.
+// stand at the top of, each issue once where one root stands in another's tree, each project's and
+// the corpus's totals and windows, and picks person-0's pins. Seed calls it once, on the profile's
+// whole layout, before it writes a row.
 func (l *layout) count() {
 	children := l.planEvents()
 	for k := range l.priorities {
 		p := &l.priorities[k]
 		walk := slices.Clone(p.roots)
+		counted := make(map[int]bool, len(walk))
 		for len(walk) > 0 {
 			at := walk[len(walk)-1]
-			walk = append(walk[:len(walk)-1], children[at]...)
+			walk = walk[:len(walk)-1]
+			if counted[at] {
+				continue
+			}
+			counted[at] = true
+			walk = append(walk, children[at]...)
 			p.issues++
 			if l.issues[at].open {
 				p.open++
@@ -998,7 +1005,8 @@ func (l *layout) nameTrees(roles map[string][]int, largest []int) {
 
 // The shape of AccessTree: a tree of accessTreeIssues issues under its root, each issue with up to
 // three children, so its deepest issues are 6 levels below the root; a chain of
-// accessChainDepth links; and two roots with no child.
+// accessChainDepth links; two roots with no child; and the stating child, the issue below it and
+// the restating child, three more issues of the tree, under its two issues of the private project.
 const (
 	accessTreeIssues = 900
 	accessChainDepth = 32
@@ -1020,18 +1028,20 @@ const (
 	accessUnderBelowHiddenLink = 85
 )
 
-// The priorities AccessTree's hidden middle and its priority top hold of their own, each passed
-// down to the issues below it that hold none.
+// The priorities AccessTree's hidden middle, its priority top and its stating child hold of their
+// own, each passed down to the issues below it that hold none.
 const (
 	accessHiddenMiddlePriority = int16(2)
 	accessPriorityTopPriority  = int16(3)
+	accessStatingChildPriority = int16(1)
 )
 
 // accessTreeLayout is AccessTree's layout. An issue of the tree is in PB, the private project,
 // where it is the third child of its parent at an even depth (2, 4 or 6), and in PA otherwise, so
 // an issue of PA at depth 3 or 5 hangs under an issue of PB, which hangs under one of PA. The
-// chain is PA's. The tree's root's first two children state access-01 and access-02, and the tree's
-// issue at position 899, a leaf of PA 6 levels down, has no event.
+// chain is PA's. The tree's root's first two children, the hidden middle's parent and the priority
+// top, state access-01, the hidden link states access-03, and the tree's issue at position 899, a
+// leaf of PA 6 levels down, has no event.
 //
 // Two chains of the tree pass through PB, each with priorities fixed in place of the ones its
 // issues draw. The hidden middle holds a priority of its own, which the visible child below it and
@@ -1039,7 +1049,13 @@ const (
 // and the hidden link below it, of PB, the issue below that and the issue below that, of PA and
 // holding none, inherit it. The two roots after the chain, of PA and with no child, are blocked
 // across into PB, in place of the links they draw: the first by the hidden middle alone, the second
-// by the hidden middle and two issues of PA.
+// by the hidden middle and two issues of PA. Last come the stating child, of PA under the hidden
+// middle, which holds a priority of its own and states access-02, and the issue below it, of PA,
+// which holds neither: what a reader that may not read the hidden middle still takes from an issue
+// below it; and the restating child, of PA under the hidden link and holding no priority, which
+// states access-01 as the priority top above the hidden link does, so a reader that may not read
+// the hidden link reads it to originate access-01. They come after every other issue so that no
+// issue the corpus names changes its key.
 func accessTreeLayout() *layout {
 	projects := []project{{key: "PA", defaultRepo: "example-org/pa"}, {key: "PB"}}
 	b := &builder{projects: projects}
@@ -1071,6 +1087,12 @@ func accessTreeLayout() *layout {
 		numbers[0]++
 		blockedRoots[k] = b.add(0, numbers[0], -1)
 	}
+	numbers[0]++
+	statingChild := b.add(0, numbers[0], accessHiddenMiddle)
+	numbers[0]++
+	belowStatingChild := b.add(0, numbers[0], statingChild)
+	numbers[0]++
+	restatingChild := b.add(0, numbers[0], accessHiddenLink)
 	for index := range projects {
 		projects[index].issues = numbers[index]
 	}
@@ -1083,14 +1105,16 @@ func accessTreeLayout() *layout {
 	const eventless = 899
 	b.issues[eventless].eventless = true
 	l, _ := b.finish([]priority{
-		{id: "access-01", title: "Priority 01 of the access-tree corpus", roots: []int{1}},
-		{id: "access-02", title: "Priority 02 of the access-tree corpus", roots: []int{2}},
+		{id: "access-01", title: "Priority 01 of the access-tree corpus", roots: []int{accessAboveHidden, accessPriorityTop, restatingChild}},
+		{id: "access-02", title: "Priority 02 of the access-tree corpus", roots: []int{statingChild}},
+		{id: "access-03", title: "Priority 03 of the access-tree corpus", roots: []int{accessHiddenLink}},
 	})
 	node := &l.issues[eventless]
 	node.claimed, node.claimedBy = time.Time{}, nil
 	l.issues[accessHiddenMiddle].priority = accessHiddenMiddlePriority
 	l.issues[accessPriorityTop].priority = accessPriorityTopPriority
-	for _, inherits := range []int{accessVisibleChild, accessVisibleGrandchild, accessHiddenLink, accessBelowHiddenLink, accessUnderBelowHiddenLink} {
+	l.issues[statingChild].priority = accessStatingChildPriority
+	for _, inherits := range []int{accessVisibleChild, accessVisibleGrandchild, accessHiddenLink, accessBelowHiddenLink, accessUnderBelowHiddenLink, belowStatingChild, restatingChild} {
 		l.issues[inherits].priority = nil
 	}
 	l.blockedBy = map[int][]int{
@@ -1114,6 +1138,9 @@ func accessTreeLayout() *layout {
 		UnderBelowHiddenLink: l.issues[accessUnderBelowHiddenLink].key,
 		BlockedByHidden:      l.issues[blockedRoots[0]].key,
 		BlockedThrice:        l.issues[blockedRoots[1]].key,
+		StatingChild:         l.issues[statingChild].key,
+		BelowStatingChild:    l.issues[belowStatingChild].key,
+		RestatingChild:       l.issues[restatingChild].key,
 		Leaf:                 l.issues[364].key,
 		ChainTop:             l.issues[chainTop].key,
 		ChainEnd:             l.issues[chainTop+accessChainDepth].key,
