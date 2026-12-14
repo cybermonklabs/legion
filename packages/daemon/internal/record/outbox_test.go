@@ -1098,9 +1098,9 @@ func TestDecodeOutboxPayloadRefusesInvalidRows(t *testing.T) {
 		{name: "a stored start of no look that names a look id", row: OutboxRow{ID: 67, Kind: OutboxKindSupervise, Payload: json.RawMessage(`{"op":"start","tree":"LEGION-208","role":"tester","generation":3,"task":"a wake","lookId":"LOOKID"}`)}, reason: lookIDRefusal},
 		{name: "a stored look's retirement that names no check", row: OutboxRow{ID: 68, Kind: OutboxKindSupervise, Payload: json.RawMessage(`{"op":"retire_look","tree":"LEGION-208","role":"tester","generation":3,"checkLook":2,"reported":true}`)}, reason: retireLookRefusal},
 		{name: "a stored task copy's removal of the issue's own branch", row: OutboxRow{ID: 69, Kind: OutboxKindTaskCopyRemove, Issue: "LEGION-208",
-			Payload: json.RawMessage(`{"generation":2,"task":"a","branch":"legion/LEGION-208"}`)}, reason: taskCopyRemoveRefusal},
+			Payload: json.RawMessage(`{"task":"a","branch":"legion/LEGION-208"}`)}, reason: taskCopyRemoveRefusal},
 		{name: "a task copy's removal with an unknown field", row: OutboxRow{ID: 70, Kind: OutboxKindTaskCopyRemove, Issue: "LEGION-208",
-			Payload: json.RawMessage(`{"generation":2,"task":"b","branch":"legion/LEGION-208.b","dir":"/tmp"}`)}, reason: "unknown field"},
+			Payload: json.RawMessage(`{"task":"b","branch":"legion/LEGION-208.b","dir":"/tmp"}`)}, reason: "unknown field"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := DecodeOutboxPayload(tc.row)
@@ -1917,17 +1917,23 @@ func TestMergeForwardHoldsOnlyTheRolesItsHoldReachesAtItsHeadAndPhaseUntilItLand
 		return &PullRequest{State: PullRequestOpen, Number: 42, HeadSHA: head,
 			MergeForward: &MergeForward{Head: of, Base: "main", Phase: in, Own: in == phase.Implementing, Why: ConflictCheckNotGreen}}
 	}
+	// standing is an issue at at that runs the step of today's line there (RunningOf of a run with
+	// no plan rows): the worker a hold reaches is the role of a step the issue runs
+	// (MergeForwardWorker, Issue.RunWorkerAt), never one read from the phase alone.
+	standing := func(at phase.Phase) Issue {
+		return Issue{Phase: at, Running: RunningOf(PhaseCopy{Phase: at}, false, nil)}
+	}
 	held := map[phase.Phase]claim.Role{phase.Planning: claim.RolePlanner, phase.Testing: claim.RoleTester,
 		phase.Reviewing: claim.RoleReviewer, phase.Merging: claim.RoleMerger}
 	roles := append([]claim.Role{claim.RoleController}, claim.Roles...)
 	for _, at := range phase.Order {
 		for _, role := range roles {
-			if got, want := MergeForwardHolds(asked(head, at), Issue{}, nil, at, role), held[at] == role; got != want {
+			if got, want := MergeForwardHolds(asked(head, at), standing(at), nil, at, role), held[at] == role; got != want {
 				t.Errorf("an ask of the head made in %s holds the %s in %s = %t, want %t", at, role, at, got, want)
 			}
 			closed := asked(head, at)
 			closed.State = PullRequestClosed
-			if MergeForwardHolds(closed, Issue{}, nil, at, role) {
+			if MergeForwardHolds(closed, standing(at), nil, at, role) {
 				t.Errorf("a pull request closed with its ask of %s standing holds the %s in %s, want no hold: it gets no push and no landing", at, role, at)
 			}
 		}
@@ -1936,7 +1942,7 @@ func TestMergeForwardHoldsOnlyTheRolesItsHoldReachesAtItsHeadAndPhaseUntilItLand
 		role claim.Role
 		at   phase.Phase
 	}{{claim.RoleImplementer, phase.Implementing}, {claim.RoleImplementer, phase.Retro}, {claim.RoleArchitect, phase.Accepting}} {
-		if MergeForwardHolds(asked(head, named.at), Issue{}, nil, named.at, named.role) {
+		if MergeForwardHolds(asked(head, named.at), standing(named.at), nil, named.at, named.role) {
 			t.Errorf("an ask of the head made in %s holds the %s, want no hold: the hold does not reach it", named.at, named.role)
 		}
 	}
@@ -1946,7 +1952,7 @@ func TestMergeForwardHoldsOnlyTheRolesItsHoldReachesAtItsHeadAndPhaseUntilItLand
 	// architect included, since the hold reaches the planner, the tester, the reviewer and the
 	// merger alone.
 	for _, role := range roles {
-		if MergeForwardHolds(asked(head, phase.Admitted), Issue{}, nil, phase.Admitted, role) {
+		if MergeForwardHolds(asked(head, phase.Admitted), standing(phase.Admitted), nil, phase.Admitted, role) {
 			t.Errorf("an ask of the head made in admitted holds the %s, want no hold: the hold reaches no role that works admitted", role)
 		}
 	}
@@ -1956,10 +1962,10 @@ func TestMergeForwardHoldsOnlyTheRolesItsHoldReachesAtItsHeadAndPhaseUntilItLand
 	for at, role := range held {
 		pullRequest := asked(head, at)
 		pullRequest.HeadSHA, pullRequest.MergeForward.Landed = landed, landed
-		if MergeForwardHolds(pullRequest, Issue{}, nil, at, role) {
+		if MergeForwardHolds(pullRequest, standing(at), nil, at, role) {
 			t.Errorf("an ask made in %s that landed at %s still holds the %s, want no hold", at, landed, role)
 		}
-		if MergeForwardHolds(asked(older, at), Issue{}, nil, at, role) {
+		if MergeForwardHolds(asked(older, at), standing(at), nil, at, role) {
 			t.Errorf("an ask of head %s made in %s holds the %s while the pull request stands at %s, want no hold", older, at, role, head)
 		}
 		// An ask of the implementer made in any other phase of the line but implementing, a
@@ -1969,19 +1975,19 @@ func TestMergeForwardHoldsOnlyTheRolesItsHoldReachesAtItsHeadAndPhaseUntilItLand
 			if other == at || at == phase.Merging {
 				continue
 			}
-			if got, want := MergeForwardHolds(asked(head, other), Issue{}, nil, at, role), other != phase.Implementing; got != want {
+			if got, want := MergeForwardHolds(asked(head, other), standing(at), nil, at, role), other != phase.Implementing; got != want {
 				t.Errorf("an ask made in %s holds the %s in %s = %t, want %t", other, role, at, got, want)
 			}
 		}
-		if MergeForwardHolds(nil, Issue{}, nil, at, role) {
+		if MergeForwardHolds(nil, standing(at), nil, at, role) {
 			t.Errorf("no pull request holds the %s in %s, want no hold", role, at)
 		}
-		if MergeForwardHolds(&PullRequest{State: PullRequestOpen, Number: 42, HeadSHA: head}, Issue{}, nil, at, role) {
+		if MergeForwardHolds(&PullRequest{State: PullRequestOpen, Number: 42, HeadSHA: head}, standing(at), nil, at, role) {
 			t.Errorf("a pull request with no ask holds the %s in %s, want no hold", role, at)
 		}
 		withdrawn := asked(head, at)
 		withdrawn.MergeForward.Withdrawn = true
-		if MergeForwardHolds(withdrawn, Issue{}, nil, at, role) {
+		if MergeForwardHolds(withdrawn, standing(at), nil, at, role) {
 			t.Errorf("an ask made in %s that the implementer was told is withdrawn holds the %s in %s, want no hold", at, role, at)
 		}
 	}
@@ -2019,7 +2025,7 @@ func TestMergeForwardHoldsOnlyTheRolesItsHoldReachesAtItsHeadAndPhaseUntilItLand
 		{name: "an ask that records no asked role, made in merging, of another head", pr: askedOf(older, "", phase.Merging)},
 	} {
 		for _, role := range roles {
-			if got, want := MergeForwardHolds(merging.pr, Issue{}, nil, phase.Merging, role), merging.held && role == claim.RoleMerger; got != want {
+			if got, want := MergeForwardHolds(merging.pr, standing(phase.Merging), nil, phase.Merging, role), merging.held && role == claim.RoleMerger; got != want {
 				t.Errorf("%s holds the %s in merging = %t, want %t", merging.name, role, got, want)
 			}
 		}

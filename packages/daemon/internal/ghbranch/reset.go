@@ -15,16 +15,17 @@ import (
 type Outcome string
 
 const (
-	// Moved is a branch that stood at the merged head and now stands at the base's head.
+	// Moved is a branch that stood at the merged head, or at a commit the merged head holds, and now
+	// stands at the base's head.
 	Moved Outcome = "moved"
 	// Made is a branch GitHub did not have, now created at the base's head.
 	Made Outcome = "made"
 	// Stands is a branch that already stood at the base's head, or at a commit that holds it:
 	// nothing was written.
 	Stands Outcome = "stands"
-	// Left is a branch whose tip is neither the merged head nor a commit that holds the base's
-	// head: it holds commits after the merge, or someone moved it. Nothing was written, and the
-	// caller tells whoever must merge the base forward.
+	// Left is a branch whose tip is neither the merged head, nor a commit the merged head holds, nor
+	// a commit that holds the base's head: it holds commits after the merge, or someone moved it.
+	// Nothing was written, and the caller tells whoever must merge the base forward.
 	Left Outcome = "left"
 )
 

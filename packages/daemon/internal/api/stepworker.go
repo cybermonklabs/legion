@@ -103,7 +103,7 @@ func (s *server) workerToken(ctx context.Context, issue string, role claim.Role,
 }
 
 // tasksOfRole is workerToken's refusal of a request that names no plan task while two or more
-// running steps of issue's plan of several tasks are role's: each is another task's agent, and the
+// open runs of issue are role's (record.Store.OpenRuns): each is another task's agent, and the
 // request reaches one of them only by naming its task (planTask) or its claim.
 type tasksOfRole struct {
 	issue string
@@ -117,9 +117,9 @@ func (e *tasksOfRole) Error() string {
 }
 
 // planTaskOfRole is nil where task, the plan task a request names for role's step of issue, is a
-// task of stored, the plan of several tasks of issue's run, that has a step of role: the plan names
-// one for it, or the issue runs one of role's on it now (running), as the merge and the retro of a
-// task run a role no plan step of the task names. Otherwise it is the planTaskNotOfRole refusal.
+// task of stored, the plan of issue's generation, that has a step of role: the plan names one for
+// it, or the issue runs one of role's on it now (running), as the merge and the retro of a task run
+// a role no plan step of the task names. Otherwise it is the planTaskNotOfRole refusal.
 func planTaskOfRole(issue string, role claim.Role, task string, stored *record.StoredPlan, running []record.RunningStep) error {
 	if stored == nil {
 		return &planTaskNotOfRole{issue: issue, role: role, task: task}
@@ -144,11 +144,11 @@ func planTaskOfRole(issue string, role claim.Role, task string, stored *record.S
 	return &planTaskNotOfRole{issue: issue, role: role, task: task, inPlan: true, tasks: having}
 }
 
-// planTaskNotOfRole is workerToken's refusal of a request that names a plan task of issue's plan of
-// several tasks that does not stand for role's step: the plan holds no such task (inPlan false, and
-// tasks are the plan's, none where issue has no registered plan), or the task has no step of role
-// (tasks are those that have one, none for a role no task's step names). The request reaches no
-// agent: the role's phases row would name whichever task's agent completed last.
+// planTaskNotOfRole is workerToken's refusal of a request that names a plan task of issue's plan
+// that does not stand for role's step: the plan holds no such task (inPlan false, and tasks are the
+// plan's, none where issue has no registered plan), or the task has no step of role (tasks are
+// those that have one, none for a role no task's step names). The request reaches no agent: no
+// step of that task is role's to name a worker by.
 type planTaskNotOfRole struct {
 	issue  string
 	role   claim.Role

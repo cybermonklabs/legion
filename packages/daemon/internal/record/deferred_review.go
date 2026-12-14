@@ -15,13 +15,19 @@ import (
 // Each task selects its own latest reviewer row using its stored runs' entries. It reads no phase
 // of the issue, which names the least finished task of a plan of several: the workflow reads each
 // row's task where that task stands (workflow's expireDeferredReviews), and clears the wait of a
-// task outside reviewing or of an issue outside the workflow.
+// task outside reviewing or of an issue outside the workflow. The row of a task held or stopped at
+// the issue's generation is left out, its wait kept until the task runs again: the release of a
+// hold puts the task back at its review, where the wait is of that review, and the expiry that
+// reads a task started again at another step clears it. So the entry sweep's gate
+// (HasDeferredReviewRows) runs no sweep for a wait no sweep can end while the hold stands.
 var dueReviewRows = builtSQL(` from (select distinct on (issue, step_task) * from phases
 	where issue in (select member.key from issues member
 		where member.project = $1
 		and not exists (select 1 from issues root where root.key = member.tree and root.linger_until is not null))
 	and role = $2 order by issue, step_task, ` + rowNowOrder("phases") + `) phases
-	where completed_at <= $3 and decision ? 'deferredStuck'`)
+	where completed_at <= $3 and decision ? 'deferredStuck'
+	and not exists (select 1 from issues member join plan_tasks t on t.issue = member.key and t.generation = member.generation
+		where member.key = phases.issue and t.task = phases.step_task and t.state in ('held', 'stopped'))`)
 
 func (s *Postgres) HasDeferredReviewRows(ctx context.Context, tx pgx.Tx, project string, completedBy time.Time) (bool, error) {
 	var due bool

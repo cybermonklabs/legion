@@ -119,7 +119,6 @@
         "since": "2126-11-22T08:00:00Z"
       },
       "phaseEntry": 1,
-      "phaseEntryRole": "implementer",
       "treeMovedAt": "2126-11-22T09:00:00Z",
       "quietHours": 0,
       "tasks": [
@@ -162,6 +161,8 @@
           "role": "reviewer",
           "agent": "reviewer",
           "claim": "legion-legion-legion-208-reviewer",
+          "phaseEntry": 1,
+          "phaseEntryRole": "reviewer",
           "pullRequest": {
             "repo": "acme/widgets",
             "number": 1251,
@@ -217,6 +218,8 @@
           "role": "implementer",
           "agent": "k",
           "claim": "legion-legion-legion-208-k",
+          "phaseEntry": 1,
+          "phaseEntryRole": "implementer",
           "counts": {
             "pass": 0,
             "rounds": 0

@@ -243,6 +243,7 @@ go_test(
         "contract_20261209015059_step-run-waits_test.go",
         "contract_20261213110235_review-assignment_test.go",
         "contract_20261214072435_declared-wait-line_test.go",
+        "contract_20261214073354_phase-entry-role_test.go",
         "contract_comparisons_test.go",
         "contract_shapes_test.go",
         "contracts_test.go",
