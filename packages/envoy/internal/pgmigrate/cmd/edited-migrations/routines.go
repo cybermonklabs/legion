@@ -343,9 +343,13 @@ func (w *writeReader) readRoutines(name sqltree.FunctionName, routines []routine
 			w.read = map[readKey]bool{}
 		}
 		w.read[key] = true
-		err := w.readRoutineBody(r, func(stmt *pg.Node, definition string) error {
-			return w.readBody(stmt, definition, calledBody, "")
-		})
+		read := func(stmt *pg.Node, definition string) error { return w.readBody(stmt, definition, calledBody, "") }
+		err := w.readRoutineBody(r, read)
+		if err == nil && r.searchPath == "" && !temporarySchema(r.name.schema) && w.readPath != runnerPath {
+			// A body with no search_path of its own runs after the file under its caller's, which a
+			// session of the runner resets to public.
+			err = w.under(runnerPath, func() error { return w.readRoutines(name, []routine{r}, false) })
+		}
 		if err != nil && wrap {
 			return fmt.Errorf("%w (through function %s)", err, name)
 		}
@@ -408,11 +412,13 @@ func functionSearchPath(fn *pg.CreateFunctionStmt) string {
 // (searchPath), its names resolve under it. A body whose names the check cannot resolve before it
 // runs is refused (checkBodyOrder).
 func (w *writeReader) readBody(stmt *pg.Node, source string, mode sqlMode, searchPath string) error {
-	outerPath, outerHolder := w.bodyPath, w.holder
+	outerPath, outerHolder, outerLate := w.bodyPath, w.holder, w.lateBound
 	if mode == storedBody {
 		w.bodyPath, w.holder = searchPath, storedText(stmt)
 	}
-	defer func() { w.bodyPath, w.holder = outerPath, outerHolder }()
+	late := mode.body() && !temporaryFunction(stmt)
+	w.lateBound = w.lateBound || late
+	defer func() { w.bodyPath, w.holder, w.lateBound = outerPath, outerHolder, outerLate }()
 	read := func() error {
 		if _, _, err := w.checkBodyOrder(stmt, source, nil); err != nil {
 			return err
@@ -425,16 +431,38 @@ func (w *writeReader) readBody(stmt *pg.Node, source string, mode sqlMode, searc
 		}
 		return w.readDeclarations(stmt, source)
 	}
+	if w.lateBound && !outerLate {
+		inner := read
+		read = func() error { return w.catalog.outside(inner) }
+	}
 	var err error
-	if searchPath != "" {
+	switch {
+	case searchPath != "":
 		err = w.under(searchPath, read)
-	} else {
+	case mode == storedBody && late:
+		// A body with no search_path of its own runs after the file under its caller's, which a
+		// session of the runner resets to public.
+		if err = read(); err == nil {
+			err = w.under(runnerPath, read)
+		}
+	default:
 		err = read()
 	}
 	if err != nil {
 		return w.report(stmt, fmt.Errorf("cannot read SQL body: %w", err))
 	}
 	return nil
+}
+
+// runnerPath is the search_path a session of Dispatch's runner, and of the server, reads a name
+// under after the file: the reset value of its settings (pgmigrate.Pin).
+const runnerPath = "public"
+
+// temporaryFunction reports whether stmt creates a function of the session's temporary schema, which
+// lives only in the file's session.
+func temporaryFunction(stmt *pg.Node) bool {
+	fn := stmt.GetCreateFunctionStmt()
+	return fn != nil && temporarySchema(qualifiedName(fn.Funcname).schema)
 }
 
 // storedText is the text PostgreSQL stores as the body of the function a CREATE FUNCTION makes

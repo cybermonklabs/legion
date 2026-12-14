@@ -188,11 +188,12 @@ type domainRead struct {
 }
 
 // relationRead is a read of the relation that name resolves to, of kind want, under the search_path
-// that path names (readPath).
+// that path names (readPath), and as outside the file's session where outside is set (lateBound).
 type relationRead struct {
-	name relation
-	want pg.ObjectType
-	path string
+	name    relation
+	want    pg.ObjectType
+	path    string
+	outside bool
 }
 
 // childrenRead is a read of the inheritance children or the partitions of the table of OID oid.
@@ -227,7 +228,7 @@ func fetch[K comparable, V any](cache *map[K]V, key K, load func() (V, error)) (
 // readRelation reads the relation that name resolves to (catalog.relation), once for each search_path
 // a statement reads it under.
 func (w *writeReader) readRelation(name relation, want pg.ObjectType) (object, error) {
-	return fetch(&w.fetched.relations, relationRead{name, want, w.readPath}, func() (object, error) {
+	return fetch(&w.fetched.relations, relationRead{name, want, w.readPath, w.lateBound}, func() (object, error) {
 		return w.catalog.relation(name, want)
 	})
 }

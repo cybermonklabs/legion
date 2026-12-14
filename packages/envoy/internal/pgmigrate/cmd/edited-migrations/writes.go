@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 	pg "github.com/pganalyze/pg_query_go/v6"
@@ -109,6 +110,9 @@ type catalog interface {
 	stored(o object, written bool) (storedRelation, error)
 	// under runs read with the session's search_path at searchPath.
 	under(searchPath string, read func() error) error
+	// outside runs read with each relation name resolved as outside the file's session, with no
+	// temporary object.
+	outside(read func() error) error
 	// holdsBody reads whether a function holds text as its body (pg_proc.prosrc).
 	holdsBody(text string) (bool, error)
 }
@@ -136,6 +140,13 @@ type writeReader struct {
 	bodyPath string
 	// holder is the text of the stored body being read (storedText), which its deferred calls carry.
 	holder string
+	// lateBound is set while the check reads a body that can run after the file, in another session:
+	// a function's, but one in the temporary schema (readBody). Its relation names resolve as they
+	// will there (catalog.outside), and it may call no function of the temporary schema.
+	lateBound bool
+	// stored are the functions the file's CREATE FUNCTION statements stored, by name and argument
+	// types, whose bodies the end of the file reads again (end).
+	stored []storedFunction
 	// mode is the SQL context of the node being checked (migrationFile, migrationBlock, storedBody, calledBody).
 	mode       sqlMode
 	attributed map[string]bool
@@ -494,9 +505,50 @@ func (w *writeReader) end() error {
 	if err := w.checkDeferred(); err != nil {
 		return fmt.Errorf("cannot read SQL body: %w", err)
 	}
+	if err := w.readStored(); err != nil {
+		return fmt.Errorf("cannot read SQL body: %w", err)
+	}
 	if w.wrote {
 		if err := w.readTriggers(); err != nil {
 			return fmt.Errorf("cannot read SQL body: %w", err)
+		}
+	}
+	return nil
+}
+
+// storedFunction is a function a CREATE FUNCTION of the file stored, by its name and the types of
+// its input arguments.
+type storedFunction struct {
+	name relation
+	args []string
+}
+
+// store records the function fn stores, whose body the end of the file reads again (readStored).
+func (w *writeReader) store(fn *pg.CreateFunctionStmt) {
+	w.stored = append(w.stored, storedFunction{qualifiedName(fn.Funcname), createArguments(fn)})
+}
+
+// readStored reads again, as a call of it, the body of each function the file stored that exists at
+// the end of the file: the file may have changed what the body's names resolve to after it stored
+// it, and the body runs after the file as the file left them. A body the file dropped, or replaced
+// by one another of its statements stored, runs as that one does.
+func (w *writeReader) readStored() error {
+	for _, f := range w.stored {
+		o, err := w.catalog.function(f.name, f.args)
+		if err != nil {
+			return err
+		}
+		if !o.found() {
+			continue
+		}
+		name := sqltree.FunctionName{Schema: f.name.schema, Name: f.name.name}
+		routines, err := w.catalog.functions(name)
+		if err != nil {
+			return err
+		}
+		routines = slices.DeleteFunc(routines, func(r routine) bool { return r.oid != o.oid })
+		if err := w.readRoutines(name, routines, false); err != nil {
+			return fmt.Errorf("%w (through function %s, as the file left it)", err, name)
 		}
 	}
 	return nil
@@ -521,6 +573,7 @@ func (w *writeReader) judgeStatement(stmt *pg.RawStmt, sql string) error {
 		if err := w.visit(n.CreateFunctionStmt, migrationFile); err != nil {
 			return err
 		}
+		w.store(n.CreateFunctionStmt)
 		return w.readBody(stmt.Stmt, statementSource(stmt, sql), storedBody, functionSearchPath(n.CreateFunctionStmt))
 	case *pg.Node_DoStmt:
 		return w.readBody(stmt.Stmt, statementSource(stmt, sql), migrationBlock, "")
@@ -560,6 +613,7 @@ func (w *writeReader) readParsedSQL(sql string, parsed *pg.ParseResult, mode sql
 		switch n := stmt.Stmt.Node.(type) {
 		case *pg.Node_CreateFunctionStmt:
 			if err = w.visit(n.CreateFunctionStmt, mode); err == nil {
+				w.store(n.CreateFunctionStmt)
 				err = w.readBody(stmt.Stmt, statementSource(stmt, sql), storedBody, functionSearchPath(n.CreateFunctionStmt))
 			}
 		case *pg.Node_DoStmt:
@@ -776,7 +830,8 @@ func refusedBuiltin(name sqltree.FunctionName) error {
 // built-in that changes an index or a sequence by the owner of what it names, a function of a
 // schema through its own body, any other built-in by its rule (sqltree.BuiltinCallRule). A body
 // the file stores reads its calls of schema functions at the end of the file, since it may call
-// one that the file defines after it.
+// one that the file defines after it. A body that runs after the file (lateBound) may call no
+// function of the temporary schema, which no later session holds.
 func (w *writeReader) call(fn *pg.FuncCall, mode sqlMode) error {
 	name, ok := sqltree.CallName(fn)
 	if !ok {
@@ -784,6 +839,9 @@ func (w *writeReader) call(fn *pg.FuncCall, mode sqlMode) error {
 	}
 	if err := refusedBuiltin(name); err != nil {
 		return err
+	}
+	if w.lateBound && temporarySchema(name.Schema) {
+		return fmt.Errorf("a body that runs after the file cannot call %s: its schema exists only in the file's session", name)
 	}
 	if targetKind := sqltree.ObjectCall(name); targetKind != pg.ObjectType_OBJECT_TYPE_UNDEFINED {
 		return w.changeRelationArgument(name.Name, targetKind, fn)

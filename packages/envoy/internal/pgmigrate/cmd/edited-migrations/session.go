@@ -26,6 +26,9 @@ type session struct {
 	login string
 	// depth counts the reads under another search_path that are open (under).
 	depth int
+	// outsideDepth counts the reads of a body that runs after the file that are open (outside):
+	// their relation names resolve as outside the file's session, with no temporary object.
+	outsideDepth int
 }
 
 type querier interface {
@@ -168,7 +171,33 @@ func relationKind(relkind string) pg.ObjectType {
 }
 
 func (s *session) relation(name relation, _ pg.ObjectType) (object, error) {
+	if s.outsideDepth > 0 {
+		if temporarySchema(name.schema) {
+			return object{}, fmt.Errorf("a body that runs after the file cannot name relation %s: its schema exists only in the file's session", name)
+		}
+		if name.schema == "" {
+			return s.one(`c.oid = (select k.oid from pg_catalog.unnest(pg_catalog.current_schemas(true)) with ordinality p(nspname, place)
+				join pg_catalog.pg_namespace n on n.nspname = p.nspname
+				join pg_catalog.pg_class k on k.relnamespace = n.oid and k.relname = $1
+				where n.oid <> pg_catalog.pg_my_temp_schema() order by p.place limit 1)`, name.name)
+		}
+	}
 	return s.one("c.oid = pg_catalog.to_regclass($1)", name.quoted())
+}
+
+// temporarySchema reports whether schema names the session's temporary schema: pg_temp, or its own
+// name, pg_temp_<n>.
+func temporarySchema(schema string) bool {
+	return schema == "pg_temp" || strings.HasPrefix(schema, "pg_temp_")
+}
+
+// outside runs read with each relation name resolved as outside the file's session (relation): the
+// temporary schema is left out, also where search_path names pg_temp first, and a name qualified
+// with it is refused.
+func (s *session) outside(read func() error) error {
+	s.outsideDepth++
+	defer func() { s.outsideDepth-- }()
+	return read()
 }
 
 func (s *session) createTarget(name relation, temporary bool) (string, object, error) {
