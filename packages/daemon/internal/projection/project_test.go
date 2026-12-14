@@ -109,6 +109,16 @@ func (s projectionStore) OwedStarts(context.Context, pgx.Tx, string) ([]record.O
 	return s.owed, nil
 }
 
+// WaitingRuns and Runs are the declared-wait reads of the line's facts (record.ReadLineFacts):
+// these fixtures declare no wait, and so hold no run.
+func (projectionStore) WaitingRuns(context.Context, pgx.Tx, string) ([]record.Run, error) {
+	return nil, nil
+}
+
+func (projectionStore) Runs(context.Context, pgx.Tx, []string) ([]record.Run, error) {
+	return nil, nil
+}
+
 func (s projectionStore) Issues(context.Context, pgx.Tx) ([]record.Issue, error) {
 	return s.issues, nil
 }

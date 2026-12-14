@@ -80,6 +80,7 @@ go_test(
         "cyber_policy_hold_test.go",
         "daemon_built_fact_test.go",
         "daemon_built_priority_test.go",
+        "declared_wait_slot_test.go",
         "design_gate_review_test.go",
         "dispatch_shape_test.go",
         "entry_run_test.go",

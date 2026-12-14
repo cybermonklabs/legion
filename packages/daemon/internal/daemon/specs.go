@@ -744,14 +744,13 @@ func (s specs) issueTrailer(repository ghrepo.Repository, issue string) string {
 	return ""
 }
 
-// stallLimitVariables are the seven numbers a Legion session's turn runs on, in name order: how
+// stallLimitVariables are the six numbers a Legion session's turn runs on, in name order: how
 // many delivered reminders in a row change nothing before the architect is told, the bound for a
 // tool call no deadline judges, the grace over the deadline a call itself declared, how long the
-// worker waits for a reminder after a settle, how long after a resume on an open phase, the gap
-// between the recovery ladder's steps, and how long a reply that said what it waits on buys. A
-// session told none of them runs on the defaults its plugin holds
-// (packages/pi-shared/src/stall-limits.ts), so the daemon passes exactly the ones its own
-// environment holds and no more. Both runtimes forward spec.Env verbatim — a pane's -e pairs
+// worker waits for a reminder after a settle, how long after a resume on an open phase, and the
+// gap between the recovery ladder's steps. A session told none of them runs on the defaults its
+// plugin holds (packages/pi-shared/src/stall-limits.ts), so the daemon passes exactly the ones
+// its own environment holds and no more. Both runtimes forward spec.Env verbatim — a pane's -e pairs
 // (runtime/tmux's panePairs) and a pod launcher's start command (runtime/sandbox's
 // mainEnvironment) — so SpawnSpec, after its fork, is the one seam that serves them all, the
 // controller's launch among them.
@@ -762,7 +761,6 @@ var stallLimitVariables = []string{
 	"LEGION_STALL_REMINDER_MS",
 	"LEGION_STALL_RESUME_MS",
 	"LEGION_STALL_STEP_MS",
-	"LEGION_STALL_WAITING_MS",
 }
 
 // stalePluginInstall is spec.Plugins for c's launch (LEGION-164): the daemon's resolved pair,
