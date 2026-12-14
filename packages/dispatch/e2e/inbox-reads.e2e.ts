@@ -1,7 +1,7 @@
 /** @stack real every page reads what the server holds for the review corpus, and which of its reads
  *  a page sends on a load is what this inventory counts */
 import { expectTimeout } from "./expect-timeout";
-import { drawer, seedAsk } from "./inbox-drawer";
+import { drawer, openDrawerRow, seedAsk } from "./inbox-drawer";
 import { openInboxDrawer } from "./pick-writes";
 import { listedRequests, routeRows, waitForRouteSettled } from "./review-routes";
 import { seedReviewRoutes } from "./review-seed";
@@ -66,6 +66,7 @@ test("the Inbox drawer opened over an issue page reads the Inbox", async ({ brow
     await expect(page.getByRole("form", { name: "Comment composer" })).toBeVisible();
     const opened = reads.mark();
     await openInboxDrawer(page);
+    await openDrawerRow(page, askId);
     await expect(drawer(page).getByTestId(`ask-${askId}`)).toBeVisible();
     const read = await reads.waitForAnswers(INBOX, 1, opened, "the Inbox drawer's read");
     console.log(`INBOX-READS the Inbox drawer\n${describeReads(read)}`);
