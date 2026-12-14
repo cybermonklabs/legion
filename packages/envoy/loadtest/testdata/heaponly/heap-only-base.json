@@ -248,7 +248,15 @@
         }
       ],
       "issues_autovacuum": 0,
-      "issues_autoanalyze": 0
+      "issues_autoanalyze": 0,
+      "issues_inserts": 0,
+      "issues_updates": 0,
+      "issues_hot_updates": 0,
+      "issue_last_event_rows": null,
+      "events_inserts": 0,
+      "by_relation": [
+        {"reltablespace": 1663, "reldatabase": 16384, "relfilenode": 16600, "database": "dispatch", "relation": "delivery_reconcile_progress", "relkind": "r", "table": "delivery_reconcile_progress", "record_type": "Heap/HOT_UPDATE", "records": 6, "block_refs": 6}
+      ]
     },
     "append": {
       "from_lsn": "0/70010000",
@@ -337,7 +345,21 @@
         }
       ],
       "issues_autovacuum": 0,
-      "issues_autoanalyze": 0
+      "issues_autoanalyze": 0,
+      "issues_inserts": 0,
+      "issue_last_event_rows": null,
+      "events_inserts": 200,
+      "row_readings": [
+        {"issues": [17502, 80240, 58662], "events": 230400, "issue_last_event": null, "at": "2026-12-10T11:59:51.100000+00:00", "after_stop_s": 12.1},
+        {"issues": [17502, 80240, 58662], "events": 230400, "issue_last_event": null, "at": "2026-12-10T11:59:56.200000+00:00", "after_stop_s": 17.2}
+      ],
+      "by_relation": [
+        {"reltablespace": 1663, "reldatabase": 16384, "relfilenode": 16400, "database": "dispatch", "relation": "issues", "relkind": "r", "table": "issues", "record_type": "Heap/HOT_UPDATE", "records": 200, "block_refs": 200},
+        {"reltablespace": 1663, "reldatabase": 16384, "relfilenode": 16400, "database": "dispatch", "relation": "issues", "relkind": "r", "table": "issues", "record_type": "Heap2/PRUNE_ON_ACCESS", "records": 150, "block_refs": 150},
+        {"reltablespace": 1663, "reldatabase": 16384, "relfilenode": 16420, "database": "dispatch", "relation": "events", "relkind": "r", "table": "events", "record_type": "Heap/INSERT", "records": 200, "block_refs": 200},
+        {"reltablespace": 1663, "reldatabase": 16384, "relfilenode": 16425, "database": "dispatch", "relation": "events_pkey", "relkind": "i", "table": "events", "record_type": "Btree/INSERT_LEAF", "records": 200, "block_refs": 200},
+        {"reltablespace": 1663, "reldatabase": 16384, "relfilenode": 16426, "database": "dispatch", "relation": "events_issue_key_seq_key", "relkind": "i", "table": "events", "record_type": "Btree/INSERT_LEAF", "records": 200, "block_refs": 200}
+      ]
     },
     "create": {
       "request": "POST /api/v1/issues",
@@ -408,7 +430,26 @@
         }
       ],
       "issues_autovacuum": 0,
-      "issues_autoanalyze": 0
+      "issues_autoanalyze": 0,
+      "issues_inserts": 200,
+      "issues_updates": 0,
+      "issues_hot_updates": 0,
+      "issue_last_event_rows": null,
+      "events_inserts": 200,
+      "row_readings": [
+        {"issues": [17702, 80240, 58662], "events": 230600, "issue_last_event": null, "at": "2026-12-10T12:00:59.100000+00:00", "after_stop_s": 12.1},
+        {"issues": [17702, 80240, 58662], "events": 230600, "issue_last_event": null, "at": "2026-12-10T12:01:04.200000+00:00", "after_stop_s": 17.2}
+      ],
+      "by_relation": [
+        {"reltablespace": 1663, "reldatabase": 16384, "relfilenode": 16400, "database": "dispatch", "relation": "issues", "relkind": "r", "table": "issues", "record_type": "Heap/INSERT", "records": 200, "block_refs": 200},
+        {"reltablespace": 1663, "reldatabase": 16384, "relfilenode": 16405, "database": "dispatch", "relation": "issues_pkey", "relkind": "i", "table": "issues", "record_type": "Btree/INSERT_LEAF", "records": 200, "block_refs": 200},
+        {"reltablespace": 1663, "reldatabase": 16384, "relfilenode": 16406, "database": "dispatch", "relation": "issues_project_key", "relkind": "i", "table": "issues", "record_type": "Btree/INSERT_LEAF", "records": 200, "block_refs": 200},
+        {"reltablespace": 1663, "reldatabase": 16384, "relfilenode": 16407, "database": "dispatch", "relation": "issues_parent_key", "relkind": "i", "table": "issues", "record_type": "Btree/INSERT_LEAF", "records": 200, "block_refs": 200},
+        {"reltablespace": 1663, "reldatabase": 16384, "relfilenode": 16408, "database": "dispatch", "relation": "issues_repo", "relkind": "i", "table": "issues", "record_type": "Btree/INSERT_LEAF", "records": 200, "block_refs": 200},
+        {"reltablespace": 1663, "reldatabase": 16384, "relfilenode": 16420, "database": "dispatch", "relation": "events", "relkind": "r", "table": "events", "record_type": "Heap/INSERT", "records": 200, "block_refs": 200},
+        {"reltablespace": 1663, "reldatabase": 16384, "relfilenode": 16425, "database": "dispatch", "relation": "events_pkey", "relkind": "i", "table": "events", "record_type": "Btree/INSERT_LEAF", "records": 200, "block_refs": 200},
+        {"reltablespace": 1663, "reldatabase": 16384, "relfilenode": 16426, "database": "dispatch", "relation": "events_issue_key_seq_key", "relkind": "i", "table": "events", "record_type": "Btree/INSERT_LEAF", "records": 200, "block_refs": 200}
+      ]
     },
     "status": {
       "request": "PATCH /api/v1/issues/P01-3",
@@ -483,7 +524,22 @@
         }
       ],
       "issues_autovacuum": 0,
-      "issues_autoanalyze": 0
+      "issues_autoanalyze": 0,
+      "issues_inserts": 0,
+      "issues_updates": 200,
+      "issues_hot_updates": 200,
+      "issue_last_event_rows": null,
+      "events_inserts": 200,
+      "row_readings": [
+        {"issues": [17702, 80440, 58862], "events": 230800, "issue_last_event": null, "at": "2026-12-10T12:01:49.100000+00:00", "after_stop_s": 12.1},
+        {"issues": [17702, 80440, 58862], "events": 230800, "issue_last_event": null, "at": "2026-12-10T12:01:54.200000+00:00", "after_stop_s": 17.2}
+      ],
+      "by_relation": [
+        {"reltablespace": 1663, "reldatabase": 16384, "relfilenode": 16400, "database": "dispatch", "relation": "issues", "relkind": "r", "table": "issues", "record_type": "Heap/HOT_UPDATE", "records": 200, "block_refs": 200},
+        {"reltablespace": 1663, "reldatabase": 16384, "relfilenode": 16420, "database": "dispatch", "relation": "events", "relkind": "r", "table": "events", "record_type": "Heap/INSERT", "records": 200, "block_refs": 200},
+        {"reltablespace": 1663, "reldatabase": 16384, "relfilenode": 16425, "database": "dispatch", "relation": "events_pkey", "relkind": "i", "table": "events", "record_type": "Btree/INSERT_LEAF", "records": 200, "block_refs": 200},
+        {"reltablespace": 1663, "reldatabase": 16384, "relfilenode": 16426, "database": "dispatch", "relation": "events_issue_key_seq_key", "relkind": "i", "table": "events", "record_type": "Btree/INSERT_LEAF", "records": 200, "block_refs": 200}
+      ]
     },
     "rank": {
       "request": "PATCH /api/v1/issues/P01-13",
@@ -555,7 +611,22 @@
         }
       ],
       "issues_autovacuum": 0,
-      "issues_autoanalyze": 0
+      "issues_autoanalyze": 0,
+      "issues_inserts": 0,
+      "issues_updates": 200,
+      "issues_hot_updates": 200,
+      "issue_last_event_rows": null,
+      "events_inserts": 200,
+      "row_readings": [
+        {"issues": [17702, 80640, 59062], "events": 231000, "issue_last_event": null, "at": "2026-12-10T12:02:41.100000+00:00", "after_stop_s": 12.1},
+        {"issues": [17702, 80640, 59062], "events": 231000, "issue_last_event": null, "at": "2026-12-10T12:02:46.200000+00:00", "after_stop_s": 17.2}
+      ],
+      "by_relation": [
+        {"reltablespace": 1663, "reldatabase": 16384, "relfilenode": 16400, "database": "dispatch", "relation": "issues", "relkind": "r", "table": "issues", "record_type": "Heap/HOT_UPDATE", "records": 200, "block_refs": 200},
+        {"reltablespace": 1663, "reldatabase": 16384, "relfilenode": 16420, "database": "dispatch", "relation": "events", "relkind": "r", "table": "events", "record_type": "Heap/INSERT", "records": 200, "block_refs": 200},
+        {"reltablespace": 1663, "reldatabase": 16384, "relfilenode": 16425, "database": "dispatch", "relation": "events_pkey", "relkind": "i", "table": "events", "record_type": "Btree/INSERT_LEAF", "records": 200, "block_refs": 200},
+        {"reltablespace": 1663, "reldatabase": 16384, "relfilenode": 16426, "database": "dispatch", "relation": "events_issue_key_seq_key", "relkind": "i", "table": "events", "record_type": "Btree/INSERT_LEAF", "records": 200, "block_refs": 200}
+      ]
     }
   }
 }
