@@ -160,13 +160,23 @@ func buildPrioritiesReadCorpus(t *testing.T, databaseURL string) error {
 		return fmt.Errorf("open the corpus's template: %w", err)
 	}
 	defer database.Pool.Close()
+	// Each phase prints what it took, so every run's log says where the corpus's time goes. No
+	// verdict reads these lines; readCorpusBuilt.took, which the census's line prints, still
+	// counts from the SQL file's start.
+	phaseStarted := time.Now()
+	logPhase := func(phase string) {
+		t.Logf("the corpus's build: %s took %s", phase, time.Since(phaseStarted).Round(time.Millisecond))
+		phaseStarted = time.Now()
+	}
 	if err := database.Migrate(ctx); err != nil {
 		return fmt.Errorf("migrate the corpus's template: %w", err)
 	}
+	logPhase("the migrate")
 	// As a boot does after its migrations on a table this small (store.BuildSearchIndexes).
 	if _, err := database.BuildSearchIndexes(ctx); err != nil {
 		return fmt.Errorf("build the search indexes on the corpus's template: %w", err)
 	}
+	logPhase("the search indexes (store.BuildSearchIndexes)")
 	at := time.Now().UTC().Add(-62 * 24 * time.Hour).Truncate(time.Second)
 	projectRows := make([][]any, 0, len(readCorpusProjects)+len(readCorpusEmptyProjects))
 	issueRows := make([][]any, 0, len(readCorpusProjects))
@@ -188,6 +198,7 @@ func buildPrioritiesReadCorpus(t *testing.T, databaseURL string) error {
 	copySeededRows(t, database, "projects", seededProjectColumns, projectRows)
 	copySeededRows(t, database, "issues", seededIssueColumns, issueRows)
 	copySeededRows(t, database, "events", seededEventColumns, eventRows)
+	logPhase("the three COPYs of the projects, their first issues and those issues' events")
 
 	// The file reads the projects that hold issues from one setting and keeps its working tables
 	// as temporary ones, both of which belong to one session, so it runs on one connection after
@@ -208,11 +219,16 @@ func buildPrioritiesReadCorpus(t *testing.T, databaseURL string) error {
 		return fmt.Errorf("write the corpus (testdata/priorities-read-corpus.sql): %w", err)
 	}
 	connection.Release()
+	logPhase("the SQL file (testdata/priorities-read-corpus.sql) and its set_config")
 	owed := newestEventPairsOwed(t, database)
 	fillNewestEventPairs(t, database)
+	logPhase("the fill of the newest-event pairs (fillNewestEventPairs)")
 	fillPriorityMembers(t, database)
+	logPhase("the fill of priority_members (fillPriorityMembers)")
 	settleSpeedCorpus(t, database)
+	logPhase("the settle (settleSpeedCorpus's vacuum (analyze))")
 	readCorpusBuilt = readCorpusCensusOf(t, database)
+	logPhase("the census (readCorpusCensusOf)")
 	readCorpusBuilt.filled = owed
 	readCorpusBuilt.took = time.Since(began)
 	return nil
