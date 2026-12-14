@@ -3,7 +3,7 @@ import type { EditorView } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
 import { getRelativeSelection, type ProsemirrorBinding, ySyncPluginKey } from "y-prosemirror";
 import type * as Y from "yjs";
-import { canReadTheCaret, pageSelectionProseMirrorWouldTake } from "./progressive-build";
+import { readTheUnreadCaret } from "./progressive-build";
 
 /** The members of y-prosemirror's sync plugin state that `holdThePagesSelection` reads: the
  *  binding, and the snapshots it draws in place of the document, if any. y-prosemirror types
@@ -76,24 +76,15 @@ export function caretThroughTheirChangesPlugin(ydoc: Y.Doc) {
  * (`caretThroughTheirChangesPlugin` says when, and why).
  *
  * A throw here would leave the Yjs document's transaction open for good: `transact` emits
- * `beforeTransaction` before the `try` that closes it. `pageSelectionProseMirrorWouldTake` calls
- * the `createSelectionBetween` props, which run other plugins' code. prosemirror-gapcursor's
- * throws on a node whose content its type's rule refuses (`contentMatchAt`), which the editor
- * keeps (`relaxTableContentCheck` in `./table-repair.ts`, `relaxAskContentCheck` in
- * `./ask-content.ts`). On a throw this warns and leaves the binding's selection as it is.
+ * `beforeTransaction` before the `try` that closes it. `readTheUnreadCaret` catches a throw of
+ * the `createSelectionBetween` props it runs, and warns, and this then leaves the binding's
+ * selection as it is.
  */
 function holdThePagesSelection(view: EditorView): void {
-  if (!canReadTheCaret(view)) return;
   const sync: SyncState | undefined = ySyncPluginKey.getState(view.state);
   if (sync === undefined || sync.snapshot != null || sync.prevSnapshot != null) return;
-  let unread: { anchor: number; head: number } | undefined;
-  try {
-    unread = pageSelectionProseMirrorWouldTake(view);
-  } catch (error) {
-    console.warn("caretThroughTheirChangesPlugin: could not read the page's selection", error);
-    return;
-  }
-  if (unread === undefined) return;
+  const unread = readTheUnreadCaret(view, "caretThroughTheirChangesPlugin");
+  if (unread === undefined || unread === null) return;
   const { doc } = view.state;
   const pageSelection = TextSelection.between(doc.resolve(unread.anchor), doc.resolve(unread.head));
   sync.binding.beforeTransactionSelection = getRelativeSelection(

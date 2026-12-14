@@ -1646,7 +1646,37 @@ describe("a focus of the built editor over a caret the browser has not reported"
       }
     });
   });
+});
 
+/** The reader presses at `offset` of `text` in an editable that does not have the focus: the
+ *  browser focuses the editable and only then puts the caret where the reader pressed, so the
+ *  read after the focus (`src/caret-on-focus.ts`) finds no caret to take, and the mouse button
+ *  comes up before the browser reports the caret. */
+async function theReaderPresses(
+  window: HappyWindow,
+  view: EditorView,
+  text: Text,
+  offset: number
+): Promise<void> {
+  const button = (type: "mousedown" | "mouseup") =>
+    text.parentNode?.dispatchEvent(
+      new window.MouseEvent(type, {
+        bubbles: true,
+        cancelable: true,
+        clientX: 40,
+        clientY: 30,
+      }) as unknown as Event
+    );
+  button("mousedown");
+  view.dom.focus();
+  await turn();
+  text.ownerDocument.getSelection()?.collapse(text, offset);
+  button("mouseup");
+}
+
+// `src/caret-through-redraws.ts` says when it puts back a caret the browser has not reported.
+// These rows hold back the browser's reports.
+describe("a transaction that sets no selection before the browser reports the caret", () => {
   test("keeps the caret a click put in through a redraw of the editor's decorations before the browser reports it", async () => {
     const update = await theDocumentAsAnUpdate();
     await withAPage(async (window) => {
@@ -1673,30 +1703,13 @@ describe("a focus of the built editor over a caret the browser has not reported"
       try {
         await withTheHeldClock(async (everyHeldTimer) => {
           reports.holdBack();
-          // The reader presses at the end of the first block's words. The browser focuses the
-          // editable and only then puts the caret where the reader pressed, so the read after the
-          // focus finds no caret to take, and the browser reports the caret later.
-          text.parentNode?.dispatchEvent(
-            new window.MouseEvent("mousedown", {
-              bubbles: true,
-              cancelable: true,
-              clientX: 40,
-              clientY: 30,
-            }) as unknown as Event
-          );
-          view.dom.focus();
-          await turn();
-          text.ownerDocument.getSelection()?.collapse(text, clicked);
-          text.parentNode?.dispatchEvent(
-            new window.MouseEvent("mouseup", {
-              bubbles: true,
-              cancelable: true,
-              clientX: 40,
-              clientY: 30,
-            }) as unknown as Event
-          );
-          // The host highlights a block before that report, in a transaction that sets no
-          // selection, and ProseMirror redraws the block.
+          await theReaderPresses(window, view, text, clicked);
+          expect(
+            view.state.selection.head,
+            "ProseMirror read the click's caret before the redraw"
+          ).not.toBe(1 + clicked);
+          // The host highlights a block before the browser's report, in a transaction that sets
+          // no selection, and ProseMirror redraws the block.
           highlighted = true;
           view.dispatch(view.state.tr);
           await everyHeldTimer();
@@ -1710,6 +1723,39 @@ describe("a focus of the built editor over a caret the browser has not reported"
           view.state.selection.head,
           "the editor's caret is not where the reader clicked"
         ).toBe(1 + clicked);
+      } finally {
+        await handle.destroy();
+      }
+    });
+  });
+
+  test("keeps the caret at the start of the heading that a space after a paragraph's leading ## makes", async () => {
+    const update = await theDocumentAsAnUpdate();
+    await withAPage(async (window) => {
+      const reports = theBrowsersReports(window);
+      const { handle, view } = await anEditorTheReaderLeft(window, update);
+      try {
+        await withTheHeldClock(async (everyHeldTimer) => {
+          view.focus();
+          view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, 1)));
+          await everyHeldTimer();
+          // The first block's words begin with ##, in the same text as the words: a paragraph
+          // written without the space, or a marker the reader typed before words of their own,
+          // whose marks of typed text join it to them.
+          view.dispatch(view.state.tr.insertText("##"));
+          await turn();
+          expect(view.state.selection.head, "the caret is not after ##").toBe(3);
+          reports.holdBack();
+          // The browser puts in a space. ProseMirror reads it from its DOM observer, and the
+          // heading input rule, which runs inside that read, makes the paragraph a heading.
+          theBrowserPutsIn(firstBlocksText(view), 2, " ");
+          await turn();
+          await everyHeldTimer();
+          reports.letThrough();
+        });
+        expect(view.state.doc.child(0).type.name, "the input rule made no heading").toBe("heading");
+        expect(view.state.selection.head, "the caret is not at the heading's start").toBe(1);
+        expect(thePagesCaret(view), "the page's caret is not at the heading's start").toBe(1);
       } finally {
         await handle.destroy();
       }

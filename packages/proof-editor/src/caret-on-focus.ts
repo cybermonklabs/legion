@@ -1,10 +1,6 @@
 import { Plugin } from "@milkdown/kit/prose/state";
 import { $prose } from "@milkdown/kit/utils";
-import {
-  canReadTheCaret,
-  pageSelectionProseMirrorWouldTake,
-  readThePage,
-} from "./progressive-build";
+import { readThePage, readTheUnreadCaret } from "./progressive-build";
 
 /**
  * Has ProseMirror read the caret the browser put on the page as the editable took the focus,
@@ -38,10 +34,10 @@ import {
  * listener never prevents or stops the event.
  *
  * Why the catch. `pageSelectionProseMirrorWouldTake` calls the `createSelectionBetween` props,
- * which run other plugins' code, and a throw from one would end the microtask uncaught (the throw
- * `./caret-through-their-changes.ts` describes). On such a throw this warns and reads nothing, and
- * ProseMirror's timer and the browser's report act as they do without this. A throw of the read
- * itself (`readThePage`) is ProseMirror's own, and goes through.
+ * which run other plugins' code, and a throw from one would end the microtask uncaught.
+ * `readTheUnreadCaret` catches it and warns, and this then reads nothing, so ProseMirror's timer
+ * and the browser's report act as they do without this. A throw of the read itself
+ * (`readThePage`) is ProseMirror's own, and goes through.
  */
 export const caretOnFocusPlugin = $prose(
   () =>
@@ -49,13 +45,8 @@ export const caretOnFocusPlugin = $prose(
       view: (view) => {
         const editable = view.dom;
         const readTheFocusCaret = (): void => {
-          if (!canReadTheCaret(view)) return;
-          try {
-            if (pageSelectionProseMirrorWouldTake(view) === undefined) return;
-          } catch (error) {
-            console.warn("caretOnFocusPlugin: could not read the page's selection", error);
-            return;
-          }
+          const page = readTheUnreadCaret(view, "caretOnFocusPlugin");
+          if (page === undefined || page === null) return;
           readThePage(view);
         };
         const readAfterTheFocus = (): void => queueMicrotask(readTheFocusCaret);

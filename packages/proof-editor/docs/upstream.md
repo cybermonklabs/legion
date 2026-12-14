@@ -183,12 +183,12 @@ In a browser, `packages/dispatch/e2e/markdown-table-width.e2e.ts`'s `a document 
 
 `src/caret-through-redraws.ts` is legion's own module, not a patch.
 A transaction that sets no selection and lands between a click's caret and the browser's report of it makes prosemirror-view write the editor's older selection over the caret when the update redraws any part of the document, as a decoration that changes does (`updateStateInner` calls `selectionToDOM` once the mouse button is up).
-Before such a transaction is drawn, the module reads the page's selection where `canReadTheCaret` and `pageSelectionProseMirrorWouldTake` allow it, and carries it through the transaction's changes.
-Once the view has drawn the transaction, where the page no longer shows that caret, it sets the caret as the editor's selection, in a microtask.
+Before such a transaction is drawn, the module reads the page's selection where `readTheUnreadCaret` (`canReadTheCaret`, then `pageSelectionProseMirrorWouldTake`) allows it, and carries it through the transaction's changes.
+Once the view has drawn the transaction, where the page no longer shows that caret, it sets the caret as the editor's selection in a microtask, through the `createSelectionBetween` props as ProseMirror's own read does.
 An update that redraws nothing writes no selection, so the module leaves the page's caret unread there, for the keys `packages/dispatch/e2e/unread-caret-keys.e2e.ts` and `packages/dispatch/e2e/unread-caret-remote.e2e.ts` press at it.
-It reads nothing while the editable takes the focus, so `EditorView.focus()` keeps the selection its caller wrote.
-`tests/progressive-build-host.test.ts`'s `keeps the caret a click put in through a redraw of the editor's decorations before the browser reports it` fails without the module.
-In a browser, `packages/dispatch/e2e/unread-caret-redraws.e2e.ts`'s `a click into a decision enters it when a mark's glow ends before the browser reports the click` holds the browser's report across that redraw.
+It reads nothing where ProseMirror's own read does not decide the caret: while a DOM change is in flight, waiting or being applied, as an input rule's transaction is (`canReadTheCaret` reads the document view's `dirty`); while the reader composes; while a mouse button is down (`aPressIsDown` reads the view's `input.mouseDown`); and while the editable takes the focus, from a capture-phase listener at the editor's root, so `EditorView.focus()` keeps the selection its caller wrote.
+`tests/progressive-build-host.test.ts`'s `keeps the caret a click put in through a redraw of the editor's decorations before the browser reports it` fails without the module, and its `keeps the caret at the start of the heading that a space after a paragraph's leading ## makes` fails where the module reads during a DOM change.
+In a browser, `packages/dispatch/e2e/unread-caret-redraws.e2e.ts`'s `a click into a decision enters it when a mark's glow ends before the browser reports the click` holds the browser's report across that redraw, and `packages/dispatch/e2e/block-places.e2e.ts`'s heading step, a space typed after a paragraph's leading `##`, checks the caret at the heading's start.
 
 ## The prosemirror-view internals the folds read
 

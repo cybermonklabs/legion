@@ -222,7 +222,7 @@ export function isTheDocumentsOwn(tr: Transaction): boolean {
  *  `restructure`). */
 export const BUILD_BATCH_META = "proof-editor:build-batch";
 
-/** The members of `prosemirror-view`'s `DOMObserver` that `readThePage`, `aDOMChangeWaits`,
+/** The members of `prosemirror-view`'s `DOMObserver` that `readThePage`, `aDOMChangeIsInFlight`,
  *  `pageSelectionProseMirrorWouldTake` and the folds' drawing of a whole-document selection
  *  (`./outliner-folds`) use. */
 interface DOMObserver {
@@ -263,15 +263,19 @@ export function domObserverOf(view: EditorView): DOMObserver {
 }
 
 /** The members of `prosemirror-view`'s `InputState`, its record of the reader's acts on the
- *  editable, that `pageSelectionProseMirrorWouldTake` reads: each the time of an act, by
- *  `Date.now()`. */
+ *  editable, that `pageSelectionProseMirrorWouldTake` and `aPressIsDown` read. */
 interface InputState {
-  /** When the editable last took the focus (`handlers.focus`). */
+  /** When the editable last took the focus (`handlers.focus`), by `Date.now()`. */
   readonly lastFocus: number;
-  /** When the reader last touched the editable (`handlers.touchstart`, `handlers.touchmove`). */
+  /** When the reader last touched the editable (`handlers.touchstart`, `handlers.touchmove`),
+   *  by `Date.now()`. */
   readonly lastTouch: number;
-  /** The reader's last press of a mouse button on the editable (`handlers.mousedown`). */
+  /** The reader's last press of a mouse button on the editable (`handlers.mousedown`), by
+   *  `Date.now()`. */
   readonly lastClick: { readonly time: number };
+  /** The press of a mouse button on the editable while the button is down: `handlers.mousedown`
+   *  makes it, and its `mouseup`, or a drag's start, ends it. Null otherwise. */
+  readonly mouseDown: object | null;
 }
 
 /** `view`'s `InputState`. `EditorView` keeps it in an `input` field its declarations leave out,
@@ -293,11 +297,14 @@ interface ViewDesc {
   ignoreMutation(mutation: { readonly type: "selection"; readonly target: Node | null }): boolean;
 }
 
-/** The member of `prosemirror-view`'s `docView` - the view desc of the whole document - that
- *  `pageSelectionProseMirrorWouldTake` calls. */
+/** The members of `prosemirror-view`'s `docView` - the view desc of the whole document - that
+ *  `pageSelectionProseMirrorWouldTake` and `aDOMChangeIsInFlight` read. */
 interface DocView {
   /** The desc that drew `dom`, or else the one that drew its nearest ancestor that has one. */
   nearestDesc(dom: Node): ViewDesc | undefined;
+  /** 0 (`NOT_DIRTY`) except from the moment `DOMObserver.flush` marks the range a DOM change
+   *  touched (`markDirty`) until the redraw that follows draws that range again. */
+  readonly dirty: number;
 }
 
 /** `view`'s `docView`, which `EditorView` keeps in a field its declarations leave out, read as
@@ -338,22 +345,27 @@ function parentOf(node: Node): Node | null {
  * leaves there for a timer of its own: when it stops observing before its `MutationObserver`
  * has delivered a change (`DOMObserver.stop`), and when it puts a read off on purpose
  * (`flushSoon`). ProseMirror reads that queued change in a task of its own, as it would without
- * this read, while the write carries the selection the editor holds. Inside `applyTheirChange`
- * what this read finds is a caret move the browser has not reported yet, and nothing else:
- * another person's change arrives in a task of its own, and by then ProseMirror's
- * `MutationObserver` has delivered each DOM change the reader made, at the end of the task that
- * made it.
+ * this read, while the write carries the selection the editor holds. Nor is it read while
+ * ProseMirror applies a DOM change: `flush` empties the queue, marks the range the change touched
+ * in the document view and only then hands the change to `handleDOMChange`, so code that runs in
+ * that call, such as an input rule's dispatch, finds the queue empty while the page holds text
+ * the document does not. Inside `applyTheirChange` what this read finds is a caret move the
+ * browser has not reported yet, and nothing else: another person's change arrives in a task of
+ * its own, and by then ProseMirror's `MutationObserver` has delivered each DOM change the reader
+ * made, at the end of the task that made it.
  */
 export function readThePage(view: EditorView): void {
-  if (!aDOMChangeWaits(view)) domObserverOf(view).flush();
+  if (!aDOMChangeIsInFlight(view)) domObserverOf(view).flush();
 }
 
-/** Whether a DOM change waits unread in `view`'s DOM observer's `queue`, where ProseMirror
- *  leaves it for a timer of its own (`readThePage` says when). Until it reads that change, the
- *  page holds text the editor's document does not, so neither the page nor a position on it is
- *  read while one waits. */
-function aDOMChangeWaits(view: EditorView): boolean {
-  return domObserverOf(view).queue.length > 0;
+/** Whether a DOM change is in flight in `view`: waiting unread in its DOM observer's `queue`,
+ *  where ProseMirror leaves it for a timer of its own (`readThePage` says when), or being applied,
+ *  from the moment `flush` takes it off the queue and marks the range it touched in the document
+ *  view (`markDirty`) until the redraw that follows. Meanwhile the page holds text the editor's
+ *  document does not, so neither the page nor a position on it is read. */
+function aDOMChangeIsInFlight(view: EditorView): boolean {
+  if (domObserverOf(view).queue.length > 0) return true;
+  return !view.isDestroyed && docViewOf(view).dirty !== 0;
 }
 
 /**
@@ -362,14 +374,46 @@ function aDOMChangeWaits(view: EditorView): boolean {
  *
  * Only while `view` is not destroyed. Only while the editor has the focus: an unfocused editor
  * holds no caret of the reader's on the page, and ProseMirror then writes no selection to the
- * page (`editorOwnsSelection`). Only while no composition is in progress, and no DOM change waits
- * in ProseMirror's DOM observer (`aDOMChangeWaits`): the page then holds text the document does
- * not, so a position on the page may name another place in the document. And a transaction
- * dispatched during a composition writes its selection under text the input method still holds,
- * and the composition does not end as it would with no write between (`afterTheComposition`).
+ * page (`editorOwnsSelection`). Only while no composition is in progress, and no DOM change is in
+ * flight, waiting in ProseMirror's DOM observer or being applied (`aDOMChangeIsInFlight`): the
+ * page then holds text the document does not, so a position on the page may name another place
+ * in the document. And a transaction dispatched during a composition writes its selection under
+ * text the input method still holds, and the composition does not end as it would with no write
+ * between (`afterTheComposition`).
  */
 export function canReadTheCaret(view: EditorView): boolean {
-  return !view.isDestroyed && view.hasFocus() && !view.composing && !aDOMChangeWaits(view);
+  return !view.isDestroyed && view.hasFocus() && !view.composing && !aDOMChangeIsInFlight(view);
+}
+
+/** Whether the reader holds a mouse button down on `view`'s editable. ProseMirror's own press
+ *  handling (`MouseDown`) then decides the selection: a click's caret on `mouseup`, and a drag's
+ *  range, a table's cell range among them, through the `createSelectionBetween` props. */
+export function aPressIsDown(view: EditorView): boolean {
+  return inputStateOf(view).mouseDown !== null;
+}
+
+/**
+ * The page's selection where a plugin may read it now (`canReadTheCaret`) and ProseMirror would
+ * take it (`pageSelectionProseMirrorWouldTake`), for the plugins that act on a caret ProseMirror
+ * has not read: `./caret-on-focus.ts`, `./caret-through-their-changes.ts` and
+ * `./caret-through-redraws.ts`. Undefined where there is none to take; null where the read
+ * threw. `pageSelectionProseMirrorWouldTake` calls the `createSelectionBetween` props, which run
+ * other plugins' code; prosemirror-gapcursor's throws on a node whose content its type's rule
+ * refuses (`contentMatchAt`), which the editor keeps (`relaxTableContentCheck` in
+ * `./table-repair.ts`, `relaxAskContentCheck` in `./ask-content.ts`). On a throw this warns,
+ * naming `plugin`, and its caller leaves the caret to ProseMirror.
+ */
+export function readTheUnreadCaret(
+  view: EditorView,
+  plugin: string
+): { anchor: number; head: number } | undefined | null {
+  if (!canReadTheCaret(view)) return undefined;
+  try {
+    return pageSelectionProseMirrorWouldTake(view);
+  } catch (error) {
+    console.warn(`${plugin}: could not read the page's selection`, error);
+    return null;
+  }
 }
 
 /** How long after the editable takes the focus ProseMirror reads a caret at the document's start
@@ -386,8 +430,8 @@ const POINTER_CARET_MS = 300;
  * DOM change with it; else undefined. It reads what prosemirror-view's `DOMObserver.flush` reads
  * to decide, and writes nothing, so a plugin that acts on the page's selection before ProseMirror
  * has read it (`./caret-through-their-changes.ts`, `./caret-before-enter.ts`,
- * `./caret-on-focus.ts`) leaves alone each selection ProseMirror leaves alone. Each of those
- * plugins asks `canReadTheCaret` first.
+ * `./caret-on-focus.ts`, `./caret-through-redraws.ts`) leaves alone each selection ProseMirror
+ * leaves alone. Each of those plugins asks `canReadTheCaret` first.
  *
  * The read. Undefined where the view is destroyed, or the page holds no selection with both ends
  * in the editable: ProseMirror then reads none, and a selection elsewhere on the page names no
@@ -424,7 +468,7 @@ const POINTER_CARET_MS = 300;
  *   props, but as a text caret on a selectable leaf too, which it reads as a node selection: that
  *   is the document's start only where the document opens with such a leaf. Those props are
  *   other plugins' code, and this lets a throw from one through to its caller
- *   (`./caret-through-their-changes.ts` and `./caret-on-focus.ts` catch it).
+ *   (`readTheUnreadCaret` catches it).
  */
 export function pageSelectionProseMirrorWouldTake(
   view: EditorView
