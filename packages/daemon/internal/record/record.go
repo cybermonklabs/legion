@@ -5315,19 +5315,22 @@ type Store interface {
 }
 
 // WaitingStart is a start row that waits because its issue's pod was built without the slot its
-// claim runs in or the role of its step, or cannot adopt the task branch it starts on, and when
-// that wait began: the oldest awaits_pod_since of the rows that wait with that role, claim and
-// branch (Store.StartsWaitingForPodSince). Role is the role of the step; Token is the claim the
-// start acts on, the claim its row names or the role's own, which the served state names it by;
-// Slot is the slot that claim runs in, by claim.ResolveSlot, a name no role
-// need have (`implementer-2`), which the walk and a launch ask the pod for; Branch is the start's
-// task branch (SuperviseRequest.Branch), "" for the issue's own.
+// claim runs in or the role of its step, or before its `legion` could run `legion working-copy`,
+// which the start's role runs, and when that wait began: the oldest awaits_pod_since of the rows
+// that wait with that role, claim, branch and start at the branch
+// (Store.StartsWaitingForPodSince). Role is the role of the step; Token is the claim the start acts
+// on, the claim its row names or the role's own, which the served state names it by; Slot is the
+// slot that claim runs in, by claim.ResolveSlot, a name no role need have (`implementer-2`), which
+// the walk and a launch ask the pod for; Branch is the start's task branch
+// (SuperviseRequest.Branch), "" for the issue's own; StartAt is whether the start names a start of
+// the issue's working copy at its branch (SuperviseRequest.StartAt).
 type WaitingStart struct {
-	Role   claim.Role
-	Token  claim.Token
-	Slot   claim.Agent
-	Branch string
-	Since  time.Time
+	Role    claim.Role
+	Token   claim.Token
+	Slot    claim.Agent
+	Branch  string
+	StartAt bool
+	Since   time.Time
 }
 
 // RoleRunKey identifies one claim's run of an issue as the issue's record stands: the claim with its

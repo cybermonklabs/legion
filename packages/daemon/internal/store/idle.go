@@ -1357,21 +1357,22 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 	}
 	// Each start's claim and slot are resolved by claim.ResolveSlot, including its project check;
 	// its branch is the task branch its row names, "" for the issue's own.
-	waitingForPod, err := tx.Query(ctx, `select payload->>'role', coalesce(payload->>'claim', ''), coalesce(payload->>'branch', '') from outbox
+	waitingForPod, err := tx.Query(ctx, `select payload->>'role', coalesce(payload->>'claim', ''), coalesce(payload->>'branch', ''), payload ? 'startAt' from outbox
 		where issue = $1 and `+pods.StartWaitsForPodSQL("outbox")+` order by id`, issue)
 	if err != nil {
 		return pods.IdleView{}, fmt.Errorf("read the starts of %s that wait for its pod: %w", issue, err)
 	}
 	starts, err := pgx.CollectRows(waitingForPod, func(row pgx.CollectableRow) (pods.PodWaitingStart, error) {
 		var role, claimed, branch string
-		if err := row.Scan(&role, &claimed, &branch); err != nil {
+		var startAt bool
+		if err := row.Scan(&role, &claimed, &branch, &startAt); err != nil {
 			return pods.PodWaitingStart{}, err
 		}
 		_, slot, err := claim.ResolveSlot(project, issue, claim.Role(role), claim.Token(claimed))
 		if err != nil {
 			return pods.PodWaitingStart{}, err
 		}
-		return pods.PodWaitingStart{Role: claim.Role(role), Slot: slot, Branch: branch}, nil
+		return pods.PodWaitingStart{Role: claim.Role(role), Slot: slot, Branch: branch, StartAt: startAt}, nil
 	})
 	if err != nil {
 		return pods.IdleView{}, fmt.Errorf("read the starts of %s that wait for its pod: %w", issue, err)

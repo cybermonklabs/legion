@@ -26,21 +26,24 @@ func (r *idleRig) startWaitsForPod(t *testing.T, role claim.Role) {
 // (`implementer-2`).
 func (r *idleRig) startWaitsForPodClaim(t *testing.T, role claim.Role, named claim.Token) {
 	t.Helper()
-	r.startWaitsForPodOn(t, role, named, "")
+	r.startWaitsForPodOn(t, role, named, "", false)
 }
 
 // startWaitsForPodOn is startWaitsForPodClaim for a start whose row also names branch, a task's
-// own branch (record.SuperviseRequest.Branch), "" for the issue's own, as the outbox's
-// taskBranchWaitsForItsPod leaves a start on a branch the pod cannot adopt.
-func (r *idleRig) startWaitsForPodOn(t *testing.T, role claim.Role, named claim.Token, branch string) {
+// own branch (record.SuperviseRequest.Branch), "" for the issue's own, and, where startAt is set, a
+// start at the issue's branch (record.SuperviseRequest.StartAt), as the outbox's
+// workingCopyWaitsForItsPod leaves a start whose role runs `legion working-copy` in a pod whose
+// `legion` lacks it.
+func (r *idleRig) startWaitsForPodOn(t *testing.T, role claim.Role, named claim.Token, branch string, startAt bool) {
 	t.Helper()
 	if _, err := r.pool.Exec(context.Background(), `insert into outbox (kind, issue, payload, attempts, next_at, last_error, awaits_pod_since)
 		values ('supervise', $1, jsonb_strip_nulls(jsonb_build_object('op', 'start', 'tree', $2::text, 'role', $3::text, 'generation', 1,
-			'claim', nullif($5::text, ''), 'branch', nullif($6::text, ''))), 1,
+			'claim', nullif($5::text, ''), 'branch', nullif($6::text, ''),
+			'startAt', case when $7::boolean then jsonb_build_object('bookmark', 'legion/' || $1::text, 'base', 'main') end)), 1,
 			now() + interval '1 hour', $4, now())`,
 		r.issue.Key, r.issue.Tree, string(role),
-		pods.StartWaitsForPodPrefix+string(role)+" of "+r.issue.Key+", in the pod pod-1", string(named), branch); err != nil {
-		t.Fatalf("queue the waiting start of %s (branch %q): %v", role, branch, err)
+		pods.StartWaitsForPodPrefix+string(role)+" of "+r.issue.Key+", in the pod pod-1", string(named), branch, startAt); err != nil {
+		t.Fatalf("queue the waiting start of %s (branch %q, start at the branch %t): %v", role, branch, startAt, err)
 	}
 }
 
@@ -204,22 +207,22 @@ func TestAnUnownedPodWaitNoticeNamesWhetherThePodLacksARoleOrASlot(t *testing.T)
 // The notice of a held suspension that keeps a waiting pod names no cause of a start's wait that
 // the runtime does not read (startPodLack): where the runtime names no pod the issue's Sandbox
 // holds, or reads no lack of a start in the pod it names, the notice says the pod was made without
-// a slot, a role or a task branch the start needs, and not which; beside a start whose slot the
+// a slot, a role or a command the start needs, and not which; beside a start whose slot the
 // runtime reads the pod as lacking, it names that slot, then those words. A start's own slot, role
 // and branch cannot say which the pod lacks: the outbox fences a start on its slot and its role
-// before its task branch, so a start of the checker on a task's own branch can wait on its role.
-// The control is unownedPodWaiters as it stood, which read a start the runtime read nothing of from
-// the start itself, its slot where that is not its role's own, else its task branch, else its
-// role: the checker's start on the task branch was told as waiting on that branch.
+// before `legion working-copy`, so a start of the checker on a task's own branch can wait on its
+// role. The control is unownedPodWaiters as it stood, which read a start the runtime read nothing
+// of from the start itself, its slot where that is not its role's own, else its task branch, else
+// its role: the checker's start on the task branch was told as waiting on that branch.
 func TestAnUnownedPodWaitNoticeNamesNoUnreadCause(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	const pod, branch = "pod-1", "legion/LEGION-208.b"
-	const unread = "without a slot, a role or a task branch this start needs"
+	const unread = "without a slot, a role or a command this start needs"
 	for _, tc := range []struct {
 		name string
 		// pod is the pod the rig's runtime says the issue's Sandbox holds, "" for none it names, and
-		// lacks what it reads that pod as lacking. It reads no task branch the pod cannot adopt.
+		// lacks what it reads that pod as lacking. It reads no pod that lacks `legion working-copy`.
 		pod   string
 		lacks map[claim.Role]string
 		// second queues a start of the second implementer, `implementer-2`, before the checker's.
@@ -228,14 +231,14 @@ func TestAnUnownedPodWaitNoticeNamesNoUnreadCause(t *testing.T) {
 	}{
 		{name: "the runtime names no pod",
 			want: []string{"checker of LEGION-208 cannot start.", "was made " + unread + ", and no role runs in it."},
-			not:  []string{"before it could run the task branch", "before the deployment defined", "the slot of the claim's agent"}},
+			not:  []string{"without `legion working-copy`", "before the deployment defined", "the slot of the claim's agent"}},
 		{name: "the runtime reads no lack of the start", pod: pod,
 			want: []string{"checker of LEGION-208 cannot start.", "was made " + unread + ", and no role runs in it."},
-			not:  []string{"before it could run the task branch", "before the deployment defined", "the slot of the claim's agent"}},
+			not:  []string{"without `legion working-copy`", "before the deployment defined", "the slot of the claim's agent"}},
 		{name: "beside a start whose slot the runtime reads the pod as lacking", pod: pod, lacks: map[claim.Role]string{"implementer-2": pod}, second: true,
 			want: []string{"implementer, checker of LEGION-208 cannot start.",
 				"was made without implementer-2, the slot of the claim's agent, and " + unread + ", and no role runs in it."},
-			not: []string{"before it could run the task branch", "before the deployment defined"}},
+			not: []string{"without `legion working-copy`", "before the deployment defined"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newIdleRig(t)
@@ -250,7 +253,7 @@ func TestAnUnownedPodWaitNoticeNamesNoUnreadCause(t *testing.T) {
 			if tc.second {
 				rig.startWaitsForPodClaim(t, claim.RoleImplementer, agentClaimToken(t, rig.issue.Key, "implementer-2"))
 			}
-			rig.startWaitsForPodOn(t, checkerRole, "", branch)
+			rig.startWaitsForPodOn(t, checkerRole, "", branch, false)
 
 			rig.w.releaseUnownedPods(ctx)
 			notices := podWaitHeldNotices(t, rig)
@@ -273,60 +276,67 @@ func TestAnUnownedPodWaitNoticeNamesNoUnreadCause(t *testing.T) {
 
 // The notice of a held suspension that keeps a waiting pod words each start's wait as the runtime
 // reads the pod the issue's Sandbox holds (startPodLack, the walk's one rule of what a pod lacks of
-// a start), not from the start's slot's name: a start on a task's own branch that the pod cannot
-// adopt waits on that branch, so does such a start of the second implementer, `implementer-2`,
-// whose slot the pod has, a start of `implementer-2` waits on its slot where the pod lacks it, and
-// a start of the checker on its role. Where they wait together, the notice names the slot, then the
-// role, then the branch. The control is the notice as it stood, which read the slot and the role
-// alone, and read a start the runtime found no such lack of as one that lacks its slot where that
-// is not its role's own and its role otherwise: a start on the branch read as a lacked role or slot.
+// a start), not from the start's slot's name: a start whose role runs `legion working-copy` where
+// the pod's `legion` lacks it waits on that command — one on a task's own branch, one of the second
+// implementer, `implementer-2`, whose slot the pod has, and a next change's start that names a
+// start at the issue's branch and no branch of its own — a start of `implementer-2` waits on its
+// slot where the pod lacks it, and a start of the checker on its role. Where they wait together,
+// the notice names the slot, then the role, then the command. The control is the notice as it
+// stood, which read the slot and the role alone, and read a start the runtime found no such lack
+// of as one that lacks its slot where that is not its role's own and its role otherwise: a start on
+// the branch read as a lacked role or slot.
 func TestAnUnownedPodWaitNoticeWordsEachWaitAsTheRuntimeReadsThePod(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	const pod, branch = "pod-1", "legion/LEGION-208.b"
 	const slot = "implementer-2, the slot of the claim's agent"
-	const onBranch = "before it could run the task branch " + branch
+	const command = "without `legion working-copy`"
 	type start struct {
-		agent  claim.Agent
-		role   claim.Role
-		branch string
+		agent   claim.Agent
+		role    claim.Role
+		branch  string
+		startAt bool
 	}
 	for _, tc := range []struct {
 		name string
-		// lacks and lacksTaskBranch are what the rig's runtime reads the pod as lacking.
-		lacks           map[claim.Role]string
-		lacksTaskBranch string
+		// lacks and lacksWorkingCopy are what the rig's runtime reads the pod as lacking.
+		lacks            map[claim.Role]string
+		lacksWorkingCopy string
 		// starts wait in this order; an empty agent is the role's own.
 		starts    []start
 		want, not []string
 	}{
-		{name: "a task branch the pod cannot adopt", lacksTaskBranch: pod,
+		{name: "a start on a task branch, in a pod that lacks the command", lacksWorkingCopy: pod,
 			starts: []start{{role: claim.RoleImplementer, branch: branch}},
-			want:   []string{"implementer of LEGION-208 cannot start.", "was made " + onBranch + ", and no role runs in it."},
+			want:   []string{"implementer of LEGION-208 cannot start.", "was made " + command + ", and no role runs in it."},
 			not:    []string{"before the deployment defined", "the slot of the claim's agent"}},
-		{name: "a task branch the pod cannot adopt, of an agent whose slot the pod has", lacksTaskBranch: pod,
+		{name: "a start on a task branch of an agent whose slot the pod has, in a pod that lacks the command", lacksWorkingCopy: pod,
 			starts: []start{{agent: "implementer-2", role: claim.RoleImplementer, branch: branch}},
-			want:   []string{"implementer of LEGION-208 cannot start.", "was made " + onBranch + ", and no role runs in it."},
+			want:   []string{"implementer of LEGION-208 cannot start.", "was made " + command + ", and no role runs in it."},
 			not:    []string{"before the deployment defined", "the slot of the claim's agent"}},
+		{name: "a next change's start at the issue's branch, in a pod that lacks the command", lacksWorkingCopy: pod,
+			starts: []start{{role: claim.RoleImplementer, startAt: true}},
+			want:   []string{"implementer of LEGION-208 cannot start.", "was made " + command + ", and no role runs in it."},
+			not:    []string{"before the deployment defined", "the slot of the claim's agent", "a slot, a role or a command"}},
 		{name: "a slot the pod lacks", lacks: map[claim.Role]string{"implementer-2": pod},
 			starts: []start{{agent: "implementer-2", role: claim.RoleImplementer}},
 			want:   []string{"implementer of LEGION-208 cannot start.", "was made without " + slot + ", and no role runs in it."},
-			not:    []string{"before the deployment defined", "task branch"}},
+			not:    []string{"before the deployment defined", command}},
 		{name: "a role the pod lacks", lacks: map[claim.Role]string{checkerRole: pod},
 			starts: []start{{role: checkerRole}},
 			want:   []string{"checker of LEGION-208 cannot start.", "was made before the deployment defined checker, and no role runs in it."},
-			not:    []string{"the slot of the claim's agent", "task branch"}},
-		{name: "a slot, a role and a task branch the pod lacks", lacks: map[claim.Role]string{"implementer-2": pod, checkerRole: pod}, lacksTaskBranch: pod,
+			not:    []string{"the slot of the claim's agent", command}},
+		{name: "a slot, a role and the command the pod lacks", lacks: map[claim.Role]string{"implementer-2": pod, checkerRole: pod}, lacksWorkingCopy: pod,
 			starts: []start{{agent: "implementer-2", role: claim.RoleImplementer}, {role: checkerRole}, {role: claim.RoleTester, branch: branch}},
 			want: []string{"implementer, checker, tester of LEGION-208 cannot start.",
-				"was made without " + slot + ", and before the deployment defined checker, and " + onBranch + ", and no role runs in it."}},
+				"was made without " + slot + ", and before the deployment defined checker, and " + command + ", and no role runs in it."}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newIdleRig(t)
 			rig.w.records = rig.issues
 			rig.suspendedByOperator(t)
 			rig.rt.mu.Lock()
-			rig.rt.lacks, rig.rt.lacksTaskBranch = tc.lacks, tc.lacksTaskBranch
+			rig.rt.lacks, rig.rt.lacksWorkingCopy = tc.lacks, tc.lacksWorkingCopy
 			rig.rt.mu.Unlock()
 			rig.rt.ScriptIssuePod(rig.issue.Key, pod)
 			for _, s := range tc.starts {
@@ -334,7 +344,7 @@ func TestAnUnownedPodWaitNoticeWordsEachWaitAsTheRuntimeReadsThePod(t *testing.T
 				if s.agent != "" {
 					named = agentClaimToken(t, rig.issue.Key, s.agent)
 				}
-				rig.startWaitsForPodOn(t, s.role, named, s.branch)
+				rig.startWaitsForPodOn(t, s.role, named, s.branch, s.startAt)
 			}
 
 			rig.w.releaseUnownedPods(ctx)

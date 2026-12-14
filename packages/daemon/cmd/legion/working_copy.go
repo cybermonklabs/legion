@@ -9,42 +9,25 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/sjawhar/legion/daemon/internal/lookpath"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// workingCopyEnv names the issue's own working copy, which every role of the issue is launched in
-// and which this command derives a task's working copy from (workspace.TaskDir).
+// workingCopyEnv names the issue's own working copy in every role's environment.
 const workingCopyEnv = "LEGION_WORKSPACE"
 
-// workingCopyBudget is how long each jj or git command of `legion working-copy` gets, apart from a
-// task copy's checkout, which gets workspace.CheckoutTimeout as every provisioning's does: the
-// role runs this command in its own turn, so the bound is the role's patience with a fetch, not a
-// daemon's with an agent round trip.
-const workingCopyBudget = 10 * time.Minute
-
-// newWorkingCopyCommand is `legion working-copy`, which a role runs for its task before it changes
-// a file, named in the first line of the task's text where it is needed: the daemon's delivery
-// changes no working copy (amendment R39), so the two changes a delivery used to make are the
-// role's own.
-//
-// With --base and --merged-head it starts the issue's own working copy at the issue's branch, for
-// a next change whose merge moved that branch (workspace.StartAtBranch): the same steps the shim
-// ran for the daemon's `start-at-branch` frame, now under the role's own jj, credential and turn.
-// It prints what moved, and whether origin's base holds commits the branch does not, as the
-// sentences the daemon used to put in front of the task; a refusal is the command's error, with
-// jj's own words and its ways out, and the working copy stays where it was.
-//
-// Without them it makes the working copy of a task's own branch beside the issue's and brings one
-// that is there up to date (workspace.ProvisionTask), prints its directory, and builds its
-// CodeGraph index, as the issue's own copy is built at a role's launch. The issue's own branch
-// needs neither, and is answered with the workspace itself.
+// newWorkingCopyCommand is `legion working-copy`, which a role runs before it changes a file
+// where the first line of its task names it. The delivery of a task runs none of it: another role
+// may be at work in the issue's working copy then, and the role that runs this command does so
+// in its own turn.
 func newWorkingCopyCommand(stdout io.Writer, ws workspaceProcess) *cobra.Command {
 	var branch, base, mergedHead string
 	command := &cobra.Command{
 		Use:   "working-copy --branch <branch> [--base <branch> --merged-head <commit>]",
 		Short: "Make this task's working copy, or start the issue's at its branch for a next change (a role runs it, named in its task)",
-		Args:  cobra.NoArgs,
+		Args:  noArguments,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if branch == "" {
 				return usageError{fmt.Errorf("--branch names the branch of the working copy to make or start")}
@@ -61,7 +44,7 @@ func newWorkingCopyCommand(stdout io.Writer, ws workspaceProcess) *cobra.Command
 				return fmt.Errorf("jj is not on PATH (%s), and this command runs jj", ws.getenv("PATH"))
 			}
 			if base != "" {
-				return startWorkingCopy(cmd, stdout, ws, jj, dir, branch, base, mergedHead)
+				return startWorkingCopy(cmd.Context(), stdout, ws, jj, dir, branch, base, mergedHead)
 			}
 			return makeTaskWorkingCopy(cmd, stdout, ws, jj, dir, branch)
 		},
@@ -72,46 +55,51 @@ func newWorkingCopyCommand(stdout io.Writer, ws workspaceProcess) *cobra.Command
 	return command
 }
 
-// startWorkingCopy starts the issue's own working copy at branch (workspace.StartAtBranch) and
-// prints what the start did. A branch that is not the issue's own is refused before any command
-// runs, as the shim refused one: a task's branch has a working copy of its own beside this one.
-func startWorkingCopy(cmd *cobra.Command, stdout io.Writer, ws workspaceProcess, jj, dir, branch, base, mergedHead string) error {
-	if err := startsAtIssueBranch(dir, branch); err != nil {
-		return err
+// startWorkingCopy starts the issue's own working copy at branch, the issue's own branch, for a
+// next change (workspace.StartAtBranch), and prints what the start did. Its commands share one
+// slow-command budget, as one step of a role's turn. A refusal goes out in the start's own words,
+// which name the jj command out of it.
+func startWorkingCopy(ctx context.Context, stdout io.Writer, ws workspaceProcess, jj, dir, branch, base, mergedHead string) error {
+	own, err := workspace.TaskDir(dir, branch)
+	switch {
+	case err != nil:
+		return fmt.Errorf("the working copy %s cannot be started at %s: %w", dir, branch, err)
+	case own != dir:
+		return fmt.Errorf("the working copy %s cannot be started at %s, a task's branch, whose working copy is %s: run this command with --branch %s alone", dir, branch, own, branch)
 	}
-	run := workingCopyRunner(cmd.Context(), ws, dir)
-	started, err := workspace.StartAtBranch(run, jj, dir, branch, base, mergedHead)
+	budget := programbound.Of(&commandBudget)
+	bounded, cancel := context.WithTimeout(ctx, budget)
+	defer cancel()
+	started := time.Now()
+	run := func(args ...string) (string, error) {
+		return workspace.RunCommand(bounded, procgroup.NoReaper, budget, started, ws.environ, dir, nil, args)
+	}
+	at, err := workspace.StartAtBranch(run, jj, dir, branch, base, mergedHead)
 	if err != nil {
 		return err
 	}
-	if !started.Moved {
-		fmt.Fprintf(stdout, "The working copy %s is already on %s, at commit %s.\n", dir, branch, started.At)
+	if at.Moved {
+		fmt.Fprintf(stdout, "The working copy %s moved from commit %s to %s, the head of %s after the merge.\n", dir, at.From, at.At, branch)
 	} else {
-		fmt.Fprintf(stdout, "The working copy %s moved from commit %s to %s, the head of %s after the merge.\n", dir, started.From, started.At, branch)
+		fmt.Fprintf(stdout, "The working copy %s is already on %s, at commit %s.\n", dir, branch, at.At)
 	}
-	if started.BehindBase {
+	if at.BehindBase {
 		fmt.Fprintf(stdout, "Branch %s on origin holds commits that %s does not hold. Merge %s into %s before you start this task.\n",
 			base, branch, base, branch)
 	}
 	return nil
 }
 
-// startsAtIssueBranch refuses a branch the issue's own working copy may not be put on: only the
-// issue's own branch, legion/<KEY>, whose key the working copy's directory names
-// (workspace.Location lower-cases it). A task's branch has its own working copy beside this one,
-// and a branch of another issue is no branch of this role's.
-func startsAtIssueBranch(dir, branch string) error {
-	if own, err := workspace.TaskDir(dir, branch); err != nil || own != dir {
-		return fmt.Errorf("the working copy %s cannot be started at %s: this command starts the issue's own branch in the issue's own working copy, and a task's branch has a working copy of its own", dir, branch)
-	}
-	return nil
-}
-
-// makeTaskWorkingCopy makes the working copy of a task's own branch beside the issue's and brings
-// one that is there up to date (workspace.ProvisionTask), and prints its directory. The issue's own
-// branch has the issue's own working copy, which the role's launch provisioned, so it is printed
-// and nothing is run. The CodeGraph index of a copy this command made is built before it returns,
-// as a role's launch builds the issue's own (internal/shim's warm-up): a role queries that index.
+// makeTaskWorkingCopy makes the working copy of a task's own branch beside the issue's, or brings
+// the one there up to date (workspace.ProvisionTask), prints its directory, and starts the build
+// of its CodeGraph index, which a role queries in place of reading the tree. The issue's own
+// branch is the issue's own working copy, which the role's launch made, so it is printed and
+// nothing runs. The lock waits and the commands before the checkout share one slow-command budget;
+// the checkout gets workspace.CheckoutTimeout, since a whole checkout outlives that budget.
+//
+// The build runs detached (`legion worker-shim host warm-codegraph-run`), with its log in the
+// role's TMPDIR, so the role waits on no index: a build that cannot start is said on stderr and
+// the working copy stands, since a role with no index reads the source instead.
 func makeTaskWorkingCopy(cmd *cobra.Command, stdout io.Writer, ws workspaceProcess, jj, dir, branch string) error {
 	target, err := workspace.TaskDir(dir, branch)
 	if err != nil {
@@ -125,24 +113,19 @@ func makeTaskWorkingCopy(cmd *cobra.Command, stdout io.Writer, ws workspaceProce
 	if !ok {
 		return fmt.Errorf("git is not on PATH (%s), and the working copy of %s is made with git", ws.getenv("PATH"), branch)
 	}
-	run := ws.runner(workingCopyBudget, map[string]string{"git": git, "jj": jj})
-	task, err := workspace.ProvisionTask(cmd.Context(), cmd.Context(), run, dir, branch, func(line string) {
+	budget := programbound.Of(&commandBudget)
+	bounded, cancel := context.WithTimeout(cmd.Context(), budget)
+	defer cancel()
+	run := ws.runner(budget, map[string]string{"git": git, "jj": jj})
+	task, err := workspace.ProvisionTask(bounded, cmd.Context(), run, dir, branch, func(line string) {
 		fmt.Fprintln(cmd.ErrOrStderr(), line)
 	})
 	if err != nil {
 		return fmt.Errorf("make the working copy of %s: %w", branch, err)
 	}
-	workspace.WarmCodegraphIndexNow(cmd.Context(), procgroup.NoReaper, task.Dir, "")
+	if err := startTheCodegraphBuild(paneuser.WarmCodegraphRequest{Dir: task.Dir, LogDir: ws.tempDir()}); err != nil {
+		fmt.Fprintf(cmd.ErrOrStderr(), "%s: the CodeGraph index of %s is not built: %v\n", cmd.CommandPath(), task.Dir, err)
+	}
 	fmt.Fprintln(stdout, task.Dir)
 	return nil
-}
-
-// workingCopyRunner runs one jj command of the start in the working copy itself, under this
-// process's environment, which is the role's: its jj reads the repository of the directory it runs
-// in before it applies -R (workspace.RunCommand), and its fetch uses the role's own git credential.
-func workingCopyRunner(ctx context.Context, ws workspaceProcess, dir string) func(args ...string) (string, error) {
-	started := time.Now()
-	return func(args ...string) (string, error) {
-		return workspace.RunCommand(ctx, procgroup.NoReaper, workingCopyBudget, started, ws.environ, dir, nil, args)
-	}
 }
