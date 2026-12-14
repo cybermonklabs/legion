@@ -4316,9 +4316,11 @@ test("a decision on the column's path to its document scopes its own placed card
   }
 });
 
-/** A decision block's card and its option rows, as elements. */
+/** A decision block's header, its footer's ask card (an `<article>`) and that card's option rows,
+ *  as elements. */
 interface DrawnDecision {
-  readonly card: Element | null;
+  readonly article: Element | null;
+  readonly header: Element | null;
   readonly rows: readonly (Element | null)[];
 }
 
@@ -4373,7 +4375,8 @@ function renderDecisions(
   const drawnIn = (blockId: string): DrawnDecision => {
     const block = blockOf(blockId);
     return {
-      card: block.querySelector("[data-ask-card]"),
+      article: block.querySelector("[data-dispatch-ask-footer] article[data-ask-card]"),
+      header: block.querySelector("[data-dispatch-ask-header]")?.firstElementChild ?? null,
       rows: [...block.querySelectorAll('input[type="radio"]')].map((radio) =>
         radio.closest("label")
       ),
@@ -4390,11 +4393,13 @@ function renderDecisions(
         .findAll({ queryKey: ["ask-thread", askId] })
         .reduce((count, query) => count + query.getObserversCount(), 0),
     views,
-    /** Whether the block draws the very card and option rows it drew in `drawn`. */
+    /** Whether the block draws the very header, footer article and option rows it drew in
+     *  `drawn`. */
     keeps: (blockId: string, drawn: DrawnDecision) => {
       const now = drawnIn(blockId);
       return (
-        now.card === drawn.card &&
+        now.header === drawn.header &&
+        now.article === drawn.article &&
         now.rows.length === drawn.rows.length &&
         now.rows.every((row, index) => row === drawn.rows[index])
       );
@@ -4461,7 +4466,9 @@ test("a placed decision's footer stays in its block while another decision of th
     await userEvent.setup().click(within(blockOf("ship_it")).getByRole("radio", { name: "Hold" }));
     const shipIt = drawnIn("ship_it");
     const holdIt = drawnIn("hold_it");
-    expect(shipIt.card !== null && holdIt.card !== null).toBe(true);
+    expect(
+      [shipIt, holdIt].every(({ article, header }) => article !== null && header !== null)
+    ).toBe(true);
 
     await pane.select(hold);
     expect(keeps("ship_it", shipIt)).toBe(true);
@@ -4516,7 +4523,7 @@ test("a decision selected again in its built document keeps its block's own card
     );
     await pane.select(review);
     const holdIt = drawnIn("hold_it");
-    expect(holdIt.card !== null).toBe(true);
+    expect(holdIt.article !== null).toBe(true);
 
     await pane.select(hold);
     expect(keeps("hold_it", holdIt)).toBe(true);
@@ -4549,7 +4556,8 @@ test("a kept decision footer is released once the editor draws its block away", 
   }
 });
 
-// Every footer the blocks of a document keep goes with that document.
+// Every footer the blocks of a document keep goes with that document, the selected decision's
+// among them.
 test("the kept decision footers are released once the column leaves their document", async () => {
   const ship = SHIP_IT_DECISION.ask;
   const elsewhere = decisionAsk({
@@ -4561,6 +4569,7 @@ test("the kept decision footers are released once the column leaves their docume
   try {
     await pane.place();
     await pane.select(HOLD_IT_DECISION.ask);
+    await pane.select(ship);
     expect(pane.threadReaders(ship.id)).toBeGreaterThan(0);
 
     pane.rerender(elsewhere);
@@ -4592,7 +4601,7 @@ test("an answer still out on a kept footer stays out while another decision is s
       held.reject(new ApiError(400, { error: "Dispatch refused this answer." }));
       await held.promise.catch(() => {});
     });
-    const card = pane.drawnIn("ship_it").card;
+    const card = pane.drawnIn("ship_it").article;
     if (!(card instanceof HTMLElement)) throw new Error("the kept footer draws no card");
     expect((await within(card).findByRole("alert")).textContent).toContain(
       "Could not save your answer."
@@ -4639,6 +4648,116 @@ test("a kept footer offers the controls and the menu its block's own card offers
     expect(await controlsOf(kept.blockOf("ship_it"))).toEqual(base);
   } finally {
     kept.restore();
+  }
+});
+
+/** The column on a comment thread of the spec, whose document it builds and whose editor waits on
+ *  its room, so that nothing of the document is drawn; `select` moves it to `ask`'s decision of
+ *  the same document. */
+function threadThenDecision(ask: InboxRow) {
+  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const getComment = spyOn(api, "getComment").mockImplementation(async (id) => ({
+    comment: rootComment(id, "CORE-1"),
+    replies: [],
+  }));
+  const asks = mockAskReads([ask]);
+  const thread = threadRow({
+    anchor: anchor({ block_id: "b-1" }),
+    issue: { key: "CORE-1", title: "Fix the thing" },
+  });
+  const column = renderColumn({ kind: "thread", thread }, SHIP_IT_UNDER_ROLLOUT, (client) =>
+    seedDocument(client, document())
+  );
+  return {
+    ...column,
+    restore: () => {
+      column.view.unmount();
+      asks.mockRestore();
+      getComment.mockRestore();
+      listAgents.mockRestore();
+    },
+    select: async () => {
+      await waitFor(() => expect(column.runtime.connections).toHaveLength(1));
+      expect(column.runtime.editors).toHaveLength(0);
+      column.rerender({ ask, kind: "ask" });
+    },
+  };
+}
+
+// A built document whose editor has drawn nothing draws no card of its own, so a decision of it
+// draws its early form at once, as it does before its document is built.
+test("a decision selected after a thread built its document draws its early form at once while the editor has drawn nothing", async () => {
+  const readiness = spyOn(api, "blockReadiness").mockResolvedValue(
+    readinessOf({ state: "writable" })
+  );
+  const column = threadThenDecision(decisionAsk());
+  try {
+    await column.select();
+    const early = await earlyDecision(column.view.container);
+    expect(within(early).getByRole("article", { name: "Urgency: Medium" })).toBeTruthy();
+  } finally {
+    column.restore();
+    readiness.mockRestore();
+  }
+});
+
+// A document the pane built and that its decision's readiness now reads as retired opens no room:
+// the decision draws its early form and its retired context, as one opened first does.
+test("a decision in a document retired after the pane built it draws its early form and its retired context", async () => {
+  const readiness = spyOn(api, "blockReadiness").mockResolvedValue(
+    readinessOf(retired("writable"))
+  );
+  const column = threadThenDecision(
+    decisionAsk({ options: [{ label: "Ship" }, { label: "Hold" }] })
+  );
+  try {
+    await column.select();
+    const early = await earlyDecision(column.view.container);
+    expect(early).toHaveTextContent("This document is retired.");
+    await waitFor(() =>
+      expect(column.view.container.querySelector("[data-inbox-retired-context]")).not.toBeNull()
+    );
+  } finally {
+    column.restore();
+    readiness.mockRestore();
+  }
+});
+
+// A decision's footer element leaves the early form once the next decision's takes its place:
+// back on a decision whose readiness is read, the form stays drawn and holds that decision's
+// footer alone, never the emptied element of the one before.
+test("the early form holds the selected decision's footer element alone after the reader moves between decisions", async () => {
+  const first = decisionAsk({
+    block_id: "hold_it",
+    id: "ask-first",
+    question: "Hold the rollout?",
+  });
+  const next = decisionAsk();
+  const readiness = spyOn(api, "blockReadiness").mockImplementation(async (_artifact, blockId) =>
+    blockId === "hold_it"
+      ? readinessOf({ state: "writable" }, {}, ":::ask{#hold_it}\nHold the rollout?\n:::\n")
+      : readinessOf({ state: "writable" })
+  );
+  const asks = mockAskReads([first, next]);
+  getArtifact.mockImplementation(() => new Promise(() => {}));
+  const { rerender, view } = renderPane({ ask: first });
+  const footerOf = (ask: InboxRow) =>
+    view.container.querySelector(`[data-inbox-decision-footer="${ask.id}"]`);
+  try {
+    await earlyDecision(view.container);
+    rerender(next);
+    await waitFor(() => expect(footerOf(next)).not.toBeNull());
+    const section = await earlyDecision(view.container);
+    rerender(first);
+    await waitFor(() => expect(footerOf(first)).not.toBeNull());
+    expect(await earlyDecision(view.container)).toBe(section);
+    // The footer's own element, and the holder the early form moved it into.
+    const holder = footerOf(first)?.parentElement?.parentElement;
+    expect(holder?.children.length).toBe(1);
+  } finally {
+    view.unmount();
+    readiness.mockRestore();
+    asks.mockRestore();
   }
 });
 

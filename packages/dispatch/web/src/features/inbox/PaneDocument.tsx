@@ -274,6 +274,9 @@ interface DocumentAtBlock {
    *  drawn. */
   readonly blockFound: boolean | undefined;
   readonly content: RefObject<HTMLDivElement | null>;
+  /** Whether the live editor stands in the column with the whole document drawn, as the latest
+   *  pass over the column read it: every decision block it holds then draws its own card. */
+  readonly editorDrawn: boolean;
   /** The document cannot be opened beside the list: the read failed, or its own admission did. */
   readonly failed: boolean;
   readonly isClosed: boolean;
@@ -373,6 +376,7 @@ function useDocumentAtBlock({
   // place, which is what its host falls back from.
   const [found, setFound] = useState<{ readonly item: string; readonly found: boolean }>();
   const blockFound = found?.item === item ? found.found : undefined;
+  const [editorDrawn, setEditorDrawn] = useState(false);
   // This column's placement, while one is on: the hold on the column, and the item it was armed
   // for. An early thread arms one at its press, since the reader reads its early stage before the
   // document is placed; a question with no early stage arms one once its document shows. The
@@ -435,6 +439,7 @@ function useDocumentAtBlock({
     setSectionBar(undefined);
     setSectionBlockId(undefined);
     setFound(undefined);
+    setEditorDrawn(false);
     const column = scroller.current;
     const drawn = content.current;
     if (column === null || drawn === null || !showsDocument) {
@@ -454,13 +459,15 @@ function useDocumentAtBlock({
       // The ref owns the hold, so each pass reads it rather than closing over one: an item the
       // reader has moved on from leaves no hold here to write this column with.
       const hold = placement.current?.hold;
+      // A document still being drawn says nothing about the block: the editor builds it a batch
+      // of blocks at a time, from the top, so a block deep in the document is missing for as
+      // long as the build has not reached it. Only the drawn document - every block of it in the
+      // editor - says the block is not there (`DOCUMENT_DRAWN_ATTRIBUTE`).
+      const documentDrawn = drawn.querySelector(`[${DOCUMENT_DRAWN_ATTRIBUTE}]`) !== null;
+      setEditorDrawn(documentDrawn);
       const block = blockElement(drawn, blockId);
       if (block === null) {
-        // A document still being drawn says nothing about the block: the editor builds it a
-        // batch of blocks at a time, from the top, so a block deep in the document is missing
-        // for as long as the build has not reached it. Only the drawn document - every block
-        // of it in the editor - says the block is not there (`DOCUMENT_DRAWN_ATTRIBUTE`).
-        if (drawn.querySelector(`[${DOCUMENT_DRAWN_ATTRIBUTE}]`) === null) {
+        if (!documentDrawn) {
           return;
         }
         // The document stands drawn in the column, which is what the clocks are of, even where
@@ -561,6 +568,7 @@ function useDocumentAtBlock({
     artifact,
     blockFound,
     content,
+    editorDrawn,
     failed,
     isClosed: issue.data !== undefined && issue.data.closed_at !== null,
     onUnavailable: () => setUnavailable(artifactId),
@@ -949,10 +957,10 @@ function DocumentPaneBody({
   if (decision !== undefined && blockFound === true && fresh) {
     setLateItem(item);
   }
-  // A built document draws the block's own card wherever the editor has drawn the block, however
-  // early the readiness answered, so there the early form waits until the whole drawn document
-  // says it holds no such block.
-  if (earlyForm?.kind === "ready" && fresh && (builtFor !== artifactId || blockFound === false)) {
+  // A block the live editor has drawn draws its own card, however early the readiness answered.
+  // Once that editor has drawn the whole document, the early form waits for this item's search of
+  // it and draws only where the block is not there; until then it draws at once, as at the press.
+  if (earlyForm?.kind === "ready" && fresh && (!document.editorDrawn || blockFound === false)) {
     setEarlyItem(item);
   }
   if ((earlyForm?.kind === "ended" || lateItem === item) && drawnItem !== item) {
@@ -1519,8 +1527,14 @@ function turnInView(host: HTMLElement, column: HTMLElement): TheirTurn | undefin
 }
 
 /** Moves the thread's element into `target`. The browser's own move keeps the focus, the caret
- *  and the selection in it; where it has none, a removal drops them, so they are put back. */
+ *  and the selection in it; where it has none, a removal drops them, so they are put back. A
+ *  holder holds one element: moving one in takes out the one held before, such as the footer of
+ *  the decision selected before, and a kept footer taken out so leaves the page and is released
+ *  (`createDecisionFooter`). */
 function moveThreadHost(host: HTMLElement, target: HTMLElement): void {
+  for (const held of [...target.children]) {
+    if (held !== host) held.remove();
+  }
   if (host.parentElement === target) return;
   const into = target as HTMLElement & { moveBefore?: (node: Node, child: Node | null) => void };
   if (typeof into.moveBefore === "function" && host.isConnected && target.isConnected) {
