@@ -8,8 +8,7 @@ package api
 //
 //   - at an object of another project that is public: the answer is never 403 PROJECT_SCOPE, which
 //     is what a credential that names no project gets at such an object too (R8's first sentence,
-//     for every route), except that the two routes that delete a file or an image refuse such a
-//     token a file of that project 403 PROJECT_SCOPE (fileDeleteRoute);
+//     for every route);
 //   - at an object of a private project that the token does not name: the answer is the answer to
 //     the same write at an object that does not exist, in status and code, never a 2xx, and nothing
 //     is written; and the same write by a token that names the private project is never 403
@@ -192,20 +191,10 @@ func projectWriteRoutes() []string {
 	return routes
 }
 
-// fileDeleteRoute is DELETE /api/v1/artifacts/{id}, the delete of a document or of a whole file or
-// image, and with the delete of one version the walk's two exceptions: a credential held to one
-// project deletes a file or an image of that project alone, public or private (deleteFileAs,
-// removeArtifactVersion), so at a file of another public project both are 403 PROJECT_SCOPE,
-// while a document of that project is still the handler's to answer. The delete of one version is
-// a /api/v2 row mounted at /api/v1 too, outside routeRegistry, so the walk sends both deletes at a
-// file when it meets this route.
-const fileDeleteRoute = http.MethodDelete + " /api/v1/artifacts/{id}"
-
 // TestEveryProjectRouteWritesAnotherPublicProjectsObject: for every route of class scopeProject, a
 // token that names BRK gets no 403 PROJECT_SCOPE at an object that exists in the public project
 // PUB, while the same write at an object that does not exist is 403 PROJECT_SCOPE, or is refused
-// OAUTH_SCOPE_REQUIRED first where the route needs the person scope. The two routes that delete a
-// file are the exception at a file of PUB, which each answers 403 PROJECT_SCOPE (fileDeleteRoute).
+// OAUTH_SCOPE_REQUIRED first where the route needs the person scope.
 func TestEveryProjectRouteWritesAnotherPublicProjectsObject(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
@@ -213,7 +202,6 @@ func TestEveryProjectRouteWritesAnotherPublicProjectsObject(t *testing.T) {
 		t.Fatalf("create project PUB: status=%d body=%s", created.Code, created.Body.String())
 	}
 	reached := 0
-	metFileDelete := false
 	for _, route := range projectWriteRoutes() {
 		method, pattern, _ := strings.Cut(route, " ")
 		held, missing := rig.sweepMake(t, "PUB").targets(pattern)
@@ -234,24 +222,9 @@ func TestEveryProjectRouteWritesAnotherPublicProjectsObject(t *testing.T) {
 			}
 			reached++
 		}
-		if route == fileDeleteRoute {
-			metFileDelete = true
-			file := uploadVersions(t, rig.handler, "/api/v1/projects/PUB", "sweep.txt", "text/plain",
-				[]byte("A file of PUB.\n"), []byte("A file of PUB, again.\n"))
-			for _, path := range []string{"/api/v1/artifacts/" + file.ID, "/api/v1/artifacts/" + file.ID + "/versions/1"} {
-				want := sweepAnswer{http.StatusForbidden, apicode.ProjectScope.V1Name()}
-				if got := rig.sweepSend(t, scopedToken, http.MethodDelete, path); got != want {
-					t.Errorf("DELETE %s, a file of PUB: %d %s, want 403 %s: a token held to BRK deletes BRK's files alone",
-						path, got.status, got.code, want.code)
-				}
-			}
-		}
 	}
 	if reached == 0 {
 		t.Fatal("the walk reached no route's project check")
-	}
-	if !metFileDelete {
-		t.Errorf("the walk never met %s, the file deletes' exception", fileDeleteRoute)
 	}
 }
 

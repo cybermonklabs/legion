@@ -149,8 +149,9 @@ export async function whoamiCommand(context: SessionContext): Promise<DispatchTo
     acting = `Session ${session} runs under the shared token: ${unowned}`;
   }
   // A token that names a project also writes other projects' objects, as a credential that
-  // names none does, except in a private project it does not name. So the line names the
-  // project and claims no limit on what the token writes. A job's public token and an exchange
+  // names none does, except in a private project it does not name, and it deletes a file or an
+  // image only of the project it names. So the line names the project and claims no limit on
+  // what the token writes. A job's public token and an exchange
   // entry's token naming its account name no one project, and Dispatch holds them to none: a
   // job entry's list of private projects limits none of its writes at this release. A read-only
   // credential's line names none, as it names no write.

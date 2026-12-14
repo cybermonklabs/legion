@@ -651,6 +651,8 @@ async function forgetKilledProcess(liveAtKill: readonly string[], killedAt: stri
       returning instance
     ), keywords as (
       delete from server_process_keyword_spec_vectors k using removed where k.instance = removed.instance
+    ), removals as (
+      delete from server_process_file_removal f using removed where f.instance = removed.instance
     )
     delete from server_process_excerpts_owed_by_document e using removed where e.instance = removed.instance`);
   await restoreProcesses();

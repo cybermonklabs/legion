@@ -44,8 +44,10 @@ const (
 	// scopeProject is a write to an object that belongs to one project: the issue-key rows, the
 	// project-key rows, the artifact-id rows, the ask-id rows, the comment-id rows, and the
 	// message rows that carry an issue. A caller whose credential names one project may write
-	// such an object of any project. The one exception is a private project it does not name
-	// (access.CredentialCovers). A target that resolves to no project or to nothing is refused.
+	// such an object of any project, with two exceptions: a private project it does not name
+	// (access.CredentialCovers), and the delete of another project's file or image, which the
+	// handler refuses once it reads the file (fileOfAnotherProjectError). A target that resolves
+	// to no project or to nothing is refused.
 	scopeProject writeScope = "project"
 	// scopeSession is a write that belongs to the calling session rather than to any project:
 	// an agent conversation's own artifact, messages and stream frames, the two routes a

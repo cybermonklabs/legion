@@ -52,9 +52,11 @@ package api
 //     deploy before anything presents a broker token.
 //
 // A credential that names one project writes every project's objects that a credential naming
-// none may write. The one exception is a private project that the credential does not name.
-// access.CredentialCovers holds that test. A results token is held narrower than both by that same
-// test: withinProjectScope builds its credential with Restricted, since the broker minted it for
+// none may write, with two exceptions: a private project that the credential does not name,
+// which access.CredentialCovers tests here, and a file or an image of another project, public or
+// not, whose delete refuses it once the handler reads the file (fileOfAnotherProjectError).
+// A results token is held narrower still by that same test: withinProjectScope builds its
+// credential with Restricted, since the broker minted it for
 // one CI run of one project, so it writes that project's results and nothing of any other
 // project, private or not (routeDecl.ResultsScope). Each resolver reads the visibility of the target's
 // project in the statement that reads that project, and the check passes it to the test. A
@@ -126,7 +128,8 @@ func (s *server) brokerCredentialActor(r *http.Request) (model.Actor, bool) {
 // callerProject is the one project this request's credential names, and whether it names one
 // at all. Only an access token the secrets broker issued for a named project carries one
 // (model.Actor.Project, set by brokerTokenActor from the token and never from a body). Such a
-// caller writes every project that access.CredentialCovers covers, not only the one it names.
+// caller writes every project that access.CredentialCovers covers, but deletes a file or an
+// image only of the project it names (fileOfAnotherProjectError).
 func (s *server) callerProject(r *http.Request) (string, bool) {
 	actor, resolved := s.brokerCredentialActor(r)
 	if !resolved || actor.Project == nil || *actor.Project == "" {
@@ -479,6 +482,20 @@ func (s *server) withinProjectScope(route apiRoute, handler http.HandlerFunc) ht
 func outsideProjectScopeError(covers string) *apiError {
 	return errorf(apicode.ProjectScope,
 		"this request's credential names project %s, and this write resolves to no project", covers)
+}
+
+// fileOfAnotherProjectError is the refusal of the delete of a file or an image, the whole file or
+// one version, to a caller whose credential names a project other than the file's, public or not,
+// and nil for any other caller. withinProjectScope lets such a credential write a public
+// project's objects, a document's delete among them, and runs before the row's kind is known, so
+// deleteFileAs and removeArtifactVersion each answer this once they read the file, through
+// writeHandlerError.
+func (s *server) fileOfAnotherProjectError(r *http.Request, artifact model.Artifact) error {
+	caller, scoped := s.callerProject(r)
+	if !scoped || caller == artifact.Project {
+		return nil
+	}
+	return errorf(apicode.ProjectScope, "a project-scoped credential can delete files and images only in its own project")
 }
 
 // withinSessionScope runs the session check in front of one mutating route's handler. A row
