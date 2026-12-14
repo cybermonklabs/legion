@@ -120,6 +120,12 @@ type CaptureConfig struct {
 	// Clock is what the waits between journal retries pass on; nil is the wall clock. The
 	// capture waits on no other clock.
 	Clock Clock
+	// ClaudeVersion and UncoveredSetting are what the capture_start record says of the Claude
+	// Code this capture serves, as ClaudeVersion and Reason: its version, "" where unknown, and
+	// a listed setting that can make it send a model call the coverage runs did not drive, ""
+	// for none (captureCoverage). Recovery replays a hand-over that names this capture only where
+	// the version is one those runs read and no setting is named (Journal.captureCoverageBar).
+	ClaudeVersion, UncoveredSetting string
 	// holds is where the capture counts the answers it holds back for the bridge's loop; nil
 	// counts none.
 	holds *captureHolds
@@ -173,7 +179,7 @@ func StartCapture(ctx context.Context, cfg CaptureConfig) (baseURL string, stop 
 	if err != nil {
 		return "", nil, err
 	}
-	if err := cfg.Journal.Append(JournalRecord{Kind: JournalCaptureStart, CaptureID: cfg.ID}); err != nil {
+	if err := cfg.Journal.Append(JournalRecord{Kind: JournalCaptureStart, CaptureID: cfg.ID, ClaudeVersion: cfg.ClaudeVersion, Reason: cfg.UncoveredSetting}); err != nil {
 		_ = listener.Close()
 		return "", nil, fmt.Errorf("record the capture's start: %w", err)
 	}

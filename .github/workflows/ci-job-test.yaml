@@ -133,6 +133,10 @@ jobs:
         run: .github/scripts/harness-pool.sh start .github/scripts/check-bun-workspace-manifests.test.sh .github/scripts/check-bun-workspace-manifests.test.sh
       - name: Test the zod version check
         run: .github/scripts/harness-pool.sh start .github/scripts/check-zod-version.test.sh .github/scripts/check-zod-version.test.sh
+      - name: Test the Claude Code pin check
+        run: .github/scripts/harness-pool.sh start .github/scripts/check-claude-code-pin.test.sh .github/scripts/check-claude-code-pin.test.sh
+      - name: Test the capture-coverage job's run
+        run: .github/scripts/harness-pool.sh start .github/scripts/capture-coverage-run.test.sh .github/scripts/capture-coverage-run.test.sh
       - name: Test the gh version check
         run: .github/scripts/harness-pool.sh start .github/scripts/check-gh-version.test.sh .github/scripts/check-gh-version.test.sh
       - name: Test the Azure CLI lock check

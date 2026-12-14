@@ -1,16 +1,19 @@
 name: CI job claude-envoy
 
-# The steps of `.github/workflows/ci.yaml#claude-envoy` job, in a file of its own.
-# ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
-# whole `if:` that decides whether these steps run, so this file carries no `if:` of its own.
+# The steps of `.github/workflows/ci.yaml#claude-envoy` job and of its `capture-coverage` job, in a
+# file of their own. Each of those ci.yaml jobs calls this file with its own id as `job`, and keeps
+# `needs: changes` and the whole `if:` that decides whether its steps run; each job here runs only
+# for the caller `job` names.
 #
-# Keeping these steps in a file of their own keeps ci.yaml within its size cap.
+# Keeping these steps in a file of their own keeps ci.yaml within its size cap, and the second
+# caller reuses this file, which already installs Claude Code on its runner, rather than take
+# one more of the reusable workflows ci.yaml may call (check-workflow-files.sh).
 # On pull requests, a workflow edit requests its configured populations whole before measured
 # placement in .github/ci/pull-request-held-back.json holds named slow producers and legs.
 # An edit of ci.yaml requests every eligible configured population before that placement.
 # Merge groups request the full required eligible population; native fallbacks run whole.
 #
-# The job's last step reports ci-ok for the caller: on a merge-group run its own result decides,
+# Each job's last step reports ci-ok for its caller: on a merge-group run its own result decides,
 # it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of ci.yaml ends.
 # `ci-ok-changes` carries `.github/workflows/ci.yaml#toJSON(needs.changes)` for it.
 on:
@@ -32,6 +35,10 @@ on:
       LEGION_CACHE_R2_SECRET_ACCESS_KEY:
         required: false
     inputs:
+      job:
+        description: The id of the ci.yaml job that calls this file, claude-envoy or capture-coverage, which selects the job here that runs and the id its ci-ok report names.
+        type: string
+        required: true
       ci-ok-changes:
         description: >-
           `.github/workflows/ci.yaml#toJSON(needs.changes)`: end the job with ci-ok's report
@@ -41,6 +48,7 @@ on:
 
 jobs:
   claude-envoy:
+    if: inputs.job == 'claude-envoy'
     name: claude-envoy-share
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 12 # 373 s, the slower of two runs that restored no Bazel cache, < 720 s; 394 s when the second test target ran open-asks-hook.test.ts alone (job 150517883287)
@@ -143,5 +151,43 @@ jobs:
         uses: ./.github/actions/ci-ok-report
         with:
           job: claude-envoy
+          changes: ${{ inputs.ci-ok-changes }}
+          job-status: ${{ job.status }}
+
+  # why: .github/ci-notes/ci-job-claude-envoy.md#capture-coverage
+  capture-coverage:
+    if: inputs.job == 'capture-coverage'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60 # an estimate, not yet measured: per added release about 1 min of install, 3 of build and 9 of run, the 300 s non-streaming fallback among them; twice that for two releases, plus setup
+    env:
+      JOB_TIMEOUT_MINUTES: 60 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      CONFIGURED_GROUP: capture-coverage/capture-coverage
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Fetch the commit the change is measured against
+        timeout-minutes: 2
+        env:
+          BASE: ${{ fromJSON(inputs.ci-ok-changes).outputs.base }}
+        run: git fetch --no-tags --depth=1 origin "$BASE"
+      - id: setup-go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/daemon/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - uses: ./.github/actions/setup-bun
+      - name: Run the coverage test against each Claude Code release this change adds to the coverage list
+        env:
+          BASE: ${{ fromJSON(inputs.ci-ok-changes).outputs.base }}
+        run: .github/scripts/capture-coverage-run.sh "$BASE"
+
+      - name: Report ci-ok when this job decides a merge-group run
+        if: always()
+        uses: ./.github/actions/ci-ok-report
+        with:
+          job: capture-coverage
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}

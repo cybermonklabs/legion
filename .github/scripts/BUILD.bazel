@@ -191,6 +191,28 @@ harness_test(
     ],
 )
 
+# Job test: the Claude Code pin check.
+harness_test(
+    name = "check_claude_code_pin_test",
+    src = "check-claude-code-pin.test.sh",
+    data = [
+        "check-claude-code-pin.sh",
+        "test-lib.sh",
+    ],
+)
+
+# Job test: the capture-coverage job's run; the capture-coverage population's selection target,
+# so a change to the bridge's coverage list reaches it.
+harness_test(
+    name = "capture_coverage_run_test",
+    src = "capture-coverage-run.test.sh",
+    data = [
+        "capture-coverage-run.sh",
+        "test-lib.sh",
+        "//packages/daemon/internal/claudebridge:coverage-versions.json",
+    ],
+)
+
 # Job test: the gh version check.
 harness_test(
     name = "check_gh_version_test",
@@ -1276,6 +1298,7 @@ exports_files(
         "build-envoy-command.sh",
         "bun_test_record.py",
         "bun_test_run.py",
+        "capture-coverage-run.sh",
         "check-ci-images.sh",
         "check-ci-tools.sh",
         "check-go-work-sum.sh",

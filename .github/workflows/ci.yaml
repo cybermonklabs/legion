@@ -101,6 +101,7 @@ jobs:
       dispatch_browser: ${{ steps.select.outputs.dispatch_browser }}
       dispatch_browser_pr: ${{ steps.select.outputs.dispatch_browser_pr }}
       claude_envoy: ${{ steps.select.outputs.claude_envoy }}
+      capture_coverage: ${{ steps.select.outputs.capture_coverage }}
       envoy_go: ${{ !steps.scope.outputs.two_builds_alone && !steps.scope.outputs.formal_models_deep && 'true' || 'false' }}
       envoy_go_build: ${{ steps.select.outputs.envoy_go_build }}
       envoy_go_checks: ${{ steps.select.outputs.envoy_go_checks }}
@@ -534,6 +535,18 @@ jobs:
     secrets: *cache-secrets
     uses: ./.github/workflows/ci-job-claude-envoy.yaml
     with:
+      job: claude-envoy
+      ci-ok-changes: ${{ toJSON(needs.changes) }}
+
+  # why: .github/ci-notes/ci-job-claude-envoy.md#capture-coverage
+  capture-coverage:
+    needs: changes
+    if: needs.changes.outputs.capture_coverage == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    permissions: *bazel-cache
+    secrets: *cache-secrets
+    uses: ./.github/workflows/ci-job-claude-envoy.yaml
+    with:
+      job: capture-coverage
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
   envoy-go-build:
@@ -920,6 +933,7 @@ jobs:
       - dispatch-browser
       - dispatch-browser-pr
       - claude-envoy
+      - capture-coverage
       - envoy-go-build
       - envoy-go-checks
       - envoy-go

@@ -70,6 +70,26 @@
       ]
     },
     {
+      "name": "capture-coverage",
+      "architecture": "x86-64",
+      "execution": "native",
+      "command": "test",
+      "flags": [],
+      "executor": {
+        "workflow": ".github/workflows/ci-job-claude-envoy.yaml",
+        "job": "capture-coverage",
+        "matrix": [{}],
+        "deadline_minutes": 60,
+        "runner": "ubuntu-24.04"
+      },
+      "pattern_sets": [
+        {
+          "from": "capture-coverage/capture-coverage",
+          "patterns": ["//.github/scripts:capture_coverage_run_test", "//.github/ci/jobs:capture-coverage_steps"]
+        }
+      ]
+    },
+    {
       "name": "ci-filters",
       "architecture": "arm64",
       "execution": "bazel",

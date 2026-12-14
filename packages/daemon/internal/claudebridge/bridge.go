@@ -386,6 +386,9 @@ type bridge struct {
 	claudeStart string
 	captureID   string
 	captureGate *CaptureGate
+	// claudeVersion is the version captureCoverage read when the capture started, which each
+	// handover record names, "" where unknown or no capture started.
+	claudeVersion string
 	// heldSends counts each retained frame, including agents, by attempt; heldCount and
 	// heldReason are the session's count last reported, where heldReported.
 	heldSends    map[JournalAttempt]heldLine

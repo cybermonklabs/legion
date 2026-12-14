@@ -1,0 +1,952 @@
+package claudebridge
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/hex"
+	"encoding/json"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"math/big"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
+	"github.com/sjawhar/legion/daemon/internal/testtmp"
+)
+
+// coverageClaudeEnv names the Claude Code binary the coverage run drives: the platform package's
+// own `claude`, the file a pod runs (runtime/sandbox's claudeCodeBinary). CI's capture-coverage
+// job sets it for each version a change adds to coverage-versions.json; with it unset the run is
+// skipped, as it needs that binary and several minutes.
+const coverageClaudeEnv = "LEGION_CAPTURE_COVERAGE_CLAUDE"
+
+// clientFactoryHead is the start of Claude Code's model-client factory as 2.1.310 and 2.1.311
+// build it (m$ and $$ on linux-x64, m$ and UU on linux-arm64): the one async function whose first
+// statement takes apiKey, maxRetries, model and fetchOverride from its argument.
+var clientFactoryHead = regexp.MustCompile(`async function ([\w$]+)\(e\)\{let\{apiKey:[\w$]+,maxRetries:[\w$]+,model:[\w$]+,fetchOverride`)
+
+// clientFactoryCalls is the name of the one model-client factory in binary and the number of its
+// direct calls: the name followed by `({`, after a byte that ends no identifier and no member
+// access. A binary with no such factory, or with two, is refused: its callers cannot be counted.
+func clientFactoryCalls(binary []byte) (string, int, error) {
+	heads := clientFactoryHead.FindAllSubmatch(binary, 2)
+	if len(heads) != 1 {
+		return "", 0, fmt.Errorf("the binary holds %d model-client factories of the read shape, not one", len(heads))
+	}
+	name := heads[0][1]
+	call := append(slices.Clip(name), "({"...)
+	calls := 0
+	for from := 0; ; {
+		at := bytes.Index(binary[from:], call)
+		if at < 0 {
+			return string(name), calls, nil
+		}
+		at += from
+		if at > 0 && !identifierPart(binary[at-1]) {
+			calls++
+		}
+		from = at + 1
+	}
+}
+
+// identifierPart is whether b, before a name, makes the name part of a longer identifier or a
+// member access.
+func identifierPart(b byte) bool {
+	return b == '_' || b == '$' || b == '.' || '0' <= b && b <= '9' || 'a' <= b && b <= 'z' || 'A' <= b && b <= 'Z'
+}
+
+// callSitesBar is why the scan's count of direct client-factory calls of a binary of version is
+// not what the coverage list says, or "". The scan cannot judge a new call; a changed count is a
+// caller to read before the version is listed.
+func callSitesBar(version string, calls int) string {
+	read, ok := coveredVersions[version]
+	switch {
+	case !ok:
+		return fmt.Sprintf("Claude Code %s is not on the coverage list (coverage-versions.json); its binary has %d direct client-factory calls", version, calls)
+	case read.ClientFactoryCalls != calls:
+		return fmt.Sprintf("Claude Code %s has %d direct client-factory calls where coverage-versions.json lists %d: read the changed callers before listing it", version, calls, read.ClientFactoryCalls)
+	}
+	return ""
+}
+
+// The named test of the capture's coverage, against a real Claude Code (coverageClaudeEnv):
+// the binary's version is on the coverage list with its direct client-factory call count, and
+// each known caller of the model, driven under the bridge with Legion's launch, goes through the
+// capture. For each: the stand-in provider sees the call, and the journal holds a response record
+// for each request the provider answered; no model call reaches the egress witness, the proxy
+// Claude Code's other traffic goes to; the Bash tool starts only once the response that carried
+// its tool_use is in the journal; and neither the journal nor the bridge's log holds the launch's
+// credential or the system prompt every request body carries. A listed setting records itself in
+// the capture's start, and a provider switch starts no capture, so recovery stays closed for each.
+func TestEveryModelCallOfALegionLaunchGoesThroughTheCaptureOrRecoveryStaysClosed(t *testing.T) {
+	binary := os.Getenv(coverageClaudeEnv)
+	if binary == "" {
+		t.Skip("set " + coverageClaudeEnv + " to a Claude Code binary to run the coverage run (testdata/README.md, \"The coverage test\")")
+	}
+	version, err := claudeVersionOf(context.Background(), binary, os.Environ(), time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(binary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	factory, calls, err := clientFactoryCalls(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data = nil
+	t.Logf("Claude Code %s: model-client factory %s with %d direct calls", version, factory, calls)
+	if why := callSitesBar(version, calls); why != "" {
+		t.Fatal(why)
+	}
+	t.Setenv("TMPDIR", testtmp.Dir(t, InboxLongestPath))
+	ca := newCoverageCA(t)
+	for _, c := range coverageCases() {
+		t.Run(c.name, func(t *testing.T) {
+			run := startCoverageRun(t, binary, ca, c)
+			c.drive(run)
+			run.end()
+			run.check(version, c)
+		})
+	}
+}
+
+// coverageCase is one known caller of the model, or a setting that keeps recovery closed.
+type coverageCase struct {
+	name     string
+	env      []string
+	settings map[string]any
+	// respond answers a model request; nil answers each with plain text.
+	respond func(run *coverageRun, req *coverageRequest, w http.ResponseWriter)
+	drive   func(run *coverageRun)
+	// callers name the requests the stand-in must see, each found by its own test of a request.
+	callers map[string]func(run *coverageRun, req *coverageRequest) bool
+	// closed is what recovery must find in the capture's start: "" for a capture that opens it,
+	// "no capture" where none must start, or words of the bar it must read.
+	closed string
+}
+
+// coverageRequest is one request the stand-in provider received. special marks the one request
+// a case answered its own way (coverageRun.once).
+type coverageRequest struct {
+	path, model string
+	stream      bool
+	text        string
+	credential  bool
+	special     bool
+}
+
+// coverageMarker is a word no Claude Code prompt holds, so a request that carries it carries what
+// the case sent.
+func coverageMarker(t *testing.T, what string) string {
+	t.Helper()
+	b := make([]byte, 8)
+	if _, err := rand.Read(b); err != nil {
+		t.Fatal(err)
+	}
+	return "COVERAGE_" + what + "_" + hex.EncodeToString(b)
+}
+
+// coverageAnswer writes a streamed or whole answer of blocks with reason, as the Messages API
+// does, its usage reporting inputTokens.
+func coverageAnswer(w http.ResponseWriter, req *coverageRequest, blocks []map[string]any, reason string, inputTokens int) {
+	id, model := fmt.Sprintf("msg_coverage_%d", time.Now().UnixNano()), req.model
+	if !req.stream {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": id, "type": "message", "role": "assistant", "model": model, "content": blocks,
+			"stop_reason": reason, "stop_sequence": nil, "usage": map[string]any{"input_tokens": inputTokens, "output_tokens": 10}})
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	for _, event := range coverageEvents(id, model, blocks, reason, inputTokens) {
+		_, _ = io.WriteString(w, event)
+	}
+	w.(http.Flusher).Flush()
+}
+
+// coverageEvents are the server-sent events of one streamed answer.
+func coverageEvents(id, model string, blocks []map[string]any, reason string, inputTokens int) []string {
+	event := func(kind string, fields map[string]any) string {
+		fields["type"] = kind
+		data, _ := json.Marshal(fields)
+		return "event: " + kind + "\ndata: " + string(data) + "\n\n"
+	}
+	events := []string{event("message_start", map[string]any{"message": map[string]any{"id": id, "type": "message", "role": "assistant",
+		"model": model, "content": []any{}, "stop_reason": nil, "stop_sequence": nil, "usage": map[string]any{"input_tokens": inputTokens, "output_tokens": 0}}})}
+	for index, block := range blocks {
+		start, delta := map[string]any{"type": "text", "text": ""}, map[string]any{"type": "text_delta", "text": block["text"]}
+		if block["type"] == "tool_use" {
+			input, _ := json.Marshal(block["input"])
+			start = map[string]any{"type": "tool_use", "id": block["id"], "name": block["name"], "input": map[string]any{}}
+			delta = map[string]any{"type": "input_json_delta", "partial_json": string(input)}
+		}
+		events = append(events, event("content_block_start", map[string]any{"index": index, "content_block": start}),
+			event("content_block_delta", map[string]any{"index": index, "delta": delta}), event("content_block_stop", map[string]any{"index": index}))
+	}
+	return append(events, event("message_delta", map[string]any{"delta": map[string]any{"stop_reason": reason, "stop_sequence": nil},
+		"usage": map[string]any{"output_tokens": 10}}), event("message_stop", map[string]any{}))
+}
+
+func textBlock(text string) []map[string]any {
+	return []map[string]any{{"type": "text", "text": text}}
+}
+
+// lastUser is the JSON of the content of a request's last message.
+func lastUser(req *coverageRequest) string {
+	var body struct {
+		Messages []struct {
+			Content json.RawMessage `json:"content"`
+		} `json:"messages"`
+	}
+	if json.Unmarshal([]byte(req.text), &body) != nil || len(body.Messages) == 0 {
+		return ""
+	}
+	return string(body.Messages[len(body.Messages)-1].Content)
+}
+
+// toolNames are the tools a request offers.
+func toolNames(req *coverageRequest) []string {
+	var body struct {
+		Tools []struct {
+			Name string `json:"name"`
+		} `json:"tools"`
+	}
+	_ = json.Unmarshal([]byte(req.text), &body)
+	names := make([]string, 0, len(body.Tools))
+	for _, tool := range body.Tools {
+		names = append(names, tool.Name)
+	}
+	return names
+}
+
+// compactionAsk is in the request Claude Code 2.1.310 and 2.1.311 send to summarize a
+// conversation, whether by /compact, at its window, or after a refusal of its length.
+const compactionAsk = "Respond with TEXT ONLY"
+
+func coverageCases() []coverageCase {
+	// active is a request that carries the case's first Send and no tool result, answered once.
+	active := func(run *coverageRun, req *coverageRequest) bool {
+		last := lastUser(req)
+		return strings.Contains(last, run.marker) && !strings.Contains(last, "tool_result")
+	}
+	summary := func(w http.ResponseWriter, req *coverageRequest) {
+		coverageAnswer(w, req, textBlock("<summary>COVERAGE_SUMMARY</summary>"), "end_turn", 100)
+	}
+	return []coverageCase{
+		{
+			name: "the main turn and the tool's continuation",
+			respond: func(run *coverageRun, req *coverageRequest, w http.ResponseWriter) {
+				if run.once(req, active) {
+					command := "cp " + shellprefix.Literal(run.journalPath()) + " " + shellprefix.Literal(run.toolCopy()) + " && echo COVERAGE_TOOL_RAN"
+					coverageAnswer(w, req, []map[string]any{{"type": "tool_use", "id": run.toolID, "name": "Bash",
+						"input": map[string]any{"command": command, "description": "Copy the journal", "timeout": 30000}}}, "tool_use", 100)
+					return
+				}
+				coverageAnswer(w, req, textBlock("COVERAGE_ACK"), "end_turn", 100)
+			},
+			drive: func(run *coverageRun) { run.send(run.marker) },
+			callers: map[string]func(*coverageRun, *coverageRequest) bool{
+				"main turn": active,
+				"tool continuation": func(run *coverageRun, req *coverageRequest) bool {
+					return strings.Contains(lastUser(req), "tool_result") && strings.Contains(lastUser(req), run.toolID)
+				},
+			},
+		},
+		{
+			name: "a subagent and its completion turn",
+			respond: func(run *coverageRun, req *coverageRequest, w http.ResponseWriter) {
+				switch {
+				case strings.Contains(req.text, "COVERAGE_CHILD_WORK") && !strings.Contains(req.text, run.marker):
+					coverageAnswer(w, req, textBlock("COVERAGE_CHILD_DONE"), "end_turn", 100)
+				case run.once(req, active):
+					name := "Task"
+					if slices.Contains(toolNames(req), "Agent") {
+						name = "Agent"
+					}
+					coverageAnswer(w, req, []map[string]any{{"type": "tool_use", "id": run.toolID, "name": name, "input": map[string]any{
+						"prompt": "COVERAGE_CHILD_WORK. Reply COVERAGE_CHILD_DONE.", "description": "Coverage child", "subagent_type": "general-purpose", "model": "haiku"}}}, "tool_use", 100)
+				default:
+					coverageAnswer(w, req, textBlock("COVERAGE_ACK"), "end_turn", 100)
+				}
+			},
+			drive: func(run *coverageRun) {
+				run.send(run.marker)
+				run.waitFor("the completion turn", func() bool { return run.saw("completion turn") })
+			},
+			callers: map[string]func(*coverageRun, *coverageRequest) bool{
+				"main turn": active,
+				"subagent": func(run *coverageRun, req *coverageRequest) bool {
+					return strings.Contains(req.text, "COVERAGE_CHILD_WORK") && !strings.Contains(req.text, run.marker)
+				},
+				"completion turn": func(run *coverageRun, req *coverageRequest) bool {
+					return strings.Contains(lastUser(req), "task-notification")
+				},
+			},
+		},
+		{
+			name: "/compact and the title",
+			respond: func(run *coverageRun, req *coverageRequest, w http.ResponseWriter) {
+				switch {
+				case strings.Contains(req.text, compactionAsk):
+					summary(w, req)
+				case strings.Contains(req.text, `"output_config"`):
+					coverageAnswer(w, req, textBlock(`{"name":"coverage-title"}`), "end_turn", 100)
+				default:
+					coverageAnswer(w, req, textBlock("COVERAGE_ACK"), "end_turn", 100)
+				}
+			},
+			drive: func(run *coverageRun) {
+				run.send(run.marker)
+				run.send("/compact Keep " + run.marker + ".")
+				run.send("/rename")
+			},
+			callers: map[string]func(*coverageRun, *coverageRequest) bool{
+				"main turn":  active,
+				"/compact":   func(_ *coverageRun, req *coverageRequest) bool { return strings.Contains(req.text, compactionAsk) },
+				"title call": func(_ *coverageRun, req *coverageRequest) bool { return strings.Contains(req.text, `"output_config"`) },
+			},
+		},
+		{
+			name: "a prompt hook",
+			settings: map[string]any{"hooks": map[string]any{"UserPromptSubmit": []any{map[string]any{"hooks": []any{
+				map[string]any{"type": "prompt", "prompt": "COVERAGE_PROMPT_HOOK: decide whether to allow this prompt. $ARGUMENTS", "timeout": 30}}}}}},
+			respond: func(run *coverageRun, req *coverageRequest, w http.ResponseWriter) {
+				if strings.Contains(req.text, "COVERAGE_PROMPT_HOOK") {
+					coverageAnswer(w, req, textBlock(`{"ok": true}`), "end_turn", 100)
+					return
+				}
+				coverageAnswer(w, req, textBlock("COVERAGE_ACK"), "end_turn", 100)
+			},
+			drive: func(run *coverageRun) { run.send(run.marker) },
+			callers: map[string]func(*coverageRun, *coverageRequest) bool{
+				"prompt hook": func(_ *coverageRun, req *coverageRequest) bool {
+					return strings.Contains(req.text, "COVERAGE_PROMPT_HOOK")
+				},
+				"main turn": func(run *coverageRun, req *coverageRequest) bool {
+					return active(run, req) && !strings.Contains(req.text, "COVERAGE_PROMPT_HOOK")
+				},
+			},
+		},
+		{
+			name: "a Stop agent hook",
+			settings: map[string]any{"hooks": map[string]any{"Stop": []any{map[string]any{"hooks": []any{
+				map[string]any{"type": "agent", "prompt": "COVERAGE_AGENT_HOOK: verify that the turn finished. $ARGUMENTS", "timeout": 60}}}}}},
+			drive: func(run *coverageRun) {
+				run.send(run.marker)
+				run.waitFor("the agent hook's call", func() bool { return run.saw("agent hook") })
+			},
+			callers: map[string]func(*coverageRun, *coverageRequest) bool{
+				"main turn": active,
+				"agent hook": func(_ *coverageRun, req *coverageRequest) bool {
+					return strings.Contains(req.text, "COVERAGE_AGENT_HOOK")
+				},
+			},
+		},
+		{
+			name:     "the WebFetch summary",
+			settings: map[string]any{"skipWebFetchPreflight": true},
+			respond: func(run *coverageRun, req *coverageRequest, w http.ResponseWriter) {
+				if run.once(req, active) {
+					coverageAnswer(w, req, []map[string]any{{"type": "tool_use", "id": run.toolID, "name": "WebFetch",
+						"input": map[string]any{"url": run.page + "/coverage-page", "prompt": "Return the marker in the page."}}}, "tool_use", 100)
+					return
+				}
+				coverageAnswer(w, req, textBlock("COVERAGE_ACK"), "end_turn", 100)
+			},
+			drive: func(run *coverageRun) { run.send(run.marker) },
+			callers: map[string]func(*coverageRun, *coverageRequest) bool{
+				"main turn":        active,
+				"WebFetch summary": func(run *coverageRun, req *coverageRequest) bool { return strings.Contains(req.text, run.pageMarker) },
+			},
+		},
+		{
+			name: "automatic compaction at its window",
+			env:  []string{"CLAUDE_CODE_AUTO_COMPACT_WINDOW=100000"},
+			respond: func(run *coverageRun, req *coverageRequest, w http.ResponseWriter) {
+				switch {
+				case strings.Contains(req.text, compactionAsk):
+					summary(w, req)
+				case run.once(req, active):
+					coverageAnswer(w, req, textBlock("COVERAGE_FILLED"), "end_turn", 198035)
+				default:
+					coverageAnswer(w, req, textBlock("COVERAGE_ACK"), "end_turn", 100)
+				}
+			},
+			drive: func(run *coverageRun) {
+				run.send(run.marker)
+				run.send("COVERAGE_AFTER_FILL")
+			},
+			callers: map[string]func(*coverageRun, *coverageRequest) bool{
+				"main turn":            active,
+				"automatic compaction": func(_ *coverageRun, req *coverageRequest) bool { return strings.Contains(req.text, compactionAsk) },
+			},
+		},
+		{
+			name: "reactive compaction",
+			respond: func(run *coverageRun, req *coverageRequest, w http.ResponseWriter) {
+				switch {
+				case strings.Contains(req.text, compactionAsk):
+					summary(w, req)
+				case run.once(req, active):
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusBadRequest)
+					_, _ = io.WriteString(w, `{"type":"error","error":{"type":"invalid_request_error","message":"prompt is too long: 250000 tokens > 200000 maximum"}}`)
+				default:
+					coverageAnswer(w, req, textBlock("COVERAGE_ACK"), "end_turn", 100)
+				}
+			},
+			drive: func(run *coverageRun) { run.send(run.marker) },
+			callers: map[string]func(*coverageRun, *coverageRequest) bool{
+				"refused main turn":   active,
+				"reactive compaction": func(_ *coverageRun, req *coverageRequest) bool { return strings.Contains(req.text, compactionAsk) },
+				"main turn again": func(run *coverageRun, req *coverageRequest) bool {
+					return active(run, req) && !req.special && !strings.Contains(req.text, compactionAsk)
+				},
+			},
+		},
+		{
+			// Claude Code's byte watchdog gives a stream that went silent after message_start 300 s,
+			// a floor its variable can only raise, before it asks again without streaming.
+			name: "the non-streaming fallback",
+			respond: func(run *coverageRun, req *coverageRequest, w http.ResponseWriter) {
+				if !req.stream {
+					coverageAnswer(w, req, textBlock("COVERAGE_WHOLE"), "end_turn", 100)
+					return
+				}
+				if run.once(req, active) {
+					w.Header().Set("Content-Type", "text/event-stream")
+					_, _ = io.WriteString(w, coverageEvents("msg_coverage_silent", req.model, nil, "end_turn", 100)[0])
+					w.(http.Flusher).Flush()
+					// The handler holds the stream open, silent, until Claude Code asks without
+					// streaming; a handler cannot fail the test, so its wait has a bound of its own.
+					for started := time.Now(); !run.saw("non-streaming fallback") && time.Since(started) < 10*time.Minute; {
+						time.Sleep(100 * time.Millisecond)
+					}
+					return
+				}
+				coverageAnswer(w, req, textBlock("COVERAGE_ACK"), "end_turn", 100)
+			},
+			drive: func(run *coverageRun) {
+				run.send(run.marker)
+				run.waitFor("the non-streaming request", func() bool { return run.saw("non-streaming fallback") })
+			},
+			callers: map[string]func(*coverageRun, *coverageRequest) bool{
+				"streamed main turn":     func(run *coverageRun, req *coverageRequest) bool { return req.stream && active(run, req) },
+				"non-streaming fallback": func(run *coverageRun, req *coverageRequest) bool { return !req.stream && active(run, req) },
+			},
+		},
+		{
+			name: "a listed setting",
+			env:  []string{"CLAUDE_CODE_ENTRYPOINT=remote"},
+			drive: func(run *coverageRun) {
+				run.waitFor("the capture's start", func() bool {
+					raw, _ := os.ReadFile(run.journalPath())
+					return slices.ContainsFunc(coverageRecords(raw), func(r JournalRecord) bool { return r.Kind == JournalCaptureStart })
+				})
+			},
+			closed: "CLAUDE_CODE_ENTRYPOINT=remote",
+		},
+		{
+			name: "a provider switch",
+			env:  []string{"CLAUDE_CODE_USE_BEDROCK=1"},
+			drive: func(run *coverageRun) {
+				run.waitFor("the bridge to log the bypass", func() bool { return strings.Contains(run.log.String(), "no capture starts") })
+			},
+			closed: "no capture",
+		},
+	}
+}
+
+// coverageRun is one bridge with its own Claude Code, configuration, stand-in provider and egress
+// witness.
+type coverageRun struct {
+	t                  *testing.T
+	c                  coverageCase
+	dir, config        string
+	session, marker    string
+	systemMarker       string
+	credential, toolID string
+	page, pageMarker   string
+	log                *lockedBuffer
+	inbox              net.Conn
+	answers            *bufio.Reader
+	cancel             context.CancelFunc
+	done               chan struct{}
+
+	mu       sync.Mutex
+	requests []*coverageRequest
+	inFlight int
+	last     time.Time
+	egress   []string
+}
+
+func startCoverageRun(t *testing.T, binary string, ca *coverageCA, c coverageCase) *coverageRun {
+	t.Helper()
+	dir := t.TempDir()
+	run := &coverageRun{t: t, c: c, dir: dir, config: filepath.Join(dir, "config"), session: newCaptureUUID(t),
+		marker: coverageMarker(t, "SEND"), systemMarker: coverageMarker(t, "SYSTEM"), credential: coverageMarker(t, "CREDENTIAL"),
+		toolID: "toolu_" + coverageMarker(t, "TOOL"), pageMarker: coverageMarker(t, "PAGE"), log: &lockedBuffer{}, done: make(chan struct{})}
+	for _, sub := range []string{"config", "home", "cwd"} {
+		if err := os.MkdirAll(filepath.Join(dir, sub), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	onboarded := map[string]any{"hasCompletedOnboarding": true, "skipDangerousModePermissionPrompt": true, "numStartups": 1}
+	run.writeJSON(filepath.Join(run.config, ".claude.json"), onboarded)
+	run.writeJSON(filepath.Join(dir, "home", ".claude.json"), onboarded)
+	if c.settings != nil {
+		run.writeJSON(filepath.Join(run.config, "settings.json"), c.settings)
+	}
+	prompt := filepath.Join(dir, "prompt.txt")
+	if err := os.WriteFile(prompt, []byte("Coverage run "+run.systemMarker+". Follow the stand-in provider.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mcp := filepath.Join(dir, "mcp.json")
+	run.writeJSON(mcp, map[string]any{"mcpServers": map[string]any{}})
+
+	provider := httptest.NewServer(http.HandlerFunc(run.serve))
+	t.Cleanup(provider.Close)
+	page := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = io.WriteString(w, "<html><body><p>"+run.pageMarker+"</p></body></html>")
+	}))
+	page.TLS = &tls.Config{Certificates: []tls.Certificate{ca.leaf(t, "127.0.0.1")}}
+	page.StartTLS()
+	t.Cleanup(page.Close)
+	run.page = page.URL
+	egress := ca.witness(t, func(seen string) {
+		run.mu.Lock()
+		run.egress = append(run.egress, seen)
+		run.mu.Unlock()
+	})
+
+	// The wrapper tells the test which inbox the bridge gave Claude Code and starts it in a
+	// working directory of its own; it execs the binary, so the bridge's process is Claude Code.
+	inboxFile := filepath.Join(dir, "inbox")
+	wrapper := writeProgram(t, "claude", `if [ -n "${`+InboxVariable+`:-}" ]; then printf '%s\n' "$`+InboxVariable+`" > `+shellprefix.Literal(inboxFile+".new")+` && mv `+shellprefix.Literal(inboxFile+".new")+" "+shellprefix.Literal(inboxFile)+`; fi
+cd `+shellprefix.Literal(filepath.Join(dir, "cwd"))+` || exit 1
+exec `+shellprefix.Literal(binary)+` "$@"
+`)
+	pluginDir := filepath.Join(dir, "plugin")
+	full := claudelaunch.Argv(claudelaunch.Paths{Legion: "legion", Claude: wrapper, PluginDir: pluginDir},
+		claudelaunch.Args{Role: claim.RoleImplementer, MCPConfig: mcp, Session: run.session, PromptFile: prompt, Model: "claude-sonnet-4-5"})
+	argv := full[slices.Index(full, "--")+1:]
+	for i, arg := range argv {
+		if arg == "--plugin-dir" {
+			plugin := argv[i+1]
+			name := strings.ReplaceAll(strings.Trim(strings.TrimPrefix(plugin, pluginDir), "/"), "/", "-")
+			if name == "" {
+				name = "coverage-root"
+			}
+			run.writeJSON(filepath.Join(plugin, ".claude-plugin", "plugin.json"), map[string]any{"name": name, "version": "0.0.0", "description": "Coverage run"})
+		}
+	}
+	env := append(claudelaunch.Environment(run.config), "PATH="+os.Getenv("PATH"), "SHELL=/bin/bash", "TERM=dumb",
+		"HOME="+filepath.Join(dir, "home"), "TMPDIR="+testtmp.Dir(t, InboxLongestPath), "LEGION_ROLE=implementer", "LEGION_ISSUE=COVERAGE-1",
+		"ANTHROPIC_API_KEY="+run.credential, "ANTHROPIC_BASE_URL="+provider.URL, "HTTPS_PROXY="+egress, "HTTP_PROXY="+egress,
+		"NO_PROXY=127.0.0.1,localhost", "NODE_EXTRA_CA_CERTS="+ca.file, "CLAUDE_CODE_RESUME_INTERRUPTED_TURN=0")
+	env = append(env, c.env...)
+	cfg, err := Configure(argv, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inR, inW := io.Pipe()
+	outR, outW := io.Pipe()
+	cfg.Stdin, cfg.Stdout, cfg.Log = inR, outW, run.log
+	ctx, cancel := context.WithCancel(context.Background())
+	run.cancel = cancel
+	go func() { _, _ = io.Copy(io.Discard, outR) }()
+	go func() {
+		defer close(run.done)
+		if _, err := Run(ctx, cfg); err != nil {
+			t.Errorf("Run: %v", err)
+		}
+		_ = outW.Close()
+	}()
+	t.Cleanup(func() {
+		run.end()
+		_ = inW.Close()
+		if t.Failed() {
+			t.Logf("the bridge logged:\n%s", run.log)
+		}
+	})
+	if c.closed == "no capture" {
+		return run
+	}
+	run.waitFor("Claude Code to start", func() bool { _, err := os.Stat(inboxFile); return err == nil })
+	path, err := os.ReadFile(inboxFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.inbox, err = net.Dial("unix", strings.TrimSpace(string(path))); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = run.inbox.Close() })
+	run.answers = bufio.NewReader(run.inbox)
+	return run
+}
+
+func newCaptureUUID(t *testing.T) string {
+	t.Helper()
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		t.Fatal(err)
+	}
+	b[6], b[8] = b[6]&0x0f|0x40, b[8]&0x3f|0x80
+	h := hex.EncodeToString(b)
+	return h[:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:]
+}
+
+func (run *coverageRun) writeJSON(path string, v any) {
+	run.t.Helper()
+	data, err := json.Marshal(v)
+	if err != nil {
+		run.t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		run.t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		run.t.Fatal(err)
+	}
+}
+
+func (run *coverageRun) journalPath() string {
+	return claudelaunch.JournalPath(run.config, run.session)
+}
+
+func (run *coverageRun) toolCopy() string { return filepath.Join(run.dir, "journal-at-tool-start") }
+
+// serve is the stand-in provider: it records each request, answers count_tokens and the model
+// list, and hands each model request to the case.
+func (run *coverageRun) serve(w http.ResponseWriter, r *http.Request) {
+	body, _ := io.ReadAll(r.Body)
+	var fields struct {
+		Model  string `json:"model"`
+		Stream bool   `json:"stream"`
+	}
+	_ = json.Unmarshal(body, &fields)
+	key := r.Header.Get("X-Api-Key") + r.Header.Get("Authorization")
+	req := &coverageRequest{path: r.URL.Path, model: fields.Model, stream: fields.Stream, text: string(body), credential: strings.Contains(key, run.credential)}
+	run.mu.Lock()
+	run.requests = append(run.requests, req)
+	run.inFlight++
+	run.last = time.Now()
+	run.mu.Unlock()
+	defer func() {
+		run.mu.Lock()
+		run.inFlight--
+		run.last = time.Now()
+		run.mu.Unlock()
+	}()
+	switch {
+	case strings.HasSuffix(r.URL.Path, "/count_tokens"):
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"input_tokens":100}`)
+	case !strings.HasSuffix(r.URL.Path, "/v1/messages"):
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"data":[]}`)
+	case run.c.respond != nil:
+		run.c.respond(run, req, w)
+	default:
+		coverageAnswer(w, req, textBlock("COVERAGE_ACK"), "end_turn", 100)
+	}
+}
+
+// once is whether req passes test and is the first such request the case answers specially.
+func (run *coverageRun) once(req *coverageRequest, test func(*coverageRun, *coverageRequest) bool) bool {
+	if !test(run, req) {
+		return false
+	}
+	run.mu.Lock()
+	defer run.mu.Unlock()
+	if slices.ContainsFunc(run.requests, func(earlier *coverageRequest) bool { return earlier.special && test(run, earlier) }) {
+		return false
+	}
+	req.special = true
+	return true
+}
+
+// saw is whether the stand-in has received a request the named caller test passes.
+func (run *coverageRun) saw(caller string) bool {
+	test := run.c.callers[caller]
+	run.mu.Lock()
+	requests := slices.Clone(run.requests)
+	run.mu.Unlock()
+	return slices.ContainsFunc(requests, func(req *coverageRequest) bool { return test(run, req) })
+}
+
+// send delivers text through the bridge's inbox, waits for Claude Code to take it, and then for
+// the turns it starts to end: a request after the delivery, then none in flight and none for a
+// few seconds.
+func (run *coverageRun) send(text string) {
+	run.t.Helper()
+	run.mu.Lock()
+	before := len(run.requests)
+	run.mu.Unlock()
+	id := coverageMarker(run.t, "DELIVERY")
+	if err := json.NewEncoder(run.inbox).Encode(InboxDelivery{ID: id, Content: text}); err != nil {
+		run.t.Fatal(err)
+	}
+	_ = run.inbox.SetReadDeadline(time.Now().Add(deadlineWait(run.t)))
+	line, err := run.answers.ReadBytes('\n')
+	if err != nil {
+		run.t.Fatalf("the inbox did not answer the delivery of %q: %v", text, err)
+	}
+	var answer InboxAnswer
+	if err := json.Unmarshal(line, &answer); err != nil || answer.ID != id || !answer.OK {
+		run.t.Fatalf("the inbox answered %s for %q; want taken", line, text)
+	}
+	run.waitFor("the turn of "+text+" to end", func() bool {
+		run.mu.Lock()
+		defer run.mu.Unlock()
+		return len(run.requests) > before && run.inFlight == 0 && time.Since(run.last) > 3*time.Second
+	})
+}
+
+func (run *coverageRun) waitFor(what string, holds func() bool) {
+	run.t.Helper()
+	deadline := time.Now().Add(deadlineWait(run.t))
+	for !holds() {
+		if time.Now().After(deadline) {
+			run.t.Fatalf("waited for %s until the test's deadline; the bridge logged:\n%s", what, run.log)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+// end stops the bridge and waits for Run to return.
+func (run *coverageRun) end() {
+	run.cancel()
+	select {
+	case <-run.done:
+	case <-time.After(30 * time.Second):
+		run.t.Errorf("the bridge did not end within 30 s of its stop")
+	}
+}
+
+// check holds the case to the coverage rules (the named test's comment says which).
+func (run *coverageRun) check(version string, c coverageCase) {
+	t := run.t
+	t.Helper()
+	raw, err := os.ReadFile(run.journalPath())
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		t.Fatal(err)
+	}
+	records := coverageRecords(raw)
+	var start *JournalRecord
+	for i, r := range records {
+		if r.Kind == JournalCaptureStart {
+			start = &records[i]
+		}
+	}
+	logged := run.log.String()
+	for _, secret := range []string{run.credential, run.systemMarker} {
+		if bytes.Contains(raw, []byte(secret)) || strings.Contains(logged, secret) {
+			t.Errorf("the journal or the bridge's log holds %q, which only a request carries", secret)
+		}
+		for _, r := range records {
+			if bytes.Contains(r.Data, []byte(secret)) || bytes.Contains(r.Line, []byte(secret)) {
+				t.Errorf("a %s record's bytes hold %q, which only a request carries", r.Kind, secret)
+			}
+		}
+	}
+	switch {
+	case c.closed == "no capture":
+		if start != nil || !strings.Contains(logged, "no capture starts") {
+			t.Fatalf("a provider switch started capture %+v; want none, logged", start)
+		}
+		return
+	case start == nil:
+		t.Fatalf("no capture started; the bridge logged:\n%s", logged)
+	case start.ClaudeVersion != version:
+		t.Errorf("the capture's start names version %q; want %q", start.ClaudeVersion, version)
+	}
+	j := journalOpen(t, JournalOptions{Path: filepath.Join(t.TempDir(), "copy.jsonl")})
+	journalAppend(t, j, *start)
+	bar := j.captureCoverageBar(start.CaptureID)
+	if c.closed == "" && bar != "" || c.closed != "" && !strings.Contains(bar, c.closed) {
+		t.Errorf("recovery reads %q from the capture's start; want %q", bar, c.closed)
+	}
+	run.mu.Lock()
+	requests, egress := slices.Clone(run.requests), slices.Clone(run.egress)
+	run.mu.Unlock()
+	for _, seen := range egress {
+		if strings.Contains(seen, "/v1/messages") || strings.Contains(seen, "/v1/complete") {
+			t.Errorf("a model call went past the capture to the egress witness: %s", seen)
+		}
+	}
+	answered := map[uint64]bool{}
+	for _, r := range records {
+		if r.Kind == JournalResponse && r.CaptureID == start.CaptureID {
+			answered[r.Request] = true
+		}
+	}
+	if len(answered) != len(requests) {
+		t.Errorf("the provider answered %d requests and the journal holds responses of %d", len(requests), len(answered))
+	}
+	for _, req := range requests {
+		if strings.HasSuffix(req.path, "/v1/messages") && !req.credential {
+			t.Errorf("a model request reached the provider without the launch's own credential")
+		}
+	}
+	for name, test := range c.callers {
+		if !slices.ContainsFunc(requests, func(req *coverageRequest) bool { return test(run, req) }) {
+			t.Errorf("the provider saw no request of the %s", name)
+		}
+	}
+	if _, ok := c.callers["tool continuation"]; ok {
+		copied, err := os.ReadFile(run.toolCopy())
+		if err != nil {
+			t.Fatalf("the Bash tool left no copy of the journal: %v", err)
+		}
+		copiedRecords := coverageRecords(copied)
+		named := slices.ContainsFunc(copiedRecords, func(r JournalRecord) bool {
+			return r.Kind == JournalResponse && bytes.Contains(r.Data, []byte(run.toolID))
+		})
+		closed := slices.ContainsFunc(copiedRecords, func(r JournalRecord) bool { return r.Kind == JournalResponse && r.ToolUse })
+		if !named || !closed {
+			t.Errorf("when the tool started, the journal held the tool_use's bytes: %t, and the record that closes its block: %t", named, closed)
+		}
+	}
+	for _, req := range requests {
+		t.Logf("request %s model=%s stream=%t", req.path, req.model, req.stream)
+	}
+}
+
+func coverageRecords(raw []byte) []JournalRecord {
+	var records []JournalRecord
+	for _, line := range bytes.Split(raw, []byte("\n")) {
+		var r JournalRecord
+		if json.Unmarshal(line, &r) == nil && r.Kind != "" {
+			records = append(records, r)
+		}
+	}
+	return records
+}
+
+// coverageCA is a fixture-only certificate authority, which Claude Code trusts through
+// NODE_EXTRA_CA_CERTS, so the egress witness can read the request line of each HTTPS request
+// Claude Code sends through its proxy, and the WebFetch page can be HTTPS.
+type coverageCA struct {
+	cert *x509.Certificate
+	key  *ecdsa.PrivateKey
+	file string
+}
+
+func newCoverageCA(t *testing.T) *coverageCA {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "coverage fixture CA"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(24 * time.Hour), IsCA: true, BasicConstraintsValid: true,
+		KeyUsage: x509.KeyUsageCertSign | x509.KeyUsageDigitalSignature}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(t.TempDir(), "ca.pem")
+	if err := os.WriteFile(file, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return &coverageCA{cert: cert, key: key, file: file}
+}
+
+// leaf is a certificate for host, signed by the authority.
+func (ca *coverageCA) leaf(t *testing.T, host string) tls.Certificate {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := &x509.Certificate{SerialNumber: big.NewInt(time.Now().UnixNano()), Subject: pkix.Name{CommonName: host},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(24 * time.Hour), KeyUsage: x509.KeyUsageDigitalSignature,
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}}
+	if ip := net.ParseIP(host); ip != nil {
+		template.IPAddresses = []net.IP{ip}
+	} else {
+		template.DNSNames = []string{host}
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, ca.cert, &key.PublicKey, ca.key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
+}
+
+// witness is a proxy that refuses every request after it reads its line, which it hands to seen:
+// for HTTPS, the request inside the tunnel, read with a certificate of the authority's. It answers
+// its own URL.
+func (ca *coverageCA) witness(t *testing.T, seen func(string)) string {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	refuse := func(conn net.Conn) {
+		_, _ = io.WriteString(conn, "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+	}
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer conn.Close()
+				_ = conn.SetDeadline(time.Now().Add(30 * time.Second))
+				req, err := http.ReadRequest(bufio.NewReader(conn))
+				if err != nil {
+					return
+				}
+				if req.Method != http.MethodConnect {
+					seen(req.Method + " " + req.URL.String())
+					refuse(conn)
+					return
+				}
+				_, _ = io.WriteString(conn, "HTTP/1.1 200 Connection Established\r\n\r\n")
+				host, _, _ := net.SplitHostPort(req.Host)
+				tunnel := tls.Server(conn, &tls.Config{Certificates: []tls.Certificate{ca.leaf(t, host)}})
+				inner, err := http.ReadRequest(bufio.NewReader(tunnel))
+				if err != nil {
+					seen("CONNECT " + req.Host + " (no request read: " + err.Error() + ")")
+					return
+				}
+				seen(inner.Method + " https://" + req.Host + inner.URL.RequestURI())
+				refuse(tunnel)
+			}()
+		}
+	}()
+	return "http://" + listener.Addr().String()
+}

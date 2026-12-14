@@ -42,12 +42,13 @@ func (b *bridge) startCapture(ctx context.Context, journal *Journal) (env []stri
 	upstream, err := url.Parse(captureUpstream(b.cfg.Env))
 	if err == nil {
 		id, gate, holds := newCaptureID(), &CaptureGate{}, newCaptureHolds()
+		version, setting := b.captureCoverage(ctx)
 		var base string
 		var stopped func() error
 		base, stopped, err = StartCapture(context.WithoutCancel(ctx), CaptureConfig{ID: id, Journal: journal, Gate: gate,
-			Upstream: upstream, Log: b.log, Clock: b.cfg.clock(), holds: holds})
+			Upstream: upstream, Log: b.log, Clock: b.cfg.clock(), ClaudeVersion: version, UncoveredSetting: setting, holds: holds})
 		if err == nil {
-			b.captureID, b.captureGate, b.captureHolds = id, gate, holds
+			b.captureID, b.captureGate, b.captureHolds, b.claudeVersion = id, gate, holds, version
 			b.log.Printf("capture %s forwards Claude Code's model calls to %s", id, upstream.Redacted())
 			return captureEnv(b.cfg.Env, base), func() { _ = stopped() }
 		}

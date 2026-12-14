@@ -122,8 +122,11 @@ const (
 	// message alone, Bytes (len of Data), Data (the exact bytes, in seq order), ToolUse and MessageID.
 	JournalResponse JournalKind = "response"
 	// JournalCaptureStart is the start of a capture: CaptureID, appended before any handover that
-	// names that capture. It is the positive witness that responses since such a handover were
-	// recorded: without it, no response record after a handover proves nothing.
+	// names that capture, with ClaudeVersion, the version of the Claude Code it serves ("" where
+	// unknown), and Reason, a listed setting that can make that Claude Code send a model call the
+	// coverage runs did not drive ("" for none). It is the positive witness that responses since
+	// such a handover were recorded: without it, no response record after a handover proves
+	// nothing; with an unlisted version or a setting, it proves nothing either (captureCoverageBar).
 	JournalCaptureStart JournalKind = "capture_start"
 	// JournalWithdrawn is a person's Send a stop withdrew: ID, UUID where it has one, Message and
 	// Reason, the words of the stop's refusal. Every later line or card of that message is refused

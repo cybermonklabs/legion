@@ -533,6 +533,17 @@ job_steps_test(
     ],
 )
 
+# capture-coverage: .github/workflows/ci-job-claude-envoy.yaml, its capture-coverage job.
+job_steps_test(
+    name = "capture-coverage_steps",
+    data = [
+        ":action_ci_ok_report",
+        ":action_setup_bun",
+        "//:.github/workflows/ci-job-claude-envoy.yaml",
+        "//.github/scripts:capture-coverage-run.sh",
+    ],
+)
+
 # conflicts-script: .github/workflows/ci-job-conflicts-script.yaml.
 job_steps_test(
     name = "conflicts-script_steps",

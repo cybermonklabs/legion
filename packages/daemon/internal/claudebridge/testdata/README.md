@@ -1,0 +1,52 @@
+# The Claude Code bridge's test data
+
+## The coverage test
+
+`TestEveryModelCallOfALegionLaunchGoesThroughTheCaptureOrRecoveryStaysClosed` (`capture_coverage_test.go`) is the coverage test of the bridge's capture.
+It runs against a real Claude Code binary, named by `LEGION_CAPTURE_COVERAGE_CLAUDE`.
+With that variable unset, the test is skipped.
+It reads no file of this directory; it is described here because its whole harness lives in the package.
+
+The test first reads the binary.
+The release that `claude --version` prints must be on the coverage list, `coverage-versions.json` in the package directory.
+The binary must also hold the list's count of direct calls of its model-client factory: one async function whose first statement takes `apiKey`, `maxRetries`, `model` and `fetchOverride`, called as `name({`.
+The scan finds new calls but cannot judge them, so a changed count means reading those callers before the release is listed.
+
+It then runs one case per known model caller.
+Each case has its own bridge, run in the test process with Legion's launch command (`claudelaunch.Argv`) and environment (`claudelaunch.Environment`).
+Each case also has its own Claude Code configuration, a stand-in Messages provider at `ANTHROPIC_BASE_URL`, and an egress witness at `HTTPS_PROXY`.
+The witness reads the request line of each HTTPS request through a fixture-only certificate authority that Claude Code trusts through `NODE_EXTRA_CA_CERTS`, and refuses the request.
+The cases:
+
+- the main turn, and the continuation after a Bash tool;
+- a subagent, and the completion turn its notice starts;
+- `/compact`, and the title call of `/rename` with no name;
+- a `type: prompt` `UserPromptSubmit` hook;
+- a `type: agent` Stop hook;
+- the WebFetch summary, of an HTTPS page on loopback (`skipWebFetchPreflight`);
+- automatic compaction at `CLAUDE_CODE_AUTO_COMPACT_WINDOW=100000`;
+- reactive compaction after a "prompt is too long" refusal;
+- the non-streaming fallback, after a stream that goes silent after `message_start`, which Claude Code waits 300 seconds for;
+- a listed setting (`CLAUDE_CODE_ENTRYPOINT=remote`), which the capture's start must name, so recovery stays closed;
+- a provider switch (`CLAUDE_CODE_USE_BEDROCK=1`), with which no capture starts.
+
+For each case, the test asserts:
+
+- the capture started and names the release;
+- the provider received each of the case's calls, each with the launch's own credential;
+- the journal holds a response of the capture for each request the provider answered;
+- no model call reached the egress witness;
+- neither the journal nor the bridge's log holds the credential or the system prompt that every request body carries.
+
+In the first case it also asserts that, when the Bash tool started, the journal already held the bytes of the response that carried its `tool_use`.
+
+To run it, from `packages/daemon`, with Claude Code installed by bun (as CI's `capture-coverage` job does, `.github/scripts/capture-coverage-run.sh`):
+
+```sh
+bun add --cwd "$dir" --exact --no-save @anthropic-ai/claude-code@2.1.311
+LEGION_CAPTURE_COVERAGE_CLAUDE="$dir/node_modules/@anthropic-ai/claude-code-linux-x64/claude" \
+  go test ./internal/claudebridge/ -run '^TestEveryModelCallOfALegionLaunchGoesThroughTheCaptureOrRecoveryStaysClosed$' -count=1 -timeout 35m -v
+```
+
+It takes several minutes and starts one Claude Code at a time, so run it in CI's `capture-coverage` job or in a build Job, not on a shared machine.
+`.github/ci-notes/ci-job-claude-envoy.md#capture-coverage` says when CI runs it.

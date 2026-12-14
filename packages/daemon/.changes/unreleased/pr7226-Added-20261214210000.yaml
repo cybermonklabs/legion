@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  The Claude Code bridge records which Claude Code its capture serves. Before the capture starts, the bridge runs `claude --version` (bounded at 5 seconds, with only PATH and HOME), and the capture's start record and every hand-over record name that version. A probe that fails, times out or prints no version records none and logs it; the launch neither fails nor waits longer. The capture's start record also names a listed setting that can make Claude Code send a model call the coverage runs did not drive: a `CLAUDE_CODE_ENTRYPOINT` of an attended session (for example `remote` or `claude-vscode`), `CLAUDE_CODE_ENABLE_CFC` set to anything but off, or `--chrome`, in the environment, on the command line or in a settings file's `env`. The bridge logs each of these.
+  The releases whose model calls the coverage runs read, 2.1.310 and 2.1.311, are listed with their direct client-factory call counts in `internal/claudebridge/coverage-versions.json`. CI's lint job refuses a change to `.claude-code-pin` or the worker image's Claude Code lockfile whose version the list lacks. A change that adds a version runs the coverage test, `every model call of a Legion launch goes through the capture, or recovery stays closed`, against that release in CI; it checks the binary's call count against the list and drives each known model caller through the bridge's capture.
+time: 2026-12-14T21:00:00Z
+custom:
+    Issue: pr7226

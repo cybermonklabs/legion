@@ -8,6 +8,7 @@ go_library(
         "capturewire.go",
         "claudeout.go",
         "config.go",
+        "coverage.go",
         "evidence.go",
         "fionread_darwin.go",
         "fionread_linux.go",
@@ -29,6 +30,7 @@ go_library(
         "stop.go",
         "turnoutcome.go",
     ],
+    embedsrcs = ["coverage-versions.json"],
     importpath = "github.com/sjawhar/legion/daemon/internal/claudebridge",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
@@ -48,10 +50,12 @@ go_test(
     srcs = [
         "bridge_stop_test.go",
         "bridge_test.go",
+        "capture_coverage_test.go",
         "capture_test.go",
         "capturewire_test.go",
         "claudeout_test.go",
         "clockwaits_test.go",
+        "coverage_test.go",
         "evidence_test.go",
         "heldreport_test.go",
         "heldwire_test.go",
@@ -84,6 +88,7 @@ go_test(
     deps = [
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/claudelaunch",
+        "//packages/daemon/internal/execfile",
         "//packages/daemon/internal/fixtureenv",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/runtime/shellprefix",
@@ -96,4 +101,11 @@ go_test(
         "//packages/envoy/tlstimeout",
         "//packages/envoy/tlstimeout/tlstimeouttest",
     ],
+)
+
+# The coverage list, which the capture-coverage job's run reads (.github/scripts/capture-coverage-run.sh).
+# keep
+exports_files(
+    ["coverage-versions.json"],
+    visibility = ["//.github/scripts:__pkg__"],
 )

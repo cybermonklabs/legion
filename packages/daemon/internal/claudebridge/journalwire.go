@@ -385,8 +385,8 @@ func (b *bridge) journalWritable() bool {
 // handoverRecord is the record of d's frame, line, which the bridge writes to Claude Code once it
 // is durable.
 func (b *bridge) handoverRecord(d delivery, line []byte) JournalRecord {
-	return JournalRecord{Kind: JournalHandover, ID: d.id, UUID: d.uuid, LegacyUUID: d.legacy, Message: d.message,
-		Line: line, ReceiptRequired: d.receipts, ClaudePID: b.claudePID, ClaudeStart: b.claudeStart, CaptureID: b.captureID}
+	return JournalRecord{Kind: JournalHandover, ID: d.id, UUID: d.uuid, LegacyUUID: d.legacy, Message: d.message, Line: line,
+		ReceiptRequired: d.receipts, ClaudePID: b.claudePID, ClaudeStart: b.claudeStart, ClaudeVersion: b.claudeVersion, CaptureID: b.captureID}
 }
 
 // markRecord is an owed or undecided mark of d.
