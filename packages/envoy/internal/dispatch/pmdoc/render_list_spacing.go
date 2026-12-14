@@ -229,17 +229,14 @@ func endsInParagraph(list *Node) bool {
 
 // blockEndsInParagraph reports whether block ends in a paragraph holding text, directly or in a
 // list, quote or footnote definition it ends in, which a line of text right after it would
-// continue: a definition's indentation does not close its paragraph in either reader. A quote that
-// ends in a definition is not one, so its writing stays main's. Inside a quote, the definition
+// continue: a definition's indentation does not close its paragraph in either reader, nor does a
+// quote's last line close the paragraph of a definition it ends in. Inside a quote, the definition
 // branch of itemBlocks decides the lines after a definition, and keeps main's bytes there.
 func blockEndsInParagraph(block *Node) bool {
 	switch {
 	case isList(block):
 		return endsInParagraph(block)
-	case block.Type == "blockquote":
-		last := block.Children[len(block.Children)-1]
-		return last.Type != "footnote_definition" && blockEndsInParagraph(last)
-	case block.Type == "footnote_definition":
+	case block.Type == "blockquote", block.Type == "footnote_definition":
 		return blockEndsInParagraph(block.Children[len(block.Children)-1])
 	default:
 		return block.Type == "paragraph" && len(block.Children) > 0

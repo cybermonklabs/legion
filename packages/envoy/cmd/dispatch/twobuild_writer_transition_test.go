@@ -669,6 +669,10 @@ func (run *writerTransitionRun) judge(t *testing.T, cell writerTransitionCell) {
 		t.Logf("%s, recorded as evidence: %s", label, cell.outcome)
 		return
 	}
+	if run.cutoverEvidence() {
+		t.Logf("%s, recorded as evidence beside an earlier build that lacks the change: %s", label, cell.outcome)
+		return
+	}
 	if !run.self && !run.earlierCarries {
 		for _, admitted := range run.file.Admitted {
 			if admitted.Input == cell.input && admitted.Mode == cell.mode && admitted.Route == cell.route && admitted.Read == cell.read && admitted.Build == cell.build && admitted.Outcome == cell.outcome {
@@ -678,6 +682,12 @@ func (run *writerTransitionRun) judge(t *testing.T, cell writerTransitionCell) {
 		}
 	}
 	t.Errorf("%s: %s", label, cell.outcome)
+}
+
+// cutoverEvidence reports whether every failing cell of the run is evidence: row B's beside an earlier
+// build that lacks the change. Beside one that carries it, every cell of both rows is graded.
+func (run *writerTransitionRun) cutoverEvidence() bool {
+	return run.cutover && !run.self && !run.earlierCarries
 }
 
 // evidenceAllowed keeps predecessor and recorded-control exemptions out of every pairing whose
@@ -737,6 +747,10 @@ type writerTransitionRun struct {
 	earlierCarries bool
 	currentCommit  string
 	self           bool
+	// cutover is row B's run (TestAWriterChangeCrossesACutover). Beside an earlier build that lacks
+	// the change its failing cells are recorded as evidence, for the release check names row A alone;
+	// beside one that carries it they are graded as row A's are.
+	cutover bool
 	// carriesP, carriesFallback and carriesOwnCopy are, by build, whether it holds p_marker,
 	// fallback_marker and own_copy_marker.
 	carriesP, carriesFallback, carriesOwnCopy map[string]bool
@@ -2596,43 +2610,6 @@ func (run *writerTransitionRun) prepare(targets, controls []string) {
 	}
 }
 
-// writerTransitionNotBPrime is the named skip of a cell that runs only where the earlier build is
-// B′.
-const writerTransitionNotBPrime = "the earlier build of this pairing is not B′, LINUX-3832's build before this change; block release's later plan version adds the B′ pairing once B′ is deployed"
-
-// bPrime records the B′ pairing's cells as named skips: of the fallback set, the old copy from
-// B′'s recorded served rendering and the rollback from the current build to B′; and B′'s own copy,
-// uploaded to B′, of the item with two empty paragraphs before After, plain and checked.
-func (run *writerTransitionRun) bPrime() {
-	for _, input := range run.file.Inputs {
-		if writerTransitionBPrimeOwnCopy(input) {
-			run.cell(writerTransitionCell{phase: run.phase, route: "own-copy-b-prime", input: input.Name, copy: "b-prime", mode: "once", build: "earlier", read: "response", skip: writerTransitionNotBPrime})
-		}
-		if !input.FallbackCase {
-			continue
-		}
-		for _, route := range []string{"fallback-b-prime-copy", "fallback-b-prime-rollback"} {
-			run.cell(writerTransitionCell{phase: run.phase, route: route, input: input.Name, copy: "b-prime", mode: "once", build: "current", read: "response", skip: writerTransitionNotBPrime})
-		}
-	}
-}
-
-// writerTransitionBPrimeOwnCopy answers whether input's seed is a list item holding two empty
-// paragraphs before a paragraph of words, as a plain item or a checked task.
-func writerTransitionBPrimeOwnCopy(input writerTransitionInput) bool {
-	var seed writerTransitionNode
-	if input.Inline != nil || json.Unmarshal(input.Seed, &seed) != nil || len(seed.Content) != 1 || len(seed.Content[0].Content) != 1 {
-		return false
-	}
-	item := seed.Content[0].Content[0]
-	if checked, held := item.Attrs["checked"]; held && checked != true {
-		return false
-	}
-	empty := func(node writerTransitionNode) bool { return node.Type == "paragraph" && len(node.Content) == 0 }
-	return item.Type == "list_item" && len(item.Content) == 3 && empty(item.Content[0]) && empty(item.Content[1]) &&
-		item.Content[2].Type == "paragraph" && len(item.Content[2].Content) > 0
-}
-
 func writerTransitionAppended(trees []*pmdoc.Node, paragraph *pmdoc.Node) []*pmdoc.Node {
 	out := make([]*pmdoc.Node, len(trees))
 	for index, tree := range trees {
@@ -3121,7 +3098,6 @@ func TestAWriterChangeCrossesWhileBothBuildsServe(t *testing.T) {
 			approvals = append(approvals, run.approvedRoom(doc, "current"))
 		}
 	}
-	run.bPrime()
 	written := run.writes(both, both, writerTransitionControls, true)
 	committed := run.keys(run.rendered, "keyed-committed", "current")
 	refused := run.keys(run.rendered, "keyed-refused", "earlier")
@@ -3163,6 +3139,7 @@ func TestAWriterChangeCrossesWhileBothBuildsServe(t *testing.T) {
 func TestAWriterChangeCrossesACutover(t *testing.T) {
 	file := writerTransitionLoad(t)
 	run := writerTransitionNewRun(t, file)
+	run.cutover = true
 	defer run.report()
 	earlierControls := []string{"unchanged-reupload", "genuine-deletion-by-room-update", "genuine-deletion-by-doc-edit", "other-checked-upload"}
 	cutoverControls := []string{"unchanged-reupload", "old-page-append", "genuine-deletion-by-room-update", "genuine-deletion-by-doc-edit", "other-checked-upload", "fallback-after-edit", "fallback-current-seeded", "own-copy", "own-copy-line-feed", "own-copy-after-edit"}
@@ -3211,7 +3188,6 @@ func TestAWriterChangeCrossesACutover(t *testing.T) {
 		written = append(written, run.replay(lost[index], "current", false)...)
 		written = append(written, run.replay(refused[index], "current", true)...)
 	}
-	run.bPrime()
 	written = append(written, run.writes(current, current, cutoverControls, true)...)
 	pages = run.seedPages("current")
 	run.cold(written, current)
@@ -3383,6 +3359,22 @@ func writerTransitionPrerequisiteEvidenceDoesNotHideAnUnrelatedFailure(t *testin
 			fallback.tree(control, "once", "current", read, []*pmdoc.Node{unrelated}, written, "")
 			if cell := fallback.cells[len(fallback.cells)-1]; cell.evidence || cell.outcome == "" {
 				t.Fatalf("a %s read failure of a fallback cell was excused: %+v", read, cell)
+			}
+		}
+	})
+	t.Run("row-b-fails-as-evidence-only-beside-a-build-that-lacks-the-change", func(t *testing.T) {
+		for _, test := range []struct {
+			name string
+			run  *writerTransitionRun
+			want bool
+		}{
+			{"row B beside an earlier build without change_marker", &writerTransitionRun{cutover: true}, true},
+			{"row B beside an earlier build that holds change_marker", &writerTransitionRun{cutover: true, earlierCarries: true}, false},
+			{"row B beside its own build", &writerTransitionRun{cutover: true, self: true}, false},
+			{"row A beside an earlier build without change_marker", &writerTransitionRun{}, false},
+		} {
+			if got := test.run.cutoverEvidence(); got != test.want {
+				t.Errorf("%s: a failing cell is evidence: %t, want %t", test.name, got, test.want)
 			}
 		}
 	})

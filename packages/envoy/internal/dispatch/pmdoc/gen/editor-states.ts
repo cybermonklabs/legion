@@ -230,25 +230,46 @@ for (const [name, seed] of [
 // after a table, a first paragraph of hard or soft line breaks alone, and a leading run of two or
 // three empty paragraphs or of two paragraphs of hard breaks alone before the words; each tight and
 // spread. The names are those writers_keep_tree_test.go gives the same trees.
-for (const [marker, seed] of [
-  ["`-`", "- X\n\n  After\n"],
-  ["`*` right after a `-` list", "- A\n* X\n\n  After\n"],
-  ["`1.`", "1. X\n\n   After\n"],
-] as const) {
-  for (const [kind, box] of [
-    ["a plain item", ""],
-    ["an emptied task", "[ ] "],
-    ["an emptied checked task", "[x] "],
+// Each opening - an empty first paragraph, one of hard breaks alone, or two empty paragraphs - runs
+// over every kind, marker and place; the openings other than the first, in a plain item under `-`
+// at the top level, and two empty paragraphs in a checked task there, are states of their own below.
+const openings: readonly (readonly [string, number, (tight: boolean) => Edit])[] = [
+  ["", 1, (tight) => deleted(["X"], tight)],
+  [
+    "a first paragraph of one hard break alone, ",
+    1,
+    (tight) => ({ kind: "insert-breaks", word: "X", breaks: 1, empty: true, tighten: tight }),
+  ],
+  [
+    "a first paragraph of two hard breaks alone, ",
+    1,
+    (tight) => ({ kind: "insert-breaks", word: "X", breaks: 2, empty: true, tighten: tight }),
+  ],
+  ["two empty paragraphs, ", 2, (tight) => deleted(["X", "Y"], tight)],
+];
+for (const [opening, paragraphs, edit] of openings) {
+  for (const [marker, seed, indent] of [
+    ["`-`", "- X\n\n  After\n", "  "],
+    ["`*` right after a `-` list", "- A\n* X\n\n  After\n", "  "],
+    ["`1.`", "1. X\n\n   After\n", "   "],
   ] as const) {
-    const taskSeed = seed.replace("X", `${box}X`);
-    for (const tight of [true, false]) {
-      const name = `an empty first paragraph before After: ${kind} under ${marker}`;
-      add(`${name}, top level, ${tight ? "tight" : "spread"}`, taskSeed, deleted(["X"], tight));
-      add(
-        `${name}, in a quote, ${tight ? "tight" : "spread"}`,
-        quote(taskSeed),
-        deleted(["X"], tight)
-      );
+    for (const [kind, box] of [
+      ["a plain item", ""],
+      ["an emptied task", "[ ] "],
+      ["an emptied checked task", "[x] "],
+    ] as const) {
+      let taskSeed = seed.replace("X", `${box}X`);
+      if (paragraphs === 2) taskSeed = taskSeed.replace("After", `Y\n\n${indent}After`);
+      const ownState =
+        opening !== "" &&
+        marker === "`-`" &&
+        (box === "" || (paragraphs === 2 && box === "[x] "));
+      for (const tight of [true, false]) {
+        const name = `an empty first paragraph before After: ${opening}${kind} under ${marker}`;
+        if (!ownState)
+          add(`${name}, top level, ${tight ? "tight" : "spread"}`, taskSeed, edit(tight));
+        add(`${name}, in a quote, ${tight ? "tight" : "spread"}`, quote(taskSeed), edit(tight));
+      }
     }
   }
 }
@@ -1088,6 +1109,41 @@ for (const marker of ["-", "*", "1."]) {
         "a sublist ending in a definition, no words",
         `X\n\n${indent}- Y\n\n${indent}  [^note]: a\n\n${indent}tail\n`,
         ["X", "Y"],
+      ],
+      [
+        "a quote ending in a definition after the item's words",
+        `P\n\n${indent}> [^note]: a\n\n${indent}tail\n`,
+        [],
+      ],
+      [
+        "a quote ending in a definition after an empty first paragraph",
+        `X\n\n${indent}> [^note]: a\n\n${indent}tail\n`,
+        ["X"],
+      ],
+      [
+        "a sublist ending in a quote ending in a definition, words in both items",
+        `P\n\n${indent}- Q\n\n${indent}  > [^note]: a\n\n${indent}tail\n`,
+        [],
+      ],
+      [
+        "a sublist ending in a quote ending in a definition, words in the item alone",
+        `P\n\n${indent}- Y\n\n${indent}  > [^note]: a\n\n${indent}tail\n`,
+        ["Y"],
+      ],
+      [
+        "a sublist ending in a quote ending in a definition, words in the sub-item alone",
+        `X\n\n${indent}- Q\n\n${indent}  > [^note]: a\n\n${indent}tail\n`,
+        ["X"],
+      ],
+      [
+        "a sublist ending in a quote ending in a definition, no words",
+        `X\n\n${indent}- Y\n\n${indent}  > [^note]: a\n\n${indent}tail\n`,
+        ["X", "Y"],
+      ],
+      [
+        "control: a quote ending in a definition ending in fenced code",
+        `P\n\n${indent}> [^note]: a\n${indent}>\n${indent}>     \`\`\`\n${indent}>     x\n${indent}>     \`\`\`\n\n${indent}tail\n`,
+        [],
       ],
       [
         "control: a definition ending in fenced code",

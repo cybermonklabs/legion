@@ -864,8 +864,8 @@ func itemHoldingBlockAfterContainer(node *Node) *Node {
 // a writer writes as nothing and no reader fills in, such as a paragraph of hard breaks alone
 // between two paragraphs, reads back as no paragraph at all, so its row names the tree both
 // readers read (writerTreeRow.read). A task item whose first paragraph is empty reads back as a
-// plain item, but for one of the class, whose box both writers write before `[]()`
-// (writesEmptyFirstParagraph). Both readers read every strong and emphasis mark with the marker
+// plain item, but for one of the class, an empty first paragraph followed by a paragraph, whose box
+// both writers write before `[]()`. Both readers read every strong and emphasis mark with the marker
 // `*`, so texts whose marks differ only in a stored marker read back as one text (readMarkers). doc
 // is left as it is: each node above a change is a copy.
 func asMarkdownHoldsIt(doc *Node) *Node {
@@ -911,7 +911,7 @@ func asMarkdownHoldsIt(doc *Node) *Node {
 	// block's text, so both writers write such a task, its first paragraph empty once its final run of
 	// hard breaks is taken off, as a plain item. Before a paragraph the empty paragraph is written as
 	// `[]()`, which the box stands before, and both readers read the task back.
-	if opensEmpty && !writesEmptyFirstParagraph(&copied) {
+	if opensEmpty && (len(children) < 2 || children[1].Type != "paragraph") {
 		copied.Attrs = doc.Attrs.WithoutTaskChecked()
 	}
 	return &copied
@@ -1264,8 +1264,9 @@ func writerTreeRows(t *testing.T) []writerTreeRow {
 		"control: a definition after a definition, under 1., in a quote":                              {"> 1. P\n>    [^note]: a\n>    [^other]: b\n", "> 1. P\n>    [^note]: a\n>    [^other]: b\n", readsTight},
 	}
 	// R5's footnote definitions: a tight item holding a definition that ends in the paragraph `a`,
-	// then `tail`, which no writer may write as a lazy line of `a`, whether the item opens with words
-	// or an empty paragraph, or its sublist ends in an item ending in such a definition. The controls
+	// directly or at the end of a quote, then `tail`, which no writer may write as a lazy line of `a`,
+	// whether the item opens with words or an empty paragraph, or its sublist ends in an item ending
+	// in such a definition or quote. The controls
 	// end the definition in fenced code, or put a block after it that opens on the next line, and
 	// every writer keeps main's bytes there. Go's bytes inside a quote are main's, and a tight item
 	// there reads back with the spread both readers read from them.
@@ -1282,6 +1283,13 @@ func writerTreeRows(t *testing.T) []writerTreeRow {
 				{"a sublist ending in a definition, words in the item alone", "P\n\n" + indent + "- Y\n\n" + indent + "  [^note]: a\n\n" + indent + "tail\n", []string{"Y"}},
 				{"a sublist ending in a definition, words in the sub-item alone", "X\n\n" + indent + "- Q\n\n" + indent + "  [^note]: a\n\n" + indent + "tail\n", []string{"X"}},
 				{"a sublist ending in a definition, no words", "X\n\n" + indent + "- Y\n\n" + indent + "  [^note]: a\n\n" + indent + "tail\n", []string{"X", "Y"}},
+				{"a quote ending in a definition after the item's words", "P\n\n" + indent + "> [^note]: a\n\n" + indent + "tail\n", nil},
+				{"a quote ending in a definition after an empty first paragraph", "X\n\n" + indent + "> [^note]: a\n\n" + indent + "tail\n", []string{"X"}},
+				{"a sublist ending in a quote ending in a definition, words in both items", "P\n\n" + indent + "- Q\n\n" + indent + "  > [^note]: a\n\n" + indent + "tail\n", nil},
+				{"a sublist ending in a quote ending in a definition, words in the item alone", "P\n\n" + indent + "- Y\n\n" + indent + "  > [^note]: a\n\n" + indent + "tail\n", []string{"Y"}},
+				{"a sublist ending in a quote ending in a definition, words in the sub-item alone", "X\n\n" + indent + "- Q\n\n" + indent + "  > [^note]: a\n\n" + indent + "tail\n", []string{"X"}},
+				{"a sublist ending in a quote ending in a definition, no words", "X\n\n" + indent + "- Y\n\n" + indent + "  > [^note]: a\n\n" + indent + "tail\n", []string{"X", "Y"}},
+				{"control: a quote ending in a definition ending in fenced code", "P\n\n" + indent + "> [^note]: a\n" + indent + ">\n" + indent + ">     ```\n" + indent + ">     x\n" + indent + ">     ```\n\n" + indent + "tail\n", nil},
 				{"control: a definition ending in fenced code", "P\n\n" + indent + "[^note]: a\n\n" + indent + "    ```\n" + indent + "    x\n" + indent + "    ```\n\n" + indent + "tail\n", nil},
 				{"control: a definition ending in a list whose item ends in fenced code", "P\n\n" + indent + "[^note]: a\n\n" + indent + "    - b\n\n" + indent + "      ```\n" + indent + "      x\n" + indent + "      ```\n\n" + indent + "tail\n", nil},
 				{"control: a quote after a definition", "P\n\n" + indent + "[^note]: a\n\n" + indent + "> q\n", nil},
@@ -1304,6 +1312,16 @@ func writerTreeRows(t *testing.T) []writerTreeRow {
 				}
 				if family.name == "control: a definition ending in fenced code" || family.name == "control: a definition ending in a list whose item ends in fenced code" {
 					row.proofSpread = readsSpread
+				}
+				// Inside a quote, both readers take the blank line after a sublist that ends in a quote
+				// ending in a definition as that sublist's end, and read the item tight, as authored,
+				// from every writing but the browser writers' of a sub-item that opens empty under
+				// words, which they read spread.
+				if quote && strings.HasPrefix(family.name, "a sublist ending in a quote ending in a definition") {
+					row.goSpread = readsTight
+					if family.name != "a sublist ending in a quote ending in a definition, words in the item alone" {
+						row.proofSpread = readsTight
+					}
 				}
 				if main, held := definitionWritesAtMain[row.name]; held {
 					row.goWrites = main.goWrites
@@ -1421,28 +1439,54 @@ func writerTreeRows(t *testing.T) []writerTreeRow {
 		name: "X deleted (Backspace) from a checked task before a paragraph",
 		read: docOf(bulletList(false, taskItem(true, paragraph(""), paragraph("y")))),
 	}, "- [x] X\n\n  y\n", deleting("X"))
-	for _, marker := range []struct {
-		name, seed string
-		// blocks is the document's blocks as both readers read them back, around item.
-		blocks func(item *Node) []*Node
+	// Each opening of the class - an empty first paragraph, one of hard breaks alone, which R4 reads
+	// back as an empty one, or two empty paragraphs - in a plain item, an emptied task and an emptied
+	// checked task, under each marker, at the top level and in a quote. The openings other than the
+	// first, in a plain item under `-` at the top level, and two empty paragraphs in a checked task
+	// there, are the rows of their own below.
+	for _, opening := range []struct {
+		name string
+		// paragraphs is how many paragraphs open the item; each is written as a word the edits delete
+		// or empty with breaks.
+		paragraphs int
+		edits      []treeEdit
 	}{
-		{"`-`", "- X\n\n  After\n", func(item *Node) []*Node { return []*Node{bulletList(false, item)} }},
-		{"`*` right after a `-` list", "- A\n* X\n\n  After\n", func(item *Node) []*Node {
-			return []*Node{bulletList(false, listItem(false, paragraph("A"))), bulletList(false, item)}
-		}},
-		{"`1.`", "1. X\n\n   After\n", func(item *Node) []*Node { return []*Node{orderedList(item)} }},
+		{"", 1, []treeEdit{deleting("X")}},
+		{"a first paragraph of one hard break alone, ", 1, []treeEdit{insertingBreaks("X", 1, true, noSoftBreak)}},
+		{"a first paragraph of two hard breaks alone, ", 1, []treeEdit{insertingBreaks("X", 2, true, noSoftBreak)}},
+		{"two empty paragraphs, ", 2, []treeEdit{deleting("X"), deleting("Y")}},
 	} {
-		for _, kind := range []struct {
-			name, box string
-			checked   any
+		for _, marker := range []struct {
+			name, seed, indent string
+			// blocks is the document's blocks as both readers read them back, around item.
+			blocks func(item *Node) []*Node
 		}{
-			{"a plain item", "", nil}, {"an emptied task", "[ ] ", false}, {"an emptied checked task", "[x] ", true},
+			{"`-`", "- X\n\n  After\n", "  ", func(item *Node) []*Node { return []*Node{bulletList(false, item)} }},
+			{"`*` right after a `-` list", "- A\n* X\n\n  After\n", "  ", func(item *Node) []*Node {
+				return []*Node{bulletList(false, listItem(false, paragraph("A"))), bulletList(false, item)}
+			}},
+			{"`1.`", "1. X\n\n   After\n", "   ", func(item *Node) []*Node { return []*Node{orderedList(item)} }},
 		} {
-			seed := strings.Replace(marker.seed, "X", kind.box+"X", 1)
-			for _, tight := range []bool{true, false} {
-				name := kind.name + " under " + marker.name
-				addClass(name+", top level", docOf(marker.blocks(emptiedTaskThenAfter(kind.checked))...), seed, tight, deleting("X"))
-				addClass(name+", in a quote", docOf(&Node{Type: "blockquote", Children: marker.blocks(emptiedTaskThenAfter(kind.checked))}), quoted(seed), tight, deleting("X"))
+			for _, kind := range []struct {
+				name, box string
+				checked   any
+			}{
+				{"a plain item", "", nil}, {"an emptied task", "[ ] ", false}, {"an emptied checked task", "[x] ", true},
+			} {
+				seed := strings.Replace(marker.seed, "X", kind.box+"X", 1)
+				item := emptiedTaskThenAfter(kind.checked)
+				if opening.paragraphs == 2 {
+					seed = strings.Replace(seed, "After", "Y\n\n"+marker.indent+"After", 1)
+					item = taskItem(kind.checked, paragraph(""), paragraph(""), paragraph("After"))
+				}
+				ownRow := opening.name != "" && marker.name == "`-`" && (kind.checked == nil || opening.paragraphs == 2 && kind.checked == true)
+				for _, tight := range []bool{true, false} {
+					name := opening.name + kind.name + " under " + marker.name
+					if !ownRow {
+						addClass(name+", top level", docOf(marker.blocks(item)...), seed, tight, opening.edits...)
+					}
+					addClass(name+", in a quote", docOf(&Node{Type: "blockquote", Children: marker.blocks(item)}), quoted(seed), tight, opening.edits...)
+				}
 			}
 		}
 	}

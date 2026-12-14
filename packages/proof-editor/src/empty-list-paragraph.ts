@@ -513,8 +513,8 @@ function isEmptyMdastParagraph(
  * Whether `block`, a list, a list item, a quote or a footnote definition, ends in a paragraph that
  * holds text or an empty link of an item's leading run, directly or in a
  * list, a quote or a definition it ends in: a line of text right after it would be a lazy line of
- * that paragraph, since a definition's indentation does not close it in either reader. A quote that
- * ends in a definition is not one, so its writing stays main's.
+ * that paragraph, since a definition's indentation does not close it in either reader, nor does a
+ * quote's last line close the paragraph of a definition it ends in.
  * It copies `blockEndsInParagraph` in the Go renderer (render_list_spacing.go), and `endsInEmptyRun`
  * where `endsInParagraph` there calls it.
  */
@@ -526,8 +526,6 @@ function endsInParagraph(block: FlowNode): boolean {
     case "footnoteDefinition": {
       const last = (block as FlowNode & { children: FlowNode[] }).children.at(-1);
       if (last === undefined) return false;
-      if (block.type === "blockquote" && (last.type as string) === "footnoteDefinition")
-        return false;
       return endsInParagraph(last);
     }
     case "paragraph":
