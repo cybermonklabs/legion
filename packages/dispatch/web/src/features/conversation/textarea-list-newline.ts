@@ -3,7 +3,7 @@ import { fromMarkdown } from "mdast-util-from-markdown";
 import { afterOpeners, splitMarks, stripsSpace, unitEdge } from "./textarea-list-inline";
 import {
   itemDepth,
-  liftItems,
+  itemLiftPlan,
   lineIsBlank,
   lineTarget,
   moveItem,
@@ -15,7 +15,7 @@ import {
   type NewlineIntent,
   type NewlinePlan,
 } from "./textarea-list-newline-intent";
-import { editedText, type MovedBlock, placeAfter } from "./textarea-list-readback";
+import { editedText, placeAfter } from "./textarea-list-readback";
 import {
   type Block,
   blockEnd,
@@ -24,6 +24,8 @@ import {
   caretLineItem,
   contentIndent,
   continuedLine,
+  emptyItemChain,
+  endsBreakRun,
   holdsWords,
   type Inline,
   type Item,
@@ -33,6 +35,7 @@ import {
   type List,
   type ListMarker,
   type Located,
+  laterParagraph,
   lineEndAt,
   lineStart,
   lineView,
@@ -48,7 +51,6 @@ import {
   type PrefixPiece,
   quotedBlankLine,
   type SourceEdit,
-  selectionMarker,
   sourceLead,
   sourceLine,
   TABLES,
@@ -296,12 +298,13 @@ function sublistAt(item: Item, at: number): List | undefined {
  *  `[x]`, as the Proof editor's Enter there: on an empty item that holds nothing beyond that line,
  *  or on the last empty item of a sublist that a line of markers alone right under an item's words
  *  supplies and that holds a sublist (`newlinePlan`). The last item of a sublist moves out one
- *  level, with what it holds, as Shift+Tab moves it (`liftItems`), and the caret ends at the end
- *  of its marker line; where Shift+Tab would move it by no column, the key changes nothing too,
- *  and where no lift can be planned, its marker goes as below. A bare marker gets the space after
- *  it that typing into the item needs. An empty task stays a task, as the editor lifts one: its
- *  moved line keeps the blanks after its box, which becomes unchecked, or gets one space where
- *  none follow it, so the words typed there are the task's. Where the parent item holds blocks
+ *  level, with what it holds, as Shift+Tab moves it (`itemLiftPlan`), and the caret ends at the
+ *  end of its marker line; where Shift+Tab changes nothing, as where it would move the item by no
+ *  column, the key changes nothing too, and where no lift can be planned, its marker goes as
+ *  below. A bare marker gets the space after it that typing into the item needs. An empty task
+ *  stays a task, as the editor lifts one: its moved line keeps the blanks after its box, which
+ *  becomes unchecked, or gets one space where none follow it, so the words typed there are the
+ *  task's. Where the parent item holds blocks
  *  after the sublist, the key changes nothing (row X2): the editor's Enter there puts them in a new
  *  item after the moved one, whose marker would go on a line of those blocks. Any other empty item
  *  loses its marker, a task's box with it, and its line becomes a paragraph line: in a sublist, of
@@ -324,31 +327,17 @@ function emptyItemPlan(
 ): NewlinePlan | "unchanged" {
   if (found.parent !== undefined && found.list.children.at(-1) === found.item) {
     if (found.after.length > 0) return "unchanged";
-    const current = selectionMarker(text, found.item, found.quotes);
-    if (current !== undefined) {
-      const parent = selectionMarker(text, found.parent, found.quotes);
-      if (parent === undefined || parent.indent === current.indent) return "unchanged";
-      const edits: SourceEdit[] = [];
-      const moved: MovedBlock[] = [];
-      const intent: NewlineIntent = { item: current.at, kind: "lift", moved };
-      const lifted = liftItems(
-        text,
-        found.list,
-        [found.list.children.indexOf(found.item)],
-        parent,
-        [],
-        found.quotes,
-        edits,
-        moved
-      );
-      if (lifted !== undefined) {
-        const words = head.at + head.token.length + head.padding.length;
-        const rest = text.slice(words, head.end);
-        const unchecked = rest === "" ? "" : `[ ]${rest.slice(3) || " "}`;
-        if (rest !== unchecked) edits.push({ end: head.end, start: words, text: unchecked });
-        edits.sort((a, b) => a.start - b.start);
-        return { caret: placeAfter(edits)(head.end), edits, intent };
-      }
+    const lift = itemLiftPlan(text, found);
+    if (lift === "unchanged") return "unchanged";
+    if (lift !== undefined) {
+      const { edits, moved } = lift;
+      const words = head.at + head.token.length + head.padding.length;
+      const rest = text.slice(words, head.end);
+      const unchecked = rest === "" ? "" : `[ ]${rest.slice(3) || " "}`;
+      if (rest !== unchecked) edits.push({ end: head.end, start: words, text: unchecked });
+      edits.sort((a, b) => a.start - b.start);
+      const intent: NewlineIntent = { item: head.at, kind: "lift", moved };
+      return { caret: placeAfter(edits)(head.end), edits, intent };
     }
   }
   const intent: NewlineIntent = { item: head.at, kind: "remove" };
@@ -379,42 +368,62 @@ function emptyItemPlan(
   return { caret: from + (above ? blank.length : 0) + indent.length, edits, intent };
 }
 
-/** How many markers of one bullet, `-` or `*`, with only blanks between them, end with the marker
- *  that starts at `at` among `pieces`, a line's: three or more with nothing after them read as a
- *  thematic break to CommonMark, as the markers of stacked items that share a line can, and not as
- *  list items. */
-function bulletRun(pieces: readonly PrefixPiece[], at: number): number {
-  const own = pieces.findIndex((piece) => piece.kind === "list" && piece.start === at);
-  const bullet = pieces[own]?.bytes;
-  if (bullet !== "-" && bullet !== "*") return 0;
-  let run = 0;
-  for (let index = own; index >= 0; index--) {
-    const piece = pieces[index];
-    if (piece.kind === "space") continue;
-    if (piece.kind !== "list" || piece.bytes !== bullet) break;
-    run++;
-  }
-  return run;
+/** The edits of the marker line of a split item, a line that starts at `start` and that a split at
+ *  the start of the item's words leaves with nothing after its markers, and how far they move each
+ *  later place on that line (`shift`), where `bullet` is the bullet the item's list takes in place
+ *  of its own, if any. */
+interface EmptiedLine {
+  readonly bullet: string | undefined;
+  readonly edits: readonly SourceEdit[];
+  readonly shift: number;
 }
 
-/** The bullet the list of the item whose marker `head` reads takes in place of its own, `*` for
- *  `-` and `-` for `*`, where that marker's line, which starts at `start`, holds nothing after the
- *  marker and would read as a thematic break (`bulletRun`). Undefined where the line reads as
- *  items. */
-function otherBullet(text: string, start: number, head: ListMarker): string | undefined {
-  if (bulletRun(sourceLine(text, start).pieces, head.at) < 3) return undefined;
-  return head.token === "-" ? "*" : "-";
+/** The marker line of a split that leaves words on it, or whose markers read as items. */
+const NO_LINE_EDITS: EmptiedLine = { bullet: undefined, edits: [], shift: 0 };
+
+/** The edits that keep the emptied marker line of the item whose marker `head` reads, which starts
+ *  at `start`, from reading as a thematic break (`EmptiedLine`). Where its markers end with three
+ *  or more of one bullet (`endsBreakRun`), the list takes the other bullet, `*` for `-` and `-`
+ *  for `*`: on that line one byte takes the place of one, so no later place on it moves, and the
+ *  new marker and each later item of the list take that bullet too (`newlinePlan`). Where the
+ *  other bullet would join the list to the list next to it (`joinsAdjacentList`), every bullet
+ *  stays, and the emptied marker goes on a line of its own at the list's column, after `lead`, as
+ *  each marker before it does while the markers left would still read as a thematic break
+ *  (`ownLineMarkers`): each later place on the line moves past the line breaks and the leads put
+ *  in before those markers. No edit where the line reads as items. */
+function emptiedLine(
+  text: string,
+  start: number,
+  found: Located,
+  head: ListMarker,
+  lead: string
+): EmptiedLine {
+  if (!endsBreakRun(text, head.at)) return NO_LINE_EDITS;
+  const bullet = head.token === "-" ? "*" : "-";
+  if (!joinsAdjacentList(text, found, bullet)) {
+    const edits = [{ end: head.at + head.token.length, start: head.at, text: bullet }];
+    return { bullet, edits, shift: 0 };
+  }
+  const line = sourceLine(text, start);
+  const edits: SourceEdit[] = [];
+  let shift = 0;
+  for (const piece of ownLineMarkers(text, start, head)) {
+    const own = `\n${piece.start === head.at ? lead : sourceLead(line, piece.start)}`;
+    edits.push({ end: piece.start, start: piece.start, text: own });
+    shift += own.length;
+  }
+  return { bullet: undefined, edits, shift };
 }
 
 /** The markers of the line that starts at `start` that go on lines of their own, each at its
  *  column, where the list of the item whose marker `head` reads cannot take the other bullet
- *  (`joinsAdjacentList`): that marker, and each marker before it while the markers left on the
- *  line, with nothing after them, would still read as a thematic break (`bulletRun`). */
+ *  (`emptiedLine`): that marker, and each marker before it while the markers left on the line,
+ *  with nothing after them, would still read as a thematic break (`endsBreakRun`). */
 function ownLineMarkers(text: string, start: number, head: ListMarker): readonly PrefixPiece[] {
   const { pieces } = sourceLine(text, start);
   const markers = pieces.filter((piece) => piece.kind === "list" && piece.start <= head.at);
   let kept = markers.length - 1;
-  while (kept > 0 && bulletRun(pieces, markers[kept - 1].start) >= 3) kept--;
+  while (kept > 0 && endsBreakRun(text, markers[kept - 1].start)) kept--;
   return markers.slice(kept);
 }
 
@@ -489,8 +498,12 @@ function escapeChangesBlocks(markdown: string, at: number): boolean {
  *  blocks GFM reads in the text up to the line's end as the key writes it, judged with the lines
  *  before the line and with GFM's tables (`escapeChangesBlocks`), the backslash goes there, as the
  *  editor's writer escapes a line that would read otherwise (`lineReadsAsText` in
- *  `packages/envoy/internal/dispatch/pmdoc/escape.go`). Undefined where the line reads as words,
- *  as where its words before `cut` open with none of the characters that open a block. */
+ *  `packages/envoy/internal/dispatch/pmdoc/escape.go`). It goes there too where what stays is list
+ *  markers alone, as `2. ` once the words after it go: right under the paragraph's words the box
+ *  reads them as empty items (`emptyItemChain`, difference (2) of R7), though GFM reads them as
+ *  words, and the writer escapes a bullet or a number's `.` or `)` that opens a line's words.
+ *  Undefined where the line reads as words, as where its words before `cut` open with none of the
+ *  characters that open a block. */
 function leftLineEscape(
   text: string,
   words: number,
@@ -500,6 +513,7 @@ function leftLineEscape(
   const line = text.slice(words, cut);
   if (!/^[-+*#=_>`~<|:\d]/.test(line)) return undefined;
   const at = words + (/^\d+(?=[.)])/.exec(line)?.[0].length ?? 0);
+  if (emptyItemChain(`${line}${closing}`)) return at;
   return escapeChangesBlocks(`${text.slice(0, cut)}${closing}`, at) ? at : undefined;
 }
 
@@ -654,31 +668,6 @@ function continuationEscape(
   return { edits: [...placed, ...escapeEdits], line: at };
 }
 
-/** The list item that holds, right among its own blocks after its first, the paragraph whose
- *  first line is the line `line` of `nodes`, `text`'s own as the box reads it, and that paragraph:
- *  a later paragraph of the item, whose lines are list item lines as its first paragraph's are. A
- *  paragraph of a quote or of a nested item inside the item is that block's own. Undefined where
- *  no item holds such a paragraph there. */
-function laterParagraph(
-  nodes: readonly Block[],
-  line: number
-): { readonly item: Item; readonly words: Block } | undefined {
-  for (const node of nodes) {
-    const span = node.position;
-    if (span === undefined || span.start.line > line || span.end.line < line) continue;
-    if (node.type === "blockquote" || node.type === "list") {
-      return laterParagraph(node.children, line);
-    }
-    if (node.type !== "listItem") return undefined;
-    const words = node.children.find(
-      (child, index) =>
-        index > 0 && child.type === "paragraph" && child.position?.start.line === line
-    );
-    return words === undefined ? laterParagraph(node.children, line) : { item: node, words };
-  }
-  return undefined;
-}
-
 /** The item the newline key acts on with the caret at `caret`, as `caretLineItem` reads it, with
  *  where its marker line starts (`start`), the block of its words that holds the caret's line
  *  (`paragraph`) and that block's words (`nodes`), and where the caret stands in them (`offset`).
@@ -703,9 +692,7 @@ function newlineItem(text: string, caret: number) {
   const candidate = markerLine(text, caretLine);
   const tree = boxBlocks(text);
   if (blockLines(text, tree).has(caretLine)) return undefined;
-  const held =
-    continuedLine(text, caretLine, tree, true) ??
-    laterParagraph(tree, text.slice(0, caretLine).split("\n").length);
+  const held = continuedLine(text, caretLine, tree, true) ?? laterParagraph(text, caretLine, tree);
   if (held !== undefined) {
     const own = ownLineItem(text, held.item, tree);
     const { words } = held;
@@ -770,6 +757,19 @@ function rowsOutsideTables(
     rows.push(sourceLine(text, at).contentStart);
   }
   return rows;
+}
+
+/** Where words start, past each line's reader-owned block prefix, on each line of `text` from the
+ *  one that starts at `from` to the one that holds `to` whose words open with a character that can
+ *  open a block: the later lines of the new item's words that can read as a block only after the
+ *  key (`newlinePlan`). None where `from` is 0, which no line under another starts at. */
+function blockOpeningWords(text: string, from: number, to: number): number[] {
+  const lines: number[] = [];
+  for (let at = from; at > 0 && at <= to; at = text.indexOf("\n", at) + 1) {
+    const words = sourceLine(text, at).contentStart;
+    if (/^[-+*#=_>`~<|:\d]/.test(text.slice(words, words + 1))) lines.push(words);
+  }
+  return lines;
 }
 
 /** Where the run of lines that `paragraph`, a block of `item` that ends at `end`, opens with no
@@ -839,11 +839,11 @@ function wordsRunEnd(item: Item, paragraph: Block | undefined, end: number): num
  *  writes a form with a blank line before it, or before the topmost line of the difference-(2)
  *  run that holds it (`checkedNewline`); where it ends with three or more markers of one
  *  bullet, which CommonMark reads as a thematic break, the list takes the other bullet on that
- *  line, on the new marker and on each later item (`otherBullet`), so GFM reads the editor's
- *  items, but where the other bullet would join the list to the list next to it, every bullet
- *  stays and the emptied marker goes on a line of its own at the list's column, as each marker
- *  before it does while the markers left would still read as a thematic break
- *  (`joinsAdjacentList`, `ownLineMarkers`). The caret ends at the start of the words the new item
+ *  line, on the new marker and on each later item, so GFM reads the editor's items, but where
+ *  the other bullet would join the list to the list next to it, every bullet stays and the
+ *  emptied marker goes on a line of its own at the list's column, as each marker before it does
+ *  while the markers left would still read as a thematic break (`emptiedLine`). The caret ends
+ *  at the start of the words the new item
  *  takes, past their marks' opening delimiters. At the end of the words the new item's marker line
  *  holds none,
  *  Dispatch's readers must read its marker as the new item, where the box reads it, as the
@@ -1032,21 +1032,10 @@ function newlinePlan(text: string, caret: number): NewlinePlan | "unchanged" | u
   // new item with words that open on the next line (`movesBox`).
   // The line left is then a plain empty item with no box, as the editor stores the item it leaves,
   // where GFM would read a box alone as the item's words, and Dispatch's readers must read it as
-  // that item; where it ends with three or more markers of one bullet, which
-  // CommonMark reads as a thematic break, the list takes the other bullet on that line, on the new
-  // marker and on each later item (`otherBullet`).
+  // that item, not as a thematic break (`emptiedLine`).
   const emptied = box === undefined ? !atEnd && place <= boxEnd : movesBox;
-  const swapped = emptied ? otherBullet(text, start, head) : undefined;
-  // Where the other bullet would join the list to the list next to it, each bullet stays, and the
-  // emptied marker moves to a line of its own at the list's column, as each marker before it does
-  // while the markers left would still read as a thematic break (`ownLineMarkers`). Only the split
-  // item's line changes.
-  const ownLines =
-    swapped !== undefined && joinsAdjacentList(text, found, swapped)
-      ? ownLineMarkers(text, start, head)
-      : [];
-  const bullet = ownLines.length === 0 ? swapped : undefined;
-  if (bullet !== undefined) token = bullet;
+  const leftLine = emptied ? emptiedLine(text, start, found, head, lead) : NO_LINE_EDITS;
+  if (leftLine.bullet !== undefined) token = leftLine.bullet;
   // A marker holding words keeps the reader's content column; an empty marker takes one space.
   const padding = " ".repeat(atEnd ? 1 : Math.max(1, head.width - token.length));
   // The start of a later paragraph the item holds right among its own blocks, not its first.
@@ -1069,18 +1058,8 @@ function newlinePlan(text: string, caret: number): NewlinePlan | "unchanged" | u
   const newHead = newMarkerReading(text, head, lead, token, padding);
   const newWidth = newHead.width;
   let writtenWidth = newWidth;
-  const edits: SourceEdit[] = [];
   // The edits of the line the split leaves before its marker's end, which come first.
-  if (bullet !== undefined) {
-    edits.push({ end: head.at + head.token.length, start: head.at, text: bullet });
-  }
-  const splitLine = sourceLine(text, start);
-  let apart = 0;
-  for (const piece of ownLines) {
-    const own = `\n${piece.start === head.at ? lead : sourceLead(splitLine, piece.start)}`;
-    edits.push({ end: piece.start, start: piece.start, text: own });
-    apart += own.length;
-  }
+  const edits: SourceEdit[] = [...leftLine.edits];
   const leading = edits.length;
   // Where the words of the line that holds `at` start: after the marker on the marker line, after
   // the quotes and indent on a later line.
@@ -1101,6 +1080,9 @@ function newlinePlan(text: string, caret: number): NewlinePlan | "unchanged" | u
   // table held as a row under its header before the key (`rowsOutsideTables`): such a line can
   // read as a table's delimiter row after it.
   let rows: readonly number[] = [];
+  // Where the words start on each later line of the paragraph the key splits at the end of a line
+  // that can open a block once the key moves it into the new item (`blockOpeningWords`).
+  let laterWords: readonly number[] = [];
   // The escape of the words the new item's content opens with, which GFM would read as block
   // syntax there (`blockSyntaxEscape`, `continuationEscape`), or how a code span they open with is
   // written so that its fence opens no fenced code there (`newItemCodeSpan`).
@@ -1157,7 +1139,7 @@ function newlinePlan(text: string, caret: number): NewlinePlan | "unchanged" | u
         edits.push({ end: next, start, text: line });
         const shift = newWidth - oldWidth;
         shiftLaterLines(text, head, end, shift, found.quotes, edits, false, next);
-        return { caret: start + line.length - 1, edits, intent };
+        return { caret: start + line.length - 1 + leftLine.shift, edits, intent };
       }
       reopen = next;
       edits.push({ end: cut, start, text: `${backslash}${closers}` });
@@ -1264,6 +1246,14 @@ function newlinePlan(text: string, caret: number): NewlinePlan | "unchanged" | u
           escapes.push(...continued.edits);
           placedLine = continued.line;
         }
+      }
+      // The paragraph's later lines go on in the new item's words too, and each that can open a
+      // block there is judged once the plan's edits are made (`laterWords`): those after the line
+      // `continuationEscape` judges, or, after a task's new box, from the line under the split's.
+      if (reopen === undefined && !blankMarkerLine && paragraph?.type === "paragraph" && goesOn) {
+        const under = text.indexOf("\n", lineEnd) + 1;
+        const from = box === undefined && under > 0 ? text.indexOf("\n", under) + 1 : under;
+        laterWords = blockOpeningWords(text, from, paragraphEnd);
       }
       // The paragraph's next line opens the new item's words, and its later lines go on under it,
       // its lazy lines moved to the new item's content column (`shiftLaterLines`), where GFM can
@@ -1459,6 +1449,7 @@ function newlinePlan(text: string, caret: number): NewlinePlan | "unchanged" | u
   const blankLine = atEnd && joinedEnd === undefined && placedLine === undefined;
   const after = placedLine ?? joinedEnd ?? lineEnd;
   shiftLaterLines(text, head, end, shift, found.quotes, edits, blankLine, after);
+  const { bullet } = leftLine;
   if (bullet !== undefined) {
     // The later items of the list take the other bullet too, so they stay in it.
     const items = found.list.children;
@@ -1486,6 +1477,21 @@ function newlinePlan(text: string, caret: number): NewlinePlan | "unchanged" | u
     edits.push(...added);
     edits.sort((a, b) => a.start - b.start);
   }
+  // A later line of the split paragraph goes on in the new item's words, its lazy lines moved to
+  // the new item's content column (`shiftLaterLines`), where it can open a block it could not open
+  // before, as a bullet four columns past a quote's content does once the move takes it to the
+  // new item's: `- kid` under `\- kid`. A backslash goes before its first character where one
+  // changes the blocks GFM reads in the text as the key writes it, up to that line's end
+  // (`escapeChangesBlocks`), as the editor's writer escapes a bullet that opens a line's words.
+  // Each line is judged after the escapes above it, which can change how it reads.
+  for (const words of laterWords) {
+    if (edits.some((edit) => edit.start <= words && words < edit.end)) continue;
+    const written = editedText(text, edits);
+    const at = placeAfter(edits)(words);
+    if (!escapeChangesBlocks(written.slice(0, lineEndAt(written, at)), at)) continue;
+    edits.push({ end: words, start: words, text: "\\" });
+    edits.sort((a, b) => a.start - b.start);
+  }
   // Judged in the text as the key writes it, where no edit takes it in, as one that puts a code
   // span on the new item's first line can (`newItemCodeSpan`), a line of the new item's words
   // under its first line reads as a table's row only as its delimiter row, under a header row of
@@ -1509,7 +1515,7 @@ function newlinePlan(text: string, caret: number): NewlinePlan | "unchanged" | u
     edits.push({ end: row, start: row, text: "\\" });
     edits.sort((a, b) => a.start - b.start);
   }
-  return { caret: lineCaret + apart, edits, intent };
+  return { caret: lineCaret + leftLine.shift, edits, intent };
 }
 
 /** The newline key's edit: the plain form the plan writes, or another of its forms, where the one

@@ -113,6 +113,9 @@ body: |-
   shares its parent's line keeps the parent's quoted tab.
   A newline split aligns a paragraph continuation at the new item's content column without
   treating an inline code span's leading blanks as structural indentation.
+  A newline split inside an item's words escapes a line it leaves holding only list markers,
+  such as `2. ` once the words after it move, and a later moved line that would start a list
+  item in the new item, so both stay words of their item.
   Tab no longer inserts a blank line before a moved empty marker whose first block cannot join
   that marker line. It writes the plain move; the box reads the moved marker as an empty item
   holding the block, even where Markdown reads the words above as a heading. An existing blank

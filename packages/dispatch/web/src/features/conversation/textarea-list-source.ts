@@ -11,17 +11,19 @@ import { gfmTable } from "micromark-extension-gfm-table";
 /**
  * How the list keys read a list's Markdown source: the whole text as the box reads it
  * (`boxBlocks`), which the read-back of `textarea-list-readback.ts` reads too, the item a
- * line or a caret stands in (`locateLine`, `caretLineItem`), the item whose words a line goes on
- * with (`continuedLine`) and that item on its own line (`ownLineItem`), where the Proof editor's
- * caret enters an item from its marker line (`itemPlace`), on the next line where the marker line
- * holds none of its words (`openingWords`, `wordsPlace`, `itemWordsPlace`), the task's box that
- * opens an item's words there (`markerLineBox`), a marker and its columns (`markerLine`, `marker`,
- * `selectionMarker`), the probes that show a bare marker's list context (`withProbes`), the lines
- * of markers alone the box reads as empty items under an item's words (`emptyItemChain`), the
- * whole text as Dispatch's readers read it, without those empty items (`readerBlocks`), the blank
- * line inside a line's quotes (`quotedBlankLine`), the
- * lines that are no list item line (`blockLines`), and every line's structural pieces and block
- * content start (`sourceLine`). It plans no edit, but
+ * line or a caret stands in (`locateLine`, `caretLineItem`), how many quotes hold a place or a
+ * block (`quotesAt`, `quoteCounts`), the item whose words a line goes on with (`continuedLine`)
+ * or whose later paragraph a line opens (`laterParagraph`) and that item on its own line
+ * (`ownLineItem`), where the Proof editor's caret enters an item from its marker line
+ * (`itemPlace`), on the next line where the marker line holds none of its words (`openingWords`,
+ * `wordsPlace`, `itemWordsPlace`), the task's box that opens an item's words there
+ * (`markerLineBox`), a marker and its columns (`markerLine`, `marker`, `selectionMarker`), the
+ * markers that read as a thematic break once nothing follows them (`endsBreakRun`), the probes
+ * that show a bare marker's list context (`withProbes`), the lines of markers alone the box reads
+ * as empty items under an item's words (`emptyItemChain`), the whole text as Dispatch's readers
+ * read it, without those empty items (`readerBlocks`), the blank line inside a line's quotes
+ * (`quotedBlankLine`), the lines that are no list item line (`blockLines`), and every line's
+ * structural pieces and block content start (`sourceLine`). It plans no edit, but
  * names the shapes of the plans' edits (`SourceEdit`, `NewlineEdit`): the item moves both keys plan
  * with are in `textarea-list-move.ts`, the places in an item's words in `textarea-list-inline.ts`,
  * and each key's plan in `textarea-list-tab.ts`, `textarea-list-newline.ts` and
@@ -169,7 +171,7 @@ function holdsOffset(node: Block, offset: number): boolean {
  *  tree map. */
 function* itemContexts(
   nodes: readonly Block[],
-  query: { readonly line?: number; readonly offset?: number; readonly requireOffsets?: boolean },
+  query: { readonly line?: number; readonly offset?: number },
   parent?: Item,
   quotes = 0,
   depth = 0,
@@ -186,12 +188,6 @@ function* itemContexts(
     if (node.type === "list") {
       for (let index = 0; index < node.children.length; index++) {
         const item = node.children[index];
-        if (
-          query.requireOffsets &&
-          (item.position?.start.offset === undefined || item.position?.end.offset === undefined)
-        ) {
-          continue;
-        }
         if (query.offset !== undefined && !holdsOffset(item, query.offset)) continue;
         yield {
           depth: depth + 2,
@@ -241,18 +237,40 @@ function locate(nodes: readonly Block[], line: number): Located | undefined {
   return undefined;
 }
 
-/** A marker the raw reader treats as words needs a new list right inside its innermost item or
- *  quote, including a quote that holds no item. */
-export function itemContextAt(blocks: readonly Block[], offset: number) {
-  let depth = 2;
+/** How many quotes hold `offset` in the text whose blocks are `blocks`, as `locate` counts them
+ *  (`itemContexts`): those around the innermost item or quote that holds it, that quote counted
+ *  too, or none where no item or quote holds it. */
+export function quotesAt(blocks: readonly Block[], offset: number): number {
   let quotes = 0;
-  let parent: number | undefined;
-  for (const context of itemContexts(blocks, { offset })) {
-    depth = context.depth + 2;
-    quotes = context.quotes;
-    parent = context.kind === "item" ? context.node.position?.start.offset : undefined;
+  for (const context of itemContexts(blocks, { offset })) quotes = context.quotes;
+  return quotes;
+}
+
+/** How many quotes hold each item and each quote of `blocks`, by where it starts, as `locate`
+ *  counts them (`itemContexts`): a quote counts itself. */
+export function quoteCounts(blocks: readonly Block[]): ReadonlyMap<number, number> {
+  const counts = new Map<number, number>();
+  for (const context of itemContexts(blocks, {})) {
+    const at = context.node.position?.start.offset;
+    if (at !== undefined) counts.set(at, context.quotes);
   }
-  return { depth, parent, quotes };
+  return counts;
+}
+
+/** The item that contains each item of `blocks`, by where their markers start, or undefined for an
+ *  item in no other item: the nearest item around it, through any quote between them. A quote
+ *  inside an item ends `Located`'s `parent`, but not this containment. */
+function containingItems(blocks: readonly Block[]): ReadonlyMap<number, number | undefined> {
+  const containers = new Map<number, number | undefined>();
+  const open: { readonly at: number; readonly depth: number }[] = [];
+  for (const context of itemContexts(blocks, {})) {
+    while (open.length > 0 && open[open.length - 1].depth >= context.depth) open.pop();
+    const at = context.node.position?.start.offset;
+    if (context.kind !== "item" || at === undefined) continue;
+    containers.set(at, open.at(-1)?.at);
+    open.push({ at, depth: context.depth });
+  }
+  return containers;
 }
 
 type DocumentEntry = ReturnType<typeof parse>["constructs"]["document"][string];
@@ -554,10 +572,12 @@ function readLines(
 }
 
 /** Marker-only lines directly under an item's paragraph can supply empty sub-items that raw
- *  CommonMark absorbs into words or setext headings. A retained candidate must still belong to
- *  an item when separated from its paragraph. A failed candidate supplies only negative
- *  evidence: removing its blank cannot authorize a chain that the settled reading lacked.
- *  Both block readings and the line pieces keep their offsets in the original text. */
+ *  CommonMark absorbs into words or setext headings. Each such line is a candidate, and the box
+ *  holds it as a chain of empty items only where it still belongs to an item once a blank line
+ *  (its probe) parts it from the paragraph above. A candidate that its probe takes out of its item
+ *  is not held, and dropping its probe again may not make another line a chain that the reading
+ *  with that probe lacked. Both block readings and the line pieces keep their offsets in the
+ *  original text. */
 function sourceReading(text: string): Reading {
   const kept = readings.get(text);
   if (kept !== undefined) return kept;
@@ -606,18 +626,11 @@ function sourceReading(text: string): Reading {
       text,
       trial.map(({ probe }) => probe)
     );
-    // Containment, unlike logical ownership, survives a quote inside a chain's item. A negative
-    // descendant can settle with that chain without making the quote's items its children.
-    const parents = new Map<number, number | undefined>();
-    const owners: { readonly at: number; readonly depth: number }[] = [];
-    for (const context of itemContexts(all, { requireOffsets: true })) {
-      while (owners.length > 0 && owners[owners.length - 1].depth >= context.depth) owners.pop();
-      if (context.kind !== "item") continue;
-      const at = context.node.position?.start.offset;
-      if (at === undefined) continue;
-      parents.set(at, owners.at(-1)?.at);
-      owners.push({ at, depth: context.depth });
-    }
+    // A later candidate that the trial reading does not hold still joins the batch, as not held,
+    // where the item of a candidate the batch holds contains it, through any quote between them
+    // (`containingItems`): it is one of that chain's own items, which do not split the batch. Any
+    // other candidate the trial reading does not hold ends the batch there.
+    const containers = containingItems(all);
     const batched = new Set<number>();
     for (let index = 0; index < settled; index++) {
       if (held[index]) batched.add(chainLines[index].at);
@@ -628,8 +641,8 @@ function sourceReading(text: string): Reading {
       const chain = chainLines[run];
       const now = afterItemWords(all, chain.number);
       if (!now) {
-        let parent = parents.get(chain.at);
-        while (parent !== undefined && !batched.has(parent)) parent = parents.get(parent);
+        let parent = containers.get(chain.at);
+        while (parent !== undefined && !batched.has(parent)) parent = containers.get(parent);
         if (parent === undefined) break;
         sameProbes = false;
       } else {
@@ -1218,6 +1231,33 @@ export function itemLines(
   return lines;
 }
 
+/** The first list item of `nodes`, from the outside in, that spans the line `line` and holds right
+ *  among its own blocks one that `words` takes, given its index there and the line the item's
+ *  marker stands on, and that block: through the quotes and lists that span the line, and into an
+ *  item that holds no such block. Undefined where a block other than a quote, a list or an item
+ *  spans the line first. */
+function itemBlockOnLine(
+  nodes: readonly Block[],
+  line: number,
+  words: (block: Block, index: number, markerLine: number) => boolean
+): { readonly item: Item; readonly words: Block } | undefined {
+  for (const node of nodes) {
+    const span = node.position;
+    // Blocks side by side share no line: only the one that spans `line` can hold it.
+    if (span === undefined || span.start.line > line || span.end.line < line) continue;
+    if (node.type === "blockquote" || node.type === "list") {
+      return itemBlockOnLine(node.children, line, words);
+    }
+    if (node.type !== "listItem") return undefined;
+    const markerLine = span.start.line;
+    const found = node.children.find((child, index) => words(child, index, markerLine));
+    return found === undefined
+      ? itemBlockOnLine(node.children, line, words)
+      : { item: node, words: found };
+  }
+  return undefined;
+}
+
 /** The list item whose words the line `line` stands in after their first line, and the block of
  *  those words that holds it: a line of one of the item's own paragraphs, or the underline of its
  *  setext heading, after that block's first. CommonMark reads such a line as more of those words
@@ -1232,32 +1272,20 @@ function continuedItem(
   line: number,
   opening: boolean
 ): { readonly item: Item; readonly words: Block } | undefined {
-  for (const node of nodes) {
-    const span = node.position;
-    // Blocks side by side share no line: only the one that spans `line` can hold it.
-    if (span === undefined || span.start.line > line || span.end.line < line) continue;
-    if (node.type === "blockquote" || node.type === "list") {
-      return continuedItem(node.children, line, opening);
-    }
-    if (node.type !== "listItem") return undefined;
-    const markerLineNumber = span.start.line;
-    const words = node.children.find(
-      (child, index) =>
-        (child.type === "paragraph" || child.type === "heading") &&
-        child.position !== undefined &&
-        (child.position.start.line < line ||
-          (opening &&
-            index === 0 &&
-            child.type === "paragraph" &&
-            child.position.start.line === line &&
-            markerLineNumber < line)) &&
-        line <= child.position.end.line
-    );
-    return words === undefined
-      ? continuedItem(node.children, line, opening)
-      : { item: node, words };
-  }
-  return undefined;
+  return itemBlockOnLine(
+    nodes,
+    line,
+    (child, index, markerLine) =>
+      (child.type === "paragraph" || child.type === "heading") &&
+      child.position !== undefined &&
+      (child.position.start.line < line ||
+        (opening &&
+          index === 0 &&
+          child.type === "paragraph" &&
+          child.position.start.line === line &&
+          markerLine < line)) &&
+      line <= child.position.end.line
+  );
 }
 
 /** Whether `line`, a line's text from its first marker or its content on, holds only list markers,
@@ -1267,7 +1295,7 @@ function continuedItem(
  *  item on its marker line (`- - `), whichever markers they are. A line that CommonMark reads
  *  otherwise even alone, as a thematic break (`- - -`) or as code after a marker and five spaces,
  *  is none. */
-function emptyItemChain(line: string): boolean {
+export function emptyItemChain(line: string): boolean {
   let blocks: readonly Block[] = fromMarkdown(line).children;
   for (;;) {
     const list = blocks.length === 1 ? blocks[0] : undefined;
@@ -1330,6 +1358,20 @@ export function continuedLine(
   opening = false
 ) {
   return continuedItem(tree, text.slice(0, start).split("\n").length, opening);
+}
+
+/** The list item that holds, right among its own blocks after its first, the paragraph whose first
+ *  line is the line that starts at `start` in `text`, in `tree`, `text`'s own as the box reads it
+ *  (`boxBlocks`), and that paragraph: a later paragraph of the item, whose lines are list item
+ *  lines as its first paragraph's are. A paragraph of a quote or of a nested item inside the item
+ *  is that block's own. Undefined where no item holds such a paragraph there. */
+export function laterParagraph(text: string, start: number, tree: readonly Block[]) {
+  const line = text.slice(0, start).split("\n").length;
+  return itemBlockOnLine(
+    tree,
+    line,
+    (child, index) => index > 0 && child.type === "paragraph" && child.position?.start.line === line
+  );
 }
 
 /** The marker offsets of the items of `nodes` that stand in another item. */
@@ -1539,4 +1581,25 @@ export function quotedBlankLine(
  *  in a numbered list only an item numbered 1, written with one digit. */
 export function interruptsParagraph(head: ListMarker): boolean {
   return !blankStart(head) && (/^[-+*]$/.test(head.token) || /^1[.)]$/.test(head.token));
+}
+
+/** Whether the marker that starts at `at` in `text` ends a run of three or more markers of one
+ *  bullet, `-` or `*`, on its line, with only blanks between them. With nothing after them,
+ *  CommonMark reads that run as a thematic break, not as list items, wherever it starts: at the
+ *  line's start, or after a quote's `>` or a marker of another kind on the line, as `- - -` after
+ *  `* ` or `> ` does. Both the newline key's plan (`textarea-list-newline.ts`) and its contract
+ *  (`textarea-list-newline-intent.ts`) read a line the key empties with this rule. */
+export function endsBreakRun(text: string, at: number): boolean {
+  const { pieces } = sourceLine(text, at);
+  const own = pieces.findIndex((piece) => piece.kind === "list" && piece.start === at);
+  const bullet = pieces[own]?.bytes;
+  if (bullet !== "-" && bullet !== "*") return false;
+  let run = 0;
+  for (let index = own; index >= 0; index--) {
+    const piece = pieces[index];
+    if (piece.kind === "space") continue;
+    if (piece.kind !== "list" || piece.bytes !== bullet) break;
+    run++;
+  }
+  return run >= 3;
 }

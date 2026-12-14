@@ -1,24 +1,30 @@
 import { joinEdits } from "./textarea-list-move";
 import {
+  blockImages,
   type Destination,
+  destinationsOf,
   editedText,
+  identities,
   keepsTypedBlocks,
   type MovedBlock,
   outline,
   placeAfter,
+  placements,
   type ReadBlock,
 } from "./textarea-list-readback";
 import {
   type Block,
   boxBlocks,
+  endsBreakRun,
   holdsWords,
   isEmptyItemChain,
-  itemContextAt,
   lineEndAt,
   lineStart,
   lineView,
   type NewlineEdit,
+  quoteCounts,
   quotedBlankLine,
+  quotesAt,
   readerBlocks,
   type SourceEdit,
   sourceLine,
@@ -30,8 +36,9 @@ import { listTypingEdit } from "./textarea-list-typing";
  * box's reading of the text before the key, and the one check that each result of the key passes
  * before the key writes it (`checkedNewline`). The plain form of each result is planned in
  * `textarea-list-newline.ts`. Reading the source is `textarea-list-source.ts`'s, and the blocks a
- * reading holds (`outline`) and the read-back of typed words (`keepsTypedBlocks`) are
- * `textarea-list-readback.ts`'s.
+ * reading holds (`outline`), where each block of the text before the key stands in a form
+ * (`blockImages`, `placements`) and the read-back of typed words (`keepsTypedBlocks`) are
+ * `textarea-list-readback.ts`'s, which Tab's read-back shares.
  *
  * Words used below: the box's reading is `boxBlocks`, Dispatch's reading is `readerBlocks`. A
  * difference-(2) line is a line of list markers alone that the box reads as a chain of empty items
@@ -54,7 +61,7 @@ import { listTypingEdit } from "./textarea-list-typing";
  *    the end of the words or of a line inside them. The marker the key writes stands `lead`
  *    columns into the line of the caret the plain form leaves.
  *  - `lift`: the item whose marker starts at `item` moves out one level, as Shift+Tab moves it,
- *    with the blocks `moved` names (`liftItems` in `textarea-list-move.ts`).
+ *    with the blocks `moved` names (`itemLiftPlan` in `textarea-list-move.ts`).
  *  - `remove`: the marker of the empty item whose marker starts at `item` goes, and its line is
  *    left a paragraph line of its parent or the end of the list.
  *  - `box`: the item whose first paragraph starts at `words` with a task's box and words right
@@ -101,17 +108,11 @@ function readings(text: string): Readings | undefined {
   return box === undefined || raw === undefined ? undefined : { box, raw };
 }
 
-/** The blocks of `blocks`, a reading of `text`, by their identity there: an item or a quote by
- *  where it starts, any other block by the line it starts on, as CommonMark starts no two such
- *  blocks on one line. */
-function places(text: string, blocks: readonly ReadBlock[]) {
-  const holders = new Map<number, ReadBlock>();
-  const leaves = new Map<number, ReadBlock>();
-  for (const block of blocks) {
-    if (block.holds) holders.set(block.at, block);
-    else leaves.set(lineStart(text, block.at), block);
-  }
-  return { holders, leaves };
+/** The block right before `block` in its holder among `blocks`, a reading's; undefined where it
+ *  stands first there. Check 2 compares it with each block the intent names. */
+function previousSibling(blocks: readonly ReadBlock[], block: ReadBlock): ReadBlock | undefined {
+  const siblings = blocks.filter((each) => each.holder === block.holder);
+  return siblings[siblings.indexOf(block) - 1];
 }
 
 /** The blocks of the box's reading of the text before the key that the intent names: the item it
@@ -142,18 +143,16 @@ function named(before: readonly ReadBlock[], intent: NewlineIntent): Named | und
       ? paragraph?.holder
       : before.find((block) => block.holds && block.at === itemAt);
   if (item === undefined || (wordsAt !== undefined && paragraph === undefined)) return undefined;
-  const moved = new Map<ReadBlock, Destination>();
+  let moved = new Map<ReadBlock, Destination>();
   let into: readonly ReadBlock[] = [];
   let respelled: ReadBlock | undefined;
   if (intent.kind === "split" && !intent.start) {
     if (paragraph === undefined) return undefined;
     into = before.filter((block) => block.holder === item && block.at > paragraph.at);
   } else if (intent.kind === "lift") {
-    for (const { at, to } of intent.moved) {
-      const block = before.find((other) => other.at === at);
-      if (block === undefined) return undefined;
-      moved.set(block, to);
-    }
+    const destinations = destinationsOf(before, intent.moved);
+    if (destinations === undefined) return undefined;
+    moved = destinations;
     respelled = before.find(
       (block) =>
         block.holder === item && block.kind === "paragraph" && /^\[[xX]?\]$/.test(block.words ?? "")
@@ -179,8 +178,9 @@ interface Failure {
  *  lines, inside their quotes, at the start of a line; the blank lines of forms 2 to 4 are blank by
  *  construction. Each item of `respelled`, the list whose emptied marker line would read as a
  *  thematic break (`emptiesToBreak`), may take the other bullet, `-` and `*` swapped, and no other
- *  byte of its line changes (intent table v12). Literal code and HTML inside the affected items
- *  keep their values by check 1's readings, which leave out the columns R2 and R7 write. */
+ *  byte of its line changes, as the plan writes it there (`emptiedLine` in
+ *  `textarea-list-newline.ts`). Literal code and HTML inside the affected items keep their values
+ *  by check 1's readings, which leave out the columns R2 and R7 write. */
 function keepsOtherLines(
   text: string,
   edits: readonly SourceEdit[],
@@ -212,20 +212,20 @@ function keepsOtherLines(
 }
 
 /** Whether the marker line of `item`, which a split at its start leaves at `at` in `plain`, the
- *  plain form, with nothing after that marker, would read as a thematic break: in `text`, its
- *  markers up to and with the item's own, after the line's quotes, are three or more of one
- *  bullet, `-` or `*`, with only blanks between them, as in `- - - `. */
+ *  plain form, with nothing after that marker, would read as a thematic break: in `text`, the
+ *  item's marker ends three or more markers of one bullet on its line (`endsBreakRun`), as in
+ *  `- - - ` or `* - - - `. */
 function emptiesToBreak(text: string, plain: string, item: ReadBlock, at: number): boolean {
-  if (!/^[ \t]*$/.test(plain.slice(at + 1, lineEndAt(plain, at)))) return false;
-  const markers = text.slice(lineStart(text, item.at), item.at + 1).replace(/^(?:[ \t]*>)*/, "");
-  return /^[ \t]*([-*])(?:[ \t]+\1){2,}$/.test(markers);
+  return /^[ \t]*$/.test(plain.slice(at + 1, lineEndAt(plain, at))) && endsBreakRun(text, item.at);
 }
 
 /** Check 1: whether `after`, the box's reading of `written`, a form of the result, is the intent
- *  `names` holds, matched to `before`, the box's reading of the text before the key, by identity.
- *  Identity follows the operation's lineage (`place`, where each offset of the text before the key
- *  stands in `written`), never a marker that stays at an offset: in a split at the start, the old
- *  marker is the new empty item and the marker the key writes, at `marker`, leads the split item.
+ *  `names` holds, matched to `before`, the box's reading of the text before the key, by identity
+ *  (`blockImages`). Identity follows the operation's lineage (`place`, where each offset of the
+ *  text before the key stands in `written`), never a marker that stays at an offset: in a split at
+ *  the start, the old marker is the new empty item and the marker the key writes, `lead` columns
+ *  into the line of `caret`, the caret the form leaves, leads the split item. A block the intent
+ *  moves goes where it says, one level only (`placements`).
  *  No block is dropped, duplicated or put where none stood. Each block the intent does not name
  *  keeps its kind, its words and its holder, which is compared as the image of the holder it had,
  *  never as a depth. Groups left in original lists stay intact and separate, except that a lift
@@ -242,19 +242,9 @@ function boxReadsIntent(
   after: readonly ReadBlock[],
   place: (offset: number) => number,
   names: Named,
-  marker: number
+  caret: number
 ): { readonly compared: readonly ReadBlock[]; readonly gone: ReadonlySet<ReadBlock> } | Failure {
-  const { holders, leaves } = places(written, after);
-  const quotes = after.filter((block) => block.kind === "blockquote");
-  const startsAt = (block: ReadBlock) => {
-    const at = place(block.at);
-    return block.holds ? holders.get(at) : leaves.get(lineStart(written, at));
-  };
-  const imageOf = (block: ReadBlock, holder: ReadBlock | undefined) => {
-    if (block.kind !== "blockquote") return startsAt(block);
-    const at = place(block.at);
-    return quotes.find((quote) => quote.holder === holder && quote.at <= at && at < quote.end);
-  };
+  const { holders, image: imageOf, leaves, startsAt } = blockImages(written, after, place);
   const { intent, into, item, moved, paragraph, respelled } = names;
   const fail = (reason: string, block?: ReadBlock): Failure => ({
     check: 1,
@@ -273,30 +263,24 @@ function boxReadsIntent(
   };
   // The item a split adds: the new item, or the new empty item before the split item.
   let added: ReadBlock | undefined;
-  for (const block of before) {
-    const to = moved.get(block);
-    if (to?.kind === "gone" || (block.holder !== undefined && gone.has(block.holder))) {
+  for (const placed of placements(before, moved)) {
+    const { block } = placed;
+    if (placed.kind === "gone") {
       if (startsAt(block) !== undefined) {
         return fail("a block the intent takes away stands", block);
       }
       gone.add(block);
       continue;
     }
-    let holder = block.holder;
-    if (to !== undefined) {
-      const other = before.find((each) => each.holds && each.at === to.item);
-      if (other === undefined) return fail("a moved block names no item", block);
-      if (to.kind === "beside" ? block.holder !== other : other.holder !== block.holder) {
-        return fail("a moved block goes more than one level", block);
-      }
-      holder = to.kind === "into" ? other : other.holder;
-    }
+    if (placed.kind === "fault") return fail(placed.fault, block);
+    const { holder } = placed;
     const moves = into.has(block);
     const expected = moves ? added : holder === undefined ? undefined : images.get(holder);
     if ((moves || holder !== undefined) && expected === undefined) {
       return fail("a block's holder stands nowhere", block);
     }
     if (split !== undefined && block === item) {
+      const marker = lineStart(written, caret) + split.lead;
       const kept = split.start ? holders.get(marker) : imageOf(block, expected);
       const fresh = holders.get(split.start ? place(block.at) : marker);
       if (kept === undefined || fresh === undefined || kept === fresh) {
@@ -436,17 +420,13 @@ function boxReadsIntent(
     return fail(`a block stands where none stood: the ${extra.kind} at ${extra.at} of the form`);
   }
   const compared = new Set<ReadBlock>();
-  const previous = (blocks: readonly ReadBlock[], block: ReadBlock) => {
-    const siblings = blocks.filter((each) => each.holder === block.holder);
-    return siblings[siblings.indexOf(block) - 1];
-  };
   for (const block of affected) {
     compared.add(block);
-    const prior = previous(after, block);
+    const prior = previousSibling(after, block);
     if (prior !== undefined) compared.add(prior);
   }
   if (intent.kind === "remove") {
-    const kept = previous(before, item);
+    const kept = previousSibling(before, item);
     const image = kept === undefined ? undefined : images.get(kept);
     if (image !== undefined) compared.add(image);
   }
@@ -455,7 +435,7 @@ function boxReadsIntent(
 
 /** Whether Dispatch's reading of `written`, which `edits` write from `text`, absorbs into `kept`,
  *  its paragraph or setext heading where the box, reading `written` as `box`, reads the paragraph
- *  `own`, only what it absorbed before the key (intent table v20, check 2): both start at the same
+ *  `own`, only what it absorbed before the key, as check 2 allows: both start at the same
  *  place, and `kept` goes on past `own` over a contiguous run of whole lines, from the start of the
  *  first to the line break that ends the last, trailing blanks included, that no edit touches or
  *  writes beside: the first a difference-(2) line right under `own`'s words, of an item `own`'s
@@ -531,8 +511,8 @@ function placeBefore(edits: readonly SourceEdit[], at: number): number | undefin
  *  lines into a block of the same kind before the key (`absorbs`). A supplied item on that first
  *  line may be absent from Dispatch's items, even after a split moves it, but only inside its
  *  intended owner's validated absorption. That owner must itself be compared, as an affected item
- *  or the block just before one, and exist with its intended holder and quotes (plan v190). Every
- *  other item's existence, holder and quotes are compared all the same.
+ *  or the block just before one, and exist with its intended holder and quotes. Every other item's
+ *  existence, holder and quotes are compared all the same.
  *  Holders are compared by where their markers stand, never by depth. Both readings read a task's
  *  empty box as words, so R7's differences (1) and (3) need no exception here, and check 4's typed
  *  word confirms the task. Returns the failure where one reads otherwise. */
@@ -544,14 +524,12 @@ function rawReadsNamed(
   after: Readings,
   compared: readonly ReadBlock[]
 ): Failure | undefined {
-  const raw = places(written, after.raw);
-  const quoted = (block: ReadBlock) => {
-    let count = 0;
-    for (let holder = block.holder; holder !== undefined; holder = holder.holder) {
-      if (holder.kind === "blockquote") count++;
-    }
-    return count;
-  };
+  const raw = identities(written, after.raw);
+  const rawQuotes = quoteCounts(readerBlocks(written));
+  const boxQuotes = quoteCounts(boxBlocks(written));
+  // The quotes a block stands in: those around its holder, that holder counted where it is one.
+  const quoted = (block: ReadBlock, counts: ReadonlyMap<number, number>) =>
+    block.holder === undefined ? 0 : counts.get(block.holder.at);
   const first = (blocks: readonly ReadBlock[], item: ReadBlock) =>
     blocks.find((each) => each.holder === item);
   const words = (block: ReadBlock | undefined) =>
@@ -568,7 +546,7 @@ function rawReadsNamed(
       owner.reading !== holder.reading ||
       owner.holder?.at !== holder.holder?.at ||
       owner.holder?.kind !== holder.holder?.kind ||
-      quoted(owner) !== quoted(holder)
+      quoted(owner, rawQuotes) !== quoted(holder, boxQuotes)
     ) {
       return false;
     }
@@ -594,7 +572,7 @@ function rawReadsNamed(
       (read.reading !== block.reading && !absorbed(block, read)) ||
       read.holder?.at !== block.holder?.at ||
       read.holder?.kind !== block.holder?.kind ||
-      quoted(read) !== quoted(block) ||
+      quoted(read, rawQuotes) !== quoted(block, boxQuotes) ||
       (block.kind === "listItem" && words(kept) !== words(own) && !absorbed(own, kept))
     );
   });
@@ -624,8 +602,8 @@ function rawKeepsAgreed(
   names: Named,
   gone: ReadonlySet<ReadBlock>
 ): Failure | undefined {
-  const box = places(text, before.box);
-  const read = places(written, after.raw);
+  const box = identities(text, before.box);
+  const read = identities(written, after.raw);
   const lost = before.raw.find((block) => {
     if (block.kind === "listItem") {
       const kept = box.holders.get(block.at);
@@ -671,7 +649,7 @@ function typedWord(written: string, caret: number): Failure | undefined {
 
 /** Whether Dispatch's reading of `plain`, the plain form, still holds indented code open at `at`,
  *  the empty marker's place: it reads no item there, and the last block it reads before that line
- *  is indented code, not fenced (spec v93's refusal, row X4). */
+ *  is indented code, not fenced (row X4). */
 function holdsCodeOpen(plain: string, raw: readonly ReadBlock[], at: number): boolean {
   if (raw.some((block) => block.kind === "listItem" && block.at === at)) return false;
   const line = lineStart(plain, at);
@@ -700,7 +678,7 @@ interface Form {
  *  stands there. */
 function blankBefore(text: string, tree: readonly Block[], line: number): Blank | undefined {
   if (line === 0) return undefined;
-  const { quotes } = itemContextAt(tree, line - 1);
+  const quotes = quotesAt(tree, line - 1);
   if (!holdsWords(text, lineStart(text, line - 1), quotes)) return undefined;
   return { at: line, text: quotedBlankLine(text, line, lineView(sourceLine(text, line), quotes)) };
 }
@@ -753,16 +731,13 @@ function blankForms(
   empty: number | undefined
 ): readonly Form[] {
   if (empty === undefined) return [];
-  const { holders } = places(plain, box);
-  const named = [item, ...(marker === undefined ? [] : [marker]), ...moved]
+  const { holders } = identities(plain, box);
+  const affected = [item, ...(marker === undefined ? [] : [marker]), ...moved]
     .map((at) => holders.get(at))
     .filter((block): block is ReadBlock => block !== undefined);
-  const previous = (block: ReadBlock) => {
-    const siblings = box.filter((each) => each.holder === block.holder);
-    return siblings[siblings.indexOf(block) - 1];
-  };
   const holder = holders.get(empty)?.holder;
-  const run = runLine(plain, box, [holder, ...named, ...named.map(previous)]);
+  const before = affected.map((block) => previousSibling(box, block));
+  const run = runLine(plain, box, [holder, ...affected, ...before]);
   const tree = boxBlocks(plain);
   const second = blankBefore(plain, tree, lineStart(plain, empty));
   const third = run === undefined ? undefined : blankBefore(plain, tree, run);
@@ -799,8 +774,8 @@ function putAt(edits: readonly SourceEdit[], at: number, put: string): SourceEdi
 
 /** The first of checks 1 to 4, past check 1's bytes, that `written`, a form of the result that
  *  `edits` make of `text`, fails, for the intent `names` holds and `before`, the readings of `text`,
- *  where `after` reads `written`, the marker the key writes stands at `marker` and the caret at
- *  `caret`; undefined where it passes them all. */
+ *  where `after` reads `written` and the caret stands at `caret`; undefined where it passes them
+ *  all. */
 function formFailure(
   text: string,
   written: string,
@@ -808,11 +783,10 @@ function formFailure(
   before: Readings,
   after: Readings,
   names: Named,
-  marker: number,
   caret: number
 ): Failure | undefined {
   const place = placeAfter(edits);
-  const read = boxReadsIntent(written, before.box, after.box, place, names, marker);
+  const read = boxReadsIntent(written, before.box, after.box, place, names, caret);
   if ("check" in read) return read;
   return (
     rawReadsNamed(text, written, edits, before, after, read.compared) ??
@@ -894,24 +868,24 @@ export function checkedNewline(text: string, plan: NewlinePlan, caret: number): 
   const item = placed(names.item.at);
   const empty = intent.kind === "lift" || (intent.kind === "split" && intent.start) ? item : marker;
   const moved = [...names.into].filter((block) => block.holds).map((block) => placed(block.at));
-  const forms: readonly Form[] = [
-    { blanks: [], name: "the plain form" },
-    ...blankForms(plain, first.box, item, marker, moved, empty),
-  ];
   // Every form writes the plain form's edits and blank lines alone, so check 1's bytes judge the
-  // plain form's edits once for them all.
+  // plain form's edits once for them all, and no form is tried where they fail.
   const breaks =
     intent.kind === "split" && intent.start && emptiesToBreak(text, plain, names.item, item);
   const respelled = breaks
     ? before.box.filter((block) => block.kind === "listItem" && block.list === names.item.list)
     : [];
   const bytes = keepsOtherLines(text, plan.edits, names, respelled);
-  const failed: { readonly form: string; readonly failure: Failure }[] = [];
+  const failed: { readonly form: string; readonly failure: Failure }[] =
+    bytes === undefined ? [] : [{ failure: bytes, form: "every form" }];
+  const forms: readonly Form[] =
+    bytes === undefined
+      ? [
+          { blanks: [], name: "the plain form" },
+          ...blankForms(plain, first.box, item, marker, moved, empty),
+        ]
+      : [];
   for (const { blanks, name } of forms) {
-    if (bytes !== undefined) {
-      failed.push({ failure: bytes, form: name });
-      continue;
-    }
     const shift = (offset: number) =>
       blanks.reduce((at, blank) => (offset >= blank.at ? at + blank.text.length : at), offset);
     const edits = [...blanks]
@@ -924,9 +898,7 @@ export function checkedNewline(text: string, plan: NewlinePlan, caret: number): 
     const after = blanks.length === 0 ? first : readings(written);
     const at = shift(plan.caret);
     const failure =
-      after === undefined
-        ? unplaced
-        : formFailure(text, written, edits, before, after, names, shift(marker ?? 0), at);
+      after === undefined ? unplaced : formFailure(text, written, edits, before, after, names, at);
     if (failure === undefined) {
       const joined = joinEdits(text, edits[0].start, edits[edits.length - 1].end, edits);
       return { caret: at, end: joined.end, start: joined.start, text: joined.replacement };

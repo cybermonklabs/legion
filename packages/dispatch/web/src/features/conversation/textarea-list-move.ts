@@ -26,12 +26,14 @@ import {
  * The item moves both keys plan with: the re-indent of an item's lines (`writeLine`, `shiftLines`,
  * `moveItem`), how an item put right under a paragraph line is written there (`itemOpening`), the
  * blank lines that go where a key puts more into an empty item (`blanksAfterEmptyItem`), Tab and
- * Shift+Tab on one item (`itemTabEdit`), the lift of items out of their list (`liftItems`), and
- * the one edit that makes many source changes (`joinEdits`). A key changes only the lines of the
- * items and blocks it moves; the read-back of `textarea-list-readback.ts` holds back a plan that
- * would read another block otherwise. Tab and Shift+Tab over a caret or a selection plan with them
- * in `textarea-list-tab.ts`, and the newline key in `textarea-list-newline.ts`. Reading the source
- * they change is `textarea-list-source.ts`'s.
+ * Shift+Tab on one item (`itemTabEdit`), Shift+Tab's plan for one item, which the newline key
+ * lifts an empty item with too (`itemLiftPlan`), the lift of items out of their list
+ * (`liftItems`), and the one edit that makes many source changes (`joinEdits`). A key changes
+ * only the lines of the items and blocks it moves; the read-back of `textarea-list-readback.ts`
+ * holds back a Tab plan that would read another block otherwise, and the newline key's contract
+ * (`textarea-list-newline-intent.ts`) a newline plan. Tab and Shift+Tab over a caret or a
+ * selection plan with them in `textarea-list-tab.ts`, and the newline key in
+ * `textarea-list-newline.ts`. Reading the source they change is `textarea-list-source.ts`'s.
  */
 
 /** A list key's edit of a box's text: `replacement` for `start`..`end`, and where an offset of the
@@ -476,10 +478,79 @@ export function joinEdits(
   return { end, map, replacement, start };
 }
 
+/** The moves of a key's plan for one item: its edits, in the order the moves make them, each
+ *  block it moves, with where it then stands (`readsBack`), and where the last line it changes
+ *  ends. */
+export interface ItemMovePlan {
+  readonly edits: SourceEdit[];
+  readonly moved: MovedBlock[];
+  readonly end: number;
+}
+
+/** Shift+Tab's plan for the item `found`: it moves out to the marker column of its parent item,
+ *  and takes the later items of its list, and the blocks after that list in its parent's item,
+ *  into it (`liftItems`). The item can be one whose marker follows another's on its line
+ *  (`selectionMarker`). `unchanged` where it stands in no item, where its parent's marker cannot
+ *  be read, or where it already stands at that marker's column; undefined where its own marker
+ *  or a block the lift moves has no place in the source. Shift+Tab (`itemTabEdit`) and the newline
+ *  key on the last empty item of a sublist (`emptyItemPlan` in `textarea-list-newline.ts`) both
+ *  move the item with this plan. */
+export function itemLiftPlan(text: string, found: Located): ItemMovePlan | "unchanged" | undefined {
+  const quotes = found.quotes;
+  const current = selectionMarker(text, found.item, quotes);
+  if (current === undefined) return undefined;
+  if (found.parent === undefined) return "unchanged";
+  const parent = selectionMarker(text, found.parent, quotes);
+  if (parent === undefined || parent.indent === current.indent) return "unchanged";
+  const edits: SourceEdit[] = [];
+  const moved: MovedBlock[] = [];
+  const index = found.list.children.indexOf(found.item);
+  const blocks = found.parent.children;
+  const after = blocks.slice(blocks.indexOf(found.list) + 1);
+  const end = liftItems(text, found.list, [index], parent, after, quotes, edits, moved);
+  return end === undefined ? undefined : { edits, end, moved };
+}
+
+/** Tab's plan for the item `found`, whose own line starts at `start`: it moves into the item
+ *  before it in its list, at that item's content column (`itemTabEdit`). `unchanged` where no
+ *  item comes before it, where that item's marker cannot be read, where the item already stands
+ *  there with no blank line to take out, or where the move would nest blocks deeper than the
+ *  Proof editor holds them (`fits`); undefined where its own marker or a line it moves has no
+ *  place in the source. */
+function itemSinkPlan(
+  text: string,
+  start: number,
+  found: Located
+): ItemMovePlan | "unchanged" | undefined {
+  const quotes = found.quotes;
+  const current = selectionMarker(text, found.item, quotes);
+  if (current === undefined) return undefined;
+  const previous = found.previous;
+  if (previous === undefined) return "unchanged";
+  const other = selectionMarker(text, previous, quotes);
+  if (other === undefined) return "unchanged";
+  const by = contentIndent(other) - current.indent;
+  // Tab into an empty item takes out the blank lines that end that item before `found.item`.
+  const blanks =
+    previous.children.length > 0 ? undefined : blanksAfterEmptyItem(text, other, start);
+  if (by === 0 && blanks === undefined) return "unchanged";
+  if (!fits(found.item, found.depth + 2)) return "unchanged";
+  const edits: SourceEdit[] = blanks === undefined ? [] : [blanks];
+  const token =
+    found.list.ordered && !joinsList(text, previous, current.token, quotes)
+      ? `1${current.token.at(-1)}`
+      : current.token;
+  const opening = itemOpening(text, found.item, current, endingParagraph(previous), quotes);
+  const placed = moveItem(text, found.item, current, by, token, edits, opening);
+  if (placed === undefined) return undefined;
+  const moved: MovedBlock[] = [{ at: current.at, to: { item: other.at, kind: "into" } }];
+  return { edits, end: placed.end, moved };
+}
+
 /** The edit Tab, or Shift+Tab where `outdent`, makes for the item `found` whose own line starts at
  *  `start`. The item, and the item it moves by, can be one whose marker follows another's on its
  *  line (`selectionMarker`); Shift+Tab on such an item takes the later items of its list, and the
- *  blocks after that list in its parent's item, into it (`liftItems`). Tab puts the item at the
+ *  blocks after that list in its parent's item, into it (`itemLiftPlan`). Tab puts the item at the
  *  content column of the item before it (`contentIndent`), which, for an empty item with no task box, is
  *  one column past the marker: two columns under `-`, three under `1.`, however many spaces or
  *  tabs follow the marker. Tab puts an item that lands right under the paragraph the item before
@@ -497,42 +568,11 @@ export function itemTabEdit(
   found: Located,
   outdent: boolean
 ): ListTabEdit | undefined {
-  const quotes = found.quotes;
-  const current = selectionMarker(text, found.item, quotes);
-  if (current === undefined) return undefined;
   const unchanged = { end: start, map: (position: number) => position, replacement: "", start };
-  const otherItem = outdent ? found.parent : found.previous;
-  if (otherItem === undefined) return unchanged;
-  const other = selectionMarker(text, otherItem, quotes);
-  if (other === undefined) return unchanged;
-  const by = outdent ? other.indent - current.indent : contentIndent(other) - current.indent;
-  // Tab into an empty item takes out the blank lines that end that item before `found.item`.
-  const blanks =
-    outdent || otherItem.children.length > 0 ? undefined : blanksAfterEmptyItem(text, other, start);
-  if (by === 0 && blanks === undefined) return unchanged;
-
-  const edits: SourceEdit[] = blanks === undefined ? [] : [blanks];
-  const moved: MovedBlock[] = [];
-  let end: number;
-  if (outdent) {
-    const index = found.list.children.indexOf(found.item);
-    const blocks = otherItem.children;
-    const after = blocks.slice(blocks.indexOf(found.list) + 1);
-    const lifted = liftItems(text, found.list, [index], other, after, quotes, edits, moved);
-    if (lifted === undefined) return undefined;
-    end = lifted;
-  } else {
-    if (!fits(found.item, found.depth + 2)) return unchanged;
-    const token =
-      found.list.ordered && !joinsList(text, otherItem, current.token, quotes)
-        ? `1${current.token.at(-1)}`
-        : current.token;
-    const opening = itemOpening(text, found.item, current, endingParagraph(otherItem), quotes);
-    const placed = moveItem(text, found.item, current, by, token, edits, opening);
-    if (placed === undefined) return undefined;
-    moved.push({ at: current.at, to: { item: other.at, kind: "into" } });
-    end = placed.end;
-  }
+  const plan = outdent ? itemLiftPlan(text, found) : itemSinkPlan(text, start, found);
+  if (plan === "unchanged") return unchanged;
+  if (plan === undefined) return undefined;
+  const { edits, end, moved } = plan;
   // A sort keeps the order of edits at one offset: an indent put in before the marker it moves.
   edits.sort((a, b) => a.start - b.start);
   if (edits.length === 0 || !readsBack(text, edits, moved)) return unchanged;

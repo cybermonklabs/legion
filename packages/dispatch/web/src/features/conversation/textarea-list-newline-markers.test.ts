@@ -362,7 +362,9 @@ for (const [before, at, after, caret, items, typed] of [
 // thematic break to CommonMark, which would read no item there, and the next line as code. So the
 // innermost list takes the other bullet, `*` for `-` and `-` for `*`, on that line, on the new
 // marker and on each later item, and GFM reads the items the editor's Enter makes: three empty
-// items, one in another, and the words in a new item of the innermost list. A line that keeps
+// items, one in another, and the words in a new item of the innermost list. So it does where the
+// three of one bullet follow a marker of another kind or a quote, as `- - -` after `* `, `+ `,
+// `1. ` or `- > `, since CommonMark reads the break inside that item or quote. A line that keeps
 // words, or whose markers are not three of one bullet, keeps its bullets.
 for (const [before, at, after, caret, items, typed] of [
   [
@@ -509,6 +511,116 @@ for (const [before, at, after, caret, items, typed] of [
       ["", "", 2, null],
       ["", "", 3, null],
       ["ZedBravo", "", 3, null],
+    ],
+  ],
+  [
+    "* - - - a\n      - b",
+    8,
+    "* - - * \n      * a\n      * b",
+    17,
+    [
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["", "", 3, null],
+      ["", "", 4, null],
+      ["a", "", 4, null],
+      ["b", "", 4, null],
+    ],
+    [
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["", "", 3, null],
+      ["", "", 4, null],
+      ["Zeda", "", 4, null],
+      ["b", "", 4, null],
+    ],
+  ],
+  [
+    "+ * * * a\n      * b",
+    8,
+    "+ * * - \n      - a\n      - b",
+    17,
+    [
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["", "", 3, null],
+      ["", "", 4, null],
+      ["a", "", 4, null],
+      ["b", "", 4, null],
+    ],
+    [
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["", "", 3, null],
+      ["", "", 4, null],
+      ["Zeda", "", 4, null],
+      ["b", "", 4, null],
+    ],
+  ],
+  [
+    "- > - - - a\n  >     - b",
+    10,
+    "- > - - * \n  >     * a\n  >     * b",
+    21,
+    [
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["", "", 3, null],
+      ["", "", 4, null],
+      ["a", "", 4, null],
+      ["b", "", 4, null],
+    ],
+    [
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["", "", 3, null],
+      ["", "", 4, null],
+      ["Zeda", "", 4, null],
+      ["b", "", 4, null],
+    ],
+  ],
+  [
+    "+ - - - Bravo\n      - Charlie",
+    8,
+    "+ - - * \n      * Bravo\n      * Charlie",
+    17,
+    [
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["", "", 3, null],
+      ["", "", 4, null],
+      ["Bravo", "", 4, null],
+      ["Charlie", "", 4, null],
+    ],
+    [
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["", "", 3, null],
+      ["", "", 4, null],
+      ["ZedBravo", "", 4, null],
+      ["Charlie", "", 4, null],
+    ],
+  ],
+  [
+    "1. - - - Bravo\n       - Charlie",
+    9,
+    "1. - - * \n       * Bravo\n       * Charlie",
+    19,
+    [
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["", "", 3, null],
+      ["", "", 4, null],
+      ["Bravo", "", 4, null],
+      ["Charlie", "", 4, null],
+    ],
+    [
+      ["", null, 1, null],
+      ["", "", 2, null],
+      ["", "", 3, null],
+      ["", "", 4, null],
+      ["ZedBravo", "", 4, null],
+      ["Charlie", "", 4, null],
     ],
   ],
 ] as const) {

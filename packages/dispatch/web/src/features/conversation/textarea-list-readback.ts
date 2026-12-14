@@ -17,6 +17,8 @@ import {
  * `textarea-list-tab.ts`) pass `readsBack`. The newline key passes the one contract of
  * `textarea-list-newline-intent.ts`, which reads the box's and Dispatch's views of each text it
  * compares as blocks (`outline`) and reads words typed at the caret it leaves (`keepsTypedBlocks`).
+ * Both keys find a block's place in the text they write by the same identity (`identities`,
+ * `blockImages`) and the same holder of each block they move (`placements`).
  */
 
 /** Where a block a key moves stands once the key is made: in the item whose marker stands at
@@ -209,29 +211,117 @@ export function placeAfter(edits: readonly SourceEdit[]): (offset: number) => nu
   };
 }
 
-/** Both read-backs share block identities: marker offsets for items, source lines for leaves and
- *  enclosing quote spans for quotes, including a quote whose first line the key changed. */
-function readPlan(text: string, edits: readonly SourceEdit[], before = outline(text)) {
+/** The blocks of `blocks`, a reading of `text`, by their identity there: an item or a quote by
+ *  where it starts (`holders`), any other block by the line it starts on (`leaves`), as
+ *  CommonMark starts no two such blocks on one line, and the quotes among them (`quotes`). */
+export function identities(text: string, blocks: readonly ReadBlock[]) {
+  const holders = new Map<number, ReadBlock>();
+  const leaves = new Map<number, ReadBlock>();
+  const quotes: ReadBlock[] = [];
+  for (const block of blocks) {
+    if (block.holds) holders.set(block.at, block);
+    else leaves.set(lineStart(text, block.at), block);
+    if (block.kind === "blockquote") quotes.push(block);
+  }
+  return { holders, leaves, quotes };
+}
+
+/** Where the blocks of a text before a key stand in `written`, the text the key writes, read as
+ *  `after`, where `place` takes each offset of the text before the key (`placeAfter`): the block
+ *  of `after` that starts where a block's identity goes (`startsAt`, `identities`), and its image
+ *  in `holder`, a block of `after` or undefined for the top level (`image`). A quote's image is
+ *  the quote right in `holder` whose span holds the place of its first `>`, as a quoted blank line
+ *  a key puts before that line starts the same quote a line earlier, also where the key takes an
+ *  empty item's marker off that line. Also returns `after`'s identities. */
+export function blockImages(
+  written: string,
+  after: readonly ReadBlock[],
+  place: (offset: number) => number
+) {
+  const index = identities(written, after);
+  const startsAt = (block: ReadBlock) =>
+    block.holds
+      ? index.holders.get(place(block.at))
+      : index.leaves.get(lineStart(written, place(block.at)));
+  const image = (block: ReadBlock, holder: ReadBlock | undefined) => {
+    if (block.kind !== "blockquote") return startsAt(block);
+    const at = place(block.at);
+    return index.quotes.find(
+      (quote) => quote.holder === holder && quote.at <= at && at < quote.end
+    );
+  };
+  return { ...index, image, startsAt };
+}
+
+/** The blocks of `before`, a reading of the text before a key, that `moved` names by where they
+ *  start, each with where the key puts it; undefined where one names no block of `before`. */
+export function destinationsOf(
+  before: readonly ReadBlock[],
+  moved: readonly MovedBlock[]
+): Map<ReadBlock, Destination> | undefined {
+  const destinations = new Map<ReadBlock, Destination>();
+  for (const { at, to } of moved) {
+    const block = before.find((other) => other.at === at);
+    if (block === undefined) return undefined;
+    destinations.set(block, to);
+  }
+  return destinations;
+}
+
+/** Where a block of the text before a key stands once the key is made (`placements`). */
+export type Placement =
+  | { readonly kind: "gone"; readonly block: ReadBlock }
+  | { readonly kind: "held"; readonly block: ReadBlock; readonly holder: ReadBlock | undefined }
+  | { readonly kind: "fault"; readonly block: ReadBlock; readonly fault: string };
+
+/** Where each block of `before`, a reading of the text before a key, stands once the key moves
+ *  the blocks `destinations` names (`destinationsOf`), in order: `gone` where the key takes it
+ *  away, as a block it sends nowhere or one that a block it takes away holds; otherwise `held` in
+ *  `holder`, the block of `before` whose image must hold it, undefined for the top level: its own
+ *  holder, or, for a block the key moves, the item it goes into or the item or quote that holds
+ *  the item it goes beside. A moved block goes one level only, out of the item that held it or
+ *  into an item that stood beside it: the steps end with a `fault` that says why not where its
+ *  destination names no item of `before`, or one that stands elsewhere. */
+export function* placements(
+  before: readonly ReadBlock[],
+  destinations: ReadonlyMap<ReadBlock, Destination>
+): Generator<Placement> {
+  const gone = new Set<ReadBlock>();
+  for (const block of before) {
+    const to = destinations.get(block);
+    if (to?.kind === "gone" || (block.holder !== undefined && gone.has(block.holder))) {
+      gone.add(block);
+      yield { block, kind: "gone" };
+      continue;
+    }
+    if (to === undefined) {
+      yield { block, holder: block.holder, kind: "held" };
+      continue;
+    }
+    const item = before.find((other) => other.holds && other.at === to.item);
+    if (item === undefined) {
+      yield { block, fault: "a moved block names no item", kind: "fault" };
+      return;
+    }
+    if (to.kind === "beside" ? block.holder !== item : item.holder !== block.holder) {
+      yield { block, fault: "a moved block goes more than one level", kind: "fault" };
+      return;
+    }
+    yield { block, holder: to.kind === "into" ? item : item.holder, kind: "held" };
+  }
+}
+
+/** The readings of `text` and of `text` once `edits` are made to it, and where each block of the
+ *  first stands in the second (`blockImages`): `match` finds a block's image in `holder` only
+ *  where it reads as the block did and stands right in `holder`. */
+function readPlan(text: string, edits: readonly SourceEdit[]) {
+  const before = outline(text);
   if (before === undefined) return undefined;
   const written = editedText(text, edits);
   const after = outline(written);
   if (after === undefined) return undefined;
   const place = placeAfter(edits);
-  const holders = new Map<number, ReadBlock>();
-  const leaves = new Map<number, ReadBlock>();
-  const quotes: ReadBlock[] = [];
-  for (const block of after) {
-    if (block.holds) holders.set(block.at, block);
-    else leaves.set(lineStart(written, block.at), block);
-    if (block.reading === "blockquote") quotes.push(block);
-  }
-  const startsAt = (block: ReadBlock) =>
-    block.holds ? holders.get(place(block.at)) : leaves.get(lineStart(written, place(block.at)));
-  const image = (block: ReadBlock, holder: ReadBlock | undefined) => {
-    if (block.reading !== "blockquote") return startsAt(block);
-    const at = place(block.at);
-    return quotes.find((quote) => quote.holder === holder && quote.at <= at && at < quote.end);
-  };
+  const { image, startsAt } = blockImages(written, after, place);
   const match = (block: ReadBlock, holder: ReadBlock | undefined) => {
     const found = image(block, holder);
     if (found === undefined || found.reading !== block.reading || found.holder !== holder) {
@@ -271,35 +361,19 @@ export function readsBack(
   const plan = readPlan(text, edits);
   if (plan === undefined) return false;
   const { after, before, match, startsAt } = plan;
-  const destinations = new Map<ReadBlock, Destination>();
-  for (const { at, to } of moved) {
-    const block = before.find((other) => other.at === at);
-    if (block === undefined) return false;
-    destinations.set(block, to);
-  }
+  const destinations = destinationsOf(before, moved);
+  if (destinations === undefined) return false;
   // The block of `after` that each block of `before` stands as, and those blocks.
   const images = new Map<ReadBlock, ReadBlock>();
   const taken = new Set<ReadBlock>();
-  const gone = new Set<ReadBlock>();
-  for (const block of before) {
-    const to = destinations.get(block);
-    if (to?.kind === "gone" || (block.holder !== undefined && gone.has(block.holder))) {
+  for (const placed of placements(before, destinations)) {
+    const { block } = placed;
+    if (placed.kind === "gone") {
       if (startsAt(block) !== undefined) return false;
-      gone.add(block);
       continue;
     }
-    // The block of `before` whose block in `after` must hold this one's, undefined for the top
-    // level: a moved block goes one level only, out of the item that held it or into an item
-    // beside it.
-    let holder = block.holder;
-    if (to !== undefined) {
-      const item = before.find((other) => other.holds && other.at === to.item);
-      if (item === undefined) return false;
-      if (to.kind === "beside" ? block.holder !== item : item.holder !== block.holder) {
-        return false;
-      }
-      holder = to.kind === "into" ? item : item.holder;
-    }
+    if (placed.kind === "fault") return false;
+    const { holder } = placed;
     const expected = holder === undefined ? undefined : images.get(holder);
     if (holder !== undefined && expected === undefined) return false;
     const found = match(block, expected);

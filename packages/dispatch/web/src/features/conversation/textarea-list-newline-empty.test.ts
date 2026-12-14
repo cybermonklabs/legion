@@ -1175,9 +1175,9 @@ for (const [before, after, items, quoted] of [
 }
 
 // The newline key on an empty item changes only that item's line and puts blank lines around it:
-// it moves no later line to keep its place. Where the text it would write reads another block
-// otherwise (`readsBack`), it changes nothing, wherever the caret stands on the line: the text and
-// the caret stay, as Tab and Shift+Tab leave them where they move nothing. The list's end at the
+// it moves no later line to keep its place. Where no form of the text it would write keeps every
+// later block where it stood, the one contract changes nothing (`checkedNewline`), wherever the
+// caret stands on the line: the text and the caret stay. The list's end at the
 // first level, and the marker's removal from an empty item of a sublist with an item after it,
 // would leave a later block that the empty item kept apart, as a blank line after its marker line
 // ends it, at or past the content column of the item before it, which would take it in: indented

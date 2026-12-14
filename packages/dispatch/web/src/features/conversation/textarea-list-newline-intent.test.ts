@@ -21,72 +21,73 @@ function marked(text: string) {
 // key then writes the form with a blank line before that line, where both readings read every
 // item the key names under the same holder, and no earlier paragraph becomes a heading. An
 // ordinary empty item that holds a sublist splits with the plain form, as the editor's Enter does,
-// and the indented code of F6 stays the outer item's code while the new item reads as an item.
+// and indented code in the chain item that holds the split item stays that item's code while the
+// new item reads as an item.
 for (const [row, before, after] of [
   [
-    "F1, child of the split item",
+    "a split item with a child, in a star chain item",
     "- A\n  *\n    - ‸C\n      - D",
     "- A\n\n  *\n    - \n    - ‸C\n      - D",
   ],
   [
-    "F1, numbered",
+    "a numbered split item with a child, in a numbered chain item",
     "1. A\n   1. \n      1. ‸C\n         1. D",
     "1. A\n\n   1. \n      1. \n      2. ‸C\n         1. D",
   ],
   [
-    "F1, chain item above the holder",
+    "a split item in a chain under an item that another chain holds",
     "- Z\n  - \n    1. A\n       1. \n          1. ‸C",
     "- Z\n  - \n    1. A\n\n       1. \n          1. \n          2. ‸C",
   ],
   [
-    "F1, chain line inside the holder",
+    "a split item whose next item holds a chain line",
     "1. A\n   1. \n      1. ‸C\n      2. D\n         1. ",
     "1. A\n\n   1. \n      1. \n      2. ‸C\n      2. D\n         1. ",
   ],
   [
-    "F2, two empty numbered levels",
+    "two empty numbered chain levels",
     "1. A\n   1.\n      1.\n         1. ‸C",
     "1. A\n\n   1.\n      1.\n         1. \n         2. ‸C",
   ],
   [
-    "F2, two empty bullet levels",
+    "two empty bullet chain levels",
     "- A\n  *\n    *\n      - ‸C",
     "- A\n\n  *\n    *\n      - \n      - ‸C",
   ],
-  ["F2, quote in a chain item", "- A\n  *\n    > - ‸C", "- A\n\n  *\n    > - \n    > - ‸C"],
-  ["F2, quote in a plus chain item", "+ A\n  +\n    > - ‸C", "+ A\n\n  +\n    > - \n    > - ‸C"],
+  ["a quote in a star chain item", "- A\n  *\n    > - ‸C", "- A\n\n  *\n    > - \n    > - ‸C"],
+  ["a quote in a plus chain item", "+ A\n  +\n    > - ‸C", "+ A\n\n  +\n    > - \n    > - ‸C"],
   [
-    "F3, ordinary empty item",
+    "an empty item on its own line that holds a sublist",
     "- Alpha\n\n  - ‸\n    - Bravo",
     "- Alpha\n\n  - \n  - ‸\n    - Bravo",
   ],
   [
-    "F3, ordinary empty item before later blocks",
+    "an empty item on its own line that holds a sublist, then a paragraph",
     "- Alpha\n\n  - ‸\n    - Bravo\n\n    later",
     "- Alpha\n\n  - \n  - ‸\n    - Bravo\n\n    later",
   ],
   [
-    "F3, under a star chain item",
+    "an empty item with a sublist, under a star chain item",
     "* Alpha\n  * \n    * ‸\n      * Bravo",
     "* Alpha\n\n  * \n    * \n    * ‸\n      * Bravo",
   ],
   [
-    "F3, under a plus chain item",
+    "an empty item with a sublist, under a plus chain item",
     "+ Alpha\n  + \n    + ‸\n      + Bravo",
     "+ Alpha\n\n  + \n    + \n    + ‸\n      + Bravo",
   ],
   [
-    "F3, under a numbered chain item",
+    "an empty item with a sublist, under a numbered chain item",
     "1. Alpha\n   1. \n      1. ‸\n         1. Bravo",
     "1. Alpha\n\n   1. \n      1. \n      2. ‸\n         1. Bravo",
   ],
   [
-    "F3, under a star chain item of a dash list",
+    "an empty dash item with a sublist, under a star chain item",
     "- Alpha\n  *\n    - ‸\n      - Bravo",
     "- Alpha\n\n  *\n    - \n    - ‸\n      - Bravo",
   ],
   [
-    "F6, code in the holder",
+    "indented code in the chain item that holds the split item",
     "- A\n  - -\n\n        code\n    - ‸C",
     "- A\n\n  - -\n\n        code\n    - \n    - ‸C",
   ],
@@ -103,23 +104,23 @@ for (const [row, before, after] of [
 // lifted item's own line would leave the item before it unread and the words above a heading.
 for (const [row, before, after] of [
   [
-    "F3, two dash markers on one line",
+    "two dash markers on one line",
     "- Alpha\n  - - ‸\n      - Bravo",
     "- Alpha\n\n  -\n  - ‸\n    - Bravo",
   ],
   [
-    "F3, two star markers on one line",
+    "two star markers on one line",
     "* Alpha\n  * * ‸\n      * Bravo",
     "* Alpha\n\n  *\n  * ‸\n    * Bravo",
   ],
   [
-    "F3, two numbered markers on one line",
+    "two numbered markers on one line",
     "1. Alpha\n   1. 1. ‸\n         1. Bravo",
     "1. Alpha\n\n   1.\n   1. ‸\n      1. Bravo",
   ],
-  ["F4, in a quote", "> - b\n>   1. -‸", "> - b\n>\n>   1.\n>   - ‸"],
-  ["F4, after a tab", "- A\n\t1. -‸", "- A\n\n\t1.\n    - ‸"],
-  ["F4, numbered under a star", "1. A\n   * \n      2. ‸", "1. A\n\n   * \n   2. ‸"],
+  ["a numbered chain line in a quote", "> - b\n>   1. -‸", "> - b\n>\n>   1.\n>   - ‸"],
+  ["a numbered chain line after a tab", "- A\n\t1. -‸", "- A\n\n\t1.\n    - ‸"],
+  ["a numbered item under a star chain item", "1. A\n   * \n      2. ‸", "1. A\n\n   * \n   2. ‸"],
 ] as const) {
   test(`the newline key lifts an empty item with the form both readings read: ${row}`, () => {
     const from = marked(before);
@@ -131,7 +132,7 @@ for (const [row, before, after] of [
 // of a later paragraph starts a new item after the item, and at the start of one gives that
 // paragraph and everything after it to a new item, the earlier paragraphs staying in the item.
 for (const [before, after] of [
-  ["- One\n\n  Two‸", "- One\n\n  Two\n- ‸"],
+  ["- One\n\n  more‸", "- One\n\n  more\n- ‸"],
   ["- One\n\n  ‸Two", "- One\n\n- ‸Two"],
   ["1. One\n\n   ‸Two", "1. One\n\n2. ‸Two"],
 ] as const) {
@@ -141,9 +142,56 @@ for (const [before, after] of [
   });
 }
 
+// A split keeps the words on each side of it as words. Where it leaves list markers alone on the
+// split item's last line, as `2. ` once `eggs` goes, the box would read them as an empty item, so a
+// backslash goes before the number's `.` or `)`. Where a later line of the split paragraph would
+// open a block once the key moves it to the new item's content column, as `- kid2` four columns
+// past a quote's content, a backslash goes before its bullet. GFM reads the words of each item.
+for (const [before, after, items] of [
+  [
+    "- Buy milk\n  2. ‸eggs",
+    "- Buy milk\n  2\\. \n- ‸eggs",
+    [
+      ["Buy milk\n2.", null, 1, null],
+      ["eggs", null, 1, null],
+    ],
+  ],
+  [
+    "- a\n  10. ‸b",
+    "- a\n  10\\. \n- ‸b",
+    [
+      ["a\n10.", null, 1, null],
+      ["b", null, 1, null],
+    ],
+  ],
+  [
+    "1. one\n   2) ‸two",
+    "1. one\n   2\\) \n2. ‸two",
+    [
+      ["one\n2)", null, 1, null],
+      ["two", null, 1, null],
+    ],
+  ],
+  [
+    ">\t-\ta‸\n>\t  - kid\n>\t  - kid2",
+    ">\t-\ta\n>\t- ‸\n>     \\- kid\n>     \\- kid2",
+    [
+      ["a", null, 1, null],
+      ["- kid\n- kid2", null, 1, null],
+    ],
+  ],
+] as const) {
+  test(`the newline key keeps the split paragraph's lines as words: ${JSON.stringify(before)}`, () => {
+    const from = marked(before);
+    const edited = pressedNewline(from.text, from.caret);
+    expect(edited).toEqual(marked(after));
+    expect(gfmItems(edited.text)).toEqual(items);
+  });
+}
+
 // The new item's own words are the lines it opens with before any block that stood after the
 // split paragraph, also where they stand after blank lines: a task's new box there, over the code
-// the item held, is the new item's (T-new-task-tab-code).
+// the item held, is the new item's.
 test("the newline key after a task's words before blank lines and its code gives the new item a box", () => {
   const from = marked("- [ ]\tb‸\n\n\t  code");
   expect(pressedNewline(from.text, from.caret)).toEqual(marked("- [ ]\tb\n\n- [ ] ‸\n\n\t  code"));
@@ -151,8 +199,7 @@ test("the newline key after a task's words before blank lines and its code gives
 
 // A blank line a form puts in carries the quotes that hold the line break it goes at, whether or
 // not the plain form reads an item on the next line: after a definition in a quote, the empty item
-// a split at the start leaves reads as an item only after a blank line, which stays in the quote
-// (D-def-in-quote).
+// a split at the start leaves reads as an item only after a blank line, which stays in the quote.
 test("the newline key at the start of an item's words after a definition in a quote", () => {
   const from = marked("> [r]: /u\n> - ‸b");
   const edited = pressedNewline(from.text, from.caret);
@@ -178,9 +225,9 @@ test("the newline key keeps an unrelated empty chain under the preceding item's 
 // it and no other line: a split at the start of those words writes its plain form, also inside a
 // quote. A split inside the words moves the line with the item's children, and the line follows
 // them into the new item's words, where Dispatch need not read it as an item; a child that has
-// words of its own moves as an item and keeps its heading there (plan v190). The item, its holder
-// and its quotes are still compared: where Dispatch reads the split item under another holder, as
-// at the start of `C` (F1, above), a form with a blank line is still needed.
+// words of its own moves as an item and keeps its heading there. The item, its holder and its
+// quotes are still compared: where Dispatch reads the split item under another holder, as at the
+// start of `C` in a star chain item (above), a form with a blank line is still needed.
 for (const [before, after] of [
   ["- ‸A\n  *\n    - C\n      - D", "- \n- ‸A\n  *\n    - C\n      - D"],
   ["* ‸Alpha\n  * \n    * \n      * Bravo", "* \n* ‸Alpha\n  * \n    * \n      * Bravo"],
