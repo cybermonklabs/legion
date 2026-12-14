@@ -179,7 +179,8 @@ const MergeStateReadLine = "workflow: GitHub's merge state of a pull request was
 // acts on a conflict only once a second read has confirmed it and R0's decision says the head
 // must be merged forward now (classify.ConflictNeedsMerge). Each read of a pull request the record
 // holds is logged before anything is decided of it, the reads dropped below included
-// (MergeStateReadLine).
+// (MergeStateReadLine), and each decision is logged with every input it read and its answer
+// (ConflictRuleLine).
 //
 // A head that conflicts with its base is judged in two reads (dispatch://INFRA-4374 R2). GitHub
 // computes mergeability in a background job and can answer CONFLICTING about a base it has not
@@ -357,16 +358,30 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 		return intake.Result{}, err
 	}
 	issue, w := &s.issue, s.walk
+	// reviewer is the reviewer's row the rule reads, in reviewing alone, as phaseRowOn reads it: the
+	// zero row stamped with the issue and the role where the record holds none. Elsewhere the rule
+	// reads the zero row, which is no row. reviewed, the row the conflict-rule line names
+	// (ConflictRuleLine), is reviewer only where the record holds that row (reviewerRowOn), so the
+	// line names no reviewer where none stands.
 	var reviewer record.PhaseRow
+	var reviewed *record.PhaseRow
 	if issue.Phase == phase.Reviewing {
-		reviewer, err = e.phaseRowOn(ctx, tx, *issue, w, claim.RoleReviewer)
-		if err != nil {
+		var stands bool
+		if reviewer, stands, err = e.reviewerRowOn(ctx, tx, *issue, w); err != nil {
 			return intake.Result{}, err
+		}
+		if stands {
+			reviewed = &reviewer
 		}
 	}
 	if decide {
 		green := classify.GreenContexts(*pr)
 		why := classify.ConflictNeedsMerge(*issue, w.Line, pr, &reviewer, fact.Rules, green)
+		if err := e.logConflictRule(ctx, tx, conflictRuleInputs{site: conflictSiteMergeStateRead, issue: *issue, task: s.pullRequestTask(), walk: w, pr: pr,
+			read:  &mergeStateAnswer{Head: fact.HeadSHA, Base: fact.Base, BaseSHA: fact.BaseSHA, ReadAt: fact.ReadAt},
+			rules: fact.Rules, green: green, reviewer: reviewed, why: why}); err != nil {
+			return intake.Result{}, err
+		}
 		if why != "" {
 			var checks []string
 			if why == record.ConflictCheckNotGreen {
@@ -408,6 +423,22 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 	}
 	_, err = e.settleRound(ctx, tx, s, reviewer, pulls, e.reviewRound(*issue, reviewer, e.withPull(pulls, prior)), byMergeState)
 	return intake.Result{}, err
+}
+
+// reviewerRowOn is the reviewer's row of issue on w, the walk of issue's run as the caller holds it
+// in tx, as phaseRowOn reads it, and whether the record holds that row. phaseRowOn answers the zero
+// row stamped with the issue and the role where the record holds none: no row of the step stands
+// (record.NoRowOfTheStep), or the role's row now is read and the role has no row at all
+// (record.RowNow). The row of the step (record.RowOfTheStep) and the role's row of no step that
+// stands for it (record.RowOfNoStep) are rows the record holds.
+func (e *Engine) reviewerRowOn(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk) (record.PhaseRow, bool, error) {
+	rows, err := e.store.Phases(ctx, tx, issue.Key)
+	if err != nil {
+		return record.PhaseRow{}, false, err
+	}
+	row, _, found := stepRowIn(rows, issue, w, claim.RoleReviewer)
+	stands := found != record.NoRowOfTheStep && (found != record.RowNow || record.PhaseRowIndex(rows, claim.RoleReviewer) >= 0)
+	return row, stands, nil
 }
 
 // settledChecks is what the CI settlement standing for the pull request's head says: the head it

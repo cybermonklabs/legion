@@ -778,12 +778,14 @@ func (e *Engine) putScope(ctx context.Context, tx pgx.Tx, s *TaskScope) (record.
 // putStanding is putScope's write of the issue once its standing is read (tasksStanding): at and
 // hold where its tasks put it, and stored the plan they were read from. A caller that writes a
 // status of its own from that standing before the write (arrive) reads it once and hands it here,
-// so the write reads the plan no second time.
+// so the write reads the plan no second time. It writes the issue's row through putIssue, on s's
+// task and walk.
 func (e *Engine) putStanding(ctx context.Context, tx pgx.Tx, s *TaskScope, at phase.Phase, hold *record.Hold, stored *record.StoredPlan) (record.Issue, error) {
 	written := s.issue
 	written.ViewTask = ""
+	task := s.pullRequestTask()
 	if s.plan == nil {
-		return written, e.store.PutIssue(ctx, tx, written)
+		return written, e.putIssue(ctx, tx, written, task, s.walk)
 	}
 	written.Phase, written.Hold = at, hold
 	if written.Phase != s.issue.Phase {
@@ -797,7 +799,7 @@ func (e *Engine) putStanding(ctx context.Context, tx pgx.Tx, s *TaskScope, at ph
 			written.TakenBack = true
 		}
 	}
-	if err := e.store.PutIssue(ctx, tx, written); err != nil {
+	if err := e.putIssue(ctx, tx, written, task, s.walk); err != nil {
 		return record.Issue{}, err
 	}
 	s.issue.Status, s.issue.TakenBack, s.plan = written.Status, written.TakenBack, stored
