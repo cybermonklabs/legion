@@ -10,6 +10,7 @@ func TestTheWriterSpellsTreesNoEarlierSpellingReadsBack(t *testing.T) {
 	for _, markdown := range []string{
 		"*(***&#120;*y***",
 		"*&#120;***)**",
+		"*&#32;***&#120;**",
 		"***.**&#32;***.**",
 		"&#120;*&#120;***(**",
 		"*`x`*&#120;",

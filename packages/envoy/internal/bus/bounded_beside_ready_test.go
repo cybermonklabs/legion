@@ -51,7 +51,7 @@ func TestBoundedBesideAnswersAnAnswerReadyWhenItsCtxEnds(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		for run := range readyRuns {
-			value, answered, err := boundedBeside(&endsAtFirstWait{Context: context.Background()},
+			value, answered, err := boundedBeside(&endsAtFirstWait{Context: context.Background()}, discardLog,
 				func() connWatch { return connWatch{} },
 				func() (int, error) { return 7, nil })
 			if !answered || err != nil || value != 7 {
@@ -99,7 +99,7 @@ func TestBoundedBesideAnswersACallEndedByItsCtxAsTheCtxsEnd(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
 				for run := range readyRuns {
-					value, answered, err := boundedBeside(&endsAtFirstWait{Context: context.Background()},
+					value, answered, err := boundedBeside(&endsAtFirstWait{Context: context.Background()}, discardLog,
 						func() connWatch { return connWatch{} },
 						func() (int, error) { return 7, row.answer })
 					if answered != row.answered || err != row.want || value != row.value {
@@ -150,7 +150,7 @@ func TestBoundedBesideAnswersAnAnswerReadyWhenItsConnectionIsLost(t *testing.T) 
 			changed := make(chan struct{})
 			close(changed)
 			watch := connWatch{client: &Client{}, conn: &nats.Conn{}, changed: changed}
-			value, answered, err := boundedBeside(&neverEnds{Context: context.Background(), never: make(chan struct{})},
+			value, answered, err := boundedBeside(&neverEnds{Context: context.Background(), never: make(chan struct{})}, discardLog,
 				func() connWatch { return watch },
 				func() (int, error) { return 7, nil })
 			if !answered || err != nil || value != 7 {
