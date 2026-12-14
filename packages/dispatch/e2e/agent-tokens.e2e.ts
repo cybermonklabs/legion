@@ -420,6 +420,8 @@ test("Settings mints Create issues by default and saves its removal and addition
   const minted = await minting;
   expect(minted.status(), "POST /api/v1/me/agent-tokens").toBe(201);
   expect(keyedWrite(minted.request()).input).toEqual({ name: label, scopes: withCreation });
+  // textContent waits for the code element to attach, and an element's text is never null,
+  // so the check below only narrows the type.
   const token = await page.getByRole("status").locator("code").first().textContent();
   if (token === null) throw new Error("the default Settings token was not shown");
   const whoami = await whoamiWithToken(token);

@@ -111,16 +111,16 @@ const NON_EVENT_PAYLOAD_TYPES = [
 /**
  * The field types that stay a closed list's own alias rather than `z.output` of a schema: a
  * schema spells such a field `z.enum(THE_LIST)`, and the type beside `THE_LIST` is what the field
- * produces. Nine are of payloads and five of the issue tree's answer at a stored version, and a
- * fifteenth means a list grew a schema-derived type beside the alias, or a field took values
- * nobody closed.
+ * produces. Eight are of payloads and five of the issue tree's answer at a stored version, and a
+ * fourteenth means a list grew a schema-derived type beside the alias, or a field took values
+ * nobody closed. A recorded act's scopes are no such field: they read any word, so an act the
+ * build before recorded with its legacy word still parses.
  */
 const CONSTANT_LIST_TYPES = [
   "AskTurn",
   "AskUrgency",
   "DeliveryAttemptState",
   "DeliveryCapability",
-  "DispatchScope",
   "GatedStep",
   "HistoricalTreeBoundary",
   "HistoricalTreeContent",
