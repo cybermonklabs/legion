@@ -14,7 +14,7 @@ load("//bazel/sh:defs.bzl", "harness_test", "step_test")
 # check-fragment-contracts.test.sh and daemon-api-contract-merge-order.test.sh.
 
 # What check-workflow-files.sh imports and runs from beside its own file (its `scripts`): rules 7,
-# 10, 12, 14 and 17 to 19 (postgres_service_steps.py, bun_test_steps.py and ci_workflow_rules.py),
+# 10, 12 to 14, 18 and 19 (postgres_service_steps.py, bun_test_steps.py and ci_workflow_rules.py),
 # the modules they read, rule 7's command line (postgres-service-settings.sh), and the fill
 # producer whose platforms verb rule 14 runs for ci-caches.yaml's dynamic matrix
 # (bazel/cache-fill.sh). Every target that runs the check names this one list, so a module the
@@ -402,7 +402,7 @@ harness_test(
     ],
 )
 
-# Job test-arm64: the workflow file check's rules 12, 14 and 17 to 19, ci_workflow_rules.py's,
+# Job test-arm64: the workflow file check's rules 12 to 14, 18 and 19, ci_workflow_rules.py's,
 # over fixtures of its own, through the real check-workflow-files.sh.
 harness_test(
     name = "ci_workflow_rules_test",
@@ -473,27 +473,19 @@ harness_test(
     ],
 )
 
-# Job test-arm64: "Test the private-name rules' port against the frozen script". It builds the
-# daemon's legion with the host go and runs its port of the rules beside the frozen script. legion
-# embeds files (go:embed), and go refuses to embed the links a runfiles tree is made of, so the
-# harness runs in the checkout, outside the sandbox, where the job's module and build caches are and
-# the proxy answers what they lack; it holds the Go it builds (//packages/daemon:legion_go_srcs).
+# Job test-arm64: the private-name rules' port runs the Bazel-built daemon binary beside the frozen
+# script, with PRIVATE_NAMES_PORT_LEGION naming the binary. Its fixtures use a local bare repository
+# under TMPDIR, so the deployment's trusted push list cannot affect the verdict.
 harness_test(
     name = "check_private_names_port_test",
-    timeout = "long",
     src = "check-private-names-port.test.sh",
-    checkout = True,
     data = [
         "check-private-names.sh",
         "test-lib.sh",
         "//:.github/private-names.toml",
-        "//:go_work",
-        "//packages/daemon:legion_go_srcs",
+        "//packages/daemon/cmd/legion",
     ],
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
+    env = {"PRIVATE_NAMES_PORT_LEGION": "$(rootpath //packages/daemon/cmd/legion)"},
 )
 
 # Job test-arm64: the changelog fragment warnings.
@@ -766,11 +758,11 @@ harness_test(
     ],
 )
 
-# Job test-arm64: the main bypass check's decision. A case reads the workflow that runs the check.
+# Job test-arm64: the main bypass check's decision. Cases read the workflow and recorded histories.
 harness_test(
     name = "main_bypass_check_test",
     src = "main-bypass-check.test.sh",
-    data = [
+    data = glob(["testdata/main-bypass-check/**"]) + [
         "main-bypass-check.sh",
         "test-lib.sh",
         "//:.github/workflows/main-bypass-check.yaml",
@@ -857,17 +849,6 @@ harness_test(
     ],
 )
 
-# Job test-arm64: the browser lane's second read of its binaries (a stand-in GitHub). The stand-in
-# answers on 127.0.0.1.
-harness_test(
-    name = "dispatch_browser_fetch_binaries_test",
-    src = "dispatch-browser-fetch-binaries.test.sh",
-    data = [
-        "dispatch-browser-fetch-artifact.sh",
-        "test-lib.sh",
-    ],
-)
-
 # Job test-arm64: the browser lane's reading of its rows. Cases read the browser lane's workflow.
 harness_test(
     name = "dispatch_browser_reading_rows_test",
@@ -894,8 +875,17 @@ harness_test(
     name = "dispatch_browser_shard_record_test",
     src = "dispatch-browser-shard-record.test.sh",
     data = [
+        "dispatch-browser-run-identity.sh",
         "dispatch-browser-shard-record.sh",
+        "dispatch-browser-shard-outputs.sh",
+        "dispatch-browser-shard-suite.sh",
+        "dispatch-browser-shard-suite.test.sh",
+        "dispatch-browser-wait-for-store.sh",
         "test-lib.sh",
+        "//bazel/sh:checkout.sh",
+        "//bazel/tools:with-tools.sh",
+        "//packages/envoy/internal/tests3:one-collection.sh",
+        "//scripts/e2e/lib:process-tree.sh",
     ],
 )
 
@@ -1673,11 +1663,7 @@ filegroup(
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
-# The scripts the envoy-go jobs' steps run and the files they read, which their step targets in
-# //.github/ci/jobs name, the suites and the scripts the browser legs of //packages/dispatch and the
-# docs site's build (//docs/site:build) run, and the scripts the tests of other packages read
-# (go_build_tags.py and go-vet-tool.sh, which the darwin vets of the Go modules run: their
-# go_vet_darwin targets).
+# The scripts the native envoy-go jobs, browser targets, docs build and other tests read.
 exports_files(
     [
         "check-private-names.sh",
@@ -1685,10 +1671,14 @@ exports_files(
         "workflow_expressions.py",
         "dispatch-browser-alone-record.sh",
         "dispatch-browser-alone-suite.sh",
+        "dispatch-browser-built-inputs.sh",
+        "dispatch-browser-run-identity.sh",
         "dispatch-browser-samples.sh",
+        "dispatch-browser-shard-by-name.sh",
         "dispatch-browser-shard-record.sh",
         "dispatch-browser-shard-suite.sh",
         "dispatch-browser-visual-suite.sh",
+        "dispatch-browser-wait-for-store.sh",
         "edited-migrations-base.sh",
         "fetch-depth-if-shallow.sh",
         "go-cpu-exec.py",
@@ -1704,6 +1694,7 @@ exports_files(
         "repo-paths.sh",
     ],
     visibility = [
+        "//:__pkg__",
         "//.github/ci/jobs:__pkg__",
         "//bazel:__pkg__",
         "//docs/site:__pkg__",

@@ -69,8 +69,10 @@ def with_tools_test(name, test, tools, env = {}, tags = [], cacheable = False, d
     """The public test name: with-tools.sh resolves the tools' runfiles and execs test, the label
     of the wrapped executable, with this target's args. test can be an inner test or the script
     that runs it and checks its output. The wrapped test's own env and args are not read; this
-    public test carries them and its data. With a deadline, deadline_test puts the complete run,
-    tool setup and checks included, under deadline.sh without creating another selectable test."""
+    public test carries them and its data. data also holds labels named by this target's args or
+    env through $(rlocationpath), which Bazel expands only for labels in its own data. With a
+    deadline, deadline_test puts the complete run, tool setup and checks included, under
+    deadline.sh without creating another selectable test."""
     if not tools:
         fail("with_tools_test %s: no tools; make the test %s the target" % (name, test))
     declared = tool_attributes(tools)

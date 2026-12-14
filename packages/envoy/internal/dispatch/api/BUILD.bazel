@@ -1,6 +1,6 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
-load(":test_groups.bzl", "GROUPS")  # keep
+load(":test_groups.bzl", "GROUPS", "NO_DATABASE")  # keep
 
 go_library(
     name = "api",
@@ -1596,6 +1596,7 @@ go_test(
         "results_after_merge_rig_test.go",
         "results_after_merge_test.go",
         "results_branch_newest_test.go",
+        "results_check_branches_test.go",
         "results_ci_at_commit_test.go",
         "results_ci_each_head_test.go",
         "results_ci_each_repository_test.go",
@@ -1865,10 +1866,11 @@ go_test(
         "xid_window_test.go",
     ],
     # The race legs' third group, and every test no group names (test_groups.bzl) but the
-    # repository walks and module-wide source guards (each a part of its own below).
+    # repository walks, module-wide source guards and tests that need no database, each a part
+    # of its own below.
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + REPOSITORY_WALKS + MODULE_SOURCE_GUARDS),
+        anchored(GROUPS[0] + GROUPS[1] + REPOSITORY_WALKS + MODULE_SOURCE_GUARDS + NO_DATABASE),
     ],  # keep
     # After its tests pass, envoy-go-race-api's database-skip count over this run's log.
     check = "//packages/envoy/scripts:database_skips_check",  # keep
@@ -1935,9 +1937,9 @@ go_test(
     env_inherit = ["LEGION_RUNNER_TOOLS"],  # keep
     race = "on",  # keep
     # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    # daily-compare: the scheduled run on main compares its cached and fresh results
-    # (bazel-cache daily). resources:memory: its race binary's resident memory reached 7.1 GB in a
-    # test-arm64 leg, so Bazel reserves that much of the runner's memory while it runs.
+    # daily-compare: the scheduled run on main compares cached and fresh results. Its race
+    # binary's resident memory reached 7.1 GB in a test-arm64 leg, so Bazel reserves that much
+    # of the runner's memory while it runs.
     tags = [
         "daily-compare",
         "no-sandbox",
@@ -2111,8 +2113,8 @@ go_test(
 )
 
 # The race legs' first two groups of the package's tests (test_groups.bzl); api_test runs the rest.
-# Each, as api_test, takes the database-skip count over its own run (check). Pairing and tools
-# belong to each target, so the two paired parts give daily-compare explicitly.
+# Each takes the database-skip count over its own run (check). Pairing and tools belong to each
+# target, so the two paired parts give daily-compare explicitly.
 # keep
 go_test_part(
     name = "api_group1_test",
@@ -2128,6 +2130,12 @@ go_test_part(
         "daily-compare",
         "no-sandbox",
         "requires-network",
+        "resources:memory:7500",
+    ],
+    tools = [
+        "bun",
+        "bun_checkout",
+        "go",
     ],
 )
 
@@ -2146,8 +2154,36 @@ go_test_part(
         "daily-compare",
         "no-sandbox",
         "requires-network",
+        "resources:memory:7500",
     ],
-    tools = ["postgresql"],
+    tools = [
+        "bun",
+        "bun_checkout",
+        "go",
+        "postgresql",
+    ],
+)
+
+# The tests that open no database, run no command and read no checkout (NO_DATABASE,
+# test_groups.bzl, whose header names the one that reads /proc/net/tcp), sandboxed with no service:
+# their result is cached until an input changes. Both database variables name a port nothing
+# listens on, so a test that comes to need a database fails instead of skipping.
+# keep
+go_test_part(
+    name = "api_no_database_test",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(NO_DATABASE),
+    ],
+    check = "//packages/envoy/scripts:api_no_database_skips_check",
+    env = {
+        "BROKER_TEST_DATABASE_URL": "postgres://postgres@127.0.0.1:1/postgres?sslmode=disable",
+        "DISPATCH_TEST_DATABASE_URL": "postgres://postgres@127.0.0.1:1/postgres?sslmode=disable",
+        "GO_TEST_WRAP_TESTV": "1",
+    },
+    race = "on",
+    tags = [],
 )
 
 # The repository walks (REPOSITORY_WALKS), with the whole tree in their data: every change selects

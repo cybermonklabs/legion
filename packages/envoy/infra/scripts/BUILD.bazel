@@ -40,34 +40,6 @@ step_test(
     tags = ["no-sandbox"],
 )
 
-# Job test-arm64: "Prove quoted GCP test callers", as the step runs it from packages/envoy/infra:
-# quoted-path-control.sh, which builds ./gcp's tests under -race with the host go and runs its named
-# tests under three forced TMPDIRs. RUNNER_TEMP is the test's undeclared outputs, so the record the
-# job kept under go-test-events/quoted-path-control/ for its events upload is kept with the test's
-# outputs. Its data are the script, its reader and the two modules ./gcp builds from
-# (//packages/envoy:tree holds packages/envoy/infra).
-step_test(
-    name = "quoted_path_control",
-    timeout = "long",
-    command = [
-        "env",
-        "RUNNER_TEMP=$${TEST_UNDECLARED_OUTPUTS_DIR}",
-        "bash",
-        "scripts/quoted-path-control.sh",
-    ],
-    data = [
-        "quoted-path-control.jq",
-        "quoted-path-control.sh",
-        "//:go_work",
-        "//packages/envoy:tree",
-    ],
-    directory = "packages/envoy/infra",
-    tags = [
-        "no-sandbox",
-        "requires-network",
-    ],
-)
-
 # The check //packages/envoy/infra/gcp:gcp_test and //packages/envoy/infra/provider:provider_test
 # run after their tests pass (their `check`, bazel/go/defs.bzl): the complete component-input
 # proof, over the target's own test.xml. component-inputs.json declares each target's required

@@ -26,9 +26,6 @@ splits each machine class across the legs of that class's test job
 ([graph selection](../../../.github/ci-notes/ci-job-targets.md#graph-selection-and-partitioning)). So a test joins
 CI by being a Bazel test target, and by nothing else.
 
-This page held the guide to the earlier router: the `changes` job's path filters, its job classes
-and each job's gate. That job is gone, and every place the guide listed went with it.
-
 ## What a test needs
 
 1. A test target. Gazelle writes the Go targets (`bazel run //:gazelle`); the Bun and shell
@@ -67,9 +64,8 @@ and each job's gate. That job is gone, and every place the guide listed went wit
 5. Its environment through Bazel: a test that reads history declares
    `env_inherit = ["LEGION_BASE_SHA"]`, and the services' addresses reach a test through the leg's
    runtime.bazelrc (`.github/scripts/ci-leg.sh`, its `service` step).
-6. A row in the times table, `.github/ci/test-times.json`, once that table is committed: the
-   partition then refuses, by name, a test the table holds no row for. Until it is, the legs take
-   the sorted labels in turn ([partitioning and measurements](../../../.github/ci-notes/ci-job-targets.md#graph-selection-and-partitioning)).
+6. A row in the times table, `.github/ci/test-times.json`: the partition refuses, by name, a test
+   the table holds no row for ([partitioning and measurements](../../../.github/ci-notes/ci-job-targets.md#graph-selection-and-partitioning)).
 
 ## Listing the holds at a head
 

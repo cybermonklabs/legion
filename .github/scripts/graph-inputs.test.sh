@@ -21,7 +21,7 @@
 #                         does not hold fails, naming the target and the file;
 #   ignored and tracked   a file git tracks under a directory REPO.bazel ignores fails, naming the
 #                         entry and the file;
-#   pin missing           a test target without .bazelrc fails, naming both;
+#   pin missing           a test target without .bazelversion fails, naming both;
 #   shell pin unread      a pin the executed script names that no test target holds fails, naming
 #                         the pin; the good case's shell pins' query names only that pin, not one
 #                         git does not track or no executed file names;
@@ -189,11 +189,11 @@ check "it names the entry and the file" \
   "$(contains "$(cat "$work/ignored.out")" "::error::REPO.bazel: ignore_directories names \*\*/node_modules, and git tracks web/node_modules/left/index.js there")"
 
 echo "pin missing"
-echo '//:.bazelrc //pkg:x_test' > "$(case_dir pin)/missing"
+echo '//:.bazelversion //pkg:x_test' > "$(case_dir pin)/missing"
 run pin
 check "it fails" "$(is "$(cat "$work/pin.status")" 1)"
 check "it names the target and the pin" \
-  "$(contains "$(cat "$work/pin.out")" "::error:://pkg:x_test: //:.bazelrc is no input of it, and every test target must hold it")"
+  "$(contains "$(cat "$work/pin.out")" "::error:://pkg:x_test: //:.bazelversion is no input of it, and every test target must hold it")"
 check "it names nothing else" "$(is "$(errors pin)" 1)"
 
 echo "shell pin unread"

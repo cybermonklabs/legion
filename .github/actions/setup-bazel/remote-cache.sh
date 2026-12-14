@@ -220,25 +220,30 @@ start() {
   #   lookup when the cache's capabilities could not be read, with --remote_local_fallback and
   #   --incompatible_remote_local_fallback_for_remote_cache; without both, that fails the action.
   # - A hit downloads only what Bazel's default --remote_download_outputs=toplevel and the regex
-  #   below ask for: top-level outputs, since steps run a binary a `bazel build` made
-  #   (envoy-go-build's), and each test's testlogs, which the job's steps read from the runner.
+  #   below ask for: top-level outputs, since steps run binaries a `bazel build` made, and each
+  #   test's testlogs, which the job's steps read from the runner.
   #   Every other output stays in the cache until an action that runs here needs it as an input.
   #   If that download fails, AbstractActionInputPrefetcher reports the input lost, and
   #   .bazelrc's build:ci --rewind_lost_inputs runs the actions that make it again inside the same
   #   command; a test leg's ordinary run turns off Bazel's restart of the whole command
   #   (--experimental_remote_cache_eviction_retries=0), which would truncate its BEP file
   #   (.github/scripts/ci-leg.sh ordinary). A loss rewinding cannot recover still fails the job.
-  # The timeout, the one retry and the failure circuit breaker bound what a failing cache costs:
-  # once at least 10 remote calls were made in a 60-second window and more than 10 percent of
-  # them failed, Bazel rejects every later remote call of the command.
+  # Each remote call has --remote_timeout as its deadline, and the read of one blob is one call
+  # (GrpcCacheClient.bsAsyncStub): the largest test link input is about 643 MiB
+  # (//packages/envoy/infra/host:host_test's GoLink), which a runner reads in about 15 s at the
+  # 40-50 MiB/s its job logs show for one blob, so 120 s leaves room for a read several times
+  # slower. A failed read retries from the bytes it has (--remote_retries), and each retryable
+  # failed call counts toward the failure circuit breaker, which bounds what a failing cache costs:
+  # once at least 10 remote calls were made in a 60-second window and more than 10 percent of them
+  # failed, Bazel rejects every later remote call of the command.
   {
     echo "common --remote_cache=grpc://$grpc"
     echo "common --remote_upload_local_results=true"
     echo "common --remote_download_regex=.*testlogs/.*"
     echo "common --remote_local_fallback"
     echo "common --incompatible_remote_local_fallback_for_remote_cache"
-    echo "common --remote_timeout=10s"
-    echo "common --remote_retries=1"
+    echo "common --remote_timeout=120s"
+    echo "common --remote_retries=3"
     echo "common --remote_retry_max_delay=1s"
     echo "common --experimental_circuit_breaker_strategy=failure"
     echo "common --experimental_remote_failure_rate_threshold=10"

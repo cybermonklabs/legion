@@ -18,12 +18,18 @@ import (
 const qualifiedIssuePlan = ":::plan_task{#child steps=\"implementer\" issue=\"dispatch://ACME-2\"}\nBuild the parser.\n:::\n"
 
 // The fixtures are actual handler responses, recorded only by -update, as the owner and parent
-// fixtures are. Each service stops before a different build's manifest is installed.
+// fixtures are. Each service stops before a different build's manifest is installed: the build
+// that creates issue, the build that first reads it, and the release before that one. Each version
+// is read off the manifest, so the test holds whatever version this build is.
 func TestAVersionsBlocksCarryTheIssueOfATaskBlock(t *testing.T) {
 	// Not parallel: each process installs its build's process-wide manifest.
+	versions, declared := pmdoc.Element{Kind: pmdoc.AttributeElement, Block: "plan_task", Name: "issue"}.Versions()
+	if !declared {
+		t.Fatal("the manifest declares no plan_task.issue")
+	}
 	database := storetest.Open(t)
 	seedPeople(t, database, "alice")
-	restoreWriter, err := pmdoc.UseManifestForTest(manifestAsOf(t, 18))
+	restoreWriter, err := pmdoc.UseManifestForTest(manifestAsOf(t, versions.CreatableSince))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -41,7 +47,7 @@ func TestAVersionsBlocksCarryTheIssueOfATaskBlock(t *testing.T) {
 	stopWriter()
 	restoreWriter()
 
-	restoreReader, err := pmdoc.UseManifestForTest(manifestAsOf(t, 17))
+	restoreReader, err := pmdoc.UseManifestForTest(manifestAsOf(t, versions.Since))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +73,7 @@ func TestAVersionsBlocksCarryTheIssueOfATaskBlock(t *testing.T) {
 	stopReader()
 	restoreReader()
 
-	restoreOlder, err := pmdoc.UseManifestForTest(manifestAsOf(t, 16))
+	restoreOlder, err := pmdoc.UseManifestForTest(manifestAsOf(t, versions.Since-1))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,8 +88,9 @@ func TestAVersionsBlocksCarryTheIssueOfATaskBlock(t *testing.T) {
 	})
 }
 
-// A different schema release must defer unactivated issue writers, in stored nodes as well as
-// the file. Install reads those real nodes, and actual document writes must keep refusing it.
+// A later unrelated schema raise must defer unactivated issue writers, in stored nodes as well as
+// the file: this build's raise to 18, whose migration 20261211221433 moves issue's creatable_since
+// to 19. Install reads those real nodes, and actual document writes must keep refusing it.
 func TestAnUnrelatedSchemaRaiseKeepsIssueStaged(t *testing.T) {
 	// Not parallel: it installs the schema read from a real store.
 	database := storetest.Open(t)
@@ -94,18 +101,6 @@ func TestAnUnrelatedSchemaRaiseKeepsIssueStaged(t *testing.T) {
 	}
 	testcleanup.Add(t, restore)
 	ctx := context.Background()
-	if _, err := database.Pool.Exec(ctx, `
-update graph_nodes set attributes = jsonb_set(attributes, '{version}', '18') where kind = 'supertag' and attributes->>'block_type' = 'true';
-update graph_nodes set attributes = jsonb_set(attributes, '{creatable_since}', '19') where (kind, id) in (('attribute', 'plan_task/issue'), ('attribute', 'check/ci_repo'), ('supertag', 'plan_role'));
-insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, legacy_source_seq, asserted)
-select kind, id, 'version', 'value', '18', now(), '{"kind":"system","id":"unrelated-schema-test"}'::jsonb, 0, null, true
-from graph_nodes where kind = 'supertag' and attributes->>'block_type' = 'true';
-insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, legacy_source_seq, asserted)
-select kind, id, 'creatable_since', 'value', '19', now(), '{"kind":"system","id":"unrelated-schema-test"}'::jsonb, 0, null, true
-from graph_nodes where (kind, id) in (('attribute', 'plan_task/issue'), ('attribute', 'check/ci_repo'), ('supertag', 'plan_role'));
-`); err != nil {
-		t.Fatal(err)
-	}
 	schema, err := schemanodes.Read(ctx, database.Pool)
 	if err != nil {
 		t.Fatal(err)
@@ -124,10 +119,10 @@ from graph_nodes where (kind, id) in (('attribute', 'plan_task/issue'), ('attrib
 		t.Fatal(err)
 	}
 	schema.Nodes, schema.Marks = own.Nodes, own.Marks
-	// This process models that unrelated release, which reads version 18 but creates issue only
-	// at 19. Its manifest comes from the real stored schema, not a hand-built response, and it is
-	// installed as that build's own (pmdoctest.UseBlockSchema), so GET /api/v1/schema/blocks
-	// serves it too: UseManifestForTest would keep serving the capped one Install left.
+	// This process serves the real stored schema, which reads version 18 but creates issue only at
+	// 19, not a hand-built response, installed as the build's own (pmdoctest.UseBlockSchema), so
+	// GET /api/v1/schema/blocks serves it too: UseManifestForTest would keep serving the capped one
+	// Install left.
 	pmdoctest.UseBlockSchema(t, schema)
 	handler, _ := versionBlocksProcess(t, database)
 	_, body := readBlockSchemaRoute(t, handler)

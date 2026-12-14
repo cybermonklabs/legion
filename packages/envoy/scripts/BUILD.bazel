@@ -292,6 +292,16 @@ harness_test(
     tags = ["x86_64"],
 )
 
+# The no-database API skip check, exercised against passing, skipped and unreadable reports.
+harness_test(
+    name = "api_no_database_skips_test",
+    src = "api-no-database-skips.test.sh",
+    data = [
+        "api-no-database-skips.sh",
+        "database-skips.sh",
+    ],
+)
+
 # Job test-arm64: the database skip counter's test. It plants skips into real tests of five packages
 # through Go overlays and runs the counter, whose go list and go test run in a git worktree of the
 # checkout (git stash create, git worktree add), against both databases of the job's Postgres
@@ -1021,6 +1031,14 @@ sh_binary(
 sh_binary(
     name = "database_skips_check",
     srcs = ["database-skips-check.sh"],
+    data = ["database-skips.sh"],
+    visibility = ["//packages/envoy/internal/dispatch/api:__pkg__"],
+)
+
+# The API no-database part counts skips from its own test.xml without a checkout or host Go.
+sh_binary(
+    name = "api_no_database_skips_check",
+    srcs = ["api-no-database-skips.sh"],
     data = ["database-skips.sh"],
     visibility = ["//packages/envoy/internal/dispatch/api:__pkg__"],
 )

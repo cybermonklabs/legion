@@ -1,5 +1,5 @@
-# Bazel's options for this repository. Every test target holds this file and .bazelversion in its
-# data (//:bazel_pins), so a change here reaches every test.
+# Bazel's options for this repository. When CI supplies LEGION_TEST_RUNTIME_ID, it identifies
+# service image and runtime tool pins and these option lines, not comments or blank lines.
 #
 # `bazel test <target>` runs a test as a developer runs it, and `bazel test --config=ci <target>`
 # as CI runs it. What a test needs beyond that is an attribute of its target: race = "on" for the
@@ -94,6 +94,8 @@ test:ci --test_env=BROKER_TEST_DATABASE_URL
 # pass both --test_env=LEGION_TEST_NATS_URL and --test_env=LEGION_TEST_NATS_MONITOR_URL for its own
 # compatible, exclusive JetStream server; forwarding either globally would select it in every
 # fixture and let unrelated test binaries reset the same server.
+# CI may pass the hash of image and tool pins and this file's option lines as a test input.
+test:ci --test_env=LEGION_TEST_RUNTIME_ID
 # Actual runner executable/shared-library bytes and service image/settings identities.
 # setup-bazel exports LEGION_RUNNER_TOOLS. ci-leg.sh's service step collects actual job services,
 # including preparation's pg-stat-statements container, into frozen test:ci entries.

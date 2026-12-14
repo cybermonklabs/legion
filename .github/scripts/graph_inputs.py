@@ -22,11 +22,11 @@ Each case prints one PASS or FAIL line, and one ::error:: line for each problem 
                                  tracks: Bazel reads no file there, so no target holds it and a
                                  change to it starts no test, whatever reads it. An entry is a glob
                                  over directories, where ** matches any number of them.
-  pin-inputs                     .bazelversion and .bazelrc are inputs of every test target, and
-                                 .bun-version of every Bun test target; each pin only shell steps
-                                 read (SHELL_PINS, and each lean-toolchain) that a file ExecutedByCI
-                                 lists names is an input of some test target, so a change to it
-                                 reaches the tests; bazel-diff's answer for a change to go.work's go
+  pin-inputs                     .bazelversion is an input of every test target, and .bun-version
+                                 of every Bun test target; .bazelrc's option lines enter the runtime
+                                 identity and widen pull-request selection when changed. Each shell-only pin
+                                 named by an executed file is an input of some test target; bazel-diff's
+                                 answer for a change to go.work's go
                                  line (bazel/testdata/f1/go-work-go-line.txt) names the tests its
                                  expect lines list.
   tree-aggregates-complete       bazel/tree_aggregates.py's nested() gives each row of NESTED, and
@@ -222,7 +222,7 @@ def pin_inputs(execution):
         problems.append(f"no test target runs {BUN_RUNNER}, so no Bun test target exists")
     elif bun is not None:
         held_by([".bun-version"], BUN_TARGETS, "every Bun test target")
-    held_by([".bazelversion", ".bazelrc"], "tests(//...)", "every test target")
+    held_by([".bazelversion"], "tests(//...)", "every test target")
     pins = {label_of(pin): pin for pin in shell_pins_read(execution)}
     if pins:
         quoted = " ".join(f'"{label}"' for label in pins)

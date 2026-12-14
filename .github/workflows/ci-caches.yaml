@@ -361,8 +361,6 @@ jobs:
           KEY: ${{ steps.go-envoy-race.outputs.cache-primary-key }}-${{ github.sha }}
         run: echo "go-envoy-race-${RUNNER_ARCH,,}=$KEY" >>"$GITHUB_OUTPUT"
 
-  # go-browser-binaries: what dispatch-browser.yaml's binaries job compiles, and nothing else.
-  # why: .github/ci-notes/ci-caches.md#the-go-browser-binaries-family
   browser-binaries:
     if: (inputs.only || 'all') == 'all'
     runs-on: ubuntu-24.04
@@ -438,7 +436,7 @@ jobs:
   # saved its new one.
   # why: .github/ci-notes/ci-caches.md#what-the-refill-superseded-job-deletes-and-why-it-is-a-job-of-its-own
   refill-superseded:
-    needs: [daemon, envoy, envoy-test, envoy-race, browser-binaries]
+    needs: [daemon, envoy, envoy-test, envoy-race]
     if: ${{ !cancelled() && (inputs.only || 'all') == 'all' }}
     strategy:
       fail-fast: false
@@ -451,7 +449,6 @@ jobs:
           - { job: envoy-test, family: go-envoy-test, arch: x64 }
           - { job: envoy-test, family: go-envoy-test, arch: arm64 }
           - { job: envoy-race, family: go-envoy-race, arch: arm64 }
-          - { job: browser-binaries, family: go-browser-binaries, arch: x64 }
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
     env:

@@ -23,11 +23,15 @@ description: >-
   In a job that uses the remote cache below, it also exports versioned input identities:
   LEGION_RUNNER_TOOLS hashes the actual
   runner executables, their loader-resolved libraries, Git helpers and templates,
-  and named compiler support files; LEGION_SERVICE_IMAGES and LEGION_SERVICE_SETTINGS hold the
-  identities of no services. The service step of .github/scripts/ci-leg.sh records the running
-  services' image and settings identities in a frozen runtime rc file, which its ordinary and
-  daily test invocations verify and read. Connection addresses never identify a service, and
-  these keys grant no cache eligibility.
+  and named compiler support files; LEGION_SERVICE_IMAGES and LEGION_SERVICE_SETTINGS initially hold
+  the identities of no services. The service step of .github/scripts/ci-leg.sh records running
+  services' identities in a frozen runtime rc file for its ordinary and daily test invocations.
+  Browser shards declare their own service identities before running. Connection addresses never
+  identify a service, and these keys grant no cache eligibility.
+  It writes the run's identity (GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, GITHUB_JOB, RUNNER_NAME and
+  GITHUB_SHA) to $RUNNER_TEMP/run-identity.env, which no test declares as an input: a browser
+  target reads it when it runs (.github/scripts/dispatch-browser-run-identity.sh), so no per-run
+  value enters a test's action key.
 
   In a job that builds or tests (`restore-cache` is not 'false'), it reads and writes the remote
   cache when the run is not from a fork: in R2 when its four R2 inputs (`cache-r2-endpoint`,
@@ -44,8 +48,8 @@ description: >-
   nothing: the job runs its requested targets uncached. A sign-in that fails fails setup. The S3
   session's credentials reach only the start step and bazel-remote; the R2 key reaches the cache
   decision, the start step and bazel-remote. A cache lookup that misses or fails runs the action
-  on the runner; an output of a cache hit that a later action needs and cannot download makes Bazel
-  run the command again, up to 5 times by its default, and then fail it
+  on the runner; an output of a cache hit that a later action needs and cannot download is
+  recovered by action rewinding where configured. An unrecoverable loss fails the command
   (.github/ci-notes/ci-caches.md#the-remote-cache).
 inputs:
   cache-bucket:
@@ -117,6 +121,9 @@ outputs:
 runs:
   using: composite
   steps:
+    - name: Record the run identity
+      shell: bash
+      run: env | grep -E '^(GITHUB_(RUN_ID|RUN_ATTEMPT|JOB|SHA)|RUNNER_NAME)=' > "$RUNNER_TEMP/run-identity.env"
     - name: Install bazelisk and the Bazel .bazelversion names
       shell: bash
       env:
@@ -310,7 +317,7 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
-        # As in bazel-test: Bazel writes its client's environment into its build events.
+        # Bazel writes its client's environment into its build events.
         unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
         started=$(date +%s%N)
         bazel build --config=ci //tools/bazelci/cmd/runtime-inputs

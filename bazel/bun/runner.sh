@@ -26,7 +26,7 @@
 #   --checkout            run in the checkout itself, with no copy and no install: for a target
 #                         tagged no-sandbox that reads git's index of the whole tree (its data is
 #                         //:tree), which no copy holds; the checkout is where //:bazel_pins'
-#                         .bazelrc runfile links to
+#                         .bazelversion runfile links to
 #   --git-index           make the copy a git repository whose index holds each copied file that
 #                         the checkout's own index holds: for tests that ask git which files the
 #                         checkout tracks (`git ls-files`), where a copy is no repository
@@ -81,9 +81,16 @@ if [ -n "$check" ] && [ "$junit" != true ]; then
 fi
 shift
 
+checkout_root() {
+  # readlink -e fails on a missing runfile, where -f would answer the runfiles tree itself.
+  local pins
+  pins=$(readlink -e "$TEST_SRCDIR/_main/.bazelversion") || { echo "runner.sh: no .bazelversion runfile; the target holds //:bazel_pins" >&2; exit 2; }
+  dirname "$pins"
+}
+
 if [ "$checkout" = true ]; then
   [ "$deps_manifest" = - ] || { echo "runner.sh: --checkout runs with the checkout's own node_modules, so with no install" >&2; exit 2; }
-  ws=$(dirname "$(readlink -f "$TEST_SRCDIR/_main/.bazelrc")")
+  ws=$(checkout_root)
 else
   ws="$TEST_TMPDIR/ws"
   mkdir -p "$ws"
@@ -91,8 +98,8 @@ else
 fi
 
 if [ "$git_index" = true ]; then
-  # The checkout is where the .bazelrc runfile links to; its index is read, never written.
-  tracked_by=$(dirname "$(readlink -f "$TEST_SRCDIR/_main/.bazelrc")")
+  # The checkout is where the .bazelversion runfile links to; its index is read, never written.
+  tracked_by=$(checkout_root)
   git -C "$ws" init -q
   git -C "$tracked_by" ls-files -z |
     (cd "$ws" && while IFS= read -r -d '' path; do

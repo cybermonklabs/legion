@@ -31,13 +31,21 @@ go_test(
     deps = ["@com_github_testcontainers_testcontainers_go//:testcontainers-go"],
 )
 
-# The image pin the envoy-go legs' pull-test-images step reads, for their step target
-# (//.github/ci/jobs:envoy-go_steps).
+# The browser targets reuse the same file-store preparation and check as tests3.Start.
 # keep
 exports_files(
-    [
-        "seaweedfs.go",
+    ["one-collection.sh"],
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
+        "//.github/scripts:__pkg__",
+        "//packages/dispatch:__pkg__",
     ],
+)
+
+# The image pull step reads the image pin beside the embedded preparation script.
+# keep
+exports_files(
+    ["seaweedfs.go"],
     visibility = [
         "//.github/ci/jobs:__pkg__",
     ],

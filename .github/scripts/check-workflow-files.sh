@@ -116,10 +116,10 @@
 #      a local action's file for the inputs a step passes it, and reports nothing of this. A
 #      refusal names the file, the line of the `${{` and the field's keys.
 #
-# Rules 12 to 14 and 17 to 19 are .github/scripts/ci_workflow_rules.py's, whose functions say each
+# Rules 12 to 14, 18 and 19 are .github/scripts/ci_workflow_rules.py's, whose functions say each
 # in full, and whose harness is .github/scripts/ci-workflow-rules.test.sh. None reads which files a
 # change touched. Rules 12 and 14 hold ci.yaml, where the tree holds one, and every workflow its
-# jobs call; rule 13 holds a ci.yaml with the router job `targets`. The numbers 15 and 16 are not
+# jobs call; rule 13 holds a ci.yaml with the router job `targets`. The numbers 15 to 17 are not
 # used.
 #  12. a job or step of ci.yaml, or of a workflow only ci.yaml calls, gated on a push event:
 #      ci.yaml runs on no push;
@@ -135,15 +135,14 @@
 #      elsewhere, and an actions/cache step of any workflow or local action that saves, restores
 #      or looks up the Bazel disk cache, by its key's family or its path, as written or as an
 #      input's default or a call's inputs make them;
-#  17. ci-caches.yaml's browser-binaries fill and dispatch-browser.yaml's binaries job running
-#      the texts of the table BINARIES_FILLS, in its directory, on the same Go;
+#  15 to 17. not used;
 #  18. a job that runs ./.github/actions/dispatch-results running go test other than as a line of
 #      REPORT_FORMS;
 #  19. ci-results.yaml and ci-results-push.yaml, and the program checks of .dispatch/spec, off the
 #      shape Dispatch takes a run of, letter by letter.
 #
 # A file that is not valid YAML is still measured for its bytes, and cannot be read for the other
-# faults; rules 12 to 19 pass over a tree that holds one.
+# faults; rules 12 to 14, 18 and 19 pass over a tree that holds one.
 #
 # Scope: every file whose parent directory is .github/workflows and whose suffix is .yaml or .yml,
 # and, for rule 11 alone, every action file under .github/actions; rule 14 reads the composite
@@ -158,7 +157,7 @@ set -euo pipefail
 # Rule 4 uses workflow_paths.KeyMarkLoader, key_mark and repeated_keys to inspect written keys.
 # Imports come from beside this script's resolved path: a fixture links only this script in,
 # and the link leads back to the modules CI runs. Rule 7 is postgres_service_steps.py, rule 10
-# is bun_test_steps.py and rules 12 to 19 are ci_workflow_rules.py; rule 7 also reads the command
+# is bun_test_steps.py and rules 12 to 14, 18 and 19 are ci_workflow_rules.py; rule 7 also reads the command
 # line from postgres-service-settings.sh beside this file. Resolve before the cd, which would
 # leave a relative $0 naming nothing.
 # PYTHONDONTWRITEBYTECODE keeps the import from leaving a __pycache__ in the tree.
@@ -944,8 +943,8 @@ print(
 print(
     f"{ROUTER} and the workflows it calls gate no job or step on a push, keep a merge-group job for "
     f"each check another workflow posts on a pull request, and restore only what a "
-    f"fill saves under the same key and paths; ci-caches.yaml fills only what a workflow restores and "
-    f"runs the browser-binaries fill's texts; " + "; ".join(rule_report)
+    f"fill saves under the same key and paths; ci-caches.yaml fills only what a workflow restores; "
+    + "; ".join(rule_report)
     + "; and the results workflows hold rule 19"
 )
 PY

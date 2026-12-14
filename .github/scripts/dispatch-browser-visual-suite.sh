@@ -5,17 +5,14 @@
 #
 # Who runs it, and what it takes:
 #
-#   .github/scripts/dispatch-browser-visual-suite.sh <connections>
+#   .github/scripts/dispatch-browser-visual-suite.sh
 #
 # The step "Browser-test dispatch dashboard against its baselines" of
 # .github/workflows/dispatch-browser.yaml's visual job runs it, having pulled that container in
-# an earlier step. <connections> is the connection limit the stack's Postgres must allow, which
-# the visual job's own step "Read the connections the visual stack's Postgres must allow" reads
-# outside this step's budget and hands on as `${{ steps.connections.outputs.connections }}`; it
-# becomes DISPATCH_E2E_PG_CONNECTIONS below. It is an argument rather than a key of the step's
-# `env:`, for the reason
-# .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget
-# gives. The step keeps its own `timeout-minutes` and its working
+# an earlier step. What Bazel built for the leg reaches it in the variables
+# .github/scripts/dispatch-browser-built-inputs.sh exports, which the target's command runs first:
+# the web dist, the stack's binaries and DISPATCH_E2E_PG_CONNECTIONS, the connections the stack's
+# Postgres must allow. The step keeps its own `timeout-minutes` and its working
 # directory, packages/dispatch, which is where e2e/visual-run.sh is run from below.
 # Where RUNNER_TEMP reaches it (dispatch-browser.yaml's visual job passes it with --test_env), the
 # stack's run directory is made under $RUNNER_TEMP, whose worker logs that job uploads. A target
@@ -26,20 +23,17 @@
 # on): a run empties its output directory when it starts, so a shared one would lose another
 # target's artifacts.
 #
-# Run from packages/dispatch:
-#   ../../.github/scripts/dispatch-browser-visual-suite.sh 100
+# Run from packages/dispatch with the built-input variables set:
+#   ../../.github/scripts/dispatch-browser-visual-suite.sh
 # CI runs it in dispatch-browser.yaml's visual job, at the step "Browser-test dispatch dashboard
 # against its baselines".
 set -euo pipefail
 
-usage() {
-  echo "::error::dispatch-browser-visual-suite.sh takes the stack's connection limit:" \
-    ".github/scripts/dispatch-browser-visual-suite.sh <connections>. It was given: $*"
+[ "$#" -eq 0 ] || {
+  echo "::error::dispatch-browser-visual-suite.sh takes no argument. It was given: $*"
   exit 1
 }
-
-[ "$#" -eq 1 ] || usage "$@"
-connections=$1
+: "${DISPATCH_E2E_PG_CONNECTIONS:?run the target command, which starts with dispatch-browser-built-inputs.sh}"
 
 # The run's directory holds everything this step writes, the run directory of the stack
 # e2e/visual-run.sh starts among it. TMPDIR and that stack's Postgres image are
@@ -63,8 +57,6 @@ trap '[ -n "${RUNNER_TEMP:-}" ] || rm -rf -- "$work"' EXIT
 # from their own image (DISPATCH_E2E_PG_BIN). This job runs on the runner and only its Playwright
 # command is in a container.
 export DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
-# Read in the step above, outside this step's budget (e2e/harness-postgres.ts).
-export DISPATCH_E2E_PG_CONNECTIONS=$connections
 # One stack, which e2e/visual-run.sh starts on the host and stops however it ends: the
 # Playwright run inside the container reads DISPATCH_E2E_REUSE_SERVERS=1 among that
 # stack's variables and starts none of its own. Each project of the two runs one

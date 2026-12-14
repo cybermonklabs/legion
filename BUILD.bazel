@@ -57,10 +57,7 @@ gazelle_test(
 # The pins no rule reads as a label: every test target holds them through its macro.
 filegroup(
     name = "bazel_pins",
-    srcs = [
-        ".bazelrc",
-        ".bazelversion",
-    ],
+    srcs = [".bazelversion"],
     visibility = ["//visibility:public"],
 )
 
@@ -459,6 +456,26 @@ filegroup(
     visibility = [
         "//.github/scripts:__pkg__",
     ],
+)
+
+# Browser shards read these setup declarations as well as their package data. These pins
+# describe the runtime the shard job sets up around the target: the container image's recipe and
+# the image and tool pins it is built from, and the Bun the job's steps build the contracts with.
+# The browser workflow itself is no input: an edit to a job of it changes nothing a shard runs.
+# keep
+filegroup(
+    name = "dispatch_browser_runtime_inputs",
+    srcs = [
+        ".github/ci-images.yaml",
+        ".github/ci-tools.yaml",
+        ".github/docker/browser.Dockerfile",
+        "//.github/actions/bazel-test:all_files",
+        "//.github/actions/setup-bazel:all_files",
+        "//.github/actions/setup-bun:all_files",
+        "//.github/scripts:ci-tools.sh",
+        "//.github/scripts:dispatch-browser-shard-by-name.sh",
+    ],
+    visibility = ["//packages/dispatch:__pkg__"],
 )
 
 # The other built image's complete context, hashed by ci_images.recipe_sha256.

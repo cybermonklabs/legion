@@ -12,11 +12,14 @@ name: CI (main bypass check)
 # contains the head, so one run answers for the whole push; the job summary holds what the check
 # read of the head.
 #
-# Why the head alone answers for the push: a ci.yaml merge-group run at the head tested the tree
-# that head names, which holds every commit the push carried, and the queue lands a group by
-# pushing that group's own tested head onto main. So a push whose head is the head of a passing
-# merge-group run carries nothing untested, and a push carrying anything the queue never saw
-# arrives with a head that is the head of no such run. The script's header sets that out.
+# Why the head alone answers for the push: a passing run of the tree the head names tested main
+# as the push leaves it, every commit the push carried included. The queue lands a group by
+# pushing that group's own tested head onto main. The merge train tests its group on a
+# force-march/ branch and squash-merges the group's pull requests onto main, so the landing's
+# commits name the trees of the group's merges, the last one the tree the group run passed. So a
+# push from either carries nothing untested, and a push carrying anything no run passed arrives
+# with a head that is the head of no passing merge-group run and ends no passing group's
+# landing. The script's header sets that out, with what a group run must be to count.
 #
 # A workflow_dispatch made with this job's GITHUB_TOKEN does create a run, unlike most events that
 # token causes (docs.github.com, "Triggering a workflow from a workflow"), and `actions: write` is
@@ -41,9 +44,9 @@ name: CI (main bypass check)
 #     at all for such a push, this one included — a release or changelog push says that way that
 #     it needs no CI — so that reading rarely has anything to pass over;
 #   * it never answers its own dispatch. The ci-ok that dispatched run posts sits on a commit that
-#     is the head of no merge-group run, so this check reads that commit as untested — and starts
-#     nothing for it, because only a push starts this check and the run it dispatches pushes
-#     nothing.
+#     is the head of no merge-group run, in a run on main, which is no group branch, so this check
+#     reads that commit as untested — and starts nothing for it, because only a push starts this
+#     check and the run it dispatches pushes nothing.
 on:
   push:
     branches: [main]
@@ -51,7 +54,9 @@ on:
 jobs:
   bypass-check:
     runs-on: ubuntu-24.04-arm
-    # The checkout, two API reads at the push's head, and at most one dispatch.
+    # The checkout, the decision's reads (two at the push's head, a page of dispatch runs for each
+    # hundred, a ci-ok read for each run of the head's tree, an artifact download and a history
+    # fetch for each group dispatch, and the head's own history), and at most one dispatch.
     timeout-minutes: 10
     env:
       JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
@@ -64,7 +69,7 @@ jobs:
       actions: write
     steps:
       # The job reads nothing of the tree but .github/scripts/main-bypass-check.sh, so the
-      # .github cone is the whole checkout it needs.
+      # .github cone is the whole checkout it needs; the commits it reads it fetches without trees.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github
@@ -72,13 +77,13 @@ jobs:
 
       # `shell: bash` runs the step as `bash --noprofile --norc -eo pipefail {0}`; naming no
       # shell would run it as `bash -e {0}`, which has no `pipefail` (docs.github.com, "Workflow
-      # syntax for GitHub Actions", the default shell table). Both reads below are single
-      # commands, which `-e` alone already ends the step on, and `shell: bash` is what keeps that
-      # true of a pipeline a later change adds: a `gh` that GitHub answered with a 502 or a rate
-      # limit at the head of a pipeline must end the step, because the alternative is a decision
-      # handed an empty reading, going green having started nothing — the one outcome this
-      # backstop exists to prevent. main-bypass-check.test.sh holds every `run:` step of this
-      # workflow to that shell.
+      # syntax for GitHub Actions", the default shell table). Each read below is a command whose
+      # output a variable takes, which `-e` alone already ends the step on, and `shell: bash` is
+      # what keeps that true of a pipeline a later change adds: a `gh` that GitHub answered with a
+      # 502 or a rate limit at the head of a pipeline must end the step, because the alternative
+      # is a decision handed an empty reading, going green having started nothing — the one
+      # outcome this backstop exists to prevent. main-bypass-check.test.sh holds every `run:` step
+      # of this workflow to that shell.
       - name: Start ci.yaml when this push's head was never tested
         shell: bash
         env:
@@ -106,6 +111,62 @@ jobs:
           CI_OK=$(gh_wait_reset gh api "repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/check-runs?check_name=ci-ok&filter=all&per_page=100" \
             --jq '[.check_runs[] | {name, conclusion}]')
           export CI_OK
+          # first_parents <commit>: the commit and the 99 under it, first parents only, by sha and
+          # tree, as JSON; what the commits fetched with --depth=100 hold.
+          first_parents() {
+            git log --first-parent -n 100 --format='%H %T' "$1" | jq -nRc '[inputs | split(" ") | {sha: .[0], tree: .[1]}]'
+          }
+          # The tree the push's head names, and the head's history. The checkout fetched
+          # github.sha, which is the push's head; this fetch adds the commits under it without
+          # their trees, so a fault in either fails the step rather than hand the decision less.
+          HEAD_TREE=$(git rev-parse --verify "$HEAD_SHA^{tree}")
+          export HEAD_TREE
+          git fetch --quiet --no-tags --filter=tree:0 --depth=100 origin "$HEAD_SHA"
+          HEAD_HISTORY_FILE="$RUNNER_TEMP/main-bypass-head-history.json"
+          first_parents "$HEAD_SHA" > "$HEAD_HISTORY_FILE"
+          export HEAD_HISTORY_FILE
+          # The dispatch runs of ci.yaml that concluded success in the last three days and whose
+          # head names that tree; a landing's group run passed shortly before it lands. About 130
+          # such runs a day, under the 1,000 a filtered list returns. The decision holds each run
+          # to all of rule B in its header, so this read only bounds the list.
+          since=$(date -u -d '3 days ago' +%F)
+          listed=$(gh_wait_reset gh api --paginate \
+            "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yaml/runs?event=workflow_dispatch&status=success&created=>=$since&per_page=100" \
+            --jq ".workflow_runs[] | select(.head_commit.tree_id == \"$HEAD_TREE\") | {id, event,
+              headBranch: .head_branch, headSha: .head_sha, treeId: .head_commit.tree_id, conclusion,
+              checkSuiteId: .check_suite_id}")
+          listed=$(jq -c . <<<"$listed")
+          # For each run: its own ci-ok, the check runs named as ci-ok is in a dispatch of a
+          # branch, at the run's head, kept to the run's check suite, since another run at the same
+          # commit posts a ci-ok of its own (filter=all and per_page=100 for the reasons above);
+          # For group dispatches also read their inputs and history. An artifact past its 7 days,
+          # or a head GitHub no longer serves, leaves the run with no inputs or no history, so it
+          # does not count and a run is started. Other runs cannot count regardless of these reads.
+          TREE_RUNS_FILE="$RUNNER_TEMP/main-bypass-tree-runs.json"
+          tree_runs_rows="$RUNNER_TEMP/main-bypass-tree-runs.jsonl"
+          : > "$tree_runs_rows"
+          while IFS= read -r run; do
+            [ -n "$run" ] || continue
+            id=$(jq -r .id <<<"$run")
+            head=$(jq -r .headSha <<<"$run")
+            suite=$(jq -r .checkSuiteId <<<"$run")
+            ci_ok=$(gh_wait_reset gh api "repos/$GITHUB_REPOSITORY/commits/$head/check-runs?check_name=ci-ok%20(dispatch)&filter=all&per_page=100" \
+              --jq "[.check_runs[] | select(.check_suite.id == $suite) | {name, conclusion}]")
+            inputs=null
+            group='[]'
+            if [[ $(jq -r .event <<<"$run") == workflow_dispatch && $(jq -r .headBranch <<<"$run") == force-march/* ]]; then
+              if gh_wait_reset gh run download "$id" --repo "$GITHUB_REPOSITORY" -n event-fields -D "$RUNNER_TEMP/event-fields-$id" </dev/null >/dev/null; then
+                inputs=$(jq -c '.inputs // null' "$RUNNER_TEMP/event-fields-$id/event-fields.json")
+              fi
+              if git fetch --quiet --no-tags --filter=tree:0 --depth=100 origin "$head" </dev/null; then
+                group=$(first_parents "$head")
+              fi
+            fi
+            jq -nc --argjson run "$run" --argjson ci_ok "$ci_ok" --argjson inputs "$inputs" --argjson group "$group" \
+              '$run + {ciOk: $ci_ok, inputs: $inputs, history: $group}' >> "$tree_runs_rows"
+          done <<<"$listed"
+          jq -s '.' "$tree_runs_rows" > "$TREE_RUNS_FILE"
+          export TREE_RUNS_FILE
 
           set +e
           tokens=$(.github/scripts/main-bypass-check.sh 2>"$RUNNER_TEMP/reasoning")
@@ -122,7 +183,7 @@ jobs:
           while read -r act sha; do
             case $act in dispatch) ;; *) continue ;; esac
             gh_wait_reset gh workflow run ci.yaml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" -f migration-base="$BASE_SHA"
-            echo "::notice::$sha reached $GITHUB_REF_NAME with no passing merge-group ci-ok, so ci.yaml was started on $GITHUB_REF_NAME, whose tip contains it"
+            echo "::notice::$sha reached $GITHUB_REF_NAME with no passing merge-group ci-ok, ending no passing group's landing, so ci.yaml was started on $GITHUB_REF_NAME, whose tip contains it"
             {
               echo
               echo "Started \`ci.yaml\` on \`$GITHUB_REF_NAME\` for commit \`$sha\`."
