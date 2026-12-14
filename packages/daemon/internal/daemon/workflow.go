@@ -1542,9 +1542,10 @@ const noTotalsLine = "workflow: a read of an agent's calls gave no totals"
 // each launch whose read the shim refused because its harness exited, which the shim sends next
 // (shimwire.ModelTotalsExited), and, once the pump has taken every frame the stream read
 // (stream.Listener.Pass), for each write of a launch whose connection was gone or closed under the
-// read. The read's clock (totalsClock) ends that one context at streamDrainBound, which bounds the
-// reads and every wait, and the timer is stopped once the fact goes on. So the whole fact waits at
-// most that bound, however many agents it reads.
+// read. Only the pump answers that mark, so before it runs (supervisor.pumping), as in the boot's
+// replay of terminal facts, the fact asks for none. The read's clock (totalsClock) ends that one
+// context at streamDrainBound, which bounds the reads and every wait, and the timer is stopped
+// once the fact goes on. So the whole fact waits at most that bound, however many agents it reads.
 //
 // A read answered by a launch other than the one the machine records is dropped. Each read that
 // gives no totals writes one line at once, with its reason and how long it waited on the read's
@@ -1619,7 +1620,7 @@ func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token) 
 				reads[key] = record.LaunchRead{Totals: launch.totals.Totals, At: launch.at}
 			}
 		}
-		if len(gone) > 0 && sup.streamPassed != nil {
+		if len(gone) > 0 && sup.streamPassed != nil && sup.pumping.Load() {
 			select {
 			case <-sup.streamPassed():
 				follow = append(follow, sup.finals.underWay(gone)...)

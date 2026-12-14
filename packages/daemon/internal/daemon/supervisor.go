@@ -56,6 +56,11 @@ type supervisor struct {
 	// learn that the pump has taken every frame a connection that is gone sent. nil, in a supervisor
 	// a test builds with no stream, asks nothing.
 	streamPassed func() <-chan struct{}
+	// pumping says the stream's pump runs (supervision.start sets it as it starts the pump). Only
+	// the pump answers a pass mark, so a fact's read asks for none before it: the boot's replay of
+	// terminal facts runs before the pump starts, and a mark asked then would hold each replayed
+	// fact to its bound.
+	pumping atomic.Bool
 
 	mu      sync.RWMutex
 	stopped bool

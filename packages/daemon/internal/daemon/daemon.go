@@ -3782,6 +3782,7 @@ func (s *supervision) start(boot context.Context, settle func() error) error {
 			s.supervisor.post(observation.Locator.Claim, supervise.RuntimeObservation{Observation: observation})
 		}
 	}()
+	s.supervisor.pumping.Store(true)
 	go func() {
 		defer s.wg.Done()
 		s.pump()

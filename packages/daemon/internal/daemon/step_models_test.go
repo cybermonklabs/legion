@@ -601,6 +601,24 @@ func TestAFactWaitsForItsAgentsFinalTotalsWithinOneBound(t *testing.T) {
 		testwait.Receive(t, "the fact's read", returned)
 		walk.unbounded(t)
 	})
+	// The boot replays its terminal facts before the stream's pump runs, and only the pump answers
+	// a pass mark: a read of a launch with no connection then asks for none and goes on at once.
+	t.Run("a launch with no connection before the pump runs asks for no mark", func(t *testing.T) {
+		walk := newTotalsWalk(t, nil)
+		walk.sup.pumping.Store(false)
+		asked := make(chan struct{}, 1)
+		walk.sup.streamPassed = func() <-chan struct{} {
+			asked <- struct{}{}
+			return make(chan struct{})
+		}
+		testwait.Receive(t, "the fact's read before the pump runs", walk.reads())
+		select {
+		case <-asked:
+			t.Fatal("the fact asked for a pass mark before the pump runs, which nothing answers")
+		default:
+		}
+		walk.unbounded(t)
+	})
 	t.Run("a launch fact waits for its claim's write under way", func(t *testing.T) {
 		walk := newTotalsWalk(t, nil)
 		end := walk.sup.finals.begin(ended)
@@ -652,6 +670,7 @@ func newTotalsWalk(t *testing.T, read func(context.Context) (runtime.LaunchTotal
 		t.Fatalf("build the planner's machine: %v", err)
 	}
 	sup := &supervisor{}
+	sup.pumping.Store(true)
 	sup.members.Store(totalsPlanner, &member{machine: machine})
 	conns := totalsConns{}
 	if read != nil {
