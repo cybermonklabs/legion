@@ -219,15 +219,22 @@ async function readTable(where: string, table: Locator): Promise<TableReading> {
   await table.evaluate(() => document.fonts.ready.then(() => undefined));
   // A face lands in the frame after it loads, and the page may answer it in the frame after.
   await nextFrames(table.page());
-  return settledValue(`${where}: the table's widths`, () => readTableOnce(table));
+  // A host can draw its Markdown again after these waits, each time with a new table, as the
+  // look's read in `readPlaceTable` meets too: a read of a table that has left the page answers
+  // nothing, and the table is found again.
+  return settledValue(`${where}: the table's widths`, () =>
+    standingValue(`${where}: the table`, () => readTableOnce(table))
+  );
 }
 
 /** One read of `table`'s boxes and the probe's widths (`readTable`), which waits for nothing:
- *  `readTable` has waited for the fonts and two frames before its poll. */
-function readTableOnce(table: Locator): Promise<TableReading> {
+ *  `readTable` has waited for the fonts and two frames before its poll. It answers `null` for a
+ *  table that has left the page. */
+function readTableOnce(table: Locator): Promise<TableReading | null> {
   return table.evaluate(
     (element, { attribute, em, sheet }) => {
       if (!(element instanceof HTMLTableElement)) throw new Error("expected a table");
+      if (!element.isConnected) return null;
       const px = (value: string): number => Number.parseFloat(value) || 0;
       let holder = element.parentElement;
       while (holder !== null && ["contents", "inline"].includes(getComputedStyle(holder).display)) {
@@ -991,12 +998,17 @@ async function readPlaceTable(
   return look;
 }
 
+/** Each group is one row, which visits its places one after another. A group holds few enough
+ *  places that desktop WebKit, about four times as slow over them as Chromium, ends the row well
+ *  inside the test timeout. */
 const placeGroups: Record<TablePlaceGroup, string> = {
   agents: "Agents rows, live turns, and broadcasts",
-  conversation: "Activity, Conversation, and the new issue page's turns and handoffs",
+  asks: "Inbox ask cards and a document footer's ask thread",
+  conversation: "Activity, Conversation, and Pinned turns and handoffs",
   documents: "decision, review, margin, backlink, and component prose",
   editors: "the five editor mounts",
-  inbox: "Inbox and Answers posts",
+  inbox: "the Inbox reading pane and Answers posts",
+  "issue-page": "the new issue page's rows, turns and handoffs",
 };
 
 test.describe("a Markdown table takes its frame's width before it scrolls, in each place that draws it", () => {
