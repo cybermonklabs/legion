@@ -388,7 +388,7 @@ type Delivery struct {
 // Carried is whether a prompt of this task that carried the start command was acknowledged
 // (keepCarried). Every later send of the task carries the command again, though the issue's mark
 // may stand by then, raised by a turn of another role's task of the generation: no turn of this
-// task is known to have run.
+// task is known to have run cleanly.
 type StartAt struct {
 	runtime.StartAt
 	Carried bool `json:"carried,omitempty"`
@@ -2656,12 +2656,14 @@ func (m *Machine) branchStarted(ctx context.Context, c Claim, d Delivery) (bool,
 // it (confirmationInDoubt, confirmingByQuestion): the turn may be another input's, Oh My Pi can
 // still answer the prompt busy, and that answer takes the confirmation back, so a mark raised on
 // it would stand with no role having read the command. So in practice the prompt's own clean
-// result raises it (promptResulted), and so does that result's confirmation of a task no turn was
-// matched to, before its claim write (confirmCarrying), since the turn ran whether or not the row
-// says so. It runs in the decision, under the claim-write bound (bounded), as the claim's own
-// writes do. A failure fails nothing: it is logged with the store's words, and a later task of the
-// generation, which reads no mark, carries the command again, which moves nothing in a working
-// copy already at the branch (workspace.StartAtBranch). Nil writes no mark.
+// result raises it (promptResulted), or the acknowledgement where that result was decided first
+// (keepCarried), and so does that result's confirmation of a task no turn was matched to, before
+// its claim write (confirmCarrying), since the turn ran whether or not the row says so. A turn's
+// start that names the pending delivery with nothing outstanding raises it too. It runs in the
+// decision, under the claim-write bound (bounded), as the claim's own writes do. A failure fails
+// nothing: it is logged with the store's words, and a later task of the generation, which reads
+// no mark, carries the command again, which moves nothing in a working copy already at the branch
+// (workspace.StartAtBranch). Nil writes no mark.
 func (m *Machine) raiseBranchStart(ctx context.Context) {
 	p := m.claim.Pending
 	if m.deps.MarkBranchStarted == nil || p == nil || !p.StartAt.Carried || p.ConfirmedAt.IsZero() ||

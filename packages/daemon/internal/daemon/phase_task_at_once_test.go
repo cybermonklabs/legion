@@ -79,8 +79,8 @@ func TestAReadyWorkersPhaseTaskReachesItsAgentAtOnceWhateverTheIssuesOtherAgents
 // turn of that task, which Oh My Pi starts once it acknowledged the prompt and ends with the
 // prompt's result, raises the issue's mark that a role read its generation's start at the branch
 // (record.Issue.BranchStartedGeneration), which shows the delivery carried the start. The shim's
-// frames race the send's own acknowledgement, so the turn's start may be decided first, and then
-// only the result raises the mark (supervise's raiseBranchStart).
+// frames race the send's own acknowledgement: the prompt's result raises the mark, or the
+// acknowledgement where the result came first (supervise's raiseBranchStart).
 func TestATaskDeliverySendsTheAgentNothingButItsPrompt(t *testing.T) {
 	t.Parallel()
 	t.Run("a phase task while the tester is in a turn", func(t *testing.T) {

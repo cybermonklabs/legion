@@ -1747,9 +1747,10 @@ type Deps struct {
 	// changes nothing. A read that fails is the send's failure
 	// (runtime.ErrBranchStartMarkUnavailable): no prompt goes, and the task's next send reads
 	// again; it runs on the send's own goroutine. A write that fails is logged and fails nothing;
-	// it runs in the decision of the prompt's clean result. Both run under the claim-write bound
-	// (Machine.bounded) and write no claim row. Nil reads no mark and writes none: every such task
-	// carries the command.
+	// it runs in the decision that settles the confirmation: in practice the prompt's clean
+	// result, or the acknowledgement where that result came first. Both run under the claim-write
+	// bound (Machine.bounded) and write no claim row. Nil reads no mark and writes none: every
+	// such task carries the command.
 	BranchStarted     func(ctx context.Context, c Claim, d Delivery) (bool, error)
 	MarkBranchStarted func(ctx context.Context, c Claim, d Delivery) error
 	// LaunchStarted reports the actual process start, before the write that records its locator.
@@ -4315,7 +4316,7 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 			return false, nil
 		}
 	case PromptAcked:
-		m.keepCarried(ev)
+		m.keepCarried(ctx, ev)
 		return m.fenceOutcome(ctx, "PromptAcked", ev.Generation, ev.DeliveryID)
 	case PromptRefused:
 		return m.fenceOutcome(ctx, "PromptRefused", ev.Generation, ev.DeliveryID)
@@ -4447,15 +4448,17 @@ func (m *Machine) fenceOutcome(ctx context.Context, event string, generation uin
 // take-back or a relaunch gave it, and every later send of it carries the command again. A task
 // that replaced it while its send was in flight is marked too, and carries the command a second
 // time, which moves nothing in a working copy already at the branch (workspace.StartAtBranch).
-// The issue's mark waits for the prompt's clean result (raiseBranchStart). The flag reaches the
-// store with the delivery's next write (unsaved).
-func (m *Machine) keepCarried(ev PromptAcked) {
+// The issue's mark waits for the prompt's clean result (raiseBranchStart), and where that result
+// was decided before this acknowledgement, which found the task not yet carried, it is raised
+// here. The flag reaches the store with the delivery's next write (unsaved).
+func (m *Machine) keepCarried(ctx context.Context, ev PromptAcked) {
 	p := m.claim.Pending
 	if !ev.CarriedStart || p == nil || !p.StartAt.Set() || p.StartAt.Carried {
 		return
 	}
 	p.StartAt.Carried = true
 	m.unsaved = true
+	m.raiseBranchStart(ctx)
 }
 
 // fenceRequest is the fence on an agent's own request: it must come from the claim's current

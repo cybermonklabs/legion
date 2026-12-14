@@ -160,8 +160,8 @@ func markedHarness(t *testing.T, c Claim, mark *branchMark) *harness {
 const markReadFailedLine = "supervise: the daemon's store could not read the issue's mark of its start at the branch; " +
 	"the prompt was never sent and the delivery waits"
 
-// markWriteFailedLine is the message the prompt's result is logged under where the store did not
-// take the mark it raised (raiseBranchStart).
+// markWriteFailedLine is the message the decision that raises the mark is logged under where the
+// store did not take it (raiseBranchStart).
 const markWriteFailedLine = "supervise: the daemon's store did not take the issue's mark of its start at the branch; " +
 	"a later task of the generation carries the start command again"
 
@@ -560,6 +560,43 @@ func TestATurnThatBeganBeforeTheAcknowledgementRaisesTheMarkAtThePromptsResult(t
 
 	if !slices.Equal(mark.writes, []int{0}) || mark.generation != 6 {
 		t.Fatalf("the mark was written %v and stands at generation %d, want one write at the prompt's result, at generation 6",
+			mark.writes, mark.generation)
+	}
+}
+
+// A clean result of the carrying prompt that reaches the machine before the prompt's
+// acknowledgement finds the task not yet carried, so the acknowledgement, which marks it carried,
+// raises the mark: the task's turn ran.
+func TestAResultBeforeTheAcknowledgementRaisesTheMarkAtTheAcknowledgement(t *testing.T) {
+	mark := &branchMark{}
+	h := markedHarness(t, queuedClaim(), mark)
+	gated := newGatedConn()
+	h.conns.Register(testToken, gated)
+	if err := h.m.Handle(h.ctx, nextChangeTask()); err != nil {
+		t.Fatal(err)
+	}
+	id := waitFor(t, "the send of the next change's task", gated.entered)
+	if err := h.m.Handle(h.ctx, StreamTurnStart{Claim: testToken}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.m.Handle(h.ctx, StreamPromptResult{Claim: testToken, DeliveryID: id, AgentInvoked: true, Status: "completed"}); err != nil {
+		t.Fatal(err)
+	}
+	if p := h.claimOf(h.m).Pending; p == nil || p.ConfirmedAt.IsZero() || p.StartAt.Carried {
+		t.Fatalf("pending after the result = %+v, want the task confirmed and not yet carried", p)
+	}
+	if len(mark.writes) != 0 {
+		t.Fatalf("the mark was written %v before the acknowledgement, want no write: the task is not carried yet", mark.writes)
+	}
+	h.conns.Register(testToken, h.conn)
+	gated.release <- struct{}{}
+	h.settle(h.m)
+
+	if sent := gated.Prompts(); len(sent) != 1 || !opensWith(sent[0].Message, startCommand) {
+		t.Fatalf("the send was %+v, want the task with its start command", sent)
+	}
+	if !slices.Equal(mark.writes, []int{0}) || mark.generation != 6 {
+		t.Fatalf("the mark was written %v and stands at generation %d, want one write at the acknowledgement, at generation 6",
 			mark.writes, mark.generation)
 	}
 }
