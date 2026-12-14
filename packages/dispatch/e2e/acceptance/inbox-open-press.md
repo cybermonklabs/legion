@@ -235,6 +235,8 @@ The reply matrix has 34 add/edit/delete pairs, with additions only for Agent con
 Its five-fixture calibration has 170 reply pairs, plus the 15 selected-conversation pairs.
 The `decision-reply` fixture uses the answered decision's actual Reply row through `AskThreadPane` → `ThreadDocumentBody` → `DocumentPane` and the block-framed compact footer.
 It is not the thread-only answered-ask presentation.
+For the document-hosted kinds (`decision`, `decision-reply` and `retired-decision`), both pages open the thread's earlier-replies fold with a real click before the measured write.
+Their reply list stays where placement put it until a reader acts, so without that click the witness's scroll does not bring the added reply into view on either build.
 
 For `retired-decision`, the candidate opens the actual document retired by the seed's pre-mortem conversion.
 Frozen B opens a separate, real, unretired decision with the same open/unanswered state, question, options, reader, reply bodies and targets, and read-through state.

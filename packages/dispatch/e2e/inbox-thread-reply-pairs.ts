@@ -700,7 +700,9 @@ async function withReplyFixture<T>(
       () => openPairedParityThreads(activePair, seed, threads),
       30_000
     );
-    if (kind === "retired-decision")
+    // A document-hosted reply list stays where placement put it until a reader acts, so the
+    // witness's scroll alone cannot bring an added reply into view; the fold click is that act.
+    if (kind === "decision" || kind === "decision-reply" || kind === "retired-decision")
       await Promise.all(
         pages.map((page, side) => stages.run(`${name}/${side}/expand`, () => expandThread(page)))
       );
