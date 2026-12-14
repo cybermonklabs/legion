@@ -90,7 +90,11 @@ task stands"), to what `step` does with `NewReport t r`:
     gate on the step rule 17 took): the pass moves, tells and ends nothing. Before the attestations
     settle: the key applied with its body, `movedAt` the time, every task at its place, T waiting for
     attestation, no run, no owed task but the run's closed, and after the closes only the gate's
-    tells of input heads and reads of attestations; then the attestations settle.
+    tells of input heads and reads of attestations; then the attestations settle. Once they settle,
+    T still waits for its attestation or is done, unless the settle emitted something: every move the
+    settle makes ends a run, and every rejoin tells its attester (`settle_soFar`). So a step that
+    takes such a pass and then neither moves T nor leaves it waiting, emitting nothing, fails this
+    clause: `Faults/AttestingPass.lean` (the acceptance's B1) refutes the statement so.
 
 A report behind its role's entry that answers for it is valid (clause 7 covers it): one call
 finishes a step. L15 (R12) is the two-call fence that refused it; `Faults/L15.lean` puts it back
@@ -2927,6 +2931,429 @@ theorem passAttested_held {st : Stepping} {ti : Nat} (hi : ti < st.s.tasks.lengt
 
 
 
+/-! ## What the settle of the attestations does to one task -/
+
+/-- Task `i` of `b` is task `i` of `a`, or that task made done with its wait left (Go's `finishAttested`). -/
+def DoneAt (a b : List Task) (i : Nat) : Prop :=
+  b.getD i default = a.getD i default ∨ b.getD i default = { a.getD i default with state := TaskDone, wait := "" }
+
+theorem DoneAt.refl (a : List Task) (i : Nat) : DoneAt a a i := Or.inl rfl
+
+theorem DoneAt.trans {a b c : List Task} {i : Nat} (h1 : DoneAt a b i) (h2 : DoneAt b c i) : DoneAt a c i := by
+  rcases h1 with h1 | h1 <;> rcases h2 with h2 | h2
+  · exact Or.inl (h2.trans h1)
+  · exact Or.inr (by rw [h2, h1])
+  · exact Or.inr (h2.trans h1)
+  · exact Or.inr (by rw [h2, h1])
+
+/-- Every task of `b` is that of `a` or made done, and the tasks keep their ids and number. -/
+def DoneEvery (a b : List Task) : Prop :=
+  b.length = a.length ∧ b.map (·.id) = a.map (·.id) ∧ ∀ i, DoneAt a b i
+
+theorem DoneEvery.refl (a : List Task) : DoneEvery a a := ⟨rfl, rfl, fun i => DoneAt.refl a i⟩
+
+theorem DoneEvery.trans {a b c : List Task} (h1 : DoneEvery a b) (h2 : DoneEvery b c) : DoneEvery a c :=
+  ⟨h2.1.trans h1.1, h2.2.1.trans h1.2.1, fun i => (h1.2.2 i).trans (h2.2.2 i)⟩
+
+theorem getD_set_ne {α : Type} [Inhabited α] {l : List α} {i j : Nat} {x : α} (h : i ≠ j) :
+    (l.set j x).getD i default = l.getD i default := by
+  simp [List.getD_eq_getElem?_getD, List.getElem?_set_ne (Ne.symm h)]
+
+theorem doneEvery_set_done (l : List Task) (k : Nat) :
+    DoneEvery l (l.set k { l.getD k default with state := TaskDone, wait := "" }) := by
+  refine ⟨by simp, ?_, fun i => ?_⟩
+  · rw [List.map_set]
+    conv => rhs; rw [← set_getD_self l k, List.map_set]
+  · by_cases h : i = k
+    · subst h
+      by_cases hl : i < l.length
+      · exact Or.inr (getD_set_self hl)
+      · left
+        simp [List.getD_eq_getElem?_getD, List.getElem?_eq_none (by simpa using hl), hl]
+    · exact Or.inl (getD_set_ne h)
+
+theorem queueAttestationRead_tasks (st : Stepping) (s : State) (T : Task) :
+    (queueAttestationRead st s T).s.tasks = st.s.tasks := by
+  unfold queueAttestationRead
+  dsimp only
+  repeat' split
+  all_goals rfl
+
+theorem tellInputHead_tasks (st : Stepping) (input source verdict head : String) :
+    (tellInputHead st input source verdict head).s.tasks = st.s.tasks := by
+  unfold tellInputHead
+  show (Id.run (forIn (m := Id) _ st _)).s.tasks = _
+  refine forIn_inv (fun x : Stepping => x.s.tasks = st.s.tasks) _ ?_ _ st rfl
+  intro _ x hx
+  dsimp only
+  repeat' split
+  all_goals exact ⟨_, rfl, hx⟩
+
+theorem DoneEvery.of_eq {a b : List Task} (h : b = a) : DoneEvery a b := by
+  subst h; exact DoneEvery.refl _
+
+theorem finishPass_tasks (st : Stepping) : DoneEvery st.s.tasks (finishPass st).s.tasks := by
+  unfold finishPass
+  show DoneEvery st.s.tasks (Id.run (forIn (m := Id) st.s.tasks (Id.run (forIn (m := Id) st.s.tasks st _), 0) _)).1.s.tasks
+  refine forIn_inv (fun x : Stepping × Nat => DoneEvery st.s.tasks x.1.s.tasks) _ ?_ _ _ ?_
+  · intro _ x hx
+    dsimp only
+    split
+    · exact ⟨_, rfl, hx⟩
+    · split
+      · refine ⟨_, rfl, ?_⟩
+        show DoneEvery st.s.tasks (queueAttestationRead x.1 st.s _).s.tasks
+        rw [queueAttestationRead_tasks]; exact hx
+      · refine ⟨_, rfl, hx.trans ?_⟩
+        show DoneEvery x.1.s.tasks (putTask (queueAttestationRead x.1 st.s _).s.tasks x.2 _)
+        rw [queueAttestationRead_tasks]
+        exact doneEvery_set_done _ _
+  · show DoneEvery st.s.tasks (Id.run (forIn (m := Id) st.s.tasks st _)).s.tasks
+    refine forIn_inv (fun x : Stepping => DoneEvery st.s.tasks x.s.tasks) _ ?_ _ _ (DoneEvery.refl _)
+    intro _ x hx
+    dsimp only
+    split
+    · exact ⟨_, rfl, hx⟩
+    · refine ⟨_, rfl, ?_⟩
+      show DoneEvery st.s.tasks (Id.run (forIn (m := Id) st.s.evidence x _)).s.tasks
+      refine forIn_inv (fun y : Stepping => DoneEvery st.s.tasks y.s.tasks) _ ?_ _ _ hx
+      intro _ y hy
+      split
+      · exact ⟨_, rfl, by rw [tellInputHead_tasks]; exact hy⟩
+      · exact ⟨_, rfl, hy⟩
+
+theorem finishRounds_tasks : ∀ (fuel : Nat) (st : Stepping), DoneEvery st.s.tasks (finishRounds fuel st).s.tasks
+  | 0, st => DoneEvery.refl _
+  | fuel + 1, st => by
+    unfold finishRounds
+    dsimp only
+    split
+    · exact finishPass_tasks st
+    · exact (finishPass_tasks st).trans (finishRounds_tasks fuel _)
+
+theorem finishAttested_tasks (st : Stepping) : DoneEvery st.s.tasks (finishAttested st).s.tasks :=
+  finishRounds_tasks _ st
+
+theorem mergeAttested_tasks (st : Stepping) (ti : Nat) : DoneEvery st.s.tasks (mergeAttested st ti).2.s.tasks := by
+  unfold mergeAttested
+  simp only [Id.run_bind]
+  split
+  · rename_i r heq
+    revert heq
+    refine forIn_inv' (fun x : Option (Bool × Stepping) × Unit =>
+      x.1 = some r → DoneEvery st.s.tasks r.2.s.tasks) _ ?_ _ _ ?_
+    · intro _ x _
+      split
+      · refine ⟨_, Or.inr rfl, fun h => ?_⟩
+        cases h
+        exact finishAttested_tasks st
+      · exact ⟨_, Or.inl rfl, fun h => by cases h⟩
+    · intro h
+      cases h
+  · show DoneEvery st.s.tasks (queueAttestationRead (finishAttested st) _ _).s.tasks
+    rw [queueAttestationRead_tasks]
+    exact finishAttested_tasks st
+
+/-! ### What a step function does to the tasks: one index, and tasks made done -/
+
+/-- `b`'s tasks are `a`'s with their ids and number, but at index `j`, and any of them made done. -/
+def FrameAt (a b : List Task) (j : Nat) : Prop :=
+  b.length = a.length ∧ b.map (·.id) = a.map (·.id) ∧ ∀ i, i ≠ j → DoneAt a b i
+
+theorem FrameAt.refl (a : List Task) (j : Nat) : FrameAt a a j := ⟨rfl, rfl, fun i _ => DoneAt.refl a i⟩
+
+theorem FrameAt.trans {a b c : List Task} {j : Nat} (h1 : FrameAt a b j) (h2 : FrameAt b c j) : FrameAt a c j :=
+  ⟨h2.1.trans h1.1, h2.2.1.trans h1.2.1, fun i hi => (h1.2.2 i hi).trans (h2.2.2 i hi)⟩
+
+theorem DoneEvery.frameAt {a b : List Task} (h : DoneEvery a b) (j : Nat) : FrameAt a b j :=
+  ⟨h.1, h.2.1, fun i _ => h.2.2 i⟩
+
+theorem FrameAt.of_eq {a b : List Task} (h : b = a) (j : Nat) : FrameAt a b j := by
+  subst h; exact FrameAt.refl _ _
+
+theorem frameAt_set (l : List Task) (j : Nat) (x : Task) (hx : (l.getD j default).id = x.id) :
+    FrameAt l (l.set j x) j :=
+  ⟨by simp, map_id_set hx, fun _ hi => Or.inl (getD_set_ne hi)⟩
+
+theorem tellEnded_tasks (st : Stepping) (n : Notice) : (tellEnded st n).s.tasks = st.s.tasks := by
+  unfold tellEnded
+  split <;> rfl
+
+theorem waitAttestation_frameAt (st : Stepping) (j : Nat) : FrameAt st.s.tasks (waitAttestation st j).s.tasks j := by
+  unfold waitAttestation
+  dsimp only
+  split
+  · exact frameAt_set _ _ _ rfl
+  · exact FrameAt.refl _ _
+
+theorem passRecorded_id (st : Stepping) (ti : Nat) :
+    (passRecorded st ti).1.id = (st.s.tasks.getD ti default).id := by
+  unfold passRecorded
+  dsimp only
+  split
+  · split <;> split <;> split <;> rfl
+  · rfl
+
+theorem frameAt_putTask (l : List Task) (j : Nat) (x : Task) (hx : (l.getD j default).id = x.id) :
+    FrameAt l (putTask l j x) j :=
+  frameAt_set l j x hx
+
+/-- `passGate` with its branches spelled out: the gate read where `gate`, held where the merge is not attested,
+else the wait left behind. -/
+theorem passGate_eq (st : Stepping) (j : Nat) (ls : Bool) (t : Task) (ch : Bool) :
+    passGate st j ls t ch =
+      if (st.s.attests && merges t && ls && decide (t.«at» < Int64.ofNat t.line.length)) = true then
+        if (!(mergeAttested { st with s.tasks := putTask st.s.tasks j t } j).1) = true then
+          (true, waitAttestation (mergeAttested { st with s.tasks := putTask st.s.tasks j t } j).2 j)
+        else if (((mergeAttested { st with s.tasks := putTask st.s.tasks j t } j).2.s.tasks.getD j default).wait != "")
+            = true then
+          (false, { (mergeAttested { st with s.tasks := putTask st.s.tasks j t } j).2 with
+            s.tasks := putTask (mergeAttested { st with s.tasks := putTask st.s.tasks j t } j).2.s.tasks j
+              { (mergeAttested { st with s.tasks := putTask st.s.tasks j t } j).2.s.tasks.getD j default with
+                wait := "" } })
+        else (false, (mergeAttested { st with s.tasks := putTask st.s.tasks j t } j).2)
+      else if ch = true then (false, { st with s.tasks := putTask st.s.tasks j { t with wait := "" } })
+      else (false, st) := by
+  unfold passGate
+  rfl
+
+theorem passGate_frameAt (st : Stepping) (j : Nat) (ls : Bool) (t : Task) (ch : Bool)
+    (ht : (st.s.tasks.getD j default).id = t.id) : FrameAt st.s.tasks (passGate st j ls t ch).2.s.tasks j := by
+  have hM : FrameAt st.s.tasks (mergeAttested { st with s.tasks := putTask st.s.tasks j t } j).2.s.tasks j :=
+    (frameAt_putTask _ _ _ ht).trans ((mergeAttested_tasks _ j).frameAt j)
+  rw [passGate_eq]
+  split
+  · split
+    · exact hM.trans (waitAttestation_frameAt _ j)
+    · split
+      · exact hM.trans (frameAt_putTask _ _ _ rfl)
+      · exact hM
+  · split
+    · exact frameAt_putTask _ _ _ ht
+    · exact FrameAt.refl _ _
+
+theorem passAttested_frameAt (st : Stepping) (j : Nat) : FrameAt st.s.tasks (passAttested st j).2.s.tasks j := by
+  rw [passAttested_eq, recordThen_eq]
+  exact passGate_frameAt _ _ _ _ _ (passRecorded_id st j).symm
+
+
+
+/-! ## The settle of the attestations keeps a held task waiting, unless it emits -/
+
+/-- `b`'s effects are `a`'s with more after them. -/
+def Grows (a b : Stepping) : Prop := ∃ m, b.effects = a.effects ++ m
+
+theorem Grows.refl (a : Stepping) : Grows a a := ⟨[], by simp⟩
+
+theorem Grows.trans {a b c : Stepping} (h1 : Grows a b) (h2 : Grows b c) : Grows a c := by
+  obtain ⟨m1, e1⟩ := h1
+  obtain ⟨m2, e2⟩ := h2
+  exact ⟨m1 ++ m2, by rw [e2, e1, List.append_assoc]⟩
+
+theorem grows_emit (a : Stepping) (e : Effect) : Grows a (emit a e).2 := ⟨[_], rfl⟩
+
+theorem grows_tellEnded (a : Stepping) (n : Notice) : Grows a (tellEnded a n) := by
+  unfold tellEnded
+  split
+  · exact grows_emit _ _
+  · exact Grows.refl _
+
+theorem grows_mootOwed (a : Stepping) (m : Owed → Bool) (by_ : Core.Withdrawal) : Grows a (mootOwed a m by_) := by
+  rw [mootOwed_eq]
+  exact ⟨_, rfl⟩
+
+theorem grows_owe (a : Stepping) (k : EffectKind) (o : Owe) : Grows a (owe a k o) := by
+  rw [owe_eq]
+  exact ⟨_, rfl⟩
+
+theorem grows_of_eq {a b : Stepping} (h : b.effects = a.effects) : Grows a b := ⟨[], by rw [h, List.append_nil]⟩
+
+theorem holdRetro_shape (a : Stepping) (ti : Nat) (t : Task) (hold : RetroHold) (n : Notice) :
+    ∃ X : Stepping, ∃ e : Effect,
+      (holdRetro a ti t hold n = (emit (tellEnded X n) e).2 ∨ holdRetro a ti t hold n = tellEnded X n) ∧
+      X.effects = a.effects := by
+  unfold holdRetro
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact ⟨_, _, Or.inl rfl, rfl⟩
+  · exact ⟨_, default, Or.inr rfl, rfl⟩
+
+theorem grows_holdRetro (a : Stepping) (ti : Nat) (t : Task) (hold : RetroHold) (n : Notice) :
+    Grows a (holdRetro a ti t hold n) := by
+  obtain ⟨X, e, h | h, hX⟩ := holdRetro_shape a ti t hold n
+  · rw [h]
+    exact Grows.trans (grows_of_eq hX) ((grows_tellEnded X n).trans (grows_emit _ e))
+  · rw [h]
+    exact Grows.trans (grows_of_eq hX) (grows_tellEnded X n)
+
+theorem grows_awaitChildren (a : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : Handoff) (n : Notice) :
+    Grows a (awaitChildren a ti t mb c n) := by
+  obtain ⟨cs, h⟩ := awaitChildren_eq a ti t mb c n
+  rw [h]
+  exact ⟨_, rfl⟩
+
+theorem grows_enterRest (a : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice) :
+    Grows a (enterRest a t mb c reason n) := by
+  by_cases ha : ((stepAt t t.«at»).1.phase == Accepting) = true
+  · rw [enterRest_accepting _ _ _ _ _ _ ha]
+    exact grows_tellEnded _ _
+  · rw [enterRest_start _ _ _ _ _ _ (by simpa using ha)]
+    exact Grows.trans ⟨_, List.append_assoc _ _ _⟩ (grows_tellEnded _ _)
+
+theorem grows_enter (a : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice) :
+    Grows a (enter a t mb c reason n) := by
+  rw [enter_eq]
+  rcases hr : (retroHoldOf a.s t).2 with _ | _
+  · rcases hc : childrenHold a t n.phase with _ | _
+    · rw [holdsStart_none rfl hr hc]
+      simp only [Bool.false_eq_true, ↓reduceIte]
+      refine Grows.trans (grows_of_eq ?_) (grows_enterRest _ _ _ _ _ _)
+      split <;> rfl
+    · rw [holdsStart_children rfl hr hc]
+      exact grows_awaitChildren _ _ _ _ _ _
+  · rw [holdsStart_retro rfl hr]
+    exact grows_holdRetro _ _ _ _ _
+
+theorem grows_of_frame {a b : Stepping} (h : AttestFrame a b) : Grows a b := by
+  obtain ⟨-, -, -, -, -, l, hl, -⟩ := h
+  exact ⟨l, hl⟩
+
+/-- A kept task: waiting for its attestation, or done. -/
+def Kept (t : Task) : Prop := t.wait = WaitAttestation ∨ t.state = TaskDone
+
+/-- `b` grows `a`'s effects, and where it emits nothing it keeps task `i` kept. -/
+def Keeps (i : Nat) (a b : Stepping) : Prop :=
+  ∃ m, b.effects = a.effects ++ m ∧ (m = [] → Kept (a.s.tasks.getD i default) → Kept (b.s.tasks.getD i default))
+
+instance (t : Task) : Decidable (Kept t) := by unfold Kept; infer_instance
+
+theorem Keeps.refl (i : Nat) (a : Stepping) : Keeps i a a := ⟨[], by simp, fun _ h => h⟩
+
+theorem keeps_of_emit {i : Nat} {a b : Stepping} (h : Grows a b) (hne : b.effects ≠ a.effects) : Keeps i a b := by
+  obtain ⟨m, hm⟩ := h
+  refine ⟨m, hm, fun h0 => ?_⟩
+  subst h0
+  exact absurd (by rw [hm, List.append_nil]) hne
+
+theorem keeps_doneAt {i : Nat} {a b : Stepping} (h : Grows a b) (hd : DoneAt a.s.tasks b.s.tasks i) : Keeps i a b := by
+  obtain ⟨m, hm⟩ := h
+  refine ⟨m, hm, fun _ hh => ?_⟩
+  rcases hd with hd | hd
+  · rw [hd]; exact hh
+  · rw [hd]; exact Or.inr rfl
+
+/-- What the settle keeps so far from `st0`: it grew `st0`'s effects, and where it emitted nothing task `i` is kept. -/
+def SoFar (i : Nat) (st0 x : Stepping) : Prop :=
+  ∃ m, x.effects = st0.effects ++ m ∧ (m ≠ [] ∨ Kept (x.s.tasks.getD i default))
+
+theorem SoFar.step {i : Nat} {st0 x y : Stepping} (h1 : SoFar i st0 x) (h2 : Keeps i x y) : SoFar i st0 y := by
+  obtain ⟨m1, e1, h1⟩ := h1
+  obtain ⟨m2, e2, h2⟩ := h2
+  refine ⟨m1 ++ m2, by rw [e2, e1, List.append_assoc], ?_⟩
+  by_cases hm : m1 ++ m2 = []
+  · obtain ⟨rfl, rfl⟩ := List.append_eq_nil_iff.mp hm
+    exact Or.inr (h2 rfl (h1.resolve_left (by simp)))
+  · exact Or.inl hm
+
+theorem keeps_finishAttested (i : Nat) (st : Stepping) : Keeps i st (finishAttested st) :=
+  keeps_doneAt (grows_of_frame (finishAttested_frame st)) ((finishAttested_tasks st).2.2 i)
+
+theorem grows_waitAttestation (st : Stepping) (j : Nat) : Grows st (waitAttestation st j) := by
+  unfold waitAttestation
+  dsimp only
+  split
+  · exact grows_of_eq rfl
+  · exact Grows.refl _
+
+theorem grows_with_tasks (st : Stepping) (l : List Task) : Grows st { st with s.tasks := l } := grows_of_eq rfl
+
+theorem grows_passGate (st : Stepping) (j : Nat) (ls : Bool) (t : Task) (ch : Bool) :
+    Grows st (passGate st j ls t ch).2 := by
+  have hM : Grows st (mergeAttested { st with s.tasks := putTask st.s.tasks j t } j).2 :=
+    Grows.trans (grows_with_tasks st _) (grows_of_frame (mergeAttested_frame _ j))
+  rw [passGate_eq]
+  split
+  · split
+    · exact hM.trans (grows_waitAttestation _ j)
+    · split
+      · exact hM.trans (grows_with_tasks _ _)
+      · exact hM
+  · split
+    · exact grows_with_tasks _ _
+    · exact Grows.refl _
+
+theorem grows_passAttested (st : Stepping) (j : Nat) : Grows st (passAttested st j).2 := by
+  rw [passAttested_eq, recordThen_eq]
+  exact grows_passGate _ _ _ _ _
+
+theorem getD_out_of_range {l : List Task} {i : Nat} (h : ¬ i < l.length) : l.getD i default = default := by
+  rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none (Nat.le_of_not_lt h)]
+  rfl
+
+theorem keeps_passAttested (i : Nat) (st : Stepping) (ti : Nat) (hh : (passAttested st ti).1 = true) :
+    Keeps i st (passAttested st ti).2 := by
+  obtain ⟨m, hm⟩ := grows_passAttested st ti
+  refine ⟨m, hm, fun _ hK => ?_⟩
+  have hF := passAttested_frameAt st ti
+  by_cases hj : i = ti
+  · subst hj
+    by_cases hi : i < st.s.tasks.length
+    · exact Or.inl (passAttested_held hi hh).2
+    · rw [getD_out_of_range hi] at hK
+      rw [getD_out_of_range (by rw [hF.1]; exact hi)]
+      exact hK
+  · rcases hF.2.2 i hj with hd | hd
+    · rw [hd]; exact hK
+    · rw [hd]; exact Or.inr rfl
+
+theorem keeps_end {i : Nat} {a b : Stepping} (h : Grows a b) (e : Effect) : Keeps i a (emit b e).2 := by
+  obtain ⟨m, hm⟩ := h
+  refine ⟨m ++ [{ e with id := b.s.lastEffect + 1 }], ?_, fun h0 => ?_⟩
+  · show b.effects ++ [_] = _
+    rw [hm, List.append_assoc]
+  · simp at h0
+theorem keeps_rejoinAttester (i : Nat) (st : Stepping) (ti : Nat) : Keeps i st (rejoinAttester st ti) := by
+  unfold rejoinAttester
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact Keeps.refl i st
+  · exact keeps_end (Grows.trans (grows_mootOwed _ _ _) (grows_with_tasks _ _)) _
+
+
+theorem keeps_moveOn (i : Nat) (st : Stepping) (ti : Nat) (c : Handoff) (n : Notice) (w : StepRecord) :
+    Keeps i st (moveOn st ti c n w) := by
+  have hg := grows_passAttested st ti
+  have hk := keeps_passAttested i st ti
+  unfold moveOn
+  dsimp only [Id.run, pure, bind]
+  generalize passAttested st ti = p at hg hk
+  obtain ⟨held, st1⟩ := p
+  cases held
+  · simp only [Bool.false_eq_true, ↓reduceIte]
+    split
+    · exact keeps_end (hg.trans (Grows.trans (grows_with_tasks st1 _) (grows_tellEnded _ _))) _
+    · exact keeps_end (hg.trans (Grows.trans (grows_with_tasks st1 _) (grows_enter _ _ _ _ _ _))) _
+  · exact hk rfl
+
+/-- The settle of the attestations (doc.go rule 17, "Last, whatever r moved, the attestations settle") keeps a task
+waiting for its attestation, or makes it done, unless it emits: every move it makes ends a run. -/
+theorem settle_soFar (i : Nat) (st : Stepping) (hK : Kept (st.s.tasks.getD i default)) :
+    SoFar i st (settleAttestations st) := by
+  have h00 : SoFar i st st := ⟨[], by simp, Or.inr hK⟩
+  unfold settleAttestations
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact h00
+  · refine forIn_inv (SoFar i st) _ ?_ _ _ (h00.step (keeps_finishAttested i st))
+    intro _ x hx
+    repeat' split
+    all_goals first
+      | exact ⟨_, rfl, hx⟩
+      | exact ⟨_, rfl, hx.step (keeps_rejoinAttester i _ _)⟩
+      | exact ⟨_, rfl, hx.step (keeps_moveOn i _ _ _ _ _)⟩
+
+
+
 /-- Group 4, doc.go "To record a pass": on an attesting plan the merge's gate holds the pass of `r`'s step (Go's
 `passAttested` on the step rule 17 took). -/
 def GateHolds (s : State) (t : Core.Time) (r : Report) : Prop :=
@@ -2938,13 +3365,15 @@ instance (s : State) (t : Core.Time) (r : Report) : Decidable (GateHolds s t r) 
 /-- Group 4's outcome, doc.go "To move on": a pass the merge's gate holds moves, tells and ends nothing; T waits for
 attestation; then the attestations settle. Before they settle: the key applied with its body, `movedAt` the time,
 every task at its place, no run and no owed task but the run's closed, and after the closes only the gate's tells of
-input heads and reads of attestations. -/
+input heads and reads of attestations. Once they settle, T still waits for its attestation or is done, unless the
+settle emitted something (each move it makes ends a run, each rejoin tells its attester). -/
 def GateHoldOutcome (s : State) (t : Core.Time) (r : Report) (out : State × List Effect) : Prop :=
   ∃ st : Stepping, Settles st out ∧ st.s.applied = putApplied s.applied { key := r.key, report := r.body } ∧
     st.s.movedAt = t ∧ st.s.runs = s.runs ∧ st.s.owed = owedLeft s r ∧
     st.s.tasks.map (·.«at») = s.tasks.map (·.«at») ∧
     (st.s.tasks.getD (Case.index s r) default).wait = WaitAttestation ∧
-    ∃ l, st.effects = closes s r ++ l ∧ ∀ f ∈ l, f.kind = EffectTell ∨ f.kind = EffectReadInputs
+    (∃ l, st.effects = closes s r ++ l ∧ ∀ f ∈ l, f.kind = EffectTell ∨ f.kind = EffectReadInputs) ∧
+    ∃ m, out.2 = st.effects ++ m ∧ (m ≠ [] ∨ Kept (out.1.tasks.getD (Case.index s r) default))
 
 section
 variable {s : State} {t : Core.Time} {r : Report}
@@ -3008,7 +3437,7 @@ theorem clause_gate (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ LateRevie
     Bool.false_eq_true]
   obtain ⟨f1, f2, f3, f4, f5, l, hl1, hall⟩ := hF
   refine ⟨_, rfl, f3.trans s3, f4.trans s4, f1.trans s1, f2.trans s2, f5.trans (map_at_of_noTaskMoves s6), hW,
-    l, by rw [hl1, s5], hall⟩
+    ⟨l, by rw [hl1, s5], hall⟩, settle_soFar _ _ (Or.inl hW)⟩
 
 end
 

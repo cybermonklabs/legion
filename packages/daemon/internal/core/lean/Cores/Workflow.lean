@@ -8,6 +8,7 @@ import Cores.Workflow.Proofs
 import Cores.Workflow.C5
 import Cores.Workflow.Faults.L15
 import Cores.Workflow.Faults.RefusalReceipt
+import Cores.Workflow.Faults.AttestingPass
 import Cores.Workflow.Faults.OpenTwice
 import Cores.Workflow.Faults.CloseEarly
 import Cores.Workflow.Faults.MootAnyBy

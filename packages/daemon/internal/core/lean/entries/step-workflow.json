@@ -58,6 +58,13 @@
       "witness": "Workflow.Faults.L15.refutes"
     },
     {
+      "id": "b1-attesting-pass-dropped",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.AttestingPass",
+      "refutes": "Workflow.valid_report_advances",
+      "witness": "Workflow.Faults.AttestingPass.refutes"
+    },
+    {
       "id": "b3-refusal-writes-receipt",
       "kind": "lean",
       "module": "Cores.Workflow.Faults.RefusalReceipt",

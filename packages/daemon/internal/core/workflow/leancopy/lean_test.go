@@ -182,6 +182,16 @@ func TestLean_Faults_RefusalReceipt_refusal_changes_a_later_report(t *testing.T)
 	refusalReceipt.Check(t, "Workflow.Faults.RefusalReceipt.refusal_changes_a_later_report")
 }
 
+var attestingPass = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.AttestingPass",
+	"Workflow.Faults.AttestingPass.refutes", "Workflow.Faults.AttestingPass.drops_a_valid_pass")
+
+func TestLean_Faults_AttestingPass_refutes(t *testing.T) {
+	attestingPass.Check(t, "Workflow.Faults.AttestingPass.refutes")
+}
+func TestLean_Faults_AttestingPass_drops_a_valid_pass(t *testing.T) {
+	attestingPass.Check(t, "Workflow.Faults.AttestingPass.drops_a_valid_pass")
+}
+
 var c5 = &leanlink.Theorems{Project: "../../lean", Module: "Cores.Workflow.C5", Names: []string{
 	"Workflow.open_once", "Workflow.close_only_at_outcome", "Workflow.moot_only_at_withdrawal",
 	"Workflow.work_point_closes_nothing", "Workflow.refused_again_opens_nothing",
