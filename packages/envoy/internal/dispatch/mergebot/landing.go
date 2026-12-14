@@ -121,6 +121,17 @@ func (b *Bot) landUnderLease(ctx context.Context, store QueueStore, reads QueueR
 			return b.failLanding(ctx, store, reads, writes, s, "queue order or head changed")
 		}
 	}
+	// An inactive member's head check may be retired without being posted. Check the member
+	// first, or waiting for all head checks would leave this landing in flight forever.
+	for _, member := range s.Members {
+		_, head, _, closed, merged, err := reads.QueuePull(ctx, s.Repo, member.Number)
+		if err != nil {
+			return err
+		}
+		if closed || merged || head != member.Head {
+			return b.failLanding(ctx, store, reads, writes, s, "member head or state changed")
+		}
+	}
 	ready, err := store.HeadChecksReady(ctx, s.Repo, s.ID)
 	if err != nil || !ready {
 		return err

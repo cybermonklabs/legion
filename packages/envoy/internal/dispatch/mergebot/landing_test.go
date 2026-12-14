@@ -161,6 +161,11 @@ func (w *landingWrites) Dequeue(ctx context.Context, repo, node, head, intent st
 
 func newLandingRig(t *testing.T) (*stagingRig, *landingGitHub, *landingWrites) {
 	t.Helper()
+	return newLandingRigWithChecks(t, true)
+}
+
+func newLandingRigWithChecks(t *testing.T, posted bool) (*stagingRig, *landingGitHub, *landingWrites) {
+	t.Helper()
 	r := newStagingRig(t)
 	r.b.Modes[stagingRepo] = mergebot.ModeLand
 	read := &landingGitHub{stagingReads: r.g, pool: r.p, timeline: map[int][]mergebot.QueueEvent{}, unreadable: map[int]bool{}, removals: map[int]mergebot.RemovalEvent{}, mergeOnRemoval: map[int]bool{}}
@@ -180,7 +185,9 @@ func newLandingRig(t *testing.T) (*stagingRig, *landingGitHub, *landingWrites) {
 	if got := r.first(t).Verdict; got != mergebot.StagingPassed {
 		t.Fatalf("staging verdict = %s", got)
 	}
-	r.b.TreeStepForTest(t.Context(), stagingRepo)
+	if posted {
+		r.b.TreeStepForTest(t.Context(), stagingRepo)
+	}
 	return r, read, writes
 }
 
@@ -194,6 +201,39 @@ func TestMergeBotLandingQueuesThePassedGroupAtTestedHeads(t *testing.T) {
 		want := r.group.Members[i]
 		if entry.Number != want.Number || entry.Head != want.Head || entry.Position != i+1 {
 			t.Fatalf("queue[%d] = %+v, want %+v", i, entry, want)
+		}
+	}
+}
+
+// A changed or closed member must end a passed landing even if its head check has not been
+// posted: the tree step retires that check, so waiting for it would hold the staging forever.
+func TestLandingRetiresChangedMemberBeforeOrAfterHeadCheck(t *testing.T) {
+	for _, posted := range []bool{false, true} {
+		for _, change := range []string{"moved", "closed", "merged"} {
+			t.Run(fmt.Sprintf("posted=%t/%s", posted, change), func(t *testing.T) {
+				r, read, writes := newLandingRigWithChecks(t, posted)
+				p := read.pull[2]
+				switch change {
+				case "moved":
+					p.Head = "moved"
+				case "closed":
+					p.Closed = true
+				case "merged":
+					p.Merged = true
+				}
+				read.pull[2] = p
+				tree := r.b.TreeGitHub.(*treeGitHub)
+				tree.heads[2] = p.Head
+				tree.closed[2] = p.Closed || p.Merged
+				for range 5 {
+					r.step(t)
+					r.b.TreeStepForTest(t.Context(), stagingRepo)
+				}
+				got := r.first(t)
+				if got.Verdict != mergebot.StagingNotReady || got.EndedAt.IsZero() || len(read.queue) != 0 || len(writes.sends) != 0 {
+					t.Fatalf("changed member held staging: verdict=%s ended=%v queue=%+v sends=%v logs=%s", got.Verdict, got.EndedAt, read.queue, writes.sends, r.logs.String())
+				}
+			})
 		}
 	}
 }
