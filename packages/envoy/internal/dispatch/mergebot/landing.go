@@ -280,6 +280,7 @@ func (b *Bot) failLanding(ctx context.Context, store QueueStore, reads QueueRead
 	if err := store.FailLanding(ctx, s.Repo, s.ID, reason); err != nil {
 		return err
 	}
+	b.log().Warn("dispatch: merge bot: landing failed; removing its queue entries", "repo", s.Repo, "staging", s.ID, "reason", reason)
 	return b.rollbackLanding(ctx, store, reads, writes, s, reason)
 }
 
