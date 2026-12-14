@@ -944,6 +944,11 @@ func TestAProductionReportPrefixKeepsConcurrentResults(t *testing.T) {
 			recovered, recoveryID, _ := checks.lookOf(tester, nextLook, stepRecordsWait)
 			at = retractProductionResults(t, checks, concurrent)
 			checks.awaitCloseRead(r.key, "the concurrent failure is retracted", at, eachPasses(doneByChecksCheck))
+			// A production reason also needs every check the look runs to pass in a fresh read
+			// (workflow's productionChecksPass), and c-sibling is one of them.
+			sibling := checks.recordCheck("c-sibling", "pass", doneByChecksMergeCommit)
+			checks.awaitCloseRead(r.key, "every check the look runs passes", checks.awaitResultFact(sibling),
+				eachPasses(doneByChecksCheck, "c-sibling"))
 			checks.reportLook(tester, recovered, nextLook, recoveryID, "pass", nil)
 			tester.endTurn()
 			checks.awaitIssue(r.key, "a genuinely later production recovery", inPhase(phase.Verifying))
