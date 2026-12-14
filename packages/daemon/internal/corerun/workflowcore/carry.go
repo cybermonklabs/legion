@@ -441,11 +441,12 @@ type queued struct {
 	message workflow.Effect
 }
 
-// deferred is a move Save left to its carrier: the task of subject, on its line, into the core's
-// place at, in state, which runStarts writes where no carrier entered the place.
+// deferred is a move Save left to its carrier: the task of subject, on its line, from the core's
+// place from into the place at, in state, which runStarts writes where no carrier entered the place.
 type deferred struct {
 	subject string
 	line    line
+	from    int64
 	at      int64
 	state   workflow.TaskState
 }
@@ -454,9 +455,9 @@ func withStarts(ctx context.Context, owns bool) context.Context {
 	return context.WithValue(ctx, startsKey{}, &starts{owns: owns})
 }
 
-// deferMove leaves the move of l's task of subject into the core's place at, in state, to the
-// carrier that enters it; false, leaving it to the caller, where ctx holds no queue.
-func deferMove(ctx context.Context, subject string, l line, at int64, state workflow.TaskState) bool {
+// deferMove leaves the move of l's task of subject from the core's place from into at, in state,
+// to the carrier that enters it; false, leaving it to the caller, where ctx holds no queue.
+func deferMove(ctx context.Context, subject string, l line, from, at int64, state workflow.TaskState) bool {
 	q, ok := ctx.Value(startsKey{}).(*starts)
 	if !ok {
 		return false
@@ -464,7 +465,7 @@ func deferMove(ctx context.Context, subject string, l line, at int64, state work
 	if q.moves == nil {
 		q.moves = map[string]deferred{}
 	}
-	q.moves[l.task.Task] = deferred{subject: subject, line: l, at: at, state: state}
+	q.moves[l.task.Task] = deferred{subject: subject, line: l, from: from, at: at, state: state}
 	return true
 }
 
@@ -492,17 +493,43 @@ func deferredMove(ctx context.Context, task string) bool {
 	return ok
 }
 
-// writeMove writes m as Save writes any move: the task's place and state, and the issue where its
-// tasks put it (Engine.PutTaskStanding).
+// writeMove writes m, a move no carrier entered. A move into a running step is still the engine's
+// own move (Engine.EnterStep, owing no effect), as the move into the owner's step, which owes no
+// worker task, is: the waits it ends, the step's start, the news and the merge forward. Its report
+// is the task's latest completed row (lastReport). Any other move is written as Save writes one:
+// the task's place and state, and the issue where its tasks put it.
 func (c Core) writeMove(ctx context.Context, tx pgx.Tx, m deferred) error {
-	if err := c.store.MoveTask(ctx, tx, m.line.task.ID, m.line.taskPlace(m.at), recordState(m.state)); err != nil {
-		return err
-	}
 	issue, err := c.issue(ctx, tx, m.subject)
 	if err != nil {
 		return err
 	}
+	if m.state == workflow.TaskRunning {
+		report, err := c.lastReport(ctx, tx, issue.Key, m.line)
+		if err != nil {
+			return err
+		}
+		return c.flow.EnterStep(ctx, tx, issue, m.line.task.Task, m.line.taskPlace(m.at), m.line.phases[m.at-1], report, m.at < m.from, "", 0)
+	}
+	if err := c.store.MoveTask(ctx, tx, m.line.task.ID, m.line.taskPlace(m.at), recordState(m.state)); err != nil {
+		return err
+	}
 	return c.flow.PutTaskStanding(ctx, tx, issue, m.line.task.Task)
+}
+
+// lastReport is the completed phases row of l's task whose completion is the latest, the zero row
+// for none.
+func (c Core) lastReport(ctx context.Context, tx pgx.Tx, issue string, l line) (record.PhaseRow, error) {
+	rows, err := c.store.Phases(ctx, tx, issue)
+	if err != nil {
+		return record.PhaseRow{}, err
+	}
+	var last record.PhaseRow
+	for _, row := range rows {
+		if row.StepTask == l.task.Task && row.CompletedAt.After(last.CompletedAt) && (row.Completed() || !row.CompletedAt.IsZero()) {
+			last = row
+		}
+	}
+	return last, nil
 }
 
 // runStarts writes each move Save left that no carrier claimed, in task order, then runs the
