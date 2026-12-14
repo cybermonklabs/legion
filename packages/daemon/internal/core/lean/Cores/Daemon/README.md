@@ -3,7 +3,7 @@
 The composed step (`internal/core/daemon`) holds the one table of obligations that every pure core opens, closes and withdraws through the effects `Open`, `Close` and `Moot` of `internal/core`.
 Its generic part is the table: `StepTable` in `internal/core/daemon/table.go`.
 This directory holds its exact Lean copy, the copy's theorems, their witnesses and their planted faults.
-The routing of each core's events into the composed step is in that core's own files, not here.
+The routing of the delivery core's events into the composed step, `StepDelivery`, and its copy are described under "The delivery core's place" below; each other core's routing comes with that core's own files.
 
 ## Files
 
@@ -68,3 +68,49 @@ The Go planted faults: a restart drops an entry; a work point moves the deadline
 - The runner's contract: `TestRunnerKeepsObligations` waits for the runner in `internal/corerun`.
 - A theorem of its own for the controller notice: the comparison and `TestStepTable` cover it.
 - Times wrap as `int64` on both sides, and the comparison draws limits and times that wrap; `deadline_met` is stated over the points the table computed, so it holds when they wrap.
+
+## The delivery core's place
+
+`StepDelivery` (`internal/core/daemon/delivery.go`) is the composed step of the delivery core (`internal/core/delivery`) and the table.
+Its state is both cores' states and the `Tellings`: the notices the composed step made to tell an obligation's owner or the controller, each with the obligation it tells of.
+It routes each event, at a fixed depth, so its Lean copy is structurally recursive:
+
+- A `delivery` event goes to `delivery.Step`. Each effect of the core is routed at the core's time (`State.Now` after the step), in order:
+  `open`, `close` and `moot` go to the table as its Open, Close and Moot, and the table's effects pass out;
+  `notice_carried` of a Telling's notice removes the first such Telling and goes to the table as the carried notice of its obligation; of any other notice it ends nothing here, since a notice obligation of the delivery core ends by its own Close;
+  every other effect passes out as a `delivery` effect.
+  A `restart` then goes to the table too.
+- A `point` event goes to the table; one whose payload is no point changes nothing.
+  `work_point` of a `deliver` or `notice` obligation goes to the delivery core as its `work_point` event; of any other kind it passes out.
+  Then the table hears the owner check of that obligation, whose `owner_notice` is told.
+  `owner_notice` and `controller_notice` are told: the Telling `tell:<who>:<kind>:<subject>:<episode>` is added unless held, and the delivery core is given its `notice_ready`, to the owner, or to `""`, which the delivery core routes to the project's controller.
+  Every other effect of the table passes out as a `table` effect.
+
+Each core mints its own effect identities, effects pass out in the order the cores make them, and the step answers nil for no effects and for no Tellings.
+
+Files:
+
+- `Delivery.lean`: the copy of `delivery.go`: `DeliveryLimits`, `Telling`, `DeliveryState`, `DeliveryEvent`, `DeliveryEffect`, `stepDelivery`.
+- `DeliveryWire.lean`: the byte encoding of those types, reusing `Cores/Delivery/Codec.lean`'s and `TableWire.lean`'s instances, each law proved, and their round-trip marks.
+- `DeliveryLink.lean`: the exports `cores_daemon_delivery_load`, `cores_daemon_delivery_step` and `cores_daemon_delivery_roundtrip`.
+- `Link.lean`: imports `TableLink`, `Cores.Delivery.Link` and `DeliveryLink`, so `lake build Cores.Daemon.Link:archive` holds every export the daemon package's test binary links (its tests import `internal/core/delivery/leancopy` for its generator and codec, whose cgo file names the delivery core's exports).
+- `DeliveryWitnesses.lean`: `toldAndCarried_ends_the_entry`, a sequence of two agents under `delivery.Defaults()` and `defaultLimits`, evaluated by `decide +kernel` (at the default recursion depth the elaborator's `decide` stops, and the kernel's evaluation of `Delivery.step` grows past use with a third agent): a ready task opens a deliver obligation, the worker accepts the prompt and no turn starts, at the work point the delivery core sends the task again and the owner check then tells the owner through a telling notice, and the carried telling ends the entry.
+
+The Go side:
+
+- `internal/core/daemon/delivery_test.go`: `TestStepDeliveryRoutes`, the fixed cases of that sequence and of the controller notice and the restart; each case's control runs the same events under a wrong rule of the routing, and the check must fail there.
+- `internal/core/daemon/delivery_faults_test.go`: a copy of the routing, built from both cores' exported steps, that takes one wrong rule; `TestFaultedCopyIsTheStepWithoutItsFault` pins the copy with no wrong rule to `StepDelivery` after every event of the fixed sequences, and requires each wrong rule to change one.
+- `internal/core/daemon/delivery_generate_test.go`: the routed generator, which walks `internal/core/delivery/leancopy.Generate` and adds the point events the table asked for (on time, early, late and twice), answers to the routed state's pending render, prepare, prompt and publish effects and to its accepted notices, restarts, point events that are no point and events of no kind, under the default and short table limits, one start in three holding a declared wait of another core; and `TestRoutedSeedsReachEveryBranch`, which fails when the 12 fixed sequences stop reaching a branch of the routing.
+- `internal/core/daemon/delivery_lean_test.go`: `TestDeliveryStepAgreesWithLean` compares the bytes of the whole next state and of every effect after each event of the fixed sequences, with the empty-not-nil check; `FuzzDeliveryStepAgreesWithLean`; `TestDeliveryCodecRoundTrip`.
+- `internal/core/daemon/leancopy/delivery.go`, `delivery_stub.go`, `delivery_codec.go` and `delivery_lean_test.go`.
+
+The Go planted faults, subtests of `TestDeliveryStepAgreesWithLean`, each first differing from the copy at the first event it changes: the routing drops a delivery Moot; the owner check runs before the work point of the delivery core; the NoticeCarried of a telling is not routed to the table.
+
+What the comparison does not show:
+
+- That either copy is right: it shows the Go and the Lean agree on the sequences drawn. No theorem is stated over `stepDelivery` yet.
+- The table's `refuse_open` and `refuse_end` after a routed event: the delivery core opens only the three named bounds, each episode above every one before it, and ends only episodes it opened, so no sequence reaches them.
+- That the delivery core's withdrawals end the table's entries: a Moot passes to the table with the delivery core's `By`, and only the table's withdrawing words end an entry. The delivery core moots by the producer's reason (`task_withdrawn`, `notice_withdrawn`), by `nothing left to say`, and by the sessions core's `Blocked` value, so an entry it withdrew stays in the table, reaches its points and tells its owner, until a Telling of it is carried.
+- What happens to a Telling whose obligation ends first: the Telling stays, and its notice goes on, until a turn carries it; the table then hears a carried notice of no entry, which changes nothing.
+- The deep run of the routed comparison: the entry names one fuzz target, `FuzzStepAgreesWithLean`, so `FuzzDeliveryStepAgreesWithLean` runs only its seed corpus in CI.
+- The events of the delivery core's own generator that name an effect follow its own state, whose effect identities part from the routed state's at the first work point or telling, so after that most of them name no pending effect; the routed generator's own answers carry the routed state forward.
