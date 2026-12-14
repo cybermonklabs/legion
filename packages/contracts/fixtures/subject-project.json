@@ -41,7 +41,12 @@
       "want": "notifications.role._.lead-reviewer"
     },
     { "fn": "legionWakeSubject", "args": ["priv"], "want": "notifications.legion.priv.wake" },
-    { "fn": "legionStateSubject", "args": ["infra"], "want": "notifications.legion.infra.state" }
+    { "fn": "legionStateSubject", "args": ["infra"], "want": "notifications.legion.infra.state" },
+    {
+      "fn": "legionWorkerSubject",
+      "args": ["legion"],
+      "want": "notifications.legion.legion.worker"
+    }
   ],
   "issueProject": [
     { "key": "INFRA-12", "project": "INFRA", "ok": true },
