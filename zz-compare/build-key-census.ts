@@ -28,6 +28,21 @@ function inlineTexts(document: string, label: string): Found[] {
         found.push({ label: `${label}:L${line + 1}:C${match.index! + 1}`, text });
       }
     }
+    for (const match of source.matchAll(/(`+)(.+?)\1(?!`)/g)) {
+      const code = match[2];
+      // A quoted span is read above; a JSON object is a probe's printed record and a ` *  ` span a source comment line, never list input.
+      if (/^\s*".*"\s*$/.test(code) || /^(?:\/\*\*| \*  )/.test(code)) continue;
+      if (/^\s*[[{]/.test(code)) {
+        try {
+          if (typeof JSON.parse(code) === "object") continue;
+        } catch {
+          // Not JSON: the span is read as Markdown below.
+        }
+      }
+      const text = code.replace(/\\(?:([nrt])|u([0-9a-fA-F]{4}))/g, (_, letter: string | undefined, hex: string | undefined) =>
+        letter === undefined ? String.fromCharCode(Number.parseInt(hex!, 16)) : letter === "n" ? "\n" : letter === "r" ? "\r" : "\t");
+      if (text.includes(CARET) || MARKER.test(text)) found.push({ label: `${label}:L${line + 1}:C${match.index! + 1}:code`, text });
+    }
   }
   for (let line = 0; line < lines.length; line++) {
     const open = /^( {0,3})(`{3,}|~{3,})[ \t]*([^`\s]*)[^`]*$/.exec(lines[line]);
