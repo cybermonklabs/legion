@@ -1941,7 +1941,7 @@ func TestMergeForwardHoldsOnlyTheRolesItsHoldReachesAtItsHeadAndPhaseUntilItLand
 		}
 	}
 	// Admitted is the phase the issue's architect works, which no place of today's line runs as
-	// (TodaysRole names no role there), and no merge forward stands there
+	// (lineRole names no role there), and no merge forward stands there
 	// (classify.MergeForwardStands). An ask the record names at admitted holds no role, the
 	// architect included, since the hold reaches the planner, the tester, the reviewer and the
 	// merger alone.

@@ -82,7 +82,7 @@ func entryRun(t *testing.T, tx pgx.Tx, issue string, place int, role claim.Role,
 }
 
 // Rows that hold several of one role are read by every reader with no walk as one row, the role's
-// row now (RoleRowNow): the row of the step whose run raised the role's highest entry, whichever
+// row now (RoleRowNowRun): the row of the step whose run raised the role's highest entry, whichever
 // step it runs and whatever order the rows come in, so a row of a step no run of the role raised
 // an entry at is below one whose run did. A phase worker's row holds no entry of its own but the
 // one a release before this one raised there (PhaseRowsEntry): where the role's runs hold none
@@ -216,7 +216,7 @@ func (phaseRowsStore) MergeRunPullRequestRow(context.Context, pgx.Tx, string) (*
 	return nil, nil
 }
 
-// The idle view reads each claim's role off its row now (RoleRowNow, the row of the step of its
+// The idle view reads each claim's role off its row now (RoleRowNowRun, the row of the step of its
 // run of the highest entry) and that run (RoleEntryRun): its entry, and whether its row records a
 // completion, whatever another row of the role holds. Here the tester's run of step 3 raised entry
 // 3, and that step's row records none, between two rows of steps whose runs raised lower entries

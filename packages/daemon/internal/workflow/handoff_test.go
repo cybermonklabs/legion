@@ -69,7 +69,7 @@ func TestReworkRoundAdvancesOnlyOnThatRoundsHandoff(t *testing.T) {
 }
 
 // phase.Handoff's writer of each phase with a handoff is the role the workflow starts on it, the
-// role of that phase's step on today's line (record.TodaysRole), so the route reads a record from
+// role of that phase's step on today's line (recordtest.LineRole), so the route reads a record from
 // that role's completion alone, and the task line names each role's word (handoffWord).
 func TestTheHandoffWriterOfEachPhaseIsTheRoleTheWorkflowStartsOnIt(t *testing.T) {
 	t.Parallel()

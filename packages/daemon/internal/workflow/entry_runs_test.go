@@ -130,7 +130,7 @@ func runStep(run record.Run) rowStep {
 	return rowStep{task: place.Task, place: place.Place}
 }
 
-// rowNowOf is role's row of key now, read with no walk (record.RoleRowNow): the row of the step of
+// rowNowOf is role's row of key now, read with no walk (record.RoleRowNowRun): the row of the step of
 // the run whose start raised the role's highest entry, whichever step's, the step the role works
 // now or worked last.
 func rowNowOf(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role) record.PhaseRow {

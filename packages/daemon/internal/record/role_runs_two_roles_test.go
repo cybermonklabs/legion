@@ -25,7 +25,7 @@ func TestRoleRunsReadsEveryRoleATokenIsReadFor(t *testing.T) {
 	token, err := claim.NewToken(project, issue.Key, claim.RoleTester)
 	must(t, err)
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issue))
+		must(t, writeIssue(ctx, tx, records, issue))
 		for _, request := range []SuperviseRequest{
 			{Op: "start", Tree: issue.Tree, Role: claim.RoleTester, Generation: issue.Generation, Phase: phase.Testing, Entry: 4, Task: "Test task a."},
 			{Op: "start", Tree: issue.Tree, Role: claim.RoleReviewer, Claim: token, Generation: issue.Generation, Phase: phase.Reviewing, Entry: 1,

@@ -63,7 +63,7 @@ func nextChangeRecord(t *testing.T, pool *pgxpool.Pool, key string, role claim.R
 	inTx(t, pool, func(tx pgx.Tx) {
 		ctx := context.Background()
 		store := record.NewStore()
-		// PutIssue leaves the start merge of a recorded issue as it stands, so the fixture writes it
+		// PutStanding leaves the start merge of a recorded issue as it stands, so the fixture writes it
 		// as the change's start does (record.Store.PutNextChangeStart).
 		if err := store.PutNextChangeStart(ctx, tx, key, record.Merge{Number: 41, Base: changeBase}); err != nil {
 			t.Fatalf("record the merge %s's next change starts from: %v", key, err)

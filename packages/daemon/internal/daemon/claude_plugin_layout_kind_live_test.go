@@ -39,6 +39,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planmodel "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -329,7 +330,7 @@ func (r *layoutCaptureRun) seed(number int, configured bool) claim.Token {
 		Title: "Claude plugin layout capture", Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
 		HandedOver: true, Rank: "U"}
 	if err := seedTransact(r.ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutIssue(ctx, tx, member); err != nil {
+		if err := recordtest.WriteIssue(ctx, tx, records, member); err != nil {
 			return err
 		}
 		if err := (&liveProof{records: records}).admit(ctx, tx, issue); err != nil || !configured {

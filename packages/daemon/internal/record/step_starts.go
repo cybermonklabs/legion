@@ -348,7 +348,7 @@ var runRole = builtSQL(runRoleSQL("step_starts"))
 // It is the one function of that role, and both its readers embed this text: the issue's own read,
 // which computes the role the state route serves (observedStepRoleColumn,
 // Issue.ObservedStepRole), and each write of an issue, which records the same function's answer
-// in issues.observed_step_role (Postgres.PutIssue), the copy the state events compare before and
+// in issues.observed_step_role (Postgres.PutStanding), the copy the state events compare before and
 // after a write, since a move writes the rows before the issue.
 func stepRoleSQL(key, generation string) string {
 	return `coalesce((select ` + runRoleSQL("r") + ` from step_starts r

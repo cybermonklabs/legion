@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 // The tests of the production check in verifying (D6): it opens at the first fresh read after the
@@ -240,7 +241,7 @@ func TestAProductionCheckOpensAtTheFirstReadAndItsLookStarts(t *testing.T) {
 				}
 				rig.now = stored.Entered.Add(time.Second)
 				seedRecord(t, rig.pool, func(tx pgx.Tx) error {
-					if err := record.NewStore().PutIssue(t.Context(), tx, issue); err != nil {
+					if err := recordtest.WriteIssue(t.Context(), tx, record.NewStore(), issue); err != nil {
 						return err
 					}
 					view, err := rig.engine.closeWait(t.Context(), tx, issue)

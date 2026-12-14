@@ -255,6 +255,7 @@ go_test(
         "waiting_line_priority_test.go",
         "worker_claim_test.go",
         "workspace_no_reader_test.go",
+        "write_issue_fixture_test.go",
     ],
     data = [
         "//packages/contracts:files_fixtures_dispatch_results_any",  # keep

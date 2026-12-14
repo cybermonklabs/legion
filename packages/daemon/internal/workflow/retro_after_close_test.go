@@ -1342,8 +1342,8 @@ func TestTheStartOfARetroAfterACloseNamesNoPhaseAndItsRun(t *testing.T) {
 }
 
 // The retro after a close is run by the claim of the worker on the implementer's step
-// (issueRoleLastWorker: the claim of its latest run, which the close ended), the claim the close
-// spares and the run's record names (retroAtClose), as retroHoldsRole reads it: here the runs of
+// (taskLastWorker: the claim of its latest run, which the close ended), the claim the close
+// spares and the run's record names (retroAtClose), as the retro's readers read it: here the runs of
 // the implementer's step ran under the planner's claim, an agent that started as the planner, so
 // that claim's is the retro's step start, the run's record, and the claim the retro's start names
 // (record.SuperviseRequest.Claim), since a start naming none reads back as the implementer's own

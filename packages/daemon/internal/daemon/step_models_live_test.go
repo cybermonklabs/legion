@@ -60,6 +60,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -1360,11 +1361,12 @@ func (r *stepModelsLive) seed() {
 	ctx := context.Background()
 	for _, issue := range r.issues {
 		if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			return r.records.PutIssue(ctx, tx, record.Issue{
+			return recordtest.WriteIssue(ctx, tx, r.records, record.Issue{
 				Key: issue.key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: issue.key, Project: r.cfg.Project,
 				Title: issue.title, Phase: phase.Admitted, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
 				Rank: issue.rank, LastDispatchSeq: issue.lastSeq, HandedOver: true,
 			})
+
 		}); err != nil {
 			t.Fatalf("seed %s: %v", issue.key, err)
 		}

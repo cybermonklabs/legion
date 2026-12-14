@@ -343,7 +343,7 @@ func TestTheOpenRunsAndTheLatestRunOfEachPlace(t *testing.T) {
 }
 
 // The open run of a role is the one of an issue's open runs (OpenRuns) that the role works
-// (RunOfRole), by the role the run stores: the merger's merge, the issue's own architect's
+// (runOfRole), by the role the run stores: the merger's merge, the issue's own architect's
 // acceptance of the key owner, and the plan step's role elsewhere, which the run answers as its
 // Role. A role that works no open run names none. A request by role on an issue where the role
 // works two open runs, of two tasks, is refused naming both by the API's selector (workerToken's
@@ -1228,7 +1228,7 @@ func TestTheLatestRunPullRequestReadsDistinguishNoRunFromNoPullRequest(t *testin
 	ctx := t.Context()
 	inTx(t, st, func(tx pgx.Tx) {
 		issue := issueFixture(planIssue)
-		must(t, records.PutIssue(ctx, tx, issue))
+		must(t, writeIssue(ctx, tx, records, issue))
 		task := runTask(t, tx, issue.Key, issue.Generation, "a")
 		branch, err := records.AssignTaskBranch(ctx, tx, task)
 		must(t, err)

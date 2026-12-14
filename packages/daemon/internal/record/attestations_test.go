@@ -27,7 +27,7 @@ func TestAttestationsSurvivePhaseClearsAndCarriedRuns(t *testing.T) {
 	a := Attestation{Issue: planIssue, Generation: gen, Task: "a", Attester: "c", Position: 1, Entry: 2, Attempt: 3,
 		SourceHead: "implementation-a", ReadHead: "joined-a", Verdict: "pass", Report: "test-report"}
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issue))
+		must(t, writeIssue(ctx, tx, records, issue))
 		putPlan(t, tx, v, tasks, steps)
 		must(t, records.MarkRunStarted(ctx, tx, planIssue, gen, planIssue, planGivenAt, true))
 		must(t, records.SetPassedHead(ctx, tx, planIssue, gen, "a", a.SourceHead))
@@ -83,7 +83,7 @@ func TestAttestationModeIsChosenOncePerRun(t *testing.T) {
 	inTx(t, st, func(tx pgx.Tx) {
 		issue := issueFixture(planIssue)
 		issue.Generation = 1
-		must(t, records.PutIssue(ctx, tx, issue))
+		must(t, writeIssue(ctx, tx, records, issue))
 		putPlan(t, tx, v, tasks, steps)
 		if readPlan(t, tx, planIssue, 1).TaskAttestations {
 			t.Fatal("a missing run row enabled attestation")

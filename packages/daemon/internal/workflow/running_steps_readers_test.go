@@ -88,7 +88,7 @@ func twoRunningTasks(t *testing.T, pool *pgxpool.Pool, key string, generation ui
 // task of a plan.
 //
 // The fault it catches is a running step that no resume path reaches (its control: one path read
-// through the role of the issue's phase alone, record.TodaysRole, which gives the reviewer
+// through the role of the issue's phase alone, recordtest.LineRole, which gives the reviewer
 // nothing on that path).
 func TestEachResumePathReachesEachRunningStep(t *testing.T) {
 	t.Parallel()
@@ -349,7 +349,7 @@ func TestEachResumePathReachesEachRunningStep(t *testing.T) {
 // released.
 //
 // The fault it catches is a release that reads the role of the issue's phase alone (its control:
-// idlePhaseOpen on record.TodaysRole(view.Phase), which releases the pod and takes the reviewer's
+// idlePhaseOpen on recordtest.LineRole(view.Phase), which releases the pod and takes the reviewer's
 // claim under its due reminder).
 func TestTheIdleReleaseTakesNoClaimOfARunningStep(t *testing.T) {
 	t.Parallel()
@@ -398,7 +398,7 @@ func TestTheIdleReleaseTakesNoClaimOfARunningStep(t *testing.T) {
 }
 
 // The steps of an issue of one task that take work (OpenStepsOf), in every phase of phase.All and
-// in each hold the issue can take, name the role of the phase it stands in (record.TodaysRole) and, at
+// in each hold the issue can take, name the role of the phase it stands in (recordtest.LineRole) and, at
 // step, the role of the step the plan names. They name none at the architect's admitted and
 // accepting, none while the issue is held and none where no role works. Each row reads its running
 // steps from the rows the read of its plan rows gives (pods.RunningColumn: one row for its task

@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "recordtest.go",
         "roles.go",
+        "write_issue.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/record/recordtest",
     visibility = ["//packages/daemon:__subpackages__"],

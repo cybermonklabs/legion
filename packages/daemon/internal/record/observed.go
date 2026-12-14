@@ -101,7 +101,7 @@ func observationAt(at phase.Phase, tree string, awaiting *Awaiting, stepRole str
 	return observed
 }
 
-// observedIssueFields is the fields of an issue a state change of PutIssue can name, in the order
+// observedIssueFields is the fields of an issue a state change of PutStanding can name, in the order
 // it names them, which is the order IssueObservation.encoded answers their values in.
 var observedIssueFields = [...]StateField{StateFieldPhase, StateFieldTree, StateFieldWaitingOn, StateFieldStepRole}
 

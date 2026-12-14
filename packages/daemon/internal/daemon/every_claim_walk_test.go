@@ -325,7 +325,7 @@ func outboxReaches(t *testing.T, pool *store.Pool, key string, op record.Supervi
 
 // retireLookReachesSecondClaim seeds a child whose numbered tester run has ended at done, with an
 // open production check. RetireOpenLook must enqueue retire_look for that run's claim, not the
-// role's own token. The negative control makes retireLook use workerNamed, whose open-run read
+// role's own token. The negative control makes retireLook name the role's open run's claim, whose open-run read
 // misses the ended tester run.
 func retireLookReachesSecondClaim(t *testing.T) {
 	t.Parallel()

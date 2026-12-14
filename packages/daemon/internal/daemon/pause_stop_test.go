@@ -1399,7 +1399,7 @@ func TestIdleOfAClaimThatOwesNothingArmsNoBackstopWhenAPauseStopsIt(t *testing.T
 	}
 }
 
-// putPhaseRow writes role's phases row now of LEGION-208 (record.RoleRowNow), with its completion
+// putPhaseRow writes role's phases row now of LEGION-208 (recordtest.RowNow), with its completion
 // recorded where completed is set (the handoff record a completion names, as the workflow records
 // it), stands role on entry (0 for none) where the role keeps it — the architect on that row, a
 // phase worker on the run of its step (seedEntryRun) — and leaves the issue in its phase.

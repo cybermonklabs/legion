@@ -163,9 +163,9 @@ func TestTheLastStepWithNoAcceptanceStartsTheMergerAndTheRetro(t *testing.T) {
 }
 
 // The retro beside the merge is run by the claim of the worker on the implementer's step
-// (retroAgent, issueRoleLastWorker: the claim of its latest run, over by the sign-off), as the retro
+// (retroAgent, taskLastWorker: the claim of its latest run, over by the sign-off), as the retro
 // after a close is (TestARetroAfterACloseIsRunByTheWorkerOnItsRolesStep), so the run's record names
-// the claim retroHoldsRole and stopIssueAfterRetro read of that role: here the runs of the
+// the claim the retro's readers and stopIssueAfterRetro read of that role: here the runs of the
 // implementer's step ran under the planner's claim, an agent that started as the planner, so the
 // sign-off's retro names that claim on its run's record and on its step start. The control is the
 // implementer's own claim on those runs, which runs the retro.

@@ -39,7 +39,7 @@ func taskRecordsAt(t *testing.T, issue record.Issue, stored *record.StoredPlan, 
 	if kept.Phase == "" && stored != nil {
 		kept.Phase, kept.Hold = issuePhaseOfTasks(walksOf(kept.Key, stored))
 	}
-	if err := records.PutIssue(t.Context(), tx, kept); err != nil {
+	if err := recordtest.WriteIssue(t.Context(), tx, records, kept); err != nil {
 		t.Fatal(err)
 	}
 	var tasks []record.PlanTask

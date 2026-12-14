@@ -449,6 +449,7 @@ go_test(
         "design_news_starts_test.go",
         "design_news_step_test.go",
         "design_news_summary_waiting_test.go",
+        "design_news_tasks_test.go",
         "design_news_test.go",
         "design_news_unreadable_history_test.go",
         "dispatch_board_test.go",

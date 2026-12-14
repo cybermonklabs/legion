@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -269,13 +270,13 @@ func TestDeclaredWaitSettlementFollowsTheStoredRunsLifecycle(t *testing.T) {
 					}
 				case "left workflow":
 					issue.Status = "backlog"
-					if err := records.PutIssue(ctx, tx, *issue); err != nil {
+					if err := recordtest.WriteIssue(ctx, tx, records, *issue); err != nil {
 						return err
 					}
 				case "tree lingers":
 					until := silenceClock().Add(time.Hour)
 					issue.LingerUntil = &until
-					if err := records.PutIssue(ctx, tx, *issue); err != nil {
+					if err := recordtest.WriteIssue(ctx, tx, records, *issue); err != nil {
 						return err
 					}
 				case "fresh session":

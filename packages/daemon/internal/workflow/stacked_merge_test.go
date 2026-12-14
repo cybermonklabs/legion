@@ -1093,7 +1093,7 @@ func TestTheCheckOfARunThatLeftIsNotReadAsItsStackedMerge(t *testing.T) {
 				t.Fatalf("earlier production check = %+v, want open on merge-41 at generation 1", earlier)
 			}
 			// The next run stands in merging (seedAt) with the earlier check still open and the
-			// earlier merge on the row, which a write of the issue keeps (record.Store.PutIssue).
+			// earlier merge on the row, which a write of the issue keeps (record.Store.PutStanding).
 			seedRecord(t, pool, func(tx pgx.Tx) error {
 				return engine.ClearGeneration(t.Context(), tx, merged, childAt)
 			})

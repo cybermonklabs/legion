@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testgolden"
@@ -445,7 +446,7 @@ func TestStateEventsGolden(t *testing.T) {
 					Status: record.Carry("todo"), Parent: record.Carry(""), Blockers: record.Carry([]string{})}); err != nil {
 					return err
 				}
-				if err := r.scoped.PutIssue(ctx, tx, root); err != nil {
+				if err := recordtest.WriteIssue(ctx, tx, r.scoped, root); err != nil {
 					return err
 				}
 				if err := r.scoped.PutSlot(ctx, tx, record.Slot{Issue: root.Key, Index: 0, AdmittedAt: r.now}); err != nil {

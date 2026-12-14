@@ -4016,7 +4016,7 @@ func putOutboxIssue(t *testing.T, pool *store.Pool, records record.Store, issue 
 
 // readmitOutboxRoot records root at the generation a re-admission gave it and raises its tree's run
 // with it, as the re-admission's clear of the whole tree does (record.Postgres.ClearTreeGeneration):
-// PutIssue alone writes a root's next change, which leaves the tree's run.
+// PutStanding alone writes a root's next change, which leaves the tree's run.
 func readmitOutboxRoot(t *testing.T, pool *store.Pool, records record.Store, root record.Issue) {
 	t.Helper()
 	if err := putReadmittedRoot(context.Background(), pool, records, root); err != nil {

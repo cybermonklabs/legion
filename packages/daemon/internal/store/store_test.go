@@ -853,7 +853,7 @@ func applyVersion(t *testing.T, store *Store, version int) {
 }
 
 // phaseRowOf is the phases row of role on issue, read through st as the record reads a role's row
-// now where no run raised an entry (record.RoleRowNow over no runs: the row with the highest entry,
+// now where no run raised an entry (record.RoleRowNowRun over no runs: the row with the highest entry,
 // which the releases these migrations meet raised on the row, of rows level on it the later step),
 // and the zero row stamped with role where it holds none. The migration tests read a row through
 // the store they migrated and through one reopened as a daemon restart reopens it.

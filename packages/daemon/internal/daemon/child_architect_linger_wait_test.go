@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -59,7 +60,7 @@ func TestAChildsArchitectFirstStartWaitsForItsTreeToRunAgain(t *testing.T) {
 		expired := time.Now().Add(-time.Minute)
 		root.LingerUntil = &expired
 		if err := store.Transact(rig.ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
-			return rig.records.PutIssue(ctx, tx, *root)
+			return recordtest.WriteIssue(ctx, tx, rig.records, *root)
 		}); err != nil {
 			t.Fatalf("expire the root's linger without moving its tasks: %v", err)
 		}

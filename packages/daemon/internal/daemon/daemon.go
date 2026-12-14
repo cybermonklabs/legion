@@ -4928,8 +4928,8 @@ func stateSource(cfg config.Config, st *store.Store, records record.Store, start
 // route's reads, the stranded report and the project's pause (projectPause.stopped).
 //
 // And it is where the refresher learns that the live records may have changed: each write that can
-// add a record to the live set or take one out of it — PutIssue, which writes an issue's status;
-// PutStanding, which writes its phase copy; and ReleaseSlot, ReleaseSlotForWait and
+// add a record to the live set or take one out of it — PutStanding, which writes an issue's status
+// and its phase copy; and ReleaseSlot, ReleaseSlotForWait and
 // ReleaseTreeSlots, which take slots away, the tree's close and its root's re-admission among
 // them — and each correction that moves a record onto another repository
 // (CorrectIssueRepository, where it wrote the row), which changes the
@@ -4954,14 +4954,6 @@ type projectRecords struct {
 // branch of another project's issue is no issue's branch there either.
 func ProjectRecords(project string) record.Store {
 	return projectRecords{Store: record.NewStore(), project: project}
-}
-
-func (s projectRecords) PutIssue(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-	if err := s.Store.PutIssue(ctx, tx, issue); err != nil {
-		return err
-	}
-	s.liveOnCommit(ctx)
-	return nil
 }
 
 func (s projectRecords) PutStanding(ctx context.Context, tx pgx.Tx, issue record.Issue, stands record.PhaseCopy) error {

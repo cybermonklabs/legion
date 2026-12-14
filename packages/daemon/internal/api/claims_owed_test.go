@@ -468,7 +468,7 @@ func TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion(t *testing.T
 	})
 
 	// The workflow holds the issue on the fact that its tester's claim failed, and held is a phase
-	// no role works (record.TodaysRole names none). The claim asked with is that tester's: the
+	// no role works (record.Issue.RunWorkerAt names none). The claim asked with is that tester's: the
 	// harness applies the fact and does not fail the claim, so the answer is read through the
 	// record's hold alone (a failed claim is answered nothing before the record is read,
 	// TestClaimOwedIsNothingOnceTheDaemonHasFailedTheClaim).

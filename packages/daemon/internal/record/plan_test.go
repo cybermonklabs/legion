@@ -53,7 +53,7 @@ func TestPlanRowsRoundTrip(t *testing.T) {
 	early, earlyTasks, earlySteps := ownersPlan(unrecorded, 0, 1, otherOwner, planGivenAt.Add(time.Hour))
 
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, NewStore().PutIssue(ctx, tx, issue))
+		must(t, recordtest.WriteIssue(ctx, tx, NewStore(), issue))
 		putPlan(t, tx, v, tasks, steps)
 		putPlan(t, tx, early, earlyTasks, earlySteps)
 	})
@@ -117,7 +117,7 @@ func TestAPhaseRowCarriesItsStep(t *testing.T) {
 	reviewer := PhaseRow{Issue: planIssue, Role: claim.RoleReviewer, Claim: "legion-legion-legion-208-reviewer", StepTask: "a", StepPlace: 2}
 	implementer := PhaseRow{Issue: planIssue, Role: claim.RoleImplementer, Claim: "legion-legion-legion-208-implementer"}
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, NewStore().PutIssue(ctx, tx, issueFixture(planIssue)))
+		must(t, recordtest.WriteIssue(ctx, tx, NewStore(), issueFixture(planIssue)))
 		must(t, NewStore().PutPhase(ctx, tx, reviewer))
 		must(t, NewStore().PutPhase(ctx, tx, implementer))
 	})
@@ -157,7 +157,7 @@ func TestANewGenerationClearsTheStepOfAPhaseRow(t *testing.T) {
 		return run.Entry
 	}
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, NewStore().PutIssue(ctx, tx, issue))
+		must(t, recordtest.WriteIssue(ctx, tx, NewStore(), issue))
 		v, tasks, steps := ownersPlan(planIssue, issue.Generation, 1, planOwner, planGivenAt)
 		putPlan(t, tx, v, tasks, steps)
 		must(t, NewStore().PutPhase(ctx, tx, row))
@@ -205,7 +205,7 @@ func TestARerunCopiesTheOwnersPlanFresh(t *testing.T) {
 	tasks[0].State, tasks[0].Place = TaskRunning, TaskPlace{Kind: PlaceStep, Position: 2}
 	tasks[0].Counts = ReturnCounts{Pass: 2, Rounds: 1, BackwardMoves: map[string]int{"reviewing-implementing": 1}, CapTold: 1}
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, NewStore().PutIssue(ctx, tx, issue))
+		must(t, recordtest.WriteIssue(ctx, tx, NewStore(), issue))
 		putPlan(t, tx, v, tasks, steps)
 		must(t, NewStore().CarryPlan(ctx, tx, planIssue, 1, 2, false))
 	})
@@ -302,7 +302,7 @@ func TestOwnersNewestPlanReadsOnlyAnOwnersGift(t *testing.T) {
 	}
 	member := issueFixture("LEGION-300")
 	member.Tree = planIssue
-	inTx(t, st, func(tx pgx.Tx) { must(t, NewStore().PutIssue(ctx, tx, member)) })
+	inTx(t, st, func(tx pgx.Tx) { must(t, recordtest.WriteIssue(ctx, tx, NewStore(), member)) })
 	if got, want := newest(t, issue), storedOf(another, anotherTasks, anotherSteps); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the owners' newest plan with LEGION-300 a member = %#v, want the one its sub-architect gave at generation 1: %#v", got, want)
 	}
@@ -325,7 +325,7 @@ func TestArchitectOfTreeIsTheRootsOrAMembersArchitect(t *testing.T) {
 	member.Tree, issue.Tree = planIssue, planIssue
 	inTx(t, st, func(tx pgx.Tx) {
 		for _, recorded := range []Issue{issueFixture(planIssue), member, moved, issue} {
-			must(t, NewStore().PutIssue(ctx, tx, recorded))
+			must(t, recordtest.WriteIssue(ctx, tx, NewStore(), recorded))
 		}
 		for architect, want := range map[claim.Token]bool{
 			planOwner:                              true,
@@ -363,7 +363,7 @@ func TestPlansOfEarlierOwnersLeaveOutEachArchitectOfTheTree(t *testing.T) {
 	defaultTasks := []PlanTask{{Issue: key, Generation: 3, Task: "default", BlockText: "The project's default steps.", State: TaskWaiting}}
 	inTx(t, st, func(tx pgx.Tx) {
 		for _, recorded := range []Issue{issueFixture(planIssue), member, issue} {
-			must(t, NewStore().PutIssue(ctx, tx, recorded))
+			must(t, recordtest.WriteIssue(ctx, tx, NewStore(), recorded))
 		}
 		putPlan(t, tx, earlier, earlierTasks, earlierSteps)
 		putPlan(t, tx, bySub, bySubTasks, bySubSteps)
@@ -448,7 +448,7 @@ func TestAPlansRolesAreStoredReadAndCarried(t *testing.T) {
 		return plan.Roles
 	}
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.PutIssue(ctx, tx, issue))
+		must(t, recordtest.WriteIssue(ctx, tx, records, issue))
 		putPlan(t, tx, v1, tasks1, steps1)
 		must(t, records.PutPlanRoles(ctx, tx, planIssue, at, 1, []PlanRole{prober}))
 		if got := roles(tx, planIssue, at); !reflect.DeepEqual(got, []PlanRole{prober}) {
@@ -738,7 +738,7 @@ func TestPlanTasksOfReadsEachIssuesTaskAtItsGenerationInOneQuery(t *testing.T) {
 	tasks[0].Counts = ReturnCounts{Pass: 5, Rounds: 3, BackwardMoves: map[string]int{"reviewing-implementing": 3, "testing-implementing": 2}, CapTold: 3}
 	inTx(t, st, func(tx pgx.Tx) {
 		for _, issue := range []Issue{current, older, elsewhere} {
-			must(t, records.PutIssue(ctx, tx, issue))
+			must(t, recordtest.WriteIssue(ctx, tx, records, issue))
 		}
 		putPlan(t, tx, v, tasks, steps)
 		must(t, records.MoveTask(ctx, tx, taskOf(t, tx, current.Key, current.Generation, "a").ID, tasks[0].Place, TaskRunning))
@@ -799,7 +799,7 @@ func TestReturnCountsLiveOnTheTaskOrOnTheImplementersRow(t *testing.T) {
 	counts := ReturnCounts{Pass: 4, Rounds: 3, ConflictRounds: 1, BackwardMoves: map[string]int{"testing-implementing": 1, "reviewing-implementing": 2}, CapTold: 3}
 	inTx(t, st, func(tx pgx.Tx) {
 		putPlan(t, tx, v, tasks, steps)
-		must(t, records.PutIssue(ctx, tx, issueFixture(noPlan)))
+		must(t, recordtest.WriteIssue(ctx, tx, records, issueFixture(noPlan)))
 		must(t, records.PutPhase(ctx, tx, implementer))
 		// The entry a release before this one raised on the implementer's row, which no write of
 		// this release changes (PutPhase writes a phase worker's row none).

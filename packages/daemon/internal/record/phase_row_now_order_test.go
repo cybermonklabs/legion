@@ -11,11 +11,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// The statements that pick a role's row now (rowNowOrder) put first the row RoleRowNow picks in Go,
+// The statements that pick a role's row now (rowNowOrder) put first the row RoleRowNowRun picks in Go,
 // whatever collation the database sorts text in by default. The role's runs raised no entry, so
 // both read the entry its rows hold, which a release before this one raised there
 // (PhaseRowsEntry); the rows stand level on one entry, so the task decides, and their tasks sort one
-// way in Go's byte order, which RoleRowNow compares, and another in a collation of a language:
+// way in Go's byte order, which RoleRowNowRun compares, and another in a collation of a language:
 // en_US passes over `-` and `_` at its first level, and it and ICU sort `B` after `a`. Two rows
 // stand level on entry and task at two places, so the later place decides between them, and a row
 // on a lower entry with a task above every other keeps the entry first. The same rows ordered with

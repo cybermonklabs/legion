@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
@@ -164,14 +165,14 @@ type nextBranchRig struct {
 }
 
 // newBranchRig is a nextBranchRig whose record holds issue and, where issue.Merge names one, its
-// merge snapshot (record.Issue.Merge), which PutIssue does not write.
+// merge snapshot (record.Issue.Merge), which PutStanding does not write.
 func newBranchRig(t *testing.T, issue record.Issue, refs, compared map[string]string) *nextBranchRig {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	github := newNextBranchGitHub(t, refs, compared)
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutIssue(ctx, tx, issue); err != nil || !issue.Merge.Merged() {
+		if err := recordtest.WriteIssue(ctx, tx, records, issue); err != nil || !issue.Merge.Merged() {
 			return err
 		}
 		_, err := records.PutMergeSnapshot(ctx, tx, issue.Key, issue.Merge)

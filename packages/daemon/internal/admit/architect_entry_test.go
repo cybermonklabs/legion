@@ -20,7 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// phaseRow is role's phases row now of issue (record.RoleRowNow): the row of the step of the run
+// phaseRow is role's phases row now of issue (recordtest.RowNow): the row of the step of the run
 // whose start raised role's highest entry, the architect's own row for the architect, and the zero
 // row stamped with role where the record holds none.
 func phaseRow(t *testing.T, pool *pgxpool.Pool, issue string, role claim.Role) record.PhaseRow {

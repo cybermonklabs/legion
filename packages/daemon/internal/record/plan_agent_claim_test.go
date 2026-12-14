@@ -99,7 +99,7 @@ func TestAStepOfAnotherRoleThanTheRoleItsAgentFirstStartedOnStartsOnThatRolesCla
 	const key = "LEGION-213"
 	issue := issueFixture(key)
 	issue.Generation = 1
-	must(t, NewStore().PutIssue(ctx, tx, issue))
+	must(t, writeIssue(ctx, tx, NewStore(), issue))
 	v := PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: planAuthor, Source: PlanSourceOwner, GivenBy: planOwner, GivenAt: planGivenAt}
 	var tasks []PlanTask
 	for _, id := range []string{"a", "b", "c", "d", "e"} {

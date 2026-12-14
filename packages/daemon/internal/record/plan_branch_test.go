@@ -411,7 +411,7 @@ func TestANextChangesTaskTakesNoNameAnEarlierGenerationGave(t *testing.T) {
 			inTx(t, st, func(tx pgx.Tx) {
 				issue := issueFixture(planIssue)
 				issue.Generation, issue.NextChange = 2, tc.nextChange
-				must(t, NewStore().PutIssue(ctx, tx, issue))
+				must(t, writeIssue(ctx, tx, NewStore(), issue))
 				putTasks(t, tx, planIssue, 1, 1, "a", "b")
 				assign(t, tx, planIssue, 1, "a")
 				if b := assign(t, tx, planIssue, 1, "b"); b != "legion/LEGION-208.b" {

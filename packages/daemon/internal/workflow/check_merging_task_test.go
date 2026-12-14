@@ -147,7 +147,7 @@ func TestOnlyTheFailureOfTheClaimTheLooksRunOnEndsALook(t *testing.T) {
 // The end of the retro after the close spares the claim the open check's looks run on, the
 // merging task's tester-2, which the check's close stops. The fault: the retro's end read the
 // role's latest run of any task, b's, and closed tester-2 by its slot while the check still ran
-// on it (its control: stopIssueAfterRetro reading record.RoleLastRun over the issue's runs).
+// on it (its control: stopIssueAfterRetro reading the role's last run of any task over the issue's runs).
 func TestTheRetrosEndSparesTheClaimTheChecksLooksRunOn(t *testing.T) {
 	t.Parallel()
 	rig, tester2 := openedOnTwoTasks(t)

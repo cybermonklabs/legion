@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
@@ -57,7 +58,7 @@ type moved struct {
 }
 
 // commit runs write in a transaction of its own and commits it, whatever write answers: a write
-// the store refused (PutIssue's checks of the record it is handed) is committed too, so the test
+// the store refused (PutStanding's checks of the record it is handed) is committed too, so the test
 // reads what such a write leaves in a transaction that goes on to commit.
 func (r *changeRig) commit(t *testing.T, key string, write func(ctx context.Context, tx pgx.Tx)) moved {
 	t.Helper()
@@ -396,7 +397,7 @@ func TestAnIssueWriteQueuesOneStateEventNamingEachFieldItMoved(t *testing.T) {
 		refused := issue
 		refused.Phase, refused.GitHubRepo = phase.Planning, "acme/gadgets"
 		assertMoved(t, issue.Key, r.commit(t, issue.Key, func(ctx context.Context, tx pgx.Tx) {
-			err := r.records.PutIssue(ctx, tx, refused)
+			err := recordtest.WriteIssue(ctx, tx, r.records, refused)
 			if err == nil || !strings.Contains(err.Error(), "GitHub's spelling acme/gadgets names another repository than acme/widgets") {
 				t.Fatalf("the write of %s naming GitHub's spelling of another repository = %v, want it refused by PutIssue's checks: the test's premise", issue.Key, err)
 			}

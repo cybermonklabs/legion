@@ -59,7 +59,7 @@ var _ Store = (*Postgres)(nil)
 func NewStore() *Postgres { return &Postgres{} }
 
 // PublishState turns the state events on: from this call on, each write of an issue or a slot that
-// moves what Dispatch observes of it — the issue's phase, tree, waitingOn or step role (PutIssue,
+// moves what Dispatch observes of it — the issue's phase, tree, waitingOn or step role (PutStanding,
 // IssueObservation, scanObservedIssue), its slot's index (PutSlot, ReleaseSlot,
 // ReleaseSlotForWait, ReleaseTreeSlots) —
 // queues one state_change row for each issue it moved, naming each field of it the write moved, in
@@ -159,7 +159,7 @@ func (s *Postgres) Processed(ctx context.Context, tx pgx.Tx, source, eventID str
 // and awaiting_answered_step) only beside the answer it was written with, the one fence
 // awaiting_answered_document_at = awaiting_answered_at: a daemon of an earlier release writes a
 // later answer and leaves the four columns as they were, and that answer then reads as one with
-// no document (PutIssue). It reads claim_left, the entry of the newest claim release that left the
+// no document (PutStanding). It reads claim_left, the entry of the newest claim release that left the
 // issue's claim (RecordClaimLeft), as the JSON it stores, null for none, and
 // branch_started_generation, the newest generation whose start of the working copy at the issue's
 // branch has run (MarkBranchStarted), as it stands, the step role the issue stands at, computed
@@ -362,7 +362,7 @@ func (s *Postgres) SlottedIssues(ctx context.Context, tx pgx.Tx, project string)
 	return issues, nil
 }
 
-// putIssueSQL is PutIssue's upsert of an issue, returning what Dispatch observes of the row it
+// putIssueSQL is PutStanding's upsert of an issue, returning what Dispatch observes of the row it
 // wrote (observedIssueColumns) and the transaction's time.
 //
 // These columns are named nowhere in the update set, so a copy of the issue read before a
@@ -397,7 +397,7 @@ func (s *Postgres) SlottedIssues(ctx context.Context, tx pgx.Tx, project string)
 // operator runs on a roll forward (docs/kubernetes.md), so an update this statement makes
 // leaves them at whatever the draw before this release left, and a row it inserts takes the
 // columns' defaults. The slot binding is also named in neither half: only the approval and the
-// end or carry of its task can write its identity, and no PutIssue can put back an owed mark
+// end or carry of its task can write its identity, and no PutStanding can put back an owed mark
 // already cleared.
 //
 // ready_pending_version and ready_pending_step are neither written nor read: READY is gone,
@@ -423,7 +423,7 @@ func (s *Postgres) SlottedIssues(ctx context.Context, tx pgx.Tx, project string)
 // set. The update names none of the three, so a copy read before a write of them never writes them
 // back: workflow's StartNextChange sets them whole through PutNextChangeStart,
 // FillNextChangeStartHead fills a missing head on the supervise lane, outside the lock a fact's
-// PutIssue holds, and the migration that added them (20261206031656) filled them from the
+// PutStanding holds, and the migration that added them (20261206031656) filled them from the
 // snapshot. tree_generation is the
 // tree's run (Issue.TreeGeneration): an insert writes the record's ($55), or its generation where
 // it gives none, and an update writes it only where the write moves the issue to another tree,
@@ -439,13 +439,10 @@ func (s *Postgres) SlottedIssues(ctx context.Context, tx pgx.Tx, project string)
 // (issueColumns) takes the document only while that moment is the answer's now standing. A
 // zero version and an empty document or step are written as null, as the migration leaves them.
 //
-// The phase copy (phase $6, held_from $13, hold_reason $15 and observed_step_role) is written only
-// where the write carries one ($60): PutStanding's write, which only the workflow's one writer
-// makes (workflow's putStanding), with the standing the workflow's one function computed
-// (PhaseCopy), and never from a field of the issue handed in. PutIssue's write carries none: an
-// update leaves the four columns as they stand, and an insert writes the issue at admitted with no
-// hold, as a record no move has reached stands. issue_state ($59) is the issue's own state as given
-// (Issue.OwnState), never taken from the phase. observed_step_role is no value of the issue handed
+// The phase copy (phase $6, held_from $13, hold_reason $15 and observed_step_role) is the
+// standing PutStanding is handed, which only the workflow's one writer computes (workflow's
+// putStanding, PhaseCopy), and never a field of the issue handed in. issue_state ($59) is the
+// issue's own state as given (Issue.OwnState), never taken from the phase. observed_step_role is no value of the issue handed
 // in either: where the standing stands at step ($54, StandsAtOf), it is the one function of the
 // step role over the issue's step-run rows as they stand when the issue is written
 // (stepRoleSQL over the key, $1, and the generation, $7), which a start of the step wrote
@@ -470,15 +467,15 @@ var putIssueSQL = builtSQL(`insert into issues (key, tree, project, title, paren
 		coalesce($28::text[], '{}'), $29, nullif($30::text, ''), nullif($31::integer, 0), $32, nullif($33::text, ''), nullif($34::text, ''), nullif($35::text, ''),
 		$36, $37, $38, $39, nullif($40::text[], '{}'), $41, $42, $43, $44, $45, $46, $47, $48, nullif($49::bigint, 0), nullif($50::integer, 0), $51, $52, $53,
 		coalesce(nullif($55::bigint, 0), $7),
-		case when $54::boolean then ` + stepRoleSQL("$1", "$7") + ` else '' end, $56, $57, $58, $59, nullif($61::text, ''),
-		nullif($62::integer, 0), case when $62::integer > 0 then nullif($63::text, '') end, case when $62::integer > 0 then nullif($64::text, '') end,
-		$65::text, $66::boolean, $67::text, $68::integer)
+		case when $54::boolean then ` + stepRoleSQL("$1", "$7") + ` else '' end, $56, $57, $58, $59, nullif($60::text, ''),
+		nullif($61::integer, 0), case when $61::integer > 0 then nullif($62::text, '') end, case when $61::integer > 0 then nullif($63::text, '') end,
+		$64::text, $65::boolean, $66::text, $67::integer)
 		on conflict (key) do update set tree = excluded.tree, project = excluded.project, title = excluded.title,
-		parent = excluded.parent, phase = case when $60::boolean then excluded.phase else issues.phase end, generation = excluded.generation,
+		parent = excluded.parent, phase = excluded.phase, generation = excluded.generation,
 		status = excluded.status, rank = excluded.rank, handed_over = excluded.handed_over, taken_back = excluded.taken_back,
 		linger_until = excluded.linger_until,
-		held_from = case when $60::boolean then excluded.held_from else issues.held_from end, last_dispatch_seq = excluded.last_dispatch_seq,
-		hold_reason = case when $60::boolean then excluded.hold_reason else issues.hold_reason end, dispatch_status = excluded.dispatch_status,
+		held_from = excluded.held_from, last_dispatch_seq = excluded.last_dispatch_seq,
+		hold_reason = excluded.hold_reason, dispatch_status = excluded.dispatch_status,
 		awaiting_ask = excluded.awaiting_ask, awaiting_gate_version = excluded.awaiting_gate_version,
 		awaiting_artifact = excluded.awaiting_artifact,
 		awaiting_answered_at = excluded.awaiting_answered_at, awaiting_answered_by = excluded.awaiting_answered_by,
@@ -499,7 +496,7 @@ var putIssueSQL = builtSQL(`insert into issues (key, tree, project, title, paren
 		merger_completion_owed = excluded.merger_completion_owed,
 		standing_told_at = excluded.standing_told_at,
 		tree_generation = case when issues.tree = excluded.tree then issues.tree_generation else excluded.generation end,
-		observed_step_role = case when $60::boolean then excluded.observed_step_role else issues.observed_step_role end,
+		observed_step_role = excluded.observed_step_role,
 		readmitted_generation = excluded.readmitted_generation,
 		readmitted_seq = excluded.readmitted_seq,
 		children_wait_readmission = excluded.children_wait_readmission,
@@ -508,29 +505,15 @@ var putIssueSQL = builtSQL(`insert into issues (key, tree, project, title, paren
 		children_wait_pull_number = excluded.children_wait_pull_number
 		returning ` + observedIssueColumns + `, now()`)
 
-// PutIssue records issue as it is handed in, with none of the copy of its phase and its hold
-// (issues.phase, held_from, hold_reason, observed_step_role), which only PutStanding writes: an
-// update leaves the copy as it stands, and a new record stands at admitted with no hold. No code of
-// the daemon writes an issue through it: the workflow and admission write every issue through the
-// workflow's one writer (workflow's putStanding), which writes the copy beside it.
-func (s *Postgres) PutIssue(ctx context.Context, tx pgx.Tx, issue Issue) error {
-	return s.putIssue(ctx, tx, issue, nil)
-}
-
 // PutStanding records issue with stands, where the workflow's one function puts it, as the copy of
-// its phase and its hold for Dispatch's status and Dispatch's API (PhaseCopy), in one statement:
-// the one write of issues.phase, held_from, hold_reason and observed_step_role, none of which a
-// field of issue gives. Its one caller is the workflow's one writer (workflow's putStanding).
-func (s *Postgres) PutStanding(ctx context.Context, tx pgx.Tx, issue Issue, stands PhaseCopy) error {
-	if stands.Phase == "" {
+// its phase and its hold for Dispatch's status and Dispatch's API (PhaseCopy), in one statement
+// (putIssueSQL): the one write of an issue, and of issues.phase, held_from, hold_reason and
+// observed_step_role, none of which a field of issue gives. Its one caller is the workflow's one
+// writer (workflow's putStanding).
+func (s *Postgres) PutStanding(ctx context.Context, tx pgx.Tx, issue Issue, standing PhaseCopy) error {
+	if standing.Phase == "" {
 		return fmt.Errorf("put issue %s: the standing it is put at names no phase", issue.Key)
 	}
-	return s.putIssue(ctx, tx, issue, &stands)
-}
-
-// putIssue is PutIssue's and PutStanding's one upsert (putIssueSQL): the copy of the issue's
-// phase and hold where stands is not nil, and none of it where it is nil.
-func (s *Postgres) putIssue(ctx context.Context, tx pgx.Tx, issue Issue, stands *PhaseCopy) error {
 	switch {
 	case issue.Repo == "":
 		return fmt.Errorf("record issue %s: repository is required", issue.Key)
@@ -547,13 +530,6 @@ func (s *Postgres) putIssue(ctx context.Context, tx pgx.Tx, issue Issue, stands 
 			issue.Key, issue.NextChange, issue.TreeGeneration, issue.ReadmittedGeneration)
 	}
 	noteIssueWrite(ctx, issue.Key)
-	copied := stands != nil
-	var standing PhaseCopy
-	if copied {
-		standing = *stands
-	} else {
-		standing.Phase = phase.Admitted
-	}
 	// A hold whose origin the record does not know (Hold.From "") writes held_from as null, as the
 	// release before it left the hold, and never the empty text, which names no phase the table
 	// takes; the trigger issues_hold_reason_follows_hold keeps its reason while the issue stands in
@@ -632,7 +608,7 @@ func (s *Postgres) putIssue(ctx context.Context, tx pgx.Tx, issue Issue, stands 
 		issue.Priority.Level(), issue.Resolved.Known, resolvedLevel, issue.Resolved.From,
 		issue.CloseWaitSince, closeWait, issue.ClosedOnChecksAt, int64(issue.NextChange), issue.NextChangeFollows, issue.NextChanges, issue.MergerCompletionOwed, issue.StandingToldAt,
 		StandsAtOf(standing.Phase, standing.Hold) == phase.Step, int64(issue.TreeGeneration), int64(issue.ReadmittedGeneration), issue.ReadmittedSeq, childrenWaitReadmission,
-		string(issue.OwnState), copied, issue.NextChangeFollowsRepo, issue.NextChangeStart.Number, issue.NextChangeStart.Base, issue.NextChangeStart.Head,
+		string(issue.OwnState), issue.NextChangeFollowsRepo, issue.NextChangeStart.Number, issue.NextChangeStart.Base, issue.NextChangeStart.Head,
 		childrenWaitOwner, childrenWaitPull.Known, childrenWaitPull.Repo, childrenWaitPull.Number}
 	// With the state events on (PublishState), the write is compared with the row it replaces:
 	// the observed columns are read with the row locked, so nothing moves them before the upsert,
@@ -716,7 +692,7 @@ func (s *Postgres) EnqueueStateChange(ctx context.Context, tx pgx.Tx, change sta
 }
 
 // MarkIssueMoved records at as when the daemon last saw key move. It is the one writer of
-// moved_at: PutIssue names the column nowhere, so the write sites can hold a copy of the issue
+// moved_at: PutStanding names the column nowhere, so the write sites can hold a copy of the issue
 // read before their own fact and still record that fact's movement.
 //
 // The statement is monotone — `moved_at <= $2` — so a time at or before the recorded one changes
@@ -757,7 +733,7 @@ func (s *Postgres) MarkHoldBegan(ctx context.Context, tx pgx.Tx, key string, at 
 }
 
 // MarkTreeStalledTold records at as the movement the daemon told root's tree stopped for. It is
-// the one writer of tree_stalled_told_at: PutIssue names the column nowhere, so the pass can
+// the one writer of tree_stalled_told_at: PutStanding names the column nowhere, so the pass can
 // hold a copy of the root read before the telling and still mark it.
 //
 // The write is not monotone, unlike MarkIssueMoved's, because the column is not a movement of
@@ -1375,7 +1351,7 @@ func WorksAt(ctx context.Context, s Store, tx pgx.Tx, issue Issue, p phase.Phase
 // record: false is a snapshot the stored one refuses, which leaves the snapshot as it stands. The
 // snapshot is a field of the
 // issue's record (Issue.Merge), so a written one keeps the issue among those its transaction wrote
-// (noteIssueWrite), as a write of the record does (PutIssue), and a refused one names no issue.
+// (noteIssueWrite), as a write of the record does (PutStanding), and a refused one names no issue.
 // Taking a standing never-merged confirmation is a write too, made whether or not the snapshot
 // changes, so either sets the mark that runs the admission pass (RecordsWritten).
 func (s *Postgres) PutMergeSnapshot(ctx context.Context, tx pgx.Tx, issue string, merge Merge) (bool, error) {
@@ -1432,13 +1408,13 @@ func (s *Postgres) putMergeSnapshot(ctx context.Context, tx pgx.Tx, issue string
 // PutNextChangeStart sets the merge issue's next change starts its branch from
 // (next_change_start_number, _base and _head) to start on issue's row, in one statement, whole: a
 // start whose number is 0 names no merge and writes null into all three columns, and an empty base
-// or head writes null into its own, as PutIssue's insert writes them. It is the one writer that
-// replaces them on a recorded issue (workflow's StartNextChange): PutIssue's update names none of
+// or head writes null into its own, as PutStanding's insert writes them. It is the one writer that
+// replaces them on a recorded issue (workflow's StartNextChange): PutStanding's update names none of
 // them, so a copy of the issue read before this write, or before FillNextChangeStartHead filled the
 // head, never writes them back. No other column moves. It refuses an issue with no record. The
 // columns are no observed columns (observedIssueColumns), so the write queues no state change, and
 // a written start merge keeps the issue among those its transaction wrote (noteIssueWrite), as a
-// write of the record does (PutIssue).
+// write of the record does (PutStanding).
 func (s *Postgres) PutNextChangeStart(ctx context.Context, tx pgx.Tx, issue string, start Merge) error {
 	tag, err := tx.Exec(ctx, `update issues set next_change_start_number = nullif($2::integer, 0),
 		next_change_start_base = case when $2::integer > 0 then nullif($3::text, '') end,
@@ -1463,7 +1439,7 @@ func (s *Postgres) PutNextChangeStart(ctx context.Context, tx pgx.Tx, issue stri
 // does not replace. The statement takes the row's lock and tests the guard on the row as it stands
 // then, so a start written after the read (PutNextChangeStart), or a fill that ran first, wins over
 // it. No other column moves. The fill runs on the supervise lane (internal/daemon's
-// startMergedHead), outside the lock a fact's PutIssue holds, and PutIssue's update names none of
+// startMergedHead), outside the lock a fact's PutStanding holds, and PutStanding's update names none of
 // the start merge's columns, so a copy of the issue a fact read before the fill never writes the
 // head away. An empty head or a number below 1 names no head of a merge, and is refused before
 // anything is written. A written head keeps the issue among those its transaction wrote
@@ -1559,7 +1535,7 @@ func (s *Postgres) ConfirmNeverMerged(ctx context.Context, tx pgx.Tx, key string
 // ConsumeNeverMergedConfirmation takes issue key's confirmation that its work never merged, in one
 // statement, and answers whether one stood: the statement that finds it true sets it false, so a
 // confirmation set once is taken once. PutMergeSnapshot, a CompleteMergeSnapshot that writes and
-// every clear of a generation take it as well, and PutIssue keeps it.
+// every clear of a generation take it as well, and PutStanding keeps it.
 func (s *Postgres) ConsumeNeverMergedConfirmation(ctx context.Context, tx pgx.Tx, key string) (bool, error) {
 	tag, err := tx.Exec(ctx, `update issues set never_merged_confirmed = false where key = $1 and never_merged_confirmed`, key)
 	if err != nil {
@@ -2291,7 +2267,7 @@ func (s *Postgres) TaskPullRequests(ctx context.Context, tx pgx.Tx, issue string
 }
 
 // The reads by repository compare its name without case, as every other comparison of two
-// repository names in the daemon does (PutIssue's strings.EqualFold above, ghrepo.Renames.Same),
+// repository names in the daemon does (PutStanding's strings.EqualFold above, ghrepo.Renames.Same),
 // and each is bounded by an index on the expression it writes: pull_requests_lower_repo_number for
 // a number (unique since migration 20261204192929) and pull_requests_lower_repo_branch for a branch.
 const (
@@ -5643,7 +5619,7 @@ func (s *Postgres) MarkSlotWait(ctx context.Context, tx pgx.Tx, issue string, wa
 // (PublishState) it reads the index the issue holds with its row locked, and where the write moved
 // it queues the state change naming the slot: null to the index for a grant, one index to another
 // for a move, none for an index written again. The read and the upsert are two statements for the
-// reason PutIssue's are, and the switch decides the read and the queue alone, as in PutIssue. The
+// reason PutStanding's are, and the switch decides the read and the queue alone, as in PutStanding. The
 // row is due at the transaction's own time, now(), read with the write.
 func (s *Postgres) PutSlot(ctx context.Context, tx pgx.Tx, slot Slot) error {
 	state := s.state.Load()
@@ -5790,7 +5766,7 @@ func (s *Postgres) ReleaseTreeSlots(ctx context.Context, tx pgx.Tx, tree string)
 	return released, nil
 }
 
-// OweMembers and ClearMembersOwed are the two writers of members_owed: PutIssue names the column
+// OweMembers and ClearMembersOwed are the two writers of members_owed: PutStanding names the column
 // nowhere, so a copy of the root read before either never writes it back. A key with no record
 // matches no row and writes nothing.
 func (s *Postgres) OweMembers(ctx context.Context, tx pgx.Tx, key string) error {
@@ -5811,7 +5787,7 @@ func (s *Postgres) ClearMembersOwed(ctx context.Context, tx pgx.Tx, key string) 
 	return nil
 }
 
-// RecordClaimLeft is the one writer of claim_left: PutIssue names the column nowhere, so a copy
+// RecordClaimLeft is the one writer of claim_left: PutStanding names the column nowhere, so a copy
 // of the issue read before a claim release wrote its entry never writes it away or writes an older
 // one back. A nil entry writes null, which clears it. The statement matches the row only where it
 // changes the entry, so a clear of an issue that holds none writes nothing, while an entry always
@@ -5836,7 +5812,7 @@ func (s *Postgres) RecordClaimLeft(ctx context.Context, tx pgx.Tx, key string, l
 	return nil
 }
 
-// MarkBranchStarted is the one writer of branch_started_generation: PutIssue names the column
+// MarkBranchStarted is the one writer of branch_started_generation: PutStanding names the column
 // nowhere, so a copy of the issue read before the supervisor marked a start at the branch never writes the
 // mark away or writes an older one back. The statement matches the row only where it raises the
 // mark, so a second mark of the same generation, and a late one of an earlier generation, write

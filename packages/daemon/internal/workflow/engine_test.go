@@ -797,7 +797,7 @@ func seedIssue(t *testing.T, pool *pgxpool.Pool, issue record.Issue) {
 		t.Fatalf("begin seed transaction: %v", err)
 	}
 	defer tx.Rollback(t.Context())
-	if err := record.NewStore().PutIssue(t.Context(), tx, issue); err != nil {
+	if err := recordtest.WriteIssue(t.Context(), tx, record.NewStore(), issue); err != nil {
 		t.Fatalf("seed issue: %v", err)
 	}
 	if err := tx.Commit(t.Context()); err != nil {
