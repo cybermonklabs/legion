@@ -88,7 +88,6 @@ go_test(
         "keytable_test.go",
         "kubernetes_test.go",
         "leak_check_test.go",
-        "linger_hours_test.go",
         "memory_guard_test.go",
         "memory_test.go",
         "models_test.go",

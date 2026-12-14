@@ -200,10 +200,16 @@ const issueSlotsMigration = 20261103183833
 // database that lacks that column.
 const dispatchValueSequencesMigration = 20261120055717
 
+// lingerAndPromotionDeletedMigration is the later migration that drops issues.linger_until, which
+// issueSlotsMigration reads to grant no slot to an issue of a tree whose root closed.
+// preReleaseStore withholds it beside issueSlotsMigration, since issueSlotsMigration fails on a
+// database that lacks that column.
+const lingerAndPromotionDeletedMigration = 20261214080226
+
 // preReleaseStore is a database of this test's own carrying every embedded migration except
-// issueSlotsMigration and dispatchValueSequencesMigration, each applied as Store.Migrate applies
-// it — the migration's SQL, the widening of schema_version for a timestamped version, and the
-// version row.
+// issueSlotsMigration, dispatchValueSequencesMigration and lingerAndPromotionDeletedMigration,
+// each applied as Store.Migrate applies it — the migration's SQL, the widening of schema_version
+// for a timestamped version, and the version row.
 //
 // It withholds issueSlotsMigration rather than cutting the series at its version because the two
 // halves of a pre-release store are wanted at once: the schema must take this release's own
@@ -212,10 +218,11 @@ const dispatchValueSequencesMigration = 20261120055717
 // design_gates.ever_opened and the lifecycle backfill that migration brings. Store.Migrate
 // applies each migration the database has not recorded a row for, per version rather than by
 // max(version) (store.migrate and store.apply), so the gap a withheld version leaves is a
-// migration it still runs. One later migration names what issueSlotsMigration creates,
-// dispatchValueSequencesMigration, so it is withheld too, and Store.Migrate applies the two in
-// version order, the column before the migration that names it. No test of the first boot writes
-// the copy of Dispatch's issues before it migrates, so that second migration finds no row of the
+// migration it still runs. Two later migrations touch what issueSlotsMigration creates or reads,
+// so they are withheld too: dispatchValueSequencesMigration names a column issueSlotsMigration
+// adds, and lingerAndPromotionDeletedMigration drops a column issueSlotsMigration reads.
+// Store.Migrate applies the three in version order. No test of the first boot writes the copy of
+// Dispatch's issues before it migrates, so dispatchValueSequencesMigration finds no row of the
 // copy and marks no project for a refill.
 //
 // It is built rather than checked in because the first boot on the release is reachable no other
@@ -225,7 +232,7 @@ const dispatchValueSequencesMigration = 20261120055717
 // it from the schema that precedes it.
 func preReleaseStore(t *testing.T) *store.Store {
 	t.Helper()
-	st, _ := storeWithholding(t, "legion_first_boot", issueSlotsMigration, dispatchValueSequencesMigration)
+	st, _ := storeWithholding(t, "legion_first_boot", issueSlotsMigration, dispatchValueSequencesMigration, lingerAndPromotionDeletedMigration)
 	return st
 }
 
@@ -330,7 +337,7 @@ func TestTheFirstBootOnTheReleaseKeepsEveryWorkingIssueAtItsTurn(t *testing.T) {
 			}
 		}
 		// The pre-release schema marks a closed tree by its root's linger_until, which the
-		// migration reads to grant its members nothing; a later migration drops the column.
+		// migration reads to grant its members nothing; lingerAndPromotionDeletedMigration drops it.
 		if _, err := tx.Exec(ctx, `update issues set linger_until = $2 where key = $1`, closed, closeDue); err != nil {
 			return err
 		}

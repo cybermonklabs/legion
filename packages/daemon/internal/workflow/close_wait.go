@@ -1280,7 +1280,7 @@ func checkFailedReason(issue record.Issue, check string, wait record.CloseWait) 
 // workflow the table's row out of verifying writes done and the issue leaves the workflow (leave),
 // which suspends a merged child's pod where its production check closed while it stood in
 // verifying. In a tree that left the workflow no transition runs, so the close writes the member's
-// done directly (closeLingeringMember), as a merge there writes its move into verifying directly
+// done directly (closeMemberOfALeftTree), as a merge there writes its move into verifying directly
 // (closeMerged). withdrawn is what judgeCloseNoting names once: the withdrawal that left the close
 // waiting for nothing. The move is that of the task that merges (mergingScope), whose merge the
 // issue waited on and which stands in verifying over its done (TaskScope.at): the issue's every
@@ -1319,7 +1319,7 @@ func (e *Engine) closeOnChecks(ctx context.Context, tx pgx.Tx, issue record.Issu
 		return err
 	}
 	if treeLeft {
-		return e.closeLingeringMember(ctx, tx, s, row)
+		return e.closeMemberOfALeftTree(ctx, tx, s, row)
 	}
 	_, written, err := e.arrive(ctx, tx, &s, TriggerChecksPassed, row.To, s.walk.Place, nil, record.PhaseRow{}, nil, "")
 	if err != nil {
@@ -1328,7 +1328,7 @@ func (e *Engine) closeOnChecks(ctx context.Context, tx pgx.Tx, issue record.Issu
 	return e.leaveAtItsClose(ctx, tx, written, "Legion (the checks of its goal passed)")
 }
 
-// closeLingeringMember writes the close of the issue of s, its task that merges, a member of a
+// closeMemberOfALeftTree writes the close of the issue of s, its task that merges, a member of a
 // tree that left the workflow (record.TreeLeft), on row, the table's row out of verifying: the
 // status done, the move's end named at its task's own place (placeNamed), where no step ends,
 // since an issue in verifying runs no step and no reader reads that end (standingStep), its task
@@ -1336,7 +1336,7 @@ func (e *Engine) closeOnChecks(ctx context.Context, tx pgx.Tx, issue record.Issu
 // child-closed to the architect above a child. It retires nobody and suspends nothing: the root's
 // leave suspended the tree already (suspendTree), and the tree's close, where the root is done,
 // closes every member's claims (closeTree).
-func (e *Engine) closeLingeringMember(ctx context.Context, tx pgx.Tx, s TaskScope, row Row) error {
+func (e *Engine) closeMemberOfALeftTree(ctx context.Context, tx pgx.Tx, s TaskScope, row Row) error {
 	status := PhaseStatus(row.To)
 	if err := e.status(ctx, tx, s.issue, status, ""); err != nil {
 		return err

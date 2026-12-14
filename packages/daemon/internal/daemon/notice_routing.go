@@ -484,11 +484,11 @@ func (r *outbox) architectComing(ctx context.Context, tree treeSnapshot, token c
 }
 
 // stoppedWithTree says whether the owning architect of a notice, its claim held, has stopped with
-// its tree: the tree's root has left the workflow, parked or closed (lingers, record.TreeLeft),
+// its tree: the tree's root has left the workflow, parked or closed (treeLeft, record.TreeLeft),
 // and the claim holds its role no longer (holdsRole), as the leave suspended it or the close
 // retired it, or is suspending it now, or it failed or retired. Nothing more is sent to such an
 // architect, not even through the Envoy registration its stopped session left behind:
 // re-admission starts it with the tree's record rather than the notices of its leave.
-func stoppedWithTree(lingers bool, held supervise.ClaimView) bool {
-	return lingers && !holdsRole(held)
+func stoppedWithTree(treeLeft bool, held supervise.ClaimView) bool {
+	return treeLeft && !holdsRole(held)
 }

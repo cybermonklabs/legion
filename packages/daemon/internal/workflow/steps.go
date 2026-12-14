@@ -155,7 +155,7 @@ func standingIn(at phase.Phase) stepSite { return stepSite{at: at} }
 // given and at is not read: a move to done names its row's place (Row.ToPlace). On a line that
 // merges, that place is the merge, which runs as merging, so the step at that site is the merge's
 // (placeOnWalk); on a line that does not merge, it is the last step. The close on the checks of a
-// member of a tree that left the workflow (closeLingeringMember) names the task's own place instead
+// member of a tree that left the workflow (closeMemberOfALeftTree) names the task's own place instead
 // (Walk.Place), which may be a step where the end of a next change with no pull request left it
 // (endChange), and no step ends there: an issue in verifying runs no step, so no reader reads that
 // end (standingStep). On a walk with no plan rows, whose line holds each phase once, it is the

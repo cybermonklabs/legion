@@ -1,7 +1,6 @@
 package workflow
 
 import (
-	"context"
 	"reflect"
 	"testing"
 	"time"
@@ -13,12 +12,8 @@ import (
 )
 
 // returnedMember is the member of LEGION-208's tree whose merger sent its work back in the tests
-// of a tree that lingers, at generation 3 (retroRig.member).
+// of a tree whose root closed, at generation 3 (retroRig.member).
 const returnedMember = "LEGION-209"
-
-// configLinger is the linger of a project that names none (config's default `linger_hours`), longer
-// than the retro's bound (RetroAfterCloseBound).
-const configLinger = 72 * time.Hour
 
 // memberSentBack seeds returnedMember under the root LEGION-208, which stands in implementing, and
 // runs it on the default steps into merging, on the line of the retro beside the merge, or on the
@@ -84,40 +79,31 @@ func mergerSendsBack(t *testing.T, r *retroRig) {
 	issueStandsIn(t, r.pool, returnedMember, phase.Implementing)
 }
 
-// lingerEndComesDue is the linger_close row of the root LEGION-208 at generation 1 coming due, as
-// the outbox applies it, under its event (LingerEventID), so the end of a retro of the tree after
-// it reads the linger's end as applied (closeTreeAfterRetros); it answers the fact's error.
-func lingerEndComesDue(r *retroRig) error {
-	_, err := intake.ApplyFact(context.Background(), r.pool, "outbox", LingerEventID("LEGION-208", 1), intake.CloseTree{Issue: "LEGION-208", Generation: 1},
-		r.engine, admissionStub{})
-	return err
-}
-
-// rootParks is a person's backlog on the root LEGION-208, which lingers its tree, as the rows of
-// the outbox show it newer than the mark it answers.
-func rootParks(t *testing.T, r *retroRig) int64 {
+// rootCloses is a person's done on the root LEGION-208, which takes its tree out of the workflow
+// and queues the tree's close, as the rows of the outbox show it newer than the mark it answers.
+func rootCloses(t *testing.T, r *retroRig) int64 {
 	t.Helper()
 	mark := lastOutboxID(t, r.pool)
-	r.person(t, "LEGION-208", "backlog")
-	if root := issueRecord(t, r.pool, "LEGION-208"); root.Phase != phase.Done || !root.Left() || InWorkflow(*root) {
-		t.Fatalf("the root after a person's backlog = %+v, want it out of the workflow with its tree lingering", root)
+	r.person(t, "LEGION-208", "done")
+	if root := issueRecord(t, r.pool, "LEGION-208"); !root.Left() || InWorkflow(*root) {
+		t.Fatalf("the root after a person's done = %+v, want it out of the workflow with its tree", root)
 	}
 	return mark
 }
 
-// assertSuspendedByTheLinger fails unless the rows newer than mark suspend every claim of
+// assertSuspendedByTheRootsLeave fails unless the rows newer than mark suspend every claim of
 // returnedMember once, its implementer among them, and take its pod with one IssueSuspend: what
-// the linger's start does for a member with no spared claim.
-func assertSuspendedByTheLinger(t *testing.T, r *retroRig, mark int64) {
+// the root's leave does for a member with no spared claim (suspendTree).
+func assertSuspendedByTheRootsLeave(t *testing.T, r *retroRig, mark int64) {
 	t.Helper()
 	supervises := supervisesSince(t, r.pool, returnedMember, mark)
 	for _, role := range claim.Roles {
 		if stops := stopsOf(supervises, role); len(stops) != 1 || stops[0].Op != "suspend" {
-			t.Fatalf("stops of %s's %s at the linger's start = %+v, want the linger's one suspend", returnedMember, role, stops)
+			t.Fatalf("stops of %s's %s at the root's leave = %+v, want its one suspend", returnedMember, role, stops)
 		}
 	}
 	if suspends := rowsSince(t, r.pool, returnedMember, string(record.OutboxKindIssueSuspend), mark); len(suspends) != 1 {
-		t.Fatalf("issue_suspend rows of %s at the linger's start = %d, want one: no spared claim holds its pod", returnedMember, len(suspends))
+		t.Fatalf("issue_suspend rows of %s at the root's leave = %d, want one: no spared claim holds its pod", returnedMember, len(suspends))
 	}
 }
 
@@ -167,14 +153,13 @@ var retroLines = []struct {
 	oldLine bool
 }{{"beside the merge", false}, {"the release before", true}}
 
-// A member of a tree whose root a person moved to the backlog, its merger having sent its work
-// back, or held for its children after that return, has no open retro on either line: on the line
-// of the retro beside the merge, the return stopped the retro (record.RetroEndReturn); on the line
-// of the release before, its retro ran before the merge. So the linger's start suspends every claim
-// of the member, the implementer among them, and takes its pod, and the linger's end closes the
-// member immediately — under a linger longer than 24 hours and under a linger shorter than 24 hours
-// alike — as a tree_close of each of its roles and the removal of its workspace.
-func TestAReturnedMemberInALingeringTreeHasNoOpenRetroAndClosesWithTheTree(t *testing.T) {
+// A member of a tree whose root a person closed, its merger having sent its work back, or held for
+// its children after that return, has no open retro on either line: on the line of the retro
+// beside the merge, the return stopped the retro (record.RetroEndReturn); on the line of the
+// release before, its retro ran before the merge. So the root's leave suspends every claim of the
+// member, the implementer among them, and takes its pod, and the tree's close closes the member
+// as a tree_close of each of its roles and the removal of its workspace.
+func TestAReturnedMemberOfAClosedTreeHasNoOpenRetroAndClosesWithTheTree(t *testing.T) {
 	t.Parallel()
 	for _, member := range []struct {
 		name string
@@ -187,7 +172,6 @@ func TestAReturnedMemberInALingeringTreeHasNoOpenRetroAndClosesWithTheTree(t *te
 			t.Run(member.name+", on the line "+line.name, func(t *testing.T) {
 				t.Parallel()
 				r := newRetroRig(t)
-				r.engine.cfg.Linger = configLinger
 				member.seed(t, r, line.oldLine)
 
 				if line.oldLine {
@@ -197,54 +181,33 @@ func TestAReturnedMemberInALingeringTreeHasNoOpenRetroAndClosesWithTheTree(t *te
 				}
 
 				r.at(2 * time.Hour)
-				assertSuspendedByTheLinger(t, r, rootParks(t, r))
+				assertSuspendedByTheRootsLeave(t, r, rootCloses(t, r))
 
-				r.at(2*time.Hour + configLinger + time.Minute)
-				expired := lastOutboxID(t, r.pool)
-				if err := lingerEndComesDue(r); err != nil {
-					t.Fatalf("the linger's end = %v, want it applied", err)
-				}
-				assertTreeClosesMember(t, r, expired, true)
+				closed := lastOutboxID(t, r.pool)
+				r.closeTree(t)
+				assertTreeClosesMember(t, r, closed, true)
 				if retros := runRetrosOf(t, r.pool, returnedMember); len(retros) == 0 || retros[0].open() {
-					t.Fatalf("the run_retros rows of %s after the linger's end = %+v, want its run's, with no retro open", returnedMember, retros)
+					t.Fatalf("the run_retros rows of %s after the tree's close = %+v, want its run's, with no retro open", returnedMember, retros)
 				}
 			})
 		}
 	}
-
-	for _, line := range retroLines {
-		t.Run("a member its merger sent back, under a linger shorter than the bound, on the line "+line.name, func(t *testing.T) {
-			t.Parallel()
-			r := newRetroRig(t)
-			memberSentBack(t, r, line.oldLine)
-			r.at(2 * time.Hour)
-			assertSuspendedByTheLinger(t, r, rootParks(t, r))
-
-			r.at(3*time.Hour + time.Minute)
-			expired := lastOutboxID(t, r.pool)
-			if err := lingerEndComesDue(r); err != nil {
-				t.Fatalf("the linger's end = %v, want it applied", err)
-			}
-			assertTreeClosesMember(t, r, expired, true)
-		})
-	}
 }
 
-// A member of a lingering tree whose merger sent its work back has no open retro on either line
+// A member of a closed tree whose merger sent its work back has no open retro on either line
 // (stopped by the return on the line of the retro beside the merge, or completed as a phase before
 // the merge on the old line). When a person moves that member to done, neither line owes a retro,
-// its claims close as any close that owes none, and the linger's end closes the member on both
+// its claims close as any close that owes none, and the tree's close closes the member on both
 // lines.
-func TestAReturnedMemberOfALingeringTreeMovedDoneOwesNoRetro(t *testing.T) {
+func TestAReturnedMemberOfAClosedTreeMovedDoneOwesNoRetro(t *testing.T) {
 	t.Parallel()
 	for _, line := range retroLines {
 		t.Run("on the line "+line.name, func(t *testing.T) {
 			t.Parallel()
 			r := newRetroRig(t)
-			r.engine.cfg.Linger = configLinger
 			memberSentBack(t, r, line.oldLine)
 			r.at(2 * time.Hour)
-			assertSuspendedByTheLinger(t, r, rootParks(t, r))
+			assertSuspendedByTheRootsLeave(t, r, rootCloses(t, r))
 
 			r.at(3 * time.Hour)
 			mark := lastOutboxID(t, r.pool)
@@ -258,12 +221,9 @@ func TestAReturnedMemberOfALingeringTreeMovedDoneOwesNoRetro(t *testing.T) {
 				t.Fatalf("the run_retros row after the done = %+v (found %t), want ended stopped by %q", row, found, record.RetroEndReturn)
 			}
 
-			r.at(2*time.Hour + configLinger + time.Minute)
-			expired := lastOutboxID(t, r.pool)
-			if err := lingerEndComesDue(r); err != nil {
-				t.Fatalf("the linger's end = %v, want it applied", err)
-			}
-			assertTreeClosesMember(t, r, expired, true)
+			closed := lastOutboxID(t, r.pool)
+			r.closeTree(t)
+			assertTreeClosesMember(t, r, closed, true)
 		})
 	}
 }

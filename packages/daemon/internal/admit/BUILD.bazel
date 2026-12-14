@@ -94,7 +94,6 @@ go_test(
         "handed_over_decisions_test.go",
         "handed_over_held_check_test.go",
         "handed_over_plan_test.go",
-        "handover_repository_test.go",
         "hash_gate_test.go",
         "held_children_statements_test.go",
         "held_parent_child_release_test.go",
