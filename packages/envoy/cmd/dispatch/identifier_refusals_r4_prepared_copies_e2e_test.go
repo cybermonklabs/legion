@@ -4,7 +4,9 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -507,6 +509,9 @@ type r4PreparedHistoryVariant struct {
 	resumeCommentID     string
 	storedResumeError   string
 	storedResumeReceipt []string
+	// sent, commented and resumeCommented are the windows of B's requests that wrote the
+	// message, the comment and the resumed comment.
+	sent, commented, resumeCommented identifierTimeWindow
 }
 
 type r4PreparedHistoryFixture struct {
@@ -518,6 +523,119 @@ type r4PreparedHistoryFixture struct {
 	lastBEventID   int64
 	historicalRows map[string]string
 	started        time.Time
+	// readerStarted is when the reader's process began to start; each write it makes to the
+	// fixture's rows, its outbox's publications among them, comes after it.
+	readerStarted time.Time
+	// writes are the stored times the fixture watched its own operations write.
+	writes []r4PreparedHistoryWrite
+	// token is the id of the agent_tokens row of the credential B's seeding requests were made
+	// with (r4PreparedHistoryTokenSource).
+	token string
+}
+
+// r4PreparedHistoryWrite is a stored time one watched operation of the historical fixture wrote:
+// the row of table selectors pick, its column, and the operation, window and value of the write.
+// The row's source is named when a case binds it, as its database's rows name it then.
+type r4PreparedHistoryWrite struct {
+	table     string
+	selectors map[string]any
+	column    string
+	write     r4PreparedWrite
+}
+
+// r4PreparedHistoryTables are the tables whose rows name the rows a historical write lies in
+// (r4PreparedSourceCatalog.identity).
+var r4PreparedHistoryTables = []string{"issues", "artifacts", "comments", "messages", "message_deliveries", "comment_deliveries", "events"}
+
+// r4PreparedHistoryTokenSource names, as each fixture's database holds it, the agent_tokens row
+// whose token_hash is the hash of the personal-person credential B's seeding stack minted, which
+// every seeding request was made with.
+const r4PreparedHistoryTokenSource = "agent_tokens[token_hash=sha256(personal-person credential of the historical seeding stack)].id"
+
+// r4PreparedSeqRule binds a copied event seq to each program's own stored events.seq of the event
+// it copies: the two fixtures assign owner sequences in the order their own concurrent writes
+// commit.
+const r4PreparedSeqRule = "generated-value-binding/D37 event.seq = each reader's own stored events.seq (no H transform)"
+
+// watch records that operation, over window, wrote each of columns of the row of table selectors
+// pick in catalog, with the value the row holds there.
+func (f *r4PreparedHistoryFixture) watch(t *testing.T, catalog r4PreparedSourceCatalog, operation string, window identifierTimeWindow, table string, selectors map[string]any, columns ...string) {
+	t.Helper()
+	row := catalog.find(table, selectors)
+	if row == nil {
+		t.Fatalf("the historical fixture's %s left no %s row it can name", operation, table)
+	}
+	for _, column := range columns {
+		value, ok := row[column].(string)
+		if !ok {
+			t.Fatalf("the historical fixture's %s left %s.%s empty", operation, table, column)
+		}
+		f.writes = append(f.writes, r4PreparedHistoryWrite{table: table, selectors: selectors, column: column,
+			write: r4PreparedWrite{Operation: operation, Window: window, Value: value}})
+	}
+}
+
+// r4PreparedHistoryRememberWrites gives obs each write fixture watched, under the source its row
+// has in fixture's database now.
+func r4PreparedHistoryRememberWrites(t *testing.T, obs *r4Observation, fixture *r4PreparedHistoryFixture) {
+	t.Helper()
+	catalog := r4PreparedArchCatalog(t, fixture.reader, r4PreparedHistoryTables...)
+	for _, watched := range fixture.writes {
+		source := catalog.identity(watched.table, catalog.find(watched.table, watched.selectors))
+		if source == "" {
+			t.Errorf("%s: the %s row %s wrote has no source identity", obs.Role, watched.table, watched.write.Operation)
+			continue
+		}
+		r4PreparedRememberWrite(t, obs, source+"."+watched.column, watched.write)
+	}
+}
+
+// r4PreparedHistoryRememberPublished gives obs, as a write of fixture's reader's outbox over the
+// window from the reader's start until now, the published_at of every event fixture's database
+// holds published: B stored every event with NATS off, so no other process published one. A
+// caller has seen the outbox settle first.
+func r4PreparedHistoryRememberPublished(t *testing.T, obs *r4Observation, fixture *r4PreparedHistoryFixture) {
+	t.Helper()
+	window := identifierTimeWindow{Start: fixture.readerStarted, End: time.Now()}
+	catalog := r4PreparedArchCatalog(t, fixture.reader, r4PreparedHistoryTables...)
+	for _, event := range catalog["events"] {
+		at, published := event["published_at"].(string)
+		if source := catalog.identity("events", event); published && source != "" {
+			r4PreparedRememberWrite(t, obs, source+".published_at", r4PreparedWrite{Operation: fixture.reader.Role + "'s outbox", Window: window, Value: at})
+		}
+	}
+}
+
+// r4PreparedHistoryRememberTokens gives every token_id member of obs that holds fixture's token
+// that token's row as its source. Any other value takes no source, so it compares as it stands.
+func r4PreparedHistoryRememberTokens(obs *r4Observation, fixture *r4PreparedHistoryFixture) {
+	var walk func(path, key string, value any)
+	walk = func(path, key string, value any) {
+		switch node := value.(type) {
+		case map[string]any:
+			for member, child := range node {
+				walk(path+"."+member, member, child)
+			}
+		case []any:
+			for index, child := range node {
+				walk(fmt.Sprintf("%s[%d]", path, index), key, child)
+			}
+		case string:
+			if key == "token_id" && node == fixture.token {
+				r4PreparedRememberSource(obs, path, r4PreparedSource{Value: node, Source: r4PreparedHistoryTokenSource})
+			}
+		}
+	}
+	for name, answer := range obs.Answers {
+		if decoded, err := decodeStrictJSON(answer.Body); err == nil {
+			walk("answer:"+name+":$", "", decoded)
+		}
+	}
+	for table, rows := range obs.Tables {
+		for _, row := range rows {
+			walk(fmt.Sprintf("table:%s[%s]", table, row.Key), "", row.Columns)
+		}
+	}
 }
 
 var (
@@ -560,6 +678,10 @@ func r4PreparedHistory(t *testing.T, h *identifierRefusalsHarness, reader r4Prep
 		}
 	}()
 	fixture := &r4PreparedHistoryFixture{started: time.Now(), issueKey: r4PreparedCreateIssue(t, base, "R4 historical attempts")}
+	tokenHash := sha256.Sum256([]byte(base.Creds.PersonalPersonToken))
+	if err := base.Pool.QueryRow(context.Background(), `select id::text from agent_tokens where token_hash = $1`, tokenHash[:]).Scan(&fixture.token); err != nil {
+		t.Fatalf("B's seeding credential has no agent_tokens row: %v", err)
+	}
 	issue := base.call(t, credPersonalPerson, http.MethodGet, "/api/v1/issues/"+url.PathEscape(fixture.issueKey), "", nil)
 	var issueRead struct {
 		PrimaryArtifactID string `json:"primary_artifact_id"`
@@ -595,14 +717,17 @@ func r4PreparedHistory(t *testing.T, h *identifierRefusalsHarness, reader r4Prep
 			storedEvents: map[int64]string{}, storedCommentEvents: map[int64]string{},
 		}
 		r4PreparedRegister(t, base, variant.sessionID, map[string]any{"title": v.title, "capabilities": []string{"aside"}})
+		variant.sent.Start = time.Now()
 		sent := base.call(t, credPersonalPerson, http.MethodPost, "/api/v1/agents/"+url.PathEscape(variant.sessionID)+"/messages",
 			r4PreparedJSON(t, map[string]any{"body": "R4 historical message " + v.name, "delivery": "steer"}),
 			http.Header{"Idempotency-Key": {variant.idemKey}})
+		variant.sent.End = time.Now()
 		if sent.status/100 != 2 {
 			t.Fatalf("B historical message to %s status=%d code=%s", v.name, sent.status, sent.code())
 		}
 		variant.messageID = r4PreparedFindID(t, sent.body)
-		comment := func(body string) string {
+		comment := func(body string) (string, identifierTimeWindow) {
+			window := identifierTimeWindow{Start: time.Now()}
 			commented := base.call(t, credPersonalPerson, http.MethodPost, "/api/v1/issues/"+url.PathEscape(fixture.issueKey)+"/comments",
 				r4PreparedJSON(t, map[string]any{
 					"body":     body,
@@ -611,13 +736,14 @@ func r4PreparedHistory(t *testing.T, h *identifierRefusalsHarness, reader r4Prep
 					"delivery": "steer",
 					"actor":    map[string]string{"kind": "session", "id": idRefSharedAgentSess},
 				}), nil)
+			window.End = time.Now()
 			if commented.status/100 != 2 {
 				t.Fatalf("B historical comment mentioning %s status=%d code=%s", v.name, commented.status, commented.code())
 			}
-			return r4PreparedFindID(t, commented.body)
+			return r4PreparedFindID(t, commented.body), window
 		}
-		variant.commentID = comment("R4 historical comment " + v.name)
-		variant.resumeCommentID = comment("R4 historical resumed comment " + v.name)
+		variant.commentID, variant.commented = comment("R4 historical comment " + v.name)
+		variant.resumeCommentID, variant.resumeCommented = comment("R4 historical resumed comment " + v.name)
 		fixture.variants = append(fixture.variants, variant)
 	}
 	ctx := context.Background()
@@ -638,6 +764,26 @@ func r4PreparedHistory(t *testing.T, h *identifierRefusalsHarness, reader r4Prep
 		}
 		return stored
 	}
+	eventIDsWhere := func(where string, args ...any) []int64 {
+		rows, err := base.Pool.Query(ctx, `select e.id from events e `+where+` order by e.id`, args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rows.Close()
+		var ids []int64
+		for rows.Next() {
+			var id int64
+			if err := rows.Scan(&id); err != nil {
+				t.Fatal(err)
+			}
+			ids = append(ids, id)
+		}
+		return ids
+	}
+	event := func(id int64) map[string]any {
+		return map[string]any{"id": json.Number(strconv.FormatInt(id, 10))}
+	}
+	attemptOne := json.Number("1")
 	for _, variant := range fixture.variants {
 		r4PreparedPoll(t, "B stored historical attempts of "+variant.name, r4PreparedWait, func() (string, bool) {
 			var messageError, commentError, resumeError *string
@@ -657,8 +803,39 @@ func r4PreparedHistory(t *testing.T, h *identifierRefusalsHarness, reader r4Prep
 		}
 		variant.storedEvents = storedEventsOf("message.delivery", variant.messageID)
 		variant.storedCommentEvents = storedEventsOf("comment.delivery", variant.commentID)
-		for _, payload := range storedEventsOf("comment.delivery", variant.resumeCommentID) {
+		resumeReceipts := storedEventsOf("comment.delivery", variant.resumeCommentID)
+		for _, payload := range resumeReceipts {
 			variant.storedResumeReceipt = r4PreparedFindStrings([]byte(payload), "error")
+		}
+		catalog := r4PreparedArchCatalog(t, base, r4PreparedHistoryTables...)
+		// Every value the catalog holds was written before the catalog was read.
+		settled := time.Now()
+		sending := identifierTimeWindow{Start: variant.sent.Start, End: settled}
+		fixture.watch(t, catalog, "B's send of the "+variant.name+" message", variant.sent, "messages", map[string]any{"id": variant.messageID}, "created_at")
+		fixture.watch(t, catalog, "B's send of the "+variant.name+" message", sending, "message_deliveries",
+			map[string]any{"message_id": variant.messageID, "attempt": attemptOne}, "created_at")
+		for id := range variant.storedEvents {
+			fixture.watch(t, catalog, "B's send of the "+variant.name+" message", sending, "events", event(id), "created_at")
+		}
+		for _, posted := range []struct {
+			id       string
+			window   identifierTimeWindow
+			receipts map[int64]string
+		}{{variant.commentID, variant.commented, variant.storedCommentEvents}, {variant.resumeCommentID, variant.resumeCommented, resumeReceipts}} {
+			operation := "B's post of a " + variant.name + " comment"
+			delivering := identifierTimeWindow{Start: posted.window.Start, End: settled}
+			fixture.watch(t, catalog, operation, posted.window, "comments", map[string]any{"id": posted.id}, "created_at")
+			fixture.watch(t, catalog, operation, delivering, "comment_deliveries",
+				map[string]any{"comment_id": posted.id, "target": "session:" + variant.sessionID, "attempt": attemptOne}, "created_at")
+			for id := range posted.receipts {
+				fixture.watch(t, catalog, operation, delivering, "events", event(id), "created_at")
+			}
+			// The events of the comment's own transaction share its comment.created event's owner
+			// and created_at (events.Broker.Append), which is how delivery-audit's trace finds them.
+			for _, id := range eventIDsWhere(`join events c on c.created_at = e.created_at and c.issue_key = e.issue_key
+				where c.type = 'comment.created' and c.payload->>'id' = $1`, posted.id) {
+				fixture.watch(t, catalog, operation, posted.window, "events", event(id), "created_at")
+			}
 		}
 		if err := base.Pool.QueryRow(ctx, `select response from request_keys where idempotency_key = $1`, variant.idemKey).Scan(&variant.storedAnswer); err != nil {
 			t.Fatalf("B kept no answer under %s: %v", variant.idemKey, err)
@@ -671,19 +848,31 @@ func r4PreparedHistory(t *testing.T, h *identifierRefusalsHarness, reader r4Prep
 	fixture.historicalRows = r4PreparedHistoricalStorage(t, base, fixture)
 	base.Process.Terminate(owner)
 	base.Process.WaitExit(owner, "stop B after historical seeding")
+	owedSince := map[*r4PreparedHistoryVariant]time.Time{}
 	for _, variant := range fixture.variants {
+		// The attempt is dated an hour back by a time the fixture names itself, so the value its
+		// update stores is that exact time.
+		owedSince[variant] = time.Now().UTC().Add(-time.Hour).Truncate(time.Microsecond)
 		if _, err := base.Pool.Exec(ctx, `
 			update comment_deliveries
 			set state = 'pending', error = null, session_id = null, envelope_id = null, claimed_at = null,
-				created_at = now() - interval '1 hour'
-			where comment_id = $1 and attempt = 1`, variant.resumeCommentID); err != nil {
+				created_at = $2
+			where comment_id = $1 and attempt = 1`, variant.resumeCommentID, owedSince[variant]); err != nil {
 			t.Fatalf("leave the %s resumed attempt owed: %v", variant.name, err)
 		}
+	}
+	catalog := r4PreparedArchCatalog(t, base, r4PreparedHistoryTables...)
+	for _, variant := range fixture.variants {
+		fixture.watch(t, catalog, "the fixture's update leaving the "+variant.name+" attempt owed since the time it names",
+			identifierTimeWindow{Start: owedSince[variant], End: owedSince[variant]}, "comment_deliveries",
+			map[string]any{"comment_id": variant.resumeCommentID, "target": "session:" + variant.sessionID, "attempt": attemptOne}, "created_at")
 	}
 	if err := base.Pool.QueryRow(ctx, `select coalesce(max(id), 0) from events`).Scan(&fixture.lastBEventID); err != nil {
 		t.Fatal(err)
 	}
+	fixture.readerStarted = time.Now()
 	fixture.reader = r4PreparedStart(owner, h, reader, r4PreparedStackOptions{Peer: base, Label: "history-reader"})
+	receipts := map[*r4PreparedHistoryVariant][]int64{}
 	for _, variant := range fixture.variants {
 		r4PreparedPoll(t, reader.Name+" settling the owed attempt of "+variant.name, r4PreparedWait, func() (string, bool) {
 			var state string
@@ -692,6 +881,19 @@ func r4PreparedHistory(t *testing.T, h *identifierRefusalsHarness, reader r4Prep
 			}
 			return "state=" + state, state != "pending"
 		})
+		receipts[variant] = eventIDsWhere(`where e.id > $1 and e.type = 'comment.delivery' and e.payload::text like '%' || $2 || '%'`, fixture.lastBEventID, variant.resumeCommentID)
+	}
+	// The settlement claims the owed attempt and appends its receipt in the statement that settles
+	// it, so both come between the reader's start and the read of them.
+	catalog = r4PreparedArchCatalog(t, base, r4PreparedHistoryTables...)
+	settling := identifierTimeWindow{Start: fixture.readerStarted, End: time.Now()}
+	for _, variant := range fixture.variants {
+		operation := reader.Name + "'s settlement of the owed " + variant.name + " attempt"
+		fixture.watch(t, catalog, operation, settling, "comment_deliveries",
+			map[string]any{"comment_id": variant.resumeCommentID, "target": "session:" + variant.sessionID, "attempt": attemptOne}, "claimed_at")
+		for _, id := range receipts[variant] {
+			fixture.watch(t, catalog, operation, settling, "events", event(id), "created_at")
+		}
 	}
 	r4PreparedHistoryFixtures[key] = fixture
 	ready = true
@@ -725,6 +927,9 @@ func r4PreparedHistoricalBroadcastIDSlot(t *testing.T, h *identifierRefusalsHarn
 				identifier   string
 				keys         map[*r4Observation]string
 				broadcasts   map[*r4Observation]string
+				// requests are the windows of the first sends, and settled each runs on until its
+				// broadcast's attempts were seen settled.
+				requests, settled map[*r4Observation]identifierTimeWindow
 			}
 			var all []stored
 			for _, form := range r4PreparedHistoryIDForms {
@@ -739,6 +944,8 @@ func r4PreparedHistoricalBroadcastIDSlot(t *testing.T, h *identifierRefusalsHarn
 						identifier: form.id,
 						keys:       map[*r4Observation]string{},
 						broadcasts: map[*r4Observation]string{},
+						requests:   map[*r4Observation]identifierTimeWindow{},
+						settled:    map[*r4Observation]identifierTimeWindow{},
 					}
 					for obs, side := range map[*r4Observation]string{bObs: "b", hObs: "h"} {
 						key := fmt.Sprintf("r4p17-hbc-%s-%s-%s-%s", producer.Name, form.name, shape, side)
@@ -749,6 +956,8 @@ func r4PreparedHistoricalBroadcastIDSlot(t *testing.T, h *identifierRefusalsHarn
 							entry.broadcasts[obs] = id
 							r4PreparedAwaitBroadcastSettled(t, stack, producer.Name+" "+entry.prefix+side, id)
 						}
+						entry.requests[obs] = producerObs.Answers[entry.prefix+"first|"+side].Window
+						entry.settled[obs] = identifierTimeWindow{Start: entry.requests[obs].Start, End: time.Now()}
 					}
 					all = append(all, entry)
 				}
@@ -813,31 +1022,141 @@ func r4PreparedHistoricalBroadcastIDSlot(t *testing.T, h *identifierRefusalsHarn
 						r2Base.Answers[name].Status, answer.Status, r4PreparedDigest(string(r2Base.Answers[name].Body)), r4PreparedDigest(string(answer.Body))))
 			}
 
-			bToH := r4ComparisonConfig{IDBinder: newIdentifierIDBinder()}
-			facts := map[*r4Observation]map[string]r4PreparedBroadcastFacts{bObs: {}, hObs: {}}
 			for _, entry := range all {
-				if err := bToH.IDBinder.BindPair(entry.keys[bObs], entry.keys[hObs], "idempotency key"); err != nil {
-					t.Fatal(err)
-				}
-				for obs, id := range entry.broadcasts {
-					facts[obs][entry.prefix] = r4PreparedReadBroadcastFacts(t, head, id)
+				name := fmt.Sprintf("historical broadcast %s %s", producer.Name, entry.prefix)
+				for obs, s := range map[*r4Observation]*r4PreparedStack{bObs: reader, hObs: head} {
+					r4PreparedHistoryBroadcastSources(t, obs, s, name, entry.prefix, entry.keys[obs], entry.broadcasts[obs], entry.requests[obs], entry.settled[obs])
 				}
 			}
-			factsOf := func(obs *r4Observation) func(string) (r4PreparedBroadcastFacts, bool) {
-				return func(name string) (r4PreparedBroadcastFacts, bool) {
-					parts := strings.SplitN(name, "|", 3)
-					if len(parts) < 3 {
-						return r4PreparedBroadcastFacts{}, false
-					}
-					got, ok := facts[obs][parts[0]+"|"+parts[1]+"|"]
-					return got, ok
-				}
-			}
-			if err := r4PreparedDeclareBroadcastFacts(&bToH, bObs, hObs, factsOf(bObs), factsOf(hObs)); err != nil {
-				t.Errorf("historical/broadcast-id-slot/%s: stored facts: %v", producer.Name, err)
-			}
-			r4PreparedCompare(t, "historical/broadcast-id-slot/"+producer.Name, nil, nil, bObs, hObs, r4ComparisonConfig{}, bToH)
+			r4PreparedCompare(t, "historical/broadcast-id-slot/"+producer.Name, nil, nil, bObs, hObs, r4ComparisonConfig{}, r4ComparisonConfig{})
 		})
+	}
+}
+
+// r4PreparedHistoryBroadcastSources gives obs's replay answers and stored request-key row of the
+// entry prefix names the rows of s's database its first send under key wrote: the request key,
+// the broadcast, its messages and their attempts, and the events the write appended. The B and H
+// keys of one entry wrote two broadcasts of one body into one database, which no column but the
+// key tells apart, so name, the producer and entry that sent it, names each row on both sides.
+// request is the first send's window and settled runs on until its attempts were seen settled.
+func r4PreparedHistoryBroadcastSources(t *testing.T, obs *r4Observation, s *r4PreparedStack, name, prefix, key, broadcastID string, request, settled identifierTimeWindow) {
+	t.Helper()
+	catalog := r4PreparedArchCatalog(t, s, "broadcasts", "messages", "message_deliveries", "request_keys", "events")
+	ids := map[string]r4PreparedSource{key: {Value: key, Source: name + " request_keys.idempotency_key"}}
+	times := map[string]r4PreparedSource{}
+	clock := func(resource string, row map[string]any, column, source string, window identifierTimeWindow) {
+		value, ok := row[column].(string)
+		if !ok {
+			return
+		}
+		times[resource] = r4PreparedSource{Value: value, Source: source + "." + column, Clock: true}
+		r4PreparedRememberWrite(t, obs, source+"."+column, r4PreparedWrite{Operation: "the first send under " + key, Window: window, Value: value})
+	}
+	clock("request", catalog.find("request_keys", map[string]any{"idempotency_key": key}), "committed_at", name+" request_keys", request)
+	events := map[string]r4PreparedSource{}
+	if broadcastID != "" {
+		owners := map[string]string{broadcastID: name + " broadcasts"}
+		ids[broadcastID] = r4PreparedSource{Value: broadcastID, Source: owners[broadcastID] + ".id"}
+		clock("broadcast:"+broadcastID, catalog.find("broadcasts", map[string]any{"id": broadcastID}), "created_at", owners[broadcastID], request)
+		for _, message := range catalog["messages"] {
+			id, _ := message["id"].(string)
+			if message["broadcast_id"] != broadcastID {
+				continue
+			}
+			owners[id] = fmt.Sprintf("%s messages[target=%v]", name, message["target"])
+			ids[id] = r4PreparedSource{Value: id, Source: owners[id] + ".id"}
+			clock("message:"+id, message, "created_at", owners[id], request)
+			for _, delivery := range catalog["message_deliveries"] {
+				if delivery["message_id"] != id {
+					continue
+				}
+				attempt := fmt.Sprintf("%s/attempt=%v", owners[id], delivery["attempt"])
+				clock(fmt.Sprintf("delivery:%s/%v", id, delivery["attempt"]), delivery, "created_at", attempt, settled)
+				if envelope, ok := delivery["envelope_id"].(string); ok {
+					ids[envelope] = r4PreparedSource{Value: envelope, Source: attempt + ".envelope_id"}
+				}
+			}
+		}
+		// An event is named by the row its payload is about, its type and attempt, and how many
+		// such events of that row came before it.
+		type appendedEvent struct {
+			id    int64
+			row   map[string]any
+			owner string
+		}
+		var appended []appendedEvent
+		for _, event := range catalog["events"] {
+			payload, _ := event["payload"].(map[string]any)
+			for _, member := range []string{"message_id", "id", "broadcast_id"} {
+				if ref, _ := payload[member].(string); owners[ref] != "" {
+					id, _ := strconv.ParseInt(fmt.Sprint(event["id"]), 10, 64)
+					appended = append(appended, appendedEvent{id: id, row: event, owner: owners[ref]})
+					break
+				}
+			}
+		}
+		slices.SortFunc(appended, func(a, b appendedEvent) int { return cmp.Compare(a.id, b.id) })
+		before := map[string]int{}
+		for _, event := range appended {
+			payload, _ := event.row["payload"].(map[string]any)
+			kind := fmt.Sprintf("%s events[type=%v,attempt=%v]", event.owner, event.row["type"], payload["attempt"])
+			events[fmt.Sprint(event.row["id"])] = r4PreparedSource{Value: event.row["id"], Source: fmt.Sprintf("%s#%d.id", kind, before[kind])}
+			before[kind]++
+		}
+	}
+	resource := func(node map[string]any) string {
+		id, _ := node["id"].(string)
+		if _, message := times["message:"+id]; id != "" && message {
+			return "message:" + id
+		}
+		if id != "" && id == broadcastID {
+			return "broadcast:" + id
+		}
+		if messageID, _ := node["message_id"].(string); messageID != "" {
+			return fmt.Sprintf("delivery:%s/%v", messageID, node["attempt"])
+		}
+		return ""
+	}
+	var walk func(path, key string, value any)
+	walk = func(path, key string, value any) {
+		switch node := value.(type) {
+		case map[string]any:
+			created, bound := times[resource(node)]
+			for member, child := range node {
+				if member == "created_at" && bound {
+					r4PreparedArchRememberSource(t, obs, path+".created_at", created)
+					continue
+				}
+				walk(path+"."+member, member, child)
+			}
+		case []any:
+			for index, child := range node {
+				walk(fmt.Sprintf("%s[%d]", path, index), key, child)
+			}
+		case string:
+			if source, ok := ids[node]; ok {
+				r4PreparedArchRememberSource(t, obs, path, source)
+			}
+		case json.Number:
+			if source, ok := events[node.String()]; ok && key == "event_ids" {
+				r4PreparedArchRememberSource(t, obs, path, source)
+			}
+		}
+	}
+	for answer, observed := range obs.Answers {
+		if decoded, err := decodeStrictJSON(observed.Body); err == nil && strings.HasPrefix(answer, prefix) {
+			walk("answer:"+answer+":$", "", decoded)
+		}
+	}
+	for _, row := range obs.Tables[prefix+"request_keys"] {
+		root := fmt.Sprintf("table:%srequest_keys[%s]", prefix, row.Key)
+		for column, value := range row.Columns {
+			if source, ok := times["request"]; ok && column == "committed_at" {
+				r4PreparedArchRememberSource(t, obs, root+".committed_at", source)
+				continue
+			}
+			walk(root+"."+column, column, value)
+		}
 	}
 }
 
@@ -880,9 +1199,13 @@ func r4PreparedRequireStoredIDSlot(t *testing.T, s *r4PreparedStack, producer, p
 // database: each runs them on a B reader and on H and compares the two completely.
 var r4PreparedHistoryReadCases = map[string]bool{"deliveries": true, "asof": true, "feed": true, "live": true, "success-replay": true, "audit": true}
 
-// r4PreparedHistoryReads makes one program's reads of the historical data for case name.
-func r4PreparedHistoryReads(t *testing.T, name string, fixture *r4PreparedHistoryFixture, s *r4PreparedStack, obs *r4Observation, asOf string) {
+// r4PreparedHistoryReads makes one program's reads of the historical data for case name and gives
+// obs the rows their values copy. For an audit it answers the stored seq each transaction_events
+// seq copies, by answer and path.
+func r4PreparedHistoryReads(t *testing.T, name string, fixture *r4PreparedHistoryFixture, s *r4PreparedStack, obs *r4Observation, asOf string) map[string]map[string]string {
 	t.Helper()
+	r4PreparedHistoryRememberWrites(t, obs, fixture)
+	seqs := map[string]map[string]string{}
 	get := func(answerName, path string) httpAnswer {
 		win := identifierTimeWindow{Start: time.Now()}
 		ans := s.call(t, credPersonalPerson, http.MethodGet, path, "", nil)
@@ -931,8 +1254,22 @@ func r4PreparedHistoryReads(t *testing.T, name string, fixture *r4PreparedHistor
 			seen++
 			r4PreparedObserveAnswer(obs, answerName, "WS", httpAnswer{status: http.StatusOK, body: raw}, identifierTimeWindow{Start: win.Start, End: time.Now()})
 		}
-		r4PreparedObserveSources(t, obs, s)
-		return
+		catalog := r4PreparedArchCatalog(t, s, r4PreparedHistoryTables...)
+		for id, answerName := range want {
+			event := catalog.find("events", map[string]any{"id": json.Number(strconv.FormatInt(id, 10))})
+			source := catalog.identity("events", event)
+			if event == nil || source == "" {
+				t.Errorf("%s historical/live: event %d has no source identity", s.Role, id)
+				continue
+			}
+			// A frame names its event by the event's id, written as a string.
+			r4PreparedArchRememberSource(t, obs, "answer:"+answerName+":$.id", r4PreparedSource{Value: strconv.FormatInt(id, 10), Source: source + ".id"})
+		}
+	case "audit":
+		// The reader's outbox publishes B's stored events once it starts, and the audit reads their
+		// published_at.
+		s.quiesce(t, s.Role+" before the historical audit")
+		r4PreparedHistoryRememberPublished(t, obs, fixture)
 	}
 	for _, variant := range fixture.variants {
 		prefix := name + "|" + variant.name
@@ -957,14 +1294,194 @@ func r4PreparedHistoryReads(t *testing.T, name string, fixture *r4PreparedHistor
 			cmd.Env = []string{"DATABASE_URL=" + s.DatabaseURL, "HOME=" + t.TempDir()}
 			win := identifierTimeWindow{Start: time.Now()}
 			output, err := cmd.Output()
+			win.End = time.Now()
 			status := http.StatusOK
 			if err != nil {
 				status = http.StatusInternalServerError
 			}
-			r4PreparedObserveAnswer(obs, prefix, "CLI", httpAnswer{status: status, body: output}, identifierTimeWindow{Start: win.Start, End: time.Now()})
+			r4PreparedEvidence(t, []string{"D37"}, "historical/audit "+s.Role+" "+variant.name, "csv="+r4PreparedShape(string(output)))
+			results, parsed := r4PreparedAuditResults(output)
+			if !parsed {
+				t.Errorf("%s historical/audit %s: delivery-audit wrote no CSV of results (%s)", s.Role, variant.name, r4PreparedShape(string(output)))
+				r4PreparedObserveAnswer(obs, prefix, "CLI", httpAnswer{status: status, body: output}, win)
+				continue
+			}
+			body, err := json.Marshal(map[string]any{"results": results})
+			if err != nil {
+				t.Fatal(err)
+			}
+			r4PreparedObserveAnswer(obs, prefix, "CLI", httpAnswer{status: status, body: body}, win)
+			seqs[prefix] = r4PreparedHistoryAuditSources(t, obs, prefix, s, variant, results)
 		}
 	}
 	r4PreparedObserveSources(t, obs, s)
+	r4PreparedHistoryRememberTokens(obs, fixture)
+	return seqs
+}
+
+// r4PreparedAuditResult is one result delivery-audit writes: its header line and its rows.
+type r4PreparedAuditResult struct {
+	Columns []string   `json:"columns"`
+	Rows    [][]string `json:"rows"`
+}
+
+// r4PreparedAuditResults reads delivery-audit's output, each result's header line and then its
+// rows in the CSV deliveryaudit's writeRecord writes, into its results. It answers false where
+// writing the fields it read back in that CSV does not give the output's exact bytes, so the
+// results hold every byte of the output.
+func r4PreparedAuditResults(output []byte) ([]r4PreparedAuditResult, bool) {
+	var records [][]string
+	var record []string
+	var field []byte
+	quoted := false
+	for index := 0; index < len(output); index++ {
+		c := output[index]
+		switch {
+		case quoted && c == '"' && index+1 < len(output) && output[index+1] == '"':
+			field = append(field, '"')
+			index++
+		case quoted && c == '"':
+			quoted = false
+		case quoted:
+			field = append(field, c)
+		case c == '"':
+			quoted = true
+		case c == ',':
+			record, field = append(record, string(field)), nil
+		case c == '\n':
+			records, record, field = append(records, append(record, string(field))), nil, nil
+		default:
+			field = append(field, c)
+		}
+	}
+	if quoted || len(field) != 0 || record != nil {
+		return nil, false
+	}
+	results := []r4PreparedAuditResult{}
+	for _, fields := range records {
+		switch {
+		case fields[0] == "section":
+			results = append(results, r4PreparedAuditResult{Columns: fields, Rows: [][]string{}})
+		case len(results) == 0 || len(fields) != len(results[len(results)-1].Columns):
+			return nil, false
+		default:
+			results[len(results)-1].Rows = append(results[len(results)-1].Rows, fields)
+		}
+	}
+	var written bytes.Buffer
+	for _, result := range results {
+		for _, fields := range append([][]string{result.Columns}, result.Rows...) {
+			for index, value := range fields {
+				if index > 0 {
+					written.WriteByte(',')
+				}
+				if strings.ContainsAny(value, ",\"\r\n") || value == `\.` {
+					value = `"` + strings.ReplaceAll(value, `"`, `""`) + `"`
+				}
+				written.WriteString(value)
+			}
+			written.WriteByte('\n')
+		}
+	}
+	return results, bytes.Equal(written.Bytes(), output)
+}
+
+// r4PreparedHistoryAuditSources gives obs, for audit answer name, the row of s's database each
+// value of results that a row generated copies, as trace.sql reads it: a transaction_events row's
+// event, a comment_deliveries row's attempt, issue_state's as_of from the comment.created event
+// (its published_at, else its created_at) and a thread row's comment. It answers the stored seq
+// each transaction_events seq copies, by path.
+func r4PreparedHistoryAuditSources(t *testing.T, obs *r4Observation, name string, s *r4PreparedStack, variant *r4PreparedHistoryVariant, results []r4PreparedAuditResult) map[string]string {
+	t.Helper()
+	catalog := r4PreparedArchCatalog(t, s, r4PreparedHistoryTables...)
+	var created []map[string]any
+	for _, event := range catalog["events"] {
+		if payload, _ := event["payload"].(map[string]any); event["type"] == "comment.created" && payload["id"] == variant.commentID {
+			created = append(created, event)
+		}
+	}
+	bind := func(path, table string, row map[string]any, column string) {
+		source := catalog.identity(table, row)
+		if row == nil || source == "" || row[column] == nil {
+			t.Errorf("%s %s: %s names no %s row the catalog names", obs.Role, name, path, table)
+			return
+		}
+		bound := r4PreparedSource{Value: row[column], Source: source + "." + column, Clock: true}
+		if column == "id" {
+			bound = r4PreparedSource{Value: fmt.Sprint(row[column]), Source: source + ".id"}
+		}
+		r4PreparedArchRememberSource(t, obs, "answer:"+name+":"+path, bound)
+	}
+	seqs := map[string]string{}
+	for r, result := range results {
+		at := func(row int, column string) (string, string) {
+			index := slices.Index(result.Columns, column)
+			if index < 0 {
+				t.Fatalf("%s %s: result %d has no column %s", obs.Role, name, r, column)
+			}
+			return fmt.Sprintf("$.results[%d].rows[%d][%d]", r, row, index), result.Rows[row][index]
+		}
+		for row, fields := range result.Rows {
+			switch fields[0] {
+			case "transaction_events":
+				path, id := at(row, "event_id")
+				event := catalog.find("events", map[string]any{"id": json.Number(id)})
+				bind(path, "events", event, "id")
+				if path, _ := at(row, "seq"); event != nil {
+					seqs[path] = fmt.Sprint(event["seq"])
+				}
+				path, _ = at(row, "created_at")
+				bind(path, "events", event, "created_at")
+				if path, published := at(row, "published_at"); published != "" {
+					bind(path, "events", event, "published_at")
+				}
+			case "comment_deliveries":
+				_, target := at(row, "target")
+				_, attempt := at(row, "attempt")
+				path, _ := at(row, "created_at")
+				bind(path, "comment_deliveries", catalog.find("comment_deliveries", map[string]any{"comment_id": variant.commentID, "target": target, "attempt": json.Number(attempt)}), "created_at")
+			case "issue_state":
+				path, _ := at(row, "as_of")
+				if len(created) != 1 {
+					t.Errorf("%s %s: %d comment.created events of the comment", obs.Role, name, len(created))
+					continue
+				}
+				column := "created_at"
+				if created[0]["published_at"] != nil {
+					column = "published_at"
+				}
+				bind(path, "events", created[0], column)
+			case "thread":
+				path, id := at(row, "id")
+				comment := catalog.find("comments", map[string]any{"id": id})
+				bind(path, "comments", comment, "id")
+				path, _ = at(row, "created_at")
+				bind(path, "comments", comment, "created_at")
+			}
+		}
+	}
+	return seqs
+}
+
+// r4PreparedAuditSeqs holds each audit seq that copies an event's stored seq to each program's
+// own stored seq of the event its row names (r4PreparedSeqRule), at the paths bSeqs and hSeqs
+// name by answer.
+func r4PreparedAuditSeqs(bSeqs, hSeqs map[string]map[string]string) r4ComparisonConfig {
+	cfg := r4ComparisonConfig{AnswerConfigs: map[string]identifierComparisonConfig{}}
+	for name, paths := range bSeqs {
+		var answer identifierComparisonConfig
+		for path, bStored := range paths {
+			hStored, ok := hSeqs[name][path]
+			answer.R4Permissions = append(answer.R4Permissions, identifierR4Permission{RuleID: r4PreparedSeqRule, Path: path, Check: func(left, right any) error {
+				if !ok || left != bStored || right != hStored {
+					return fmt.Errorf("seq left=%v right=%v, stored left=%s right=%s (right stored=%t)", left, right, bStored, hStored, ok)
+				}
+				return nil
+			}})
+		}
+		cfg.AnswerConfigs[name] = answer
+	}
+	return cfg
 }
 
 // r4PreparedFindID is the id of a created message or comment: the answer's own id, or its
@@ -1051,10 +1568,10 @@ func r4PreparedHistorical(t *testing.T, h *identifierRefusalsHarness, name strin
 		bObs, hObs := r4PreparedNewObservation(baseSeed.Name), r4PreparedNewObservation(roles.Head.Name)
 		bObs.Window.Start, hObs.Window.Start = baseFixture.started, fixture.started
 		asOf := time.Now().UTC().Format(time.RFC3339Nano)
-		r4PreparedHistoryReads(t, name, baseFixture, baseFixture.reader, bObs, asOf)
-		r4PreparedHistoryReads(t, name, fixture, fixture.reader, hObs, asOf)
+		bSeqs := r4PreparedHistoryReads(t, name, baseFixture, baseFixture.reader, bObs, asOf)
+		hSeqs := r4PreparedHistoryReads(t, name, fixture, fixture.reader, hObs, asOf)
 		r4PreparedEvidence(t, []string{"D37"}, "historical/"+name+" read on historical source and target", fmt.Sprintf("answers=%d", len(hObs.Answers)))
-		r4PreparedCompare(t, "historical/"+name, nil, nil, bObs, hObs, r4ComparisonConfig{}, r4ComparisonConfig{})
+		r4PreparedCompare(t, "historical/"+name, nil, nil, bObs, hObs, r4ComparisonConfig{}, r4PreparedAuditSeqs(bSeqs, hSeqs))
 	}
 	hObs := r4PreparedNewObservation(roles.Head.Name)
 	r4PreparedAssertHistoricalStorage(t, fixture)
@@ -1065,8 +1582,7 @@ func r4PreparedHistorical(t *testing.T, h *identifierRefusalsHarness, name strin
 		bObs.Window.Start = baseFixture.started
 		bSeqs := r4PreparedHistoryCheck(t, name, baseFixture, bObs)
 		r4PreparedEvidence(t, []string{"D37"}, "historical/"+name+" written by a B reader and by H", fmt.Sprintf("tables=%d", len(hObs.Tables)))
-		bToH := r4ComparisonConfig{IDBinder: newIdentifierIDBinder()}
-		bToH.TablePermissions = r4PreparedPublishedSeqBindings(bObs, hObs, bSeqs, hSeqs, bToH.IDBinder)
+		bToH := r4ComparisonConfig{TablePermissions: r4PreparedPublishedSeqBindings(bObs, hObs, bSeqs, hSeqs)}
 		r4PreparedCompare(t, "historical/"+name+"/writes", nil, nil, bObs, hObs, r4ComparisonConfig{}, bToH)
 	}
 	r4PreparedAssertHistoricalStorage(t, fixture)
@@ -1109,38 +1625,41 @@ func r4PreparedAssertHistoricalStorage(t *testing.T, fixture *r4PreparedHistoryF
 	}
 }
 
-// Concurrent delivery completion assigns owner sequences independently on the two fixtures.
-// Bind each published or copied value to its own stored event, never to a replacement sequence.
-func r4PreparedPublishedSeqBindings(bObs, hObs *r4Observation, bSeqs, hSeqs map[string]int64, binder *identifierIDBinder) []r4TablePermission {
+// Concurrent delivery completion assigns owner sequences independently on the two fixtures, so
+// each published or copied seq binds to its own row's stored event, never to a replacement
+// sequence. A table's rows pair by their key, which names what each row is on both sides.
+func r4PreparedPublishedSeqBindings(bObs, hObs *r4Observation, bSeqs, hSeqs map[string]int64) []r4TablePermission {
+	eventOf := func(columns map[string]any, published bool) string {
+		if published {
+			event, _ := columns["event"].(map[string]any)
+			return fmt.Sprint(event["id"])
+		}
+		return fmt.Sprint(columns["id"])
+	}
 	var permissions []r4TablePermission
 	for table, rows := range bObs.Tables {
 		published := strings.HasPrefix(table, "published|")
 		if !published && !strings.HasPrefix(table, "resumed-receipt|") && !strings.HasPrefix(table, "anchor-refreshed|") {
 			continue
 		}
-		hKeys := map[string]bool{}
+		column := "seq"
+		if published {
+			column = "event.seq"
+		}
+		hRows := map[string]map[string]any{}
 		for _, row := range hObs.Tables[table] {
-			hKeys[row.Key] = true
+			hRows[row.Key] = row.Columns
 		}
 		for _, row := range rows {
-			bID := strings.TrimPrefix(row.Key, "event_id=")
-			column := "event.seq"
-			if !published {
-				bID = fmt.Sprint(row.Columns["id"])
-				column = "seq"
-			}
+			bID, hID := eventOf(row.Columns, published), eventOf(hRows[row.Key], published)
 			permissions = append(permissions, r4TablePermission{
-				RuleID:   "generated-value-binding/D37 event.seq = each reader's own stored events.seq (no H transform)",
+				RuleID:   r4PreparedSeqRule,
 				Location: r4TableLocation(table, row.Key, column),
 				Check: func(left, right any) error {
-					hID := bID
-					if !hKeys[row.Key] {
-						hID = binder.leftToRight[bID]
-					}
 					bStored, bOK := bSeqs[bID]
 					hStored, hOK := hSeqs[hID]
 					if !bOK || !hOK {
-						return fmt.Errorf("no stored seq for event %s on B or event %q on H", bID, hID)
+						return fmt.Errorf("no stored seq for event %s on B or event %s on H", bID, hID)
 					}
 					if fmt.Sprint(left) != strconv.FormatInt(bStored, 10) || fmt.Sprint(right) != strconv.FormatInt(hStored, 10) {
 						return fmt.Errorf("published seq left=%v right=%v, stored left=%d right=%d", left, right, bStored, hStored)
@@ -1160,6 +1679,7 @@ func r4PreparedPublishedSeqBindings(bObs, hObs *r4Observation, bSeqs, hSeqs map[
 func r4PreparedHistoryCheck(t *testing.T, name string, fixture *r4PreparedHistoryFixture, obs *r4Observation) map[string]int64 {
 	seqs := map[string]int64{}
 	head := fixture.reader
+	refresh := identifierTimeWindow{Start: time.Now()}
 	if name == "anchor-refresh" {
 		if edited := r4PreparedEditDocument(t, head, fixture.artifactID, map[string]any{
 			"op": "replace", "find": "brown", "with": "red",
@@ -1281,8 +1801,15 @@ func r4PreparedHistoryCheck(t *testing.T, name string, fixture *r4PreparedHistor
 				}
 				return "", true
 			})
+			// The outbox sends an issue's event to its owner's topic and to that topic's
+			// project-keyed form (outbox eventDestinations), so an envelope is its event at one
+			// subject.
 			table := "published|" + variant.name
-			r4PreparedObservePublished(t, obs, table, head, 0, ".comment.delivery", variant.commentID)
+			envelopes := r4PreparedNewObservation(obs.Role)
+			r4PreparedObservePublished(t, envelopes, table, head, 0, ".comment.delivery", variant.commentID)
+			for _, row := range envelopes.Tables[table] {
+				r4PreparedObserveRow(obs, table, fmt.Sprintf("subject=%v", row.Columns["subject"]), row.Columns)
+			}
 			for _, row := range obs.Tables[table] {
 				event, _ := row.Columns["event"].(map[string]any)
 				id, _ := event["id"].(json.Number)
@@ -1317,9 +1844,9 @@ func r4PreparedHistoryCheck(t *testing.T, name string, fixture *r4PreparedHistor
 			r4PreparedRequireSame(t, label+"/receipt", strings.Join(variant.storedResumeReceipt, "\n"),
 				strings.Join(r4PreparedFindStrings(payload, "error"), "\n"))
 			head.quiesce(t, label+" before stored copy observations")
-			r4PreparedObserveRows(t, obs, "resumed|"+variant.name, []string{"comment_id", "target", "attempt"}, head, `
+			r4PreparedObserveRows(t, obs, "resumed|"+variant.name, []string{"target", "attempt"}, head, `
 				select row_to_json(d)::text from comment_deliveries d where comment_id = $1 and attempt = 1 order by target`, variant.resumeCommentID)
-			r4PreparedObserveRows(t, obs, "resumed-receipt|"+variant.name, []string{"id"}, head, `
+			r4PreparedObserveRows(t, obs, "resumed-receipt|"+variant.name, []string{"type"}, head, `
 				select row_to_json(e)::text from events e where id > $1 and type = 'comment.delivery'
 					and payload::text like '%' || $2 || '%' order by id`, fixture.lastBEventID, variant.resumeCommentID)
 		case "audit":
@@ -1347,9 +1874,17 @@ func r4PreparedHistoryCheck(t *testing.T, name string, fixture *r4PreparedHistor
 			values := append(r4PreparedFindStrings(payload, "resolve_error"), r4PreparedFindStrings(payload, "error")...)
 			r4PreparedRequireHolds(t, label, values, variant.storedCommentError)
 			head.quiesce(t, label+" before stored anchor observations")
-			r4PreparedObserveRows(t, obs, "anchor-refreshed|"+variant.name, []string{"id"}, head, `
+			rows := r4PreparedObserveRows(t, obs, "anchor-refreshed|"+variant.name, []string{"type"}, head, `
 				select row_to_json(e)::text from events e where type = 'comment.anchor_refreshed'
 					and payload::text like '%' || $1 || '%' order by id`, variant.commentID)
+			catalog := r4PreparedArchCatalog(t, head, r4PreparedHistoryTables...)
+			refresh.End = time.Now()
+			for _, row := range rows {
+				event := catalog.find("events", map[string]any{"id": row["id"]})
+				if source := catalog.identity("events", event); event != nil && source != "" {
+					r4PreparedRememberWrite(t, obs, source+".created_at", r4PreparedWrite{Operation: head.Role + "'s anchor refresh", Window: refresh, Value: fmt.Sprint(event["created_at"])})
+				}
+			}
 		}
 	}
 	for table, rows := range obs.Tables {
@@ -1369,6 +1904,11 @@ func r4PreparedHistoryCheck(t *testing.T, name string, fixture *r4PreparedHistor
 		}
 	}
 	r4PreparedObserveSources(t, obs, head)
+	r4PreparedHistoryRememberWrites(t, obs, fixture)
+	if name == "anchor-refresh" || name == "resumed-copy" {
+		r4PreparedHistoryRememberPublished(t, obs, fixture)
+	}
+	r4PreparedHistoryRememberTokens(obs, fixture)
 	return seqs
 }
 
