@@ -3865,7 +3865,7 @@ export const LegionDefectWithdrawResponse = z.object({
  * reads that phase to find the handoff record the completion reports, the issue's phase to tell a
  * phase the claim's run has left, and the pull request's state and head to let an implementer's
  * completion in implementing through at the merged head once GitHub deleted the branch; the record
- * route writes both completion keys for the claim the tool names. Each task's agent, state, wait,
+ * route writes both completion keys for the claim the tool names. Each task's claim, state, wait,
  * branch and phase find the claim's delivered task, whose pull request and working copy the
  * handoff reader uses in place of the issue's. A named production-check report reads no issue
  * record.
