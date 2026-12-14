@@ -229,6 +229,88 @@ func r4NativeResetRoleFixtures(t *testing.T, js natsgo.JetStreamContext, role st
 	}
 }
 
+// r4NativeCutListenerNATS cuts the listener's bus proxy and returns once the listener logs a
+// disconnect (bus/connect.go DisconnectedErrCB), so the reads that follow start on a client that
+// is already reconnecting rather than racing the cut.
+func r4NativeCutListenerNATS(t *testing.T, proxy *testnats.Proxy, listenerOutput func() string) {
+	t.Helper()
+	const line = "envoy nats disconnected"
+	before := strings.Count(listenerOutput(), line)
+	proxy.Cut()
+	r4NativeWaitUntil(t, 10*time.Second, "listener logs its bus disconnect after the cut", func() bool {
+		return strings.Count(listenerOutput(), line) > before
+	})
+}
+
+// r4NativeEventsHighWater is the newest event id in s's database, read before a write so that
+// r4NativeRetryWriteRecipients can name the events the write appended.
+func r4NativeEventsHighWater(t *testing.T, s *identifierRoleStack) int64 {
+	t.Helper()
+	var id int64
+	if err := s.Pool.QueryRow(context.Background(), `SELECT coalesce(max(id), 0) FROM events`).Scan(&id); err != nil {
+		t.Fatalf("%s read events high water: %v", s.Role, err)
+	}
+	return id
+}
+
+// r4NativeRetryWriteRecipients is the write_recipients value compatibility list v1 WB-1 expects
+// on B's answer to a fresh Retry (POST /api/v2/messages/{id}/deliveries) of message msgID to role
+// roleName, derived from the fixture rather than from B's answer: the fixture gives the issue no
+// route, claimant or follower and subscribes no session to its topic, so the only recipient is
+// the role whose attempts the Retry's message.delivery receipts settled, each read from its row.
+// A role attempt with no session that was not kept leaves the audience unknown, as on B.
+func r4NativeRetryWriteRecipients(t *testing.T, s *identifierRoleStack, msgID, roleName string, eventsAfter int64) expectedWriteRecipients {
+	t.Helper()
+	want := expectedWriteRecipients{Known: true, Items: []expectedRecipientItem{}, EventIDs: []int64{}}
+	rows, err := s.Pool.Query(context.Background(),
+		`SELECT id, type, coalesce((payload->>'attempt')::int, 0) FROM events WHERE id > $1 AND (payload->>'message_id' = $2 OR payload->>'id' = $2) ORDER BY id`,
+		eventsAfter, msgID)
+	if err != nil {
+		t.Fatalf("%s read Retry events: %v", s.Role, err)
+	}
+	var attempts []int
+	for rows.Next() {
+		var id int64
+		var eventType string
+		var attempt int
+		if err := rows.Scan(&id, &eventType, &attempt); err != nil {
+			rows.Close()
+			t.Fatalf("%s scan Retry event: %v", s.Role, err)
+		}
+		want.EventIDs = append(want.EventIDs, id)
+		if eventType != "message.delivery" {
+			t.Errorf("%s Retry appended event type %q, which this WB-1 derivation does not cover; the W-to-B comparison cannot pass", s.Role, eventType)
+			continue
+		}
+		attempts = append(attempts, attempt)
+	}
+	rows.Close()
+	if len(attempts) == 0 {
+		return want
+	}
+	item := expectedRecipientItem{Kind: "role", ID: roleName, State: "attempted"}
+	for _, attempt := range attempts {
+		var state, delivery, session string
+		if err := s.Pool.QueryRow(context.Background(),
+			`SELECT state, delivery, coalesce(session_id, '') FROM message_deliveries WHERE message_id = $1 AND attempt = $2`,
+			msgID, attempt).Scan(&state, &delivery, &session); err != nil {
+			t.Fatalf("%s read Retry attempt %d: %v", s.Role, attempt, err)
+		}
+		got := expectedRecipientAttempt{ItemID: msgID, Target: "role:" + roleName, State: state, Delivery: delivery, Kept: state == "queued", Attempt: int64(attempt)}
+		if session != "" {
+			got.SessionID = &session
+		} else if !got.Kept {
+			want.Known = false
+		}
+		if len(item.Attempts) == 0 {
+			item.SessionID = got.SessionID
+		}
+		item.Attempts = append(item.Attempts, got)
+	}
+	want.Items = append(want.Items, item)
+	return want
+}
+
 func init() {
 	registerR4Case(r4Case{
 		Name:  "scalars/native-and-stored-controls",
@@ -1785,6 +1867,7 @@ func r4NativeSlotDSendForm(t *testing.T, h *identifierRefusalsHarness, form r4Na
 			window        identifierTimeWindow
 			nativeRefusal identifierObservedAnswer
 			attempts      r4NativeAttemptSet
+			recipients    expectedWriteRecipients
 		}
 		driveDispSend := func(t *testing.T, role string, input identifierRoleInput) dispSendObs {
 			t.Helper()
@@ -1862,6 +1945,7 @@ func r4NativeSlotDSendForm(t *testing.T, h *identifierRefusalsHarness, form r4Na
 				t.Fatalf("%s age role-marked send attempt: %v", role, err)
 			}
 			retryStart := time.Now().UTC()
+			eventsBefore := r4NativeEventsHighWater(t, eph.Stack)
 			retryBody, _ := json.Marshal(map[string]any{"delivery": "aside"})
 			retryAns, retryObs, _ := r4NativeSendObserved(t, eph.Stack, identifierBuiltRequest{
 				Method: http.MethodPost, Path: "/api/v2/messages/" + mOut.ID + "/deliveries", Body: string(retryBody),
@@ -1917,6 +2001,7 @@ func r4NativeSlotDSendForm(t *testing.T, h *identifierRefusalsHarness, form r4Na
 				window:        identifierTimeWindow{Start: retryStart, End: time.Now().UTC()},
 				nativeRefusal: nativeRefusal,
 				attempts:      r4NativeCaptureAttemptSet(t, eph.Stack, "", mOut.ID, start, sendsBefore),
+				recipients:    r4NativeRetryWriteRecipients(t, eph.Stack, mOut.ID, dispRole, eventsBefore),
 			}
 		}
 
@@ -1958,7 +2043,24 @@ func r4NativeSlotDSendForm(t *testing.T, h *identifierRefusalsHarness, form r4Na
 				RightExpected: hDisp.agedAt,
 				Preexisting:   true,
 			}
-			r4NativeFormTriple(t, form, "r4/native/slot-d/send/dispatch-role-marked-send", nil,
+			wbBinder := newIdentifierIDBinder()
+			if err := wbBinder.BindPair(wDisp.msgID, bDisp.msgID, "messages.id"); err != nil {
+				t.Fatalf("bind W/B slot-d/send message id: %v", err)
+			}
+			wbAgedBind := identifierTimestampBinding{
+				SourceColumn:  "message_deliveries.created_at",
+				LeftExpected:  wDisp.agedAt,
+				RightExpected: bDisp.agedAt,
+				Preexisting:   true,
+			}
+			// The Retry carries no Idempotency-Key, so B executes it afresh and WB-1's appended write_recipients applies, at the value the fixture determines.
+			r4NativeFormTriple(t, form, "r4/native/slot-d/send/dispatch-role-marked-send",
+				&r4Observation{
+					Role:    "W",
+					Answers: map[string]identifierObservedAnswer{"aged_retry": wDisp.retryObs},
+					Tables:  map[string][]r4TableRow{"message_deliveries": {wDisp.row}},
+					Window:  wDisp.window,
+				},
 				r4Observation{
 					Role:    "B",
 					Answers: map[string]identifierObservedAnswer{"aged_retry": bDisp.retryObs},
@@ -1971,7 +2073,20 @@ func r4NativeSlotDSendForm(t *testing.T, h *identifierRefusalsHarness, form r4Na
 					Tables:  map[string][]r4TableRow{"message_deliveries": {hDisp.row}},
 					Window:  hDisp.window,
 				},
-				r4ComparisonConfig{},
+				r4ComparisonConfig{
+					IDBinder: wbBinder,
+					AnswerConfigs: map[string]identifierComparisonConfig{
+						"aged_retry": {
+							IDPaths:        map[string]string{"$.message_id": "messages.id"},
+							TimestampPaths: map[string]identifierTimestampBinding{"$.created_at": wbAgedBind},
+							CompatRules: []identifierCompatibilityRule{{
+								ID: "WB-1", Version: wToBCompatibilityListV1Version, ExpectWriteRecipients: &bDisp.recipients,
+							}},
+						},
+					},
+					TableIDPaths:    map[string]string{"message_deliveries.message_id": "messages.id"},
+					TableTimestamps: map[string]identifierTimestampBinding{"message_deliveries.created_at": wbAgedBind},
+				},
 				r4ComparisonConfig{
 					IDBinder: binder,
 					AnswerConfigs: map[string]identifierComparisonConfig{
@@ -2034,13 +2149,18 @@ func r4NativeTargetReadRegistryForm(t *testing.T, h *identifierRefusalsHarness, 
 			t.Fatalf("%s D05 seed stored lone-CR claim: %v", role, err)
 		}
 
-		// Cut listener's NATS connection before Refresh starts so Refresh waits on reconnect past its bound before key validation runs.
-		proxy.Cut()
+		r4NativeCutListenerNATS(t, proxy, eph.Stack.Listener.Output.String)
 		defer proxy.Restore()
 
 		start := time.Now().UTC()
 		client := &http.Client{Timeout: 15 * time.Second}
-		nativeAns, nativeObs := r4NativeListenerCallObserved(t, client, http.MethodGet, eph.Stack.Listener.url("/v1/registry/"+url.PathEscape(badID)+"?include=unresponsive"), idRefListenerAPIToken, nil)
+		var nativeAns httpAnswer
+		var nativeObs identifierObservedAnswer
+		// A read made while the listener's client still reads as connected answers at once (a 404, or the in-memory refusal of a key the bucket cannot hold) instead of waiting on the reconnect; the listener runs several bus clients, so one disconnect line does not prove the registry's client saw the cut, and such an answer is a lost race to read again.
+		r4NativeWaitUntil(t, 30*time.Second, role+" native registry read on a reconnecting listener", func() bool {
+			nativeAns, nativeObs = r4NativeListenerCallObserved(t, client, http.MethodGet, eph.Stack.Listener.url("/v1/registry/"+url.PathEscape(badID)+"?include=unresponsive"), idRefListenerAPIToken, nil)
+			return nativeAns.status == http.StatusServiceUnavailable
+		})
 
 		beforeCalls := len(eph.ListenerProxy.Calls())
 		claimBody, _ := json.Marshal(map[string]any{"actor": map[string]string{"kind": "session", "id": "r4-d05-contender"}})
@@ -2426,7 +2546,7 @@ func r4NativeTargetReadNonleaderInterestForm(t *testing.T, h *identifierRefusals
 		issueKey := r4NativeCreateIssue(t, eph.Stack, "D07 nonleader interest "+role)
 		docID := r4NativeCreateProjectDoc(t, eph.Stack, "d07-doc.md", "# D07\n\nBody.\n")
 
-		lstProxy.Cut()
+		r4NativeCutListenerNATS(t, lstProxy, eph.Stack.Listener.Output.String)
 		defer lstProxy.Restore()
 
 		escID := url.PathEscape(badID)

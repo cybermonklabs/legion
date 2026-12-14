@@ -561,11 +561,12 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 		rnkBareR = "RNKBRBB"
 	)
 	type agedRetryObs struct {
-		msgID    string
-		agedAt   time.Time
-		retryObs identifierObservedAnswer
-		row      r4TableRow
-		window   identifierTimeWindow
+		msgID      string
+		agedAt     time.Time
+		retryObs   identifierObservedAnswer
+		row        r4TableRow
+		window     identifierTimeWindow
+		recipients expectedWriteRecipients
 	}
 	type d27RoleObs struct {
 		reasons           map[string]reasonCaseObs
@@ -797,6 +798,7 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 					t.Fatalf("%s %s age role_not_kept attempt: %v", role, tag, err)
 				}
 				retryStart := time.Now().UTC()
+				eventsBefore := r4NativeEventsHighWater(t, eph.Stack)
 				retryBody, _ := json.Marshal(map[string]any{"delivery": "aside"})
 				rAns, rObs, _ := r4NativeSendObserved(t, eph.Stack, identifierBuiltRequest{
 					Method: http.MethodPost, Path: "/api/v2/messages/" + outID.ID + "/deliveries", Body: string(retryBody),
@@ -809,6 +811,7 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 				aged.agedAt = agedCreatedAt
 				aged.retryObs = rObs
 				aged.window = identifierTimeWindow{Start: retryStart, End: time.Now().UTC()}
+				aged.recipients = r4NativeRetryWriteRecipients(t, eph.Stack, outID.ID, strings.TrimPrefix(target, "role:"), eventsBefore)
 			}
 			var errPtr *string
 			var settledState string
@@ -1051,8 +1054,9 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 	if hOut.msErr != contracts.StoreUnconfirmedCause {
 		t.Errorf("H CodeMaybeStored stored error=%q, want exact contracts.StoreUnconfirmedCause %q", hOut.msErr, contracts.StoreUnconfirmedCause)
 	}
-	if hOut.rnkPrefCalls != 1 || hOut.rnkBareCalls != 1 {
-		t.Errorf("H CodeRoleNotKept must settle without retrying (prefCalls=%d bareCalls=%d, want 1/1)", hOut.rnkPrefCalls, hOut.rnkBareCalls)
+	// retryableDeliveryFailure retries a failure that starts with listenerUnreachablePrefix ("envoy listener: ", internal/dispatch/api/envoy_resolve.go:293) until the take-over window closes, so the prefixed role_not_kept reason is sent more than once and the bare one settles on its first send.
+	if hOut.rnkPrefCalls < 2 || hOut.rnkBareCalls != 1 {
+		t.Errorf("H CodeRoleNotKept send counts prefCalls=%d bareCalls=%d, want >=2 (take-over retry of the prefixed reason) and 1", hOut.rnkPrefCalls, hOut.rnkBareCalls)
 	}
 	if hOut.msCalls < 2 {
 		t.Errorf("H CodeMaybeStored must retry under retryableDeliveryFailure (calls=%d, want >=2)", hOut.msCalls)
@@ -1114,12 +1118,17 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 			}
 		}
 		wAged := agedObs("W", wOut)
+		// Each aged Retry carries no Idempotency-Key, so B executes it afresh and WB-1's appended write_recipients applies, at the value the fixture determines.
 		r4NativeAssertCompareTriple(t, "r4/listener-reason/role-not-kept/aged-retry", &wAged, agedObs("B", bOut), agedObs("H", hOut),
 			r4ComparisonConfig{
 				IDBinder: wbBinder,
 				AnswerConfigs: map[string]identifierComparisonConfig{
-					"rnk_pref_retry": {IDPaths: agedIDPaths, TimestampPaths: map[string]identifierTimestampBinding{"$.created_at": wbPrefBind}},
-					"rnk_bare_retry": {IDPaths: agedIDPaths, TimestampPaths: map[string]identifierTimestampBinding{"$.created_at": wbBareBind}},
+					"rnk_pref_retry": {IDPaths: agedIDPaths, TimestampPaths: map[string]identifierTimestampBinding{"$.created_at": wbPrefBind}, CompatRules: []identifierCompatibilityRule{
+						{ID: "WB-1", Version: wToBCompatibilityListV1Version, ExpectWriteRecipients: &bOut.rnkPrefAged.recipients},
+					}},
+					"rnk_bare_retry": {IDPaths: agedIDPaths, TimestampPaths: map[string]identifierTimestampBinding{"$.created_at": wbBareBind}, CompatRules: []identifierCompatibilityRule{
+						{ID: "WB-1", Version: wToBCompatibilityListV1Version, ExpectWriteRecipients: &bOut.rnkBareAged.recipients},
+					}},
 				},
 				TableIDPaths: map[string]string{"message_deliveries.message_id": "messages.id"},
 				TableTimestamps: map[string]identifierTimestampBinding{
