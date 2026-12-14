@@ -642,14 +642,24 @@ cmd_service() {
 
 # machine_line: one line of what the runner has left: its available memory, the swap in use, the
 # root file system's free disk, the one-minute load and the three largest processes by resident
-# memory.
+# memory, each with what it belongs to where that is readable: the Bazel test it runs under
+# (TEST_TARGET, which Bazel sets in a test's environment) and, for a Go compiler, the package it
+# compiles (its -p), so a compile Bazel runs and one a test's host go runs are told apart.
 machine_line() {
-  local memory swap disk load largest
+  local memory swap disk load largest="" pid rss comm target package where
   memory=$(awk '/^MemAvailable:/ { print $2 }' /proc/meminfo)
   swap=$(awk '/^SwapTotal:/ { total = $2 } /^SwapFree:/ { free = $2 } END { print total - free }' /proc/meminfo)
   disk=$(df -Pk / | awk 'NR == 2 { print $4 }')
   load=$(cut -d ' ' -f 1 /proc/loadavg)
-  largest=$(ps -eo rss=,comm= --sort=-rss | awk 'NR <= 3 { printf "%s%s %d MB", (NR > 1 ? ", " : ""), $2, $1 / 1024 }')
+  while read -r pid rss comm; do
+    target=$(awk -v RS='\0' 'sub(/^TEST_TARGET=/, "") { print; exit }' "/proc/$pid/environ" 2> /dev/null) || target=""
+    package=""
+    if [ "$comm" = compile ]; then
+      package=$(awk -v RS='\0' 'next_is_package { print; exit } $0 == "-p" { next_is_package = 1 }' "/proc/$pid/cmdline" 2> /dev/null) || package=""
+    fi
+    where="${package:+$package}${package:+${target:+ in }}${target}"
+    largest+="${largest:+, }$comm $((rss / 1024)) MB${where:+ ($where)}"
+  done < <(ps -eo pid=,rss=,comm= --sort=-rss | head -n 3)
   echo "ci-leg: machine $(date -u +%H:%M:%SZ): available memory ${memory:-unknown} kB, swap used ${swap:-unknown} kB, free disk ${disk:-unknown} kB, load ${load:-unknown}; largest: ${largest:-unknown}"
 }
 

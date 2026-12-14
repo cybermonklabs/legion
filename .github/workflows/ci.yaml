@@ -435,6 +435,21 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
+      # go-envoy-race, last: the race builds that the forced-order tests and
+      # session_stale_bound_ten_runs_then_package_test make with the host go's `go test -race` in
+      # these legs, which ci-caches.yaml's envoy-race fill builds on each push to main. Without it
+      # each compiled its race build from nothing, beside the leg's other actions. The same chmod
+      # comes first, for the modules the earlier entries left read-only.
+      # why: .github/ci-notes/ci-caches.md#the-envoy-race-lanes-family
+      - name: Make the module cache writable for the go-envoy-race restore
+        run: if [ -d "$HOME/go/pkg/mod" ]; then chmod -R u+w "$HOME/go/pkg/mod"; fi
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-envoy-race-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+          restore-keys: ${{ format('go-envoy-race-{0}-{1}-', runner.os, runner.arch) }}
       # why: .github/ci-notes/ci-caches.md#the-elan-home
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:

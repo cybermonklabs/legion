@@ -92,8 +92,9 @@ dispatch-browser.yaml, whose `CGO_ENABLED=0` builds share most of their cache ke
 net and os/user build other files without cgo, so they and every package above them have other
 keys, and on a go-envoy-test entry 427 of the 1,034 packages of the job's closure were stale;
 .github/ci-notes/ci-caches.md#the-go-browser-binaries-family), go-envoy-race (the legs of
-.github/workflows/ci-job-envoy-go-race-docs.yaml) and go-envoy-infra (the build job of
-release-envoy-infra.yaml).
+.github/workflows/ci-job-envoy-go-race-docs.yaml, and ci.yaml's test-arm64 legs, last, for the
+race builds forced-order.sh and the stale-bound session test make with the host go) and
+go-envoy-infra (the build job of release-envoy-infra.yaml).
 
 A job restores a family only where its own host go reads one: a run step's go build, run, test or
 vet, or a Bazel test that runs the host go outside the sandbox (setup-bazel's `export-go-env`), as
