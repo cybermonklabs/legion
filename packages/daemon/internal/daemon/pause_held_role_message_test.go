@@ -131,62 +131,6 @@ func TestARoleMessageThePauseHeldForARoleItStoppedSurvivesTheGapBetweenItsReadyA
 	}
 }
 
-// A second pause that begins before the role the first pause stopped is back (R4 of
-// dispatch://INFRA-3759). The first resume marks the held role message with the first pause; its
-// row runs, the listener answers gone, and the row waits for the role. The role is still stopped
-// when the second pause begins, so that pause stops nothing of it, but the test makes the row due
-// on both clocks while the second pause stands (makeDue), and the second resume marks it with the
-// second pause, while the role's newest stop is still the first pause's. The message still reaches
-// the role once it is back.
-//
-// The negative control is heldMessageOwed asking that the pause that held the row be the pause
-// that stopped the role (an earlier head's `pause != row.HeldByPause`): once the second resume
-// lets the row run, it ends undelivered, and the test fails where it reads the row's mark or the
-// message.
-func TestARoleMessageThePauseHeldForARoleItStoppedSurvivesASecondPauseBeforeTheRoleIsBack(t *testing.T) {
-	t.Parallel()
-	r := newPauseDaemonRig(t, nil)
-	issue := r.issue(1)
-	worker := r.token(issue, claim.RoleImplementer)
-	r.seed(r.root(issue, phase.Implementing), r.running(issue, claim.RoleImplementer, supervise.StateIdle))
-	r.envoy.gone(worker)
-	r.boot()
-
-	r.pauseProject()
-	r.awaitState(worker, supervise.StateSuspended, "the first pause stops the idle implementer")
-	const body = "The checks of your head settled."
-	message := r.enqueue(issue, record.RoleMessage{Role: string(worker), Body: body})
-	attempts := heldRowAttempts(t, r, message)
-	r.resumeProject()
-	testwait.Eventually(t, "the held role message's first attempt after the first resume", func() bool { return attempts() != 0 })
-	if attempts() == -1 {
-		t.Fatalf("the held role message's row ended at its first attempt after the first resume, want it waiting for the role")
-	}
-	second := r.pauseProject()
-	if n := r.makeDue(record.OutboxKindRoleMessage, issue); n != 1 {
-		t.Fatalf("%d role message rows of %s made due while the second pause stands, want the held one", n, issue)
-	}
-	before := len(r.rt.launches())
-	r.resumeProject()
-	if held := r.heldByPause(message); held != second.ID {
-		t.Fatalf("the held role message's row is marked with pause %d after the second resume (-1: the row has ended), want the second pause, %d",
-			held, second.ID)
-	}
-	r.applyFact("listener", "held-role-message-gone-2", intake.ListenerWake{Kind: intake.ListenerWakeRole,
-		Role: string(worker), At: r.clock.Now(), Report: "report-of-the-held-role-message-2"})
-	r.runPacing(before, 1, func(launch waveLaunch) {
-		if launch.claim == worker {
-			r.ready(worker)
-			r.envoy.hold(worker)
-		}
-	}, func(api.State) {})
-	testwait.WithinPolling(t, 3*time.Minute, 200*time.Millisecond, "the held role message's row to end", func() bool { return attempts() == -1 })
-	time.Sleep(time.Second)
-	if sent := r.envoy.publishedTo(worker); len(sent) != 1 || sent[0].message != body {
-		t.Fatalf("the held role message reached the role %d times across a second pause, want once with its body", len(sent))
-	}
-}
-
 // A second pause whose stop of the returning role its resume cancels (R4 of
 // dispatch://INFRA-3759). The first pause stops the idle role, whose session reads gone, and a
 // role message is held for it. After the first resume the row's publish is answered gone, the

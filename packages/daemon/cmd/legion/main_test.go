@@ -3629,11 +3629,8 @@ func TestPlainStateCountsTheMemoryLineFromTheMemoryFieldsOfADaemonThatServesNoAs
 // and role under the move that brings it back (api.StrandedClaim.Move), on one line however many
 // there are; with none the line says so.
 //
-// The state body names no claim's suspender — every plugin parses it with the schema of its own
-// contract, and one whose answer side predates INFRA-1048 refuses a key it does not know — so the
-// command reads that from the operator claim list, with the bearer
-// --operator-token-file names (strandedSuspenders). Read without that flag, as a pane reads,
-// there is no bearer, and every suspended worker reads as one.
+// No move turns on who suspended a claim, so the line reads the same with the bearer
+// --operator-token-file names and without it, as a pane reads.
 //
 // Each case serves the record its stranded claims stand in: the daemon names a stranded claim
 // only on an issue it records, and every claim of an issue is on that issue's view (projection's

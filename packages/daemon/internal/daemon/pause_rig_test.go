@@ -993,13 +993,22 @@ func (r *pauseDaemonRig) advance(d time.Duration) {
 // clock's new moment. A pass writes one line for each pod no claim owns it keeps
 // (releaseUnownedPod) and one for the unowned pass as a whole (releaseUnownedPods), so each such
 // line comes once a pass: the first of one after the call may belong to a pass that read the
-// clock before it moved, and its second and third to passes that began after it. Two more of the
-// tick's periods are slept for every other ticker of the daemon to have read the clock's new
-// moment too.
+// clock before it moved, and its second and third to passes that began after it. A pass with no
+// pod no claim owns decides nothing and writes no line, so while the store lists none
+// (store.Store.UnownedPods, the pass's own read) there is no pass of the new moment to wait for.
+// Two more of the tick's periods are slept for every other ticker of the daemon to have read the
+// clock's new moment too.
 func (r *pauseDaemonRig) awaitPasses() {
 	r.t.Helper()
 	since := r.mark()
 	r.eventually("two passes of the pod pass at the clock's new moment", func() bool {
+		unowned, err := r.st.UnownedPods(r.ctx, r.cfg.Project, r.project, record.OutOfWorkflowStatuses)
+		if err != nil {
+			r.t.Fatalf("list the pods no claim owns: %v", err)
+		}
+		if len(unowned) == 0 {
+			return true
+		}
 		seen := map[string]int{}
 		for _, msg := range []string{"unowned release: the pod is kept", "unowned release: decided every pod of the project no claim owns"} {
 			for _, line := range r.linesAfter(since, msg) {
@@ -1279,17 +1288,6 @@ func (r *pauseDaemonRig) makeDue(kind record.OutboxKind, issues ...string) int {
 		r.t.Fatalf("make %s due: %v", of, err)
 	}
 	return int(moved.RowsAffected())
-}
-
-// heldByPause is the pause outbox row id is marked with (outbox.held_by_pause), 0 for none, and -1
-// once the row has ended.
-func (r *pauseDaemonRig) heldByPause(id int64) int64 {
-	r.t.Helper()
-	var pause int64
-	if err := r.pool.QueryRow(r.ctx, `select coalesce((select coalesce(held_by_pause, 0) from outbox where id = $1), -1)`, id).Scan(&pause); err != nil {
-		r.t.Fatalf("read the pause outbox row %d is marked with: %v", id, err)
-	}
-	return pause
 }
 
 // later is the later of the test clock and the wall clock: the engine stamps the rows it queues

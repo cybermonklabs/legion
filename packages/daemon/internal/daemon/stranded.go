@@ -53,7 +53,7 @@ func reportStranded(ctx context.Context, st *store.Store, records record.Store, 
 		return
 	}
 	attrs := []any{"project", project, "count", len(stranded)}
-	grouped := api.StrandedByMove(api.StrandedClaimsOf(stranded), api.SuspendersOf(stranded))
+	grouped := api.StrandedByMove(api.StrandedClaimsOf(stranded))
 	for _, move := range api.StrandedMoves() {
 		attrs = append(attrs, string(move), grouped[move])
 	}

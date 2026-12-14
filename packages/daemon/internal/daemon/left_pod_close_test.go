@@ -56,7 +56,7 @@ func newLeftPodRig(t *testing.T, parked bool) *idleRig {
 	putOutboxIssue(t, pool, records, child)
 	st := outboxTreeStore(t, pool, root.Key)
 
-	rt := &releaseRuntime{Runtime: fake.NewRuntime(), image: runtime.PodImageConfigured}
+	rt := &releaseRuntime{Runtime: fake.NewRuntime()}
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.deps.Runtime, sup.deps.Store, sup.deps.PluginContract = rt, st, api.DaemonAPIVersion()
 	// The planner's machine reads its clock from here, so a test can stamp a turn at a moment of its

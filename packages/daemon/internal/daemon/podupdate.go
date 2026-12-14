@@ -1846,7 +1846,7 @@ func (s *supervision) readPodWorkspace(ctx context.Context, issue, round string,
 		return read
 	}
 	read.work, read.err = readWithMergedHeads(limited, s.supervisor.store, s.plan.project, issue, func(heads []string) (runtime.WorkspaceWork, error) {
-		return reader.PodWorkspaceWork(limited, issue, false, heads)
+		return reader.PodWorkspaceWork(limited, issue, heads)
 	})
 	if read.err == nil && read.work.PodUID != "" && read.work.PodUID != pod {
 		read.err = fmt.Errorf("the pod's launcher read pod %s, not the round's pod %s", read.work.PodUID, pod)

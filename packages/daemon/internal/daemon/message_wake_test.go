@@ -74,8 +74,9 @@ func (r *priorityWakeRig) open() {
 }
 
 // seed records the next issue of the rig, a root of its own tree in implementing, and creates its
-// implementer's claim in state: suspended by the daemon for suspended, with no process for queued
-// and launching, and with a live one for every other.
+// implementer's claim in state: suspended by its own exit for suspended, with no process for
+// queued and launching, and with a live one for every other. A wake's start finishes without
+// acting on a role the daemon suspended, so the exit is the suspension a wake brings back.
 func (r *priorityWakeRig) seed(state supervise.ClaimState) supervise.Claim {
 	r.t.Helper()
 	r.issue++
@@ -91,7 +92,7 @@ func (r *priorityWakeRig) seed(state supervise.ClaimState) supervise.Claim {
 	c.Token, c.Project, c.Tree, c.Issue, c.Role = token, "legion", issue, issue, claim.RoleImplementer
 	c.State, c.ServingGeneration = state, 1
 	if state == supervise.StateSuspended {
-		c.Locator, c.SuspendedBy = nil, supervise.SuspendedByDaemon
+		c.Locator, c.SuspendedBy = nil, supervise.SuspendedByExit
 	} else if state == supervise.StateQueued || state == supervise.StateLaunching {
 		c.Locator = nil
 	}

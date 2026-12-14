@@ -150,9 +150,10 @@ func TestNoReaderConfirmationAllowsNonbreakingReplacement(t *testing.T) {
 }
 
 // A confirmation is consent to the pod as the person saw it, so what comes after it ends its
-// authority, and the next pass keeps the pod: a turn of a role of the issue, a start of a role's
-// process, another pod in the old pod's place, and a later read that finds work. In each the
-// confirmation stays on record unused.
+// authority, and the next pass keeps the pod: a start of a role's process, another pod in the old
+// pod's place, and a later read that finds work. In each the confirmation stays on record unused.
+// A turn is not among them here: only a live claim's turn ends a decline (pods.IdleDecline.Stands),
+// and a pod a live claim holds is no pod the release of a pod no claim owns decides.
 func TestPodReleaseConfirmationCannotAuthorizeLaterWorkOrAnotherPod(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -161,7 +162,6 @@ func TestPodReleaseConfirmationCannotAuthorizeLaterWorkOrAnotherPod(t *testing.T
 		// check holds what the pass after it left beside the kept pod and the unused confirmation.
 		check func(t *testing.T, rig *idleRig, out readerOutcome)
 	}{
-		{name: "a_new_turn", after: turnSinceTheDecline},
 		{name: "a_new_start", after: func(t *testing.T, rig *idleRig) {
 			// A start row below the next release's own rows, above the one the confirmation was
 			// taken at, as a start that ran between the two does.

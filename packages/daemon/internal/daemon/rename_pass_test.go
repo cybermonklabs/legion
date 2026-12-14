@@ -31,7 +31,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -582,8 +581,6 @@ type presenceRuntime struct {
 	unread map[string]bool
 }
 
-func (r presenceRuntime) IssuePodImage(string) runtime.PodImage { return runtime.PodImageConfigured }
-
 func (r presenceRuntime) IssueSandbox(string) (string, bool) { return "", false }
 
 func (r presenceRuntime) IssuePod(issue string) (string, bool) {
@@ -721,8 +718,6 @@ func (r *closingRuntime) SuspendIssue(ctx context.Context, _, _ string, authoriz
 	}
 	return err
 }
-
-func (r *closingRuntime) IssuePodImage(string) runtime.PodImage { return runtime.PodImageConfigured }
 
 func (r *closingRuntime) IssueSandbox(issue string) (string, bool) {
 	return "sandbox-of-" + issue, true

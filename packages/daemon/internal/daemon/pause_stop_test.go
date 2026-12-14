@@ -525,11 +525,11 @@ func TestALateStopOfAPauseIsTakenOverByTheNextPausesStop(t *testing.T) {
 	}
 }
 
-// An operator's spawn — a claim of an issue the daemon keeps no record of — whose stop commits
-// after its pause has ended, with no later pause open, is owed its launch as every such stop is,
-// and no start row can carry it: the outbox's start reads the issue's record. So once the stop's
-// transaction commits it is resumed by rule (supervise.RequestRuleResume), which the wake pacing
-// paces as it paces every resume of the rule, and the claim runs again.
+// An operator's spawn — a claim of an issue the daemon keeps no record of — whose stop owing its
+// launch (supervise.PauseStop.LaunchOwed) commits after its pause has ended, with no later pause
+// open, cannot be carried by a start row: the outbox's start reads the issue's record. So once the
+// stop's transaction commits it is resumed by rule (supervise.RequestRuleResume), which the wake
+// pacing paces as it paces every resume of the rule, and the claim runs again.
 func TestAStopOfAnOperatorsSpawnAfterItsPauseEndedResumesItByRule(t *testing.T) {
 	t.Parallel()
 	r := newPauseRig(t)

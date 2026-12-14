@@ -6417,7 +6417,7 @@ func firstPhaseStart(payload record.SuperviseRequest, run record.Run) bool {
 // (designGateStandsInDispatch): the merge is the merger's own act, so its start is the last moment
 // the daemon can hold it while Dispatch does not show the approval standing.
 //
-// Every held message to a released merger (deliverHeld: a merge-queue removal, and a merge
+// Every held message to a stopped merger (deliverHeld: a merge-queue removal, and a merge
 // forward's hold and landed) reads this same rule before it wakes it, so no such message brings
 // back a merger that its own start would hold.
 func (r *outbox) mergerWaitsForTheDesignGate(ctx context.Context, issue record.Issue, role claim.Role) error {

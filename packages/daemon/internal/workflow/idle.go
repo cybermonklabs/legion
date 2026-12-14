@@ -628,10 +628,3 @@ func idleStateReleasable(c pods.IdleClaim) bool {
 	}
 	return false
 }
-
-// IdleOpenSteps is the steps of view's issue that take work (OpenStepsOf of the running steps the
-// view reads with the issue, pods.StepStanding, read as the issue's own record reads them,
-// record.IssueStanding).
-func IdleOpenSteps(view pods.IdleView) []record.RunningStep {
-	return OpenStepsOf(record.IssueStanding(view.Issue, view.StepStanding))
-}

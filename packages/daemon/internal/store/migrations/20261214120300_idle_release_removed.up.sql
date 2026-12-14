@@ -14,7 +14,8 @@
 -- ever start it, and a person's or the controller's status change, or the resume of a pause that
 -- stopped it, is what brings it back. The outbox rows of the release's role stop and of a release's
 -- resume are deleted, and so is the mark of every idle release in flight, since no executor of
--- this release runs them.
+-- this release runs them. A waiting workspace check loses its all-heads member, which this release
+-- neither makes nor decodes, and runs as the ordinary read.
 --
 -- The release before reads and writes every table and column this drops, and the ways back of the
 -- migrations under this one read some of them (20261208231848_step_run_waits rewrites pod_resumes'
@@ -109,6 +110,7 @@ alter table claims add constraint claims_suspended_by_check
 
 delete from outbox where kind = 'supervise' and payload->>'op' = 'release';
 delete from outbox where kind = 'supervise' and (payload ? 'releaseResume');
+update outbox set payload = payload - 'allHeads' where kind = 'issue_bundle' and (payload ? 'allHeads');
 delete from issue_releases where kind <> 'unowned';
 
 alter table issue_releases drop column if exists wake_row, drop column if exists suspended;

@@ -2388,8 +2388,12 @@ func TestPodUpdateNoticeKeepsTheReasonsWhole(t *testing.T) {
 		contract: api.DaemonAPIVersion(), round: podUpdateRound,
 		reasons: podUpdateTwoReasons,
 	})
-	// A round held past its bound is what the notice is for: the runtime refuses its replacement.
+	// A round held past its bound is what the notice is for: the worker answers, the runtime
+	// refuses the replacement, and the bound comes with the round still open.
+	rig.signal(claim.RoleImplementer, "a1b2c3d")
 	rig.rt.FailReplacePod(errors.New("the api server refused the suspension"))
+	rig.tick()
+	rig.awaitReplacement(1, "for the one attempt the runtime refused")
 
 	rig.clockAt(podUpdateBound)
 	rig.tick()

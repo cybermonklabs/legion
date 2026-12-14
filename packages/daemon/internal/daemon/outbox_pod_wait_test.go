@@ -650,9 +650,10 @@ func refusePodWaitHeld(t *testing.T, pool *store.Pool) (lift func()) {
 // the untold wait (runtime.ErrAwaitsPodUpdate, beginning pods.StartWaitsForPodPrefix), so the row's
 // retry keeps the wait dated from that try (record.Store.RetryOutbox's awaits_pod_since), and the
 // next try, once the store takes the notice, tells the controller once with that date unmoved.
-// Here the store refuses the pod-wait-held notice under a deployment with no idle release, where no
-// claim records the pod. The control is the fence answering the failure as the try's error, which
-// the retry reads as a failed delivery: it clears the wait, whose date then starts again.
+// Here the store refuses the pod-wait-held notice of a wait no claim records the pod for, behind a
+// decline that holds the pod against the release of a pod no claim holds. The control is the fence
+// answering the failure as the try's error, which the retry reads as a failed delivery: it clears
+// the wait, whose date then starts again.
 func TestAStartWhoseNoticeTheStoreRefusedStaysAWaitAndIsToldOnceTheStoreTakesIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -663,6 +664,10 @@ func TestAStartWhoseNoticeTheStoreRefusedStaysAWaitAndIsToldOnceTheStoreTakesIt(
 	}
 	if err := sup.store.PutClaim(ctx, supervise.Claim{Token: implementer, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleImplementer,
 		TreeEpoch: 1, Generation: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByOperator}); err != nil {
+		t.Fatal(err)
+	}
+	work := runtime.WorkspaceWork{Head: "4c1b8e2a6f9d3047b5e1c8a2f6d940b3e7c5a128", Commits: []string{"4c1b8e2a6f9d3047b5e1c8a2f6d940b3e7c5a128"}, Count: 1}
+	if _, err := sup.store.DeclinePodReplacement(ctx, "legion", issue.Key, declineOf(claim.RoleImplementer, "pod-1", time.Now().UTC().Add(-time.Minute), work, nil)); err != nil {
 		t.Fatal(err)
 	}
 	lift := refusePodWaitHeld(t, runner.pool)

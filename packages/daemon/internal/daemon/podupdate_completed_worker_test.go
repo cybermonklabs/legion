@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -74,8 +73,7 @@ func (r *podUpdateRig) quietPodPasses() {
 	w := podUpdateWorkflow(r.pool, r.records, r.clock, r.log)
 	w.projectID, w.now = podUpdateProject, r.clock.Now
 	w.idleStore = r.st
-	w.idleRuntime = &releaseRuntime{Runtime: r.rt, image: runtime.PodImageConfigured,
-		sandboxName: sandbox.SandboxName(r.tokens[claim.RoleImplementer])}
+	w.idleRuntime = &releaseRuntime{Runtime: r.rt, sandboxName: sandbox.SandboxName(r.tokens[claim.RoleImplementer])}
 	w.idleTick = 10 * time.Millisecond
 	ctx, cancel := context.WithTimeout(r.ctx, 500*time.Millisecond)
 	defer cancel()

@@ -1413,7 +1413,7 @@ func (r *Runtime) podWorkspaceWork(ctx context.Context, issue, pod string, asked
 	none := runtime.WorkspaceWork{PodUID: pod}
 	session, silent := r.launchers.podLaunchers(issue, pod)
 	if session != nil {
-		return r.launcherRead(ctx, issue, pod, session, false, mergedHeads)
+		return r.launcherRead(ctx, issue, pod, session, mergedHeads)
 	}
 	var unasked []claim.Token
 	if len(shims) == 0 {

@@ -16,43 +16,6 @@ var (
 	_ runtime.IssueVolumeReader = (*Runtime)(nil)
 )
 
-// IssuePodImage says which image the pod of issue's Sandbox runs, read from the pod the runtime's
-// store holds. The pod must be the Sandbox's own and must not have ended. It answers
-// runtime.PodImageConfigured where every container of that pod, a role's or an init container,
-// runs the image the daemon's configuration names (r.image), and runtime.PodImageOther where one
-// runs another image. That reading is imageDrift's, the one the drift read gives as the image
-// kind, so the idle release and the drift read agree about which pods run another image.
-//
-// The idle release reads this before it releases a pod. A pod on another image keeps working on
-// it until its idle release: no relaunch replaces it for its image, and no update round opens
-// over it for its image alone. The release takes it as it takes a pod on the configured image,
-// and the issue's next pod is made on the configured image. Anything that leaves the image unread
-// answers runtime.PodImageUnread: no Sandbox, no pod, a pod the Sandbox does not own, an ended
-// pod, an issue key no Sandbox name can be built from, or a store read that fails (storedSandbox,
-// which fails where the store cannot answer or the Sandbox it holds cannot be decoded). The
-// release holds such a pod rather than guess which pod it would take.
-//
-// It is the informer's store and never an API call, as IssueSandbox is: the idle pass asks this
-// of every pod of the project on every tick.
-func (r *Runtime) IssuePodImage(issue string) runtime.PodImage {
-	name, err := issueSandboxName(r.project, issue)
-	if err != nil {
-		return runtime.PodImageUnread
-	}
-	s, err := r.storedSandbox(name)
-	if err != nil || s == nil {
-		return runtime.PodImageUnread
-	}
-	pod := r.storedPod(name)
-	if !ownedBy(pod, s.UID) || terminal(pod) {
-		return runtime.PodImageUnread
-	}
-	if _, drifted := imageDrift(pod, r.image); drifted {
-		return runtime.PodImageOther
-	}
-	return runtime.PodImageConfigured
-}
-
 // PodLacksTaskBranch satisfies runtime.IssuePodTaskBranches: the uid of the issue's live pod
 // (IssuePodContract) whose record of its maker is below
 // the first contract whose shim adopts a task's own branch, or records no maker (an older daemon's

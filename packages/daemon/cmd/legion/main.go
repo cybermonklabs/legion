@@ -707,8 +707,7 @@ func stopLegion(configPath string, stdout, stderr io.Writer) int {
 
 // runState prints the daemon's state. It reaches the daemon as every operator command does
 // (operatorCall): one decision of which daemon the command reads, and the bearer, which this
-// command alone may leave out, read from the same --operator-token-file. With one it also names
-// who suspended each stranded claim, which the state body does not carry (strandedSuspenders).
+// command alone may leave out, read from the same --operator-token-file.
 func newStateCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "state",
@@ -805,7 +804,7 @@ func runState(ctx context.Context, c *operatorCall, asJSON bool, stdout, stderr 
 	for _, line := range branchRefusedLines(state.Issues) {
 		fmt.Fprintln(stdout, line)
 	}
-	fmt.Fprintln(stdout, strandedSummary(state.StrandedClaims, strandedSuspenders(ctx, op, state.StrandedClaims)))
+	fmt.Fprintln(stdout, strandedSummary(state.StrandedClaims))
 	if wakes := wakesWaitingSummary(state.WakesWaiting); wakes != "" {
 		fmt.Fprintln(stdout, wakes)
 	}
@@ -1518,11 +1517,11 @@ var strandedPhrases = map[api.StrandedMove]string{
 // and each by issue and role under the move that brings it back (api.StrandedClaim.Move, which the
 // boot's log line groups by too). A suspended phase worker's move is the troubleshooting page's "A
 // tree does not move after a restart" for its suspendedBy, which `legion claims list --json` shows.
-func strandedSummary(stranded []api.StrandedClaim, suspended api.Suspenders) string {
+func strandedSummary(stranded []api.StrandedClaim) string {
 	if len(stranded) == 0 {
 		return "claims nothing will wake: none"
 	}
-	grouped := api.StrandedByMove(stranded, suspended)
+	grouped := api.StrandedByMove(stranded)
 	var groups []string
 	for _, move := range api.StrandedMoves() {
 		if named := grouped[move]; len(named) > 0 {
@@ -1684,33 +1683,6 @@ func wakesWaitingSummary(wakes []api.WakeWaiting) string {
 		held[i] = fmt.Sprintf("%s %s due %s", wake.Claim, wake.Kind, wake.DueAt.Format(time.RFC3339))
 	}
 	return fmt.Sprintf("wakes waiting: %d — %s", len(wakes), strings.Join(held, "; "))
-}
-
-// strandedSuspenders is who suspended each stranded claim, which the state body does not carry:
-// every plugin parses that body with the schema of its own contract, so a key added to it refuses
-// the whole state in a session whose plugin predates INFRA-1048 and that the daemon has not
-// relaunched, and is dropped by every plugin after it (api.StrandedClaim). The
-// operator claim routes serve it, and this reads them with the bearer --operator-token-file
-// names, on the daemon op already names. Without that flag, and when the daemon refuses the
-// bearer or answers nothing, the lookup is empty and every stranded claim reads as the plain
-// suspension it is, which `legion claims list --json` tells apart. The state is the operator's
-// one unguarded read, so nothing here fails the command.
-func strandedSuspenders(ctx context.Context, op operator, stranded []api.StrandedClaim) api.Suspenders {
-	if len(stranded) == 0 || op.bearer == "" {
-		return nil
-	}
-	timed, cancel := context.WithTimeout(ctx, programbound.Of(&requestTimeout))
-	defer cancel()
-	// The list is read page by page to its end (everyClaimPaged), as a daemon that pages it serves
-	// it; a daemon before pages answers every claim to the first request.
-	list, ok, err := everyClaimPaged(func(path string) ([]byte, bool) {
-		status, answer, err := op.do(timed, http.MethodGet, path, nil)
-		return answer, err == nil && status/100 == 2
-	}, json.Unmarshal)
-	if !ok || err != nil {
-		return nil
-	}
-	return api.SuspendersOfOperatorClaims(list.Claims)
 }
 
 // repositoryLines are the lines an operator reads for the repositories the live records name

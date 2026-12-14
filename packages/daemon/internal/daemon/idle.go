@@ -53,30 +53,6 @@ type issuePods interface {
 var _ issuePods = (*sandbox.Runtime)(nil)
 var _ runtime.IssuePodRoles = (*sandbox.Runtime)(nil)
 
-// podLacksAllRoles is whether rt reads one live pod of issue as built without every role in roles
-// (runtime.IssuePodRoles.PodLacks, asked of each role in its own slot and read as its role lack).
-// It answers false for no roles, for a runtime that does not read a pod's roles, or where two
-// calls name different pods.
-func podLacksAllRoles(rt any, issue string, roles []claim.Role) bool {
-	podRoles, ok := rt.(runtime.IssuePodRoles)
-	if !ok || len(roles) == 0 {
-		return false
-	}
-	var first string
-	for i, role := range roles {
-		pod, lack := podRoles.PodLacks(issue, claim.Agent(role), role)
-		if !lack.Role {
-			return false
-		}
-		if i == 0 {
-			first = pod
-		} else if pod != first {
-			return false
-		}
-	}
-	return true
-}
-
 // podRepository is the repository the pod claims run in was built from, as that pod itself
 // names it (runtime.Runtime.PodRepository), asked through the claim of claims that records a
 // process and has the lowest token. One claim answers for the whole issue: every role of an
