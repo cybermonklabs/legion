@@ -1,0 +1,44 @@
+{
+  "claim": "legion-cl31ac06-cl31ac06-4-checker",
+  "configuration": {
+    "backend": "claude",
+    "promptFile": "checker.md",
+    "promptSHA256": "a7e5a8d5d9cb848066535f7842f07cc8faabe677fd8776848db9520c55465455",
+    "role": "checker",
+    "type": "testing"
+  },
+  "issue": "CL31AC06-4",
+  "issueGeneration": 1,
+  "launchGeneration": 1,
+  "phase": "step",
+  "place": {
+    "Kind": "step",
+    "Position": 2
+  },
+  "planSource": "default",
+  "readAt": "2026-12-13T16:21:59.016800825Z",
+  "session": "13176bad-8203-4fd3-a0b0-c8237f6ef52d",
+  "steps": [
+    {
+      "Issue": "CL31AC06-4",
+      "Generation": 1,
+      "Task": "default",
+      "Position": 1,
+      "Role": "implementer",
+      "Type": "implementation",
+      "AgentKey": "",
+      "Agent": "implementer"
+    },
+    {
+      "Issue": "CL31AC06-4",
+      "Generation": 1,
+      "Task": "default",
+      "Position": 2,
+      "Role": "checker",
+      "Type": "testing",
+      "AgentKey": "",
+      "Agent": "checker"
+    }
+  ],
+  "task": "default"
+}
