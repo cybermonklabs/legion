@@ -207,7 +207,10 @@ func typeScope(fact Fact) treelock.Scope {
 	case DispatchAskClosed:
 		// A request's close ends the steps pending on it, of any tree (GatesByPendingAsk): it holds
 		// their trees, read before its take, and its root's tree where the record holds the root.
-		return treelock.Scope{Kind: treelock.KindTrees, OptionalIssues: []string{f.Key}, Resting: &treelock.RestingRef{Asks: []string{f.Ask}}}
+		// It holds the request's issue's own key too, under which the ancestor guard allows that
+		// read where the issue is not recorded, as a document event's scope does.
+		return treelock.Scope{Kind: treelock.KindTrees, OptionalIssues: []string{f.Key}, IssueKeys: []string{f.Key},
+			Resting: &treelock.RestingRef{Asks: []string{f.Ask}}}
 	case DispatchAskOpened:
 		return treelock.ForIssueIfRecorded(f.Key)
 	case DispatchAskRestored:
