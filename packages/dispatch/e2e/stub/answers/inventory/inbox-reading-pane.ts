@@ -13,6 +13,7 @@
  *  The shell's reads are the smoke family's, which name no id of a state (`rows/inbox-reading-pane.ts`). */
 
 import { DECISION_BLOCK, DOCUMENT_BLOCK, session } from "../../../inbox-reading-pane-texts";
+import { agentStates } from "../builders/agents";
 import {
   artifact,
   artifactBlocks,
@@ -20,7 +21,7 @@ import {
   artifactVersion,
   meDocumentRead,
 } from "../builders/artifacts";
-import { askThread, issueAsks } from "../builders/asks";
+import { asksWaitingCount, askThread, issueAsks } from "../builders/asks";
 import { issueComments } from "../builders/comments";
 import { artifactSubscribers } from "../builders/documents";
 import { inbox } from "../builders/inbox";
@@ -356,6 +357,27 @@ export const inboxReadingPaneProjects = defineGetEntry(inboxReadingPaneState, {
   ],
   minted: ["/0/created_at"],
   path: "/api/v1/projects",
+});
+
+/** The asks part of the sidebar's Inbox number: the six questions wait on the reader. */
+export const inboxReadingPaneAsksWaitingCount = defineGetEntry(inboxReadingPaneState, {
+  id: "inbox-reading-pane-asks-waiting-count",
+  answer: () => asksWaitingCount({ count: 6 }),
+  compare: [{ kind: "value", pointer: "/count" }],
+  path: "/api/v1/me/asks/waiting-count",
+});
+
+/** The state of the session that asked the six questions, which their rows and cards name: no
+ *  session is listed. */
+export const inboxReadingPaneAgentStates = defineGetEntry(inboxReadingPaneState, {
+  id: "inbox-reading-pane-agent-states",
+  answer: () => agentStates(),
+  compare: [
+    { kind: "length", pointer: "/items" },
+    { kind: "value", pointer: "/total" },
+  ],
+  path: "/api/v1/agents/states",
+  query: { id: session.actor.id },
 });
 
 export const inboxReadingPaneArchitectureSources = defineGetEntry(inboxReadingPaneState, {
@@ -1345,6 +1367,8 @@ export const inboxReadingPaneLeaseVersion1 = defineGetEntry(inboxReadingPaneStat
 export const inboxReadingPaneInventory: readonly InventoryEntry[] = [
   inboxReadingPaneInbox,
   inboxReadingPaneProjects,
+  inboxReadingPaneAsksWaitingCount,
+  inboxReadingPaneAgentStates,
   inboxReadingPaneArchitectureSources,
   inboxReadingPaneDecisionSubscribers,
   inboxReadingPaneApprovalSubscribers,

@@ -5,6 +5,7 @@
  *  are the entries of the smoke and theme families (see `rows/polish.ts`); the issue's Decisions
  *  read, which lists the ask, is this family's. The row sends one write, the spec's read mark, so
  *  the value test's row check reads every entry of its list around it. */
+import { agentStates } from "../builders/agents";
 import {
   artifact,
   artifactBlocks,
@@ -12,7 +13,12 @@ import {
   meDocumentRead,
   putMeDocumentRead,
 } from "../builders/artifacts";
-import { issueAsks } from "../builders/asks";
+import {
+  asksWaitingCount,
+  issueAsks,
+  projectAsksWaitingCount,
+  sessionAskCounts,
+} from "../builders/asks";
 import { issueComments } from "../builders/comments";
 import { inbox } from "../builders/inbox";
 import {
@@ -347,6 +353,58 @@ export const polishDocumentReadMark = defineHttpEntry(polishState, {
   }),
 });
 
+/** The asking session's state, which the page reads: none, as it is not live. */
+export const polishAgentStates = defineGetEntry(polishState, {
+  id: "polish-agent-states",
+  answer: () => agentStates(),
+  compare: [
+    { kind: "length", pointer: "/items" },
+    { kind: "value", pointer: "/total" },
+  ],
+  path: "/api/v1/agents/states",
+  query: { id: "e2e-polish" },
+});
+
+/** Each session's counts of the asks it wrote: the polish session's one ask waits on the reader. */
+export const polishSessionAskCounts = defineGetEntry(polishState, {
+  id: "polish-session-ask-counts",
+  answer: (ids) =>
+    sessionAskCounts({
+      sessions: [
+        {
+          session_id: "e2e-polish",
+          waiting_on_you: 1,
+          waiting_on_agent: 0,
+          issue_keys: [ids.issueKey],
+        },
+      ],
+    }),
+  compare: [
+    { kind: "length", pointer: "/sessions" },
+    { kind: "value", pointer: "/sessions/0/session_id" },
+    { kind: "value", pointer: "/sessions/0/waiting_on_you" },
+    { kind: "value", pointer: "/sessions/0/waiting_on_agent" },
+    { kind: "value", pointer: "/sessions/0/issue_keys" },
+  ],
+  path: "/api/v1/me/asks/by-session",
+});
+
+/** The asks part of the sidebar's Inbox number: the issue's one open ask waits on the reader. */
+export const polishAsksWaitingCount = defineGetEntry(polishState, {
+  id: "polish-asks-waiting-count",
+  answer: () => asksWaitingCount({ count: 1 }),
+  compare: [{ kind: "value", pointer: "/count" }],
+  path: "/api/v1/me/asks/waiting-count",
+});
+
+/** The project's Blocked on you count: the one open ask is on an issue of `CORE`. */
+export const polishProjectAsksWaitingCount = defineGetEntry(polishState, {
+  id: "polish-project-asks-waiting-count",
+  answer: () => projectAsksWaitingCount({ count: 1 }),
+  compare: [{ kind: "value", pointer: "/count" }],
+  path: "/api/v1/projects/CORE/asks/waiting-count",
+});
+
 export const polishInventory: readonly InventoryEntry[] = [
   polishProjectFilteredIssues,
   polishProjectFrontendIssues,
@@ -365,4 +423,8 @@ export const polishInventory: readonly InventoryEntry[] = [
   polishArtifactText,
   polishDocumentRead,
   polishDocumentReadMark,
+  polishAgentStates,
+  polishSessionAskCounts,
+  polishAsksWaitingCount,
+  polishProjectAsksWaitingCount,
 ];

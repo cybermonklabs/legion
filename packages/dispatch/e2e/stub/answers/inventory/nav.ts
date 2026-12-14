@@ -4,6 +4,7 @@
  *  The reads of an issue's page that name no id of a state (the comments, decisions, handoffs,
  *  messages and subscribers of `CORE-1`, the architecture sources of `CORE`) are the entries of the
  *  polish and theme families, which `rows/nav.ts` serves too. */
+import { agentStates } from "../builders/agents";
 import {
   artifact,
   artifactBlocks,
@@ -11,7 +12,7 @@ import {
   meDocumentRead,
   putMeDocumentRead,
 } from "../builders/artifacts";
-import { issueAsks } from "../builders/asks";
+import { asksWaitingCount, issueAsks, projectAsksWaitingCount } from "../builders/asks";
 import { issueComments } from "../builders/comments";
 import { inbox } from "../builders/inbox";
 import {
@@ -129,6 +130,14 @@ export const navProjectIssues = defineGetEntry(navState, {
   minted: ["/0/created_at", "/0/updated_at", "/1/created_at", "/1/updated_at"],
   path: "/api/v1/issues",
   query: { project: "CORE", open: "true" },
+});
+
+/** The project's Blocked on you count: no ask waits on the reader. */
+export const navProjectAsksWaitingCount = defineGetEntry(navState, {
+  id: "nav-project-asks-waiting-count",
+  answer: () => projectAsksWaitingCount(),
+  compare: [{ kind: "value", pointer: "/count" }],
+  path: "/api/v1/projects/CORE/asks/waiting-count",
 });
 
 export const navIssue = defineGetEntry(navState, {
@@ -449,9 +458,30 @@ export const navBadgeInbox = defineGetEntry(navBadgeState, {
   path: "/api/v1/inbox",
 });
 
+/** The asks part of the Inbox badge: the one open ask waits on the reader. */
+export const navBadgeAsksWaitingCount = defineGetEntry(navBadgeState, {
+  id: "nav-badge-asks-waiting-count",
+  answer: () => asksWaitingCount({ count: 1 }),
+  compare: [{ kind: "value", pointer: "/count" }],
+  path: "/api/v1/me/asks/waiting-count",
+});
+
+/** The asking session's state, which the drawer reads: none, as it is not live. */
+export const navBadgeAgentStates = defineGetEntry(navBadgeState, {
+  id: "nav-badge-agent-states",
+  answer: () => agentStates(),
+  compare: [
+    { kind: "length", pointer: "/items" },
+    { kind: "value", pointer: "/total" },
+  ],
+  path: "/api/v1/agents/states",
+  query: { id: "e2e-nav" },
+});
+
 export const navInventory: readonly InventoryEntry[] = [
   navProjects,
   navProjectIssues,
+  navProjectAsksWaitingCount,
   navIssue,
   navIssueMissing,
   navMissingIssueAsks,
@@ -470,4 +500,6 @@ export const navInventory: readonly InventoryEntry[] = [
   navDocumentRead,
   navDocumentReadMark,
   navBadgeInbox,
+  navBadgeAsksWaitingCount,
+  navBadgeAgentStates,
 ];

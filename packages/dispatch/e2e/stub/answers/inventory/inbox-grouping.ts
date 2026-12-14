@@ -5,6 +5,8 @@
  *
  *  The shell's reads are the smoke family's, and `CORE-1`'s subscribers are theme's: both name no
  *  id of a state (`rows/inbox-grouping.ts`). */
+import { agentStates } from "../builders/agents";
+import { asksWaitingCount } from "../builders/asks";
 import { artifactSubscribers } from "../builders/documents";
 import { inbox } from "../builders/inbox";
 import { issueSubscribers } from "../builders/issues";
@@ -249,9 +251,32 @@ export const inboxGroupingDocumentSubscribers = defineGetEntry(inboxGroupingStat
   path: (ids) => `/api/v1/artifacts/${ids.documentId}/subscribers`,
 });
 
+/** The asks part of the sidebar's Inbox number: four of the five rows wait on the reader, and the
+ *  ask handed back to its session waits on that session. */
+export const inboxGroupingAsksWaitingCount = defineGetEntry(inboxGroupingState, {
+  id: "inbox-grouping-asks-waiting-count",
+  answer: () => asksWaitingCount({ count: 4 }),
+  compare: [{ kind: "value", pointer: "/count" }],
+  path: "/api/v1/me/asks/waiting-count",
+});
+
+/** The state of the session that asked every row, which the rows name: no session is listed. */
+export const inboxGroupingAgentStates = defineGetEntry(inboxGroupingState, {
+  id: "inbox-grouping-agent-states",
+  answer: () => agentStates(),
+  compare: [
+    { kind: "length", pointer: "/items" },
+    { kind: "value", pointer: "/total" },
+  ],
+  path: "/api/v1/agents/states",
+  query: { id: SESSION },
+});
+
 export const inboxGroupingInventory: readonly InventoryEntry[] = [
   inboxGroupingInbox,
   inboxGroupingProjects,
   inboxGroupingSteadySubscribers,
   inboxGroupingDocumentSubscribers,
+  inboxGroupingAsksWaitingCount,
+  inboxGroupingAgentStates,
 ];

@@ -9,7 +9,13 @@ import {
   twoCards,
   wakeMessage,
 } from "../test/card-wake-host";
-import { STARTUP_TURN_CAP_MS, STARTUP_TURN_POLL_MS } from "./card-wake";
+import {
+  CardWake,
+  type CardWakeContext,
+  STARTUP_TURN_CAP_MS,
+  STARTUP_TURN_POLL_MS,
+  startupTurnCap,
+} from "./card-wake";
 
 // The Legion controller's start message is its session's first turn however slowly the pod
 // starts: no clock ends an unsent start-turn mark's hold, only the mark going does, and the Legion
@@ -21,11 +27,17 @@ import { STARTUP_TURN_CAP_MS, STARTUP_TURN_POLL_MS } from "./card-wake";
 // (`packages/daemon/internal/supervise/table.go`, `registrationDeadline`). A sent mark keeps its
 // cap, `STARTUP_TURN_CAP_MS` from the send, until the daemon retries a start it failed to deliver
 // (that cap's own doc says why): the rows that send the start hold the sent mark short of its cap,
-// and one holds a start the daemon never delivered to that cap and no further.
+// and one holds a start the daemon never delivered to that cap and no further. One more holds it to
+// the shorter cap a test sets (`CardWakeDeps.startupTurnCapMs`, ENVOY_STARTUP_TURN_CAP_MS).
 
 /** Twice the 30 s an earlier version capped an unsent mark's hold at, from the wake's first read
  *  of it. */
 const TWO_OLD_CAPS_MS = 60_000;
+
+/** The sent mark's cap a test sets in place of `STARTUP_TURN_CAP_MS`
+ *  (`CardWakeDeps.startupTurnCapMs`, ENVOY_STARTUP_TURN_CAP_MS), a tenth of it, as the skill
+ *  scenarios' controller-p0 T36 sets it. */
+const TEST_CAP_MS = 3_000;
 
 /** Runs the wake's checks for `ms` of the fake clock, one poll at a time: each sends no wake, and
  *  arms the next read of the mark one poll later. */
@@ -103,6 +115,64 @@ describe("the start-turn mark holds the startup wake until a fact clears it, or 
     await phaseOver(host, 1);
   });
 
+  // A test whose daemon stand-in never delivers the start sets a shorter cap on the sent mark
+  // (`CardWakeDeps.startupTurnCapMs`): the hold ends at that cap from the send. An unsent mark has
+  // no cap and never reads it. `cardWakeHarness` passes no cap, so this row builds its wake from the
+  // same pieces. A wake that ignored the cap it was given would hold this card to 30 s and send
+  // nothing at 3 s.
+  test("a test's shorter cap: the sent mark holds the wake to it, 3 s from the send, and no further, and an unsent mark holds past it", async () => {
+    let clock = 1_000;
+    let sentAt: number | undefined;
+    const sent: unknown[] = [];
+    const timers: (() => void | Promise<void>)[] = [];
+    const delays: number[] = [];
+    const wake = new CardWake({
+      now: () => clock,
+      sendMessage: (message, options) => {
+        sent.push({ message, options });
+      },
+      startupTurn: () => ({ session: "ses_own", sentAt }),
+      isOwnSession: (session) => session === "ses_own",
+      startupTurnCapMs: TEST_CAP_MS,
+    });
+    const context: CardWakeContext = {
+      isIdle: () => true,
+      mode: "rpc",
+      setTimeout: (callback, delayMs) => {
+        timers.push(callback);
+        delays.push(delayMs);
+      },
+      sessionManager: { getBranch: () => [] },
+    };
+    // The checks the wake arms over `ms` of the fake clock, run one poll apart: each holds and
+    // arms the next read a poll later.
+    const polls = async (ms: number): Promise<void> => {
+      for (let held = 0; held < ms; held += STARTUP_TURN_POLL_MS) {
+        clock += STARTUP_TURN_POLL_MS;
+        for (const timer of timers.splice(0)) await timer();
+        expect(sent).toEqual([]);
+        expect(delays.at(-1)).toBe(STARTUP_TURN_POLL_MS);
+      }
+    };
+    const card = wake.deliveryFor(false, context);
+    expect(card).toMatchObject(followUp);
+    wake.messageEnd(
+      { role: "custom", customType: "envoy-message", details: card.details },
+      context
+    );
+    for (const timer of timers.splice(0)) await timer();
+    expect(sent).toEqual([]);
+    // Unsent, the mark holds past the shorter cap: that branch never reads it.
+    await polls(2 * TEST_CAP_MS);
+    sentAt = clock;
+    await polls(TEST_CAP_MS - STARTUP_TURN_POLL_MS);
+
+    // The read at the shorter cap ends the hold with no fact behind it, and sends the one wake.
+    clock += STARTUP_TURN_POLL_MS;
+    for (const timer of timers.splice(0)) await timer();
+    expect(sent).toEqual([wakeMessage(oneCard)]);
+  });
+
   test("the claim refused before the send: the unsent mark cleared with no host event releases the wake at the next poll", async () => {
     const host = await heldTerminal("refused-claim");
     await holdsFor(host, TWO_OLD_CAPS_MS);
@@ -160,4 +230,34 @@ describe("the start-turn mark holds the startup wake until a fact clears it, or 
     await host.fire();
     expect(host.sent).toEqual([]);
   });
+});
+
+// The cap envoy.ts hands the wake from ENVOY_STARTUP_TURN_CAP_MS (`startupTurnCap`): a whole
+// number from 1 to `STARTUP_TURN_CAP_MS` in digits is a cap; none leaves `STARTUP_TURN_CAP_MS`, and
+// any other value, 0 and one above the cap among them, leaves it too with one warning.
+test("ENVOY_STARTUP_TURN_CAP_MS only shortens the cap, as a whole number of milliseconds from 1 to 30 000, and any other value or none leaves 30 s", () => {
+  expect(STARTUP_TURN_CAP_MS).toBe(30_000);
+  const warnings: string[] = [];
+  const warn = (text: string): void => {
+    warnings.push(text);
+  };
+  expect(startupTurnCap({}, warn)).toBe(STARTUP_TURN_CAP_MS);
+  expect(startupTurnCap({ ENVOY_STARTUP_TURN_CAP_MS: "" }, warn)).toBe(STARTUP_TURN_CAP_MS);
+  expect(startupTurnCap({ ENVOY_STARTUP_TURN_CAP_MS: "3000" }, warn)).toBe(3_000);
+  expect(startupTurnCap({ ENVOY_STARTUP_TURN_CAP_MS: "1" }, warn)).toBe(1);
+  expect(startupTurnCap({ ENVOY_STARTUP_TURN_CAP_MS: "30000" }, warn)).toBe(30_000);
+  expect(warnings).toEqual([]);
+
+  for (const bad of [" ", "abc", "1.5", "-5", "0", "+5", "1e3", "0x10", "30001", "60000"]) {
+    const refused: string[] = [];
+    expect(
+      startupTurnCap({ ENVOY_STARTUP_TURN_CAP_MS: bad }, (text) => {
+        refused.push(text);
+      }),
+      bad
+    ).toBe(STARTUP_TURN_CAP_MS);
+    expect(refused, bad).toEqual([
+      `ENVOY_STARTUP_TURN_CAP_MS=${bad} is no whole number of milliseconds from 1 to ${STARTUP_TURN_CAP_MS} written in digits, so the wait stays ${STARTUP_TURN_CAP_MS} ms`,
+    ]);
+  }
 });

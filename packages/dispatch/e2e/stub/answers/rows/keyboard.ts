@@ -27,6 +27,8 @@ const EMPTY_PAGES = [
   "smoke-me-replies-inbox",
   "smoke-projects",
   "smoke-agents",
+  "smoke-asks-waiting-count",
+  "keyboard-chord-session-ask-counts",
 ];
 
 /** The Inbox of the two questions, and the subscribers the reading column's card reads. */
@@ -37,6 +39,8 @@ const ASKS_INBOX = [
   "keyboard-asks-projects",
   "keyboard-asks-inbox",
   "theme-issue-subscribers",
+  "keyboard-asks-asks-waiting-count",
+  "keyboard-asks-agent-states",
 ];
 
 export const keyboardRows: readonly RowSpec[] = [
@@ -96,6 +100,8 @@ export const keyboardRows: readonly RowSpec[] = [
       "theme-architecture-sources",
       "keyboard-board-issues",
       "keyboard-board-open-issues",
+      "smoke-asks-waiting-count",
+      "keyboard-board-project-asks-waiting-count",
     ],
   },
 ];

@@ -6,7 +6,7 @@
  *  changes only the Inbox list's row and the ask's owner set, which the unread state
  *  (`threads-order-unread`) answers in entries of its own. The shell's reads and the one project
  *  are the smoke and layout families'. */
-import { agents } from "../builders/agents";
+import { agentStates, agents } from "../builders/agents";
 import { artifact, artifactBlocks, artifactText } from "../builders/artifacts";
 import { askThread, issueAsks } from "../builders/asks";
 import { meReplies } from "../builders/inbox";
@@ -350,6 +350,38 @@ export const threadsOrderAgents = defineGetEntry(threadsOrderReadState, {
   ],
   minted: ["/0/last_seen", "/0/last_activity"],
   path: "/api/v1/agents",
+});
+
+/** The state of the Inbox's session, which its replies' names read: live, with no `last_seen`. */
+export const threadsOrderAgentStates = defineGetEntry(threadsOrderReadState, {
+  id: "threads-order-agent-states",
+  answer: (ids) =>
+    agentStates({
+      items: [
+        {
+          session_id: ids.sessionId,
+          title: "Release bot",
+          dir: "",
+          machine_id: "",
+          host: "",
+          roles: [],
+          capabilities: ["aside", "btw", "steer"],
+          state: "live",
+          last_seen: null,
+        },
+      ],
+      total: 1,
+    }),
+  compare: [
+    { kind: "length", pointer: "/items" },
+    { kind: "value", pointer: "/total" },
+    { kind: "value", pointer: "/items/0/session_id" },
+    { kind: "value", pointer: "/items/0/title" },
+    { kind: "value", pointer: "/items/0/state" },
+    { kind: "value", pointer: "/items/0/capabilities" },
+  ],
+  path: "/api/v1/agents/states",
+  query: (ids) => ({ id: ids.sessionId }),
 });
 
 export const threadsOrderBlockSpec = defineGetEntry(threadsOrderReadState, {
@@ -747,6 +779,7 @@ export const threadsOrderUnreadRepliesInbox = defineGetEntry(threadsOrderUnreadS
 
 export const threadsOrderInventory: readonly InventoryEntry[] = [
   threadsOrderAgents,
+  threadsOrderAgentStates,
   threadsOrderBlockSpec,
   threadsOrderBlockSpecBlocks,
   threadsOrderBlockSpecTextWithBlocks,

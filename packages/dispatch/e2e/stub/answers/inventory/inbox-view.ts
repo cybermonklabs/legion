@@ -6,9 +6,9 @@
  *  The shell's reads that name no id (whoami, the credential requests, the pinned issues and the
  *  priorities) are the smoke family's, and `CORE-1`'s subscribers, which the first question's card
  *  reads, theme's (`rows/inbox-view.ts`). */
-import { agents, meAgentsState } from "../builders/agents";
+import { agentStates, agents, meAgentsState } from "../builders/agents";
 import { artifact, artifactBlocks, artifactText } from "../builders/artifacts";
-import { askThread, issueAsks } from "../builders/asks";
+import { asksWaitingCount, askThread, issueAsks } from "../builders/asks";
 import { inbox, meReplies } from "../builders/inbox";
 import { issueDetail } from "../builders/issues";
 import { projects } from "../builders/projects";
@@ -368,6 +368,45 @@ export const inboxViewAgents = defineGetEntry(inboxViewState, {
   path: "/api/v1/agents",
 });
 
+/** The asks part of the Inbox count: five of the open asks wait on the reader. */
+export const inboxViewAsksWaitingCount = defineGetEntry(inboxViewState, {
+  id: "inbox-view-asks-waiting-count",
+  answer: () => asksWaitingCount({ count: 5 }),
+  compare: [{ kind: "value", pointer: "/count" }],
+  path: "/api/v1/me/asks/waiting-count",
+});
+
+/** The state of the session the rows name: live, so with no time last seen. */
+export const inboxViewAgentStates = defineGetEntry(inboxViewState, {
+  id: "inbox-view-agent-states",
+  answer: (ids) =>
+    agentStates({
+      items: [
+        {
+          session_id: ids.sessionId,
+          title: "Release bot",
+          dir: "",
+          machine_id: "",
+          host: "",
+          roles: [],
+          capabilities: ["aside", "btw", "steer"],
+          state: "live",
+          last_seen: null,
+        },
+      ],
+      total: 1,
+    }),
+  compare: [
+    { kind: "length", pointer: "/items" },
+    { kind: "value", pointer: "/total" },
+    { kind: "value", pointer: "/items/0/session_id" },
+    { kind: "value", pointer: "/items/0/title" },
+    { kind: "value", pointer: "/items/0/state" },
+  ],
+  path: "/api/v1/agents/states",
+  query: (ids) => ({ id: ids.sessionId }),
+});
+
 /** The two projects the Project field offers, CORE with its seven asks. */
 export const inboxViewProjects = defineGetEntry(inboxViewState, {
   id: "inbox-view-projects",
@@ -630,6 +669,8 @@ export const inboxViewInventory: readonly InventoryEntry[] = [
   inboxViewThreads,
   inboxViewAgentsState,
   inboxViewAgents,
+  inboxViewAsksWaitingCount,
+  inboxViewAgentStates,
   inboxViewProjects,
   inboxViewUsers,
   inboxViewDecisionIssue,

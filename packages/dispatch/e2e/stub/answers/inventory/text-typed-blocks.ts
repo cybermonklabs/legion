@@ -5,6 +5,7 @@
  *  `api/text_trees.go` reads a comment in. The shell's reads, the project list and the issue's
  *  empty asks, handoffs, messages and subscribers are entries of other families
  *  (`rows/text-typed-blocks.ts`). */
+import { agentStates } from "../builders/agents";
 import { issueComments } from "../builders/comments";
 import { issueDetail, issueEvents } from "../builders/issues";
 import { defineGetEntry, deriveCommentThreadPage, deriveGetEntry } from "../get-entry";
@@ -190,6 +191,18 @@ export const textTypedBlocksIssueEventsHead = deriveGetEntry(textTypedBlocksIssu
   query: { limit: "1", order: "desc" },
 });
 
+/** The comment writer's state, which the Conversation reads: none, as it is not live. */
+export const textTypedBlocksAgentStates = defineGetEntry(textTypedBlocksState, {
+  id: "text-typed-blocks-agent-states",
+  answer: () => agentStates(),
+  compare: [
+    { kind: "length", pointer: "/items" },
+    { kind: "value", pointer: "/total" },
+  ],
+  path: "/api/v1/agents/states",
+  query: { id: "e2e-text-blocks-agent" },
+});
+
 export const textTypedBlocksInventory: readonly InventoryEntry[] = [
   textTypedBlocksIssue,
   textTypedBlocksIssueCommentsPage,
@@ -197,4 +210,5 @@ export const textTypedBlocksInventory: readonly InventoryEntry[] = [
   textTypedBlocksIssueEventsFirst,
   textTypedBlocksIssueEventsHead,
   textTypedBlocksIssueEvents,
+  textTypedBlocksAgentStates,
 ];

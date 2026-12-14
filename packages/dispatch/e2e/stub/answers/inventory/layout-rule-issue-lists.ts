@@ -34,6 +34,7 @@ import { defineGetEntry, deriveIssueSummaryPage } from "../get-entry";
 import { keyName, layoutStressState } from "../states/layout-stress";
 import type { IdMap, InventoryEntry } from "../types";
 import {
+  agentStatesEntry,
   alice,
   at,
   each,
@@ -341,6 +342,16 @@ function listEntry(
   });
 }
 
+/** Entry `id`: the agent states read of a list of the issues `keys`, which names the session that
+ *  claimed each of them. */
+function claimantStates(id: string, keys: readonly string[]) {
+  const named = keys.flatMap((key) => {
+    const claim = issueRow(FIXED, key).claim;
+    return claim?.actor.kind === "session" ? [claim.actor.id] : [];
+  });
+  return agentStatesEntry(id, [...new Set(named)]);
+}
+
 // --- The Priorities tabs --------------------------------------------------------------------
 
 /** The four issues the corpus's priorities name in their descriptions, as a reference chip reads
@@ -375,6 +386,8 @@ const summaries = (["flakyList", "typedKept", "buildProgress", "releaseCompare"]
   }
 );
 
+const BACKLOG = ["CORE-16", "CORE-5", "CORE-19"];
+
 /** Priority work in the backlog or the icebox that the reader moved there. */
 const backlog = listEntry(
   "layout-rule-backlog-issues",
@@ -385,8 +398,14 @@ const backlog = listEntry(
     moved: "true",
     open: "true",
   },
-  ["CORE-16", "CORE-5", "CORE-19"]
+  BACKLOG
 );
+
+/** The backlog's agent states read: its one claimant is the cache session, which the stress
+ *  layer's registry does not list, so the read answers none. */
+const backlogAgentStates = claimantStates("layout-stress-agent-states-7", BACKLOG);
+
+const IN_FLIGHT = ["CORE-8", "OPS-15", "OPS-2", "CORE-3", "CORE-9", "OPS-3"];
 
 /** Work in flight under no priority. */
 const inFlight = listEntry(
@@ -396,36 +415,45 @@ const inFlight = listEntry(
     status: ["in_progress", "testing", "needs_review", "retro"],
     open: "true",
   },
-  ["CORE-8", "OPS-15", "OPS-2", "CORE-3", "CORE-9", "OPS-3"]
+  IN_FLIGHT
 );
 
+/** The in-flight work's agent states read: of its five claimants, the two claim holders the
+ *  review corpus adds are not in the stress layer's registry, so the read answers three. */
+const inFlightAgentStates = claimantStates("layout-stress-agent-states-8", IN_FLIGHT);
+
 // --- A priority's page ----------------------------------------------------------------------
+
+const PRIORITY_WORK = [
+  "CORE-2",
+  "CORE-14",
+  "CORE-16",
+  "CORE-5",
+  "CORE-6217",
+  "CORE-6219",
+  "OPS-5",
+  "CORE-13",
+  "CORE-1",
+  "CORE-6218",
+  "CORE-6220",
+  "OPS-6",
+  "CORE-10",
+  "CORE-11",
+  "CORE-12",
+  "OPS-16",
+  "OPS-4",
+  "CORE-15",
+];
 
 /** The first priority's open work, its direct and inherited issues alike. */
 const priorityIssues = listEntry(
   "layout-rule-priority-issues",
   { advances: FIXED.priority ?? "", open: "true" },
-  [
-    "CORE-2",
-    "CORE-14",
-    "CORE-16",
-    "CORE-5",
-    "CORE-6217",
-    "CORE-6219",
-    "OPS-5",
-    "CORE-13",
-    "CORE-1",
-    "CORE-6218",
-    "CORE-6220",
-    "OPS-6",
-    "CORE-10",
-    "CORE-11",
-    "CORE-12",
-    "OPS-16",
-    "OPS-4",
-    "CORE-15",
-  ]
+  PRIORITY_WORK
 );
+
+/** The priority's agent states read, which names the claimants of its work. */
+const priorityAgentStates = claimantStates("layout-stress-agent-states-9", PRIORITY_WORK);
 
 /** The first pages the two tables read in pages ask for beside their whole reads: the work in
  *  flight under no priority, and the priority's work. */
@@ -614,21 +642,28 @@ const projectOpenIssues = listEntry(
   CORE_OPEN
 );
 
+const CORE_BOARD = [...CORE_OPEN, "CORE-6"];
+
 /** The project's board: every issue, the done one in its last lane. */
-const projectIssues = listEntry("layout-rule-project-issues", { project: "CORE" }, [
-  ...CORE_OPEN,
-  "CORE-6",
-]);
+const projectIssues = listEntry("layout-rule-project-issues", { project: "CORE" }, CORE_BOARD);
+
+/** The board's agent states read, which names the claimants of CORE's issues; the table's open
+ *  issues name the same sessions. */
+const projectAgentStates = claimantStates("layout-stress-agent-states-5", CORE_BOARD);
 
 export const layoutRuleIssueListsInventory: readonly InventoryEntry[] = [
   ...summaries,
   backlog,
+  backlogAgentStates,
   inFlightPage,
   inFlight,
+  inFlightAgentStates,
   priorityIssuesPage,
   priorityIssues,
+  priorityAgentStates,
   parentIssue,
   history,
   projectOpenIssues,
   projectIssues,
+  projectAgentStates,
 ];

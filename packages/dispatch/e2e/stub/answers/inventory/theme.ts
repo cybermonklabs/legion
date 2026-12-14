@@ -5,8 +5,9 @@
  *  A few entries answer a request that names no id of the state (`theme-architecture-sources`, the
  *  empty lists of an issue's handoffs, messages and subscribers), so a row of another state whose
  *  issue is `CORE-1` of a project `CORE` is served them too. */
+import { agentStates } from "../builders/agents";
 import { artifact, artifactBlocks, artifactText, meDocumentRead } from "../builders/artifacts";
-import { askThread, issueAsks } from "../builders/asks";
+import { asksWaitingCount, askThread, issueAsks } from "../builders/asks";
 import { issueComments } from "../builders/comments";
 import { inbox } from "../builders/inbox";
 import {
@@ -611,6 +612,26 @@ export const themeArchitectureSources = defineGetEntry(themeState, {
   path: "/api/v1/projects/CORE/architecture-sources",
 });
 
+/** The writer session's state, which the Conversation reads: none, as it is not live. */
+export const themeAgentStates = defineGetEntry(themeState, {
+  id: "theme-agent-states",
+  answer: () => agentStates(),
+  compare: [
+    { kind: "length", pointer: "/items" },
+    { kind: "value", pointer: "/total" },
+  ],
+  path: "/api/v1/agents/states",
+  query: { id: "e2e-theme" },
+});
+
+/** The asks part of the sidebar's Inbox number: the issue's one open ask waits on the reader. */
+export const themeAsksWaitingCount = defineGetEntry(themeState, {
+  id: "theme-asks-waiting-count",
+  answer: () => asksWaitingCount({ count: 1 }),
+  compare: [{ kind: "value", pointer: "/count" }],
+  path: "/api/v1/me/asks/waiting-count",
+});
+
 export const themeInventory: readonly InventoryEntry[] = [
   themeProjects,
   themeInbox,
@@ -635,4 +656,6 @@ export const themeInventory: readonly InventoryEntry[] = [
   themeIssueSubscribers,
   themeReferences,
   themeArchitectureSources,
+  themeAgentStates,
+  themeAsksWaitingCount,
 ];

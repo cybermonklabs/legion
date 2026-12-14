@@ -13,7 +13,8 @@ import type { RowSpec } from "../types";
 
 const FILE = "hover-preview.stub.e2e.ts";
 
-/** The shell's reads and the project list. */
+/** The shell's reads, the project list and the state of the comment's writer, which a page that
+ *  names it may read. */
 const SHELL = [
   "smoke-whoami",
   "smoke-credential-requests",
@@ -22,10 +23,12 @@ const SHELL = [
   "smoke-inbox",
   "smoke-me-agents-state",
   "smoke-me-replies-count",
+  "smoke-asks-waiting-count",
   "smoke-priorities-summary",
   "smoke-me-state",
   "layout-projects",
   "theme-architecture-sources",
+  "hover-preview-agent-states",
 ];
 
 /** The target as its preview card reads it. */
@@ -71,6 +74,7 @@ export const hoverPreviewRows: readonly RowSpec[] = [
     state: "hover-preview",
     entries: [
       ...SHELL,
+      "hover-preview-project-asks-waiting-count",
       "hover-preview-project-issues",
       "hover-preview-project-open-issues",
       "hover-preview-issues",

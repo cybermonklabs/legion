@@ -15,7 +15,8 @@ import type { RowSpec } from "../types";
 
 const FILE = "inbox-reading-pane.stub.e2e.ts";
 
-/** The Inbox, its cards and its reading column, at any width. */
+/** The Inbox, its cards and its reading column, at any width, with the asks part of the Inbox
+ *  number and the state of the session the rows name. */
 const INBOX = [
   "smoke-whoami",
   "smoke-credential-requests",
@@ -26,6 +27,8 @@ const INBOX = [
   "smoke-priorities-summary",
   "smoke-agents",
   "inbox-reading-pane-projects",
+  "inbox-reading-pane-asks-waiting-count",
+  "inbox-reading-pane-agent-states",
   "inbox-reading-pane-inbox",
   "inbox-reading-pane-decision-subscribers",
   "inbox-reading-pane-approval-subscribers",

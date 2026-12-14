@@ -10,7 +10,8 @@
  *  (`rows/keyboard-palette.ts`). */
 import { everyBuildReadsSearch } from "@legion/contracts";
 
-import { askThread, issueAsks } from "../builders/asks";
+import { agentStates } from "../builders/agents";
+import { asksWaitingCount, askThread, issueAsks, projectAsksWaitingCount } from "../builders/asks";
 import { projectArtifacts } from "../builders/documents";
 import { inbox } from "../builders/inbox";
 import { issueDetail, issueEvents, issueSummary, issuesList } from "../builders/issues";
@@ -335,6 +336,14 @@ export const keyboardPaletteCoreDocuments = defineGetEntry(keyboardPaletteState,
   query: { unlinked: "true" },
 });
 
+/** The project page's Blocked on you count: no ask of `CORE` waits on the reader. */
+export const keyboardPaletteCoreProjectAsksWaitingCount = defineGetEntry(keyboardPaletteState, {
+  id: "keyboard-palette-core-project-asks-waiting-count",
+  answer: () => projectAsksWaitingCount(),
+  compare: [{ kind: "value", pointer: "/count" }],
+  path: "/api/v1/projects/CORE/asks/waiting-count",
+});
+
 /** `OPS` has no document, no issue, nothing in its Inbox and no architecture source. */
 export const keyboardPaletteOpsDocuments = defineGetEntry(keyboardPaletteState, {
   id: "keyboard-palette-ops-documents",
@@ -365,6 +374,14 @@ export const keyboardPaletteOpsArchitectureSources = defineGetEntry(keyboardPale
   answer: () => architectureSources([]),
   compare: [{ kind: "length", pointer: "" }],
   path: "/api/v1/projects/OPS/architecture-sources",
+});
+
+/** The Blocked on you count of `OPS`'s page: no ask of `OPS` waits on the reader. */
+export const keyboardPaletteOpsProjectAsksWaitingCount = defineGetEntry(keyboardPaletteState, {
+  id: "keyboard-palette-ops-project-asks-waiting-count",
+  answer: () => projectAsksWaitingCount(),
+  compare: [{ kind: "value", pointer: "/count" }],
+  path: "/api/v1/projects/OPS/asks/waiting-count",
 });
 
 /** The search of a server whose results read fails, at both tiers the palette asks: the keyword
@@ -478,6 +495,26 @@ export const keyboardPaletteInbox = defineGetEntry(keyboardPaletteInboxState, {
   ],
   minted: [...QUESTION_MINTED("/0"), "/0/thread/followers/0/since"],
   path: "/api/v1/inbox",
+});
+
+/** The asks part of the sidebar's Inbox number: the one question waits on the reader. */
+export const keyboardPaletteInboxAsksWaitingCount = defineGetEntry(keyboardPaletteInboxState, {
+  id: "keyboard-palette-inbox-asks-waiting-count",
+  answer: () => asksWaitingCount({ count: 1 }),
+  compare: [{ kind: "value", pointer: "/count" }],
+  path: "/api/v1/me/asks/waiting-count",
+});
+
+/** The state of the question's asking session, which its Inbox row names: no session is listed. */
+export const keyboardPaletteInboxAgentStates = defineGetEntry(keyboardPaletteInboxState, {
+  id: "keyboard-palette-inbox-agent-states",
+  answer: () => agentStates(),
+  compare: [
+    { kind: "length", pointer: "/items" },
+    { kind: "value", pointer: "/total" },
+  ],
+  path: "/api/v1/agents/states",
+  query: { id: SESSION.id },
 });
 
 /** The issue the palette's Open row lands on, at its question. */
@@ -737,6 +774,17 @@ const boardPage = emptySpecPage(keyboardPaletteBoardState, {
   specCreated: "2026-12-04T17:57:53.383958Z",
 });
 
+/** The project page's Blocked on you count: no ask of `CORE` waits on the reader. */
+export const keyboardPaletteBoardProjectAsksWaitingCount = defineGetEntry(
+  keyboardPaletteBoardState,
+  {
+    id: "keyboard-palette-board-project-asks-waiting-count",
+    answer: () => projectAsksWaitingCount(),
+    compare: [{ kind: "value", pointer: "/count" }],
+    path: "/api/v1/projects/CORE/asks/waiting-count",
+  }
+);
+
 export const keyboardPaletteListOpenIssues = defineGetEntry(keyboardPaletteListState, {
   id: "keyboard-palette-list-open-issues",
   answer: (ids) => oneIssueList(ids, "List palette", LIST_CREATED),
@@ -759,6 +807,14 @@ const listPage = emptySpecPage(keyboardPaletteListState, {
   created: LIST_CREATED,
   updated: LIST_CREATED,
   specCreated: "2026-12-04T17:57:55.685004Z",
+});
+
+/** The project page's Blocked on you count: no ask of `CORE` waits on the reader. */
+export const keyboardPaletteListProjectAsksWaitingCount = defineGetEntry(keyboardPaletteListState, {
+  id: "keyboard-palette-list-project-asks-waiting-count",
+  answer: () => projectAsksWaitingCount(),
+  compare: [{ kind: "value", pointer: "/count" }],
+  path: "/api/v1/projects/CORE/asks/waiting-count",
 });
 
 /** One synced source of each architecture state: the repository, its branch and the commit the
@@ -896,6 +952,17 @@ export const keyboardPaletteArchitectureSources = defineGetEntry(keyboardPalette
   path: "/api/v1/projects/CORE/architecture-sources",
 });
 
+/** The project page's Blocked on you count: no ask of `CORE` waits on the reader. */
+export const keyboardPaletteArchitectureProjectAsksWaitingCount = defineGetEntry(
+  keyboardPaletteArchitectureState,
+  {
+    id: "keyboard-palette-architecture-project-asks-waiting-count",
+    answer: () => projectAsksWaitingCount(),
+    compare: [{ kind: "value", pointer: "/count" }],
+    path: "/api/v1/projects/CORE/asks/waiting-count",
+  }
+);
+
 export const keyboardPaletteNestedArchitectureTree = defineGetEntry(
   keyboardPaletteNestedArchitectureState,
   {
@@ -918,6 +985,17 @@ export const keyboardPaletteNestedArchitectureSources = defineGetEntry(
   }
 );
 
+/** The project page's Blocked on you count: no ask of `CORE` waits on the reader. */
+export const keyboardPaletteNestedArchitectureProjectAsksWaitingCount = defineGetEntry(
+  keyboardPaletteNestedArchitectureState,
+  {
+    id: "keyboard-palette-nested-architecture-project-asks-waiting-count",
+    answer: () => projectAsksWaitingCount(),
+    compare: [{ kind: "value", pointer: "/count" }],
+    path: "/api/v1/projects/CORE/asks/waiting-count",
+  }
+);
+
 export const keyboardPaletteInventory: readonly InventoryEntry[] = [
   keyboardPaletteProjects,
   keyboardPaletteIssues,
@@ -931,13 +1009,17 @@ export const keyboardPaletteInventory: readonly InventoryEntry[] = [
   keyboardPaletteOperationsKeywords,
   keyboardPaletteOperationsWhole,
   keyboardPaletteCoreDocuments,
+  keyboardPaletteCoreProjectAsksWaitingCount,
   keyboardPaletteOpsDocuments,
   keyboardPaletteOpsIssues,
   keyboardPaletteOpsInbox,
   keyboardPaletteOpsArchitectureSources,
+  keyboardPaletteOpsProjectAsksWaitingCount,
   keyboardPaletteSearchFaultKeywords,
   keyboardPaletteSearchFaultWhole,
   keyboardPaletteInbox,
+  keyboardPaletteInboxAsksWaitingCount,
+  keyboardPaletteInboxAgentStates,
   keyboardPaletteInboxIssue,
   keyboardPaletteInboxIssueAsks,
   keyboardPaletteInboxIssueAskThreads,
@@ -949,10 +1031,14 @@ export const keyboardPaletteInventory: readonly InventoryEntry[] = [
   keyboardPaletteBoardIssues,
   keyboardPaletteBoardOpenIssues,
   ...boardPage.page,
+  keyboardPaletteBoardProjectAsksWaitingCount,
   keyboardPaletteListOpenIssues,
   ...listPage.page,
+  keyboardPaletteListProjectAsksWaitingCount,
   keyboardPaletteArchitectureTree,
   keyboardPaletteArchitectureSources,
+  keyboardPaletteArchitectureProjectAsksWaitingCount,
   keyboardPaletteNestedArchitectureTree,
   keyboardPaletteNestedArchitectureSources,
+  keyboardPaletteNestedArchitectureProjectAsksWaitingCount,
 ];

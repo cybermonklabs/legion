@@ -6,6 +6,7 @@
  *  layout and theme families'; the references row's empty asks and subscribers of `CORE-1` are
  *  the strikethrough and theme families'. */
 import { artifact, artifactBlocks, artifactText } from "../builders/artifacts";
+import { projectAsksWaitingCount } from "../builders/asks";
 import { issueComments } from "../builders/comments";
 import {
   artifactAsks,
@@ -102,6 +103,14 @@ export const projectPhoneDocuments = defineGetEntry(projectPhoneState, {
   query: { unlinked: "true" },
 });
 
+/** The project page's Blocked on you count: no ask of `CORE` waits on the reader. */
+export const projectPhoneProjectAsksWaitingCount = defineGetEntry(projectPhoneState, {
+  id: "project-phone-project-asks-waiting-count",
+  answer: () => projectAsksWaitingCount(),
+  compare: [{ kind: "value", pointer: "/count" }],
+  path: "/api/v1/projects/CORE/asks/waiting-count",
+});
+
 /** The project's open issues: the one issue, which a 1,000-character search filters out. */
 export const projectFilterIssues = defineGetEntry(projectFilterState, {
   id: "project-filter-issues",
@@ -119,6 +128,14 @@ export const projectFilterIssues = defineGetEntry(projectFilterState, {
   minted: ROW_MINTED(0),
   path: "/api/v1/issues",
   query: { project: "CORE", open: "true" },
+});
+
+/** The project page's Blocked on you count: no ask of `CORE` waits on the reader. */
+export const projectFilterProjectAsksWaitingCount = defineGetEntry(projectFilterState, {
+  id: "project-filter-project-asks-waiting-count",
+  answer: () => projectAsksWaitingCount(),
+  compare: [{ kind: "value", pointer: "/count" }],
+  path: "/api/v1/projects/CORE/asks/waiting-count",
 });
 
 /** The project's open issues: the one whose title runs past its row. */
@@ -147,6 +164,14 @@ export const projectLongTitleIssues = defineGetEntry(projectLongTitleState, {
   minted: ROW_MINTED(0),
   path: "/api/v1/issues",
   query: { project: "CORE", open: "true" },
+});
+
+/** The project page's Blocked on you count: no ask of `CORE` waits on the reader. */
+export const projectLongTitleProjectAsksWaitingCount = defineGetEntry(projectLongTitleState, {
+  id: "project-long-title-project-asks-waiting-count",
+  answer: () => projectAsksWaitingCount(),
+  compare: [{ kind: "value", pointer: "/count" }],
+  path: "/api/v1/projects/CORE/asks/waiting-count",
 });
 
 /** The issue in progress, as both band reads list it. */
@@ -194,6 +219,14 @@ export const projectBandsOpenIssues = defineGetEntry(projectBandsState, {
   minted: ROW_MINTED(0),
   path: "/api/v1/issues",
   query: { project: "CORE", open: "true" },
+});
+
+/** The project page's Blocked on you count: no ask of `CORE` waits on the reader. */
+export const projectBandsProjectAsksWaitingCount = defineGetEntry(projectBandsState, {
+  id: "project-bands-project-asks-waiting-count",
+  answer: () => projectAsksWaitingCount(),
+  compare: [{ kind: "value", pointer: "/count" }],
+  path: "/api/v1/projects/CORE/asks/waiting-count",
 });
 
 const SOURCE_CREATED = "2026-12-04T18:09:16.377828Z";
@@ -653,10 +686,14 @@ export const projectReferencesNotesReferrers = defineGetEntry(projectReferencesS
 export const projectInventory: readonly InventoryEntry[] = [
   projectPhoneIssues,
   projectPhoneDocuments,
+  projectPhoneProjectAsksWaitingCount,
   projectFilterIssues,
+  projectFilterProjectAsksWaitingCount,
   projectLongTitleIssues,
+  projectLongTitleProjectAsksWaitingCount,
   projectBandsIssues,
   projectBandsOpenIssues,
+  projectBandsProjectAsksWaitingCount,
   projectReferencesIssue,
   projectReferencesIssueArtifacts,
   projectReferencesIssueReferences,

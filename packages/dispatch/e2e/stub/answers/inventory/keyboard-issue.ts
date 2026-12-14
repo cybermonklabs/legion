@@ -5,6 +5,7 @@
  *  asks, comments, decisions and subscribers of `CORE-1` are the smoke, layout, keyboard, theme,
  *  strikethrough and polish families' entries, which name no id of a state
  *  (`rows/keyboard-issue.ts`). */
+import { projectAsksWaitingCount } from "../builders/asks";
 import { issueSummary, issuesList } from "../builders/issues";
 import { defineGetEntry } from "../get-entry";
 import {
@@ -138,6 +139,14 @@ const listBravo = emptySpecPage(keyboardIssueListState, {
   specCreated: "2026-12-04T17:57:43.920757Z",
 });
 
+/** The project page's Blocked on you count: no ask of `CORE` waits on the reader. */
+export const keyboardIssueListProjectAsksWaitingCount = defineGetEntry(keyboardIssueListState, {
+  id: "keyboard-issue-list-project-asks-waiting-count",
+  answer: () => projectAsksWaitingCount(),
+  compare: [{ kind: "value", pointer: "/count" }],
+  path: "/api/v1/projects/CORE/asks/waiting-count",
+});
+
 const BANDS: readonly ListedIssue[] = [
   {
     name: "alpha",
@@ -195,6 +204,14 @@ export const keyboardIssueBandsOpenIssues = defineGetEntry(keyboardIssueBandsSta
   query: { project: "CORE", open: "true" },
 });
 
+/** The project page's Blocked on you count: no ask of `CORE` waits on the reader. */
+export const keyboardIssueBandsProjectAsksWaitingCount = defineGetEntry(keyboardIssueBandsState, {
+  id: "keyboard-issue-bands-project-asks-waiting-count",
+  answer: () => projectAsksWaitingCount(),
+  compare: [{ kind: "value", pointer: "/count" }],
+  path: "/api/v1/projects/CORE/asks/waiting-count",
+});
+
 /** The closed issue's page, whose header disables what a closed issue cannot change. */
 const closed = emptySpecPage(keyboardIssueClosedState, {
   prefix: "keyboard-issue-closed",
@@ -239,6 +256,17 @@ export const keyboardIssueCollapsedOpenIssues = defineGetEntry(keyboardIssueColl
   query: { project: "CORE", open: "true" },
 });
 
+/** The project page's Blocked on you count: no ask of `CORE` waits on the reader. */
+export const keyboardIssueCollapsedProjectAsksWaitingCount = defineGetEntry(
+  keyboardIssueCollapsedState,
+  {
+    id: "keyboard-issue-collapsed-project-asks-waiting-count",
+    answer: () => projectAsksWaitingCount(),
+    compare: [{ kind: "value", pointer: "/count" }],
+    path: "/api/v1/projects/CORE/asks/waiting-count",
+  }
+);
+
 const BOARD: readonly ListedIssue[] = [
   {
     name: "alpha",
@@ -269,15 +297,27 @@ export const keyboardIssueBoardOpenIssues = defineGetEntry(keyboardIssueBoardSta
   query: { project: "CORE", open: "true" },
 });
 
+/** The project page's Blocked on you count: no ask of `CORE` waits on the reader. */
+export const keyboardIssueBoardProjectAsksWaitingCount = defineGetEntry(keyboardIssueBoardState, {
+  id: "keyboard-issue-board-project-asks-waiting-count",
+  answer: () => projectAsksWaitingCount(),
+  compare: [{ kind: "value", pointer: "/count" }],
+  path: "/api/v1/projects/CORE/asks/waiting-count",
+});
+
 export const keyboardIssueInventory: readonly InventoryEntry[] = [
   keyboardIssueListIssues,
   ...listAlpha.page,
   ...listBravo.page,
   ...listBravo.lists,
+  keyboardIssueListProjectAsksWaitingCount,
   keyboardIssueBandsIssues,
   keyboardIssueBandsOpenIssues,
+  keyboardIssueBandsProjectAsksWaitingCount,
   ...closed.page,
   keyboardIssueCollapsedOpenIssues,
+  keyboardIssueCollapsedProjectAsksWaitingCount,
   keyboardIssueBoardIssues,
   keyboardIssueBoardOpenIssues,
+  keyboardIssueBoardProjectAsksWaitingCount,
 ];

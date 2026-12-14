@@ -6,9 +6,9 @@
  *  The shell's reads are the smoke family's. A few entries here name no id of a state (the empty
  *  subscribers and handoffs of `AGT-1`, the project's architecture sources), so both states'
  *  rows are served them. */
-import { agents } from "../builders/agents";
+import { agentStates, agents } from "../builders/agents";
 import { artifact, artifactBlocks, artifactText, meDocumentRead } from "../builders/artifacts";
-import { askThread, issueAsks } from "../builders/asks";
+import { asksWaitingCount, askThread, issueAsks, projectAsksWaitingCount } from "../builders/asks";
 import { issueComments } from "../builders/comments";
 import { inbox, meReplies } from "../builders/inbox";
 import {
@@ -241,6 +241,72 @@ export const agentNameAgents = defineGetEntry(agentNameState, {
   ],
   minted: ["/0/last_seen", "/0/last_activity"],
   path: "/api/v1/agents",
+});
+
+/** The states read's answer for the sessions a page names, of which only the running one is still
+ *  listed: live under `title`, with no `last_seen`. */
+function runningStates(title: string) {
+  return agentStates({
+    items: [
+      {
+        session_id: "e2e-run-agent",
+        title,
+        dir: "",
+        machine_id: "",
+        host: "",
+        roles: [],
+        capabilities: [],
+        state: "live",
+        last_seen: null,
+      },
+    ],
+    total: 1,
+  });
+}
+
+const STATES_COMPARE = [
+  { kind: "length", pointer: "/items" },
+  { kind: "value", pointer: "/total" },
+  { kind: "value", pointer: "/items/0/session_id" },
+  { kind: "value", pointer: "/items/0/title" },
+  { kind: "value", pointer: "/items/0/state" },
+] as const;
+
+/** The running agent's state, the first a page of the state names: live. */
+export const agentNameAgentStates = defineGetEntry(agentNameState, {
+  id: "agent-name-agent-states",
+  answer: () => runningStates("Running agent (current)"),
+  compare: STATES_COMPARE,
+  path: "/api/v1/agents/states",
+  query: { id: "e2e-run-agent" },
+});
+
+/** The running and the stopped agent's states: the stopped one has left the session list. */
+export const agentNameAgentStates2 = deriveGetEntry(agentNameAgentStates, {
+  id: "agent-name-agent-states-2",
+  query: { id: ["e2e-run-agent", "e2e-stop-agent"] },
+});
+
+/** The three sessions' states, once the Conversation names the untitled one: the running alone. */
+export const agentNameAgentStates3 = deriveGetEntry(agentNameAgentStates, {
+  id: "agent-name-agent-states-3",
+  query: { id: ["e2e-run-agent", "e2e-stop-agent", "e2e-untitled"] },
+});
+
+/** The asks part of the sidebar's Inbox number: both open asks wait on the reader. */
+export const agentNameAsksWaitingCount = defineGetEntry(agentNameState, {
+  id: "agent-name-asks-waiting-count",
+  answer: () => asksWaitingCount({ count: 2 }),
+  compare: [{ kind: "value", pointer: "/count" }],
+  path: "/api/v1/me/asks/waiting-count",
+});
+
+/** The project's Blocked on you count: both open asks are on an issue of `AGT`. */
+export const agentNameProjectAsksWaitingCount = defineGetEntry(agentNameState, {
+  id: "agent-name-project-asks-waiting-count",
+  answer: () => projectAsksWaitingCount({ count: 2 }),
+  compare: [{ kind: "value", pointer: "/count" }],
+  path: "/api/v1/projects/AGT/asks/waiting-count",
 });
 
 export const agentNameProjects = defineGetEntry(agentNameState, {
@@ -851,6 +917,15 @@ export const agentNameLongAgents = defineGetEntry(agentNameLongState, {
   path: "/api/v1/agents",
 });
 
+/** The state of the one session the Conversation names: live, under its long title. */
+export const agentNameLongAgentStates = defineGetEntry(agentNameLongState, {
+  id: "agent-name-long-agent-states",
+  answer: () => runningStates(LONG_TITLE),
+  compare: STATES_COMPARE,
+  path: "/api/v1/agents/states",
+  query: { id: "e2e-run-agent" },
+});
+
 export const agentNameLongProjects = defineGetEntry(agentNameLongState, {
   id: "agent-name-long-projects",
   answer: () =>
@@ -1068,6 +1143,11 @@ export const agentNameLongReplies = defineGetEntry(agentNameLongState, {
 
 export const agentNameInventory: readonly InventoryEntry[] = [
   agentNameAgents,
+  agentNameAgentStates,
+  agentNameAgentStates2,
+  agentNameAgentStates3,
+  agentNameAsksWaitingCount,
+  agentNameProjectAsksWaitingCount,
   agentNameProjects,
   agentNameArchitectureSources,
   agentNameProjectInbox,
@@ -1095,6 +1175,7 @@ export const agentNameInventory: readonly InventoryEntry[] = [
   agentNameRunDocumentRead,
   agentNameRunSpecReferences,
   agentNameLongAgents,
+  agentNameLongAgentStates,
   agentNameLongProjects,
   agentNameLongIssue,
   agentNameLongIssueAsks,

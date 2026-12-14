@@ -6,8 +6,9 @@
  *  polish and smoke families' entries, which name no id of a state (`rows/inbox-drawer.ts`).
  *  The issue's own reads name its spec or its question, so they are this family's, its Decisions
  *  read among them. */
+import { agentStates } from "../builders/agents";
 import { artifact, artifactBlocks, artifactText, meDocumentRead } from "../builders/artifacts";
-import { askThread, issueAsks } from "../builders/asks";
+import { asksWaitingCount, askThread, issueAsks, sessionAskCounts } from "../builders/asks";
 import { inbox } from "../builders/inbox";
 import { askDecisionEntry, issueCoverage, issueDecisions, issueDetail } from "../builders/issues";
 import { defineGetEntry, READS_ASKS } from "../get-entry";
@@ -259,6 +260,27 @@ export const inboxDrawerDocumentRead = defineGetEntry(inboxDrawerState, {
   path: (ids) => `/api/v1/me/documents/${ids.specId}/read`,
 });
 
+/** The asks part of the sidebar's Inbox number: the one question waits on the reader. */
+export const inboxDrawerAsksWaitingCount = defineGetEntry(inboxDrawerState, {
+  id: "inbox-drawer-asks-waiting-count",
+  answer: () => asksWaitingCount({ count: 1 }),
+  compare: [{ kind: "value", pointer: "/count" }],
+  path: "/api/v1/me/asks/waiting-count",
+});
+
+/** The state of the question's asking session, which the drawer's card names: no session is
+ *  listed. */
+export const inboxDrawerAgentStates = defineGetEntry(inboxDrawerState, {
+  id: "inbox-drawer-agent-states",
+  answer: () => agentStates(),
+  compare: [
+    { kind: "length", pointer: "/items" },
+    { kind: "value", pointer: "/total" },
+  ],
+  path: "/api/v1/agents/states",
+  query: { id: SESSION },
+});
+
 /** The Inbox the shortcut opens over the Agents page, and that the Inbox page then lists. */
 export const inboxDrawerShortcutInbox = defineGetEntry(inboxDrawerShortcutState, {
   id: "inbox-drawer-shortcut-inbox",
@@ -272,6 +294,47 @@ export const inboxDrawerShortcutInbox = defineGetEntry(inboxDrawerShortcutState,
   path: "/api/v1/inbox",
 });
 
+/** The asks part of the sidebar's Inbox number: the one question waits on the reader. */
+export const inboxDrawerShortcutAsksWaitingCount = defineGetEntry(inboxDrawerShortcutState, {
+  id: "inbox-drawer-shortcut-asks-waiting-count",
+  answer: () => asksWaitingCount({ count: 1 }),
+  compare: [{ kind: "value", pointer: "/count" }],
+  path: "/api/v1/me/asks/waiting-count",
+});
+
+/** The state of the question's asking session, which the drawer's card names: no session is
+ *  listed. */
+export const inboxDrawerShortcutAgentStates = defineGetEntry(inboxDrawerShortcutState, {
+  id: "inbox-drawer-shortcut-agent-states",
+  answer: () => agentStates(),
+  compare: [
+    { kind: "length", pointer: "/items" },
+    { kind: "value", pointer: "/total" },
+  ],
+  path: "/api/v1/agents/states",
+  query: { id: SESSION },
+});
+
+/** The Agents page's counts of the asks each session wrote: the session's one question, on
+ *  `CORE-1`, waits on the reader. */
+export const inboxDrawerShortcutSessionAskCounts = defineGetEntry(inboxDrawerShortcutState, {
+  id: "inbox-drawer-shortcut-session-ask-counts",
+  answer: (ids) =>
+    sessionAskCounts({
+      sessions: [
+        { session_id: SESSION, waiting_on_you: 1, waiting_on_agent: 0, issue_keys: [ids.issueKey] },
+      ],
+    }),
+  compare: [
+    { kind: "length", pointer: "/sessions" },
+    { kind: "value", pointer: "/sessions/0/session_id" },
+    { kind: "value", pointer: "/sessions/0/waiting_on_you" },
+    { kind: "value", pointer: "/sessions/0/waiting_on_agent" },
+    { kind: "value", pointer: "/sessions/0/issue_keys" },
+  ],
+  path: "/api/v1/me/asks/by-session",
+});
+
 export const inboxDrawerInventory: readonly InventoryEntry[] = [
   inboxDrawerInbox,
   inboxDrawerIssue,
@@ -283,5 +346,10 @@ export const inboxDrawerInventory: readonly InventoryEntry[] = [
   inboxDrawerArtifactBlocks,
   inboxDrawerArtifactText,
   inboxDrawerDocumentRead,
+  inboxDrawerAsksWaitingCount,
+  inboxDrawerAgentStates,
   inboxDrawerShortcutInbox,
+  inboxDrawerShortcutAsksWaitingCount,
+  inboxDrawerShortcutAgentStates,
+  inboxDrawerShortcutSessionAskCounts,
 ];

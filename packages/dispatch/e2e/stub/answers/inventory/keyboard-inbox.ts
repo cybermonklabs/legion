@@ -1,7 +1,7 @@
 /** Inventory entries for `e2e/keyboard-inbox.stub.e2e.ts`: each state's Inbox and project, the
- *  subscribers each question's card reads, the people the assignee filter offers, the issue and
- *  spec a hover over the plain Inbox reads, the reading pane's approval document, and the bulk
- *  snooze's refusals.
+ *  asks part of its Inbox number and the state of the session its rows name, the subscribers each
+ *  question's card reads, the people the assignee filter offers, the issue and spec a hover over
+ *  the plain Inbox reads, the reading pane's approval document, and the bulk snooze's refusals.
  *
  *  The refusals are the server's own: the first marked ask's snooze on a session
  *  `POST /auth/logout` signed out is `401 NO_IDENTITY` "unauthorized", and a snooze of an ask the
@@ -12,8 +12,9 @@
  *  `CORE-1`'s and `CORE-2`'s empty subscribers are the theme and inbox-grouping families' entries,
  *  and the project holding two open asks is the keyboard family's, which name no id of a state. */
 import { SNOOZE_PRESETS } from "../../../../web/src/features/inbox/snooze";
+import { agentStates } from "../builders/agents";
 import { artifact, artifactText, artifactVersion } from "../builders/artifacts";
-import { snoozeAskMissing, snoozeAskSignedOut } from "../builders/asks";
+import { asksWaitingCount, snoozeAskMissing, snoozeAskSignedOut } from "../builders/asks";
 import { inbox } from "../builders/inbox";
 import { issueDetail, issueSubscribers } from "../builders/issues";
 import { projects } from "../builders/projects";
@@ -71,6 +72,38 @@ function noSubscribers<Ids extends IdMap, Scene>(
     answer: () => issueSubscribers(),
     compare: [{ kind: "length", pointer: "" }],
     path: `/api/v1/issues/${key}/subscribers`,
+  });
+}
+
+/** The asks part of the sidebar's Inbox number: `count` open asks wait on the reader. */
+function asksWaiting<Ids extends IdMap, Scene>(
+  state: StateDefinition<Ids, Scene>,
+  id: string,
+  count: number
+) {
+  return defineGetEntry(state, {
+    id,
+    answer: () => asksWaitingCount({ count }),
+    compare: [{ kind: "value", pointer: "/count" }],
+    path: "/api/v1/me/asks/waiting-count",
+  });
+}
+
+/** The state of `sessions`, which asked the rows that name them: no session is listed. */
+function noSessionStates<Ids extends IdMap, Scene>(
+  state: StateDefinition<Ids, Scene>,
+  id: string,
+  sessions: string | readonly string[]
+) {
+  return defineGetEntry(state, {
+    id,
+    answer: () => agentStates(),
+    compare: [
+      { kind: "length", pointer: "/items" },
+      { kind: "value", pointer: "/total" },
+    ],
+    path: "/api/v1/agents/states",
+    query: { id: sessions },
   });
 }
 
@@ -161,6 +194,20 @@ export const keyboardInboxThirdSubscribers = noSubscribers(
   keyboardInboxState,
   "keyboard-inbox-third-subscribers",
   "CORE-3"
+);
+
+/** The three asks wait on the reader. */
+export const keyboardInboxAsksWaitingCount = asksWaiting(
+  keyboardInboxState,
+  "keyboard-inbox-asks-waiting-count",
+  3
+);
+
+/** The session that asked the three asks. */
+export const keyboardInboxAgentStates = noSessionStates(
+  keyboardInboxState,
+  "keyboard-inbox-agent-states",
+  SESSION.id
 );
 
 /** The people the assignee filter's search offers: the two a reset signs in. */
@@ -354,6 +401,20 @@ export const keyboardInboxTwinsInbox = defineGetEntry(keyboardInboxTwinsState, {
   path: "/api/v1/inbox",
 });
 
+/** The lone ask and the twins wait on the reader. */
+export const keyboardInboxTwinsAsksWaitingCount = asksWaiting(
+  keyboardInboxTwinsState,
+  "keyboard-inbox-twins-asks-waiting-count",
+  3
+);
+
+/** The session that asked the three asks. */
+export const keyboardInboxTwinsAgentStates = noSessionStates(
+  keyboardInboxTwinsState,
+  "keyboard-inbox-twins-agent-states",
+  SESSION.id
+);
+
 // --- keyboard-inbox-assignee ---
 
 /** Both asks, as the cleared filter lists them: Bob's, the newer, first. The filter narrows them
@@ -394,6 +455,20 @@ export const keyboardInboxAssigneeInbox = defineGetEntry(keyboardInboxAssigneeSt
   path: "/api/v1/inbox",
 });
 
+/** The reader's own ask waits on the reader; Bob's waits on Bob. */
+export const keyboardInboxAssigneeAsksWaitingCount = asksWaiting(
+  keyboardInboxAssigneeState,
+  "keyboard-inbox-assignee-asks-waiting-count",
+  1
+);
+
+/** The session that asked both asks. */
+export const keyboardInboxAssigneeAgentStates = noSessionStates(
+  keyboardInboxAssigneeState,
+  "keyboard-inbox-assignee-agent-states",
+  SESSION.id
+);
+
 // --- keyboard-inbox-agent-filter ---
 
 /** The session's ask, the newer, first; the other agent's after it, which the `?agent=` chip
@@ -429,6 +504,27 @@ export const keyboardInboxAgentFilterInbox = defineGetEntry(keyboardInboxAgentFi
   minted: rowsMinted(2),
   path: "/api/v1/inbox",
 });
+
+/** Both agents' asks wait on the reader. */
+export const keyboardInboxAgentFilterAsksWaitingCount = asksWaiting(
+  keyboardInboxAgentFilterState,
+  "keyboard-inbox-agent-filter-asks-waiting-count",
+  2
+);
+
+/** The other agent, whose ask the `?agent=` chip keeps. */
+export const keyboardInboxAgentFilterAgentStates = noSessionStates(
+  keyboardInboxAgentFilterState,
+  "keyboard-inbox-agent-filter-agent-states",
+  OTHER_AGENT.actor.id
+);
+
+/** Both agents, once the filter is removed and the session's ask is listed too. */
+export const keyboardInboxAgentFilterAgentStates2 = noSessionStates(
+  keyboardInboxAgentFilterState,
+  "keyboard-inbox-agent-filter-agent-states-2",
+  [SESSION.id, OTHER_AGENT.actor.id]
+);
 
 // --- keyboard-inbox-answering ---
 
@@ -471,6 +567,20 @@ export const keyboardInboxAnsweringInbox = defineGetEntry(keyboardInboxAnswering
   minted: rowsMinted(2),
   path: "/api/v1/inbox",
 });
+
+/** Both questions wait on the reader. */
+export const keyboardInboxAnsweringAsksWaitingCount = asksWaiting(
+  keyboardInboxAnsweringState,
+  "keyboard-inbox-answering-asks-waiting-count",
+  2
+);
+
+/** The session that asked both questions. */
+export const keyboardInboxAnsweringAgentStates = noSessionStates(
+  keyboardInboxAnsweringState,
+  "keyboard-inbox-answering-agent-states",
+  SESSION.id
+);
 
 // --- keyboard-inbox-pane ---
 
@@ -565,6 +675,20 @@ export const keyboardInboxPaneCardSubscribers = noSubscribers(
   "PANE-2"
 );
 
+/** The approval request and the question wait on the reader. */
+export const keyboardInboxPaneAsksWaitingCount = asksWaiting(
+  keyboardInboxPaneState,
+  "keyboard-inbox-pane-asks-waiting-count",
+  2
+);
+
+/** The session that asked the approval request and the question. */
+export const keyboardInboxPaneAgentStates = noSessionStates(
+  keyboardInboxPaneState,
+  "keyboard-inbox-pane-agent-states",
+  SESSION.id
+);
+
 /** The handover's spec as the pane reads it once its selection settles on the approval request:
  *  one version, awaiting its first approval, read only after the pane's 200 ms settle
  *  (`PaneDocument.tsx#DOCUMENT_SETTLE_MS`). */
@@ -633,6 +757,8 @@ export const keyboardInboxInventory: readonly InventoryEntry[] = [
   keyboardInboxInbox,
   keyboardInboxProjects,
   keyboardInboxThirdSubscribers,
+  keyboardInboxAsksWaitingCount,
+  keyboardInboxAgentStates,
   keyboardInboxUsers,
   keyboardInboxFirstIssue,
   keyboardInboxFirstSpecText,
@@ -640,13 +766,24 @@ export const keyboardInboxInventory: readonly InventoryEntry[] = [
   keyboardInboxSnoozeMissingFirst,
   keyboardInboxSnoozeMissingSecond,
   keyboardInboxTwinsInbox,
+  keyboardInboxTwinsAsksWaitingCount,
+  keyboardInboxTwinsAgentStates,
   keyboardInboxAssigneeInbox,
+  keyboardInboxAssigneeAsksWaitingCount,
+  keyboardInboxAssigneeAgentStates,
   keyboardInboxAgentFilterInbox,
+  keyboardInboxAgentFilterAsksWaitingCount,
+  keyboardInboxAgentFilterAgentStates,
+  keyboardInboxAgentFilterAgentStates2,
   keyboardInboxAnsweringInbox,
+  keyboardInboxAnsweringAsksWaitingCount,
+  keyboardInboxAnsweringAgentStates,
   keyboardInboxPaneInbox,
   keyboardInboxPaneProjects,
   keyboardInboxPaneApprovalSubscribers,
   keyboardInboxPaneCardSubscribers,
+  keyboardInboxPaneAsksWaitingCount,
+  keyboardInboxPaneAgentStates,
   keyboardInboxPaneSpec,
   keyboardInboxPaneSpecVersion1,
 ];

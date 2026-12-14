@@ -22,6 +22,8 @@ const SHARED = [
   "inbox-view-threads",
   "inbox-view-agents-state",
   "inbox-view-agents",
+  "inbox-view-asks-waiting-count",
+  "inbox-view-agent-states",
   "inbox-view-projects",
 ] as const;
 

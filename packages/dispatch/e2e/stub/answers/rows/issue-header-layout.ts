@@ -11,6 +11,27 @@ import type { RowSpec } from "../types";
 
 const FILE = "issue-header-layout.stub.e2e.ts";
 
+/** What any page of the stress state may read beside its own: the asks part of the sidebar's
+ *  Inbox number, each session's ask counts, which the Agents page, a machine's page and the Peek
+ *  drawer draw, and every set of sessions that a page of the three families names to the agent
+ *  registry. A page names each session as the data that draws it lands, so which sets a row sends
+ *  depends on the run; every row is served every set. */
+export const LAYOUT_STRESS_EVERY_PAGE: readonly string[] = [
+  "layout-stress-asks-waiting-count",
+  "layout-stress-session-ask-counts",
+  "layout-stress-agent-states",
+  "layout-stress-agent-states-2",
+  "layout-stress-agent-states-3",
+  "layout-stress-agent-states-4",
+  "layout-stress-agent-states-5",
+  "layout-stress-agent-states-6",
+  "layout-stress-agent-states-7",
+  "layout-stress-agent-states-8",
+  "layout-stress-agent-states-9",
+  "layout-stress-agent-states-10",
+  "layout-stress-agent-states-11",
+];
+
 /** What the issue page reads on its Conversation, with the shell around it. */
 export const LAYOUT_STRESS_ISSUE_PAGE: readonly string[] = [
   "smoke-whoami",
@@ -43,6 +64,7 @@ export const LAYOUT_STRESS_ISSUE_PAGE: readonly string[] = [
   "layout-stress-issue-subscribers",
   "layout-stress-issue-replies",
   ...layoutStressPullEntryIds,
+  ...LAYOUT_STRESS_EVERY_PAGE,
 ];
 
 /** What the other ten tabs read beside it. */

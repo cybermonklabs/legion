@@ -1,9 +1,11 @@
 /** Inventory entries for `e2e/smoke.stub.e2e.ts`: the signed-in reader's empty Inbox.
  *
  *  Every request here is sent as `alice` and names no id of a state, so the shell's reads of every
- *  page (whoami, the credential requests, the pinned issues, the agents' state, the reply counts
- *  and the priorities) serve rows of any state (inventory test row 8). */
+ *  page (whoami, the credential requests, the pinned issues, the agents' state, the reply counts,
+ *  the count of asks waiting on the reader and the priorities) serve rows of any state (inventory
+ *  test row 8). */
 import { agents, meAgentsState } from "../builders/agents";
+import { asksWaitingCount } from "../builders/asks";
 import { credentialRequests } from "../builders/credentials";
 import { inbox, meReplies } from "../builders/inbox";
 import { issuesList, meState } from "../builders/issues";
@@ -166,6 +168,20 @@ export const smokeMeState = defineHttpEntry(smokeState, {
   }),
 });
 
+/** The asks part of the sidebar's Inbox number, which every page a person reads asks: no ask
+ *  waits on the reader. */
+export const smokeAsksWaitingCount = defineHttpEntry(smokeState, {
+  id: "smoke-asks-waiting-count",
+  answer: () => asksWaitingCount(),
+  compare: [{ kind: "value", pointer: "/count" }],
+  minted: [],
+  request: () => ({
+    method: "GET",
+    path: "/api/v1/me/asks/waiting-count",
+    principal: alice,
+  }),
+});
+
 export const smokeInventory: readonly InventoryEntry[] = [
   smokeWhoami,
   smokeInbox,
@@ -178,4 +194,5 @@ export const smokeInventory: readonly InventoryEntry[] = [
   smokeProjects,
   smokeAgents,
   smokeMeState,
+  smokeAsksWaitingCount,
 ];

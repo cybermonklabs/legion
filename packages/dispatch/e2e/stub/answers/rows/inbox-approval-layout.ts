@@ -6,6 +6,7 @@
  *  The page sends no write: the approval's reading takes no read mark, and the Inbox draws no
  *  issue's read mark. */
 import type { RowSpec } from "../types";
+import { LAYOUT_STRESS_EVERY_PAGE } from "./issue-header-layout";
 
 export const inboxApprovalLayoutRows: readonly RowSpec[] = [
   {
@@ -34,6 +35,7 @@ export const inboxApprovalLayoutRows: readonly RowSpec[] = [
       "layout-stress-approval-spec",
       "layout-stress-approval-verification",
       "layout-stress-approval-spec-version",
+      ...LAYOUT_STRESS_EVERY_PAGE,
     ],
   },
 ];

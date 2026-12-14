@@ -3,18 +3,26 @@
  *  (`keyboard-board`), in the states of `states/keyboard.ts`.
  *
  *  The chord rows' page reads nothing of a state: the shell's reads and the empty Agents page are
- *  the smoke family's entries. So are the shell's reads of every other row here; the one project,
- *  the empty architecture sources and the issue's empty comments, handoffs, messages and
- *  subscribers are the layout, theme and polish families' (`rows/keyboard.ts`). The project's
- *  empty Inbox, which the project page reads, names no id either, so the other keyboard families
- *  are served it too. */
+ *  the smoke family's entries, all but the Agents page's empty counts of each session's asks,
+ *  which are this family's (`keyboard-chord`). The shell's reads of every other row here are the
+ *  smoke family's too; the one project, the empty architecture sources and the issue's empty
+ *  comments, handoffs, messages and subscribers are the layout, theme and polish families'
+ *  (`rows/keyboard.ts`). The project's empty Inbox, which the project page reads, names no id
+ *  either, so the other keyboard families are served it too. */
+import { agentStates } from "../builders/agents";
 import { artifact } from "../builders/artifacts";
-import { askThread, issueAsks } from "../builders/asks";
+import {
+  asksWaitingCount,
+  askThread,
+  issueAsks,
+  projectAsksWaitingCount,
+  sessionAskCounts,
+} from "../builders/asks";
 import { inbox } from "../builders/inbox";
 import { issueDetail, issueEvents, issueSummary, issuesList } from "../builders/issues";
 import { projects } from "../builders/projects";
 import { defineGetEntry } from "../get-entry";
-import { keyboardAsksState, keyboardBoardState } from "../states/keyboard";
+import { keyboardAsksState, keyboardBoardState, keyboardChordState } from "../states/keyboard";
 import { displayTree, type StubTreeName, textWithTree } from "../trees";
 import type { IdMap, InventoryEntry } from "../types";
 
@@ -121,6 +129,15 @@ const ASK_COMPARE = (at: string) =>
 
 const ASK_MINTED = (at: string) => [`${at}/created_at`, `${at}/opened_event_id`];
 
+/** Each session's counts of the open asks it wrote, which the Agents page reads: no session wrote
+ *  one. */
+export const keyboardChordSessionAskCounts = defineGetEntry(keyboardChordState, {
+  id: "keyboard-chord-session-ask-counts",
+  answer: () => sessionAskCounts(),
+  compare: [{ kind: "length", pointer: "/sessions" }],
+  path: "/api/v1/me/asks/by-session",
+});
+
 /** The one project, holding the two open questions. */
 export const keyboardAsksProjects = defineGetEntry(keyboardAsksState, {
   id: "keyboard-asks-projects",
@@ -174,6 +191,27 @@ export const keyboardAsksInbox = defineGetEntry(keyboardAsksState, {
     "/1/thread/followers/0/since",
   ],
   path: "/api/v1/inbox",
+});
+
+/** The asks part of the sidebar's Inbox number: the two questions wait on the reader. */
+export const keyboardAsksAsksWaitingCount = defineGetEntry(keyboardAsksState, {
+  id: "keyboard-asks-asks-waiting-count",
+  answer: () => asksWaitingCount({ count: 2 }),
+  compare: [{ kind: "value", pointer: "/count" }],
+  path: "/api/v1/me/asks/waiting-count",
+});
+
+/** The state of the session that asked both questions, which their rows name: no session is
+ *  listed. */
+export const keyboardAsksAgentStates = defineGetEntry(keyboardAsksState, {
+  id: "keyboard-asks-agent-states",
+  answer: () => agentStates(),
+  compare: [
+    { kind: "length", pointer: "/items" },
+    { kind: "value", pointer: "/total" },
+  ],
+  path: "/api/v1/agents/states",
+  query: { id: SESSION.id },
 });
 
 /** The issue `o` opens: its empty spec and its two open questions. */
@@ -450,9 +488,20 @@ export const keyboardBoardProjectInbox = defineGetEntry(keyboardBoardState, {
   query: { project: "CORE" },
 });
 
+/** The project page's Blocked on you count: no ask of `CORE` waits on the reader. */
+export const keyboardBoardProjectAsksWaitingCount = defineGetEntry(keyboardBoardState, {
+  id: "keyboard-board-project-asks-waiting-count",
+  answer: () => projectAsksWaitingCount(),
+  compare: [{ kind: "value", pointer: "/count" }],
+  path: "/api/v1/projects/CORE/asks/waiting-count",
+});
+
 export const keyboardInventory: readonly InventoryEntry[] = [
+  keyboardChordSessionAskCounts,
   keyboardAsksProjects,
   keyboardAsksInbox,
+  keyboardAsksAsksWaitingCount,
+  keyboardAsksAgentStates,
   keyboardAsksIssue,
   keyboardAsksIssueAsks,
   keyboardAsksIssueAskThreads,
@@ -462,4 +511,5 @@ export const keyboardInventory: readonly InventoryEntry[] = [
   keyboardBoardIssues,
   keyboardBoardOpenIssues,
   keyboardBoardProjectInbox,
+  keyboardBoardProjectAsksWaitingCount,
 ];

@@ -1,13 +1,15 @@
 /** Row entry lists for `e2e/machines.stub.e2e.ts`.
  *
  *  Every row opens the machines list, a machine or the Agents page, which read the shell's
- *  reads, the Inbox and the sessions; no page here writes, so no row leaves a request unanswered.
- *  The shell's reads are the smoke family's, and the sessions are the row's state's own. */
+ *  reads, the Inbox, the sessions and each session's ask counts; no page here writes, so no row
+ *  leaves a request unanswered. The shell's reads are the smoke family's, the sessions are the
+ *  row's state's own, and the ask counts, none in either state, are `machines`'. */
 import type { RowSpec } from "../types";
 
 const FILE = "machines.stub.e2e.ts";
 
-/** The shell's reads beside the desktop sidebar's, and the Inbox the machine page counts. */
+/** The shell's reads beside the desktop sidebar's, the Inbox the machine page counts, and the
+ *  asks part of the sidebar's Inbox number. */
 const SHELL = [
   "smoke-whoami",
   "smoke-credential-requests",
@@ -17,16 +19,27 @@ const SHELL = [
   "smoke-me-replies-count",
   "smoke-priorities-summary",
   "smoke-projects",
+  "smoke-asks-waiting-count",
 ];
 
 /** A row of the five machines. */
 function fiveMachines(title: string): RowSpec {
-  return { file: FILE, title, state: "machines", entries: [...SHELL, "machines-agents"] };
+  return {
+    file: FILE,
+    title,
+    state: "machines",
+    entries: [...SHELL, "machines-agents", "machines-session-ask-counts"],
+  };
 }
 
 /** A row of the one drawn machine. */
 function oneMachine(title: string): RowSpec {
-  return { file: FILE, title, state: "machines-one", entries: [...SHELL, "machines-one-agents"] };
+  return {
+    file: FILE,
+    title,
+    state: "machines-one",
+    entries: [...SHELL, "machines-one-agents", "machines-session-ask-counts"],
+  };
 }
 
 export const machinesRows: readonly RowSpec[] = [

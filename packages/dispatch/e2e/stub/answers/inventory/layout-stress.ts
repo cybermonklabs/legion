@@ -1,6 +1,6 @@
 /** Inventory entries of the layout families' state (`states/layout-stress.ts`) that more than one
- *  of the three families reads: the shell's reads under the stress layer, the Inbox, the stress
- *  issue, and the open approval the Inbox opens.
+ *  of the three families reads: the shell's reads under the stress layer, the Inbox and the counts
+ *  of its asks, the stress issue, and the open approval the Inbox opens.
  *
  *  Each answer is built from what the state writes: the sessions, titles and questions of
  *  `e2e/workspace-texts.ts` and `e2e/layout-seed-texts.ts`, mapped through the builders, with the
@@ -33,8 +33,9 @@ import {
 } from "../../../layout-seed-texts";
 import { sessionIds } from "../../../session-ids";
 import { WORKSPACE_PROJECTS, WORKSPACE_TITLES, workspaceSessions } from "../../../workspace-texts";
-import { agents, meAgentsState } from "../builders/agents";
+import { agentStates, agents, meAgentsState } from "../builders/agents";
 import { artifact, artifactVersion } from "../builders/artifacts";
+import { asksWaitingCount, projectAsksWaitingCount, sessionAskCounts } from "../builders/asks";
 import { inbox, meReplies } from "../builders/inbox";
 import { issueDetail, issueSummaryNotFound } from "../builders/issues";
 import { priorities, projects } from "../builders/projects";
@@ -232,6 +233,53 @@ export const layoutStressAgents = defineGetEntry(layoutStressState, {
   ],
   path: "/api/v1/agents",
 });
+
+type AgentStateRow = NonNullable<AnswerBody<"/api/v1/agents/states", "GET", 200>["items"]>[number];
+
+/** The sessions `named` as `GET /api/v1/agents/states` answers them (`api/agents.go`,
+ *  `listAgentStates`): each one the registry lists, ordered by session id, without the fields that
+ *  work changes, and with no `last_seen` since it is live, as every session `agentsAnswer` lists
+ *  is. A name the registry does not list answers nothing. */
+const agentStatesAnswer = (named: readonly string[]) => {
+  const items = agentsAnswer()
+    .body.filter((row) => named.includes(row.session_id))
+    .map(
+      (row): AgentStateRow => ({
+        session_id: row.session_id,
+        title: row.title,
+        dir: row.dir,
+        machine_id: row.machine_id,
+        host: row.host,
+        roles: row.roles,
+        capabilities: row.capabilities,
+        state: "live",
+        last_seen: null,
+      })
+    )
+    .sort((left, right) => (left.session_id < right.session_id ? -1 : 1));
+  return agentStates({ items, total: items.length });
+};
+
+/** Entry `id`: the agent states read of a page that names the sessions `named`, which the page
+ *  sends with its `id` values sorted (`web/src/features/refs/agent-registry.ts`). The read names
+ *  no id of the state, so a row of any state may list it. */
+export function agentStatesEntry(id: string, named: readonly string[]) {
+  const answer = () => agentStatesAnswer(named);
+  const body = answer().body;
+  return defineGetEntry(layoutStressState, {
+    id,
+    answer,
+    compare: [
+      { kind: "length", pointer: "/items" },
+      { kind: "value", pointer: "/total" },
+      ...each(body, "/items/*/session_id", "value"),
+      ...each(body, "/items/*/title", "value"),
+      ...each(body, "/items/*/state", "value"),
+    ],
+    path: "/api/v1/agents/states",
+    query: { id: [...named].sort() },
+  });
+}
 
 /** The projects: the workspace's two, the delivery fixture's `ACME` (which its SQL writes) and
  *  the stress layer's 80-character one, with each one's open asks. */
@@ -759,8 +807,9 @@ export const layoutStressInbox = defineGetEntry(layoutStressState, {
 });
 
 /** CORE keeps the runbook's ask and every issue ask except the workspace's OPS-1 question. */
-const projectInboxAnswer = (ids: IdMap) =>
-  inbox(inboxRows(ids).filter((ask) => ask.id !== ids.askOps1));
+const projectInboxRows = (ids: IdMap) => inboxRows(ids).filter((ask) => ask.id !== ids.askOps1);
+
+const projectInboxAnswer = (ids: IdMap) => inbox(projectInboxRows(ids));
 
 export const layoutStressProjectInbox = defineGetEntry(layoutStressState, {
   id: "layout-stress-project-inbox",
@@ -778,6 +827,93 @@ export const layoutStressProjectInbox = defineGetEntry(layoutStressState, {
   ],
   path: "/api/v1/inbox",
   query: { project: "CORE" },
+});
+
+/** The agent states read of the Inbox, which names the session that wrote each of its asks. */
+export const layoutStressInboxAgentStates = agentStatesEntry("layout-stress-agent-states-4", [
+  ...new Set(
+    inboxRows(FIXED).flatMap((ask) => (ask.author.kind === "session" ? [ask.author.id] : []))
+  ),
+]);
+
+// --- The counts of the Inbox's asks ----------------------------------------------------------
+
+/** What the count reads take of an Inbox ask (`api/inbox_counts.go`, `inboxCountRow`). */
+interface CountedAsk {
+  readonly author: { readonly kind: string; readonly id: string };
+  readonly issue_key: string | null;
+  readonly waiting_on: string;
+  readonly waiting_on_person: string;
+  readonly snoozed_until: string | null;
+}
+
+/** Whether an ask waits on the reader by the count reads' rule (`waitsOn`): its turn is a
+ *  person's, the reader's, and no snooze holds it. The workspace's one snooze ends a day after the
+ *  seed, past every read of a run. */
+const waitsOnReader = (ask: CountedAsk): boolean =>
+  ask.waiting_on === "human" && ask.waiting_on_person === alice.id && ask.snoozed_until === null;
+
+/** The asks part of the sidebar's Inbox number: every ask of the Inbox but the snoozed one. */
+export const layoutStressAsksWaitingCount = defineGetEntry(layoutStressState, {
+  id: "layout-stress-asks-waiting-count",
+  answer: (ids) => asksWaitingCount({ count: inboxRows(ids).filter(waitsOnReader).length }),
+  compare: [{ kind: "value", pointer: "/count" }],
+  path: "/api/v1/me/asks/waiting-count",
+});
+
+/** CORE's part of that number, which the project's pages draw: every ask of CORE's Inbox but the
+ *  snoozed one. */
+export const layoutStressProjectAsksWaitingCount = defineGetEntry(layoutStressState, {
+  id: "layout-stress-project-asks-waiting-count",
+  answer: (ids) =>
+    projectAsksWaitingCount({ count: projectInboxRows(ids).filter(waitsOnReader).length }),
+  compare: [{ kind: "value", pointer: "/count" }],
+  path: "/api/v1/projects/CORE/asks/waiting-count",
+});
+
+type SessionAskCount = NonNullable<
+  AnswerBody<"/api/v1/me/asks/by-session", "GET", 200>["sessions"]
+>[number];
+
+/** Each session's counts of the asks it wrote among `asks`, as the count reads tally them
+ *  (`sessionAskCounts`): a person's ask counts for no session, an ask on a document names no
+ *  issue, each session's issues are distinct and ascending, and the sessions are ordered by id. */
+function sessionCounts(asks: readonly CountedAsk[]): SessionAskCount[] {
+  const counts = new Map<string, { waiting: number; agent: number; keys: Set<string> }>();
+  for (const ask of asks) {
+    if (ask.author.kind !== "session") continue;
+    const count = counts.get(ask.author.id) ?? { waiting: 0, agent: 0, keys: new Set<string>() };
+    if (waitsOnReader(ask)) count.waiting += 1;
+    if (ask.waiting_on === "agent") count.agent += 1;
+    if (ask.issue_key !== null) count.keys.add(ask.issue_key);
+    counts.set(ask.author.id, count);
+  }
+  return [...counts]
+    .sort(([left], [right]) => (left < right ? -1 : 1))
+    .map(([session, { waiting, agent, keys }]) => ({
+      session_id: session,
+      waiting_on_you: waiting,
+      waiting_on_agent: agent,
+      issue_keys: [...keys].sort(),
+    }));
+}
+
+const sessionAskCountsAnswer = (ids: IdMap) =>
+  sessionAskCounts({ sessions: sessionCounts(inboxRows(ids)) });
+
+/** Each session's counts of the asks it wrote that the Inbox lists, which the Agents page, a
+ *  machine's page and the Peek drawer draw. */
+export const layoutStressSessionAskCounts = defineGetEntry(layoutStressState, {
+  id: "layout-stress-session-ask-counts",
+  answer: sessionAskCountsAnswer,
+  compare: [
+    { kind: "length", pointer: "/sessions" },
+    ...each(sessionAskCountsAnswer(FIXED).body, "/sessions/*/session_id", "value"),
+    ...each(sessionAskCountsAnswer(FIXED).body, "/sessions/*/waiting_on_you", "value"),
+    ...each(sessionAskCountsAnswer(FIXED).body, "/sessions/*/waiting_on_agent", "value"),
+    ...each(sessionAskCountsAnswer(FIXED).body, "/sessions/*/issue_keys", "value"),
+  ],
+  path: "/api/v1/me/asks/by-session",
 });
 
 // --- The stress issue ----------------------------------------------------------------------
@@ -1101,6 +1237,10 @@ export const layoutStressInventory: readonly InventoryEntry[] = [
   layoutStressUnknownSummary,
   layoutStressProjectInbox,
   layoutStressInbox,
+  layoutStressInboxAgentStates,
+  layoutStressAsksWaitingCount,
+  layoutStressProjectAsksWaitingCount,
+  layoutStressSessionAskCounts,
   layoutStressIssue,
   layoutStressApprovalSpec,
   layoutStressApprovalVerification,

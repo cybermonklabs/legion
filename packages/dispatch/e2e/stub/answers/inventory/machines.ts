@@ -1,7 +1,9 @@
 /** Inventory entries for `e2e/machines.stub.e2e.ts`: the sessions `GET /api/v1/agents` lists in
  *  the two machines states (`states/machines.ts`), which every machine page and the Agents page
- *  draw from. The shell's other reads are the smoke family's. */
+ *  draw from, and the counts of each session's asks beside them. The shell's other reads are the
+ *  smoke family's. */
 import { agents } from "../builders/agents";
+import { sessionAskCounts } from "../builders/asks";
 import { defineGetEntry } from "../get-entry";
 import {
   MACHINES_ONE_SESSIONS,
@@ -76,4 +78,16 @@ export const machinesOneAgents = defineGetEntry(machinesOneState, {
   path: "/api/v1/agents",
 });
 
-export const machinesInventory: readonly InventoryEntry[] = [machinesAgents, machinesOneAgents];
+/** No session of either state wrote an ask, so the pages count none for any session. */
+export const machinesSessionAskCounts = defineGetEntry(machinesState, {
+  id: "machines-session-ask-counts",
+  answer: () => sessionAskCounts(),
+  compare: [{ kind: "length", pointer: "/sessions" }],
+  path: "/api/v1/me/asks/by-session",
+});
+
+export const machinesInventory: readonly InventoryEntry[] = [
+  machinesAgents,
+  machinesOneAgents,
+  machinesSessionAskCounts,
+];

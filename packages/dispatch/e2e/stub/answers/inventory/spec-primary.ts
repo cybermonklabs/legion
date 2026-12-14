@@ -6,6 +6,7 @@
  *  entry of their lists around it. The project is `SPEC`, so the reads of an issue's page that
  *  other families answer for `CORE-1` are this family's own here; the shell's reads are the smoke
  *  family's, which name no id of a state. */
+import { agentStates } from "../builders/agents";
 import {
   artifact,
   artifactBlocks,
@@ -13,7 +14,7 @@ import {
   meDocumentRead,
   putMeDocumentRead,
 } from "../builders/artifacts";
-import { askThread, issueAsks } from "../builders/asks";
+import { asksWaitingCount, askThread, issueAsks } from "../builders/asks";
 import { issueComments } from "../builders/comments";
 import { inbox } from "../builders/inbox";
 import {
@@ -444,6 +445,26 @@ export const specPrimaryDocumentReadMark = defineHttpEntry(specPrimaryState, {
   }),
 });
 
+/** The asks' writer session's state, which the page reads: none, as it is not live. */
+export const specPrimaryAgentStates = defineGetEntry(specPrimaryState, {
+  id: "spec-primary-agent-states",
+  answer: () => agentStates(),
+  compare: [
+    { kind: "length", pointer: "/items" },
+    { kind: "value", pointer: "/total" },
+  ],
+  path: "/api/v1/agents/states",
+  query: { id: "e2e-spec-primary" },
+});
+
+/** The asks part of the sidebar's Inbox number: the issue's two open asks wait on the reader. */
+export const specPrimaryAsksWaitingCount = defineGetEntry(specPrimaryState, {
+  id: "spec-primary-asks-waiting-count",
+  answer: () => asksWaitingCount({ count: 2 }),
+  compare: [{ kind: "value", pointer: "/count" }],
+  path: "/api/v1/me/asks/waiting-count",
+});
+
 export const specPrimaryInventory: readonly InventoryEntry[] = [
   specPrimaryProjects,
   specPrimaryArchitectureSources,
@@ -461,4 +482,6 @@ export const specPrimaryInventory: readonly InventoryEntry[] = [
   specPrimaryArtifactText,
   specPrimaryDocumentRead,
   specPrimaryDocumentReadMark,
+  specPrimaryAgentStates,
+  specPrimaryAsksWaitingCount,
 ];

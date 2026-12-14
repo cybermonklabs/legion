@@ -5,8 +5,9 @@
  *  no write and read nothing back. The two rows that open a Conversation, the phone one and the
  *  long name's, claim nothing of the issue read mark its dwell may send, so they leave it
  *  unanswered: the fixture aborts it and fails nothing (`unanswered`). The shell's reads are the
- *  smoke family's; the long name's row takes the empty lists of `AGT-1` and the project's
- *  architecture sources from the agent-name state, which name no id of it. */
+ *  smoke family's, except the asks count, which is two in the agent-name state; the long name's row
+ *  takes the empty lists of `AGT-1` and the project's architecture sources from the agent-name
+ *  state, which name no id of it. */
 import type { RowSpec } from "../types";
 
 const FILE = "agent-name.stub.e2e.ts";
@@ -22,9 +23,20 @@ const SHELL = [
 /** The shell's reads beside the desktop sidebar's. */
 const DESKTOP_SHELL = [...SHELL, "smoke-pinned-issues", "smoke-priorities-summary"];
 
+/** What every page of the agent-name state reads beside the smoke family's shell: the asks
+ *  waiting on the reader, and the states of the sessions it names, in each of the three sets a
+ *  page may send as it names them. */
+const STATE_SHELL = [
+  "agent-name-asks-waiting-count",
+  "agent-name-agent-states",
+  "agent-name-agent-states-2",
+  "agent-name-agent-states-3",
+];
+
 /** What every page of the project reads beside the shell: its sessions, the project, its Inbox
  *  and the reader's issue state. */
 const PAGE = [
+  ...STATE_SHELL,
   "agent-name-agents",
   "agent-name-projects",
   "agent-name-architecture-sources",
@@ -32,9 +44,10 @@ const PAGE = [
   "smoke-me-state",
 ];
 
-/** The project's Board and List. */
+/** The project's Board and List, with its Blocked on you count. */
 const PROJECT = [
   "agent-name-project-inbox",
+  "agent-name-project-asks-waiting-count",
   ...PAGE,
   "agent-name-project-issues",
   "agent-name-project-open-issues",
@@ -49,6 +62,7 @@ export const agentNameRows: readonly RowSpec[] = [
     state: "agent-name",
     entries: [
       ...SHELL,
+      ...STATE_SHELL,
       "smoke-me-replies-inbox",
       "agent-name-agents",
       "agent-name-inbox",
@@ -119,7 +133,9 @@ export const agentNameRows: readonly RowSpec[] = [
       "agent-name-architecture-sources",
       "agent-name-issue-handoffs",
       "agent-name-issue-subscribers",
+      "smoke-asks-waiting-count",
       "agent-name-long-agents",
+      "agent-name-long-agent-states",
       "agent-name-long-projects",
       "agent-name-long-issue",
       "agent-name-long-issue-asks",

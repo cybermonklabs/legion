@@ -6,8 +6,9 @@
  *  The shell's reads, the one project and the target's empty asks and comments are the smoke,
  *  layout, theme, polish and strikethrough families'. */
 
+import { agentStates } from "../builders/agents";
 import { artifact, artifactBlocks, artifactText, meDocumentRead } from "../builders/artifacts";
-import { issueAsks } from "../builders/asks";
+import { issueAsks, projectAsksWaitingCount } from "../builders/asks";
 import { issueComments } from "../builders/comments";
 import {
   issueCoverage,
@@ -492,6 +493,26 @@ export const hoverPreviewSourceReadMark = defineHttpEntry(hoverPreviewState, {
   }),
 });
 
+/** The comment writer's state, which the Conversation reads: none, as it is not live. */
+export const hoverPreviewAgentStates = defineGetEntry(hoverPreviewState, {
+  id: "hover-preview-agent-states",
+  answer: () => agentStates(),
+  compare: [
+    { kind: "length", pointer: "/items" },
+    { kind: "value", pointer: "/total" },
+  ],
+  path: "/api/v1/agents/states",
+  query: { id: "e2e-hover-agent" },
+});
+
+/** The board's Blocked on you count: no ask waits on the reader. */
+export const hoverPreviewProjectAsksWaitingCount = defineGetEntry(hoverPreviewState, {
+  id: "hover-preview-project-asks-waiting-count",
+  answer: () => projectAsksWaitingCount(),
+  compare: [{ kind: "value", pointer: "/count" }],
+  path: "/api/v1/projects/CORE/asks/waiting-count",
+});
+
 export const hoverPreviewInventory: readonly InventoryEntry[] = [
   hoverPreviewProjectIssues,
   hoverPreviewProjectOpenIssues,
@@ -515,4 +536,6 @@ export const hoverPreviewInventory: readonly InventoryEntry[] = [
   hoverPreviewSourceMessages,
   hoverPreviewSourceSubscribers,
   hoverPreviewSourceReadMark,
+  hoverPreviewAgentStates,
+  hoverPreviewProjectAsksWaitingCount,
 ];

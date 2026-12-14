@@ -2,13 +2,14 @@
  *
  *  Every row but one draws a page that sends no API request (`page.setContent`, or a document a
  *  route of the row answers), so its list is empty, which says that, and fails the row if the page
- *  asks for an answer anyway. The settle row's pages read the Inbox from each document they load.
- *  The shown document's read (`?shown`) is `layout-measure-shown-inbox`, served held, which the
- *  row releases after its hold. The replaced document's two reads (`?before`, `?after`) must stay
- *  answered by nothing and failed by nothing for the whole row, which is the row's premise: they
- *  are held on `smoke-inbox`, which names no query and no id of a state, and the row never
- *  releases it; the fixture aborts them after the row. The entry that names its query is listed
- *  first, since the first entry that fits a request answers it. No row sends a write. */
+ *  asks for an answer anyway. The settle row's pages read the count of asks waiting on the reader
+ *  from each document they load. The shown document's read (`?shown`) is
+ *  `layout-measure-shown-count`, served held, which the row releases after its hold. The replaced
+ *  document's two reads (`?before`, `?after`) must stay answered by nothing and failed by nothing
+ *  for the whole row, which is the row's premise: they are held on `smoke-asks-waiting-count`,
+ *  which names no query and no id of a state, and the row never releases it; the fixture aborts
+ *  them after the row. The entry that names its query is listed first, since the first entry that
+ *  fits a request answers it. No row sends a write. */
 import type { RowSpec } from "../types";
 
 const FILE = "layout-measure.stub.e2e.ts";
@@ -33,8 +34,8 @@ export const layoutMeasureRows: readonly RowSpec[] = [
   {
     file: FILE,
     title:
-      "the settle wait of a page answered from routes waits on the Inbox mark and on the shown document's Inbox reads, and on no replaced one's @pr",
+      "the settle wait of a page answered from routes waits on the Inbox mark and on the shown document's Inbox count reads, and on no replaced one's @pr",
     state: STATE,
-    entries: [{ hold: "layout-measure-shown-inbox" }, { hold: "smoke-inbox" }],
+    entries: [{ hold: "layout-measure-shown-count" }, { hold: "smoke-asks-waiting-count" }],
   },
 ];

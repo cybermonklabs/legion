@@ -7,7 +7,9 @@
  *  selection moves to the next one, so each row is served the subscribers of every question its
  *  steps leave selected. The rows that open the assignee filter read the people who have signed
  *  in. Below the column's width the short rows draw no card and the shell no sidebar; the drawer
- *  over the Agents page draws a card for each of Alice's questions. No row sends a write. */
+ *  over the Agents page draws a card for each of Alice's questions and reads each author's counts
+ *  of them. Every row is served the asks part of the Inbox number and the states of every set of
+ *  agents its page may name. No row sends a write. */
 import type { RowEntryItem, RowSpec } from "../types";
 
 const FILE = "inbox-search.stub.e2e.ts";
@@ -25,11 +27,28 @@ const SHELL = [
 /** The sidebar's reads at the column's width. */
 const SIDEBAR = ["smoke-pinned-issues", "smoke-priorities-summary"] as const;
 
-/** The eight questions and what stands above them. */
+/** The states of the agents a page names, one entry for each set of them the recordings show:
+ *  which sets a row sends depends on when its page names each session, so every row is served all
+ *  six, and an entry no request reaches costs nothing. */
+const AGENT_STATES = [
+  "inbox-search-agent-states",
+  "inbox-search-agent-states-2",
+  "inbox-search-agent-states-3",
+  "inbox-search-agent-states-4",
+  "inbox-search-agent-states-5",
+  "inbox-search-agent-states-6",
+] as const;
+
+/** The eight questions, what stands above them, the asks part of the Inbox number, the states of
+ *  the agents the page names, and each author's counts of its questions, which any row that opens
+ *  the drawer over the Agents page reads. */
 const SEARCHED = [
   "inbox-search-inbox",
   "inbox-search-credential-requests",
   "inbox-threads-replies-credential-capabilities",
+  "inbox-search-asks-waiting-count",
+  ...AGENT_STATES,
+  "inbox-search-session-ask-counts",
 ] as const;
 
 /** A row of the eight questions at the column's width, which also reads `extra`. */
@@ -93,6 +112,8 @@ export const inboxSearchRows: readonly RowSpec[] = [
       "inbox-search-stepped-inbox",
       "inbox-search-stepped-projects",
       "inbox-search-stepped-top-subscribers",
+      "inbox-search-stepped-asks-waiting-count",
+      ...AGENT_STATES,
     ],
   },
   {

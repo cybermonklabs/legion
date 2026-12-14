@@ -31,9 +31,10 @@ const SHELL = [
   "smoke-me-state",
 ];
 
-/** The shell on an issue's page of `keyboard-palette`. */
+/** The shell on an issue's page of `keyboard-palette`, where no ask waits on the reader. */
 const ISSUE_PAGE = [
   ...SHELL,
+  "smoke-asks-waiting-count",
   "smoke-inbox",
   "keyboard-palette-projects",
   "theme-architecture-sources",
@@ -50,23 +51,34 @@ const CORE_1_LISTS = [
 /** The Spec tab of the issue of `keyboard-palette` named `prefix`, with its empty lists. */
 const specTab = (prefix: string) => emptySpecPageIds(`keyboard-palette-${prefix}`, true);
 
-/** What `OPS` reads once the bar has picked it: its issues, its Inbox and its sources. */
+/** What `OPS` reads once the bar has picked it: its issues, its Inbox, its sources and its count
+ *  of asks waiting on the reader. */
 const OPS_PAGE = [
   "keyboard-palette-ops-inbox",
   "keyboard-palette-ops-issues",
   "keyboard-palette-ops-architecture-sources",
+  "keyboard-palette-ops-project-asks-waiting-count",
 ];
 
 /** The shell on a page of a project of one issue: the board, the list and the architecture rows. */
-const PROJECT_PAGE = ["keyboard-board-project-inbox", ...SHELL, "smoke-inbox", "layout-projects"];
+const PROJECT_PAGE = [
+  "keyboard-board-project-inbox",
+  ...SHELL,
+  "smoke-asks-waiting-count",
+  "smoke-inbox",
+  "layout-projects",
+];
 
-/** The Inbox of the one question, and the subscribers the reading column's card reads. */
+/** The Inbox of the one question, which waits on the reader, the state of the session that asked
+ *  it, and the subscribers the reading column's card reads. */
 const INBOX_PAGE = [
   ...SHELL,
+  "keyboard-palette-inbox-asks-waiting-count",
   "smoke-me-replies-inbox",
   "smoke-agents",
   "theme-projects",
   "keyboard-palette-inbox",
+  "keyboard-palette-inbox-agent-states",
   "theme-issue-subscribers",
 ];
 
@@ -92,6 +104,7 @@ export const keyboardPaletteRows: readonly RowSpec[] = [
     state: "keyboard-palette",
     entries: [
       "keyboard-board-project-inbox",
+      "keyboard-palette-core-project-asks-waiting-count",
       ...OPS_PAGE,
       ...ISSUE_PAGE,
       ...specTab("documents"),
@@ -132,6 +145,7 @@ export const keyboardPaletteRows: readonly RowSpec[] = [
       "keyboard-palette-inbox-ask",
       "keyboard-palette-inbox-issue-events-first",
       "keyboard-palette-inbox-issue-events-head",
+      "polish-issue-comments-page",
       "polish-issue-comments",
       "theme-issue-handoffs",
       "theme-issue-messages",
@@ -147,6 +161,7 @@ export const keyboardPaletteRows: readonly RowSpec[] = [
       "theme-architecture-sources",
       "keyboard-palette-board-issues",
       "keyboard-palette-board-open-issues",
+      "keyboard-palette-board-project-asks-waiting-count",
       ...emptySpecPageIds("keyboard-palette-board", false),
       ...CORE_1_LISTS,
     ],
@@ -158,6 +173,7 @@ export const keyboardPaletteRows: readonly RowSpec[] = [
     state: "keyboard-palette",
     entries: [
       "keyboard-board-project-inbox",
+      "keyboard-palette-core-project-asks-waiting-count",
       ...ISSUE_PAGE,
       "keyboard-palette-issues",
       "keyboard-palette-astrolabe-keywords",
@@ -176,6 +192,7 @@ export const keyboardPaletteRows: readonly RowSpec[] = [
       ...PROJECT_PAGE,
       "theme-architecture-sources",
       "keyboard-palette-list-open-issues",
+      "keyboard-palette-list-project-asks-waiting-count",
       ...emptySpecPageIds("keyboard-palette-list", false),
       ...CORE_1_LISTS,
     ],
@@ -204,6 +221,7 @@ export const keyboardPaletteRows: readonly RowSpec[] = [
       ...PROJECT_PAGE,
       "keyboard-palette-architecture-tree",
       "keyboard-palette-architecture-sources",
+      "keyboard-palette-architecture-project-asks-waiting-count",
     ],
   },
   {
@@ -237,6 +255,7 @@ export const keyboardPaletteRows: readonly RowSpec[] = [
       ...PROJECT_PAGE,
       "keyboard-palette-nested-architecture-tree",
       "keyboard-palette-nested-architecture-sources",
+      "keyboard-palette-nested-architecture-project-asks-waiting-count",
     ],
   },
   {

@@ -37,6 +37,8 @@ export const unknownDirectiveRows: readonly RowSpec[] = [
       "unknown-directive-issue-messages",
       "unknown-directive-issue-events-first",
       "unknown-directive-issue-events-head",
+      "unknown-directive-agent-states",
+      "unknown-directive-asks-waiting-count",
     ],
     unanswered: ["PUT /api/v1/me/issues/{key}/state"],
   },

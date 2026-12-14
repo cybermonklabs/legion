@@ -27,6 +27,8 @@ export const inboxGroupingRows: readonly RowSpec[] = [
       "inbox-grouping-projects",
       "inbox-grouping-steady-subscribers",
       "inbox-grouping-document-subscribers",
+      "inbox-grouping-asks-waiting-count",
+      "inbox-grouping-agent-states",
     ],
   },
 ];

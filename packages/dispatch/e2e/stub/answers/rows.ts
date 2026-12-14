@@ -22,6 +22,7 @@ import { layoutRows } from "./rows/layout";
 import { layoutMeasureRows } from "./rows/layout-measure";
 import { layoutRuleRows } from "./rows/layout-rule";
 import { leafMarksRows } from "./rows/leaf-marks";
+import { listItemsRows } from "./rows/list-items";
 import { machinesRows } from "./rows/machines";
 import { navRows } from "./rows/nav";
 import { planTabRows } from "./rows/plan-tab";
@@ -76,6 +77,7 @@ export const rows: readonly RowSpec[] = [
   ...keyboardInboxRows,
   ...tableControlsRows,
   ...layoutMeasureRows,
+  ...listItemsRows,
   ...issueDetailsDiagnosticRows,
   ...issueHeaderLayoutRows,
   ...inboxApprovalLayoutRows,

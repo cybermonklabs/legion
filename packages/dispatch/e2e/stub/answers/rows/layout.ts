@@ -14,6 +14,7 @@ const READS = [
   "smoke-inbox",
   "smoke-me-agents-state",
   "smoke-me-replies-count",
+  "smoke-asks-waiting-count",
   "smoke-agents",
   "smoke-me-state",
   "theme-architecture-sources",

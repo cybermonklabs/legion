@@ -20,6 +20,7 @@ export const planTabRows: readonly RowSpec[] = [
       "smoke-inbox",
       "smoke-me-agents-state",
       "smoke-me-replies-count",
+      "smoke-asks-waiting-count",
       "smoke-priorities-summary",
       "smoke-me-state",
       "plan-tab-projects",

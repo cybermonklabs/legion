@@ -3,7 +3,11 @@
  *  The stress state already holds the issue's head and the spec's shown version as read, so the
  *  Conversation and Spec send no mark on any of the sweep's later loads. */
 import type { RowSpec } from "../types";
-import { LAYOUT_STRESS_ISSUE_PAGE, LAYOUT_STRESS_ISSUE_TABS } from "./issue-header-layout";
+import {
+  LAYOUT_STRESS_EVERY_PAGE,
+  LAYOUT_STRESS_ISSUE_PAGE,
+  LAYOUT_STRESS_ISSUE_TABS,
+} from "./issue-header-layout";
 
 const SHELL = [
   "smoke-whoami",
@@ -16,6 +20,7 @@ const SHELL = [
   "layout-stress-me-agents-state",
   "layout-stress-priorities-summary",
   "layout-stress-projects",
+  ...LAYOUT_STRESS_EVERY_PAGE,
 ];
 
 const AGENT_VIEWS: readonly (readonly [string, readonly string[]])[] = [
@@ -132,19 +137,46 @@ const SHELL_PAGES: readonly (readonly [string, readonly string[]])[] = [
   ],
   [
     "project-board",
-    ["layout-stress-me-state", "layout-stress-architecture-sources", "layout-rule-project-issues"],
+    [
+      "layout-stress-me-state",
+      "layout-stress-architecture-sources",
+      "layout-stress-project-asks-waiting-count",
+      "layout-rule-project-issues",
+    ],
   ],
   [
     "project-issues",
     [
       "layout-stress-me-state",
       "layout-stress-architecture-sources",
+      "layout-stress-project-asks-waiting-count",
       "layout-rule-project-open-issues",
     ],
   ],
-  ["project", ["layout-stress-architecture-sources", "layout-rule-architecture"]],
-  ["project-architecture", ["layout-stress-architecture-sources", "layout-rule-architecture"]],
-  ["project-documents", ["layout-stress-architecture-sources", "layout-rule-unlinked-documents"]],
+  [
+    "project",
+    [
+      "layout-stress-architecture-sources",
+      "layout-stress-project-asks-waiting-count",
+      "layout-rule-architecture",
+    ],
+  ],
+  [
+    "project-architecture",
+    [
+      "layout-stress-architecture-sources",
+      "layout-stress-project-asks-waiting-count",
+      "layout-rule-architecture",
+    ],
+  ],
+  [
+    "project-documents",
+    [
+      "layout-stress-architecture-sources",
+      "layout-stress-project-asks-waiting-count",
+      "layout-rule-unlinked-documents",
+    ],
+  ],
   // The runbook's page draws its live document beside its ask and its references.
   [
     "project-document",

@@ -6,7 +6,8 @@
  *  its field: an ask's question in the latest mode, a comment's or a message's body in the body
  *  mode. The shell's reads and the issue's empty handoffs and subscribers are the entries of the
  *  smoke and theme families that name no id of a state (`rows/unknown-directive.ts`). */
-import { askThread, issueAsks } from "../builders/asks";
+import { agentStates } from "../builders/agents";
+import { asksWaitingCount, askThread, issueAsks } from "../builders/asks";
 import { issueComments } from "../builders/comments";
 import { inbox } from "../builders/inbox";
 import { issueDetail, issueEvents, issueMessages } from "../builders/issues";
@@ -526,6 +527,26 @@ export const unknownDirectiveIssueEventsHead = defineGetEntry(unknownDirectiveSt
   query: { limit: "1", order: "desc" },
 });
 
+/** The writer session's state, which the Conversation reads: none, as it is not live. */
+export const unknownDirectiveAgentStates = defineGetEntry(unknownDirectiveState, {
+  id: "unknown-directive-agent-states",
+  answer: () => agentStates(),
+  compare: [
+    { kind: "length", pointer: "/items" },
+    { kind: "value", pointer: "/total" },
+  ],
+  path: "/api/v1/agents/states",
+  query: { id: "e2e-directive-agent" },
+});
+
+/** The asks part of the sidebar's Inbox number: the issue's two open asks wait on the reader. */
+export const unknownDirectiveAsksWaitingCount = defineGetEntry(unknownDirectiveState, {
+  id: "unknown-directive-asks-waiting-count",
+  answer: () => asksWaitingCount({ count: 2 }),
+  compare: [{ kind: "value", pointer: "/count" }],
+  path: "/api/v1/me/asks/waiting-count",
+});
+
 export const unknownDirectiveInventory: readonly InventoryEntry[] = [
   unknownDirectiveProjects,
   unknownDirectiveInbox,
@@ -539,4 +560,6 @@ export const unknownDirectiveInventory: readonly InventoryEntry[] = [
   unknownDirectiveIssueMessages,
   unknownDirectiveIssueEventsFirst,
   unknownDirectiveIssueEventsHead,
+  unknownDirectiveAgentStates,
+  unknownDirectiveAsksWaitingCount,
 ];

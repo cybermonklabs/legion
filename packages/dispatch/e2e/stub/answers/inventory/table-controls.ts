@@ -21,8 +21,9 @@ import {
   SURFACE_TITLES,
   surfaceLabels,
 } from "../../../table-controls-texts";
+import { agentStates } from "../builders/agents";
 import { artifact, artifactText } from "../builders/artifacts";
-import { askThread, issueAsks } from "../builders/asks";
+import { asksWaitingCount, askThread, issueAsks, projectAsksWaitingCount } from "../builders/asks";
 import { issueComments } from "../builders/comments";
 import { issueArtifacts, issueReferences } from "../builders/documents";
 import { inbox, meReplies } from "../builders/inbox";
@@ -238,6 +239,56 @@ export const tableControlsRepliesInbox = defineGetEntry(tableControlsState, {
   minted: ["/as_of", ...threadRowMinted(0)],
   path: "/api/v1/me/replies",
   query: { kind: "reply,agent", state: "inbox" },
+});
+
+const COUNT_COMPARE: [AnswerComparison, ...AnswerComparison[]] = [
+  { kind: "value", pointer: "/count" },
+];
+
+/** The asks part of the sidebar's Inbox number: each of the six asks waits on the reader. */
+export const tableControlsAsksWaitingCount = defineGetEntry(tableControlsState, {
+  id: "table-controls-asks-waiting-count",
+  answer: () => asksWaitingCount({ count: SURFACE_TITLES.length }),
+  compare: COUNT_COMPARE,
+  path: "/api/v1/me/asks/waiting-count",
+});
+
+/** The project page's Blocked on you count: each of CORE's six asks waits on the reader. */
+export const tableControlsProjectAsksWaitingCount = defineGetEntry(tableControlsState, {
+  id: "table-controls-project-asks-waiting-count",
+  answer: () => projectAsksWaitingCount({ count: SURFACE_TITLES.length }),
+  compare: COUNT_COMPARE,
+  path: "/api/v1/projects/CORE/asks/waiting-count",
+});
+
+/** What a page reads of the states of the sessions it names: the rows and their total. */
+const NO_AGENT_STATES_COMPARE: [AnswerComparison, ...AnswerComparison[]] = [
+  { kind: "length", pointer: "/items" },
+  { kind: "value", pointer: "/total" },
+];
+
+/** The agent states query of a page that names the asks' session alone. */
+const ASKS_SESSION_STATES = { id: SESSION.id };
+
+/** The query once the page names the thread's answering session too, in session id order. */
+const BOTH_SESSION_STATES = { id: [THREAD_SESSION.id, SESSION.id] };
+
+/** The state of the asks' session, which the pages name: the deployment lists no such session. */
+export const tableControlsAgentStates = defineGetEntry(tableControlsState, {
+  id: "table-controls-agent-states",
+  answer: () => agentStates(),
+  compare: NO_AGENT_STATES_COMPARE,
+  path: "/api/v1/agents/states",
+  query: ASKS_SESSION_STATES,
+});
+
+/** The states of the thread's answering session and the asks' session: neither is listed. */
+export const tableControlsAgentStates2 = defineGetEntry(tableControlsState, {
+  id: "table-controls-agent-states-2",
+  answer: () => agentStates(),
+  compare: NO_AGENT_STATES_COMPARE,
+  path: "/api/v1/agents/states",
+  query: BOTH_SESSION_STATES,
 });
 
 /** CORE with its six open asks, and BOOKS. */
@@ -1407,6 +1458,33 @@ export const tableControlsPhoneListIssueReplies = defineGetEntry(tableControlsPh
   query: { issue: "CORE-1", limit: "200" },
 });
 
+/** The asks part of the phone header's Inbox number: each of the phone Inbox's asks waits on the
+ *  reader. */
+export const tableControlsPhoneListAsksWaitingCount = defineGetEntry(tableControlsPhoneListState, {
+  id: "table-controls-phone-list-asks-waiting-count",
+  answer: () => asksWaitingCount({ count: PHONE_LIST_COUNT }),
+  compare: COUNT_COMPARE,
+  path: "/api/v1/me/asks/waiting-count",
+});
+
+/** The state of the asks' session, which the phone Inbox names: no such session is listed. */
+export const tableControlsPhoneListAgentStates = defineGetEntry(tableControlsPhoneListState, {
+  id: "table-controls-phone-list-agent-states",
+  answer: () => agentStates(),
+  compare: NO_AGENT_STATES_COMPARE,
+  path: "/api/v1/agents/states",
+  query: ASKS_SESSION_STATES,
+});
+
+/** The states of the thread's answering session and the asks' session: neither is listed. */
+export const tableControlsPhoneListAgentStates2 = defineGetEntry(tableControlsPhoneListState, {
+  id: "table-controls-phone-list-agent-states-2",
+  answer: () => agentStates(),
+  compare: NO_AGENT_STATES_COMPARE,
+  path: "/api/v1/agents/states",
+  query: BOTH_SESSION_STATES,
+});
+
 export const tableControlsPhoneOptionsInbox = defineGetEntry(tableControlsPhoneOptionsState, {
   id: "table-controls-phone-options-inbox",
   answer: (ids) => phoneInbox(ids, PHONE_OPTIONS_COUNT, PHONE_AT.options.firstAsk),
@@ -1453,11 +1531,48 @@ export const tableControlsPhoneOptionsRepliesInbox = defineGetEntry(
   }
 );
 
+/** The asks part of the phone header's Inbox number: each of the phone Inbox's asks waits on the
+ *  reader. */
+export const tableControlsPhoneOptionsAsksWaitingCount = defineGetEntry(
+  tableControlsPhoneOptionsState,
+  {
+    id: "table-controls-phone-options-asks-waiting-count",
+    answer: () => asksWaitingCount({ count: PHONE_OPTIONS_COUNT }),
+    compare: COUNT_COMPARE,
+    path: "/api/v1/me/asks/waiting-count",
+  }
+);
+
+/** The state of the asks' session, which the phone Inbox names: no such session is listed. */
+export const tableControlsPhoneOptionsAgentStates = defineGetEntry(tableControlsPhoneOptionsState, {
+  id: "table-controls-phone-options-agent-states",
+  answer: () => agentStates(),
+  compare: NO_AGENT_STATES_COMPARE,
+  path: "/api/v1/agents/states",
+  query: ASKS_SESSION_STATES,
+});
+
+/** The states of the thread's answering session and the asks' session: neither is listed. */
+export const tableControlsPhoneOptionsAgentStates2 = defineGetEntry(
+  tableControlsPhoneOptionsState,
+  {
+    id: "table-controls-phone-options-agent-states-2",
+    answer: () => agentStates(),
+    compare: NO_AGENT_STATES_COMPARE,
+    path: "/api/v1/agents/states",
+    query: BOTH_SESSION_STATES,
+  }
+);
+
 export const tableControlsInventory: readonly InventoryEntry[] = [
   tableControlsInbox,
   tableControlsProjectInbox,
   tableControlsRepliesCount,
   tableControlsRepliesInbox,
+  tableControlsAsksWaitingCount,
+  tableControlsProjectAsksWaitingCount,
+  tableControlsAgentStates,
+  tableControlsAgentStates2,
   tableControlsProjects,
   tableControlsPrioritiesSummary,
   tableControlsCore4Subscribers,
@@ -1493,7 +1608,13 @@ export const tableControlsInventory: readonly InventoryEntry[] = [
   tableControlsPhoneListIssue,
   tableControlsPhoneListComments,
   tableControlsPhoneListIssueReplies,
+  tableControlsPhoneListAsksWaitingCount,
+  tableControlsPhoneListAgentStates,
+  tableControlsPhoneListAgentStates2,
   tableControlsPhoneOptionsInbox,
   tableControlsPhoneOptionsRepliesCount,
   tableControlsPhoneOptionsRepliesInbox,
+  tableControlsPhoneOptionsAsksWaitingCount,
+  tableControlsPhoneOptionsAgentStates,
+  tableControlsPhoneOptionsAgentStates2,
 ];

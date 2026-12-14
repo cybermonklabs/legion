@@ -1,12 +1,16 @@
 /** Inventory entries for `e2e/inbox-search.stub.e2e.ts`: the Inbox the search box narrows
  *  (`states/inbox-search.ts`), the credential request above it, the projects and people its
- *  filters offer, and the subscribers each question's card reads as the column opens it; and the
- *  three questions of the stepped row's own state.
+ *  filters offer, the subscribers each question's card reads as the column opens it, the asks part
+ *  of the Inbox number, the states of the agents a page names and each author's counts of its
+ *  questions; and the three questions and the Inbox number of the stepped row's own state.
  *
  *  The shell's reads that name no id and answer as these states leave them (whoami, the pinned
  *  issues, the priorities, the agents and their state, the reply counts, and for the stepped
  *  state the credential requests) are the smoke family's, and the credential section's
  *  capabilities inbox-threads' (`rows/inbox-search.ts`). */
+import { SILENT_SESSION } from "../../../inbox-search-texts";
+import { agentStates } from "../builders/agents";
+import { asksWaitingCount, sessionAskCounts } from "../builders/asks";
 import { credentialRequests } from "../builders/credentials";
 import { artifactSubscribers } from "../builders/documents";
 import { inbox } from "../builders/inbox";
@@ -334,6 +338,93 @@ export const inboxSearchDocumentSubscribers = defineGetEntry(inboxSearchState, {
   path: (ids) => `/api/v1/artifacts/${ids.documentId}/subscribers`,
 });
 
+/** The asks part of the sidebar's Inbox number: four of the questions wait on the reader. */
+export const inboxSearchAsksWaitingCount = defineGetEntry(inboxSearchState, {
+  id: "inbox-search-asks-waiting-count",
+  answer: () => asksWaitingCount({ count: 4 }),
+  compare: [{ kind: "value", pointer: "/count" }],
+  path: "/api/v1/me/asks/waiting-count",
+});
+
+/** The states of `sessions`, the agents the page names: the deployment lists none of them, so the
+ *  answer holds no item. */
+function noListedSessions(id: string, sessions: readonly [string, ...string[]]) {
+  return defineGetEntry(inboxSearchState, {
+    id,
+    answer: () => agentStates(),
+    compare: [
+      { kind: "length", pointer: "/items" },
+      { kind: "value", pointer: "/total" },
+    ],
+    path: "/api/v1/agents/states",
+    query: { id: sessions },
+  });
+}
+
+/** The planner alone. */
+export const inboxSearchAgentStates = noListedSessions("inbox-search-agent-states", [PLANNER.id]);
+/** The auditor and the planner. */
+export const inboxSearchAgentStates2 = noListedSessions("inbox-search-agent-states-2", [
+  AUDITOR.id,
+  PLANNER.id,
+]);
+/** All three authors. */
+export const inboxSearchAgentStates3 = noListedSessions("inbox-search-agent-states-3", [
+  AUDITOR.id,
+  PLANNER.id,
+  RUNNER.id,
+]);
+/** The auditor alone. */
+export const inboxSearchAgentStates4 = noListedSessions("inbox-search-agent-states-4", [
+  AUDITOR.id,
+]);
+/** The planner and the runner. */
+export const inboxSearchAgentStates5 = noListedSessions("inbox-search-agent-states-5", [
+  PLANNER.id,
+  RUNNER.id,
+]);
+/** The session no ask names, which the spec's `?agent=` gives the agent filter. */
+export const inboxSearchAgentStates6 = noListedSessions("inbox-search-agent-states-6", [
+  SILENT_SESSION,
+]);
+
+/** Each author's questions as the drawer over the Agents page counts them, by session id. */
+export const inboxSearchSessionAskCounts = defineGetEntry(inboxSearchState, {
+  id: "inbox-search-session-ask-counts",
+  answer: (ids) =>
+    sessionAskCounts({
+      sessions: [
+        {
+          session_id: AUDITOR.id,
+          waiting_on_you: 2,
+          waiting_on_agent: 0,
+          issue_keys: [ids.retryIssue],
+        },
+        {
+          session_id: PLANNER.id,
+          waiting_on_you: 2,
+          waiting_on_agent: 1,
+          issue_keys: [ids.clockIssue, ids.retryIssue, ids.replayIssue],
+        },
+        {
+          session_id: RUNNER.id,
+          waiting_on_you: 0,
+          waiting_on_agent: 0,
+          issue_keys: [ids.leaseIssue],
+        },
+      ],
+    }),
+  compare: [
+    { kind: "length", pointer: "/sessions" },
+    ...[0, 1, 2].flatMap((at) =>
+      (["session_id", "waiting_on_you", "waiting_on_agent", "issue_keys"] as const).map(
+        (field) => ({ kind: "value", pointer: `/sessions/${at}/${field}` }) as const
+      )
+    ),
+  ],
+  path: "/api/v1/me/asks/by-session",
+});
+
 /** The stepped row's three questions, newest first: the one the column keeps heads the list. */
 export const inboxSearchSteppedInbox = defineGetEntry(inboxSearchSteppedState, {
   id: "inbox-search-stepped-inbox",
@@ -419,6 +510,15 @@ export const inboxSearchSteppedTopSubscribers = defineGetEntry(inboxSearchSteppe
   path: (ids) => `/api/v1/issues/${ids.topIssue}/subscribers`,
 });
 
+/** The asks part of the sidebar's Inbox number: the stepped row's three questions wait on the
+ *  reader. */
+export const inboxSearchSteppedAsksWaitingCount = defineGetEntry(inboxSearchSteppedState, {
+  id: "inbox-search-stepped-asks-waiting-count",
+  answer: () => asksWaitingCount({ count: 3 }),
+  compare: [{ kind: "value", pointer: "/count" }],
+  path: "/api/v1/me/asks/waiting-count",
+});
+
 export const inboxSearchInventory: readonly InventoryEntry[] = [
   inboxSearchInbox,
   inboxSearchCredentialRequests,
@@ -429,7 +529,16 @@ export const inboxSearchInventory: readonly InventoryEntry[] = [
   inboxSearchMirror1Subscribers,
   inboxSearchMirror2Subscribers,
   inboxSearchDocumentSubscribers,
+  inboxSearchAsksWaitingCount,
+  inboxSearchAgentStates,
+  inboxSearchAgentStates2,
+  inboxSearchAgentStates3,
+  inboxSearchAgentStates4,
+  inboxSearchAgentStates5,
+  inboxSearchAgentStates6,
+  inboxSearchSessionAskCounts,
   inboxSearchSteppedInbox,
   inboxSearchSteppedProjects,
   inboxSearchSteppedTopSubscribers,
+  inboxSearchSteppedAsksWaitingCount,
 ];

@@ -26,7 +26,8 @@ const SHELL = [
 /** The sidebar's reads, which only a desktop width draws. */
 const SIDEBAR = ["smoke-pinned-issues", "smoke-priorities-summary"];
 
-/** The issue's page on its Spec tab, and the drawer's card over it. */
+/** The issue's page on its Spec tab, the drawer's card over it with its asking session's state,
+ *  and the asks part of the Inbox number. */
 const ISSUE_PAGE = [
   "smoke-me-state",
   "theme-architecture-sources",
@@ -42,6 +43,8 @@ const ISSUE_PAGE = [
   "inbox-drawer-artifact-blocks",
   "inbox-drawer-artifact-text",
   "inbox-drawer-document-read",
+  "inbox-drawer-asks-waiting-count",
+  "inbox-drawer-agent-states",
 ];
 
 export const inboxDrawerRows: readonly RowSpec[] = [
@@ -66,6 +69,14 @@ export const inboxDrawerRows: readonly RowSpec[] = [
     title:
       "`i` toggles the drawer, is listed in ?, and is not offered on the Inbox page itself @pr",
     state: "inbox-drawer-shortcut",
-    entries: [...SHELL, ...SIDEBAR, "theme-issue-subscribers", "inbox-drawer-shortcut-inbox"],
+    entries: [
+      ...SHELL,
+      ...SIDEBAR,
+      "theme-issue-subscribers",
+      "inbox-drawer-shortcut-inbox",
+      "inbox-drawer-shortcut-asks-waiting-count",
+      "inbox-drawer-shortcut-agent-states",
+      "inbox-drawer-shortcut-session-ask-counts",
+    ],
   },
 ];

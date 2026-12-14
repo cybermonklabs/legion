@@ -14,7 +14,7 @@ import { references } from "../builders/references";
 import { defineGetEntry } from "../get-entry";
 import { layoutStressState } from "../states/layout-stress";
 import { defineLiveEntry, type IdMap, type InventoryEntry } from "../types";
-import { alice, at } from "./layout-stress";
+import { agentStatesEntry, alice, at, stress } from "./layout-stress";
 
 const PICTURE = Buffer.from(ONE_PIXEL_PNG, "base64");
 const SHA = createHash("sha256").update(PICTURE).digest("hex");
@@ -138,6 +138,10 @@ const conversation = defineLiveEntry(layoutStressState, {
   }),
 });
 
+/** The agent pages' agent states read, which names the session they open: the stress layer's
+ *  eighth, the live session the seed publishes (`agentSession`). */
+const sessionStates = agentStatesEntry("layout-stress-agent-states-11", [stress(7).session_id]);
+
 export const layoutRuleAgentViewsInventory: readonly InventoryEntry[] = [
   picture,
   pictureVersion,
@@ -145,4 +149,5 @@ export const layoutRuleAgentViewsInventory: readonly InventoryEntry[] = [
   messages,
   historyProbe,
   conversation,
+  sessionStates,
 ];

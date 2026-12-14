@@ -299,7 +299,6 @@ jobs:
       - timeout-minutes: 11
         uses: ./.github/actions/setup-bazel
         with:
-          job: tool-fallback
           bazel-diff: "true"
           restore-cache: "false"
       - name: Check every tool is the version its row pins

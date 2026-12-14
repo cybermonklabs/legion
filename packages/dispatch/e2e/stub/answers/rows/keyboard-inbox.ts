@@ -27,7 +27,8 @@ const SHELL = [
   "smoke-agents",
 ];
 
-/** The plain Inbox of three asks, with each question's subscribers. */
+/** The plain Inbox of three asks, with each question's subscribers, the asks part of the Inbox
+ *  number and the asking session's state. */
 const PLAIN = [
   ...SHELL,
   "keyboard-inbox-inbox",
@@ -35,6 +36,8 @@ const PLAIN = [
   "theme-issue-subscribers",
   "inbox-grouping-steady-subscribers",
   "keyboard-inbox-third-subscribers",
+  "keyboard-inbox-asks-waiting-count",
+  "keyboard-inbox-agent-states",
 ];
 
 /** An Inbox of two asks on `CORE-1` and `CORE-2`, the project holding both. */
@@ -45,7 +48,8 @@ const TWO_ASKS = [
   "inbox-grouping-steady-subscribers",
 ];
 
-/** The reading pane's Inbox, its two questions' subscribers and the approval document. */
+/** The reading pane's Inbox, its two questions' subscribers, the approval document, the asks part
+ *  of the Inbox number and the asking session's state. */
 const PANE = [
   ...SHELL,
   "keyboard-inbox-pane-inbox",
@@ -54,6 +58,8 @@ const PANE = [
   "keyboard-inbox-pane-card-subscribers",
   "keyboard-inbox-pane-spec",
   "keyboard-inbox-pane-spec-version-1",
+  "keyboard-inbox-pane-asks-waiting-count",
+  "keyboard-inbox-pane-agent-states",
 ];
 
 export const keyboardInboxRows: readonly RowSpec[] = [
@@ -98,6 +104,8 @@ export const keyboardInboxRows: readonly RowSpec[] = [
       "keyboard-inbox-projects",
       "theme-issue-subscribers",
       "inbox-grouping-steady-subscribers",
+      "keyboard-inbox-twins-asks-waiting-count",
+      "keyboard-inbox-twins-agent-states",
     ],
   },
   {
@@ -105,14 +113,26 @@ export const keyboardInboxRows: readonly RowSpec[] = [
     title:
       "a mark made under a wider filter neither counts nor snoozes once its row is out of the list @pr",
     state: "keyboard-inbox-assignee",
-    entries: [...TWO_ASKS, "keyboard-inbox-assignee-inbox", "keyboard-inbox-users"],
+    entries: [
+      ...TWO_ASKS,
+      "keyboard-inbox-assignee-inbox",
+      "keyboard-inbox-users",
+      "keyboard-inbox-assignee-asks-waiting-count",
+      "keyboard-inbox-assignee-agent-states",
+    ],
     unanswered: ["PUT /api/v1/me/asks/{id}/snooze"],
   },
   {
     file: FILE,
     title: "a mark made outside the agent filter does not count inside it @pr",
     state: "keyboard-inbox-agent-filter",
-    entries: [...TWO_ASKS, "keyboard-inbox-agent-filter-inbox"],
+    entries: [
+      ...TWO_ASKS,
+      "keyboard-inbox-agent-filter-inbox",
+      "keyboard-inbox-agent-filter-asks-waiting-count",
+      "keyboard-inbox-agent-filter-agent-states",
+      "keyboard-inbox-agent-filter-agent-states-2",
+    ],
   },
   {
     file: FILE,
@@ -128,7 +148,12 @@ export const keyboardInboxRows: readonly RowSpec[] = [
     file: FILE,
     title: "h does not pull the reader out of an ask they are answering @pr",
     state: "keyboard-inbox-answering",
-    entries: [...TWO_ASKS, "keyboard-inbox-answering-inbox"],
+    entries: [
+      ...TWO_ASKS,
+      "keyboard-inbox-answering-inbox",
+      "keyboard-inbox-answering-asks-waiting-count",
+      "keyboard-inbox-answering-agent-states",
+    ],
   },
   {
     file: FILE,
@@ -153,7 +178,7 @@ export const keyboardInboxRows: readonly RowSpec[] = [
     file: FILE,
     title: "l moves no focus with an empty list, where no row is selected @pr",
     state: "keyboard-inbox-empty",
-    entries: [...SHELL, "smoke-inbox", "smoke-projects"],
+    entries: [...SHELL, "smoke-inbox", "smoke-projects", "smoke-asks-waiting-count"],
   },
   {
     file: FILE,

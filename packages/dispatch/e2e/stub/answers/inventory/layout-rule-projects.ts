@@ -36,6 +36,7 @@ import { defineDocEntry, type IdMap, type InventoryEntry } from "../types";
 import { CORE_OPEN, issueRow } from "./layout-rule-issue-lists";
 import { structuralIds } from "./layout-rule-issues";
 import {
+  agentStatesEntry,
   alice,
   at,
   each,
@@ -364,6 +365,11 @@ const runbookAskThread = defineGetEntry(layoutStressState, {
   path: (ids) => `/api/v1/asks/${ids.askRunbook}`,
 });
 
+/** The runbook page's agent states read, which names the author of the runbook's question. */
+const runbookAgentStates = agentStatesEntry("layout-stress-agent-states-6", [
+  runbookAsk(FIXED).author.id,
+]);
+
 /** The runbook's place in the reference graph: the reader wrote it, and its one edge is the
  *  Tester's question it owns. */
 const runbookReferencesAnswer = (ids: IdMap) => {
@@ -550,6 +556,7 @@ export const layoutRuleProjectsInventory: readonly InventoryEntry[] = [
   runbookSubscribers,
   runbookAsks,
   runbookAskThread,
+  runbookAgentStates,
   runbookReferences,
   runbookDoc,
   outlineTargetsEntry,

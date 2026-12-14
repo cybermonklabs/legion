@@ -1,5 +1,5 @@
 /** @stack stub
- *  The Inbox's thread rows (INFRA-450): the Reply and Agent rows that stand in the one list
+ *  The Inbox's thread rows: the Reply and Agent rows that stand in the one list
  *  beside the reader's open asks and approvals, and what the Type filter makes of them.
  *
  *  Each row reads what the page draws over one fixed list - the asks, the thread rows and the
@@ -40,6 +40,11 @@ const repliesList = stubbed<InboxThreadsRepliesScene>();
 repliesList(
   "the old Replies address opens the Inbox on its Reply rows, under one Inbox count @pr",
   async ({ page, scene }) => {
+    // The reading pane picks a Reply row and draws its thread, whose newest reply a second on
+    // screen marks read (`useMarkThreadRead`), which would take one of the three unread threads
+    // out of the count this row reads. The row's list leaves that mark unanswered
+    // (`e2e/stub/answers/rows/inbox-threads.ts`), so a slow run counts what a fast one does; the
+    // marks are the subject of `inbox-read-state.e2e.ts`.
     await page.goto("/replies");
 
     // The address is the Inbox narrowed to Comment and Message, and the filter says so in a token

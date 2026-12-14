@@ -1,4 +1,5 @@
-/** Builders for asks: one ask with its thread, an issue's asks, and ask writes. */
+/** Builders for asks: one ask with its thread, an issue's asks, the reader's ask counts, and ask
+ *  writes. */
 import { defineBuilder, defineTextBuilder } from "../answer";
 import { textWithTree } from "../trees";
 
@@ -73,6 +74,60 @@ export const myAnswers = defineTextBuilder(
     limit: 50,
     offset: 0,
   }
+);
+
+/** `GET /api/v1/me/asks/waiting-count`: how many open asks wait on the reader, the asks part of
+ *  the sidebar's and the compact header's Inbox number; none by default. */
+export const asksWaitingCount = defineBuilder(
+  {
+    name: "asksWaitingCount",
+    route: "/api/v1/me/asks/waiting-count",
+    method: "GET",
+    status: 200,
+  },
+  { count: 0 }
+);
+
+/** `GET /api/v1/me/asks/waiting-count` with a query key the route does not declare: the decoder
+ *  refuses it before any read (`api/decode_v2.go`, `writeV2DecodeError`), naming the key, `shown`
+ *  by default, and `session`, the one key the route declares. */
+export const asksWaitingCountKeyRefused = defineBuilder(
+  {
+    name: "asksWaitingCountKeyRefused",
+    route: "/api/v1/me/asks/waiting-count",
+    method: "GET",
+    status: 400,
+  },
+  {
+    code: "QUERY_KEY_UNKNOWN",
+    error: 'this route does not declare the query key "shown"; it declares session',
+    key: "shown",
+    declared: ["session"],
+  }
+);
+
+/** `GET /api/v1/projects/{key}/asks/waiting-count`: the same count over one project's asks, which
+ *  the project page's Blocked on you draws; none by default. */
+export const projectAsksWaitingCount = defineBuilder(
+  {
+    name: "projectAsksWaitingCount",
+    route: "/api/v1/projects/{key}/asks/waiting-count",
+    method: "GET",
+    status: 200,
+  },
+  { count: 0 }
+);
+
+/** `GET /api/v1/me/asks/by-session`: each session's counts of the asks it wrote that the Inbox
+ *  lists, ordered by session id, which the Agents page and a machine page draw; none by default. */
+export const sessionAskCounts = defineBuilder(
+  {
+    name: "sessionAskCounts",
+    route: "/api/v1/me/asks/by-session",
+    method: "GET",
+    status: 200,
+  },
+  { sessions: [] }
 );
 
 export const snoozeAsk = defineBuilder(

@@ -6,9 +6,9 @@
  *  issues, the priorities, and for the two states with no credential request or no row of their
  *  own the credential requests, the Inbox and the agents' state) are the smoke family's
  *  (`rows/inbox-threads.ts`). */
-import { agentMessages, agents, meAgentsState } from "../builders/agents";
+import { agentMessages, agentStates, agents, meAgentsState } from "../builders/agents";
 import { artifact, artifactVersion } from "../builders/artifacts";
-import { askThread } from "../builders/asks";
+import { asksWaitingCount, askThread, sessionAskCounts } from "../builders/asks";
 import { issueComments } from "../builders/comments";
 import { credentialCapabilities, credentialRequests } from "../builders/credentials";
 import { inbox, meReplies } from "../builders/inbox";
@@ -53,6 +53,19 @@ function threadSession(ids: IdMap) {
     state: "live" as const,
   };
 }
+
+/** The session's state, which a row that names it reads: live, so with no time last seen. */
+function sessionStates(ids: IdMap) {
+  return agentStates({ items: [{ ...threadSession(ids), last_seen: null }], total: 1 });
+}
+
+const SESSION_STATES_COMPARE = [
+  { kind: "length", pointer: "/items" },
+  { kind: "value", pointer: "/total" },
+  { kind: "value", pointer: "/items/0/session_id" },
+  { kind: "value", pointer: "/items/0/title" },
+  { kind: "value", pointer: "/items/0/state" },
+] as const;
 
 /** The agents list's one session, whose open asks are the questions it asked. */
 function sessionList(openAsks: number, lastSeen: number, lastActivity: string) {
@@ -290,6 +303,48 @@ export const inboxThreadsRepliesProjects = defineGetEntry(inboxThreadsRepliesSta
   compare: PROJECT_COMPARE,
   minted: ["/0/created_at"],
   path: "/api/v1/projects",
+});
+
+/** The asks part of the Inbox count: the two questions wait on the reader. */
+export const inboxThreadsRepliesAsksWaitingCount = defineGetEntry(inboxThreadsRepliesState, {
+  id: "inbox-threads-replies-asks-waiting-count",
+  answer: () => asksWaitingCount({ count: 2 }),
+  compare: [{ kind: "value", pointer: "/count" }],
+  path: "/api/v1/me/asks/waiting-count",
+});
+
+/** The state of the session the rows name: live. */
+export const inboxThreadsRepliesAgentStates = defineGetEntry(inboxThreadsRepliesState, {
+  id: "inbox-threads-replies-agent-states",
+  answer: sessionStates,
+  compare: SESSION_STATES_COMPARE,
+  path: "/api/v1/agents/states",
+  query: (ids) => ({ id: ids.sessionId }),
+});
+
+/** Each session's counts of the open asks it wrote: the session's two questions, on `CORE-1` and
+ *  `CORE-2`, wait on the reader. */
+export const inboxThreadsRepliesSessionAskCounts = defineGetEntry(inboxThreadsRepliesState, {
+  id: "inbox-threads-replies-session-ask-counts",
+  answer: (ids) =>
+    sessionAskCounts({
+      sessions: [
+        {
+          session_id: ids.sessionId,
+          waiting_on_you: 2,
+          waiting_on_agent: 0,
+          issue_keys: [ids.ledgerIssue, ids.mirrorIssue],
+        },
+      ],
+    }),
+  compare: [
+    { kind: "length", pointer: "/sessions" },
+    { kind: "value", pointer: "/sessions/0/session_id" },
+    { kind: "value", pointer: "/sessions/0/waiting_on_you" },
+    { kind: "value", pointer: "/sessions/0/waiting_on_agent" },
+    { kind: "value", pointer: "/sessions/0/issue_keys" },
+  ],
+  path: "/api/v1/me/asks/by-session",
 });
 
 /** An issue the reader started a thread on, as the reading column reads it when it opens that
@@ -759,6 +814,23 @@ export const inboxThreadsTwelveProjects = defineGetEntry(inboxThreadsTwelveState
   compare: PROJECT_COMPARE,
   minted: ["/0/created_at"],
   path: "/api/v1/projects",
+});
+
+/** The asks part of the Inbox count: the five open asks wait on the reader. */
+export const inboxThreadsTwelveAsksWaitingCount = defineGetEntry(inboxThreadsTwelveState, {
+  id: "inbox-threads-twelve-asks-waiting-count",
+  answer: () => asksWaitingCount({ count: 5 }),
+  compare: [{ kind: "value", pointer: "/count" }],
+  path: "/api/v1/me/asks/waiting-count",
+});
+
+/** The state of the session the rows name: live. */
+export const inboxThreadsTwelveAgentStates = defineGetEntry(inboxThreadsTwelveState, {
+  id: "inbox-threads-twelve-agent-states",
+  answer: sessionStates,
+  compare: SESSION_STATES_COMPARE,
+  path: "/api/v1/agents/states",
+  query: (ids) => ({ id: ids.sessionId }),
 });
 
 /** The session's exchanges, newest first, which the column reads for an Agent row: the Send it
@@ -1368,6 +1440,9 @@ export const inboxThreadsInventory: readonly InventoryEntry[] = [
   inboxThreadsRepliesCount,
   inboxThreadsRepliesThreads,
   inboxThreadsRepliesProjects,
+  inboxThreadsRepliesAsksWaitingCount,
+  inboxThreadsRepliesAgentStates,
+  inboxThreadsRepliesSessionAskCounts,
   inboxThreadsRepliesMessageIssue,
   inboxThreadsRepliesMessages,
   inboxThreadsRepliesMessageUnread,
@@ -1377,6 +1452,8 @@ export const inboxThreadsInventory: readonly InventoryEntry[] = [
   inboxThreadsTwelveAgentsState,
   inboxThreadsTwelveAgents,
   inboxThreadsTwelveProjects,
+  inboxThreadsTwelveAsksWaitingCount,
+  inboxThreadsTwelveAgentStates,
   inboxThreadsTwelveAgentMessages,
   inboxThreadsTwelveAskThread,
   inboxThreadsTwelveAskUnread,

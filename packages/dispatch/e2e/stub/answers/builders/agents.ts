@@ -34,6 +34,19 @@ export const agents = defineBuilder(
   []
 );
 
+/** `GET /api/v1/agents/states`: the state of each session the page names, one `id=` per session,
+ *  ordered by session id, as a page of at most 100; none by default, which is the answer for a
+ *  session the deployment does not list. */
+export const agentStates = defineBuilder(
+  {
+    name: "agentStates",
+    route: "/api/v1/agents/states",
+    method: "GET",
+    status: 200,
+  },
+  { items: [], total: 0, limit: 100, offset: 0 }
+);
+
 /** `GET /api/v1/agents/{session_id}/messages`: a session's exchanges with the reader, none by
  *  default. */
 export const agentMessages = defineTextBuilder(

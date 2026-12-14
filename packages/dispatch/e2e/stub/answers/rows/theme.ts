@@ -43,6 +43,8 @@ export const themeRows: readonly RowSpec[] = [
       "theme-issue-subscribers",
       "theme-references",
       "theme-architecture-sources",
+      "theme-agent-states",
+      "theme-asks-waiting-count",
     ],
   },
 ];

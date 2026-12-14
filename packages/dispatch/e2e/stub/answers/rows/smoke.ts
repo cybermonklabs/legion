@@ -13,6 +13,7 @@ export const smokeRows: readonly RowSpec[] = [
       "smoke-pinned-issues",
       "smoke-me-agents-state",
       "smoke-me-replies-count",
+      "smoke-asks-waiting-count",
       "smoke-me-replies-inbox",
       "smoke-priorities-summary",
       "smoke-projects",

@@ -18,6 +18,7 @@ const PROJECT_PAGE = [
   "smoke-inbox",
   "smoke-me-agents-state",
   "smoke-me-replies-count",
+  "smoke-asks-waiting-count",
   "smoke-me-state",
   "layout-projects",
   "theme-architecture-sources",
@@ -32,19 +33,32 @@ export const projectRows: readonly RowSpec[] = [
     title:
       "the project page fits a phone screen with touch-sized tabs, filters and document controls @phone @phone-only @pr",
     state: "project-phone",
-    entries: [...PROJECT_PAGE, "project-phone-issues", "project-phone-documents"],
+    entries: [
+      ...PROJECT_PAGE,
+      "project-phone-issues",
+      "project-phone-documents",
+      "project-phone-project-asks-waiting-count",
+    ],
   },
   {
     file: FILE,
     title: "a 1,000-character table search stays inside the page @phone @pr",
     state: "project-filter",
-    entries: [...DESKTOP_PAGE, "project-filter-issues"],
+    entries: [
+      ...DESKTOP_PAGE,
+      "project-filter-issues",
+      "project-filter-project-asks-waiting-count",
+    ],
   },
   {
     file: FILE,
     title: "clearing the table search keeps the next keystroke in the search box @pr",
     state: "project-filter",
-    entries: [...DESKTOP_PAGE, "project-filter-issues"],
+    entries: [
+      ...DESKTOP_PAGE,
+      "project-filter-issues",
+      "project-filter-project-asks-waiting-count",
+    ],
   },
   {
     file: FILE,
@@ -75,13 +89,22 @@ export const projectRows: readonly RowSpec[] = [
     file: FILE,
     title: "status groups stay expandable and the project key sits beside its name @pr",
     state: "project-bands",
-    entries: [...DESKTOP_PAGE, "project-bands-issues", "project-bands-open-issues"],
+    entries: [
+      ...DESKTOP_PAGE,
+      "project-bands-issues",
+      "project-bands-open-issues",
+      "project-bands-project-asks-waiting-count",
+    ],
   },
   {
     file: FILE,
     title:
       "a table keeps its key whole and uses its title cell without overflowing the phone @phone @pr",
     state: "project-long-title",
-    entries: [...DESKTOP_PAGE, "project-long-title-issues"],
+    entries: [
+      ...DESKTOP_PAGE,
+      "project-long-title-issues",
+      "project-long-title-project-asks-waiting-count",
+    ],
   },
 ];

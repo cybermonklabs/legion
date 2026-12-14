@@ -1,6 +1,6 @@
 /** Inventory entries of a markdown family's past-version row, in its state
  *  (`states/past-version.ts`): what an issue's spec page at `?v=1` reads of the issue, its spec,
- *  the spec's text and its first version.
+ *  the spec's text and its first version, and the state of the session that wrote them.
  *
  *  The version's `markdown_tree` is what the row's assertions read: the page draws it and parses
  *  nothing (`VersionView.tsx`). Both texts are the spec's markdown as the server stores it, which
@@ -12,6 +12,7 @@
  *  The page's hidden live editor opens `/ws/doc/<spec>` behind the version view, and no row reads
  *  what it draws. So the row is served no document entry, and the fixture routes no `/ws/doc` for
  *  it. */
+import { agentStates } from "../builders/agents";
 import { artifact, artifactText, artifactVersion } from "../builders/artifacts";
 import { issueCoverage, issueDetail } from "../builders/issues";
 import { defineGetEntry, READS_ASKS } from "../get-entry";
@@ -153,6 +154,17 @@ export function pastVersionEntries(
       ],
       minted: ["/created_at"],
       path: (ids) => `/api/v1/artifacts/${ids.specId}/versions/1`,
+    }),
+    /** The writer's state, which the page's name of it reads: none, as no such session is live. */
+    defineGetEntry(state, {
+      id: `${def.family}-agent-states`,
+      answer: () => agentStates(),
+      compare: [
+        { kind: "length", pointer: "/items" },
+        { kind: "value", pointer: "/total" },
+      ],
+      path: "/api/v1/agents/states",
+      query: { id: def.session },
     }),
   ];
 }

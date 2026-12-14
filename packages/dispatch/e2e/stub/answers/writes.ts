@@ -86,6 +86,11 @@ export const WRITES_TABLE: WritesTable = {
       // `GET /api/v1/asks/{id}` does not, api/asks.go:1126-1149):
       // packages/envoy/internal/dispatch/api/ask_snooze.go:20-24,136-139
       { route: "/api/v1/inbox", bind: {} },
+      // A snoozed ask no longer waits on its snoozer, so the reader's count and its session's
+      // count of asks waiting on them drop:
+      // packages/envoy/internal/dispatch/api/inbox_counts.go:33-47,65-81
+      { route: "/api/v1/me/asks/waiting-count", bind: {} },
+      { route: "/api/v1/me/asks/by-session", bind: {} },
       // Appends `user_state.updated` owned by the ask's project when the snooze moves:
       // packages/envoy/internal/dispatch/api/ask_snooze.go:151,209-222,239-244
       // packages/envoy/internal/dispatch/routes/whoami_test.go:133-167

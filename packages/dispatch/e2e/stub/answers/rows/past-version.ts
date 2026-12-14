@@ -23,6 +23,7 @@ export function pastVersionRow(def: {
       "smoke-inbox",
       "smoke-me-agents-state",
       "smoke-me-replies-count",
+      "smoke-asks-waiting-count",
       "smoke-priorities-summary",
       "smoke-agents",
       "smoke-me-state",
@@ -36,6 +37,7 @@ export function pastVersionRow(def: {
       `${def.family}-artifact`,
       `${def.family}-artifact-text`,
       `${def.family}-artifact-version`,
+      `${def.family}-agent-states`,
     ],
   };
 }

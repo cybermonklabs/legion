@@ -41,7 +41,11 @@ import { SESSION_GROUP_NAME, stressSessions } from "../../../layout-seed-texts";
 import { livePipeline, liveSnapshotFrame, liveTimeline } from "../builders/live";
 import { layoutStressState } from "../states/layout-stress";
 import { defineLiveEntry, type IdMap, type InventoryEntry } from "../types";
-import { alice, at } from "./layout-stress";
+import { agentStatesEntry, alice, at } from "./layout-stress";
+
+/** The members of the Delivery session group the seed creates: the stress layer's first eleven
+ *  sessions. */
+const CREW = stressSessions.slice(0, 11).map((session) => session.session_id);
 
 /** The reconciler's freshness as the fixed run read it: it has met no event, and its pass found
  *  the fake GitHub App not installed on the deploy repository. */
@@ -332,7 +336,7 @@ function timelineBody(ids: IdMap): DeliveryTimelineWithMeasures {
       {
         id: ids.sessionGroup,
         name: SESSION_GROUP_NAME,
-        sessions: stressSessions.slice(0, 11).map((session) => session.session_id),
+        sessions: CREW,
         created_by: alice,
         created_at: at("18:06:57.538966"),
         updated_by: alice,
@@ -655,4 +659,11 @@ const pipeline = defineLiveEntry(layoutStressState, {
   }),
 });
 
-export const layoutRuleDeliveryInventory: readonly InventoryEntry[] = [timeline, pipeline];
+/** The Delivery page's agent states read, which names the session group's members. */
+const crewAgentStates = agentStatesEntry("layout-stress-agent-states-10", CREW);
+
+export const layoutRuleDeliveryInventory: readonly InventoryEntry[] = [
+  timeline,
+  pipeline,
+  crewAgentStates,
+];

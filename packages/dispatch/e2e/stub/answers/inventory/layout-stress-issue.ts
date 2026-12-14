@@ -35,6 +35,7 @@ import { layoutStressState } from "../states/layout-stress";
 import { displayTree, type StubTreeName, textWithTree } from "../trees";
 import type { AnswerComparison, IdMap, InventoryEntry } from "../types";
 import {
+  agentStatesEntry,
   alice,
   at,
   each,
@@ -784,6 +785,27 @@ export const layoutStressArchitectureSources = defineGetEntry(layoutStressState,
   path: "/api/v1/projects/CORE/architecture-sources",
 });
 
+// --- The sessions the page names ------------------------------------------------------------
+
+/** The issue page's agent states read, which names the stress issue's claimant. */
+const layoutStressIssueAgentStates = agentStatesEntry("layout-stress-agent-states", [
+  stress(0).session_id,
+]);
+
+/** The Conversation's agent states read, which adds the session that put the table question. */
+const layoutStressConversationAgentStates = agentStatesEntry("layout-stress-agent-states-2", [
+  stress(0).session_id,
+  stress(2).session_id,
+]);
+
+/** The Activity tab's agent states read, which adds the seed's own session, the actor of events
+ *  the tab lists; the registry lists no such session, so the read answers the other two. */
+const layoutStressActivityAgentStates = agentStatesEntry("layout-stress-agent-states-3", [
+  stress(0).session_id,
+  stress(2).session_id,
+  seedSession.id,
+]);
+
 export const layoutStressIssueInventory: readonly InventoryEntry[] = [
   layoutStressIssueAsks,
   layoutStressIssueAskThreads,
@@ -802,4 +824,7 @@ export const layoutStressIssueInventory: readonly InventoryEntry[] = [
   layoutStressMeState,
   layoutStressPriorities,
   layoutStressArchitectureSources,
+  layoutStressIssueAgentStates,
+  layoutStressConversationAgentStates,
+  layoutStressActivityAgentStates,
 ];

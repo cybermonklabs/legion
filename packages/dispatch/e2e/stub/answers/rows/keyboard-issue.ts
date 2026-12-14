@@ -17,6 +17,7 @@ const SHELL = [
   "smoke-pinned-issues",
   "smoke-me-agents-state",
   "smoke-me-replies-count",
+  "smoke-asks-waiting-count",
   "smoke-priorities-summary",
   "smoke-me-state",
   "layout-projects",
@@ -45,6 +46,7 @@ export const keyboardIssueRows: readonly RowSpec[] = [
     entries: [
       ...PROJECT_PAGE,
       "keyboard-issue-list-issues",
+      "keyboard-issue-list-project-asks-waiting-count",
       ...emptySpecPageIds("keyboard-issue-list-alpha", false),
       ...CORE_1_LISTS,
       ...emptySpecPageIds("keyboard-issue-list-bravo", true),
@@ -56,7 +58,12 @@ export const keyboardIssueRows: readonly RowSpec[] = [
     title:
       "j and k cross a collapsed band instead of dead-ending in it, and reach its rows once it opens @pr",
     state: "keyboard-issue-bands",
-    entries: [...PROJECT_PAGE, "keyboard-issue-bands-issues", "keyboard-issue-bands-open-issues"],
+    entries: [
+      ...PROJECT_PAGE,
+      "keyboard-issue-bands-issues",
+      "keyboard-issue-bands-open-issues",
+      "keyboard-issue-bands-project-asks-waiting-count",
+    ],
   },
   {
     file: FILE,
@@ -76,13 +83,22 @@ export const keyboardIssueRows: readonly RowSpec[] = [
     title:
       "with every band collapsed j and k do nothing and ? greys them, and opening one restores both @pr",
     state: "keyboard-issue-collapsed",
-    entries: [...PROJECT_PAGE, "keyboard-issue-collapsed-open-issues"],
+    entries: [
+      ...PROJECT_PAGE,
+      "keyboard-issue-collapsed-open-issues",
+      "keyboard-issue-collapsed-project-asks-waiting-count",
+    ],
   },
   {
     file: FILE,
     title:
       "the Board lists its own roving keys once: the List's are not registered while it shows @pr",
     state: "keyboard-issue-board",
-    entries: [...PROJECT_PAGE, "keyboard-issue-board-issues", "keyboard-issue-board-open-issues"],
+    entries: [
+      ...PROJECT_PAGE,
+      "keyboard-issue-board-issues",
+      "keyboard-issue-board-open-issues",
+      "keyboard-issue-board-project-asks-waiting-count",
+    ],
   },
 ];
