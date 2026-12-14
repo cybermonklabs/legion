@@ -112,12 +112,4 @@ def ratingUnexpectedWords (what : String) : String :=
 def unreturnedReason (place : Int64) (role : String) : String :=
   s!"step {place} ({role}) failed and no earlier step of the type implementation can take the work"
 
-def pullRequestAtOtherWords (task issue commit head : String) : String :=
-  s!"the implementer of task {task} of {issue} completed at commit {commit}, and the pull request the record holds is open at head {head}: the task moves on when the pull request reaches commit {commit}"
-
-def reviewStuckWords (task issue decision decisionHead head : String) : String :=
-  if decision == DecisionApproved then
-    s!"the reviewer of task {task} of {issue} completed its round with an approval of head {decisionHead}, and the pull request stands at head {head}"
-  else s!"the reviewer of task {task} of {issue} completed its round with no decision recorded"
-
 end Workflow
