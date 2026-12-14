@@ -151,7 +151,7 @@ def checks_said($checks):
 ($message | skip_marker) as $marker
 | [$runs[] | select(.headSha == $sha)] as $heads
 | (($heads | length) > 0 and ($checks | any(.name == "merge-bot" and .head_sha == $sha
-    and .app.id == 5341305 and .conclusion == "success"))) as $tested
+    and .app.id == 5341240 and .conclusion == "success"))) as $tested
 | if $marker != null then
     ["log", "commit \($sha) (\($message | subject)) carries the skip marker \($marker), so no run was ever expected for it: passed over"],
     ["log", "this push's head carries a skip marker, so no run is started"]

@@ -43,7 +43,7 @@ mg_run() {
 }
 
 bot_check() {
-  jq -n --arg conclusion "$1" --arg head "$2" --argjson app "${3:-5341305}" \
+  jq -n --arg conclusion "$1" --arg head "$2" --argjson app "${3:-5341240}" \
     '{name: "merge-bot", head_sha: $head, app: {id: $app},
       conclusion: (if $conclusion == "" then null else $conclusion end)}'
 }
@@ -97,8 +97,8 @@ check "says the push needs no run" \
 echo "case: a check from another app or another head cannot attest the merged head"
 for check in "$(bot_check success "$queued" 1)" "$(bot_check success "$elsewhere")" \
              "$(jq -nc --arg head "$queued" '{name:"merge-bot", head_sha:$head, conclusion:"success"}')" \
-             "$(jq -nc --arg head "$queued" '{name:"ci-ok", head_sha:$head, app:{id:5341305}, conclusion:"success"}')" \
-             "$(bot_check success "$queued" 5341240)"; do
+             "$(jq -nc --arg head "$queued" '{name:"ci-ok", head_sha:$head, app:{id:5341240}, conclusion:"success"}')" \
+             "$(bot_check success "$queued" 5341305)"; do
   run_bypass "$queued" "feat: one" "$(list "$(mg_run "$queued" success)")" "$(list "$check")"
   check "untrusted evidence starts the run" "$(is "$out" "dispatch $queued")"
 done
