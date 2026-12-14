@@ -646,8 +646,8 @@ func (w *Watcher) WaitReady(ctx context.Context) error {
 // setup began before a rollback that is still pending is discarded and set up again with a fresh
 // read of the stream on the same connection, since its stream read would become the new revision
 // space's reference. A discarded watcher is stopped at once and read until it closes. The last
-// watch to return nil hands off a repair that none of the copy's owners holds by arming a re-read
-// (watchDone); one that returns an error leaves the repair to its caller. A watch that
+// watch to leave hands off a repair that none of the copy's owners holds by arming a re-read
+// (watchDone), unless it returns an error to a caller that runs it again. A watch that
 // installs arms its generation's stream probe and its scan's idle wait, a resumed one its resume
 // deadline too, and counts the read of the stream it made as the latest confirmation of it
 // (confirmedAt). The install of the first read of a new revision space -- another stream, or a
