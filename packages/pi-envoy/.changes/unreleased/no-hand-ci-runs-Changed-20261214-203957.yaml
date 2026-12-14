@@ -1,8 +1,0 @@
-kind: Changed
-body: |-
-  The `dispatch-writing-specs` skill no longer sends a whole suite that the pull request's run
-  holds back to a `ci_check`: such a job has no run at the head, so the check's `run` names that
-  job's own commands for the targets the change reaches, and the merge group runs the suite.
-time: 2026-12-14T20:39:57Z
-custom:
-    Issue: no-hand-ci-runs
