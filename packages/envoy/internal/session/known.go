@@ -87,6 +87,10 @@ const (
 	knownBucketRetryMax   = 5 * time.Minute
 )
 
+// repairAttemptTimeout bounds one background repair's hold of repairMu, independently of the
+// store's lifetime. A lookup, create or watcher move that outlasts it is left for a later attempt.
+const repairAttemptTimeout = 30 * time.Second
+
 // KnownSession is one record of the envoy_known_sessions bucket, keyed by session id: a session
 // that registered within KnownSessionRetention, whether it is registered now or not. Its Topics
 // are the topics the session's interest row stores (store.Interest.Topics), and its session
@@ -137,9 +141,9 @@ type knownSessionsOpts struct {
 	replicas int
 	log      *slog.Logger
 	now      func() time.Time
-	// clock arms the background repair's waits and the sweep and marker-pass ticks
-	// (repairUntilStopped, sweepUntilStopped): the wall clock unless a test sets a fake
-	// (WithKnownSessionTimers).
+	// clock arms the background repair's waits and each attempt's deadline, and the sweep and
+	// marker-pass ticks (repairUntilStopped, retryRepair, sweepUntilStopped): the wall clock unless
+	// a test sets a fake (WithKnownSessionTimers).
 	clock envoyclock.Clock
 	// retryFirst and retryMax are the waits between the background repair's attempts,
 	// knownBucketRetryFirst and knownBucketRetryMax unless a test shortens them
@@ -156,11 +160,6 @@ type knownSessionsOpts struct {
 	// (withKnownSessionWatch, export_test.go): a clock to move past the stale bound, or a short
 	// scan idle timeout. No deployment sets it.
 	watch []kvwatch.Option
-	// attemptBound is a test's bound on one attempt of the background repair in place of
-	// repairAttemptTimeout (KnownSessions.attemptContext): a context the test ends itself, so a row
-	// reads the attempt let its lock go at its bound without waiting the bound out. No deployment
-	// sets it.
-	attemptBound func(context.Context) (context.Context, context.CancelFunc)
 	// touches are the sessions whose records the sweep touches (WithKnownSessionTouches), none
 	// unless the listener passes them.
 	touches KnownSessionTouches
@@ -197,9 +196,10 @@ func WithKnownSessionClock(now func() time.Time) KnownSessionsOption {
 }
 
 // WithKnownSessionTimers sets the clock the store's timers run on: the background repair's waits
-// (repairUntilStopped) and the sweep's hourly and marker-pass ticks (sweepUntilStopped), the wall
-// clock unless a test sets a fake it moves itself rather than wait an hour. It changes no record's
-// time, which the store's clock stamps (WithKnownSessionClock). The listener passes none.
+// and each of its attempts' deadlines (repairUntilStopped, retryRepair), and the sweep's hourly and
+// marker-pass ticks (sweepUntilStopped), the wall clock unless a test sets a fake it moves itself
+// rather than wait an hour. It changes no record's time, which the store's clock stamps
+// (WithKnownSessionClock). The listener passes none.
 func WithKnownSessionTimers(c envoyclock.Clock) KnownSessionsOption {
 	return func(o *knownSessionsOpts) { o.clock = c }
 }
@@ -310,8 +310,9 @@ func WithKnownSessionServeWait(d time.Duration) KnownSessionsOption {
 // on a nil receiver, so callers do not need a nil check.
 type KnownSessions struct {
 	now func() time.Time
-	// clock arms the background repair's waits and the sweep and marker-pass ticks; nil, as in a
-	// store built from a struct literal, is the wall clock (repairUntilStopped, sweepUntilStopped).
+	// clock arms the background repair's waits and each attempt's deadline, and the sweep and
+	// marker-pass ticks; nil, as in a store built from a struct literal, is the wall clock
+	// (repairUntilStopped, retryRepair, sweepUntilStopped).
 	clock envoyclock.Clock
 	log   *slog.Logger
 	// replicas is the copies the bucket is created with, kept for the attempts that follow a
@@ -327,9 +328,6 @@ type KnownSessions struct {
 	retryMax         time.Duration
 	watchOptions     []kvwatch.Option
 	chunkBarrierWait time.Duration
-	// attemptBound is a test's bound on one attempt of the background repair in place of
-	// repairAttemptTimeout (attemptContext), nil outside tests.
-	attemptBound func(context.Context) (context.Context, context.CancelFunc)
 	// bucketMissing is whether the last open found the bucket missing rather than unreadable.
 	// The listener reports it as missing and wakes the next attempt when it finds it present.
 	bucketMissing atomic.Bool
@@ -397,9 +395,8 @@ type KnownSessions struct {
 	// and only while none runs (armRepair), and only the goroutine itself retires it, in the same
 	// hold as the attempt that found nothing left to repair. It is a ctxlock.Mutex so that a
 	// reconnect hook's run waits for it only while the run lasts (LockContext): the retry holds it
-	// through an attempt whose request takes no context, and on a connection that dropped with that
-	// request unanswered the attempt waits out the request's own bound, which would hold every other
-	// hook of the run behind it (TestTheHooksMoveDoesNotWaitOutTheRetrysAttempt).
+	// through an attempt bounded by repairAttemptTimeout, and waiting out that attempt would hold
+	// every other hook of the run behind it (TestTheHooksMoveDoesNotWaitOutTheRetrysAttempt).
 	repairMu  ctxlock.Mutex
 	repairing bool
 	// moveFailed is set by a move to a recovered connection that failed and cleared by the next
@@ -440,7 +437,6 @@ func newKnownSessions(conn *nats.Conn, opts knownSessionsOpts) *KnownSessions {
 		chunks:       kvchunk.NewChunks(opts.now),
 		markers:      kvchunk.NewMarkers(),
 		conn:         conn,
-		attemptBound: opts.attemptBound,
 		wake:         make(chan struct{}, 1),
 		firstRead:    make(chan struct{}),
 		stopped:      make(chan struct{}),
@@ -585,18 +581,15 @@ func (s *KnownSessions) repairUntilStopped(wait time.Duration) {
 // retryRepair is the background retry's attempt (attemptRepair), which retires the retry when it
 // found nothing left to repair. The retirement is made in the same hold as that reading, so no
 // second retry is armed between this goroutine's last attempt and its end, and no attempt of
-// another caller's lands between them either. The attempt runs until the store stops
-// (untilStopped), so a stop ends an open that waits on the cluster (bus.EnsureKeyValue), and no
-// longer than repairAttemptTimeout (attemptContext): it holds repairMu throughout, which a
-// reconnect hook's move waits for (repairOnce), and a request of it whose answer the drop of its
-// connection lost would otherwise hold that lock to the request's own bound, which for the open
-// of a bucket the attempt creates is the open's hang guard (bus.EnsureKeyValue), 36 s.
+// another caller's lands between them either. The attempt ends repairAttemptTimeout after it
+// began, on the store's clock, or when the store stops (untilStopped), so a stalled bucket lookup,
+// create or watcher move releases repairMu without waiting for the store's lifetime to end.
 func (s *KnownSessions) retryRepair() (repairResult, error) {
 	s.repairMu.Lock()
 	defer s.repairMu.Unlock()
 	ctx, cancel := s.untilStopped()
 	defer cancel()
-	ctx, cancelAttempt := s.attemptContext(ctx)
+	ctx, cancelAttempt := cmp.Or[envoyclock.Clock](s.clock, envoyclock.Real()).WithTimeout(ctx, repairAttemptTimeout)
 	defer cancelAttempt()
 	result, err := s.attemptRepair(ctx)
 	if err == nil && result == repairNothing {
@@ -610,15 +603,6 @@ func (s *KnownSessions) retryRepair() (repairResult, error) {
 // keeps the lock from the reconnect hook's move and from the arms for at most this long. An
 // attempt that runs out is an attempt that failed, and the retry waits and tries again.
 const repairAttemptTimeout = 30 * time.Second
-
-// attemptContext bounds one attempt of the retry at repairAttemptTimeout, or as a test's own bound
-// does (attemptBound).
-func (s *KnownSessions) attemptContext(ctx context.Context) (context.Context, context.CancelFunc) {
-	if s.attemptBound != nil {
-		return s.attemptBound(ctx)
-	}
-	return context.WithTimeout(ctx, repairAttemptTimeout)
-}
 
 // repairOnce is one attempt a caller of its own makes, the reconnect hook's move (Rewatch), which
 // waits on nothing past ctx, the hook's run. It leaves the retry as it found it: a caller that

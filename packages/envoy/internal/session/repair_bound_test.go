@@ -2,85 +2,105 @@ package session
 
 import (
 	"context"
-	"fmt"
-	"log/slog"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// withKnownSessionAttemptContext bounds each attempt of the background repair by the context bound
-// returns in place of repairAttemptTimeout (attemptContext), so a row ends an attempt itself
-// rather than waiting the bound out. It is test-only: no deployment sets it.
-func withKnownSessionAttemptContext(bound func(context.Context) (context.Context, context.CancelFunc)) KnownSessionsOption {
-	return func(o *knownSessionsOpts) { o.attemptBound = bound }
-}
-
-// The background retry's attempt lets repairMu go once its bound ends (retryRepair,
-// attemptContext), though its request for the bucket was never answered, so a reconnect hook's
-// move (repairOnce) and the next attempt are not held behind it. The attempt's request is the
-// create of the bucket, which bus.EnsureKeyValue sends on a test fixture's connection
-// (bustest.Fixture) again until its context ends: the lookup before it finds no bucket, and the
-// proxy withholds every STREAM.CREATE of the bucket's stream, so the server never answers one.
-// Each create waits an hour (WithKnownSessionOpenWait), and the client's start hang guard, which
-// bounds the create too, is an hour (bus.WithStartHangGuard), both past the test's end: nothing
-// but the attempt's bound ends an attempt.
-//
-// The row reads no clock to decide. The test ends each attempt's bound itself
-// (withKnownSessionAttemptContext). Each attempt asks for its bound while it holds repairMu, and
-// the retry is one goroutine that takes repairMu again for its next attempt, so attempt n+1 asking
-// for its bound is attempt n having let the lock go. The row ends three bounds and counts three
-// such releases. The store's first attempt is made on a context already ended, so its create sends
-// nothing and it arms the retry at once.
-//
-// The control is the attempt run on the store's context rather than its bound (retryRepair): the
-// end of the bound ends nothing, attempt 1 holds repairMu with its create unanswered, and the row
-// fails at its wait for attempt 2, at the test's deadline.
+// TestTheRetrysAttemptLetsItsLockGoAtItsBound withholds a bucket lookup or create at the proxy and
+// moves the store's clock past the deadline the attempt arms on it, repairAttemptTimeout after the
+// attempt began. The retry must release repairMu without stopping the store, and its next attempt
+// must arm a deadline of its own.
 func TestTheRetrysAttemptLetsItsLockGoAtItsBound(t *testing.T) {
 	t.Parallel()
-	url := testnats.URL(t)
-	proxy := testnats.StartProxy(t, url)
-	t.Cleanup(proxy.Restore)
-	client, err := bus.ConnectOwningStream([]string{proxy.URL()}, bus.WithReplicas(1), bus.WithStartHangGuard(time.Hour))
-	if err != nil {
-		t.Fatalf("connect through the proxy: %v", err)
-	}
-	t.Cleanup(client.Close)
-	bustest.Fixture(client.Connection())
-	creates := proxy.Withhold("$JS.API.STREAM.CREATE.KV_"+bus.KnownSessionBucket, "")
-	bounds := make(chan context.CancelFunc)
-	ended, endOpen := context.WithCancel(t.Context())
-	endOpen()
-	known, err := OpenKnownSessions(ended, client.Connection(),
-		WithKnownSessionReplicas(1),
-		WithKnownSessionLogger(slog.New(slog.NewTextHandler(&lockedWriter{}, nil))),
-		withKnownSessionRetry(10*time.Millisecond, 10*time.Millisecond),
-		WithKnownSessionOpenWait(time.Hour),
-		withKnownSessionAttemptContext(func(ctx context.Context) (context.Context, context.CancelFunc) {
-			attempt, end := context.WithCancel(ctx)
-			select {
-			case bounds <- end:
-			case <-ctx.Done():
-			}
-			return attempt, end
-		}))
-	if err != nil {
-		t.Fatalf("open the store over a bucket whose create is withheld: %v", err)
-	}
-	t.Cleanup(known.StopWatch)
-	if !repairRunning(known) {
-		t.Fatal("the store's background retry is not running; the row needs it")
-	}
+	const retryWait = time.Second
+	for _, tc := range []struct {
+		name    string
+		subject string
+	}{
+		{name: "create", subject: "$JS.API.STREAM.CREATE.KV_" + bus.KnownSessionBucket},
+		{name: "lookup", subject: "$JS.API.STREAM.INFO.KV_" + bus.KnownSessionBucket},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			proxy := testnats.StartProxy(t, testnats.URL(t))
+			// The connection belongs to a client whose clock nothing moves before the test's
+			// give-up (bustest.HeldClient), so no bound of the bus's own, such as the create's
+			// start hang guard, ends the attempt in place of the attempt's deadline. It is a
+			// fixture's (bustest.Fixture), so the open sends the create no listener sends.
+			client := bustest.HeldClient(t, proxy.URL())
+			conn := bustest.Fixture(client.Connection())
+			held := proxy.Withhold(tc.subject, "")
+			t.Cleanup(held.Release)
 
-	end := testwait.Receive(t, "the retry's first attempt to ask for its bound", bounds)
-	testwait.Receive(t, "the first attempt's create to reach the proxy, which withholds it", creates.Held())
-	for n := 1; n <= 3; n++ {
-		end()
-		end = testwait.Receive(t, fmt.Sprintf("attempt %d to ask for its bound, which it does only once attempt %d let repairMu go at the end of its bound", n+1, n), bounds)
+			timers := clocktest.New(time.Now())
+			opts := knownSessionsOpts{
+				replicas:   1,
+				now:        time.Now,
+				clock:      timers,
+				retryFirst: retryWait,
+				retryMax:   retryWait,
+				// Neither nats.go's request timeout nor a serving call may release the lock
+				// in place of the attempt's own deadline.
+				openWait:  testwait.PastTheRun,
+				serveWait: testwait.PastTheRun,
+			}
+			// Start in the state left by an open that failed, without making the startup
+			// attempt part of the proxy's hold. This account has no known-session bucket.
+			known := newKnownSessions(conn, opts)
+
+			probe, cancelProbe := context.WithCancel(context.Background())
+			cancelProbe()
+			// A canceled probe takes a free ctxlock.Mutex immediately and never waits for
+			// a held one.
+			repairState := func() (running, unlocked bool) {
+				if err := known.repairMu.LockContext(probe); err != nil {
+					return false, false
+				}
+				defer known.repairMu.Unlock()
+				return known.repairing, true
+			}
+			t.Cleanup(func() {
+				known.StopWatch()
+				// Close before releasing the withheld publishes, so abandoned native calls
+				// finish without sending a late create into the account.
+				bustest.Close(t, client)
+				testwait.Eventually(t, "the background repair to stop", func() bool {
+					running, unlocked := repairState()
+					return unlocked && !running
+				})
+			})
+
+			known.armRepair(retryWait)
+			timers.AwaitArmedAt(t, "the first background repair", timers.Now().Add(retryWait))
+			timers.Advance(retryWait)
+			testwait.Receive(t, "the proxy to withhold the bucket "+tc.name, held.Held())
+			timers.AwaitArmedAt(t, "the first attempt's deadline", timers.Now().Add(repairAttemptTimeout))
+			if _, unlocked := repairState(); unlocked {
+				t.Fatal("repairMu was not held while the bucket request was unanswered")
+			}
+
+			timers.Advance(repairAttemptTimeout)
+			testwait.Eventually(t, "repairMu to be released once the "+tc.name+" attempt's deadline passed", func() bool {
+				_, unlocked := repairState()
+				return unlocked
+			})
+			select {
+			case <-known.stopped:
+				t.Fatal("the attempt's deadline stopped the store")
+			default:
+			}
+
+			// The request stays withheld. The next attempt must count its deadline from its own
+			// start, not inherit the one that passed.
+			timers.AwaitArmedAt(t, "the retry's wait after the failed attempt", timers.Now().Add(retryWait))
+			timers.Advance(retryWait)
+			timers.AwaitArmedAt(t, "the next attempt's own deadline", timers.Now().Add(repairAttemptTimeout))
+		})
 	}
-	end()
 }
