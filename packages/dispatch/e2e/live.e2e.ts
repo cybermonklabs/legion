@@ -624,12 +624,12 @@ test("live: a fresh page load opens the socket without reading the event backlog
   // the margin's flat list, and the header shares the issue's own detail read.
   const firstLoad = [
     "/auth/whoami",
-    "/api/v1/inbox",
+    "/api/v1/me/asks/waiting-count",
     "/api/v1/issues?pinned=true",
     "/api/v1/projects",
     "/api/v1/me/state",
     `/api/v1/issues/${issue.key}`,
-    "/api/v1/agents",
+    "/api/v1/agents/states?id=bob",
     `/api/v1/issues/${issue.key}/comments`,
     `/api/v1/issues/${issue.key}/comments?limit=100&order=activity`,
     `/api/v1/issues/${issue.key}/asks?state=all`,
