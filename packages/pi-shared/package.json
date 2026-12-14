@@ -141,6 +141,10 @@
       "types": "./src/update-answered.ts",
       "bun": "./src/update-answered.ts"
     },
+    "./sent-tool-definitions": {
+      "types": "./src/sent-tool-definitions.ts",
+      "bun": "./src/sent-tool-definitions.ts"
+    },
     "./test/daemon-state": {
       "types": "./test/daemon-state.ts",
       "bun": "./test/daemon-state.ts"

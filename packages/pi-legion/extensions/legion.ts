@@ -49,6 +49,7 @@ import type {
 } from "@legion/pi-shared/pi-types";
 import { legionRoleClaimBridge } from "@legion/pi-shared/role-claim-bridge";
 import { everyRowSkills } from "@legion/pi-shared/role-skills";
+import { sentToolDescription } from "@legion/pi-shared/sent-tool-definitions";
 import {
   asyncJobKinds,
   reportActivityBetweenTurns,
@@ -892,8 +893,9 @@ export default function legionExtension(pi: PiApi): void {
     // start its first run: a tool turned on or off after that run would change the tools and the
     // Tool Inventory at a later request, and the provider would write the whole prompt cache
     // again. Until the claim registers, and after a boot that failed, the tool answers each call
-    // with its refusal (`registerLegionTool`).
-    registerLegionTool();
+    // with its refusal (`registerLegionTool`). Its description is the one the session's requests
+    // carried (K1 T legion in the same file), registered before the process's first request.
+    registerLegionTool(context);
     await activateLegionTool();
     // Every Legion session watches its own tool calls; a subagent's instance returned above. The
     // sweep has a managed interval of its own, a quarter of the ladder's step gap and never more
@@ -1407,43 +1409,75 @@ export default function legionExtension(pi: PiApi): void {
   // worker's, keyed by its role) or the claimed controller's; a `task` subagent holds neither and
   // is refused, as is a session whose boot has not registered yet.
   let legionToolRegistered = false;
-  const registerLegionTool = (): void => {
+  // The `legion` tool's description in this process's requests, and this build's own. A session
+  // whose requests carried another description, which a process of another plugin build sent,
+  // keeps that one until its next compaction, and gets this build's once as a hidden message after
+  // its last message (`sentToolDescription`): the tools come first in every request, so a changed
+  // description there would make the provider write the whole prompt cache again. Oh My Pi reads
+  // a registered tool's description at each request, so a change of `legionDescription` reaches
+  // the next one.
+  let legionDescription = "";
+  let buildLegionDescription = "";
+  const registerLegionTool = (context: CommandContext | SessionContext): void => {
     if (legionToolRegistered) return;
     legionToolRegistered = true;
-    pi.registerTool(
-      createLegionTool({
-        pi,
-        daemon: roleDaemon,
-        session: (context) => {
-          const sessionID = context.sessionManager.getSessionId();
-          const active = claimSession.capability(sessionID);
-          if (active !== undefined) {
-            return { kind: active.role === "architect" ? "architect" : "phase-worker", ...active };
-          }
-          if (controllerSession.isClaimedSession(sessionID)) {
-            return { kind: "controller", sessionID };
-          }
-          throw new Error("legion is available only to this session's registered claim");
-        },
-        controllerGrant: (sessionId) => controllerSession.mintGrant(sessionId),
-        onUpdateAnswered,
-        // The pane's own environment: its workspace and issue; PATH's jj, the one its shell runs;
-        // and the Dispatch pi-envoy's session reads (Oh My Pi's rule, in the same process), which
-        // the pane's `dispatch handoff-write` wrote the record to.
-        handoffReport: (phase, role, pullRequest) =>
-          paneHandoffReport(
-            sessionConfigFile("omp", process.env),
-            process.env,
-            process.cwd(),
-            currentSessionID(),
-            PI_LEGION_USER_AGENT
-          )(phase, role, pullRequest),
-        branchHead: () => findPushedBranchHead({ env: process.env }),
-        // The file pi-envoy's session reads: Oh My Pi's rule, in the same process.
-        dispatch: () => sessionDispatchClient(),
-      })
+    const tool = createLegionTool({
+      pi,
+      daemon: roleDaemon,
+      session: (context) => {
+        const sessionID = context.sessionManager.getSessionId();
+        const active = claimSession.capability(sessionID);
+        if (active !== undefined) {
+          return { kind: active.role === "architect" ? "architect" : "phase-worker", ...active };
+        }
+        if (controllerSession.isClaimedSession(sessionID)) {
+          return { kind: "controller", sessionID };
+        }
+        throw new Error("legion is available only to this session's registered claim");
+      },
+      controllerGrant: (sessionId) => controllerSession.mintGrant(sessionId),
+      onUpdateAnswered,
+      // The pane's own environment: its workspace and issue; PATH's jj, the one its shell runs;
+      // and the Dispatch pi-envoy's session reads (Oh My Pi's rule, in the same process), which
+      // the pane's `dispatch handoff-write` wrote the record to.
+      handoffReport: (phase, role, pullRequest) =>
+        paneHandoffReport(
+          sessionConfigFile("omp", process.env),
+          process.env,
+          process.cwd(),
+          currentSessionID(),
+          PI_LEGION_USER_AGENT
+        )(phase, role, pullRequest),
+      branchHead: () => findPushedBranchHead({ env: process.env }),
+      // The file pi-envoy's session reads: Oh My Pi's rule, in the same process.
+      dispatch: () => sessionDispatchClient(),
+    });
+    const sent = sentToolDescription(
+      context.sessionManager.getBranch?.() ?? [],
+      tool.name,
+      tool.description
     );
+    buildLegionDescription = tool.description;
+    legionDescription = sent.description;
+    pi.registerTool({
+      ...tool,
+      get description() {
+        return legionDescription;
+      },
+    });
+    // Oh My Pi appends a `nextTurn` message with no `triggerTurn` to an idle session at once, to
+    // the agent's messages and to the session file, so every later request carries it at that
+    // place, after every byte the requests before it sent.
+    if (sent.notice !== undefined) {
+      void pi.sendMessage(sent.notice, { deliverAs: "nextTurn", triggerTurn: false });
+    }
   };
+
+  // A compaction rewrites the messages from the start, and the request after it carries this
+  // build's description: the rule `sentToolDescription` reads a branch by.
+  pi.on("session_compact", async () => {
+    legionDescription = buildLegionDescription;
+  });
 
   pi.registerCommand("legion-claim-controller", {
     description: "Claim the Legion controller role and register daemon authority for this session",
@@ -1457,7 +1491,7 @@ export default function legionExtension(pi: PiApi): void {
       const refusal = envoyPluginRefusal();
       if (refusal !== undefined) throw new Error(refusal);
       await controllerSession.claim(context);
-      registerLegionTool();
+      registerLegionTool(context);
       await activateLegionTool();
     },
   });

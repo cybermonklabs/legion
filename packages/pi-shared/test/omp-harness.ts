@@ -1569,6 +1569,10 @@ export interface LegionPaneOptions {
   /** Extensions the pane loads before the Envoy and Legion entries: the tests' timer record
    *  (`@legion/test-fixtures/timer-record-preload`), first so it holds every timer they arm. */
   readonly extensions?: readonly string[];
+  /** The Legion plugin every life of the pane loads, by its root as a pod passes it: this
+   *  checkout's package by default, or a packed copy whose text a case changes between lives, as
+   *  a relaunch onto another build of the plugin finds it. */
+  readonly legionPlugin?: string;
   /** Lines appended to the profile's config.yml (`writeStandinProfile`), which is where a case
    * puts the settings its pane runs under — a fallback chain, say. */
   readonly config?: readonly string[];
@@ -1898,7 +1902,7 @@ export async function runLegionPane(
           // extension and the root's agents/ for the task catalog, which the bare extension file
           // gives no session.
           path.resolve(import.meta.dir, "../../pi-envoy/extensions/envoy.ts"),
-          path.resolve(import.meta.dir, "../../pi-legion"),
+          options.legionPlugin ?? path.resolve(import.meta.dir, "../../pi-legion"),
         ],
         home,
         workspace,

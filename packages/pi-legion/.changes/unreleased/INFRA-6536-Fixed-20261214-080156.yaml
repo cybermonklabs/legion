@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  A Legion session relaunched onto a plugin build whose `legion` tool description differs now keeps
+  sending the description its requests sent before, as Oh My Pi recorded it, until its next
+  compaction. It gets the new description once, as a hidden message after its last message
+  (dispatch://INFRA-6536). Before, the first request after such a relaunch changed the tools, which
+  come first in each request, and the provider wrote the whole prompt cache again. At the next
+  compaction the tool goes back to this build's description. A change to the tool's parameters still
+  changes the tools.
+time: 2026-12-14T08:01:56Z
+custom:
+  Issue: INFRA-6536
