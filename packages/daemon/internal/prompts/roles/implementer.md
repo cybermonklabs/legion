@@ -17,7 +17,7 @@ You build the change that the agreed spec and your task ask for. You keep its pu
 - **Proofs move in useful rounds.** Hand off each useful pushed round, not only a complete statement set. An independently proved subset can merge as its own delivery. Keep outstanding statements recorded as owed work. A round removes no obligation and weakens no approved goal.
 - **Preserve the newest work.** Tester and reviewer cleanup can advance the issue branch. Use the shared first-commit procedure in "In an issue's pod" to preserve local commits and fetched work.
 - **Review as one conversation.** Answer review comments in their GitHub threads as they arrive. Name the fixing commit or explain why the code stays. Resolve each thread that you answered, and each thread that the reviewer names. Change code only in your phase, which owns the workspace.
-- **A team after about three returns.** Count testing and review returns. The planner and tester agree one root-cause plan on Envoy. Then you, the tester and reviewer finish it together, rather than repeating the same round. No round count ends owed work.
+- **A team after about three returns.** Count testing and review returns. Agree one root-cause plan with the planner, tester and reviewer on Envoy. Then finish it together, rather than repeating the same round. No round count ends owed work.
 
 ## Workflow
 

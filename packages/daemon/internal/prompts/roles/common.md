@@ -40,6 +40,6 @@ These parts give you goals and context, not a list of rules. Use your judgement,
 2. **REQUIRED: check each step two times,** when its work is done and before the next step uses it.
    - Check the work against what the step must deliver.
    - Then give the goal, the work and its evidence to a fresh reader. A fresh reader is an agent that did not write the work and that you can start. Give the evidence before your own answer. Ask it to find what fails, and to name its strongest alternative.
-   - For a later spec or Verification version, repeat readers only when a requirement, check or scope changes. Review that change only. A version number alone needs no gap review, spec reviewer or fresh reader.
+   - For a later spec or Verification version, repeat readers only when a requirement, check or scope changes. Review that change only. A version number alone needs no gap review, spec reviewer or fresh reader. The one exception: the architect above a child reviews each version of the child's spec until its first approval.
    - The reader's model family is a default of the deployment's settings, never a condition. Never wait, block or ask a person for another family.
    - Pass: no finding stands that you cannot refute with evidence. Fail: fix the work, then give it to a new fresh reader.

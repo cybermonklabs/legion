@@ -6,8 +6,9 @@ body: |-
   it checked, with its source, and puts anything else as a question. The architect keeps a task's
   decision in that task's thread and sends its link to the running step, putting it in the task's
   text only when it changes what the task delivers, and it reviews each version of a child's spec
-  that changes a requirement, a check or the scope; a child's architect needs no approval from
-  above for a version that changes none of them.
+  until its first approval, then only a version that changes a requirement, a check or the scope;
+  after that approval a child's architect needs no approval from above for a version that changes
+  none of them.
 time: 2026-12-12T18:05:04Z
 custom:
   Issue: INFRA-6331

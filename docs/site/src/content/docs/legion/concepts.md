@@ -863,7 +863,7 @@ once the checks the repository requires pass. For a pull request in the merge qu
 ask nor a `DIRTY` merge state alone is a conflict, since both rest on GitHub's mergeability, which
 can lag behind the base: the merger first tests the head on the tip of the base with
 `git merge-tree`. A clean merge keeps the entry in the queue, and the merger pushes nothing.
-For a confirmed conflict, the retained-entry rule below decides whether to report and wait or merge the base.
+For a confirmed conflict, the merger merges the base and pushes the checked resolution.
 It may ask the implementer, the tester or the reviewer what they know over
 Envoy. For the merge itself, it sends the issue back with `request_backward_move` only for a
 conflict it cannot resolve, or for a check the repository requires that the change itself fails,
@@ -882,9 +882,10 @@ cancel ended: neither is a sign of an outside fault. The log of the job that dec
 remaining check decides the cause. A failure of the change itself sends the issue back. A failure
 the base's newer code causes takes a merge of the base that adapts the change, since a merge whose
 tree is git's own merge of the head and the base's tip gives the tree that already failed. A check
-that fails on the base too is a wait, with nothing pushed and nothing taken out, and once the
-base's fix lands the same head enters the queue again. A cause that is not the entry's fault has
-one of four signs: `runner shutdown`, `lost communication`, `cancelled from outside` (a cancel
+that fails on the base too is the merger's to fix in the issue's own work, under that work's
+review and checks, and the fixed head enters the queue once they pass. A cause that is not the
+entry's fault has one of four signs: `runner shutdown`, `lost communication`,
+`cancelled from outside` (a cancel
 before the job's time limit, with no failed step) or `flaky test`. For it, the merger makes no
 re-run and enters the head the daemon's message names again, once for that removal. It records
 that entry in a comment on the issue whose first line starts
@@ -912,15 +913,15 @@ group, or with a merge group on which a required check failed. Then no removal c
 state can stay unknown for many minutes, and the daemon's two conflict reads find nothing. So at
 each read of its watch that gives `UNMERGEABLE`, the merger decides the cause itself, in its own
 turn, in this order. For a head that conflicts with the tip of the base, which the merger fetches
-alone with an explicit refspec and tests with `git merge-tree`, it reports the retained entry, the
-base commit and every conflicting file to its architect and ends with a `WAITING` line about that
-queue entry. It makes no push, dequeue, enqueue or backward move. A required check
+alone with an explicit refspec and tests with `git merge-tree`, it resolves the conflict in a merge
+of the base and pushes the checked resolution, whose new head takes the entry out. A required check
 other than `merge-window` that failed on the entry's own merge group, as a check run or as a commit
 status of that commit: the merger takes nothing out, reads the log of the job that decided each
 such check and acts by the cause, as above. A failure of the change itself sends the issue back,
 and one the base's newer code causes gets a merge of the base that adapts the change, the push of
-a new head taking the entry out in either case. A check that fails on the base too is a wait. For
-any other cause the merger takes nothing out, tells the architect once and watches on: where the
+a new head taking the entry out in either case. A check that fails on the base too is fixed in the
+issue's own work, as above. For any other cause the merger takes nothing out, tells the
+architect once and watches on: where the
 queue merges every entry ahead of a group that passes (`HEADGREEN` grouping), a later passing group
 can still merge the entry, and a dequeue would lose that merge and make GitHub build every group
 behind it again. A removal that GitHub makes later is handled as above. A failed `merge-window`
