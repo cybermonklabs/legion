@@ -351,6 +351,33 @@ func TestARoundWaitsOnlyOnThePullRequestsThatMergeInIt(t *testing.T) {
 			t.Fatalf("after the read of the ready L1 = %+v, want its merge state clean", linked)
 		}
 	})
+
+	t.Run("case 10: a merge state read before an event that leaves the draft flag as it is keeps the read", func(t *testing.T) {
+		t.Parallel()
+		pool, engine, apply, root := setup(t, false)
+		publish := roundScopePublisher(t, pool, engine, root.Key)
+		publish(deployLink.Number, reviewLinkedHead, "fix/deploy", "converted_to_draft", true)
+		publish(deployLink.Number, reviewLinkedHead, "fix/deploy", "ready_for_review", false)
+		ready := storedPullRequest(t, pool, deployLink.Repo, deployLink.Number)
+		if ready == nil || ready.Draft || ready.DraftAt.IsZero() {
+			t.Fatalf("after ready_for_review L1 = %+v, want it ready with the clock of that observation", ready)
+		}
+		readAt := ready.DraftAt.Add(30 * time.Second)
+		// GitHub's activity on L1 after the read, at the same head and still ready: its updated_at
+		// moves past the read, and the draft flag does not change.
+		publish(deployLink.Number, reviewLinkedHead, "fix/deploy", "synchronize", false)
+		if moved := storedPullRequest(t, pool, deployLink.Repo, deployLink.Number); moved == nil || moved.Draft ||
+			!moved.DraftAt.After(readAt) || moved.HeadSHA != reviewLinkedHead {
+			t.Fatalf("after the activity L1 = %+v, want it ready at %s with its draft observation after the read at %s", moved, reviewLinkedHead, readAt)
+		}
+		mustSpend(t, "the read taken before the activity", apply("read-before-activity", intake.PullRequestMergeability{Repo: deployLink.Repo,
+			Number: deployLink.Number, HeadSHA: reviewLinkedHead, Base: "main", Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean,
+			ReviewsRequested: new(0), HeadChecks: record.HeadChecksConcluded, ReadAt: readAt}))
+		if linked := storedPullRequest(t, pool, deployLink.Repo, deployLink.Number); linked == nil ||
+			linked.MergeState != record.MergeStateClean || !linked.StateReadAt.Equal(readAt) {
+			t.Fatalf("after the read L1 = %+v, want its merge state clean read at %s: the activity left the draft flag as it was", linked, readAt)
+		}
+	})
 }
 
 func clauseAfter(text, name string) string {

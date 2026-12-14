@@ -279,16 +279,19 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 			"mergeable", string(fact.Mergeable), "mergeState", string(fact.MergeState))
 		return intake.Result{}, nil
 	}
-	if !fact.ReadAt.IsZero() && fact.ReadAt.Before(pr.DraftAt) {
-		// GitHub read the merge state before it changed whether the pull request is a draft, so the
-		// answer speaks of the state before that change: `draft` for one since marked ready, or a
-		// mergeable state for one since made a draft. Recording it would put GitHub's old answer on
-		// the new state, and a round could be told stuck on a `draft` GitHub no longer gives
-		// (writeDraft, which clears that answer for the same reason). The read of the flag's own
-		// fact answers for the state the record now holds.
-		e.logOnCommit(ctx, "workflow: GitHub's merge state was read before the draft flag the record holds; the read is dropped",
+	if fact.MergeState == record.MergeStateDraft && !pr.Draft && !pr.DraftAt.IsZero() {
+		// GitHub answers `draft` only for a draft, and the record holds the pull request ready by
+		// an observation of its draft flag (DraftAt). So GitHub read this answer before the
+		// ready_for_review the daemon recorded, or after a converted_to_draft it has not recorded
+		// yet, whose own fact asks for a read again. Recorded, it would tell a round stuck on a
+		// `draft` the record does not hold (writeDraft clears that answer for the same reason).
+		// The fence reads the flag, not a clock: GitHub's updated_at, which DraftAt holds, moves on
+		// every push and other activity that leaves the flag as it is, so a time fence would drop a
+		// good read taken just before such an event. A row with no draft observation keeps the
+		// answer, as before the flag was recorded.
+		e.logOnCommit(ctx, "workflow: GitHub's merge state answers draft for a pull request the record holds ready; the read is dropped",
 			"issue", pr.Issue, "pullRequest", pr.Number, "head", pr.HeadSHA, "readAt", fact.ReadAt, "draftAt", pr.DraftAt,
-			"draft", pr.Draft, "mergeable", string(fact.Mergeable), "mergeState", string(fact.MergeState))
+			"mergeable", string(fact.Mergeable))
 		return intake.Result{}, nil
 	}
 	readAt := fact.ReadAt
