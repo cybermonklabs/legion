@@ -2314,6 +2314,10 @@ function intentView(form: NewlineForm, parse: (text: string) => MdNode, boxed: b
   return { definitions: definitionsOf(tree), lists, locations, text, units };
 }
 
+/** The topmost line of the difference-(2) run that holds `item`: the first line of difference-(2)
+ *  items that the walk up through its empty holders meets. That line stands directly under words,
+ *  which end any run above it, so `"    - "` under `"    1. X"` in `"- A\n  - \n    1. X\n    - "`
+ *  tops its own run and is not part of the run at `"  - "`. */
 function runBefore(reading: BoxReading, item: Pick<ListItem, "node">): number | undefined {
   const byNode = new Map(reading.units.map((unit) => [unit.node, unit]));
   const byId = new Map(reading.units.map((unit) => [unit.id, unit]));
@@ -2323,37 +2327,57 @@ function runBefore(reading: BoxReading, item: Pick<ListItem, "node">): number | 
       reading.text.split("\n")[held.startLine].slice(held.markerIndex + held.token.length).trim() === "");
   };
   let unit = byNode.get(item.node);
-  let top: number | undefined;
   while (unit !== undefined) {
     if (unit.kind === "item") {
-      if (!markerOnly(unit)) break;
-      if (reading.ownLines.has(unit.line)) top = unit.line;
+      if (!markerOnly(unit)) return undefined;
+      if (reading.ownLines.has(unit.line)) return unit.line;
     }
     unit = unit.container === null ? undefined : byId.get(unit.container);
   }
-  return top;
+  return undefined;
+}
+
+/** The units the intent affects, in the box's reading before the key: the acted item, and for a
+ *  split at the end of the words or inside them each block it holds after the split paragraph,
+ *  each such block itself, which moves into the new item. */
+function affectedUnits(model: KeyModel, operation: NewlineDecision["operation"]): Unit[] {
+  const { reading } = model;
+  const old = reading.units.find((unit) => unit.node === reading.items[model.touched[0]].node);
+  if (old === undefined) return [];
+  if (operation !== "O1" && operation !== "O2") return [old];
+  const end = model.paragraph?.position?.end?.offset ?? Infinity;
+  return [old, ...reading.units.filter((unit) => unit.container === old.id && (unit.node.position?.start.offset ?? 0) > end)];
+}
+
+/** The block just before `unit` in its holder, in the box's reading before the key. */
+function unitBefore(reading: BoxReading, unit: Unit): Unit | undefined {
+  const at = unit.node.position?.start.offset ?? 0;
+  return reading.units.filter((each) => each.container === unit.container && (each.node.position?.start.offset ?? 0) < at).at(-1);
 }
 
 /** The source lines that check 2's prior-absorption clause protects from a form's blank line: an
  *  untouched difference-(2) line that Dispatch's reading before the key absorbed into the words of
- *  an affected unit or of the block just before one. */
-function absorbedLines(model: KeyModel, operation: NewlineDecision["operation"]): Set<number> {
+ *  an affected unit or of the block just before one. Check 2 keeps a line absorbed only with the
+ *  same contiguous lines after it, from that block's first difference-(2) line to its end, so a
+ *  block whose lines there `form` rewrites, moves apart or drops protects none. */
+function absorbedLines(model: KeyModel, operation: NewlineDecision["operation"], form: NewlineForm): Set<number> {
   const { reading } = model;
-  const old = reading.units.find((unit) => unit.node === reading.items[model.touched[0]].node);
-  if (old === undefined) return new Set();
-  const affected = new Set([old]);
-  if (operation === "O1" || operation === "O2") {
-    const end = model.paragraph?.position?.end?.offset ?? Infinity;
-    for (const unit of reading.units) if (unit.container === old.id && (unit.node.position?.start.offset ?? 0) > end) affected.add(unit);
-  }
-  const touching = new Set([...affected].map((unit) => unit.id));
+  const affected = affectedUnits(model, operation);
+  const touching = new Set(affected.map((unit) => unit.id));
   for (const unit of affected) {
-    const at = unit.node.position?.start.offset ?? 0;
-    const previous = reading.units.filter((each) => each.container === unit.container && (each.node.position?.start.offset ?? 0) < at).at(-1);
+    const previous = unitBefore(reading, unit);
     if (previous !== undefined) touching.add(previous.id);
   }
   const { raw } = reading;
   const starts = lineStarts(raw.text);
+  const original = raw.text.split("\n");
+  const written = form.text.split("\n");
+  const unchanged = (first: number, to: number) => {
+    const at = form.sources.indexOf(first);
+    for (let line = first; line <= to; line++)
+      if (at < 0 || form.sources[at + line - first] !== line || written[at + line - first] !== original[line]) return false;
+    return true;
+  };
   const lines = new Set<number>();
   for (const block of raw.units) {
     if (block.kind !== "paragraph" && !block.kind.startsWith("heading-")) continue;
@@ -2364,23 +2388,66 @@ function absorbedLines(model: KeyModel, operation: NewlineDecision["operation"])
     const owner = ownerIndex === -1 ? undefined : reading.units.find((unit) => unit.node === reading.items[reading.kept[ownerIndex]]?.node);
     const own = reading.units.find((unit) => unit.kind === block.kind && unit.line === from);
     if ((owner === undefined || !touching.has(owner.id)) && (own === undefined || !touching.has(own.id))) continue;
-    for (let line = from + 1; line <= to; line++)
-      if (reading.ownLines.has(line) && !reading.units.some((unit) => unit.kind === "item" && unit.line === line && affected.has(unit))) lines.add(line);
+    let first = from + 1;
+    while (first <= to && !reading.ownLines.has(first)) first++;
+    if (first > to || !unchanged(first, to)) continue;
+    for (let line = first; line <= to; line++)
+      if (reading.ownLines.has(line) && !affected.some((unit) => unit.kind === "item" && unit.line === line)) lines.add(line);
   }
   return lines;
 }
 
-/** The topmost source lines of the difference-(2) runs that hold the empty marker's place, are
- *  affected or stand just before an affected item in its holder, in source order. */
-function relevantRuns(model: KeyModel, operation: NewlineDecision["operation"]): number[] {
+/** The last source line of the difference-(2) run that `top` tops (line 13 of the intent table):
+ *  each next line holds an empty item, on a line of its own, that an item of the line above holds,
+ *  down to the first item with words; a later sibling is not part of it. `lines` are the box
+ *  reading's lines. */
+function runEnd(reading: BoxReading, lines: readonly string[], top: number): number {
+  const on = (line: number) => reading.items.flatMap((item, index) => (item.startLine === line ? [index] : []));
+  let line = reading.lineIn[top];
+  let holders = on(line);
+  for (let next = on(line + 1); next.length > 0; next = on(line + 1)) {
+    const inner = reading.items[next[next.length - 1]];
+    if (!holders.includes(reading.items[next[0]].parent) || lines[line + 1].slice(inner.markerIndex + inner.token.length).trim() !== "") break;
+    line++;
+    holders = next;
+  }
+  return reading.sourceLines[line] ?? top;
+}
+
+/** The topmost source lines, in source order, of the difference-(2) runs that are affected, that
+ *  stand just before an affected item in its holder, or that hold a place: by the box's run
+ *  (`runBefore`), or where Dispatch's paragraph or heading before the key (`spanOf`) takes in the
+ *  run's topmost line and the place's line, above or below it (plan v214). That reading goes on
+ *  through items with words that cannot interrupt it, as `2. C` under an empty `1.`, where the
+ *  box's run stops. The places are the empty marker's line or O6 and O7's emptied line, each
+ *  affected unit, the block just before each in its holder, and each one's holder, a lift's
+ *  destination included. */
+function relevantRuns(
+  model: KeyModel,
+  operation: NewlineDecision["operation"],
+  spanOf: (line: number) => readonly [number, number] | undefined
+): number[] {
   const { reading, touched } = model;
   const item = reading.items[touched[0]];
+  const affected = affectedUnits(model, operation);
   const runs: (number | undefined)[] = [];
+  // A split at the end of the words or inside them puts the new marker at the caret; every other
+  // operation empties or removes the acted item's own marker line.
+  const places: (number | undefined)[] = [operation === "O1" || operation === "O2"
+    ? reading.sourceLines[lineOf(lineStarts(reading.text), model.offset)]
+    : reading.sourceLines[item.startLine]];
+  for (const unit of affected)
+    places.push(unit.line, unitBefore(reading, unit)?.line, reading.units.find((each) => each.id === unit.container)?.line);
   if (operation === "O4" || operation === "O5") {
     const parent = reading.items[item.parent];
     const parentUnit = reading.units.find((unit) => unit.node === parent?.node);
     const destination = reading.units.find((unit) => unit.id === parentUnit?.container);
+    places.push(destination?.line);
     if (destination !== undefined) runs.push(runBefore(reading, destination));
+  }
+  for (const place of places) {
+    const span = place === undefined ? undefined : spanOf(place);
+    if (span !== undefined) runs.push(...[...reading.ownLines.keys()].filter((top) => span[0] <= top && top <= span[1]));
   }
   runs.push(runBefore(reading, item));
   const holder = reading.items[item.parent];
@@ -2389,20 +2456,17 @@ function relevantRuns(model: KeyModel, operation: NewlineDecision["operation"]):
   const previous = reading.items.findLast((each) => each.endLine < item.startLine &&
     reading.units.find((unit) => unit.node === each.node)?.container === container);
   if (previous !== undefined) runs.push(runBefore(reading, previous));
-  if (operation === "O1" || operation === "O2") {
-    const old = reading.units.find((unit) => unit.node === item.node);
-    const end = model.paragraph?.position?.end?.offset ?? Infinity;
-    for (const moved of reading.units)
-      if (moved.kind === "item" && moved.container === old?.id && (moved.node.position?.start.offset ?? 0) > end)
-        runs.push(runBefore(reading, moved));
-  }
-  const absorbed = absorbedLines(model, operation);
-  return [...new Set(runs.filter((run): run is number => run !== undefined && !absorbed.has(run)))].sort((a, b) => a - b);
+  for (const moved of affected.slice(1)) if (moved.kind === "item") runs.push(runBefore(reading, moved));
+  return [...new Set(runs.filter((run): run is number => run !== undefined))].sort((a, b) => a - b);
 }
 
-/** Form 3's lines in `form`: the mapped topmost line of each relevant run, except a run whose top
- *  is the empty marker's line, whose blank line is form 2's, and one whose top stands directly under
- *  that line as the first block of the marker's item, which a blank line would end before it. */
+/** Form 3's lines in `form`, in order: the mapped topmost line of each relevant run, and of each
+ *  run whose top stands directly under a line that Dispatch's reading before the key took into the
+ *  words of a run given a blank line here or of an affected unit, where the box reads that line as
+ *  a block of its own and check 2 does not keep it absorbed, again for each run so added (plans
+ *  v214 and v215). No run gets one whose top is the empty marker's line, whose blank line is form
+ *  2's; or stands directly under that line as the first block of the marker's item, which a blank
+ *  line would end before it; or is a line that check 2 keeps absorbed. */
 function formRunLines(model: KeyModel, operation: NewlineDecision["operation"], form: NewlineForm): number[] {
   const { reading } = model;
   const item = reading.items[model.touched[0]];
@@ -2412,11 +2476,35 @@ function formRunLines(model: KeyModel, operation: NewlineDecision["operation"], 
   const firstBlock = ((operation === "O1" || operation === "O2") && model.wordless !== undefined) || operation === "O4" || operation === "O5"
     ? reading.units.find((unit) => unit.container === old?.id && (unit.node.position?.start.offset ?? 0) > end)
     : undefined;
-  return relevantRuns(model, operation).flatMap((run) => {
+  const absorbed = absorbedLines(model, operation, form);
+  const starts = lineStarts(reading.raw.text);
+  const spans = reading.raw.units.flatMap((unit) => unit.kind === "paragraph" || unit.kind.startsWith("heading-")
+    ? [[lineOf(starts, unit.node.position?.start.offset ?? 0), lineOf(starts, Math.max(0, (unit.node.position?.end?.offset ?? 0) - 1))] as const]
+    : []);
+  const spanOf = (line: number) => spans.find(([from, to]) => from <= line && line <= to);
+  const blanked = new Map<number, number>();
+  const added: number[] = [];
+  const add = (run: number) => {
+    if (blanked.has(run) || absorbed.has(run)) return;
     const line = form.sources.indexOf(run);
     const heldFirst = form.markerLine !== undefined && line === form.markerLine + 1 && firstBlock?.kind === "item" && firstBlock.line === run;
-    return line < 0 || line === form.markerLine || run === emptied || heldFirst ? [] : [line];
-  });
+    if (line < 0 || line === form.markerLine || run === emptied || heldFirst) return;
+    blanked.set(run, line);
+    added.push(run);
+  };
+  const under = (line: number, after: number) => {
+    const span = spanOf(line);
+    for (let taken = after + 1; span !== undefined && taken <= span[1]; taken++)
+      if (reading.ownLines.has(taken + 1) && !absorbed.has(taken) && reading.units.some((unit) => unit.line === taken)) add(taken + 1);
+  };
+  for (const run of relevantRuns(model, operation, spanOf)) add(run);
+  for (const unit of affectedUnits(model, operation)) under(unit.line, unit.line);
+  const boxLines = reading.text.split("\n");
+  for (let next = 0; next < added.length; next++) {
+    const last = runEnd(reading, boxLines, added[next]);
+    for (let line = added[next]; line <= last; line++) under(line, last);
+  }
+  return [...blanked.values()].sort((a, b) => a - b);
 }
 
 function spacedForm(form: NewlineForm, blanks: readonly number[]): NewlineForm {

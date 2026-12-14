@@ -4899,6 +4899,95 @@ want("v25 O1 alternating witness: no blank ends the new empty item before its fi
   alternatingRefusal?.reason,
   alternatingRefusal !== undefined && alternatingRefusal.actual !== alternatingRefusal.expected,
 ], [{ operation: "O1", form: 3 }, { text: alternatingAfter, caret: 6 }, undefined, alternatingItems, false, "moved-item-not-preserved", true]);
+const reachWitness = "1. A\n   1. \n      1. \n      2. C\n         1. D";
+const reachPlan = adHoc(reachWitness);
+const reachSpec = enterAt(reachWitness, 33);
+const reachAfter = "1. A\n\n   1. \n      1. \n      2. C\n\n         1. \n         2. D";
+const reachTyped = "1. A\n\n   1. \n      1. \n      2. C\n\n         1. Zed\n         2. D";
+const reachItems: readonly GfmItem[] = [["A", null, 1, null], ["", "A", 2, null], ["", "", 3, null], ["C", "", 3, null], ["", "C", 4, null], ["D", "C", 4, null]];
+const reachTypedItems: readonly GfmItem[] = [...reachItems.slice(0, 4), ["Zed", "C", 4, null], ["D", "C", 4, null]];
+want("v26 O3 reach-through witness: A's paragraph before the key takes the run at 5 through 2. C to D's line, so form 4 is the first that passes", [
+  read(reachWitness).map(([, parent, depth]) => [parent, depth]),
+  newlineIntentAt(reachWitness, parse, reachPlan.items, reachSpec),
+  plainNewlineAt(reachWitness, parse, reachPlan.items, reachSpec),
+  readBackRefusalAt(reachWitness, parse, reachPlan.items, reachSpec),
+  read(reachAfter), read(blankBeforeMarkerOnlyLines(reachAfter, parse)),
+  independentTypingAt(reachAfter, 47, "Zed", parse),
+  read(reachTyped), read(blankBeforeMarkerOnlyLines(reachTyped, parse)), readBlocks(reachTyped),
+], [[[null, 1]], { operation: "O3", form: 4 }, { text: reachAfter, caret: 60 }, undefined, reachItems, reachItems, reachTyped, reachTypedItems, reachTypedItems, []]);
+// v25's run selection stops at `2. C`, so it tries only the plain form and form 2, which is form 4
+// without the reach-through line; form 3 alone has that line without form 2's.
+const reachForm = (text: string, caret: number, sources: readonly (number | undefined)[], markerLine: number) => ({
+  caret, left: { lifted: false, line: markerLine, marker: 9 }, madeLine: markerLine, madeMarker: 9, markerLine, oldLine: markerLine + 1, oldMarker: 9, sources, text,
+});
+want("v26 O3 reach-through controls: the plain form, form 2 and form 3 alone are refused, so no form passes without the rule", [
+  reachForm("1. A\n   1. \n      1. \n      2. C\n         1. \n         2. D", 58, [0, 1, 2, 3, 4, 4], 4),
+  reachForm("1. A\n   1. \n      1. \n      2. C\n\n         1. \n         2. D", 59, [0, 1, 2, 3, undefined, 4, 4], 5),
+  reachForm("1. A\n\n   1. \n      1. \n      2. C\n         1. \n         2. D", 59, [0, undefined, 1, 2, 3, 4, 4], 5),
+].map((form) => {
+  const refusal = newlineFormRefusalAt(reachWitness, parse, reachPlan.items, reachSpec, form);
+  return [refusal?.reason, refusal !== undefined && refusal.actual !== refusal.expected];
+}), [["moved-item-not-preserved", true], ["moved-item-not-preserved", true], ["moved-item-not-preserved", true]]);
+const blockBeforeWitness = "- A\n  1.\n  2. C\n\n  3. |";
+const blockBeforePlan = adHoc(blockBeforeWitness);
+const blockBeforeSpec = enterAt(blockBeforeWitness, 23);
+const blockBeforeAfter = "- A\n\n  1.\n  2. C\n\n  3. |\n  4. ";
+const blockBeforeTyped = "- A\n\n  1.\n  2. C\n\n  3. |\n  4. Zed";
+const blockBeforeItems: readonly GfmItem[] = [["A", null, 1, null], ["", "A", 2, null], ["C", "A", 2, null], ["|", "A", 2, null], ["", "A", 2, null]];
+const blockBeforeTypedItems: readonly GfmItem[] = [...blockBeforeItems.slice(0, 4), ["Zed", "A", 2, null]];
+want("v28 O1 block-before witness: A's paragraph before the key takes the run at 4 through 2. C, the block just before the split item, so form 3 is the first that passes", [
+  read(blockBeforeWitness).map(([, , depth]) => depth),
+  newlineIntentAt(blockBeforeWitness, parse, blockBeforePlan.items, blockBeforeSpec),
+  plainNewlineAt(blockBeforeWitness, parse, blockBeforePlan.items, blockBeforeSpec),
+  readBackRefusalAt(blockBeforeWitness, parse, blockBeforePlan.items, blockBeforeSpec),
+  read(blockBeforeAfter), read(blankBeforeMarkerOnlyLines(blockBeforeAfter, parse)),
+  independentTypingAt(blockBeforeAfter, 30, "Zed", parse),
+  read(blockBeforeTyped), read(blankBeforeMarkerOnlyLines(blockBeforeTyped, parse)), readBlocks(blockBeforeTyped),
+], [[1, 2], { operation: "O1", form: 3 }, { text: blockBeforeAfter, caret: 30 }, undefined, blockBeforeItems, blockBeforeItems, blockBeforeTyped, blockBeforeTypedItems, blockBeforeTypedItems, []]);
+// Without plan v214's places the run at 4 holds no place of this key, so only the plain form and
+// form 2 are tried, and Dispatch then reads 2. C as A's words.
+const blockBeforeForm = (text: string, caret: number, sources: readonly (number | undefined)[], markerLine: number) => ({
+  caret, left: undefined, madeLine: markerLine, madeMarker: 2, markerLine, oldLine: 4, oldMarker: 2, sources, text,
+});
+want("v28 O1 block-before controls: the plain form and form 2, without the run's blank line, are refused", [
+  blockBeforeForm("- A\n  1.\n  2. C\n\n  3. |\n  4. ", 29, [0, 1, 2, 3, 4, 4], 5),
+  blockBeforeForm("- A\n  1.\n  2. C\n\n  3. |\n\n  4. ", 30, [0, 1, 2, 3, 4, undefined, 4], 6),
+].map((form) => {
+  const refusal = newlineFormRefusalAt(blockBeforeWitness, parse, blockBeforePlan.items, blockBeforeSpec, form);
+  return [refusal?.reason, refusal !== undefined && refusal.actual !== refusal.expected];
+}), [["moved-item-not-preserved", true], ["moved-item-not-preserved", true]]);
+const holderWitness = "1. Alpha\n   1.  \n   2. Zed\n      1. Bravo\n2. Charlie\n";
+const holderPlan = adHoc(holderWitness);
+const holderSpec = enterAt(holderWitness, 27);
+const holderAfter = "1. Alpha\n\n   1.  \n   2. Zed\n\n      1. \n      2. Bravo\n2. Charlie\n";
+const holderTyped = "1. Alpha\n\n   1.  \n   2. Zed\n\n      1. Zed\n      2. Bravo\n2. Charlie\n";
+const holderItems: readonly GfmItem[] = [
+  ["Alpha", null, 1, null], ["", "Alpha", 2, null], ["Zed", "Alpha", 2, null], ["", "Zed", 3, null], ["Bravo", "Zed", 3, null], ["Charlie", null, 1, null],
+];
+const holderTypedItems: readonly GfmItem[] = [...holderItems.slice(0, 3), ["Zed", "Zed", 3, null], ...holderItems.slice(4)];
+want("v28 O3 holder witness: Alpha's paragraph before the key takes the run at 9 through 2. Zed, the split item's holder, so form 4 is the first that passes", [
+  read(holderWitness).map(([, , depth]) => depth),
+  newlineIntentAt(holderWitness, parse, holderPlan.items, holderSpec),
+  plainNewlineAt(holderWitness, parse, holderPlan.items, holderSpec),
+  readBackRefusalAt(holderWitness, parse, holderPlan.items, holderSpec),
+  read(holderAfter), read(blankBeforeMarkerOnlyLines(holderAfter, parse)),
+  independentTypingAt(holderAfter, 38, "Zed", parse),
+  read(holderTyped), read(blankBeforeMarkerOnlyLines(holderTyped, parse)), readBlocks(holderTyped),
+], [[1, 2, 1], { operation: "O3", form: 4 }, { text: holderAfter, caret: 48 }, undefined, holderItems, holderItems, holderTyped, holderTypedItems, holderTypedItems, []]);
+// Without plan v214's places the run at 9 holds no place of this key, so only the plain form and
+// form 2 are tried, and Dispatch then reads Bravo under Alpha; form 3 alone leaves the new item
+// and Bravo in Zed's words.
+const holderForm = (text: string, caret: number, sources: readonly (number | undefined)[], markerLine: number) => ({
+  caret, left: { lifted: false, line: markerLine, marker: 6 }, madeLine: markerLine, madeMarker: 6, markerLine, oldLine: markerLine + 1, oldMarker: 6, sources, text,
+});
+want("v28 O3 holder controls: the plain form and form 2, without the run's blank line, and form 3 alone are refused", [
+  holderForm("1. Alpha\n   1.  \n   2. Zed\n      1. \n      2. Bravo\n2. Charlie\n", 46, [0, 1, 2, 3, 3, 4, 5], 3),
+  holderForm("1. Alpha\n   1.  \n   2. Zed\n\n      1. \n      2. Bravo\n2. Charlie\n", 47, [0, 1, 2, undefined, 3, 3, 4, 5], 4),
+  holderForm("1. Alpha\n\n   1.  \n   2. Zed\n      1. \n      2. Bravo\n2. Charlie\n", 47, [0, undefined, 1, 2, 3, 3, 4, 5], 4),
+].map((form) => {
+  const refusal = newlineFormRefusalAt(holderWitness, parse, holderPlan.items, holderSpec, form);
+  return [refusal?.reason, refusal !== undefined && refusal.actual !== refusal.expected];
+}), [["moved-item-not-preserved", true], ["moved-item-not-preserved", true], ["moved-item-not-preserved", true]]);
 const untouchedQuoteRun = "- a\n\n  > B\n  >   *\n  >     - C";
 want("v24 a moved quote keeps its untouched internal run in the passing plain form", [
   newlineIntentAt(untouchedQuoteRun, parse, adHoc(untouchedQuoteRun).items, enterAt(untouchedQuoteRun, 3)),
