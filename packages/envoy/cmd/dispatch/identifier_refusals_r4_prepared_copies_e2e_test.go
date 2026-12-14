@@ -163,9 +163,7 @@ func r4PreparedCopies(t *testing.T, h *identifierRefusalsHarness, name string) {
 				"/api/v2/delivery/measures", "/api/v2/delivery/pipeline",
 			} {
 				win := identifierTimeWindow{Start: time.Now()}
-				bracket := stack.beginClockBracket(t, http.MethodGet, path)
-				answer := stack.call(t, credPersonalPerson, http.MethodGet, path, "", nil)
-				clocks := bracket.end(t)
+				answer, clocks := stack.callWitnessed(t, credPersonalPerson, http.MethodGet, path, "", nil)
 				win.End = time.Now()
 				if answer.status != http.StatusOK {
 					t.Fatalf("%s copies read status=%d", role.Name, answer.status)
