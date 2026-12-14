@@ -66,7 +66,7 @@ leg count, times the worst drift a row-time table up to a week old was measured 
 [the step's section](#shard-browser-budget)
 holds the derivation.
 Under Bazel a browser step's bound is held to what its job's ceiling leaves it; this one keeps its
-hang guard, 9 s past what its ceiling leaves:
+hang guard, 11 s past what its ceiling leaves:
 [the section on the Bazel steps](#bazel-budgets) says why.
 
 No permissions: block, and that is not what decides this workflow's scopes. A called workflow
@@ -119,7 +119,7 @@ The suite script reads the placed binaries under GITHUB_WORKSPACE, writes its re
 The shard job's step has a 34-minute hang guard; under it the legs ran 670 to 1,048 s in the runs above, and main's 72 legs of its section's census 627 to 1,068 s.
 The shard job's pull-request lane runs a second browser step after its own, the reference rows' ([the third lane's section](#the-third-lane-references)), and carries 14 minutes for its own, less than the 30 the job's 56 leave beside that step's 3, so that a hung leg ends sooner: 14 minutes hold the lane's own rows more than four times over (below), and only the full lane's longer rows need more.
 The lane's own rows took 155 s at most over 18 legs (155 x 1.15 = 178 s, 3 min), and the reference rows' step 92 s (92 x 1.15 = 106 s, 2 min; the hang guard from the runners' spread, 1.75 x the p90 of 90 s x 1.115, is 176 s, 3 min).
-Those two steps and the 17 s of steps that upload the second run's output give the lane the sum 840 + 180 + 480 + 503 + 4 + 59 + 180 + 120 = 2,366 s, 39 min 26 s, under the same ceiling of 56; the full lane's sum is 3,369 s.
+Those two steps and the 17 s of steps that upload the second run's output give the lane the sum 840 + 180 + 480 + 503 + 4 + 59 + 180 + 120 = 2,366 s, 39 min 26 s, under the same ceiling of 56; the full lane's sum is 3,371 s.
 A step cut at its bound fails by its name, which is this file's signal to derive it again; since no ceiling rises, a sum that then passes its ceiling is closed by making a step faster.
 The remote cache's drain, the post step "Set up Bazel" adds ([the remote cache](ci-caches.md#the-remote-cache)), is in no step's bound and in no sum above: it runs after the job's last step, under the bound of "Set up Bazel", which sets none, waits only while the job's uploads stay queued, at most 60 s, and then counts the job's remote hits.
 
@@ -1662,7 +1662,7 @@ nothing can make it launch another engine, and so keeps this one download.
 ## Postgres image
 
 The image the harness starts each Playwright run's Postgres from, pulled here so the browser steps of its job after it do not pay for it inside their own budgets, as the visual job pulls it.
-The digest is written once in each job's pull and once in each alternative test step: four times in the two-process job, three times in the embedder and stub-values jobs, and twice in the native ask-card job.
+The digest is written once in each job's pull and once in each alternative test step: three times in the two-process, embedder and stub-values jobs, and twice in the native ask-card job.
 A job's copies must stay the same: a pull of another digest leaves a browser step to pull its own.
 Each new step's name carries the lane, as the embedder job's build step's does, for the reason .github/ci-notes/dispatch-browser.md#embedder-server gives.
 

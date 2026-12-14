@@ -27,7 +27,7 @@ const SHELL = [
 /** The sidebar's reads at the column's width. */
 const SIDEBAR = ["smoke-pinned-issues", "smoke-priorities-summary"] as const;
 
-/** The states of the agents a page names, one entry for each set of them the recordings show:
+/** The states of the agents a page names, one entry for each set a row's page can name:
  *  which sets a row sends depends on when its page names each session, so every row is served all
  *  six, and an entry no request reaches costs nothing. */
 const AGENT_STATES = [
