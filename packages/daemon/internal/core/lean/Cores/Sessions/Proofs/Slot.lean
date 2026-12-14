@@ -1,8 +1,9 @@
 import Cores.Sessions.Proofs.Grow
 import Cores.Sessions.Proofs.Rank
+import Cores.Sessions.Proofs.SlotInv
 
 /-!
-# `slot_holders_justified`: a late admission is given back
+# `slot_holders_justified`
 -/
 
 namespace Sessions
@@ -36,5 +37,8 @@ theorem late_admission_returned : ∀ l s e, Reach step l s →
   refine ⟨y, ?_, rfl, rfl⟩
   rw [step_snd]
   exact (OG.step l s e).mem y hy
+
+theorem slot_holders_justified : SlotHoldersJustified step := fun l s e hr =>
+  ⟨backlog_slots_justified l s e hr, late_admission_returned l s e hr, backlog_starts_nothing l s e hr⟩
 
 end Sessions
