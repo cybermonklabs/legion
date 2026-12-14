@@ -1042,7 +1042,8 @@ func (f DispatchClaim) namedIssue() (string, bool) { return f.Key, true }
 
 // DispatchCheckState is a check.state_changed event of a check's issue: the state of Check, one of
 // the issue's `before_merge` checks, at Head of Repo, an open head or one an open pull request has
-// left, with the head's whole set of checks (Checks).
+// left, with the head's whole set of checks (Checks): empty for a head with no check, and nil where
+// the payload told no set (no `checks`, or null), which says nothing of the head's set.
 // In the set form, which tells a head's set of checks where no check's own event tells it (a head
 // with no check, a check removed), Check and State are "". State is `yes`, `no` or `unknown`;
 // Reason is why it is not yes (`fail`, `no_result`, `pass_and_fail`, `read_failed`), "" for yes;

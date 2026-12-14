@@ -226,3 +226,50 @@ func TestTheIntakeDecodesACheckStateChangedEvent(t *testing.T) {
 		})
 	}
 }
+
+// A payload whose `checks` is absent or null tells no set of its head: it decodes with Checks nil,
+// the set not known, and names the set unread, while the check's state reads whole. `"checks": []`
+// is a head with no check: an empty set, with nothing unread.
+func TestTheIntakeTakesNoChecksAsASetNotKnown(t *testing.T) {
+	t.Parallel()
+	fixture := readCheckStateChangedFixture(t)
+	const head = "1111111111111111111111111111111111111111"
+	k1 := DispatchCheckState{Key: "ACME-1", Mark: record.EventMark{Seq: 47, At: checkStateEventAt}, Repo: "acme/widgets", Head: head,
+		Check: "k1", State: "no", Reason: "fail", Roles: []string{}, Serial: 1}
+	setForm := DispatchCheckState{Key: "ACME-1", Mark: record.EventMark{Seq: 47, At: checkStateEventAt}, Repo: "acme/widgets", Head: head,
+		Roles: []string{}, Serial: 1}
+	setFormOf := func(field string, value any) json.RawMessage {
+		return withPayloadField(t, withPayloadField(t, withPayloadField(t, fixture.SetForm, "issue", "ACME-1"), "head", head), field, value)
+	}
+	emptySet := k1
+	emptySet.Checks = []string{}
+	for _, tc := range []struct {
+		shape   string
+		payload json.RawMessage
+		want    DispatchCheckState
+		unread  bool
+	}{
+		{"the check form with no checks", withPayloadField(t, fixture.CheckForm, "checks", nil), k1, true},
+		{"the check form with checks null", withPayloadField(t, fixture.CheckForm, "checks", json.RawMessage("null")), k1, true},
+		{"the set form with no checks", setFormOf("checks", nil), setForm, true},
+		{"the set form with checks null", setFormOf("checks", json.RawMessage("null")), setForm, true},
+		{"the check form with checks empty", withPayloadField(t, fixture.CheckForm, "checks", []string{}), emptySet, false},
+	} {
+		t.Run(tc.shape, func(t *testing.T) {
+			event := checkStateEvent(t, fixture, "ACME-1", 47, tc.payload)
+			check := func(decoder string, fact Fact, unread []string, err error) {
+				t.Helper()
+				got, ok := fact.(DispatchCheckState)
+				named := len(unread) == 1 && strings.Contains(unread[0], "checks")
+				if err != nil || !ok || !reflect.DeepEqual(got, tc.want) || named != tc.unread || (!tc.unread && len(unread) != 0) {
+					t.Fatalf("%s decoded %s to %#v, unread %q, %v; want %#v, the set named unread %t", decoder, tc.shape, fact, unread, err, tc.want, tc.unread)
+				}
+			}
+			live, err := decodeMessage("notifications.dispatch.issue.ACME.ACME-1."+fixture.Type, "ACME", nil, nil,
+				envelopeJSON(t, "dispatch-check-state", "dispatch", string(event)), nil)
+			check("the live consumer", live.Fact, live.Unread, err)
+			fact, unread, err := DecodeDispatchEvent("ACME", "ACME-1", event)
+			check("DecodeDispatchEvent", fact, unread, err)
+		})
+	}
+}

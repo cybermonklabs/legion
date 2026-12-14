@@ -46,7 +46,7 @@ func (s *Postgres) PutCheckState(ctx context.Context, tx pgx.Tx, state HeldCheck
 
 func (s *Postgres) PutCheckSet(ctx context.Context, tx pgx.Tx, issue, repo, head string, checks []string, seq int64) (bool, error) {
 	if checks == nil {
-		checks = []string{}
+		return false, nil
 	}
 	tag, err := tx.Exec(ctx, `insert into check_state_sets (issue, repo, head, checks, dispatch_seq) values ($1, $2, $3, $4, $5)
 		on conflict (issue, repo, head) do update set checks = excluded.checks, dispatch_seq = excluded.dispatch_seq

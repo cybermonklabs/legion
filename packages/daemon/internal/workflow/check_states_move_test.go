@@ -614,3 +614,69 @@ func TestTheFirstEventsOfAHeadGiveItsSet(t *testing.T) {
 	r.complete(headOne, 2)
 	assertPhase(t, r.pool, phase.Reviewing)
 }
+
+// An event whose `checks` is absent or null tells no set of its head: k1 yes from the tester in
+// such an event is held, but the head holds no set, so the tester's completion waits for the set
+// rather than going to reviewing as for a head with no check. The set-form event that names k1
+// then moves the issue on k1's held state.
+func TestAStateEventWithNoSetLeavesTheMoveWaitingForTheSet(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		checks json.RawMessage // nil: the payload has no checks
+	}{
+		{"no checks", nil},
+		{"checks null", json.RawMessage("null")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newStatesRig(t, phase.Testing)
+			state := passOf("k1", "tester")
+			state.Serial = 1
+			seq := checkstatetest.Seq(1)
+			event := eventWithSet(t, checkstatetest.Event(t, "LEGION-208", statesRepo, headOne, seq, state), tc.checks)
+			fact, _, err := intake.DecodeDispatchEvent("LEGION", "LEGION-208", event)
+			if err != nil {
+				t.Fatalf("decode the event with %s: %v", tc.name, err)
+			}
+			result, err := intake.ApplyFact(context.Background(), r.pool, "dispatch", checkstatetest.EventID("LEGION-208", seq), fact, r.engine, admissionStub{})
+			if err != nil || result.Refusal != nil {
+				t.Fatalf("apply the event with %s: %+v, %v", tc.name, result.Refusal, err)
+			}
+
+			r.complete(headOne, 1)
+			r.waitsFor(headOne, "set")
+			if held := r.held(headOne); held.Checks != nil || held.States["k1"].State != "yes" {
+				t.Fatalf("the daemon holds %+v at %s, want no set and k1 yes", held, headOne)
+			}
+
+			r.states(headOne, 2, intake.DispatchCheckState{Checks: []string{"k1"}})
+			assertPhase(t, r.pool, phase.Reviewing)
+		})
+	}
+}
+
+// eventWithSet is event with its payload's checks set to checks, or taken out where checks is nil.
+func eventWithSet(t *testing.T, event []byte, checks json.RawMessage) []byte {
+	t.Helper()
+	var fields, payload map[string]json.RawMessage
+	if err := json.Unmarshal(event, &fields); err != nil {
+		t.Fatalf("decode the event: %v", err)
+	}
+	if err := json.Unmarshal(fields["payload"], &payload); err != nil {
+		t.Fatalf("decode the event's payload: %v", err)
+	}
+	if checks == nil {
+		delete(payload, "checks")
+	} else {
+		payload["checks"] = checks
+	}
+	var err error
+	if fields["payload"], err = json.Marshal(payload); err != nil {
+		t.Fatalf("encode the event's payload: %v", err)
+	}
+	changed, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatalf("encode the event: %v", err)
+	}
+	return changed
+}

@@ -399,7 +399,9 @@ func (e *Engine) logTestingMove(ctx context.Context, issue, move, head string, m
 // in the fact's own transaction, so the state, the head's set and the serial commit together with
 // the event's record as processed, and never apart from it. A readable event holds the head's set
 // (record.Store.PutCheckSet) and any check state it names (PutCheckState), each behind the guard
-// that a lower Dispatch sequence changes nothing. An unreadable fact holds only its serial.
+// that a lower Dispatch sequence changes nothing. An event that tells no set (a nil Checks) keeps
+// the set held, so a head no event told a set of keeps the testing move waiting for it rather than
+// passing as a head with no check. An unreadable fact holds only its serial.
 // Both serials count toward the testing move's fence (PutCheckStateSerial). The handler logs a
 // changed set or state, or warns that it held only the serial and why. An event of an issue the
 // workflow does not record is held nowhere; once the workflow records the issue, a read of its

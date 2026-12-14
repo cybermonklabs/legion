@@ -978,6 +978,11 @@ var ErrUnknownCheckStateWord = errors.New("a check state word this release does 
 // job runs, which the testing move reads as a job not known to have ended (workflow's
 // judgeStates), so the unknown case turns no state that names no result into a fail and passes no
 // check that does not read yes. The payload's pull requests and check version are not read.
+//
+// A payload with no `checks`, or `checks` null, tells no set of its head, which no event of the
+// contract does: Checks stays nil, apart from the empty set of `[]`, a head with no check, and
+// the missing set is named in unread. The rest of the fact reads as it is, so a state it names
+// is kept while the head's set stays whatever an earlier event told (record.Store.PutCheckSet).
 func decodeCheckState(event dispatchEvent, unread *[]string) (Fact, error) {
 	type identity struct {
 		Issue  string `json:"issue"`
@@ -1042,6 +1047,9 @@ func decodeCheckState(event dispatchEvent, unread *[]string) (Fact, error) {
 	}
 	fact.Repo, fact.Head, fact.Checks = payload.Repo, payload.Head, payload.Checks
 	fact.Reason, fact.Roles, fact.CICase = payload.Reason, payload.Roles, payload.CICase
+	if payload.Checks == nil {
+		*unread = append(*unread, "payload has no checks, so it tells no set of the head")
+	}
 	noteUnknownCICase(payload.CICase, unread)
 	return fact, nil
 }

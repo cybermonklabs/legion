@@ -154,7 +154,7 @@ func TestTheDaemonKeepsTheNewestStateOfEachCheckAtEachHead(t *testing.T) {
 	if got := headStatesOf(t, st, "ACME-1", checkStatesH1).Checks; !reflect.DeepEqual(got, []string{"k1", "k2"}) {
 		t.Fatalf("the set of H1 after the late sequence 5 = %#v, want sequence 7's [k1 k2]", got)
 	}
-	if !putSet("ACME-1", checkStatesH1, nil, 9) {
+	if !putSet("ACME-1", checkStatesH1, []string{}, 9) {
 		t.Fatal("the set of no checks at sequence 9 changed nothing, want it to replace sequence 7's")
 	}
 	if got := headStatesOf(t, st, "ACME-1", checkStatesH1).Checks; got == nil || len(got) != 0 {
@@ -162,6 +162,45 @@ func TestTheDaemonKeepsTheNewestStateOfEachCheckAtEachHead(t *testing.T) {
 	}
 	if got := headStatesOf(t, st, "ACME-1", checkStatesH3).Checks; got != nil {
 		t.Fatalf("the set of H3 = %#v, want none: no set of H3 was put", got)
+	}
+}
+
+// A nil set is a set the event did not tell (intake.DispatchCheckState.Checks), and PutCheckSet
+// writes nothing for it, whatever its sequence: a head with no set held still reads as none, not
+// as a head with no check, and a held set, empty or not, stays as it was.
+func TestANilSetIsNoSetOfTheHead(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := migratedStore(t)
+	var records Store = NewStore()
+	putSet := func(head string, checks []string, seq int64) bool {
+		t.Helper()
+		var changed bool
+		inTx(t, st, func(tx pgx.Tx) {
+			var err error
+			changed, err = records.PutCheckSet(ctx, tx, "ACME-1", checkStatesRepo, head, checks, seq)
+			must(t, err)
+		})
+		return changed
+	}
+
+	if putSet(checkStatesH1, nil, 5) {
+		t.Fatal("a nil set of H1 at sequence 5 changed the row, want nothing written")
+	}
+	if got := headStatesOf(t, st, "ACME-1", checkStatesH1).Checks; got != nil {
+		t.Fatalf("the set of H1 after a nil set = %#v, want none held", got)
+	}
+	if !putSet(checkStatesH1, []string{}, 7) || putSet(checkStatesH1, nil, 9) {
+		t.Fatal("the empty set of H1 at sequence 7 changed nothing, or a nil set at sequence 9 changed it")
+	}
+	if got := headStatesOf(t, st, "ACME-1", checkStatesH1).Checks; got == nil || len(got) != 0 {
+		t.Fatalf("the set of H1 after a nil set over sequence 7's empty one = %#v, want the empty set kept", got)
+	}
+	if !putSet(checkStatesH3, []string{"k1"}, 3) || putSet(checkStatesH3, nil, 4) {
+		t.Fatal("the set [k1] of H3 at sequence 3 changed nothing, or a nil set at sequence 4 changed it")
+	}
+	if got := headStatesOf(t, st, "ACME-1", checkStatesH3).Checks; !reflect.DeepEqual(got, []string{"k1"}) {
+		t.Fatalf("the set of H3 after a nil set over sequence 3's [k1] = %#v, want [k1] kept", got)
 	}
 }
 

@@ -37,11 +37,15 @@ body: |-
     one whose state word this release does not know is refused, its serial counts toward no fence,
     and the boot's catch-up reads it again at every boot. An event with a readable issue and serial
     but another unreadable field counts toward the testing move's fence without changing any set
-    or state, even if it also names a new state word. Migrations
+    or state, even if it also names a new state word. A `check.state_changed` with no `checks`, or
+    `checks` null, tells no set of its head: the decoder names it unread, its state is held, the
+    head's held set stays, and a head with no set held keeps the testing move waiting for its set.
+    Migrations
     `20261207134404_check_state_serials` (also sets every `issues.check_states_seq` back to 0, so
     the first boot holds the serial of every state event an earlier boot read),
     `20261207134405_phase_verdict_gone` (keeps `phases.verdict` with the default `''`, adds the
-    nullable `phases.states_serial` at 0, strips `verdict` from each queued notice; its way back also
+    nullable `phases.states_serial` at 0, moves a queued step notice's `verdict` to `step_verdict`
+    and strips it from every other queued notice; its way back also
     reopens each tester whose completion stands while its issue is in `testing`) and
     `20261207134406_phase_return_to` (the nullable `phases.return_to` at 0); each header holds its
     way back. Deploy a Dispatch that publishes check states before this daemon.
