@@ -1384,21 +1384,21 @@ export function isSkillHint(request: Request): boolean {
   );
 }
 
-/** The text of each system prompt block, or the whole prompt when it is a string. */
-function systemBlocks(request: Request): string[] {
-  const system = request.body["system"];
-  if (typeof system === "string") return [system];
-  if (!Array.isArray(system)) return [];
-  return system.map((block: unknown) =>
-    typeof block === "object" && block !== null && "text" in block && typeof block.text === "string"
-      ? block.text
-      : ""
-  );
-}
-
-/** The text of a Messages request's system prompt: its blocks joined with newlines. */
+/** The text of a Messages request's system prompt: its string, or its text blocks joined. */
 export function systemText(request: Request): string {
-  return systemBlocks(request).join("\n");
+  const { system } = request.body;
+  if (typeof system === "string") return system;
+  if (!Array.isArray(system)) return "";
+  return system
+    .map((block: unknown) =>
+      typeof block === "object" &&
+      block !== null &&
+      "text" in block &&
+      typeof block.text === "string"
+        ? block.text
+        : ""
+    )
+    .join("\n");
 }
 
 /** The `*.md` files under `directory`, at any depth; throws naming `directory` when it is missing

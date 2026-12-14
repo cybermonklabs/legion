@@ -617,7 +617,8 @@ async function startSession(
           ENVOY_URL: base,
           ...(settings.inbound ? { ENVOY_NATS_URL: nats } : {}),
           ...(settings.dispatch ? { DISPATCH_URL: base, DISPATCH_TOKEN } : {}),
-          // The row's time left, rather than the pass timeout, bounds a held startup.
+          // A held startup's registration pass gets the row's time left as its deadline, so the
+          // pass never ends the hold, only the bounds `startupEnded` names.
           ...(holdStartup ? { ENVOY_PASS_DEADLINE_MS: String(Math.floor(timeLeft())) } : {}),
         },
         args,
