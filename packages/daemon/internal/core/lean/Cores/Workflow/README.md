@@ -2,7 +2,7 @@
 
 [The Lean copy](Step.lean) is an exact copy of [the Go workflow core](../../../workflow/step.go): the pure step that applies a phase worker's report, and the events around it, to its issue.
 It takes the issue's `State` and one `Event` (a report, the delivery of an owed task, a work point the composed step reached, a pull request event, or a restart of the runner) and returns the next `State` and the `Effect`s, in the order Go emits them.
-Go runs in production; the Go test binary of `internal/core/workflow` links the copy and compares the two after each event (`TestStepAgreesWithLean`).
+Go runs in production; the test binary of `internal/core/workflow/leancopy`, which imports the core and little else, links the copy and compares the two after each event (`TestStepAgreesWithLean`).
 Its owner issue is INFRA-6532; its entry is [`entries/step-workflow.json`](../../entries/step-workflow.json).
 
 ## Modules

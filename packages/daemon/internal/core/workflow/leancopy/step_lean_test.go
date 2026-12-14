@@ -1,4 +1,4 @@
-package workflow_test
+package leancopy_test
 
 import (
 	"bytes"
@@ -219,6 +219,13 @@ func genLatest(runs []workflow.Run, task string, place int64, role string) (int,
 	return at, found
 }
 
+func genStepAt(t workflow.Task, u workflow.Run) (workflow.LineStep, bool) {
+	if u.Place < 1 || u.Place > int64(len(t.Line)) {
+		return workflow.LineStep{}, false
+	}
+	return t.Line[u.Place-1], true
+}
+
 func genTask(tasks []workflow.Task, id string) (workflow.Task, bool) {
 	i := slices.IndexFunc(tasks, func(t workflow.Task) bool { return t.ID == id })
 	if i < 0 {
@@ -342,6 +349,10 @@ func (g *stepGen) start() workflow.State {
 		tasks = g.attestingPlan()
 		g.s.Tasks = tasks
 		owner := tasks[r.IntN(len(tasks))]
+		if c, ok := genTask(tasks, "c"); ok && r.IntN(2) == 0 {
+			// The attester's own pull request, at the head its review decided on, lets its rounds move.
+			owner = c
+		}
 		g.s.PullRequest = g.pullRequest(owner.ID)
 		if g.s.PullRequest.State != "" && owner.PullHead != "" && r.IntN(3) != 0 {
 			g.s.PullRequest.Head = owner.PullHead
@@ -844,13 +855,27 @@ func (g *stepGen) enter(t *workflow.Task, place int64, movedBack bool) {
 	g.high[step.Role]++
 	entry := g.high[step.Role]
 	g.s.Runs = append(g.s.Runs, workflow.Run{Task: t.ID, Place: place, Role: step.Role, Claim: claim, Entry: entry,
-		MovedBack: movedBack, Given: true, ReviewType: step.Phase == workflow.StepPhase && step.Type == workflow.TypeReview && g.r.IntN(4) != 0})
+		MovedBack: movedBack, Given: true, Phase: g.runPhase(step.Phase),
+		ReviewType: step.Phase == workflow.StepPhase && step.Type == workflow.TypeReview && g.r.IntN(4) != 0})
 	if row, ok := g.rowOf(t.ID, place, step.Role); ok {
 		g.putRow(workflow.Row{Task: row.Task, Place: row.Place, Role: row.Role, Claim: row.Claim, ReviewedHead: row.ReviewedHead,
 			Reviews: row.Reviews})
 	}
 	g.last += 2
 	g.owing[genRun{t.ID, place, step.Role, entry}] = g.last - 1
+}
+
+// runPhase is the phase a start records: its step's, none where the record predates the field, or
+// another where a later version of the plan changed its step's phase after the start.
+func (g *stepGen) runPhase(p workflow.Phase) workflow.Phase {
+	switch g.r.IntN(10) {
+	case 0:
+		return ""
+	case 1:
+		return workflow.Phase(g.pick(string(workflow.Planning), string(workflow.Testing), string(workflow.Reviewing),
+			string(workflow.StepPhase)))
+	}
+	return p
 }
 
 func (g *stepGen) owe(u workflow.Run) {
@@ -947,8 +972,12 @@ func (g *stepGen) tree() {
 	if r.IntN(4) == 0 {
 		s.Beneath = []string{"LEG-10"}
 	}
-	if r.IntN(4) == 0 {
-		s.Resting = []workflow.RestingRoot{{Key: "LEG-20", Steps: []string{"spec"}, Phase: workflow.Implementing}}
+	if r.IntN(2) == 0 {
+		steps := []string{"spec"}
+		if r.IntN(2) == 0 {
+			steps = nil
+		}
+		s.Resting = []workflow.RestingRoot{{Key: "LEG-20", Steps: steps, Phase: workflow.Implementing}}
 		if r.IntN(2) == 0 {
 			s.Resting = append(s.Resting, workflow.RestingRoot{Key: "LEG-21", Steps: []string{"criteria", "spec"}, Phase: workflow.Planning})
 		}
@@ -1029,7 +1058,7 @@ func (g *stepGen) attestingPlan() []workflow.Task {
 			for _, e := range entries {
 				g.high[step.Role] = max(g.high[step.Role], e)
 				g.s.Runs = append(g.s.Runs, workflow.Run{Task: t.ID, Place: p, Role: step.Role, Claim: step.Claim, Entry: e,
-					MovedBack: e > entries[0], Given: true})
+					MovedBack: e > entries[0], Given: true, Phase: g.runPhase(step.Phase)})
 				g.last += 2
 				g.owing[genRun{t.ID, p, step.Role, e}] = g.last - 1
 			}
@@ -1042,6 +1071,9 @@ func (g *stepGen) attestingPlan() []workflow.Task {
 			PullState: workflow.PullRequestOpen, PullHead: head}
 		if r.IntN(4) != 0 {
 			t.JoinedInputs = []workflow.Input{{Key: "head:" + id, Head: head}}
+		}
+		if r.IntN(3) != 0 {
+			t.PullMergeForward = workflow.MergeForward{Head: head, Base: "main", Withdrawn: r.IntN(4) == 0}
 		}
 		switch r.IntN(5) {
 		case 0:
@@ -1099,8 +1131,11 @@ func (g *stepGen) attestingPlan() []workflow.Task {
 		}
 		if phase == workflow.Reviewing {
 			d := g.decision("c1")
-			if late {
+			switch {
+			case late || r.IntN(3) == 0:
 				d = workflow.ReviewDecision{State: workflow.DecisionChangesRequested, Head: "c1", Body: "fix a"}
+			case r.IntN(2) == 0:
+				d = workflow.ReviewDecision{State: workflow.DecisionApproved, Head: "c1"}
 			}
 			g.s.Rows = append(g.s.Rows, workflow.Row{Task: "c", Place: 1, Role: role, Decision: d})
 		}
@@ -1477,7 +1512,7 @@ func (g *stepGen) written(rep *workflow.Report) {
 // mutate breaks one field of rep, each case aimed at a rule of doc.go.
 func (g *stepGen) mutate(rep *workflow.Report, places int64) {
 	r := g.r
-	switch r.IntN(16) {
+	switch r.IntN(17) {
 	case 0:
 		rep.Write = workflow.WriteKeyReused
 	case 1:
@@ -1529,6 +1564,31 @@ func (g *stepGen) mutate(rep *workflow.Report, places int64) {
 		}
 	case 15:
 		rep.Serving, rep.ClaimHolds = 0, "the task this claim holds is another phase's"
+	case 16:
+		g.placeless(rep)
+	}
+}
+
+// placeless makes rep the report of a run whose role rep's task gives no place: the entry Go reads
+// is then that role's latest on the issue.
+func (g *stepGen) placeless(rep *workflow.Report) {
+	t, ok := genTask(g.s.Tasks, rep.Task)
+	if !ok {
+		return
+	}
+	var runs []workflow.Run
+	for _, u := range g.s.Runs {
+		if !slices.ContainsFunc(t.Line, func(l workflow.LineStep) bool { return l.Role == u.Role }) {
+			runs = append(runs, u)
+		}
+	}
+	if len(runs) == 0 {
+		return
+	}
+	u := runs[g.r.IntN(len(runs))]
+	rep.Role, rep.Claim, rep.Entry, rep.Verdict, rep.ReturnTo = u.Role, u.Claim, u.Entry, "", 0
+	if g.r.IntN(2) == 0 {
+		rep.Entry = 0
 	}
 }
 
@@ -1566,6 +1626,8 @@ var stepRules = []string{
 	"pull request event moves a held completion on", "pull request event tells another head",
 	"pull request event of another pull request", "pull request event changes nothing more",
 	"task held before its retro", "retro hold told already", "owner's retro owed to its own architect",
+	"retro held under a resting root with no steps", "review round counted on an input", "conflict round counted on an input",
+	"report of a run whose start recorded another phase", "report of a role its task gives no place",
 }
 
 func reached(seen map[string]bool) func(workflow.State, workflow.Event, workflow.State, []workflow.Effect) {
@@ -1622,6 +1684,17 @@ func reached(seen map[string]bool) func(workflow.State, workflow.Event, workflow
 				if !toldRetro {
 					seen["retro hold told already"] = true
 				}
+				if len(before.Beneath) == 0 &&
+					slices.ContainsFunc(before.Resting, func(root workflow.RestingRoot) bool { return len(root.Steps) == 0 }) {
+					seen["retro held under a resting root with no steps"] = true
+				}
+			}
+			input := e.Kind == workflow.EventReport && t.ID != e.Report.Task
+			if input && u.Rounds > t.Rounds {
+				seen["review round counted on an input"] = true
+			}
+			if input && u.ConflictRounds > t.ConflictRounds {
+				seen["conflict round counted on an input"] = true
 			}
 			if u.Rounds > t.Rounds {
 				seen["review round counted"] = true
@@ -1680,6 +1753,23 @@ func reached(seen map[string]bool) func(workflow.State, workflow.Event, workflow
 			return
 		}
 		rep := e.Report
+		if !slices.Contains([]string{"INVALID_RETURN_TO", "HANDOFF_RETRY_CHANGED", "DISPATCH_WRITE_FAILED",
+			"HANDOFF_STALE_GENERATION", "ACCEPTANCE_IS_SIGN_OFF"}, refused) {
+			if t, ok := genTask(before.Tasks, rep.Task); ok {
+				for _, u := range before.Runs {
+					if u.Claim != rep.Claim || u.Role != rep.Role || rep.Entry > 0 && u.Entry != rep.Entry {
+						continue
+					}
+					if step, on := genStepAt(t, u); u.Task == t.ID && on && u.Phase != "" && u.Phase != step.Phase {
+						seen["report of a run whose start recorded another phase"] = true
+					}
+				}
+				if !slices.ContainsFunc(t.Line, func(l workflow.LineStep) bool { return l.Role == rep.Role }) &&
+					slices.ContainsFunc(before.Runs, func(u workflow.Run) bool { return u.Role == rep.Role }) {
+					seen["report of a role its task gives no place"] = true
+				}
+			}
+		}
 		recorded := len(effects) == 0 && reflect.DeepEqual(before, after)
 		retried := slices.ContainsFunc(before.Applied, func(a workflow.Applied) bool { return a.Key == rep.Key })
 		switch {
