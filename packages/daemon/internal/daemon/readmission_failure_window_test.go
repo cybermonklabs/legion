@@ -125,12 +125,12 @@ func (r *todoMoveRig) moved(key, parent, status string) {
 	applyFact(r.t, r.pool, "dispatch", "ev-"+key+"-"+status+"-"+time.Now().Format(time.RFC3339Nano), fact, r.engine, r.admission)
 }
 
-// readmitRoot is a person's backlog and then todo on the tree's root: admission re-admits it at its
+// readmitRoot is a person's icebox and then todo on the tree's root: admission re-admits it at its
 // next generation, Dispatch's rank answers the waiting line's ask (drainFixtureRank), and the
 // promotion that answer lets queues its architect's start.
 func (r *todoMoveRig) readmitRoot() {
 	r.t.Helper()
-	r.moved(r.root.Key, "", "backlog")
+	r.moved(r.root.Key, "", "icebox")
 	r.moved(r.root.Key, "", "todo")
 	drainFixtureRank(r.t, r.pool, r.admission, r.runner.dispatch, r.engine, r.admission)
 }
@@ -164,34 +164,6 @@ func (r *todoMoveRig) mirrored(key, parent, status string) {
 		Rank: "W", Parent: parent}
 	applyFact(r.t, r.pool, "dispatch", "ev-"+key+"-"+status+"-"+time.Now().Format(time.RFC3339Nano), fact,
 		blockers.NewMirror(r.records, "LEGION"), r.engine, r.admission)
-}
-
-// plannedAndStopped gives the root a plan of one task, a, whose steps are the implementer's and the
-// reviewer's, as its architect gives one, waiting at no act, and has the architect stop the task
-// there (stop_task), before its first step went out. It fails unless the root then stands held from
-// admitted for the stopped task.
-func (r *todoMoveRig) plannedAndStopped() {
-	r.t.Helper()
-	key, generation := r.root.Key, r.root.Generation
-	architect := mustClaimToken(r.t, key, claim.RoleArchitect)
-	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.PutPlan(ctx, tx, record.PlanVersion{Issue: key, Generation: generation, Version: 2, ArtifactID: "plan-artifact",
-			Source: record.PlanSourceOwner, GivenBy: architect, GivenAt: time.Now()},
-			[]record.PlanTask{{Issue: key, Generation: generation, Task: "a", PlanVersion: 2, BlockText: "Build the widget.", State: record.TaskWaiting}},
-			[]record.PlanStep{{Issue: key, Generation: generation, Task: "a", Position: 1, Role: "implementer", Type: "implementation"},
-				{Issue: key, Generation: generation, Task: "a", Position: 2, Role: "reviewer", Type: "review"}})
-	}); err != nil {
-		r.t.Fatalf("give %s its plan: %v", key, err)
-	}
-	result, err := intake.ApplyFact(r.ctx, r.pool, "api", "stop-"+key, intake.TaskStopped{Issue: key, Task: "a", By: architect, Generation: generation},
-		r.engine, r.admission)
-	if err != nil || result.Refusal != nil {
-		r.t.Fatalf("stop task a of %s = %+v, %v", key, result.Refusal, err)
-	}
-	settleOwedPasses(r.t, r.pool, r.engine, r.admission)
-	if got := readIssue(r.t, r.pool, key); got.Phase != phase.Held || got.Hold == nil || got.Hold.From != phase.Admitted || got.Hold.Reason != record.HoldTaskStopped {
-		r.t.Fatalf("%s stands %s (hold %+v), want held from admitted for its stopped task", key, got.Phase, got.Hold)
-	}
 }
 
 // failed applies the failure of machine's claim as the daemon applies a claim's terminal state
@@ -515,32 +487,6 @@ func TestAHeldRootMovedBackToTodoWhoseChildOpensBeforeItsStartRunsLaunchesItAtTh
 
 	if got := len(r.rt.CallsOf("Spawn")); got != 3 {
 		t.Fatalf("the planner was launched %d times in all, want 3: the 2 that filled the hour and the 1 the return of the todo's start made at once", got)
-	}
-	wantLaunchedAfresh(t, machine)
-}
-
-// A held root whose task was stopped before its first step went out, moved back to todo, waits for
-// that step again at admitted (workflow's waitForFirstStep): nothing starts with the todo, and
-// admission starts the step on a later fact (StartFirstPhase). That start is the todo's own: the
-// implementer of the first step, whose launches failed within the hour, is launched at once.
-func TestAStoppedTaskOfAHeldRootMovedBackToTodoLaunchesItsFirstStepAtOnce(t *testing.T) {
-	t.Parallel()
-	root := heldRoot()
-	root.Phase, root.Hold, root.HandedOver, root.DispatchStatus = phase.Admitted, nil, true, "in_progress"
-	r := newTodoMoveRig(t, root)
-	r.plannedAndStopped()
-	_, machine := r.failedWithinTheHour(r.root.Key, claim.RoleImplementer)
-
-	r.moved(r.root.Key, "", "todo")
-	if waiting := readIssue(t, r.pool, r.root.Key); waiting.Phase != phase.Admitted || waiting.Hold != nil || waiting.Generation != 1 {
-		t.Fatalf("the root after the todo stands %s (hold %+v) at generation %d, want admitted with no hold at generation 1",
-			waiting.Phase, waiting.Hold, waiting.Generation)
-	}
-	r.startFirstPhase(r.root.Key)
-	r.run(r.startRow(r.root.Key, claim.RoleImplementer), 0, machine)
-
-	if got := len(r.rt.CallsOf("Spawn")); got != 3 {
-		t.Fatalf("the implementer was launched %d times in all, want 3: the 2 that filled the hour and the 1 the todo's first step made at once", got)
 	}
 	wantLaunchedAfresh(t, machine)
 }

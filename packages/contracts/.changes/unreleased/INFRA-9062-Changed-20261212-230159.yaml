@@ -6,7 +6,8 @@ body: |-
   rate is set. The state fixtures' `claimsToRefresh` counts follow the new rule: idle and ready
   stale sessions are not counted, since their next task relaunches them.
   `legion-api.ts` documents the pacing off without a rate, a pause available without pacing,
-  the relaunch of the managed controller at once and a session in a turn at its turn's end,
+  the relaunch of the managed controller at once out of a turn, and of a session in a turn, the
+  controller's included, at that turn's end,
   and an idle session's relaunch with its next task. The daemon serves that idle stale session's
   calls until then. No request or answer changes shape.
 time: 2026-12-12T23:01:59Z

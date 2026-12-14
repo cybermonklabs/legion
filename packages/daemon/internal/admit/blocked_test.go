@@ -502,7 +502,7 @@ func TestATreeTakenBackAfterItsLingerStartsAgainWhateverItsLinksSay(t *testing.T
 }
 
 // A tree taken back is one that ran and finished. A root that never held a slot — it stood
-// blocked on the waiting line, a person moved it out of todo (to backlog, say, or took it off the
+// blocked on the waiting line, a person moved it out of todo (to icebox, say, or took it off the
 // board) and later back — has no run of its own to resume and finished nothing: it is checked
 // like any other root, and the blocker it still waits on keeps it on the waiting line with no
 // slot. Its round trip out of the workflow must not turn it into a tree taken back.
@@ -523,7 +523,7 @@ func TestABlockedRootThatLeftTheQueueAndCameBackIsStillChecked(t *testing.T) {
 	assertSlots(t, pool, nil)
 	assertWaiting(t, pool, []string{root})
 
-	applyMirrored(t, pool, admission, "to-backlog", moved(2, "backlog"), admission.engine)
+	applyMirrored(t, pool, admission, "to-icebox", moved(2, "icebox"), admission.engine)
 	assertWaiting(t, pool, nil)
 
 	applyMirrored(t, pool, admission, "back-to-todo", moved(3, "todo"), admission.engine)
@@ -571,7 +571,7 @@ func TestANeverStartedChildHandedOverFromAFinishedTreeIsStillChecked(t *testing.
 }
 
 // The same hand-over of a child its tree still holds on an unfinished blocker, where the child ran
-// a phase in an earlier run of its tree: it left the workflow (a person moved it to backlog, or it
+// a phase in an earlier run of its tree: it left the workflow (a person moved it to icebox, or it
 // closed) and was set back to todo, which re-entered it at admitted, held by the blocker added
 // meanwhile. It carries no run into its tree of its own — it stands at admitted — and it is not a
 // tree Legion takes back, since its tree was another root's: the approved spec has the blocked-root
@@ -746,7 +746,7 @@ func TestATreeThatRanAndCameBackIsAdmittedOnTheMarkItsRunEarned(t *testing.T) {
 			Status: status, Title: root, Rank: "A", HandedOver: handed, Blockers: waits}
 	}
 
-	applyMirrored(t, pool, admission, "to-backlog", moved(2, "backlog"), admission.engine)
+	applyMirrored(t, pool, admission, "to-icebox", moved(2, "icebox"), admission.engine)
 	if got := issue(t, pool, root); got.Phase != phase.Done || !got.Lingers() || !got.TakenBack {
 		t.Fatalf("the root out of the workflow = %#v, want it done, lingering and still marked", got)
 	}

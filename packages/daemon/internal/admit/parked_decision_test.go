@@ -262,7 +262,7 @@ func TestADecisionWhileARootWaitsForItsSlotIsNamedAtItsStart(t *testing.T) {
 		t.Fatalf("log %q; want the person's reply logged as kept once and no parked-tree line", logged.String())
 	}
 	apply(t, pool, admission, "busy-parked", intake.DispatchIssue{Key: "LEGION-751", ResolvedRepo: "acme/widgets", Seq: 7, Type: "issue.updated",
-		Status: "backlog", Title: "LEGION-751", Rank: "A", HandedOver: true}, admission.engine)
+		Status: "icebox", Title: "LEGION-751", Rank: "A", HandedOver: true}, admission.engine)
 	tasks := architectStartTasks(t, pool)
 	if len(tasks) != 1 || tasks[0] != architectStart(t, pool, admission, "LEGION-ROOT",
 		"While nobody in LEGION-ROOT's tree could hear it, a person decided on the tree: "+

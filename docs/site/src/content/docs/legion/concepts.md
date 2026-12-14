@@ -458,7 +458,7 @@ Every issue that is not working now carries
 also stands in `admission.waiting` or `admission.blocked`, a stranded claim names it, or its next
 change's start waits for the head of the merge that change starts from, the newest merge of the run in the issue's own repository: an
 answered root reads `waiting`, a next change whose record names no merged head reads `waiting`
-until the record names the merged head (a merge recorded with its head, or GitHub's answer written onto the merge the next change starts from) or its start at the branch has run, and an issue at work whose worker runs, one `held` and a root whose ask a person has
+until the record names the merged head (a merge recorded with its head, or GitHub's answer written onto the merge the next change starts from) or a task that names its start at the branch has reached a role, and an issue at work whose worker runs, one `held` and a root whose ask a person has
 not answered yet, which `waitingOn` answers for, read nothing. Neither does an issue the record
 does not hold in the workflow. So the daemon says why an issue stands where it does, and nobody has to
 work it out from the order.
@@ -530,8 +530,9 @@ decision: it stays on the ask for the person who asked, and nothing wakes.
 A held root is not a parked one. Its work stopped because a worker's budget ran out
 ([Supervision](#supervision)), and it is still in the workflow. Setting it to `todo` releases the
 hold: the issue returns to the phase it was held from and that phase's worker starts again, with
-no new run of the tree. A root you parked, by contrast, starts a new run when you set it to
-`todo`.
+no new run of the tree. A root you parked in `icebox`, by contrast, starts a new run when you set
+it to `todo`.
+A root you paused in `backlog` is neither: Legion saved its work and stopped its agents, and a `todo` brings it back at the same generation and step, with the same sessions, once admission gives it a slot ([Pause, stop or rerun](/legion/legion/using-legion/#pause-stop-or-rerun)).
 
 ## The design gate
 
@@ -709,9 +710,10 @@ Legion uses GitHub's own review mechanisms rather than labels:
   the first such completion, which moves nothing, unless that entry was raised before the issue's
   last wait for its children, and refuses a later one with `HANDOFF_NOT_CURRENT_PHASE`. An issue
   on the backlog, closed, at `admitted`, in `awaiting_children` or under any other hold refuses
-  even the first. Two holds are the exception: a parent held for its children and a stopped task
-  are read at the phase they stand at (`record.StandsAt`), and a stopped task with plan rows
-  refuses the report of the step its stop ended (`TASK_STOPPED`).
+  even the first. A parent held for its children is the exception: it is read at the phase it
+  stands at (`record.StandsAt`). A stopped task holds nothing: its issue stands where its tasks
+  put it, and a stopped task with plan rows refuses the report of the step its stop ended
+  (`TASK_STOPPED`).
   `HANDOFF_STALE_ENTRY` comes once the issue has handed that role the phase again, and only
   while the issue stands in that phase. A completion of another entry than the role's phases row
   names, from a role whose phase the issue is no longer in, is answered
@@ -1028,10 +1030,11 @@ To fix a refusal, let the daemon reach GitHub's GraphQL endpoint, and give the i
 
 Each other task of a next change takes a branch name that no earlier generation of the issue gave, so its branch starts at the head of its base now, and not where an earlier generation left a branch of that name.
 
-Each role's start of a next change starts the working copy at the issue's branch with the final head the last pull request merged, which the start reads from the record, or from GitHub where the record names none.
-Where neither gives that head, the start waits: Legion starts no role and queues no task, and the owning architect is told once, by a `next-change-workspace` notice, which head is missing.
-The start runs again on its backoff, logging `outbox row waits` at INFO on its first attempt and at DEBUG after, and starts the role at the branch once the issue's merge is recorded with its head or GitHub answers one.
-`legion state --json` shows the wait in the issue's `why`, as `waiting`, until the record names the merged head (a merge recorded with its head, or GitHub's answer written onto the merge snapshot) or the start at the branch has run.
+The first task of a next change that the daemon sends opens with a `legion working-copy` line, which its role runs before it changes a file: it starts the issue's working copy at the issue's branch with the final head the last pull request merged, which the daemon reads from the record, or from GitHub where the record names none.
+The delivery itself changes no working copy, and the command refuses to move a working copy that holds work.
+Where neither the record nor GitHub gives that head, the start waits: Legion starts no role and queues no task, and the owning architect is told once, by a `next-change-workspace` notice, which head is missing.
+The start runs again on its backoff, logging `outbox row waits` at INFO on its first attempt and at DEBUG after, and starts the role once the issue's merge is recorded with its head or GitHub answers one.
+`legion state --json` shows the wait in the issue's `why`, as `waiting`, until the record names the merged head (a merge recorded with its head, or GitHub's answer written onto the merge snapshot) or a task that names the start at the branch has reached a role.
 
 #### A next change without a pull request
 
@@ -1084,12 +1087,12 @@ Work that is owed after the merge and is no defect is a check of the Verificatio
 Legion keeps no second list.
 The owning architect's `done` on a child whose pull request merged is set back: such a child closes
 by its checks.
-A child held with its task stopped before its merge does not await its merge, so the merge moves it
+A child whose task was stopped before its merge does not await its merge, so the merge moves it
 nowhere, and its owning architect's `done` then stands it in `verifying` at that merge, where its
 checks decide its close.
 Where that cannot be done (a next change of it has merged no pull request of its own, another task
 of its plan is not done, a pull request of its set holds the close, or the daemon's boot has still
-to take the running issues' links), the child stays held and the set-back says why.
+to take the running issues' links), the child stays where it stands and the set-back says why.
 `close_root` is refused for a root whose own pull request merged, which closes by its checks.
 Where its architect judges the rest moot, it withdraws each defect with its reason and asks a
 person, whose `done` closes the root.
@@ -1241,8 +1244,8 @@ Legion gives the retro to the agent that does the issue's retro, as the `retro` 
 [Phase workers](#phase-workers) names it. That agent works in the session that Legion kept for it.
 Where that agent never started, Legion starts it for the retro. A retro that runs when the issue
 closes keeps its turn and counts as the run's retro. The close keeps the agent and its pod while
-the retro runs. An issue that waited in `backlog`, `icebox` or `triage` has no pod at its close, so
-its retro resumes the kept session in a new pod.
+the retro runs. An issue that waited in `icebox` or `triage`, or paused in `backlog` once its work
+was saved, has no pod at its close, so its retro resumes the kept session in a new pod.
 
 The retro's task says that the issue is closed. The retro moves the closed issue nowhere, and the
 daemon refuses a backward move of a closed issue. A requirement that the retro finds unmet goes to
@@ -1292,7 +1295,7 @@ list it under `wakesWaiting`, which holds only the wakes the pacing lets out in 
 agent's ready, a retry by a person or the controller (`legion claims retry`, with or without
 `--fresh-session`, or the controller's retry or fresh session), or a person's re-admission of the
 issue (a move of it, or of its tree's root, back to `todo`, the controller's restart of a tree
-among them, but not an architect's `rerun_child`) clears the count: each launches the claim at
+among them, but neither the `todo` that ends a `backlog` pause nor an architect's `rerun_child`) clears the count: each launches the claim at
 once, a claim already held for the hour too, and a phase worker, whose retry starts its phase
 again. A re-admission clears each claim's count once, at the first of its starts to reach the
 claim, whatever the claim is doing then: a claim still running when the person moves the issue
@@ -1318,7 +1321,7 @@ that phase and its worker starts again at the same generation, in the same pod a
 in the admission line. Where the pull request's head is red, the issue goes on to implementing
 instead, and a held review whose round is already decided goes where that decision sends it; the
 board then shows the phase the issue ends in. Starting the worker's claim in a fresh session
-does the same at the cost of that session. A restart, the root set to `backlog` and then to
+does the same at the cost of that session. A restart, the root set to `icebox` and then to
 `todo` by a person or an operator, runs the whole tree over as a new generation where its work never
 merged, which is the move for a tree that must start from its architect. Where its work merged, the
 same pair starts one next change of the root ([the close](#the-close)).
@@ -1330,7 +1333,7 @@ new session can claim the issue. It leaves that claim where the operator holds t
 (an operator's root spawn opened the tree under its root's key, and the tree's cleanup is not yet
 confirmed), and the issue's record says why (`operator-tree`). It also leaves the claim, and writes
 nothing, where the workflow does not record the issue: an operator can put a claim on such an
-issue with `legion claims spawn`. A move of an issue out of the workflow, to `backlog`, `icebox` or
+issue with `legion claims spawn`. A move of an issue out of the workflow, to `icebox` or
 `triage`, releases the Dispatch claim that a session of the issue's tree holds: the current
 session of a claim of the tree, or a session that such a claim left behind. Dispatch keeps a claim
 while it reads the holder as live, and refuses the release with 409 `ISSUE_CLAIMED`. The daemon

@@ -106,7 +106,7 @@ func assertStepWrites(t *testing.T, pool *pgxpool.Pool, key string, want ...step
 // close, which lingers its tree.
 func closeFinishingTree(t *testing.T, pool *pgxpool.Pool, admission *Admission, engine intake.Handler) {
 	t.Helper()
-	apply(t, pool, admission, "root-parked", intake.DispatchIssue{Key: finishedRoot, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "backlog", Title: finishedRoot, Rank: "A", HandedOver: true}, engine)
+	apply(t, pool, admission, "root-parked", intake.DispatchIssue{Key: finishedRoot, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "icebox", Title: finishedRoot, Rank: "A", HandedOver: true}, engine)
 	apply(t, pool, admission, "root-closed", intake.DispatchIssue{Key: finishedRoot, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.closed", Status: "done", Title: finishedRoot, Rank: "A", HandedOver: true}, engine)
 }
 
@@ -255,7 +255,7 @@ func TestAReadmittedTreeEndsTheOpenMergeStepBeforeItStartsTheMemberAgain(t *test
 			t.Fatalf("merge %s = %+v, %v", awaiting, result.Refusal, err)
 		}
 		assertStepWrites(t, pool, awaiting, end("passed", "merge", 0, 1, 1))
-		apply(t, pool, admission, "slot-freed", intake.DispatchIssue{Key: "LEGION-50", ResolvedRepo: "acme/widgets", Seq: 5, Type: "issue.updated", Status: "backlog", Title: "LEGION-50", Rank: "Z", HandedOver: true}, engine)
+		apply(t, pool, admission, "slot-freed", intake.DispatchIssue{Key: "LEGION-50", ResolvedRepo: "acme/widgets", Seq: 5, Type: "issue.updated", Status: "icebox", Title: "LEGION-50", Rank: "Z", HandedOver: true}, engine)
 		if architectStarts(t, pool, finishedRoot) != 1 {
 			t.Fatalf("the reopened root was not promoted once a slot was free")
 		}

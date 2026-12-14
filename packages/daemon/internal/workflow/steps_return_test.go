@@ -406,8 +406,8 @@ func TestAFailedStepReturnsAndNoCountStopsATask(t *testing.T) {
 // The control of TestAFailedStepReturnsAndNoCountStopsATask: its review that requests changes
 // again, with its implementer step's stored type set to review before the review rejects. No step
 // before the reviewer is of the type implementation, so nothing can take the work back, and the
-// task stops as stop_task stops it: the task stopped with why, the issue held from reviewing for
-// the stopped task, the reviewer's step ended failed and returned nowhere, its process stopped
+// task stops as stop_task stops it: the task stopped with why, its issue held by nothing and
+// keeping no slot, the reviewer's step ended failed and returned nowhere, its process stopped
 // (step_stop) and its session kept, and the owner told once (task-stopped). The first test's
 // assertion of that review, that the issue stands in implementing, fails on it.
 func TestAReturnWithNoImplementationStepStopsTheTask(t *testing.T) {
@@ -434,8 +434,11 @@ func TestAReturnWithNoImplementationStepStopsTheTask(t *testing.T) {
 	if issue.Phase == phase.Implementing {
 		t.Fatalf("%s stands in implementing: the first test's assertion of a review that requests changes would pass on a task that no step can take back", root.Key)
 	}
-	if issue.Phase != phase.Held || !reflect.DeepEqual(issue.Hold, &record.Hold{From: phase.Reviewing, Reason: record.HoldTaskStopped, Since: new(stepClock)}) {
-		t.Fatalf("%s stands in %s with hold %+v, want held from reviewing for the stopped task since %s", root.Key, issue.Phase, issue.Hold, stepClock)
+	if issue.Phase != phase.Reviewing || issue.Hold != nil {
+		t.Fatalf("%s stands in %s with hold %+v, want reviewing, the stopped task's place, with no hold", root.Key, issue.Phase, issue.Hold)
+	}
+	if record.KeepsSlot(issue) {
+		t.Fatalf("%s, whose one task is stopped, keeps an admission slot, want none", root.Key)
 	}
 	const why = "step 3 (reviewer) failed and no earlier step of the type implementation can take the work"
 	if task := taskOf(t, pool, engine, root.Key); task.State != record.TaskStopped || task.StoppedReason != why ||
@@ -621,8 +624,9 @@ func TestReturnToNamesAnEarlierStep(t *testing.T) {
 }
 
 // A tester's fail can arrive after a later version of the plan took its step off the task's line:
-// the owner stopped task a in testing and gave version 3, `implementer reviewer`, which started
-// the task again at its implementer. The fail is a report of a run the daemon ended without it
+// the owner stopped task a in testing, at step 2, and gave version 3, `implementer reviewer`, which
+// started the task again at its place, step 2, now the reviewer's (restartPlace). The fail is a
+// report of a run the daemon ended without it
 // (leftItsPhase), and returnTo names no step of the task now, so it is refused 409 RETURN_REFUSED
 // with what to send instead, and moves nothing, as every returnTo the task's steps cannot take
 // is. The same fail naming no step is then taken on the tester's own row and moves nothing. Before,
@@ -653,7 +657,7 @@ func TestALateFailNamingAStepOnALineThatLostItsPhaseIsRefused(t *testing.T) {
 	if result := apply("version 3", later); result.Refusal != nil {
 		t.Fatalf("version 3 of the plan, over the stopped task, was refused: %+v", result.Refusal)
 	}
-	assertWalksAt(t, pool, engine, root.Key, phase.Implementing, record.TaskPlace{Kind: record.PlaceStep, Position: 1})
+	assertWalksAt(t, pool, engine, root.Key, phase.Reviewing, record.TaskPlace{Kind: record.PlaceStep, Position: 2})
 	before := standingOf(t, pool, engine, root.Key, true)
 
 	assertRefusedReturnTo(t, pool, engine, root.Key, apply("late fail", failedTest(t, root.Key, 1, "test-1")),
@@ -663,7 +667,7 @@ func TestALateFailNamingAStepOnALineThatLostItsPhaseIsRefused(t *testing.T) {
 	if result := apply("late fail again", failedTest(t, root.Key, 0, "test-1")); result.Refusal != nil {
 		t.Fatalf("the tester's late fail sent again without returnTo was refused: %+v", result.Refusal)
 	}
-	assertWalksAt(t, pool, engine, root.Key, phase.Implementing, record.TaskPlace{Kind: record.PlaceStep, Position: 1})
+	assertWalksAt(t, pool, engine, root.Key, phase.Reviewing, record.TaskPlace{Kind: record.PlaceStep, Position: 2})
 	if row := roleRowOf(t, pool, engine, root.Key, claim.RoleTester); !row.Completed() || row.HandoffRecord != "test-1" {
 		t.Fatalf("the tester's row = %+v, want its late fail recorded, naming test-1", row)
 	}

@@ -126,8 +126,8 @@ func CheckMergedHeads(mergedHeads []string) error {
 // commit id the caller has already validated, named as mergedAncestry names a merged head. A start
 // needs the merged head — without it the start cannot tell the merged pull request's commits from
 // work only this workspace holds — so an empty mergedHead is refused before the revset is built
-// (StartAt.MergedHead, shimwire.StartAtBranch.Validate, StartAtBranch), where the read takes no head
-// as no merged pull request to leave out.
+// (runtime.StartAt.MergedHead, StartAtBranch), where the read takes no head as no merged pull
+// request to leave out.
 func leftBehindRevset(mergedHead string) string {
 	return fmt.Sprintf(`(::@ ~ (::(bookmarks() | remote_bookmarks() | tags() | (working_copies() ~ @)) | %s)) ~ (empty() & description(exact:""))`, mergedAncestry([]string{mergedHead}))
 }
@@ -395,13 +395,21 @@ func readWork(run func(args ...string) (string, error), jj, dir, revset string, 
 // fails the recording, so the caller answers no read rather than one that says the disk holds no
 // work.
 func SnapshotTaskWorkingCopies(run func(dir string, args ...string) (string, error), jj, dir, issue string, guard func(dir string) error, global ...string) error {
+	_, err := snapshotTaskCopies(run, jj, dir, issue, guard, global...)
+	return err
+}
+
+// snapshotTaskCopies is SnapshotTaskWorkingCopies answering the directory of each task's working
+// copy it recorded, in the order jj lists the workspaces.
+func snapshotTaskCopies(run func(dir string, args ...string) (string, error), jj, dir, issue string, guard func(dir string) error, global ...string) ([]string, error) {
 	command := func(args ...string) []string {
 		return append(append([]string{jj}, global...), args...)
 	}
 	listed, err := run(dir, command("workspace", "list", "-R", dir, "--ignore-working-copy", "-T", `name ++ "\n"`)...)
 	if err != nil {
-		return err
+		return nil, err
 	}
+	var copies []string
 	prefix := strings.ToLower(issue) + "."
 	for _, name := range OutputLines(listed) {
 		part, ok := strings.CutPrefix(name, prefix)
@@ -416,22 +424,23 @@ func SnapshotTaskWorkingCopies(run func(dir string, args ...string) (string, err
 		if _, err := os.Lstat(taskDir); errors.Is(err, fs.ErrNotExist) {
 			continue
 		} else if err != nil {
-			return fmt.Errorf("the working copy of %s: %w", branch, err)
+			return nil, fmt.Errorf("the working copy of %s: %w", branch, err)
 		}
 		if guard != nil {
 			if err := guard(taskDir); err != nil {
-				return err
+				return nil, err
 			}
 		}
 		unlock, err := tryLockTaskCopy(taskDir)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		_, err = run(taskDir, command("log", "-R", taskDir, "-r", "@", "--no-graph", "-T", "commit_id")...)
 		unlock()
 		if err != nil {
-			return err
+			return nil, err
 		}
+		copies = append(copies, taskDir)
 	}
-	return nil
+	return copies, nil
 }

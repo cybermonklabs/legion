@@ -107,9 +107,9 @@ func TestARerunUnderAReopenedRootIsNotTakenForAStaleHandOver(t *testing.T) {
 		t.Fatalf("the reopened root = %#v, want it re-admitted at generation 2, no longer lingering", root)
 	}
 
-	// In the new run its architect starts the child over: backlog, then rerun_child.
+	// In the new run its architect starts the child over: icebox, then rerun_child.
 	architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
-	ownersBacklog(t, h, handlers, statuses, architect, statusChild)
+	ownersIcebox(t, h, handlers, statuses, architect, statusChild)
 	if recorder := h.request(http.MethodPost, "/legion/v1/children/rerun", map[string]any{"grantId": architect.grant(t), "issue": statusChild}, nil); recorder.Code != http.StatusOK {
 		t.Fatalf("rerun = %d %s, want 200", recorder.Code, recorder.Body)
 	}

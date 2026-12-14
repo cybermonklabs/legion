@@ -356,6 +356,13 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 	if err != nil || !ok {
 		return intake.Result{}, err
 	}
+	// A stopped task's reviewer row is no round and its conflict is decided by no one
+	// (TaskScope.stopped): the read above keeps the conflict on the record, and a later version
+	// that starts the task again tells it at the task's place, and asks GitHub's merge state anew
+	// where a read decides a conflict there (restartTask, readConflictAgain).
+	if s.stopped() {
+		return intake.Result{}, nil
+	}
 	issue, w := &s.issue, s.walk
 	at, hold := s.standing()
 	var reviewer record.PhaseRow
@@ -831,12 +838,20 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 			return err
 		}
 	}
-	stopped, ok, err := e.store.StoppedStep(ctx, tx, issue, task)
-	if err != nil {
-		return err
+	// A stopped task's step is no running step, and its agent is told as it would be at that step:
+	// the task the settlement selected, else the first stopped task of an issue whose tasks are each
+	// stopped, done or left.
+	stoppedTask := task
+	if stoppedTask == "" && issue.TasksStopped && stored != nil {
+		for _, row := range stored.Tasks {
+			if row.State == record.TaskStopped {
+				stoppedTask = row.Task
+				break
+			}
+		}
 	}
-	if ok {
-		if err := tell(stopped.Task, stopped.Role); err != nil {
+	if role, ok := stored.StoppedRole(stoppedTask); ok {
+		if err := tell(stoppedTask, role); err != nil {
 			return err
 		}
 	}
@@ -1755,6 +1770,9 @@ func (e *Engine) implementationReady(ctx context.Context, tx pgx.Tx, s TaskScope
 // (intake.PullRequestOpened.ForCompletion), whose completion follows in the same request and
 // decides the issue.
 func (e *Engine) heldImplementationReady(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, tells bool) error {
+	if s.stopped() {
+		return nil
+	}
 	row, err := e.phaseRowOn(ctx, tx, s.issue, s.walk, claim.RoleImplementer)
 	if err != nil || !row.Completed() {
 		return err
@@ -1784,6 +1802,9 @@ func (e *Engine) settleRound(ctx context.Context, tx pgx.Tx, s TaskScope, row re
 }
 
 func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, pulls roundPulls, before round, by string, reviewerAnswered bool) (bool, error) {
+	if s.stopped() {
+		return false, nil
+	}
 	issue, at := s.issue, s.at()
 	r := e.reviewRound(at, row, pulls)
 	switch r.outcome {
@@ -1942,7 +1963,7 @@ func toldFinding(r round) record.StuckTold {
 // just been applied to waits for GitHub's answer, a technical review is recorded at a confirmed
 // conflict, the fact moves the head of an active issue's open pull request, a CI settlement
 // names another head than the record holds, or a settlement of the recorded head owes a read
-// by settlementRedecidesConflict.
+// by readDecidesConflict.
 // It is the engine's own account of what the round is owed rather than a second reading of
 // the record beside it, and it runs on the commit, so the fact's transaction waits for no GitHub
 // call.
@@ -2069,7 +2090,7 @@ const (
 	causeMove
 	// causeHeadSettled is a CI settlement of the head the record stands at
 	// (intake.PullRequestChecks). It owes what causeOther owes, and the read
-	// settlementRedecidesConflict owes.
+	// readDecidesConflict owes.
 	causeHeadSettled
 )
 
@@ -2077,7 +2098,7 @@ const (
 // if any. A read is owed only when the issue exists and is in the workflow. It is owed when
 // the head or base moves, a CI settlement names a head the record does not hold, a new fact can
 // change whether a reviewed conflict needs a merge, a settlement of the recorded head owes one
-// (settlementRedecidesConflict), or a review needs an updated merge state to advance. cause is
+// (readDecidesConflict), or a review needs an updated merge state to advance. cause is
 // what the fact did to the pull request (mergeStateCause).
 func (e *Engine) mergeStateOwed(ctx context.Context, tx pgx.Tx, pr *record.PullRequest, cause mergeStateCause) (bool, *record.Issue, error) {
 	if pr.State != record.PullRequestOpen {
@@ -2101,7 +2122,7 @@ func (e *Engine) mergeStateOwed(ctx context.Context, tx pgx.Tx, pr *record.PullR
 	// reviewing an approval the round now ends on, and GitHub's answer for the head, given with its
 	// checks concluded, is the fact that ends it (mergeability, then settleRound).
 	if s.at() != phase.Reviewing {
-		return cause == causeHeadSettled && settlementRedecidesConflict(s, nil, *pr), issue, nil
+		return cause == causeHeadSettled && readDecidesConflict(s, nil, *pr), issue, nil
 	}
 	reviewer, err := e.phaseRowOn(ctx, tx, *issue, s.walk, claim.RoleReviewer)
 	if err != nil {
@@ -2110,7 +2131,7 @@ func (e *Engine) mergeStateOwed(ctx context.Context, tx pgx.Tx, pr *record.PullR
 	if e.technicalReviewReadOwed(*issue, s.at(), reviewer, pr) {
 		return true, issue, nil
 	}
-	if cause == causeHeadSettled && settlementRedecidesConflict(s, &reviewer, *pr) {
+	if cause == causeHeadSettled && readDecidesConflict(s, &reviewer, *pr) {
 		return true, issue, nil
 	}
 	own := true
@@ -2128,6 +2149,13 @@ func (e *Engine) mergeStateOwed(ctx context.Context, tx pgx.Tx, pr *record.PullR
 	return r.waitsOnMergeState || r.outcome == roundApproved, issue, nil
 }
 
+// readDecidesConflict says whether a merge-state read of pr would decide a conflict it holds for
+// the task standing s gives, with reviewer its reviewer's row (nil reads as no technical handoff):
+// the read's answer confirms or clears a conflict round, no ask of it is owed already, and the
+// decision at that standing reads the head's checks the read brings
+// (classify.ConflictReadsHeadChecks). Two places ask a read by it: a CI settlement of the
+// recorded head (mergeStateOwed) and a stopped task's restart (restartTask, readConflictAgain).
+//
 // A rollup read can remain in flight while the last CI settlement commits, then record running
 // checks after that settlement. Neither an unconfirmed conflict nor the recorded HeadChecks
 // can suppress the settlement's read without losing that event.
@@ -2135,7 +2163,7 @@ func (e *Engine) mergeStateOwed(ctx context.Context, tx pgx.Tx, pr *record.PullR
 // readMergeStates starts the owed read after the settlement commits. Its newer answer either
 // replaces the stale rollup or makes mergeability drop that older fact by StateReadAt. If the
 // older read was late enough to confirm the conflict, the newer read can confirm it too.
-func settlementRedecidesConflict(s TaskScope, reviewer *record.PhaseRow, pr record.PullRequest) bool {
+func readDecidesConflict(s TaskScope, reviewer *record.PhaseRow, pr record.PullRequest) bool {
 	at, hold := s.standing()
 	if !classify.ConflictRound(pr) && !classify.FirstConflictReadWaits(pr) {
 		return false

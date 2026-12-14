@@ -130,7 +130,7 @@ func TestTheOperatorsSpawnLaunchesWhileTheWakeQueueIsSpent(t *testing.T) {
 	// joined now waits a minute for its turn: that is the wait a paced spawn would be held for.
 	// The pacer is on the harness's still clock, whose timers never fire, so that turn never
 	// comes and a spawn the pacing held would stay parked.
-	limiter := wakepace.New(1, 1, nil)
+	limiter := wakepace.New(1, 1)
 	clock := stillClock{}
 	limiter.Reserve(clock.Now())
 	pacer := supervise.NewPacer(limiter, clock)
@@ -954,8 +954,8 @@ func TestTheOperatorsFreshSessionRetryForgetsTheSessionBeforeTheRestartIsApplied
 // R2: an operator's retry of an architect builds no phase restart and relaunches the claim
 // through its machine, on the session it recorded. restartWorkedPhase answers a role that is no
 // phase worker before it reads the issue (isPhaseWorker), so the architect never reaches the read
-// of the steps its role works (worksPhase), whatever phase its issue stands in — admitted here,
-// the phase the architect works before any step runs.
+// of the steps its role runs (record.Issue.RunsAt), whatever phase its issue stands in — admitted
+// here, the phase the architect works before any step runs.
 func TestAnOperatorRetryOfAStoppedArchitectRelaunchesItThroughItsMachine(t *testing.T) {
 	facts := &phaseRestarter{}
 	h := newHarness(t)
@@ -1740,7 +1740,7 @@ func TestClaimViewCarriesTheSendFailures(t *testing.T) {
 	}
 	failing := supervise.Delivery{ID: "delivery-1", Task: "implement the plan", QueuedAt: queued,
 		SendFailures: 4, LastSendFailureAt: failedAt,
-		LastSendError: "worker-stream: " + string(token) + " refused adopt-working-copy: " +
+		LastSendError: "worker-stream: " + string(token) + " refused workspace-work: " +
 			"the git lock /legion/workspaces/acme/widgets/legion-209/.git/index.lock was last written 31m ago"}
 	if err := h.store.PutDelivery(h.ctx, token, failing); err != nil {
 		t.Fatalf("put the delivery: %v", err)

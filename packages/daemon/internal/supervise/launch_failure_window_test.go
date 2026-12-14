@@ -55,7 +55,7 @@ func windowHarnessOf(t *testing.T, c Claim, paced bool) *harness {
 func failBeforeReady(h *harness) {
 	h.t.Helper()
 	h.observe(runtime.Gone)
-	h.advance(wakeInterval + wakePart)
+	h.advance(wakeInterval)
 }
 
 // wantWaitingOutTheHour fails unless the claim was asked to start starts times, waits launching
@@ -121,7 +121,7 @@ func TestALaunchThatFailsPastTheLimitWaitsOutTheWindow(t *testing.T) {
 		// The 21st launch fails as well. The budget the retry started over counts one, but the
 		// hour ending now holds the limit again, the second failure's to the 21st, so the claim
 		// waits rather than failing, until the second failure is an hour old.
-		second := first.Add(wakeInterval + wakePart)
+		second := first.Add(wakeInterval)
 		h.observe(runtime.Gone)
 		wantWaitingOutTheHour(h, failureLimit+1, second.Add(time.Hour))
 		h.wantBudgets(Budgets{LaunchFailures: 1})

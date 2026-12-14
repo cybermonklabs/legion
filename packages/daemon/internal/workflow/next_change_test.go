@@ -369,10 +369,10 @@ func TestAComputedFailStartsTheNextChangeOfAChild(t *testing.T) {
 // The operator's retry of the next change's first worker, while that worker's start still waits in
 // the outbox behind the branch row, writes its start in that start's place (record.Store.EnqueueStart).
 // The one start that stands carries the retry's task, still comes after the branch row, and still
-// moves the working copy to the branch first (record.StartAt): the start it replaced never ran, so
-// no start at the branch has run in the change's generation, and the worker would work on whatever
+// names the branch first (record.StartAt): the start it replaced never ran, so no task has
+// carried the start at the branch in the change's generation, and the worker would work on whatever
 // working copy it held. The retry names that place itself (started reads the issue's mark of the
-// generation whose start at the branch ran, record.Issue.BranchStartedGeneration), and the row it
+// generation a task of which carried the start at the branch, record.Issue.BranchStartedGeneration), and the row it
 // is written over would hand it on in any case (record.Store.EnqueueStart, whose own test is
 // record's TestAStartThatReplacesAnOwedStartKeepsItsStartAtTheBranch).
 func TestARetryWhileTheFirstStartWaitsKeepsItsStartAtTheBranch(t *testing.T) {
@@ -1274,10 +1274,10 @@ func TestAChangeEndsWithNoPullRequestWhenTheMergeItFollowsComesBack(t *testing.T
 	}
 }
 
-// A held production repair stays open when the predecessor's merged row comes back and a fresh
-// read still has no result for its production-look check. Passing before_merge and CI-owned
-// after_merge checks cannot replace that check, so the stopped task and its hold stay in place.
-func TestAHeldProductionChangeWithPredecessorMergedRowStaysOpen(t *testing.T) {
+// A production repair whose task is stopped stays open when the predecessor's merged row comes
+// back and a fresh read still has no result for its production-look check. Passing before_merge and
+// CI-owned after_merge checks cannot replace that check, so the stopped task stays in place.
+func TestAStoppedProductionChangeWithPredecessorMergedRowStaysOpen(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, claim.RoleTester)
 	mergedRoot(t, rig)
@@ -1296,9 +1296,8 @@ func TestAHeldProductionChangeWithPredecessorMergedRowStaysOpen(t *testing.T) {
 		t.Fatalf("the owner's stop of the production repair's task = %+v, want it taken", result.Refusal)
 	}
 	before := rig.issue(waitRoot)
-	if before.Phase != phase.Held || before.Hold == nil || before.Hold.Reason != record.HoldTaskStopped || before.Hold.From != phase.Planning ||
-		before.NextChangeFollows != waitRootNumber || before.NextChangeFollowsRepo != waitRepo {
-		t.Fatalf("%s before the read = %+v, want a production repair held from planning for its stopped task, following %s#%d", waitRoot, before, waitRepo, waitRootNumber)
+	if before.Phase != phase.Planning || before.Hold != nil || before.NextChangeFollows != waitRootNumber || before.NextChangeFollowsRepo != waitRepo {
+		t.Fatalf("%s before the read = %+v, want a production repair in planning with its task stopped and no hold, following %s#%d", waitRoot, before, waitRepo, waitRootNumber)
 	}
 	reasons := rig.defectRows(waitRoot)
 	if len(reasons) != 1 || reasons[0].kind != record.DefectKindProduction || reasons[0].carriedBy != changeGeneration {
@@ -1321,7 +1320,7 @@ func TestAHeldProductionChangeWithPredecessorMergedRowStaysOpen(t *testing.T) {
 	after := rig.issue(waitRoot)
 	if after.Generation != changeGeneration || after.NextChange != changeGeneration || after.NextChanges != 1 ||
 		after.Phase != before.Phase || after.Status != before.Status || !reflect.DeepEqual(after.Hold, before.Hold) {
-		t.Fatalf("the check read completed or moved the held production repair: before %+v, after %+v", before, after)
+		t.Fatalf("the check read completed or moved the stopped production repair: before %+v, after %+v", before, after)
 	}
 	if stored := rig.stored(waitRoot); stored.Ended != nil || stored.Unread != nil || stored.NextChange == nil ||
 		stored.NextChange.Generation != changeGeneration || len(stored.NextChange.Reasons) != 1 {

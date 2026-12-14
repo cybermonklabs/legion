@@ -739,7 +739,7 @@ func TestAnAcceptanceWritesNothingOverAPersonsMoveSinceItsRead(t *testing.T) {
 	}{
 		{name: "sign_off under a person's close", route: "/legion/v1/signoff", writes: "retro", moved: "done"},
 		{name: "sign_off with no move", route: "/legion/v1/signoff", writes: "retro"},
-		{name: "close_root under a person's park", route: "/legion/v1/roots/close", writes: "done", moved: "backlog",
+		{name: "close_root under a person's park", route: "/legion/v1/roots/close", writes: "done", moved: "icebox",
 			body: map[string]any{"reason": "The human decided no change is needed."}},
 		{name: "close_root with no move", route: "/legion/v1/roots/close", writes: "done",
 			body: map[string]any{"reason": "The human decided no change is needed."}},

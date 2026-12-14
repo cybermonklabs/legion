@@ -30,8 +30,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -665,16 +663,15 @@ func firstThroughItsNextChange(r *doneByChecksRig, first string, look firstLook)
 	if head := r.standIn.head(branch); head != later {
 		t.Fatalf("%s stands at %s on GitHub at the change's first task, want main's head %s", branch, head, later)
 	}
-	if !slices.ContainsFunc(r.rt.Calls(), func(call fake.Call) bool {
-		return call.Method == "StartAtBranch" && call.Locator.Claim == planner.token && call.StartAt == runtime.StartAt{Bookmark: branch, Base: "main", MergedHead: stepRecordsHead}
-	}) {
-		t.Fatalf("the fake runtime holds no start of %s's working copy at %s before its first task", planner.token, branch)
+	start := fmt.Sprintf("legion working-copy --branch %s --base main --merged-head %s", branch, stepRecordsHead)
+	if !strings.Contains(prompt.Message, start) {
+		t.Fatalf("the next change's first task of %s does not name `%s`, the start of its working copy at %s: %q", planner.token, start, branch, prompt.Message)
 	}
 	if !strings.Contains(prompt.Message, doneByChecksCheck) {
 		t.Fatalf("the next change's first task of %s names no check %s", planner.token, doneByChecksCheck)
 	}
-	t.Logf("generation 2 of %s started: the daemon's %s of %s to %s, the fake runtime's StartAtBranch(%s, main) of %s, then its first task, which names %s",
-		first, moves[len(moves)-1].method, branch, later, branch, planner.token, doneByChecksCheck)
+	t.Logf("generation 2 of %s started: the daemon's %s of %s to %s, then %s's first task, which names `%s` and %s",
+		first, moves[len(moves)-1].method, branch, later, planner.token, start, doneByChecksCheck)
 	r.finish(planner, "plan", api.HandoffCompleteRequest{Summary: "planned the change"}, phase.Implementing)
 	r.standIn.open(doneByChecksSecondPull, branch, doneByChecksSecondHead)
 	opened := r.publishPull(doneByChecksSecondPull, "opened")
@@ -712,27 +709,17 @@ func firstThroughItsNextChange(r *doneByChecksRig, first string, look firstLook)
 
 	// Item 5: the change runs to its merge, and the production check of that merge opens. The
 	// change's next worker, the implementer, takes its task with no second start of the working
-	// copy at the branch: the planner's send started it and raised the issue's mark to generation 2
-	// before its prompt (supervise's Deps.MarkBranchStarted), so the implementer's start, written
-	// after the mark, names no place. Generation 1 named none either, so every start the fake
-	// runtime holds at the branch is generation 2's.
+	// copy at the branch: the planner's send carried it, and the planner's turn raised the issue's
+	// mark to generation 2 (supervise's Deps.MarkBranchStarted), so the implementer's start,
+	// written after the mark, names no place, and its task names no `legion working-copy`.
 	implementer := r.worker(claim.RoleImplementer)
-	r.taskOf(implementer)
-	var starts []fake.Call
-	for _, call := range r.rt.Calls() {
-		if call.Method == "StartAtBranch" && call.StartAt.Bookmark == branch {
-			starts = append(starts, call)
-		}
-	}
-	if len(starts) != 1 || starts[0].Locator.Claim != planner.token {
-		t.Fatalf("the fake runtime holds the starts %+v of the working copy at %s once %s has its task, want the one of %s's task alone",
-			starts, branch, implementer.token, planner.token)
+	if task := r.taskOf(implementer); strings.Contains(task.Message, "legion working-copy") {
+		t.Fatalf("the task of %s names a start of the working copy once %s's send carried it: %q", implementer.token, planner.token, task.Message)
 	}
 	if marked := r.issueRow(first).BranchStartedGeneration; marked != 2 {
 		t.Fatalf("%s's mark of its start at the branch stands at generation %d once %s has its task, want 2", first, marked, implementer.token)
 	}
-	t.Logf("%s took its task of generation 2 with no second start: the fake runtime holds one StartAtBranch(%s, main), of %s, and %s's mark stands at generation 2",
-		implementer.token, branch, planner.token, first)
+	t.Logf("%s took its task of generation 2 with no second start, and %s's mark stands at generation 2", implementer.token, first)
 	r.finish(implementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: doneByChecksSecondHead}, phase.Testing)
 	r.walkTesting(doneByChecksSecondHead)
 	r.walkReviewingToMerging(doneByChecksSecondPull, doneByChecksSecondHead)
@@ -1241,17 +1228,17 @@ func productionOf(issue api.Issue) *api.CloseWaitProductionView {
 
 // A fresh generation-2 read passes a before_merge check outside the production look's set while
 // its after_merge check still has no result, so the production repair stays open. The admitted
-// case awaits gate registration; the held case stops its planner's task through the owner's route.
+// case awaits gate registration; the stopped case stops its planner's task through the owner's route.
 // Both keep the production failure and unfinished task at the read, then ordinary gate
 // registration or the owner's replan starts the repair on its own new PR.
 func TestAProductionRepairSurvivesACheckReadBeforeItsOwnPullRequest(t *testing.T) {
 	t.Parallel()
 	for _, scenario := range []struct {
-		name string
-		held bool
+		name    string
+		stopped bool
 	}{
 		{name: "admitted"},
-		{name: "held", held: true},
+		{name: "stopped", stopped: true},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			t.Parallel()
@@ -1296,17 +1283,17 @@ func TestAProductionRepairSurvivesACheckReadBeforeItsOwnPullRequest(t *testing.T
 				return *got
 			}
 			r.worker(claim.RoleTester)
-			if scenario.held {
+			if scenario.stopped {
 				registerGate()
 				planner := r.worker(claim.RolePlanner)
 				r.taskOf(planner)
 				stopTheTask(r.stepRecordsRig)
 				planner.endTurn()
-				r.awaitIssue(r.key, "the owner's stop of the repair", inPhase(phase.Held))
+				r.awaitIssue(r.key, "the owner's stop of the repair", inPhase(phase.Planning))
 				testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the stopped planner to be suspended", func() bool {
 					return r.d.claim(planner.token).State == "suspended"
 				})
-				owner.holds(r.key, record.HoldTaskStopped)
+				owner.standsStopped(r.key, phase.Planning)
 			} else {
 				r.awaitIssue(r.key, "the repair awaiting its gate registration", inPhase(phase.Admitted))
 			}
@@ -1316,7 +1303,7 @@ func TestAProductionRepairSurvivesACheckReadBeforeItsOwnPullRequest(t *testing.T
 				t.Fatal("the repair's plan holds no default task")
 			}
 			wantState := record.TaskWaiting
-			if scenario.held {
+			if scenario.stopped {
 				wantState = record.TaskStopped
 			}
 			if before.Generation != 2 || before.NextChange != 2 || taskBefore.State != wantState ||
@@ -1391,7 +1378,7 @@ func TestAProductionRepairSurvivesACheckReadBeforeItsOwnPullRequest(t *testing.T
 				t.Fatalf("the repair has %d production checks and %d queued looks, want only the predecessor's failed check and no new look", checks, looks)
 			}
 
-			if scenario.held {
+			if scenario.stopped {
 				// Replacing the stopped task is the supported release; no store edit or
 				// forced execution stands in for the owner's decision.
 				owner.givePlan("implementer", "tester")

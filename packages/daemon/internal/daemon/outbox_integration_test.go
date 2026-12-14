@@ -1322,11 +1322,12 @@ func TestTheWorkflowsTreeCloseIsNotPutToTheOperatorsPredicate(t *testing.T) {
 }
 
 // The daemon wires stepStands into every claim's machine, and one path a delivery takes rewrites
-// the delivery: a prompt acknowledged and then refused is taken back under a new id
-// (supervise.promptFailed). That is exactly the state a late foreign turn leaves behind, which is
-// the state this drop exists for, so the workflow's own task must still be dropped after the
-// rewrite once its issue has left the phase the task was queued for. A predicate that reads
-// anything the retry rewrites answers this wrong in production and green in a test that skips it.
+// the delivery: a prompt acknowledged and then refused takes the task back, unconfirmed and
+// unread, under the id it keeps (supervise.promptFailed). That is exactly the state a late foreign
+// turn leaves behind, which is the state this drop exists for, so the workflow's own task must
+// still be dropped after the rewrite once its issue has left the phase the task was queued for. A
+// predicate that reads anything the retry rewrites answers this wrong in production and green in a
+// test that skips it.
 func TestAWorkflowTaskIsDroppedAfterItsRetryRewritesTheDelivery(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -1381,7 +1382,7 @@ func TestAWorkflowTaskIsDroppedAfterItsRetryRewritesTheDelivery(t *testing.T) {
 	queued := machine.Claim().Pending.ID
 
 	// A turn the task did not start, and the agent then refusing the prompt it had acknowledged:
-	// the delivery is taken back under a new id, and the foreign turn ends.
+	// the delivery is taken back, and the foreign turn ends.
 	if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: token}); err != nil {
 		t.Fatalf("start the foreign turn: %v", err)
 	}
@@ -1389,8 +1390,8 @@ func TestAWorkflowTaskIsDroppedAfterItsRetryRewritesTheDelivery(t *testing.T) {
 		Error: "Agent is already processing. Use steer() or followUp() to queue messages, or wait for completion."}); err != nil {
 		t.Fatalf("refuse the acknowledged prompt: %v", err)
 	}
-	if rotated := machine.Claim().Pending; rotated == nil || rotated.ID == queued {
-		t.Fatalf("pending delivery after the refusal = %+v, want it kept under a new id", rotated)
+	if taken := machine.Claim().Pending; taken == nil || taken.ID != queued || !taken.ConfirmedAt.IsZero() || !taken.DeliveredAt.IsZero() {
+		t.Fatalf("pending delivery after the refusal = %+v, want %s taken back, unconfirmed and unread", taken, queued)
 	}
 
 	// The phase ends while the retry waits: the work the task asks for is done.

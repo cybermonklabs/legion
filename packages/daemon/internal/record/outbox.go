@@ -568,57 +568,6 @@ type Notice struct {
 	// Resends counts the times the notice was queued again after the listener could not forward
 	// it to its architect's session (the daemon's rehold), which stops at a cap.
 	Resends int `json:"resends,omitempty"`
-	// PacedAt is the moment the daemon's wake pacing let out a catch-up it held to its turn: the
-	// catch-up the outbox writes in place of a launch when a start row finds an architect already
-	// running (the outbox's start, workflow's claimReady). Reading that catch-up is a wake of the
-	// architect, and the pacing bounds every wake the daemon causes, so the row waits its turn in
-	// the pacing's second queue as a launch does.
-	// It is CatchUpHeldAt while the row waits there, the let-out's moment once the pacer has let
-	// the row out (ReleaseHeldCatchUp), and the zero value on every other notice.
-	//
-	// The moment is kept here rather than read back from the row's next_at because the two part
-	// company: a failed attempt rewrites next_at to its backoff (RetryOutbox), while the turn the
-	// pacing gave this wake never moves. The outbox writes that wake's one line from it, on
-	// whichever attempt publishes (the daemon's wakeRan), and a ready that releases the
-	// architect's waiting notices leaves the row where it stands only while the moment is still
-	// ahead (the daemon's releaseWaiting), so a catch-up still held stays held, and one whose turn
-	// has come is released like any other notice rather than waiting out a backoff the pacing
-	// never asked for. It is the daemon's own bookkeeping, so the publish drops it (Published) as
-	// it drops ResendOf; a re-held copy keeps it for that one line alone, its next_at being the
-	// re-send delay (the daemon's noticeAnswered).
-	PacedAt time.Time `json:"paced_at,omitzero"`
-	// PacedFrom is the moment the engine wrote the row held, on the clock the let-out is read on,
-	// and the two travel together: PacedAt less PacedFrom is how long the pacing held this wake,
-	// which is what the line it writes reports (the daemon's wakeRan). The wait is read from this
-	// pair rather than from PacedAt less the row's created_at, which is two clocks subtracted from
-	// each other: created_at is the database's now() at the start of the fact's transaction
-	// (store/migrations/0004_record.up.sql), while the row is held from the engine's clock later
-	// in that same transaction (workflow's claimReady). A row the pacer let out at its join waited
-	// no turn (PacedTurns 0), and its line names no wait whatever this pair reads, so the commit
-	// that came between the write and the join is not read as a wait; its PacedAt is still the
-	// real let-out moment (ReleaseHeldCatchUp).
-	PacedFrom time.Time `json:"paced_from,omitzero"`
-	// PacedTurns is how many turns the pacing let out between the row's join of its queue and its
-	// own let-out (wakepace.Let.Turns), which the line its wake writes names beside the queue. The
-	// let-out writes it with PacedAt (ReleaseHeldCatchUp), and it goes where PacedAt goes: dropped
-	// at the publish, kept on a re-held copy.
-	PacedTurns int `json:"paced_turns,omitempty"`
-	// PacedDue, PacedPassedBy, PacedLeftAhead and PacedLate are the account of a held catch-up's
-	// wait that a machine's paced launch keeps of its own (supervise.WakeWait): the moment the
-	// pacer estimated for the row's place as it joined
-	// the queue, how many wakes went ahead of it after that join and how many waiting ahead of it
-	// gave their place up, and how long after the moment the limiter reserved for its turn that
-	// turn came (wakepace.Let.Late). The line its wake writes names them beside the moment the
-	// outbox published it (the daemon's wakeRan). The let-out writes them with PacedAt
-	// (ReleaseHeldCatchUp) for a row that waited in the queue, and none of them for a row the
-	// pacer let out at its join, which was given no due time; they go where PacedAt goes: dropped
-	// at the publish, kept on a re-held copy. A release before these fields refuses a row that
-	// carries them (DisallowUnknownFields), so the way back of
-	// 20261205212853_claim_launch_failure_times takes them off every notice.
-	PacedDue       time.Time     `json:"paced_due,omitzero"`
-	PacedPassedBy  int           `json:"paced_passed_by,omitempty"`
-	PacedLeftAhead int           `json:"paced_left_ahead,omitempty"`
-	PacedLate      time.Duration `json:"paced_late,omitempty"`
 	// ResendOf is the outbox row a re-held copy copies. The copy is published under that row's
 	// dedupe key (OutboxKey), so the listener's report of a failed forward names the original row,
 	// whichever copy failed (exceptionNotice), and the listener's role lane drops a copy that
@@ -1188,59 +1137,20 @@ type CatchUpIssue struct {
 func (Notice) OutboxKind() OutboxKind { return OutboxKindNotice }
 
 // Published is the notice the runner publishes for outbox row id, and the dedupe key it goes under:
-// a re-held copy goes under the key of the row it copies, and without ResendOf. The account of
-// the wake pacing goes out with neither (WithPacingOf): it is the daemon's own bookkeeping of the
-// row, and what the pacing did says nothing to the architect that reads the notice (the daemon's
-// wakeRan writes it to the log instead). A re-held copy carries only what the publish carried:
-// the daemon's exceptionNotice decodes the listener's report into a notice and puts nothing back,
-// and only the receipt-timeout path restores the account by hand (the daemon's noticeAnswered).
-// Both then validate the copy before queueing it (reholdNotice, through NewOutboxRow), so a field
-// validateOutboxPayload requires for its kind, as it requires CatchUp of a catch-up notice, is
-// stripped here only together with a restore of its own there, or every re-hold of that kind is
-// refused for want of it (record's TestAPublishedNoticeIsStillAValidOutboxPayload).
+// a re-held copy goes under the key of the row it copies, and without ResendOf. A re-held copy
+// carries only what the publish carried: the daemon's exceptionNotice decodes the listener's
+// report into a notice and puts nothing back. The re-hold validates the copy before queueing it
+// (reholdNotice, through NewOutboxRow), so a field validateOutboxPayload requires for its kind,
+// as it requires CatchUp of a catch-up notice, is stripped here only together with a restore of
+// its own there, or every re-hold of that kind is refused for want of it (record's
+// TestAPublishedNoticeIsStillAValidOutboxPayload).
 func (n Notice) Published(id int64) (Notice, string) {
-	n = n.WithPacingOf(Notice{})
 	if n.ResendOf == 0 {
 		return n, OutboxKey(id)
 	}
 	copied := n.ResendOf
 	n.ResendOf = 0
 	return n, OutboxKey(copied)
-}
-
-// WithPacingOf is n carrying from's account of the wake pacing: the moment the pacing let the
-// catch-up out and the moment its hold began, the turns it waited, and the due time its join was
-// given with what moved it (PacedAt, PacedFrom, PacedTurns, PacedDue, PacedPassedBy,
-// PacedLeftAhead, PacedLate). It is the one statement of which fields that account is, for the
-// publish that strips it (Published, from the zero notice) and the re-hold that puts it back on
-// the copy (the daemon's noticeAnswered), so a field added to the account is stripped and carried
-// alike.
-func (n Notice) WithPacingOf(from Notice) Notice {
-	n.PacedAt, n.PacedFrom, n.PacedTurns = from.PacedAt, from.PacedFrom, from.PacedTurns
-	n.PacedDue, n.PacedPassedBy, n.PacedLeftAhead, n.PacedLate = from.PacedDue, from.PacedPassedBy, from.PacedLeftAhead, from.PacedLate
-	return n
-}
-
-// CatchUpHeldAt is the moment a catch-up the wake pacing holds is written at, in its row's
-// next_at and in its notice's PacedAt: a moment no clock of this daemon reaches, which is the row
-// having no due moment until the pacer lets it out (ReleaseHeldCatchUp). A place in the pacing's
-// queue has no moment of its own until then (dispatch://INFRA-5682 R1), and the row has to stand
-// in the outbox meanwhile, so that a restart finds it and joins it to the queue again (the
-// daemon's catchUpPacing). The outbox runs a row only once it is due, so no lane takes a held row
-// up, and a reader of a notice's due moment that meets this one (CatchUpIsHeld) reads the pacer's
-// estimate for the row's place instead (the daemon's pacedCatchUps and deliverNotice).
-var CatchUpHeldAt = time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC)
-
-// CatchUpIsHeld is whether at, a row's next_at or a notice's PacedAt, is CatchUpHeldAt: the
-// moment of a catch-up the wake pacing still holds in its queue, which is no due moment. The
-// daemon's earlierNoticeFor, catchUpPacing.restore and pacedCatchUps, where it names a row's moment
-// in the state's wakesWaiting, test the moment with it, so none of them takes it for a deadline.
-// Two statements of the store compare next_at with CatchUpHeldAt itself (ReleaseHeldCatchUp,
-// CatchUpHeld), and the other readers rely on the held moment sorting after any now: the outbox
-// runs a row only once its next_at has come, and the daemon's releaseWaiting and pacedCatchUps
-// tell a held notice by a PacedAt still ahead of now.
-func CatchUpIsHeld(at time.Time) bool {
-	return at.Equal(CatchUpHeldAt)
 }
 
 // ControllerNotice is a Notice for the project's controller alone, published to the controller's
@@ -1541,10 +1451,10 @@ type SuperviseRequest struct {
 	// steps stand side by side.
 	PlanTask string `json:"planTask,omitempty"`
 	// Branch is the start's task branch, where it is not the issue's own: the branch of the plan
-	// task of a phase start (workflow's nameStartBranch), whose working copy its delivery adopts,
-	// or of the retro beside the merge (workflow's handRetroTask), a task of no phase whose delivery
-	// adopts none and names it as the branch it works on (supervise.Delivery.BranchOf). Empty means
-	// the issue's own branch.
+	// task of a phase start (workflow's nameStartBranch), whose working copy the role makes by the
+	// `legion working-copy` line its task opens with, or of the retro beside the merge (workflow's
+	// handRetroTask), a task of no phase whose delivery names it as the branch it works on
+	// (supervise.Delivery.BranchOf). Empty means the issue's own branch.
 	Branch string `json:"branch,omitempty"`
 	// Kept is what an architect start's Task named of the decisions its root keeps
 	// (workflow.Engine.ParkedDecisionTask). The start settles them once it has run (the outbox's
@@ -1823,11 +1733,12 @@ type SuperviseRequest struct {
 	// a moved phase took the role over while the row waited (decision 10).
 	// A start that is no wake, and every request of another op, carries none.
 	WakeKind string `json:"wakeKind,omitempty"`
-	// StartAt is where a phase worker's start of a next change starts the working copy before the
-	// task reaches its role: the machine asks the role's shim to start the working copy at the
-	// branch the merge moved (runtime's StartAtBranch). Every start of a phase worker on a next
-	// change whose start merge names a merge (Issue.NextChangeStart) carries it until the issue's
-	// mark says the start at the branch ran in that generation (Issue.BranchStartedGeneration,
+	// StartAt is where a phase worker's start of a next change starts the working copy before its
+	// role changes a file: the task's first line names `legion working-copy`, which the role runs
+	// to start the working copy at the branch the merge moved (supervise's workingCopyLine). Every
+	// start of a phase worker on a next change whose start merge names a merge
+	// (Issue.NextChangeStart) carries it until the issue's mark says a task of that generation was
+	// sent with that start (Issue.BranchStartedGeneration,
 	// workflow's started), and a start that replaces a start carrying it in the outbox carries it
 	// too (Store.EnqueueStart). Every other request carries none, a start of a next change whose
 	// run before merged nothing in the issue's own repository among them.
@@ -2193,6 +2104,11 @@ type IssueWorkspaceCheck struct {
 	// that carries it (DisallowUnknownFields), so a rollback waits for such rows to run
 	// (docs/kubernetes.md, "Rolling back the release that reads every head of a held pod").
 	AllHeads bool `json:"allHeads,omitempty"`
+	// Save is the save a move to backlog owes (workflow's pauseForBacklog): a live role's shim
+	// pushes each working copy's unsaved work to origin (runtime.WorkspaceSaver), and the claim it
+	// saves through is chosen when the row runs, so the row names no role. A release before this
+	// field refuses a row that carries it (DisallowUnknownFields).
+	Save bool `json:"save,omitempty"`
 }
 
 // LeftPodClose is whether the check is the first act of a left pod's close (CloseRoles, or Close
@@ -4180,8 +4096,11 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			return fmt.Errorf("issue suspension requires its tree and both workflow generations")
 		}
 	case IssueWorkspaceCheck:
-		if value.Tree == "" || value.Generation == 0 || value.TreeGeneration == 0 || (value.Role == "") != value.Launcher {
-			return fmt.Errorf("a release's workspace check requires its tree, both workflow generations and the role whose shim reads the workspace, and names no role where the pod's launcher reads it")
+		if value.Tree == "" || value.Generation == 0 || value.TreeGeneration == 0 || (value.Role == "") != (value.Launcher || value.Save) {
+			return fmt.Errorf("a release's workspace check requires its tree, both workflow generations and the role whose shim reads the workspace, and names no role where the pod's launcher reads it or where it is a backlog's save")
+		}
+		if value.Save && (value.Launcher || value.AllHeads || value.LeftPodClose()) {
+			return fmt.Errorf("a backlog's save is read by a live role's shim alone, and is no release's or close's check")
 		}
 		if value.Launcher && len(value.CloseRoles) > 0 {
 			return fmt.Errorf("a workspace check the pod's launcher reads stops no role, so it names no close roles")
@@ -4888,14 +4807,14 @@ func validMergeReadProgress(progress MergeReadProgress) error {
 // replaces the phase-finished notice that start would have sent, and carries that notice's summary
 // and verdict.
 //
-// `task-stopped` is a task stopped where it stands, its issue held: by its owner's stop_task
-// (workflow's taskStopped), whose notice names the architect that made the call (StoppedBy) and
-// reaches the issue's architect only when that is another claim (the daemon's deliverNotice);
-// or by a failed step that no step before it of the type implementation can take the work back
-// from (workflow's stopUnreturned); or by a step whose role the deployment no longer defines,
-// stopped on a move onto it, at the daemon's boot or kept stopped at a person's todo (workflow's
-// lostStop), whose notice names that role. The task's owner reads which task, and which step,
-// which architect or which role, in its reason.
+// `task-stopped` is a task stopped where it stands, which holds no slot, and whose stop holds only
+// the tasks that need it: by its owner's stop_task (workflow's taskStopped), whose notice names the
+// architect that made the call (StoppedBy) and reaches the issue's architect only when that is
+// another claim (the daemon's deliverNotice); or by a failed step that no step before it of the
+// type implementation can take the work back from (workflow's stopUnreturned); or by a step whose
+// role the deployment no longer defines, stopped on a move onto it or at the daemon's boot
+// (workflow's stopLostRole), whose notice, which lostStop writes, names that role. The task's owner reads which task, and
+// which step, which architect or which role, in its reason.
 //
 // `retro-held` is a parent whose task's last step is not the owner's acceptance, held before its
 // retro because it passed its last step, or moved back out of merging, while a hold on its
@@ -4935,9 +4854,7 @@ func validMergeReadProgress(progress MergeReadProgress) error {
 // the merged head holds, and does not hold the base, which the daemon left where it stands
 // (internal/daemon's startBranchAtBase, branchLeftNotice); a start of the change that knows no head
 // of the merge its branch starts from, which waits until that head is recorded or read
-// (internal/daemon's noStartMergedHead); and a task of the change, written before the generation's
-// start at the branch ran, whose start of the working copy at the branch the shim refused
-// (internal/daemon's startAtRefused, once for each claim and task), which waits. No earlier release
+// (internal/daemon's noStartMergedHead). No earlier release
 // decodes it, so block A of the done-by-checks migration deletes its unsent rows.
 //
 // `close-waits`, `check-failed`, `check-unknown`, `defect-reported`, `next-change`,
@@ -5060,7 +4977,12 @@ var validNoticeKinds = []NoticeKind{
 	WorkspaceNoReaderNotice,
 	HookPromptUndeliveredNotice, BranchRefusedNotice,
 	OwnerStepNotice, BaseMergedNotice, TaskJoinFailedNotice,
+	BacklogSaveFailedNotice,
 }
+
+// BacklogSaveFailedNotice tells the owner of an issue a move to backlog paused that its work could
+// not be saved to origin, so its pod and its slot stay (workflow's backlogSaveFailed).
+const BacklogSaveFailedNotice NoticeKind = "backlog-save-failed"
 
 // PRMergedIntoBaseNotice is the architect's notice of a merge into a non-default branch
 // recorded as the head of another issue's pull request in the same project and repository

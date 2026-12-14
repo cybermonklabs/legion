@@ -49,7 +49,7 @@ func TestAChildsArchitectFirstStartWaitsForItsTreeToRunAgain(t *testing.T) {
 		rig := newChildArchitectRig(t)
 		token := mustClaimToken(t, doorChild, claim.RoleArchitect)
 		rig.written("release", childAt("todo", 2))
-		rig.apply("root-parked", intake.DispatchIssue{Key: doorRoot, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "backlog", HandedOver: true,
+		rig.apply("root-parked", intake.DispatchIssue{Key: doorRoot, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "icebox", HandedOver: true,
 			Title: "root", Rank: "U"})
 		// The linger's deadline is moved into the past before the outbox runs the child's rows: the
 		// tree still lingers (record.Issue.Lingers), and its linger no longer runs.
@@ -119,7 +119,7 @@ func TestAChildsArchitectFirstStartWaitsForItsTreeToRunAgain(t *testing.T) {
 
 		// A person parks one of the other trees, which gives its slot back: the same fact's
 		// admission pass promotes the waiting root, which opens its tree again.
-		rig.apply("other-parked", intake.DispatchIssue{Key: others[0], ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "backlog", HandedOver: true,
+		rig.apply("other-parked", intake.DispatchIssue{Key: others[0], ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "icebox", HandedOver: true,
 			Title: others[0], Rank: "W"})
 		if root := readIssue(t, rig.pool, doorRoot); root.Status != "in_progress" {
 			t.Fatalf("the root after a slot came free stands %s at %s, want it promoted in_progress", root.Status, root.Phase)
@@ -198,7 +198,7 @@ func TestANewsOnlyStartOfAChildsArchitectWithNoClaimFinishesWhileItsTreeDoesNotR
 func parkTheRootBeforeTheChildsRowsRun(rig *childArchitectRig) {
 	rig.t.Helper()
 	rig.written("release", childAt("todo", 2))
-	rig.apply("root-parked", intake.DispatchIssue{Key: doorRoot, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "backlog", HandedOver: true,
+	rig.apply("root-parked", intake.DispatchIssue{Key: doorRoot, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "icebox", HandedOver: true,
 		Title: "root", Rank: "U"})
 	rig.drain()
 	if _, found := rig.sup.Machine(mustClaimToken(rig.t, doorChild, claim.RoleArchitect)); found {

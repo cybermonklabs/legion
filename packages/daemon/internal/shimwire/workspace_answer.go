@@ -5,13 +5,12 @@ import (
 )
 
 // MaxAnswerErrorBytes is the most of a refusal's reason that a one-line answer to the daemon
-// carries: the answer to `workspace-work` (AnswerWorkspaceWork) and the shim's answers to
-// `adopt-working-copy` and to `start-at-branch`. A failed command's reason holds all of jj's
-// standard error (workspace.RunCommand), which has no bound of its own. Such an answer goes out as
-// one line, and the writer refuses a line over MaxFrameBytes: the outbox then closes the
-// connection and sends that line first again at each reconnect, so the role's stream stays down
-// (ASVS v5.0.0-15.2.2). A cut reason keeps its start, which names the command, its exit and jj's
-// first words, and its end, where workspace.RunCommand puts the note it adds to a failure
+// carries: the answer to `workspace-work` (AnswerWorkspaceWork). A failed command's reason holds
+// all of jj's standard error (workspace.RunCommand), which has no bound of its own. Such an answer
+// goes out as one line, and the writer refuses a line over MaxFrameBytes: the outbox then closes
+// the connection and sends that line first again at each reconnect, so the role's stream stays
+// down (ASVS v5.0.0-15.2.2). A cut reason keeps its start, which names the command, its exit and
+// jj's first words, and its end, where workspace.RunCommand puts the note it adds to a failure
 // (workspace.StaleGitLockNote, which tells the role what to do about a git lock). The daemon names
 // the reason on its log lines, and for the read in the message on the issue too, which a short
 // reason keeps readable. The daemon cuts every refusal a pane's shim answers to this same bound,
@@ -53,5 +52,26 @@ func AnswerWorkspaceWork(request WorkspaceWork, read func() (head string, change
 	}
 	result.Head, result.Changed, result.Count = head, changed, len(work)
 	result.Commits = work[:min(len(work), MaxWorkspaceWorkCommits)]
+	return result, nil
+}
+
+// AnswerWorkspaceSave is a role's shim's answer to a `workspace-work` request that asks for the
+// save (WorkspaceWork.Save), as AnswerWorkspaceWork answers a read: save pushes the work and
+// answers the working copy's commit and the refs it pushed, and its error is the refusal.
+func AnswerWorkspaceSave(request WorkspaceWork, save func() (head string, saved []SavedRef, err error)) (result WorkspaceWorkResult, refused error) {
+	result = WorkspaceWorkResult{ID: request.ID, OK: true}
+	if err := request.Validate(); err != nil {
+		if request.ID == "" {
+			return WorkspaceWorkResult{}, err
+		}
+		result.OK, result.Error = false, CutAnswerError(err.Error())
+		return result, nil
+	}
+	head, saved, err := save()
+	if err != nil {
+		result.OK, result.Error = false, CutAnswerError(err.Error())
+		return result, nil
+	}
+	result.Head, result.Save, result.Saved = head, true, saved
 	return result, nil
 }

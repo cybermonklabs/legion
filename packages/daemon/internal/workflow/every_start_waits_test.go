@@ -26,7 +26,7 @@ import (
 //   - Engine.startReady (tasks.go): a task's first start ("startReady");
 //   - Engine.transition (engine.go): a transition to the next step ("transition"), a move back
 //     ("move back"), and a retry of a held review whose round settles ("retry");
-//   - Engine.startAtFirstStep (plan_stop.go): the restart of a stopped task at its first step
+//   - Engine.restartTask (plan_stop.go): the restart of a stopped task at its place
 //     ("restart");
 //   - Engine.handOn (run_end.go): the settle's hand-on of a freed agent ("settle's hand-on");
 //   - Engine.ReturnFromChildren (awaiting_children.go): the return from a wait on open children
@@ -48,7 +48,7 @@ import (
 // and StartHeldRetro, which starts only a parent that stands so, has no row.
 //
 // The fault it catches is any start of a step that bypasses waitForAgent (its controls:
-// Engine.startAtFirstStep or Engine.transition calling a copy of Engine.start without waitForAgent,
+// Engine.restartTask or Engine.transition calling a copy of Engine.start without waitForAgent,
 // failing its own row).
 func TestEveryStartOfAStepWaitsForABusyAgent(t *testing.T) {
 	t.Parallel()

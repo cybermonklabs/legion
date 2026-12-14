@@ -266,8 +266,8 @@ func (r *personHandoverRig) launches(token string) int {
 	return count
 }
 
-// readmit has the person move key, a running root, to the backlog and take it back once its tree's
-// cleanup is confirmed, as A3 moves a recorded root to the backlog and takes it back: the daemon
+// readmit has the person move key, a running root, to icebox and take it back once its tree's
+// cleanup is confirmed, as A3 parks a recorded root and takes it back: the daemon
 // admits it as a new generation and launches its architect again, whose session the rig registers
 // as admit does. The rig holds the new generation's start task at its hand-over until the proof's
 // first read of the claim after that registration (handoverHold). It answers the task the claim
@@ -277,8 +277,8 @@ func (r *personHandoverRig) readmit(key string) (storedTask, api.State) {
 	t.Helper()
 	before := r.record(key).Generation
 	r.handovers.hold(key, before+1)
-	r.setStatus(key, "backlog")
-	settled(t, r.d, "release the slot of "+key+" once the person moved it to the backlog", func(s api.State) bool {
+	r.setStatus(key, "icebox")
+	settled(t, r.d, "release the slot of "+key+" once the person moved it to icebox", func(s api.State) bool {
 		return !slices.Contains(s.Admission.Active, key)
 	})
 	r.cleaned(key)
@@ -410,7 +410,7 @@ func (r *personHandoverRig) reopenedOnBasis(run basisRun) {
 // (noticeAnswered), which deletes the row. The architect of a running root hears that approval
 // when the person gives it; the rig's Envoy answers nothing, so the notice would stay queued,
 // failing at each attempt of its backoff (fault.Backoff), for the rest of the run. An attempt
-// that lands while a person's move to the backlog has the tree linger finishes it undelivered
+// that lands while a person's move to icebox has the tree linger finishes it undelivered
 // and keeps the approval as a decision made while nobody in the tree could hear it (the outbox's
 // stoppedWithTree, parkDecision), and the re-admission's start then names that decision
 // (workflow.KeptDecisionsTask): whether it did would turn on where the backoff fell.

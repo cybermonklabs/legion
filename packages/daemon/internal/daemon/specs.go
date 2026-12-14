@@ -14,7 +14,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -383,7 +382,7 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 		if err != nil {
 			return runtime.SpawnSpec{}, fmt.Errorf("the repository of %s: %w", c.Token, err)
 		}
-		spec.Repository, spec.DefaultBranch, corrected = read.Repo, read.DefaultBranch, read.Corrected
+		spec.Repository, spec.DefaultBranch, corrected, spec.RestoreSavedWork = read.Repo, read.DefaultBranch, read.Corrected, read.RestoreSavedWork
 	}
 	repositoryRole, err := s.repositoryRole(ctx, c, spec.Repository, spec.DefaultBranch)
 	if err != nil {
@@ -745,10 +744,10 @@ var stallLimitVariables = []string{
 
 // stalePluginInstall is spec.Plugins for c's launch (LEGION-164): the daemon's resolved pair,
 // with Contract already api.DaemonAPIVersion, iff the launch runs on Oh My Pi, the runtime is
-// Kubernetes, and either c has registered a session whose recorded contract differs from this
-// daemon's, or c's launch follows a forget whose resume the runtime refused in a kept pod that
-// cannot show its Oh My Pi takes --resume-in-cwd (supervise.SessionLossResumeDirectoryUnknown) —
-// never for another launch that is not replacing a process on another plugin contract, and never
+// Kubernetes, and either c has registered a session on a plugin contract other than the pair's,
+// or c's launch follows a forget whose resume the runtime refused in a kept pod that cannot show
+// its Oh My Pi takes --resume-in-cwd (supervise.SessionLossResumeDirectoryUnknown) — never for
+// another launch that is not replacing a process on another plugin contract, and never
 // when the daemon knows no pair (s.plugins nil, the degraded mode). A fresh copy, so a caller
 // mutating one launch's spec never reaches another's.
 //
@@ -756,6 +755,10 @@ var stallLimitVariables = []string{
 // older plugin: its launch installs the pair (runtime.SpawnSpec.InPlaceOfResume), so it registers
 // on this daemon's contract and no stale-plugin relaunch, a Resume the runtime would refuse again,
 // follows it.
+//
+// An older claim this daemon still serves (supervise.ServesPlugin) takes the pair here too: no
+// relaunch replaces it for its contract, and its next start, a death's relaunch, a resume or a
+// return in a kept pod, would otherwise load the pod image's older plugin again.
 //
 // backend is the launch's, as its resolution of the claim's role named it (resolveClaimRole). A
 // Claude Code launch gets nothing: that install is `@sjawhar/pi-legion` and `@sjawhar/pi-envoy`
@@ -770,7 +773,7 @@ func (s specs) stalePluginInstall(c supervise.Claim, backend runtime.Backend) *r
 	if runtime.Of(backend) == runtime.BackendClaude || s.runtimeName != "kubernetes" || s.plugins == nil {
 		return nil
 	}
-	if (c.Session == "" || c.PluginContract == api.DaemonAPIVersion()) && c.SessionLost != supervise.SessionLossResumeDirectoryUnknown {
+	if (c.Session == "" || c.PluginContract == s.plugins.Contract) && c.SessionLost != supervise.SessionLossResumeDirectoryUnknown {
 		return nil
 	}
 	install := *s.plugins
@@ -1067,13 +1070,15 @@ type LeftPullRequest struct {
 
 // launchRepository is what one read of an issue's record tells a launch of its claims
 // (workflowRuntime.issueLaunchRepository): the repository it works, that repository's default
-// branch, and the correction of its repository the record holds, nil for an issue no correction
-// has reached. The three are one value because one row answers all three and a launch names
-// them together (specs.repository, workerSpawnSpec).
+// branch, the correction of its repository the record holds, nil for an issue no correction
+// has reached, and whether a move to backlog saved work of the issue's current generation, which
+// the launch's shim restores (runtime.SpawnSpec.RestoreSavedWork). They are one value because one
+// row answers them all and a launch names them together (specs.repository, workerSpawnSpec).
 type launchRepository struct {
-	Repo          ghrepo.Repository
-	DefaultBranch string
-	Corrected     *RepositoryCorrection
+	Repo             ghrepo.Repository
+	DefaultBranch    string
+	Corrected        *RepositoryCorrection
+	RestoreSavedWork bool
 }
 
 // RepositoriesClause tells an agent how far its GitHub token reaches, as a clause that ends in a

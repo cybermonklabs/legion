@@ -61,8 +61,8 @@ func (projectedState) Claim(context.Context, pgx.Tx, claim.Token) (supervise.Cla
 // its record from, over the state the projection builds from a real store. Five roots, each a
 // case no other field of the record decides alone: a root whose tree runs, true; a root whose
 // tree finished and lingers, false, though its lifecycle still stands open; a root a person moved
-// to the backlog, which the leave left lingering at done (workflow's beginLinger) with Dispatch
-// showing backlog, false, though its lifecycle stands open too; a root a re-admission left at todo
+// to icebox, which the leave left lingering at done (workflow's beginLinger) with Dispatch
+// showing icebox, false, though its lifecycle stands open too; a root a re-admission left at todo
 // waiting in the line for its tree to be opened again, false, though the lifecycle of the run that
 // ended stands open as well; and a root a person answered, which waits in the line for its
 // architect's resume, true, since its tree runs while it waits there. A child carries no such
@@ -91,12 +91,12 @@ func TestTreeRunsIsServedForEveryRootState(t *testing.T) {
 		root(answered, phase.AwaitingPerson, "in_progress", 1, "D"),
 		{Key: child, Tree: running, Parent: &parent, Project: treeRunsProject, Title: child, Phase: phase.Admitted, Generation: 1,
 			Status: "todo", Rank: "E", LastDispatchSeq: 1, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"},
-		root(parked, phase.Done, "backlog", 1, "F"),
+		root(parked, phase.Done, "icebox", 1, "F"),
 	}
 	issues[1].LingerUntil = &lingerUntil
 	issues[3].Awaiting = &record.Awaiting{Ask: "ask-303", Since: record.EventMark{Seq: 5, At: treeRunsNow.Add(-time.Hour)},
 		AnsweredAt: &answeredAt, AnsweredBy: record.AnsweredByAsk}
-	issues[5].DispatchStatus, issues[5].LingerUntil = "backlog", &lingerUntil
+	issues[5].DispatchStatus, issues[5].LingerUntil = "icebox", &lingerUntil
 	if err := store.Transact(ctx, st.Pool(), func(_ context.Context, tx pgx.Tx) error {
 		for _, issue := range issues {
 			if _, err := recordtest.SeedAt(ctx, tx, records, issue, issue.Phase); err != nil {

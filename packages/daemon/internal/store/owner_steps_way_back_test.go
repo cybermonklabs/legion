@@ -25,6 +25,11 @@ const (
 	ownerStepsRelease   = "the release whose owner's plan picks the steps"
 )
 
+// stoppedThen is the hold reason a stopped task's issue carried in the releases these migration
+// tests roll through, which the release that stops holding an issue for a stopped task no longer
+// writes (record names it no more).
+const stoppedThen = record.HoldReason("task-stopped")
+
 // ownerStepsProjectPredicate is how each queue delete of the way back names the project whose daemon
 // rolls back: the project of a row is the part of its issue column before the first hyphen, since a
 // project key holds none.
@@ -261,10 +266,10 @@ func TestTheOwnerStepsWayBackClearsItsProjectsTwoNewHoldReasons(t *testing.T) {
 		key    string
 		reason record.Hold
 	}{
-		{"LEGION-208", record.Hold{From: phase.Testing, Reason: record.HoldTaskStopped}},
+		{"LEGION-208", record.Hold{From: phase.Testing, Reason: stoppedThen}},
 		{"LEGION-209", record.Hold{From: phase.Reviewing, Reason: record.HoldForChildren}},
 		{"LEGION-210", record.Hold{From: phase.Testing, Reason: record.HoldEscalated}},
-		{"OTHER-208", record.Hold{From: phase.Testing, Reason: record.HoldTaskStopped}},
+		{"OTHER-208", record.Hold{From: phase.Testing, Reason: stoppedThen}},
 		{"OTHER-209", record.Hold{From: phase.Reviewing, Reason: record.HoldForChildren}},
 	}
 	for _, tc := range []struct {

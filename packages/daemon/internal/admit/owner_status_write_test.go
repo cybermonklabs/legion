@@ -360,7 +360,7 @@ func childNotices(rows []effect) []record.Notice {
 // workflow's leave): its phase is done and its record holds status, and no status write of the
 // daemon's is queued for it. A done closes each of its claims, and any other status suspends each
 // of them and releases its Dispatch claim. Either way its pod goes (record.IssueSuspend), and the
-// architect above it hears child-closed for a done and child-status for the other three. The
+// architect above it hears child-closed for a done and child-status for an icebox or a triage. The
 // notice's reason starts with "<key> is <status>". This holds only that first sentence, because
 // the notice can name more after it, such as an issue under key that is still in the workflow.
 func (r *ownerRig) assertLeft(key, status string) {
@@ -445,12 +445,12 @@ func TestTheOwningArchitectsDoneOnAChildTakesItOutOfTheWorkflow(t *testing.T) {
 	}
 }
 
-// The owning architect's backlog, icebox or triage on a child takes it out of the workflow as a
-// person's does: each claim of the child is suspended with its session, for a later todo to
-// resume, its pod goes, and the architect above it hears child-status.
-func TestTheOwningArchitectsBacklogIceboxOrTriageOnAChildSuspendsItsClaims(t *testing.T) {
+// The owning architect's icebox or triage on a child takes it out of the workflow as a person's
+// does: each claim of the child is suspended with its session, for a later todo to resume, its pod
+// goes, and the architect above it hears child-status.
+func TestTheOwningArchitectsIceboxOrTriageOnAChildSuspendsItsClaims(t *testing.T) {
 	t.Parallel()
-	for _, status := range []string{"backlog", "icebox", "triage"} {
+	for _, status := range []string{"icebox", "triage"} {
 		t.Run(status, func(t *testing.T) {
 			rig := seedOwnerTree(t, nil)
 			rig.write(ownerChild, status, rootArchitect)
@@ -524,7 +524,7 @@ func TestAWorkersStatusOnAChildIsSetBack(t *testing.T) {
 		{"a sibling's implementer", siblingImplementer},
 		{"the root's implementer", rootImplementer},
 	} {
-		for _, status := range []string{record.DoneStatus, "backlog"} {
+		for _, status := range []string{record.DoneStatus, "icebox"} {
 			t.Run(writer.name+" writes "+status, func(t *testing.T) {
 				rig := seedOwnerTree(t, nil)
 				before := issue(t, rig.pool, ownerChild)
@@ -536,10 +536,10 @@ func TestAWorkersStatusOnAChildIsSetBack(t *testing.T) {
 }
 
 // A child's own architect does not own its own issue: an architect above it ends the child, as one
-// released it. So the child's architect's done or backlog on its own issue is set back.
+// released it. So the child's architect's done or icebox on its own issue is set back.
 func TestAChildsOwnArchitectsStatusOnItsOwnIssueIsSetBack(t *testing.T) {
 	t.Parallel()
-	for _, status := range []string{record.DoneStatus, "backlog"} {
+	for _, status := range []string{record.DoneStatus, "icebox"} {
 		t.Run(status, func(t *testing.T) {
 			rig := seedOwnerTree(t, nil)
 			before := issue(t, rig.pool, ownerChild)
@@ -581,8 +581,8 @@ func TestAnOlderEventOfTheChildAfterTheOwningArchitectsMoveChangesNothing(t *tes
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := seedOwnerTree(t, nil)
-			move := rig.write(ownerChild, "backlog", rootArchitect)
-			rig.assertLeft(ownerChild, "backlog")
+			move := rig.write(ownerChild, "icebox", rootArchitect)
+			rig.assertLeft(ownerChild, "icebox")
 			before, rows := withoutMovement(issue(t, rig.pool, ownerChild)), effects(t, rig.pool)
 			rig.writeAt(ownerChild, "todo", "", move.Seq-tc.behind)
 			if got := withoutMovement(issue(t, rig.pool, ownerChild)); !reflect.DeepEqual(got, before) {
@@ -595,25 +595,25 @@ func TestAnOlderEventOfTheChildAfterTheOwningArchitectsMoveChangesNothing(t *tes
 	}
 }
 
-// A later move of the same child by the same architect is taken in its turn, so a backlog and then
+// A later move of the same child by the same architect is taken in its turn, so an icebox and then
 // a done end at done. The second leave finds the child already at phase done and repeats only what
 // is safe to repeat: a close of each claim, which retires a suspended claim, and a second pod
 // suspension, which finds no Sandbox, beside the architect's child-closed. It opens no production
 // check, since the child has no merged pull request. No issue stands under the child, so the
 // child-closed names nothing after its first sentence and is compared whole.
-func TestTheOwningArchitectsBacklogThenDoneEndsAtDone(t *testing.T) {
+func TestTheOwningArchitectsIceboxThenDoneEndsAtDone(t *testing.T) {
 	t.Parallel()
 	rig := seedOwnerTree(t, func(issues map[string]*record.Issue) { delete(issues, ownerGrandchild) })
-	rig.write(ownerChild, "backlog", rootArchitect)
-	rig.assertLeft(ownerChild, "backlog")
+	rig.write(ownerChild, "icebox", rootArchitect)
+	rig.assertLeft(ownerChild, "icebox")
 	first := effects(t, rig.pool)
 	rig.write(ownerChild, record.DoneStatus, rootArchitect)
 	if got := issue(t, rig.pool, ownerChild); got.Phase != phase.Done || got.Status != record.DoneStatus {
-		t.Fatalf("%s after the backlog and the done = phase %s, status %s, want phase done at done", ownerChild, got.Phase, got.Status)
+		t.Fatalf("%s after the icebox and the done = phase %s, status %s, want phase done at done", ownerChild, got.Phase, got.Status)
 	}
 	rows := effects(t, rig.pool)
 	if len(rows) < len(first) || !reflect.DeepEqual(rows[:len(first)], first) {
-		t.Fatalf("the outbox after the done = %#v, want the backlog's rows %#v first", rows, first)
+		t.Fatalf("the outbox after the done = %#v, want the icebox's rows %#v first", rows, first)
 	}
 	reason := ownerChild + " is done"
 	var closes []effect
@@ -640,7 +640,7 @@ func TestTheOwningArchitectsBacklogThenDoneEndsAtDone(t *testing.T) {
 // move.
 func TestTheOwningArchitectsMoveEndsTheWaitOfAMergedAncestor(t *testing.T) {
 	t.Parallel()
-	for _, status := range []string{record.DoneStatus, "backlog"} {
+	for _, status := range []string{record.DoneStatus, "icebox"} {
 		t.Run(status, func(t *testing.T) {
 			rig := seedOwnerTree(t, func(issues map[string]*record.Issue) {
 				child := issues[ownerChild]
@@ -757,9 +757,9 @@ func TestAnIssueUnderTheChildRunsOnAfterTheOwningArchitectsDone(t *testing.T) {
 }
 
 // An issue blocked_by the child waits on it as Dispatch shows it. The owner's done finishes the
-// child, so a root that waits on nothing else is admitted on that event. A backlog does not finish
+// child, so a root that waits on nothing else is admitted on that event. An icebox does not finish
 // it, so that root waits on.
-func TestADoneChildStartsItsDependentsAndABacklogChildKeepsThemWaiting(t *testing.T) {
+func TestADoneChildStartsItsDependentsAndAnIceboxChildKeepsThemWaiting(t *testing.T) {
 	t.Parallel()
 	const dependent = "LEGION-9"
 	for _, tc := range []struct {
@@ -767,7 +767,7 @@ func TestADoneChildStartsItsDependentsAndABacklogChildKeepsThemWaiting(t *testin
 		starts bool
 	}{
 		{status: record.DoneStatus, starts: true},
-		{status: "backlog", starts: false},
+		{status: "icebox", starts: false},
 	} {
 		t.Run(tc.status, func(t *testing.T) {
 			rig := seedOwnerTree(t, nil)
@@ -817,7 +817,7 @@ func (r *ownerRig) outcome() moveOutcome {
 func TestTheOwningArchitectsMoveInALingeringTreeIsAPersonsMove(t *testing.T) {
 	t.Parallel()
 	until := fixedNow.Add(time.Hour)
-	for _, status := range []string{record.DoneStatus, "backlog"} {
+	for _, status := range []string{record.DoneStatus, "icebox"} {
 		t.Run(status, func(t *testing.T) {
 			move := func(session string) moveOutcome {
 				rig := seedOwnerTree(t, func(issues map[string]*record.Issue) {
@@ -839,9 +839,9 @@ func TestTheOwningArchitectsMoveInALingeringTreeIsAPersonsMove(t *testing.T) {
 }
 
 // A person's done on a merged child that waits in verifying closes it before its checks close it,
-// with its production check open (workflow's personClosedPast, then its leave). The owner's backlog
-// on it, which the architect's texts tell it not to write, gets what a person's backlog on the same
-// record gets: the checking role's claim is suspended with the rest and the check's pod goes.
+// with its production check open (workflow's personClosedPast, then its leave). The owner's icebox
+// on it gets what a person's icebox on the same record gets: the checking role's claim is
+// suspended with the rest and the check's pod goes.
 func TestTheOwningArchitectsMoveOfAChildAPersonClosedAfterItsMergeIsAPersonsMove(t *testing.T) {
 	t.Parallel()
 	type outcome struct {
@@ -862,7 +862,7 @@ func TestTheOwningArchitectsMoveOfAChildAPersonClosedAfterItsMergeIsAPersonsMove
 			t.Fatalf("%s after a person's done on it after its merge = phase %s, status %s, check %+v, want it closed at done with its check open: this test proves nothing", ownerChild, got.Phase, got.Status, check)
 		}
 		before := effects(t, rig.pool)
-		rig.write(ownerChild, "backlog", session)
+		rig.write(ownerChild, "icebox", session)
 		rows := effects(t, rig.pool)
 		check := rig.check(ownerChild)
 		// The look's id is random (workflow's startLook), so each run of the close makes its own:
@@ -879,9 +879,9 @@ func TestTheOwningArchitectsMoveOfAChildAPersonClosedAfterItsMergeIsAPersonsMove
 	}
 	person, added := move("")
 	if !slices.Contains(rolesOf(rowsFor(added, ownerChild), "suspend"), claim.RoleTester) || len(payloadsOf[record.IssueSuspend](rowsFor(added, ownerChild))) != 1 {
-		t.Fatalf("the rows a person's backlog on %s added = %#v, want the tester's claim suspended and the pod suspended: the comparison would be of two writes that did nothing", ownerChild, added)
+		t.Fatalf("the rows a person's icebox on %s added = %#v, want the tester's claim suspended and the pod suspended: the comparison would be of two writes that did nothing", ownerChild, added)
 	}
 	if owner, _ := move(rootArchitect); !reflect.DeepEqual(owner, person) {
-		t.Fatalf("the owning architect's backlog on %s, which a person closed after its merge before its checks closed it, left %+v, want what a person's left, %+v", ownerChild, owner, person)
+		t.Fatalf("the owning architect's icebox on %s, which a person closed after its merge before its checks closed it, left %+v, want what a person's left, %+v", ownerChild, owner, person)
 	}
 }

@@ -70,10 +70,10 @@ type releaseRuntime struct {
 	// while a read is in flight.
 	afterPodRead func()
 	// lacks, when set, names each role the issue's live pod was built without, with that pod's uid
-	// (runtime.IssuePodRoles), and lacksTaskBranch, when set, is the uid of the live pod that cannot
-	// adopt a task's own branch (runtime.IssuePodTaskBranches).
-	lacks           map[claim.Role]string
-	lacksTaskBranch string
+	// (runtime.IssuePodRoles), and lacksWorkingCopy, when set, is the uid of the live pod whose
+	// `legion` cannot run `legion working-copy` (runtime.IssuePodWorkingCopy).
+	lacks            map[claim.Role]string
+	lacksWorkingCopy string
 }
 
 func (r *releaseRuntime) PodLacks(_ string, slot claim.Agent, role claim.Role) (string, runtime.PodLack) {
@@ -93,10 +93,10 @@ func (r *releaseRuntime) PodLacks(_ string, slot claim.Agent, role claim.Role) (
 	return pod, lack
 }
 
-func (r *releaseRuntime) PodLacksTaskBranch(string) (string, bool) {
+func (r *releaseRuntime) PodLacksWorkingCopy(string) (string, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.lacksTaskBranch, r.lacksTaskBranch != ""
+	return r.lacksWorkingCopy, r.lacksWorkingCopy != ""
 }
 
 func (r *releaseRuntime) IssuePodImage(string) runtime.PodImage {
@@ -281,7 +281,7 @@ func newIdleRigOf(t *testing.T, issue record.Issue, above ...record.Issue) *idle
 	// (ScriptWorkspaceWork), so the release's check lets it go on.
 	rt := &releaseRuntime{Runtime: fake.NewRuntime(), image: runtime.PodImageConfigured}
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	sup.deps.Runtime, sup.deps.Store, sup.deps.PluginContract = rt, st, api.DaemonAPIVersion()
+	sup.deps.Runtime, sup.deps.Store, sup.deps.PluginContract, sup.deps.PluginFloor = rt, st, api.DaemonAPIVersion(), api.PluginFloor()
 	// The teardown records the release through the supervisor's store, as the daemon's does.
 	sup.store = st
 

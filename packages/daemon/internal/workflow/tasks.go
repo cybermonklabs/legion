@@ -70,7 +70,7 @@ func tasksWaitingOn(stored *record.StoredPlan, task string) []string {
 //
 // The guard of an open Dispatch child does not reach the gate's opening, the move out of admitted
 // (childrenHolding), so none is read there. Every other start is the first step of a run already
-// under way, a phase start as a restart's is (startAtFirstStep): where an open Dispatch child of
+// under way, a phase start as a restart's is (restartTask): where an open Dispatch child of
 // the issue holds it (childrenHoldingStart, on the pull request of the task), the task moves to its
 // first step all the same and the issue waits in awaiting_children holding that start in its place
 // (holdFirstStep), so no role of the task starts while the parent waits, and the return starts it

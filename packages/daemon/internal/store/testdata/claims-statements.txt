@@ -47,7 +47,6 @@ internal/record Postgres.SessionClaimsTree 1 changed session
 internal/record Postgres.SessionOfTree 1 changed session
 internal/record Postgres.SlottedIssues 1 changed token
 internal/record Postgres.StepAgentClaims 1 changed issue
-internal/record Postgres.StoppedStep 1 changed token
 internal/record Postgres.TaskActsOf 1 changed token
 internal/record Postgres.TreeIssues 1 changed token
 internal/record Postgres.UnclaimedKept 1 same token

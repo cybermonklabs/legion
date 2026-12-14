@@ -41,7 +41,6 @@ go_test(
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/execfile",
         "//packages/daemon/internal/fixtureenv",
-        "//packages/daemon/internal/fixturegit",
         "//packages/daemon/internal/paneuser",
         "//packages/daemon/internal/paneuser/paneusertest",
         "//packages/daemon/internal/runtime",

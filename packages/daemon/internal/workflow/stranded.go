@@ -78,8 +78,8 @@ func strandedReleaseWakes(wakes []ReleasedWake, now time.Time) map[claim.Token]b
 //   - A worker of one of its issue's steps: the role of a running step of the issue
 //     (record.Issue.Running), held or not, each at the phase its place derives, which for a held
 //     issue is the phase its hold is from, and its retro for a parent held for its children
-//     (record.RunningOf), or of the step a stop of its task ended
-//     (record.Store.StoppedStep), held there with its issue. Only a start
+//     (record.RunningOf), or of the act a stop of its task ended (stoppedActOf), where its
+//     tasks are each stopped, done or left. Only a start
 //     of that phase brings back a failed or a retired worker, so either is stranded once no such
 //     start is queued (StartFor, the rule promotion reads). A suspended one is stranded when the
 //     operator or the controller suspended it, or when its suspension was recorded
@@ -191,7 +191,7 @@ func Stranded(ctx context.Context, tx pgx.Tx, s record.Store, project string, st
 		current phase.Phase
 	}
 	candidates := make([]candidate, 0, len(claims))
-	stopped := map[string]stoppedStep{}
+	stopped := map[string]stoppedAct{}
 	for _, c := range claims {
 		if !mayStrand(c) {
 			continue
@@ -301,16 +301,34 @@ func worksItsRolesStep(c supervise.Claim, issue record.Issue, step record.Runnin
 	return err == nil && worker == c.Token
 }
 
-// stoppedStep is the step a stop of an issue's task ended, and whether there is one, as
-// record.Store.StoppedStep answers it.
-type stoppedStep struct {
+// stoppedAct is the act a stop of an issue's task ended, and whether there is one (stoppedActOf).
+type stoppedAct struct {
 	step record.RunningStep
 	ok   bool
 }
 
+// stoppedActOf is the act the first stopped task of issue stands at, read in tx on s from its plan
+// rows (record.StoredPlan.StoppedRole), where its tasks are each stopped, done or left
+// (record.Issue.TasksStopped).
+func stoppedActOf(ctx context.Context, tx pgx.Tx, s record.Store, issue record.Issue) (stoppedAct, error) {
+	if !issue.TasksStopped {
+		return stoppedAct{}, nil
+	}
+	stored, err := s.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil || stored == nil {
+		return stoppedAct{}, err
+	}
+	for _, row := range stored.Tasks {
+		if role, ok := stored.StoppedRole(row.Task); ok {
+			return stoppedAct{step: record.RunningStep{Task: row.Task, Place: row.Place, Role: role}, ok: true}, nil
+		}
+	}
+	return stoppedAct{}, nil
+}
+
 // strandedStep finds the running or stopped step whose stored run names c.
 func strandedStep(ctx context.Context, tx pgx.Tx, s record.Store, issue record.Issue, c supervise.Claim,
-	runs []record.Run, stopped map[string]stoppedStep) (record.RunningStep, bool, error) {
+	runs []record.Run, stopped map[string]stoppedAct) (record.RunningStep, bool, error) {
 	for _, step := range issue.Running {
 		if worksItsRolesStep(c, issue, step, runs) {
 			return step, true, nil
@@ -318,11 +336,10 @@ func strandedStep(ctx context.Context, tx pgx.Tx, s record.Store, issue record.I
 	}
 	read, seen := stopped[issue.Key]
 	if !seen {
-		step, ok, err := s.StoppedStep(ctx, tx, issue, "")
-		if err != nil {
+		var err error
+		if read, err = stoppedActOf(ctx, tx, s, issue); err != nil {
 			return record.RunningStep{}, false, err
 		}
-		read = stoppedStep{step: step, ok: ok}
 		stopped[issue.Key] = read
 	}
 	if !read.ok || !worksItsRolesStep(c, issue, read.step, runs) {

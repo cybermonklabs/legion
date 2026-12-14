@@ -385,8 +385,8 @@ func TestALiveEventTheCatchUpAppliedIsADuplicateWithNoRead(t *testing.T) {
 	r.showDraft("spec-"+raced, 1)
 	r.caughtUpRoot(raced, phase.AwaitingPerson, 1, &record.Awaiting{GateVersion: 1, Artifact: "spec-" + raced, Since: record.EventMark{Seq: 6}}, 10,
 		record.DesignGate{Step: record.DesignStepSpec, ArtifactID: "spec-" + raced, LatestVersion: 1})
-	r.board.placeParked(raced, "backlog", "spec-"+raced)
-	park := r.issueUpdated(raced, "backlog", 9)
+	r.board.placeParked(raced, "icebox", "spec-"+raced)
+	park := r.issueUpdated(raced, "icebox", 9)
 	approval := r.approval(raced, "spec-"+raced, 1, 10, busPerson)
 	r.store(park)
 	r.store(approval)

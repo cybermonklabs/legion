@@ -173,7 +173,7 @@ func repoints(c *letGoCell) {
 // this daemon now speaks.
 func relaunchesOntoTheCurrentPlugin(c *letGoCell) {
 	c.h.t.Helper()
-	c.h.deps.PluginContract, c.h.m.deps.PluginContract = 25, 25
+	c.h.deps.PluginContract, c.h.deps.PluginFloor, c.h.m.deps.PluginContract, c.h.m.deps.PluginFloor = 25, 25, 25, 25
 	c.h.must(StalePlugin{Claim: c.h.token, Trigger: "sweep"})
 }
 

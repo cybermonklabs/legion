@@ -18,7 +18,7 @@ import (
 )
 
 // Dispatch releases an issue's claim when the issue closes and at no other departure, so a park —
-// a root's tree lingering for backlog, icebox or triage, a root released for want of a slot, a
+// a root's tree lingering for icebox or triage, a root released for want of a slot, a
 // child parked alone — leaves the claim of the session the daemon just stopped standing on the
 // board. The one claim_release row each park queues is what clears it, and a close queues none:
 // the close released it already. The row carries nothing of the holder, which it reads with the
@@ -49,14 +49,6 @@ func TestLeaveQueuesTheClaimRelease(t *testing.T) {
 		kinds    map[string]int
 	}{
 		{
-			name: "a root moved to backlog",
-			leave: func(ctx context.Context, tx pgx.Tx, engine *Engine, root, _ record.Issue) error {
-				return engine.leave(ctx, tx, root, "backlog", "a test")
-			},
-			releases: []string{"LEGION-208"},
-			kinds:    withRelease(parkedTree),
-		},
-		{
 			name: "a root moved to icebox",
 			leave: func(ctx context.Context, tx pgx.Tx, engine *Engine, root, _ record.Issue) error {
 				return engine.leave(ctx, tx, root, "icebox", "a test")
@@ -73,9 +65,9 @@ func TestLeaveQueuesTheClaimRelease(t *testing.T) {
 			kinds:    withRelease(parkedTree),
 		},
 		{
-			name: "a child moved to backlog",
+			name: "a child moved to icebox",
 			leave: func(ctx context.Context, tx pgx.Tx, engine *Engine, _, child record.Issue) error {
-				return engine.leave(ctx, tx, child, "backlog", "a test")
+				return engine.leave(ctx, tx, child, "icebox", "a test")
 			},
 			releases: []string{"LEGION-209"},
 			kinds:    withRelease(parkedChild),
@@ -110,7 +102,7 @@ func TestLeaveQueuesTheClaimRelease(t *testing.T) {
 			name:    "a root whose tree already lingers",
 			lingers: true,
 			leave: func(ctx context.Context, tx pgx.Tx, engine *Engine, root, _ record.Issue) error {
-				return engine.leave(ctx, tx, root, "backlog", "a test")
+				return engine.leave(ctx, tx, root, "icebox", "a test")
 			},
 			kinds: map[string]int{},
 		},
@@ -123,7 +115,7 @@ func TestLeaveQueuesTheClaimRelease(t *testing.T) {
 			name:     "a root whose tree the operator holds",
 			operator: true,
 			leave: func(ctx context.Context, tx pgx.Tx, engine *Engine, root, _ record.Issue) error {
-				return engine.leave(ctx, tx, root, "backlog", "a test")
+				return engine.leave(ctx, tx, root, "icebox", "a test")
 			},
 			releases: []string{"LEGION-208"},
 			kinds:    withRelease(map[string]int{}),

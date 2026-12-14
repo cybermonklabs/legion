@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
-	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/netip"
@@ -215,12 +214,6 @@ type overrides struct {
 	runtime runtimeFactory
 	// clock is the machines' time; nil is the wall clock.
 	clock supervise.Clock
-	// noWakeJitter, when true, builds the wake limiter with no jitter (wakepace.New with nil), so
-	// every paced release falls an exact interval after the one before it and
-	// wakepace.Limiter.Pace counts each turn as one interval; false, in production, keeps the
-	// limiter's random draw. It is a test seam for the booted tests that hold the daemon to a fixed
-	// rate.
-	noWakeJitter bool
 	// getenv is the environment the OMP invocation is resolved against; nil is the process's.
 	getenv func(string) string
 	// environ is the environment provider keys are resolved under (`secrets get`) and the NATS
@@ -696,13 +689,9 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	if cfg.DispatchURL != "" {
 		log.Info("legion workflow boot stage", "stage", "store")
 	}
-	// One limiter and one pacer for the whole daemon, built before either lane that waits in it:
-	// every wake the daemon causes — the role processes supervision launches, the stale-plugin
-	// relaunches among them, and the catch-up the workflow engine writes in place of a launch — is
-	// let out at the same rate, because the rate bounds the wakes the daemon causes a minute,
-	// whichever lane caused them. The limiter's jitter is a draw from [0, interval), its own
-	// interval: without one, two daemons restarted together would let their wakes out on the same
-	// instants.
+	// One limiter and one pacer for the whole daemon: every role process supervision launches, the
+	// stale-plugin relaunches among them, is let out at the one rate, because the rate bounds the
+	// wakes the daemon causes a minute.
 	//
 	// Every paced wake waits in front of that limiter in the pacer's two queues, on the machines'
 	// own clock (wakepace.NewPacer, plan.clock): a wake for a role with an Envoy message waiting,
@@ -710,19 +699,14 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	// and the pacer draws each turn from the limiter, so the rate stays
 	// the daemon's one rate. wakeInterval is what one wake of the limiter costs, which the gate
 	// reads how late a place the boot took may run at once by (supervise.WakePace.Interval). A
-	// rate of zero is the pacing off, and each lane is handed no pacer at all rather than one that
-	// paces nothing, which is how both read the pacing off (workflow.Config.HoldCatchUp,
-	// supervise.WakePace.Pacer).
+	// rate of zero is the pacing off, and supervision is handed no pacer at all rather than one
+	// that paces nothing, which is how it reads the pacing off (supervise.WakePace.Pacer).
 	var (
 		wakePacer    *wakepace.Pacer
 		wakeInterval time.Duration
 	)
 	if cfg.WorkerWakesPerMinute > 0 {
-		jitter := rand.N[time.Duration]
-		if o.noWakeJitter {
-			jitter = nil
-		}
-		limiter := wakepace.New(cfg.WorkerWakesPerMinute, cfg.WorkerWakeBurst, jitter)
+		limiter := wakepace.New(cfg.WorkerWakesPerMinute, cfg.WorkerWakeBurst)
 		wakeInterval = limiter.Interval()
 		wakePacer = supervise.NewPacer(limiter, plan.clock)
 	}
@@ -744,7 +728,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	// The workflow and supervision share the reader of the issue's plan roles and their Apps.
 	planRole := planRoleOf(st)
 	claimApps := roleApps(plan.deploymentApps, planRole)
-	workflow, err := openWorkflow(ctx, cfg, st, plan.project, settled.dispatch, plan.hookPrompts, plan.repositories, plan.installed, log, o.workflowTokens, o.githubAPI, wakePacer, o.release, plan.clock.Now, o.experimentSource, o.appCalls, plan.paneActs)
+	workflow, err := openWorkflow(ctx, cfg, st, plan.project, settled.dispatch, plan.hookPrompts, plan.repositories, plan.installed, log, o.workflowTokens, o.githubAPI, o.release, plan.clock.Now, o.experimentSource, o.appCalls, plan.paneActs)
 	if err != nil {
 		st.Close()
 		// openWorkflow runs on ctx, so a stop ends whichever of its steps is under way: the Apps'
@@ -779,11 +763,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// fact before this line.
 		workflow.totalsClock, workflow.totalsRead = plan.totalsClock, o.totalsRead
 		workflow.taskConfirmedApplied = o.taskConfirmedApplied
-		// The git identity reads each role's App over the boot's one reader of a claim's App
-		// (claimApps: plan.deploymentApps, and a role of an issue's plan by its type), set before
-		// the plan lends it below: nothing asks it while openWorkflow runs.
-		workflow.roleApps = claimApps
-		plan.identity, plan.identityAs = workflow.identity, workflow.identityAs
+		plan.identityAs = workflow.identityAs
 		plan.knownIdentity = workflow.knownIdentity
 		plan.repository, plan.launchRepository = workflow.issueRepository, workflow.issueLaunchRepository
 		// The repository the record holds for an issue, which the update-round sweep reads a pod
@@ -818,7 +798,6 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		plan.taskConfirmed = workflow.taskConfirmed
 		plan.launchStarted = workflow.launchStarted
 		plan.sessionLost, plan.sessionStoreFault = workflow.sessionLost, workflow.sessionStoreFault
-		plan.startAtRefused = workflow.startAtRefused
 		plan.branchStarted, plan.markBranchStarted = workflow.branchStarted, workflow.markBranchStarted
 		plan.claimWriteRefused = workflow.claimWriteRefused
 		// The run's boot event, and from it on the state event of every write the run makes. The
@@ -1143,25 +1122,16 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	defer halting()
 	failed := make(chan error, 1)
 	lived := make(chan error, 1)
-	// The settle's three steps (the restore of the held catch-ups, the replay of unapplied launch
-	// rows, replayLaunches, and the replay of terminal facts, replayTerminal) run on ctx, each on a
-	// budget of its own, not on starting: the steps of supervision's start before them can spend the
-	// whole of starting's budget. The restore is bounded as each read and fact of a replay is: it
-	// waits at most replayAcquire for a connection of the pool, and each transaction it opens runs
-	// at most bootTimeout from the moment it holds one (store.BoundAfterAcquire). Each replay takes
-	// that bound per read and per fact, since one budget would end it on the number of facts no
-	// daemon applied. All three are boot steps run one after another on start's goroutine after the
-	// claims' restore, so they share one hold mark (a sequential flow).
+	// The settle's two steps (the replay of unapplied launch rows, replayLaunches, and the replay of
+	// terminal facts, replayTerminal) run on ctx, each on a budget of its own, not on starting: the
+	// steps of supervision's start before them can spend the whole of starting's budget. Each
+	// replay takes that budget per read and per fact, since one budget would end it on the number
+	// of facts no daemon applied. Both are boot steps run one after another on start's goroutine
+	// after the claims' restore, so they share one hold mark (a sequential flow).
 	var settle func() error
 	if workflow != nil {
 		settle = func() error {
 			settling := store.WithTransactionTracking(ctx)
-			restoring, cancelRestoring := store.BoundAfterAcquire(settling, replayAcquire, programbound.Of(&bootTimeout))
-			err := workflow.catchUps.restore(restoring, workflow.records, cfg.Project)
-			cancelRestoring()
-			if err != nil {
-				return err
-			}
 			if err := workflow.replayLaunches(settling, programbound.Of(&bootTimeout)); err != nil {
 				return err
 			}
@@ -1739,13 +1709,10 @@ func whoamiValue(value *string) string {
 
 // plan is what the daemon resolved from its configuration before touching anything.
 type plan struct {
-	// identity is the role's App bot identity on an issue, whose plan can define the role, for
-	// the owner whose installation holds the repository it works, from the workflow's token
-	// source (workflowRuntime.identity, which maps the record's repository to the one GitHub
-	// serves); nil without one.
-	identity func(ctx context.Context, issue string, role claim.Role, repository ghrepo.Repository) (runtime.GitIdentity, error)
-	// identityAs is identity for a launch that resolved the App its role acts as already
-	// (workflowRuntime.identityAs, specs.identity); nil without a workflow.
+	// identityAs is the bot identity of the App a launch resolved its role to act as, for the owner
+	// whose installation holds the repository it works, from the workflow's token source
+	// (workflowRuntime.identityAs, which maps the record's repository to the one GitHub serves,
+	// specs.identity); nil without a workflow.
 	identityAs func(ctx context.Context, app appauth.AppRole, role claim.Role, repository ghrepo.Repository) (runtime.GitIdentity, error)
 	// knownIdentity is the bot identity of an App that the workflow's token source already holds,
 	// read with no mint (workflowRuntime.knownIdentity); nil without a workflow.
@@ -1754,9 +1721,8 @@ type plan struct {
 	// (workflowRuntime.issueRepository: its record's, or, for an issue the workflow does not
 	// record, the one Dispatch resolves it to, read at the first launch and kept while the issue
 	// holds its workspace); nil without a workflow. It is the narrow half of the read below, for
-	// the two consumers that want the repository and its branch alone: the runtime factory, whose
-	// tmux runtime reads a pane's repository through it (claimRepository), and a claim's adopted
-	// identity (adoptIdentity).
+	// the consumer that wants the repository and its branch alone: the runtime factory, whose tmux
+	// runtime reads a pane's repository through it (claimRepository).
 	repository func(ctx context.Context, issue string) (ghrepo.Repository, string, error)
 	// launchRepository is what one read of an issue's record tells a launch of its claims
 	// (workflowRuntime.issueLaunchRepository, which prepares a recorded issue's repository the
@@ -1835,7 +1801,7 @@ type plan struct {
 	// each runtime's bundle source (appauth.GitHubBundles, in tmuxRuntime and sandboxRuntime), the
 	// Kubernetes runtime's pods' Apps (sandbox.Options.RoleApps, which its drift check reads), a
 	// launch's addressing (appOwners, over sandbox.PodAppRoles) and role identities
-	// (specs.deployed), and the workflow's git identity (workflowRuntime.roleApps).
+	// (specs.deployed).
 	deploymentApps appauth.DeploymentApps
 	// stepStands, lookHolds, retroWakeHolds, retroAfterCloseHolds, rootHears, rootTask, designNews,
 	// taskText, workingCopy and treeClosable are the workflow's answers to the supervisor's
@@ -1858,7 +1824,7 @@ type plan struct {
 	// without a workflow, where no role is the phase worker.
 	phaseRole func(ctx context.Context, issue string) (claim.Role, error)
 	// owesWork and issueRank are the workflow's answers to whether a claim owes work and to the rank
-	// admission reads of an issue (supervise.Deps.OwesWork, Deps.IssueRank); nil without a workflow,
+	// of an issue (supervise.Deps.OwesWork, Deps.IssueRank); nil without a workflow,
 	// where every claim owes work and no launch is ranked.
 	owesWork  func(ctx context.Context, c supervise.Claim) (bool, error)
 	issueRank func(ctx context.Context, issue string) (wakepace.Rank, error)
@@ -1889,13 +1855,10 @@ type plan struct {
 	// workflow, where neither is reported to anyone.
 	sessionLost       func(c supervise.Claim, cause supervise.SessionLoss, detail string)
 	sessionStoreFault func(c supervise.Claim, detail string)
-	// startAtRefused tells the owning architect that the shim refused to start a next change's
-	// working copy at its branch, and answers whether that notice is durable; nil without a
-	// workflow, where nobody is told.
-	startAtRefused func(ctx context.Context, c supervise.Claim, d supervise.Delivery, reason string) error
-	// branchStarted and markBranchStarted read and raise the issue's mark that its generation's
-	// start of the working copy at its branch ran, around a next change's task's send; nil without
-	// a workflow, where every start a task owes is made.
+	// branchStarted and markBranchStarted read and raise the issue's mark that a turn began of a
+	// task of its generation whose acknowledged prompt carried the start of the working copy at its
+	// branch, the line of the next change's task that names `legion working-copy`; nil without a
+	// workflow, where every task that owes the start carries that line.
 	branchStarted     func(ctx context.Context, c supervise.Claim, d supervise.Delivery) (bool, error)
 	markBranchStarted func(ctx context.Context, c supervise.Claim, d supervise.Delivery) error
 	// providerErrorRunReached tells of a claim whose turns keep ending in a provider error, to the
@@ -2679,7 +2642,6 @@ func tmuxOptions(cfg config.Config, project string, launchers map[runtime.Backen
 		Launchers:               launchers,
 		StopGrace:               cfg.WorkerStopTimeout,
 		ProbeInterval:           cfg.ProbeInterval,
-		AdoptTimeout:            cfg.SlowCommandTimeout,
 		ProviderEnvDir:          providerEnvDir,
 		RoleConfigFiles:         cfg.RoleConfigFiles,
 		LeakCheckManifestSHA256: cfg.LeakCheck.ManifestSHA256,
@@ -3126,60 +3088,6 @@ func (s *supervision) waitingWakes() []supervise.WaitingWake {
 	return waiting
 }
 
-// pacedCatchUps is every catch-up the wake pacing is still holding, as the state names them beside
-// the machines' own wakes (api.State.WakesWaiting): the notice a start writes to an architect
-// already running in place of a launch waits on its row's next_at rather than in a machine
-// (workflow's claimReady, record.Notice.PacedAt), so this lane of the wave is read from the store —
-// in the state's own snapshot, with everything else the state reads, rather than from a second
-// transaction that could see another instant.
-//
-// The rows are the ones a ready would otherwise release and the pacing holds back (the outbox's
-// releaseWaiting reads the same set through the same WaitingNotices and leaves behind exactly the
-// rows whose reserved moment is still ahead of now): a row whose moment has come is a wake that
-// is running or about to, or one whose attempt failed and is waiting on a backoff of its own, and
-// neither is a wake the pacing holds. Each goes to the architect of its own issue, a root's or a
-// child's, whose token it is composed for exactly as the line that wake writes composes it (the
-// outbox's wakeRan), since the row names the issue and the kind alone. A project whose outbox
-// holds no such row allocates nothing.
-//
-// A row this daemon's pacer still holds in its queue carries no moment of its own
-// (record.CatchUpIsHeld), so the state names it with the pacer's estimate for its place
-// (catchUpPacing.estimate), and leaves out a held row that has no place yet, whose join is under
-// way. A row with a moment of its own is one a release before the pacing's two queues reserved
-// for it, named by that moment.
-func pacedCatchUps(ctx context.Context, tx pgx.Tx, records record.Store, project, dispatchProject string, now time.Time, pacing *catchUpPacing) ([]api.WakeWaiting, error) {
-	waiting, err := records.WaitingNotices(ctx, tx, dispatchProject, now)
-	if err != nil {
-		return nil, err
-	}
-	var wakes []api.WakeWaiting
-	for _, row := range waiting {
-		payload, err := record.DecodeOutboxPayload(row)
-		if err != nil {
-			return nil, fmt.Errorf("decode waiting notice row %d: %w", row.ID, err)
-		}
-		notice, ok := payload.(record.Notice)
-		if !ok || !notice.PacedAt.After(now) {
-			continue
-		}
-		architect, err := claim.NewToken(project, row.Issue, claim.RoleArchitect)
-		if err != nil {
-			return nil, fmt.Errorf("the architect of the catch-up on row %d: %w", row.ID, err)
-		}
-		due := row.NextAt.UTC()
-		if record.CatchUpIsHeld(due) {
-			due = pacing.estimate(row.ID)
-			if due.IsZero() {
-				continue
-			}
-		}
-		wakes = append(wakes, api.WakeWaiting{
-			Claim: architect, Issue: row.Issue, Role: claim.RoleArchitect, Kind: supervise.WakeCatchUp, DueAt: due,
-		})
-	}
-	return wakes, nil
-}
-
 // openSupervision reads the claims the store holds and their sessions' capability reports, takes
 // the worker stream, and builds the runtime over it, for supervision's lifetime, with the
 // workflow's App tokens (nil without a workflow), the boot's one reader of a claim's App
@@ -3189,7 +3097,7 @@ func pacedCatchUps(ctx context.Context, tx pgx.Tx, records record.Store, project
 // boot, and after one with it did, which then stamps that boot (Run).
 //
 // pacer is the daemon's one wake pacer (run builds it, then shares it with the workflow):
-// the two queues every paced launch and catch-up takes a place in, and nil while the operator
+// the two queues every paced launch takes a place in, and nil while the operator
 // paces nothing, which is the gate's reading
 // of the pacing off (supervise's reserveWake). interval is that limiter's Interval, and it must
 // come from the same limiter: the gate reads how late a place the boot took may run at once by it
@@ -3266,7 +3174,6 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		Conns:                   listener,
 		Store:                   pruning(gateLaunch(tokens.Recording(st), p.checkLaunch), runtime.SecretsDir(cfg.StateDir), log),
 		Specs:                   launchSpecs(cfg, &p, log, !rt.ProvisionsWorkspaces(), launchVariants(st, cfg.ExperimentsDeclared(), cfg.StateDir), launchMergedHeads(rt, st, p.project), planRole),
-		Identity:                adoptIdentity(p.identity, p.repository),
 		ReviewHead:              p.reviewHead,
 		Secrets:                 p.secretsEnroller,
 		Registrar:               p.secretsRegistrar,
@@ -3290,7 +3197,6 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		LaunchStarted:           p.launchStarted,
 		SessionLost:             p.sessionLost,
 		SessionStoreFault:       p.sessionStoreFault,
-		StartAtRefused:          p.startAtRefused,
 		BranchStarted:           p.branchStarted,
 		MarkBranchStarted:       p.markBranchStarted,
 		ProviderErrorRunReached: p.providerErrorRunReached,
@@ -3330,6 +3236,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		},
 		PodStarts:          podStarts(cfg, p.clock),
 		PluginContract:     api.DaemonAPIVersion(),
+		PluginFloor:        api.PluginFloor(),
 		PluginRelaunchable: p.pluginRelaunchable,
 		NoPluginInstall: func(ctx context.Context, c supervise.Claim) (bool, error) {
 			return noPluginInstall(ctx, cfg, backends, c)
@@ -3623,9 +3530,9 @@ func (s sessionStop) send(session string, goneAt time.Time) {
 
 // start supervises every claim the store holds. A claim with a live locator is re-adopted — its
 // process told to the runtime and observed from now on, never launched again. Once every claim has
-// its machine, the boot orphan reconciliation has run and settle (the workflow's restore of the
-// held catch-ups and its terminal replay, nil without a workflow) has restored those catch-ups and
-// applied the stored claims' ready and failure facts, hellos are resolved: a shim reconnecting
+// its machine, the boot orphan reconciliation has run and settle (the workflow's replay of launch
+// rows and of terminal facts, nil without a workflow) has applied the stored claims' ready and
+// failure facts, hellos are resolved: a shim reconnecting
 // across the restart is admitted by a claim already supervised. The boot settles before any
 // hello is admitted because a restart brings every live shim back at once:
 // each admitted hello's second resolve, its machine's claim write and the facts that machine
@@ -3746,7 +3653,7 @@ func (s *supervision) start(boot context.Context, settle func() error) error {
 	deaths := recordedDeaths(s.claims)
 	s.bootStalePlugins(slices.DeleteFunc(slices.Clone(s.claims), func(c supervise.Claim) bool { return slices.Contains(deaths, c.Token) }), stalePluginBootBound())
 	if len(deaths) > 0 {
-		s.log.Info("supervise: the previous daemon found these claims' processes dead and their relaunches waiting; this boot raises each relaunch again",
+		s.log.Info("supervise: the previous daemon found these claims' processes dead and their relaunches waiting; this boot raises each relaunch again, except that a claim an end from outside the pod left owing no work is let go with its session kept",
 			"claims", len(deaths))
 	}
 	if len(unfinished) > 0 || len(deaths) > 0 {
@@ -3911,7 +3818,8 @@ func (s *supervision) refreshStalePlugins(ctx context.Context, claims []supervis
 
 // staleForTheLane is the stale-plugin lane's own stale claim, in the five terms its two readers
 // read alike: a recorded session, a process that holds a capability, a recorded plugin contract
-// that is not this daemon's, no pod update round, and a launch that installs a plugin at all.
+// this daemon does not serve (supervise.ServesPlugin, api.PluginFloor), no pod update round, and
+// a launch that installs a plugin at all.
 // The readers are the pass that posts the lane's relaunches (refreshStalePlugins) and the count
 // of what the lane still has to do (claimsToRefresh), and they are one predicate because a term
 // added to one of them alone makes the count name work the lane never does or hide work it will
@@ -3949,7 +3857,8 @@ func (s *supervision) refreshStalePlugins(ctx context.Context, claims []supervis
 // neither in the set nor out of it: each reader decides nothing of it and says why, the pass in a
 // line of its own and the count by ending the state's read with the error.
 func staleForTheLane(ctx context.Context, c supervise.Claim, noPluginInstall func(context.Context, supervise.Claim) (bool, error)) (bool, error) {
-	if c.Session == "" || c.PluginContract == api.DaemonAPIVersion() || !supervise.HoldsCapability(c.State) || c.InPodRound() {
+	if c.Session == "" || supervise.ServesPlugin(c.PluginContract, api.PluginFloor(), api.DaemonAPIVersion()) ||
+		!supervise.HoldsCapability(c.State) || c.InPodRound() {
 		return false, nil
 	}
 	return supervise.InstallsPlugin(ctx, c, noPluginInstall)
@@ -3960,7 +3869,8 @@ func staleForTheLane(ctx context.Context, c supervise.Claim, noPluginInstall fun
 // serves as `claimsToRefresh` (api.State.ClaimsToRefresh, contract 73): the claims the lane's own
 // pass posts, a stale claim (staleForTheLane) the lane relaunches without a task
 // (supervise.RelaunchesWithoutATask). Those are the project controller, and a claim in a turn that
-// began before started or carries a confirmed task, whose relaunch is raised at that turn's end.
+// began before started or carries a confirmed task; the relaunch of either in a turn is raised at
+// that turn's end.
 // An idle or ready stale claim is not counted: the lane has no relaunch of it left to do, since it
 // moves to the current plugin when the daemon next hands it a task (supervise's sendPending,
 // StaleTask). The count is what `wakesWaiting` alone cannot say: a stale claim whose relaunch waits
@@ -4360,7 +4270,6 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	var consumerLag func(context.Context) []intake.ConsumerLag
 	var architectStalls architectStallReader
 	var stateRun string
-	var catchUps *catchUpPacing
 	// The pause service exists only with the workflow, which run builds it with (projectPause): a
 	// daemon without one leaves pauses the nil interface, which the API reads as no pause service
 	// and answers every pause and resume PAUSE_UNAVAILABLE.
@@ -4381,7 +4290,6 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	// branch.
 	var workingCopyArg func(record.Issue, string) string
 	if workflow != nil {
-		catchUps = workflow.catchUps
 		records, handlers, client, tokens, grants = workflow.records, workflow.handlers, workflow.dispatch, workflow.apps, workflow.grants
 		claimReady, prepare, unread, await = workflow.claimReady, workflow.prepareObserved, workflow.repositoryUnread, workflow.awaitRecovery
 		handoffCompleted = workflow.handoffCompleted
@@ -4420,7 +4328,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	// boot is the server goroutine below.
 	ready := &servingLatch{}
 	server := api.NewServer(cfg.Bind, cfg.Port, api.Options{
-		State:                stateSource(cfg, st, records, startedAt, s, p, architectStalls, catchUps, stateRun),
+		State:                stateSource(cfg, st, records, startedAt, s, p, architectStalls, stateRun),
 		ConsumerLag:          consumerLag,
 		Intake:               giveUps,
 		CallerPod:            callerPodOf(s.runtime),
@@ -4609,8 +4517,7 @@ type source struct {
 	reports func() map[claim.Token]capabilities.Report
 	// wakes is every wake the daemon's machines hold, as each machine last published it
 	// (supervision.waitingWakes); nil for a daemon that supervises nothing.
-	wakes    func() []supervise.WaitingWake
-	catchUps *catchUpPacing
+	wakes func() []supervise.WaitingWake
 	// repositories is the repository state the workflow fills, empty for a daemon with no
 	// workflow, whose state serves no repository.
 	repositories *repositories
@@ -4665,15 +4572,14 @@ type architectStallReader interface {
 // start, clock and broker login (p); the supervision's deployment, capability reports, waiting
 // wakes and repository caches (s); p's repository state; the session the daemon's own Dispatch
 // calls run under and the Sandbox runtime's Dispatch token counts, under dispatch_token_broker
-// alone (dispatchTokensOf); architectStalls, nil without a workflow; catchUps, the workflow's
-// place of each held catch-up in the wake pacing, nil without a workflow (pacedCatchUps); and
+// alone (dispatchTokensOf); architectStalls, nil without a workflow; and
 // stateRun, the id of this daemon run that every state message it publishes carries, empty without
 // a workflow (workflowRuntime.stateRun). It is the one place a source of a running daemon is
 // built, so the state fixtures, which build theirs with it
 // (TestTheStateFixturesAreTheDaemonsCompositionOfTheirSeeds), are what a daemon of the same
 // configuration and memory serves.
 func stateSource(cfg config.Config, st *store.Store, records record.Store, startedAt time.Time, s *supervision, p plan,
-	architectStalls architectStallReader, catchUps *catchUpPacing,
+	architectStalls architectStallReader,
 	stateRun string,
 ) *source {
 	return &source{
@@ -4690,7 +4596,6 @@ func stateSource(cfg config.Config, st *store.Store, records record.Store, start
 		deployment:   s.deploymentWith,
 		reports:      s.capabilityReports,
 		wakes:        s.waitingWakes,
-		catchUps:     catchUps,
 		repositories: p.repositories,
 		caches:       s.cacheStatuses,
 		gatedSteps:   cfg.Gates.Steps(),
@@ -4776,10 +4681,9 @@ func stateSource(cfg config.Config, st *store.Store, records record.Store, start
 // runs.
 type projectRecords struct {
 	record.Store
-	project  string
-	wake     func(issue string, kind record.OutboxKind)
-	live     func()
-	catchUps *catchUpPacing
+	project string
+	wake    func(issue string, kind record.OutboxKind)
+	live    func()
 	// log says when a row was written outside a commit scope, and when a write of a row keyed by
 	// another project's issue was refused; nil is the default logger.
 	log *slog.Logger
@@ -5061,15 +4965,11 @@ func (s projectRecords) EnqueueProjectController(ctx context.Context, tx pgx.Tx,
 	return nil
 }
 
-func (s projectRecords) DropCatchUps(ctx context.Context, tx pgx.Tx, issue string) ([]int64, error) {
+func (s projectRecords) DropCatchUps(ctx context.Context, tx pgx.Tx, issue string) error {
 	if !s.ownsKey(record.OutboxKindNotice, issue) {
-		return nil, nil
+		return nil
 	}
-	ids, err := s.Store.DropCatchUps(ctx, tx, issue)
-	if err == nil && len(ids) != 0 && s.catchUps != nil {
-		store.OnCommit(ctx, func() { s.catchUps.drop(ids) })
-	}
-	return ids, err
+	return s.Store.DropCatchUps(ctx, tx, issue)
 }
 
 func (s projectRecords) DropUnfencedCheckWakes(ctx context.Context, tx pgx.Tx, check record.ProductionCheck) error {
@@ -5220,19 +5120,11 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 	if err != nil {
 		return api.State{}, nil, err
 	}
-	// A wake waits in one of two places, and the state names both as one list (api.WakesWaitingOf):
-	// a launch waits in its claim's machine, in memory alone, since no store holds one and a
-	// restart raises the wave again through its own paths; a paced catch-up waits on its
-	// outbox row, read here in the snapshot every other durable fact of this state is read from.
-	//
-	// The two are read before the projection and handed to it, so the state's `wakesWaiting` and
-	// each claim view's own `wake` are set from one list, the state taking the part of it the
-	// pacing holds (api.PacedWakes): a launch held out of the pacing for its claim's failed launches
-	// is on that claim's view alone. Each read is of this one snapshot.
-	paced, err := pacedCatchUps(ctx, tx, records, s.projectToken, s.project, now, s.catchUps)
-	if err != nil {
-		return api.State{}, nil, err
-	}
+	// A wake waits in its claim's machine, in memory alone, since no store holds one and a restart
+	// raises the wave again through its own paths. The wakes are read before the projection and
+	// handed to it, so the state's `wakesWaiting` and each claim view's own `wake` are set from one
+	// list, the state taking the part of it the pacing holds (api.PacedWakes): a launch held out
+	// of the pacing for its claim's failed launches is on that claim's view alone.
 	var held []supervise.WaitingWake
 	if s.wakes != nil {
 		held = s.wakes()
@@ -5249,7 +5141,7 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 	state, err := projection.Project(ctx, projection.Inputs{
 		Tx: tx, Store: records, Project: s.project, Cap: s.admissionCap, Steps: s.gatedSteps,
 		Experiments: s.experiments, Claims: claims, Stranded: stranded, Reports: s.reports(),
-		Wakes: api.WakesWaitingOf(held, paced), Now: now, HolderClaims: holderClaims,
+		Wakes: api.WakesWaitingOf(held), Now: now, HolderClaims: holderClaims,
 	})
 	if err != nil {
 		return api.State{}, nil, err
@@ -5394,10 +5286,6 @@ func (s *source) Record(ctx context.Context, tx pgx.Tx, key string, caller *runt
 	if err != nil {
 		return api.State{}, nil, err
 	}
-	paced, err := pacedCatchUps(ctx, tx, records, s.projectToken, s.project, now, s.catchUps)
-	if err != nil {
-		return api.State{}, nil, err
-	}
 	var held []supervise.WaitingWake
 	if s.wakes != nil {
 		held = s.wakes()
@@ -5409,7 +5297,7 @@ func (s *source) Record(ctx context.Context, tx pgx.Tx, key string, caller *runt
 	state, err := projection.Project(ctx, projection.Inputs{
 		Tx: tx, Store: records, Project: s.project, Issue: key, Cap: s.admissionCap, Steps: s.gatedSteps,
 		Experiments: s.experiments, Stranded: stranded, Reports: s.reports(),
-		Wakes: api.WakesWaitingOf(held, paced), Now: now, HolderClaims: holderClaims,
+		Wakes: api.WakesWaitingOf(held), Now: now, HolderClaims: holderClaims,
 		ClaimsOf: func(issues []record.Issue, live map[string]struct{}) ([]supervise.Claim, error) {
 			return s.store.RecordClaimsTx(ctx, tx, s.projectToken, s.recordIssues(key, issues, live))
 		},
@@ -5570,26 +5458,6 @@ func (s *source) daemonInfo(version, boots int, firstBootAt time.Time, published
 		StateSeq:      &published.Seq,
 		StateID:       published.StateID,
 		StateRun:      s.stateRun,
-	}
-}
-
-// adoptIdentity is the supervisor's identity for a working copy's adoption (supervise.Deps.Identity)
-// over identity, for the repository the claim's issue works (repository): its record's, or, for an
-// issue the workflow does not record, the one kept for it at its first launch, or read from
-// Dispatch where none is (workflowRuntime.issueRepository), and on the claim's issue, whose plan
-// can define the role. The owner the lease is minted for is identity's own to decide, since a
-// record written before a transfer names an owner whose installation no longer holds the
-// repository. nil without a workflow.
-func adoptIdentity(identity func(context.Context, string, claim.Role, ghrepo.Repository) (runtime.GitIdentity, error), repository func(context.Context, string) (ghrepo.Repository, string, error)) func(context.Context, claim.Role, string) (runtime.GitIdentity, error) {
-	if identity == nil || repository == nil {
-		return nil
-	}
-	return func(ctx context.Context, role claim.Role, issue string) (runtime.GitIdentity, error) {
-		repo, _, err := repository(ctx, issue)
-		if err != nil {
-			return runtime.GitIdentity{}, err
-		}
-		return identity(ctx, issue, role, repo)
 	}
 }
 

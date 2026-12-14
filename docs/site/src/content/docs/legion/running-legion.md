@@ -1239,17 +1239,17 @@ What each part is for:
   bounds the failed launches of one claim within an hour: a claim that reaches it is launched no
   more, and takes no turn of the wake pacing, until the oldest of them is an hour old, whatever the
   workflow retries, unless the agent comes up ready, a person or the controller retries the claim,
-  or a person re-admits its issue, a move of it or its root back to `todo`
+  or a person re-admits its issue, a move of it or its root back to `todo` (not the `todo` that ends a `backlog` pause)
   ([Supervision](/legion/legion/concepts/#supervision)).
   `controller_wake_interval_seconds` also sets the period of the daemon's status repair, which
   puts back the Dispatch status of every issue it works whose status is not the status of the
   phase that issue stands in, so raising it to quiet the controller slows that repair with it.
-- **`worker_wakes_per_minute`** bounds the wakes the daemon causes a minute: the role processes it starts, and the tasks and notices it queues to wake a session that already runs.
+- **`worker_wakes_per_minute`** bounds the wakes the daemon causes a minute: the role processes it starts.
   The pacing is off unless a rate is set.
   With no key, or a value of 0, every wake leaves when it is due.
   **`worker_wake_burst`** (1 by default) is how many wakes may leave at once before the rate holds the next one back.
   A deployment sets its rate from a measurement of its own waves of wakes; the rate is per daemon.
-  The rate is a ceiling, not the rate a wave keeps: each wake waits its turn and then a random part of up to one interval more, so a long wave sustains about two thirds of the rate.
+  The rate is the spacing a wave keeps: each paced wake leaves exactly one interval after the one before it.
   Each paced wake waits in one of two queues.
   The first holds the wake of a role
   that has an Envoy message waiting, which Envoy keeps for one hour, the relaunch of a role whose
@@ -1268,8 +1268,7 @@ What each part is for:
   logs how many such sign-offs stand, zero included. At each turn the pacing
   lets out the head of the first queue, except that while both hold wakes the turn after three
   first-queue wakes in a row goes to the second, which so keeps one turn in four. No two wakes go
-  out in one turn, so the queues change the order of a wave and never its rate. An issue's numeric
-  priority gives no wake a preference.
+  out in one turn, so the queues change the order of a wave and never its rate.
 
   When the controller or operator suspends or stops a waiting launch, its machine keeps the queue
   and join sequence. It keeps the original join time and turn. A resume, retry or fresh session
@@ -1288,10 +1287,12 @@ What each part is for:
   interval, including returned kept places. An older kept place can delay a newer one. `joinedAt`
   and `turnsWaited` count from the original join.
 
-  Each queue is ordered by the rank admission reads of the wake's issue: the priority Dispatch
-  resolves it to, P0 first and none after P3, then its board rank, or the board rank alone under
-  `board_rank_alone`. Wakes of one rank keep their join order. The share between the queues reads
-  no rank.
+  Each queue is ordered by the priority band of the wake's issue, the priority Dispatch
+  resolves for it, P0 first and none after P3, or one band under `board_rank_alone`, then by the
+  issue's own board rank. Dispatch ranks only issues that wait for a slot, so a running issue takes
+  no band it would inherit from an issue it blocks, and no delivery rank. Wakes of one rank keep
+  their join order. The share between the queues reads no rank, so the first queue keeps the bound
+  above whatever ranks wait in the second.
 
   A start that waits 10 minutes from when it was first owed leaves the pacing then, outside the
   rate, and the daemon logs `supervise: an owed start waited past its bound in the wake pacing; it
@@ -1860,10 +1861,12 @@ Closing the terminal leaves the project without one, and the daemon logs
    another reason replaced it, runs the new image, and each agent comes back on it in its own
    session. A release whose daemon can no longer serve an older pod raises the floor, and the round
    that the floor opens replaces each pod below it (`docs/kubernetes.md` in the repository,
-   "Pinning a release that drops what a running pod still uses"). At a release that moves the
-   daemon API contract, the daemon moves its own controller (`controller: daemon`) for you where it
-   knows a plugin pair to install: it relaunches the controller at once onto the release's plugins,
-   and that relaunch replaces the controller's pod when the pod runs another image. `legion config
+   "Pinning a release that drops what a running pod still uses"). A release that moves the daemon
+   API contract relaunches no agent: the daemon serves every plugin at or above its serving floor.
+   At a release that raises that floor, the daemon moves its own controller (`controller: daemon`)
+   for you where it knows a plugin pair to install: it relaunches the controller onto the release's
+   plugins at once when it is in no turn and at the end of a turn it is in, and that relaunch
+   replaces the controller's pod when the pod runs another image. `legion config
    check` prints the gap that leaves it relaunching none. To install the release's plugins in a
    long-running agent, suspend and resume its claim:
 
@@ -1894,7 +1897,7 @@ Closing the terminal leaves the project without one, and the daemon logs
    role at the start of its phase.
    A claim whose session supervise's `forgetSession` has dropped comes back in a new session
    instead.
-   The daemon suspends or ends claims when an issue leaves the workflow, when a claim moves to
+   The daemon suspends or ends claims when an issue leaves the workflow or a move to `backlog` pauses it, when a claim moves to
    another tree, or, for the checking role, when a look of a production check ends.
    Project pauses, task stops, root agent exits, the controller's suspension, boot session-name
    conflicts and `fresh_session` also suspend claims.
@@ -1917,9 +1920,10 @@ Closing the terminal leaves the project without one, and the daemon logs
    (`operator`, `controller`, `daemon`, `exit`, `released` for one whose idle pod the daemon
    released, or `unknown` for one suspended before this release).
    A daemon suspension of a claim whose issue left the workflow waits for its current turn to
-   finish, with no stop timeout: a child parked in Dispatch (`backlog` or `icebox`) stops its
+   finish, with no stop timeout: a child parked in Dispatch (`icebox` or `triage`) stops its
    worker only once the worker's current turn ends, and a lingering tree's claims stay suspended
    until the tree is re-admitted.
+   An issue paused in `backlog` stops each agent the same way once its work is saved, and its claims stay suspended until a `todo` brings it back.
 
    **After the first upgrade to a release that records `suspendedBy`,** every claim already
    suspended reads `unknown`. The next phase start, re-admission and the controller keeper
@@ -1942,8 +1946,8 @@ Closing the terminal leaves the project without one, and the daemon logs
    claim). Otherwise it comes back on a workflow start, for example a start of the phase it owns
    or, for an architect, a start of its issue's run (its tree's admission for a root's, its child's
    first phase start for a child's own), as that page's `needsWorkflowStart` shows. Never resume
-   or retry by hand a claim of a lingering tree or of an issue parked out of the workflow:
-   re-admission or the issue's return to `todo` starts it.
+   or retry by hand a claim of a lingering tree, of an issue parked out of the workflow or of an
+   issue paused in `backlog`: re-admission or the issue's return to `todo` starts it.
 
    **Rolling back across this release.** The earlier daemon boots on this schema but never writes
    `suspendedBy`, so a value this release wrote survives the earlier daemon's own suspends and
@@ -2239,8 +2243,8 @@ Closing the terminal leaves the project without one, and the daemon logs
 
   The `wakes waiting` line appears only while the daemon's pacing is holding a wake (`worker_wakes_per_minute`, above).
   With no rate set, no wake waits in the pacing and the line is absent.
-  It lists how many wait and each by claim token with its kind: `launch`, a role process about to start, including an idle stale session's relaunch with its next task; `plugin-refresh`, the stale-plugin lane's relaunch at a turn's end; `catch-up`, the notice a start writes to an architect that is already running.
-  At a new plugin contract the daemon relaunches its managed controller at once, a session in a turn when that turn ends, and an idle session with its next task.
+  It lists how many wait and each by claim token with its kind: `launch`, a role process about to start, including an idle stale session's relaunch with its next task; `plugin-refresh`, the stale-plugin lane's relaunch at a turn's end.
+  When a session's plugin is below the daemon's serving floor, the daemon relaunches its managed controller at once out of a turn and at the end of a turn it is in, a session in a turn when that turn ends, and an idle session with its next task.
   The controller is exempt from the pacing.
   The line gives the pacing's estimate, at the read, of the moment it lets that wake out, by its place in the queues (`wakes waiting: 2 — legion-widgets-widgets-12-implementer launch due 2026-10-03T09:13:08Z; …`).
   A waiting wake holds a place and no moment of its own.
@@ -2334,7 +2338,7 @@ Closing the terminal leaves the project without one, and the daemon logs
   issue holding an admission slot carries no `why` unless it also stands in `admission.waiting`
   or `admission.blocked`, a stranded claim names it, or its next change's start waits for the
   head of the merge that change starts from, the newest merge of the run in the issue's own repository: an answered root reads `waiting`, a next change whose record
-  names no merged head reads `waiting` until the record names the merged head (a merge recorded with its head, or GitHub's answer written onto the merge the next change starts from) or its start at the branch has run, and an issue at work whose
+  names no merged head reads `waiting` until the record names the merged head (a merge recorded with its head, or GitHub's answer written onto the merge the next change starts from) or a task that names its start at the branch has reached a role, and an issue at work whose
   worker runs, one `held` and a root whose ask a person has not answered yet, which `waitingOn`
   answers for, read nothing. Neither does an issue the record does not hold in the workflow. A caller from a pod whose claims record a contract below 85 is
   served every issue without `why`, and the `waitingLine` of each member of the line with its
@@ -2464,9 +2468,9 @@ Use `--compare <issue>` to check recorded direct links to another issue in the s
 `unknown` means the sources did not establish a wait, not that the issue is clear.
 The command does not infer indirect waits or verify production delivery.
 
-## Take a tree out
+## Pause an issue or take a tree out
 
-From an operator's shell, `legion issue status` sets a root's Dispatch status through the daemon, as
+From an operator's shell, `legion issue status` sets an issue's Dispatch status through the daemon, as
 the controller does through its `legion` tool's `set_status`. Read the issue first, decide on that
 reading, and pass its `last_seq` as `--sequence`:
 
@@ -2482,9 +2486,12 @@ daemon answers `409 ISSUE_CHANGED`, writes nothing, and the command exits 1: rea
 decide again, and run the command with the new `last_seq`. An issue of another Dispatch project is
 refused with `403 ISSUE_OF_ANOTHER_PROJECT`, and nothing is written.
 
-A root on the backlog or in icebox stops its tree: its agents are suspended and the slots
-its issues held go to the next issues in line. `todo` admits a labelled root again, as a new
-generation that starts from its architect.
+`backlog` pauses an issue whose run started: Legion saves its unpushed work to origin, then stops its agents with their sessions kept and gives back its pod and its slot ([Pause, stop or rerun](/legion/legion/using-legion/#pause-stop-or-rerun)).
+`backlog` on an issue that never started takes it out as `icebox` does.
+A root's pause stops the root's own agents alone, and its children run on.
+`todo` brings a paused issue back at the same generation and step once admission gives it a slot ([Find the work a pause saved](/legion/legion/troubleshooting/#find-the-work-a-pause-saved)).
+A root in `icebox` stops its tree: its agents are suspended and the slots its issues held go to the next issues in line.
+`todo` admits a labelled root in `icebox` again, as a new generation that starts from its architect.
 
 ## Confirm the release of a pod no reader can read
 

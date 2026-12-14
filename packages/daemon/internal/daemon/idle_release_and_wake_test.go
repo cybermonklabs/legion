@@ -223,20 +223,11 @@ func TestIdleReleaseAndWake(t *testing.T) {
 		}
 	})
 
-	// The task each role was given at the rig's start is its phase's own: the daemon's boot
-	// starts the implementer of an issue at `implementing`, whose phase it is, and the task it
-	// gives names that phase. The daemon adopts the working copy for such a task, once, before it
-	// sends it, so each start task came behind exactly one adopt-working-copy frame, which the
-	// role's own process recorded before it answered it (idleRigAdoption.Ahead). That the task
-	// names its phase is read from the daemon's own account of the adoption — the line it logs
-	// once the shim answers ok, naming the task's delivery and its phase — so this holds for the
-	// phase task itself and not for a frame some other send happened to bring.
-	//
-	// One issue is the exception: a parent starts no phase while a Dispatch child of it is open
-	// (awaiting_children, cybermonklabs/legion#4592), so the root of s27, whose child is open in
-	// implementing, is moved there by the first admission pass and given no start task. It is held
-	// to that instead: it stands in awaiting_children.
-	t.Run("APhaseTaskReachesItsRoleBehindOneAdoption", func(t *testing.T) {
+	// Each role was given a task at the rig's start, but for one issue: a parent starts no phase
+	// while a Dispatch child of it is open (awaiting_children), so the root of s27, whose child is
+	// open in implementing, is moved there by the first admission pass and given no start task. It
+	// is held to that instead: it stands in awaiting_children.
+	t.Run("EachRoleGetsItsStartTaskAndTheParentOfAnOpenChildWaits", func(t *testing.T) {
 		for _, issue := range rig.issues {
 			if idleRigIsParent(issue.name) {
 				var at string
@@ -248,45 +239,8 @@ func TestIdleReleaseAndWake(t *testing.T) {
 				}
 				continue
 			}
-			prompts := rig.agents.prompts(issue.key, string(issue.role))
-			if len(prompts) == 0 {
+			if prompts := rig.agents.prompts(issue.key, string(issue.role)); len(prompts) == 0 {
 				t.Errorf("%s's role was given no task at the rig's start", issue.name)
-				continue
-			}
-			start := prompts[0]
-			if ahead := rig.adoptionsAhead(issue, 0); len(ahead) != 1 {
-				t.Errorf("%s's phase task came behind %d adopt-working-copy frames, want exactly one: %+v",
-					issue.name, len(ahead), ahead)
-			}
-			if adopted := rig.logged(idleRigAdoptedLine, map[string]string{
-				"claim": string(rig.token(issue)), "delivery": start.Delivery, "phase": string(phase.Implementing),
-			}); adopted != 1 {
-				t.Errorf("the daemon logged %d adoptions of the working copy for %s's start task %q of phase %s, want one",
-					adopted, issue.name, start.Delivery, phase.Implementing)
-			}
-		}
-	})
-
-	// Each of the five wakes gives its woken role a task of no phase: the row every wake writes
-	// names none (workflow's wakeRow), and the operator's delivery is the operator's own task,
-	// which names none either. The daemon adopts the working copy for no such task (supervise's
-	// Machine.adopts), so each wake's task reaches its role with no adopt-working-copy frame ahead
-	// of it, nor any since the release. A role-message wake whose task adopted the working copy is
-	// what LINUX-1529 and BET-846 at 04:54Z recorded on a release before cybermonklabs/legion#2539:
-	// the woken role's adoption ran its jj commands, `jj metaedit --update-author` or `jj new`, on
-	// the `@` of whichever role was working in the issue's one workspace (dispatch://INFRA-2695).
-	// The five-wake pass waited for every one of these tasks, and the daemon sends a frame before
-	// the task it is for and that task only once the frame is answered, so every frame a wake
-	// brought is on the record by now.
-	t.Run("ATaskWithNoPhaseReachesItsRoleWithNoAdoption", func(t *testing.T) {
-		for _, wake := range idleRigWakes(rig) {
-			if idleRigCount(rig.newPrompts(wake.issue), wake.task) == 0 {
-				t.Errorf("%s's woken role was never given its wake's task %q", wake.issue.name, wake.task)
-				continue
-			}
-			if frames := rig.newAdoptions(wake.issue); len(frames) != 0 {
-				t.Errorf("%s's woken role was sent %d adopt-working-copy frames since its release, want none: its wake's task names no phase: %+v",
-					wake.issue.name, len(frames), frames)
 			}
 		}
 	})
@@ -430,7 +384,7 @@ func TestIdleReleaseAndWake(t *testing.T) {
 		idleRigClosedTreesArchitectWoken(t, rig)
 	})
 
-	// INFRA-5602's s21: a root parked in the backlog lingers, its linger's end retires every claim
+	// INFRA-5602's s21: a root parked in icebox lingers, its linger's end retires every claim
 	// of the tree, and a person then closes it done, which owes its run a retro in the tree's
 	// reopened lifecycle. With the retro's agent's turn over and its pod released, a finding sent to
 	// the root architect's role topic relaunches the retired architect in its kept session there,
@@ -514,10 +468,6 @@ var idleRigWakePreamble = workflow.WakeTask("", "", workflow.StoppedByRelease)[:
 // idleRigDeliveredTask is the task the daemon has for the role of the delivery pod, which is R3
 // item 1's wake: the delivery is its own account of why the pod came back.
 const idleRigDeliveredTask = "the daemon had this task for you while your pod was gone"
-
-// idleRigAdoptedLine is the line the daemon logs for each adoption of the working copy the shim
-// answered ok (supervise's adopt), beside the claim, the task's delivery and the task's phase.
-const idleRigAdoptedLine = "supervise: the working copy was adopted for the phase task"
 
 // idleRigWake is one of the five wakes of R3: the issue whose pod it brings back, and the words
 // the task it gives its woken role names that wake with.
@@ -1263,7 +1213,7 @@ func idleRigClosedTreesArchitectWoken(t *testing.T, rig *idleWakeRig) {
 }
 
 // idleRigExpiredTreesArchitectRelaunched is INFRA-5602's s21 on the expired-tree pod: its root
-// architect runs, and a person parks the root in the backlog, which starts no retro. The tree
+// architect runs, and a person parks the root in icebox, which starts no retro. The tree
 // lingers, its linger's end is brought forward, and that end retires every claim of the tree.
 // A person then closes the root done: its run had no retro, so the close owes one, in the tree's
 // lifecycle reopened for it, and the retro's start relaunches the implementer for the retro's
@@ -1277,7 +1227,7 @@ func idleRigExpiredTreesArchitectRelaunched(t *testing.T, rig *idleWakeRig) {
 	token := rig.token(architect)
 	kept := rig.api.claim(token).Session
 	rig.markRunStarted(issue)
-	rig.person(issue, "backlog")
+	rig.person(issue, "icebox")
 	idleRigEventually(t, "the root architect of "+issue.key+" suspended by the park", func() bool {
 		c := rig.api.claim(token)
 		return c.State == string(supervise.StateSuspended) && c.SuspendedBy == string(supervise.SuspendedByDaemon)

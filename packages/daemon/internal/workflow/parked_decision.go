@@ -19,16 +19,18 @@ import (
 // became of it: relayed to the project's controller, which decides whether the tree runs again;
 // kept alone for the next architect start of a root that waits for its slot, whose tree already
 // runs again; not relayed, for a session's write on a parked tree or on a root waiting for its
-// slot, or for a lingering root someone moved back into the workflow. A decision on a tree that
-// runs, which hears it itself, and an ask of an issue Legion does not record log nothing: that is
-// every ordinary ask. The writes are in the event's own transaction, which ApplyFact keys by the
-// Dispatch event's id, so a replay writes none of them again.
+// slot, or for a lingering root someone moved back into the workflow. Nobody in the tree hears a
+// decision while its root lingers or a backlog's pause holds the root's agents stopped
+// (record.Issue.StoppedForBacklog). A decision on a tree that runs, which hears it itself, and an
+// ask of an issue Legion does not record log nothing: that is every ordinary ask. The writes are
+// in the event's own transaction, which ApplyFact keys by the Dispatch event's id, so a replay
+// writes none of them again.
 func (e *Engine) relayParkedDecision(ctx context.Context, tx pgx.Tx, key, ask string, decision record.ParkedDecision) error {
 	root, err := e.treeRoot(ctx, tx, key)
 	if err != nil || root == nil {
 		return err
 	}
-	outcome, err := record.RelayParkedDecision(ctx, tx, e.store, key, *root, root.Lingers(),
+	outcome, err := record.RelayParkedDecision(ctx, tx, e.store, key, *root, root.Lingers() || root.StoppedForBacklog(),
 		decision, record.Notice{}, e.cfg.Steps)
 	if err != nil {
 		return err
@@ -362,39 +364,23 @@ func (e *Engine) ParkedDecisionTask(ctx context.Context, tx pgx.Tx, root record.
 // whose task the claim queued leaves them to that delivery's confirmation, each but a kept
 // approval that the told standing alone withholds from the text the architect is given, which it
 // leaves KEPT (KeptApprovalWithheld), and a row that reached no architect hands them over
-// (HandOverKept). A nil kept enqueues payload as enqueueAt does.
+// (HandOverKept). A nil kept enqueues payload as enqueueAt does. A row that names kept is written
+// with its id kept (Store.EnqueueID), which refuses another project's key where Store.Enqueue
+// skips it, since the claim of kept names that row.
 func EnqueueNaming(ctx context.Context, tx pgx.Tx, store record.Store, issue, tree string, payload record.OutboxPayload,
 	kept *record.KeptDecisions, at time.Time) error {
-	if kept == nil {
-		row, err := queuedRow(ctx, tx, store, issue, payload, at)
-		if err != nil {
-			return err
-		}
-		return store.Enqueue(ctx, tx, row)
-	}
-	_, err := enqueueNamingID(ctx, tx, store, issue, tree, payload, kept, at)
-	return err
-}
-
-// enqueueNamingID is EnqueueNaming for a caller that needs the id of the row it writes: the row
-// is always written with that id kept (Store.EnqueueID), which refuses another project's key where
-// Store.Enqueue skips it, and kept, where it is not nil, is claimed for that row.
-func enqueueNamingID(ctx context.Context, tx pgx.Tx, store record.Store, issue, tree string, payload record.OutboxPayload,
-	kept *record.KeptDecisions, at time.Time) (int64, error) {
 	row, err := queuedRow(ctx, tx, store, issue, payload, at)
 	if err != nil {
-		return 0, err
+		return err
+	}
+	if kept == nil {
+		return store.Enqueue(ctx, tx, row)
 	}
 	id, err := store.EnqueueID(ctx, tx, row)
 	if err != nil {
-		return 0, err
+		return err
 	}
-	if kept != nil {
-		if err := store.ClaimKeptDecisions(ctx, tx, tree, *kept, id); err != nil {
-			return 0, err
-		}
-	}
-	return id, nil
+	return store.ClaimKeptDecisions(ctx, tx, tree, *kept, id)
 }
 
 // EnqueueNaming is EnqueueNaming over the engine's store.
@@ -484,9 +470,10 @@ func (e *Engine) CatchUpTheTreesOwed(ctx context.Context, tx pgx.Tx, trees []str
 }
 
 // ArchitectHears says whether root has an architect to hear a person's decision now: it is its
-// tree's root, it does not linger, it has not left the workflow, and it does not wait in `todo`
-// for an admission slot (record.WaitsForSlot, read with steps, the design-gate steps the
-// deployment gates). It is the one reading of that question the daemon
+// tree's root, it does not linger, it has not left the workflow, a backlog's pause does not hold
+// its agents stopped (record.Issue.StoppedForBacklog), and it does not wait in `todo` for an
+// admission slot (record.WaitsForSlot, read with steps, the design-gate steps the deployment
+// gates). It is the one reading of that question the daemon
 // has, so the hand-over of what a row named (HandOverKept) and the hold of a root architect's task
 // that names decisions (supervise's Deps.RootHears, the daemon's rootHears) never drift: a root
 // that hears is told at once, and one that does not keeps what it is owed until it runs again.
@@ -505,7 +492,7 @@ func ArchitectHears(ctx context.Context, tx pgx.Tx, store record.Store, root rec
 // in a tree that runs, or was released for a wait in a tree that runs, and no queued root is one
 // of those.
 func ArchitectHearsSlotted(root record.Issue) bool {
-	return claim.IsTreeRoot(root.Key, root.Tree) && !root.Lingers() && !record.OutOfWorkflow(root.Status)
+	return claim.IsTreeRoot(root.Key, root.Tree) && !root.Lingers() && !record.OutOfWorkflow(root.Status) && !root.StoppedForBacklog()
 }
 
 // GatedSteps is the design-gate steps the deployment gates, in the order it names them, which

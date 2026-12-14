@@ -106,6 +106,7 @@ func newRetroOutboxRig(t *testing.T, issues []record.Issue, handlers ...intake.H
 		Limits:               supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
 		Timeouts:             supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract:       24,
+		PluginFloor:          24,
 	}
 	t.Cleanup(sup.stop)
 	r := &retroOutboxRig{t: t, ctx: ctx, pool: pool, records: records, st: st, sup: sup, rt: rt, facts: &outboxFactHandler{}}
@@ -788,7 +789,7 @@ func TestARetroAndALookOfOneClaimAreServedInTurn(t *testing.T) {
 	}
 }
 
-// A tree past its linger holds a retro owed (INFRA-5602's P8, s18): a root parked in the backlog
+// A tree past its linger holds a retro owed (INFRA-5602's P8, s18): a root parked in icebox
 // lingers, its linger's end retires every claim and confirms the tree's cleanup, and a person
 // then sets it done, whose run had no retro. The retro's start reopens the tree's lifecycle for
 // it, at the next epoch, provisions the workspace the linger removed and relaunches the retired
@@ -803,7 +804,7 @@ func TestARetroAfterTheLingerReopensAndClosesTheTree(t *testing.T) {
 	t.Parallel()
 	until := time.Now().Add(-time.Minute)
 	root := checkRoot()
-	root.Status, root.LingerUntil = "backlog", &until
+	root.Status, root.LingerUntil = "icebox", &until
 	r := newRetroOutboxRig(t, []record.Issue{root})
 	podRecords, err := r.st.PodRecordsOf("LEGION")
 	if err != nil {

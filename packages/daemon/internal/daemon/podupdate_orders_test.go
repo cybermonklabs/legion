@@ -1163,13 +1163,12 @@ var parkedWakeLetOut = podUpdateStart.Add(10 * time.Minute)
 // on lets the next out at parkedWakeLetOut: the tester's wakes before the round run as each is
 // raised, and the woken implementer's launch waits in the pacing with no process and no pod, as a
 // wave of wakes leaves it. It is a pacer on the rig's clock over a limiter whose burst holds every
-// launch before the park (parkingBurst); park spends what is left of the burst and spreads the
-// release after it to that moment. A fixed-moment Reserve, which these tests once handed the
-// machines, has no pacer equal.
+// launch before the park (parkingBurst); park spends what is left of the burst and every paced
+// release before that moment. A fixed-moment Reserve, which these tests once handed the machines,
+// has no pacer equal.
 type parkingPace struct {
 	clock   supervise.Clock
 	limiter *wakepace.Limiter
-	spread  atomic.Int64
 }
 
 // parkingBurst is how many launches parkingPace lets out at once before its park.
@@ -1178,22 +1177,19 @@ const parkingBurst = 64
 // pace builds the pacing a rig's machines read (podUpdateRigOptions.wakePace) on the rig's clock.
 func (p *parkingPace) pace(clock supervise.Clock) supervise.WakePace {
 	p.clock = clock
-	p.limiter = wakepace.New(1, parkingBurst, func(time.Duration) time.Duration { return time.Duration(p.spread.Load()) })
+	p.limiter = wakepace.New(1, parkingBurst)
 	pace := wakePaceOf(p.limiter, clock)
 	pace.Rate, pace.Burst = 1, parkingBurst
 	return pace
 }
 
-// park spends what is left of the burst at the clock's now, and spreads the next paced release to
-// parkedWakeLetOut. The first reservation past the burst is a paced release at the bucket's base,
-// and the one after it comes one interval later, which the spread moves to the let-out.
+// park spends, at the clock's now, what is left of the burst and each paced release one interval
+// apart until the one before parkedWakeLetOut, so the next reservation is the let-out. The rig's
+// clock is held at a whole number of intervals before it.
 func (p *parkingPace) park() {
 	now := p.clock.Now()
-	first := p.limiter.Reserve(now)
-	for !first.After(now) {
-		first = p.limiter.Reserve(now)
+	for p.limiter.Reserve(now).Add(p.limiter.Interval()).Before(parkedWakeLetOut) {
 	}
-	p.spread.Store(int64(parkedWakeLetOut.Sub(first.Add(p.limiter.Interval()))))
 }
 
 // suspendedTo is orderedTo for a member the daemon or the operator suspended before the round's

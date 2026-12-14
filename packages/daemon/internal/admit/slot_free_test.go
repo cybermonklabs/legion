@@ -44,10 +44,10 @@ func TestAReleasedSlotNoWaitingRootTakesWakesTheController(t *testing.T) {
 		seedSlotted(t, pool, "LEGION-SECOND", "B")
 		seedSlotted(t, pool, "LEGION-KEPT", "C")
 		second := issue(t, pool, "LEGION-SECOND")
-		second.Status = "backlog"
+		second.Status = "icebox"
 		putIssue(t, pool, second)
 
-		apply(t, pool, admission, "park-first", intake.DispatchIssue{Key: "LEGION-FIRST", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "backlog", Title: "LEGION-FIRST", Rank: "A", HandedOver: handed}, engineStub{})
+		apply(t, pool, admission, "park-first", intake.DispatchIssue{Key: "LEGION-FIRST", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "icebox", Title: "LEGION-FIRST", Rank: "A", HandedOver: handed}, engineStub{})
 		assertSlots(t, pool, []record.Slot{{Issue: "LEGION-KEPT", Index: 2, AdmittedAt: fixedNow}})
 		assertControllerNotices(t, pool, slotFree("LEGION-FIRST"))
 	})

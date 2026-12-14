@@ -1311,40 +1311,6 @@ func (r *Runtime) controllerSandbox(ctx context.Context, token claim.Token) (*sa
 	return s, nil
 }
 
-// AdoptWorkingCopy has the agent's shim set the author of the working copy of the task whose branch
-// is branch, "" for the issue's own (the shared `jj metaedit --update-author`, run in that working
-// copy on the issue's volume), over the claim's connection. The recorded process must still be the
-// claim's running pod: the connection is its. That is the one rule for a request a role's shim
-// answers in the issue's workspace (runningProcessConn), and each of its refusals opens with
-// "adopt <claim>'s working copy".
-func (r *Runtime) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator, id runtime.GitIdentity, branch string) error {
-	conn, err := r.runningProcessConn(loc)
-	if err != nil {
-		return fmt.Errorf("adopt %s's working copy: %w", loc.Claim, err)
-	}
-	if err := conn.AdoptWorkingCopy(ctx, id, branch, r.slowCommandTimeout); err != nil {
-		return fmt.Errorf("adopt %s's working copy for %s <%s>: %w", loc.Claim, id.Name, id.Email, err)
-	}
-	return nil
-}
-
-// StartAtBranch has the agent's shim start the working copy of the pod's own workspace, on the
-// issue's volume, at the issue's branch (workspace.StartAtBranch, which the shim runs) over the
-// claim's connection, bounded by runtime.StartAtBranchTimeout. The recorded process must still be
-// the claim's running pod, by the one rule for a request a role's shim answers in the issue's
-// workspace (runningProcessConn), and each of its refusals opens with "start <claim>'s working copy".
-func (r *Runtime) StartAtBranch(ctx context.Context, loc runtime.Locator, at runtime.StartAt) (runtime.StartedAt, error) {
-	conn, err := r.runningProcessConn(loc)
-	if err != nil {
-		return runtime.StartedAt{}, fmt.Errorf("start %s's working copy at %s: %w", loc.Claim, at.Bookmark, err)
-	}
-	started, err := conn.StartAtBranch(ctx, at, runtime.StartAtBranchTimeout)
-	if err != nil {
-		return runtime.StartedAt{}, fmt.Errorf("start %s's working copy at %s: %w", loc.Claim, at.Bookmark, err)
-	}
-	return started, nil
-}
-
 var _ runtime.WorkspaceWorkReader = (*Runtime)(nil)
 
 // WorkspaceWork asks the shim of the claim token names to read unpushed work in the issue's
@@ -1382,6 +1348,28 @@ func (r *Runtime) WorkspaceWork(ctx context.Context, issue string, token claim.T
 		return work, nil
 	}
 	return r.podWorkspaceWork(ctx, issue, pod, token, mergedHeads, nil)
+}
+
+// SaveWorkspaceWork has the shim of token's process push the issue workspace's unsaved work to
+// origin (runtime.WorkspaceSaver), through the same rule as the read (runningClaimConn). The answer
+// names the pod the claim's process runs in.
+func (r *Runtime) SaveWorkspaceWork(ctx context.Context, issue string, token claim.Token, mergedHeads []string) (runtime.SavedWork, error) {
+	conn, held, err := r.runningClaimConn(ctx, issue, token)
+	if err != nil {
+		return runtime.SavedWork{}, err
+	}
+	saver, ok := conn.(interface {
+		SaveWorkspaceWork(ctx context.Context, issue string, timeout time.Duration, mergedHeads []string) (runtime.SavedWork, error)
+	})
+	if !ok {
+		return runtime.SavedWork{}, fmt.Errorf("save %s's workspace over %s: its connection asks no save", issue, token)
+	}
+	saved, err := saver.SaveWorkspaceWork(ctx, issue, r.slowCommandTimeout, mergedHeads)
+	if err != nil {
+		return runtime.SavedWork{}, fmt.Errorf("save %s's workspace over %s: %w", issue, token, err)
+	}
+	saved.PodUID = held.Locator.Sandbox.PodUID
+	return saved, nil
 }
 
 // podWorkspaceWork is WorkspaceWork's read of the issue workspace in pod, the pod that the claim
@@ -1498,12 +1486,11 @@ func (r *Runtime) runningClaimConn(ctx context.Context, issue string, token clai
 }
 
 // runningProcessConn is the one rule for a request a role's shim answers in the issue's workspace
-// (AdoptWorkingCopy, StartAtBranch, and WorkspaceWork through runningClaimConn and podRoleConns):
-// the process loc records must run in the issue's own running pod, since the shim of loc's claim
-// works in that workspace. It answers the connection to that claim's shim. A locator this runtime
-// did not mint, a pod that is not the recorded one or not running, and a claim with no connection
-// are each a refusal, which names what failed and, for the last two, loc's claim. Each caller
-// opens the refusal with its own prefix.
+// (WorkspaceWork through runningClaimConn and podRoleConns): the process loc records must run in
+// the issue's own running pod, since the shim of loc's claim works in that workspace. It answers the
+// connection to that claim's shim. A locator this runtime did not mint, a pod that is not the
+// recorded one or not running, and a claim with no connection are each a refusal, which names what
+// failed and, for the last two, loc's claim. Each caller opens the refusal with its own prefix.
 func (r *Runtime) runningProcessConn(loc runtime.Locator) (runtime.Conn, error) {
 	if err := r.checkLocator(loc); err != nil {
 		return nil, err

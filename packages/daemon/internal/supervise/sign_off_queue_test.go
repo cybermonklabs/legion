@@ -7,7 +7,7 @@ package supervise
 // waited in before, and the pacing lets the two queues out at the rate and in the share it did
 // before. The machines here run over the package's harness, on the real pacer (internal/wakepace)
 // and the harness's own clock, so the queue a launch is read from is the queue it actually joined:
-// the line its wake writes names the queue its place came out of (wakeRan, WakeRanFields).
+// the line its wake writes names the queue its place came out of (wakeRan, wakeRanFields).
 
 import (
 	"errors"
@@ -130,7 +130,7 @@ func TestEveryOtherStartKeepsItsQueueAndThePace(t *testing.T) {
 		h.must(RequestSpawn{Claim: h.token})
 		h.mustPostTo(merger, RequestSpawn{Claim: mergerToken})
 		h.wantStarts(mergerToken, 0)
-		h.clock.Advance(wakeInterval + wakePart)
+		h.clock.Advance(wakeInterval)
 		merger.Wait()
 		h.wantStarts(mergerToken, 1)
 		wantNoReason(t, h.wantWakeLine(mergerToken, "queue=other", "turnsWaited=1"))
@@ -153,7 +153,7 @@ func TestEveryOtherStartKeepsItsQueueAndThePace(t *testing.T) {
 		h.must(RequestSuspend{Claim: h.token, By: SuspendedByDaemon, Reason: "its pod was released"})
 		h.must(RequestRuleResume{Claim: h.token, Reason: "a merge forward's start"})
 		h.wantStarts(h.token, 1)
-		h.clock.Advance(wakeInterval + wakePart)
+		h.clock.Advance(wakeInterval)
 		h.m.Wait()
 		h.wantStarts(h.token, 2)
 		wantNoReason(t, h.wantWakeLine(h.token, "queue=other", "turnsWaited=1"))
@@ -177,7 +177,7 @@ func TestEveryOtherStartKeepsItsQueueAndThePace(t *testing.T) {
 		h.must(RequestSuspend{Claim: h.token, By: SuspendedByDaemon, Reason: "its pod was released"})
 		h.must(RequestRuleResume{Claim: h.token, Reason: "a CI settlement's start"})
 		h.wantStarts(h.token, 1)
-		h.clock.Advance(wakeInterval + wakePart)
+		h.clock.Advance(wakeInterval)
 		h.m.Wait()
 		h.wantStarts(h.token, 2)
 		wantNoReason(t, h.wantWakeLine(h.token, "queue=other", "turnsWaited=1"))
@@ -263,7 +263,7 @@ func TestEveryOtherStartKeepsItsQueueAndThePace(t *testing.T) {
 		h.mustPostTo(merger, RequestSpawn{Claim: mergerToken, Start: work})
 		h.wantStarts(mergerToken, 0)
 		holds = false
-		h.clock.Advance(wakeInterval + wakePart)
+		h.clock.Advance(wakeInterval)
 		h.settle(merger)
 		h.wantStarts(mergerToken, 0)
 		if c := h.claimOf(merger); c.State != StateSuspended || c.SignOffMarked() || c.SignOffMarkRow != 41 || !c.SignOffMarkAt.IsZero() {
@@ -279,7 +279,7 @@ func TestEveryOtherStartKeepsItsQueueAndThePace(t *testing.T) {
 		h.startedBy(merger, 42)
 		h.mustPostTo(merger, RequestRuleResume{Claim: mergerToken, Reason: "an unsigned re-entry into merging", Start: work})
 		h.wantStarts(mergerToken, 0)
-		h.clock.Advance(wakeInterval + wakePart)
+		h.clock.Advance(wakeInterval)
 		h.settle(merger)
 		h.wantStarts(mergerToken, 1)
 		wantNoReason(t, h.wantWakeLine(mergerToken, "queue=other"))
@@ -292,7 +292,7 @@ func TestEveryOtherStartKeepsItsQueueAndThePace(t *testing.T) {
 		h.mustPostTo(merger, SignOffMarked{Claim: mergerToken, Row: 41, At: at})
 		h.mustPostTo(merger, RequestRuleResume{Claim: mergerToken, Reason: "the left start's row run again", Start: work})
 		h.wantStarts(mergerToken, 0)
-		h.clock.Advance(wakeInterval + wakePart)
+		h.clock.Advance(wakeInterval)
 		h.settle(merger)
 		h.wantStarts(mergerToken, 1)
 		wantNoReason(t, h.wantWakeLine(mergerToken, "queue=other"))
@@ -323,10 +323,9 @@ func TestEveryOtherStartKeepsItsQueueAndThePace(t *testing.T) {
 
 	t.Run("the pacing lets out three of the first queue to one of the second, an interval apart", func(t *testing.T) {
 		h := newBareHarness(t)
-		// The pace of the rate these tests chose (wakeRate), with no jitter, so each let-out is
-		// read at its exact moment: the jitter is the limiter's, and spreads a release past its
-		// turn.
-		limiter := wakepace.New(wakeRate, 1, nil)
+		// The pace of the rate these tests chose (wakeRate), so each let-out is read at its exact
+		// moment.
+		limiter := wakepace.New(wakeRate, 1)
 		interval := limiter.Interval()
 		if want := 7500 * time.Millisecond; interval != want {
 			t.Fatalf("the interval at %d wakes a minute is %s, want %s", wakeRate, interval, want)
@@ -440,7 +439,7 @@ func TestASignOffMarkMovesAWaitingWakeToTheFirstQueueAndItsLineNamesTheReason(t 
 
 	order := []claim.Token{mergerToken, thirdToken, secondToken}
 	for turn := range order {
-		h.clock.Advance(wakeInterval + wakePart)
+		h.clock.Advance(wakeInterval)
 		for _, m := range []*Machine{tester, merger, messaged} {
 			m.Wait()
 		}

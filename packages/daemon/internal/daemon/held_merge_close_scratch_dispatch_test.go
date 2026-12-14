@@ -21,7 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// The owning architect's done on a child held with its task stopped, whose own pull request merged,
+// The owning architect's done on a child whose task is stopped, whose own pull request merged,
 // stands the child in verifying, and Dispatch ends at the child's testing once the status writes the
 // daemon queued for it have run, also where an event that moves no status lands on the issue between
 // a write's read and its request, as the upload of the child's close-wait.md that the same move
@@ -33,7 +33,7 @@ import (
 // testing queued as an ordinary status row observed at the done, whose retry after Dispatch's
 // ISSUE_CHANGED finishes unwritten while Dispatch shows a status out of the workflow
 // (statusStillWanted), the case a re-assert's own rule exists for (record.ReassertStatusWrite).
-func TestTheSetBackOfAHeldMergedChildsDoneLandsOnScratchDispatchAfterAnEventOvertakesItsRead(t *testing.T) {
+func TestTheSetBackOfAStoppedMergedChildsDoneLandsOnScratchDispatchAfterAnEventOvertakesItsRead(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	baseURL, token := startScratchDispatch(t)
@@ -42,7 +42,7 @@ func TestTheSetBackOfAHeldMergedChildsDoneLandsOnScratchDispatchAfterAnEventOver
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	const root, repo, number = "LEGION-9000", "acme/widgets", 43
-	seedHeldMergedChildRecord(t, pool, records, root, child, repo, number)
+	seedStoppedMergedChildRecord(t, pool, records, root, child, repo, number)
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
 		Linger: time.Hour, ProductionCheckBound: 48 * time.Hour}, quietLogger())
 	if _, err := intake.ApplyFact(ctx, pool, "github", "merged-43", intake.PullRequestMerged{Repo: repo, Number: number,
@@ -119,10 +119,10 @@ func TestTheSetBackOfAHeldMergedChildsDoneLandsOnScratchDispatchAfterAnEventOver
 	}
 }
 
-// seedHeldMergedChildRecord records root as a tree in implementing and child under it, held from
-// admitted with its one task stopped before its first step, the task holding child's own branch,
-// whose pull request number is open on it, and the root's architect claim as session-architect.
-func seedHeldMergedChildRecord(t *testing.T, pool *store.Pool, records record.Store, root, child, repo string, number int) {
+// seedStoppedMergedChildRecord records root as a tree in implementing and child under it at
+// admitted with no hold, its one task stopped before its first step, the task holding child's own
+// branch, whose pull request number is open on it, and the root's architect claim as session-architect.
+func seedStoppedMergedChildRecord(t *testing.T, pool *store.Pool, records record.Store, root, child, repo string, number int) {
 	t.Helper()
 	ctx := context.Background()
 	parent := root
@@ -132,10 +132,10 @@ func seedHeldMergedChildRecord(t *testing.T, pool *store.Pool, records record.St
 			Title: root, Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "U", LastDispatchSeq: 1}, phase.Implementing); err != nil {
 			return err
 		}
-		heldChild := record.Issue{Key: child, Repo: repo, DefaultBranch: "main", GitHubRepo: repo, Tree: root, Project: "LEGION",
-			Title: child, Parent: &parent, Phase: phase.Held, Hold: &record.Hold{From: phase.Admitted, Reason: record.HoldTaskStopped}, HandedOver: true,
+		stoppedChild := record.Issue{Key: child, Repo: repo, DefaultBranch: "main", GitHubRepo: repo, Tree: root, Project: "LEGION",
+			Title: child, Parent: &parent, Phase: phase.Admitted, HandedOver: true,
 			Generation: 1, Status: "todo", DispatchStatus: "todo", Rank: "V", LastDispatchSeq: 1}
-		if err := recordtest.WriteIssue(ctx, tx, records, heldChild); err != nil {
+		if err := recordtest.WriteIssue(ctx, tx, records, stoppedChild); err != nil {
 			return err
 		}
 		version := record.PlanVersion{Issue: child, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
@@ -159,7 +159,7 @@ func seedHeldMergedChildRecord(t *testing.T, pool *store.Pool, records record.St
 		if _, err := records.AssignTaskBranch(ctx, tx, task.ID); err != nil {
 			return err
 		}
-		if _, err := seedIssueAt(ctx, tx, records, heldChild, phase.Held); err != nil {
+		if _, err := seedStoppedAt(ctx, tx, records, stoppedChild, phase.Admitted); err != nil {
 			return err
 		}
 		if err := records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: child, Repo: repo, Number: number,
@@ -179,6 +179,6 @@ func seedHeldMergedChildRecord(t *testing.T, pool *store.Pool, records record.St
 			values ($1, 'LEGION', $2, $2, 'architect', 1, 'session-architect', '', 'working', 0, 0, 0, 0)`, string(architect), root)
 		return err
 	}); err != nil {
-		t.Fatalf("seed the held merged child: %v", err)
+		t.Fatalf("seed the stopped merged child: %v", err)
 	}
 }

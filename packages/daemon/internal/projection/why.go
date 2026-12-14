@@ -255,7 +255,7 @@ func claimStoppedReason(issue record.Issue, stopped supervise.Claim) string {
 // final head of the merge the change's branch starts from (api.WhyWaiting), and "" otherwise. The
 // condition is the one under which every start of the issue's roles carries the start at the
 // branch and no place has given a head: the issue stands on a next change (record.OnNextChange)
-// whose start at the branch has not run at its generation (record.Issue.BranchStartedGeneration),
+// whose start at the branch no task has carried at its generation (record.Issue.BranchStartedGeneration),
 // whose start merge names a merge (record.Issue.NextChangeStart, record.Merge.Merged), with a base
 // to start from, which is when workflow's nextChangeStartAt names the branch; and that merge names
 // no head (record.Issue.NextChangeStart.Head). A change whose start merge names no merge, the run
@@ -373,9 +373,11 @@ func linkReason(waitsOn []string) string {
 // rule the slot is judged by, and the term beside it is what puts the record's own `held` back
 // for this one question. A hold is what stops the work: no worker of a held issue runs, so it is
 // served `unlisted` with its held word's sentence — never at_work's, which the ladder refuses a
-// held issue (record.HeldReasonOf) — and the hold is what a reader of it asks about.
+// held issue (record.HeldReasonOf) — and the hold is what a reader of it asks about. An issue
+// whose tasks are each stopped, done or left (record.Issue.TasksStopped) answers false for the same
+// reason: no worker of it runs, whatever phase its stopped task's place derives.
 func atWorkInSlotlessPhase(issue record.Issue, running map[string]struct{}, facts record.LineFacts) bool {
-	if issue.Phase == phase.Held || !facts.InSlotlessPhase(issue) {
+	if issue.Phase == phase.Held || issue.TasksStopped || !facts.InSlotlessPhase(issue) {
 		return false
 	}
 	_, runs := running[issue.Tree]
@@ -465,9 +467,9 @@ var heldSentences = map[record.HeldReason]heldSentence{
 		return "It passed the last step of its task, which is not the owner's acceptance, so the daemon holds it before its retro " +
 			"while these issues beneath it are still in the workflow: " + heldBy + ". Its retro does not start while one of them is."
 	}},
-	record.HeldTaskStopped: {states: []api.WhyState{api.WhyUnlisted}, sentence: func(string) string {
-		return "Its task was stopped, by its owner or by a failed step that had no step to return to, so no step of the task runs " +
-			"until a later version of its plan changes the task (register_plan) or, on a root, a person sets it todo; a retry of its hold starts none."
+	record.HeldTasksStopped: {states: []api.WhyState{api.WhyUnlisted}, sentence: func(string) string {
+		return "Its tasks are stopped, by its owner, by a failed step that had no step to return to, or for a role the deployment no longer defines, " +
+			"so it keeps no admission slot and no step of them runs until a later version of its plan changes a stopped task (register_plan)."
 	}},
 	record.HeldAtWork: {states: []api.WhyState{api.WhyUnlisted}, sentence: func(string) string {
 		return "It stands in a phase that keeps no admission slot, and the waiting line does not carry it: " +

@@ -3,8 +3,10 @@ package admit
 import (
 	"context"
 	"fmt"
+	"testing"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -21,6 +23,30 @@ func seedIssueAt(ctx context.Context, tx pgx.Tx, records record.Store, issue rec
 		return err
 	}
 	return writesAsSeeded(ctx, tx, records, seeded)
+}
+
+// seedStoppedAt seeds issue with the one task of its plan stopped at the place of at, as its
+// owner's stop leaves it (recordtest.SeedStoppedAt), held to the workflow's one writer as
+// seedIssueAt is, and answers the issue as the record reads it back.
+func seedStoppedAt(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, at phase.Phase) (record.Issue, error) {
+	seeded, err := recordtest.SeedStoppedAt(ctx, tx, records, issue, at)
+	if err != nil {
+		return record.Issue{}, err
+	}
+	return seeded, writesAsSeeded(ctx, tx, records, seeded)
+}
+
+// seedStopped is seedStoppedAt in a transaction of its own on pool, and fails t where it refuses.
+func seedStopped(t *testing.T, pool *pgxpool.Pool, issue record.Issue, at phase.Phase) record.Issue {
+	t.Helper()
+	var seeded record.Issue
+	inTx(t, pool, func(tx pgx.Tx) {
+		var err error
+		if seeded, err = seedStoppedAt(context.Background(), tx, record.NewStore(), issue, at); err != nil {
+			t.Fatalf("seed %s stopped at %s: %v", issue.Key, at, err)
+		}
+	})
+	return seeded
 }
 
 // seedPut is seedIssueAt at issue's own Phase, in the caller's transaction, for a seed that

@@ -83,7 +83,7 @@ func TestAnOldTreesCleanupBeforeTheNewTreesStartDeletesTheCarriedChildsSandbox(t
 // A carried child whose own tree's launch has created a Sandbox for it keeps that Sandbox while
 // it waits in admission's line, though no lifecycle of its tree is open yet: the orphan sweep,
 // reading the real store, leaves it (Store.IssueSandboxHome), since a pod of the child's may
-// already be running in it. Once the child leaves the line (a person sets it to backlog) it can
+// already be running in it. Once the child leaves the line (a person sets it to icebox) it can
 // no longer be admitted into that tree, so the Sandbox belongs nowhere and the sweep deletes it,
 // fenced and logged, as every other orphan is.
 func TestTheSweepDeletesACarriedChildsOwnSandboxOnceItLeavesTheLine(t *testing.T) {
@@ -98,7 +98,7 @@ func TestTheSweepDeletesACarriedChildsOwnSandboxOnceItLeavesTheLine(t *testing.T
 		t.Fatalf("the Sandbox of the child waiting in the line = %q, want the one its own tree's launch created", got)
 	}
 	child := f.child
-	child.Status, child.DispatchStatus = "backlog", "backlog"
+	child.Status, child.DispatchStatus = "icebox", "icebox"
 	putOutboxIssue(t, f.pool, f.records, child)
 	if err := f.newRuntime().ReconcileOrphans(f.ctx, nil, 0); err != nil {
 		t.Fatal(err)
@@ -209,6 +209,7 @@ func newCarriedCleanup(t *testing.T, opened bool) *carriedCleanup {
 		Limits:         supervise.Limits{LaunchFailures: 1, PromptFailures: 2, PromptRetires: 2},
 		Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 		PluginContract: 24,
+		PluginFloor:    24,
 	}
 	t.Cleanup(sup.stop)
 	architect := supervise.Claim{Token: "legion-legion-legion-207-architect", Project: "legion", Tree: rootKey, TreeEpoch: 1, Issue: rootKey,

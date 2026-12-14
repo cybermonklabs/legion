@@ -220,15 +220,15 @@ func TestAClosedRootEndsItsHoldAndItsEscalation(t *testing.T) {
 	if _, err := intake.ApplyFact(ctx, pool, "architect", "escalate", intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.EscalateDecision}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 		t.Fatalf("escalate: %v", err)
 	}
-	if _, err := intake.ApplyFact(ctx, pool, "dispatch", "root-backlog", intake.DispatchIssue{Key: "LEGION-208", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "backlog", Title: "root", Rank: "U"}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
-		t.Fatalf("move the root to backlog: %v", err)
+	if _, err := intake.ApplyFact(ctx, pool, "dispatch", "root-icebox", intake.DispatchIssue{Key: "LEGION-208", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "icebox", Title: "root", Rank: "U"}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+		t.Fatalf("move the root to icebox: %v", err)
 	}
 	var held bool
 	if err := pool.QueryRow(ctx, "select held_from is not null from issues where key = $1", "LEGION-208").Scan(&held); err != nil {
 		t.Fatalf("read the root: %v", err)
 	}
 	if got, reason := projectedHold(t, pool, "LEGION-208"); got != phase.Done || reason != "" || held {
-		t.Fatalf("after the backlog move the state reads phase %s hold reason %q, held from a phase %t; want done, none, and not held", got, reason, held)
+		t.Fatalf("after the icebox move the state reads phase %s hold reason %q, held from a phase %t; want done, none, and not held", got, reason, held)
 	}
 	assertOutboxCount(t, pool, "linger_close", 1)
 }
@@ -250,8 +250,8 @@ func TestAnEscalatedChildOfAClosedTreeKeepsItsHoldButShowsNoEscalation(t *testin
 	if got, reason := projectedHold(t, pool, "LEGION-209"); got != phase.Held || reason != "escalated" {
 		t.Fatalf("in a running tree the state reads the child's phase %s hold reason %q, want held and escalated", got, reason)
 	}
-	if _, err := intake.ApplyFact(ctx, pool, "dispatch", "root-backlog", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "backlog", Title: "root", Rank: "U"}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
-		t.Fatalf("move the root to backlog: %v", err)
+	if _, err := intake.ApplyFact(ctx, pool, "dispatch", "root-icebox", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "icebox", Title: "root", Rank: "U"}, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+		t.Fatalf("move the root to icebox: %v", err)
 	}
 	if got, reason := projectedHold(t, pool, "LEGION-209"); got != phase.Held || reason != "" {
 		t.Fatalf("with its tree closed the state reads the child's phase %s hold reason %q, want held and none", got, reason)
@@ -682,11 +682,9 @@ func TestASessionsTodoOnAHeldRootKeepsTheHold(t *testing.T) {
 // implementing. The release writes the status of the phase it ends in, in_progress over the todo
 // Dispatch shows, beside the move's own row, which observes the record's needs_review.
 //
-// A todo on a root held for its stopped task is no such release either (planHold), and it takes
-// one of two roads. A task whose work ran starts again at its first step and raises its pass
-// (startAtFirstStep; TestATodoOnAStoppedRootStartsItsTaskAtStepOne). A task stopped before its first
-// step went out waits for that step again and raises nothing (waitForFirstStep;
-// TestAStopBeforeTheFirstStepSettlesThePlanAndStopsItsTask reads where it then stands).
+// A todo on a root whose task is stopped is no such release either: a stop holds nothing, so the
+// todo starts nothing (TestATodoReleasesAHoldAndStartsNoStoppedTask), and only a later version of
+// the plan that changes the task starts it again, at its place (restartTask).
 func TestATodoOnARootWithAHoldNoPlanMadeKeepsTheCountsUntilAReviewRoundSettles(t *testing.T) {
 	t.Parallel()
 	const root = "LEGION-208"

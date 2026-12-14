@@ -309,12 +309,12 @@ func (s *server) treeMembers(ctx context.Context, tree string) ([]record.Issue, 
 //   - In retro or merging itself, which that role works: the caller asks the role to move it back
 //     to a step of its task before retro. A merged pull request never moves back; its issue moves
 //     on to verifying, which is not accepted.
-//   - Held from one of them for its stopped task (record.HoldTaskStopped): a later version of its
-//     plan starts the task again.
-//   - Held from one of them for any other reason, a failed claim or its escalation: no role runs a
-//     held phase (record.Issue.RolesAt reads none at phase.Held), so every move back of it is
-//     refused, and an architect that owns it retries the hold (retry_or_escalate), whose reason
-//     reaches the role the retry starts again, which then moves it back.
+//   - Standing there with its tasks stopped (record.Issue.TasksStopped), which no role works: a
+//     later version of its plan that changes the task starts the task again.
+//   - Held from one of them, for a failed claim or its escalation: no role runs a held phase
+//     (record.Issue.RolesAt reads none at phase.Held), so every move back of it is refused, and an
+//     architect that owns it retries the hold (retry_or_escalate), whose reason reaches the role
+//     the retry starts again, which then moves it back.
 //
 // Waiting for the ancestor to close is a remedy only where it is not the tree's root: a root that
 // closes lingers, and a lingering tree runs no child again (rerun_child's TREE_LINGERING).
@@ -329,11 +329,11 @@ func childUnderAcceptedParent(child string, ancestor record.Issue, operation str
 	}
 	var remedy string
 	switch {
+	case ancestor.TasksStopped:
+		remedy = fmt.Sprintf("%[1]s's task was stopped in %[2]s, so a later version of its plan that changes the task starts it again, then %[3]s", key, at, operation)
 	case ancestor.Phase != phase.Held:
 		remedy = fmt.Sprintf("unless %[2]s's pull request has merged, ask the %[1]s that works %[2]s's %[3]s to move %[2]s back with request_backward_move to a step of its task before retro, then %[4]s",
 			worker, key, at, operation)
-	case record.HeldFor(ancestor, record.HoldTaskStopped):
-		remedy = fmt.Sprintf("%[1]s's task was stopped in %[2]s, so a later version of its plan starts the task again, then %[3]s", key, at, operation)
 	default:
 		remedy = fmt.Sprintf("%[1]s is held from %[2]s, where no role can move it back, so an architect that owns %[1]s retries that hold with retry_or_escalate, asking in the reason that the %[3]s it starts again move %[1]s back with request_backward_move to a step of its task before retro, then %[4]s",
 			key, at, worker, operation)
@@ -2578,7 +2578,7 @@ func (s *server) openStep(w http.ResponseWriter, r *http.Request, issue string, 
 // would end the plugin. The reason names the child by a placeholder, because the route reads no
 // body.
 func (s *server) removedChildRoute(w http.ResponseWriter, r *http.Request) {
-	s.writeFailure(w, r, http.StatusGone, "ROUTE_REMOVED", "This route is removed. Write backlog, icebox or done on the child in Dispatch "+
+	s.writeFailure(w, r, http.StatusGone, "ROUTE_REMOVED", "This route is removed. Write icebox or done on the child in Dispatch "+
 		"(dispatch issue-update --issue <KEY> --status <status>). Add --reason when the status is done. "+
 		"The daemon takes the move from the Dispatch event of that write. "+record.EndChildRule)
 }
@@ -2666,36 +2666,42 @@ func rerunUntaken(child record.Issue, reading dispatch.Issue) string {
 }
 
 // childRunning is why rerun_child refuses child, which the record holds in the workflow
-// (CHILD_RUNNING), told as what the architect does next. The restart of a running child is the
-// owning architect's backlog, then rerun_child, and the daemon takes that backlog from its
+// (CHILD_RUNNING), told as what the architect does next. A child a move to backlog paused
+// (record.Issue.Backlog) is a person's or the project controller's pause, which a todo ends where
+// the child stands, so the refusal says that and reads nothing. The restart of a running child is
+// the owning architect's icebox, then rerun_child, and the daemon takes that icebox from its
 // Dispatch event (workflow's sessionStatusWrite), which the event consumer can deliver late
 // (dispatch://INFRA-3178/spec R1). So the refusal reads the child from Dispatch once. Where
 // Dispatch already shows a status that takes the child out of the workflow (record.OutOfWorkflow),
 // the architect wrote its move and the daemon has not taken it yet, so the architect calls again
 // once read_record shows the child at phase done. That move can also be one the daemon sets back,
 // and then Dispatch stops showing it, so the reason also says which writes the daemon sets back
-// and that the architect then writes backlog first. Anywhere else the architect writes backlog
+// and that the architect then writes icebox first. Anywhere else the architect writes icebox
 // first. A read that fails gives that second reason: the refusal stands without the read, so it
 // never fails 502. A rerun the record takes reads the child too, once its judgements pass, for the
 // reading it writes at (rerunChild).
 func (s *server) childRunning(ctx context.Context, child record.Issue) string {
+	if child.Backlog != nil {
+		return fmt.Sprintf("%s is paused in backlog by a person or the project controller, in phase %s, so rerun_child cannot run it again. "+
+			"A todo from a person or the controller brings it back where it stands, with its work.", child.Key, child.Phase)
+	}
 	if s.dispatch != nil {
 		shown, err := s.dispatch.IssueRow(ctx, child.Key)
 		if err == nil && record.OutOfWorkflow(shown.Status) {
 			return fmt.Sprintf("Dispatch shows %s for %s, but the daemon has not taken that move yet. The record still shows %s in phase %s. "+
 				"Call rerun_child again when read_record shows %s at phase done. "+
 				"If dispatch read --issue %s no longer shows %s, the daemon set the move back. "+
-				"In that case, write backlog on %s first (dispatch issue-update --issue %s --status backlog). "+
-				"The daemon sets back a phase worker's write and a write by an architect that does not own %s. "+
+				"In that case, write icebox on %s first (dispatch issue-update --issue %s --status icebox). "+
+				"The daemon sets back a phase worker's write, a write by an architect that does not own %s and an architect's backlog. "+
 				"It also sets back a write of the status that Dispatch already showed.",
 				shown.Status, child.Key, child.Key, child.Phase, child.Key, child.Key, shown.Status, child.Key, child.Key, child.Key)
 		}
 		if err != nil {
-			s.log.Warn("api: rerun_child could not read the running child from Dispatch, so its refusal says to write backlog first", "issue", child.Key, "error", err)
+			s.log.Warn("api: rerun_child could not read the running child from Dispatch, so its refusal says to write icebox first", "issue", child.Key, "error", err)
 		}
 	}
-	return fmt.Sprintf("%s is in phase %s, so rerun_child cannot run it again now. The restart of a running child is backlog, then rerun_child. "+
-		"Write backlog on %s first (dispatch issue-update --issue %s --status backlog). Then call rerun_child again when read_record shows %s at phase done.",
+	return fmt.Sprintf("%s is in phase %s, so rerun_child cannot run it again now. The restart of a running child is icebox, then rerun_child. "+
+		"Write icebox on %s first (dispatch issue-update --issue %s --status icebox). Then call rerun_child again when read_record shows %s at phase done.",
 		child.Key, child.Phase, child.Key, child.Key, child.Key)
 }
 

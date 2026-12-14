@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/backoff"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -393,6 +394,26 @@ func (p *projectPause) wakeQueued(token claim.Token, issue string, role claim.Ro
 	p.writeResumeClock(token, issue, role, "stop the stuck clock of its resume", func(ctx context.Context) error {
 		return p.store.SetResumeQueued(ctx, p.token, issue, token)
 	})
+}
+
+// wakeWriteRetry is how long a failed write of a resume's stuck clock waits before it is made
+// again (writeAgainUntilMade): long enough that a database which stopped answering is not asked
+// every second, and short beside the hour Envoy keeps a role's message. A test of the retry sets
+// one of milliseconds in its place (projectPause.retry).
+const wakeWriteRetry = 15 * time.Second
+
+// writeAgainUntilMade makes again a write that has just failed, every wait until it succeeds or ctx
+// ends, telling failed each further failure: the stop and the start of a resume's stuck clock,
+// which nothing else makes before the next boot (writeResumeClock). write bounds its own try. It
+// blocks, so its caller runs it on a goroutine of its own.
+func writeAgainUntilMade(ctx context.Context, wait time.Duration, write func(context.Context) error, failed func(error)) {
+	for backoff.Sleep(ctx, wait) == nil {
+		err := write(ctx)
+		if err == nil || ctx.Err() != nil {
+			return
+		}
+		failed(err)
+	}
 }
 
 // writeResumeClock makes one write of the stuck clock of the open resume of issue's role, the

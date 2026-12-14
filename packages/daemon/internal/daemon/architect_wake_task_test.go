@@ -158,8 +158,8 @@ func TestAWakesTaskIsSentBeforeTheAnswerThatRaisedTheArchitectsEntry(t *testing.
 	}
 
 	r.release()
-	r.apply("child-backlog", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.updated",
-		Status: "backlog", Title: "child", Parent: r.key, Rank: "B"})
+	r.apply("child-icebox", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 6, Type: "issue.updated",
+		Status: "icebox", Title: "child", Parent: r.key, Rank: "B"})
 	if got := r.issue(); got.Phase != phase.AwaitingPerson || got.Awaiting == nil || got.Awaiting.Ask != ask {
 		t.Fatalf("the root once its child left = %+v, want it waiting on %s", got, ask)
 	}

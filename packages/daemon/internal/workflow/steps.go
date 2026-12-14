@@ -103,14 +103,14 @@ type standing struct {
 // (standingIn the phase of the place it stands at, TaskScope.placedAt, so a held task's is the step
 // of the phase its hold is from, and a task whose start the issue's wait on its children holds, or
 // that waits on a person, stands in none). Every writer of a step's record takes the step it found,
-// or, for a phase the issue has left, stepAt's (reportEndedStep). A task its plan holds stands in
-// no step (planHold): a stopped task's run ended with its stop, and a parent held for its children
-// has not started its retro, so the end rule ends the run each stood in (runOver) and no start is
-// made for either. Nor does a task whose step waits for its agent (Walk.Wait): nothing of that step
-// has started, so no run of it is opened, at the boot either (OpenUncountedRuns), and its start
-// opens one when it is delivered.
+// or, for a phase the issue has left, stepAt's (reportEndedStep). A stopped task stands in no step,
+// since its run ended with its stop, and nor does a task its plan holds (planHold), a parent held
+// for its children that has not started its retro: the end rule ends the run each stood in
+// (runOver) and no start is made for either. Nor does a task whose step waits for its agent
+// (Walk.Wait): nothing of that step has started, so no run of it is opened, at the boot either
+// (OpenUncountedRuns), and its start opens one when it is delivered.
 func standingStep(s TaskScope) (standing, bool) {
-	if planHold(s) || s.walk.Wait != record.StepWaitNone {
+	if s.walk.State == record.TaskStopped || planHold(s) || s.walk.Wait != record.StepWaitNone {
 		return standing{}, false
 	}
 	return stepAt(s.walk, s.issue, standingIn(s.placedAt()))

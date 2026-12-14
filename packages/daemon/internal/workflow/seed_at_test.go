@@ -27,6 +27,19 @@ func seedAt(t *testing.T, pool *pgxpool.Pool, issue record.Issue, at phase.Phase
 	})
 }
 
+// seedStopped seeds issue with the one task of its plan stopped at the place of at, as its owner's
+// stop leaves it (recordtest.SeedStoppedAt), held to where the rows put it as seedAt is.
+func seedStopped(t *testing.T, pool *pgxpool.Pool, issue record.Issue, at phase.Phase) {
+	t.Helper()
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		seeded, err := recordtest.SeedStoppedAt(t.Context(), tx, record.NewStore(), issue, at)
+		if err != nil {
+			return err
+		}
+		return standsAsSeeded(t.Context(), tx, seeded)
+	})
+}
+
 // standsAsSeeded refuses a seed whose rows the one function of where an issue stands
 // (derivedStanding, over the plan of its generation) puts at another phase, or another hold, than
 // the copy the seed wrote.
