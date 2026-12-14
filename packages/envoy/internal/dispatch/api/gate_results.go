@@ -63,18 +63,24 @@ func (g *GateReader) ResultsAt(ctx context.Context, issueKey, head, repo, base s
 		return mergebot.IssueResults{}, err
 	}
 	var live []displaymodel.CheckBlock
+	var issueRepo *string
 	if slices.ContainsFunc(body.Checks, func(check displaymodel.CheckBlock) bool { return len(check.Branches) > 0 }) {
 		read, _, err := g.s.readIssueChecks(ctx, issueKey, "", nil)
 		if err != nil {
 			return mergebot.IssueResults{}, err
 		}
 		live = read.Checks
+		resolved, answered := checkIssueRepository(ctx, g.s.deps.Store.Pool, issueKey)
+		if !answered {
+			return mergebot.IssueResults{}, fmt.Errorf("read the repository of %s: the resolve did not answer", issueKey)
+		}
+		issueRepo = resolved
 	}
 	required, passed, err := g.acceptanceAt(ctx, issueKey, head, repo, base)
 	if err != nil {
 		return mergebot.IssueResults{}, err
 	}
-	results := gateResultsOf(body.Checks, live, head)
+	results := gateResultsOf(body.Checks, live, head, repo, issueRepo)
 	results.AcceptanceRequired, results.AcceptancePassed = required, passed
 	return results, nil
 }
@@ -143,33 +149,36 @@ func (g *GateReader) contentsToken(ctx context.Context, owner, name, repo string
 }
 
 // gateResultsOf is the merge bot's results of checks, an issue's checks as readIssueChecks
-// answered them at head: the block id of each before_merge check whose pass does not stand there.
+// answered them at head, the head of a pull request of repo: the block id of each before_merge
+// check whose pass does not stand there. A check that names a ci_repo other than repo is no check
+// of that pull request, as the ordinary read compares it only with heads in its ci_repo.
 //
-// live is the ordinary read of the same checks, nil where none names branches. With it, the gate
-// decides each check as that read places it, since R3 is the ordinary read's: a check that names
-// branches is required at head only where head is one of its subjects, a head on its branches,
-// and stands where that subject's pass does. A check of the whole issue that is not yet due is
-// not required at a part's head, a head some branch check names as a subject, and at any other
-// head no pass of it stands. A due check of the whole issue stands at its subject at head, and is
-// read at head where it has none. A check whose ordinary answer is not known for read_failed
-// fails at every head that requires it: the pull request the read missed may be a head of it.
-func gateResultsOf(atHead, live []displaymodel.CheckBlock, head string) mergebot.IssueResults {
+// live is the ordinary read of the same checks, nil where none names branches, and issueRepo the
+// repository the issue resolves to. With live, the gate decides each check as that read places
+// it, since R3 is the ordinary read's: a check that names branches is required at head only where
+// head in repo is one of its subjects, a head on its branches, and stands where that subject's
+// pass does. A check of the whole issue that is not yet due is not required at a part's head, a
+// head some branch check names as a subject, and at any other head no pass of it stands. A due
+// check of the whole issue stands at its subject at head, and is read at head where it has none.
+// A check whose ordinary answer is not known for read_failed fails at every head that requires
+// it: the pull request the read missed may be a head of it.
+func gateResultsOf(atHead, live []displaymodel.CheckBlock, head, repo string, issueRepo *string) mergebot.IssueResults {
 	results := mergebot.IssueResults{Read: true}
 	byID := make(map[string]displaymodel.CheckBlock, len(live))
 	partHead := false
 	for _, check := range live {
 		byID[check.BlockID] = check
-		if _, ok := gateSubjectAt(check, head); ok && len(check.Branches) > 0 {
+		if _, ok := gateSubjectAt(check, head, repo, issueRepo); ok && len(check.Branches) > 0 {
 			partHead = true
 		}
 	}
 	for _, check := range atHead {
-		if check.When != docs.CheckWhenBeforeMerge {
+		if check.When != docs.CheckWhenBeforeMerge || check.CIRepo != "" && !strings.EqualFold(check.CIRepo, repo) {
 			continue
 		}
 		stands := check.PassStands.Answer == model.PassStandsYes
 		if current, ok := byID[check.BlockID]; ok {
-			subject, atSubject := gateSubjectAt(current, head)
+			subject, atSubject := gateSubjectAt(current, head, repo, issueRepo)
 			switch {
 			case current.PassStands.Answer == model.PassStandsUnknown && current.PassStands.Reason == model.PassStandsReasonReadFailed:
 				stands = false
@@ -194,10 +203,20 @@ func gateResultsOf(atHead, live []displaymodel.CheckBlock, head string) mergebot
 	return results
 }
 
-// gateSubjectAt is check's subject whose basis is head, and false where it has none.
-func gateSubjectAt(check displaymodel.CheckBlock, head string) (model.PassStandsSubject, bool) {
+// gateSubjectAt is check's subject at head in repo, and false where it has none. A subject's
+// basis names its repository only where that is not the issue's own (headBasis), so a basis that
+// names none is in issueRepo; where the issue resolves to no repository, such a basis names none
+// at all, and its commit alone binds it.
+func gateSubjectAt(check displaymodel.CheckBlock, head, repo string, issueRepo *string) (model.PassStandsSubject, bool) {
 	for _, subject := range check.PassStands.Subjects {
-		if strings.EqualFold(subject.Basis.Commit, head) {
+		if !strings.EqualFold(subject.Basis.Commit, head) {
+			continue
+		}
+		subjectRepo := subject.Basis.Repo
+		if subjectRepo == "" && issueRepo != nil {
+			subjectRepo = *issueRepo
+		}
+		if subjectRepo == "" || strings.EqualFold(subjectRepo, repo) {
 			return subject, true
 		}
 	}
