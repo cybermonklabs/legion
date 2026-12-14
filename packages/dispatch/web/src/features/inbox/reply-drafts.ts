@@ -57,7 +57,7 @@ const store = draftStore("reply", REPLY_DRAFTS);
  *  are read without whitespace at their ends: the build before this one sent a reply trimmed, so
  *  a reply it kept that lands from a reload of this one carries the draft trimmed. */
 export function clearReplyDraft(askId: string, sent: string): void {
-  if (store.read(askId).text.trim() === sent.trim()) store.set(askId, EMPTY_REPLY_DRAFT);
+  if (store.read(askId).text.trim() === sent) store.set(askId, EMPTY_REPLY_DRAFT);
 }
 
 /**
