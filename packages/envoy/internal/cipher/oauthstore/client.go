@@ -102,9 +102,10 @@ func (s *Store) ExchangeTypes(subject, actor []string) {
 	s.exchangeActorTypes = append(slices.Clone(actor), oauthwire.SubjectTokenTypeAccessToken)
 }
 
-// noActorTokenType names no token type at all: it is the exchange client's one actor type when
-// no identity provider registers one, because the library reads an empty actor list as every
-// type, and a broker whose providers name no actor must take none.
+// noActorTokenType names no token type at all: it is the exchange client's one actor type while
+// the store holds no actor types, as before ExchangeTypes runs, because the library reads an empty
+// actor list as every type, and a store given no actor types must take none. ExchangeTypes always
+// adds the broker's own access token, so a store it has run on never falls back to this.
 const noActorTokenType = "urn:envoy:params:oauth:token-type:no-actor"
 
 // exchangeClient is the client every exchanging caller presents: a pod, a workflow run, a machine
