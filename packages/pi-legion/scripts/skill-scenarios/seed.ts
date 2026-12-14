@@ -680,7 +680,7 @@ export async function testerProofIssue(file: string): Promise<void> {
 }
 
 /** `implement-handoff <file> <body file> <commit>`: the implementer's handoff on the run's issue,
- * as `dispatch handoff-write` records it under the implementer's session, and its passing result
+ * as the daemon records the implementer's report under its session, and its passing result
  * against the issue's check `k1` at `<commit>`, as `dispatch result` records it. Dispatch stores, as
  * a result's role, the role its recording session holds on the issue, as the Legion daemon
  * published it, so the implementer's session is given the implementer role first, as the daemon

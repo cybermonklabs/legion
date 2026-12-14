@@ -197,7 +197,7 @@ func newLayoutCaptureRun(t *testing.T) *layoutCaptureRun {
 		if _, ok := r.model.take(w, req); !ok {
 			return
 		}
-		streamAnthropicBlocks(w, stepModelsClaudeModel, "end_turn", anthropicText("WAITING on the capture driver's next task."))
+		streamAnthropicBlocks(w, stepModelsClaudeModel, "end_turn", anthropicText("Standing by for the capture driver's next task."))
 	}))
 	r.tools.natsURL = r.tools.startNATS()
 	r.tools.startListener()
@@ -547,7 +547,7 @@ func (r *layoutCaptureRun) capture(name string, token claim.Token, image string,
 		r.keepCheckerStep(dir, held)
 	}
 	capture.DeliveredAt = time.Now().UTC()
-	r.requireAccepted(token, "deliver", api.DeliverRequest{Task: capture.TaskMarker + ": end your turn with WAITING on the capture driver."})
+	r.requireAccepted(token, "deliver", api.DeliverRequest{Task: capture.TaskMarker + ": end your turn with one line saying you wait on the capture driver."})
 	held = testwait.Until(r.t, name+": model task marker and a fresh completed turn", func() (api.OperatorClaim, bool) {
 		c := r.d.claim(token)
 		r.requireNotFailed(c)

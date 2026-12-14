@@ -532,10 +532,12 @@ type loadRig struct {
 	in   loadInputs
 	seed *loadSeed
 	// seedMu holds the seed's map and the draw's source, which the publishers share.
-	seedMu   sync.Mutex
-	rng      *rand.Rand
-	board    *liveDispatch
-	notices  *noticeListener
+	seedMu  sync.Mutex
+	rng     *rand.Rand
+	board   *liveDispatch
+	notices *noticeListener
+	// reviews is the reviews the daemon's review submission route creates on GitHub's stand-in.
+	reviews  githubReviews
 	js       jetstream.JetStream
 	stream   jetstream.Stream
 	observer *loadEventObserver
@@ -1266,9 +1268,13 @@ func (r *loadRig) seedRepository() (string, string) {
 	return repo, sha
 }
 
-// serveGitHub serves the seeded pull requests' real read surfaces. In particular an approval
-// cannot settle while the daemon's merge-state read gets 404, even though its event was applied.
+// serveGitHub serves the seeded pull requests' real read surfaces and the reviews the daemon
+// creates. In particular an approval cannot settle while the daemon's merge-state read gets 404,
+// even though its event was applied.
 func (r *loadRig) serveGitHub(w http.ResponseWriter, req *http.Request) bool {
+	if r.reviews.serve(w, req) {
+		return true
+	}
 	number, pull := strings.CutPrefix(req.URL.Path, "/repos/"+liveRepo+"/pulls/")
 	if !pull || req.Method != http.MethodGet || strings.Contains(number, "/") {
 		return false
@@ -1633,23 +1639,27 @@ func (r *loadRig) publishGitHubKind(kind string, n int) {
 	r.publish("github", subject, "github", fmt.Sprintf("mixed-%s-%d", kind, n), "GitHub "+kind, string(data))
 }
 
-// publishApproval publishes the review App's approval of reviewer's pull request head, with the
-// Legion footer naming the reviewer's session (intake/testdata/github/review.json's shape).
-func (r *loadRig) publishApproval(reviewer *loadIssue) string {
-	n := strconv.Itoa(reviewer.pr)
-	head := idleRigHead(reviewer.key)
-	payload, err := json.Marshal(map[string]string{
-		"kind": "review", "action": "submitted", "repo": liveRepo, "number": n, "title": reviewer.key, "parent_kind": "pr",
-		"author": "legion-review[bot]", "url": "https://github.com/" + liveRepo + "/pull/" + n + "#review", "state": "approved",
-		"review_id": n, "submitted_at": time.Now().UTC().Format(time.RFC3339), "commit_id": head, "head_sha": head,
-		"body": fmt.Sprintf("Approved: the head is the code this review read.\n\n<!-- legion: {\"session\":%q,\"phase\":\"review\",\"head\":%q,\"entry\":1} -->", reviewer.session, head),
-	})
-	if err != nil {
+// submitApproval is reviewer's approval of its pull request's head, submitted as its reviewer
+// does, with the session and secret its stand-in reported: a grant, and POST
+// /legion/v1/reviews/submit, which posts the review as the review App at the head the record
+// holds and applies it with its record as the reviewer's.
+func (r *loadRig) submitApproval(reviewer *loadIssue) {
+	r.t.Helper()
+	report := r.standin(r.token(reviewer.key, claim.RoleReviewer))
+	status, body := r.request(http.MethodPost, "/legion/v1/grants", api.GrantRequest{SessionID: report.SessionID, Secret: report.Secret, Tree: reviewer.tree, Issue: reviewer.key})
+	if status != http.StatusOK {
+		r.t.Fatalf("the grant of %s's reviewer = %d %s", reviewer.key, status, body)
+	}
+	var granted api.GrantResponse
+	if err := json.Unmarshal(body, &granted); err != nil {
 		r.t.Fatal(err)
 	}
-	subject := fmt.Sprintf("notifications.github.%s.pr.%d.review", strings.ReplaceAll(liveRepo, "/", "."), reviewer.pr)
-	return r.publish("github", subject, "github", "review-"+reviewer.key+"-approved",
-		fmt.Sprintf("review approved on %s#%d", liveRepo, reviewer.pr), string(payload))
+	status, body = r.request(http.MethodPost, "/legion/v1/reviews/submit", api.ReviewSubmitRequest{
+		GrantID: granted.GrantID, Event: record.ReviewApprove, Body: "Approved: the head is the code this review read.",
+	})
+	if status != http.StatusOK {
+		r.t.Fatalf("the reviewer's approval of %s#%d = %d %s", liveRepo, reviewer.pr, status, body)
+	}
 }
 
 // publishWake publishes one wake report of the Envoy listener (intake/decode.go's
@@ -1803,7 +1813,7 @@ func (r *loadRig) load(window time.Duration, mix loadMix, completions []*loadIss
 			if len(approvals) > 0 && n%max(1, int(window.Seconds()*r.in.githubRate/10)) == 0 {
 				reviewer := r.issue(approvals[0])
 				approvals = approvals[1:]
-				r.publishApproval(reviewer)
+				r.submitApproval(reviewer)
 				return
 			}
 			r.publishChecks(r.drawHolder(func(i *loadIssue) bool { return i.pr != 0 && !i.completion }), n+1)
