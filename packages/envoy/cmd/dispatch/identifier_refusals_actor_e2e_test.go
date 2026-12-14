@@ -263,13 +263,21 @@ type actorRowReq struct {
 // records as that build's refusal after the key claim (Verification v6, qualified delivery
 // acceptance and reply controls): the key stores the refusal, status and code, so a repeat replays
 // it and no accepted write stands for the form. On W it is held only for an entry W's build
-// serves (warningBuild reads): a branch W predates is answered there by W's own rules.
-func (c *actorRowCase) expectStoredRefusal(key string) {
+// serves (warningBuild reads): a branch W predates is answered there by W's own rules. The row is
+// found by the request's method and decoded path, as the key layer stores them (request_keys.go
+// claimRequestKey inserts r.URL.Path), not by the key the builder chose: a caller may send the
+// request under its own key, as the keyed family's warning seeds do, and the case's own seeds make
+// the path unique to this request.
+func (c *actorRowCase) expectStoredRefusal(method, path string) {
 	t, stack, id, form := c.t, c.stack, c.entry.ID, c.form
 	wantStatus, wantCode := c.entry.Control.WarningStatus, c.entry.Control.WarningCode
+	u, err := url.Parse(path)
+	if err != nil {
+		t.Fatalf("parse the request path of %s/%s: %v", id, form, err)
+	}
 	t.Cleanup(func() {
 		rows, err := stack.Pool.Query(context.Background(),
-			`SELECT status, convert_from(response, 'UTF8')::jsonb->>'code' FROM request_keys WHERE idempotency_key = $1`, key)
+			`SELECT status, convert_from(response, 'UTF8')::jsonb->>'code' FROM request_keys WHERE method = $1 AND path = $2`, method, u.Path)
 		if err != nil {
 			t.Errorf("read %s request key of %s/%s: %v", stack.Role, id, form, err)
 			return
@@ -344,7 +352,7 @@ func (c *actorRowCase) built(r actorRowReq) identifierBuiltRequest {
 	if c.entry.Keyed && c.entry.Control != nil && c.entry.Control.WarningCode != "" {
 		req.IdempotencyKey = fmt.Sprintf("ar1-%s-%d", c.tag, c.env.Seq)
 		if c.isControlForm() && (c.stack.Role == "B" || c.stack.Role == "W" && c.entry.warningBuildMode() == "reads") {
-			c.expectStoredRefusal(req.IdempotencyKey)
+			c.expectStoredRefusal(req.Method, req.Path)
 		}
 	}
 	sources := append(slices.Clone(r.sources), actorRowEventSources...)
