@@ -2,19 +2,19 @@
   {
     "method": "GET",
     "path": "/v1/roles/legion-priv-controller",
-    "credential_class": "shared",
+    "credential_class": "platform",
     "body": ""
   },
   {
     "method": "GET",
     "path": "/v1/roles/legion-priv-controller",
-    "credential_class": "shared",
+    "credential_class": "platform",
     "body": ""
   },
   {
     "method": "GET",
     "path": "/v1/registry/ses_daemon_capture?include=unresponsive\u0026view=registration",
-    "credential_class": "shared",
+    "credential_class": "platform",
     "body": ""
   },
   {

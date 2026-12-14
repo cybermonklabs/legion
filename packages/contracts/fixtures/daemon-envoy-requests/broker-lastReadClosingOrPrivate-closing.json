@@ -1,0 +1,44 @@
+[
+  {
+    "method": "POST",
+    "path": "/v1/messages/publish",
+    "credential_class": "platform",
+    "body": "{\"message\":\"a daemon notice\",\"payload\":\"{\\\"project\\\":\\\"PRIV\\\"}\",\"dedupe_key\":\"daemon-capture\",\"handoff\":false,\"topic\":\"notifications.legion.priv.state\",\"keep\":false}"
+  },
+  {
+    "method": "POST",
+    "path": "/v1/messages/publish",
+    "credential_class": "platform",
+    "body": "{\"message\":\"a daemon notice\",\"payload\":\"{\\\"project\\\":\\\"PRIV\\\"}\",\"dedupe_key\":\"daemon-capture-kept\",\"handoff\":false,\"topic\":\"notifications.legion.priv.state\",\"keep\":true}"
+  },
+  {
+    "method": "GET",
+    "path": "/v1/roles/legion-priv-controller",
+    "credential_class": "platform",
+    "body": ""
+  },
+  {
+    "method": "GET",
+    "path": "/v1/roles/legion-priv-controller",
+    "credential_class": "platform",
+    "body": ""
+  },
+  {
+    "method": "GET",
+    "path": "/v1/roles/legion-priv-controller",
+    "credential_class": "platform",
+    "body": ""
+  },
+  {
+    "method": "GET",
+    "path": "/v1/registry/ses_daemon_capture?include=unresponsive\u0026view=registration",
+    "credential_class": "platform",
+    "body": ""
+  },
+  {
+    "method": "DELETE",
+    "path": "/v1/sessions/ses_daemon_capture?if_not_registered_after=2000000000000\u0026client_instance_id=epoch-1",
+    "credential_class": "platform",
+    "body": ""
+  }
+]
