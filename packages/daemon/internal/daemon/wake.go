@@ -53,10 +53,6 @@ const (
 	// wake report uses the same delay to read a release again (workflow's wakeRetryInRelease).
 	// The teardown and starts run on the issue's lanes.
 	deliveryWakeInRelease = 30 * time.Second
-	// A wake that has not reached the woken role's first turn within workflow.StrandedReleaseWake
-	// is the same fact two passes read: this one warns about it and marks it (R5), and the
-	// stranded report names its claim (workflow.Stranded), so the bound is that rule's and is
-	// not restated here.
 )
 
 // clockNow is the daemon's one clock as this runtime reads it (workflowRuntime.now), and the
@@ -202,7 +198,7 @@ func (w *workflowRuntime) fireDueBackstops(ctx context.Context, now time.Time) {
 }
 
 // warnStuckResumes warns about each resume whose stuck clock ran out of
-// workflow.StrandedReleaseWake with the woken role still having taken no turn, and marks it, so
+// workflow.NoTurnBound with the woken role still having taken no turn, and marks it, so
 // each is warned about once. The warning names the issue, the role and the step the resume is
 // waiting on, which is what an operator needs to tell "the pod never came back" from "the pod
 // came back and the agent never took its task".
@@ -212,7 +208,7 @@ func (w *workflowRuntime) fireDueBackstops(ctx context.Context, now time.Time) {
 // that held it; the read passes over a paused project's resumes (decision 14 of
 // dispatch://INFRA-3759).
 func (w *workflowRuntime) warnStuckResumes(ctx context.Context, now time.Time) {
-	stuck, err := w.idleStore.StuckPodResumes(ctx, w.projectID, now.Add(-workflow.StrandedReleaseWake))
+	stuck, err := w.idleStore.StuckPodResumes(ctx, w.projectID, now.Add(-workflow.NoTurnBound))
 	if err != nil {
 		w.log.Warn("wake: could not read the resumes with no first turn", "error", err)
 		return

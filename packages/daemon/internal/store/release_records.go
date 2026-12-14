@@ -560,59 +560,26 @@ func (s *Store) MarkPodResumeStuck(ctx context.Context, id int64) error {
 
 // StuckPodResumes are the resumes whose stuck clock started at or before the bound, with no first
 // turn and no stuck mark yet: the ones the daemon warns about and counts, read once per pass so
-// each warns once. The stranded report reads UnfinishedPodResumesTx instead, which keeps a marked
-// row.
+// each warns once.
 func (s *Store) StuckPodResumes(ctx context.Context, project string, before time.Time) ([]PodResume, error) {
 	return ReadOnly(ctx, s.pool, "read the unfinished resumes of "+project, func(ctx context.Context, tx pgx.Tx) ([]PodResume, error) {
-		return podResumesWithoutAFirstTurn(ctx, tx, project, before, true)
+		return podResumesWithoutAFirstTurn(ctx, tx, project, before)
 	})
 }
 
-// UnfinishedPodResumesTx are the resumes of project the stranded report judges R6 on, read
-// through tx's snapshot: those of each pod's newest release that suspended a role, whose stuck
-// clock started at or before the bound and whose woken role has not taken its first turn, the
-// ones a stuck pass has already marked included — a resume marked stuck is exactly a pod a wake
-// never brought back, so dropping it would take the claim out of the report the moment the
-// warning was written.
+// podResumesWithoutAFirstTurn is the transaction read of the resumes the stuck warning needs. A
+// resume a release closed (closed_at) is left out: it is a wake of a pod that is gone, which no
+// warning has anything to say about.
 //
-// A resume of an older release that suspended a role is left out, whatever became of it: the
-// claim it was for has been released again since, which is a pod the daemon has just let go
-// rather than one a wake never brought back. Reading those too would list a role as stranded
-// the moment its next release was recorded.
-//
-// A release that suspended no role is no such later release, whichever rule wrote it, and the
-// subquery's filter on a roles column that is not empty is what keeps it out. Two releases
-// record their roles empty: every release of a pod no claim of the issue can use
-// (workflow.UnownedPodRelease), which changes no claim, and the rare idle release whose every
-// role stop found a claim that had failed or retired since the mark. After either one a role an
-// earlier release left `released` is still released, still woken and still without a first
-// turn, which is the stranded claim this read is for, and counting either as the pod's newest
-// release would drop exactly those rows from the report's released-claim arm. So the filter is
-// of what a release did and never of which rule wrote it.
-//
-// A resume a pause held pairs with no release (Release 0, decision 15 of dispatch://INFRA-3759),
-// so the newest release names none of it. It is kept until a release that suspended a role is
-// recorded after it, by the same filter: such a release has let its pod go again.
-//
-// The stranded report and the state route both read it beside the claims they judge it against,
-// in the transaction they have already begun, so the wakes and the released claims they belong
-// to come from one moment. There is no form of this read on the pool: every caller of it is
-// already inside a transaction of this pool, and asking the pool for a second connection while
-// holding one of its own is how a pool of a busy deployment deadlocks (INFRA-3169).
-func (s *Store) UnfinishedPodResumesTx(ctx context.Context, tx pgx.Tx, project string, before time.Time) ([]PodResume, error) {
-	return podResumesWithoutAFirstTurn(ctx, tx, project, before, false)
-}
-
-// podResumesWithoutAFirstTurn is the transaction read of the resumes an unowned pass or a
-// stranded report needs. A resume a release closed (closed_at) is left out of each: it is a wake
-// of a pod that is gone, which no warning and no stranded report has anything to say about.
-//
-// Each reads the resume's stuck clock (clock_at), never the wake's own moment (at), and passes
+// It reads the resume's stuck clock (clock_at), never the wake's own moment (at), and passes
 // over every resume of a project paused now: the pause holds the launch the resume waits for, and
 // its resume starts the clock again.
 // A queued launch has not been let out, so its clock is not running either.
-func podResumesWithoutAFirstTurn(ctx context.Context, tx pgx.Tx, project string, before time.Time, unmarked bool) ([]PodResume, error) {
-	rows, err := tx.Query(ctx, podResumesWithoutAFirstTurnQuery(unmarked), project, before)
+func podResumesWithoutAFirstTurn(ctx context.Context, tx pgx.Tx, project string, before time.Time) ([]PodResume, error) {
+	rows, err := tx.Query(ctx, `select id, release_id, project, issue, role, claim, kind, at, clock_at, coalesce(pause_id, 0), stuck
+		from pod_resumes r where project = $1 and first_turn_at is null and closed_at is null and clock_at <= $2
+		and not queued and not stuck and not exists (select 1 from project_pauses p where lower(p.project) = r.project and p.ended_at is null)
+		order by id`, project, before)
 	if err != nil {
 		return nil, fmt.Errorf("read the unfinished resumes of %s: %w", project, err)
 	}
@@ -626,21 +593,6 @@ func podResumesWithoutAFirstTurn(ctx context.Context, tx pgx.Tx, project string,
 		out = append(out, r)
 	}
 	return out, rows.Err()
-}
-
-func podResumesWithoutAFirstTurnQuery(unmarked bool) string {
-	query := `select id, release_id, project, issue, role, claim, kind, at, clock_at, coalesce(pause_id, 0), stuck
-		from pod_resumes r where project = $1 and first_turn_at is null and closed_at is null and clock_at <= $2
-		and not queued and not exists (select 1 from project_pauses p where lower(p.project) = r.project and p.ended_at is null)`
-	if unmarked {
-		query += ` and not stuck`
-	} else {
-		query += ` and (release_id = (select max(id) from pod_releases
-			where project = r.project and issue = r.issue and roles <> '')
-			or (pause_id is not null and not exists (select 1 from pod_releases
-				where project = r.project and issue = r.issue and roles <> '' and id > r.seen_release)))`
-	}
-	return query + ` order by id`
 }
 
 // RecordPodHold records one pass of the idle rule that kept a pod past the idle period, as the

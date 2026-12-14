@@ -21,7 +21,7 @@ import (
 func TestTheFirstStallArmReadsNoTaskOfAnotherRole(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
-	queued := now.Add(-2 * workflow.StrandedReleaseWake)
+	queued := now.Add(-2 * workflow.NoTurnBound)
 	root := record.Issue{Key: "LEGION-803", Tree: "LEGION-803", Phase: phase.Retro, Generation: 7}
 	run := record.RoleRun{Claim: &record.RoleClaim{Role: claim.RoleArchitect, State: supervise.StateIdle, LastReady: queued,
 		GivenEntry: 1, Pending: &supervise.Delivery{ID: "outbox:5", Task: "the retro", Generation: 7, Entry: 1, Phase: phase.Retro,

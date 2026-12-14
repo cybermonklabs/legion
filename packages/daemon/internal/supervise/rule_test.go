@@ -220,3 +220,18 @@ func TestTheWorkflowsTaskWaitsOutTheOperatorsSuspension(t *testing.T) {
 		t.Fatalf("the resumed claim records %q as who suspended it, want nobody", got)
 	}
 }
+
+// The daemon's own suspension is resumed by the workflow's task as by its start: the task is
+// queued and the claim launches again in its own session.
+func TestTheWorkflowsTaskResumesTheDaemonsSuspension(t *testing.T) {
+	h := newHarness(t)
+	suspendedBy(h, SuspendedByDaemon)
+	h.must(RequestDeliver{Claim: testToken, Task: "Test it.", ID: "outbox:7", Phase: "testing", Generation: 1})
+	h.wantState(StateLaunching)
+	if resume := h.wantCalls("Resume", 1)[0]; resume.Spec.ResumeSessionFile != sessionFile {
+		t.Errorf("resumed %+v, want the claim's own session", resume.Spec)
+	}
+	if got := h.claim().Pending; got == nil || got.ID != "outbox:7" {
+		t.Fatalf("pending %+v, want the workflow's task queued for the resumed agent", got)
+	}
+}

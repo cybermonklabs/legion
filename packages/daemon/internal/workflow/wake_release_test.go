@@ -597,14 +597,14 @@ func TestAWakeDuringAReleaseIsAppliedAgain(t *testing.T) {
 			t.Fatalf("the resume's time = %s, want the take's time %s, not the report's time %s",
 				at.UTC().Format(time.RFC3339), wakeAt.Format(time.RFC3339), report.Format(time.RFC3339))
 		}
-		// A stuck pass at a moment reads each resume taken StrandedReleaseWake or more before that
+		// A stuck pass at a moment reads each resume taken NoTurnBound or more before that
 		// moment (internal/daemon's warnStuckResumes). One minute after the take, the pod is still
 		// being built, so the resume is not stuck. Counted from the report, it would be stuck.
-		if stuck, err := st.StuckPodResumes(ctx, project, wakeAt.Add(time.Minute-StrandedReleaseWake)); err != nil || len(stuck) != 0 {
+		if stuck, err := st.StuckPodResumes(ctx, project, wakeAt.Add(time.Minute-NoTurnBound)); err != nil || len(stuck) != 0 {
 			t.Fatalf("the stuck resumes one minute after the take = %+v, %v; want none: the wait for the release is not the pod's", stuck, err)
 		}
 		if stuck, err := st.StuckPodResumes(ctx, project, wakeAt); err != nil || len(stuck) != 1 {
-			t.Fatalf("the stuck resumes %s after the take = %+v, %v; want the one resume", StrandedReleaseWake, stuck, err)
+			t.Fatalf("the stuck resumes %s after the take = %+v, %v; want the one resume", NoTurnBound, stuck, err)
 		}
 	})
 }

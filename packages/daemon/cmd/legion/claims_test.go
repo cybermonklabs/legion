@@ -1259,6 +1259,8 @@ func TestClaimsWithoutAKnownSubcommandIsAUsageError(t *testing.T) {
 	}{
 		{nil, "legion claims [command]"},
 		{[]string{"frobnicate"}, `legion claims: unknown command "frobnicate" for "legion claims"`},
+		{[]string{"suspend"}, `legion claims: unknown command "suspend" for "legion claims"`},
+		{[]string{"resume"}, `legion claims: unknown command "resume" for "legion claims"`},
 	} {
 		var out, errb bytes.Buffer
 		code := run(context.Background(), append([]string{"legion", "claims"}, testCase.args...), &out, &errb)

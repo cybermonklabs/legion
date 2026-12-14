@@ -106,7 +106,7 @@ func TestAStuckResumeIsWarnedAboutOnceAtTenMinutes(t *testing.T) {
 		Role: string(claim.RoleImplementer), Claim: "legion-legion-legion-208-implementer", Kind: pods.WakeBackstop, At: woke})
 
 	// Nine minutes after the wake nothing is stuck yet.
-	w.warnStuckResumes(ctx, woke.Add(workflow.StrandedReleaseWake-time.Minute))
+	w.warnStuckResumes(ctx, woke.Add(workflow.NoTurnBound-time.Minute))
 	if strings.Contains(logged.String(), "has had no first turn") {
 		t.Fatalf("the daemon's log = %q, want no warning before ten minutes", logged)
 	}
@@ -115,7 +115,7 @@ func TestAStuckResumeIsWarnedAboutOnceAtTenMinutes(t *testing.T) {
 	}
 
 	// Ten minutes after it, one warning naming the issue, the role and the step.
-	w.warnStuckResumes(ctx, woke.Add(workflow.StrandedReleaseWake))
+	w.warnStuckResumes(ctx, woke.Add(workflow.NoTurnBound))
 	line := logged.String()
 	for _, want := range []string{"has had no first turn", "LEGION-208", string(claim.RoleImplementer), "the replacement pod to be ready"} {
 		if !strings.Contains(line, want) {
@@ -140,7 +140,7 @@ func TestAStuckResumeIsWarnedAboutOnceAtTenMinutes(t *testing.T) {
 		t.Fatalf("stamp the pod ready: %v", err)
 	}
 	logged.Reset()
-	w.warnStuckResumes(ctx, woke.Add(workflow.StrandedReleaseWake))
+	w.warnStuckResumes(ctx, woke.Add(workflow.NoTurnBound))
 	if !strings.Contains(logged.String(), "the woken role's first turn") {
 		t.Fatalf("the warning = %q, want it to say the pod is up and the first turn is what waits", logged)
 	}

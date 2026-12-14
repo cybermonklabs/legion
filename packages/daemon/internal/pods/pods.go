@@ -113,10 +113,8 @@ type IdleClaim struct {
 	// and the mark would stand.
 	HasProcess bool
 	// SuspendedBy is the source recorded on the claim's suspension (supervise.Claim.SuspendedBy),
-	// "" for a claim that is not suspended: who stopped this role — the operator, the project's
-	// controller, the workflow's own close, an idle release. The rule reads it to tell the
-	// suspensions no daemon rule may undo, the operator's and the controller's, from every other
-	// (IdleClaim.SuspensionHolds).
+	// "" for a claim that is not suspended: who stopped this role — the workflow's own close, an
+	// idle release.
 	SuspendedBy supervise.SuspendSource
 	// ServingGeneration and ServingEntry are the run and the phase entry the claim serves, read at
 	// the issue's run and phase by the one reading every reader of what a claim owes takes
@@ -208,23 +206,6 @@ func (c IdleClaim) Live() bool {
 	return true
 }
 
-// SuspensionHolds is whether a suspension that holds is over this claim's agent: the operator's
-// own or the project's controller's, the suspensions no daemon rule undoes, which only a resume
-// ends (supervise.SuspendSource.Holds). The hold it decides keeps the name it had before the
-// controller's suspension, which holds the pod for the same reason
-// (workflow.IdleHoldUnownedSuspensionHolds), since release records carry that hold's key.
-//
-// The expression is written here rather than called on supervise.Claim because there is no such
-// method on supervise.Claim to call: Claim.RuleHolds and Claim.RuleMayResume are where it lives
-// today, and neither takes the shape this view needs. RuleHolds's other arm — such a suspension
-// held for its agent's turn — is about a claim that is still live, and a live claim
-// holds the pod through the rule's own live-claim conjunct, so repeating it here would say
-// nothing the rule does not already read. The view carries the two columns and not a
-// supervise.Claim (IdleClaim), so the predicate is the view's.
-func (c IdleClaim) SuspensionHolds() bool {
-	return c.State == supervise.StateSuspended && c.SuspendedBy.Holds()
-}
-
 // IdleRoot is the tree root of the issue the idle rule is deciding, read with it.
 type IdleRoot struct {
 	Phase       phase.Phase
@@ -236,17 +217,6 @@ type IdleRoot struct {
 	// that resumes it on the slot it holds.
 	AwaitingPerson bool
 	Answered       bool
-}
-
-// PodWaitingStart is one start that waits for the issue's pod (StartWaitsForPodSQL), as the idle
-// view reads it: Role is the role of its step, Slot the slot its claim runs in (claim.Token.Slot),
-// the role's own where its row names no claim, and Branch the task branch it runs on, "" for the
-// issue's own. Two agents of one role (`implementer-2`, `implementer-3`) are two starts, and so are
-// two starts of one role on two task branches.
-type PodWaitingStart struct {
-	Role   claim.Role
-	Slot   claim.Agent
-	Branch string
 }
 
 // StartWaitsForPodPrefix begins the last error the outbox writes to a start row that waits
@@ -627,20 +597,9 @@ type IdleView struct {
 	// Such a claim comes back only by a start or a resume, the operator's or the controller's,
 	// which brings a pod of its own (store's idleWaitingRow). A start that waits for the pod, built
 	// before its role or unable to adopt its task's branch (StartWaitsForPodSQL), is no such delivery
-	// either: the pod cannot run it, so it is counted in WaitingStarts instead. The rule reads only
-	// whether there is one, so the store reads only that.
+	// either: the pod cannot run it. The rule reads only whether there is one, so the store reads
+	// only that.
 	Waiting bool
-	// WaitingStarts are the starts that wait for the issue's pod, each role, slot and task branch
-	// once, in the order their rows were queued (PodWaitingStart): built before the deployment
-	// defined their role or without their claim's slot, or, for a start on a task's own branch, by a
-	// daemon whose shim cannot adopt that branch (an outbox start row StartWaitsForPodSQL holds).
-	// Only the pod's update round or its release lets them start. The release of a pod no claim owns
-	// reads them for its notice of a held wait, which names what the pod lacks of each start, its
-	// role, its slot or its task branch, as the runtime reads the pod, and names no one cause of a
-	// start the runtime reads no lack of (internal/daemon's unownedPodWaiters).
-	WaitingStarts []PodWaitingStart
-	// HeldFor is the reason of the pod's running hold streak (store's pod_holds), "" for none.
-	HeldFor string
 	// RoleStopQueued is whether a supervise row that stops a role of the issue still waits in
 	// the outbox: a close's suspend, issue_close or tree_close, or an idle release's role stop.
 	// IssueSuspendQueued is whether the issue's issue_suspend row does, the act of a close that

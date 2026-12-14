@@ -55,14 +55,11 @@ import (
 // (runtime.Breaks) — is lost with the pod, unless the pod's disk is a kept volume that the issue's
 // next pod mounts (roundKeptVolume), and the issue's architect is told what the replacement took.
 // An answer from every role the round asks ends the round early once nothing else holds it
-// (roundEnd.holding); no answer holds it past the bound. A suspension that holds — the operator's
-// or the controller's (supervise.SuspendSource.Holds) — is the one wait that outlasts the bound,
-// and only over a pod that is there: a gone pod ends its round whatever the hold (readReplacement).
+// (roundEnd.holding); no answer holds it past the bound.
 //
 // The round is the issue's, not the locator's: a suspended claim's locator is nil (supervise's
 // letGo), and before the bound no pod disk may be deleted before every worker the round asks has
-// signalled (roundAsks, waitingClaims). A claim under a suspension that holds (the operator's or
-// the controller's) is one of them. So is a claim whose agent a project's pause stopped, while
+// signalled (roundAsks, waitingClaims). So is a claim whose agent a project's pause stopped, while
 // the pause still owes that agent a launch: the one exception (podHolds.owes,
 // roundClock.passesOver). Any other claim the daemon suspended is not one of
 // them: it runs no process and no turn in the pod (dispatch://INFRA-4109 R1). What such a claim
@@ -785,7 +782,7 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 		// pod, and tells nothing.
 		if open != "" && ctx.Err() == nil && lateRoundUntold(group, open, clock) {
 			told := s.noticeGroup(group)
-			s.tellUnreadPod(ctx, issue, told, open, pod, s.roundTerms(group, open), heldClaims(told, open, clock), clock)
+			s.tellUnreadPod(ctx, issue, told, open, pod, s.roundTerms(group, open), clock)
 		}
 		return nil
 	}
@@ -1194,7 +1191,7 @@ func (s *supervision) roundTerms(group []supervise.Claim, round string) string {
 // resume can end that hold. A round that waits for an answer, a turn or a report of background
 // work before its bound tells nobody: the bound ends that wait by itself.
 //
-// A pod a project's pause holds waits as a suspension that holds does, whatever the clock says,
+// A pod a project's pause holds waits whatever the clock says,
 // and tells nobody (waitsForPause, decision 12 of dispatch://INFRA-3759): the pause is a person's
 // or the controller's act, and its resume and a role's ready end the hold. The round's bound
 // moves by the time the pod was held, counted on to the let-out of the last launch the pause held
@@ -1203,16 +1200,11 @@ func (s *supervision) roundTerms(group []supervise.Claim, round string) string {
 func (s *supervision) completePodUpdate(ctx context.Context, issue string, snapshot, live []supervise.Claim, round, pod, reasons string, clock roundClock) (*podReplacement, bool) {
 	reading := readReplacement(live, round, clock)
 	switch reading.wait {
-	case waitsForResume:
-		s.waitForResume(ctx, issue, live, round, pod, reasons, reading.held, clock)
-		// The round is not decided: the post below keeps it recorded on every claim, and asks
-		// a claim it has not asked yet, as it does for a round that waits for an answer.
-		return nil, false
 	case waitsForPause:
 		s.log.Info("supervise: a project's pause holds the pod of this update round; the replacement waits for the hold to end",
 			"issue", issue, "round", round, "pod", pod)
-		// Not decided either: the post below keeps the round recorded, as for a suspension that
-		// holds.
+		// Not decided either: the post below keeps the round recorded, as for a round that waits
+		// for an answer.
 		return nil, false
 	case waitsForAnswer:
 		if len(unansweredClaims(snapshot, round, clock)) == 0 {
@@ -1221,7 +1213,7 @@ func (s *supervision) completePodUpdate(ctx context.Context, issue string, snaps
 		}
 		return nil, false
 	case waitsForProcessInItsPod:
-		return s.roundWithNoProcessInItsPod(ctx, issue, snapshot, live, round, pod, reasons, reading.held, clock)
+		return s.roundWithNoProcessInItsPod(ctx, issue, snapshot, live, round, pod, reasons, clock)
 	case waitsForTurn:
 		s.log.Info("supervise: every worker of this update round has answered; the replacement waits for the turns still running, or for the round's bound",
 			"issue", issue, "round", round, "working", reading.working)
@@ -1261,16 +1253,12 @@ const (
 	// waitsForAnswer is a claim that has not answered the round (unansweredClaims), read only
 	// before the round's bound.
 	waitsForAnswer replacementWait = iota
-	// waitsForResume is a claim the round asks that a hold is over (heldClaims), with a live
-	// claim recording a process in the round's own pod, or one whose launch waits on it
-	// (podProcess), read whatever the clock says.
-	waitsForResume
 	// waitsForProcessInItsPod is no live claim recording a process in the round's own pod, nor
-	// one whose launch waits on it (podProcess), read whatever the clock says. It carries the
-	// agents a hold is over, if any, and whether a project's pause holds the pod: either hold is
-	// read only once the pod is known to be there (roundWithNoProcessInItsPod). With no process
-	// to replace the pod through, the walk replaces it by issue where nothing holds it
-	// (roundPodEnds), and the replacement through a process waits (replacePodForRound).
+	// one whose launch waits on it (podProcess), read whatever the clock says. Whether a project's
+	// pause holds the pod is read only once the pod is known to be there
+	// (roundWithNoProcessInItsPod). With no process to replace the pod through, the walk replaces
+	// it by issue where nothing holds it (roundPodEnds), and the replacement through a process
+	// waits (replacePodForRound).
 	waitsForProcessInItsPod
 	// waitsForTurn is a worker of the issue running a turn (workingClaims), read only before the
 	// round's bound.
@@ -1285,27 +1273,24 @@ const (
 	// already in flight, read whatever the clock says.
 	waitsForPodInFlight
 	// waitsForPause is a project's pause holding the round's pod (roundClock.held), with a live
-	// claim recording a process in the round's own pod, read whatever the clock says. It is the
-	// twin of a suspension that holds (waitsForResume):
-	// the pause kept the pod for its stopped roles, and its resume and a role's ready end the hold.
+	// claim recording a process in the round's own pod, read whatever the clock says: the pause
+	// kept the pod for its stopped roles, and its resume and a role's ready end the hold.
 	waitsForPause
 	// replacementReady is every reading passed: the round's pod may be replaced, through the
 	// process the reading carries.
 	replacementReady
 )
 
-// replacementReading is what the seven readings answered over one live group: the claim the
+// replacementReading is what the six readings answered over one live group: the claim the
 // round's pod is replaced through (podProcess), or the first reading that holds the replacement
 // back with what its caller has to name of it — the claims that have not answered (unanswered,
-// read by unansweredClaims), the agents a hold is over (for waitsForResume, and for
-// waitsForProcessInItsPod where a hold was read), the roles whose turns run, or the roles whose
-// reports hold the round (backgroundHold). Nothing but the fields the wait names is set, and
-// through is set for replacementReady alone.
+// read by unansweredClaims), the roles whose turns run, or the roles whose reports hold the round
+// (backgroundHold). Nothing but the fields the wait names is set, and through is set for
+// replacementReady alone.
 type replacementReading struct {
 	wait       replacementWait
 	through    supervise.Claim
 	unanswered []supervise.Claim
-	held       []supervise.Claim
 	working    []string
 	background backgroundHold
 }
@@ -1459,17 +1444,13 @@ func (c roundClock) passesOver(of supervise.Claim, round string) bool {
 // it makes again after its read of the claims (podPauseHolds, clockWithHoldsNow), and the round's
 // bound — and nothing else, so it makes no call to the runtime or the store of its own.
 //
-// The order the readings are taken in is the rule. A hold comes first, because it is the one
-// wait the bound never steps over: the long-turn pod-update spec's rule R5 holds the pod for a
-// person's hold, which does not yield to a clock, and the controller's hold as the operator's
-// does (heldClaims). It holds a pod that is there, and only that: a hold over a round with no
-// live claim that records a process in its pod, nor one whose launch waits on that pod
-// (podProcess), is read as no process in the round's pod, carrying the agents the hold is over,
-// so that its caller asks first whether the pod is there at all. A claim whose launch waits on
-// the pod is a way to that pod as a process is, so a hold over a round that has one is the wait
-// for a resume (waitsForResume). A round whose pod is gone ends whatever the hold says
-// (endRoundOverAGonePod): there is no pod left to replace, and a wait for the resume of an agent
-// on a pod that no longer exists is a wait for nothing. A claim that has not answered
+// The order the readings are taken in is the rule. A project's pause's hold of the pod comes
+// first (decision 12 of dispatch://INFRA-3759): it holds a pod that is there whatever the clock
+// says, and over a round no live claim records a process in the pod of it, nor one whose launch
+// waits on that pod (podProcess), it is read as no process in the round's pod, which its caller
+// weighs with the hold (roundWithNoProcessInItsPod), so it asks first whether the pod is there at
+// all. A round whose pod is gone ends whatever the hold says (endRoundOverAGonePod): there is no
+// pod left to replace. A claim that has not answered
 // (unansweredClaims, which names a claim that a project's pause still keeps whether or not it has
 // a session), a turn that runs, and a claim whose report names background work that runs or that
 // has no report since its last turn hold the replacement only before the bound
@@ -1479,12 +1460,6 @@ func (c roundClock) passesOver(of supervise.Claim, round string) bool {
 // hold this replacement whatever the clock says: there is nothing in such a pod to replace it
 // through, or a replacement is already in flight. A pod with no process in it is replaced by
 // issue instead where nothing holds it (roundWithNoProcessInItsPod, roundPodEnds).
-//
-// A project's pause's hold of the pod comes next, and is read the same way (decision 12 of
-// dispatch://INFRA-3759): it holds a pod that is there whatever the clock says, and over a round
-// no live claim records a process in the pod of it is read as no process in the round's pod, which
-// its caller weighs with the hold (roundWithNoProcessInItsPod), so it asks first whether the pod
-// is there at all.
 //
 // The reports come after the turn and before two pods at once. A turn that runs is named first,
 // on the line of the turns, so the line of the reports is written only once no turn runs and
@@ -1501,12 +1476,6 @@ func (c roundClock) passesOver(of supervise.Claim, round string) bool {
 // (roundWithNoProcessInItsPod, lostClaims).
 func readReplacement(live []supervise.Claim, round string, clock roundClock) replacementReading {
 	through, reached := podProcess(live, round)
-	if held := heldClaims(live, round, clock); len(held) > 0 {
-		if !reached {
-			return replacementReading{wait: waitsForProcessInItsPod, held: held}
-		}
-		return replacementReading{wait: waitsForResume, held: held}
-	}
 	if clock.held() {
 		if !reached {
 			return replacementReading{wait: waitsForProcessInItsPod}
@@ -1741,11 +1710,6 @@ func (s *supervision) replacePodForRound(ctx context.Context, replace podReplace
 	}
 	reading := readReplacement(live, round, clock)
 	switch reading.wait {
-	case waitsForResume:
-		s.log.Info("supervise: a suspension that only a resume lifts holds this update round now the sweep has reached its replacement; nothing was replaced and the round stays open",
-			"issue", issue, "round", round, "pod", pod, "held", holdNames(reading.held))
-		s.tellLateRound(ctx, issue, live, round, pod, reasons, reasonOver(reading.held, holdReason), clock)
-		return
 	case waitsForPause:
 		s.log.Info("supervise: a project's pause holds this update round's pod now the sweep has reached its replacement; nothing was replaced and the round stays open",
 			"issue", issue, "round", round, "pod", pod)
@@ -1756,7 +1720,7 @@ func (s *supervision) replacePodForRound(ctx context.Context, replace podReplace
 		return
 	case waitsForProcessInItsPod:
 		s.log.Info("supervise: no claim of this issue records a process in this update round's pod now the sweep has reached its replacement; nothing was replaced and the round stays open",
-			"issue", issue, "round", round, "pod", pod, "held", holdNames(reading.held))
+			"issue", issue, "round", round, "pod", pod)
 		// The walk asks the runtime whether this pod is there before it tells anyone of it or
 		// weighs a hold, and the next sweep's walk decides this round
 		// (roundWithNoProcessInItsPod).
@@ -2277,66 +2241,6 @@ var (
 	unreadPodReason = fixedReason(boundPastReason + "The daemon cannot read the pod of the round from the runtime. The round waits until the daemon can read the pod.")
 )
 
-// holdReason is the reason the late-round notice gives for a round a hold keeps past its bound,
-// naming each agent held, who holds it and who may resume it (holdSentences).
-func holdReason(held []supervise.Claim) string {
-	return boundPastReason + holdSentences(held) + " The daemon does not replace the pod until a resume lifts each of these suspensions."
-}
-
-// holdWords is each source whose suspension is a hold (heldClaims), in the words the late-round
-// notice and the log name it by, with who resumes an agent it holds (supervise.Claim.HeldAgainst).
-// The controller is told the operator's holds and its own, and answers a hold of the operator's
-// with a finding ask for the operator. So each sentence names the holder, and names the operator
-// only for the operator's own hold, which only the operator lifts: the operator's resume lifts the
-// controller's as well, but a notice that named it there would send its reader to the operator for
-// a resume it makes itself.
-var holdWords = []struct {
-	by                               supervise.SuspendSource
-	suspended, resumes, suspensionOf string
-}{
-	{supervise.SuspendedByOperator, "An operator suspended", "Only the operator can resume", "an operator's suspension"},
-	{supervise.SuspendedByController, "The controller suspended", "The controller can resume", "the controller's suspension"},
-}
-
-// holdSentences names, for each holder of an agent of held, the agents it holds and who may
-// resume them, in the order holdWords runs. The controller reads it in the late-round notice, so
-// it follows ASD-STE100.
-func holdSentences(held []supervise.Claim) string {
-	var sentences []string
-	for _, holder := range holdWords {
-		var of []supervise.Claim
-		for _, c := range held {
-			if c.Holder() == holder.by {
-				of = append(of, c)
-			}
-		}
-		if len(of) == 0 {
-			continue
-		}
-		them := "it"
-		if len(of) > 1 {
-			them = "them"
-		}
-		sentences = append(sentences, fmt.Sprintf("%s %s. %s %s.", holder.suspended, roleStates(of), holder.resumes, them))
-	}
-	return strings.Join(sentences, " ")
-}
-
-// holdNames names the suspension over each agent of held by its holder, for a log line or an
-// error — "an operator's suspension holds tester", "the controller's suspension holds
-// implementer" — in the order holdWords runs.
-func holdNames(held []supervise.Claim) []string {
-	var named []string
-	for _, holder := range holdWords {
-		for _, c := range held {
-			if c.Holder() == holder.by {
-				named = append(named, fmt.Sprintf("%s holds %s", holder.suspensionOf, c.Role))
-			}
-		}
-	}
-	return named
-}
-
 // failedReplacementReason is the reason the late-round notice gives for a round whose pod
 // replacement failed past the bound, through a process or by issue (replacePodForRound,
 // replaceIssuePodForRound), naming the runtime's error. The call can fail after its suspension
@@ -2385,20 +2289,11 @@ func failedReplacementReason(err error) stallReason {
 // bound, so the controller is told of it once the bound has come (tellLateRound,
 // noProcessReason).
 //
-// held is the claims of the round a hold is over (readReplacement), and it is weighed here,
-// after the pod is read, never before. A gone pod ends its round whatever the hold: the hold is
-// over a pod that is there, and there is no pod left to wait for the resume of. A pod that is
-// there keeps the hold in its place: the round waits for the resume as waitsForResume's does
-// (waitForResume), the notice names each suspension and its holder rather than the missing
-// process, and the round is not decided, so the post keeps it recorded and asks a claim it has
-// not asked yet. A read that could not be made leaves such a round undecided too, and past the
-// bound the notice names each hold in place of the unread pod (tellUnreadPod): one round is told
-// once, and only a resume can end the hold.
-//
 // clock carries what a project's pause did to the pod, which the round's bound moves by
-// (roundClock.roundBound), and a hold that stands (roundClock.held) is weighed the same way,
-// after a suspension that holds: a pod that is there keeps the round waiting, undecided, and the
-// round tells nobody of it. A pod it could not read under such a hold tells nobody either.
+// (roundClock.roundBound), and a hold that stands (roundClock.held) is weighed after the pod is
+// read, never before: a gone pod ends its round whatever the hold, and a pod that is there keeps
+// the round waiting, undecided, and the round tells nobody of it. A pod it could not read under
+// such a hold tells nobody either.
 //
 // The snapshot always records a process in that pod, or a claim whose launch waits on it
 // (podLocator), and that claim is the one this asks through: the sweep decides a round here only
@@ -2408,7 +2303,7 @@ func failedReplacementReason(err error) stallReason {
 // It reports the replacement by issue it leaves the sweep, if any, and whether it decided the
 // round (completePodUpdate).
 func (s *supervision) roundWithNoProcessInItsPod(ctx context.Context, issue string, snapshot, live []supervise.Claim, round, pod, reasons string,
-	held []supervise.Claim, clock roundClock) (*podReplacement, bool) {
+	clock roundClock) (*podReplacement, bool) {
 	recorded, _ := podProcess(snapshot, round)
 	switch _, err := s.runtime.PodDrift(ctx, podKnown(recorded)); {
 	case errors.Is(err, runtime.ErrPodGone):
@@ -2418,10 +2313,8 @@ func (s *supervision) roundWithNoProcessInItsPod(ctx context.Context, issue stri
 		if ctx.Err() == nil {
 			s.log.Error("supervise: read whether the pod of an update round is still there; the round stays open and the next sweep reads it again",
 				"issue", issue, "round", round, "pod", pod, "error", err)
-			s.tellUnreadPod(ctx, issue, live, round, pod, reasons, held, clock)
+			s.tellUnreadPod(ctx, issue, live, round, pod, reasons, clock)
 		}
-	case len(held) > 0:
-		s.waitForResume(ctx, issue, live, round, pod, reasons, held, clock)
 	case clock.held():
 		s.log.Info("supervise: no claim of this update round records a process in its pod, and a project's pause holds the pod; the round waits for the hold to end",
 			"issue", issue, "round", round, "pod", pod)
@@ -2433,18 +2326,7 @@ func (s *supervision) roundWithNoProcessInItsPod(ctx context.Context, issue stri
 			"issue", issue, "round", round, "pod", pod)
 		s.tellLateRound(ctx, issue, live, round, pod, reasons, noProcessReason, clock)
 	}
-	return nil, len(held) == 0 && !clock.held()
-}
-
-// waitForResume is the walk's part of a round a hold keeps over a pod that is there
-// (completePodUpdate's waitsForResume, and roundWithNoProcessInItsPod once it has read the pod
-// there): the line, and the notice naming each suspension and its holder once the bound has come
-// (holdReason). The replacement waits for the resume that lifts each, whatever the round's bound.
-func (s *supervision) waitForResume(ctx context.Context, issue string, live []supervise.Claim, round, pod, reasons string,
-	held []supervise.Claim, clock roundClock) {
-	s.log.Info("supervise: a suspension that only a resume lifts holds this update round; the replacement waits for that resume, whatever the round's bound",
-		"issue", issue, "round", round, "pod", pod, "held", holdNames(held))
-	s.tellLateRound(ctx, issue, live, round, pod, reasons, reasonOver(held, holdReason), clock)
+	return nil, !clock.held()
 }
 
 // tellUnreadPod is the walk's part of a round over a pod the runtime could not read: the drift
@@ -2455,20 +2337,11 @@ func (s *supervision) waitForResume(ctx context.Context, issue string, live []su
 // a person can find out why, so the controller is told of it once the bound has come
 // (tellLateRound, unreadPodReason; dispatch://INFRA-4109 R5).
 //
-// held is the agents of the round a suspension that holds is over (the operator's or the
-// controller's), read in the same live group (heldClaims), and live is that group. One round is
-// told once (roundTold), so where a hold is over an agent of the round the notice names each hold
-// and its holder instead (holdReason, tellUpdateStalled): only a resume can end it, and a notice
-// of the unread pod would hide it for as long as the round stays open. A
-// hold a project's pause has on the pod that stands is told to nobody, whatever the runtime reads
-// of the pod, as it is wherever it holds a round (waitsForPause, decision 12 of
+// A hold a project's pause has on the pod that stands is told to nobody, whatever the runtime
+// reads of the pod, as it is wherever it holds a round (waitsForPause, decision 12 of
 // dispatch://INFRA-3759).
 func (s *supervision) tellUnreadPod(ctx context.Context, issue string, live []supervise.Claim, round, pod, reasons string,
-	held []supervise.Claim, clock roundClock) {
-	if len(held) > 0 {
-		s.tellLateRound(ctx, issue, live, round, pod, reasons, reasonOver(held, holdReason), clock)
-		return
-	}
+	clock roundClock) {
 	if !clock.held() {
 		s.tellLateRound(ctx, issue, live, round, pod, reasons, unreadPodReason, clock)
 	}
@@ -2486,8 +2359,8 @@ var errReplacementNotDue = errors.New("the pod replacement is no longer due")
 // replacementDue is the daemon's last word on a replacement, which the runtime asks under the
 // pod's launch turn and one statement before the write that ends every process in that pod. It
 // reads the issue's claims as they are at that instant, at the clock as it stands then, and
-// refuses the replacement when one of seven readings holds it. Whatever the clock says: a
-// suspension that holds over an agent the round asks (heldClaims), a hold of a project's pause that
+// refuses the replacement when one of six readings holds it. Whatever the clock says: a hold of a
+// project's pause that
 // keeps the pod (roundClock.held, read under the turn, below), a hold over an unused pod whose read
 // did not cover every head of its disk or did not find it clean (unusedDiskRefusal), and a claim of
 // the issue that started a turn after the read of the workspace began (turnsSince, read.at; R7 of
@@ -2554,9 +2427,6 @@ func (s *supervision) replacementDue(issue, round string, read workspaceRead, en
 		clock, err := s.clockWithHoldsNow(ctx, issue, live)
 		if err != nil {
 			return fmt.Errorf("%w: the holds of a project's pause on the pod of %s cannot be read: %w", errReplacementNotDue, issue, err)
-		}
-		if held := heldClaims(live, round, clock); len(held) > 0 {
-			return fmt.Errorf("%w: %s", errReplacementNotDue, strings.Join(holdNames(held), ", "))
 		}
 		if clock.held() {
 			return fmt.Errorf("%w: a project's pause holds the pod of %s", errReplacementNotDue, issue)
@@ -2774,11 +2644,8 @@ func (s *supervision) replacementByIssue(issue string, live []supervise.Claim, r
 // the launch runs, so the bound is read then rather than when the claim was resumed
 // (roundPodEndsAtLaunch).
 //
-// Four things hold the pod, read in this order:
+// Three things hold the pod, read in this order:
 //
-//   - A suspension that holds over an agent the round asks (heldClaims): the operator's or the
-//     controller's, whatever the round's bound. It is a decision a person or another agent made
-//     about that agent, which only a resume lifts (dispatch://INFRA-2981 R5).
 //   - A project's pause's hold that stands on the pod (roundClock.held), whatever the round's
 //     bound: the pause kept the pod for the work on its disk (decision 12 of
 //     dispatch://INFRA-3759).
@@ -2807,12 +2674,9 @@ func (s *supervision) replacementByIssue(issue string, live []supervise.Claim, r
 //     round passes over holds nothing either, even where the daemon suspended it after its ask
 //     reached it (roundClock.passesOver, dispatch://INFRA-4109 R1).
 //
-// Past the bound only the first two hold the pod: the bound ends every other wait of a round. The
+// Past the bound only the first holds the pod: the bound ends every other wait of a round. The
 // bound has already moved by the time the pause held the pod (roundClock.roundBound).
 func roundPodEnds(group []supervise.Claim, round string, clock roundClock) (bool, string) {
-	if held := heldClaims(group, round, clock); len(held) > 0 {
-		return false, strings.Join(holdNames(held), ", ")
-	}
 	if clock.held() {
 		return false, "a project's pause holds the pod"
 	}
@@ -3789,7 +3653,7 @@ func (s *supervision) podlessBootReading(ctx context.Context, issue string, grou
 			"issue", issue, "round", round, "error", err)
 		if lateRoundUntold(group, round, clock) {
 			told := s.noticeGroup(group)
-			s.tellUnreadPod(ctx, issue, told, round, pod, s.roundTerms(group, round), heldClaims(told, round, clock), clock)
+			s.tellUnreadPod(ctx, issue, told, round, pod, s.roundTerms(group, round), clock)
 		}
 		return "", true
 	}
@@ -3810,28 +3674,22 @@ func (s *supervision) podlessBootReading(ctx context.Context, issue string, grou
 // bound has come (roundBound), the same clock as every other late-round notice (tellLateRound).
 // Such a round reaches no replacement through a process: no drift can be read, and it waits for
 // one of the issue's workers to run again. Past the bound it waits only where it cannot be ended:
-// a suspension that holds (the operator's or the controller's) is over a claim of
-// it, the runtime cannot say where its pod is, or the runtime replaces no pod by issue
+// the runtime cannot say where its pod is, or the runtime replaces no pod by issue
 // (runtime.IssuePodReplacer). Where the runtime says the round's own pod is there and replaces
-// pods by issue, nothing but such a suspension or a pause's hold keeps that pod past the bound
-// (roundPodEnds), and the replacement by issue ends the round instead. The notice names the
-// reading of a claim that records no process in the round's pod. Where a hold is over an agent of
-// the round (heldClaims) — a lone worker the operator or the controller suspended is the common
-// shape, since a suspension lets the process go (letGo clears the locator) — only a resume can
-// end the wait, and the notice names each suspension and who may lift it instead (podlessReason,
-// tellUpdateStalled). No other path here would ever tell them: this round reaches no replacement
-// decision.
+// pods by issue, nothing but a pause's hold keeps that pod past the bound (roundPodEnds), and the
+// replacement by issue ends the round instead. The notice names the reading of a claim that
+// records no process in the round's pod (podlessReason, tellUpdateStalled). No other path here
+// would ever tell it: this round reaches no replacement decision.
 //
-// A round with no unanswered claim (unansweredClaims) and no agent a hold is over is told
-// nothing, and that is the ordinary end of a phase rather than a hold: the workers answered, the
-// daemon suspended each of them, and letGo took the last locator with the last process. A claim
-// the daemon suspended before it answered does not change that: the round does not wait for it
-// (roundAsks, dispatch://INFRA-4109 R1). A claim that a project's pause still keeps is the one
-// exception (podHolds.owes): a round past its bound with it unanswered is told, whether or not the
-// claim has a session (unansweredClaims). Nobody has to do anything about the ordinary end — the
-// replacement by issue ends it, or, where the runtime makes none, a role of the issue that runs in
-// a pod again ends it — so telling the controller only opens a finding ask over a round that needs
-// no one.
+// A round with no unanswered claim (unansweredClaims) is told nothing, and that is the ordinary
+// end of a phase rather than a hold: the workers answered, the daemon suspended each of them, and
+// letGo took the last locator with the last process. A claim the daemon suspended before it
+// answered does not change that: the round does not wait for it (roundAsks, dispatch://INFRA-4109
+// R1). A claim that a project's pause still keeps is the one exception (podHolds.owes): a round
+// past its bound with it unanswered is told, whether or not the claim has a session
+// (unansweredClaims). Nobody has to do anything about the ordinary end — the replacement by issue
+// ends it, or, where the runtime makes none, a role of the issue that runs in a pod again ends it
+// — so telling the controller only opens a finding ask over a round that needs no one.
 //
 // The sweep's snapshot decides first whether the bound has come and whether the round was told,
 // so a round before its bound costs no read of the machines. The rest is tellLateRound's, with no
@@ -3841,23 +3699,15 @@ func (s *supervision) tellPodlessRound(ctx context.Context, issue string, group 
 		return
 	}
 	told := s.noticeGroup(group)
-	held := heldClaims(told, round, clock)
-	if len(held) == 0 && len(unansweredClaims(told, round, clock)) == 0 {
+	if len(unansweredClaims(told, round, clock)) == 0 {
 		return
 	}
-	s.tellLateRound(ctx, issue, group, round, "", s.roundTerms(group, round), reasonOver(held, podlessReason), clock)
+	s.tellLateRound(ctx, issue, group, round, "", s.roundTerms(group, round), podlessReason, clock)
 }
 
 // podlessReason is the reason the late-round notice gives for a round whose issue records no pod
-// (tellPodlessRound): the wait for a claim of the issue to run again, or, given held agents, each
-// hold and who may lift it (holdSentences).
-func podlessReason(held []supervise.Claim) string {
-	const noPod = boundPastReason + "No claim of this issue records a process in a pod. "
-	if len(held) == 0 {
-		return noPod + "The round waits for a claim of the issue to run again."
-	}
-	return noPod + holdSentences(held) + " The round waits for a resume of one of these agents."
-}
+// (tellPodlessRound): the wait for a claim of the issue to run again.
+var podlessReason = fixedReason(boundPastReason + "No claim of this issue records a process in a pod. The round waits for a claim of the issue to run again.")
 
 // podWentWithoutItsRound is the round's pod gone before the round could finish: the message the
 // issue's spec requires is written on the issue, naming what was lost, and the round ends.
@@ -4166,12 +4016,7 @@ func (s *supervision) openPodUpdateUnderLimits(ctx context.Context, sweep *podUp
 // and it says it is ready only once it runs a process, so the round never asks it either
 // (askRound reads supervise.SaidReady). The replacement also waits for a claim that a project's
 // pause still keeps and that the round does not ask (unansweredClaims, dispatch://INFRA-4109 R8).
-// An agent a suspension that holds is over (the operator's or the controller's) holds the round
-// until a resume lifts the hold, whatever the round's bound, which is this issue's own rule
-// (readReplacement's waitsForResume), as long as the round's pod is there: a gone pod ends its
-// round whatever the hold (roundWithNoProcessInItsPod). The late-round notice is what tells the
-// controller of it, naming each holder (tellLateRound, tellPodlessRound, tellUpdateStalled). A
-// failed claim and a claim the daemon suspended run no turn on the pod and are asked nothing, so
+// A failed claim and a claim the daemon suspended run no turn on the pod and are asked nothing, so
 // the round does not wait for them (roundAsks, dispatch://INFRA-4109 R1). A claim that a
 // project's pause still keeps is the one exception (podHolds.owes, roundClock.passesOver): the
 // round waits for it and asks it once its agent is ready. A worker whose plugin has no
@@ -4237,18 +4082,11 @@ func fixedReason(why string) stallReason {
 	return func() string { return why }
 }
 
-// reasonOver is the stallReason of a round with held, the agents a hold is over, worded by words
-// (holdReason, podlessReason).
-func reasonOver(held []supervise.Claim, words func(held []supervise.Claim) string) stallReason {
-	return func() string { return words(held) }
-}
-
 // tellUpdateStalled tells the controller that a round is held past its bound (the update-stalled
-// notice, record.UpdateStalledNotice), in a row of its own, whatever holds it: the operator's
-// holds, which it asks the operator to lift, its own, and every reading that is no hold. The row
-// names each hold and its holder (stallReason) and carries the round's account whole: the round,
-// its pod and its reasons, and every claim the notice lists (noticeClaims) with its role, its
-// state and whether it answered (record.UpdateStalled).
+// notice, record.UpdateStalledNotice), in a row of its own, whatever holds it. The row names why
+// (stallReason) and carries the round's account whole: the round, its pod and its reasons, and
+// every claim the notice lists (noticeClaims) with its role, its state and whether it answered
+// (record.UpdateStalled).
 //
 // One round is told once however many ticks find it open: the telling is marked on every claim
 // of the round (UpdateToldAt), and a round already marked is told nothing more. The mark is
@@ -4340,9 +4178,7 @@ func (s *supervision) markUpdateTold(ctx context.Context, group []supervise.Clai
 // reaches the session and marks the claim, or ends with nothing marked, and the sweep after that
 // asks again. The cost of a ready
 // claim whose session does not hold its topic is one row and one log line a sweep at most, for
-// as long as that lasts: until the round's bound, or, while a suspension that holds (the
-// operator's or the controller's) is over a claim of the round, which keeps the round open past
-// its bound (readReplacement's waitsForResume), until a resume lifts it.
+// as long as that lasts: until the round's bound.
 //
 // Every row of the round goes in one enqueue, so the round's asks land together or not at all
 // (workflowRuntime.enqueueOutbox). An enqueue that fails, or a read of the queued asks that
@@ -5302,29 +5138,6 @@ func answeredClaims(group []supervise.Claim, round string, clock roundClock) []s
 	return of
 }
 
-// heldClaims is every agent the round asks (roundAsks) that a hold is over: a suspension of the
-// operator's or the controller's, each of which holds against every rule
-// (supervise's Claim.RuleHolds, SuspendSource.Holds), landed or held for the agent's turn to end;
-// supervise's Claim.Holder says whose. It is the one wait of a round that outlasts the round's
-// bound, because it is a decision a person or another agent made about that agent (the long-turn
-// pod-update spec's rule R5 for the operator's): where a suspended claim is the pod's only role
-// its process is gone and nothing else would hold the pod, and where another role still runs,
-// nothing but this reading would hold it once the bound steps over the answers.
-//
-// A claim that left the round's pod (supervise's Claim.LeftPodRound) holds nothing of it: its
-// process and its work are in another pod, and the round asks it nothing (roundAsks). The clock
-// is the one roundAsks reads; no agent a hold is over is one the round passes over at any moment
-// (roundClock.passesOver, supervise's Claim.PassedOverByRound).
-func heldClaims(group []supervise.Claim, round string, clock roundClock) []supervise.Claim {
-	var held []supervise.Claim
-	for _, c := range group {
-		if roundAsks(c, round, clock) && c.RuleHolds() {
-			held = append(held, c)
-		}
-	}
-	return held
-}
-
 // roundTold is whether this round was already told (tellUpdateStalled).
 func roundTold(group []supervise.Claim, round string) bool {
 	for _, c := range group {
@@ -5471,7 +5284,7 @@ func awaitsAnswer(c supervise.Claim, round string, clock roundClock) bool {
 // roundAsks is whether the round, read at the clock's now, asks c and waits for its answer. It is
 // the one predicate that both sets of the round read (dispatch://INFRA-4109 R2): the claims the
 // sweep asks (unaskedClaims, askRound) and the claims the round waits for (waitingClaims),
-// with the holds (heldClaims) and the answers a bounded replacement names
+// with the answers a bounded replacement names
 // (answeredClaims). So no claim is in the round's wait set and not asked. One claim the round asks
 // is in no wait of it: a claim whose launch waits on the round's own pod (awaitsRoundPod), which
 // runs no process that could answer, and which says it is ready only once it runs one, so the
@@ -5486,10 +5299,7 @@ func awaitsAnswer(c supervise.Claim, round string, clock roundClock) bool {
 // A claim the round asks is asked once its agent says it is ready (askRound reads
 // supervise.SaidReady), and, but for a claim whose launch waits on the round's own pod, it is
 // waited for until then. So a queued, launching or registered claim is in, and so is a claim that
-// records another round or none: the round asks it at the tick after its post lands. A claim
-// under a suspension that holds (the operator's or the controller's) is in, and so is a claim
-// whose such suspension waits for its agent's turn to end: the round waits for a resume that
-// lifts it, whatever its bound (heldClaims, dispatch://INFRA-2981 R5). A claim that a project's
+// records another round or none: the round asks it at the tick after its post lands. A claim that a project's
 // pause still keeps is in, by the one exception (podHolds.owes, roundClock.passesOver): the pause
 // kept the pod for the work on its disk, and the round waits for its answer before the bound the
 // hold moved.

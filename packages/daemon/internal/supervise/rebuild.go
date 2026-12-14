@@ -99,16 +99,13 @@ func (m *Machine) withheld() error {
 	return nil
 }
 
-// asksAnEnd is whether ev is an end a person or the controller asked of the claim: a stop or a
-// suspension their route originated (RequestStop.Asked, RequestSuspend.Asked), or the operator's
-// close, which only the operator's close route sends and so carries no flag. Every other event
-// is the daemon's own or the agent's, whatever source it names, and is paced by the window as
-// every decision of the daemon's own is.
+// asksAnEnd is whether ev is an end a person or the controller asked of the claim: a stop their
+// route originated (RequestStop.Asked), or the operator's close, which only the operator's close
+// route sends and so carries no flag. Every other event is the daemon's own or the agent's,
+// whatever source it names, and is paced by the window as every decision of the daemon's own is.
 func asksAnEnd(ev Event) bool {
 	switch r := ev.(type) {
 	case RequestStop:
-		return r.Asked
-	case RequestSuspend:
 		return r.Asked
 	case RequestOperatorClose:
 		return true

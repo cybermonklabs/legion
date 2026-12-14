@@ -808,7 +808,6 @@ func valueStrips() []valueStrip { return registry().valueStrips }
 // which is built from this table: a package-level value would be an initialization cycle.
 func frozenValueStrips() []valueStrip {
 	return []valueStrip{
-		{state: withoutUnadmittedStrandedStates, dropped: droppedStrandedState},
 		{issue: withoutUnadmittedWaitAnswer, dropped: droppedWaitAnswer},
 		{issue: withoutWaitingOnIssue, dropped: droppedLineKind},
 		{state: withoutUnadmittedCapabilitySources, dropped: droppedCapabilitySource},
@@ -901,14 +900,13 @@ func (s *server) recordShaping(r *http.Request, id AnswerID, at placement, took 
 // carries it too, since that decision follows restore as a value strip does (refusedAfterTheStop).
 const followsRestore = "the contract the caller states, else its pod's lowest, which a value follows where a key follows the stated contract, else the pod's highest"
 
-// droppedStrandedState, droppedWaitAnswer, droppedLineKind, droppedCapabilitySource,
+// droppedWaitAnswer, droppedLineKind, droppedCapabilitySource,
 // droppedStepStatus, droppedPhase, droppedHoldReason and droppedHeldWord are
 // what the rows of valueStrips name as dropped. They are named rather than written in the rows
 // because the tests that read the daemon's log and the mixed pod's body name a row by them
 // (narrowing_test.go, shaped_answers_test.go). Each names what its row takes by the table's rule
 // rather than by today's value, so the line stays true of a value the table declares later.
 const (
-	droppedStrandedState    = "the entries of strandedClaims in a state this caller does not admit"
 	droppedWaitAnswer       = "the answeredAt and answeredBy of each wait answered by a value this caller does not admit"
 	droppedLineKind         = "the waiting line's kind of every member of a kind this caller does not admit"
 	droppedCapabilitySource = "the source of every capability row of a source this caller does not admit"
@@ -1450,16 +1448,15 @@ func withoutDeploymentRoles(issue Issue) (Issue, bool) {
 	return issue, moved || views
 }
 
-// withoutDeploymentRoleClaims is the state with no stranded claim, waiting wake or pause stop of
-// a role outside floorRoles, each of which a caller below deploymentRolesContract cannot parse
-// (ofFloorRoles decides which, and leftDeploymentRoles names each). A list that names no such
-// claim is left as the source answered it; one that does is copied before an entry is dropped, so
-// the state the source answered is left as it was.
+// withoutDeploymentRoleClaims is the state with no waiting wake or pause stop of a role outside
+// floorRoles, each of which a caller below deploymentRolesContract cannot parse (ofFloorRoles
+// decides which, and leftDeploymentRoles names each). A list that names no such claim is left as
+// the source answered it; one that does is copied before an entry is dropped, so the state the
+// source answered is left as it was.
 func withoutDeploymentRoleClaims(state State) (State, bool) {
-	stranded, strandedLeft := ofFloorRoles(state.StrandedClaims, strandedRole)
 	wakes, wakesLeft := ofFloorRoles(state.WakesWaiting, wakeRole)
-	state.StrandedClaims, state.WakesWaiting = stranded, wakes
-	moved := len(strandedLeft) > 0 || len(wakesLeft) > 0
+	state.WakesWaiting = wakes
+	moved := len(wakesLeft) > 0
 	if state.Paused != nil {
 		if stops, stopsLeft := ofFloorRoles(state.Paused.WaitsOn, stopRole); len(stopsLeft) > 0 {
 			paused := *state.Paused
@@ -1471,17 +1468,12 @@ func withoutDeploymentRoleClaims(state State) (State, bool) {
 }
 
 // leftDeploymentRoles is each claim the band of deploymentRolesContract leaves out of the body,
-// named with the list it left: `stranded <role> of <issue>`, `wake of <role> of <issue>` and
-// `pause stop of <role> of <issue>` for each entry of `strandedClaims`, `wakesWaiting` and the
-// open pause's `waitsOn` that ofFloorRoles leaves out (withoutDeploymentRoleClaims), in the
-// state's order, and then `worker <role> of <issue>` for each worker deploymentRoleWorkers names
-// (withoutDeploymentRoles), sorted.
+// named with the list it left: `wake of <role> of <issue>` and `pause stop of <role> of <issue>`
+// for each entry of `wakesWaiting` and the open pause's `waitsOn` that ofFloorRoles leaves out
+// (withoutDeploymentRoleClaims), in the state's order, and then `worker <role> of <issue>` for
+// each worker deploymentRoleWorkers names (withoutDeploymentRoles), sorted.
 func leftDeploymentRoles(state State) []string {
 	var left []string
-	_, stranded := ofFloorRoles(state.StrandedClaims, strandedRole)
-	for _, c := range stranded {
-		left = append(left, fmt.Sprintf("stranded %s of %s", c.Role, c.Issue))
-	}
 	_, wakes := ofFloorRoles(state.WakesWaiting, wakeRole)
 	for _, wake := range wakes {
 		left = append(left, fmt.Sprintf("wake of %s of %s", wake.Role, wake.Issue))
@@ -1511,7 +1503,7 @@ func floorRole(role claim.Role) bool { return slices.Contains(floorRoles, role) 
 // ofFloorRoles is list split by the role of each entry (floorRole): kept, the entries of a role of
 // floorRoles, and left, every other entry, each in list's order. kept is list itself where left is
 // empty, so a list that names no role of the deployment is served as the source answered it, and
-// a new list otherwise, never nil, as `strandedClaims`, `wakesWaiting` and a pause's `waitsOn` are
+// a new list otherwise, never nil, as `wakesWaiting` and a pause's `waitsOn` are
 // never null on the wire. The band keeps what it keeps and the log names what it leaves, so the
 // two read one decision.
 func ofFloorRoles[T any](list []T, role func(T) claim.Role) (kept, left []T) {
@@ -1529,9 +1521,8 @@ func ofFloorRoles[T any](list []T, role func(T) claim.Role) (kept, left []T) {
 	return kept, left
 }
 
-// strandedRole, wakeRole and stopRole are the role of a stranded claim, of a waiting wake and of a
-// stop the open pause waits on, by which ofFloorRoles splits each list.
-func strandedRole(c StrandedClaim) claim.Role { return c.Role }
+// wakeRole and stopRole are the role of a waiting wake and of a stop the open pause waits on, by
+// which ofFloorRoles splits each list.
 func wakeRole(wake WakeWaiting) claim.Role    { return wake.Role }
 func stopRole(stop PauseStopView) claim.Role  { return stop.Role }
 
@@ -2007,39 +1998,6 @@ func withoutWakesWaiting(state State) (State, bool) {
 // carries neither key. The band reports a move on every body it serves, as withoutTrees does.
 func withoutClaimsToRefresh(state State) (State, bool) {
 	state.ClaimsToRefresh, state.claimsToRefreshHidden = 0, true
-	return state, true
-}
-
-// withoutUnadmittedStrandedStates is state whose report of claims nothing will wake names no
-// claim in a state restore's reader does not admit. It follows the declared table (answers.go's
-// strandedStates) and drops every entry whose state the table holds back from restore
-// (fieldArrivals.heldBack says which states and why): today the `retired`
-// retiredStrandedContract added, and tomorrow any state the table gives a later arrival. The
-// field is older than the floor, so every reader this daemon serves reads it with an
-// enumeration, and the states recorded at the floor are the ones that came with it. Nothing else
-// of that contract is on this route, the operator claim view's three delivery fields being
-// served where no plugin reads. The entry is dropped rather than rewritten, since its state is
-// the claim's own and no older value stands for it, and a reader before that state's arrival
-// refuses the whole body for one of them.
-//
-// It reports whether it took an entry, which is what the log line of this strip is written from
-// (tookOff), as withoutUnadmittedWaitAnswer reports the pair it takes. A report that names no
-// such claim is returned as it is, with no copy made. Otherwise the slice is copied, so the
-// state the source answered is left as it was, and it stays non-nil when every entry goes:
-// `strandedClaims` is never null on the wire (state.go's normalisation).
-func withoutUnadmittedStrandedStates(state State, restore int) (State, bool) {
-	arrivals := arrivalsAt("strandedClaims.*.state")
-	unadmitted := func(c StrandedClaim) bool { return arrivals.heldBack(c.State, restore) }
-	if !slices.ContainsFunc(state.StrandedClaims, unadmitted) {
-		return state, false
-	}
-	stranded := make([]StrandedClaim, 0, len(state.StrandedClaims))
-	for _, c := range state.StrandedClaims {
-		if !unadmitted(c) {
-			stranded = append(stranded, c)
-		}
-	}
-	state.StrandedClaims = stranded
 	return state, true
 }
 

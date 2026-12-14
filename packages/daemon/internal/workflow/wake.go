@@ -1033,8 +1033,8 @@ func (e *Engine) backstopWaits(ctx context.Context, tx pgx.Tx, fact intake.PodBa
 // resumes a claim in process instead, heals a refused wake (wakeForDelivery).
 //
 // The resume's time is the take's: the engine's clock now (e.now()). The stuck warning
-// (internal/daemon's warnStuckResumes) and the stranded report (Stranded, StrandedReleaseWake)
-// count from it, and the pod starts to come back at the take. A wake taken while its release
+// (internal/daemon's warnStuckResumes, NoTurnBound) counts from it, and the pod starts to come
+// back at the take. A wake taken while its release
 // stands is dated again: one taken after a release recorded the role as `released` and before
 // that release's teardown recorded it. Its start waits for the teardown, so its pod starts to come
 // back only when the release takes the old pod. The release's record therefore moves the resume's

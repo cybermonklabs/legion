@@ -156,9 +156,11 @@ var agentActionStates = valuesFrom(agentActionsContract,
 // which the agent actions' `suspendedBy` and `suspensionHeldBy` share. Both arrived with that
 // answer at agentActionsContract, so the list is recorded there whole, `controller` among it. It
 // names each constant rather than reading a roster, as failureCauses does its causes, because a
-// source added later arrives at its own contract.
+// source added later arrives at its own contract. `operator` and `controller` are literal: the
+// suspension-removed entry took both sources, and a reader of every contract since this one
+// admits them.
 var suspendSources = valuesFrom(agentActionsContract,
-	supervise.SuspendedByUnknown, supervise.SuspendedByOperator, supervise.SuspendedByController,
+	supervise.SuspendedByUnknown, "operator", "controller",
 	supervise.SuspendedByDaemon, supervise.SuspendedByExit, supervise.SuspendedByReleased)
 
 const AnswerAgentAction AnswerID = "agent-action"

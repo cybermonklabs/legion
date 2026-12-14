@@ -132,7 +132,7 @@ func storedClaims(t *testing.T, pool *pgxpool.Pool) []supervise.Claim {
 // up again.
 //
 // The passes cover ninety minutes of simulated time, which is the gate arm's own bound
-// (workflow.ArchitectGateWake): the arm reads a root standing at admitted with no design-gate step
+// (architectGateWake): the arm reads a root standing at admitted with no design-gate step
 // registered, which is what two of these three roots are, and the mark the fill wrote is what
 // keeps that reading from waking anybody.
 func TestTheArchitectUpgradeSendsNoTaskAndRaisesNoWakeOnTheFirstPasses(t *testing.T) {

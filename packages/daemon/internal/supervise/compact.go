@@ -68,9 +68,8 @@ var ErrCompactNotEnded = errors.New("the compaction ended and the claim could no
 // a turn gives the claim back itself. A claim whose death the daemon relaunches is sent the owed
 // task when its agent is ready again (sendPending). An agent whose death failed its claim runs
 // again only on a retry, the workflow's or one the operator or the controller asks (retry,
-// askedRetry), and an agent a held suspension stopped runs again only on a resume that may lift
-// it: the operator's lifts every one, and the controller's every one but the operator's own
-// (Claim.HeldAgainst). The task waits for that.
+// askedRetry), and an agent a held suspension stopped runs again on a resume. The task waits for
+// that.
 var ErrCompactProcessGone = errors.New("the claim lost its process while its session was being compacted, so it was not given back and the task it owes was not sent")
 
 // ErrCompactSuspended is a compaction whose end found a suspension held over the claim: one
@@ -82,10 +81,10 @@ var ErrCompactProcessGone = errors.New("the claim lost its process while its ses
 // compaction and the hold runs at that turn's end instead (compactEnded). Either way the task
 // the claim owes was not sent.
 //
-// What becomes of that task is the hold's own, and settle is what decides it. A suspension by
-// a source whose resume restarts this same agent in the same phase — one that holds, and a
-// release — keeps the task through the suspension, and it goes when the agent runs
-// again (SuspendSource.RetiresPhaseTask, settle). The daemon's own suspension ends the
+// What becomes of that task is the hold's own, and settle is what decides it. A release, whose
+// wake restarts this same agent in the same phase, keeps the task through the suspension, and it
+// goes when the agent runs again (SuspendSource.RetiresPhaseTask, settle). The daemon's own
+// suspension ends the
 // claim's phase, so settle retires the task queued for that phase with it and nothing sends
 // it; the claim's next phase brings a task of its own. A hold of the daemon's that a start
 // drops before it runs is neither: the claim runs on, and the turn this answer left it

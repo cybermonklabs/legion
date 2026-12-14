@@ -91,20 +91,20 @@ func projectTokens(t *testing.T, project string) func(issue string, role claim.R
 
 // A session name two claims recorded before the daemon held sessions is held for neither (the
 // claim_sessions migration), so each is refused its registration, its resume and its enrollment
-// under it; relaunched, either would be refused again and again. So the boot suspends each through
-// the operator's suspend, once whatever number of names it shares, before anything relaunches
-// them, and names each name, its claims and the statement that settles it at Error; a claim of the
-// same boot holding its own session is left as it was, and no launch is made for any claim of the
-// names. A claim in a turn holds the suspension for that turn's end (it stops the process at the
-// operator's stop timeout), which is no failure of the boot. A queued claim recording one is in no
-// state a suspension reaches: it is left queued, and its launch is refused before anything starts,
-// so it ends failed within its launch budget. A name is an agent's own text, so the statement
-// carries it as an escape string literal, its backslashes and quotes doubled.
+// under it; relaunched, either would be refused again and again. So the boot fails each, once
+// whatever number of names it shares, before anything relaunches them: a launch failure whose
+// sentence names the name, its process stopped, and the boot names each name, its claims and the
+// statement that settles it at Error. A claim in a turn fails too. A claim of the same boot
+// holding its own session is left as it was, and no launch is made for any claim of the names. A
+// queued claim recording one has no process to stop: it is left queued, and its launch is refused
+// before anything starts, so it ends failed within its launch budget. A name is an agent's own
+// text, so the statement carries it as an escape string literal, its backslashes and quotes
+// doubled. Once the statement records a claim as the rightful holder, the operator's retry starts
+// that claim again in its own session.
 //
-// The control: drop the boot step (start's call of suspendSessionConflicts); the claims are
-// re-adopted live, each a relaunch away from the refusal, and the test fails naming them (the pull
-// request records the run).
-func TestAClaimWhoseIdIsHeldTwiceIsSuspendedAtBoot(t *testing.T) {
+// The control: drop the boot step (start's call of failSessionConflicts); the claims are
+// re-adopted live, each a relaunch away from the refusal, and the test fails naming them.
+func TestAClaimWhoseIdIsHeldTwiceFailsAtBoot(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
 	cfg.LaunchFailureLimit = 1
@@ -135,15 +135,17 @@ func TestAClaimWhoseIdIsHeldTwiceIsSuspendedAtBoot(t *testing.T) {
 	logs := &syncBuffer{}
 	d := startDaemonLogging(t, cfg, fakeRuntime(rt, &built{}), slog.New(slog.NewJSONHandler(logs, nil)))
 
-	for _, tok := range []claim.Token{first, second} {
-		if got := d.claim(tok); got.State != string(supervise.StateSuspended) || got.SuspendedBy != string(supervise.SuspendedByOperator) {
-			t.Errorf("%s, whose session is held for no claim, is %s suspended by %q after the boot; want it suspended by the operator's suspend",
-				tok, got.State, got.SuspendedBy)
+	named := map[string]bool{"session name not its own: session " + twice: true, "session name not its own: file-name shared.jsonl": true}
+	for _, tok := range []claim.Token{first, second, busy} {
+		got := d.claim(tok)
+		if got.State != string(supervise.StateFailed) || got.SuspendedBy != "" || got.Failure == nil || got.Failure.Cause != supervise.CauseLaunchRefused {
+			t.Errorf("%s, whose session is held for no claim, is %s suspended by %q with the failure %+v after the boot; want it failed, launch_refused",
+				tok, got.State, got.SuspendedBy, got.Failure)
+			continue
 		}
-	}
-	if got := d.claim(busy); got.State != string(supervise.StateWorking) || !got.SuspensionHeld {
-		t.Errorf("%s, in a turn with its session held for no claim, is %s holding a suspension %t after the boot; want the boot to have served with its suspension held for the turn",
-			busy, got.State, got.SuspensionHeld)
+		if !named[got.Failure.Detail] {
+			t.Errorf("%s failed saying %q, want the conflict that failed it, one of %v", tok, got.Failure.Detail, named)
+		}
 	}
 	// The boot restores the queued claim, a launch at generation 1 with no process, as
 	// launch_uncertain (supervisor.restore, supervise.Claim.ReleasedLaunch), and its relaunch pass
@@ -154,7 +156,7 @@ func TestAClaimWhoseIdIsHeldTwiceIsSuspendedAtBoot(t *testing.T) {
 		return state, state != string(supervise.StateLaunchUncertain)
 	})
 	if released != string(supervise.StateQueued) {
-		t.Errorf("%s, queued with its session held for no claim, is %s after the boot; want it left queued, in no state a suspension reaches", queued, released)
+		t.Errorf("%s, queued with its session held for no claim, is %s after the boot; want it left queued, with no process to stop", queued, released)
 	}
 	if got := d.claim(own); got.State != string(supervise.StateIdle) {
 		t.Errorf("%s, which holds its own session, is %s after the boot, want it idle as it was", own, got.State)
@@ -168,23 +170,9 @@ func TestAClaimWhoseIdIsHeldTwiceIsSuspendedAtBoot(t *testing.T) {
 	for _, call := range rt.CallsOf("Suspend") {
 		stops[call.Locator.Claim]++
 	}
-	if stops[first] != 1 || stops[second] != 1 || stops[own] != 0 {
-		t.Errorf("the boot stopped the processes %v, want %s's and %s's once each, though they share two names, and not %s's", stops, first, second, own)
+	if stops[first] != 1 || stops[second] != 1 || stops[busy] != 1 || stops[own] != 0 {
+		t.Errorf("the boot stopped the processes %v, want %s's, %s's and %s's once each, though they share two names, and not %s's", stops, first, second, busy, own)
 	}
-	// Each suspension's reason names the name it is for, which the claim row does not keep, so the
-	// log line is where an operator reads it (acceptance of #4220, row 8a): one line for each of
-	// the two claims suspended at once, each naming one of the names they share.
-	var reasons []string
-	for _, l := range loggedLines(t, logs.String(), "supervise: suspended") {
-		if reason, _ := l["reason"].(string); strings.HasPrefix(reason, "session name not its own: ") {
-			reasons = append(reasons, reason)
-		}
-	}
-	named := map[string]bool{"session name not its own: session " + twice: true, "session name not its own: file-name shared.jsonl": true}
-	if len(reasons) != 2 || !named[reasons[0]] || !named[reasons[1]] {
-		t.Errorf("the boot's suspensions gave the reasons %q, want one for each of %s and %s, naming a name they share", reasons, first, second)
-	}
-
 	lines := loggedLines(t, logs.String(), "recorded by claims that do not hold it")
 	if len(lines) != 2 {
 		t.Fatalf("the boot logged %d lines naming a name held for none, want 2: %v", len(lines), lines)
@@ -245,6 +233,24 @@ func TestAClaimWhoseIdIsHeldTwiceIsSuspendedAtBoot(t *testing.T) {
 	}
 	if holder, ok := heldFor(t, cfg.PostgresDSN, project, supervise.HoldSessionID, twice); !ok || holder != first {
 		t.Errorf("after both runs of the settle statement %q is held for %q, want %s, the claim the first run recorded", twice, holder, first)
+	}
+
+	// first records the shared file name as well, which its own line settles the same way. Once
+	// both of its names are its own, the operator's retry starts it again in its own session.
+	fileSettle, _ := byName["shared.jsonl"]["settle"].(string)
+	if tag, err := st.Pool().Exec(context.Background(), strings.ReplaceAll(fileSettle, "<token>", string(first))); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("the file name's settle statement run for %s moved %d rows (%v), want 1", first, tag.RowsAffected(), err)
+	}
+	resumes := len(rt.CallsOf("Resume"))
+	if status, body := d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(first)+"/retry", nil, true); status/100 != 2 {
+		t.Fatalf("the operator's retry of %s answered %d %s, want it started", first, status, body)
+	}
+	retried := testwait.Until(t, string(first)+" resumed by the operator's retry", func() ([]fake.Call, bool) {
+		calls := rt.CallsOf("Resume")[resumes:]
+		return calls, len(calls) > 0
+	})
+	if retried[0].Spec.Claim != first || retried[0].Spec.ResumeSessionFile != "/sessions/a/shared.jsonl" {
+		t.Errorf("the retry resumed %s from %q, want %s from its own session file", retried[0].Spec.Claim, retried[0].Spec.ResumeSessionFile, first)
 	}
 }
 

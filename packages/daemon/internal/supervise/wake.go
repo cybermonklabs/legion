@@ -867,7 +867,7 @@ func (m *Machine) wakeRan(kind WakeKind, paced bool, waitedFor time.Duration, le
 			WakeWait{DueAtJoin: due, PassedBy: passed, LeftAhead: left, RanAt: m.deps.Clock.Now()})...)
 }
 
-// spendKeptPlace ends the position a controller's or operator's suspension or stop kept for this
+// spendKeptPlace ends the position a controller's or operator's stop kept for this
 // claim's launch (Machine.keptPlace), at a run of that launch the pacing did not decide: an
 // operator's retry, resume or spawn, or a parked launch an operator's request ran now. It answers
 // the Let that run's line names (wakeRan): none of the pacer's, but keptPlace and the old join where
@@ -1208,7 +1208,7 @@ func (m *Machine) runParkedLaunchNow(ctx context.Context, ev Event) error {
 // start is cleared (Claim.Start), and neither runWake nor the end of a later wait of the same launch
 // ends it for that start's work.
 func (m *Machine) runDroppedLaunchForRetry(ctx context.Context, ev Event, dropped *wake) (ran bool, err error) {
-	if asked, retry := ev.(RequestAskedRetry); !retry || asked.By != SuspendedByOperator || dropped == nil || m.held != nil {
+	if asked, retry := ev.(RequestAskedRetry); !retry || asked.By != AskedByOperator || dropped == nil || m.held != nil {
 		return false, nil
 	}
 	if _, paused := m.pauseHolds(); paused {
@@ -1285,11 +1285,11 @@ func (m *Machine) reparkWake(ctx context.Context, dropped *wake) {
 //
 // The daemon's resume by rule is none of them: it meets a parked claim with "the claim runs:
 // nothing to resume" (nothingToDo), which is the truth — the wake the claim waits for is the
-// launch that rule would make. Nor is the controller's resume_agent or retry, which the pacing makes
+// launch that rule would make. Nor is the controller's retry, which the pacing makes
 // wait (exemptWake): dropping the wake for it would park a wake of its own behind every turn the
 // queue holds, for the launch this claim already waits its turn for, so it reaches the agent while
-// its claim is parked launching, is refused because that claim is neither suspended nor failed,
-// and the claim keeps the turn it holds.
+// its claim is parked launching, is refused because that claim is not failed, and the claim keeps
+// the turn it holds.
 func dropsWaitingWake(ev Event) bool {
 	if _, ok := ev.(RequestForgetSession); ok {
 		return true
@@ -1313,11 +1313,9 @@ func operatorDelivery(ev Event) bool {
 // operator's spawn route and nothing else — the project controller is exempt by identity, in the
 // gate itself, which covers the launches no request raises as well (reserveWake,
 // claim.IsController). The same two events from the agent door are paced: the controller's
-// resume, retry and fresh session (api's resumeAgent, retryAgent, claimFreshSession) are launches
-// an agent raises, as many at once as it asks for — a controller lifting its own holds after a
-// deploy asks one for every agent it held — and let through, they would start them all at once,
-// past `worker_wakes_per_minute`, the bound a deployment sets on the wakes the daemon causes a
-// minute.
+// retry and fresh session (api's retryAgent, claimFreshSession) are launches an agent raises, as
+// many at once as it asks for, and let through, they would start them all at once, past
+// `worker_wakes_per_minute`, the bound a deployment sets on the wakes the daemon causes a minute.
 // Every other path into a launch is paced, so every other event is too: an operator's delivery
 // carries no launch of its own, and revive reads the exemption from the delivery itself
 // (deliverResuming).
@@ -1331,9 +1329,9 @@ func exemptWake(ev Event) bool {
 	case RequestSpawn:
 		return ev.Exempt
 	case RequestResume:
-		return ev.By == SuspendedByOperator
+		return ev.By == AskedByOperator
 	case RequestAskedRetry:
-		return ev.By == SuspendedByOperator
+		return ev.By == AskedByOperator
 	}
 	return false
 }

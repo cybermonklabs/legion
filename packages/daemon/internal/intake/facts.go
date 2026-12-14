@@ -2979,10 +2979,8 @@ func CheckWakeOf(issue string, wake record.CheckWakeDue) CheckWakeDue {
 }
 
 // CheckLookEnded is a look of issue Issue's production check ending with no report: Cause is
-// `look bound` (the check_look row due at the look's bound), `operator hold` or `controller hold`
-// (a check start the outbox met a suspension of the check's role on, which holds against every
-// rule, named by whose it is) or `claim failed` (the implementer's claim
-// failed in the look). Look names the look, so a row of a look already ended changes nothing,
+// `look bound` (the check_look row due at the look's bound) or `claim failed` (the implementer's
+// claim failed in the look). Look names the look, so a row of a look already ended changes nothing,
 // and OpenedAt names the check, since several checks can have the same look number.
 // A zero opening can identify only the newest check at generation zero.
 type CheckLookEnded struct {

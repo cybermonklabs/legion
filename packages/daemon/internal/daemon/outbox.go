@@ -4260,32 +4260,11 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		}
 		// A child of a closed tree re-admitted as a root of its own keeps its roles' claims, which
 		// still name the tree it left; each is re-pointed before anything else here, so it binds this
-		// tree's lifecycle and launches in this tree's resources, and so does whatever resumes its
-		// agent while this start waits (the resume that lifts a suspension the operator or the
-		// controller holds over that agent). The issue the supervisor keeps beside the machine
-		// (volumeLost) never moves with it: a claim's issue is fixed for its life.
+		// tree's lifecycle and launches in this tree's resources. The issue the supervisor keeps
+		// beside the machine (volumeLost) never moves with it: a claim's issue is fixed for its life.
 		if found && machine.Claim().Tree != issue.Tree {
 			if err := machine.Retree(ctx, issue.Tree); err != nil {
 				return err
-			}
-		}
-		// A suspension that holds — the operator's or the controller's — holds its
-		// claim until a resume lifts it: the start, and the task it gives, wait on the row's
-		// backoff. StartedBy refuses the same in the claim's own decision. A check start of a new
-		// look does not wait: its look cannot run, and ends, its cause naming the holder
-		// (checkLookHeld). The boot's new task of a look that is open already
-		// (record.SuperviseRequest.LookReissue, workflow's RepairOpenChecks) waits as a phase start
-		// does: it starts no look, so the hold ends none, and a last look's end would close the
-		// check as not run (R6 of dispatch://INFRA-3518). The look's own bound still ends the look
-		// while the row waits, and the row then finishes at its fence (checkLookHolds). A retro's
-		// start waits as a phase start does: should the hold last to the retro's bound, the bound
-		// ends the retro, and the row's next try finishes (retroHolds).
-		if found {
-			if held := machine.Claim(); held.RuleHolds() {
-				if payload.CheckLook > 0 && !payload.LookReissue {
-					return r.checkLookHeld(ctx, row, payload, *check, held.Holder())
-				}
-				return fmt.Errorf("start %s of %s: %w", payload.Role, issue.Key, held.RuleHoldError())
 			}
 		}
 		// A task of a next change written before the generation's start at the branch ran
@@ -7283,27 +7262,6 @@ func (r *outbox) runRetro(ctx context.Context, issue string, run uint64) (*recor
 		return nil, fmt.Errorf("read the record of run %d of %s: %w", run, issue, err)
 	}
 	return retro, nil
-}
-
-// checkLookHeld is the start of a new look that met a hold of the check's own role: a suspension
-// of the operator's or the controller's (supervise.Claim.RuleHolds), holds naming whose
-// (supervise.Claim.Holder). A phase start waits for the resume that lifts it, but a look cannot
-// run while the role is held, and its bound would end it anyway, so the look ends now as one
-// nobody reported (intake.CheckLookEnded, of check, the one checkLookHolds read) and the row
-// finishes without acting. Its cause names the holder — `operator hold` or `controller hold` —
-// so the retry the look names says whose resume it waited on. The event is the
-// issue, the check (record.ProductionCheck.ID) and the look: the same look held twice is one
-// fact, and look 1 of another check is a different fact. A boot's reissued task for an
-// open look (record.SuperviseRequest.LookReissue) waits for the resume like a phase start.
-func (r *outbox) checkLookHeld(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, check record.ProductionCheck,
-	holds supervise.SuspendSource) error {
-	r.log.Info("production check start finishes without acting", "row", row.ID, "issue", row.Issue, "look", payload.CheckLook,
-		"why", fmt.Sprintf("the %s suspended the check's role; the look ends", holds))
-	if _, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("check-look-hold:%s:%s:%d", row.Issue, check.ID(), payload.CheckLook),
-		intake.CheckLookEnded{Issue: row.Issue, Look: payload.CheckLook, Cause: string(holds) + " hold", OpenedAt: check.OpenedAt}, r.handlers...); err != nil {
-		return fmt.Errorf("end look %d of %s's production check on the %s's hold: %w", payload.CheckLook, row.Issue, holds, err)
-	}
-	return nil
 }
 
 // checkLook is a look's bound coming due (record.CheckLook): the look it names ends as one nobody

@@ -646,9 +646,10 @@ var failureCauses = valuesFrom(recordFieldsContract,
 // every fact that holds an issue that is not working now. Both arrived at
 // whyAndLineFieldsContract, so each list is recorded there. lineParts stays literal:
 // record.LinePart is a numbered constant (`int`) whose words come from its String method, so no
-// string constant of the tree spells them.
+// string constant of the tree spells them. `claim_stopped` is literal too: the suspension-removed
+// entry took the state that served it, and a reader of every contract since this one admits it.
 var lineParts = valuesFrom(whyAndLineFieldsContract, "returned", "starting")
-var whyStates = valuesFrom(whyAndLineFieldsContract, WhyClaimStopped, WhyWaiting, WhyBlocked, WhyUnlisted)
+var whyStates = valuesFrom(whyAndLineFieldsContract, "claim_stopped", WhyWaiting, WhyBlocked, WhyUnlisted)
 
 // lineKinds is every reason a member stands in the waiting line. The field arrived at
 // whyAndLineFieldsContract with four words, and its list grew once: `waiting_on_issue`, a

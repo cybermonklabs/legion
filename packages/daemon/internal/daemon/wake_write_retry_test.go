@@ -153,8 +153,6 @@ func TestARefusedStopOfAStuckClockIsRetriedAndLandsBeforeTheLetOutsStart(t *test
 	}
 	resume := recordPodWake(t, w.idleStore, store.PodResume{Release: release, Project: "legion", Issue: issue,
 		Role: string(role), Claim: string(token), Kind: pods.WakeDelivery, At: woke})
-	released := supervise.Claim{Token: token, Project: "legion", Tree: issue, Issue: issue, Role: role,
-		State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByReleased}
 	recordResumeClockWrites(t, pool)
 	open := refuseWrites(t, pool, "pod_resumes", "new.queued and not old.queued")
 	logs := &syncBuffer{}
@@ -188,23 +186,7 @@ func TestARefusedStopOfAStuckClockIsRetriedAndLandsBeforeTheLetOutsStart(t *test
 		t.Fatalf("the resume's clock reads stopped %t at %s; want it running from the let-out %s", queued, clock, letOut)
 	}
 
-	stranded := func(now time.Time) []workflow.ReleasedWake {
-		t.Helper()
-		wakes, err := store.ReadOnly(ctx, pool, "read the stranded wakes", func(ctx context.Context, tx pgx.Tx) ([]workflow.ReleasedWake, error) {
-			return strandedReleaseWakes(ctx, w.idleStore, tx, "legion", []supervise.Claim{released}, now)
-		})
-		if err != nil {
-			t.Fatalf("the stranded read: %v", err)
-		}
-		return wakes
-	}
-	if wakes := stranded(letOut.Add(-time.Minute)); len(wakes) != 0 {
-		t.Fatalf("the stranded read a minute before the let-out = %+v; want none: the resume's clock runs from the let-out", wakes)
-	}
-	due := letOut.Add(workflow.StrandedReleaseWake)
-	if wakes := stranded(due); len(wakes) != 1 || wakes[0].Claim != token || !wakes[0].ClockAt.Equal(letOut) {
-		t.Fatalf("the stranded read ten minutes after the let-out = %+v; want the resume of the %s's claim %s of %s with its clock at %s", wakes, role, token, issue, letOut)
-	}
+	due := letOut.Add(workflow.NoTurnBound)
 	const stuckLine = "has had no first turn"
 	w.warnStuckResumes(ctx, due.Add(-time.Minute))
 	if strings.Contains(logged.String(), stuckLine) {

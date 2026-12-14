@@ -60,7 +60,7 @@ func (w *wake) leave() {
 // and the boot reads it for the places it takes (internal/daemon's placeRelaunches), so none of
 // them sorts a claim apart.
 //
-// The controller's or the operator's suspension or stop of a claim whose launch waits keeps that
+// The controller's or the operator's stop of a claim whose launch waits keeps that
 // launch's position in memory (keepWakePlace): its queue, its order among the pacing's joins, and
 // its original join time and turn. The claim's next launch takes the position back ahead of every
 // wake that joined that queue later (placeFor), in the first queue where the position was kept
@@ -337,7 +337,7 @@ func (m *Machine) moveWakeToFirst(line string, markedAt time.Time) {
 }
 
 // keepWakePlace keeps a waiting launch's position before letGo disarms its timer, for the claim's
-// next launch (Machine.keptPlace, placeFor), at a controller's or operator's suspension or stop
+// next launch (Machine.keptPlace, placeFor), at a controller's or operator's stop
 // (keepsWakePlace). Only a wake that starts a process holds one (StartsProcess). Keep and a racing
 // turn are decided under the pacer's lock: a returned place let out first has spent its position,
 // and Keep answers nothing (wakepace.Place.Keep).

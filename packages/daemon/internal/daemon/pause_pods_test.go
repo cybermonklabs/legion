@@ -120,19 +120,19 @@ func TestTheStuckWarningReadsTheStuckClockAndPassesOverAPausedProject(t *testing
 	}
 	const warning = "has had no first turn"
 
-	w.warnStuckResumes(ctx, woke.Add(workflow.StrandedReleaseWake+time.Minute))
+	w.warnStuckResumes(ctx, woke.Add(workflow.NoTurnBound+time.Minute))
 	if strings.Contains(logged.String(), warning) {
 		t.Fatalf("the log = %q, want no warning: the wake's own ten minutes are not its stuck clock's", logged)
 	}
 
 	pause := openLegionPause(t, pool, letOut)
-	w.warnStuckResumes(ctx, letOut.Add(workflow.StrandedReleaseWake))
+	w.warnStuckResumes(ctx, letOut.Add(workflow.NoTurnBound))
 	if strings.Contains(logged.String(), warning) {
 		t.Fatalf("the log = %q, want no warning while the project is paused, for its own issue or another project's", logged)
 	}
 
 	endLegionPause(t, pool, pause, letOut.Add(time.Minute))
-	w.warnStuckResumes(ctx, letOut.Add(workflow.StrandedReleaseWake))
+	w.warnStuckResumes(ctx, letOut.Add(workflow.NoTurnBound))
 	for _, issue := range []string{"LEGION-208", "OTHERPROJECT-5"} {
 		if !strings.Contains(logged.String(), "issue="+issue) {
 			t.Fatalf("the log = %q, want a warning for %s once the pause has ended", logged, issue)

@@ -24,14 +24,14 @@ const architectWakeGeneration = 2
 
 // pastTheHandshake is how long ago a fixture queues a task or raises an entry when the case is
 // about an architect that has had the work long enough: one minute past the bound the two
-// handshake arms read (workflow.StrandedReleaseWake). insideTheHandshake is the other side of
+// handshake arms read (workflow.NoTurnBound). insideTheHandshake is the other side of
 // that bound, and pastTheGate and insideTheGate the two sides of the gate arm's own
-// (workflow.ArchitectGateWake).
+// (architectGateWake).
 var (
-	pastTheHandshake   = workflow.StrandedReleaseWake + time.Minute
-	insideTheHandshake = workflow.StrandedReleaseWake - time.Minute
-	pastTheGate        = workflow.ArchitectGateWake + 30*time.Minute
-	insideTheGate      = workflow.ArchitectGateWake - 30*time.Minute
+	pastTheHandshake   = workflow.NoTurnBound + time.Minute
+	insideTheHandshake = workflow.NoTurnBound - time.Minute
+	pastTheGate        = architectGateWake + 30*time.Minute
+	insideTheGate      = architectGateWake - 30*time.Minute
 )
 
 // architectWakeFixture is one root the stall reading is asked about. The base shape
@@ -882,7 +882,7 @@ func TestTheUnreachableClaimArchitectWakeIsRaisedOnlyWhereNoQueuedStartRelaunche
 }
 
 // A queued start no lane holds that has not run against the claim is the daemon's next move only
-// for the bound the second arm reads (workflow.StrandedReleaseWake, ten minutes): a start of the
+// for the bound the second arm reads (workflow.NoTurnBound, ten minutes): a start of the
 // run that has stood owed longer than that is no next move, and the arm names the failed claim,
 // once (the architect's reading of R7 at dispatch://INFRA-2614). The control is the same start
 // queued inside the bound, which the arm waits for. Each row is dated by its age in the store's own
