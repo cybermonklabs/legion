@@ -353,8 +353,9 @@ leave open each due ask (`@legion/envoy-client/stale-asks`).
   token commands, and HTTP whenever `stop_hook_active` is `true` (so a continued turn never loops),
   whenever `ENVOY_STALE_ASK_HOURS` is `0`, and whenever the session's state directory holds the
   `update-answered` marker that a Claude Code Legion pane writes after its `legion` tool's
-  `ready_for_update` answers (`src/update-answered-marker.ts`, cleared at the next
-  `UserPromptSubmit` before the claim gate). Dispatch outages and read timeouts (`3 s`) print one
+  `ready_for_update` answers (`src/update-answered-marker.ts`; in any pane it is cleared once the
+  transcript row of the next prompt confirms that Claude Code saved it, as "Legion phase workers"
+  says). Dispatch outages and read timeouts (`3 s`) print one
   `envoy:` line to stderr and exit 0 with empty stdout; a pending secrets-broker credential trade
   with no device-login lock held is cut once output drains (`endOnceWritten`), so the hook never
   stalls past its 20 s timeout.
@@ -804,7 +805,24 @@ the implementer's Legion plugin alone), and a per-claim
   the bridge handles both alike. The bridge runs Claude Code with `--replay-user-messages` and
   answers a delivery only once Claude Code re-emits it as the user message it took, or with an
   error once Claude Code ended a step without taking it or exited; a relayed frame is `done` on
-  that answer.
+  that answer;
+- drives the phase reminder (`src/legion-phase-hook.ts`) from the hooks Claude Code fires against
+  `legion_phase_hook`. The `UserPromptSubmit` hook passes the submission's `prompt_id` and never
+  its text, since two prompts may share a text. What a prompt moves in the reminder's record (the
+  count starting again) and the `update-answered` marker's removal wait under that id until the
+  transcript's user row with the same `promptId` confirms that Claude Code saved the turn. That
+  row's `uuid` and `mergedSendUuids` name the input frames the submission holds. A frame already
+  counted counts for nothing, and a submission of nothing but the server's own reminders starts no
+  count: each reminder's inbox line frame is recorded before the line is handed over. A prompt
+  whose hook ran in a process that died before its row moves nothing, and the replay, which Claude
+  Code runs under a new `prompt_id`, is confirmed once. A `Stop` waits up to 3 s for the row of
+  the prompt that started its turn, since Claude Code can run the hook before that row lands;
+  `StopFailure` does not wait. A row that lands later still applies where its prompt's hook was:
+  the count is the reminders counted since that hook, and the marker goes only if it was left
+  before the hook, so a `ready_for_update` answered after the prompt keeps its marker. A confirmed
+  prompt drops every prompt kept before it, since its later reset supersedes theirs. These rules
+  rest on the prompt identity probe on Claude Code 2.1.310 and 2.1.311
+  (`gs://theorem-build-io/out/legion/linux-2471/promptid-probe-ESpj2s/`).
 
 The inbox supplies a stable native user UUID for each delivery.
 A person's Send and its replay card use the same UUID, not their text or envelope ids.

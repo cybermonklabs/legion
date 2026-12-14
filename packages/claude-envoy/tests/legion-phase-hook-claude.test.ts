@@ -314,6 +314,9 @@ interface WorkerRun {
   readonly backgroundWork: readonly boolean[]
   /** The phase-stall record the real server left on disk (`phaseStallFile`). */
   readonly record: unknown
+  /** The prompts the real server still held pending, and the input frames it counted, beside
+   * that record (`PhaseStallRecord`). */
+  readonly prompts: { readonly pendingPrompts?: unknown; readonly countedFrames?: unknown }
   /** Claude Code's whole `--debug` log, for a failure's sake. */
   readonly debug: string
 }
@@ -553,9 +556,10 @@ async function runWorker(options: {
 
   const debug = await readFile(join(configDir, "debug", `${SESSION}.txt`), "utf8")
   const paneLog = (await readFile(paneLogFile, "utf8").catch(() => "")).split("\n").filter(Boolean)
-  const record = await readFile(phaseStallFile(configDir, SESSION), "utf8")
-    .then((text): unknown => JSON.parse(text))
+  const written = await readFile(phaseStallFile(configDir, SESSION), "utf8")
+    .then((text) => JSON.parse(text) as Record<string, unknown>)
     .catch(() => undefined)
+  const { pendingPrompts, countedFrames, ownFrames: _own, ...record } = written ?? {}
   return {
     events,
     turns: requests.filter((request) => request.path === "/v1/messages"),
@@ -568,7 +572,8 @@ async function runWorker(options: {
       return match === null ? [] : [match[1] ?? ""]
     }),
     ...settleLines(paneLog),
-    record,
+    record: written === undefined ? undefined : record,
+    prompts: { pendingPrompts, countedFrames },
     debug,
   }
 }
@@ -666,6 +671,12 @@ test.skipIf(claude === undefined)(
       count: 1,
       reported: false,
       lastMessage: "Still going.",
+    })
+    // Each of the two prompts the real binary submitted was confirmed by its own row, through the
+    // `prompt_id` the generated hook entry passes, and none is left waiting.
+    expect(run.prompts).toEqual({
+      pendingPrompts: undefined,
+      countedFrames: [expect.any(String), expect.any(String)],
     })
 
     expect(run.daemonPaths).toContain("/legion/v1/claims/owed")
