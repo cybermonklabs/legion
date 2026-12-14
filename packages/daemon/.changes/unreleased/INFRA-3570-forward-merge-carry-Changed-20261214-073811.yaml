@@ -7,7 +7,7 @@ body: |-
   The review round still ends only on GitHub's answer for the new head, so the required checks run again there.
   An answer of no, or a read that failed, keeps the approval at its own head, and the stuck notice says which.
   A linked pull request's review decision is no longer cleared by a push.
-  An attested task whose approval carried passes at the new head.
+  An attested task whose approval carried records its pass at the approved head and finishes at the new head.
   `pull_requests.forward_read` no longer stores `clean`.
   After the review approval the merge of the base is the merger's: a confirmed conflict asks no implementer and holds no worker until the move into merging asks the merger, and an implementer's open ask is withdrawn at the move past the review.
 time: 2026-12-14T07:38:11Z

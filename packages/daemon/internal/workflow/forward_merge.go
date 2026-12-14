@@ -41,15 +41,13 @@ func (e *Engine) readForwardMerge(ctx context.Context, tx pgx.Tx, s TaskScope, p
 }
 
 // carryFrom is the head whose standing at pr's head a merge of the base forward decides, "" for
-// none: on the own pull request of a task whose steps passed (passedAttested), the head its last
-// pass stands at (record.PlanTask.JoinedHead), where the task finishes (passedHeadCurrent);
-// otherwise, where the task stands at its reviewer's step or after it (approvalCarries), the head
-// its review approved (approvedHead).
+// none: on the own pull request of a task whose last pass waits for its attestations
+// (waitsForAttestation), the head that pass recorded (record.PlanTask.JoinedHead), where the
+// finishing check reads from too (PassStandsAt), so a chain of merges of the base carries in one
+// read; otherwise, where the task stands at its reviewer's step or after it (approvalCarries), the
+// head its review approved (approvedHead).
 func (e *Engine) carryFrom(ctx context.Context, tx pgx.Tx, s TaskScope, pr record.PullRequest) (string, error) {
-	if task, passed := passedAttested(s); passed {
-		if pr.Linked {
-			return "", nil
-		}
+	if task, waits := waitsForAttestation(s); waits && !pr.Linked {
 		return task.JoinedHead, nil
 	}
 	if !approvalCarries(s) {
@@ -59,20 +57,24 @@ func (e *Engine) carryFrom(ctx context.Context, tx pgx.Tx, s TaskScope, pr recor
 }
 
 // readOwed says whether a forward read of pr is owed where s's task stands: on its own pull request
-// while its steps passed (passedAttested), or where an approval of it carries (approvalCarries).
+// while its last pass waits for its attestations (waitsForAttestation), or where an approval of it
+// carries (approvalCarries).
 func readOwed(s TaskScope, pr record.PullRequest) bool {
-	_, passed := passedAttested(s)
-	return passed && !pr.Linked || approvalCarries(s)
+	_, waits := waitsForAttestation(s)
+	return waits && !pr.Linked || approvalCarries(s)
 }
 
-// passedAttested is s's task where its steps passed in a plan of attested tasks (record.TaskPassed):
-// it waits for the attestations of its work before it is done (finishAttested).
-func passedAttested(s TaskScope) (record.PlanTask, bool) {
+// waitsForAttestation is s's task where its last own-step pass waits for the attestations of its
+// work in a plan of attested tasks: its steps passed (record.TaskPassed), or it holds its merge
+// for them (record.StepWaitAttestation). These are the tasks the ancestry read of the head the
+// pass stands at serves (outbox's readTaskAttestations).
+func waitsForAttestation(s TaskScope) (record.PlanTask, bool) {
 	if s.plan == nil || !s.plan.TaskAttestations {
 		return record.PlanTask{}, false
 	}
 	task, ok := s.plan.TaskOf(s.walk.Task)
-	return task, ok && task.State == record.TaskPassed
+	return task, ok && task.JoinedHead != "" &&
+		(task.State == record.TaskPassed || task.State == record.TaskRunning && task.StepWait == record.StepWaitAttestation)
 }
 
 // approvalCarries says whether s's task stands where a merge of the base forward carries its
