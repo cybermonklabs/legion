@@ -1044,8 +1044,10 @@ export function createLegionTool(deps: {
         "An earlier version that reads the block only reads a stored one. " +
         "If a task has an `implementer` step, each other step of the type implementation comes before it. " +
         "Each `tester`, `reviewer` or `acceptance:owner` step comes after it. These rules apply to deployment and plan roles alike. " +
-        "A task with no needs, or with a step of the type implementation, includes an `implementer` step. " +
-        "A task that tests or reviews other tasks may omit it. Such a task reads the pull request Legion opens from the joined work. " +
+        "A task with a step of the type implementation includes an `implementer` step. Any other task may omit it. " +
+        "One that needs other tasks reads the pull request Legion opens from their joined work. One that needs no task has no " +
+        "pull request: it names no `tester` or `reviewer` step, only steps such as `acceptance:owner` that judge the issue " +
+        "against its goal, and no task needs it. " +
         "A step may name a key after its role, as in `planner:k implementer:k tester reviewer`. Keys contain lowercase " +
         "letters, digits and hyphens, start with a letter, and have at most 32 bytes. Acceptance uses `owner`. Other roles " +
         "may use another key or no key. A key names one agent identity. Do not assign an implementation " +
@@ -1055,16 +1057,18 @@ export function createLegionTool(deps: {
         "Shared keys do not reuse sessions across roles. Unkeyed steps have agents of their own. " +
         "Each `needs` names another task's block as dispatch://<KEY>/artifact/plan-md#b-<id>. A task starts after each need " +
         "passes its own steps, from their joined work. That pass is not an attestation permitting merge. Independent tasks " +
-        "run at one time. Exactly one task is needed by no other task. Only that task merges the issue's work and runs its " +
-        "retro. If it has no implementation step, its owner performs the retro with handoff_complete, plan_rating and " +
-        "plan_reason. A task with no explicit steps runs the project's default steps. Give the plan before the issue's " +
+        "run at one time. Each task that no other task needs ends its work by itself: it runs its own retro, then its own merge " +
+        "where it has a pull request, and the issue's close waits for the last of them. A task another task needs merges with " +
+        "the task that needs it. If a task that ends by itself has no implementation step, its owner performs its retro with " +
+        "handoff_complete, plan_rating and plan_reason. A task with no explicit steps runs the project's default steps. Give the plan before the issue's " +
         "work starts: a root's before its design gate opens, a child's before set_child_todo sets it todo. A later version that changes only " +
         "the text of a running task is taken: the task goes on at its step, and every later start of it reads the new text. The answer is the " +
         "plan Legion took, each task with its steps and its needs, and the tasks the version added. A task that runs carries `running`, a list of one entry: the act it stands at " +
         "now, with its place and the role whose agent works it. That agent reads no new start, so send it a message for a decision " +
         "that is for it now. Legion records nothing when it refuses a " +
         "plan it does not carry out, with a reason for each cause, the first reasons of each kind and one more that counts the rest of " +
-        "that kind (PLAN_REFUSED, including unknown needs, cycles, multiple final tasks, removal of a running task, " +
+        "that kind (PLAN_REFUSED, including unknown needs, cycles, `merges` on a task another task needs, a `tester` or " +
+        "`reviewer` step in a task with no pull request, a task with no pull request that another task needs, removal of a running task, " +
         "a change to a running task beyond its text or to a role its steps name: stop that task with stop_task first. " +
         "It also refuses a collision of an assigned claim slot with a pod volume or tmux GitHub directory, and a plan of an issue " +
         "that started its work before Legion took plans), a version Dispatch does " +

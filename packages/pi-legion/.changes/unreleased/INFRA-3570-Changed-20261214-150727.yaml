@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+    The `legion` tool's `register_plan` description gives the plan rules the daemon takes. Each task
+    that no other task needs ends its work by itself, with its own retro and merge, and the issue's
+    close waits for the last of them. Only a task with a step of the type implementation must include
+    an `implementer` step; one with no needs and no implementer has no pull request, names no `tester`
+    or `reviewer` step, and no task may need it. `PLAN_REFUSED` no longer names "multiple final tasks".
+time: 2026-12-14T15:07:27Z
+custom:
+    Issue: INFRA-3570
