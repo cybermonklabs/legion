@@ -1132,6 +1132,11 @@ func admittedAuthority(t *testing.T, binary string) {
 		})
 		p.pause(false)
 		p.awaitWithClock("the pause-held historical recovery starting once at the resume", func() bool { return p.starts(owed) == 2 })
+		// The launch's registration deadline is on the daemon clock, so a move of that clock before
+		// the agent says it is ready retires the launch and starts the claim a third time.
+		p.eventually(t, "the resumed claim's agent ready before the clock moves", func() bool {
+			return idleRigWorking(string(p.api.claim(p.token(owed)).State))
+		})
 		p.advance(17 * time.Minute)
 		p.observe(func() {
 			if p.starts(stopped) != 1 || p.starts(owed) != 2 {
