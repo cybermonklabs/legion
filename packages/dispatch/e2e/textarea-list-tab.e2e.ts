@@ -727,9 +727,11 @@ test("S9: Ask back stores a question back that opens with indented code as writt
 }) => {
   const world = await seedWritingBoxes();
   const { field, scope } = await openBox(page, world, "ask answer");
+  // Tester probe: the menu offers Ask back only where the action reads Answer, so pick an option.
+  await scope.getByRole("radio", { exact: true, name: "Ship" }).check();
   await pasteOver(field, CODE);
   const posted = answerTo(page, "POST", `/api/v1/issues/${world.host}/comments`);
-  await sendAskBack(scope);
+  await pressMenuItem(scope, "ask-back");
   const { comment } = await getComment(await createdId(posted), TREES);
   expect(comment.ask_id, "the ask the question back is on").toBe(world.ask);
   expectStored(comment.body, comment.body_tree, CODE, CODE_TREE);
@@ -1084,17 +1086,20 @@ test("W9: Ask back sends no question back of whitespace alone, and sends a word 
   const path = `/api/v1/issues/${world.host}/comments`;
   const sent = watchWrites(page, "POST", path);
   const { field, scope } = await openBox(page, world, "ask answer");
+  await scope.getByRole("radio", { exact: true, name: "Ship" }).check();
   await pasteOver(field, BLANK);
-  // With no option picked, the split button's own action is Ask back.
-  const askBack = scope.locator("[data-ask-action]");
-  await expect(askBack).toHaveText("Ask back");
-  await pressRefused(askBack);
+  // Tester probe: the card menu's Ask back item, which the check names.
+  await scope.locator("[data-ask-menu-button]").click();
+  const askBack = page.locator('[data-ask-menu] [data-ask-menu-item="ask-back"]');
+  await expect(askBack).toBeVisible();
+  await askBack.click({ force: true });
+  await page.keyboard.press("Escape");
   await pastAnySend(page);
   expect(sent, "what whitespace alone sent").toEqual([]);
 
   await pasteOver(field, "word");
   const landed = answerTo(page, "POST", path);
-  await sendAskBack(scope);
+  await pressMenuItem(scope, "ask-back");
   expect((await landed).ok()).toBe(true);
   expect(sent).toHaveLength(1);
   expect(sent[0]?.input).toHaveProperty("ask_id", world.ask);
