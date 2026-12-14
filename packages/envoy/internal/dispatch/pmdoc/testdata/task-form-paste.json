@@ -1296,21 +1296,6 @@
       ]
     },
     {
-      "name": "task-words-then-a-code-block",
-      "differences": [
-        {
-          "transform": "DOMSerializer.serializeFragment, DOMParser.parseSlice",
-          "path": "content.0.content.0.content.1.attrs.language",
-          "before": null,
-          "after": ""
-        }
-      ]
-    },
-    {
-      "name": "task-words-then-a-sublist",
-      "differences": []
-    },
-    {
       "name": "container-callout",
       "differences": [
         {

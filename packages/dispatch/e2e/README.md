@@ -429,7 +429,7 @@ CI's multiprocess job runs it on the harness's own Postgres instead, with the di
 
 ```bash
 cd packages/dispatch
-DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:769c2693efe456e6c27ad4f1a587a09b0bb921263051fbab0bfacced217425e7 \
+DISPATCH_E2E_PG_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6 \
   DISPATCH_E2E_PG_STALL_DIR="$(mktemp -d)" bun run e2e:multiprocess
 ```
 
@@ -1492,9 +1492,6 @@ The engine's native typed-key replacement inside one text block:
 The engine's native one-piece replacement of text sharing a selected prefix or suffix:
 the two `whole-text-input` rows `a whole input with a shared selected prefix` and `a whole input with a shared selected prefix and suffix` keep the whole input's delimiters literal even where the DOM diff keeps that shared text.
 These ten rows and the eighteen inserted-text rows above make twenty-eight `whole-text-input` rows in WebKit.
-Native replacement of selected task-paragraph words while the item holds a following block:
-`markdown-writers-keep-lists`'s two task rows, one with a code block and one with a sublist,
-each keeping the box and the block's content inside the item before save and after reload.
 A closed select's `change` dispatched inside the key's own task, which the live header
 pickers' keyboard-step rule rests on: all five rows of `keyboard-session-pickers`.
 The keys a text box takes, and how the engine takes the focus out of one on Tab, which the
@@ -1777,9 +1774,6 @@ These ten rows and the six inserted-text rows above make sixteen `whole-text-inp
 Playwright's `keyboard.insertText` sends text with a line break to Firefox as one composition.
 The file covers only compositions with no line break, so its line-break inserted-text rows run
 in Chromium and WebKit alone.
-Native replacement of selected task-paragraph words while the item holds a following block:
-`markdown-writers-keep-lists`'s two task rows, one with a code block and one with a sublist,
-each keeping the box and the block's content inside the item before save and after reload.
 The engine's focus rule for a click on a link inside the editor, where Firefox focuses the
 editing host rather than the link: `picture-link-click`'s one row.
 A closed select's `change` dispatched inside the key's own task, which the live header
