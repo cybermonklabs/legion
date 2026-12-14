@@ -6,13 +6,15 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // The hold a start makes of the worker of a phase while a merge is owed to another role (holdOf)
 // and the completion's fence of that worker (oneAgent, which mergedForwardRefusalOf decides by)
 // decide whether one agent works both steps alike, from the same rows, with no database: LEGION-208
-// stands in testing with the implementer's ask of the head open, so the tester is the worker held.
+// stands in testing, its task a running at its tester's step (record.Issue.Running, as the issue's
+// read gives it), with the implementer's ask of the head open, so the tester is the worker held.
 // An issue key whose tester and implementer rows name one claim is one agent on both steps; one
 // whose rows name two is not; and a key that is no issue key, which no claim can name
 // (recordsSteps), has no worker on either step whatever its rows hold: both answer that no agent
@@ -46,6 +48,8 @@ func TestTheHoldOfAStartAndTheFenceOfACompletionDecideOneAgentAlike(t *testing.T
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			issue := record.Issue{Key: tc.key, Project: "LEGION", Phase: phase.Testing, Generation: 1}
+			issue.Running = record.RunningOf(record.PhaseCopy{Phase: issue.Phase}, true,
+				[]pods.RunningRow{{Task: "a", Kind: record.PlaceStep, Position: 2, Role: string(claim.RoleTester), Agent: "shared", At: 2}})
 			stored := &record.StoredPlan{Tasks: []record.PlanTask{{Task: "a", State: record.TaskRunning, Place: stepPlace(2)}},
 				Steps: map[string][]record.PlanStep{"a": {
 					{Task: "a", Position: 1, Role: "implementer", Type: "implementation", Agent: "shared"},

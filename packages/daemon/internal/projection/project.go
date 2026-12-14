@@ -458,19 +458,24 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		rows := phases[issue.Key]
 		// The entry the role of this issue's current phase stands on and the entry that role was
 		// given: what a reader tells a role holding the work its run names from one the daemon has
-		// still to send that work to (api.Issue.PhaseEntry and GivenEntry), served with that role
-		// (api.Issue.PhaseEntryRole). The role is the one of the open run of the issue's running step
-		// at its phase (record.Issue.RunWorkerAt), the first in task id order, else of the running
-		// step the plan names there, and the architect at admitted, where no step runs: so a root
-		// carries them as a child does, the architect at admitted and accepting, and each phase's
-		// worker after; a phase no step runs at carries neither, where no run would be read and a
-		// difference written for one would never close. No run of a role the issue has moved past is
-		// read either, since that role keeps its entry and is sent nothing.
+		// still to send that work to (api.Issue.PhaseEntry and GivenEntry). The role is the one of
+		// the open run of the issue's running step at its phase (record.Issue.RunWorkerAt), the first
+		// in task id order, else of the running step the plan names there, and the architect at
+		// admitted, where no step runs: so a root carries them as a child does, the architect at
+		// admitted and accepting, and each phase's worker after; a phase no step runs at carries
+		// neither, where no run would be read and a difference written for one would never close. No
+		// run of a role the issue has moved past is read either, since that role keeps its entry and
+		// is sent nothing.
 		// The phase entry is the one the start of that step's open run raised (record.Run.Entry,
 		// record.Issue.RunAt, the run whose claim's given entry is read beside it), and 0 where the
 		// step's run is not open. The architect runs no step and its entry stays on its own phases
 		// row: it is read there, at admitted and at its acceptance alike, whose run's start raises no
 		// entry.
+		// The pair is one task's where the plan serves its tasks: each task carries its own with its
+		// role (taskEntry), and this pair, the first task's, stays for a caller that reads one worker
+		// per issue, with no role (api.Issue.PhaseEntryRole) to name it by. The role is served where
+		// the pair is no task's: an issue with no plan rows, whose one step it is, and the architect
+		// where no step runs at the issue's phase.
 		issueRuns := runsByIssue[issue.Key]
 		for _, run := range issueRuns {
 			if run.Wait == nil || run.Wait.EndedAt != nil {
@@ -509,7 +514,9 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 		} else if role != "" {
 			view.GivenEntry = workerEntry(role).given
 		}
-		view.PhaseEntryRole = role
+		if len(tasks) == 0 || !slices.ContainsFunc(issue.Running, func(step record.RunningStep) bool { return step.Phase == issue.Phase }) {
+			view.PhaseEntryRole = role
+		}
 		// Beside them the two times of a handshake: when a task of an entry was first queued to a
 		// claim and when a turn of its worker first confirmed one (api.Issue.EntryQueuedAt and
 		// EntryConfirmedAt), read from the claim's own record of it (supervise.Claim.Handshake),
@@ -572,6 +579,10 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 			for i := range tasks {
 				task := &tasks[i]
 				view.Tasks[i] = taskView(&issue, task, acts[issue.Key][task.Task], prs.Tasks[task.Task], rows, entriesByIssue[issue.Key], issueRuns, projectToken)
+				if task.State == record.TaskRunning {
+					shown := &view.Tasks[i]
+					shown.PhaseEntry, shown.GivenEntry, shown.PhaseEntryRole = taskEntry(&issue, task.Task, rows, issueRuns, claimsByToken, projectToken)
+				}
 				if view.Tasks[i].MergeWait != nil {
 					if !mergingRead {
 						merging, merges = (&record.StoredPlan{Tasks: tasks}).MergingTask()
@@ -1447,6 +1458,43 @@ func stepClaim(project, key string, act record.RunningStep, open []record.Run) c
 		return ""
 	}
 	return token
+}
+
+// taskEntry is the phase entry of task's running step on issue (api.TaskView.PhaseEntry,
+// GivenEntry and PhaseEntryRole): the entry the start of the step's open run among open raised
+// (record.RunOfStep, record.Run.Entry), 0 where the step's run is not open, and for the architect,
+// which runs no step of its own, the entry of its own phases row among rows (record.ArchitectRow);
+// the entry of that role the step's claim among claims was given (stepClaim, entryOf), 0 for a
+// claim the daemon holds no row of; and the role, the open run's, else the step's. It is the pair
+// admission weighs for the step (admit's phaseWorkersOf, owedOf). All three are zero where task has
+// no running step, its step is held (record.RunningStep.Held) or the issue is held, since no work
+// is sent there and a difference written for it would never close.
+func taskEntry(issue *record.Issue, task string, rows []record.PhaseRow, open []record.Run, claims map[claim.Token]supervise.Claim,
+	project string,
+) (entry, given int64, role claim.Role) {
+	at := slices.IndexFunc(issue.Running, func(step record.RunningStep) bool { return step.Task == task })
+	if issue.Hold != nil || at < 0 || issue.Running[at].Held {
+		return 0, 0, ""
+	}
+	step := issue.Running[at]
+	role = step.Role
+	run, running := record.RunOfStep(open, issue.Key, step)
+	if running && run.Role != "" {
+		role = run.Role
+	}
+	if role == "" {
+		return 0, 0, ""
+	}
+	switch {
+	case role == claim.RoleArchitect:
+		entry = record.ArchitectRow(rows).Entry
+	case running:
+		entry = run.Entry.Entry
+	}
+	if held, found := claims[stepClaim(project, issue.Key, step, open)]; found {
+		given = entryOf(held, role).given
+	}
+	return entry, given, role
 }
 
 func taskView(issue *record.Issue, task *record.PlanTask, act record.RunningStep, pr *record.PullRequest, rows []record.PhaseRow, runs, open []record.Run, project string) api.TaskView {

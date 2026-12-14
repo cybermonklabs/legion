@@ -90,6 +90,8 @@
       "role": "reviewer",
       "agent": "reviewer",
       "claim": "legion-legion-legion-208-reviewer",
+      "phaseEntry": 1,
+      "phaseEntryRole": "reviewer",
       "pullRequest": {
         "repo": "acme/widgets",
         "number": 1251,
@@ -145,6 +147,8 @@
       "role": "implementer",
       "agent": "k",
       "claim": "legion-legion-legion-208-k",
+      "phaseEntry": 1,
+      "phaseEntryRole": "implementer",
       "counts": {
         "pass": 0,
         "rounds": 0
