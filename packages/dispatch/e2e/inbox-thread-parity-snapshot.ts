@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { writeFile } from "node:fs/promises";
+import type { DatadogRum } from "@datadog/browser-rum-slim";
 import { NO_ROUTE_ROLLING_RELEASE_MESSAGE } from "@legion/contracts/dispatch-api-constants";
 import type {
   APIResponse,
@@ -15,6 +16,7 @@ import type {
 } from "@playwright/test";
 import { chromium } from "@playwright/test";
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
+import { PRESS_LIMIT_MS, TIMING_MARK } from "../web/src/lib/timing-contract";
 import type {
   ConversationInteraction,
   ConversationObservation,
@@ -51,28 +53,114 @@ import {
   threadRegistryHasTitle,
   withPaintDeadline,
 } from "./acceptance/inbox-thread-parity-compare";
+import type {
+  OpenStages,
+  StageCapture,
+  StagedParityRecord,
+} from "./acceptance/inbox-thread-parity-stages";
 import { processPinHeader, responseAttributionHeader } from "./harness-processes";
-import { inboxPane, selectRow } from "./inbox-pane";
+import { inboxList, inboxPane, selectedRow, selectRow } from "./inbox-pane";
 import type { ParitySeed, ParityThread } from "./inbox-thread-parity-seed";
 import { THREAD_SESSION } from "./inbox-threads";
-import { settledState, settledValue } from "./settled";
+import { settledState } from "./settled";
 import { expect } from "./test";
 
+/** Which build this run records. A base captures each open once, after its placement settles; a
+ *  candidate also captures it at its completed-result mark (`inbox-thread-parity-stages.ts`). */
+const build = process.env.DISPATCH_E2E_THREAD_PARITY_BUILD || "candidate";
+if (build !== "base" && build !== "candidate")
+  throw new Error(`DISPATCH_E2E_THREAD_PARITY_BUILD must be base or candidate, not ${build}`);
+export const PARITY_BUILD: "base" | "candidate" = build;
+
+/** The app sends an over-bound mark at the press's bound, so a wait past it learns nothing more;
+ *  the second beyond it covers the mark's own delivery. */
+const MARK_WAIT_MS = PRESS_LIMIT_MS + 1_000;
+/** The instrument's bound on a placement, which no product deadline sets: a placement still
+ *  unsettled then is reported with what it was waiting on. */
+const PLACEMENT_WAIT_MS = 30_000;
+/** How many animation frames a settled result holds unchanged. */
+const SETTLED_FRAMES = 5;
+
 interface SnapshotWindow extends Window {
+  DD_RUM?: DatadogRum;
+  /** The GET reads of `/api/` the page has started and not yet received whole. */
+  __parityReads?: { out: number };
+  __parityMarks?: true;
   __threadParity?: {
     selector: string;
+    /** The row whose press this watch is armed for. */
+    row: string | null;
     captured: Surface | null;
+    mark: { surface: Surface } | { refused: string } | null;
+    placed: Surface | null;
+    /** Why the placement has not settled, at the last frame read. */
+    waiting: string;
     read: () => Surface;
+    onMark: (context: unknown) => void;
+    settle: () => void;
   };
 }
 
-export async function watchThreadSurface(
+/**
+ * Before a page's first navigation, configures its RUM as production does: without RUM the app
+ * times no press and makes no completed-result mark (`rumMark`, `web/src/lib/rum.ts`). The app
+ * reads the configuration from the page before its module runs, and the document turns
+ * `interactive` before deferred module scripts run. The page's batches are answered here, since
+ * the server under test has no RUM intake.
+ */
+export async function enableOpenMarks(page: Page): Promise<void> {
+  await page.route(
+    (url) => url.pathname === "/api/v2/rum/forward",
+    (route) => route.fulfill({ status: 202 })
+  );
+  await page.addInitScript(
+    (config) => {
+      document.addEventListener("readystatechange", () => {
+        if (
+          document.readyState !== "interactive" ||
+          document.getElementById("dispatch-rum-config") !== null
+        )
+          return;
+        const script = document.createElement("script");
+        script.id = "dispatch-rum-config";
+        script.type = "application/json";
+        script.textContent = JSON.stringify(config);
+        document.head.append(script);
+      });
+    },
+    {
+      applicationId: "inbox-thread-parity",
+      clientToken: "inbox-thread-parity",
+      env: "inbox-thread-parity",
+      proxy: "/api/v2/rum/forward",
+      site: "us3.datadoghq.com",
+    }
+  );
+}
+
+/**
+ * Watches the result `selector` names. With `stages`, the watch is armed for the press on
+ * `stages.row`: `settle` captures the result once its placement settles, and with
+ * `stages.marks` the result is captured where the page makes its completed-result mark.
+ *
+ * The capture at the mark is taken inside the page's own `addAction` call for the mark, in the
+ * task that decided the open completed: an observer's callback runs later, by which time the
+ * page may have drawn past that stage.
+ *
+ * Placement settles in the first frame that ends a run of `SETTLED_FRAMES` frames in which the
+ * result is drawn whole (visible, every turn with text, no Markdown still parsing), the pane
+ * shows no loading state (`aria-busy`) and no early stage before placement
+ * (`data-inbox-pane-early`), every read of `/api/` the page started since the watch has
+ * answered whole, and the surface did not change.
+ */
+async function watchThreadSurface(
   page: Page,
   seed: ParitySeed,
-  selector: string
+  selector: string,
+  stages?: { row: string; marks: boolean; document: "thread" | "decision" | null }
 ): Promise<void> {
   await page.evaluate(
-    ({ aliases, selector }) => {
+    ({ aliases, mark, selector, settledFrames, stages }) => {
       const host = window as SnapshotWindow;
       const normalize = (value: string): string => {
         let text = value.replace(/\s+/g, " ").trim();
@@ -136,8 +224,143 @@ export async function watchThreadSurface(
           quotes: [...pane.querySelectorAll("[data-inbox-thread-quote]")].map(textOf),
         };
       };
-      const state = { captured: null as Surface | null, read, selector };
+      const state: NonNullable<SnapshotWindow["__threadParity"]> = {
+        captured: null,
+        mark: null,
+        placed: null,
+        read,
+        row: stages?.row ?? null,
+        selector,
+        waiting: "the placement is not watched",
+        onMark: (context) => {
+          if (state.mark !== null) return;
+          const selected = document.querySelector('[data-inbox-selected="true"]');
+          // Another row's open can still complete after this watch is armed.
+          if (selected?.getAttribute("data-inbox-row") !== state.row) return;
+          const measured =
+            context !== null &&
+            typeof context === "object" &&
+            "duration_ms" in context &&
+            typeof context.duration_ms === "number";
+          if (!measured) {
+            state.mark = { refused: "the open's mark reports it over the press's bound" };
+            return;
+          }
+          // The capture runs inside the page's own call, which a throw would break.
+          try {
+            state.mark = { surface: read() };
+          } catch (error) {
+            state.mark = { refused: `the result could not be read at the mark: ${error}` };
+          }
+        },
+        settle: () => {
+          const reads = host.__parityReads;
+          if (reads === undefined) throw new Error("the page's reads are not watched");
+          state.placed = null;
+          let held = 0;
+          let last = "";
+          const frame = () => {
+            if (host.__threadParity !== state || state.placed !== null) return;
+            const pane = document.querySelector('[data-testid="inbox-pane"]');
+            const results = pane === null ? [] : [...pane.querySelectorAll(selector)];
+            let surface: Surface | undefined;
+            if (pane === null) state.waiting = "the Inbox pane is absent";
+            else if (
+              !results.some((result) => result.checkVisibility({ visibilityProperty: true }))
+            )
+              state.waiting = "the selected result is not drawn";
+            else if (results.some((result) => result.querySelector("[data-markdown-pending]")))
+              state.waiting = "the result's Markdown is still parsing";
+            else if (pane.querySelector('[aria-busy="true"]') !== null)
+              state.waiting = "the pane shows a loading state";
+            else if (pane.querySelector("[data-inbox-pane-early]") !== null)
+              state.waiting = "the result stands in its early stage, before placement";
+            else if (
+              stages?.document !== null &&
+              stages?.document !== undefined &&
+              !results.some((result) => {
+                const drawn = result.closest('[data-document-drawn="true"]');
+                const slot = result.closest(
+                  stages.document === "thread" ? "[data-dispatch-thread-slot]" : "[data-block-id]"
+                );
+                return drawn !== null && slot !== null && drawn.contains(slot);
+              })
+            )
+              state.waiting =
+                "the drawn document has not placed the selected result under its block";
+            else if (reads.out > 0) state.waiting = `${reads.out} reads have not answered`;
+            else {
+              surface = read();
+              if (surface.turns.length === 0 || surface.turns.some((turn) => turn.text === "")) {
+                state.waiting = "a turn of the result has no text";
+                surface = undefined;
+              }
+            }
+            if (surface === undefined) {
+              held = 0;
+              last = "";
+            } else {
+              const scroller = pane?.querySelector("[data-inbox-pane-scroller]");
+              const json = JSON.stringify({
+                surface,
+                scroll: scroller?.scrollTop,
+                height: scroller?.scrollHeight,
+                result: results.map((result) => {
+                  const rect = result.getBoundingClientRect();
+                  return [rect.top, rect.height];
+                }),
+              });
+              held = json === last ? held + 1 : 1;
+              last = json;
+              state.waiting = `the result has held for ${held} of ${settledFrames} frames`;
+              if (held >= settledFrames) {
+                state.placed = surface;
+                return;
+              }
+            }
+            requestAnimationFrame(frame);
+          };
+          requestAnimationFrame(frame);
+        },
+      };
       host.__threadParity = state;
+      if (stages !== undefined && host.__parityReads === undefined) {
+        const reads = { out: 0 };
+        host.__parityReads = reads;
+        const fetch = window.fetch.bind(window);
+        window.fetch = Object.assign((input: RequestInfo | URL, init?: RequestInit) => {
+          const answer = fetch(input, init);
+          const method = init?.method ?? (input instanceof Request ? input.method : "GET");
+          const url = new URL(input instanceof Request ? input.url : String(input), location.href);
+          if (
+            method.toUpperCase() !== "GET" ||
+            url.origin !== location.origin ||
+            !url.pathname.startsWith("/api/")
+          )
+            return answer;
+          reads.out += 1;
+          let open = true;
+          const done = () => {
+            if (!open) return;
+            open = false;
+            reads.out -= 1;
+          };
+          // A read answers whole when its body has arrived, which the page's own reader of the
+          // body waits for too; the copy is read before the page can read the original.
+          answer.then((response) => response.clone().arrayBuffer().then(done, done), done);
+          return answer;
+        }, window.fetch);
+      }
+      if (stages?.marks === true && host.__parityMarks === undefined) {
+        const rum = host.DD_RUM;
+        if (rum === undefined) throw new Error("the page's RUM has not loaded");
+        host.__parityMarks = true;
+        const addAction = rum.addAction.bind(rum);
+        rum.addAction = (name, context) => {
+          if (name === mark) host.__threadParity?.onMark(context);
+          addAction(name, context);
+        };
+      }
       const scan = () => {
         if (host.__threadParity !== state || state.captured !== null) {
           observer.disconnect();
@@ -165,7 +388,13 @@ export async function watchThreadSurface(
       });
       requestAnimationFrame(scan);
     },
-    { aliases: seed.aliases, selector }
+    {
+      aliases: seed.aliases,
+      mark: TIMING_MARK.inboxOpen,
+      selector,
+      settledFrames: SETTLED_FRAMES,
+      stages,
+    }
   );
 }
 
@@ -192,14 +421,117 @@ async function firstThreadSurface(page: Page): Promise<Surface> {
   });
 }
 
-export async function readThreadSurface(page: Page): Promise<Surface> {
-  return settledValue("the selected thread's surface", () =>
-    page.evaluate(() => {
-      const state = (window as SnapshotWindow).__threadParity;
-      if (state === undefined) throw new Error("thread observer not installed");
-      return state.read();
-    })
-  );
+/**
+ * Opens `thread` by a press on its row (`target.row`, a legacy row naming the reply `target.id`
+ * where given) and captures its result: at the completed-result mark in a candidate, and after
+ * placement settles in both builds. A press on the row already selected opens nothing, so another
+ * row is selected first. A candidate that misses either state answers with its failure.
+ */
+export async function openThreadStages(
+  page: Page,
+  seed: ParitySeed,
+  thread: ParityThread,
+  target: { row: string; id: string } = { row: thread.row, id: thread.id }
+): Promise<OpenStages> {
+  const marks = PARITY_BUILD === "candidate";
+  if (marks)
+    await page.waitForFunction(
+      () => (window as SnapshotWindow).DD_RUM?.getInitConfiguration() !== undefined
+    );
+  await expect(selectedRow(page)).toHaveCount(1);
+  if ((await selectedRow(page).getAttribute("data-inbox-row")) === target.row) {
+    const other = await inboxList(page)
+      .locator(`[data-inbox-row]:not([data-inbox-row="${target.row}"])`)
+      .first()
+      .getAttribute("data-inbox-row");
+    if (other === null) throw new Error("the Inbox lists no other row to leave the selection on");
+    await selectRow(page, other);
+  }
+  await watchThreadSurface(page, seed, threadSelector(thread, target.id), {
+    row: target.row,
+    marks,
+    document:
+      target.id !== thread.id
+        ? null
+        : thread.kind === "decision"
+          ? "decision"
+          : thread.kind === "document-comment" || thread.kind === "spec-comment"
+            ? "thread"
+            : null,
+  });
+  await selectRow(page, target.row);
+  if (!marks) return { placed: await placedThreadSurface(page) };
+  const mark = await page.evaluate((limit) => {
+    const state = (window as SnapshotWindow).__threadParity;
+    if (state === undefined) throw new Error("thread observer not installed");
+    const { promise, resolve } = Promise.withResolvers<NonNullable<typeof state>["mark"]>();
+    const end = performance.now() + limit;
+    const check = () => {
+      if (state.mark !== null || performance.now() >= end) resolve(state.mark);
+      else setTimeout(check, 50);
+    };
+    check();
+    return promise;
+  }, MARK_WAIT_MS);
+  return {
+    mark:
+      mark === null
+        ? {
+            failure: {
+              kind: "no-mark",
+              detail: `no completed-result mark within ${MARK_WAIT_MS} ms of the press`,
+            },
+          }
+        : "surface" in mark
+          ? { surface: mark.surface }
+          : { failure: { kind: "no-mark", detail: mark.refused } },
+    placed: await placedThreadSurface(page),
+  };
+}
+
+/**
+ * The open result once its placement settles (`watchThreadSurface`), the same rule in both
+ * builds, read again after each interaction with the result. A candidate whose placement never
+ * settles answers with its failure and the last surface the pane drew; a base that never settles
+ * has no completed result to hold a candidate to, and fails the row.
+ */
+export async function placedThreadSurface(page: Page): Promise<StageCapture> {
+  const settled = await page.evaluate((limit) => {
+    const state = (window as SnapshotWindow).__threadParity;
+    if (state === undefined) throw new Error("thread observer not installed");
+    const { promise, resolve } = Promise.withResolvers<
+      { surface: Surface } | { waiting: string; last: Surface | null }
+    >();
+    state.settle();
+    const end = performance.now() + limit;
+    const check = () => {
+      if (state.placed !== null) resolve({ surface: state.placed });
+      else if (performance.now() < end) setTimeout(check, 50);
+      else
+        resolve({
+          waiting: state.waiting,
+          last: document.querySelector('[data-testid="inbox-pane"]') === null ? null : state.read(),
+        });
+    };
+    check();
+    return promise;
+  }, PLACEMENT_WAIT_MS);
+  if ("surface" in settled) return { surface: settled.surface };
+  if (PARITY_BUILD === "base")
+    throw new Error(`the base's result never settled its placement: ${settled.waiting}`);
+  const failure = {
+    kind: "no-placement" as const,
+    detail: `not settled within ${PLACEMENT_WAIT_MS} ms: ${settled.waiting}`,
+  };
+  return settled.last === null ? { failure } : { failure, surface: settled.last };
+}
+
+/** Run at the end of a row, so a candidate failure the row recorded also fails the row. */
+export function expectNoCandidateFailures(records: StagedParityRecord[]): void {
+  expect(
+    records.flatMap((record) => (record.failure === undefined ? [] : [record.key])),
+    "each open reaches its completed-result mark and settles its placement"
+  ).toEqual([]);
 }
 
 export async function openParityThread(
@@ -229,9 +561,10 @@ export function waitForRegistryTitle(
 export async function expandThread(page: Page): Promise<void> {
   const pane = inboxPane(page);
   const fold = pane.getByRole("button", { name: /^Show \d+ earlier repl/ });
+  const expanded = pane.getByRole("button", { name: "Show fewer replies", exact: true }).first();
   const state = await settledState("the thread fold", [
     ["folded", fold],
-    ["expanded", pane.getByRole("button", { name: "Show fewer replies", exact: true })],
+    ["expanded", expanded],
     [
       "no-fold",
       pane
@@ -241,7 +574,9 @@ export async function expandThread(page: Page): Promise<void> {
         .first(),
     ],
   ]);
-  if (state === "folded") await fold.click();
+  if (state !== "folded") return;
+  await fold.click();
+  await expect(expanded).toBeVisible();
 }
 
 /** Opens the selected conversation's fold, and answers for a pane that draws no conversation. */
@@ -1008,10 +1343,14 @@ export async function holdAgentReadMark(page: Page): Promise<{
 
 export async function holdConversationEvents(page: Page): Promise<{
   hold: () => void;
-  events: () => { id: string; type: string; message: string | null }[];
+  events: () => { id: string; type: string; message: string | null; arrivedAt: number }[];
   release: () => void;
 }> {
-  type Queued = { send: (frame: string | Buffer) => void; frame: string | Buffer };
+  type Queued = {
+    send: (frame: string | Buffer) => void;
+    frame: string | Buffer;
+    arrivedAt: number;
+  };
   const queued: Queued[] = [];
   let held = false;
   await page.routeWebSocket(
@@ -1021,7 +1360,7 @@ export async function holdConversationEvents(page: Page): Promise<{
       server.onMessage((frame) => {
         const value: unknown = JSON.parse(frame.toString());
         if (held && field(value, "type") === "event")
-          queued.push({ send: (frame) => route.send(frame), frame });
+          queued.push({ send: (frame) => route.send(frame), frame, arrivedAt: Date.now() });
         else route.send(frame);
       });
     }
@@ -1031,11 +1370,12 @@ export async function holdConversationEvents(page: Page): Promise<{
       held = true;
     },
     events: () =>
-      queued.map(({ frame }) => {
+      queued.map(({ frame, arrivedAt }) => {
         const value: unknown = JSON.parse(frame.toString());
         const event = field(value, "event");
         return {
           id: text(field(value, "id")) ?? "",
+          arrivedAt,
           type: text(field(event, "type")) ?? "",
           message:
             text(field(field(event, "payload"), "message_id")) ??
@@ -1186,7 +1526,10 @@ export interface NativePaintResult {
   image: ReturnType<typeof decodePaintPNG>;
   state: ReturnType<NonNullable<WitnessWindow["__paintWitness"]>["read"]>;
 }
-function watchConversationReadActivity(page: Page): {
+function watchReadActivity(
+  page: Page,
+  reads: (url: URL) => boolean
+): {
   read: () => ConversationReadActivity;
   stop: () => void;
 } {
@@ -1195,11 +1538,7 @@ function watchConversationReadActivity(page: Page): {
   let lastObservedAt: number | null = null;
   const start = (request: Request) => {
     const url = new URL(request.url());
-    if (
-      request.method() !== "GET" ||
-      url.pathname !== `/api/v1/agents/${THREAD_SESSION.session_id}/messages`
-    )
-      return;
+    if (request.method() !== "GET" || !reads(url)) return;
     const observedAt = Date.now();
     const record = {
       path: `${url.pathname}${url.search}`,
@@ -1258,9 +1597,14 @@ export interface ControlledPaintPair {
   stop: () => Promise<void>;
 }
 
+function isSelectedConversationRead(url: URL): boolean {
+  return url.pathname === `/api/v1/agents/${THREAD_SESSION.session_id}/messages`;
+}
+
 export async function controlledPaintPair(
   contexts: readonly [BrowserContext, BrowserContext],
-  stages: PaintStages
+  stages: PaintStages,
+  reads: (url: URL) => boolean = isSelectedConversationRead
 ): Promise<ControlledPaintPair> {
   const browsers = contexts.map((context) => {
     const browser = context.browser();
@@ -1379,7 +1723,7 @@ export async function controlledPaintPair(
       cause: error,
     });
   }
-  const activity = targets.map(({ page }) => watchConversationReadActivity(page));
+  const activity = targets.map(({ page }) => watchReadActivity(page, reads));
   const timestamp = async (cdp: CDPSession, side: string): Promise<number> => {
     const value: unknown = await send(
       side,

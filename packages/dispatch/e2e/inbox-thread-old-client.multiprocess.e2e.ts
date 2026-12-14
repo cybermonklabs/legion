@@ -17,10 +17,13 @@ import {
   FROZEN_THREAD_BASE,
   isThreadRegistryRead,
   type Json,
+  REPLY_PAIR_KINDS,
+  REPLY_PAIR_UPDATES,
   type RelativeConversationUpdate,
   type ReversePinStage,
   relativeUpdateDeliveryDifferences,
   relativeUpdatePaintDifferences,
+  replyPairDifferences,
   reversePinDifferences,
   type SelectedConversationProof,
   selectedProofPartDifferences,
@@ -74,6 +77,7 @@ import {
   whileObservingResponse,
   writeParity,
 } from "./inbox-thread-parity-snapshot";
+import { calibrateReplyPairs, recordReplyPairs } from "./inbox-thread-reply-pairs";
 import { sessionActor, THREAD_SESSION } from "./inbox-threads";
 import { sql } from "./psql";
 import type { ProxiedRequest, ProxiedSocket } from "./round-robin-proxy";
@@ -1807,3 +1811,66 @@ test("selected conversation: identical-build native-paint calibration", async ({
   test.setTimeout(600_000);
   await runNativeCalibration(browser, info, 5, ["refresh", "withdrawal", "registry-rename"]);
 });
+
+for (const kind of REPLY_PAIR_KINDS) {
+  // SLOW(>=2s): both builds open the same stored thread and another client changes its reply while each live event is held, then released together for native paint.
+  test(`reply pairs: ${kind}: equal-delivery ${REPLY_PAIR_UPDATES[kind].join(", ")}`, async ({
+    browser,
+  }, info) => {
+    test.skip(binaryB === undefined, "reply pairs require the frozen base server and page");
+    if (binaryB === undefined) return;
+    expect((await readFile(join(dirname(binaryB), "COMMIT"), "utf8")).trim()).toBe(BASE);
+    const records = await recordReplyPairs(browser, info, kind);
+    expect(
+      records.flatMap((record) =>
+        record.replyPair === undefined
+          ? [`${record.key}: missing reply pair`]
+          : replyPairDifferences(record.replyPair, record.key)
+      )
+    ).toEqual([]);
+  });
+
+  // SLOW(>=2s): the smallest candidate/base pair isolates a reply addition before the full sequence.
+  test(`reply pairs: ${kind}: one-add candidate/base probe`, async ({ browser }, info) => {
+    test.skip(
+      process.env.DISPATCH_E2E_THREAD_PAINT_PROBE !== "1",
+      "opt-in one-add candidate/base probe"
+    );
+    if (binaryB === undefined) throw new Error("reply pairs require the frozen base");
+    expect((await readFile(join(dirname(binaryB), "COMMIT"), "utf8")).trim()).toBe(BASE);
+    const records = await recordReplyPairs(browser, info, kind, ["add"]);
+    expect(
+      records.flatMap((record) =>
+        record.replyPair === undefined
+          ? [`${record.key}: missing reply pair`]
+          : replyPairDifferences(record.replyPair, record.key)
+      )
+    ).toEqual([]);
+  });
+
+  // SLOW(>=2s): five independent fixtures measure every reply change on identical frozen pages under the same native-paint protocol.
+  test(`reply pairs: ${kind}: identical-build native-paint calibration`, async ({
+    browser,
+  }, info) => {
+    test.skip(
+      process.env.DISPATCH_E2E_THREAD_PAINT_CALIBRATION !== "1",
+      "opt-in instrument diagnostic"
+    );
+    test.setTimeout(600_000);
+    if (binaryB === undefined) throw new Error("reply calibration requires the frozen base");
+    expect((await readFile(join(dirname(binaryB), "COMMIT"), "utf8")).trim()).toBe(BASE);
+    await calibrateReplyPairs(browser, info, kind, 5);
+  });
+
+  // SLOW(>=2s): one fixture isolates this kind's addition on the frozen base before the five-fixture diagnostic.
+  test(`reply pairs: ${kind}: one-add identical-build probe`, async ({ browser }, info) => {
+    test.skip(
+      process.env.DISPATCH_E2E_THREAD_PAINT_PROBE !== "1",
+      "opt-in one-fixture instrument probe"
+    );
+    test.setTimeout(180_000);
+    if (binaryB === undefined) throw new Error("reply calibration requires the frozen base");
+    expect((await readFile(join(dirname(binaryB), "COMMIT"), "utf8")).trim()).toBe(BASE);
+    await calibrateReplyPairs(browser, info, kind, 1, ["add"]);
+  });
+}

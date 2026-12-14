@@ -1,6 +1,13 @@
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { deflateSync, inflateSync } from "node:zlib";
+import {
+  assertBaseStages,
+  compareStages,
+  differences,
+  stageKey,
+  withMarkStages,
+} from "./inbox-thread-parity-stages";
 
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 export const FROZEN_THREAD_BASE = "b5d250267c3126086841c5cf2901874bfeb7a212";
@@ -191,17 +198,26 @@ export interface RegistrySideDelivery {
   pollIntervalAfterMs: number | null;
   reads: RegistryDeliveryRead[];
 }
-export interface RelativeConversationUpdate {
-  kind: "refresh" | "withdrawal" | "registry-rename";
-  reader: string;
-  mutatedAt?: number;
+/** One change delivered to a candidate page and a base page at one common release, with the
+ *  first native frame each painted it in. */
+export interface PaintedPair {
   releasedAt: number;
   selected: PaintedApplication;
   control: PaintedApplication;
-  selectedContent: ConversationStage["authoritative"];
-  controlContent: ConversationStage["authoritative"];
   selectedEvents: string[];
   controlEvents: string[];
+  nativePaint?: {
+    selected: NativePaintEvidence;
+    control: NativePaintEvidence;
+  };
+  readSetup?: ConversationReadSetup;
+}
+export interface RelativeConversationUpdate extends PaintedPair {
+  kind: "refresh" | "withdrawal" | "registry-rename";
+  reader: string;
+  mutatedAt?: number;
+  selectedContent: ConversationStage["authoritative"];
+  controlContent: ConversationStage["authoritative"];
   selectedResponsePolicy: "unheld" | "held";
   controlResponsePolicy: "unheld" | "held";
   titles?: { expected: string; selected: string; control: string };
@@ -209,11 +225,49 @@ export interface RelativeConversationUpdate {
     selected: RegistrySideDelivery;
     control: RegistrySideDelivery;
   };
-  nativePaint?: {
-    selected: NativePaintEvidence;
-    control: NativePaintEvidence;
-  };
-  readSetup?: ConversationReadSetup;
+}
+
+export type ReplyUpdate = "add" | "edit" | "delete";
+/** Every compared thread kind whose open Inbox thread takes another client's replies, with the
+ *  updates those replies take: the single-build row's measured `<kind>/<update>` keys, and the
+ *  early-stage kinds beside them. An agent conversation refuses an edit or a deletion of a reply
+ *  (409 NOT_AN_ISSUE_MESSAGE), so it takes additions only. */
+export const REPLY_PAIR_UPDATES = {
+  "issue-comment": ["add", "edit", "delete"],
+  "spec-comment": ["add", "edit", "delete"],
+  "document-comment": ["add", "edit", "delete"],
+  "unanchored-document-comment": ["add", "edit", "delete"],
+  "answered-ask": ["add", "edit", "delete"],
+  "issue-message": ["add", "edit", "delete"],
+  agent: ["add"],
+  "open-ask": ["add", "edit", "delete"],
+  approval: ["add", "edit", "delete"],
+  decision: ["add", "edit", "delete"],
+} as const satisfies Record<string, readonly ReplyUpdate[]>;
+export type ReplyPairKind = keyof typeof REPLY_PAIR_UPDATES;
+export type ReplyPairKey = `${ReplyPairKind}/${ReplyUpdate}`;
+export const REPLY_PAIR_KINDS = Object.keys(REPLY_PAIR_UPDATES) as ReplyPairKind[];
+
+export function replyPairKeys(): ReplyPairKey[] {
+  return REPLY_PAIR_KINDS.flatMap((kind) =>
+    REPLY_PAIR_UPDATES[kind].map((update): ReplyPairKey => `${kind}/${update}`)
+  );
+}
+
+/** Another client's reply change in one reader's open thread, drawn on a candidate page and a
+ *  base page that hold the same stored thread. `text` is the words the change shows (add, edit)
+ *  or removes (delete); `before` and `after` are each page's settled turns around the change. */
+export interface ReplyUpdatePair extends PaintedPair {
+  thread: ReplyPairKind;
+  update: ReplyUpdate;
+  reader: string;
+  reply: string;
+  text: string;
+  mutatedAt: number;
+  answeredAt: number;
+  arrivals: { selected: number[]; control: number[] };
+  before: { selected: Turn[]; control: Turn[] };
+  after: { selected: Turn[]; control: Turn[] };
 }
 export interface NativePaintFrame {
   index: number;
@@ -231,16 +285,23 @@ export interface NativePaintEvidence {
   crop: { before: string; after: string; changedPixels: boolean } | null;
 }
 
-export interface CalibrationPair {
+interface CalibrationRecord {
   fixture: number;
-  kind: "refresh" | "withdrawal" | "registry-rename";
   complete: boolean;
-  bothRootsInWindow: boolean;
-  update: RelativeConversationUpdate | null;
   instrumentFailures: string[];
   error: string | null;
   reads?: ConversationReadScope[];
 }
+export interface ConversationCalibrationPair extends CalibrationRecord {
+  kind: RelativeConversationUpdate["kind"];
+  bothRootsInWindow: boolean;
+  update: RelativeConversationUpdate | null;
+}
+export interface ReplyCalibrationPair extends CalibrationRecord {
+  kind: ReplyPairKey;
+  update: ReplyUpdatePair | null;
+}
+export type CalibrationPair = ConversationCalibrationPair | ReplyCalibrationPair;
 export interface CalibrationKindSummary {
   declared: number;
   completed: number;
@@ -253,7 +314,7 @@ export interface CalibrationKindSummary {
 }
 export interface CalibrationSummary {
   comparativeProofAvailable: boolean;
-  byKind: Record<"refresh" | "withdrawal" | "registry-rename", CalibrationKindSummary>;
+  byKind: Record<string, CalibrationKindSummary>;
 }
 export interface SelectedConversationProof {
   kind: "retention" | "stale-selected" | "stale-list";
@@ -271,6 +332,7 @@ export interface ParityRecord {
   legacy?: { source: string; members: string[] };
   correction?: SelectedAgentCorrection;
   selectedProof?: SelectedConversationProof;
+  replyPair?: ReplyUpdatePair;
 }
 export interface ParitySnapshot {
   schema: 1;
@@ -307,6 +369,10 @@ const CONTROLS = [
   "proof-slower-refresh",
   "proof-slower-withdrawal",
   "proof-slower-rename",
+  "proof-slower-add",
+  "proof-slower-edit",
+  "proof-slower-delete",
+  "proof-missing-reply-pair",
 ] as const;
 export type Control = (typeof CONTROLS)[number];
 
@@ -373,35 +439,15 @@ function validate(snapshot: ParitySnapshot): void {
   ) {
     throw new Error("not a complete Inbox parity snapshot (schema 1)");
   }
-  unique(snapshot.records, "records");
+  unique(
+    snapshot.records.map((record) => ({ key: stageKey(record) })),
+    "records"
+  );
   unique(snapshot.updates, "updates");
   for (const update of snapshot.updates) {
     if (!Number.isFinite(update.milliseconds) || update.milliseconds < 0)
       throw new Error(`invalid update duration ${update.key}`);
   }
-}
-
-function differences(base: unknown, candidate: unknown, path: string, out: string[]): void {
-  if (Object.is(base, candidate)) return;
-  if (
-    base === null ||
-    candidate === null ||
-    typeof base !== "object" ||
-    typeof candidate !== "object"
-  ) {
-    out.push(`${path}: ${JSON.stringify(base)} -> ${JSON.stringify(candidate)}`);
-    return;
-  }
-  if (Array.isArray(base) !== Array.isArray(candidate)) {
-    out.push(`${path}: different value kinds`);
-    return;
-  }
-  const left = base as Record<string, unknown>;
-  const right = candidate as Record<string, unknown>;
-  const keys = new Set([...Object.keys(left), ...Object.keys(right)]);
-  if (Array.isArray(base) && Array.isArray(candidate) && base.length !== candidate.length)
-    out.push(`${path}.length: ${base.length} -> ${candidate.length}`);
-  for (const key of keys) differences(left[key], right[key], `${path}.${key}`, out);
 }
 
 export function expectedCandidate(base: ParitySnapshot): ParitySnapshot {
@@ -619,26 +665,17 @@ function registrySideDifferences(
   }
 }
 
-export function relativeUpdateDeliveryDifferences(
-  update: RelativeConversationUpdate,
-  at: string
-): string[] {
-  const out: string[] = [];
-  differences(update.selectedEvents, update.controlEvents, `${at}.delivery.events`, out);
-  if (update.kind !== "registry-rename" && update.selectedEvents.length === 0)
-    out.push(`${at}: missing equal live-event delivery`);
-  const expectedPolicy = update.kind === "registry-rename" ? "held" : "unheld";
-  differences(expectedPolicy, update.selectedResponsePolicy, `${at}.delivery.selected`, out);
-  differences(expectedPolicy, update.controlResponsePolicy, `${at}.delivery.control`, out);
+function pairDeliveryDifferences(pair: PaintedPair, at: string, out: string[]): void {
+  differences(pair.selectedEvents, pair.controlEvents, `${at}.delivery.events`, out);
   if (
-    !Number.isFinite(update.releasedAt) ||
-    update.selected.releasedAt !== update.releasedAt ||
-    update.control.releasedAt !== update.releasedAt
+    !Number.isFinite(pair.releasedAt) ||
+    pair.selected.releasedAt !== pair.releasedAt ||
+    pair.control.releasedAt !== pair.releasedAt
   )
     out.push(`${at}.delivery.release: selected and control do not share a common release instant`);
   for (const [label, app] of [
-    ["selected", update.selected],
-    ["control", update.control],
+    ["selected", pair.selected],
+    ["control", pair.control],
   ] as const) {
     if (!Number.isFinite(app.framePeriodMs) || app.framePeriodMs <= 0)
       out.push(`${at}.${label}: missing frame period`);
@@ -650,11 +687,24 @@ export function relativeUpdateDeliveryDifferences(
       out.push(`${at}.${label}: delivered before common release instant`);
   }
   if (
-    Number.isFinite(update.selected.framePeriodMs) &&
-    Number.isFinite(update.control.framePeriodMs) &&
-    Math.abs(update.selected.framePeriodMs - update.control.framePeriodMs) > 0.5
+    Number.isFinite(pair.selected.framePeriodMs) &&
+    Number.isFinite(pair.control.framePeriodMs) &&
+    Math.abs(pair.selected.framePeriodMs - pair.control.framePeriodMs) > 0.5
   )
     out.push(`${at}: mismatched frame schedules between selected and control`);
+}
+
+export function relativeUpdateDeliveryDifferences(
+  update: RelativeConversationUpdate,
+  at: string
+): string[] {
+  const out: string[] = [];
+  pairDeliveryDifferences(update, at, out);
+  if (update.kind !== "registry-rename" && update.selectedEvents.length === 0)
+    out.push(`${at}: missing equal live-event delivery`);
+  const expectedPolicy = update.kind === "registry-rename" ? "held" : "unheld";
+  differences(expectedPolicy, update.selectedResponsePolicy, `${at}.delivery.selected`, out);
+  differences(expectedPolicy, update.controlResponsePolicy, `${at}.delivery.control`, out);
   if (update.kind === "registry-rename") {
     if (update.registryDelivery === undefined)
       out.push(`${at}: missing registry delivery control record`);
@@ -678,10 +728,7 @@ export function relativeUpdateDeliveryDifferences(
   return out;
 }
 
-export function relativeUpdatePaintDifferences(
-  update: RelativeConversationUpdate,
-  at: string
-): string[] {
+export function relativeUpdatePaintDifferences(update: PaintedPair, at: string): string[] {
   const out: string[] = [];
   for (const [label, app] of [
     ["selected", update.selected],
@@ -751,11 +798,56 @@ export function relativeUpdatePaintDifferences(
   return out;
 }
 
+/** A reply pair's equal delivery, the same content on both builds before and after the change,
+ *  a base control that shows the change, and the candidate's first visible paint frame no later
+ *  than the base's. */
+export function replyPairDifferences(pair: ReplyUpdatePair, at: string): string[] {
+  const out: string[] = [];
+  differences("alice", pair.reader, `${at}.reader`, out);
+  pairDeliveryDifferences(pair, at, out);
+  if (pair.selectedEvents.length === 0) out.push(`${at}: missing equal live-event delivery`);
+  if (!(pair.mutatedAt <= pair.answeredAt && pair.answeredAt <= pair.releasedAt))
+    out.push(`${at}.delivery: the change was not stored before the common release`);
+  for (const side of ["selected", "control"] as const) {
+    const arrivals = pair.arrivals?.[side];
+    const events = side === "selected" ? pair.selectedEvents : pair.controlEvents;
+    if (
+      arrivals === undefined ||
+      arrivals.length !== events.length ||
+      arrivals.some(
+        (arrivedAt) =>
+          !Number.isFinite(arrivedAt) || arrivedAt < pair.mutatedAt || arrivedAt > pair.releasedAt
+      )
+    )
+      out.push(`${at}.delivery.${side}: the change's events were not held before release`);
+  }
+  if (pair.before.control.length === 0) out.push(`${at}: empty base control`);
+  differences(pair.before.control, pair.before.selected, `${at}.before`, out);
+  differences(pair.after.control, pair.after.selected, `${at}.after`, out);
+  const shows = (turns: readonly Turn[]) =>
+    pair.text !== "" && turns.some((turn) => turn.text.includes(pair.text));
+  const removes = pair.update === "delete";
+  if (shows(pair.before.control) !== removes || shows(pair.after.control) === removes)
+    out.push(`${at}: the base control does not show the ${pair.update}`);
+  out.push(...relativeUpdatePaintDifferences(pair, at));
+  return out;
+}
+
+function calibrationFailures(pair: CalibrationPair): string[] {
+  if ("bothRootsInWindow" in pair) {
+    if (pair.update === null) return ["missing update"];
+    return [
+      ...relativeUpdateDeliveryDifferences(pair.update, pair.kind),
+      ...relativeUpdatePaintDifferences(pair.update, pair.kind),
+    ];
+  }
+  return pair.update === null ? ["missing update"] : replyPairDifferences(pair.update, pair.kind);
+}
+
 export function summarizeCalibration(pairs: readonly CalibrationPair[]): CalibrationSummary {
-  const kinds = ["refresh", "withdrawal", "registry-rename"] as const;
-  const byKind = {} as CalibrationSummary["byKind"];
-  let available = true;
-  for (const kind of kinds) {
+  const byKind: CalibrationSummary["byKind"] = {};
+  let available = pairs.length > 0;
+  for (const kind of new Set(pairs.map((pair) => pair.kind))) {
     const matching = pairs.filter((pair) => pair.kind === kind);
     const deltas: number[] = [];
     let completed = 0;
@@ -763,20 +855,15 @@ export function summarizeCalibration(pairs: readonly CalibrationPair[]): Calibra
     let rejected = 0;
     for (const pair of matching) {
       const update = pair.update;
-      const delivery =
-        update === null ? ["missing update"] : relativeUpdateDeliveryDifferences(update, kind);
-      const painted =
-        update !== null &&
-        relativeUpdatePaintDifferences(update, kind).every((failure) =>
-          failure.includes("slower than")
-        );
+      const instrument = calibrationFailures(pair).filter(
+        (failure) => !failure.includes("slower than")
+      );
       if (
         !pair.complete ||
-        !pair.bothRootsInWindow ||
+        ("bothRootsInWindow" in pair && !pair.bothRootsInWindow) ||
         pair.error !== null ||
         pair.instrumentFailures.length > 0 ||
-        delivery.length > 0 ||
-        !painted ||
+        instrument.length > 0 ||
         update === null ||
         update.selected.paintedFrame === null ||
         update.control.paintedFrame === null
@@ -1137,9 +1224,15 @@ export function compareParity(
 ): string[] {
   validate(base);
   validate(candidate);
-  const expected = mode === "base" ? structuredClone(base) : expectedCandidate(base);
-  const result: string[] = [];
-  const actual = unique(candidate.records, "records");
+  assertBaseStages(base);
+  const staged = compareStages(
+    mode === "base" ? structuredClone(base) : expectedCandidate(base),
+    candidate,
+    mode
+  );
+  const expected = staged.expected;
+  const result = [...staged.failures];
+  const actual = unique(staged.candidate.records, "records");
   for (const record of expected.records) {
     // A selected conversation outside the list window needs its focused read as the oracle.
     if (mode === "selected-agent-current" && record.key === "agent/old-window")
@@ -1150,25 +1243,61 @@ export function compareParity(
     if (!expected.records.some((record) => record.key === key))
       result.push(`unexpected record ${key}`);
   const updates = unique(candidate.updates, "updates");
-  for (const update of expected.updates) {
-    const changed = updates.get(update.key);
-    if (changed === undefined) result.push(`missing update ${update.key}`);
-    else if (changed.milliseconds > update.milliseconds)
-      result.push(
-        `updates.${update.key}: ${changed.milliseconds} ms exceeds base ${update.milliseconds} ms`
-      );
-  }
+  for (const update of expected.updates)
+    if (!updates.has(update.key)) result.push(`missing update ${update.key}`);
   for (const key of updates.keys())
     if (!base.updates.some((update) => update.key === key)) result.push(`unexpected update ${key}`);
   return result;
 }
 
+/** Live update times from the two single-build recordings. They come from separate runs, so
+ *  they are diagnostics: the equal-delivery reply pairs (`replyPairDifferences`) judge whether
+ *  a candidate update paints later. */
+export function liveUpdateDiagnostics(base: ParitySnapshot, candidate: ParitySnapshot): string[] {
+  const updates = unique(candidate.updates, "updates");
+  return base.updates.flatMap((update) => {
+    const changed = updates.get(update.key);
+    return changed === undefined
+      ? []
+      : [
+          `updates.${update.key}: candidate ${changed.milliseconds} ms, base ${update.milliseconds} ms, from separate runs`,
+        ];
+  });
+}
+
+function replyPairCoverageDifferences(records: readonly ParityRecord[]): string[] {
+  const out: string[] = [];
+  const expected = replyPairKeys().map((key) => `reply-pair/${key}`);
+  for (const record of records) {
+    if (record.replyPair === undefined) continue;
+    if (!expected.includes(record.key)) {
+      out.push(`unexpected reply pair ${record.key}`);
+      continue;
+    }
+    differences(
+      record.key,
+      `reply-pair/${record.replyPair.thread}/${record.replyPair.update}`,
+      `${record.key}.update`,
+      out
+    );
+    out.push(...replyPairDifferences(record.replyPair, record.key));
+  }
+  for (const key of expected)
+    if (!records.some((record) => record.key === key && record.replyPair !== undefined))
+      out.push(`${key}: missing equal-delivery reply pair`);
+  return out;
+}
+
 export function compareFrozenParity(base: ParitySnapshot, candidate: ParitySnapshot): string[] {
-  // Selected conversations need the independent paired proof, not ordinary snapshot parity.
+  // Selected conversations and reply updates need the independent paired proof, not ordinary
+  // snapshot parity.
   const ordinary = (snapshot: ParitySnapshot): ParitySnapshot => ({
     ...snapshot,
     records: snapshot.records.filter(
-      (record) => record.key !== "agent/old-window" && record.selectedProof === undefined
+      (record) =>
+        record.key !== "agent/old-window" &&
+        record.selectedProof === undefined &&
+        record.replyPair === undefined
     ),
   });
   return [
@@ -1178,6 +1307,7 @@ export function compareFrozenParity(base: ParitySnapshot, candidate: ParitySnaps
         record.selectedProof === undefined ? [] : [record.selectedProof]
       )
     ),
+    ...replyPairCoverageDifferences(candidate.records),
   ];
 }
 
@@ -1192,6 +1322,25 @@ export function negativeControl(snapshot: ParitySnapshot, control: Control): Par
     return value;
   };
   if (control.startsWith("proof-")) {
+    if (control === "proof-missing-reply-pair") {
+      const index = copy.records.findIndex((record) => record.replyPair !== undefined);
+      if (index < 0) throw new Error(`control ${control} needs a reply pair`);
+      copy.records.splice(index, 1);
+      return copy;
+    }
+    if (
+      control === "proof-slower-add" ||
+      control === "proof-slower-edit" ||
+      control === "proof-slower-delete"
+    ) {
+      const update = control.slice("proof-slower-".length);
+      const pair = need(
+        copy.records.find((record) => record.replyPair?.update === update)?.replyPair,
+        `a reply ${update} pair`
+      );
+      pair.selected.paintedFrame = (pair.selected.paintedFrame ?? 0) + 1;
+      return copy;
+    }
     const proofs = copy.records.flatMap((record) =>
       record.selectedProof === undefined ? [] : [record.selectedProof]
     );
@@ -1322,7 +1471,12 @@ export function negativeControl(snapshot: ParitySnapshot, control: Control): Par
     });
   } else if (control === "reader-excerpt") {
     const record = need(
-      copy.records.find((record) => record.key.startsWith("reader/") && record.key.includes("bob")),
+      copy.records.find(
+        (record) =>
+          record.key.startsWith("reader/") &&
+          record.key.includes("bob") &&
+          record.evidence !== undefined
+      ),
       "reader bob"
     );
     need(record.evidence, "reader evidence").used = { reply_block: { text: "Alice-only passage" } };
@@ -1397,7 +1551,9 @@ if (import.meta.main) {
     if (proofPaths[0] !== undefined) {
       const paired = await snapshots(proofPaths[0].slice("--selected-proof=".length));
       candidate.records.push(
-        ...paired.records.filter((record) => record.selectedProof !== undefined)
+        ...paired.records.filter(
+          (record) => record.selectedProof !== undefined || record.replyPair !== undefined
+        )
       );
     }
     if (option?.startsWith("--control=")) {
@@ -1408,7 +1564,7 @@ if (import.meta.main) {
       await writeFile(output, `${JSON.stringify(candidate, null, 2)}\n`);
     } else if (option === "--expected-candidate") {
       if (output === undefined) throw new Error("--expected-candidate requires an output path");
-      candidate = expectedCandidate(candidate);
+      candidate = withMarkStages(expectedCandidate(candidate));
       await writeFile(output, `${JSON.stringify(candidate, null, 2)}\n`);
       console.log("CONTROL DATA: base-derived expected candidate; not a candidate recording");
     } else if (option !== undefined && option !== "--base") {
@@ -1424,6 +1580,7 @@ if (import.meta.main) {
       mode === "selected-agent-current"
         ? compareFrozenParity(base, candidate)
         : compareParity(base, candidate, mode);
+    for (const line of liveUpdateDiagnostics(base, candidate)) console.log(`DIAGNOSTIC: ${line}`);
     for (const failure of failures) console.error(`FAIL: ${failure}`);
     console.log(
       `${failures.length === 0 ? "PASS" : "FAIL"}: Inbox parity, ${base.records.length} records, ${base.updates.length} live updates`

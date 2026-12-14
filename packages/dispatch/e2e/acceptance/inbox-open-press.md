@@ -109,175 +109,172 @@ moves' judgement over made-up records.
 ## Inbox thread parity
 
 `e2e/inbox-thread-parity.e2e.ts` records the ten Inbox thread kinds against a real stack.
-Its seed extends the small open-press fixture with SQL-only legacy reply edges and rows,
-direct `answers`, nested and equal-time replies, deleted intermediate posts, block replies,
-read folds and unread marks. Its browser rows also record closed-owner actions, isolated
-readers, a reused context, API readback of sends, drafts, live add/edit/delete updates and
-the base's 75%-visible, 1,000 ms read dwell.
-The Inbox does not render a reply-block excerpt in the base. The reader check records that
-field from the content responses the browser receives, not an invented visible quote.
+Its seed extends the small open-press fixture with SQL-only legacy reply edges and rows, direct `answers`, nested and equal-time replies, deleted intermediate posts, block replies, read folds and unread marks.
+Its browser rows also record closed-owner actions, isolated readers, a reused context, API readback of sends, drafts, live add/edit/delete updates and the base's 75%-visible, 1,000 ms read dwell.
+The Inbox does not render a reply-block excerpt in the base.
+The reader check records that field from the content responses the browser receives, not an invented visible quote.
 
-The agent conversation exercises a live session reply and separately probes the issue-only
-`PATCH` and `DELETE /api/v1/messages/{id}` routes with that reply's author. Their observed
-refusals must preserve both stored and drawn content.
-Its withdrawal row stops turns through `POST /api/v2/agents/{session_id}/interrupts`, with
-the session's answer set through the `as=interrupt` test-hook arm of
-`POST /api/v1/agents/{session_id}/stream/_test/publish`. Both checkouts must carry that arm.
-A stop with no responder and a `nothing_to_stop` answer must change no delivery and append no
-`message.withdrawn` event. A `stopped` answer must withdraw exactly its reported messages,
-append one event per message, deliver those events on the open page's live socket and mark
-each turn withdrawn without a reload.
-The selected-conversation proof runs in `inbox-thread-old-client.multiprocess.e2e.ts`, where
-process B can execute frozen existing-server code.
+The expected result is always the base's completed result after placement settles, never its first visible frame or an intermediate stage.
+Every direct open (`first`, `closed`, `deleted-root`, and every setup open before an interaction) records the candidate at its completed-result mark and again after placement settles.
+Both candidate captures are compared with the base's completed result of that same open.
+Setup opens have their own record keys, normally `<post-interaction-key>/setup`, with distinct keys for the own-send and reader-switch presses.
+The existing `first` key is the setup open of `open` and `open-menu`.
+A setup open that misses its mark or placement also fails the post-interaction record under that record's own key, and the row stops before that interaction.
+The ordinary post-placement records are `open`, `open-menu`, `legacy-source`, `legacy`, reader, withdrawal and own-send records.
+A fold or action click opens no thread and has no open mark of its own.
+These ordinary interactions start after setup completes, and their capture uses the same state-settled rule in both builds, compared with the base after that same interaction.
+These records do not replace the held-placement cases of the document-stage check.
+Keep presentation held, scroll, type, change selection, fold, reply, answer and exercise every base placed AskBlockCard action in the completed early form before releasing placement.
+After release, verify draft, focus, caret, selection, folds and pending-send/refusal continuity, and that older placement data delayed past a successful early reply or answer cannot overwrite it.
+The equal-delivery paired proof still decides whether live updates appear no later than the base; an eventual settled snapshot cannot prove it.
 
-The three `selected conversation:` rows cover retention/updates, a computed selected response
-delivered last, and a computed list response delivered last. Every expected conversation read
-uses B's `GET /api/v1/messages/{root}` with `Dispatch-Trees: 1`. Same-reader Inbox admission
-and unread state come separately from B's `/api/v1/me/replies?kind=agent&state=inbox`; registry
-names come from the registry owner. The harness checks B's binary COMMIT and the proxy's
-response attribution. An existing route on A is not an independent oracle: the candidate
-changes helpers shared by its generic and root-filter reads.
+Placement settles when every GET read of `/api/` started since the open's watch has answered with its whole body, the selected result is visible with text in every turn and no pending Markdown, the pane has no loading or early-placement state, and the surface and its position are unchanged over five consecutive animation frames.
+An anchored document or spec comment must stand in the drawn document's thread slot, and a decision must stand in its drawn document block.
+An unanchored document comment has no block to place and uses the completed thread-only result in both builds.
+The 30-second instrument bound on waiting for placement is not a product placement deadline.
+The candidate's missing or over-bound completed-result mark, or a placement still unsettled at that bound, is recorded as an explicit candidate failure, never as a missing capture.
+A base whose result never settles supplies no expected result and fails its recording.
 
-Compare after the eligible marks and every refresh,
-withdrawal and rename. The selected result must match B's ordered bodies and deleted,
-edited, withdrawn and unread state. A separate Bob context checks reader-specific admission
-and shaping. Preserve current refusal/unavailable controls and compare with a nonempty
-same-reader base-page conversation for relative update application. Both contexts receive
-corresponding live events together, with unheld HTTP responses. A registry rename instead
-holds the actual responses carrying the new title and releases both together, without
-changing either page's poll cadence or manufacturing an event.
+`TIMING_MARK.inboxOpen` is emitted by `rumMark` through the RUM SDK's `DD_RUM.addAction`, not through `performance.mark`.
+The harness configures the same RUM fixture in both builds and answers its intake batches without sending them outside the test.
+Before a candidate press it waits for SDK initialization and wraps `addAction` synchronously for that mark only, so the snapshot is in the call that completes the open, not a later observer callback.
+The hook forwards the app's original name and context unchanged, including its original start, duration and `render_source`; it creates no performance mark or completion event.
+Only measured completed-result marks count; an over-bound mark is a candidate failure.
+
+At the mark, only a missing decision action named `Skip to the answer` is exempt.
+In `ReadingPane.tsx` at both `b5d250267c3126086841c5cf2901874bfeb7a212` and `ce0c57e0723078811d0b3fb1d9a6105733d411c8`, `onSkipToAnswer={document.showsDocument ? document.skipToBlock : undefined}` draws it only with the document shown.
+`PaneDocument.tsx`'s `skipToBlock` calls `scrollBlockToTop` in `features/doc/scroll-block.ts` to scroll the document column to the answer block.
+The source-named exemption is in `inbox-thread-parity-stages.ts`; it never exempts thread content, ask actions or ask state, and the same action must be present after placement.
+After placement, only the comparison's named content corrections may differ.
+
+The agent conversation exercises a live session reply and separately probes the issue-only `PATCH` and `DELETE /api/v1/messages/{id}` routes with that reply's author.
+Their observed refusals must preserve both stored and drawn content.
+Its withdrawal row stops turns through `POST /api/v2/agents/{session_id}/interrupts`, with the session's answer set through the `as=interrupt` test-hook arm of `POST /api/v1/agents/{session_id}/stream/_test/publish`.
+Both checkouts must carry that arm.
+A stop with no responder and a `nothing_to_stop` answer must change no delivery and append no `message.withdrawn` event.
+A `stopped` answer must withdraw exactly its reported messages, append one event per message, deliver those events on the open page's live socket and mark each turn withdrawn without a reload.
+The selected-conversation proof runs in `inbox-thread-old-client.multiprocess.e2e.ts`, where process B can execute frozen existing-server code.
+
+The three `selected conversation:` rows cover retention/updates, a computed selected response delivered last, and a computed list response delivered last.
+Every expected conversation read uses B's `GET /api/v1/messages/{root}` with `Dispatch-Trees: 1`.
+Same-reader Inbox admission and unread state come separately from B's `/api/v1/me/replies?kind=agent&state=inbox`; registry names come from the registry owner.
+The harness checks B's binary COMMIT and the proxy's response attribution.
+An existing route on A is not an independent oracle: the candidate changes helpers shared by its generic and root-filter reads.
+
+Compare after the eligible marks and every refresh, withdrawal and rename.
+The selected result must match B's ordered bodies and deleted, edited, withdrawn and unread state.
+A separate Bob context checks reader-specific admission and shaping.
+Preserve current refusal/unavailable controls and compare with a nonempty same-reader base-page conversation for relative update application.
+Both contexts receive corresponding live events together, with unheld HTTP responses.
+A registry rename instead holds the actual responses carrying the new title and releases both together, without changing either page's poll cadence or manufacturing an event.
 Body snapshots put spaces at semantic block boundaries and preserve inline text joins.
 After that normalization, the comparison is exact: joining or splitting words fails.
-An update wait names its stage and reports the last content differences. On failure it
-writes `selected-update-<stage>.json` in the test's output directory, with the frozen
-expected result, last observation and observation history.
-Registry renames read the selected session's `AgentName` link inside its
-`data-agent-name` wrapper on both builds. Navigation links to the same live view do not
-name the session; a stale or missing name still fails the rename check.
-The conversation read records include browser-clock `timing.startedAt`, `sentAt`,
-`responseAt` and `finishedAt`, plus the answering process. Unavailable network phases
-are null. `scope.registryRequests` and `evidence.controlReads.registryRequests` record
-each page's registry requests and the selected session's title in each answer. Compare
-those requests with `releasedAt` (common delivery), `contentAt` (matching DOM state), and
-`paintedAt` / `paintedFrame` (the first native frame whose PNG contains the matching-state
-witness). A DOM commit or requestAnimationFrame callback alone is not paint.
+An update wait names its stage and reports the last content differences.
+On failure it writes `selected-update-<stage>.json` in the test's output directory, with the frozen expected result, last observation and observation history.
+Registry renames read the selected session's `AgentName` link inside its `data-agent-name` wrapper on both builds.
+Navigation links to the same live view do not name the session; a stale or missing name still fails the rename check.
+The conversation read records include browser-clock `timing.startedAt`, `sentAt`, `responseAt` and `finishedAt`, plus the answering process.
+Unavailable network phases are null.
+`scope.registryRequests` and `evidence.controlReads.registryRequests` record each page's registry requests and the selected session's title in each answer.
+Compare those requests with `releasedAt` (common delivery), `contentAt` (matching DOM state), and `paintedAt` / `paintedFrame` (the first native frame whose PNG contains the matching-state witness).
+A DOM commit or requestAnimationFrame callback alone is not paint.
 
-The retention row launches two independent Chromium headless-shell browsers with
-`--run-all-compositor-stages-before-draw`, one controlled target and GPU process per side.
+The retention row launches two independent Chromium headless-shell browsers with `--run-all-compositor-stages-before-draw`, one controlled target and GPU process per side.
 A shared GPU controller rejects overlapping external frame requests from separate targets.
 Each target is created with `Target.createTarget(enableBeginFrameControl: true)`.
-Both sides receive common delivery and identical commanded `HeadlessExperimental.beginFrame`
-indices and ticks. The interval reported to each compositor is 1,000/60 ms. Each pair starts
-counting at its common delivery, not at independently phased page clocks.
-Frame commands wait for both native completions;
-records retain each command time, completion time, renderer `Performance.Timestamp`
-sample taken after completion, PNG hash and witness pixel. Slow capture/completion is
-therefore visible in the evidence; the tick count is not a wall-clock deadline.
-The same MutationObserver code on both pages changes a red witness to green in the
-microtask that first sees the complete expected state and a visible changed element.
-Every measured update attaches before/paint PNG crops of that element and requires
-changed pixels in the witness frame. Unsupported control or missing PNGs fails with
-`comparative proof unavailable`; there is no DOM/rAF fallback.
-`native-paint-stages.json` records each setup stage, the first frame, any failed frame and
-cleanup. A failure names the stages still waiting and the last protocol answer. CDP calls
-have a 5-second diagnostic bound; page setup, witness reads, event delivery and cleanup also
-have named bounds. These limits stop an unavailable instrument; they are not product update
-deadlines. A crashed comparison is unavailable evidence, not a product latency result.
-The retention row has a 120-second observation budget and calibration has a separate
-450-second budget, with bounded cleanup outside those budgets.
+Both sides receive common delivery and identical commanded `HeadlessExperimental.beginFrame` indices and ticks.
+The interval reported to each compositor is 1,000/60 ms.
+Each pair starts counting at its common delivery, not at independently phased page clocks.
+Frame commands wait for both native completions; records retain each command time, completion time, renderer `Performance.Timestamp` sample taken after completion, PNG hash and witness pixel.
+Slow capture/completion is therefore visible in the evidence; the tick count is not a wall-clock deadline.
+The same MutationObserver code on both pages changes a red witness to green in the microtask that first sees the complete expected state and a visible changed element.
+Every measured update attaches before/paint PNG crops of that element and requires changed pixels in the witness frame.
+Unsupported control or missing PNGs fails with `comparative proof unavailable`; there is no DOM/rAF fallback.
+`native-paint-stages.json` records each setup stage, the first frame, any failed frame and cleanup.
+A failure names the stages still waiting and the last protocol answer.
+CDP calls have a 5-second diagnostic bound; page setup, witness reads, event delivery and cleanup also have named bounds.
+These limits stop an unavailable instrument; they are not product update deadlines.
+A crashed comparison is unavailable evidence, not a product latency result.
+The retention row has a 120-second observation budget and calibration has a separate 450-second budget, with bounded cleanup outside those budgets.
 
-In the identical-build calibration and the one-pair probe, both pages must finish their
-conversation reads and leave the app's minimum refetch interval before common delivery. Their
-pages open one after the other, and the wait keeps that harness order from leaving the two
-refreshes in different refetch states. A calibration run before this wait painted the
-later-opened page's refresh up to two frames later; the cause given for that, a held refetch on
-that page, is an inference, since the run did not record the pages' first reads. That
-setup tracks conversation requests from before navigation, waits until each
-side's last observed request start is at least that interval old, and makes the pair unavailable
-when a read restarts during baseline capture. It changes no page clock, poll cadence or refresh
-policy. The candidate/base rows release on their own schedule with no such wait, so a refetch
-interval that the candidate's own query cadence leaves running stays in the comparison.
-Every measured update records `readSetup`: its `readStart` (`quiescent` or `scheduled`) and
-both sides' request paths, timing phases, answering process and in-flight count at delivery.
+In the identical-build calibration and the one-pair probe, both pages must finish their conversation reads and leave the app's minimum refetch interval before common delivery.
+Their pages open one after the other, and the wait keeps that harness order from leaving the two refreshes in different refetch states.
+A calibration run before this wait painted the later-opened page's refresh up to two frames later;
+the cause given for that, a held refetch on that page, is an inference, since the run did not record the pages' first reads.
+That setup tracks conversation requests from before navigation, waits until each side's last observed request start is at least that interval old, and makes the pair unavailable when a read restarts during baseline capture.
+It changes no page clock, poll cadence or refresh policy.
+The candidate/base rows release on their own schedule with no such wait, so a refetch interval that the candidate's own query cadence leaves running stays in the comparison.
+Every measured update records `readSetup`: its `readStart` (`quiescent` or `scheduled`) and both sides' request paths, timing phases, answering process and in-flight count at delivery.
 
-The protocol contract is in Playwright's
-`playwright-core/types/protocol.d.ts`, `HeadlessExperimental.beginFrame` and
-`Target.createTarget`: beginFrame returns after completion and captures the resulting
-frame; target control requires headless shell. See also
-<https://chromedevtools.github.io/devtools-protocol/tot/HeadlessExperimental/#method-beginFrame>.
-The installed `playwright-core/browsers.json` names the pinned Chromium version; the
-snapshot records the actual `Browser.getVersion` result and launch flags.
+The protocol contract is in Playwright's `playwright-core/types/protocol.d.ts`, `HeadlessExperimental.beginFrame` and `Target.createTarget`: beginFrame returns after completion and captures the resulting frame; target control requires headless shell.
+See also <https://chromedevtools.github.io/devtools-protocol/tot/HeadlessExperimental/#method-beginFrame>.
+The installed `playwright-core/browsers.json` names the pinned Chromium version; the snapshot records the actual `Browser.getVersion` result and launch flags.
 
-A candidate painting in any later commanded frame than its base control fails. Equal
-frames pass; there is no one-frame allowance, averaging or majority rule. The separate
-opt-in calibration below applies this same comparator to five independent paired
-fixtures on frozen B/B, same reader Alice, separate conversations kept in B's list window.
+A candidate painting in any later commanded frame than its base control fails.
+Equal frames pass; there is no one-frame allowance, averaging or majority rule.
+The separate opt-in calibration below applies this same comparator to five independent paired fixtures on frozen B/B, same reader Alice, separate conversations kept in B's list window.
 Each fixture exercises refresh, withdrawal and rename once (15 pair-kind records).
-`paint-calibration.json` preserves every pair, including incomplete observations, signed
-frame deltas, rejection counts and min/median/max per kind. Any later or incomplete pair
-sets `summary.comparativeProofAvailable=false`: this is an instrument diagnostic, not a
-product pass or failure. It has no retries and does not change the final comparator.
+`paint-calibration.json` preserves every pair, including incomplete observations, signed frame deltas, rejection counts and min/median/max per kind.
+Any later or incomplete pair sets `summary.comparativeProofAvailable=false`: this is an instrument diagnostic, not a product pass or failure.
+It has no retries and does not change the final comparator.
 
-The stale-response rows fetch and buffer the real old answer before changing state, then
-fulfill it after the newer selected result. The old list must contain the selected root,
-older content and unread/New state before the eligible marks. Record every subsequent DOM
-state as well as requestAnimationFrame observations: a temporary old-state overwrite still fails.
-The rows also retain the draft, focus/caret, fold and selection and send the kept draft to
-check its stored parent and delivery target.
+The stale-response rows fetch and buffer the real old answer before changing state, then fulfill it after the newer selected result.
+The old list must contain the selected root, older content and unread/New state before the eligible marks.
+Record every subsequent DOM state as well as requestAnimationFrame observations: a temporary old-state overwrite still fails.
+The rows also retain the draft, focus/caret, fold and selection and send the kept draft to check its stored parent and delivery target.
 
-Capture conversation request paths, parameters and returned root/member IDs through these
-steps. Extra pages, larger limits and unrelated hydration fail even if the final visible
-window is unchanged. Ordinary reads must match a window read independently from B. Pair
-this wire check with the Go statement/EXPLAIN scale check for server selection/hydration.
-The reader rows attach redacted owner-list and focused-read responses. They compare the
-same reader's status, seeded objects, focused reply-block fields and rendered Inbox outcome
-after project visibility changes. A base refusal must remain a refusal; candidate-only
-exposure or loss fails.
+Capture conversation request paths, parameters and returned root/member IDs through these steps.
+Extra pages, larger limits and unrelated hydration fail even if the final visible window is unchanged.
+Ordinary reads must match a window read independently from B.
+Pair this wire check with the Go statement/EXPLAIN scale check for server selection/hydration.
+The reader rows attach redacted owner-list and focused-read responses.
+They compare the same reader's status, seeded objects, focused reply-block fields and rendered Inbox outcome after project visibility changes.
+A base refusal must remain a refusal; candidate-only exposure or loss fails.
 They do not define private-project policy from a successful base response.
 SQL deletion fixtures establish read parity, not live propagation.
-Run the document-stage check beside this driver for document readiness, failed
-document/facts reads, missing blocks/anchors, placement and interaction continuity.
+Run the document-stage check beside this driver for document readiness, failed document/facts reads, missing blocks/anchors, placement and interaction continuity.
 
-Build and run in CI or a build Job, never in an issue pod. Run the same spec and
-fixture at the frozen base `b5d250267c3126086841c5cf2901874bfeb7a212` (the candidate's merge
-base, with this check's harness and test-only server hooks) and at the candidate.
+Build and run in CI or a build Job, never in an issue pod.
+Run the same spec and fixture at frozen base `6191567dcf99097c0b4cbd8da3d85943b1794426` (`b5d250267c3126086841c5cf2901874bfeb7a212` plus only this harness and test-only hooks) and at the candidate.
 The branch carrying this check must be present in both checkouts; it changes no product code.
+Set `DISPATCH_E2E_THREAD_PARITY_BUILD=base` for the frozen base recording and `DISPATCH_E2E_THREAD_PARITY_BUILD=candidate` for the candidate.
+The base records only completed results, while the candidate records both open stages.
 From `packages/dispatch`, after installing dependencies:
 
 ```bash
 bun run build:contracts && bun run build:web &&
-  DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin bunx playwright test \
+  DISPATCH_E2E_THREAD_PARITY_BUILD=candidate DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin bunx playwright test \
     --config e2e/playwright.config.ts --project=chromium --workers=1 --retries=0 \
     --output /work/out/results e2e/inbox-thread-parity.e2e.ts
 ```
+For the narrow capture check, add `--grep '(decision|document-comment|unanchored-document-comment):'`.
+Use the same filter in both builds, replacing `candidate` with `base` for the frozen base.
 
 Each row writes and attaches `parity.json` under its own Playwright output directory.
 Generated fixture IDs, including the document owner, use stable aliases in these snapshots.
-Keep the complete output directory from each build. The comparison reads either one JSON
-file or all `parity.json` files recursively under a directory:
+Keep the complete output directory from each build.
+The comparison reads either one JSON file or all `parity.json` files recursively under a directory:
 
 ```bash
 bun e2e/acceptance/inbox-thread-parity-compare.ts <base-results> <candidate-results> \
   --correction=selected-agent-current --selected-proof=<two-build-results>
 bun e2e/acceptance/inbox-thread-parity-compare.ts <base-results> <base-results> --base
 bun test e2e/__tests__/inbox-thread-parity.test.ts
+bun run test:harness e2e/__tests__/inbox-thread-parity-stages.test.ts
 ```
 
-The comparison exits 1 on a content, order, fold, mark, quote, action, read-set or access
-difference, or a live update later than the recorded base update under equal delivery.
-It exits 2 on missing or malformed input. The only content exceptions are the selected
-legacy subtree's recovered turns and its resulting normal fold, and reply-block fields
-equal to that reader's focused API answer. The legacy expectation comes from the base's
-expanded canonical thread under the legacy row's read mark. A reference that changes an
-already drawn turn is rejected; it admits no ancestor or other branch.
+The comparison exits 1 on a content, order, fold, mark, quote, action, read-set or access difference, or a live update later than the recorded base update under equal delivery.
+It exits 2 on missing or malformed input.
+A base recording holding an intermediate mark-stage surface is rejected.
+The only content exceptions are the selected legacy subtree's recovered turns and its resulting normal fold, and reply-block fields equal to that reader's focused API answer.
+The legacy expectation comes from the base's expanded canonical thread under the legacy row's read mark.
+A reference that changes an already drawn turn is rejected; it admits no ancestor or other branch.
 
-For each negative control, run the comparison with `--control=<name> <output.json>` after
-the two input paths. This writes the faulty candidate snapshot and must exit 1. The names
-are `drop-descendant`, `drop-answer`, `other-branch`, `reader-excerpt`, `own-refresh`,
-`missing-action`, `forbidden-action`, `mount-read`, and `wrong-read-set`. Each control
-changes only its named evidence; the unit tests run all nine without a browser.
-Use the base-derived expected candidate for controls before a candidate recording exists;
-that generated input is control data, never candidate evidence.
+For each negative control, run the comparison with `--control=<name> <output.json>` after the two input paths.
+This writes the faulty candidate snapshot and must exit 1.
+The names are `drop-descendant`, `drop-answer`, `other-branch`, `reader-excerpt`, `own-refresh`, `missing-action`, `forbidden-action`, `mount-read`, and `wrong-read-set`.
+Each control changes only its named evidence; the unit tests run all nine without a browser.
+Use the base-derived expected candidate for controls before a candidate recording exists; that generated input is control data, never candidate evidence.
 
 ```bash
 controls="$(mktemp -d "$TMPDIR/inbox-parity-controls.XXXXXX")"
@@ -287,17 +284,13 @@ bun e2e/acceptance/inbox-thread-parity-compare.ts <base-results> "$controls/expe
   --control=drop-descendant "$controls/drop-descendant.json"
 ```
 
-Repeat the last command with each name above. Each must report its named difference and
-exit 1. Do not use the generated expected snapshot as a candidate run.
+Repeat the last command with each name above.
+Each must report its named difference and exit 1.
+Do not use the generated expected snapshot as a candidate run.
 
-The correction's controls take the single-build candidate results and the paired proof
-artifacts. Each must exit 1. The controls are `selected-blank`, `selected-stale`,
-`selected-withdrawn`, `selected-deleted`, `selected-access` (403), `selected-not-found` (404),
-`selected-unavailable` (503), `selected-reader`, `selected-other-conversation`,
-`selected-cross-reader`, `proof-oracle` (the same wrong answer from candidate code),
-`proof-extra-page`, `proof-larger-limit`, `proof-unrelated-read`, `proof-stale-selected`,
-`proof-stale-list`, `proof-slower-refresh`, `proof-slower-withdrawal` and
-`proof-slower-rename`.
+The correction's controls take the single-build candidate results and the paired proof artifacts.
+Each must exit 1.
+The controls are `selected-blank`, `selected-stale`, `selected-withdrawn`, `selected-deleted`, `selected-access` (403), `selected-not-found` (404), `selected-unavailable` (503), `selected-reader`, `selected-other-conversation`, `selected-cross-reader`, `proof-oracle` (the same wrong answer from candidate code), `proof-extra-page`, `proof-larger-limit`, `proof-unrelated-read`, `proof-stale-selected`, `proof-stale-list`, `proof-slower-refresh`, `proof-slower-withdrawal` and `proof-slower-rename`.
 
 ```bash
 bun e2e/acceptance/inbox-thread-parity-compare.ts <base-results> <candidate-results> \
@@ -305,12 +298,9 @@ bun e2e/acceptance/inbox-thread-parity-compare.ts <base-results> <candidate-resu
   --control=proof-oracle "$controls/proof-oracle.json"
 ```
 
-For old-client compatibility and the frozen selected-conversation proof, build the frozen
-base and give both its binary and web bundle to the two-process harness. Run from the
-repository root in the same build Job:
-The checkout must hold the base's ancestor chain and the release-floor tag. A checkout
-without that tag fetches it from the GitHub remote before the build:
-`git fetch --filter=blob:none <github-remote> tag legion-envoy-v30.11.0`.
+For old-client compatibility and the frozen selected-conversation proof, build the frozen base and give both its binary and web bundle to the two-process harness.
+Run from the repository root in the same build Job, with the base's ancestor chain and the release-floor tag in the checkout.
+A checkout without that tag fetches it from the GitHub remote before the build: `git fetch --filter=blob:none <github-remote> tag legion-envoy-v30.11.0`.
 
 ```bash
 packages/envoy/scripts/build-dispatch-build.sh \
@@ -322,11 +312,10 @@ DISPATCH_E2E_PG_BIN=/usr/lib/postgresql/18/bin DISPATCH_E2E_RUM_FIXTURE=1 \
   bun run e2e:multiprocess -- inbox-thread-old-client.multiprocess \
     --project=chromium --workers=1 --retries=0 --output /work/out/old-client
 ```
-To run only the native-paint rows, add
-`--grep 'frozen oracle, scoped reads and equal-delivery updates'` to the command above.
-Start with the one-pair probe below. It opens two independent frozen-B conversations
-and measures one real refresh with the same frame comparator. A missing/incomplete
-paint or rejected identical-build pair fails this probe, with its stage evidence saved.
+To run only the native-paint rows, add `--grep 'frozen oracle, scoped reads and equal-delivery updates'` to the command above.
+Start with the one-pair probe below.
+It opens two independent frozen-B conversations and measures one real refresh with the same frame comparator.
+A missing/incomplete paint or rejected identical-build pair fails this probe, with its stage evidence saved.
 This does not reduce the five-fixture calibration.
 
 ```bash
@@ -353,35 +342,26 @@ DISPATCH_E2E_THREAD_PAINT_CALIBRATION=1 \
 ```
 
 
-For the old-client rows, `dispatch-e2e-page=b` takes each page and asset from the frozen base,
-and `dispatch-e2e-api=a` takes its API, sockets and `/auth` from the candidate. The spec checks
-those assignments in the proxy's request and socket records.
-The server-wide test hooks enter A once, because the server already fans them out through
-the shared database. In particular, the interrupt fixture must be configured on A: the
-frozen B build does not understand `as=interrupt`. Process-local room hooks still reach
-both processes.
+For the old-client rows, `dispatch-e2e-page=b` takes each page and asset from the frozen base, and `dispatch-e2e-api=a` takes its API, sockets and `/auth` from the candidate.
+The spec checks those assignments in the proxy's request and socket records.
+The server-wide test hooks enter A once, because the server already fans them out through the shared database.
+In particular, the interrupt fixture must be configured on A: the frozen B build does not understand `as=interrupt`.
+Process-local room hooks still reach both processes.
 
-The same file also runs the candidate page against the frozen base server. Its page stays on A.
-With the API on A, it opens an older Agent conversation, marks its replies read, and sees A's
-session window leave out the root. A read mark refreshes the Inbox rows, not the cached session
-window, so the writer adds one unrelated conversation on A to make that window read again.
+The same file also runs the candidate page against the frozen base server.
+Its page stays on A.
+With the API on A, it opens an older Agent conversation, marks its replies read, and sees A's session window leave out the root.
+A read mark refreshes the Inbox rows, not the cached session window, so the writer adds one unrelated conversation on A to make that window read again.
 That addition is not a reply to the selected root and cannot bring it back into the window.
-The initial open must emit a completed RUM mark before this addition: the refresh can replace
-the open's result before its native-paint observation completes. Over-bound marks do not count
-as completed opens.
-The spec holds the resulting first read by `root` until the API moves to B, then rotates the
-live socket onto B. Each row runs one change on a conversation still outside the window:
-a withdrawal, a registry rename, or a reply.
-For each change it reads the protected refresh's answer and confirms through
-`/_proxy/requests` that B gave it. B's window omits the root after a withdrawal and a rename, so
-the pane must show `NO_ROUTE_ROLLING_RELEASE_MESSAGE`, with no cached or empty conversation.
-After a reply, B's window holds the root again, so the pane must draw that row exactly as B's
-authoritative read gives it.
+The initial open must emit a completed RUM mark before this addition: the refresh can replace the open's result before its native-paint observation completes.
+Over-bound marks do not count as completed opens.
+The spec holds the resulting first read by `root` until the API moves to B, then rotates the live socket onto B.
+Each row runs one change on a conversation still outside the window: a withdrawal, a registry rename, or a reply.
+For each change it reads the protected refresh's answer and confirms through `/_proxy/requests` that B gave it.
+B's window omits the root after a withdrawal and a rename, so the pane must show `NO_ROUTE_ROLLING_RELEASE_MESSAGE`, with no cached or empty conversation.
+After a reply, B's window holds the root again, so the pane must draw that row exactly as B's authoritative read gives it.
 While the API is on B, no read mark and no completed `dispatch.inbox.open` mark may be sent.
-The rename row holds the candidate page's actual `/api/v1/agents/states?id=...` read and checks
-B's missing-route response and release-in-progress presentation, then probes B's root read.
-It does not interpret the unsupported registry route as an ended session. With the API back
-on A, it waits for the renamed session in a successful registry response and in the pane;
-the reopened conversation must equal A's authoritative read, including the change.
-The single-build registry stage accepts the base page's `/api/v1/agents` list or the candidate
-page's scoped states response, but only when it contains the selected session's new title.
+The rename row holds the candidate page's actual `/api/v1/agents/states?id=...` read and checks B's missing-route response and release-in-progress presentation, then probes B's root read.
+It does not interpret the unsupported registry route as an ended session.
+With the API back on A, it waits for the renamed session in a successful registry response and in the pane; the reopened conversation must equal A's authoritative read, including the change.
+The single-build registry stage accepts the base page's `/api/v1/agents` list or the candidate page's scoped states response, but only when it contains the selected session's new title.

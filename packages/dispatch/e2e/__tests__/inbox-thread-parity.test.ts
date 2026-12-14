@@ -6,6 +6,7 @@ import { Window } from "happy-dom";
 import {
   aliasConversationDrawn,
   browserRequestTiming,
+  type CalibrationPair,
   type ConversationStage,
   compareFrozenParity,
   compareParity,
@@ -20,12 +21,17 @@ import {
   firstWitnessFrame,
   isThreadRegistryRead,
   type Json,
+  liveUpdateDiagnostics,
   negativeControl,
   type PaintImage,
   type ParitySnapshot,
   paintWitnessGreen,
+  type ReplyPairKey,
+  type ReplyUpdatePair,
   type ReversePinStage,
   refetchIntervalWaitMs,
+  replyPairDifferences,
+  replyPairKeys,
   reversePinDifferences,
   type SelectedAgentCorrection,
   type SelectedConversationProof,
@@ -147,12 +153,32 @@ describe("the Inbox parity comparison", () => {
     });
   }
 
-  test("rejects a later live update", () => {
+  test("the reader-excerpt control reaches reader evidence after its setup captures", () => {
+    const recorded = structuredClone(base);
+    recorded.records.splice(2, 0, {
+      key: "reader/issue-comment/bob/isolated/setup",
+      surface: { turns: [turn("root", "Root")], actions: [], folds: [], quotes: [] },
+    });
+    const clean = expectedCandidate(recorded);
+    expect(compareParity(recorded, clean)).toEqual([]);
+    const faulty = negativeControl(clean, "reader-excerpt");
+    expect(
+      compareParity(recorded, faulty).some((difference) =>
+        difference.startsWith("reader/bob.evidence.used")
+      )
+    ).toBe(true);
+  });
+
+  test("keeps live update times from separate runs as diagnostics, never as the later-update judgement", () => {
     const changed = candidate();
     changed.updates[0] = { key: "issue-comment/add", milliseconds: 251 };
-    expect(compareParity(base, changed)).toContain(
-      "updates.issue-comment/add: 251 ms exceeds base 250 ms"
-    );
+    expect(compareParity(base, changed)).toEqual([]);
+    expect(liveUpdateDiagnostics(base, changed)).toEqual([
+      "updates.issue-comment/add: candidate 251 ms, base 250 ms, from separate runs",
+    ]);
+    const missing = candidate();
+    missing.updates = [];
+    expect(compareParity(base, missing)).toContain("missing update issue-comment/add");
   });
 
   test("rejects omitted records and duplicate record identities", () => {
@@ -801,6 +827,67 @@ function frozenProofs(): SelectedConversationProof[] {
   ];
 }
 
+function replyPair(key: ReplyPairKey): ReplyUpdatePair {
+  const [kind, update] = key.split("/") as [ReplyUpdatePair["thread"], ReplyUpdatePair["update"]];
+  const root = turn(`${kind}/root`, "Root words");
+  const added = { ...turn(`${kind}/live`, `bob · Paired ${kind} reply added.`), unread: true };
+  const edited = {
+    ...turn(`${kind}/live`, `bob · edited Paired ${kind} reply edited.`),
+    unread: true,
+  };
+  const [before, after] =
+    update === "add"
+      ? [[root], [root, added]]
+      : update === "edit"
+        ? [
+            [root, added],
+            [root, edited],
+          ]
+        : [[root, edited], [root]];
+  const application = {
+    releasedAt: 100,
+    releaseFrame: 0,
+    deliveredAt: 100,
+    deliveryFrame: 0,
+    contentAt: 112,
+    paintedAt: 133,
+    paintedFrame: 2,
+    framePeriodMs: 16.6667,
+    focusVisible: true,
+  };
+  const event = `${kind === "agent" || kind === "issue-message" ? "message" : "comment"}.${
+    update === "add" ? "created" : update === "edit" ? "edited" : "deleted"
+  }:reply`;
+  return {
+    thread: kind,
+    update,
+    reader: "alice",
+    reply: `${kind}/live`,
+    text: update === "add" ? `Paired ${kind} reply added.` : `Paired ${kind} reply edited.`,
+    mutatedAt: 40,
+    answeredAt: 45,
+    releasedAt: 100,
+    selected: { ...application },
+    control: { ...application, contentAt: 115 },
+    selectedEvents: [event],
+    controlEvents: [event],
+    arrivals: { selected: [60], control: [70] },
+    before: { selected: structuredClone(before), control: structuredClone(before) },
+    after: { selected: structuredClone(after), control: structuredClone(after) },
+    nativePaint: { selected: nativePaintFixture(), control: nativePaintFixture() },
+  };
+}
+
+const replyPairRecords = () =>
+  replyPairKeys().map((key) => ({ key: `reply-pair/${key}`, replyPair: replyPair(key) }));
+
+const paintedLater = (pair: ReplyUpdatePair, frames: number) => {
+  pair.selected.paintedFrame = 2 + frames;
+  pair.selected.paintedAt = 100 + Math.round((2 + frames) * 16.6667);
+  pair.nativePaint = { selected: nativePaintFixture(2 + frames), control: nativePaintFixture() };
+  return pair;
+};
+
 describe("the frozen selected-conversation proof", () => {
   test("accepts independent content, bounded reads, late stale answers and relative updates", () => {
     expect(selectedProofDifferences(frozenProofs())).toEqual([]);
@@ -902,6 +989,140 @@ describe("the frozen selected-conversation proof", () => {
   });
 });
 
+describe("equal-delivery reply pairs", () => {
+  test("cover add, edit and delete for every compared kind and add for an agent conversation", () => {
+    expect(replyPairKeys()).toEqual([
+      "issue-comment/add",
+      "issue-comment/edit",
+      "issue-comment/delete",
+      "spec-comment/add",
+      "spec-comment/edit",
+      "spec-comment/delete",
+      "document-comment/add",
+      "document-comment/edit",
+      "document-comment/delete",
+      "unanchored-document-comment/add",
+      "unanchored-document-comment/edit",
+      "unanchored-document-comment/delete",
+      "answered-ask/add",
+      "answered-ask/edit",
+      "answered-ask/delete",
+      "issue-message/add",
+      "issue-message/edit",
+      "issue-message/delete",
+      "agent/add",
+      "open-ask/add",
+      "open-ask/edit",
+      "open-ask/delete",
+      "approval/add",
+      "approval/edit",
+      "approval/delete",
+      "decision/add",
+      "decision/edit",
+      "decision/delete",
+    ]);
+  });
+
+  test("accept the same first paint frame for every reply update", () => {
+    for (const key of replyPairKeys())
+      expect(replyPairDifferences(replyPair(key), key)).toEqual([]);
+  });
+
+  test("reject a candidate that first paints any reply update one frame later", () => {
+    for (const key of replyPairKeys()) {
+      const failures = replyPairDifferences(paintedLater(replyPair(key), 1), key);
+      expect(
+        failures.some((failure) => failure.includes("slower")),
+        key
+      ).toBe(true);
+    }
+  });
+
+  test("reject builds that drew different content before or after the change", () => {
+    const before = replyPair("issue-comment/edit");
+    before.before.selected[1].text = "bob · A reply only the candidate drew.";
+    expect(
+      replyPairDifferences(before, "issue-comment/edit").some((failure) =>
+        failure.startsWith("issue-comment/edit.before")
+      )
+    ).toBe(true);
+    const after = replyPair("answered-ask/add");
+    after.after.selected.splice(0, 1);
+    expect(
+      replyPairDifferences(after, "answered-ask/add").some((failure) =>
+        failure.startsWith("answered-ask/add.after")
+      )
+    ).toBe(true);
+  });
+
+  test("reject a pair whose base control does not show the change", () => {
+    for (const key of ["decision/add", "decision/edit", "decision/delete"] as const) {
+      const pair = replyPair(key);
+      [pair.after.control, pair.after.selected] = [
+        structuredClone(pair.before.control),
+        structuredClone(pair.before.selected),
+      ];
+      expect(
+        replyPairDifferences(pair, key).some((failure) => failure.includes("does not show")),
+        key
+      ).toBe(true);
+    }
+  });
+
+  test("reject unequal or missing live-event delivery and a release before the write answered", () => {
+    const unequal = replyPair("issue-message/edit");
+    unequal.controlEvents = ["message.created:reply"];
+    expect(
+      replyPairDifferences(unequal, "issue-message/edit").some((failure) =>
+        failure.includes("delivery.events")
+      )
+    ).toBe(true);
+    const missing = replyPair("agent/add");
+    missing.selectedEvents = [];
+    missing.controlEvents = [];
+    expect(
+      replyPairDifferences(missing, "agent/add").some((failure) =>
+        failure.includes("missing equal live-event delivery")
+      )
+    ).toBe(true);
+    const early = replyPair("issue-comment/add");
+    early.answeredAt = 120;
+    expect(
+      replyPairDifferences(early, "issue-comment/add").some((failure) =>
+        failure.includes("before the common release")
+      )
+    ).toBe(true);
+  });
+
+  test("requires both copies of the change's event to arrive before release", () => {
+    const pair = replyPair("issue-comment/add");
+    pair.arrivals.control = [101];
+    expect(
+      replyPairDifferences(pair, "issue-comment/add").some((failure) =>
+        failure.includes("held before release")
+      )
+    ).toBe(true);
+  });
+
+  test("reject a missing native paint or a change outside the pane", () => {
+    const unpainted = replyPair("spec-comment/delete");
+    unpainted.selected.paintedFrame = null;
+    unpainted.selected.paintedAt = null;
+    expect(
+      replyPairDifferences(unpainted, "spec-comment/delete").some((failure) =>
+        failure.includes("missing visible paint frame")
+      )
+    ).toBe(true);
+    const offscreen = replyPair("document-comment/add");
+    offscreen.control.focusVisible = false;
+    expect(
+      replyPairDifferences(offscreen, "document-comment/add").some((failure) =>
+        failure.includes("not visible")
+      )
+    ).toBe(true);
+  });
+});
+
 describe("the executable frozen proof bundle", () => {
   const bundle = () => {
     const snapshot = candidate();
@@ -909,7 +1130,8 @@ describe("the executable frozen proof bundle", () => {
       ...frozenProofs().map((selectedProof) => ({
         key: `agent/selected-proof/${selectedProof.kind}`,
         selectedProof,
-      }))
+      })),
+      ...replyPairRecords()
     );
     return snapshot;
   };
@@ -917,6 +1139,35 @@ describe("the executable frozen proof bundle", () => {
   test("replaces the historical empty-pane record only with a complete frozen proof", () => {
     expect(compareFrozenParity(selectedBase(), bundle())).toEqual([]);
     expect(compareFrozenParity(selectedBase(), candidate()).length).toBeGreaterThan(0);
+  });
+
+  test("requires one equal-delivery reply pair for every compared reply key", () => {
+    const missing = bundle();
+    missing.records = missing.records.filter(
+      (record) => record.key !== "reply-pair/decision/delete"
+    );
+    expect(
+      compareFrozenParity(selectedBase(), missing).some((failure) =>
+        failure.includes("reply-pair/decision/delete")
+      )
+    ).toBe(true);
+    const extra = bundle();
+    extra.records.push({
+      key: "reply-pair/agent/edit",
+      replyPair: replyPair("issue-comment/add"),
+    });
+    expect(
+      compareFrozenParity(selectedBase(), extra).some((failure) =>
+        failure.includes("unexpected reply pair reply-pair/agent/edit")
+      )
+    ).toBe(true);
+    const later = bundle();
+    const pair = later.records.find((record) => record.key === "reply-pair/agent/add")?.replyPair;
+    if (pair === undefined) throw new Error("missing agent reply pair");
+    paintedLater(pair, 1);
+    expect(
+      compareFrozenParity(selectedBase(), later).some((failure) => failure.includes("slower"))
+    ).toBe(true);
   });
 
   for (const control of [
@@ -929,6 +1180,10 @@ describe("the executable frozen proof bundle", () => {
     "proof-slower-refresh",
     "proof-slower-withdrawal",
     "proof-slower-rename",
+    "proof-slower-add",
+    "proof-slower-edit",
+    "proof-slower-delete",
+    "proof-missing-reply-pair",
     "selected-blank",
     "selected-stale",
     "selected-withdrawn",
@@ -964,10 +1219,13 @@ test("the CLI requires and judges frozen paired proof artifacts and their contro
       JSON.stringify({
         schema: 1,
         fixture: "inbox-thread-parity-1",
-        records: frozenProofs().map((selectedProof) => ({
-          key: `agent/selected-proof/${selectedProof.kind}`,
-          selectedProof,
-        })),
+        records: [
+          ...frozenProofs().map((selectedProof) => ({
+            key: `agent/selected-proof/${selectedProof.kind}`,
+            selectedProof,
+          })),
+          ...replyPairRecords(),
+        ],
         updates: [],
       })
     );
@@ -1000,6 +1258,10 @@ test("the CLI requires and judges frozen paired proof artifacts and their contro
       "proof-slower-refresh",
       "proof-slower-withdrawal",
       "proof-slower-rename",
+      "proof-slower-add",
+      "proof-slower-edit",
+      "proof-slower-delete",
+      "proof-missing-reply-pair",
     ]) {
       const failed = await run([
         ...args,
@@ -1317,6 +1579,47 @@ describe("controlled-frame visible-paint comparator and registry delivery contro
     expect(noisy.comparativeProofAvailable).toBe(false);
     expect(noisy.byKind.refresh.rejected).toBe(1);
     expect(noisy.byKind.refresh.incomplete).toBe(1);
+  });
+
+  test("does not call an empty calibration available evidence", () => {
+    expect(summarizeCalibration([]).comparativeProofAvailable).toBe(false);
+  });
+
+  test("summarizes reply-pair calibration by update key and marks any later pair unavailable", () => {
+    const pair = (fixture: number, frames: number): CalibrationPair => ({
+      fixture,
+      kind: "issue-comment/edit",
+      complete: true,
+      update: paintedLater(replyPair("issue-comment/edit"), frames),
+      instrumentFailures: [],
+      error: null,
+    });
+    const clean = summarizeCalibration([pair(1, 0), pair(2, -1)]);
+    expect(clean.comparativeProofAvailable).toBe(true);
+    expect(clean.byKind).toEqual({
+      "issue-comment/edit": {
+        declared: 2,
+        completed: 2,
+        incomplete: 0,
+        rejected: 0,
+        deltasFrames: [0, -1],
+        minFrames: -1,
+        medianFrames: -0.5,
+        maxFrames: 0,
+      },
+    });
+
+    const later = summarizeCalibration([pair(1, 0), pair(2, 1)]);
+    expect(later.comparativeProofAvailable).toBe(false);
+    expect(later.byKind["issue-comment/edit"].rejected).toBe(1);
+
+    const unequal = pair(3, 0);
+    if (unequal.update === null || !("after" in unequal.update))
+      throw new Error("missing reply calibration update");
+    unequal.update.after.control = [];
+    const incomplete = summarizeCalibration([pair(1, 0), unequal]);
+    expect(incomplete.comparativeProofAvailable).toBe(false);
+    expect(incomplete.byKind["issue-comment/edit"].incomplete).toBe(1);
   });
 });
 
