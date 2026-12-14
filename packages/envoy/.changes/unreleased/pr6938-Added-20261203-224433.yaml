@@ -27,7 +27,13 @@ body: |-
   its offset and limit, their count, and the summaries of its own issues alone, and under
   `route_status` the keys and routes of its matches and no summary; every page of it reads each
   item's summary, components and `advances` relations by the item's key, and no other issue's,
-  with the answers it gave before. `issues` carries its own autovacuum settings
+  with the answers it gave before. Once the boot's fills of `priority_members` and
+  `issue_resolved` record themselves done, a page of it that names `priority=` or `advances=`
+  reads each issue's priority and `advances` entries from those stored tables for a reader who
+  sees every project, and from them less what an issue it may not read cuts for a reader whose
+  hidden projects hold fewer issues than its readable ones, in place of a walk of every issue's
+  chain; other readers walk down from the issues they may read that state the priority. Its plain
+  reads plan for their own values. `issues` carries its own autovacuum settings
   (`autovacuum_vacuum_scale_factor = 0` and `autovacuum_vacuum_threshold = 100`), since with the
   defaults autovacuum never ran on it under the append's heap-only updates, and once 25% to 30% of
   its pages were not all-visible the planner left those indexes for a sequential scan and a sort.
