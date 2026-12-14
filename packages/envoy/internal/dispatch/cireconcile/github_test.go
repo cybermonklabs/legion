@@ -31,9 +31,8 @@ import (
 // built on the shape of delivery's own newFakeGitHub: it mounts the installation lookup and the
 // token mint, the named-pull read, and the three reads this package makes of a commit -- its check
 // runs, check suites and commit statuses -- each paged as GitHub pages them, each answered with an
-// ETag of its own, and each recorded with the route it was answered by.
-// It answers GitHub's GraphQL query of commits' CI rollups too (graphQLRoute), from the same
-// check runs and statuses.
+// ETag of its own, and each recorded with the route it was answered by. It answers GitHub's
+// GraphQL query of commits' CI rollups too (graphQLRoute), from the same check runs and statuses.
 //
 // Its ETag is a digest of the body the URL (path and query together) would answer with, so the
 // ETag of a URL changes exactly when a test changes what that URL answers, and a request whose

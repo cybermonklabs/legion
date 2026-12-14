@@ -74,6 +74,7 @@ go_test(
         "verdict_app_suite_test.go",
         "verify_comparison_test.go",
         "verify_retire_test.go",
+        "verify_stop_label_test.go",
         "verify_suite_test.go",
         "verify_test.go",
         "verify_watch_listing_test.go",

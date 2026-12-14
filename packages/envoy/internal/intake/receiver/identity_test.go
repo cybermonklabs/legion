@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -44,7 +45,7 @@ func TestSignedSlackObjectsWithoutExactCaseStringEventIDStoreUnderBodyToken(t *t
 			rig, _ := realReceiver(t, nil)
 			store, err := receiver.NATSStore(rig.JS)
 			require.NoError(t, err)
-			checked := false
+			var readBack atomic.Bool
 			served := newRouteRig(t, func(c *receiver.Config) {
 				c.Store = storeOps{Store: store, publish: func(ctx context.Context, msg *nats.Msg) (bool, error) {
 					duplicate, err := store.Publish(ctx, msg)
@@ -58,13 +59,13 @@ func TestSignedSlackObjectsWithoutExactCaseStringEventIDStoreUnderBodyToken(t *t
 					if !bytes.Equal(read.Body, row.Body) {
 						return false, errors.New("stored body differs")
 					}
-					checked = true
+					readBack.Store(true)
 					return duplicate, nil
 				}}
 			})
-			answer := served.serve(intaketest.SlackRequest(t, "/webhook/slack", row.Body, time.Now()))
+			answer, readBackFirst := served.serveAfter(intaketest.SlackRequest(t, "/webhook/slack", row.Body, time.Now()), &readBack)
 			require.Equal(t, http.StatusOK, answer.Code, answer.Body.String())
-			require.True(t, checked, "2xx must follow storage and whole readback")
+			require.True(t, readBackFirst, "2xx must follow storage and whole readback")
 			require.EqualValues(t, 1, rig.Stored(t))
 			msg := intaketest.Take(t, rig.JS, delivery.Slack, 1)[0]
 			d, err := delivery.Read(testnats.Context(t), msg, nil)

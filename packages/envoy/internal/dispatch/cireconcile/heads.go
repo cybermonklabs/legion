@@ -29,8 +29,8 @@ const maxPages = 100
 // beside (Pass). VerifyRequests, MarkVerified and DoneVerifying answer a listener holding a
 // settlement until a GitHub read. RetireVerify stops an obsolete request's episode without
 // answering it, and ClearVerifyStop restores a stopped head proved current after a whole read.
-// ReadRequests and DoneReading answer a listener holding a head on a run whose end may be lost
-// or a workflow run waiting for approval (Reconciler.Verify).
+// ReadRequests and DoneReading answer a listener holding a head on a run whose end may be lost or
+// a workflow run waiting for approval (Reconciler.Verify).
 type Writer interface {
 	RecordRuns(context.Context, []contracts.CIObservation) (bool, error)
 	RecordSuite(context.Context, contracts.CIObservation) (bool, error)
@@ -47,11 +47,16 @@ type Writer interface {
 	DoneReading(context.Context, contracts.CIHead, uint64) error
 }
 
-// These boundary helpers keep cistore's package import in heads.go beside Writer,
-// so pass.go and verify.go stay inside the boundary linter's allow list without widening it.
-type headCarriage = cistore.Carriage
-type headRecord = cistore.HeadRecord
-type bucketMarks = cistore.Marks
+// headRecord, bucketMarks and headCarriage are what the Writer's ReadHead, ReadMarks and
+// CarriesHead answer (cistore's HeadRecord, Marks and Carriage), and the two functions below read
+// cistore's retirement outcomes and stream refusal. These boundary helpers keep cistore's package
+// import in heads.go beside Writer, so pass.go, start.go and verify.go stay inside the boundary
+// linter's allow list (packages/envoy/.golangci-boundaries.yml) without widening it.
+type (
+	headRecord   = cistore.HeadRecord
+	bucketMarks  = cistore.Marks
+	headCarriage = cistore.Carriage
+)
 
 func retirementEndsEpisode(outcome cistore.Retirement) bool {
 	return outcome == cistore.RetirementStopped || outcome == cistore.RetirementEnded

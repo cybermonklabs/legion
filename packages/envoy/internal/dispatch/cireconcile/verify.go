@@ -61,8 +61,8 @@ const (
 	verifyRetryMax = 8 * time.Minute
 
 	// verifyCurrentnessInterval bounds this process's named-pull reads of one request's own pull
-	// request while judgeSuites holds its answer. A replacement can read once at its first pass.
-	// Whole verify reads keep their existing one-minute retry.
+	// request while a suite holds its answer (judgeSuites). A replacement can read once at its first
+	// pass. Whole verify reads keep the suite hold's own retry (judgeSuites' readAgain).
 	verifyCurrentnessInterval = 30 * time.Minute
 
 	// verifyForget is how long the verify loop remembers a head it failed on after its last
@@ -165,8 +165,8 @@ var errWriteNotLanded = errors.New("the CI store did not take a write of what Gi
 // (judgeSuites). Only where a suite holds the answer, a fresh read of its own pull request may
 // prove the episode obsolete and stop it without answering (retireObsolete). An answered request,
 // or one whose retirement stopped or found the episode ended, is deleted only where the key still
-// holds it at V0 (cistore.Writer.DoneVerifying), so a newer request written meanwhile stays for the
-// next pass.
+// holds it at V0 (cistore.Writer.DoneVerifying), so a newer request written meanwhile stays for
+// the next pass.
 //
 // A read request (cistore's read requests): the listener holds the head on a run or a suite that
 // has not finished, quiet long enough that the webhook of its end may be lost. Where Dispatch's own
@@ -690,9 +690,10 @@ func (r *Reconciler) hasPullRow(ctx context.Context, head contracts.CIHead) (boo
 	return found, err
 }
 
-// retireObsolete is reached only by judgeSuites' hold. It reads this request's own pull request
-// at most once each thirty minutes, including failed attempts, and keeps the full verify reads
-// unchanged. A missing or unreadable stored row, or a request with no claim ID, keeps the hold.
+// retireObsolete is reached only where a suite holds the answer (judgeSuites). It reads this
+// request's own pull request at most once each thirty minutes, including failed attempts, and
+// keeps the full verify reads unchanged. A missing or unreadable stored row, or a request with no
+// claim ID, keeps the hold.
 // Only a 200 proving the pull closed or open at another SHA permits RetireVerify. That guarded
 // stop authorizes no publication; only Stopped or Ended permits deleting this request's revision.
 func (r *Reconciler) retireObsolete(ctx context.Context, writer Writer, request contracts.CIVerifyRequest, pull pullHead, c *counts) (retired, goOn bool) {

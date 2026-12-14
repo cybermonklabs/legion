@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -77,11 +78,11 @@ func TestA2MiBAndA25MiBBodyReadBackWholeBeforeThe2xx(t *testing.T) {
 	for _, size := range []int{2 << 20, 25 << 20} {
 		t.Run(fmt.Sprint(size), func(t *testing.T) {
 			body := paddedBody(size)
-			var checked bool
-			rig, served := realReceiver(t, nil, intaketest.BodiesLimit(64<<20))
+			var readBack atomic.Bool
+			rig, _ := realReceiver(t, nil, intaketest.BodiesLimit(64<<20))
 			store, err := receiver.NATSStore(rig.JS)
 			require.NoError(t, err)
-			served = newRouteRig(t, func(c *receiver.Config) {
+			served := newRouteRig(t, func(c *receiver.Config) {
 				c.Store = storeOps{Store: store, publish: func(ctx context.Context, msg *nats.Msg) (bool, error) {
 					duplicate, err := store.Publish(ctx, msg)
 					if err != nil {
@@ -98,13 +99,13 @@ func TestA2MiBAndA25MiBBodyReadBackWholeBeforeThe2xx(t *testing.T) {
 					if !bytes.Equal(body, d.Body) {
 						return false, errors.New("body read back incomplete")
 					}
-					checked = true
+					readBack.Store(true)
 					return duplicate, nil
 				}}
 			})
-			answer := served.serve(intaketest.GitHubRequest(t, "/webhook/github", "push", fmt.Sprint(size), body, nil))
+			answer, readBackFirst := served.serveAfter(intaketest.GitHubRequest(t, "/webhook/github", "push", fmt.Sprint(size), body, nil), &readBack)
 			require.Equal(t, http.StatusOK, answer.Code, answer.Body.String())
-			require.True(t, checked, "2xx before the entire acknowledged body read back")
+			require.True(t, readBackFirst, "2xx before the entire acknowledged body read back")
 			require.Len(t, rig.Objects(t), 1)
 			require.Equal(t, uint64(1), rig.Stored(t))
 		})

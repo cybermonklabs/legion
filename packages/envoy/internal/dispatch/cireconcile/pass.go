@@ -364,12 +364,12 @@ func (r *Reconciler) takeUp(ctx context.Context, writer Writer, heads []unreadHe
 // carries nothing after its read is left unread to read again, a stamped one among them
 // (leaveUnread): after a wait, named at INFO, beside a listener that marks records, and in the
 // round, named by no line of its own, beside the older listener, where such heads are some
-// hundreds a pass. It answers the rate limit that ended the pass at this head, which leaves the
-// head as it was, and nil for every other outcome.
-// A refused verify-stop clear instead leaves the head with no wait, so the next pass reads it
-// again. A stopped carriage is retained from before the whole read. Only a fresh named-pull read
-// after that whole read can clear that exact stop (reactivateHead); the stored open row is
-// candidacy, not currentness evidence.
+// hundreds a pass. A refused verify-stop clear instead leaves the head with no wait, so the next
+// pass reads it again. It answers the rate limit that ended the pass at this head, which leaves
+// the head as it was, and nil for every other outcome.
+// A stopped carriage is retained from before the whole read. Only a fresh named-pull read after
+// that whole read can clear that exact stop (reactivateHead); the stored open row is candidacy,
+// not currentness evidence.
 func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadHead, c *counts) *stop {
 	owner, name, err := refs.SplitGitHubRepo(r.githubName(head.repo))
 	if err != nil {
@@ -595,8 +595,8 @@ func (r *Reconciler) readMarks(ctx context.Context, writer Writer, c *counts) bu
 }
 
 // carriesHead reads the CI bucket's record of head, keyed by owner, repo and number (cistore's
-// ReadHead), and answers it, whether it carries the head on by itself, and ok. The record retains
-// the stop and stream from that read.
+// ReadHead), and answers it, with the stop and stream it read, whether it carries the head on by
+// itself, and ok.
 //
 // Beside a listener that marks records (counts.marks), the record carries the head as cistore
 // decides it. Beside one that writes no mark, only an overflowed record does, which no read mends:

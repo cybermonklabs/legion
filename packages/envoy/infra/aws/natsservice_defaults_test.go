@@ -31,6 +31,7 @@ const (
 	rolePolicyAttachmentType  = "aws:iam/rolePolicyAttachment:RolePolicyAttachment"
 	namespaceType             = "aws:servicediscovery/privateDnsNamespace:PrivateDnsNamespace"
 	topicType                 = "aws:sns/topic:Topic"
+	kmsKeyType                = "aws:kms/key:Key"
 	secretType                = "aws:secretsmanager/secret:Secret"
 	secretVersionType         = "aws:secretsmanager/secretVersion:SecretVersion"
 	randomPasswordType        = "random:index/randomPassword:RandomPassword"

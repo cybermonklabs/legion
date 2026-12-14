@@ -1001,8 +1001,8 @@ func (r HeadRecord) WaitsOnAnEnd() bool {
 	return waitsOnAnEnd(r.state)
 }
 
-// ReadHead reads the bucket's record of one head (Key(owner, repo, number, sha)) with the one KV
-// Get CarriesHead answers from, and answers what CarriesHead leaves out (HeadRecord): whether the
+// ReadHead reads the bucket's record of one head (Key(owner, repo, number, sha)) with the reads
+// CarriesHead answers from, and answers what CarriesHead leaves out (HeadRecord): whether the
 // bucket holds a record under the key at all (Found), which tells a missing record from one that
 // carries nothing, the record's snapshot (HeadRecord.Snapshot) and whether it waits on an end
 // (HeadRecord.WaitsOnAnEnd). Its Carriage is CarriesHead's answer. It writes nothing. An error is
@@ -1022,7 +1022,11 @@ func (w *Writer) ReadHead(owner, repo, number, sha string) (HeadRecord, error) {
 		return HeadRecord{}, fmt.Errorf("cistore: the record of %s does not decode: %w", key, err)
 	}
 	if !stoppedAt(st, w.store.clock.Now().UnixMilli()) {
-		return HeadRecord{Carriage: Carriage{Carried: carries(st), Overflowed: st.Overflowed}, Found: true, state: st}, nil
+		return HeadRecord{
+			Carriage: Carriage{Carried: carries(st), Overflowed: st.Overflowed},
+			Found:    true,
+			state:    st,
+		}, nil
 	}
 	read, cancel := w.store.clock.WithTimeout(context.Background(), RecordWait)
 	defer cancel()
@@ -1042,7 +1046,11 @@ func (w *Writer) ReadHead(owner, repo, number, sha string) (HeadRecord, error) {
 		return HeadRecord{}, fmt.Errorf("cistore: the record of %s does not decode: %w", key, err)
 	}
 	if !stoppedAt(current, w.store.clock.Now().UnixMilli()) {
-		return HeadRecord{Carriage: Carriage{Carried: carries(current), Overflowed: current.Overflowed}, Found: true, state: current}, nil
+		return HeadRecord{
+			Carriage: Carriage{Carried: carries(current), Overflowed: current.Overflowed},
+			Found:    true,
+			state:    current,
+		}, nil
 	}
 	return HeadRecord{
 		Carriage: Carriage{Overflowed: current.Overflowed, Stopped: true, Stop: stopOf(current, entry.Revision()), Stream: stream},
@@ -1805,7 +1813,10 @@ func casBackoff(attempt int) time.Duration {
 func (s *Store) casState(key string, apply func(st *State) (ok bool, err error)) (State, bool, error) {
 	handle, epoch := s.watcher.Handle()
 	kv := handle.MarkedBy(s.mark)
-	state, revision, ok, err := s.casRecord(context.Background(), kv, key, func(st *State) (bool, error) {
+	update := func(key string, value []byte, last uint64) (uint64, error) {
+		return kv.UpdateWithin(context.Background(), key, value, last)
+	}
+	state, revision, ok, err := s.casRecord(context.Background(), kv, key, update, func(st *State) (bool, error) {
 		ok, err := apply(st)
 		if ok && err == nil {
 			st.Schema = recordSchema
@@ -1828,12 +1839,13 @@ func (s *Store) casState(key string, apply func(st *State) (ok bool, err error))
 	return state, true, nil
 }
 
-// casRecord reads key's record through kv, has apply change it, and writes it back at the
-// revision it read, retrying a lost compare-and-swap within recordBudget and ctx. apply runs again
-// on the record read afresh at each retry, so its guard holds of the record the write replaces.
-// It answers the record as written and the revision the write got, or, where apply declined, the
-// record apply declined. It preserves the schema and writes no cache: casState stamps listener
-// transitions and updates their cache, while a Writer uses casRecord alone.
+// casRecord reads key's record through kv, has apply change it, and writes it back with update at
+// the revision it read, retrying a lost compare-and-swap within recordBudget and ctx. apply runs
+// again on the record read afresh at each retry, so its guard holds of the record the write
+// replaces. It answers the record as written and the revision the write got, or, where apply
+// declined, the record apply declined. It preserves the schema and writes no cache: casState
+// stamps listener transitions and updates their cache, while a Writer uses casRecord alone, with
+// a write under its caller's context (bus.KeyValue.UpdateWithin).
 //
 // The first read is a direct get, which any copy of a replicated bucket near enough to current
 // answers (bus.KeyValue.Get). A write over a copy's stale answer is refused by the compare-and-swap,
@@ -1844,7 +1856,7 @@ func (s *Store) casState(key string, apply func(st *State) (ok bool, err error))
 // the bucket took, and every read after a lost compare-and-swap is the leader's too. A record a
 // copy answers missing is read from the leader the same way, since a copy behind the record's
 // create answers it missing: only the leader's nats.ErrKeyNotFound is answered.
-func (s *Store) casRecord(ctx context.Context, kv bus.KeyValue, key string, apply func(st *State) (ok bool, err error)) (State, uint64, bool, error) {
+func (s *Store) casRecord(ctx context.Context, kv bus.KeyValue, key string, update func(key string, value []byte, last uint64) (uint64, error), apply func(st *State) (ok bool, err error)) (State, uint64, bool, error) {
 	deadline := s.clock.Now().Add(recordBudget)
 	fromLeader := false
 	for attempt := 0; ; attempt++ {
@@ -1884,7 +1896,7 @@ func (s *Store) casRecord(ctx context.Context, kv bus.KeyValue, key string, appl
 		if s.casHook != nil {
 			s.casHook(key)
 		}
-		revision, err := kv.UpdateWithin(ctx, key, buf, entry.Revision())
+		revision, err := update(key, buf, entry.Revision())
 		if err == nil {
 			return state, revision, true, nil
 		}

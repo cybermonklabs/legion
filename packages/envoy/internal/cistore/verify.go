@@ -399,12 +399,12 @@ func IsStreamChanged(err error) bool {
 	return errors.Is(err, errStreamChanged)
 }
 
-// checkStream reads the stream kv's bucket is held in, within ctx and RecordWait, and refuses it
-// (errStreamChanged) where its identity (streamIdentity) is not stream, the one the caller read a
-// verify request or a stop in (MarkVerified, RetireVerify, ClearVerifyStop). It answers the
-// stream as it read it.
-func (s *Store) checkStream(ctx context.Context, kv bus.KeyValue, stream int64) (bus.StreamState, error) {
-	read, cancel := s.clock.WithTimeout(ctx, RecordWait)
+// checkStream reads the stream kv's bucket is held in, within ctx and RecordWait on the writer's
+// clock, and refuses it (errStreamChanged) where its identity (streamIdentity) is not stream, the
+// one the caller read a verify request or a stop in (MarkVerified, RetireVerify, ClearVerifyStop).
+// It answers the stream as it read it.
+func (w *Writer) checkStream(ctx context.Context, kv bus.KeyValue, stream int64) (bus.StreamState, error) {
+	read, cancel := w.store.clock.WithTimeout(ctx, RecordWait)
 	defer cancel()
 	state, err := kv.ReadStreamState(read)
 	if err != nil {
@@ -431,7 +431,7 @@ func (s *Store) checkStream(ctx context.Context, kv bus.KeyValue, stream int64) 
 // the bucket no longer holds is not made again for it. It answers whether the write changed the
 // record.
 func (w *Writer) MarkVerified(ctx context.Context, head contracts.CIHead, revision uint64, stream int64) (bool, error) {
-	if _, err := w.store.checkStream(ctx, w.store.kv(), stream); err != nil {
+	if _, err := w.checkStream(ctx, w.store.kv(), stream); err != nil {
 		return false, err
 	}
 	return w.store.update(ctx, head.Owner, head.Repo, head.Number, head.SHA, "", func(st *State) bool {
@@ -466,7 +466,7 @@ func (w *Writer) MarkVerifyComparison(ctx context.Context, request contracts.CIV
 	ctx, cancel := w.store.clock.WithTimeout(ctx, RecordWait)
 	defer cancel()
 	kv := w.store.kv()
-	if _, err := w.store.checkStream(ctx, kv, request.Stream); err != nil {
+	if _, err := w.checkStream(ctx, kv, request.Stream); err != nil {
 		return VerifyComparisonRefused, err
 	}
 	if request.ClaimID == "" || request.Revision == 0 {
@@ -474,7 +474,10 @@ func (w *Writer) MarkVerifyComparison(ctx context.Context, request contracts.CIV
 	}
 	outcome := VerifyComparisonRefused
 	head := request.Head
-	_, _, changed, err := w.store.casRecord(ctx, kv, Key(head.Owner, head.Repo, head.Number, head.SHA), func(state *State) (bool, error) {
+	update := func(key string, value []byte, last uint64) (uint64, error) {
+		return kv.UpdateWithin(ctx, key, value, last)
+	}
+	_, _, changed, err := w.store.casRecord(ctx, kv, Key(head.Owner, head.Repo, head.Number, head.SHA), update, func(state *State) (bool, error) {
 		outcome = VerifyComparisonRefused
 		claim := state.Claim
 		if claim == nil || !claim.Verify || state.SettledEmitted ||
@@ -566,7 +569,7 @@ const (
 func (w *Writer) RetireVerify(ctx context.Context, request contracts.CIVerifyRequest) (Retirement, uint64, error) {
 	kv := w.store.kv()
 	// The stream's MaxAge is the bucket's TTL, read in the same read as its identity.
-	stream, err := w.store.checkStream(ctx, kv, request.Stream)
+	stream, err := w.checkStream(ctx, kv, request.Stream)
 	if err != nil {
 		return RetirementRefused, 0, err
 	}
@@ -576,7 +579,10 @@ func (w *Writer) RetireVerify(ctx context.Context, request contracts.CIVerifyReq
 	now := w.store.clock.Now().UnixMilli()
 	head := request.Head
 	outcome := RetirementRefused
-	_, revision, stopped, err := w.store.casRecord(ctx, kv, Key(head.Owner, head.Repo, head.Number, head.SHA), func(state *State) (bool, error) {
+	update := func(key string, value []byte, last uint64) (uint64, error) {
+		return kv.UpdateWithin(ctx, key, value, last)
+	}
+	_, revision, stopped, err := w.store.casRecord(ctx, kv, Key(head.Owner, head.Repo, head.Number, head.SHA), update, func(state *State) (bool, error) {
 		outcome = retirementOf(*state, request)
 		if outcome != RetirementStopped {
 			return false, nil
@@ -647,24 +653,24 @@ func stoppedAt(st State, now int64) bool {
 // equal to stop.
 //
 // A clear empties only the three Verify fields, not Generation, LastEventAt, Schema or the
-// snapshot. It writes one kv.Update at stop.Revision, with no retry onto a newer revision: any
-// intervening write, including a record deleted and created again with the same stop fields,
-// refuses the clear. The listener must claim again, ask and pass ClaimStillHeld before publishing;
-// the clear authorizes nothing.
+// snapshot. It writes one bus.KeyValue.UpdateWithin at stop.Revision, under the same RecordWait
+// as its read and with no retry onto a newer revision: any intervening write, including a record
+// deleted and created again with the same stop fields, refuses the clear. The listener must claim
+// again, ask and pass ClaimStillHeld before publishing; the clear authorizes nothing.
 //
 // It answers whether it cleared the stop. A stream mismatch returns an error IsStreamChanged
 // recognizes. A missing record, record guard refusal or CAS conflict writes nothing and returns
 // false with no error.
 func (w *Writer) ClearVerifyStop(ctx context.Context, head contracts.CIHead, stop VerifyStop, stream int64) (bool, error) {
 	kv := w.store.kv()
-	if _, err := w.store.checkStream(ctx, kv, stream); err != nil {
+	if _, err := w.checkStream(ctx, kv, stream); err != nil {
 		return false, err
 	}
 	if stop.Revision == 0 || stop.VerifyStopped == "" {
 		return false, nil
 	}
 	key := Key(head.Owner, head.Repo, head.Number, head.SHA)
-	read, cancel := context.WithTimeout(ctx, RecordWait)
+	read, cancel := w.store.clock.WithTimeout(ctx, RecordWait)
 	defer cancel()
 	entry, err := kv.GetFromLeader(read, key)
 	if errors.Is(err, nats.ErrKeyNotFound) {
@@ -688,7 +694,7 @@ func (w *Writer) ClearVerifyStop(ctx context.Context, head contracts.CIHead, sto
 	if err != nil {
 		return false, err
 	}
-	_, err = kv.Update(key, buf, stop.Revision)
+	_, err = kv.UpdateWithin(read, key, buf, stop.Revision)
 	if errors.Is(err, nats.ErrKeyNotFound) || bus.IsCASConflict(err) {
 		return false, nil
 	}
