@@ -3808,12 +3808,18 @@ test("a decision's shared thread still refreshes after its document pane rerende
   );
   getArtifact.mockImplementation(() => new Promise(() => {}));
   const row = askThread(ask);
-  const { client, rerender, view } = renderThread(row);
+  const { client, rerender, view } = renderThread(row, {
+    seed: (seeded) =>
+      seeded.setDefaultOptions({
+        queries: { retry: 1, retryDelay: 0, staleTime: Number.POSITIVE_INFINITY },
+      }),
+  });
   try {
     const early = await earlyDecision(view.container);
     expect(await within(early).findByRole("article", { name: "Urgency: Medium" })).toBeVisible();
     rerender({ ...row });
     rows[0] = { ...ask, urgency: "high" };
+    asks.mockRejectedValueOnce(new ApiError(500, { error: "Thread temporarily unavailable" }));
     await act(async () => {
       await client.invalidateQueries({ queryKey: ["ask-thread", ask.id] });
     });
