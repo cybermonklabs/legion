@@ -1229,7 +1229,7 @@ export default function legionExtension(pi: PiApi): void {
    * The settle reads `reply`, the run's reply as the turn-outcome report read it (`runReply` in
    * src/turn-outcome.ts), and not the event's last assistant message: the event carries the
    * context's messages, so a run that appended no reply of its own ends on an earlier run's
-   * (src/turn-end.ts), and that reply's WAITING line, refusal and words are none of this turn's.
+   * (src/turn-end.ts), and that reply's refusal and words are none of this turn's.
    */
   const endClosedTurn = async (reply: unknown, context: SessionContext): Promise<void> => {
     const reminderDue = await endTurn(context, () => phaseReminder.settleClosed(turnEndOf(reply)));

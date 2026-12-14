@@ -1,0 +1,14 @@
+kind: Changed
+body: |-
+  `handoff_complete` takes `report`, the phase's handoff report as the text of one JSON object of
+  at most 262,144 bytes, and sends it with the `head` it names as the commit; the daemon writes the
+  handoff record, so the plugin reads no Dispatch record and no longer refuses with
+  `dispatch handoff-write`. `submit_review` posts a review, its inline comments and the pull
+  request it names through the daemon, which posts it as the review App and records whose it is.
+  No reply's WAITING line quiets the phase reminder any more: a worker that waits calls
+  `declare_wait`. `LEGION_STALL_WAITING_MS` is gone; a turn that ends with background work waits
+  `LEGION_STALL_REMINDER_MS`. A resumed worker whose standing declared wait the daemon names gets
+  no resume reminder, and an architect reports no time of a next reminder.
+time: 2026-12-14T09:03:59Z
+custom:
+    Issue: INFRA-3570
