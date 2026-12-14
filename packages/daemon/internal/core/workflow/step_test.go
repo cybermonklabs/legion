@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"testing"
 
@@ -64,6 +65,50 @@ func TestStep(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The composed step ignores a close or a moot of an episode it already closed, and refuses one of an
+// episode never opened, so every close and every moot this core emits must name an obligation it
+// opened: one of this run of events, or, for a task the start state already owes, the open that owed
+// it. This walks the effects of every TestStep case, as the core emits them, rather than a list
+// written beside them.
+func TestEveryCloseAndMootNamesAnEpisodeItOpened(t *testing.T) {
+	t.Parallel()
+	for _, c := range sequences() {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			opened := map[string]bool{}
+			for _, o := range c.start.Owed {
+				opened[episodeOf(ObligationStep, subjectOf(c.start.Issue, o.Task, o.Place, o.Role, o.Entry), int64(o.Effect))] = true
+			}
+			s := c.start
+			for i, st := range c.steps {
+				next, effects := Step(s, st.event)
+				for _, e := range effects {
+					switch e.Kind {
+					case EffectOpen:
+						opened[episodeOf(e.Open.Kind, e.Open.Subject, e.Open.Episode)] = true
+					case EffectClose:
+						if named := episodeOf(e.Close.Kind, e.Close.Subject, e.Close.Episode); !opened[named] {
+							t.Errorf("event %d (%s) closed %s as %s, and no open of this sequence names it",
+								i+1, st.event.Kind, named, e.Close.Outcome)
+						}
+					case EffectMoot:
+						if named := episodeOf(e.Moot.Kind, e.Moot.Subject, e.Moot.Episode); !opened[named] {
+							t.Errorf("event %d (%s) withdrew %s by %s, and no open of this sequence names it",
+								i+1, st.event.Kind, named, e.Moot.By)
+						}
+					}
+				}
+				s = next
+			}
+		})
+	}
+}
+
+// episodeOf names one obligation as the composed step's table keys it.
+func episodeOf(kind, subject string, episode int64) string {
+	return fmt.Sprintf("%s %s episode %d", kind, subject, episode)
 }
 
 func TestRecordedIsAnAppliedKeyWithItsBody(t *testing.T) {
@@ -278,6 +323,13 @@ func atReviewing(decision, head string) State {
 func reviewerReport() Report {
 	return Report{Key: "reviewer", Claim: cReviewer, Role: Reviewer, Task: "a", Generation: 3, Serving: 3, Entry: 1,
 		Commit: "h2", Summary: "reviewed", Body: reviewBody, Write: WriteWritten, Record: "rec-review", Version: 1, Session: "s-reviewer"}
+}
+
+// reviewedAt is the reviewer's completion reporting commit, which its decision's head may differ from.
+func reviewedAt(commit string) Report {
+	r := reviewerReport()
+	r.Key, r.Commit = "reviewer-"+commit, commit
+	return r
 }
 
 func reviewedRow(decision, head string) Row {
@@ -864,6 +916,31 @@ func sequences() []sequence {
 					s.Owed = []Owed{{Effect: 3, Claim: cImplementer, Task: "a", Place: 5, Role: Implementer, Entry: 2}}
 					s.LastEffect = 6
 				}), nil},
+			},
+		},
+		{
+			name:    "a review's approval ends its step at the head the decision names, not the commit the completion reported",
+			control: "a reviewing move ends its run at the completion's commit, not the decision's head",
+			start:   atReviewing(DecisionApproved, "h2"),
+			steps: []step{
+				{NewReport(200, reviewedAt("h1")), with(atReviewing(DecisionApproved, "h2"), func(s *State) {
+					s.Applied = []Applied{{Key: "reviewer-h1", Report: reviewBody}}
+					row := reviewedRow(DecisionApproved, "h2")
+					row.Commit = "h1"
+					s.Rows[3] = row
+					s.MovedAt = 200
+					s.Tasks[0].At = 5
+					s.Runs = append(s.Runs, run(5, Implementer, cImplementer, 2))
+					s.Owed = []Owed{{Effect: 1, Claim: cImplementer, Task: "a", Place: 5, Role: Implementer, Entry: 2}}
+					s.LastEffect = 4
+				}), []Effect{
+					{ID: 1, Kind: EffectOweTask, Owe: Owe{Claim: cImplementer, Role: Implementer, Task: "a", Place: 5, Phase: Retro,
+						Entry: 2, Report: Handoff{Word: "review", Version: 1, Role: Reviewer, Session: "s-reviewer", Head: "h1",
+							Summary: "reviewed", Body: reviewBody}}},
+					openStep(2, "LEG-7/a/5/implementer/2", 1),
+					finished(3, "a", 4, Reviewer, Reviewing, "reviewed", ""),
+					reviewerEnd(4, ResultPassed, 0),
+				}},
 			},
 		},
 		{
