@@ -517,6 +517,22 @@ func TestAGatedCatchUpReadReturnsWhatTheGuardedStatementReturns(t *testing.T) {
 	}
 }
 
+// recordRepairOfSecondRow records a list item repair against room's second stored row, so a
+// catch-up from before that row reads it and one from that row on does not.
+func recordRepairOfSecondRow(t *testing.T, db *store.Store, room string) {
+	t.Helper()
+	rows := storedRows(t, db, room)
+	if len(rows) < 2 {
+		t.Fatalf("the history holds %d rows, want two at least", len(rows))
+	}
+	if _, err := db.Pool.Exec(context.Background(), `
+		insert into doc_list_item_repairs (artifact_id, version, item_client, item_clock, paragraph_client, paragraph_clock)
+		values ($1, $2, 7, 1, 7, 2)
+	`, room, rows[1].version); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // The catch-up's read is written twice: once in the function doc_catch_up_rows_repairs (migration
 // 20261214204013), which catchUpStatement calls, and once in guardedCatchUpStatement, which joins
 // the markers. For each history, read from every cursor and from past the head, the two give the
@@ -580,6 +596,16 @@ func TestTheCatchUpFunctionReadsTheRowsTheGuardedStatementReads(t *testing.T) {
 			}
 			return db, p, room
 		}},
+		{"a recorded repair", func(t *testing.T) (*store.Store, *PgVersioned, string) {
+			db, p, room := ordinary(t)
+			recordRepairOfSecondRow(t, db, room)
+			return db, p, room
+		}},
+		{"a recorded repair beside a pending guarded range", func(t *testing.T) (*store.Store, *PgVersioned, string) {
+			db, p, room, _ := storeGuardedHistory(t, false, true)
+			recordRepairOfSecondRow(t, db, room)
+			return db, p, room
+		}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -608,6 +634,9 @@ func TestTheCatchUpFunctionReadsTheRowsTheGuardedStatementReads(t *testing.T) {
 				}
 				if !slices.EqualFunc(repairs, wantRepairs, func(a, b listItemRepair) bool { return a.item == b.item && a.paragraph == b.paragraph }) {
 					t.Fatalf("through %d: the function read the repairs %v; the guarded statement read %v", through, repairs, wantRepairs)
+				}
+				if recorded := len(storedRepairRecords(t, db, room)); through == 0 && len(repairs) != recorded {
+					t.Fatalf("through 0: the function read %d repairs; the store records %d", len(repairs), recorded)
 				}
 				equal := low == wantLow && high == wantHigh && len(rows) == len(want)
 				for i := 0; equal && i < len(rows); i++ {

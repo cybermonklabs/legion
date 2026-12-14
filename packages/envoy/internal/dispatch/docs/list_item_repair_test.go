@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http/httptest"
 	"slices"
 	"strings"
@@ -57,6 +58,13 @@ type repairRoom struct {
 
 func openRepairRoom(t *testing.T, seed string) *repairRoom {
 	t.Helper()
+	return openRepairRoomTo(t, seed, nil)
+}
+
+// openRepairRoomTo is openRepairRoom with the service writing its lines to logger; nil writes them
+// where the default logger points.
+func openRepairRoomTo(t *testing.T, seed string, logger *slog.Logger) *repairRoom {
+	t.Helper()
 	database := storetest.Open(t)
 	room := createDocument(t, database, seed)
 	tree, err := pmdoc.Parse(seed)
@@ -68,7 +76,7 @@ func openRepairRoom(t *testing.T, seed string) *repairRoom {
 		t.Fatal(err)
 	}
 	appendUpdates(t, NewPgVersioned(database), room, update)
-	s := newTestServiceOn(t, database)
+	s := newTestServiceOnTo(t, database, logger)
 	s.settle = time.Hour
 	server := newTestServer(t, s)
 	r := &repairRoom{s: s, room: room, server: server}
@@ -444,18 +452,21 @@ func requireRecordsName(t *testing.T, state []byte, records []repairRecord, adde
 	}
 }
 
-// requireGuardClose reads p to its socket's end and fails unless the room closed it with the
-// schema close, on which the page reads the document again, and refused none of its frames: the
-// guard narrows a frame and refuses no part of it.
-func requireGuardClose(t *testing.T, p *statusFramePage) {
+// sendGuarded sends message, a frame the guard narrows, and reads p to its socket's end. It fails
+// unless the room answered the frame as taken and only then closed the socket with the schema
+// close: the answer has the page drop the edit it holds, so it never sends the deletion again, and
+// the close has it read the document again, the item it deleted with it.
+func sendGuarded(t *testing.T, p *statusFramePage, message []byte) {
 	t.Helper()
+	answered := len(p.statuses)
+	p.sendSync(message)
 	p.readToTheEnd("the guard's close")
 	var closed *gws.CloseError
 	if !errors.As(p.ended, &closed) || closed.Code != contracts.DocumentSchemaCloseCode {
 		t.Fatalf("the page's socket ended with %v, want the schema close %d", p.ended, contracts.DocumentSchemaCloseCode)
 	}
-	if slices.Contains(p.statuses, 0) {
-		t.Fatalf("the room refused a frame of the page's: statuses %v", p.statuses)
+	if got := p.statuses[answered:]; len(got) != 1 || got[0] != 1 {
+		t.Fatalf("the room answered the page's narrowed frame %v before the close, want one answer of 1", got)
 	}
 }
 
@@ -558,8 +569,7 @@ func TestACatchUpThatLeavesAnItemWithNoLeadingParagraphIsRepairedOnEitherProcess
 			after := crdt.EncodeStateAsUpdateV1(repairer.srv.GetDoc(r.room), nil)
 			requireRepairedItem(t, "the repairing room", copyPageDocument(t, after, 965), true, 1)
 			added := requireOnlyRepairAdded(t, r.base, after, 1, r.first, r.second)
-			pageBarrier(t, r.pages[order[0]])
-			requireRepairedItem(t, "the repairing process's page", r.pages[order[0]].doc, true, 1)
+			readUntilRepaired(t, r.pages[order[0]], "the repairing process's page", true, 1)
 			requireRepairedItem(t, "the stored document", storedCopy(t, repairer, r.room), true, 1)
 			requireRecordsName(t, after, storedRepairRecords(t, r.database, r.room), added, 1)
 
@@ -571,8 +581,7 @@ func TestACatchUpThatLeavesAnItemWithNoLeadingParagraphIsRepairedOnEitherProcess
 			}
 			older := dialWritableStatusFramePage(t, r.servers[order[1]].URL, r.room)
 			older.handshake()
-			older.sendSync(ygsync.EncodeUpdate(itemDeletion(t, r.merged, 903)))
-			requireGuardClose(t, older)
+			sendGuarded(t, older, ygsync.EncodeUpdate(itemDeletion(t, r.merged, 903)))
 			requireRepairedItem(t, "the other room after an older page's cleanup", roomCopy(t, other, r.room), true, 1)
 		})
 	}
@@ -580,28 +589,21 @@ func TestACatchUpThatLeavesAnItemWithNoLeadingParagraphIsRepairedOnEitherProcess
 
 // Two processes that each apply the other's half of one merge before either's repair is stored
 // each repair it: the item holds two empty leading paragraphs on both, its words, mark and checked
-// state as they were, and both repairs are recorded. B's catch-up relays its batch only once its
-// repair is stored, so it runs beside the test until B's appends pass the gate.
+// state as they were, and both repairs are recorded. B's catch-up waits for no append, so its
+// repair waits at B's gate while A's catch-up reads the store without it.
 func TestTwoProcessesEachRepairOneMerge(t *testing.T) {
 	t.Parallel()
 	r := openRepairPair(t, "[ ] ")
 	r.gateB.hold()
-	caughtUp := make(chan error, 1)
-	go func() {
-		_, err := r.taskB.catchUpRoom(context.Background(), r.taskB.store.Pool, r.room, r.taskB.srv.GetDoc(r.room))
-		caughtUp <- err
-	}()
+	catchUp(t, r.taskB, r.room)
 	testwait.Until(t, "B's repair to wait at the gate", func() (int32, bool) {
 		waiting := r.gateB.waiting.Load()
 		return waiting, waiting > 0
 	})
 	catchUp(t, r.taskA, r.room)
-	waitForLandedAppends(t, r.taskA, r.room)
+	waitForRepairRecords(t, r.database, r.room, 1)
 	r.gateB.release()
-	if err := <-caughtUp; err != nil {
-		t.Fatal(err)
-	}
-	waitForLandedAppends(t, r.taskB, r.room)
+	waitForRepairRecords(t, r.database, r.room, 2)
 	catchUp(t, r.taskA, r.room)
 	catchUp(t, r.taskB, r.room)
 	for name, s := range r.services {
@@ -658,8 +660,7 @@ func TestTheRoomRepairsAnItemWhenItAppliesTheServersOwnWrite(t *testing.T) {
 			waitForLandedAppends(t, r.s, r.room)
 			after := crdt.EncodeStateAsUpdateV1(r.s.srv.GetDoc(r.room), nil)
 			requireRepairedItem(t, "the room", copyPageDocument(t, after, 966), box.checked, 1)
-			pageBarrier(t, r.b)
-			requireRepairedItem(t, "a page", r.b.doc, box.checked, 1)
+			readUntilRepaired(t, r.b, "a page", box.checked, 1)
 			requireRepairedItem(t, "the stored document", storedCopy(t, r.s, r.room), box.checked, 1)
 			stored := crdt.EncodeStateAsUpdateV1(storedCopy(t, r.s, r.room), nil)
 			added := crdt.ExcludeIDSet(liveIDs(t, stored), liveIDs(t, r.base))
@@ -698,8 +699,7 @@ func TestARepairRecordHoldsAcrossACompactionAReloadAndARestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	reloaded := r.page(t)
-	reloaded.sendSync(ygsync.EncodeUpdate(itemDeletion(t, merged, 904)))
-	requireGuardClose(t, reloaded)
+	sendGuarded(t, reloaded, ygsync.EncodeUpdate(itemDeletion(t, merged, 904)))
 	requireRepairedItem(t, "the reloaded room", roomCopy(t, r.s, r.room), nil, 1)
 
 	if err := r.s.srv.CloseRoom(r.room, true); err != nil {
@@ -710,8 +710,7 @@ func TestARepairRecordHoldsAcrossACompactionAReloadAndARestart(t *testing.T) {
 	server := newTestServer(t, restarted)
 	page := dialWritableStatusFramePage(t, server.URL, r.room)
 	page.handshake()
-	page.sendSync(ygsync.EncodeUpdate(itemDeletion(t, merged, 905)))
-	requireGuardClose(t, page)
+	sendGuarded(t, page, ygsync.EncodeUpdate(itemDeletion(t, merged, 905)))
 	waitForLandedAppends(t, restarted, r.room)
 	requireRepairedItem(t, "the restarted room", roomCopy(t, restarted, r.room), nil, 1)
 	requireRepairedItem(t, "the stored document", storedCopy(t, restarted, r.room), nil, 1)
@@ -724,8 +723,7 @@ func TestTheGuardDropsAnOlderPagesCleanupOfARepairedItem(t *testing.T) {
 	r := openRepairRoom(t, repairSeed("[x] "))
 	merged := r.merge(t, true)
 	older := r.page(t)
-	older.sendSync(ygsync.EncodeUpdate(itemDeletion(t, merged, 906)))
-	requireGuardClose(t, older)
+	sendGuarded(t, older, ygsync.EncodeUpdate(itemDeletion(t, merged, 906)))
 	waitForLandedAppends(t, r.s, r.room)
 	requireRepairedItem(t, "the room", roomCopy(t, r.s, r.room), true, 1)
 	requireRepairedItem(t, "the stored document", storedCopy(t, r.s, r.room), true, 1)
@@ -754,8 +752,7 @@ func TestTheGuardJudgesAReconnectsSyncStep2AndItsResend(t *testing.T) {
 	})
 	for _, attempt := range []string{"reconnect", "resend"} {
 		page := r.page(t)
-		page.sendSync(encodeSyncStep2Update(crdt.EncodeStateAsUpdateV1(offline, r.s.srv.GetDoc(r.room).StateVector())))
-		requireGuardClose(t, page)
+		sendGuarded(t, page, encodeSyncStep2Update(crdt.EncodeStateAsUpdateV1(offline, r.s.srv.GetDoc(r.room).StateVector())))
 		waitForLandedAppends(t, r.s, r.room)
 		for where, doc := range map[string]*crdt.Doc{"room": roomCopy(t, r.s, r.room), "stored document": storedCopy(t, r.s, r.room)} {
 			requireRepairedItem(t, attempt+": the "+where, doc, nil, 1)
@@ -795,8 +792,7 @@ func TestADeliberateDeletionOfARepairedItem(t *testing.T) {
 		r := openRepairRoom(t, repairSeed(""))
 		r.merge(t, nil)
 		early := r.page(t)
-		early.sendSync(ygsync.EncodeUpdate(itemDeletion(t, r.base, 909)))
-		requireGuardClose(t, early)
+		sendGuarded(t, early, ygsync.EncodeUpdate(itemDeletion(t, r.base, 909)))
 		waitForLandedAppends(t, r.s, r.room)
 		requireRepairedItem(t, "the room", roomCopy(t, r.s, r.room), nil, 1)
 		requireRepairedItem(t, "the stored document", storedCopy(t, r.s, r.room), nil, 1)
@@ -922,12 +918,21 @@ func (f *failingAppends) AppendRoomFlush(ctx context.Context, room string, flush
 	return f.VersionedStore.AppendRoomFlush(ctx, room, flush, through, credit)
 }
 
-// A catch-up's repair the room cannot store is relayed to no page: the catch-up waits for the
-// repair's append before it relays its batch, and the append's failure fails the room, as the
-// failure of any of its appends does. The page never receives the repair, and the store holds
-// neither the repair nor a record of it.
-func TestARepairTheRoomCannotStoreIsRelayedToNoPage(t *testing.T) {
-	t.Parallel()
+// failingRepairRoom is a repairSeed document whose room's appends fail while appends.fail is set,
+// with one writable page that has deleted the first item's first paragraph, which the room stored,
+// and base, the room's state before that deletion.
+type failingRepairRoom struct {
+	s        *Service
+	database *store.Store
+	room     string
+	server   *httptest.Server
+	page     *statusFramePage
+	appends  *failingAppends
+	base     []byte
+}
+
+func openFailingRepairRoom(t *testing.T) *failingRepairRoom {
+	t.Helper()
 	seed := repairSeed("")
 	database := storetest.Open(t)
 	room := createDocument(t, database, seed)
@@ -950,29 +955,86 @@ func TestARepairTheRoomCannotStoreIsRelayedToNoPage(t *testing.T) {
 			t.Errorf("shutdown the document service: %v", err)
 		}
 	})
-	server := newTestServer(t, s)
-	page := dialWritableStatusFramePage(t, server.URL, room)
-	page.handshake()
+	r := &failingRepairRoom{s: s, database: database, room: room, server: newTestServer(t, s), appends: appends}
+	r.page = dialWritableStatusFramePage(t, r.server.URL, room)
+	r.page.handshake()
 	waitForLandedAppends(t, s, room)
-	base := crdt.EncodeStateAsUpdateV1(s.srv.GetDoc(room), nil)
-	sendAnswered(t, page, itemChildDeletion(t, base, 901, 0))
+	r.base = crdt.EncodeStateAsUpdateV1(s.srv.GetDoc(room), nil)
+	sendAnswered(t, r.page, itemChildDeletion(t, r.base, 901, 0))
 	waitForLandedAppends(t, s, room)
-	appendUpdates(t, NewPgVersioned(storetest.SecondProcess(t, database)), room, itemChildDeletion(t, base, 902, 1))
+	return r
+}
 
-	appends.fail.Store(true)
-	if _, err := s.catchUpRoom(context.Background(), s.store.Pool, room, s.srv.GetDoc(room)); !errors.Is(err, ErrServiceUnavailable) {
-		t.Fatalf("the catch-up whose repair the room could not store answered %v", err)
-	}
-	page.readToTheEnd("the close of the room whose repair could not be stored")
-	item := listItemOf(t, page.doc.GetXmlFragment(fragmentName), 0)
+// requireNothingOfTheRepair reads the page to its socket's end, which the room's failure brings,
+// and fails unless the page never received the commit that held the repair the room could not
+// store, and the store holds neither the repair nor a record of it.
+func (r *failingRepairRoom) requireNothingOfTheRepair(t *testing.T) {
+	t.Helper()
+	r.page.readToTheEnd("the close of the room whose repair could not be stored")
+	item := listItemOf(t, r.page.doc.GetXmlFragment(fragmentName), 0)
 	if text, _ := elementText(item.Children()[0].(*crdt.YXmlElement)); text != "BRAVO" {
-		t.Fatalf("the page's item starts with %q, want BRAVO: the room relayed the batch it could not store the repair of", text)
+		t.Fatalf("the page's item starts with %q, want BRAVO: the room relayed a commit whose repair it could not store", text)
 	}
-	stored := storedCopy(t, s, room)
-	if children := len(listItemOf(t, stored.GetXmlFragment(fragmentName), 0).Children()); children != 1 {
+	if children := len(listItemOf(t, storedCopy(t, r.s, r.room).GetXmlFragment(fragmentName), 0).Children()); children != 1 {
 		t.Fatalf("the store holds %d children of the item, want the sublist alone: no repair it could not store", children)
 	}
-	if records := storedRepairRecords(t, database, room); len(records) != 0 {
+	if records := storedRepairRecords(t, r.database, r.room); len(records) != 0 {
 		t.Fatalf("the store records repairs %v it does not hold", records)
 	}
+}
+
+// requireReloadRepairs lets the room's appends through again and fails unless a page that
+// connects once the failed room is gone reads the item repaired, the repair the reload made stored
+// with its record.
+func (r *failingRepairRoom) requireReloadRepairs(t *testing.T) {
+	t.Helper()
+	r.appends.fail.Store(false)
+	if err := r.s.awaitRoomRecovery(context.Background(), r.room); err != nil {
+		t.Fatal(err)
+	}
+	reloaded := dialWritableStatusFramePage(t, r.server.URL, r.room)
+	reloaded.handshake()
+	requireRepairedItem(t, "the page of the reloaded room", reloaded.doc, nil, 1)
+	stored := storedCopy(t, r.s, r.room)
+	requireRepairedItem(t, "the stored document after the reload", stored, nil, 1)
+	state := crdt.EncodeStateAsUpdateV1(stored, nil)
+	added := crdt.ExcludeIDSet(liveIDs(t, state), liveIDs(t, r.base))
+	requireRecordsName(t, state, storedRepairRecords(t, r.database, r.room), added, 1)
+}
+
+// A catch-up's repair the room cannot store is relayed to no page: the room relays the batch only
+// once the repair is stored, and the append's failure fails the room, as the failure of any of
+// its appends does. The catch-up itself waits for no append. The store then holds the merged item
+// with no repair, which the reloaded room repairs before any page reads it.
+func TestARepairTheRoomCannotStoreIsRelayedToNoPage(t *testing.T) {
+	t.Parallel()
+	r := openFailingRepairRoom(t)
+	appendUpdates(t, NewPgVersioned(storetest.SecondProcess(t, r.database)), r.room, itemChildDeletion(t, r.base, 902, 1))
+	r.appends.fail.Store(true)
+	if _, err := r.s.catchUpRoom(context.Background(), r.s.store.Pool, r.room, r.s.srv.GetDoc(r.room)); err != nil {
+		t.Fatalf("the catch-up answered %v: it waits for no append of its repair", err)
+	}
+	r.requireNothingOfTheRepair(t)
+	r.requireReloadRepairs(t)
+}
+
+// A published write's repair the room cannot store is relayed to no page either, and the reloaded
+// room repairs the merged item the write and the page's deletion left in the store.
+func TestAPublishedWritesRepairTheRoomCannotStoreIsRelayedToNoPage(t *testing.T) {
+	t.Parallel()
+	r := openFailingRepairRoom(t)
+	tree, err := r.s.liveTree(r.s.srv.GetDoc(r.room))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bravo := listItemNode(t, tree).Children[0].ID()
+	if bravo == "" {
+		t.Fatal("the item's paragraph has no block ID to delete it by")
+	}
+	r.appends.fail.Store(true)
+	if _, err := joinedApplyOps(r.s, r.room, []model.EditOp{{Op: "delete", Block: bravo}}, model.Actor{Kind: "user", ID: "alice"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	r.requireNothingOfTheRepair(t)
+	r.requireReloadRepairs(t)
 }
