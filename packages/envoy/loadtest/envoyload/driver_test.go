@@ -1640,8 +1640,7 @@ func TestAnObservedRunWritesTheConsumersLineAsARunOfCoreAloneDoes(t *testing.T) 
 		synctest.Test(t, func(t *testing.T) {
 			server := &sampledConsumerServer{script: map[string][]sampledReply{
 				"STREAM.INFO":            {{}},
-				"CONSUMER.LIST offset 0": {{names: []string{"load-a"}, total: 2}},
-				"CONSUMER.LIST offset 1": {{names: []string{"incomplete"}, total: 2, refusal: refusal}},
+				"CONSUMER.LIST offset 0": {{names: []string{"incomplete"}, total: 1, refusal: refusal}},
 			}}
 			w, store := consumerSampler(t, server)
 			defer w.conn.Close()

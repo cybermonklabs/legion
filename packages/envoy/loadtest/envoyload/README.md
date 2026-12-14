@@ -1159,27 +1159,35 @@ If the step's sampler fails, the failure record puts the labeled sampler cause b
 Consumer reads wait for authorization reloads to finish because NATS temporarily removes the account's JetStream API import.
 For a native node, the harness observes completion through `/varz`'s `config_load_time`, not the acknowledgement of SIGHUP.
 The read-start time includes that wait.
-One consumer read (a sample) is the stream's `STREAM.INFO` and every page of its `CONSUMER.LIST`, and it lasts at most `bus.RequestTimeout`, 10 s, whatever the step's deadline: a server can drop such a request and never answer it.
-`STREAM.INFO` and each `CONSUMER.LIST` page are bounded on their own inside that whole-sample bound, using one run of read limits for the whole workload (`bus.WithReadLimit`).
-An unanswered request is abandoned with its context ended and sent again on its own (`bus.ReadAgain`); answered pages are kept, never fetched again because a later page is slow.
-The limit follows the server's answers across requests and samples, rather than starting over at each sample.
-The read counts once in `reads`; a server error or a sample not complete within the bound is one `missed` read, keeps the error and the consumers of earlier complete pages, and fails the step.
-No answer of the server is read again, and no earlier sample stands in for it.
-Paging advances by the distinct names in a page's consumer infos, `missing` and `offline`, not the response's `limit` or the length of `consumers`.
+One consumer read (a sample) is the stream's `STREAM.INFO`, every page of its `CONSUMER.LIST` and a `CONSUMER.INFO` of each name a page answers in `missing`, and it lasts at most `bus.RequestTimeout`, 10 s, whatever the step's deadline: a server can drop such a request and never answer it.
+`STREAM.INFO` is bounded on its own inside that whole-sample bound, using one run of read limits for the whole workload (`bus.WithReadLimit`).
+An unanswered `STREAM.INFO` is abandoned with its context ended and sent again (`bus.ReadAgain`).
+The limit follows the server's answers across samples, rather than starting over at each sample.
+Each `CONSUMER.LIST` page and each `CONSUMER.INFO` is sent once and waits for the server's own answer within the whole-sample bound; it is never sent again, answered or not.
+A clustered server answers a page once it has gathered the info of each consumer the page lists, and after four seconds it answers with each consumer that did not answer in `missing` (nats-server's `jsClusteredConsumerListRequest`); a page sent again before that answer would start another gather.
+The pages of a sample are requested together: offsets 0, 256, 512 and so on, as many pages of 256 as the `consumer_count` of that sample's `STREAM.INFO` needs, at least one.
+The server gathers each clustered page on a goroutine of its own, so the gathers of one sample overlap.
+While the last page is full or its `total` reaches past the pages requested, the pages after it that the total needs, at least one, are requested together too.
+A page is full when its positions, the distinct names among its consumer infos, `missing` and `offline`, reach 256.
 NATS 2.15.1 can omit missing consumer infos and can also include an all-peers-offline placeholder whose configuration has a name but whose top-level name is empty.
 The placeholder and its `missing` name occupy one position, not two.
-A standalone server can return 256 healthy infos plus offline names in the same page because its limit counts healthy infos, not all positions.
-A page containing only missing names still advances; an empty page before `total` fails without requesting it again.
-Missing/offline entries make the whole sample incomplete and increment `missed`, even when every page answered within the bound.
-They remain evidence, not healthy values or a reason to fetch accepted pages again.
-Each `consumers` line keeps `at` (the timed read's end), `values` and any `error`, and adds `started_at`, the whole sample's `duration_ms`, `requests` and `pages`.
-Each request holds its `name` (`STREAM.INFO` or `CONSUMER.LIST offset <n>`), `started_at` (the first send), `sends` and `answered_at` (null if none answered).
-Each accepted `CONSUMER.LIST` reply, including a refused or malformed reply, is stored unchanged through `storeRead` under `reads/` after the timed read ends and releases the authorization-reload lock.
+A standalone server can return 256 healthy infos plus offline names in the same page because its limit counts healthy infos, not all positions, so its next page repeats infos the page held.
+Each name a page answers in `missing` is read once with `$JS.API.CONSUMER.INFO.<stream>.<name>` as soon as its page answers, and these direct reads run together.
+The sample is complete only when every page and direct read answered within the bound, each name in `missing` has its info from the server or the server's `consumer not found` (error code 10014), which records it as gone, and no page names an `offline` consumer.
+An `offline` entry makes the sample incomplete and increments `missed`, even when every request answered within the bound; the other pages and direct reads are still waited for, as evidence.
+A refused or undecodable page or direct read ends the sample at once, and so does a page at an offset below its `total` that holds no position.
+The read counts once in `reads`; a sample that is not complete, within the bound or at all, is one `missed` read, keeps its error and the consumers of the pages and direct reads answered before it ended, and fails the step.
+No answer of the server is read again, no answer of an abandoned request is used, and no earlier sample stands in for one.
+`values` holds the infos of the answered pages, less each name a page lists in `missing` or `offline`, then the infos of the direct reads, each consumer once by name.
+Each `consumers` line keeps `at` (the timed read's end), `values` and any `error`, and adds `started_at`, the whole sample's `duration_ms`, `requests`, `pages` and `direct_reads`.
+Each request holds its `name` (`STREAM.INFO`, `CONSUMER.LIST offset <n>` or `CONSUMER.INFO <consumer>`), `started_at` (the first send), `sends` and `answered_at` (null if none answered), so a page's or a direct read's one send has its start and end times there.
+Each accepted `CONSUMER.LIST` and `CONSUMER.INFO` reply, including a refused or malformed reply, is stored unchanged through `storeRead` under `reads/` after the timed read ends and releases the authorization-reload lock.
 No file or object-storage call occurs inside the timed sample, and storage uses the caller's context, not the sample's ended context.
 Each `pages` entry names its request and retains `total`, `offset`, `limit`, `consumer_infos` (the raw info-entry count), `missing`, `offline` and `raw`, an object reference with its exact size, SHA-256 and generation.
+Each `direct_reads` entry names its request and its consumer (`name`), and retains `gone` and `raw`, as a page does.
 The referenced JSON retains every field and every consumer info, including placeholders and fields the harness does not parse.
-Earlier accepted replies remain stored when a later page times out; no absent reply is invented.
-If storage fails, that page has `raw: null` and `error`, and the step fails without retrying the write or changing the timed read's result.
+Earlier accepted replies remain stored when a later request goes unanswered; no absent reply is invented.
+If storage fails, that page or direct read has `raw: null` and `error`, and the step fails without retrying the write or changing the timed read's result.
 Samples remain sequential on the ten-second cadence; a slow sample delays the next start, and `max_gap_s` still measures actual start-to-start gaps.
 At a step's end the sampler's read in flight is waited for, never cut, so that wait ends within the same bound.
 
@@ -1191,9 +1199,11 @@ go test -count=1 -parallel=1 -timeout=3m \
 ```
 
 `TestConsumerPagingAtScaleOne2169` retains the scale-1 population of 2169 and the ten-second whole-sample bound.
-Its cases separate a healthy complete traversal, a traversal with 248 healthy infos and eight missing names on the first page (which must fail as incomplete), and an unanswered later page (which must time out and retain the first page's exact reply).
-The timeout case accepts the first page after four sends at 8.522 seconds, leaving 1.478 seconds for the unanswered page at offset 256.
-These cases test traversal and evidence retention; they do not establish that a live cluster's timeout disappears.
+Its cases separate a healthy complete traversal, and a first page with eight missing names, one of them offline, which must fail as incomplete once each missing name was read directly.
+Two cases must complete with every page answering after four seconds: the captured page 0 of a three-server run (`testdata/captured/reads/`), whose two `missing` names are then read directly, and nine pages that each answer one name in `missing`, one of which the server answers `consumer not found`.
+Three controls must each fail the sample: a direct read that stays unanswered, an `offline` name, and a page answered after the bound.
+In each case every page is sent once, all at the sample's start, and each direct read once, when its page answers.
+These cases test the reader against a scripted server; only a run on a three-server cluster shows a live sample's pages overlapping.
 
 ### Event parts
 
@@ -1215,7 +1225,7 @@ The load workload writes these kinds (`emit` and `recordReplay` in `workload.go`
 | `route_probe` | once, after the first generation of each listener and of Dispatch starts, before the probe starts | every route probe, as `routes[]` holds them |
 | `dispatch_seed` | once in a run with Dispatch, after the harness makes its `LOAD` project and seed issue | `project` and `artifact_id` |
 | `process_sample` | before the first step, at each sample of a step's sampler, before each `SIGKILL` and `SIGTERM` the harness sends a replica and each `SIGKILL` the probe's control sends, and after the last step | each process's `R3Process`, as `processes[]` holds them, with its peak and end values so far |
-| `consumers` | at each sample of a step's sampler, and once more at each step's end | `at`, healthy `values`, `error` for a missed read, `started_at`, whole-sample `duration_ms`, per-request `requests` and each accepted reply's metadata and raw-object reference in `pages` (`$defs.consumer_sample`) |
+| `consumers` | at each sample of a step's sampler, and once more at each step's end | `at`, healthy `values`, `error` for a missed read, `started_at`, whole-sample `duration_ms`, per-request `requests`, each accepted page's metadata and raw-object reference in `pages`, and each accepted direct read's in `direct_reads` (`$defs.consumer_sample`) |
 | `request_answer` | at step end, in bounded batches, including failed and out-of-window requests and native publishes | `request_id`, `started_at`, `answered_at`, `request_kind` (`send_direct`, `send_role`, `publish` or `webhook`), `status`, `answer_ms`, `phase`, `step`, `window` (`outside_phase`, `preparation`, `ramp`, `steady` or `settle`), nullable target identifiers `session_id`, `topic`, `route` and `delivery_id`, and `transport` (`http`, `nats_jetstream` or `nats_core`; absent from rows captured before it, which are `http`). An HTTP row's `status` is an HTTP status as a string, or `transport_error`. A native publish is `publish` with its `subject`, null targets and `status` `pub_ack` (JetStream, with `stream_seq`), `flushed` (core) or `publish_error`; no bodies, payloads or authorization headers |
 | `current_again`, `next_delivery` | at step end, one row for every session the reconnect or kill acted on, including unobserved sessions | `session_id`, `listener_instance` (the harness's assignment), `event_started_at`, `phase`, `step`, `origin_at`, `observed_at`, `observed_through_at`, `ms`, `stream_seq` and `stored_at`; the last two are null for reconnects or a missing delivery |
 | `webhook_delivery` | after a corpus replay, one line for each delivery it sent | `index`, `route`, `event`, `delivery_id`, `status` (`null` for a delivery with no HTTP answer), `answer_ms`, `outcome` (`accepted`, `refused` or `transport_error`), `foreign_secret`, `request_id`, `phase`, `step`, `window`, `started_at`, `answered_at` and `request_kind` (`webhook`) |
