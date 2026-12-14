@@ -69,7 +69,7 @@ type ArchitectStart struct {
 	// names that phase's worker.
 	PhaseFinished bool
 	// StackedMerge is the pull request whose merge finished a carried root's phase (PhaseFinished)
-	// where that merge went into another issue's branch (record.PullRequest.MergedIntoIssueBase),
+	// where that merge went into another issue's branch (record.MergedIntoIssueBranch),
 	// nil for every other root. Such a merge is no merge of the root: it closes nothing and moves no
 	// phase (merged, transition), so the root stays in merging until a person closes it, and its
 	// task says so in the words the merge's notice uses (otherIssueBaseReason). The reader reads it
@@ -186,7 +186,7 @@ func ArchitectStartOf(ctx context.Context, tx pgx.Tx, store record.Store, rename
 			return ArchitectStart{}, err
 		}
 		start.PhaseFinished = finishedBy != nil
-		if start.PhaseFinished && finishedBy.MergedIntoIssueBase {
+		if start.PhaseFinished && record.MergedIntoIssueBranch(finishedBy) {
 			start.StackedMerge = finishedBy
 		}
 	}

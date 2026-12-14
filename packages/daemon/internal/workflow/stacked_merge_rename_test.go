@@ -16,7 +16,7 @@ import (
 
 func stackedBaseAcrossRepositoryRename(t *testing.T, name string) {
 	t.Helper()
-	const root, child, other = "ACME-0", "ACME-1", "ACME-2"
+	const root, child, other, masking = "ACME-0", "ACME-1", "ACME-2", "ACME-3"
 	const oldName, newName, shared = "acme-old/widgets", "acme-new/widgets", "shared"
 	childAt := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
 	childMerge := intake.PullRequestMerged{Repo: oldName, Number: 43, HeadSHA: "head-43", MergeSHA: "merge-43", Base: shared, MergedAt: childAt}
@@ -37,8 +37,10 @@ func stackedBaseAcrossRepositoryRename(t *testing.T, name string) {
 	seedAt(t, pool, issue, phase.Merging)
 	seedAt(t, pool, record.Issue{Key: other, Tree: other, Project: "ACME", Repo: newName, GitHubRepo: newName,
 		DefaultBranch: "main", Title: "other", Phase: phase.Implementing, Status: "in_progress", Generation: 1, Rank: "C"}, phase.Implementing)
+	seedAt(t, pool, record.Issue{Key: masking, Tree: masking, Project: "ACME", Repo: oldName, GitHubRepo: oldName,
+		DefaultBranch: "main", Title: "masking", Phase: phase.Implementing, Status: "in_progress", Generation: 1, Rank: "D"}, phase.Implementing)
 	seedStackedArchitects(t, pool, root, child)
-	masker := record.PullRequest{Issue: root, Repo: oldName, Number: 101, Branch: shared, Base: "release/draft", HeadSHA: "head-101",
+	masker := record.PullRequest{Issue: masking, Repo: oldName, Number: 101, Branch: shared, Base: "release/draft", HeadSHA: "head-101",
 		State: record.PullRequestOpen, Failing: []string{}}
 	if name == baseRow {
 		masker.Issue, masker.State = child, record.PullRequestClosed
@@ -116,7 +118,7 @@ func stackedBaseAcrossRepositoryRename(t *testing.T, name string) {
 		t.Fatalf("production check before %s's close = %+v, want none", child, check)
 	}
 	apply("child-done", intake.DispatchIssue{Key: child, ResolvedRepo: oldName, Seq: 2, Type: "issue.closed", Status: record.DoneStatus,
-		Title: issue.Title, Parent: root, Rank: issue.Rank, ActorSession: "session-" + root})
+		Title: issue.Title, Parent: root, Rank: issue.Rank})
 	if got := storedIssue(t, pool, child).Phase; got != phase.Done {
 		t.Fatalf("%s phase after its close = %s, want done", child, got)
 	}

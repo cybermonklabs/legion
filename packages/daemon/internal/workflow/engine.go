@@ -3622,8 +3622,8 @@ func (e *Engine) backward(ctx context.Context, tx pgx.Tx, fact intake.BackwardMo
 	// The merge of the task's own pull request refuses the move in every phase: in merging, which
 	// the merged pull request has finished (PhaseFinished) and which the merge leaves for verifying
 	// (closeMerged), and in an earlier phase whose pull request merged early, which the architect is
-	// told of (merged). A merge into another issue's branch (record.PullRequest.MergedIntoIssueBase)
-	// is no merge of the issue and refuses nothing.
+	// told of (merged). A merge into another issue's branch that is no merge of the issue
+	// (record.MergedIntoIssueBranch) refuses nothing.
 	pr, err := e.scopePullRequestRow(ctx, tx, s)
 	if err != nil {
 		return intake.Result{}, err
@@ -3712,7 +3712,7 @@ func endChildrenFirst(hold string) string {
 const endChildWords = record.EndChildRule
 
 // endRootWords is who ends a root whose merge moves nothing, a merge into another issue's branch
-// (record.PullRequest.MergedIntoIssueBase): the end of the notice of that merge
+// (record.MergedIntoIssueBranch): the end of the notice of that merge
 // (otherIssueBaseReason) and of a carried root's task in merging (writeCarriedPhase).
 const endRootWords = "A person closes the root issue. `close_root` refuses it once its phase has started."
 
@@ -4626,15 +4626,16 @@ func (e *Engine) startMove(ctx context.Context, tx pgx.Tx, s TaskScope, pr *reco
 }
 
 // mergeClosesAtMove is whether a move into into takes the merge of its issue on pr, its pull
-// request row, nil for none: pr merged before the move into merging (record.MergedInMerging), into
-// no other Legion issue's branch (record.PullRequest.MergedIntoIssueBase). The move takes it
+// request row, nil for none: pr merged before the move into merging (record.MergedInMerging) as
+// the issue's merge (record.IssueMerged). The move takes it
 // (closeMerged): the issue waits in verifying for its close, or closes where its close waits for
-// nothing. A merge into such a branch takes nothing, at the move as at the merge (merged) and the
+// nothing. A merge into another issue's branch that is no merge of the issue takes nothing, at the
+// move as at the merge (merged) and the
 // boot's sweep (sweepMerged): the issue stays in merging. It is the statement that the move's take
 // (startMove) and the task of the retro beside the merge (handRetroTask) read, so that the task
 // says the merger merges beside it only where a merger starts.
 func mergeClosesAtMove(pr *record.PullRequest, into phase.Phase) bool {
-	return record.MergedInMerging(pr, into) && !pr.MergedIntoIssueBase
+	return record.MergedInMerging(pr, into) && record.IssueMerged(pr)
 }
 
 // arrive writes the move of s's task into to, at place on s's walk, on trigger, in the caller's

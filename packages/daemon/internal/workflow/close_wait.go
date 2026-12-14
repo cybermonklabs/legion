@@ -87,6 +87,9 @@ func (e *Engine) closeWaitFrom(ctx context.Context, tx pgx.Tx, issue record.Issu
 		Generation: issue.Generation, Production: checks, ProductionOn: e.checkRole() != "",
 		Defects: defects, OpenChange: record.OnNextChange(issue),
 	}
+	if facts.Stacked, facts.Carried, err = e.stackedSnapshot(ctx, tx, issue); err != nil {
+		return closeView{}, err
+	}
 	view := closeView{facts: facts, members: members, holds: holds}
 	if read != nil && read.Failure == "" && len(read.Answer) > 0 {
 		var answer record.CheckReadAnswer
@@ -104,6 +107,24 @@ func (e *Engine) closeWaitFrom(ctx context.Context, tx pgx.Tx, issue record.Issu
 	}
 	view.wait = record.CloseWaitOf(view.facts)
 	return view, nil
+}
+
+// stackedSnapshot answers, for a project that checks production, whether the pull request issue's
+// merge snapshot names went into another issue's branch (record.CloseFacts.Stacked), and the merge
+// that carried it on (stackedMergePath), zero while that merge is owed.
+func (e *Engine) stackedSnapshot(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, record.Merge, error) {
+	if e.checkRole() == "" || !issue.Merge.Merged() {
+		return false, record.Merge{}, nil
+	}
+	pr, err := e.pullRequest(ctx, tx, issue.Merge.Repo, issue.Merge.Number)
+	if err != nil || pr == nil || pr.State != record.PullRequestMerged || !pr.MergedIntoIssueBase {
+		return false, record.Merge{}, err
+	}
+	path, err := e.stackedMergePath(ctx, tx, pr)
+	if err != nil || path.carrier == nil {
+		return true, record.Merge{}, err
+	}
+	return true, e.carriedMerge(issue, *path.carrier), nil
 }
 
 // openChildren is each child of the read's Dispatch issue that the children-first rule reads as
@@ -728,10 +749,11 @@ func (e *Engine) openCheckAtRead(ctx context.Context, tx pgx.Tx, issue record.Is
 // close would wait for an opening that nothing makes. The merges are its merge snapshot
 // (Issue.Merge), whose check the term waits for, and each other merge its record admits as its
 // run's (mergesOfRun), with its own merge (mergeOf), so each merge of the set, a linked one
-// included, has a check of its own and none replaces another. A merge
-// into another issue's branch (record.PullRequest.MergedIntoIssueBase) opens none here: its change
-// reaches the default branch only through a later merge, which the leave follows
-// (checkPathsAtClose). The read in verifying (openCheckAtRead) and the end of a next change with no
+// included, has a check of its own and none replaces another. A merge into another issue's branch
+// (record.PullRequest.MergedIntoIssueBase), the snapshot of a task's own merge into the branch of
+// an issue above it among them, opens its check on the later merge that carried it on, or records
+// the branch it waits for, whose merge asks the read again (stackedCheckStep, openStackedChecks).
+// The read in verifying (openCheckAtRead) and the end of a next change with no
 // pull request (endChange) open the checks of an issue in verifying here. No check opens here while
 // this process's boot has still to take the links of the running issues (awaitsBoot): until then
 // the store lacks each link Dispatch gained while no daemon of this release ran, so the hold of the
@@ -739,14 +761,43 @@ func (e *Engine) openCheckAtRead(ctx context.Context, tx pgx.Tx, issue record.Is
 // would open while that pull request holds the close. The boot's sweep asks a read of each issue in
 // verifying (judgeEachVerifying), and that read opens the checks (openCheckAtRead).
 func (e *Engine) openChecksInVerifying(ctx context.Context, tx pgx.Tx, issue record.Issue, checks []record.ProductionCheck) error {
-	runs, _, err := e.mergesOfRun(ctx, tx, issue, "the opening in verifying")
+	runs, snapshot, err := e.mergesOfRun(ctx, tx, issue, "the opening in verifying")
 	if err != nil {
 		return err
 	}
-	merges := []record.Merge{issue.Merge}
+	var merges []record.Merge
+	var stacked []*record.PullRequest
+	if snapshot != nil && snapshot.MergedIntoIssueBase {
+		stacked = append(stacked, snapshot)
+	} else {
+		merges = append(merges, issue.Merge)
+	}
 	for _, pr := range runs {
-		if !pr.MergedIntoIssueBase && (pr.Number != issue.Merge.Number || !e.sameRepository(pr.Repo, issue.Merge.Repo)) {
+		switch {
+		case pr.Number == issue.Merge.Number && e.sameRepository(pr.Repo, issue.Merge.Repo):
+			// The snapshot's own row, taken above.
+		case pr.MergedIntoIssueBase:
+			stacked = append(stacked, pr)
+		default:
 			merges = append(merges, e.mergeOf(issue, *pr))
+		}
+	}
+	for _, pr := range stacked {
+		path, err := e.stackedMergePath(ctx, tx, pr)
+		if err != nil {
+			return err
+		}
+		check := stackedCheckStep(stackedAtOpening, path)
+		if check.SetWait {
+			if err := e.store.SetStackedCheckWait(ctx, tx, issue.Key, pr.Branch, check.WaitFor, check.After); err != nil {
+				return err
+			}
+		} else {
+			e.logOnCommit(ctx, "workflow: the recorded merges could not be followed, so no production check opened",
+				"issue", issue.Key, "pullRequest", pr.Number, "base", pr.Base, "defaultBranch", issue.DefaultBranch, "mergedAt", pr.MergedAt)
+		}
+		if check.Open {
+			merges = append(merges, e.carriedMerge(issue, *path.carrier))
 		}
 	}
 	merges = slices.DeleteFunc(merges, func(merge record.Merge) bool {
@@ -1594,8 +1645,8 @@ func (e *Engine) closesByChecks(ctx context.Context, tx pgx.Tx, issue record.Iss
 // dispatch://INFRA-5910/comment/8fb0bf13-1fca-4ec7-ab04-13330c71b03c), which a merged row a release
 // before this one wrote reaches where its known merged_at is before the run's start; main's rule
 // decides there (D10), so an architect's done on such a child is set back as on main. A row whose
-// merge was recorded as one into another issue's branch (record.PullRequest.MergedIntoIssueBase)
-// is no merge of the issue: it moved no phase, and its architect ends the issue with done
+// merge into another issue's branch is no merge of the issue (record.MergedIntoIssueBranch)
+// moved no phase, and its architect ends the issue with done
 // (otherIssueBaseReason). It is the one statement of the rule for a child's architect's done
 // (closesByChecks) and a root's close_root (closeRootRefusal, which closeRoot and the route's
 // CloseRootRefusal both call).

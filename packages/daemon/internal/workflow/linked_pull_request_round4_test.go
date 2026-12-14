@@ -15,8 +15,8 @@ import (
 )
 
 // The task's own pull request, which its issue also links in Dispatch, merged onto the branch of
-// another issue's open pull request is a stacked merge, as it is without the link: it closes
-// nothing, and the architect is told how to end the child (endChildWords), as
+// the open pull request of an issue not above it is a stacked merge, as it is without the link: it
+// closes nothing, and the architect is told how a child ends (record.EndChildRule), as
 // TestAMergeIntoAStackedBaseClosesNothing tells it for the same merge with no link. The rule of a
 // linked pull request (dispatch://INFRA-5910 D4) is for a linked pull request that is not the
 // task's own: the merge of the task's own pull request is the task's merge, linked or not, as
@@ -30,8 +30,8 @@ import (
 // MergedIntoIssueBase), and the child waits in merging with nobody told to end it.
 func TestTheOwnPullRequestLinkedAndMergedOntoAnotherIssuesBranchIsAStackedMerge(t *testing.T) {
 	t.Parallel()
-	const root, child = "ACME-0", "ACME-1"
-	const repo, base = "acme/widgets", "legion/ACME-0"
+	const root, child, owner = "ACME-0", "ACME-1", "ACME-5"
+	const repo, base = "acme/widgets", "legion/ACME-5"
 	pool := migratedPool(t)
 	engine := New(record.NewStore(), Config{Project: "ACME", Steps: config.DesignGateRootIssues.Steps(),
 		ProductionCheckRole: claim.RoleTester, ProductionCheckBound: checkBound}, nil)
@@ -43,7 +43,9 @@ func TestTheOwnPullRequestLinkedAndMergedOntoAnotherIssuesBranchIsAStackedMerge(
 	}
 	seedAt(t, pool, record.Issue{Key: root, Tree: root, Project: "ACME", Repo: repo, GitHubRepo: repo,
 		DefaultBranch: "main", Title: "root", Phase: phase.Implementing, Status: "in_progress", Generation: 1, Rank: "A"}, phase.Implementing)
-	seedPR(t, pool, record.PullRequest{Issue: root, Repo: repo, Number: 42, Branch: base, Base: "main", HeadSHA: "head-42",
+	seedAt(t, pool, record.Issue{Key: owner, Tree: owner, Project: "ACME", Repo: repo, GitHubRepo: repo,
+		DefaultBranch: "main", Title: "owner", Phase: phase.Implementing, Status: "in_progress", Generation: 1, Rank: "C"}, phase.Implementing)
+	seedPR(t, pool, record.PullRequest{Issue: owner, Repo: repo, Number: 42, Branch: base, Base: "main", HeadSHA: "head-42",
 		State: record.PullRequestOpen})
 	issue := record.Issue{Key: child, Parent: new(root), Tree: root, Project: "ACME", Repo: repo, GitHubRepo: repo,
 		DefaultBranch: "main", Title: "child", Phase: phase.Merging, Status: "retro", Generation: 1, Rank: "B"}
@@ -63,7 +65,7 @@ func TestTheOwnPullRequestLinkedAndMergedOntoAnotherIssuesBranchIsAStackedMerge(
 		t.Fatalf("after the merge of %s's own #43 onto %s it stands in %s at %s, want merging at retro: a stacked merge closes nothing", child, base, got.Phase, got.Status)
 	}
 	notice := assertStackedMergeNotice(t, pool, issue)
-	for _, want := range []string{"#43", base, endChildWords} {
+	for _, want := range []string{"#43", base, record.EndChildRule} {
 		if !strings.Contains(notice.Reason, want) {
 			t.Fatalf("after the merge of %s's own linked #43 onto %s the architect's notice = %q, want it to contain %q, as for the same merge with no link: nothing else ends the child",
 				child, base, notice.Reason, want)

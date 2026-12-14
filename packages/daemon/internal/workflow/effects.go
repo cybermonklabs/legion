@@ -28,9 +28,10 @@ import (
 // (record.MergedInMerging, where a pull request the record does not hold is not merged): the merger
 // merges, the daemon merges nothing, and the merge then moves the issue on to verifying
 // (closeMerged), where its close waits for its checks and for the issues beneath it, except a merge
-// into another issue's branch (record.PullRequest.MergedIntoIssueBase), which moves nothing and
-// still leaves the merger nothing to merge. A merge in hand whose close a pull request of the
-// issue's set still holds (setHolds) moves nothing either (dispatch://INFRA-5910 D4), and leaves
+// into another issue's branch that is no merge of the issue (record.MergedIntoIssueBranch), which
+// moves nothing and still leaves the merger nothing to merge. A merge in hand whose close a pull
+// request of the issue's set still holds (setHolds) moves nothing either
+// (dispatch://INFRA-5910 D4), and leaves
 // merging unfinished: its merger keeps working them. Accepting's is the architect's sign-off, which
 // moves the issue on in the transaction that records it, so an issue standing in accepting is
 // always still waiting for it; every other phase ends with its worker's completion, which moves

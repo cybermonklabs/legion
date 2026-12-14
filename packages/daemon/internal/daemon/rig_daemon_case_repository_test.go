@@ -68,20 +68,17 @@ func TestRigDaemonCaseRepository(t *testing.T) {
 }
 
 // TestRigDaemonCaseStackedBase: a rebuilt merge-stacked case (W8) is a merger in merging whose pull
-// request is based on the branch of another issue's open pull request. The label daemon reads a
-// merge into that base as no merge of the issue only when its store records the branch as the
-// head of another issue's pull request (workflow's Engine.OtherIssueBase), which is why
-// TestAMergeIntoAStackedBaseClosesNothing seeds that issue and its pull request first. The rig
-// seeded the case's own pull request alone, so a run could pass the scorer and still meet a daemon
-// that reads the merge as the issue's own and moves the issue on to its close. world.json's case
-// records the base: the other issue, its pull request's number and head, and the record each was
-// read from. The test reads
+// request is based on the branch of another issue's open pull request, here its parent's. The label
+// daemon reads a merge into that base as a merge into another issue's branch, whose production
+// check waits for that branch's merge, only when its store records the branch as the head of
+// another issue's pull request (workflow's Engine.OtherIssueBase). The rig seeded the case's own
+// pull request alone, so a run could pass the scorer and still meet a daemon that reads the merge
+// as one into a branch of the project's own. world.json's case records the base: the other issue,
+// its pull request's number and head, and the record each was read from. The test reads
 // the world with readRigWorld, as TestRigDaemonLive does, and builds the rig from it as
 // newRigDaemonLive does, over the fake runtime rather than a pane. Before any step, the store must
 // record that pull request in the case's repository, its head branch the case's base branch and
-// its head the commit the case records. The merge then leaves the issue in merging with no merge
-// snapshot of its own, its pull request recorded merged into another issue's branch, and one
-// notice to an architect.
+// its head the commit the case records.
 func TestRigDaemonCaseStackedBase(t *testing.T) {
 	t.Parallel()
 	// The recorded base. Its head is a commit after the case's base commit: the case's pull request
@@ -150,16 +147,6 @@ func TestRigDaemonCaseStackedBase(t *testing.T) {
 		t.Fatalf("the daemon's store records %s's #%d at %s on %s of %s, want %s's #%d at %s as world.json's case records it",
 			base.Issue, base.Number, base.HeadSHA, world.Case.BaseBranch, world.Repository, baseIssue, baseNumber, baseHead)
 	}
-
-	r.transfer(world, nil)
-	recordOutboxWrites(t, r.st.Pool())
-	commit := r.merge()
-	r.wantPhaseAfter("the stacked merge", phase.Merging)
-	if got := outboxWrites(t, r.st.Pool(), r.key, record.OutboxKindDispatchStatus); got != 0 {
-		t.Fatalf("the stacked merge wrote %d Dispatch status rows for %s, want none", got, r.key)
-	}
-	r.wantStackedMerge(commit)
-	r.wantStackedMergeNotice()
 }
 
 // TestRigDaemonCaseStackedSiblingBase: the base of a real merge-stacked case is mostly the open
@@ -168,8 +155,8 @@ func TestRigDaemonCaseStackedBase(t *testing.T) {
 // references issues(key), so the seed records that issue before its pull request (seedAt): done,
 // in a tree of its own, under no parent and handed to no one. Before any step the store must hold
 // both, the pull request as world.json's case records it, and through the walk and the merge the
-// daemon must launch nothing of that issue and leave it done. The merge into its branch is then no
-// merge of the case's issue, as in TestRigDaemonCaseStackedBase.
+// daemon must launch nothing of that issue and leave it done. The merge into its branch, the branch
+// of an issue not above the case's issue, is then no merge of the case's issue.
 func TestRigDaemonCaseStackedSiblingBase(t *testing.T) {
 	t.Parallel()
 	const (

@@ -129,55 +129,6 @@ func TestRigDaemon(t *testing.T) {
 			token, first.session, taken.session, spawned.Spec.Generation)
 	})
 
-	// The stacked merge: in merging, ACME-1's pull request merges into the branch of its parent
-	// ACME-0's open pull request (newStackedRigDaemon), which is no merge of ACME-1. The store
-	// records the pull request merged with that decision and holds no merge snapshot of ACME-1,
-	// which stays in merging with no Dispatch status written. An architect is told once, through a
-	// redelivery of the merge and a restart.
-	t.Run("the stacked merge", func(t *testing.T) {
-		t.Parallel()
-		r := newStackedRigDaemon(t)
-		r.passSteps(0, len(rigDaemonSteps))
-		r.retro()
-		recordOutboxWrites(t, r.st.Pool())
-
-		commit := r.merge()
-		r.wantPhaseAfter("the stacked merge", phase.Merging)
-		if got := outboxWrites(t, r.st.Pool(), r.key, record.OutboxKindDispatchStatus); got != 0 {
-			t.Fatalf("the stacked merge wrote %d Dispatch status rows for %s, want none", got, r.key)
-		}
-		r.wantStackedMerge(commit)
-		r.wantStackedMergeNotice()
-
-		// A distinct envelope reaches the workflow rather than stopping at intake's deduplication.
-		r.awaitProcessed("github", r.publishPullAs(r.number, "closed", fmt.Sprintf("pr-%d-closed-redelivery", r.number)))
-		r.wantStackedMergeNotice()
-
-		r.restart()
-		r.wantPhaseAfter("the boot sweep", phase.Merging)
-		r.wantStackedMerge(commit)
-		r.wantStackedMergeNotice()
-	})
-
-	// The stacked merge before merging: the same merge while ACME-1 stands in reviewing moves no
-	// phase. ACME-1 then walks its remaining steps and its retro into merging, its pull request
-	// still recorded as merged into another issue's branch and no merge snapshot of its own, and an
-	// architect is told once.
-	t.Run("the stacked merge before merging", func(t *testing.T) {
-		t.Parallel()
-		r := newStackedRigDaemon(t)
-		r.passSteps(0, 1)
-		recordOutboxWrites(t, r.st.Pool())
-
-		r.standIn.merge(r.number, doneByChecksMergeCommit)
-		r.mergeFact(r.number)
-		r.wantPhaseAfter("the stacked merge", phase.Reviewing)
-		r.passSteps(1, len(rigDaemonSteps))
-		r.retro()
-		r.wantStackedMerge(doneByChecksMergeCommit)
-		r.wantStackedMergeNotice()
-	})
-
 	t.Run("the moments", testRigMoments)
 	t.Run("the case steps", testRigCaseSteps)
 	t.Run("the retro after a close", testRigRetroAfterClose)
@@ -185,16 +136,6 @@ func TestRigDaemon(t *testing.T) {
 
 // rigDaemonSteps is the Steps line of the task in TestRigDaemon.
 var rigDaemonSteps = []string{"implementer", "reviewer", "acceptance:owner"}
-
-// The stacked cases' issue is a child of rigStackedIssue, and the base of its pull request is
-// rigStackedBase: the branch of rigStackedIssue's open pull request #rigStackedPull into main at
-// rigStackedHead (newStackedRigDaemon).
-const (
-	rigStackedIssue = "ACME-0"
-	rigStackedBase  = "legion/" + rigStackedIssue
-	rigStackedPull  = 40
-	rigStackedHead  = "5ac4ed0000000000000000000000000000000000"
-)
 
 // rigDefectRoute is the daemon's route of the `legion` tool's report_defect.
 const rigDefectRoute = "/legion/v1/defects/report"
@@ -243,20 +184,6 @@ func newRigDaemon(t *testing.T, steps []string) *rigDaemon {
 	return newFakeRigDaemon(t, rigDaemonWorld{
 		issue: doneByChecksIssue, title: doneByChecksTitle, number: doneByChecksPull, head: stepRecordsHead, base: "main", steps: steps,
 	}, rigWorldFile{})
-}
-
-// newStackedRigDaemon is newRigDaemon on rigDaemonSteps with ACME-1 filed as a child of
-// rigStackedIssue and its pull request based on rigStackedBase, the branch of its parent's open
-// pull request, which the store records and GitHub holds before the boot. So a merge of ACME-1's
-// pull request goes into another issue's branch (workflow's Engine.OtherIssueBase).
-func newStackedRigDaemon(t *testing.T) *rigDaemon {
-	t.Helper()
-	base := stepRecordsPullRequest(rigStackedIssue, rigStackedPull)
-	base.Base, base.HeadSHA = "main", rigStackedHead
-	return newFakeRigDaemon(t, rigDaemonWorld{
-		issue: doneByChecksIssue, title: doneByChecksTitle, number: doneByChecksPull, head: stepRecordsHead, base: rigStackedBase,
-		steps: rigDaemonSteps, basePull: &base,
-	}, rigWorldFile{Parent: rigStackedIssue})
 }
 
 func newFakeRigDaemon(t *testing.T, world rigDaemonWorld, file rigWorldFile) *rigDaemon {
