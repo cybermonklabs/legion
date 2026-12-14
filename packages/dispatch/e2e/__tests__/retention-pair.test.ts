@@ -23,7 +23,7 @@ import {
   versionControlIdentity,
 } from "@legion/test-fixtures/version-control-environment";
 
-import { rowLimit, runBounded } from "./bounded-subprocess";
+import { runBounded } from "./bounded-subprocess";
 
 const tool = fileURLToPath(new URL("../tools/retention-pair.ts", import.meta.url));
 const home = temporaryDirectory("retention-pair-home");
@@ -171,7 +171,7 @@ async function walk(scene: {
 
   const { code, stdout, stderr } = await runBounded({
     argv: [process.execPath, tool, "--a", aDist, "--b", bDist, "--out", out, "--builder", builder],
-    bound: "short",
+    bound: "harnessChild",
     cwd: repository,
     env: { ...gitEnvironment, RETENTION_STAND_IN_DISTS: dists, RETENTION_STAND_IN_LOG: log },
     from: import.meta.url,
@@ -204,7 +204,7 @@ async function tagged(dir: string, history: History): Promise<Map<string, string
   script.push("git tag --list --format='%(refname:strip=2) %(objectname) %(*objectname)'");
   const run = await runBounded({
     argv: ["bash", "-c", script.join("\n")],
-    bound: "short",
+    bound: "harnessChild",
     cwd: dir,
     env: gitEnvironment,
     from: import.meta.url,
@@ -228,236 +228,210 @@ function passedOver(stdout: string, tag: string): string | undefined {
   return stdout.split("\n").find((line) => line.startsWith(`passed over ${tag} (`));
 }
 
-test(
-  "a pair with witnesses both ways builds nothing",
-  async () => {
-    const run = await walk({ b: bothWays });
+test("a pair with witnesses both ways builds nothing", async () => {
+  const run = await walk({ b: bothWays });
 
-    expect(run.stderr).toBe("");
-    expect(run.code).toBe(0);
-    expect(run.stdout).toContain("the given pair: two builds");
-    expect(run.stdout).toContain("A→B witnesses (1): /assets/OnlyA-1.js");
-    expect(run.stdout).toContain("B→A witnesses (1): /assets/OnlyR-1.js");
-    expect(run.built).toEqual([]);
-    expect(existsSync(run.out)).toBe(false);
-    // The CI step reads an empty last line as "no retention pair is needed".
-    expect(lastLine(run.stdout)).toBe("");
-  },
-  rowLimit("short")
-);
+  expect(run.stderr).toBe("");
+  expect(run.code).toBe(0);
+  expect(run.stdout).toContain("the given pair: two builds");
+  expect(run.stdout).toContain("A→B witnesses (1): /assets/OnlyA-1.js");
+  expect(run.stdout).toContain("B→A witnesses (1): /assets/OnlyR-1.js");
+  expect(run.built).toEqual([]);
+  expect(existsSync(run.out)).toBe(false);
+  // The CI step reads an empty last line as "no retention pair is needed".
+  expect(lastLine(run.stdout)).toBe("");
+});
 
-test(
-  "the walk takes the newest earlier release with witnesses both ways and names each candidate it passed over",
-  async () => {
-    // B equals A and names no commit, so the walk starts at the newest release whose commit is
-    // not HEAD. Read as text, v35.9.0 and v35.8.0 would sort above v35.11.0 and v35.10.1.
-    const run = await walk({
-      history: {
-        main: [
-          ["legion-envoy-v30.10.0"],
-          ["legion-envoy-v30.11.0"],
-          ["legion-envoy-v35.8.0"],
-          ["legion-envoy-v35.9.0"],
-          ["legion-envoy-v35.10.0"],
-          ["legion-envoy-v35.10.1"],
-          ["legion-envoy-v35.11.0"],
-        ],
-        head: "origin/main",
-        unmerged: ["legion-envoy-v35.12.0"],
+test("the walk takes the newest earlier release with witnesses both ways and names each candidate it passed over", async () => {
+  // B equals A and names no commit, so the walk starts at the newest release whose commit is
+  // not HEAD. Read as text, v35.9.0 and v35.8.0 would sort above v35.11.0 and v35.10.1.
+  const run = await walk({
+    history: {
+      main: [
+        ["legion-envoy-v30.10.0"],
+        ["legion-envoy-v30.11.0"],
+        ["legion-envoy-v35.8.0"],
+        ["legion-envoy-v35.9.0"],
+        ["legion-envoy-v35.10.0"],
+        ["legion-envoy-v35.10.1"],
+        ["legion-envoy-v35.11.0"],
+      ],
+      head: "origin/main",
+      unmerged: ["legion-envoy-v35.12.0"],
+    },
+    b: a,
+    candidates: {
+      "legion-envoy-v35.12.0": bothWays,
+      "legion-envoy-v35.11.0": bothWays,
+      "legion-envoy-v35.10.1": oneBuild,
+      "legion-envoy-v35.10.0": noWitnessFromA,
+      "legion-envoy-v35.9.0": noWitnessToA,
+      "legion-envoy-v35.8.0": bothWays,
+      "legion-envoy-v30.11.0": bothWays,
+    },
+  });
+
+  expect(run.stderr).toBe("");
+  expect(run.code).toBe(0);
+  expect(run.stdout).toContain("the given pair: one build");
+  expect(run.built).toEqual([
+    "legion-envoy-v35.10.1",
+    "legion-envoy-v35.10.0",
+    "legion-envoy-v35.9.0",
+    "legion-envoy-v35.8.0",
+  ]);
+  expect(passedOver(run.stdout, "legion-envoy-v35.10.1")).toContain("one build");
+  expect(passedOver(run.stdout, "legion-envoy-v35.10.0")).toContain("no witness from A");
+  expect(passedOver(run.stdout, "legion-envoy-v35.9.0")).toContain("no witness to A");
+  const taken = run.commits.get("legion-envoy-v35.8.0");
+  expect(run.stdout).toContain(`retention pair: legion-envoy-v35.8.0 (${taken})`);
+  expect(run.stdout).toContain("A→R witnesses (1): /assets/OnlyA-1.js");
+  expect(run.stdout).toContain("R→A witnesses (1): /assets/OnlyR-1.js");
+  expect(lastLine(run.stdout)).toBe(join(run.out, "retention"));
+  expect(readlinkSync(join(run.out, "retention"))).toBe(`${taken}`);
+  expect(readFileSync(join(run.out, "retention", "COMMIT"), "utf8")).toBe(`${taken}\n`);
+});
+
+test("a walk starts below B's own release when B names its commit", async () => {
+  // B is the build of v35.10.0, and differs from A in its entry chunk alone. The newer release
+  // and B's own would each qualify, so a walk that started above B would take one of them.
+  const run = await walk({
+    history: {
+      main: [
+        ["legion-envoy-v35.8.0"],
+        ["legion-envoy-v35.9.0"],
+        ["legion-envoy-v35.10.0"],
+        ["legion-envoy-v35.11.0"],
+      ],
+      head: "branch",
+      annotated: true,
+    },
+    b: { dist: entryOnly, release: "legion-envoy-v35.10.0" },
+    candidates: {
+      "legion-envoy-v35.11.0": bothWays,
+      "legion-envoy-v35.10.0": bothWays,
+      "legion-envoy-v35.9.0": bothWays,
+      "legion-envoy-v35.8.0": bothWays,
+    },
+  });
+
+  expect(run.stderr).toBe("");
+  expect(run.code).toBe(0);
+  expect(run.stdout).toContain(`(${run.commits.get("legion-envoy-v35.10.0")})`);
+  expect(run.built).toEqual(["legion-envoy-v35.9.0"]);
+  const taken = run.commits.get("legion-envoy-v35.9.0");
+  expect(run.stdout).toContain(`retention pair: legion-envoy-v35.9.0 (${taken})`);
+  expect(readlinkSync(join(run.out, "retention"))).toBe(`${taken}`);
+  expect(lastLine(run.stdout)).toBe(join(run.out, "retention"));
+});
+
+test("a newer candidate whose build fails ends the walk as UNKNOWN, naming it, even where an older candidate holds witnesses both ways", async () => {
+  const run = await walk({
+    history: {
+      main: [["legion-envoy-v35.9.0"], ["legion-envoy-v35.10.0"], []],
+      head: "origin/main",
+    },
+    b: a,
+    candidates: {
+      "legion-envoy-v35.10.0": {
+        fails:
+          "bun install: resolved 1200 packages\nthe web build of v35.10.0 failed: out of memory\n",
       },
-      b: a,
-      candidates: {
-        "legion-envoy-v35.12.0": bothWays,
-        "legion-envoy-v35.11.0": bothWays,
-        "legion-envoy-v35.10.1": oneBuild,
-        "legion-envoy-v35.10.0": noWitnessFromA,
-        "legion-envoy-v35.9.0": noWitnessToA,
-        "legion-envoy-v35.8.0": bothWays,
-        "legion-envoy-v30.11.0": bothWays,
-      },
-    });
+      "legion-envoy-v35.9.0": bothWays,
+    },
+  });
 
-    expect(run.stderr).toBe("");
-    expect(run.code).toBe(0);
-    expect(run.stdout).toContain("the given pair: one build");
-    expect(run.built).toEqual([
-      "legion-envoy-v35.10.1",
-      "legion-envoy-v35.10.0",
-      "legion-envoy-v35.9.0",
-      "legion-envoy-v35.8.0",
-    ]);
-    expect(passedOver(run.stdout, "legion-envoy-v35.10.1")).toContain("one build");
-    expect(passedOver(run.stdout, "legion-envoy-v35.10.0")).toContain("no witness from A");
-    expect(passedOver(run.stdout, "legion-envoy-v35.9.0")).toContain("no witness to A");
-    const taken = run.commits.get("legion-envoy-v35.8.0");
-    expect(run.stdout).toContain(`retention pair: legion-envoy-v35.8.0 (${taken})`);
-    expect(run.stdout).toContain("A→R witnesses (1): /assets/OnlyA-1.js");
-    expect(run.stdout).toContain("R→A witnesses (1): /assets/OnlyR-1.js");
-    expect(lastLine(run.stdout)).toBe(join(run.out, "retention"));
-    expect(readlinkSync(join(run.out, "retention"))).toBe(`${taken}`);
-    expect(readFileSync(join(run.out, "retention", "COMMIT"), "utf8")).toBe(`${taken}\n`);
-  },
-  rowLimit("short", "short")
-);
+  expect(run.code).toBe(1);
+  expect(run.built).toEqual(["legion-envoy-v35.10.0"]);
+  // The builder's own output reaches stderr as it runs, so the build's last lines are read
+  // from the UNKNOWN verdict onward, where the tool repeats them.
+  const verdict = run.stderr.slice(run.stderr.indexOf("UNKNOWN"));
+  expect(run.stderr).toContain("UNKNOWN");
+  expect(verdict).toContain(`legion-envoy-v35.10.0 (${run.commits.get("legion-envoy-v35.10.0")})`);
+  expect(verdict).toContain("the web build of v35.10.0 failed: out of memory");
+  expect(run.stdout).not.toMatch(/^retention pair:/m);
+  expect(existsSync(join(run.out, "retention"))).toBe(false);
+});
 
-test(
-  "a walk starts below B's own release when B names its commit",
-  async () => {
-    // B is the build of v35.10.0, and differs from A in its entry chunk alone. The newer release
-    // and B's own would each qualify, so a walk that started above B would take one of them.
-    const run = await walk({
-      history: {
-        main: [
-          ["legion-envoy-v35.8.0"],
-          ["legion-envoy-v35.9.0"],
-          ["legion-envoy-v35.10.0"],
-          ["legion-envoy-v35.11.0"],
-        ],
-        head: "branch",
-        annotated: true,
-      },
-      b: { dist: entryOnly, release: "legion-envoy-v35.10.0" },
-      candidates: {
-        "legion-envoy-v35.11.0": bothWays,
-        "legion-envoy-v35.10.0": bothWays,
-        "legion-envoy-v35.9.0": bothWays,
-        "legion-envoy-v35.8.0": bothWays,
-      },
-    });
+test("a walk whose first qualifying release is the sixth candidate takes the sixth", async () => {
+  const run = await walk({
+    history: {
+      main: [
+        ["legion-envoy-v35.6.0"],
+        ["legion-envoy-v35.7.0"],
+        ["legion-envoy-v35.8.0"],
+        ["legion-envoy-v35.9.0"],
+        ["legion-envoy-v35.10.0"],
+        ["legion-envoy-v35.11.0"],
+        ["legion-envoy-v35.12.0"],
+        [],
+      ],
+      head: "origin/main",
+    },
+    b: a,
+    candidates: {
+      "legion-envoy-v35.12.0": oneBuild,
+      "legion-envoy-v35.11.0": entryOnly,
+      "legion-envoy-v35.10.0": noWitnessFromA,
+      "legion-envoy-v35.9.0": noWitnessToA,
+      "legion-envoy-v35.8.0": entryOnly,
+      "legion-envoy-v35.7.0": bothWays,
+      "legion-envoy-v35.6.0": bothWays,
+    },
+  });
 
-    expect(run.stderr).toBe("");
-    expect(run.code).toBe(0);
-    expect(run.stdout).toContain(`(${run.commits.get("legion-envoy-v35.10.0")})`);
-    expect(run.built).toEqual(["legion-envoy-v35.9.0"]);
-    const taken = run.commits.get("legion-envoy-v35.9.0");
-    expect(run.stdout).toContain(`retention pair: legion-envoy-v35.9.0 (${taken})`);
-    expect(readlinkSync(join(run.out, "retention"))).toBe(`${taken}`);
-    expect(lastLine(run.stdout)).toBe(join(run.out, "retention"));
-  },
-  rowLimit("short", "short")
-);
+  expect(run.stderr).toBe("");
+  expect(run.code).toBe(0);
+  expect(run.built).toEqual([
+    "legion-envoy-v35.12.0",
+    "legion-envoy-v35.11.0",
+    "legion-envoy-v35.10.0",
+    "legion-envoy-v35.9.0",
+    "legion-envoy-v35.8.0",
+    "legion-envoy-v35.7.0",
+  ]);
+  expect(passedOver(run.stdout, "legion-envoy-v35.11.0")).toContain(
+    "no witness from A and none to A"
+  );
+  const taken = run.commits.get("legion-envoy-v35.7.0");
+  expect(run.stdout).toContain(`retention pair: legion-envoy-v35.7.0 (${taken})`);
+  expect(readlinkSync(join(run.out, "retention"))).toBe(`${taken}`);
+  expect(lastLine(run.stdout)).toBe(join(run.out, "retention"));
+});
 
-test(
-  "a newer candidate whose build fails ends the walk as UNKNOWN, naming it, even where an older candidate holds witnesses both ways",
-  async () => {
-    const run = await walk({
-      history: {
-        main: [["legion-envoy-v35.9.0"], ["legion-envoy-v35.10.0"], []],
-        head: "origin/main",
-      },
-      b: a,
-      candidates: {
-        "legion-envoy-v35.10.0": {
-          fails:
-            "bun install: resolved 1200 packages\nthe web build of v35.10.0 failed: out of memory\n",
-        },
-        "legion-envoy-v35.9.0": bothWays,
-      },
-    });
+test("a walk that finds none down to the floor fails, naming every candidate", async () => {
+  // v30.10.0 would qualify, but it is below the floor, legion-envoy-v30.11.0, so it is never
+  // built.
+  const run = await walk({
+    history: {
+      main: [
+        ["legion-envoy-v30.10.0"],
+        ["legion-envoy-v30.11.0"],
+        ["legion-envoy-v31.0.0"],
+        ["legion-envoy-v32.0.0"],
+        [],
+      ],
+      head: "branch",
+    },
+    b: a,
+    candidates: {
+      "legion-envoy-v32.0.0": noWitnessToA,
+      "legion-envoy-v31.0.0": oneBuild,
+      "legion-envoy-v30.11.0": noWitnessFromA,
+      "legion-envoy-v30.10.0": bothWays,
+    },
+  });
 
-    expect(run.code).toBe(1);
-    expect(run.built).toEqual(["legion-envoy-v35.10.0"]);
-    // The builder's own output reaches stderr as it runs, so the build's last lines are read
-    // from the UNKNOWN verdict onward, where the tool repeats them.
-    const verdict = run.stderr.slice(run.stderr.indexOf("UNKNOWN"));
-    expect(run.stderr).toContain("UNKNOWN");
-    expect(verdict).toContain(
-      `legion-envoy-v35.10.0 (${run.commits.get("legion-envoy-v35.10.0")})`
-    );
-    expect(verdict).toContain("the web build of v35.10.0 failed: out of memory");
-    expect(run.stdout).not.toMatch(/^retention pair:/m);
-    expect(existsSync(join(run.out, "retention"))).toBe(false);
-  },
-  rowLimit("short", "short")
-);
-
-test(
-  "a walk whose first qualifying release is the sixth candidate takes the sixth",
-  async () => {
-    const run = await walk({
-      history: {
-        main: [
-          ["legion-envoy-v35.6.0"],
-          ["legion-envoy-v35.7.0"],
-          ["legion-envoy-v35.8.0"],
-          ["legion-envoy-v35.9.0"],
-          ["legion-envoy-v35.10.0"],
-          ["legion-envoy-v35.11.0"],
-          ["legion-envoy-v35.12.0"],
-          [],
-        ],
-        head: "origin/main",
-      },
-      b: a,
-      candidates: {
-        "legion-envoy-v35.12.0": oneBuild,
-        "legion-envoy-v35.11.0": entryOnly,
-        "legion-envoy-v35.10.0": noWitnessFromA,
-        "legion-envoy-v35.9.0": noWitnessToA,
-        "legion-envoy-v35.8.0": entryOnly,
-        "legion-envoy-v35.7.0": bothWays,
-        "legion-envoy-v35.6.0": bothWays,
-      },
-    });
-
-    expect(run.stderr).toBe("");
-    expect(run.code).toBe(0);
-    expect(run.built).toEqual([
-      "legion-envoy-v35.12.0",
-      "legion-envoy-v35.11.0",
-      "legion-envoy-v35.10.0",
-      "legion-envoy-v35.9.0",
-      "legion-envoy-v35.8.0",
-      "legion-envoy-v35.7.0",
-    ]);
-    expect(passedOver(run.stdout, "legion-envoy-v35.11.0")).toContain(
-      "no witness from A and none to A"
-    );
-    const taken = run.commits.get("legion-envoy-v35.7.0");
-    expect(run.stdout).toContain(`retention pair: legion-envoy-v35.7.0 (${taken})`);
-    expect(readlinkSync(join(run.out, "retention"))).toBe(`${taken}`);
-    expect(lastLine(run.stdout)).toBe(join(run.out, "retention"));
-  },
-  rowLimit("short", "short")
-);
-
-test(
-  "a walk that finds none down to the floor fails, naming every candidate",
-  async () => {
-    // v30.10.0 would qualify, but it is below the floor, legion-envoy-v30.11.0, so it is never
-    // built.
-    const run = await walk({
-      history: {
-        main: [
-          ["legion-envoy-v30.10.0"],
-          ["legion-envoy-v30.11.0"],
-          ["legion-envoy-v31.0.0"],
-          ["legion-envoy-v32.0.0"],
-          [],
-        ],
-        head: "branch",
-      },
-      b: a,
-      candidates: {
-        "legion-envoy-v32.0.0": noWitnessToA,
-        "legion-envoy-v31.0.0": oneBuild,
-        "legion-envoy-v30.11.0": noWitnessFromA,
-        "legion-envoy-v30.10.0": bothWays,
-      },
-    });
-
-    expect(run.code).toBe(1);
-    expect(run.built).toEqual([
-      "legion-envoy-v32.0.0",
-      "legion-envoy-v31.0.0",
-      "legion-envoy-v30.11.0",
-    ]);
-    for (const tag of run.built) {
-      expect(run.stderr).toContain(`${tag} (${run.commits.get(tag)})`);
-    }
-    expect(`${run.stdout}${run.stderr}`).not.toContain("legion-envoy-v30.10.0");
-    expect(run.stdout).not.toMatch(/^retention pair:/m);
-    expect(existsSync(join(run.out, "retention"))).toBe(false);
-  },
-  rowLimit("short", "short")
-);
+  expect(run.code).toBe(1);
+  expect(run.built).toEqual([
+    "legion-envoy-v32.0.0",
+    "legion-envoy-v31.0.0",
+    "legion-envoy-v30.11.0",
+  ]);
+  for (const tag of run.built) {
+    expect(run.stderr).toContain(`${tag} (${run.commits.get(tag)})`);
+  }
+  expect(`${run.stdout}${run.stderr}`).not.toContain("legion-envoy-v30.10.0");
+  expect(run.stdout).not.toMatch(/^retention pair:/m);
+  expect(existsSync(join(run.out, "retention"))).toBe(false);
+});

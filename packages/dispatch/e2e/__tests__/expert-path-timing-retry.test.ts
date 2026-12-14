@@ -20,7 +20,6 @@ import {
   type ReportRow,
 } from "../../scripts/expert-path/expert-path-schema";
 import { NAMED_PRESS_NAMES, PRESS_LIMIT_MS } from "../../web/src/lib/timing-contract";
-import { rowLimit } from "./bounded-subprocess";
 import {
   allSteps,
   cli,
@@ -416,47 +415,45 @@ test("a malformed count or replay flag beside a joined timing ID excludes the pr
   }
 });
 
-test(
-  "the CLI's post-roll read counts a replay with no timing ID, and its record passes the record check",
-  async () => {
-    const directory = dirs();
-    const stubs = stubDirs();
-    const origin = "http://127.0.0.1:8766";
-    const merge = "1".repeat(40);
-    const server = "2".repeat(40);
-    const replays = new Map([
-      [
-        "issue-a-answer-18",
-        pressEnvelope("issue-a-answer", 18, { ...replay, request_ms: 23 }, ["request_id"]),
-      ],
-      [
-        "issue-a-answer-30",
-        pressEnvelope("issue-a-answer", 30, { ...replay, request_attempts: 2, request_ms: 30 }, [
-          "request_id",
-        ]),
-      ],
-    ]);
-    const examples = Array.from({ length: 40 }, (_, i) => pressExamples(i + 1)).flat();
-    const marks = examples.map(({ mark }) => replays.get(mark.id) ?? mark);
-    // A replay's log line carries no timing ID.
-    const logs = examples.map(({ mark, request }) =>
-      replays.has(mark.id)
-        ? { ...request, jsonPayload: { ...request.jsonPayload, request_id: undefined } }
-        : request
-    );
-    const git = join(stubs, "git");
-    const preload = join(stubs, "source-fixtures.js");
-    const logFile = join(directory, "post.log");
-    await Promise.all([
-      Bun.write(
-        git,
-        `#!${process.execPath}
+test("the CLI's post-roll read counts a replay with no timing ID, and its record passes the record check", async () => {
+  const directory = dirs();
+  const stubs = stubDirs();
+  const origin = "http://127.0.0.1:8766";
+  const merge = "1".repeat(40);
+  const server = "2".repeat(40);
+  const replays = new Map([
+    [
+      "issue-a-answer-18",
+      pressEnvelope("issue-a-answer", 18, { ...replay, request_ms: 23 }, ["request_id"]),
+    ],
+    [
+      "issue-a-answer-30",
+      pressEnvelope("issue-a-answer", 30, { ...replay, request_attempts: 2, request_ms: 30 }, [
+        "request_id",
+      ]),
+    ],
+  ]);
+  const examples = Array.from({ length: 40 }, (_, i) => pressExamples(i + 1)).flat();
+  const marks = examples.map(({ mark }) => replays.get(mark.id) ?? mark);
+  // A replay's log line carries no timing ID.
+  const logs = examples.map(({ mark, request }) =>
+    replays.has(mark.id)
+      ? { ...request, jsonPayload: { ...request.jsonPayload, request_id: undefined } }
+      : request
+  );
+  const git = join(stubs, "git");
+  const preload = join(stubs, "source-fixtures.js");
+  const logFile = join(directory, "post.log");
+  await Promise.all([
+    Bun.write(
+      git,
+      `#!${process.execPath}
 if (process.argv.slice(2).join(" ") !== "merge-base --is-ancestor ${merge} ${server}") process.exit(1);
 `
-      ),
-      Bun.write(
-        preload,
-        `globalThis.fetch = async (url, options) => {
+    ),
+    Bun.write(
+      preload,
+      `globalThis.fetch = async (url, options) => {
   if (url.href === "https://api.datadoghq.com/api/v2/rum/events/search" && options?.method === "POST") {
     return Response.json({ data: ${JSON.stringify(marks)}, meta: { status: "done" } });
   }
@@ -466,45 +463,41 @@ if (process.argv.slice(2).join(" ") !== "merge-base --is-ancestor ${merge} ${ser
   throw new Error("Unexpected fixture fetch");
 };
 `
-      ),
-      Bun.write(logFile, logs.map(slogLine).join("\n")),
-    ]);
-    await chmod(git, 0o755);
-    const run = await cli(
-      [...postRollFlags(origin, merge, server), "--log-file", logFile],
-      {
-        PATH: stubs,
-        DATADOG_DISPATCH_RUM_READ: "fixture-rum",
-        DISPATCH_TOKEN: "fixture-journal",
-      },
-      preload
-    );
-    expect(run.stderr).toBe("");
-    expect(run.status).toBe(0);
-    const title = "Issue A answer ask";
-    for (const [part, cohort, cells] of [
-      ["Whole step", "Configured login", "| 20 | 50.5 | 58 | 60 |"],
-      ["Browser request", "Configured login", "| 20 | 24.5 | 32 | 35 |"],
-      [answerServer, "Configured login", "| 19 | — | — | — |"],
-      ["Whole step", "All people", "| 40 | 60.5 | 76 | 80 |"],
-      [answerServer, "All people", "| 38 | 30.5 | 47 | 50 |"],
-    ] as const) {
-      expect(timingRow(run.stdout, title, part, cohort)).toContain(cells);
-    }
-    // The ranked replay links its RUM action alone: it names no timing ID, and none is borrowed.
-    const ranked = decodeURIComponent(
-      timingRow(run.stdout, title, "Whole step", "Configured login")
-    );
-    expect(ranked).toContain("Ranked sample: [rum:issue-a-answer-18]");
-    expect(ranked).not.toContain("@context.request_id");
-    expect(ranked).not.toContain("request:");
-    for (const note of [
-      "Configured login Issue A answer ask, full selected window: 20 named marks, 20 with an observed draw, 0 with a draw estimate, 0 over the 15 s bound, 0 excluded. Counted runs that name a retry: 0, answered by a replay: 1, with no server part: 1.",
-      "All people Issue A answer ask, full selected window: 40 named marks, 40 with an observed draw, 0 with a draw estimate, 0 over the 15 s bound, 0 excluded. Counted runs that name a retry: 1, answered by a replay: 2, with no server part: 2.",
-    ]) {
-      expect(run.stdout).toContain(note);
-    }
-    checkRecord(run.stdout);
-  },
-  rowLimit("short")
-);
+    ),
+    Bun.write(logFile, logs.map(slogLine).join("\n")),
+  ]);
+  await chmod(git, 0o755);
+  const run = await cli(
+    [...postRollFlags(origin, merge, server), "--log-file", logFile],
+    {
+      PATH: stubs,
+      DATADOG_DISPATCH_RUM_READ: "fixture-rum",
+      DISPATCH_TOKEN: "fixture-journal",
+    },
+    preload
+  );
+  expect(run.stderr).toBe("");
+  expect(run.status).toBe(0);
+  const title = "Issue A answer ask";
+  for (const [part, cohort, cells] of [
+    ["Whole step", "Configured login", "| 20 | 50.5 | 58 | 60 |"],
+    ["Browser request", "Configured login", "| 20 | 24.5 | 32 | 35 |"],
+    [answerServer, "Configured login", "| 19 | — | — | — |"],
+    ["Whole step", "All people", "| 40 | 60.5 | 76 | 80 |"],
+    [answerServer, "All people", "| 38 | 30.5 | 47 | 50 |"],
+  ] as const) {
+    expect(timingRow(run.stdout, title, part, cohort)).toContain(cells);
+  }
+  // The ranked replay links its RUM action alone: it names no timing ID, and none is borrowed.
+  const ranked = decodeURIComponent(timingRow(run.stdout, title, "Whole step", "Configured login"));
+  expect(ranked).toContain("Ranked sample: [rum:issue-a-answer-18]");
+  expect(ranked).not.toContain("@context.request_id");
+  expect(ranked).not.toContain("request:");
+  for (const note of [
+    "Configured login Issue A answer ask, full selected window: 20 named marks, 20 with an observed draw, 0 with a draw estimate, 0 over the 15 s bound, 0 excluded. Counted runs that name a retry: 0, answered by a replay: 1, with no server part: 1.",
+    "All people Issue A answer ask, full selected window: 40 named marks, 40 with an observed draw, 0 with a draw estimate, 0 over the 15 s bound, 0 excluded. Counted runs that name a retry: 1, answered by a replay: 2, with no server part: 2.",
+  ]) {
+    expect(run.stdout).toContain(note);
+  }
+  checkRecord(run.stdout);
+});

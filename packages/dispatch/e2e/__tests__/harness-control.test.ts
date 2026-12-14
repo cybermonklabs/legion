@@ -21,7 +21,7 @@ import {
   startProcess,
   stopProcess,
 } from "../process-control";
-import { eventually, rowLimit, watch } from "./bounded-subprocess";
+import { eventually, watch } from "./bounded-subprocess";
 
 // Drives the stack pool's two-process control server (`e2e/harness-pool.ts`, `e2e/harness-start.ts`,
 // `e2e/process-control.ts`) over the real round-robin proxy and two small stand-in listeners on
@@ -229,320 +229,296 @@ async function bootControlStack(extra: StandInEnv = {}): Promise<Stack> {
   return stack;
 }
 
-test(
-  "stop answers once the process has exited, and the proxy hears of it before the signal",
-  async () => {
-    const workDir = makeWorkDir();
-    const termSeen = join(workDir, "term-seen.json");
-    const termRelease = join(workDir, "term-release");
+test("stop answers once the process has exited, and the proxy hears of it before the signal", async () => {
+  const workDir = makeWorkDir();
+  const termSeen = join(workDir, "term-seen.json");
+  const termRelease = join(workDir, "term-release");
 
-    try {
-      const stack = await bootControlStack({
-        a: { STANDIN_TERM_RELEASE: termRelease, STANDIN_TERM_SEEN: termSeen },
-      });
-      const proxyPort = stack.env.DISPATCH_E2E_PORT;
-      const before = await infoFrom(proxyPort, "a");
-      expect(before.name).toBe("a");
-      expect(processAlive(before.pid)).toBe(true);
-
-      const stopping = stopProcess("a");
-      const settled = watch(stopping);
-
-      await eventually(`stand-in A to receive SIGTERM and write ${termSeen}`, () =>
-        existsSync(termSeen)
-      );
-      const seen = JSON.parse(readFileSync(termSeen, "utf8")) as {
-        pid: number;
-        proxyAnswered: string;
-      };
-      expect(seen.pid).toBe(before.pid);
-      expect(seen.proxyAnswered).toBe("b");
-      expect(settled()).toBe(false);
-      expect(processAlive(before.pid)).toBe(true);
-
-      writeFileSync(termRelease, "go\n");
-      await stopping;
-      expect(processAlive(before.pid)).toBe(false);
-    } finally {
-      if (existsSync(workDir) && !existsSync(termRelease)) {
-        writeFileSync(termRelease, "release\n");
-      }
-    }
-  },
-  rowLimit("short")
-);
-
-test(
-  "kill sends SIGKILL without SIGTERM, waits for exit, and leaves the process restorable",
-  async () => {
-    const workDir = makeWorkDir();
-    const termSeen = join(workDir, "term-seen.json");
-    // The harness itself rather than the pool's stack, so the row holds the harness's own
-    // `firstExit()`, which an exit nobody asked for rejects, and its process control, which the
-    // stack's control server runs `/kill` through.
-    const harness = await startHarness({
-      listeners: twoProcessStandIns({ a: { STANDIN_TERM_SEEN: termSeen } }),
-    });
-    let reported: string | undefined;
-    harness.firstExit().catch((error: Error) => {
-      reported = error.message;
-    });
-    try {
-      const control = harness.processControl;
-      if (control === undefined) throw new Error("the two stand-ins started no process control");
-      const proxyPort = harness.env.DISPATCH_E2E_PORT;
-      const before = await infoFrom(proxyPort, "a");
-      expect(before.name).toBe("a");
-      expect(processAlive(before.pid)).toBe(true);
-      const killed = harness.processes.find((entry) => entry.listener.key === "dispatchA");
-      expect(killed?.child.pid).toBe(before.pid);
-
-      await control.kill("a");
-      expect(processAlive(before.pid)).toBe(false);
-      expect(killed?.child.signalCode).toBe("SIGKILL");
-      expect(existsSync(termSeen)).toBe(false);
-      expect((await infoFrom(proxyPort, "a")).name).toBe("b");
-      // The Supervisor reads an exit before `killOne` returns from it, so a report would be here.
-      expect(reported).toBeUndefined();
-
-      // Killing an already stopped process is safe, and restore keeps its original socket.
-      await control.kill("a");
-      await control.restore();
-      const restored = await infoFrom(proxyPort, "a");
-      expect(restored.name).toBe("a");
-      expect(restored.port).toBe(before.port);
-      expect(restored.pid).not.toBe(before.pid);
-      expect(reported).toBeUndefined();
-
-      // The same promise rejects for an exit nobody asked for, so its silence above is not a
-      // dead watch.
-      process.kill(restored.pid, "SIGKILL");
-      await eventually(
-        "the harness to report the unexpected exit of restored Dispatch A",
-        () => reported !== undefined
-      );
-      expect(reported).toBe("Dispatch A exited SIGKILL while the harness was up");
-    } finally {
-      await harness.stop();
-    }
-  },
-  rowLimit("short")
-);
-
-test(
-  "start serves on the same kept port and answers once /healthz answers 200",
-  async () => {
-    const workDir = makeWorkDir();
-    const healthGate = join(workDir, "health-gate");
-    const healthChecked = join(workDir, "health-checked");
-    // Allow initial boot to succeed, then remove the gate before restarting.
-    writeFileSync(healthGate, "ready\n");
-
+  try {
     const stack = await bootControlStack({
-      a: { STANDIN_HEALTH_CHECKED: healthChecked, STANDIN_HEALTH_GATE: healthGate },
+      a: { STANDIN_TERM_RELEASE: termRelease, STANDIN_TERM_SEEN: termSeen },
     });
     const proxyPort = stack.env.DISPATCH_E2E_PORT;
     const before = await infoFrom(proxyPort, "a");
-    expect(before.port).toBe(Number(stack.env.DISPATCH_E2E_PORT_A));
+    expect(before.name).toBe("a");
+    expect(processAlive(before.pid)).toBe(true);
 
-    await stopProcess("a");
-    // Remove gate and marker so the restarted process serves 503 on /healthz until released.
-    rmSync(healthGate, { force: true });
-    rmSync(healthChecked, { force: true });
+    const stopping = stopProcess("a");
+    const settled = watch(stopping);
 
-    const starting = startProcess("a");
-    const settled = watch(starting);
-
-    await eventually(`restarted stand-in A to be polled on /healthz`, () =>
-      existsSync(healthChecked)
+    await eventually(
+      `stand-in A to receive SIGTERM and write ${termSeen}`,
+      () => existsSync(termSeen),
+      "harnessChild"
     );
+    const seen = JSON.parse(readFileSync(termSeen, "utf8")) as {
+      pid: number;
+      proxyAnswered: string;
+    };
+    expect(seen.pid).toBe(before.pid);
+    expect(seen.proxyAnswered).toBe("b");
     expect(settled()).toBe(false);
-    // Proxy still routes around A until /healthz answers 200.
+    expect(processAlive(before.pid)).toBe(true);
+
+    writeFileSync(termRelease, "go\n");
+    await stopping;
+    expect(processAlive(before.pid)).toBe(false);
+  } finally {
+    if (existsSync(workDir) && !existsSync(termRelease)) {
+      writeFileSync(termRelease, "release\n");
+    }
+  }
+});
+
+test("kill sends SIGKILL without SIGTERM, waits for exit, and leaves the process restorable", async () => {
+  const workDir = makeWorkDir();
+  const termSeen = join(workDir, "term-seen.json");
+  // The harness itself rather than the pool's stack, so the row holds the harness's own
+  // `firstExit()`, which an exit nobody asked for rejects, and its process control, which the
+  // stack's control server runs `/kill` through.
+  const harness = await startHarness({
+    listeners: twoProcessStandIns({ a: { STANDIN_TERM_SEEN: termSeen } }),
+  });
+  let reported: string | undefined;
+  harness.firstExit().catch((error: Error) => {
+    reported = error.message;
+  });
+  try {
+    const control = harness.processControl;
+    if (control === undefined) throw new Error("the two stand-ins started no process control");
+    const proxyPort = harness.env.DISPATCH_E2E_PORT;
+    const before = await infoFrom(proxyPort, "a");
+    expect(before.name).toBe("a");
+    expect(processAlive(before.pid)).toBe(true);
+    const killed = harness.processes.find((entry) => entry.listener.key === "dispatchA");
+    expect(killed?.child.pid).toBe(before.pid);
+
+    await control.kill("a");
+    expect(processAlive(before.pid)).toBe(false);
+    expect(killed?.child.signalCode).toBe("SIGKILL");
+    expect(existsSync(termSeen)).toBe(false);
     expect((await infoFrom(proxyPort, "a")).name).toBe("b");
+    // The Supervisor reads an exit before `killOne` returns from it, so a report would be here.
+    expect(reported).toBeUndefined();
 
-    writeFileSync(healthGate, "ready\n");
-    await starting;
+    // Killing an already stopped process is safe, and restore keeps its original socket.
+    await control.kill("a");
+    await control.restore();
+    const restored = await infoFrom(proxyPort, "a");
+    expect(restored.name).toBe("a");
+    expect(restored.port).toBe(before.port);
+    expect(restored.pid).not.toBe(before.pid);
+    expect(reported).toBeUndefined();
 
-    const after = await infoFrom(proxyPort, "a");
-    expect(after.name).toBe("a");
-    expect(after.port).toBe(before.port);
-    expect(after.pid).not.toBe(before.pid);
-  },
-  rowLimit("short")
-);
+    // The same promise rejects for an exit nobody asked for, so its silence above is not a
+    // dead watch.
+    process.kill(restored.pid, "SIGKILL");
+    await eventually(
+      "the harness to report the unexpected exit of restored Dispatch A",
+      () => reported !== undefined,
+      "harnessChild"
+    );
+    expect(reported).toBe("Dispatch A exited SIGKILL while the harness was up");
+  } finally {
+    await harness.stop();
+  }
+});
 
-test(
-  "a stop that was asked for is not reported as an exit while the harness was up",
-  async () => {
-    const errors: string[] = [];
-    const originalError = console.error;
-    console.error = (...args: unknown[]) => {
-      errors.push(args.map(String).join(" "));
-    };
-    try {
-      const stack = await bootControlStack();
-      const proxyPort = stack.env.DISPATCH_E2E_PORT;
-      const before = await infoFrom(proxyPort, "a");
-      expect(before.name).toBe("a");
+test("start serves on the same kept port and answers once /healthz answers 200", async () => {
+  const workDir = makeWorkDir();
+  const healthGate = join(workDir, "health-gate");
+  const healthChecked = join(workDir, "health-checked");
+  // Allow initial boot to succeed, then remove the gate before restarting.
+  writeFileSync(healthGate, "ready\n");
 
-      await stopProcess("a");
-      expect(processAlive(before.pid)).toBe(false);
-      // Let any exit listener settle on the event loop.
-      for (let turn = 0; turn < 2; turn++) {
-        const { promise, resolve } = Promise.withResolvers<void>();
-        setImmediate(resolve);
-        await promise;
-      }
+  const stack = await bootControlStack({
+    a: { STANDIN_HEALTH_CHECKED: healthChecked, STANDIN_HEALTH_GATE: healthGate },
+  });
+  const proxyPort = stack.env.DISPATCH_E2E_PORT;
+  const before = await infoFrom(proxyPort, "a");
+  expect(before.port).toBe(Number(stack.env.DISPATCH_E2E_PORT_A));
 
-      expect(errors.filter((line) => line.includes("while the harness was up"))).toEqual([]);
-    } finally {
-      console.error = originalError;
-    }
-  },
-  rowLimit("short")
-);
+  await stopProcess("a");
+  // Remove gate and marker so the restarted process serves 503 on /healthz until released.
+  rmSync(healthGate, { force: true });
+  rmSync(healthChecked, { force: true });
 
-test(
-  "an exit nobody asked for, of a process started again, is reported",
-  async () => {
-    const errors: string[] = [];
-    const originalError = console.error;
-    console.error = (...args: unknown[]) => {
-      errors.push(args.map(String).join(" "));
-    };
-    try {
-      const stack = await bootControlStack();
-      const proxyPort = stack.env.DISPATCH_E2E_PORT;
+  const starting = startProcess("a");
+  const settled = watch(starting);
 
-      await stopProcess("a");
-      await startProcess("a");
-      const restarted = await infoFrom(proxyPort, "a");
-      expect(restarted.name).toBe("a");
+  await eventually(
+    `restarted stand-in A to be polled on /healthz`,
+    () => existsSync(healthChecked),
+    "harnessChild"
+  );
+  expect(settled()).toBe(false);
+  // Proxy still routes around A until /healthz answers 200.
+  expect((await infoFrom(proxyPort, "a")).name).toBe("b");
 
-      process.kill(restarted.pid, "SIGKILL");
-      await eventually("the pool to report the unexpected exit of restarted Dispatch A", () =>
-        errors.some((line) => line.includes("Dispatch A exited SIGKILL while the harness was up"))
-      );
-    } finally {
-      console.error = originalError;
-    }
-  },
-  rowLimit("short")
-);
+  writeFileSync(healthGate, "ready\n");
+  await starting;
 
-test(
-  "restore starts a stopped process and puts back the web dist a start overrode",
-  async () => {
+  const after = await infoFrom(proxyPort, "a");
+  expect(after.name).toBe("a");
+  expect(after.port).toBe(before.port);
+  expect(after.pid).not.toBe(before.pid);
+});
+
+test("a stop that was asked for is not reported as an exit while the harness was up", async () => {
+  const errors: string[] = [];
+  const originalError = console.error;
+  console.error = (...args: unknown[]) => {
+    errors.push(args.map(String).join(" "));
+  };
+  try {
     const stack = await bootControlStack();
     const proxyPort = stack.env.DISPATCH_E2E_PORT;
-    const initialA = await infoFrom(proxyPort, "a");
-    const initialB = await infoFrom(proxyPort, "b");
-    expect(initialA.webDist).toBeNull();
-    expect(initialB.webDist).toBe("/initial/web-dist-b");
+    const before = await infoFrom(proxyPort, "a");
+    expect(before.name).toBe("a");
 
     await stopProcess("a");
-    await stopProcess("b");
-    await startProcess("b", { webDist: "/override/retention-dist" });
-    const overriddenB = await infoFrom(proxyPort, "b");
-    expect(overriddenB.webDist).toBe("/override/retention-dist");
+    expect(processAlive(before.pid)).toBe(false);
+    // Let any exit listener settle on the event loop.
+    for (let turn = 0; turn < 2; turn++) {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      setImmediate(resolve);
+      await promise;
+    }
 
-    await restoreProcesses();
-    const restoredA = await infoFrom(proxyPort, "a");
-    const restoredB = await infoFrom(proxyPort, "b");
-    expect(restoredA.name).toBe("a");
-    expect(restoredA.webDist).toBeNull();
-    expect(restoredB.name).toBe("b");
-    expect(restoredB.webDist).toBe("/initial/web-dist-b");
+    expect(errors.filter((line) => line.includes("while the harness was up"))).toEqual([]);
+  } finally {
+    console.error = originalError;
+  }
+});
 
-    // Calling restore when both already run as given does nothing (same pids stay up).
-    await restoreProcesses();
-    expect((await infoFrom(proxyPort, "a")).pid).toBe(restoredA.pid);
-    expect((await infoFrom(proxyPort, "b")).pid).toBe(restoredB.pid);
-  },
-  rowLimit("short")
-);
-
-test(
-  "the run's teardown stops a process started again",
-  async () => {
+test("an exit nobody asked for, of a process started again, is reported", async () => {
+  const errors: string[] = [];
+  const originalError = console.error;
+  console.error = (...args: unknown[]) => {
+    errors.push(args.map(String).join(" "));
+  };
+  try {
     const stack = await bootControlStack();
     const proxyPort = stack.env.DISPATCH_E2E_PORT;
 
     await stopProcess("a");
     await startProcess("a");
-    const restartedA = await infoFrom(proxyPort, "a");
-    const runningB = await infoFrom(proxyPort, "b");
-    expect(processAlive(restartedA.pid)).toBe(true);
-    expect(processAlive(runningB.pid)).toBe(true);
+    const restarted = await infoFrom(proxyPort, "a");
+    expect(restarted.name).toBe("a");
 
-    await stopStacks(false);
-    expect(processAlive(restartedA.pid)).toBe(false);
-    expect(processAlive(runningB.pid)).toBe(false);
-  },
-  rowLimit("short")
-);
+    process.kill(restarted.pid, "SIGKILL");
+    await eventually(
+      "the pool to report the unexpected exit of restarted Dispatch A",
+      () =>
+        errors.some((line) => line.includes("Dispatch A exited SIGKILL while the harness was up")),
+      "harnessChild"
+    );
+  } finally {
+    console.error = originalError;
+  }
+});
 
-test(
-  "the control refuses an unknown process and an unknown path",
-  async () => {
-    const stack = await bootControlStack();
-    const controlUrl = `http://127.0.0.1:${stack.env[controlPortVariable]}`;
+test("restore starts a stopped process and puts back the web dist a start overrode", async () => {
+  const stack = await bootControlStack();
+  const proxyPort = stack.env.DISPATCH_E2E_PORT;
+  const initialA = await infoFrom(proxyPort, "a");
+  const initialB = await infoFrom(proxyPort, "b");
+  expect(initialA.webDist).toBeNull();
+  expect(initialB.webDist).toBe("/initial/web-dist-b");
 
-    const badProcessStop = await fetch(`${controlUrl}/stop/c`, { method: "POST" });
-    expect(badProcessStop.status).toBe(400);
-    expect(await badProcessStop.text()).toContain("c");
+  await stopProcess("a");
+  await stopProcess("b");
+  await startProcess("b", { webDist: "/override/retention-dist" });
+  const overriddenB = await infoFrom(proxyPort, "b");
+  expect(overriddenB.webDist).toBe("/override/retention-dist");
 
-    const badProcessStart = await fetch(`${controlUrl}/start/z`, { method: "POST" });
-    expect(badProcessStart.status).toBe(400);
-    expect(await badProcessStart.text()).toContain("z");
+  await restoreProcesses();
+  const restoredA = await infoFrom(proxyPort, "a");
+  const restoredB = await infoFrom(proxyPort, "b");
+  expect(restoredA.name).toBe("a");
+  expect(restoredA.webDist).toBeNull();
+  expect(restoredB.name).toBe("b");
+  expect(restoredB.webDist).toBe("/initial/web-dist-b");
 
-    const badProcessKill = await fetch(`${controlUrl}/kill/c`, { method: "POST" });
-    expect(badProcessKill.status).toBe(400);
-    expect(await badProcessKill.text()).toContain("c");
+  // Calling restore when both already run as given does nothing (same pids stay up).
+  await restoreProcesses();
+  expect((await infoFrom(proxyPort, "a")).pid).toBe(restoredA.pid);
+  expect((await infoFrom(proxyPort, "b")).pid).toBe(restoredB.pid);
+});
 
-    const killBody = await fetch(`${controlUrl}/kill/a`, { body: "{}", method: "POST" });
-    expect(killBody.status).toBe(400);
-    expect(await killBody.text()).toContain("takes no request body");
+test("the run's teardown stops a process started again", async () => {
+  const stack = await bootControlStack();
+  const proxyPort = stack.env.DISPATCH_E2E_PORT;
 
-    const badPath = await fetch(`${controlUrl}/unknown`, { method: "POST" });
-    expect(badPath.status).toBe(400);
-    expect(await badPath.text()).toContain("/unknown");
+  await stopProcess("a");
+  await startProcess("a");
+  const restartedA = await infoFrom(proxyPort, "a");
+  const runningB = await infoFrom(proxyPort, "b");
+  expect(processAlive(restartedA.pid)).toBe(true);
+  expect(processAlive(runningB.pid)).toBe(true);
 
-    const badMethod = await fetch(`${controlUrl}/stop/a`, { method: "GET" });
-    expect(badMethod.status).toBe(400);
-    expect(await badMethod.text()).toContain("GET");
+  await stopStacks(false);
+  expect(processAlive(restartedA.pid)).toBe(false);
+  expect(processAlive(runningB.pid)).toBe(false);
+});
 
-    const badJson = await fetch(`${controlUrl}/start/a`, { body: "{bad", method: "POST" });
-    expect(badJson.status).toBe(400);
-    expect(await badJson.text()).toContain("JSON");
+test("the control refuses an unknown process and an unknown path", async () => {
+  const stack = await bootControlStack();
+  const controlUrl = `http://127.0.0.1:${stack.env[controlPortVariable]}`;
 
-    const relativeWebDist = await fetch(`${controlUrl}/start/a`, {
-      body: JSON.stringify({ webDist: "relative/dist" }),
-      headers: { "Content-Type": "application/json" },
-      method: "POST",
-    });
-    expect(relativeWebDist.status).toBe(400);
-    expect(await relativeWebDist.text()).toContain("webDist");
+  const badProcessStop = await fetch(`${controlUrl}/stop/c`, { method: "POST" });
+  expect(badProcessStop.status).toBe(400);
+  expect(await badProcessStop.text()).toContain("c");
 
-    const extraField = await fetch(`${controlUrl}/start/a`, {
-      body: JSON.stringify({ extra: 1 }),
-      headers: { "Content-Type": "application/json" },
-      method: "POST",
-    });
-    expect(extraField.status).toBe(400);
-    expect(await extraField.text()).toContain("extra");
+  const badProcessStart = await fetch(`${controlUrl}/start/z`, { method: "POST" });
+  expect(badProcessStart.status).toBe(400);
+  expect(await badProcessStart.text()).toContain("z");
 
-    // With no control port (reuse mode or one-process mode), helpers refuse with a sentence saying why.
-    delete process.env[stacksVariable];
-    delete process.env[controlPortVariable];
-    process.env.DISPATCH_E2E_REUSE_SERVERS = "1";
-    await expect(stopProcess("a")).rejects.toThrow("DISPATCH_E2E_REUSE_SERVERS=1");
-    await expect(killProcess("a")).rejects.toThrow("DISPATCH_E2E_REUSE_SERVERS=1");
-    await expect(startProcess("a")).rejects.toThrow("DISPATCH_E2E_REUSE_SERVERS=1");
-    await expect(restoreProcesses()).rejects.toThrow("DISPATCH_E2E_REUSE_SERVERS=1");
+  const badProcessKill = await fetch(`${controlUrl}/kill/c`, { method: "POST" });
+  expect(badProcessKill.status).toBe(400);
+  expect(await badProcessKill.text()).toContain("c");
 
-    delete process.env.DISPATCH_E2E_REUSE_SERVERS;
-    await expect(stopProcess("a")).rejects.toThrow("one-process mode");
-  },
-  rowLimit("short")
-);
+  const killBody = await fetch(`${controlUrl}/kill/a`, { body: "{}", method: "POST" });
+  expect(killBody.status).toBe(400);
+  expect(await killBody.text()).toContain("takes no request body");
+
+  const badPath = await fetch(`${controlUrl}/unknown`, { method: "POST" });
+  expect(badPath.status).toBe(400);
+  expect(await badPath.text()).toContain("/unknown");
+
+  const badMethod = await fetch(`${controlUrl}/stop/a`, { method: "GET" });
+  expect(badMethod.status).toBe(400);
+  expect(await badMethod.text()).toContain("GET");
+
+  const badJson = await fetch(`${controlUrl}/start/a`, { body: "{bad", method: "POST" });
+  expect(badJson.status).toBe(400);
+  expect(await badJson.text()).toContain("JSON");
+
+  const relativeWebDist = await fetch(`${controlUrl}/start/a`, {
+    body: JSON.stringify({ webDist: "relative/dist" }),
+    headers: { "Content-Type": "application/json" },
+    method: "POST",
+  });
+  expect(relativeWebDist.status).toBe(400);
+  expect(await relativeWebDist.text()).toContain("webDist");
+
+  const extraField = await fetch(`${controlUrl}/start/a`, {
+    body: JSON.stringify({ extra: 1 }),
+    headers: { "Content-Type": "application/json" },
+    method: "POST",
+  });
+  expect(extraField.status).toBe(400);
+  expect(await extraField.text()).toContain("extra");
+
+  // With no control port (reuse mode or one-process mode), helpers refuse with a sentence saying why.
+  delete process.env[stacksVariable];
+  delete process.env[controlPortVariable];
+  process.env.DISPATCH_E2E_REUSE_SERVERS = "1";
+  await expect(stopProcess("a")).rejects.toThrow("DISPATCH_E2E_REUSE_SERVERS=1");
+  await expect(killProcess("a")).rejects.toThrow("DISPATCH_E2E_REUSE_SERVERS=1");
+  await expect(startProcess("a")).rejects.toThrow("DISPATCH_E2E_REUSE_SERVERS=1");
+  await expect(restoreProcesses()).rejects.toThrow("DISPATCH_E2E_REUSE_SERVERS=1");
+
+  delete process.env.DISPATCH_E2E_REUSE_SERVERS;
+  await expect(stopProcess("a")).rejects.toThrow("one-process mode");
+});

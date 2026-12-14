@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
 import { type CensusHit, type CensusResult, runCensus } from "../../web/scripts/census/census";
-import { rowLimit, runBounded } from "./bounded-subprocess";
+import { runBounded } from "./bounded-subprocess";
 import { committed } from "./committed-tree";
 
 // The runner of `web/scripts/census/census.ts`, run in this process over a directory of group
@@ -163,7 +163,7 @@ async function command(
 ): Promise<{ code: number; lines: string[] }> {
   const { code, stderr, stdout } = await runBounded({
     argv: [process.execPath, script, ...args],
-    bound: "short",
+    bound: "harnessChild",
     cwd: repo,
     from: import.meta.url,
   });
@@ -176,30 +176,26 @@ async function command(
 // runner, and each malformed flag through the command's own listing, so the two lists agree where
 // the command hands the runner the directory it lists. The `--group` with no name follows one
 // that names a group, which does not run.
-test(
-  "CS7: a --group with no name after it or an empty one, and an unknown flag, exit 2 naming the argument and the groups; a --group name with no group file exits 1",
-  async () => {
-    const repo = committed(scratch, { "README.md": "A repository with no census groups.\n" });
-    const unknown = await command(repo, ["--group", "nope"]);
-    const groups = /^UNKNOWN: no census group named nope; the groups are: (.+)$/.exec(
-      unknown.lines.join("\n")
-    )?.[1];
-    expect(unknown).toEqual({
-      code: 1,
-      lines: [`UNKNOWN: no census group named nope; the groups are: ${groups}`],
-    });
-    expect(groups?.split(", ")).toContain("names");
-    const malformed = (fault: string) => ({
-      code: 2,
-      lines: [`UNKNOWN: ${fault}; each argument is --group <name>, and the groups are: ${groups}`],
-    });
-    expect(await command(repo, ["--group", "names", "--group"])).toEqual(
-      malformed("Option '--group <value>' argument missing")
-    );
-    expect(await command(repo, ["--group="])).toEqual(
-      malformed("Option '--group <value>' argument is empty")
-    );
-    expect(await command(repo, ["--bogus"])).toEqual(malformed("Unknown option '--bogus'"));
-  },
-  rowLimit("short", "short", "short", "short")
-);
+test("CS7: a --group with no name after it or an empty one, and an unknown flag, exit 2 naming the argument and the groups; a --group name with no group file exits 1", async () => {
+  const repo = committed(scratch, { "README.md": "A repository with no census groups.\n" });
+  const unknown = await command(repo, ["--group", "nope"]);
+  const groups = /^UNKNOWN: no census group named nope; the groups are: (.+)$/.exec(
+    unknown.lines.join("\n")
+  )?.[1];
+  expect(unknown).toEqual({
+    code: 1,
+    lines: [`UNKNOWN: no census group named nope; the groups are: ${groups}`],
+  });
+  expect(groups?.split(", ")).toContain("names");
+  const malformed = (fault: string) => ({
+    code: 2,
+    lines: [`UNKNOWN: ${fault}; each argument is --group <name>, and the groups are: ${groups}`],
+  });
+  expect(await command(repo, ["--group", "names", "--group"])).toEqual(
+    malformed("Option '--group <value>' argument missing")
+  );
+  expect(await command(repo, ["--group="])).toEqual(
+    malformed("Option '--group <value>' argument is empty")
+  );
+  expect(await command(repo, ["--bogus"])).toEqual(malformed("Unknown option '--bogus'"));
+});

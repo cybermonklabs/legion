@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 
 import type { FakeModelRequests, FakeModelRule } from "../fake-model";
 import { withoutHarnessPort } from "../harness-ports";
-import { eventually, rowLimit } from "./bounded-subprocess";
+import { eventually } from "./bounded-subprocess";
 
 // The stand-in model is the browser harness's own fixture (e2e/fake-model.ts), so these tests run
 // here, against a stand-in of their own on a port the OS chooses, read from its listening line, as
@@ -159,48 +159,50 @@ test("a scripted error is answered in each protocol's error shape, and a malform
   expect((await put("/__fixture/rules", [{ model: 7 }])).status).toBe(400);
 });
 
-test(
-  "request evidence distinguishes pending calls, records actual answers, and stays reset-local",
-  async () => {
-    expect((await put("/__fixture/reset", {})).ok).toBe(true);
-    expect((await put("/__fixture/rules", [{ reply: { delayMs: 250, status: 429 } }])).ok).toBe(
-      true
-    );
-    const answer = post("/v1/messages", { messages: [], model: "delayed" });
-    let evidence: FakeModelRequests = { requests: [] };
-    await eventually("the stand-in to record the pending call", async () => {
+test("request evidence distinguishes pending calls, records actual answers, and stays reset-local", async () => {
+  expect((await put("/__fixture/reset", {})).ok).toBe(true);
+  expect((await put("/__fixture/rules", [{ reply: { delayMs: 250, status: 429 } }])).ok).toBe(true);
+  const answer = post("/v1/messages", { messages: [], model: "delayed" });
+  let evidence: FakeModelRequests = { requests: [] };
+  await eventually(
+    "the stand-in to record the pending call",
+    async () => {
       evidence = await requestsSeen();
       return evidence.requests.length === 1;
-    });
-    expect(evidence.requests[0]?.receivedAt).toEqual(expect.any(Number));
-    expect(evidence.requests[0]?.answeredAt).toBeUndefined();
-    expect(evidence.requests[0]?.status).toBeUndefined();
-    expect((await answer).status).toBe(429);
-    evidence = await requestsSeen();
-    const recorded = evidence.requests[0];
-    expect(recorded?.status).toBe(429);
-    expect(recorded?.answer).toContain('"message":""');
-    expect((recorded?.answeredAt ?? 0) - (recorded?.receivedAt ?? Infinity)).toBeGreaterThanOrEqual(
-      250
-    );
+    },
+    "harnessChild"
+  );
+  expect(evidence.requests[0]?.receivedAt).toEqual(expect.any(Number));
+  expect(evidence.requests[0]?.answeredAt).toBeUndefined();
+  expect(evidence.requests[0]?.status).toBeUndefined();
+  expect((await answer).status).toBe(429);
+  evidence = await requestsSeen();
+  const recorded = evidence.requests[0];
+  expect(recorded?.status).toBe(429);
+  expect(recorded?.answer).toContain('"message":""');
+  expect((recorded?.answeredAt ?? 0) - (recorded?.receivedAt ?? Infinity)).toBeGreaterThanOrEqual(
+    250
+  );
 
-    // A delayed answer belongs to the request object of the old state, not the reset's list.
-    const oldAnswer = post("/chat/completions", { messages: [], model: "before-reset" });
-    await eventually("the second call to arrive before reset", async () => {
+  // A delayed answer belongs to the request object of the old state, not the reset's list.
+  const oldAnswer = post("/chat/completions", { messages: [], model: "before-reset" });
+  await eventually(
+    "the second call to arrive before reset",
+    async () => {
       const seen = await requestsSeen();
       return seen.requests.length === 2;
-    });
-    expect((await put("/__fixture/reset", {})).ok).toBe(true);
-    expect((await oldAnswer).status).toBe(429);
-    const reset = await requestsSeen();
-    expect(reset.requests).toEqual([]);
-    const unscripted = await post("/v1/messages", { messages: [], model: "after-reset" });
-    expect(unscripted.status).toBe(500);
-    const fresh = await requestsSeen();
-    expect(fresh.requests).toHaveLength(1);
-    expect(fresh.requests[0]?.status).toBe(500);
-    expect(fresh.requests[0]?.answeredAt).toEqual(expect.any(Number));
-    expect(fresh.requests[0]?.answer).toContain("the stand-in model has no reply scripted");
-  },
-  rowLimit("short")
-);
+    },
+    "harnessChild"
+  );
+  expect((await put("/__fixture/reset", {})).ok).toBe(true);
+  expect((await oldAnswer).status).toBe(429);
+  const reset = await requestsSeen();
+  expect(reset.requests).toEqual([]);
+  const unscripted = await post("/v1/messages", { messages: [], model: "after-reset" });
+  expect(unscripted.status).toBe(500);
+  const fresh = await requestsSeen();
+  expect(fresh.requests).toHaveLength(1);
+  expect(fresh.requests[0]?.status).toBe(500);
+  expect(fresh.requests[0]?.answeredAt).toEqual(expect.any(Number));
+  expect(fresh.requests[0]?.answer).toContain("the stand-in model has no reply scripted");
+});

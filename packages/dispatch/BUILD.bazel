@@ -126,6 +126,9 @@ bun_test(
         "web/**/*.test.ts",
         "web/**/*.test.tsx",
     ]) + [
+        # The row-guard inventory reads the commands of both packages' test targets.
+        "BUILD.bazel",
+        "//packages/proof-editor:reads_dispatch_harness",
         # Workflow files and scripts the lane's tests read as text.
         "//:reads_dispatch_harness",
         "//.github/scripts:reads_dispatch_harness",

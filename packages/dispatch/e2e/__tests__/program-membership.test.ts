@@ -9,7 +9,7 @@ import {
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 
 import { parseProgram } from "../../scripts/check-programs";
-import { rowLimit, runBounded } from "./bounded-subprocess";
+import { runBounded } from "./bounded-subprocess";
 
 // The naming rule over every member: the package type-checks as four composite programs joined
 // by references, and each tracked TypeScript file is a root of the one program its name and place
@@ -69,7 +69,7 @@ const gitHome = temporaryDirectory("program-membership-git");
 async function git(...args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
   const { code, stdout, stderr } = await runBounded({
     argv: ["git", ...args],
-    bound: "short",
+    bound: "harnessChild",
     cwd: repository,
     env: { PATH: process.env.PATH ?? "", ...versionControlEnvironment(gitHome) },
     from: import.meta.url,
@@ -77,50 +77,46 @@ async function git(...args: string[]): Promise<{ code: number; stdout: string; s
   return { code, stdout, stderr };
 }
 
-test(
-  "PM1: every tracked TypeScript file of packages/dispatch is a root of the program its name and place name",
-  async () => {
-    const parsed = programNames.map((program) => ({
-      program,
-      ...parseProgram(join(dispatchPackage, programs[program])),
-    }));
-    expect(parsed.flatMap(({ refusals }) => refusals)).toEqual([]);
-    const holders = new Map<string, Program[]>();
-    for (const { program, roots } of parsed) {
-      for (const root of roots) {
-        const file = relative(dispatchPackage, root);
-        holders.set(file, [...(holders.get(file) ?? []), program]);
-      }
+test("PM1: every tracked TypeScript file of packages/dispatch is a root of the program its name and place name", async () => {
+  const parsed = programNames.map((program) => ({
+    program,
+    ...parseProgram(join(dispatchPackage, programs[program])),
+  }));
+  expect(parsed.flatMap(({ refusals }) => refusals)).toEqual([]);
+  const holders = new Map<string, Program[]>();
+  for (const { program, roots } of parsed) {
+    for (const root of roots) {
+      const file = relative(dispatchPackage, root);
+      holders.set(file, [...(holders.get(file) ?? []), program]);
     }
+  }
 
-    const listed = await git(
-      "ls-files",
-      "-z",
-      "--",
-      "packages/dispatch/*.ts",
-      "packages/dispatch/*.tsx"
-    );
-    expect({ code: listed.code, stderr: listed.stderr }).toEqual({ code: 0, stderr: "" });
-    const tracked = listed.stdout
-      .split("\0")
-      .filter((file) => file !== "")
-      .map((file) => relative("packages/dispatch", file));
-    expect(tracked.length).toBeGreaterThan(0);
+  const listed = await git(
+    "ls-files",
+    "-z",
+    "--",
+    "packages/dispatch/*.ts",
+    "packages/dispatch/*.tsx"
+  );
+  expect({ code: listed.code, stderr: listed.stderr }).toEqual({ code: 0, stderr: "" });
+  const tracked = listed.stdout
+    .split("\0")
+    .filter((file) => file !== "")
+    .map((file) => relative("packages/dispatch", file));
+  expect(tracked.length).toBeGreaterThan(0);
 
-    const differing = tracked.flatMap((file) => {
-      const named = namedPrograms(file);
-      const held = holders.get(file) ?? [];
-      return named.length === 1 && held.length === 1 && named[0] === held[0]
-        ? []
-        : [
-            `${file}: the naming rule names ${named.join(" and ") || "no program"}, ` +
-              `and it is a root of ${held.join(" and ") || "no program"}`,
-          ];
-    });
-    expect(differing).toEqual([]);
-  },
-  rowLimit("short")
-);
+  const differing = tracked.flatMap((file) => {
+    const named = namedPrograms(file);
+    const held = holders.get(file) ?? [];
+    return named.length === 1 && held.length === 1 && named[0] === held[0]
+      ? []
+      : [
+          `${file}: the naming rule names ${named.join(" and ") || "no program"}, ` +
+            `and it is a root of ${held.join(" and ") || "no program"}`,
+        ];
+  });
+  expect(differing).toEqual([]);
+});
 
 test("PM2: the solution holds no root file and references exactly the four programs", () => {
   const solution = parseProgram(join(dispatchPackage, "tsconfig.json"));
@@ -131,43 +127,39 @@ test("PM2: the solution holds no root file and references exactly the four progr
   }).toEqual({ refusals: [], rootFiles: 0, references: Object.values(programs).sort() });
 });
 
-test(
-  "PM3: each program is composite, emits declarations only, into its own directory under .tsbuild, which git ignores",
-  async () => {
-    const read = programNames.map((program) => {
-      const { options, refusals } = parseProgram(join(dispatchPackage, programs[program]));
-      return {
-        program,
-        refusals,
-        composite: options.composite,
-        emitDeclarationOnly: options.emitDeclarationOnly,
-        noEmit: options.noEmit ?? false,
-        outDir: options.outDir === undefined ? undefined : relative(repository, options.outDir),
-      };
-    });
-    expect(read).toEqual(
-      programNames.map((program) => ({
-        program,
-        refusals: [],
-        composite: true,
-        emitDeclarationOnly: true,
-        noEmit: false,
-        outDir: `packages/dispatch/.tsbuild/${program}`,
-      }))
-    );
+test("PM3: each program is composite, emits declarations only, into its own directory under .tsbuild, which git ignores", async () => {
+  const read = programNames.map((program) => {
+    const { options, refusals } = parseProgram(join(dispatchPackage, programs[program]));
+    return {
+      program,
+      refusals,
+      composite: options.composite,
+      emitDeclarationOnly: options.emitDeclarationOnly,
+      noEmit: options.noEmit ?? false,
+      outDir: options.outDir === undefined ? undefined : relative(repository, options.outDir),
+    };
+  });
+  expect(read).toEqual(
+    programNames.map((program) => ({
+      program,
+      refusals: [],
+      composite: true,
+      emitDeclarationOnly: true,
+      noEmit: false,
+      outDir: `packages/dispatch/.tsbuild/${program}`,
+    }))
+  );
 
-    // A declaration each program would write there: git reports each path it ignores, one per
-    // line, in the order it was given.
-    const declarations = read.map(({ outDir }) => `${outDir}/x.d.ts`);
-    const ignored = await git("check-ignore", "--", ...declarations);
-    expect({
-      code: ignored.code,
-      ignored: ignored.stdout.split("\n").filter((line) => line !== ""),
-      stderr: ignored.stderr,
-    }).toEqual({ code: 0, ignored: declarations, stderr: "" });
-  },
-  rowLimit("short")
-);
+  // A declaration each program would write there: git reports each path it ignores, one per
+  // line, in the order it was given.
+  const declarations = read.map(({ outDir }) => `${outDir}/x.d.ts`);
+  const ignored = await git("check-ignore", "--", ...declarations);
+  expect({
+    code: ignored.code,
+    ignored: ignored.stdout.split("\n").filter((line) => line !== ""),
+    stderr: ignored.stderr,
+  }).toEqual({ code: 0, ignored: declarations, stderr: "" });
+});
 
 test("PM4: the scripts program references the app; the test program the app and the scripts; the e2e program all three", () => {
   const nameOf = (config: string): string =>

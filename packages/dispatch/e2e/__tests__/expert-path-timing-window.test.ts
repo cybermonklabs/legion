@@ -5,7 +5,6 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { DAY, projectMark, ROUTES, stamp } from "../../scripts/expert-path/expert-path-inputs";
 import { checkRecord } from "../../scripts/expert-path/expert-path-record";
 import { PRESS_LIMIT_MS } from "../../web/src/lib/timing-contract";
-import { rowLimit } from "./bounded-subprocess";
 import { postRollFixture, twoDeployments } from "./expert-path-timing-deployment-fixtures";
 import {
   allSteps,
@@ -62,80 +61,70 @@ function horizonExamples() {
     });
 }
 
-test(
-  "CLI defaults to seven completed days and keeps a configured cohort of 19 count-only despite abundant Draw estimates",
-  async () => {
-    const directory = dirs();
-    const { flags, env, preload } = await postRollFixture(
-      directory,
-      stubDirs(),
-      servers,
-      horizonExamples()
-    );
-    const deployments = join(directory, "deployments.json");
-    const [first] = twoDeployments.deployments;
+test("CLI defaults to seven completed days and keeps a configured cohort of 19 count-only despite abundant Draw estimates", async () => {
+  const directory = dirs();
+  const { flags, env, preload } = await postRollFixture(
+    directory,
+    stubDirs(),
+    servers,
+    horizonExamples()
+  );
+  const deployments = join(directory, "deployments.json");
+  const [first] = twoDeployments.deployments;
+  await Bun.write(
+    deployments,
+    JSON.stringify({
+      deployments: [{ ...first, since: stamp(window.from), until: stamp(window.from + 10 * DAY) }],
+      podBuilds: { [pods[0]]: servers[0] },
+    })
+  );
+  const to = flags.indexOf("--to");
+  const args = [...flags.slice(0, to), ...flags.slice(to + 2)];
+  const run = await cli([...args, "--deployments", deployments], env, preload);
+  expect(run.status).toBe(0);
+  expect(run.stderr).toBe("");
+  const span = `${stamp(window.from)} to ${stamp(window.from + 7 * DAY)}`;
+  const configured = timingRow(run.stdout, "Inbox open row", "Whole step", "Configured login");
+  expect(configured).toContain(`| ${build} | ${span} | 19 | — | — | — |`);
+  expect(timingRow(run.stdout, "Inbox open row", "Whole step", "All people")).toContain(
+    `| ${span} | 39 | 41 | 57 | 60 |`
+  );
+  expect(timingRow(run.stdout, "Inbox open row", "Draw estimate", "Configured login")).toContain(
+    `| ${span} | 25 | 73 | 83 | 85 |`
+  );
+  expect(
+    timingRow(run.stdout, "Inbox open row", `Server GET ${ROUTES.ask}`, "All people")
+  ).toContain(`| ${span} | 64 |`);
+  checkRecord(run.stdout);
+});
+
+test("CLI rejects eight days, an off-midnight end and an end past deployment coverage", async () => {
+  const directory = dirs();
+  const { flags, env, preload } = await postRollFixture(directory, stubDirs(), servers, []);
+  const to = flags.indexOf("--to");
+  const args = [...flags.slice(0, to), ...flags.slice(to + 2)];
+  const [first] = twoDeployments.deployments;
+  for (const [name, end, coveredUntil] of [
+    ["eight-days", window.from + 8 * DAY, window.from + 10 * DAY],
+    ["off-midnight", window.to + 1, window.from + 10 * DAY],
+    ["past-coverage", window.from + 4 * DAY, window.from + 3.5 * DAY],
+  ] as const) {
+    const deployments = join(directory, `${name}.json`);
     await Bun.write(
       deployments,
       JSON.stringify({
-        deployments: [
-          { ...first, since: stamp(window.from), until: stamp(window.from + 10 * DAY) },
-        ],
-        podBuilds: { [pods[0]]: servers[0] },
+        deployments: [{ ...first, since: stamp(window.from), until: stamp(coveredUntil) }],
       })
     );
-    const to = flags.indexOf("--to");
-    const args = [...flags.slice(0, to), ...flags.slice(to + 2)];
-    const run = await cli([...args, "--deployments", deployments], env, preload);
-    expect(run.status).toBe(0);
-    expect(run.stderr).toBe("");
-    const span = `${stamp(window.from)} to ${stamp(window.from + 7 * DAY)}`;
-    const configured = timingRow(run.stdout, "Inbox open row", "Whole step", "Configured login");
-    expect(configured).toContain(`| ${build} | ${span} | 19 | — | — | — |`);
-    expect(timingRow(run.stdout, "Inbox open row", "Whole step", "All people")).toContain(
-      `| ${span} | 39 | 41 | 57 | 60 |`
-    );
-    expect(timingRow(run.stdout, "Inbox open row", "Draw estimate", "Configured login")).toContain(
-      `| ${span} | 25 | 73 | 83 | 85 |`
-    );
     expect(
-      timingRow(run.stdout, "Inbox open row", `Server GET ${ROUTES.ask}`, "All people")
-    ).toContain(`| ${span} | 64 |`);
-    checkRecord(run.stdout);
-  },
-  rowLimit("short")
-);
-
-test(
-  "CLI rejects eight days, an off-midnight end and an end past deployment coverage",
-  async () => {
-    const directory = dirs();
-    const { flags, env, preload } = await postRollFixture(directory, stubDirs(), servers, []);
-    const to = flags.indexOf("--to");
-    const args = [...flags.slice(0, to), ...flags.slice(to + 2)];
-    const [first] = twoDeployments.deployments;
-    for (const [name, end, coveredUntil] of [
-      ["eight-days", window.from + 8 * DAY, window.from + 10 * DAY],
-      ["off-midnight", window.to + 1, window.from + 10 * DAY],
-      ["past-coverage", window.from + 4 * DAY, window.from + 3.5 * DAY],
-    ] as const) {
-      const deployments = join(directory, `${name}.json`);
-      await Bun.write(
-        deployments,
-        JSON.stringify({
-          deployments: [{ ...first, since: stamp(window.from), until: stamp(coveredUntil) }],
-        })
-      );
-      expect(
-        await cli([...args, "--deployments", deployments, "--to", stamp(end)], env, preload)
-      ).toEqual({
-        status: 2,
-        stdout: "",
-        stderr: "Select one to seven completed UTC days within the deployments' joined span.\n",
-      });
-    }
-  },
-  rowLimit("short", "short", "short")
-);
+      await cli([...args, "--deployments", deployments, "--to", stamp(end)], env, preload)
+    ).toEqual({
+      status: 2,
+      stdout: "",
+      stderr: "Select one to seven completed UTC days within the deployments' joined span.\n",
+    });
+  }
+});
 
 test("Draw estimates never grow a completed Whole step window, while a run at the bound counts toward its threshold", () => {
   const input = allSteps();

@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import * as ts from "typescript";
-import { rowLimit, runBounded } from "./bounded-subprocess";
+import { runBounded } from "./bounded-subprocess";
 
 // The web app reaches the editor stack - ProseMirror, Yjs, y-prosemirror, y-protocols, Milkdown,
 // Hocuspocus - only through `@legion/proof-editor`, and `bun run lint` in packages/dispatch holds
@@ -12,12 +12,15 @@ import { rowLimit, runBounded } from "./bounded-subprocess";
 // web/src, which features/doc/editor.ts, the editor widget module, alone is allowed past, and
 // `web/scripts/check-editor-imports.ts` for the forms Biome does not read. Each row plants files
 // in a tree of its own that holds what the lint reads - the root's biome.json, this package's
-// package.json and the check, and its node_modules - and runs the lint's own commands there.
+// package.json and the check, and its node_modules - and runs the lint's own commands there. The
+// lint's last command, the census's fixed-wait rule, reads the repository's git history, which a
+// planted tree has none of, so the tree holds an empty stand-in for it; its own rows test it.
 
 const dispatch = fileURLToPath(new URL("../../", import.meta.url));
 /** The configuration the package's Biome reads: the repository root's. */
 const BIOME_CONFIG = fileURLToPath(new URL("../../../../biome.json", import.meta.url));
 const CHECK = "web/scripts/check-editor-imports.ts";
+const CENSUS = "e2e/tools/census/census.ts";
 const scratch = temporaryDirectories("editor-import-rule");
 
 /** One module of each banned family, a subpath of one among them. */
@@ -64,8 +67,11 @@ function lintTree(files: Record<string, string>): string {
   // Biome's VCS settings read the root's ignore file; a tree without one stops the run.
   writeFileSync(join(root, ".gitignore"), "node_modules\n");
   const tree = join(root, "packages/dispatch");
-  mkdirSync(join(tree, "e2e"), { recursive: true });
   mkdirSync(join(tree, dirname(CHECK)), { recursive: true });
+  mkdirSync(join(tree, dirname(CENSUS)), { recursive: true });
+  // The lint's Biome command names `scripts`, and Biome fails on a path that does not exist.
+  mkdirSync(join(tree, "scripts"));
+  writeFileSync(join(tree, CENSUS), "");
   copyFileSync(join(dispatch, "package.json"), join(tree, "package.json"));
   copyFileSync(join(dispatch, CHECK), join(tree, CHECK));
   symlinkSync(join(dispatch, "node_modules"), join(tree, "node_modules"));
@@ -80,7 +86,7 @@ function lintTree(files: Record<string, string>): string {
 async function run(tree: string, argv: string[]): Promise<{ status: number; output: string }> {
   const { code, stderr, stdout } = await runBounded({
     argv,
-    bound: "short",
+    bound: "harnessChild",
     cwd: tree,
     from: import.meta.url,
   });
@@ -118,68 +124,56 @@ function linesThrough(count: number): number[] {
   return Array.from({ length: count }, (_, index) => index + 1);
 }
 
-test(
-  "Biome refuses each editor library, in every import form, in each override region under web/src",
-  async () => {
-    const text = `${EDITOR_IMPORTS.join("\n")}\n`;
-    const tree = lintTree(Object.fromEntries(REGIONS.map((path) => [path, text])));
-    const found = await restrictedLines(tree);
-    for (const path of REGIONS) {
-      expect({ path, lines: found.get(path) }).toEqual({
-        path,
-        lines: linesThrough(EDITOR_IMPORTS.length),
-      });
-    }
-  },
-  rowLimit("short")
-);
-
-test(
-  "the widget module imports the editor stack while every other restriction still holds there, and the agent-name modules keep their exemptions",
-  async () => {
-    const otherRestrictions = [
-      'import { fireEvent } from "@testing-library/react";',
-      'import { actorLabel } from "@legion/contracts";',
-      'import { AGENT_LIVE_PATH } from "../../app-route-paths";',
-    ];
-    const agentImports = [
-      'import { fireEvent } from "@testing-library/react";',
-      'import { actorLabel } from "@legion/contracts";',
-      'import { AGENT_LIVE_PATH } from "../../app-route-paths";',
-    ];
-    const widget = [...EDITOR_IMPORTS, ...otherRestrictions];
-    const exempt = ["features/refs/AgentName.tsx", "features/refs/SessionName.tsx"];
-    const tree = lintTree({
-      "features/doc/editor.ts": `${widget.join("\n")}\n`,
-      ...Object.fromEntries(exempt.map((path) => [path, `${agentImports.join("\n")}\n`])),
-      "features/refs/routes.ts": `${agentImports.join("\n")}\n`,
-      // The same imports where no exemption applies: each is refused.
-      "features/refs/y.ts": `${agentImports.join("\n")}\n`,
+test("Biome refuses each editor library, in every import form, in each override region under web/src", async () => {
+  const text = `${EDITOR_IMPORTS.join("\n")}\n`;
+  const tree = lintTree(Object.fromEntries(REGIONS.map((path) => [path, text])));
+  const found = await restrictedLines(tree);
+  for (const path of REGIONS) {
+    expect({ path, lines: found.get(path) }).toEqual({
+      path,
+      lines: linesThrough(EDITOR_IMPORTS.length),
     });
-    const found = await restrictedLines(tree);
-    const first = EDITOR_IMPORTS.length + 1;
-    expect(found.get("features/doc/editor.ts")).toEqual([first, first + 1, first + 2]);
-    for (const path of [...exempt, "features/refs/routes.ts"]) {
-      expect({ path, lines: found.get(path) }).toEqual({ path, lines: [1] });
-    }
-    expect(found.get("features/refs/y.ts")).toEqual([1, 2, 3]);
-  },
-  rowLimit("short")
-);
+  }
+});
 
-test(
-  "bun run lint passes a tree whose one editor import is the widget module's",
-  async () => {
-    const tree = lintTree({
-      "features/doc/editor.ts": 'export type { Doc } from "yjs";\n',
-      "features/refs/x.ts": 'export type { YDoc } from "@legion/proof-editor";\n',
-    });
-    const { output, status } = await run(tree, [process.execPath, "run", "lint"]);
-    expect({ output, status }).toMatchObject({ status: 0 });
-    expect(output).toContain("editor-import-rule: read 1 files under web/src, 0 forbidden imports");
-  },
-  rowLimit("short")
-);
+test("the widget module imports the editor stack while every other restriction still holds there, and the agent-name modules keep their exemptions", async () => {
+  const otherRestrictions = [
+    'import { fireEvent } from "@testing-library/react";',
+    'import { actorLabel } from "@legion/contracts";',
+    'import { AGENT_LIVE_PATH } from "../../app-route-paths";',
+  ];
+  const agentImports = [
+    'import { fireEvent } from "@testing-library/react";',
+    'import { actorLabel } from "@legion/contracts";',
+    'import { AGENT_LIVE_PATH } from "../../app-route-paths";',
+  ];
+  const widget = [...EDITOR_IMPORTS, ...otherRestrictions];
+  const exempt = ["features/refs/AgentName.tsx", "features/refs/SessionName.tsx"];
+  const tree = lintTree({
+    "features/doc/editor.ts": `${widget.join("\n")}\n`,
+    ...Object.fromEntries(exempt.map((path) => [path, `${agentImports.join("\n")}\n`])),
+    "features/refs/routes.ts": `${agentImports.join("\n")}\n`,
+    // The same imports where no exemption applies: each is refused.
+    "features/refs/y.ts": `${agentImports.join("\n")}\n`,
+  });
+  const found = await restrictedLines(tree);
+  const first = EDITOR_IMPORTS.length + 1;
+  expect(found.get("features/doc/editor.ts")).toEqual([first, first + 1, first + 2]);
+  for (const path of [...exempt, "features/refs/routes.ts"]) {
+    expect({ path, lines: found.get(path) }).toEqual({ path, lines: [1] });
+  }
+  expect(found.get("features/refs/y.ts")).toEqual([1, 2, 3]);
+});
+
+test("bun run lint passes a tree whose one editor import is the widget module's", async () => {
+  const tree = lintTree({
+    "features/doc/editor.ts": 'export type { Doc } from "yjs";\n',
+    "features/refs/x.ts": 'export type { YDoc } from "@legion/proof-editor";\n',
+  });
+  const { output, status } = await run(tree, [process.execPath, "run", "lint"]);
+  expect({ output, status }).toMatchObject({ status: 0 });
+  expect(output).toContain("editor-import-rule: read 1 files under web/src, 0 forbidden imports");
+});
 
 // Biome 2.5.15's rule reads no import type node and passes a CommonJS `require`, so these forms
 // are the check's alone: each planted by itself, Biome passes it and the check fails the lint.
@@ -188,34 +182,26 @@ for (const [path, text] of [
   ["features/refs/_probe_type.cts", 'export type Bad = import("yjs").Doc;\n'],
   ["features/refs/_probe_cjs.cjs", 'module.exports = require("yjs");\n'],
 ] as const) {
-  test(
-    `bun run lint refuses ${path}'s ${text.trim()}`,
-    async () => {
-      const tree = lintTree({ [path]: text });
-      const { output, status } = await run(tree, [process.execPath, "run", "lint"]);
-      expect(status).not.toBe(0);
-      expect(output).toContain(`web/src/${path}:1:`);
-      expect(output).toContain('editor-import-rule: forbidden import "yjs"');
-    },
-    rowLimit("short")
-  );
+  test(`bun run lint refuses ${path}'s ${text.trim()}`, async () => {
+    const tree = lintTree({ [path]: text });
+    const { output, status } = await run(tree, [process.execPath, "run", "lint"]);
+    expect(status).not.toBe(0);
+    expect(output).toContain(`web/src/${path}:1:`);
+    expect(output).toContain('editor-import-rule: forbidden import "yjs"');
+  });
 }
 
 // `bun run lint` names each file it refuses. Biome prints 20 diagnostics unless it is told
 // otherwise, and in the real tree its warnings fill that budget before an error is printed: the
 // run counts the error ("Found 3 errors") and names no file for it. One forbidden import in each
 // of more files than that budget stands for any tree whose warnings fill it.
-test(
-  "bun run lint names every file that holds a forbidden import, past Biome's default diagnostic limit",
-  async () => {
-    const planted = Array.from({ length: 21 }, (_, index) => `features/refs/_probe_${index}.ts`);
-    const tree = lintTree(Object.fromEntries(planted.map((path) => [path, 'import "yjs";\n'])));
-    const { output, status } = await run(tree, [process.execPath, "run", "lint"]);
-    expect(status).not.toBe(0);
-    expect(planted.filter((path) => !output.includes(`web/src/${path}:1:`))).toEqual([]);
-  },
-  rowLimit("short")
-);
+test("bun run lint names every file that holds a forbidden import, past Biome's default diagnostic limit", async () => {
+  const planted = Array.from({ length: 21 }, (_, index) => `features/refs/_probe_${index}.ts`);
+  const tree = lintTree(Object.fromEntries(planted.map((path) => [path, 'import "yjs";\n'])));
+  const { output, status } = await run(tree, [process.execPath, "run", "lint"]);
+  expect(status).not.toBe(0);
+  expect(planted.filter((path) => !output.includes(`web/src/${path}:1:`))).toEqual([]);
+});
 
 /** Whether `name` is one of the editor stack's packages. */
 function isEditorLibrary(name: string): boolean {

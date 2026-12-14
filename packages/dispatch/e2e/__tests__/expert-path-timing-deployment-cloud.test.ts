@@ -6,7 +6,6 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { ACCEPT_WINDOW, ROUTES, stamp } from "../../scripts/expert-path/expert-path-inputs";
 import { checkRecord } from "../../scripts/expert-path/expert-path-record";
 import { UNATTRIBUTED_BUILD } from "../../scripts/expert-path/expert-path-schema";
-import { rowLimit } from "./bounded-subprocess";
 import {
   count,
   deploymentExamples,
@@ -32,33 +31,31 @@ const stubDirs = temporaryDirectories("expert-path-timing-deployment-cloud-stubs
   root: bunModuleRoot(),
 });
 
-test(
-  "deployment-file Cloud Logging consumes request pod labels and matches file-read per-build figures",
-  async () => {
-    const directory = dirs();
-    const stubs = stubDirs();
-    const examples = deploymentExamples().map((example) => {
-      const n = Number(example.request.insertId.split("-").at(-1));
-      return { ...example, pod: pods[n % 4 === 0 ? 1 : 0] };
-    });
-    const { flags, env, preload, logFile } = await postRollFixture(
-      directory,
-      stubs,
-      servers,
-      examples
-    );
-    const deployments = join(directory, "deployments.json");
-    const gcloud = join(stubs, "gcloud");
-    const requests = (await Bun.file(logFile).text()).split("\n").map((line) => JSON.parse(line));
-    const filters = fixtureAccessFilters(
-      stamp(window.from - 20_000),
-      stamp(window.to + ACCEPT_WINDOW)
-    );
-    await Promise.all([
-      Bun.write(deployments, JSON.stringify(twoDeployments)),
-      Bun.write(
-        gcloud,
-        `#!${process.execPath}
+test("deployment-file Cloud Logging consumes request pod labels and matches file-read per-build figures", async () => {
+  const directory = dirs();
+  const stubs = stubDirs();
+  const examples = deploymentExamples().map((example) => {
+    const n = Number(example.request.insertId.split("-").at(-1));
+    return { ...example, pod: pods[n % 4 === 0 ? 1 : 0] };
+  });
+  const { flags, env, preload, logFile } = await postRollFixture(
+    directory,
+    stubs,
+    servers,
+    examples
+  );
+  const deployments = join(directory, "deployments.json");
+  const gcloud = join(stubs, "gcloud");
+  const requests = (await Bun.file(logFile).text()).split("\n").map((line) => JSON.parse(line));
+  const filters = fixtureAccessFilters(
+    stamp(window.from - 20_000),
+    stamp(window.to + ACCEPT_WINDOW)
+  );
+  await Promise.all([
+    Bun.write(deployments, JSON.stringify(twoDeployments)),
+    Bun.write(
+      gcloud,
+      `#!${process.execPath}
 const [resource, action, filter, ...flags] = process.argv.slice(2);
 if (resource !== "logging" || action !== "read") process.exit(1);
 if (!["--view=fixture-view", "--order=desc", "--limit=20000"].every((flag) => flags.includes(flag))) process.exit(1);
@@ -88,32 +85,30 @@ if (format !== "--format=json") {
 }
 console.log(JSON.stringify(rows));
 `
-      ),
-    ]);
-    await chmod(gcloud, 0o755);
-    const local = flags.indexOf("--log-file");
-    const sourceFlags = [...flags.slice(0, local), ...flags.slice(local + 2)];
-    const [cloud, file] = await Promise.all([
-      cli([...sourceFlags, ...cloudFlags, "--deployments", deployments], env, preload),
-      cli([...flags, "--deployments", deployments], env, preload),
-    ]);
-    for (const run of [cloud, file]) {
-      expect(run.status).toBe(0);
-      expect(run.stderr).toBe("");
-      for (const [part, first, second] of [
-        ["Whole step", "20", "20"],
-        [`Server GET ${ROUTES.ask}`, "30", "10"],
-      ] as const) {
-        expect(count(run.stdout, "Inbox open row", part, `${build}, ${otherBuild}`)).toBe("40");
-        expect(count(run.stdout, "Inbox open row", part, firstBuild)).toBe(first);
-        expect(count(run.stdout, "Inbox open row", part, secondBuild)).toBe(second);
-        expect(count(run.stdout, "Inbox open row", part, UNATTRIBUTED_BUILD)).toBe("0");
-      }
-      checkRecord(run.stdout);
+    ),
+  ]);
+  await chmod(gcloud, 0o755);
+  const local = flags.indexOf("--log-file");
+  const sourceFlags = [...flags.slice(0, local), ...flags.slice(local + 2)];
+  const [cloud, file] = await Promise.all([
+    cli([...sourceFlags, ...cloudFlags, "--deployments", deployments], env, preload),
+    cli([...flags, "--deployments", deployments], env, preload),
+  ]);
+  for (const run of [cloud, file]) {
+    expect(run.status).toBe(0);
+    expect(run.stderr).toBe("");
+    for (const [part, first, second] of [
+      ["Whole step", "20", "20"],
+      [`Server GET ${ROUTES.ask}`, "30", "10"],
+    ] as const) {
+      expect(count(run.stdout, "Inbox open row", part, `${build}, ${otherBuild}`)).toBe("40");
+      expect(count(run.stdout, "Inbox open row", part, firstBuild)).toBe(first);
+      expect(count(run.stdout, "Inbox open row", part, secondBuild)).toBe(second);
+      expect(count(run.stdout, "Inbox open row", part, UNATTRIBUTED_BUILD)).toBe("0");
     }
-    expect(table(cloud.stdout).map((row) => row.split("|").slice(1, 10))).toEqual(
-      table(file.stdout).map((row) => row.split("|").slice(1, 10))
-    );
-  },
-  rowLimit({ atOnce: ["short", "short"] })
-);
+    checkRecord(run.stdout);
+  }
+  expect(table(cloud.stdout).map((row) => row.split("|").slice(1, 10))).toEqual(
+    table(file.stdout).map((row) => row.split("|").slice(1, 10))
+  );
+});

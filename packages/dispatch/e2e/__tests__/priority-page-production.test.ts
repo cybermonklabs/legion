@@ -19,7 +19,7 @@ import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
-import { rowLimit, runBounded } from "./bounded-subprocess";
+import { runBounded } from "./bounded-subprocess";
 import {
   type Announcement,
   accessLogRead,
@@ -197,7 +197,7 @@ async function look(
   const dir = directories();
   const run = await runBounded({
     argv: ["bash", scriptOf(dir, production)],
-    bound: "short",
+    bound: "harnessChild",
     cwd: dispatchPackage,
     env: lookEnv(label, standIns(dir, production), { ...required, ...inputs }),
     from: import.meta.url,
@@ -299,21 +299,17 @@ for (const [unset, reason] of [
   ["MERGE_SHA", "required environment variable MERGE_SHA is unset"],
   ["LOGGING_PROJECT", "required environment variable LOGGING_PROJECT is unset"],
 ] as const) {
-  test(
-    `a look with ${unset} unset cannot measure, and sends and reads nothing`,
-    async () => {
-      const run = await look(`unset ${unset}`, { sendsNothing: true }, { [unset]: undefined });
-      expect(
-        {
-          code: run.code,
-          reason: run.stderr.includes(reason),
-          reads: run.requests.length + run.gcloud.length,
-        },
-        said(run)
-      ).toEqual({ code: 2, reason: true, reads: 0 });
-    },
-    rowLimit("short")
-  );
+  test(`a look with ${unset} unset cannot measure, and sends and reads nothing`, async () => {
+    const run = await look(`unset ${unset}`, { sendsNothing: true }, { [unset]: undefined });
+    expect(
+      {
+        code: run.code,
+        reason: run.stderr.includes(reason),
+        reads: run.requests.length + run.gcloud.length,
+      },
+      said(run)
+    ).toEqual({ code: 2, reason: true, reads: 0 });
+  });
 }
 
 for (const [label, inputs, reason] of [
@@ -349,21 +345,17 @@ for (const [label, inputs, reason] of [
     "PROBE_STOPPED is reads:20: a probe stops after 21 to 200 reads of a form",
   ],
 ] as const) {
-  test(
-    `${label} cannot measure, and the look sends and reads nothing`,
-    async () => {
-      const run = await look(`refused ${label}`, { sendsNothing: true }, inputs);
-      expect(
-        {
-          code: run.code,
-          reason: run.stderr.includes(reason),
-          reads: run.requests.length + run.gcloud.length,
-        },
-        said(run)
-      ).toEqual({ code: 2, reason: true, reads: 0 });
-    },
-    rowLimit("short")
-  );
+  test(`${label} cannot measure, and the look sends and reads nothing`, async () => {
+    const run = await look(`refused ${label}`, { sendsNothing: true }, inputs);
+    expect(
+      {
+        code: run.code,
+        reason: run.stderr.includes(reason),
+        reads: run.requests.length + run.gcloud.length,
+      },
+      said(run)
+    ).toEqual({ code: 2, reason: true, reads: 0 });
+  });
 }
 
 for (const [label, fixture] of [
@@ -377,131 +369,111 @@ for (const [label, fixture] of [
   ],
   ["a fixture that is no JSON", "rows: 200\n"],
 ] as const) {
-  test(
-    `${label} cannot say what the page asks for: the look cannot measure, and sends nothing`,
-    async () => {
-      const run = await look(`fixture ${label}`, { sendsNothing: true, fixture });
-      expect(
-        {
-          code: run.code,
-          reason: run.stderr.includes("priority-page-request.json holds no first-page request"),
-          reads: run.requests.length + run.gcloud.length,
-        },
-        said(run)
-      ).toEqual({ code: 2, reason: true, reads: 0 });
-    },
-    rowLimit("short")
-  );
-}
-
-test(
-  "a fleet that does not carry the merge waits, and reads no issue list",
-  async () => {
-    const run = await look("not carried", { compare: "behind" });
-    expect({ code: run.code, last: run.lines.at(-1), reads: readsOf(run) }, said(run)).toEqual({
-      code: 3,
-      last: `production's fleet serves ${fleetSha}, which does not carry ${mergeSha} (GitHub's compare: behind)`,
-      reads: [],
-    });
-  },
-  rowLimit("short")
-);
-
-test(
-  "a fleet that has served the merge less than three hours waits for them, and reads no issue list",
-  async () => {
-    const run = await look("young fleet", {
-      announcement: [announcementEntry(Math.floor(Date.now() / 1000) - 3600, fleetSha)],
-    });
-    expect(run.code, said(run)).toBe(3);
-    expect(run.lines.at(-1)).toMatch(
-      /three hours start at .* read again at or after .* with FLEET_SINCE=\S+ FLEET_COMMIT=/
-    );
-    expect(readsOf(run)).toEqual([]);
-  },
-  rowLimit("short")
-);
-
-test(
-  "200 reads of the page's first-rows request within the bound pass, and a replay of the probe sends nothing and reads the same",
-  async () => {
-    const log = [...distinct.map((ms) => line(ms)), ...otherLines];
-    const run = await look("passes", { announcement: servedLong(), log });
-    const probe = probeOf(run);
-    const agent = `priority-page-production/${probe.id}`;
+  test(`${label} cannot say what the page asks for: the look cannot measure, and sends nothing`, async () => {
+    const run = await look(`fixture ${label}`, { sendsNothing: true, fixture });
     expect(
       {
         code: run.code,
-        request: run.lines.filter((text) => text.startsWith("the first rows' request")),
-        client: run.lines.filter((text) => text.includes("by curl's clock")),
-        verdict: verdict(run),
-        passes: run.lines.some((text) => passing.test(text)),
-        stopped: probe.stopped,
-        reads: readsOf(run),
-        agents: [...new Set(run.requests.slice(2).map((request) => request.agent))],
-        headers: run.argv
-          .slice(2)
-          .every((argv) => argv.includes("-H Dispatch-Trees: 1") && /-H @\S+\/auth /.test(argv)),
-        logReads: run.gcloud,
+        reason: run.stderr.includes("priority-page-request.json holds no first-page request"),
+        reads: run.requests.length + run.gcloud.length,
       },
       said(run)
-    ).toEqual({
-      code: 0,
-      request: [`the first rows' request: GET ${pagedPath}`],
-      client: ["the first rows by curl's clock: p90 40 ms over 200 reads"],
-      verdict: ["the first rows: p90 180 ms over 200 reads, at most 200 ms"],
-      passes: true,
-      stopped: "none",
-      reads: times(200, pagedPath),
-      agents: [agent],
-      headers: true,
-      logReads: [announcementRead, probeRead(probe.id, probe.at)],
-    });
-    expect(run.lines).toContain("priority largest-priority: 609 open issues");
+    ).toEqual({ code: 2, reason: true, reads: 0 });
+  });
+}
 
-    const replay = await look(
-      "passes replay",
-      { sendsNothing: true, log },
-      { PROBE_ID: probe.id, PROBE_AT: probe.at, PROBE_STOPPED: probe.stopped }
-    );
-    expect(
-      {
-        code: replay.code,
-        verdict: verdict(replay),
-        requests: replay.requests,
-        compares: replay.gh,
-        logReads: replay.gcloud,
-      },
-      said(replay)
-    ).toEqual({
-      code: 0,
+test("a fleet that does not carry the merge waits, and reads no issue list", async () => {
+  const run = await look("not carried", { compare: "behind" });
+  expect({ code: run.code, last: run.lines.at(-1), reads: readsOf(run) }, said(run)).toEqual({
+    code: 3,
+    last: `production's fleet serves ${fleetSha}, which does not carry ${mergeSha} (GitHub's compare: behind)`,
+    reads: [],
+  });
+});
+
+test("a fleet that has served the merge less than three hours waits for them, and reads no issue list", async () => {
+  const run = await look("young fleet", {
+    announcement: [announcementEntry(Math.floor(Date.now() / 1000) - 3600, fleetSha)],
+  });
+  expect(run.code, said(run)).toBe(3);
+  expect(run.lines.at(-1)).toMatch(
+    /three hours start at .* read again at or after .* with FLEET_SINCE=\S+ FLEET_COMMIT=/
+  );
+  expect(readsOf(run)).toEqual([]);
+});
+
+test("200 reads of the page's first-rows request within the bound pass, and a replay of the probe sends nothing and reads the same", async () => {
+  const log = [...distinct.map((ms) => line(ms)), ...otherLines];
+  const run = await look("passes", { announcement: servedLong(), log });
+  const probe = probeOf(run);
+  const agent = `priority-page-production/${probe.id}`;
+  expect(
+    {
+      code: run.code,
+      request: run.lines.filter((text) => text.startsWith("the first rows' request")),
+      client: run.lines.filter((text) => text.includes("by curl's clock")),
       verdict: verdict(run),
-      requests: [],
-      compares: [fleetCompare],
-      logReads: [probeRead(probe.id, probe.at)],
-    });
-  },
-  rowLimit("short", "short")
-);
+      passes: run.lines.some((text) => passing.test(text)),
+      stopped: probe.stopped,
+      reads: readsOf(run),
+      agents: [...new Set(run.requests.slice(2).map((request) => request.agent))],
+      headers: run.argv
+        .slice(2)
+        .every((argv) => argv.includes("-H Dispatch-Trees: 1") && /-H @\S+\/auth /.test(argv)),
+      logReads: run.gcloud,
+    },
+    said(run)
+  ).toEqual({
+    code: 0,
+    request: [`the first rows' request: GET ${pagedPath}`],
+    client: ["the first rows by curl's clock: p90 40 ms over 200 reads"],
+    verdict: ["the first rows: p90 180 ms over 200 reads, at most 200 ms"],
+    passes: true,
+    stopped: "none",
+    reads: times(200, pagedPath),
+    agents: [agent],
+    headers: true,
+    logReads: [announcementRead, probeRead(probe.id, probe.at)],
+  });
+  expect(run.lines).toContain("priority largest-priority: 609 open issues");
 
-test(
-  "the probe sends the fixture's first-page request: its path and the headers the web app sends with it",
-  async () => {
-    const log = [...distinct.map((ms) => line(ms)), ...otherLines];
-    const run = await look("page request", { announcement: servedLong(), log });
-    const sends = (argv: string) =>
-      pageRequest.headers.every((header) => argv.includes(`-H ${header}`));
-    expect(
-      {
-        headers: pageRequest.headers.length > 0,
-        paths: [...new Set(readsOf(run))],
-        sent: [...new Set(run.argv.slice(2).map(sends))],
-      },
-      said(run)
-    ).toEqual({ headers: true, paths: [pagedPath], sent: [true] });
-  },
-  rowLimit("short")
-);
+  const replay = await look(
+    "passes replay",
+    { sendsNothing: true, log },
+    { PROBE_ID: probe.id, PROBE_AT: probe.at, PROBE_STOPPED: probe.stopped }
+  );
+  expect(
+    {
+      code: replay.code,
+      verdict: verdict(replay),
+      requests: replay.requests,
+      compares: replay.gh,
+      logReads: replay.gcloud,
+    },
+    said(replay)
+  ).toEqual({
+    code: 0,
+    verdict: verdict(run),
+    requests: [],
+    compares: [fleetCompare],
+    logReads: [probeRead(probe.id, probe.at)],
+  });
+});
+
+test("the probe sends the fixture's first-page request: its path and the headers the web app sends with it", async () => {
+  const log = [...distinct.map((ms) => line(ms)), ...otherLines];
+  const run = await look("page request", { announcement: servedLong(), log });
+  const sends = (argv: string) =>
+    pageRequest.headers.every((header) => argv.includes(`-H ${header}`));
+  expect(
+    {
+      headers: pageRequest.headers.length > 0,
+      paths: [...new Set(readsOf(run))],
+      sent: [...new Set(run.argv.slice(2).map(sends))],
+    },
+    said(run)
+  ).toEqual({ headers: true, paths: [pagedPath], sent: [true] });
+});
 
 for (const [label, elapsed, wanted, code] of [
   [
@@ -517,178 +489,146 @@ for (const [label, elapsed, wanted, code] of [
     1,
   ],
 ] as const) {
-  test(
-    label,
-    async () => {
-      const run = await look(
-        `bound ${code}`,
-        { sendsNothing: true, log: elapsed.map((ms) => line(ms)) },
-        replaying(900)
-      );
-      expect({ code: run.code, verdict: verdict(run) }, said(run)).toEqual({
-        code,
-        verdict: [wanted],
-      });
-    },
-    rowLimit("short")
-  );
+  test(label, async () => {
+    const run = await look(
+      `bound ${code}`,
+      { sendsNothing: true, log: elapsed.map((ms) => line(ms)) },
+      replaying(900)
+    );
+    expect({ code: run.code, verdict: verdict(run) }, said(run)).toEqual({
+      code,
+      verdict: [wanted],
+    });
+  });
 }
 
-test(
-  "a probe stopped by 21 reads over 1,000 ms by curl's clock fails where the server's lines hold 21 over 200 ms",
-  async () => {
-    const run = await look("stopped slow server", {
-      announcement: servedLong(),
-      slow: true,
-      log: times(21, line(1300)),
-    });
-    expect(
-      {
-        code: run.code,
-        client: run.lines.filter((text) => text.includes("by curl's clock")),
-        verdict: verdict(run),
-        stopped: probeOf(run).stopped,
-        reads: readsOf(run).length,
-      },
-      said(run)
-    ).toEqual({
-      code: 1,
-      client: ["the first rows by curl's clock: p90 1500 ms over 21 reads"],
-      verdict: ["the first rows: p90 1300 ms over 21 reads, over 200 ms"],
-      stopped: "reads:21",
-      reads: 21,
-    });
-  },
-  rowLimit("short")
-);
+test("a probe stopped by 21 reads over 1,000 ms by curl's clock fails where the server's lines hold 21 over 200 ms", async () => {
+  const run = await look("stopped slow server", {
+    announcement: servedLong(),
+    slow: true,
+    log: times(21, line(1300)),
+  });
+  expect(
+    {
+      code: run.code,
+      client: run.lines.filter((text) => text.includes("by curl's clock")),
+      verdict: verdict(run),
+      stopped: probeOf(run).stopped,
+      reads: readsOf(run).length,
+    },
+    said(run)
+  ).toEqual({
+    code: 1,
+    client: ["the first rows by curl's clock: p90 1500 ms over 21 reads"],
+    verdict: ["the first rows: p90 1300 ms over 21 reads, over 200 ms"],
+    stopped: "reads:21",
+    reads: 21,
+  });
+});
 
-test(
-  "a probe stopped by 21 slow reads whose server lines hold fewer over 200 ms is a look that waits for a new probe an hour on",
-  async () => {
-    const time = clock();
-    const run = await look("stopped slow network", {
-      announcement: servedLong(),
-      slow: true,
-      log: [...times(16, line(150)), ...times(5, line(900))],
-    });
-    const to = time.to();
-    const last = /^read again at or after (\S+) with no PROBE_ID$/.exec(run.lines.at(-1) ?? "");
-    const again = secondsOf(last?.[1] ?? "");
-    expect(
-      {
-        code: run.code,
-        verdict: verdict(run),
-        stopped: probeOf(run).stopped,
-        anHourOn: again >= time.from + 3600 && again <= to + 3600,
-      },
-      said(run)
-    ).toEqual({
-      code: 3,
-      verdict: ["the first rows: stopped after 21 reads, 5 of them over 200 ms on the server"],
-      stopped: "reads:21",
-      anHourOn: true,
-    });
-  },
-  rowLimit("short")
-);
+test("a probe stopped by 21 slow reads whose server lines hold fewer over 200 ms is a look that waits for a new probe an hour on", async () => {
+  const time = clock();
+  const run = await look("stopped slow network", {
+    announcement: servedLong(),
+    slow: true,
+    log: [...times(16, line(150)), ...times(5, line(900))],
+  });
+  const to = time.to();
+  const last = /^read again at or after (\S+) with no PROBE_ID$/.exec(run.lines.at(-1) ?? "");
+  const again = secondsOf(last?.[1] ?? "");
+  expect(
+    {
+      code: run.code,
+      verdict: verdict(run),
+      stopped: probeOf(run).stopped,
+      anHourOn: again >= time.from + 3600 && again <= to + 3600,
+    },
+    said(run)
+  ).toEqual({
+    code: 3,
+    verdict: ["the first rows: stopped after 21 reads, 5 of them over 200 ms on the server"],
+    stopped: "reads:21",
+    anHourOn: true,
+  });
+});
 
-test(
-  "the negative control: before the deploy, BEFORE_DEPLOY=1 probes main's unpaged first-rows request on the fleet that does not carry the head, without the wait, and fails; after it, the replay sends nothing and reads the same",
-  async () => {
-    const log = times(200, line(254));
-    const before = await look(
-      "control before",
-      { compare: "diverged", log },
-      { BEFORE_DEPLOY: "1" }
-    );
-    const probe = probeOf(before);
-    expect(
-      {
-        code: before.code,
-        fleet: before.lines[0],
-        request: before.lines.filter((text) => text.startsWith("the first rows' request")),
-        verdict: verdict(before),
-        stopped: probe.stopped,
-        reads: readsOf(before),
-        sleeps: before.sleeps,
-        logReads: before.gcloud,
-      },
-      said(before)
-    ).toEqual({
-      code: 1,
-      fleet: `production's fleet serves ${fleetSha}, which does not carry ${mergeSha} (GitHub's compare: diverged): BEFORE_DEPLOY=1 measures it`,
-      request: [`the first rows' request: GET ${unpagedPath}`],
-      verdict: ["the first rows: p90 254 ms over 200 reads, over 200 ms"],
-      stopped: "none",
-      reads: times(200, unpagedPath),
-      sleeps: [],
-      logReads: [probeRead(probe.id, probe.at)],
-    });
+test("the negative control: before the deploy, BEFORE_DEPLOY=1 probes main's unpaged first-rows request on the fleet that does not carry the head, without the wait, and fails; after it, the replay sends nothing and reads the same", async () => {
+  const log = times(200, line(254));
+  const before = await look("control before", { compare: "diverged", log }, { BEFORE_DEPLOY: "1" });
+  const probe = probeOf(before);
+  expect(
+    {
+      code: before.code,
+      fleet: before.lines[0],
+      request: before.lines.filter((text) => text.startsWith("the first rows' request")),
+      verdict: verdict(before),
+      stopped: probe.stopped,
+      reads: readsOf(before),
+      sleeps: before.sleeps,
+      logReads: before.gcloud,
+    },
+    said(before)
+  ).toEqual({
+    code: 1,
+    fleet: `production's fleet serves ${fleetSha}, which does not carry ${mergeSha} (GitHub's compare: diverged): BEFORE_DEPLOY=1 measures it`,
+    request: [`the first rows' request: GET ${unpagedPath}`],
+    verdict: ["the first rows: p90 254 ms over 200 reads, over 200 ms"],
+    stopped: "none",
+    reads: times(200, unpagedPath),
+    sleeps: [],
+    logReads: [probeRead(probe.id, probe.at)],
+  });
 
-    const after = await look(
-      "control after",
-      { compare: "behind", sendsNothing: true, log },
-      { BEFORE_DEPLOY: "1", PROBE_ID: probe.id, PROBE_AT: probe.at, PROBE_STOPPED: probe.stopped }
-    );
-    expect(
-      { code: after.code, verdict: verdict(after), requests: after.requests },
-      said(after)
-    ).toEqual({ code: 1, verdict: verdict(before), requests: [] });
-  },
-  rowLimit("short", "short")
-);
+  const after = await look(
+    "control after",
+    { compare: "behind", sendsNothing: true, log },
+    { BEFORE_DEPLOY: "1", PROBE_ID: probe.id, PROBE_AT: probe.at, PROBE_STOPPED: probe.stopped }
+  );
+  expect(
+    { code: after.code, verdict: verdict(after), requests: after.requests },
+    said(after)
+  ).toEqual({ code: 1, verdict: verdict(before), requests: [] });
+});
 
-test(
-  "a line whose status is not 200 fails the look",
-  async () => {
-    const log = [...distinct.slice(1).map((ms) => line(ms)), line(200, { status: 503 })];
-    const run = await look("status 503", { sendsNothing: true, log }, replaying(900));
-    expect({ code: run.code, verdict: verdict(run) }, said(run)).toEqual({
-      code: 1,
-      verdict: [
-        "the first rows: p90 180 ms over 200 reads, at most 200 ms",
-        "the first rows: 1 of the lines answered a status other than 200 (503)",
-      ],
-    });
-  },
-  rowLimit("short")
-);
+test("a line whose status is not 200 fails the look", async () => {
+  const log = [...distinct.slice(1).map((ms) => line(ms)), line(200, { status: 503 })];
+  const run = await look("status 503", { sendsNothing: true, log }, replaying(900));
+  expect({ code: run.code, verdict: verdict(run) }, said(run)).toEqual({
+    code: 1,
+    verdict: [
+      "the first rows: p90 180 ms over 200 reads, at most 200 ms",
+      "the first rows: 1 of the lines answered a status other than 200 (503)",
+    ],
+  });
+});
 
-test(
-  "a first answer that is not 200 cannot be measured, and the probe stops there",
-  async () => {
-    const run = await look("first 503", { announcement: servedLong(), issueStatus: 503 });
-    expect(
-      {
-        code: run.code,
-        reason: run.stderr.includes(
-          `the first rows: the first answer of GET ${pagedPath} is HTTP 503, not 200`
-        ),
-        reads: readsOf(run),
-        logReads: run.gcloud,
-      },
-      said(run)
-    ).toEqual({ code: 2, reason: true, reads: [pagedPath], logReads: [announcementRead] });
-  },
-  rowLimit("short")
-);
+test("a first answer that is not 200 cannot be measured, and the probe stops there", async () => {
+  const run = await look("first 503", { announcement: servedLong(), issueStatus: 503 });
+  expect(
+    {
+      code: run.code,
+      reason: run.stderr.includes(
+        `the first rows: the first answer of GET ${pagedPath} is HTTP 503, not 200`
+      ),
+      reads: readsOf(run),
+      logReads: run.gcloud,
+    },
+    said(run)
+  ).toEqual({ code: 2, reason: true, reads: [pagedPath], logReads: [announcementRead] });
+});
 
-test(
-  "a first answer that holds no issue fails, and the probe stops there",
-  async () => {
-    const run = await look("first empty", { announcement: servedLong(), noIssue: true });
-    expect(
-      { code: run.code, last: run.lines.at(-1), reads: readsOf(run), logReads: run.gcloud },
-      said(run)
-    ).toEqual({
-      code: 1,
-      last: `the first rows: the first answer of GET ${pagedPath} holds no issue, so its time shows nothing`,
-      reads: [pagedPath],
-      logReads: [announcementRead],
-    });
-  },
-  rowLimit("short")
-);
+test("a first answer that holds no issue fails, and the probe stops there", async () => {
+  const run = await look("first empty", { announcement: servedLong(), noIssue: true });
+  expect(
+    { code: run.code, last: run.lines.at(-1), reads: readsOf(run), logReads: run.gcloud },
+    said(run)
+  ).toEqual({
+    code: 1,
+    last: `the first rows: the first answer of GET ${pagedPath} holds no issue, so its time shows nothing`,
+    reads: [pagedPath],
+    logReads: [announcementRead],
+  });
+});
 
 for (const [label, production, reason] of [
   [
@@ -702,172 +642,136 @@ for (const [label, production, reason] of [
     "GET /api/v1/priorities answered HTTP 503",
   ],
 ] as const) {
-  test(
-    `${label} cannot be measured, and the look reads no issue list`,
-    async () => {
-      const run = await look(label, production);
-      expect(
-        { code: run.code, reason: run.stderr.includes(reason), reads: readsOf(run) },
-        said(run)
-      ).toEqual({ code: 2, reason: true, reads: [] });
-    },
-    rowLimit("short")
-  );
+  test(`${label} cannot be measured, and the look reads no issue list`, async () => {
+    const run = await look(label, production);
+    expect(
+      { code: run.code, reason: run.stderr.includes(reason), reads: readsOf(run) },
+      said(run)
+    ).toEqual({ code: 2, reason: true, reads: [] });
+  });
 }
 
-test(
-  "lines the log lacks within two hours of PROBE_AT are read again every 30 s for 10 minutes, then the look waits naming the probe",
-  async () => {
-    const inputs = replaying(600);
-    const run = await look(
-      "late",
-      { sendsNothing: true, log: distinct.slice(0, 150).map((ms) => line(ms)) },
-      inputs
-    );
-    expect(
-      { code: run.code, sleeps: run.sleeps, verdict: verdict(run), last: run.lines.at(-1) },
-      said(run)
-    ).toEqual({
-      code: 3,
-      sleeps: times(20, "30"),
-      verdict: ["the first rows: 150 of the 200 reads sent are in the log"],
-      last: expect.stringMatching(
-        new RegExp(
-          `^read again at or after \\S+ with PROBE_ID=${inputs.PROBE_ID} PROBE_AT=${inputs.PROBE_AT} PROBE_STOPPED=none$`
-        )
-      ),
-    });
-  },
-  rowLimit("short")
-);
+test("lines the log lacks within two hours of PROBE_AT are read again every 30 s for 10 minutes, then the look waits naming the probe", async () => {
+  const inputs = replaying(600);
+  const run = await look(
+    "late",
+    { sendsNothing: true, log: distinct.slice(0, 150).map((ms) => line(ms)) },
+    inputs
+  );
+  expect(
+    { code: run.code, sleeps: run.sleeps, verdict: verdict(run), last: run.lines.at(-1) },
+    said(run)
+  ).toEqual({
+    code: 3,
+    sleeps: times(20, "30"),
+    verdict: ["the first rows: 150 of the 200 reads sent are in the log"],
+    last: expect.stringMatching(
+      new RegExp(
+        `^read again at or after \\S+ with PROBE_ID=${inputs.PROBE_ID} PROBE_AT=${inputs.PROBE_AT} PROBE_STOPPED=none$`
+      )
+    ),
+  });
+});
 
-test(
-  "lines the log lacks two hours after PROBE_AT are lost, and the look waits for a new probe",
-  async () => {
-    const run = await look(
-      "lost",
-      { sendsNothing: true, log: distinct.slice(0, 150).map((ms) => line(ms)) },
-      replaying(3 * 3600)
-    );
-    expect({ code: run.code, tail: run.lines.slice(-2) }, said(run)).toEqual({
-      code: 3,
-      tail: [
-        `the lines of probe ${fleetSha}/0123456789abcdef the log lacks are lost: two hours have passed since PROBE_AT`,
-        expect.stringMatching(/^read again at or after \S+ with no PROBE_ID$/),
-      ],
-    });
-  },
-  rowLimit("short")
-);
+test("lines the log lacks two hours after PROBE_AT are lost, and the look waits for a new probe", async () => {
+  const run = await look(
+    "lost",
+    { sendsNothing: true, log: distinct.slice(0, 150).map((ms) => line(ms)) },
+    replaying(3 * 3600)
+  );
+  expect({ code: run.code, tail: run.lines.slice(-2) }, said(run)).toEqual({
+    code: 3,
+    tail: [
+      `the lines of probe ${fleetSha}/0123456789abcdef the log lacks are lost: two hours have passed since PROBE_AT`,
+      expect.stringMatching(/^read again at or after \S+ with no PROBE_ID$/),
+    ],
+  });
+});
 
-test(
-  "a log that holds no line of the probe after 10 minutes cannot be measured",
-  async () => {
-    const run = await look("no line", { sendsNothing: true, log: [] }, replaying(600));
-    expect(
-      {
-        code: run.code,
-        sleeps: run.sleeps.length,
-        reason: run.stderr.includes("reached the log in 10 minutes"),
-      },
-      said(run)
-    ).toEqual({ code: 2, sleeps: 20, reason: true });
-  },
-  rowLimit("short")
-);
+test("a log that holds no line of the probe after 10 minutes cannot be measured", async () => {
+  const run = await look("no line", { sendsNothing: true, log: [] }, replaying(600));
+  expect(
+    {
+      code: run.code,
+      sleeps: run.sleeps.length,
+      reason: run.stderr.includes("reached the log in 10 minutes"),
+    },
+    said(run)
+  ).toEqual({ code: 2, sleeps: 20, reason: true });
+});
 
-test(
-  "exit 1 comes before exit 3: held lines with 21 over 200 ms fail the look while the rest are missing",
-  async () => {
-    const log = [...times(129, line(50)), ...times(21, line(900))];
-    const run = await look("fails before waiting", { sendsNothing: true, log }, replaying(600));
-    expect({ code: run.code, verdict: verdict(run) }, said(run)).toEqual({
-      code: 1,
-      verdict: ["the first rows: p90 900 ms over 150 reads, over 200 ms"],
-    });
-  },
-  rowLimit("short")
-);
+test("exit 1 comes before exit 3: held lines with 21 over 200 ms fail the look while the rest are missing", async () => {
+  const log = [...times(129, line(50)), ...times(21, line(900))];
+  const run = await look("fails before waiting", { sendsNothing: true, log }, replaying(600));
+  expect({ code: run.code, verdict: verdict(run) }, said(run)).toEqual({
+    code: 1,
+    verdict: ["the first rows: p90 900 ms over 150 reads, over 200 ms"],
+  });
+});
 
-test(
-  "a gcloud logging read that fails cannot be measured",
-  async () => {
-    const run = await look("log refused", { sendsNothing: true, logRefused: true }, replaying(600));
-    expect(
-      { code: run.code, reason: run.stderr.includes(logReadRefusedReason) },
-      said(run)
-    ).toEqual({ code: 2, reason: true });
-  },
-  rowLimit("short")
-);
+test("a gcloud logging read that fails cannot be measured", async () => {
+  const run = await look("log refused", { sendsNothing: true, logRefused: true }, replaying(600));
+  expect({ code: run.code, reason: run.stderr.includes(logReadRefusedReason) }, said(run)).toEqual({
+    code: 2,
+    reason: true,
+  });
+});
 
-test(
-  "a line of the probe that holds no elapsed_ms cannot be measured",
-  async () => {
-    const run = await look(
-      "no elapsed",
-      { sendsNothing: true, log: [line(40).replace(/ elapsed_ms=\d+/, "")] },
-      replaying(600)
-    );
-    expect(
-      { code: run.code, reason: run.stderr.includes("holds no elapsed_ms:") },
-      said(run)
-    ).toEqual({ code: 2, reason: true });
-  },
-  rowLimit("short")
-);
+test("a line of the probe that holds no elapsed_ms cannot be measured", async () => {
+  const run = await look(
+    "no elapsed",
+    { sendsNothing: true, log: [line(40).replace(/ elapsed_ms=\d+/, "")] },
+    replaying(600)
+  );
+  expect(
+    { code: run.code, reason: run.stderr.includes("holds no elapsed_ms:") },
+    said(run)
+  ).toEqual({ code: 2, reason: true });
+});
 
 for (const [label, compare, inputs] of [
   ["a commit that does not carry the merge", "behind", {}],
   ["a commit that carries the merge under BEFORE_DEPLOY=1", "ahead", { BEFORE_DEPLOY: "1" }],
 ] as const) {
-  test(
-    `a probe id of ${label} read another build: the look cannot measure, and reads nothing`,
-    async () => {
-      const run = await look(
-        `another build ${compare}`,
-        { compare, sendsNothing: true, log: distinct.map((ms) => line(ms)) },
-        { ...replaying(900), ...inputs }
-      );
-      expect(
-        {
-          code: run.code,
-          reason: run.stderr.includes("it read another build"),
-          compares: run.gh,
-          reads: run.requests.length + run.gcloud.length,
-        },
-        said(run)
-      ).toEqual({ code: 2, reason: true, compares: [fleetCompare], reads: 0 });
-    },
-    rowLimit("short")
-  );
+  test(`a probe id of ${label} read another build: the look cannot measure, and reads nothing`, async () => {
+    const run = await look(
+      `another build ${compare}`,
+      { compare, sendsNothing: true, log: distinct.map((ms) => line(ms)) },
+      { ...replaying(900), ...inputs }
+    );
+    expect(
+      {
+        code: run.code,
+        reason: run.stderr.includes("it read another build"),
+        compares: run.gh,
+        reads: run.requests.length + run.gcloud.length,
+      },
+      said(run)
+    ).toEqual({ code: 2, reason: true, compares: [fleetCompare], reads: 0 });
+  });
 }
 
 // A replay of a probe that stopped where the server was not slow owes a new probe, an hour from
 // now by the host's clock: a clock that answers no count of seconds there ends the look, which
 // cannot measure, rather than naming a time an hour after the epoch.
-test(
-  "a clock that answers no count of seconds for the line a waiting look ends on cannot measure",
-  async () => {
-    const run = await look(
-      "no clock",
-      { sendsNothing: true, clock: "not-a-clock", log: times(21, line(40)) },
-      replaying(600, "reads:21")
-    );
-    expect(
-      {
-        code: run.code,
-        verdict: verdict(run),
-        reason: run.stderr.includes("date -u +%s answered not-a-clock, not a count of seconds"),
-        waits: run.lines.filter((text) => text.startsWith("read again")),
-      },
-      said(run)
-    ).toEqual({
-      code: 2,
-      verdict: ["the first rows: stopped after 21 reads, 0 of them over 200 ms on the server"],
-      reason: true,
-      waits: [],
-    });
-  },
-  rowLimit("short")
-);
+test("a clock that answers no count of seconds for the line a waiting look ends on cannot measure", async () => {
+  const run = await look(
+    "no clock",
+    { sendsNothing: true, clock: "not-a-clock", log: times(21, line(40)) },
+    replaying(600, "reads:21")
+  );
+  expect(
+    {
+      code: run.code,
+      verdict: verdict(run),
+      reason: run.stderr.includes("date -u +%s answered not-a-clock, not a count of seconds"),
+      waits: run.lines.filter((text) => text.startsWith("read again")),
+    },
+    said(run)
+  ).toEqual({
+    code: 2,
+    verdict: ["the first rows: stopped after 21 reads, 0 of them over 200 ms on the server"],
+    reason: true,
+    waits: [],
+  });
+});

@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
-import { rowLimit, runBounded } from "./bounded-subprocess";
+import { runBounded } from "./bounded-subprocess";
 
 // `bun run typecheck` has to check every file on every run. `tsc -b` holds a program up to date
 // from its own root files, its project files and its references, and a file the program reaches
@@ -99,31 +99,27 @@ function layOut(root: string, script: string): { dispatch: string; library: stri
 async function typecheck(dispatch: string): Promise<{ code: number; stdout: string }> {
   const { code, stdout } = await runBounded({
     argv: [process.execPath, "run", "typecheck"],
-    bound: "short",
+    bound: "harnessChild",
     cwd: dispatch,
     from: import.meta.url,
   });
   return { code, stdout };
 }
 
-test(
-  "a change in a linked workspace package after a first typecheck fails the second one",
-  async () => {
-    const { dispatch, library } = layOut(scratch(), typecheckScript());
-    expect(await typecheck(dispatch)).toEqual({ code: 0, stdout: "" });
-    expect(
-      readdirSync(join(dispatch, ".tsbuild/app")).filter((name) => name.endsWith(".tsbuildinfo"))
-    ).toEqual(["tsconfig.app.tsbuildinfo"]);
+test("a change in a linked workspace package after a first typecheck fails the second one", async () => {
+  const { dispatch, library } = layOut(scratch(), typecheckScript());
+  expect(await typecheck(dispatch)).toEqual({ code: 0, stdout: "" });
+  expect(
+    readdirSync(join(dispatch, ".tsbuild/app")).filter((name) => name.endsWith(".tsbuildinfo"))
+  ).toEqual(["tsconfig.app.tsbuildinfo"]);
 
-    writeFileSync(library, 'export const x: string = "1";\n');
-    const second = await typecheck(dispatch);
-    const ts2322 = second.stdout
-      .split("\n")
-      .filter((line) => /^web\/src\/a\.ts\(\d+,\d+\): error TS2322: /.test(line));
-    expect({ exit: second.code === 0 ? "0" : "non-zero", ts2322: ts2322.length }).toEqual({
-      exit: "non-zero",
-      ts2322: 1,
-    });
-  },
-  rowLimit("short", "short")
-);
+  writeFileSync(library, 'export const x: string = "1";\n');
+  const second = await typecheck(dispatch);
+  const ts2322 = second.stdout
+    .split("\n")
+    .filter((line) => /^web\/src\/a\.ts\(\d+,\d+\): error TS2322: /.test(line));
+  expect({ exit: second.code === 0 ? "0" : "non-zero", ts2322: ts2322.length }).toEqual({
+    exit: "non-zero",
+    ts2322: 1,
+  });
+});

@@ -23,7 +23,7 @@ import {
   type SeededInboxRow,
   Supervisor,
 } from "../local-instance-support";
-import { bounds, eventually, rowLimit, runBounded, watch } from "./bounded-subprocess";
+import { bounds, eventually, runBounded, watch } from "./bounded-subprocess";
 
 const makeDirectory = temporaryDirectories("local-instance-support");
 
@@ -591,18 +591,14 @@ describe("agentViewRefusal", () => {
     expect(elapsedMs).toBeGreaterThanOrEqual(neverHoldsBoundMs);
   });
 
-  test(
-    "a Dispatch that sends nothing on the live socket is the refusal of the client's own 2 s bound, saying the socket received nothing",
-    async () => {
-      const dispatch = dispatchAnswering(() => undefined);
-      const { elapsedMs, refusal } = await answerFrom(dispatch.url, {}, SESSION, neverHoldsBoundMs);
-      // The stand-in takes the upgrade and the subscribe and sends no frame, so the socket has
-      // received nothing whenever the client's timer runs.
-      expect(refusal).toBe(boundRefusal("the socket received nothing"));
-      expect(elapsedMs).toBeGreaterThanOrEqual(neverHoldsBoundMs);
-    },
-    rowLimit("short")
-  );
+  test("a Dispatch that sends nothing on the live socket is the refusal of the client's own 2 s bound, saying the socket received nothing", async () => {
+    const dispatch = dispatchAnswering(() => undefined);
+    const { elapsedMs, refusal } = await answerFrom(dispatch.url, {}, SESSION, neverHoldsBoundMs);
+    // The stand-in takes the upgrade and the subscribe and sends no frame, so the socket has
+    // received nothing whenever the client's timer runs.
+    expect(refusal).toBe(boundRefusal("the socket received nothing"));
+    expect(elapsedMs).toBeGreaterThanOrEqual(neverHoldsBoundMs);
+  });
 });
 
 describe("awaitSeededInbox", () => {

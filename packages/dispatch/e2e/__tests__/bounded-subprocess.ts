@@ -52,9 +52,9 @@
  *
  * STAYS rows inherit the `test:harness` command's 60 s guard. The bounds of waits that run
  * in series must sum to less than 55 s; waits started together count as their largest bound.
- * Each bound is at least twice the slowest reading on either load: the 2-core pod beside two
- * `yes > /dev/null` loops, and CI's `dispatch-ui-harness` lane (4 vCPU, `--parallel=8`; run
- * 47174618257, job 144565538898). The loaded harness ledger of INFRA-7705 records the readings:
+ * The four ordinary STAYS bounds below are at least twice the slowest reading on either load:
+ * the 2-core pod beside two `yes > /dev/null` loops, and CI's `dispatch-ui-harness` lane (4 vCPU,
+ * `--parallel=8`; run 47174618257, job 144565538898). The loaded harness ledger records:
  *
  * - `harnessChild`: 3,530 ms in the pod and 3,302 ms in CI (both `delivery-live-probe.test.ts`).
  * - `fixturePlaywright`: 7,101 ms in the pod (the `shard-groups` fixture's six legs beside full
@@ -63,6 +63,11 @@
  *   26,937 ms in CI (`shard-split.test.ts`).
  * - `generation`: 15,387 ms in the pod (`row-map.test.ts`) and 27,004 ms in CI.
  * - `stuckOnPurpose` is a control that hits its bound by design; it took 5,030 ms in the pod.
+ *
+ * Single-file readings in the shared pod, without extra load, set two more bounds:
+ * `repositoryCensus` at 30 s against 8,820 ms (`census-scripts.test.ts`), and `mergeStep` at
+ * 40 s against 8,912 ms (`merge-reports.test.ts`). Neither has a loaded or CI reading yet.
+ * The census row waits on one child; a merge row's setup and merge bounds total 50 s.
  *
  * Driver and repeat rows still size their guards with `rowLimit`. Their bounds are at least
  * three times the largest reading of their kind:
@@ -109,6 +114,10 @@ export const bounds = Object.freeze({
   listing: 54_100,
   /** `bun e2e/tools/row-map.ts`, which starts two listings of its own. */
   generation: 54_100,
+  /** One census group of `web/scripts/census/census.ts` run over this whole repository. */
+  repositoryCensus: 30_000,
+  /** One run of `.github/scripts/dispatch-browser-merge-reports.sh` over a fixture's blob. */
+  mergeStep: 40_000,
   /** One run of `e2e/acceptance/outside-edge-refusals.sh` that probes a stand-in edge. */
   edgeRun: 540_000,
   /** The deliberate stuck child that proves a timeout reports its output and live processes. */

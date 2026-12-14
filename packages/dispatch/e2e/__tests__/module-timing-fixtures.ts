@@ -79,9 +79,9 @@ interface RunOptions {
 }
 interface FixtureRuns {
   run(name: string, options?: RunOptions): Promise<FixtureRun>;
-  /** Starts `argv` in the package directory under the short bound with the caller's `env` as
-   *  given, but for the three Playwright report variables of `reportIsolation`, which it clears,
-   *  and retains the child's stdout, stderr and exit code. */
+  /** Starts `argv` in the package directory under the `fixturePlaywright` bound with the
+   *  caller's `env` as given, but for the three Playwright report variables of `reportIsolation`,
+   *  which it clears, and retains the child's stdout, stderr and exit code. */
   probe(
     name: string,
     argv: readonly string[],
@@ -112,7 +112,7 @@ export function fixtureRuns(options: { group: string; root: string; from: string
       claim(name);
       const run = await runBounded({
         argv,
-        bound: "short",
+        bound: "fixturePlaywright",
         cwd: dispatchPackage,
         env: { ...env, ...reportIsolation },
         from,
@@ -178,7 +178,7 @@ export function fixtureRuns(options: { group: string; root: string; from: string
           config,
           ...args,
         ],
-        bound: "short",
+        bound: "fixturePlaywright",
         cwd: dispatchPackage,
         env: childEnv,
         from,

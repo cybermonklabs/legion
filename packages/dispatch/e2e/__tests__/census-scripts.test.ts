@@ -24,7 +24,7 @@ import { hostTool, skipWithout } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 
-import { rowLimit, runBounded } from "./bounded-subprocess";
+import { runBounded } from "./bounded-subprocess";
 
 const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
 const groupFile = fileURLToPath(
@@ -69,7 +69,7 @@ async function fixtureRepository(
   ]) {
     const { code, named, stderr } = await runBounded({
       argv,
-      bound: "short",
+      bound: "harnessChild",
       cwd: repo,
       env,
       from: import.meta.url,
@@ -94,7 +94,7 @@ async function groupRun(
     "console.log(JSON.stringify({ hits: result.hits, counts: result.counts }));";
   const { code, named, stderr, stdout } = await runBounded({
     argv: [bun, "--eval", script],
-    bound: "short",
+    bound: "harnessChild",
     cwd: dispatchPackage,
     env,
     from: import.meta.url,
@@ -125,8 +125,7 @@ test.skipIf(withoutGit)(
     const result = await groupRun(repo, env);
     expect(result.hits).toEqual([]);
     expect(result.counts).toEqual({ items: 3, placed: 3, unplaced: 0 });
-  },
-  rowLimit("short", "short", "short")
+  }
 );
 
 test.skipIf(withoutGit)(
@@ -154,8 +153,7 @@ test.skipIf(withoutGit)(
     const { counts } = await groupRun(repo, env);
     // The one file under a `scripts` directory, and the three package scripts.
     expect(counts.items).toBe(1 + Object.keys(scripts).length);
-  },
-  rowLimit("short", "short", "short")
+  }
 );
 
 test.skipIf(withoutGit)(
@@ -223,8 +221,7 @@ export const preload = new URL("../tools/inline-type-only.cjs", import.meta.url)
       ].map((path) => expect.objectContaining({ path }))
     );
     expect(result.counts).toEqual({ items: 7, placed: 1, unplaced: 6 });
-  },
-  rowLimit("short", "short", "short")
+  }
 );
 
 // The Bazel form's CI steps: each test target of the two packages' BUILD.bazel files runs its
@@ -266,8 +263,7 @@ test.skipIf(withoutGit)(
       },
     ]);
     expect(result.counts).toEqual({ items: 5, placed: 4, unplaced: 1 });
-  },
-  rowLimit("short", "short", "short")
+  }
 );
 
 // The group reads a target's command from literals alone, so a target whose command is written
@@ -288,7 +284,7 @@ test.skipIf(withoutGit)(
     );
     const { code, stdout } = await runBounded({
       argv: [bun, runnerFile, "--group", "scripts"],
-      bound: "short",
+      bound: "harnessChild",
       cwd: repo,
       env,
       from: import.meta.url,
@@ -300,8 +296,7 @@ test.skipIf(withoutGit)(
         'UNKNOWN: group scripts: the Bazel targets cannot be read: packages/dispatch/BUILD.bazel: bun_script_test\'s command is no literal: _BUILD + ["--manifest"]',
       ],
     });
-  },
-  rowLimit("short", "short", "short")
+  }
 );
 
 // The runner lists its groups by `readdirSync(join(import.meta.dir, "groups"))` and imports each,
@@ -314,7 +309,7 @@ test.skipIf(withoutGit)(
     const runnerPlace = "kind 2: packages/dispatch/web/scripts/census/census.ts";
     const { code, named, stderr, stdout } = await runBounded({
       argv: [bun, runnerFile, "--group", "scripts"],
-      bound: "short",
+      bound: "repositoryCensus",
       cwd: dispatchPackage,
       env: rowEnvironment(),
       from: import.meta.url,
@@ -332,6 +327,5 @@ test.skipIf(withoutGit)(
         return places.includes(runnerPlace) ? [] : [line];
       });
     expect(unplaced, `${named} exited ${code}:\n${stdout}\n${stderr}`).toEqual([]);
-  },
-  rowLimit("short")
+  }
 );

@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import ts from "typescript";
+import { bazelSteps } from "../../web/scripts/census/bazel-steps";
 import {
   collectedDirectory,
   collectedTestFile,
@@ -110,27 +111,31 @@ function timeoutFlags(command: string): number[] {
   );
 }
 
-test("package.json's test scripts and ci-job-dispatch-ui.yaml's DISPATCH_TEST_ lines hold no --timeout above 60000, and the four commands match", () => {
+test("package.json's test scripts and BUILD.bazel's lanes hold no --timeout above 60000, and the lanes run the test script's commands", () => {
   const { scripts } = readManifest(dispatchDir);
-  const workflow = Bun.YAML.parse(
-    readFileSync(resolve(dispatchDir, "../../.github/workflows/ci-job-dispatch-ui.yaml"), "utf8")
-  ) as { env: Record<string, string> };
-  const workflowCommands = new Map(
-    Object.entries(workflow.env).filter(([name]) => name.startsWith("DISPATCH_TEST_"))
-  );
-  const names = [
-    "DISPATCH_TEST_BUILD",
-    "DISPATCH_TEST_WEB",
-    "DISPATCH_TEST_SIGN_OUT",
-    "DISPATCH_TEST_HARNESS",
-  ];
-  expect([...workflowCommands.keys()].sort()).toEqual([...names].sort());
-  expect(scripts.test).toBe(
-    names.map((name) => `bun run ${workflowCommands.get(name)}`).join(" && ")
+  // Each lane's `before` (`same_test_script`) fails where package.json's `test` is not
+  // `_TEST_SCRIPT`, so the lanes below run the script's commands only while the two agree.
+  const build = readFileSync(join(dispatchDir, "BUILD.bazel"), "utf8");
+  expect(/^_TEST_SCRIPT = "([^"]*)"$/m.exec(build)?.[1]).toBe(scripts.test);
+  const lanes = bazelSteps(resolve(dispatchDir, "../.."))
+    .steps.filter(
+      ({ label, words }) =>
+        label.startsWith("//packages/dispatch:") &&
+        words[1] === "run" &&
+        words[2].startsWith("test")
+    )
+    .map(({ label, words }) => [label, words.join(" ")] as const);
+  const [contracts, ...commands] = scripts.test.split(" && ");
+  expect(contracts).toBe("bun run build:contracts");
+  expect(lanes.map(([, command]) => command).sort()).toEqual(commands.sort());
+  const targets = [...build.matchAll(/^bun_test\(\n([\s\S]*?)^\)/gm)].map((match) => match[1]);
+  const harness = targets.find((target) => /^\s*name = "bun_test_harness",$/m.test(target));
+  expect(harness?.match(/^\s*before = (.+),$/m)?.[1]).toContain(
+    "cd packages/dispatch && bun run build:contracts\\n"
   );
   const checked = [
     ...Object.entries(scripts).filter(([name]) => name === "test" || name.startsWith("test:")),
-    ...workflowCommands,
+    ...lanes,
   ];
   const above = checked.flatMap(([name, command]) =>
     timeoutFlags(command)

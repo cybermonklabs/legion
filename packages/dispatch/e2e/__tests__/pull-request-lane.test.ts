@@ -30,7 +30,6 @@ import {
   tagged,
 } from "../configurations";
 import config from "../playwright.config";
-import { rowLimit } from "./bounded-subprocess";
 import {
   askCardCommand,
   fullArm,
@@ -67,40 +66,36 @@ test("the full lane includes every row of the pull-request lane it replaces", as
   expect(subset.filter((row) => !full.has(rowKey(row))).map(rowKey)).toEqual([]);
 });
 
-test(
-  "the full lane covers all four ask-card specs across Chromium and iPhone",
-  async () => {
-    expect(askCardCommand.slice(0, 4)).toEqual([
-      "playwright",
-      "test",
-      "--config",
-      "e2e/playwright.config.ts",
-    ]);
-    const files = [
-      "ask-card-rewrite.e2e.ts",
-      "ask-card-define.e2e.ts",
-      "ask-card-menu.e2e.ts",
-      "ask-card-quote.e2e.ts",
-    ];
-    const projects = ["chromium", "iphone"];
-    const askCard = rowsOfListing(await askCardSelection);
-    expect([...new Set(askCard.map((row) => row.project))].sort()).toEqual([...projects].sort());
-    expect([...new Set(askCard.map((row) => row.file))].sort()).toEqual([...files].sort());
-    const full = rowsOfListing(await fullSelection);
-    for (const project of projects) {
-      for (const file of files) {
-        const expected = askCard.filter((row) => row.project === project && row.file === file);
-        expect(
-          full
-            .filter((row) => row.project === project && row.file === file)
-            .map(rowKey)
-            .sort()
-        ).toEqual(expected.map(rowKey).sort());
-      }
+test("the full lane covers all four ask-card specs across Chromium and iPhone", async () => {
+  expect(askCardCommand.slice(0, 4)).toEqual([
+    "playwright",
+    "test",
+    "--config",
+    "e2e/playwright.config.ts",
+  ]);
+  const files = [
+    "ask-card-rewrite.e2e.ts",
+    "ask-card-define.e2e.ts",
+    "ask-card-menu.e2e.ts",
+    "ask-card-quote.e2e.ts",
+  ];
+  const projects = ["chromium", "iphone"];
+  const askCard = rowsOfListing(await askCardSelection);
+  expect([...new Set(askCard.map((row) => row.project))].sort()).toEqual([...projects].sort());
+  expect([...new Set(askCard.map((row) => row.file))].sort()).toEqual([...files].sort());
+  const full = rowsOfListing(await fullSelection);
+  for (const project of projects) {
+    for (const file of files) {
+      const expected = askCard.filter((row) => row.project === project && row.file === file);
+      expect(
+        full
+          .filter((row) => row.project === project && row.file === file)
+          .map(rowKey)
+          .sort()
+      ).toEqual(expected.map(rowKey).sort());
     }
-  },
-  rowLimit("listing")
-);
+  }
+});
 
 /** The number of rows the pull-request lane may schedule (dispatch://INFRA-1407's R1). */
 const laneBudget = 350;

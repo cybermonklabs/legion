@@ -24,7 +24,7 @@ import { fileURLToPath } from "node:url";
 import { filesOnCommandLine } from "../configurations";
 import { realBrokerVariable } from "../harness-real-broker";
 import { optionValueClasses } from "../playwright-argv";
-import { rowLimit, runBounded } from "./bounded-subprocess";
+import { runBounded } from "./bounded-subprocess";
 import { playwrightArgv } from "./playwright-listing";
 
 const module = (name: string) => fileURLToPath(new URL(`../${name}`, import.meta.url));
@@ -275,7 +275,7 @@ function tableIn(argv: readonly string[], env: Record<string, string>) {
     "console.log(JSON.stringify({ ids, handed }));";
   return runBounded({
     argv: ["bun", "-e", script],
-    bound: "short",
+    bound: "harnessChild",
     // TMPDIR: the child writes under its temporary directory, which on a machine whose TMPDIR
     // names the only writable volume is not /tmp.
     env: { PATH: process.env.PATH ?? "", TMPDIR: tmpdir(), ...env },
@@ -295,39 +295,27 @@ const startsNeither = { handed: "0", started: [] };
 const startsBoth = { handed: "1", started: thePair };
 
 describe("which processes start the pair", () => {
-  test(
-    "a run of one unrelated spec starts neither half, and hands its workers 0",
-    async () => {
-      expect(await pairIn(playwrightArgv(unrelatedSpec))).toEqual(startsNeither);
-    },
-    rowLimit("short")
-  );
+  test("a run of one unrelated spec starts neither half, and hands its workers 0", async () => {
+    expect(await pairIn(playwrightArgv(unrelatedSpec))).toEqual(startsNeither);
+  });
 
-  test(
-    "a negative-number filter leaves only the unrelated spec after the post-dash drop",
-    async () => {
-      expect(await pairIn(playwrightArgv(unrelatedSpec, "--grep", "--", "-3"))).toEqual(
-        startsNeither
-      );
-    },
-    rowLimit("short")
-  );
+  test("a negative-number filter leaves only the unrelated spec after the post-dash drop", async () => {
+    expect(await pairIn(playwrightArgv(unrelatedSpec, "--grep", "--", "-3"))).toEqual(
+      startsNeither
+    );
+  });
 
   /** A row that reads each of `lines` as a reading of its own, all at once, and expects
-   *  `expected` of every one, so the row's limit is read from the list. */
+   *  `expected` of every one. */
   function rowOverLines(
     title: string,
     lines: readonly (readonly string[])[],
     expected: typeof startsNeither | typeof startsBoth
   ) {
-    test(
-      title,
-      async () => {
-        const pairs = await Promise.all(lines.map((argv) => pairIn(argv)));
-        for (const pair of pairs) expect(pair).toEqual(expected);
-      },
-      rowLimit({ atOnce: lines.map(() => "short" as const) })
-    );
+    test(title, async () => {
+      const pairs = await Promise.all(lines.map((argv) => pairIn(argv)));
+      for (const pair of pairs) expect(pair).toEqual(expected);
+    });
   }
 
   rowOverLines(
@@ -386,89 +374,62 @@ describe("which processes start the pair", () => {
     startsBoth
   );
 
-  // Each environment is one reading of its own, all at once, so the row's limit is read from the
-  // list.
+  // Each environment is one reading of its own, all at once.
   const environmentsWithoutThePair: Record<string, string>[] = [
     { DISPATCH_E2E_AGENT_SECRETS_URL: "" },
     { DISPATCH_E2E_AGENT_SECRETS_URL: "http://127.0.0.1:9/" },
     { PLAYWRIGHT_BASE_URL: "https://dispatch.example" },
     { DISPATCH_E2E_PROCESSES: "2" },
   ];
-  test(
-    "the broker switch, a deployed run and two-process mode start neither, whatever is named",
-    async () => {
-      const pairs = await Promise.all(
-        environmentsWithoutThePair.map((env) =>
-          pairIn(playwrightArgv("e2e/broker-approval.e2e.ts"), env)
-        )
-      );
-      for (const pair of pairs) expect(pair).toEqual(startsNeither);
-    },
-    rowLimit({ atOnce: environmentsWithoutThePair.map(() => "short" as const) })
-  );
+  test("the broker switch, a deployed run and two-process mode start neither, whatever is named", async () => {
+    const pairs = await Promise.all(
+      environmentsWithoutThePair.map((env) =>
+        pairIn(playwrightArgv("e2e/broker-approval.e2e.ts"), env)
+      )
+    );
+    for (const pair of pairs) expect(pair).toEqual(startsNeither);
+  });
 
   // The two runners at once, and then each follower under each runner's answer, all at once: the
-  // followers read what the runners handed, so the row waits for two groups, and its limit is
-  // read from the two lists.
+  // followers read what the runners handed, so the row waits for two groups.
   const runners = [playwrightArgv(unrelatedSpec), playwrightArgv("e2e/broker-approval.e2e.ts")];
   const followers = [workerArgv, listenerArgv];
-  test(
-    "a worker and a listener follow the runner's answer, having no command line of their own",
-    async () => {
-      const [narrow, wide] = await Promise.all(runners.map((argv) => pairIn(argv)));
-      expect([narrow.handed, wide.handed]).toEqual(["0", "1"]);
-      const [underNarrow, underWide] = await Promise.all([
-        Promise.all(
-          followers.map((argv) => pairIn(argv, { [realBrokerVariable]: narrow.handed ?? "" }))
-        ),
-        Promise.all(
-          followers.map((argv) => pairIn(argv, { [realBrokerVariable]: wide.handed ?? "" }))
-        ),
-      ]);
-      for (const pair of underNarrow) expect(pair).toEqual(startsNeither);
-      for (const pair of underWide) expect(pair).toEqual(startsBoth);
-    },
-    rowLimit(
-      { atOnce: runners.map(() => "short" as const) },
-      { atOnce: followers.flatMap(() => runners.map(() => "short" as const)) }
-    )
-  );
+  test("a worker and a listener follow the runner's answer, having no command line of their own", async () => {
+    const [narrow, wide] = await Promise.all(runners.map((argv) => pairIn(argv)));
+    expect([narrow.handed, wide.handed]).toEqual(["0", "1"]);
+    const [underNarrow, underWide] = await Promise.all([
+      Promise.all(
+        followers.map((argv) => pairIn(argv, { [realBrokerVariable]: narrow.handed ?? "" }))
+      ),
+      Promise.all(
+        followers.map((argv) => pairIn(argv, { [realBrokerVariable]: wide.handed ?? "" }))
+      ),
+    ]);
+    for (const pair of underNarrow) expect(pair).toEqual(startsNeither);
+    for (const pair of underWide) expect(pair).toEqual(startsBoth);
+  });
 
-  test(
-    "a harness started outside Playwright, with no answer handed to it, starts both",
-    async () => {
-      // `e2e/harness-up.ts` and `bun run dispatch:local` start every row the table offers.
-      expect(await pairIn(harnessUpArgv)).toEqual({ handed: null, started: thePair });
-    },
-    rowLimit("short")
-  );
+  test("a harness started outside Playwright, with no answer handed to it, starts both", async () => {
+    // `e2e/harness-up.ts` and `bun run dispatch:local` start every row the table offers.
+    expect(await pairIn(harnessUpArgv)).toEqual({ handed: null, started: thePair });
+  });
 
-  // A runner over each inherited answer, both at once, so the row's limit is read from the list.
+  // A runner over each inherited answer, both at once.
   const overInherited = [
     { argv: playwrightArgv("e2e/broker-approval.e2e.ts"), inherited: "0" },
     { argv: playwrightArgv(unrelatedSpec), inherited: "1" },
   ];
-  test(
-    "a runner decides again over an answer it inherited from another run",
-    async () => {
-      const [overZero, overOne] = await Promise.all(
-        overInherited.map(({ argv, inherited }) =>
-          pairIn(argv, { [realBrokerVariable]: inherited })
-        )
-      );
-      expect(overZero).toEqual(startsBoth);
-      expect(overOne).toEqual(startsNeither);
-    },
-    rowLimit({ atOnce: overInherited.map(() => "short" as const) })
-  );
+  test("a runner decides again over an answer it inherited from another run", async () => {
+    const [overZero, overOne] = await Promise.all(
+      overInherited.map(({ argv, inherited }) => pairIn(argv, { [realBrokerVariable]: inherited }))
+    );
+    expect(overZero).toEqual(startsBoth);
+    expect(overOne).toEqual(startsNeither);
+  });
 
-  test(
-    "a process handed any other answer refuses it, naming the values it takes",
-    async () => {
-      const { code, stderr } = await tableIn(workerArgv, { [realBrokerVariable]: "yes" });
-      expect(code).not.toBe(0);
-      expect(stderr).toContain(`${realBrokerVariable} must be "1", "0" or unset, not "yes"`);
-    },
-    rowLimit("short")
-  );
+  test("a process handed any other answer refuses it, naming the values it takes", async () => {
+    const { code, stderr } = await tableIn(workerArgv, { [realBrokerVariable]: "yes" });
+    expect(code).not.toBe(0);
+    expect(stderr).toContain(`${realBrokerVariable} must be "1", "0" or unset, not "yes"`);
+  });
 });

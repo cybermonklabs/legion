@@ -465,7 +465,7 @@ export async function cli(
   const { code, stdout, stderr } = await runBounded({
     argv,
     env,
-    bound: "short",
+    bound: "harnessChild",
     from: import.meta.url,
   });
   return { status: code, stdout, stderr };

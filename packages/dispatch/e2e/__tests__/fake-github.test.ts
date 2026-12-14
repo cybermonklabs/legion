@@ -1,18 +1,16 @@
 import { expect, test } from "bun:test";
 import { fileURLToPath } from "node:url";
 import { withoutHarnessPort } from "../harness-ports";
-import { rowLimit, runBounded } from "./bounded-subprocess";
+import { runBounded } from "./bounded-subprocess";
 
 // One bounded child owns the fake and exits with it; no browser or Dispatch stack is started.
-test(
-  "GitHub attribution reads page commits and return complete consistent pull requests",
-  async () => {
-    const module = fileURLToPath(new URL("../fake-github.ts", import.meta.url));
-    const run = await runBounded({
-      argv: [
-        process.execPath,
-        "--eval",
-        `import { strict as assert } from "node:assert";
+test("GitHub attribution reads page commits and return complete consistent pull requests", async () => {
+  const module = fileURLToPath(new URL("../fake-github.ts", import.meta.url));
+  const run = await runBounded({
+    argv: [
+      process.execPath,
+      "--eval",
+      `import { strict as assert } from "node:assert";
 let origin = "";
 const log = console.log;
 console.log = (line) => {
@@ -72,14 +70,12 @@ await fetch(origin + "/__fixture/repos", {method: "PUT", body: JSON.stringify(se
 assert.deepEqual((await get("/__fixture/requests")).paths, {});
 console.log("PASS complete pull, commit-pulls, paginated messages, first-commit date, empty known PR, unseeded errors and counters");
 process.exit(0);`,
-      ],
-      bound: "short",
-      env: withoutHarnessPort("fakeGithub"),
-      from: import.meta.url,
-    });
-    console.log(run.stdout);
-    expect(run.code, run.stderr).toBe(0);
-    expect(run.stdout).toContain("PASS complete pull, commit-pulls, paginated messages");
-  },
-  rowLimit("short")
-);
+    ],
+    bound: "harnessChild",
+    env: withoutHarnessPort("fakeGithub"),
+    from: import.meta.url,
+  });
+  console.log(run.stdout);
+  expect(run.code, run.stderr).toBe(0);
+  expect(run.stdout).toContain("PASS complete pull, commit-pulls, paginated messages");
+});
