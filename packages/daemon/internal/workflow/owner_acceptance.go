@@ -454,8 +454,8 @@ func (e *Engine) restartFailedOwner(ctx context.Context, tx pgx.Tx, issue record
 // the failure of the child's own architect, by what restartFailedOwner did (claimFailed). Where
 // the daemon starts the owner again, or a start of it is queued, the reason says how the architect
 // above stops an owner that fails at each start for a cause that stays: stop_task, or, where that
-// answers PLAN_NOT_TAKEN, a person's word to park the child, since an architect writes backlog only
-// when a person asked for it.
+// answers PLAN_NOT_TAKEN, asking a person whether to park the child, since an architect writes no
+// status on a child.
 func childRestartReason(issue record.Issue, restart ownerRestart) string {
 	start := "the daemon starts it again now"
 	switch restart {
