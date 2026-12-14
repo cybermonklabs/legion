@@ -99,9 +99,12 @@ theorem moot {c : Ctx} (w : Wait) (b : Core.Withdrawal) (u : Untils c.s) : Until
   · exact u
 
 theorem wakeC {c : Ctx} (w : Wait) (u : Untils c.s) : Untils (c.wakeC w).s := by
-  unfold Ctx.wakeC Ctx.wake
+  rw [Ctx.wakeC_eq]
   split
-  · exact (u.emit_ _).endWait w _
+  · have u0 : Untils (c.wakeFrom w).s := by
+      unfold Ctx.wakeFrom
+      split <;> exact u
+    exact (u0.emit_ _).endWait w _
   · exact u
 
 theorem openWaitC {c : Ctx} (w : Wait) (u : Untils c.s) : Untils (c.openWaitC w).s := by
@@ -118,14 +121,16 @@ theorem waitDeclared {c : Ctx} (ev : WaitDeclared) (u : Untils c.s) : Untils (c.
     have hgt : 0 < ev.for := Int64.not_le.1 hle.1
     split
     · exact u
-    · extract_lets c2 w
-      simp only [Ctx.openWait_eq]
+    · extract_lets c2 w o
       have u2 : Untils c2.s := by
         simp only [c2]
         split
         · exact u.endWait _ _
         · exact u
-      have u3 := u2.openWaitC w
+      have u3 : Untils (if o = true then (c2.openWaitC w, c2.openWaitE w) else (c2, 0)).1.s := by
+        split
+        · exact u2.openWaitC w
+        · exact u2
       refine ⟨u3.1, fun x hx => ?_⟩
       rcases mem_putBy hx with rfl | hx
       · exact add_ne_zero_of_nonneg_pos u2.1 hgt
@@ -134,6 +139,8 @@ theorem waitDeclared {c : Ctx} (ev : WaitDeclared) (u : Untils c.s) : Untils (c.
 theorem waitEnded {c : Ctx} (ev : WaitEnded) (u : Untils c.s) : Untils (c.waitEnded ev).s := by
   unfold Ctx.waitEnded
   dsimp only
+  split
+  · exact u.emit_ _
   split
   · exact u
   · split
@@ -232,7 +239,13 @@ theorem issueFacts {c : Ctx} (ev : IssueFacts) (u : Untils c.s) : Untils (c.issu
   · exact u1.mootWaits
   · split
     · exact u1.reopenWaits
-    · exact u1
+    · split
+      · have u2 := foldl_inv_mem (P := fun d : Ctx => Untils d.s) (g := fun d w => d.moot w Core.RunEnd)
+          ((c.issueFactsSet ev).s.waits.filter fun w => ((c.issueFactsSet ev).s.agent? w.agent).any
+            fun a => a.issue == ev.issue) (fun d w _ ud => ud.moot w _) _ u1
+        unfold Ctx.endWaitsAtClose
+        exact ⟨u2.1, fun x hx => u2.2 x (List.mem_filter.1 hx).1⟩
+      · exact u1
 
 theorem apply {c : Ctx} (e : Event) (u : Untils c.s) : Untils (c.apply e).s := by
   have hd : ∀ {c₁ c₂ : Ctx} {p : Prop} [Decidable p], (p → Untils c₁.s) → (¬p → Untils c₂.s) →
@@ -338,8 +351,8 @@ theorem sessions_opens_valid : SessionsOpensValid Sessions.step := by
 is by a withdrawal the table reads: `Backlog`, `ProjectPause` or `RunEnd`. -/
 theorem sessions_moots_withdraw : SessionsMootsWithdraw Sessions.step := by
   intro l s e hr x hx hk
-  obtain ⟨-, -, hb⟩ := (Sessions.c5_waits l s e hr).2.2.2.2 x hx hk
-  rcases hb with ⟨-, -, h⟩ | ⟨-, -, h⟩ | ⟨-, -, h⟩ <;> rw [h] <;> decide
+  obtain ⟨-, -, hb⟩ := (Sessions.c5_waits l s e hr).2.2.2.2.1 x hx hk
+  rcases hb with ⟨-, -, h⟩ | ⟨-, -, h⟩ | ⟨-, -, h⟩ | ⟨-, -, h⟩ <;> rw [h] <;> decide
 
 /-- info: 'Daemon.sessions_opens_valid' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms sessions_opens_valid

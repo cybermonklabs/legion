@@ -125,6 +125,10 @@ theorem phaseEffect_notStart {is : Issue} {e : Effect} (h : phaseEffect is = som
 @[simp] theorem Ctx.sq_issueOrNew (c : Ctx) k : sq (c.issueOrNew k) = sq c := by unfold Ctx.issueOrNew; frame
 @[simp] theorem Ctx.sq_issueFactsSet (c : Ctx) ev : sq (c.issueFactsSet ev) = sq c := by
   unfold Ctx.issueFactsSet; frame
+@[simp] theorem Ctx.sq_endWaitsAtClose (c : Ctx) p : sq (c.endWaitsAtClose p) = sq c := by
+  unfold Ctx.endWaitsAtClose
+  dsimp only
+  exact sq_foldl (fun c w => c.moot w Core.RunEnd) (fun c w => Ctx.sq_moot c w _) _ c
 @[simp] theorem Ctx.sq_issueFacts (c : Ctx) ev : sq (c.issueFacts ev) = sq c := by unfold Ctx.issueFacts; frame
 @[simp] theorem Ctx.sq_replacePod (c : Ctx) ev : sq (c.replacePod ev) = sq c := by unfold Ctx.replacePod; frame
 @[simp] theorem Ctx.sq_drift (c : Ctx) ev : sq (c.drift ev) = sq c := by unfold Ctx.drift; frame

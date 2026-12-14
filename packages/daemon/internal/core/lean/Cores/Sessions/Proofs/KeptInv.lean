@@ -854,7 +854,9 @@ theorem KC.issueFacts {c : Ctx} (h : KC s e c) (h0 : rq c = []) (he : e.kind = E
   · exact h1.of_rf (Ctx.rf_mootWaits _ _ _) (Ctx.rq_mootWaits _ _ _)
   · split
     · exact h1.of_rf (Ctx.rf_reopenWaits _ _) (Ctx.rq_reopenWaits _ _)
-    · exact h1
+    · split
+      · exact h1.of_rf (Ctx.rf_endWaitsAtClose _ _) (Ctx.rq_endWaitsAtClose _ _)
+      · exact h1
 
 /-! ## An event's handler -/
 

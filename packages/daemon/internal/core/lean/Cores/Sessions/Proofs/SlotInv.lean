@@ -747,7 +747,9 @@ theorem QC.issueFacts {c : Ctx} (h : QC c) (ev : IssueFacts) : QC (c.issueFacts 
   · exact h1.of_rf (Ctx.rf_mootWaits _ _ _)
   · split
     · exact h1.of_rf (Ctx.rf_reopenWaits _ _)
-    · exact h1
+    · split
+      · exact h1.of_rf (Ctx.rf_endWaitsAtClose _ _)
+      · exact h1
 
 /-! ## An event's handler -/
 

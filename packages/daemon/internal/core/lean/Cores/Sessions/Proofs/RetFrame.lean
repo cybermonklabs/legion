@@ -85,6 +85,10 @@ attribute [local simp] rq_emit_ rq_setS rq_modAgent rq_modIssue rq_modOp rq_ite
 @[simp] theorem Ctx.rq_reopenWaits (c : Ctx) p : rq (c.reopenWaits p) = rq c := by
   unfold Ctx.reopenWaits
   rw [rq_foldl] <;> intro c a <;> frame
+@[simp] theorem Ctx.rq_endWaitsAtClose (c : Ctx) p : rq (c.endWaitsAtClose p) = rq c := by
+  unfold Ctx.endWaitsAtClose
+  dsimp only
+  exact rq_foldl (fun c w => c.moot w Core.RunEnd) (fun c w => Ctx.rq_moot c w _) _ c
 @[simp] theorem Ctx.rq_pauseSet (c : Ctx) p : rq (c.pauseSet p) = rq c := by unfold Ctx.pauseSet; frame
 @[simp] theorem Ctx.rq_markOwed (c : Ctx) k : rq (c.markOwed k) = rq c := by unfold Ctx.markOwed; frame
 @[simp] theorem Ctx.rq_agentRule (c : Ctx) k : rq (c.agentRule k) = rq c := by unfold Ctx.agentRule; frame

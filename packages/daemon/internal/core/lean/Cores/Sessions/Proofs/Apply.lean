@@ -619,7 +619,9 @@ theorem AInv.issueFacts {c : Ctx} {ev : IssueFacts} (he : e.kind = EventIssueFac
   · exact h1.of_rf (Ctx.rf_mootWaits _ _ _)
   · split
     · exact h1.of_rf (Ctx.rf_reopenWaits _ _)
-    · exact h1
+    · split
+      · exact h1.of_rf (Ctx.rf_endWaitsAtClose _ _)
+      · exact h1
 
 theorem AFin.apply {c : Ctx} (hs : c.s.issues = s.issues) (ha : AInv l s e c) : AFin l s e (c.apply e) := by
   unfold Ctx.apply

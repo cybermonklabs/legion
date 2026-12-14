@@ -161,6 +161,10 @@ attribute [local simp] pk_modAgent pk_setS pk_ite
   unfold Ctx.issueOrNew; split <;> rfl
 @[simp] theorem Ctx.pk_issueFactsSet (c : Ctx) ev : pk (c.issueFactsSet ev) = pk c := by
   unfold Ctx.issueFactsSet; frame
+@[simp] theorem Ctx.pk_endWaitsAtClose (c : Ctx) p : pk (c.endWaitsAtClose p) = pk c := by
+  unfold Ctx.endWaitsAtClose
+  dsimp only
+  exact pk_foldl (fun c w => c.moot w Core.RunEnd) (fun c w => Ctx.pk_moot c w _) _ c
 @[simp] theorem Ctx.pk_issueFacts (c : Ctx) ev : pk (c.issueFacts ev) = pk c := by unfold Ctx.issueFacts; frame
 @[simp] theorem Ctx.pk_replacePod (c : Ctx) ev : pk (c.replacePod ev) = pk c := rfl
 @[simp] theorem Ctx.pk_drift (c : Ctx) ev : pk (c.drift ev) = pk c := rfl

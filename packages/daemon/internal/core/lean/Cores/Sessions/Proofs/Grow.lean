@@ -164,14 +164,18 @@ theorem OG.line {c d : Ctx} (h : OG c d) : OG c d.line := by
           | exact (h.setS _).grant _
           | exact h
 theorem OG.wakeC {c d : Ctx} (h : OG c d) (w : Wait) : OG c (d.wakeC w) := by
-  unfold Ctx.wakeC Ctx.wake
+  rw [Ctx.wakeC_eq]
   split
-  · dsimp only
+  · have h0 : OG c (d.wakeFrom w) := by
+      unfold Ctx.wakeFrom
+      split
+      · exact h.setS _
+      · exact h
     unfold Ctx.endWait
     dsimp only
     split
-    · exact ((h.emit_ _).removeWait _).emit_ _
-    · exact (h.emit_ _).removeWait _
+    · exact ((h0.emit_ _).removeWait _).emit_ _
+    · exact (h0.emit_ _).removeWait _
   · exact h
 theorem OG.wakeDue {c d : Ctx} (h : OG c d) : OG c d.wakeDue := by
   unfold Ctx.wakeDue

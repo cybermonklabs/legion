@@ -251,14 +251,18 @@ theorem FR.openReplacements {d : Ctx} (hinv : Inv d.s) : FR d d.openReplacements
           exact OpOK.of_kind (.inr rfl)
 
 theorem FR.wakeC (e : Ctx) (w : Wait) : FR e (e.wakeC w) := by
-  unfold Ctx.wakeC Ctx.wake
+  rw [Ctx.wakeC_eq]
   split
-  · dsimp only
+  · have h0 : FR e (e.wakeFrom w) := by
+      unfold Ctx.wakeFrom
+      split
+      · refine FR.setS (FR.refl e) _ ?_ ?_ ?_ ?_ ?_ <;> rfl
+      · exact FR.refl e
     unfold Ctx.endWait Ctx.removeWait
     dsimp only
     split
-    · refine FR.emit_ (FR.setS (FR.emit_ (FR.refl e) _ ?_) _ ?_ ?_ ?_ ?_ ?_) _ ?_ <;> first | rfl | simp
-    · refine FR.setS (FR.emit_ (FR.refl e) _ ?_) _ ?_ ?_ ?_ ?_ ?_ <;> first | rfl | simp
+    · refine FR.emit_ (FR.setS (FR.emit_ h0 _ ?_) _ ?_ ?_ ?_ ?_ ?_) _ ?_ <;> first | rfl | simp
+    · refine FR.setS (FR.emit_ h0 _ ?_) _ ?_ ?_ ?_ ?_ ?_ <;> first | rfl | simp
   · exact FR.refl e
 
 theorem FR.wakeDue (e : Ctx) : FR e e.wakeDue := by

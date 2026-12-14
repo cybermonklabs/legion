@@ -17,6 +17,8 @@
       "Cores.Sessions.Faults.B9EarlyRelease",
       "Cores.Sessions.Faults.B9SlotTooSoon",
       "Cores.Sessions.Faults.B9OtherVolume",
+      "Cores.Sessions.Faults.WaitOutlivesIssue",
+      "Cores.Sessions.Faults.BlockedDeclareOpens",
       "Cores.Sessions.Proofs"
     ],
     "archive": "Cores.Sessions.Link"
@@ -98,6 +100,16 @@
       "name": "Sessions.Witness.only_then_admits",
       "module": "Cores.Sessions.Proofs",
       "test": "TestLean_only_then_admits"
+    },
+    {
+      "name": "Sessions.no_wait_outlives_its_issue",
+      "module": "Cores.Sessions.Proofs",
+      "test": "TestLean_no_wait_outlives_its_issue"
+    },
+    {
+      "name": "Sessions.blocked_declare_opens_nothing",
+      "module": "Cores.Sessions.Proofs",
+      "test": "TestLean_blocked_declare_opens_nothing"
     }
   ],
   "faults": [
@@ -156,6 +168,20 @@
       "module": "Cores.Sessions.Faults.B9OtherVolume",
       "refutes": "Sessions.KeptVolumeKept",
       "witness": "Sessions.Faults.B9OtherVolume.refutes"
+    },
+    {
+      "id": "wait-outlives-issue",
+      "kind": "lean",
+      "module": "Cores.Sessions.Faults.WaitOutlivesIssue",
+      "refutes": "Sessions.NoWaitOutlivesItsIssue",
+      "witness": "Sessions.Faults.WaitOutlivesIssue.refutes"
+    },
+    {
+      "id": "blocked-declare-opens",
+      "kind": "lean",
+      "module": "Cores.Sessions.Faults.BlockedDeclareOpens",
+      "refutes": "Sessions.BlockedDeclareOpensNothing",
+      "witness": "Sessions.Faults.BlockedDeclareOpens.refutes"
     },
     {
       "id": "go-wait-owner-is-the-agent",

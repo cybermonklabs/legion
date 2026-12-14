@@ -22,7 +22,7 @@ var proofs = &leanlink.Theorems{Project: "../../lean", Module: "Cores.Sessions.P
 	"Sessions.c5_waits", "Sessions.no_idle_pod_stop",
 	"Sessions.relaunch_only_desired", "Sessions.relaunch_started_wanted",
 	"Sessions.slot_holders_justified", "Sessions.late_admission_returned", "Sessions.backlog_starts_nothing",
-	"Sessions.kept_volume_kept",
+	"Sessions.kept_volume_kept", "Sessions.no_wait_outlives_its_issue", "Sessions.blocked_declare_opens_nothing",
 	"Sessions.Witness.restoring_justified", "Sessions.Witness.only_then_admits",
 }}
 
@@ -42,6 +42,30 @@ func TestLean_slot_holders_justified(t *testing.T) {
 }
 
 func TestLean_kept_volume_kept(t *testing.T) { proofs.Check(t, "Sessions.kept_volume_kept") }
+func TestLean_no_wait_outlives_its_issue(t *testing.T) {
+	proofs.Check(t, "Sessions.no_wait_outlives_its_issue")
+}
+func TestLean_blocked_declare_opens_nothing(t *testing.T) {
+	proofs.Check(t, "Sessions.blocked_declare_opens_nothing")
+}
+
+// 5208007d's rule keeps an open wait at a move from the workflow to closed; the copy moots and drops it.
+var waitOutlivesIssue = leanlink.NewTheorems("../../lean", "Cores.Sessions.Faults.WaitOutlivesIssue",
+	"Sessions.Faults.WaitOutlivesIssue.refutes", "Sessions.Faults.WaitOutlivesIssue.valid")
+
+func TestLean_wait_outlives_issue_breaks_no_wait_outlives_its_issue(t *testing.T) {
+	waitOutlivesIssue.Check(t, "Sessions.Faults.WaitOutlivesIssue.refutes")
+	waitOutlivesIssue.Check(t, "Sessions.Faults.WaitOutlivesIssue.valid")
+}
+
+// The rule before a93ed74d opens a wait declared under a pause; the copy stores it withdrawn.
+var blockedDeclareOpens = leanlink.NewTheorems("../../lean", "Cores.Sessions.Faults.BlockedDeclareOpens",
+	"Sessions.Faults.BlockedDeclareOpens.refutes", "Sessions.Faults.BlockedDeclareOpens.valid")
+
+func TestLean_blocked_declare_opens_breaks_blocked_declare_opens_nothing(t *testing.T) {
+	blockedDeclareOpens.Check(t, "Sessions.Faults.BlockedDeclareOpens.refutes")
+	blockedDeclareOpens.Check(t, "Sessions.Faults.BlockedDeclareOpens.valid")
+}
 
 // Clauses 2 and 3 of SlotHoldersJustified.
 func TestLean_late_admission_returned(t *testing.T) {

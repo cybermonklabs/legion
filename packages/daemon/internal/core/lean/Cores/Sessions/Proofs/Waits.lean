@@ -35,7 +35,8 @@ def closeSpec (s : State) (e : Event) (O : List Effect) (x : Effect) : Prop :=
 def mootCause (e : Event) (by_ : Core.Withdrawal) : Prop :=
   (e.kind = EventIssueFacts ∧ e.issueFacts.status = Backlog ∧ by_ = Core.Backlog) ∨
   (e.kind = EventPauseSet ∧ e.paused = true ∧ by_ = Core.ProjectPause) ∨
-  (e.kind = EventWaitEnded ∧ e.waitEnded.cause = WaitEndedRunEnd ∧ by_ = Core.RunEnd)
+  (e.kind = EventWaitEnded ∧ e.waitEnded.cause = WaitEndedRunEnd ∧ by_ = Core.RunEnd) ∨
+  (e.kind = EventIssueFacts ∧ e.issueFacts.status = Closed ∧ by_ = Core.RunEnd)
 
 def mootSpec (s : State) (e : Event) (x : Effect) : Prop :=
   x.moot.kind = KindWait ∧ storedWait s x.moot.subject x.moot.episode ∧ mootCause e x.moot.by_
@@ -312,13 +313,24 @@ theorem GW.wake {c : Ctx} {w : Wait} (g : GW s e c)
       { kind := EffectClose, close := {
         kind := KindWait, subject := waitSubject w, episode := w.episode, outcome := "woken" } }) :
     GW s e (c.wakeC w) := by
+  have hw : ∀ (d : Ctx) (n : Int64), GW s e d → opens d.out = opens c.out →
+      GW s e ((d.emit_ { kind := EffectWake, wake := {
+        task := wakeTask w n, agent := w.agent, run := w.run, wait := w.id } }).endWait w waitWoken) := by
+    intro d n gd hd
+    have g1 := gd.emit_other (x := { kind := EffectWake, wake := {
+      task := wakeTask w n, agent := w.agent, run := w.run, wait := w.id } }) (by simp [isW])
+    refine g1.endWait fun hep => ?_
+    rw [Ctx.emit__out, opens_append_of (by simp), hd]
+    exact hc hep
   unfold Ctx.wakeC Ctx.wake
   split
-  · have g1 := g.emit_other (x := { kind := EffectWake, wake := {
-      task := "wait:" ++ waitSubject w, agent := w.agent, run := w.run, wait := w.id } }) (by simp [isW])
-    refine g1.endWait fun hep => ?_
-    rw [Ctx.emit__out, opens_append_of (by simp)]
-    exact hc hep
+  · split
+    rename_i d n heq
+    split at heq
+    · cases heq
+      exact hw _ _ ⟨g.nd, fun x hx hk => by rw [waitOwner_congr rfl rfl]; exact g.opn x hx hk, g.cls, g.mt, g.wi⟩ rfl
+    · cases heq
+      exact hw _ _ g rfl
   · exact g
 
 end Sessions

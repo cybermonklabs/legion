@@ -60,7 +60,7 @@ theorem rf_ite (p : Prop) [Decidable p] (a b : Ctx) : rf (if p then a else b) = 
 attribute [local simp] rf_modAgent rf_emit_ rf_setS rf_ite
 attribute [simp] EffectStartSession EffectStopSession EffectFreezePod EffectThawPod EffectSaveWork
   EffectReleasePod EffectRestoreWork EffectDropSaved EffectReturnSlot EffectTellReady EffectAlarm EffectOpen
-  EffectClose EffectMoot EffectUp EffectDown EffectFacts EffectTell EffectWake
+  EffectClose EffectMoot EffectUp EffectDown EffectFacts EffectTell EffectWake EffectRefused
 attribute [simp] OpNone OpPark OpReplace PhaseNone PhaseDraining PhaseFreezing PhaseSaving PhaseThawing
   PhaseStopping PhaseReleasing PhaseReleased PhaseRestoring PhaseDropping Workflow Backlog Closed
 attribute [simp] EventDesired EventIssueFacts EventAdmitted EventPauseSet EventReplacePod EventDrift
@@ -132,6 +132,10 @@ macro "frame" : tactic => `(tactic| (pairs; first | (simp; done) | ((repeat' spl
 @[simp] theorem Ctx.rf_reopenWaits (c : Ctx) p : rf (c.reopenWaits p) = rf c := by
   unfold Ctx.reopenWaits
   rw [rf_foldl] <;> intro c a <;> frame
+@[simp] theorem Ctx.rf_endWaitsAtClose (c : Ctx) p : rf (c.endWaitsAtClose p) = rf c := by
+  unfold Ctx.endWaitsAtClose
+  dsimp only
+  exact rf_foldl (fun c w => c.moot w Core.RunEnd) (fun c w => Ctx.rf_moot c w _) _ c
 @[simp] theorem Ctx.rf_pauseSet (c : Ctx) p : rf (c.pauseSet p) = rf c := by unfold Ctx.pauseSet; frame
 @[simp] theorem Ctx.rf_markOwed (c : Ctx) k : rf (c.markOwed k) = rf c := by unfold Ctx.markOwed; frame
 @[simp] theorem Ctx.rf_agentRule (c : Ctx) k : rf (c.agentRule k) = rf c := by unfold Ctx.agentRule; frame
@@ -157,5 +161,23 @@ theorem rf_foldl2 {β : Type} (g : Ctx × Bool → β → Ctx × Bool) (h : ∀ 
   rw [rf_foldl] <;> intro c a <;> frame
 @[simp] theorem Ctx.rf_replaceGateC (c : Ctx) : rf c.replaceGateC = rf c := by
   unfold Ctx.replaceGateC Ctx.replaceGate; frame
+
+/-- The context a wake of `w` emits from: the counter moved where `w` has no open episode. -/
+def Ctx.wakeFrom (c : Ctx) (w : Wait) : Ctx :=
+  if w.episode == 0 then c.setS { c.s with lastEpisode := c.s.lastEpisode + 1 } else c
+
+/-- The number a wake of `w` names: the episode it closes, or with none open the counter's next. -/
+def Ctx.wakeNum (c : Ctx) (w : Wait) : Int64 := if w.episode == 0 then c.s.lastEpisode + 1 else w.episode
+
+theorem Ctx.wakeC_eq (c : Ctx) (w : Wait) : c.wakeC w =
+    if (c.s.agent? w.agent).any (fun a => c.s.wanted a && c.s.blocked a == "") then
+      ((c.wakeFrom w).emit_ { kind := EffectWake, wake := {
+        task := wakeTask w (c.wakeNum w), agent := w.agent, run := w.run, wait := w.id } }).endWait w waitWoken
+    else c := by
+  unfold Ctx.wakeC Ctx.wake Ctx.wakeFrom Ctx.wakeNum
+  split
+  · dsimp only
+    split <;> rfl
+  · rfl
 
 end Sessions

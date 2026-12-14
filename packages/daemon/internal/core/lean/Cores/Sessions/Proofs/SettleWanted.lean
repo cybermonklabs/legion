@@ -163,14 +163,18 @@ theorem SR.agentRule {c d : Ctx} (h : SR c d) (k : String) : SR c (d.agentRule k
           (by intro a; exact ⟨rfl, rfl, rfl, rfl, by simp⟩)
 
 theorem SR.wakeC {c d : Ctx} (h : SR c d) (w : Wait) : SR c (d.wakeC w) := by
-  unfold Ctx.wakeC Ctx.wake
+  rw [Ctx.wakeC_eq]
   split
-  · dsimp only
+  · have h0 : SR c (d.wakeFrom w) := by
+      unfold Ctx.wakeFrom
+      split
+      · exact SR.setS h _ (by rfl) (by rfl) (by rfl)
+      · exact h
     unfold Ctx.endWait Ctx.removeWait
     dsimp only
     split
-    · exact SR.emit_ (SR.setS (SR.emit_ h _) _ (by rfl) (by rfl) (by rfl)) _
-    · exact SR.setS (SR.emit_ h _) _ (by rfl) (by rfl) (by rfl)
+    · exact SR.emit_ (SR.setS (SR.emit_ h0 _) _ (by rfl) (by rfl) (by rfl)) _
+    · exact SR.setS (SR.emit_ h0 _) _ (by rfl) (by rfl) (by rfl)
   · exact h
 
 theorem SR.wakeDue {c d : Ctx} (h : SR c d) : SR c d.wakeDue := by

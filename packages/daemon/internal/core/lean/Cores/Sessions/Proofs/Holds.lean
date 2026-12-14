@@ -157,6 +157,10 @@ theorem Ctx.ahq_modHold (c : Ctx) k n (f : PodHold → PodHold) (hf : ∀ x, (f 
   unfold Ctx.issueOrNew; split <;> rfl
 @[simp] theorem Ctx.ahq_issueFactsSet (c : Ctx) ev : ahq (c.issueFactsSet ev) = ahq c := by
   unfold Ctx.issueFactsSet; frame
+@[simp] theorem Ctx.ahq_endWaitsAtClose (c : Ctx) p : ahq (c.endWaitsAtClose p) = ahq c := by
+  unfold Ctx.endWaitsAtClose
+  dsimp only
+  exact ahq_foldl (fun c w => c.moot w Core.RunEnd) (fun c w => Ctx.ahq_moot c w _) _ c
 @[simp] theorem Ctx.ahq_issueFacts (c : Ctx) ev : ahq (c.issueFacts ev) = ahq c := by
   unfold Ctx.issueFacts; frame
 @[simp] theorem Ctx.ahq_replacePod (c : Ctx) ev : ahq (c.replacePod ev) = ahq c := rfl

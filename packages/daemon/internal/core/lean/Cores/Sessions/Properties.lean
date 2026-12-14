@@ -132,15 +132,19 @@ def SlotHoldersJustified (f : StepFn) : Prop :=
 
 /-! ## The sessions core's part of contract C5
 
-Each triggering event emits `Open` once: a `wait_declared` with `For > 0` of a known agent, whose
-wait id holds no `/`, opens one obligation of kind `wait` and subject `<agent key>/<wait id>`, owned
-by the issue's architect (the issue's first owner, else the controller, else the operator; the
-controller's own wait: the operator), with no bound and its `Until` the declared end, under the next
-episode; the return to the workflow or the resume opens a withdrawn wait again under a new episode
-with the same `Until`. `Close` comes only at a work outcome of a stored wait (a new wait,
-`wait_ended` with its cause, the wake of a wanted agent at or after the work point), and `Moot` only
-at a withdrawing event, named by its `core.Withdrawal`: a move to backlog (`Backlog`), a project
-pause (`ProjectPause`), or the end of the wait's run (`RunEnd`). A work point never moots. -/
+Each triggering event emits `Open` once: a `wait_declared` with `For > 0` of a known agent that no
+backlog or pause holds, whose wait id holds no `/`, opens one obligation of kind `wait` and subject
+`<agent key>/<wait id>`, owned by the issue's architect (the issue's first owner, else the
+controller, else the operator; the controller's own wait: the operator), with no bound and its
+`Until` the declared end, under the next episode; a wait declared while a backlog or a pause holds
+its agent is kept withdrawn, and the return to the workflow or the resume opens a withdrawn wait again
+under a new episode with the same `Until`. The step's Opens take the episodes after `lastEpisode` in
+order, and the next state's counter has moved past all of them: by the number of Opens, and one more
+for each wake of a wait with no open episode, which takes a number of its own. `Close` comes only at a
+work outcome of a stored wait (a new wait, `wait_ended` with its cause, the wake of a wanted agent at
+or after the work point), and `Moot` only at a withdrawing event, named by its `core.Withdrawal`: a
+move to backlog (`Backlog`), a project pause (`ProjectPause`), or the end of the wait's run
+(`RunEnd`: its `wait_ended`, or the move of its issue to closed). A work point never moots. -/
 
 def State.waitOwner (s : State) (k : String) : String :=
   match s.agent? k with
@@ -168,7 +172,8 @@ def C5Waits (f : StepFn) : Prop :=
        (reopening e ∧ ∃ w ∈ s.waits, waitSubject w = x.open.subject ∧ w.episode = 0 ∧ x.open.until = w.until ∧
           x.open.owner = r.1.waitOwner w.agent))) ∧
     (e.kind = EventWaitDeclared → e.waitDeclared.for > 0 → e.waitDeclared.wait.toList.contains '/' = false →
-      (s.agent? e.waitDeclared.agent).isSome → (opens r.2).length = 1) ∧
+      (s.agent? e.waitDeclared.agent).any (fun a => s.blocked a != BlockedBacklog && s.blocked a != BlockedPaused) →
+      (opens r.2).length = 1) ∧
     (opens r.2).map (·.open.episode) = (List.range (opens r.2).length).map (fun n => s.lastEpisode + 1 + n.toInt64) ∧
     (∀ x ∈ r.2, x.kind = EffectClose → x.close.kind = KindWait ∧
       (storedWait s x.close.subject x.close.episode ∨
@@ -181,7 +186,42 @@ def C5Waits (f : StepFn) : Prop :=
     (∀ x ∈ r.2, x.kind = EffectMoot → x.moot.kind = KindWait ∧ storedWait s x.moot.subject x.moot.episode ∧
       ((e.kind = EventIssueFacts ∧ e.issueFacts.status = Backlog ∧ x.moot.by_ = Core.Backlog) ∨
        (e.kind = EventPauseSet ∧ e.paused = true ∧ x.moot.by_ = Core.ProjectPause) ∨
-       (e.kind = EventWaitEnded ∧ e.waitEnded.cause = WaitEndedRunEnd ∧ x.moot.by_ = Core.RunEnd)))
+       (e.kind = EventWaitEnded ∧ e.waitEnded.cause = WaitEndedRunEnd ∧ x.moot.by_ = Core.RunEnd) ∨
+       (e.kind = EventIssueFacts ∧ e.issueFacts.status = Closed ∧ x.moot.by_ = Core.RunEnd))) ∧
+    ∃ n : Nat, (opens r.2).length ≤ n ∧ r.1.lastEpisode = s.lastEpisode + n.toInt64
+
+/-! ## The waits of an issue's agents end with the issue; a held agent's wait opens nothing -/
+
+/-- The status issue `k` has in `s`; an issue `s` does not hold has `""`. -/
+def State.statusOf (s : State) (k : String) : Status := ((s.issue? k).map (·.status)).getD ""
+
+/-- `no_wait_outlives_its_issue`: at a move of an issue to closed, each wait of one of its agents that
+holds an open obligation is mooted by `run_end` in that step, and after the step no agent of the issue
+holds a wait. -/
+def NoWaitOutlivesItsIssue (f : StepFn) : Prop :=
+  ∀ l s e, Reach f l s → e.kind = EventIssueFacts → e.issueFacts.status = Closed →
+    s.statusOf e.issueFacts.issue ≠ Closed →
+    let r := f l s e
+    (∀ w ∈ s.waits, w.episode ≠ 0 → (s.agent? w.agent).any (·.issue == e.issueFacts.issue) →
+      ∃ x ∈ r.2, x.kind = EffectMoot ∧
+        x.moot = { kind := KindWait, subject := waitSubject w, episode := w.episode, by_ := Core.RunEnd }) ∧
+    ∀ a ∈ r.1.agents, a.issue = e.issueFacts.issue → ∀ w ∈ r.1.waits, w.agent ≠ a.key
+
+/-- `blocked_declare_opens_nothing`: a `wait_declared` while a backlog or a pause holds its agent
+emits no `Open` and stores the wait withdrawn, with episode 0; and a step emits an `Open` only at a
+`wait_declared`, at a move of an issue from backlog to the workflow, or at the resume, so a wait
+stored withdrawn opens only there or when a new declaration replaces it. -/
+def BlockedDeclareOpensNothing (f : StepFn) : Prop :=
+  ∀ l s e, Reach f l s →
+    let r := f l s e
+    (e.kind = EventWaitDeclared → e.waitDeclared.for > 0 → e.waitDeclared.wait.toList.contains '/' = false →
+      (s.agent? e.waitDeclared.agent).any (fun a => s.blocked a == BlockedBacklog || s.blocked a == BlockedPaused) →
+      opens r.2 = [] ∧
+        ∃ w ∈ r.1.waits, w.agent = e.waitDeclared.agent ∧ w.id = e.waitDeclared.wait ∧ w.episode = 0) ∧
+    ∀ x ∈ r.2, x.kind = EffectOpen →
+      e.kind = EventWaitDeclared ∨
+      (e.kind = EventIssueFacts ∧ s.statusOf e.issueFacts.issue = Backlog ∧ e.issueFacts.status = Workflow) ∨
+      (e.kind = EventPauseSet ∧ s.paused = true ∧ e.paused = false)
 
 /-! ## `kept_volume_kept` (B9)
 
