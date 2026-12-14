@@ -89,8 +89,8 @@ async function commentThenAsk(page: Page, quote: string): Promise<void> {
   await expect(askMarks(page)).toHaveText([quote]);
 }
 
-/** Mod+Z, Mod+Z, Mod+Shift+Z in the editor, with the caret after "fox": the chords reach the
- *  editor's history keymap, and the collab keymap when that one declines. */
+/** Mod+Z, Mod+Z, Mod+Shift+Z with the caret after "fox": the live editor offers these chords to
+ *  its Yjs UndoManager first. */
 async function undoUndoRedo(page: Page): Promise<void> {
   await placeCaret(page, "after", "fox");
   await page.keyboard.press("ControlOrMeta+z");

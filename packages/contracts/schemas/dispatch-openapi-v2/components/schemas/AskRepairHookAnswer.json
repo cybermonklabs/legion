@@ -1,0 +1,18 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "opened": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "opened"
+  ],
+  "type": "object"
+}

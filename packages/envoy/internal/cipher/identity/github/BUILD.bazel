@@ -1,0 +1,38 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "github",
+    srcs = [
+        "entries.go",
+        "github.go",
+        "settings.go",
+        "workflow.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/cipher/identity/github",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/cipher/exchange",
+        "//packages/envoy/internal/cipher/identity",
+        "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/cipher/policy",
+        "//packages/envoy/internal/oidc",
+    ],
+)
+
+go_test(
+    name = "github_test",
+    srcs = [
+        "contract_test.go",
+        "results_test.go",
+        "settings_test.go",
+        "workflow_test.go",
+    ],
+    deps = [
+        ":github",
+        "//packages/envoy/internal/cipher/exchange",
+        "//packages/envoy/internal/cipher/identity",
+        "//packages/envoy/internal/cipher/identity/identitytest",
+        "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/oidc",
+    ],
+)

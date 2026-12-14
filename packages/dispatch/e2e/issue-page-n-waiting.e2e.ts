@@ -27,7 +27,6 @@ import {
   requestApproval,
   reviewArtifact,
 } from "./api";
-import { mainHolds } from "./dashboard-seed";
 import { countOf, drawnItems, itemsOf, nextFive, waitingOf } from "./dashboard-support";
 import { asPlanner, PROJECT, pause } from "./issue-layout-seed-support";
 import { gotoIssue, issuePage, phase, presetChooser, presetToolbar } from "./issue-page";
@@ -48,29 +47,13 @@ interface WaitingWalkSeed {
   readonly key: string;
 }
 
-/** Whether one entry of a decisions read of a `main` where decisions are nodes waits for the
- *  reader's review. */
-function nodeEntryWaits(entry: unknown): boolean {
-  return (
-    typeof entry === "object" &&
-    entry !== null &&
-    "waiting_review" in entry &&
-    entry.waiting_review === true
-  );
-}
-
 /** Waits until the issue's decisions read holds one that waits for the reader's review, as the
  *  document service indexes a decision's links a moment after the write answers. */
-async function awaitWaitingDecision(key: string, decisionsAreNodes: boolean): Promise<void> {
+async function awaitWaitingDecision(key: string): Promise<void> {
   const deadline = Date.now() + 20_000;
   for (;;) {
     const read = await getIssueDecisions(key);
-    const waits = decisionsAreNodes
-      ? "entries" in read && Array.isArray(read.entries) && read.entries.some(nodeEntryWaits)
-      : (read.decisions ?? []).some(
-          (decision) => decision.waiting_review && (decision.links ?? []).length > 0
-        );
-    if (waits) return;
+    if ((read.entries ?? []).some((entry) => entry.waiting_review)) return;
     if (Date.now() > deadline) {
       throw new Error(`${key}'s decisions never read one waiting: ${JSON.stringify(read)}`);
     }
@@ -122,7 +105,6 @@ async function awaitUnreadThreads(key: string, threads: readonly string[]): Prom
  * nine, and the count of that seed is not filtered or mocked to six: this one writes the six.
  */
 async function seedWaitingWalk(): Promise<WaitingWalkSeed> {
-  const holds = await mainHolds();
   await createProject({ key: PROJECT, name: "The count's presses" });
   const issue = await createIssue({
     project: PROJECT,
@@ -135,32 +117,20 @@ async function seedWaitingWalk(): Promise<WaitingWalkSeed> {
   await createAsk(key, { question: "Which order does the list take?" }, asPlanner);
 
   const shaped = `dispatch://${key}/spec#b-r1`;
-  if (holds.decisionsAreNodes) {
-    await editArtifact(
-      specArtifactId,
-      {
-        ops: [
-          {
-            after: "end",
-            markdown: `## Decisions\n\n:::decision{#d-walk shaped="${shaped}"}\n### Count what waits by its items\n\nChosen so the count and the list agree.\n:::`,
-            op: "insert",
-          },
-        ],
-      },
-      asPlanner
-    );
-  } else {
-    await createIssueArtifact(
-      key,
-      {
-        content: `## Count what waits by its items\n\nChosen so the count and the list agree. Shapes ${shaped}.\n`,
-        name: "decisions.md",
-      },
-      asPlanner
-    );
-  }
-  await awaitWaitingDecision(key, holds.decisionsAreNodes);
-
+  await editArtifact(
+    specArtifactId,
+    {
+      ops: [
+        {
+          after: "end",
+          markdown: `## Decisions\n\n:::decision{#d-walk shaped="${shaped}"}\n### Count what waits by its items\n\nChosen so the count and the list agree.\n:::`,
+          op: "insert",
+        },
+      ],
+    },
+    asPlanner
+  );
+  await awaitWaitingDecision(key);
   await requestApproval(specArtifactId, {}, asPlanner);
   await awaitApprovalState(key, specArtifactId, "awaiting");
 

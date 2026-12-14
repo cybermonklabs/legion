@@ -1,5 +1,5 @@
-// Command connections prints testlimits.ServerConnections: the connections a Dispatch test lane's
-// Postgres must allow beyond its superuser reserve (superuser_reserved_connections).
+// Command connections prints testlimits.FullSizeServerConnections: the connections a Dispatch test
+// lane's Postgres must allow beyond its superuser reserve (superuser_reserved_connections).
 //
 // .github/scripts/pg-connection-ceiling.sh runs it to check a CI lane's server against the code,
 // and adds only that server's own superuser reserve, so no workflow holds the number.
@@ -24,5 +24,5 @@ func main() {
 		fmt.Println(store.ConnectionsPerProcess)
 		return
 	}
-	fmt.Println(testlimits.ServerConnections)
+	fmt.Println(testlimits.FullSizeServerConnections)
 }

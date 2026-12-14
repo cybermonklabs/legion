@@ -1,0 +1,42 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "confirmed": {
+      "type": "integer"
+    },
+    "confirmed_or_pending": {
+      "type": "integer"
+    },
+    "pending": {
+      "type": "integer"
+    },
+    "rate": {
+      "format": "double",
+      "type": "number"
+    },
+    "rejected": {
+      "type": "integer"
+    },
+    "reverts": {
+      "type": "integer"
+    },
+    "total": {
+      "type": "integer"
+    },
+    "upper_bound_rate": {
+      "format": "double",
+      "type": "number"
+    }
+  },
+  "required": [
+    "confirmed",
+    "pending",
+    "rejected",
+    "reverts",
+    "total",
+    "rate",
+    "confirmed_or_pending",
+    "upper_bound_rate"
+  ],
+  "type": "object"
+}

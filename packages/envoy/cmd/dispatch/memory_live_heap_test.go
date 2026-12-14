@@ -3,9 +3,10 @@
 package main
 
 import (
+	"errors"
+	"fmt"
 	"net/http"
 	"regexp"
-	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -15,14 +16,14 @@ import (
 // bounds a full margin's cost by: the most heap the server's collector found live while the edit
 // ran, above what a collection found live just before it.
 //
-// That test compares two cold edits of one document, with a full margin and without, and a full
-// margin adds a few MiB to what the edit holds, so the comparison needs a reading that moves by
-// less than that from run to run. Resident memory above idle (peakAboveIdle) does not: read above
-// an idle taken as /healthz first answered, with the boot's dead pg_query heap in it or not
-// (memoryHarness.start), the two edits differed by -257 to +256 MiB on a 288-CPU host, against the
-// test's 128 (INFRA-3904: rows read 132 and 150); read above an idle taken after a collection that
-// gives the free heap back to the system, they still differed by -21 to +24 MiB, from where the
-// collector's GOGC=25 margin fell and from pages the heap held free.
+// Both cold edits start from the same stored document, one with a full margin and one without.
+// A full margin adds a few MiB to what the edit holds, so the comparison needs a reading that
+// moves by less than that from run to run. Resident memory above idle (peakAboveIdle) does not:
+// read above an idle taken as /healthz first answered, with the boot's dead pg_query heap in
+// it or not (memoryHarness.start), the two edits differed by -257 to +256 MiB on a 288-CPU host,
+// against the test's 128 (INFRA-3904: rows read 132 and 150); read above an idle taken after a
+// collection that gives the free heap back to the system, they still differed by -21 to +24 MiB,
+// from where the collector's GOGC=25 margin fell and from pages the heap held free.
 //
 // Read by the collector instead, what counts is the objects the server can still reach, and not
 // pages that are resident but free. Each measured server runs every collection with the world
@@ -47,10 +48,10 @@ import (
 // line, and the next one takes gcsema to start), so all of them are there by the time the second
 // reports itself.
 
-// liveHeapServerEnv is the environment liveHeapAboveIdle reads a server under: collections with
-// the world stopped, one each time the heap grows 5% past what the last found live, and each
-// one's live heap on standard error. memoryHarness.start puts it after its own GOGC=25, so it
-// wins, and every server it starts collects on SIGUSR1 (collectOnSignal).
+// liveHeapServerEnv is the environment tryLiveHeapAboveIdle reads a server under: collections
+// with the world stopped, one each time the heap grows 5% past what the last found live, and each
+// one's live heap on standard error. memoryHarness.launch puts it after its own GOGC=25, so it
+// wins, and every server it launches collects on SIGUSR1 (collectOnSignal).
 var liveHeapServerEnv = []string{
 	"GOGC=5",
 	"GODEBUG=gctrace=1,gcstoptheworld=1",
@@ -67,75 +68,84 @@ var gctraceLine = regexp.MustCompile(`gc (\d+) @[^\n]*? (\d+)->(\d+)->(\d+) MB, 
 var logLine = regexp.MustCompile(`time=\d{4}-\d\d-\d\dT[^\n]*\n`)
 
 // collections are the collections output's trace lines report, in order.
-func collections(t *testing.T, output string) []collection {
-	t.Helper()
+func collections(output string) ([]collection, error) {
 	var found []collection
 	for _, match := range gctraceLine.FindAllStringSubmatch(logLine.ReplaceAllString(output, ""), -1) {
 		number, err := strconv.Atoi(match[1])
 		if err != nil {
-			t.Fatalf("read collection %q: %v", match[1], err)
+			return nil, fmt.Errorf("read collection %q: %w", match[1], err)
 		}
 		live, err := strconv.ParseInt(match[4], 10, 64)
 		if err != nil {
-			t.Fatalf("read collection %d's live heap %q: %v", number, match[4], err)
+			return nil, fmt.Errorf("read collection %d's live heap %q: %w", number, match[4], err)
 		}
 		found = append(found, collection{number: number, live: live << 20})
 	}
-	return found
+	return found, nil
 }
 
-// liveHeapAboveIdle runs during on a server started under liveHeapServerEnv and reports the most
+// tryLiveHeapAboveIdle runs during on a server started under liveHeapServerEnv and reports the most
 // heap the server's collections found live while it ran, above what a collection found live just
 // before it. A collection the test asks for after during returns closes the window. Every
 // collection between the two must be read from the trace: one the trace lost would leave the most
 // live heap unknown, which fails the test rather than reading lower.
-func (p *memoryServer) liveHeapAboveIdle(t *testing.T, during func()) int64 {
-	t.Helper()
-	release := p.holdBlockIndexLease(t)
-	defer release()
-	// The window opens once the lease is held (requireNoBlockIndexPass).
+func (p *memoryServer) tryLiveHeapAboveIdle(during func() error, onClose func()) (int64, error) {
+	if err := p.refuseWriter(); err != nil {
+		return 0, err
+	}
+	// The window opens once the lease is held: measureWindow takes it before this runs
+	// (noBlockIndexPass).
 	opened := time.Now()
-	idle, offset := p.collect(t)
-	during()
-	last, _ := p.collect(t)
+	idle, offset, err := p.tryCollect()
+	if err != nil {
+		return 0, err
+	}
+	operationErr := during()
+	last, _, err := p.tryCollect()
+	if err != nil {
+		return 0, errors.Join(operationErr, err)
+	}
+	if onClose != nil {
+		onClose()
+	}
 	window := p.outputFrom(offset)
-	requireNoBlockIndexPass(t, window, opened)
+	if err := noBlockIndexPass(window, opened); err != nil {
+		return 0, errors.Join(operationErr, err)
+	}
+	held, err := liveHeapFromTrace(idle, last, window)
+	return held, errors.Join(operationErr, err)
+}
+
+func liveHeapFromTrace(idle, last collection, window string) (int64, error) {
+	trace, err := collections(window)
+	if err != nil {
+		return 0, err
+	}
 	held := max(idle.live, last.live)
 	next := idle.number + 1
-	for _, cycle := range collections(t, window) {
+	for _, cycle := range trace {
 		// The first collection's own line can follow its report, and the last's can still be on
 		// its way; their reports already carry both.
 		if cycle.number <= idle.number || cycle.number >= last.number {
 			continue
 		}
 		if cycle.number != next {
-			t.Fatalf("the server's trace reports collection %d after %d, so the most heap the window held live is unknown:\n%s", cycle.number, next-1, window)
+			return 0, fmt.Errorf("the server's trace reports collection %d after %d, so the most heap the window held live is unknown:\n%s", cycle.number, next-1, window)
 		}
 		held = max(held, cycle.live)
 		next++
 	}
 	if next != last.number {
-		t.Fatalf("the server's trace reports collections %d to %d of the window's %d to %d, so the most heap it held live is unknown: is GODEBUG gctrace=1 set, and is its line still %q?\n%s",
+		return 0, fmt.Errorf("the server's trace reports collections %d to %d of the window's %d to %d, so the most heap it held live is unknown: is GODEBUG gctrace=1 set, and is its line still %q?\n%s",
 			idle.number+1, next-1, idle.number+1, last.number-1, gctraceLine, window)
 	}
-	return held - idle.live
+	return held - idle.live, nil
 }
 
-// coldEditLiveHeap is coldEdit read by the server's live heap (liveHeapAboveIdle) rather than its
-// resident memory: it sends edit to a document on a server that has not loaded it, fails the test
-// unless it is taken, and logs and returns the most heap the server held live above idle.
-func (h *memoryHarness) coldEditLiveHeap(t *testing.T, name, artifactID string, edit map[string]any) int64 {
+func recordColdLiveEdit(t *testing.T, name string, answer response, held int64) {
 	t.Helper()
-	env := h.env
-	h.env = append(slices.Clone(env), liveHeapServerEnv...)
-	server := h.start(t)
-	h.env = env
-	var answer response
-	held := server.liveHeapAboveIdle(t, func() { answer = server.edit(t, artifactID, edit) })
-	server.stop(t)
 	t.Logf("%s: a cold one-word edit answered %d, %d MiB of live heap above idle", name, answer.status, held>>20)
 	if answer.status != http.StatusOK {
 		t.Errorf("%s: a cold one-word edit answered %d %.300s, want 200", name, answer.status, answer.body)
 	}
-	return held
 }

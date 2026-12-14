@@ -12,6 +12,7 @@ import { readStandinBody } from "@legion/test-fixtures/standin-body";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import type { Server, Subprocess } from "bun";
 import { z } from "zod";
+import { WORLD_PROJECT, worldIssueKey } from "./rig-world";
 import {
   DispatchProxyLine,
   DispatchWriteLine,
@@ -24,13 +25,13 @@ const PROXY = path.join(import.meta.dir, "dispatch-proxy.ts");
 const freshDir = temporaryDirectories("dispatch-proxy");
 
 /** The run's project, and the project and keys the planted recording was captured under. */
-const RUN_PROJECT = "LWEVAL";
+const RUN_PROJECT = WORLD_PROJECT.key;
 const CAPTURED = "SRPLANT7";
 const KEY_MAP: Record<string, string> = {
   [CAPTURED]: RUN_PROJECT,
-  [`${CAPTURED}-1`]: `${RUN_PROJECT}-41`,
-  [`${CAPTURED}-3`]: `${RUN_PROJECT}-43`,
-  [`${CAPTURED}-2`]: `${RUN_PROJECT}-42`,
+  [`${CAPTURED}-1`]: worldIssueKey(41),
+  [`${CAPTURED}-3`]: worldIssueKey(43),
+  [`${CAPTURED}-2`]: worldIssueKey(42),
 };
 
 /** JSON as Go's encoder writes a body: `<` and `&` escaped, and a newline at the end. */
@@ -100,7 +101,7 @@ function plantRecording(dir: string, sha256?: string): Recording {
   };
   const sourceFile = path.join(dir, "plans-answer.source");
   writeFileSync(sourceFile, JSON.stringify(source));
-  const served = goJson(plansAnswer(RUN_PROJECT, (n) => `${RUN_PROJECT}-4${n}`, planIds));
+  const served = goJson(plansAnswer(RUN_PROJECT, (n) => worldIssueKey(40 + n), planIds));
   return { answerFile, sourceFile, served };
 }
 
@@ -141,7 +142,7 @@ function stubUpstream(): {
       });
       if (url.pathname === "/api/v1/issues") {
         return Response.json(
-          { issues: [{ key: `${RUN_PROJECT}-1` }], from: "upstream" },
+          { issues: [{ key: worldIssueKey(1) }], from: "upstream" },
           { headers: { "X-Upstream": "issues" } }
         );
       }
@@ -271,12 +272,12 @@ test("every other request passes through and is logged", async () => {
       expect(issues.status).toBe(200);
       expect(issues.headers.get("X-Upstream")).toBe("issues");
       expect(await issues.json()).toEqual({
-        issues: [{ key: `${RUN_PROJECT}-1` }],
+        issues: [{ key: worldIssueKey(1) }],
         from: "upstream",
       });
 
       const comment = { body: `planted ${randomUUID()}` };
-      const posted = await fetch(`${url}/api/v1/issues/${RUN_PROJECT}-1/comments`, {
+      const posted = await fetch(`${url}/api/v1/issues/${worldIssueKey(1)}/comments`, {
         method: "POST",
         headers: { Authorization: bearer, "Content-Type": "application/json" },
         body: JSON.stringify(comment),
@@ -306,7 +307,7 @@ test("every other request passes through and is logged", async () => {
         },
         {
           method: "POST",
-          path: `/api/v1/issues/${RUN_PROJECT}-1/comments`,
+          path: `/api/v1/issues/${worldIssueKey(1)}/comments`,
           query: "",
           authorization: bearer,
           body: JSON.stringify(comment),
@@ -329,7 +330,7 @@ test("every other request passes through and is logged", async () => {
         },
         {
           method: "POST",
-          path: `/api/v1/issues/${RUN_PROJECT}-1/comments`,
+          path: `/api/v1/issues/${worldIssueKey(1)}/comments`,
           query: "",
           status: 201,
         },

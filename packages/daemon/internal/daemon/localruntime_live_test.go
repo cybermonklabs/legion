@@ -2,10 +2,9 @@
 
 // The runtime a live proof uses when it needs a real Oh My Pi pane and the host has no tmux. A
 // Legion pod on a worker image from before dispatch://INFRA-3257 carries no tmux and may not have
-// one added for a test (a tool the worker image lacks is an image change,
-// skill://legion-worker/references/tools.md), and LINUX's worker-lean image, which copies the
-// worker image's /usr/local/bin and not its /usr/bin, carries none either. So
-// provider_error_retry_live_test.go — the one proof that must watch a real agent's turns fail —
+// one added for a test (a tool the worker image lacks is an image change), and LINUX's worker-lean
+// image, which copies the worker image's /usr/local/bin and not its /usr/bin, carries none either.
+// So provider_error_retry_live_test.go — the one proof that must watch a real agent's turns fail —
 // starts each worker as a child process group of the test process instead of as a pane on the
 // daemon's private tmux server, wherever it runs.
 //
@@ -69,6 +68,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
@@ -208,7 +208,7 @@ func newLocalRuntime(t *testing.T, stateDir, legion, omp, home, profile string) 
 // what else its daemon needs to the overrides this answers.
 func (r *localRuntime) daemonOverrides(rt runtime.Runtime) overrides {
 	return overrides{
-		runtime: func(_ context.Context, listener *stream.Listener, address string, _ appauth.Source,
+		runtime: func(_ context.Context, listener *stream.Listener, address string, _ appauth.Source, _ appauth.RoleApps,
 			_ func(context.Context, string) (ghrepo.Repository, string, error), _ *store.Store, _ func() []ghrepo.Repository) (runtime.Runtime, error) {
 			r.conns, r.stream = listener, address
 			return rt, nil
@@ -430,14 +430,14 @@ func (r *localRuntime) launch(ctx context.Context, spec runtime.SpawnSpec) (runt
 		others = r.secretFiles(r.stateDir, spec)
 	}
 	files := append([]runtime.SecretFile{boot}, others...)
-	if err := runtime.WriteSecretFiles(r.stateDir, files); err != nil {
+	if err := runtime.WriteSecretFiles(r.stateDir, files, paneuser.Modes{}); err != nil {
 		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 	}
 	prompt, err := runtime.ComposePrompt(spec.Prompt)
 	if err != nil {
 		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 	}
-	promptFile, err := runtime.WriteSystemPrompt(r.stateDir, string(spec.Claim), prompt)
+	promptFile, err := runtime.WriteSystemPrompt(r.stateDir, string(spec.Claim), prompt, paneuser.Modes{})
 	if err != nil {
 		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 	}
@@ -473,7 +473,7 @@ func (r *localRuntime) launch(ctx context.Context, spec runtime.SpawnSpec) (runt
 	}
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Dir = workDir
-	cmd.Env = append(r.paneEnvironment(spec.Claim, variables, workDir), pairs...)
+	cmd.Env = append(r.paneEnvironment(spec.Claim, variables, spec.Issue), pairs...)
 	if stateHome != "" {
 		cmd.Env = append(cmd.Env, "XDG_STATE_HOME="+stateHome)
 	}
@@ -594,20 +594,22 @@ func (r *localRuntime) workDir(issue string) string {
 // paneEnvironment is the child's whole environment. It holds the variables a pane is told, and
 // the PATH a pane is told (the daemon's launcher directory first, as workerbin.Path puts it). It
 // holds the HOME and OMP_PROFILE that select the run's own Oh My Pi profile. Under tmux those
-// reach a pane from the daemon's own environment through the tmux server. It also holds TMPDIR,
-// what the proof gives its panes itself (environment) and what it gives token's pane alone
-// (claimEnvironment). Nothing of the test process's own environment rides through. This test runs
+// reach a pane from the daemon's own environment through the tmux server. TMPDIR is outside the
+// workspace so temporary files such as shell snapshots do not enter the pane's commits. The
+// proof also supplies environment for all panes and claimEnvironment for this pane alone.
+// Nothing of the test process's own environment rides through. This test runs
 // inside a Legion pod, whose environment names that pod's workspace, daemon and credentials. A
 // pane that inherited them would register with the wrong daemon.
-func (r *localRuntime) paneEnvironment(token claim.Token, variables []string, workDir string) []string {
+func (r *localRuntime) paneEnvironment(token claim.Token, variables []string, issue string) []string {
+	tmpDir := filepath.Join(r.stateDir, "tmp", issue)
 	env := []string{
 		"PATH=" + workerbin.Path(os.Getenv("PATH"), r.stateDir),
 		"HOME=" + r.home,
 		"OMP_PROFILE=" + r.profile,
-		"TMPDIR=" + filepath.Join(workDir, "tmp"),
+		"TMPDIR=" + tmpDir,
 		"LANG=C.UTF-8",
 	}
-	_ = os.MkdirAll(filepath.Join(workDir, "tmp"), 0o700)
+	_ = os.MkdirAll(tmpDir, 0o700)
 	env = append(env, r.environment...)
 	if r.claimEnvironment != nil {
 		env = append(env, r.claimEnvironment(token)...)

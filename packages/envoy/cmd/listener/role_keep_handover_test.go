@@ -109,7 +109,7 @@ func (l *keptLaneUnderClaim) keep(t *testing.T, role, prefix string, count int) 
 	keys := make([]string, 0, count)
 	for index := range count {
 		item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, fmt.Sprintf("%s-%02d", prefix, index))
-		if _, err := keepRoleMessage(l.harness.config, role, item); err != nil {
+		if _, err := keepRoleMessage(l.harness.config, role, item, bus.Keep{}); err != nil {
 			t.Fatalf("keep copy %d; the listener log says why:\n%s", index, l.harness.logs.String())
 		}
 		keys = append(keys, roleForwardDedupePrefix+item.DedupeKey)
@@ -162,10 +162,9 @@ func (l *keptLaneUnderClaim) await(t *testing.T, count int) []keptHandover {
 
 // awaitHandoverPause waits until the handover under test has armed its pause of pause on clk, the
 // clock of its configuration (handOverKeptRole waits each pause with cfg.clk().Sleep), a pause
-// begun at clk's present. The handover then waits in it until the test moves clk past it. Every
-// read a handover bounds on clk is bounded by roleHolderReadTimeout and has ended before the pause
-// after it begins, so a test whose pause is as long as that bound calls this only once it has seen
-// the work the pause follows (a forward that failed): the deadline found is then the pause's own.
+// begun at clk's present. Use it only when no read can arm a bound of the same duration, or after
+// the test has seen the work the pause follows. Claim pauses use endedOrClaimPaused because
+// discovery arms roleKeepDrainWindow, which is as long as bus.KeptRoleClaimWindow.
 func awaitHandoverPause(t *testing.T, clk *clocktest.Fake, pause time.Duration) {
 	t.Helper()
 	clk.AwaitArmedAt(t, fmt.Sprintf("the handover's pause of %s before its next walk", pause), clk.Now().Add(pause))
@@ -199,8 +198,8 @@ type handoverEnd struct {
 // endedOrPaused waits until the handover whose error comes on ended has returned, or has armed
 // its pause of pause on clk (awaitHandoverPause), whichever it does, and reports which. No pause
 // on clk ends until the test moves clk, so a handover that returned took no pause; and pause is
-// not roleHolderReadTimeout, the one bound the handover's reads arm on clk, so a deadline found at
-// the pause's moment is the pause. A handover found paused is still waiting in that pause.
+// not a bound a read can arm at the same moment. Use endedOrClaimPaused for a claim pause when
+// the handover discovers lanes. A handover found paused is still waiting in that pause.
 func endedOrPaused(t *testing.T, clk *clocktest.Fake, pause time.Duration, ended <-chan error) handoverEnd {
 	t.Helper()
 	if pause == roleHolderReadTimeout {
@@ -215,6 +214,44 @@ func endedOrPaused(t *testing.T, clk *clocktest.Fake, pause time.Duration, ended
 		}
 		armed := clk.Armed()
 		return handoverEnd{paused: slices.Contains(armed, at), armed: armed}, slices.Contains(armed, at)
+	})
+}
+
+// claimPauseClock signals a Sleep for a busy claim, not a read with the same timeout.
+type claimPauseClock struct {
+	*clocktest.Fake
+	paused chan struct{}
+}
+
+func newClaimPauseClock() *claimPauseClock {
+	return &claimPauseClock{Fake: clocktest.New(time.Now()), paused: make(chan struct{})}
+}
+
+func (c *claimPauseClock) Sleep(ctx context.Context, pause time.Duration) error {
+	if pause != bus.KeptRoleClaimWindow {
+		return c.Fake.Sleep(ctx, pause)
+	}
+	select {
+	case c.paused <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	return c.Fake.Sleep(ctx, pause)
+}
+
+// endedOrClaimPaused is for a test that cancels the handover once it starts its busy-claim
+// pause. The clock signals entry into Sleep, before arming its timer.
+func endedOrClaimPaused(t *testing.T, clk *claimPauseClock, ended <-chan error) handoverEnd {
+	t.Helper()
+	return testwait.Until(t, "the handover to end or begin its busy-claim pause", func() (handoverEnd, bool) {
+		select {
+		case err := <-ended:
+			return handoverEnd{err: err}, true
+		case <-clk.paused:
+			return handoverEnd{paused: true}, true
+		default:
+			return handoverEnd{}, false
+		}
 	})
 }
 
@@ -374,7 +411,7 @@ func TestAHandoverWalksPastMoreExpiredCopiesThanItsIdleWalksAllow(t *testing.T) 
 	var want []string
 	for i := range expired + fresh {
 		item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, fmt.Sprintf("kept-handover-expired-%04d", i))
-		if _, err := keepRoleMessage(cfg, role, item); err != nil {
+		if _, err := keepRoleMessage(cfg, role, item, bus.Keep{}); err != nil {
 			t.Fatalf("keep copy %d; the listener log says why:\n%s", i, harness.logs.String())
 		}
 		if i >= expired {
@@ -466,7 +503,7 @@ func TestAHandoverResolvesTheHolderOfAWalkAfterThePauseBeforeIt(t *testing.T) {
 	ctx := testwait.Context(t)
 	for i := range copies {
 		item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, fmt.Sprintf("kept-handover-released-%02d", i))
-		if _, err := keepRoleMessage(harness.config, role, item); err != nil {
+		if _, err := keepRoleMessage(harness.config, role, item, bus.Keep{}); err != nil {
 			t.Fatalf("keep copy %d; the listener log says why:\n%s", i, harness.logs.String())
 		}
 	}
@@ -605,13 +642,13 @@ func TestTheSweepHandsOverALaneNoHandoverIsDraining(t *testing.T) {
 	var keys []string
 	for i := range copies {
 		item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, fmt.Sprintf("kept-sweep-%02d", i))
-		if _, err := keepRoleMessage(cfg, role, item); err != nil {
+		if _, err := keepRoleMessage(cfg, role, item, bus.Keep{}); err != nil {
 			t.Fatalf("keep copy %d; the listener log says why:\n%s", i, harness.logs.String())
 		}
 		keys = append(keys, roleForwardDedupePrefix+item.DedupeKey)
 	}
 	unheldItem := listenerTestEnvelope(contracts.RoleTopicPrefix+unheld, "kept-sweep-unheld-00")
-	if _, err := keepRoleMessage(cfg, unheld, unheldItem); err != nil {
+	if _, err := keepRoleMessage(cfg, unheld, unheldItem, bus.Keep{}); err != nil {
 		t.Fatalf("keep the copy of the role no session claims; the listener log says why:\n%s", harness.logs.String())
 	}
 	ctx := testwait.Context(t)
@@ -702,11 +739,8 @@ func TestAHandoverOfAnEmptyKeptLaneResolvesNoHolder(t *testing.T) {
 
 // A role topic published straight onto the role lane as a core message is sent once: NATS
 // accepting it is a flush with no receipt behind it, and its sender reads no no_holder exception
-// and never sends it again. Dispatch's outbox sent its role-routed events that way until it
-// forwarded them to the holder itself (.dispatch/architecture/dispatch-outbox.md), and an event
-// routed to a role no session held was dropped. The role lane keeps every message it finds no live
-// holder for, so the listener keeps this one, and the role's next live holder is handed it inside
-// its hour.
+// and never sends it again. The role lane keeps every message it finds no live holder for, so the
+// listener keeps this one, and the role's next live holder is handed it inside its hour.
 func TestADispatchRoleRoutedEventToAnUnheldRoleReachesTheNextHolder(t *testing.T) {
 	t.Parallel()
 	harness, _ := heldSessionHarness(t, setupPublishTestClient(t))
@@ -767,7 +801,7 @@ func TestAHandoverRetriesALaneHeadReadThatFailedOnlyForAClaimedRole(t *testing.T
 			role := "kept-head-read-" + test.name
 			holder := "ses_kept_head_read_" + test.name
 			item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, role+"-00")
-			if _, err := keepRoleMessage(harness.config, role, item); err != nil {
+			if _, err := keepRoleMessage(harness.config, role, item, bus.Keep{}); err != nil {
 				t.Fatalf("keep the copy; the listener log says why:\n%s", harness.logs.String())
 			}
 			ctx := testwait.Context(t)
@@ -984,7 +1018,7 @@ func TestAHandoverReportsAHolderReadThatFailedAndNotOneItsShutdownCancelled(t *t
 			role := "kept-shutdown-" + test.name
 			holder := "ses_kept_shutdown_" + test.name
 			item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, role+"-00")
-			if _, err := keepRoleMessage(harness.config, role, item); err != nil {
+			if _, err := keepRoleMessage(harness.config, role, item, bus.Keep{}); err != nil {
 				t.Fatalf("keep the copy; the listener log says why:\n%s", harness.logs.String())
 			}
 			claimRoleBeyondTheSessionCache(t, harness, holder, role)

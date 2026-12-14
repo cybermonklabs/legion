@@ -3,7 +3,6 @@ package delivery
 import (
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -34,7 +33,7 @@ func TestAParkedLinkReadRunsAfterReopen(t *testing.T) {
 					t.Fatal("a parked link must end after a merge without reading GitHub")
 				}
 			}
-			if wake := nextNotification(t, ctx, wakes, 2*time.Second); wake == nil || wake.Payload != parkedLinkRepo {
+			if wake := nextNotification(t, wakes, "the refresh wake that makes the parked link read due"); wake.Payload != parkedLinkRepo {
 				t.Fatalf("making the link read due woke %+v, want %s", wake, parkedLinkRepo)
 			}
 		})

@@ -22,12 +22,15 @@ issue's one pod.
 When the plan's steps have passed (in the default steps, the change is tested, reviewed and
 approved), the merger merges the pull request itself, at the head it read, under the repository's
 own branch protection. The architect accepts the change before that, where its plan has that step.
-The merge closes nothing by itself: the role your project's `production_check` names, the tester
-by default, then drives the merged change in production, once your deploy carries it, and records
-what it saw on the pull request. The issue closes when its checks pass, and a check that fails
-after the merge starts the next change of the same issue. Every step leaves a record you can
-read: the spec, the questions and each phase's handoff in Dispatch, and the code and the reviews
-on GitHub.
+The pass of the last step starts the merger and the implementer's retro together: the retro writes
+down what the work taught, moves no work back and holds neither the merge nor the close, and on a
+plan with no acceptance step it reports a requirement it finds unmet as a defect. An issue whose
+run started before the retro moved beside the merge keeps the retro before the merge. The merge
+closes nothing by itself: the role your project's `production_check` names, the tester by default,
+then drives the merged change in production, once your deploy carries it, and records what it saw
+on the pull request. The issue closes when its checks pass, and a check that fails after the merge
+starts the next change of the same issue. Every step leaves a record you can read: the spec, the
+questions and each phase's handoff in Dispatch, and the code and the reviews on GitHub.
 
 The diagram follows the default steps: a plan can leave steps out and name the rest in another
 order, with the implementer before each step that reads its pull request.
@@ -42,11 +45,13 @@ flowchart LR
     planner --> implementer
     implementer --> tester
     tester --> reviewer
-    retro["retro<br/>(the implementer)"] --> merger
+    merger
+    retro["retro<br/>(the implementer, beside the merge)"]
     tester -. fails .-> implementer
     reviewer -. changes requested .-> implementer
   end
   reviewer --> accepting["The architect<br/>accepts the change"]
+  accepting --> merger
   accepting --> retro
   accepting -. sends back .-> implementer
   merger --> merge["The merger merges the head it read;<br/>the repository's rules land it"]

@@ -156,7 +156,7 @@ func architectStart(t *testing.T, pool *pgxpool.Pool, admission *Admission, key,
 	var start workflow.ArchitectStart
 	inTx(t, pool, func(tx pgx.Tx) {
 		var err error
-		start, err = workflow.ArchitectStartOf(context.Background(), tx, record.NewStore(), admission.engine.GatedSteps(), root)
+		start, err = workflow.ArchitectStartOf(context.Background(), tx, record.NewStore(), admission.engine.RepositoryRenames(), admission.engine.GatedSteps(), root)
 		if err != nil {
 			t.Fatalf("read what the architect task of %s is derived from: %v", key, err)
 		}
@@ -167,7 +167,7 @@ func architectStart(t *testing.T, pool *pgxpool.Pool, admission *Admission, key,
 
 func apply(t *testing.T, pool *pgxpool.Pool, admission *Admission, eventID string, fact intake.DispatchIssue, engine intake.Handler) {
 	t.Helper()
-	if _, err := intake.ApplyFact(context.Background(), pool, "dispatch", eventID, fact, engine, admission); err != nil {
+	if _, err := applyRankedFact(t, context.Background(), pool, "dispatch", eventID, fact, engine, admission); err != nil {
 		t.Fatalf("ApplyFact %s: %v", eventID, err)
 	}
 }
@@ -535,5 +535,6 @@ func reconcileWithPosition(t *testing.T, pool *pgxpool.Pool, admission *Admissio
 	}); err != nil {
 		t.Fatalf("Reconcile: %v", err)
 	}
+	drainRank(t, pool, admission)
 	return refused
 }

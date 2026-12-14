@@ -1,10 +1,10 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 
 import { hasReadingPane, isPhone } from "./reading-pane";
-import { expandedState, settledState } from "./settled";
+import { clickExpandedControl, expandedState, settledState } from "./settled";
 
 /**
- * The Inbox's reading column (INFRA-575) and, below its width, its reading view (INFRA-5200),
+ * The Inbox's reading column and, below its width, its reading view,
  * for the specs that drive the Inbox at whatever width their project gives them.
  *
  * The Inbox page draws short rows in `inbox-list` at every width. A short row keeps every
@@ -19,8 +19,10 @@ import { expandedState, settledState } from "./settled";
  * row. The drawer, at any width, is the list of cards it has always been: each row holds its own
  * card and its own controls.
  *
- * Each helper reads which of the two this page is drawing off the viewport, so one spec row runs
+ * Each helper chooses its layout branch from the viewport's width, so one spec row runs
  * under `chromium` (1280 px, the column on) and `iphone` (390 px, the reading view).
+ * Below the column's width, `selectRow` first waits for the drawn column to go, because the page
+ * redraws after a resize rather than with it.
  */
 
 /** The list column, which is the whole Inbox where no row is open below the column's width,
@@ -68,15 +70,35 @@ export function selectedRow(page: Page): Locator {
  * the question's length leaves on the line. From the column's width it selects the row and
  * leaves the focus on it; below it, it opens the row's reading view in place of the list, back
  * to the list first if another row's view is open.
+ *
+ * From the column's width the click waits for the column's own pick and its pane first. Once
+ * every row the list will draw has arrived, the column selects one by itself
+ * (`pane-selection.ts`), opens its pane and narrows the list. A click pressed before that pick
+ * can be released over the pane the pick opened, and then it selects nothing.
+ *
+ * Below the column's width, `selectRow` waits for `inbox-pane-divider` to leave the page with
+ * Playwright's retrying `toHaveCount(0)` assertion before its single `settledState` read of `open`,
+ * `another open` and `list`. The Inbox switches layout in React after `useMediaQuery` gets the
+ * media query's change event, not with the viewport resize. Until React commits, a read just
+ * after narrowing from the column's width finds the old two-column layout's list and row
+ * visible and takes the state for `list`. React then opens the selected row's reading view and
+ * hides the list, so the click waits for a hidden row. The divider is drawn exactly while the
+ * column stands beside the list with a row selected, the one layout from which narrowing opens
+ * a reading view. Its absence checks the drawn layout. A hidden selected row is not the
+ * condition: the Dismissed view's virtualizer can leave that row undrawn while the column is
+ * still drawn.
  */
 export async function selectRow(page: Page, askId: string): Promise<void> {
   const row = inboxRow(page, askId);
   if (hasReadingPane(page)) {
+    await expect(inboxPane(page)).toBeVisible();
+    await expect(selectedRow(page)).toHaveCount(1);
     await row.locator("time").first().click();
     await expect(row).toHaveAttribute("data-inbox-selected", "true");
     return;
   }
   const open = readingViewOf(page, askId);
+  await expect(page.getByTestId("inbox-pane-divider")).toHaveCount(0);
   const state = await settledState(`the Inbox before ${askId} is opened`, [
     ["open", open],
     ["another open", readingView(page)],
@@ -128,9 +150,8 @@ export async function headControls(page: Page): Promise<Locator> {
       await paneScroller(page).evaluate((scroller) => scroller.scrollBy(0, -8));
       await expect(strip).not.toHaveAttribute("data-inbox-strip-hidden", "");
     }
-    await more.click();
+    await clickExpandedControl("the reading view's More", more, "open");
   }
-  await expect(more).toHaveAttribute("aria-expanded", "true");
   return readingView(page).locator("[data-inbox-more-menu] header");
 }
 

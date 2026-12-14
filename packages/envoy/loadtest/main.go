@@ -20,6 +20,8 @@ commands:
   proxy            TCP latency proxy (toward Postgres, or toward the listener for --envoy-rtt)
   seed             seed 4 projects, 1,000 issues and 8,000 comments through Dispatch; writes seed.json
   seed-refs        add production-shaped dispatch:// references to that seed: 1,000 cited documents
+  seed-polls       add the polls run's fixtures to that seed (question blocks, copies, reply chains,
+                   asks, messages, session answer windows) through Dispatch; writes polls-seed.json
   refs-shape       check the references answers of the LGA issues against production's shape
   refs-fetch       write a TSV of every seeded issue's references answer (status, ETag, sha256, bytes)
   run              one load step against the stack in stack.json; writes summary.json and profiles
@@ -54,6 +56,8 @@ commands:
                    offered rate of R5 and the unit sessions within 5% of the step's own targets,
                    no proposal past 30 unit sessions at once, every measurement of R6 present and
                    a pass or a fail for each criterion of R8; exit 1 on a failed clause
+  server-latency   the server's time per route from a step's dispatch.log request lines (count,
+                   p50, p95, p99, max, 5xx, mean db_ms) and a verdict per route; exit 1 on a fail
   codepaths        CODEPATHS.md and codepaths.json: a replay step's CPU and memory by code path beside the outage
   backlog          publish envelopes to the sessions' agent subjects (restart-step.sh); writes a JSON summary
   restart-report   the backlog and duplicate report of one restart run (restart-step.sh)
@@ -104,6 +108,8 @@ func main() {
 		err = runSeed(os.Args[2:])
 	case "seed-refs":
 		err = runSeedRefs(os.Args[2:])
+	case "seed-polls":
+		err = runSeedPolls(os.Args[2:])
 	case "refs-shape":
 		err = runRefsShape(os.Args[2:])
 	case "refs-fetch":
@@ -142,6 +148,8 @@ func main() {
 		err = runCurves(os.Args[2:])
 	case "step-check":
 		err = runStepCheck(os.Args[2:])
+	case "server-latency":
+		err = runServerLatency(os.Args[2:])
 	case "codepaths":
 		err = runCodepaths(os.Args[2:])
 	case "backlog":

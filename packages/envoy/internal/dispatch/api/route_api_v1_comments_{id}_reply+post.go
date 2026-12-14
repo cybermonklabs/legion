@@ -7,15 +7,37 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
+const deliveryCallbackDescription = "The comment and message delivery callbacks accept a reply or error from the attempt's session. " +
+	"For a role delivery, they also accept the live holder identified by the listener's GET /v1/roles/<role> lookup. " +
+	"The listener transfers unread role deliveries to the next holder. " +
+	"For a direct message or session mention, GET /v1/sessions/<session>/successors can identify a replacement session. " +
+	"The listener follows the chain of replacements that last registered under the same principal. " +
+	"Transferred unread messages keep their delivery identity. " +
+	"A broker token that proves a successor session must also act for the principal named by the listener. " +
+	"A replacement that uses a different principal cannot answer the earlier principal's deliveries as a successor. " +
+	"That principal includes the token's kind and scope. " +
+	"A person's project token cannot answer a delivery as a successor of that person's own session. " +
+	"A Dispatch sign-in's principal is consented:<person>:<sign-in>, not person:<person>. " +
+	"A Dispatch sign-in can answer as a successor only for the same sign-in, not the person's own session or a different sign-in. " +
+	"The listener discloses principal only to the verified ENVOY_DISPATCH_PRINCIPAL. " +
+	"It names no successor while the known-session bucket is not open. " +
+	"A bearer credential that proves no session can name the attempt's own session in actor without a principal comparison. " +
+	"Examples include the shared agent token, a personal token and a service-account token. " +
+	"Dispatch checks the listener before the callback transaction when the reply names a different session. " +
+	"An unanswered lookup returns 503 ENVOY_UNAVAILABLE. " +
+	"An unauthorized session, including a role holder that is not live, receives 403 REPLY_FORBIDDEN. " +
+	"A repeated reply returns the first stored reply. A message callback with follow_up can instead post under that first reply."
+
 var _ = declareRoute(routeDecl{
-	Method:      http.MethodPost,
-	Pattern:     "/api/v1/comments/{id}/reply",
-	Auth:        authBearer,
-	Description: "The mentioned session's reply to a delivery; the session names itself in actor. For a mention of a role (role:<name>), the role's live holder may reply too, as the Envoy listener names it; for a mention of a session (session:<id>), so may a session the listener names as having replaced the attempt's session, which it handed that session's unread messages. A listener that does not answer is 503 ENVOY_UNAVAILABLE, and a failed read of the mention is 500, never a refusal. A reply names one block of comment {id} in reply_to_block. " + replyQuoteDescription("reply_to_block", "INVALID_COMMENT"),
-	Handler:     (*server).replyComment,
-	Successor:   successorIs(http.MethodPost, "/comments/{id}/replies"),
-	WriteClass:  scopeProject,
-	ID:          &idRoute{Kind: "comment", NotFound: apicode.CommentNotFound},
+	Method:  http.MethodPost,
+	Pattern: "/api/v1/comments/{id}/reply",
+	Auth:    authBearer,
+	Description: "Reply to a comment delivery or report a delivery error. A failed read of the mention is 500. A reply names one block of comment {id} in reply_to_block. " +
+		replyQuoteDescription("reply_to_block", "INVALID_COMMENT") + "\n\n" + deliveryCallbackDescription,
+	Handler:    (*server).replyComment,
+	Successor:  successorIs(http.MethodPost, "/comments/{id}/replies"),
+	WriteClass: scopeProject,
+	ID:         &idRoute{Kind: "comment", NotFound: apicode.CommentNotFound},
 	Shape: routeShape{
 		Status: http.StatusCreated, Response: commentWriteResponse{}, Request: commentReplyInput{},
 		// An attempt already answered is answered the stored reply, 200; an error report

@@ -1,12 +1,15 @@
 # Dispatch load test (`loadtest/`)
 
 This package reproduces the load of the 2026-10-26 Dispatch outage on one 2-core machine. It runs
-a local stack (Postgres, a latency proxy, NATS, the Envoy listener and Dispatch, all built from this
-checkout), puts a measured load on it and writes tables of what happened.
+a local stack (native Postgres, a latency proxy, NATS, the Envoy listener and Dispatch),
+puts a measured load on it and writes tables of what happened.
 
 - The outage-load reproduction report of 2026-10-27 (the root report, below), which ran on a
   2-vCPU pod, is the source of the tables' shape. This harness is the committed form of the
   harness that report used.
+
+The recorded measurements below are historical, not measurements of the current PostgreSQL 18 stack.
+Local PostgreSQL 16.2 measurements predate the native-server transition.
 
 The harness measures. It changes no Dispatch, listener or outbox code. A fix of the outage runs the
 same step before and after its change, and compares the two rows.
@@ -15,11 +18,14 @@ same step before and after its change, and compares the two rows.
 
 | File | What it is |
 | --- | --- |
-| `main.go` | The `loadgen` binary: subcommands `proxy`, `seed`, `seed-refs`, `refs-shape`, `refs-fetch`, `run`, `loop-seed-plan`, `loop-seed-write`, `loop-seed-check`, `loop-seed-export`, `plan-docs`, `tables`, `seed-finish`, `stub-embed`, `cgroup-merge`, `vm-sample`, `cloudsql-cpu`, `pg-statements`, `pg-size`, `curves`, `step-check`, `codepaths`, `backlog`, `restart-report`, `series-sessions`, `open-docs-day`, `open-docs`, `open-docs-series`, `open-docs-judge`, `trigger-sql`, `box-busy`, `replay-fetch`, `replay-pack`, `replay-unpack`, `replay-verify-bundle`, `replay-seed`, `replay-check-seed`, `replay-checksum`, `replay-logical-dump`, `replay-plan` |
-| `api.go` | The Dispatch HTTP client, with the request trace that gives the arrival time; the refusal code of a failed answer and the class of a connection-level failure; `callRaw` sends a body of any type (a multipart upload), and `callKeyed` and `callRetryKeyed` send a write under an idempotency key |
+| `main.go` | The `loadgen` binary: subcommands `proxy`, `seed`, `seed-refs`, `seed-polls`, `refs-shape`, `refs-fetch`, `run`, `loop-seed-plan`, `loop-seed-write`, `loop-seed-check`, `loop-seed-export`, `plan-docs`, `tables`, `seed-finish`, `stub-embed`, `cgroup-merge`, `vm-sample`, `cloudsql-cpu`, `pg-statements`, `pg-size`, `curves`, `step-check`, `server-latency`, `codepaths`, `backlog`, `restart-report`, `series-sessions`, `open-docs-day`, `open-docs`, `open-docs-series`, `open-docs-judge`, `trigger-sql`, `box-busy`, `replay-fetch`, `replay-pack`, `replay-unpack`, `replay-verify-bundle`, `replay-seed`, `replay-check-seed`, `replay-checksum`, `replay-logical-dump`, `replay-plan` |
+| `api.go` | The Dispatch HTTP client, with the request trace that gives the arrival time; the refusal code of a failed answer, whether an answer is an attachment (a stored file's bytes, `isAttachment`), and the class of a connection-level failure; `callRaw` sends a body of any type (a multipart upload), and `callKeyed` and `callRetryKeyed` send a write under an idempotency key |
 | `seed.go` | The seed: 4 projects, 1,000 issues and 8,000 comments through Dispatch's API, and `seed.json` |
 | `seedfinish.go` | `loadgen seed-finish`: the steps after the seed (the wait for the outbox, the wait for the block-index backfill, `vacuum analyze`, the commit-time trigger), which `stack.sh seed` and `cluster.sh seed` both run |
 | `refs.go` | The reference seed: the plan of 1,000 cited documents and their citations, the writes, the shape check (`refs-shape`) and the answer fetch (`refs-fetch`) |
+| `seed_polls.go` | `loadgen seed-polls`: the polls run's fixtures planned from `seed.json`, written through Dispatch, read back, and recorded in `polls-seed.json` (The polls run, below) |
+| `seed_polls_write.go` | Its writes: each fixture class through Dispatch's API under an idempotency key, and the id of a write that landed with no answer to give, read back from its route's own list |
+| `seed_polls_check.go` | Its waits for Dispatch's settlement of the block asks and the copied_from tuples, and its read-back of every fixture class before it writes `polls-seed.json` |
 | `loopseed.go` | `loadgen loop-seed-plan`: the Verified Linux spec loop's own seed, planned from `proposals-64796913-byid.tsv` alone, with no stack and no network, under the caps a Dispatch document and a comment body have (The spec loop's seed, below). `-rehearsal n` cuts the plan to its first n proposals. `loopseed_test.go` pins the totals and the cut. |
 | `loopseed_write.go` | `loadgen loop-seed-write`: that plan sent through Dispatch's API — the project, one issue per proposal, its part documents in order, the requirement threads anchored on their own quote rows with their replies and resolves, and each live proposal's review pages and review index. Every created object is recorded in `public.loadtest_loop_ids` the moment it exists, so a second run of the same plan writes exactly the objects that map lacks; a refusal is counted by route and error code and the run goes on. |
 | `loopseed_check.go` | `loadgen loop-seed-check`: what a seeded database holds of a plan, beside what the plan expected, one line per check. Every expected number comes from the plan file, so a rehearsal checks against its own totals. |
@@ -75,13 +81,14 @@ same step before and after its change, and compares the two rows.
 | `cgrouptables.go` | How `tables` and `curves` read a step's `cgroup.json` and `step-failed.json` |
 | `curves.go` | `loadgen curves`: `CURVES.md`, `curves.csv`, `KNEES.md` and `refine.txt` from cluster step directories (the pass rule, the knee rule and the refinement factors) |
 | `stepcheck.go` | `loadgen step-check`: one step directory judged against acceptance A3 of dispatch://INFRA-988, one line per clause, exit 1 on a failed one (The step directory, below) |
+| `server_latency.go` | `loadgen server-latency`: the server's time per route from a step's `dispatch.log` request lines, its verdict per route, and with `--scheduled` each listed route's 200s against the generator's schedule (The polls run, below) |
 | `curvetrend.go` | `TREND.md`: the hour step's least-squares trend of Dispatch's cores, working set and heap |
 | `codepaths.go` | `loadgen codepaths`: `CODEPATHS.md` and `codepaths.json`, Dispatch's CPU and memory by code path beside the outage |
 | `outage-2026-10-26-buckets.csv` | Production's 10-minute buckets of the outage (Dispatch's cores and memory, mean and max), the default of `codepaths -outage-buckets` |
 | `guard.go` | `stack.json`, the endpoint flags and the check that every endpoint is the stack's own |
 | `util.go` | Helpers that several files share: the sleep, the profile fetch, the JSON file write and the collector of a step's records |
 | `replay_bundle.go` | The replay bundle: a project's state at an instant plus its window of writes (`state.json`, `docs/`, `window.jsonl`, `created-docs/`, `roster.json`, `bundle.meta.json`), with each document's listed version sizes, the open and answered asks and the resolved typed ask blocks still in their document's text (with the resolution), the version each typed ask block's answer or resolve landed at, and the current blocks of every anchored document; `readBundle`, which verifies every file's sha256, and `keepIssue`, the per-issue sample |
-| `replay_fetch.go` | `loadgen replay-fetch`: reads a project's issues, event logs, artifact listings, document texts and anchored documents' blocks from a Dispatch, read-only (`DISPATCH_URL`, `DISPATCH_TOKEN_FILE`), caches every response under `<out>/raw/` |
+| `replay_fetch.go` | `loadgen replay-fetch`: reads a project's issues, event logs, artifact listings, document texts and anchored documents' blocks from a Dispatch, read-only (`DISPATCH_URL`, `DISPATCH_TOKEN_FILE`), caches every response under `<out>/raw/`. A document version's JSON is cached as `raw/versions/<id>/<n>.document.json`, and a `<n>.json` beside it is never read, as its body may be a stored file's bytes. A version Dispatch answers as an attachment (`Content-Disposition: attachment`, a stored file's bytes) is never decoded: it is cached as `<n>.unreadable`, as a refused version is, and the document reads as the nearest lower version, or counts in `docs_unreadable` (`created_docs_unreadable` for a document the window creates). |
 | `replay_reconstruct.go` | What `replay-fetch`'s cached logs, listings and texts make of a bundle: the state at the instant, the window, each document's version sizes and blocks, the roster, the counts and the anchor rules |
 | `replay_pack.go` | `loadgen replay-pack` and `replay-unpack`: a bundle (not `raw/`) as deterministic zstd tar parts, and back |
 | `replay_get.go` | `loadgen replay-verify-bundle`: `readBundle` on an unpacked bundle (every file against `bundle.meta.json`'s sha256), then one line of counts; `stack.sh replay-get`'s last check |
@@ -91,7 +98,8 @@ same step before and after its change, and compares the two rows.
 | `replay_seed.go` | `loadgen replay-seed`: recreates a bundle's state through Dispatch's API, mapping every logged id to its local one in `public.loadtest_replay_ids` and each anchor's rule in `public.loadtest_replay_anchors` as it goes, so a killed seed resumes; `-ops-log` writes one CSV row per write with Dispatch's CPU ticks around it |
 | `replay_seed_asks.go` | The seed's step 4 and step 5: an issue's asks (each one's thread, its answer and the version the answer landed at) and then its fields and claim |
 | `replay_seed_ids.go` | `public.loadtest_replay_ids`, the cached logged-to-local id map the seed writes as it goes and a resumed seed reads |
-| `replay_check.go` | `loadgen replay-check-seed` (each seeded document's version, version size changes, open anchored items, text and anchors against the bundle, the open-anchored-root distribution of the window's written documents, and `-out`, the results file stack.sh keeps), `replay-checksum` (row counts and an md5 of the versions and comment bodies) and `replay-logical-dump` (a seed with every uuid and timestamp masked, for `cmp`) |
+| `replay_check.go` | `loadgen replay-check-seed` (each seeded document's version, version size changes, open anchored items, text and anchors against the bundle, the open-anchored-root distribution of the window's written documents, and `-out`, the results file stack.sh keeps) and `replay-checksum` (row counts and an md5 of the versions and comment bodies) |
+| `replay_dump.go` | `loadgen replay-logical-dump` (a seed with every uuid and timestamp masked, for `cmp`) |
 | `replay_plan.go` | The replay request source's plan (`loadgen run -source replay`, The replay below): the pure plan of a bundle's window (transactions, issue sampling, each logged write's CLI requests, read actions) and `loadgen replay-plan` |
 | `replay_run.go` | The replay's sending (`loadgen run -source replay`): the setup taken from the bundle before the step, id resolution through `public.loadtest_replay_ids` and the run's own responses, one connection and one 60 s deadline per action |
 | `replay_edit.go` | The replay's edit ops: from the logged diff (`replace` of changed words, `insert` of an added paragraph) or substitutes, each one Dispatch 35efd326's edit route accepts on the client's text (The replay below); `TestReplayEditsBundle` (with `LOADTEST_REPLAY_BUNDLE`) replays every edit `replay-plan` plans at rate 1 against a model of those rules |
@@ -103,16 +111,21 @@ same step before and after its change, and compares the two rows.
 | `routes-2026-10-26-1719Z.txt` | The default route mix |
 | `routes-spec-loop-2026-11-03.txt` | The spec loop's route mix: the seven routes of its driver's reads (Route mix, below) |
 | `routes-spec-loop-sensitivity-2026-11-07.txt` | That mix with its two meaning searches served by the proposal's own comment listing, for INFRA-988's report (The sensitivity mix, below) |
+| `routes-polls.txt` | The polls run's route mix: the question map and the answers poll at ten times production's mean rates (The polls run, below) |
+| `testdata/request-lines-production.txt`, `testdata/request-lines-stack.txt` | Dispatch's request lines as production's log and a stack's `dispatch.log` wrote them, each with the command that captured it on its first lines, which `server_latency_test.go` reads |
+| `testdata/summary-polls.json` | The `requests.routes` and `set_aside` of the polls capture step's `summary.json`, with the command that captured it, which `server_latency_test.go` reads |
 | `stack.sh` | The local stack: `setup`, `start`, `seed`, `reset` (and `reset --replay`), `restart-dispatch`, `stop`, `status`, `build-info`, `loadgen`, `replay-seed-patch-check`, `replay-seed`, which seeds the LINUX replay, runs `replay-check-seed` and dumps the database only when it passed, and the replay's `replay-manifest`, `replay-get` and `replay-prepare` |
 | `replay.sh` | The LINUX replay's `stack.sh` commands, sourced by it: `replay-seed-patch-check`, `replay-seed`, `replay-manifest`, `replay-get`, `replay-prepare` and the `reset --replay` that resets from a prepared template |
 | `run-step.sh` | The one command for a named step |
 | `run-series.sh` | The series of six steps, 0.25x to 10x |
+| `polls-limits.sh` | The polls' limits at a base and a head commit on one seed, and the negative control (The polls run, below) |
+| `polls-check.sh` | The polls steps' `--before-window` check: the poll fixtures' counts in the database that takes the load (The polls run, below) |
 | `restart-step.sh` | One step whose listener is killed in the middle of the window, and its report (The listener restart, below) |
 | `common.sh` | What the step scripts share, sourced by each: the `LOADTEST_ROOT`, `LOADTEST_SRC` and `LOADTEST_DISPATCH_SRC` paths, the run lock (One run at a time, below), and the setup, start, seed and migration check before a step. The CPU lists' checks (`check_cpu_lists`, which settles the generator's list against the pod's CPU quota with `generator_cpus`, `quota_cpus` and `cpu_quota`, and `check_cpu_affinity`, whose verdict that the pin binds is kept in `$LOADTEST_ROOT/affinity.json` for the rest of the boot; Environment, below), the server list's CPU count (`server_cpu_count`), Dispatch's `GOMAXPROCS` and its refusal (`gomaxprocs`), the refusal a step's `meta.json` gives (`gomaxprocs_refusal`), the wait for a step's window, which a step that ends without one ends at once with its not-run record (`wait_for_window`, `not_run_record`, `window_start`; Acting at a moment of the window, below), and the quiet-box gate before a step (`wait_for_quiet_box`, which reads the box with `box_busy_reading`; A quiet box before each step, Environment, below). Also the replay's download and verify of the manifest's parts, file artifacts of `LOADTEST_REPLAY_ISSUE` (`replay_fetch_parts`, `replay_get_bundle`), which `stack.sh replay-get` and `cluster/cluster.sh replay-prepare` both call |
+| `cmd/webhook-corpus/` | The signed webhook input generator and its `mix` subcommand. It writes 10,000 mixed GitHub/Slack deliveries plus check-run minute templates and a 604,604,194-byte CI-lane volume. Its [README](cmd/webhook-corpus/README.md) gives fixture paths, flags, phase selection and 61-minute replay rules, schema inventory and exclusions, named tests, staging and read-back verification. The committed mix is provisional. An action-labelled session-listener capture is committed, and the production reading remains to be taken. |
 | `*_test.go` | Unit tests. They need no Postgres and no NATS: `cd packages/envoy && go test ./loadtest/` |
 | `testdata/opendocs/` | The captured, scrubbed fixtures of the open-documents commands' tests: Cloud Logging and Cloud Monitoring pages, Dispatch's own stderr text and an artifact answer. Its `README.md` gives the command that captured each file and what the scrub replaced. |
-| `run-step.test.sh` | The test of the run lock, and of the refusals a step makes before its build: a `--replay` step's flags, CPU lists that overlap or that `taskset` refuses, a generator list too wide for the pod's CPU quota, and a `LOADTEST_GOMAXPROCS` (`--gomaxprocs`) other than the server list's CPU count; on a faked `stack.sh`, that a step beside the server list under a CPU quota runs `loadgen run` on the generator list `auto` gives, its list unset or `auto`, and on none without a quota; that a step `loadgen run` refused for a `GOMAXPROCS` other than that count closes on that refusal; that a step refused at a flag, at the lock another run holds, in its build, by its setup, at that refusal, or whose `loadgen run` ended before its window, leaves its not-run record, which never makes a later run of the step refuse it; that `wait_for_window` gives the start of the window a step opens, or the record within a second of the end of a step that opens none; and that the quiet-box gate, its readings faked through the faked `stack.sh`'s `loadgen box-busy`, starts a step on a quiet box at once, waits for a busy one and starts naming its readings, refuses one still busy past `LOADTEST_QUIET_WAIT` with every reading, the bar and the wait in its not-run record, and follows `LOADTEST_MAX_BUSY_BEFORE` and `LOADTEST_QUIET_WAIT`. It fakes `go` and `uv` and needs no stack: `cd packages/envoy && bash loadtest/run-step.test.sh` |
-| `common.test.sh` | The test of `lock_root`: a series step keeps the lock after its parent dies, a refusal names the live holder, a token without the holder's descriptor is refused, a lock held by a process that this PID namespace cannot see is refused as held (never as free), a caller takes the lock once its holder has ended, two callers waiting at once never name each other as the holder, and a record of another PID namespace whose pid runs here is refused without naming that pid. Also of the ports, the CPU lists' checks, the pod's CPU quota from cgroup v2, cgroup v1 or neither (`cpu_quota`, `quota_cpus`) and the generator's list it sizes (`generator_cpus`: `auto` and an unset list beside the server list under a quota, a list too wide for the quota refused, and no quota changing nothing), the decision whether a CPU pin binds (`affinity_verdict`, driven with given times) and the check around it (`check_cpu_affinity`, its timings faked: three tries, and the verdict kept for its boot alone and never when refused), Dispatch's `GOMAXPROCS`: its default, the refusal of one that is not the server list's CPU count, and the refusal of a step whose `meta.json` records one (`gomaxprocs`, `gomaxprocs_refusal`), `wait_for_window`: the window start, never an earlier run's, and the not-run record within a second of the end of a step that opens no window, and the quiet-box gate (`wait_for_quiet_box`, its readings and pauses faked): a start at once on a reading at or under the bar, pauses of 30 s while the box is busier, the refusal past `LOADTEST_QUIET_WAIT` naming every reading, and both variables followed. It needs no stack: `cd packages/envoy && bash loadtest/common.test.sh` |
+| `run-step.test.sh` | Tests the run lock, step refusals, CPU limits, quiet-box gate and `--before-window`; it also checks that an old Postgres data directory is left unchanged, that stop does not signal another root's process, and that stop does stop the root's own postgres. It fakes `go` and PostgreSQL 18 prerequisite metadata and needs no stack: `cd packages/envoy && bash loadtest/run-step.test.sh` |
 | `cluster/cluster.sh` | The load test on a full-size copy in a Kubernetes namespace (Running on a cluster copy, below) |
 | `cluster/manifests/` | The copy's templates: `postgres.yaml`, `dispatch.yaml`, `listener.yaml`, `oidc-issuer.yaml` (the copy's own token issuer, Dispatch's identity at the copy's listener, below), `runner.yaml`, `secrets.yaml.tmpl`, and `nats.yaml`, the committed render of chart `nats/nats` 2.15.1 |
 | `cluster/manifests/drive.yaml` | The Job the open-documents drive runs in on the cluster copy: one pod of 4 CPUs and 8Gi, apart from the runner (Open documents, below) |
@@ -147,18 +160,52 @@ cd packages/envoy && (rc=0; for p in $(bash loadtest/vm/vm.test.sh --parts); do 
 - One run at a time on a `LOADTEST_ROOT` (One run at a time, below).
 - The Go toolchain (`go`). `stack.sh setup` builds the binaries and installs `nats-server` with it.
   `loadgen tables` uses `go tool pprof`.
-- `uv`. `stack.sh setup` installs Python 3.12 and the `pgserver` wheel (0.1.4) with it. The wheel
-  holds Postgres 16.2 and pgvector. The harness uses no Docker.
-- `gcc`, the compiler the wheel's `pg_config` names. The wheel holds no contrib extension, and
-  Dispatch's migrations create `btree_gin`, so `stack.sh setup` builds it from PostgreSQL 16.2's
-  source (each file checked against a pinned sha256) into the wheel's Postgres.
+- A native PostgreSQL 18 installation with `postgres`, `initdb`, `pg_config`, `psql`, `pg_dump` and `pg_restore` in one bin directory.
+  The default is `/usr/lib/postgresql/18/bin`, as in the worker and browser images.
+  Another installed PostgreSQL 18 can be selected with `LOADTEST_PG_BINDIR`.
+  Its extension directory must supply `vector`, contrib `btree_gin`, and `pg_textsearch` with default version **1.5.1**.
+  `setup` checks their control files and shared libraries through that installation's own `pg_config`.
+  It also checks `pg_textsearch--1.5.1.sql`.
+  The image definitions are `packages/daemon/docker/worker.Dockerfile` and `.github/docker/browser.Dockerfile`.
+  On another machine, install these server, client and extension files before setup.
+  The harness installs or modifies none of them.
+  It needs no Docker, Python, `uv`, extension compiler or wheel.
 - `jq`, `curl` and `flock` (util-linux), and `taskset` (util-linux) when a CPU list is set
   (Environment, below).
+- `find` from GNU findutils 4.9+ (for `-files0-from`), to identify processes holding a port.
 - `git` is optional. Without it, `meta.json` and `seed.meta.json` record the build commit as
   `unknown`.
-- Disk space under `LOADTEST_ROOT`. In the measured runs, each step directory held 20-25 MB, most
+- Disk space under `LOADTEST_ROOT`. In the historical PostgreSQL 16.2 runs, each step directory held 20-25 MB, most
   of it `heap.txt`, and the Postgres data directory held about 520 MB: the seed template and the
-  step's copy of it.
+  step's copy of it. These sizes are not PostgreSQL 18 measurements.
+
+### Existing roots
+
+Do not start PostgreSQL 18 on an existing PostgreSQL 16 data directory.
+`setup`, `start` and database commands refuse an incompatible data major, recorded version or binary directory before they change the stack.
+They do not delete or reinitialize the data.
+`stop` and `status` still recognize a running old server by its recorded executable.
+For a root without `pg_bindir`, they recognize the old wheel's executable path for process cleanup only.
+They do not require that executable to remain installed.
+
+Prefer a fresh root and reseed it:
+
+```bash
+# Preserve the old root. Stop its processes by their recorded pids.
+LOADTEST_ROOT=/path/to/old-root packages/envoy/loadtest/stack.sh stop
+
+# Choose a new, unused path. The old data and results remain unchanged.
+export LOADTEST_ROOT=/path/to/new-pg18-root
+packages/envoy/loadtest/stack.sh setup
+packages/envoy/loadtest/stack.sh start
+packages/envoy/loadtest/stack.sh seed
+```
+
+For data that must be retained, use PostgreSQL's logical dump/restore upgrade procedure into a separate, initialized PostgreSQL 18 root.
+Run the old server with its matching binaries only for the export.
+Use the new installation's `pg_dump` and `pg_restore` for the logical transfer.
+Keep the old root until the new databases and their seed/replay records have been verified.
+Do not copy a PostgreSQL 16 data directory or stale seed/replay metadata into the new root.
 
 ### Environment
 
@@ -167,6 +214,7 @@ cd packages/envoy && (rc=0; for p in $(bash loadtest/vm/vm.test.sh --parts); do 
 | `LOADTEST_ROOT` | `${TMPDIR:-/tmp}/dispatch-loadtest` | The directory that holds all the stack's state, binaries and step output. On a Legion pod, `$TMPDIR` is `/legion/scratch/tmp`, the issue's volume. |
 | `LOADTEST_SRC` | The checkout that holds the script | The checkout that `stack.sh setup` builds `envoy-listener` and `loadgen` from, and `envoy-dispatch` unless `LOADTEST_DISPATCH_SRC` or `LOADTEST_DISPATCH_COMMIT` names another. |
 | `LOADTEST_DISPATCH_SRC` | `LOADTEST_SRC` | The checkout that `stack.sh setup` builds `envoy-dispatch` from. It need not hold this package (Before and after across commits, below). `build-info`, `meta.json` and `seed.meta.json` record its commit. |
+| `LOADTEST_PG_BINDIR` | `stack.json`'s `pg_bindir`, else `/usr/lib/postgresql/18/bin` | A native PostgreSQL 18 bin directory with the server, clients and required extensions. `setup` records its physical path as `pg_bindir` and its server version as `postgres_version`. Later setup/start/reset/replay and shared SQL calls reuse it with the override unset. A conflicting override is refused. No wheel or system-client fallback is used. |
 | `LOADTEST_PG_PORT` | `B + 10k` | The Postgres port. |
 | `LOADTEST_PROXY_PORT` | `B + 1 + 10k` | The latency proxy port. |
 | `LOADTEST_PROXY_STATS_PORT` | `B + 8 + 10k` | The latency proxy's wire-count port (`GET /stats`, Document rooms, below). |
@@ -175,7 +223,7 @@ cd packages/envoy && (rc=0; for p in $(bash loadtest/vm/vm.test.sh --parts); do 
 | `LOADTEST_LISTENER_PORT` | `B + 4 + 10k` | The Envoy listener port. |
 | `LOADTEST_DISPATCH_PORT` | `B + 5 + 10k` | The Dispatch HTTP port. |
 | `LOADTEST_PPROF_PORT` | `B + 6 + 10k` | The Dispatch pprof port (`DISPATCH_PPROF_PORT`). |
-| `LOADTEST_METRICS_PORT` | `B + 7 + 10k` | The port the harness uses for #2402's `/metrics` listener. `stack.sh` sets `DISPATCH_METRICS_ADDR=127.0.0.1:<port>` and the 5 s sampler tries to scrape it. This tree's Dispatch does not listen there (Pools and admission, below). |
+| `LOADTEST_METRICS_PORT` | `B + 7 + 10k` | The port the harness uses for #2402's `/metrics` listener. `stack.sh` sets `DISPATCH_METRICS_ADDR=127.0.0.1:<port>` and the 5 s sampler tries to scrape it. This tree's Dispatch does not listen there (Pools and admission, below): it reads no `DISPATCH_METRICS_ADDR` and serves `/metrics` on its own HTTP port (`cmd/dispatch` `dispatchHandler`), where `polls-limits.sh` reads it (The polls run, below). |
 | `LOADTEST_ENVOY_PROXY_PORT` | `B + 9 + 10k` | The port of `envoy_proxy`, the latency proxy in front of the listener (`--envoy-rtt`). |
 | `LOADTEST_PORT_RANGE_FILE` | `/proc/sys/net/ipv4/ip_local_port_range` | The file the ephemeral range is read from, which decides `B` and the ports `stack.sh` refuses (below). Another file is for a test of a range this machine does not have. |
 | `LOADTEST_PROXY_RTT` | `1ms` | The round trip that the proxy adds, as a Go duration. Read when the proxy starts. |
@@ -320,7 +368,7 @@ packages/envoy/loadtest/run-step.sh <name> --events <per s> --sessions <n> --req
   [--schedule <factor>x:<duration>,...] [--recovery-ref-p99 <ms>] \
   [--live-resume 0|1] [--live-stale <n>] [--restart-at <duration>] \
   [--mention-frac <0..1>] [--mentions <n>] [--envoy-rtt <duration>] \
-  [--editors 0] [--editor-rate 2] [--editor-docs 10]
+  [--editors 0] [--editor-rate 2] [--editor-docs 10] [--before-window <script>]
 ```
 
 A replay step takes `--replay` and the replay's flags instead (The replay, below).
@@ -361,6 +409,7 @@ value but `--heap-samples` and `--replay`, which take none.
 | `--editors` | `0` | Browser editors on document websockets (Editors, below). `0` starts none. `--schedule`'s factors do not scale them. |
 | `--editor-rate` | `2` | Updates per second per editor. More than 0. |
 | `--editor-docs` | `10` | The documents the editors share: the first N seeded specs in key order. With fewer editors than documents, the editors edit only as many documents as there are editors. |
+| `--before-window` | none | An executable script, run with the step's directory once the reset has started Dispatch and before `loadgen run`. Where it exits non-zero, Dispatch and the listener's latency proxy stop and the step is refused before its window. `polls-check.sh` is the polls steps' (The polls run, below). |
 
 Rates are used as given. `0` is a real zero. The event, request and editor schedules are open-loop
 Poisson from the RNG seed, so two runs of one step with one seed offer the same arrivals. Without
@@ -787,6 +836,105 @@ series directory.
 - A step that never opened its window is read from its not-run record in the series directory, `step-<f>x.not-run.json` (Run one step, above).
   Its directory there is absent, or its `meta.json` names no window.
 
+## The polls run
+
+```bash
+# From a checkout of the head: the seed at the base, then each commit's polls and writes steps.
+packages/envoy/loadtest/polls-limits.sh <base> <head> <out>
+# The negative control on that kept seed, Dispatch built from a copy of the head with its change uncommitted.
+packages/envoy/loadtest/polls-limits.sh <base> <head> <out> --step control --control-src <copy>
+```
+
+`polls-limits.sh` measures Dispatch's two polls, `GET /api/v1/references/questions` and
+`GET /api/v1/agents/{session_id}/answers`, at ten times production's mean rates
+(`routes-polls.txt`, 641.7 and 374.1 requests a second), at a base and a head commit on one seed.
+It refuses a checkout whose `HEAD` is not `<head>`, so that `loadgen`, `stack.sh` and the mix are
+the head's, and it holds the run lock for its whole run (One run at a time, above).
+
+- **The seed**, made once by the base's server: `stack.sh setup` with
+  `LOADTEST_DISPATCH_COMMIT=<base>`, `start`, and `seed --force --polls`, which runs
+  `loadgen seed-polls` after `seed-refs` (The seed, below). With `LOADTEST_REUSE_SEED=1`, and
+  always for `--step control`, it takes the kept seed, and refuses one that `seed.meta.json` does
+  not mark `polls` or that another Dispatch than `<base>` made. The head's server migrates each
+  reset's copy at its boot.
+- **The steps**, each into `<out>/<step>`, each after `stack.sh setup` at its commit, refused
+  where `bin/envoy-dispatch.json` names another commit, and each with
+  `--before-window polls-check.sh`, which reads the poll fixtures' counts back in the database
+  that takes the load and refuses the step before its window where one is short:
+  - `base-polls` and `head-polls`: `--route-mix routes-polls.txt --requests 1015.8 --events 0
+    --sessions 400 --warmup 0s` for `LOADTEST_POLLS_DURATION` (default `30m`);
+  - `base-writes` and `head-writes`: `--events 40 --requests 0 --sessions 400` for
+    `LOADTEST_WRITES_DURATION` (default `10m`), ten times the stack's event rate, whose report is
+    evidence of the revision triggers' cost beside the base's and gates nothing.
+
+  `--step all` (the default) runs the four in that order, `--step base` and `--step head` one
+  commit's two, and `--step control` one `control-polls` step whose Dispatch `stack.sh setup`
+  builds from `--control-src` (`LOADTEST_DISPATCH_SRC`), refused unless that build names
+  `<head>` and is dirty.
+- **A set-aside polls step** (The set-aside rule, above) gives no verdict: its directory moves to
+  `<out>/<step>.set-aside`, the step runs once more, and the run stops, naming the step, where it
+  is set aside again.
+- **The verdicts.** Each polls step is judged by `loadgen server-latency` over its
+  `dispatch.log` from its window's start, with `--routes` naming both polls and `--scheduled`
+  naming its `summary.json` (below). The control passes as a control where its question map fails
+  on p95 and its answers poll passes. The script runs every step it was asked for, then exits 1
+  where a polls step failed, where the control did not fail as it must, or where a head reading
+  below is missing.
+
+| File under `<out>` | What it holds |
+| --- | --- |
+| `<step>/` | The step directory (Run one step, above) |
+| `<step>-latency.txt` | `loadgen server-latency`'s report of the step |
+| `routes-polls-judged.txt` | The two polls, the routes a polls step must cover (`--routes`) |
+| `head-cache-stats.txt` | `envoy_dispatch_question_blocks_cache_entries` and `envoy_dispatch_question_blocks_cache_bytes` of the head polls step, read every 30 s from its window's start on Dispatch's own `/metrics`, and the last reading at or before the window's end |
+| `revision-tables-stat.txt` | `pg_stat_user_tables`' `relname`, `n_live_tup`, `n_dead_tup`, `last_autovacuum` and `autovacuum_count` of `question_document_revisions`, `question_owner_revisions`, `question_project_revisions` and `question_version_revisions` in database `dispatch` after `head-writes` |
+| `verdicts.txt` | One line a step |
+
+This tree's Dispatch serves `/metrics` on its HTTP port (`cmd/dispatch` `dispatchHandler`) and
+reads no `DISPATCH_METRICS_ADDR`, so the stack's metrics port (`LOADTEST_METRICS_PORT`) refuses
+every connection and the 5 s sampler skips every metrics sample. `polls-limits.sh` reads the
+cache's two gauges at `http://127.0.0.1:<dispatch port>/metrics` instead, a read that writes no
+request line.
+
+### The server's time per route (`server-latency`)
+
+```bash
+"$LOADTEST_ROOT/bin/loadgen" server-latency --log <step>/dispatch.log --from <meta.json window_start> \
+  [--to <RFC 3339>] [--routes <file>] [--scheduled <step>/summary.json]
+```
+
+It reads Dispatch's request lines, the one line each served request writes
+(`msg="dispatch: request"`, `internal/dispatch/accesslog`), whose time is in `[--from, --to]`
+(`--to` defaults to the log's end), and reduces them by method and route pattern to a table:
+the count, p50, p95 and p99 of `elapsed_ms` by nearest rank, the max, the count of 1 s or more,
+the 5xx and 503 counts, and the mean of `db_ms`. Each route is judged: p95 at most 300 ms, p99 at
+most 1,000 ms, and 1,000 × 5xx at most the count.
+
+- `--routes` lists the routes the run must cover, one `<METHOD> <route pattern>` a line, as the
+  request line names them (blank lines and `#` lines skipped). A listed route with no line fails
+  the run, and a route it does not list is reported as `not listed` and not judged.
+- A request line that does not parse is counted and named by its line number, and fails the run.
+  A line that is no request line is skipped and counted.
+- `--scheduled` reads the step's `summary.json` and needs `--routes`. Each mix line of
+  `requests.routes`, keyed `<caller> GET <template>`, is credited to the one listed route whose
+  pattern its template's path (before its `?`) matches segment by segment, a `{...}` segment of
+  either matching any one segment, so the answers poll's empty and full window lines sum into its
+  one route. A mix line that matches no listed route, or several, fails the run, naming it, and is
+  credited to none. Beside each listed route the table gives the generator's `scheduled`,
+  `dropped`, `sent` and `answered` counts and the server's `200s` and `304s`, and the route fails
+  where nothing was scheduled for it (no mix line is credited to it, or those credited scheduled no
+  arrival), where its 200s are more than 5% below its schedule, where it answered any 304 (the mix
+  sends no `If-None-Match`, so a 304 read no row), or where a sent request has no request line. A
+  step that `summary.json` sets aside takes no verdict: each route's verdict is the set-aside
+  reason.
+- It exits 1 when the run fails or takes no verdict, after it prints the report.
+
+`server_latency_test.go` holds it to two captured logs: `testdata/request-lines-production.txt`
+(production's request log) and `testdata/request-lines-stack.txt` (a stack's `dispatch.log`), each
+with the command that captured it on its first lines and with `host`, `address` and `peer` replaced
+by documentation values; and to `testdata/summary-polls.json`, the schedule of the polls capture
+step (two minutes at 101.58 requests a second, the head's `loadgen` against the base's server).
+
 ## The document-room steps
 
 Four named steps measure the document rooms' database work before and after a change. Each is
@@ -819,9 +967,9 @@ packages/envoy/loadtest/run-step.sh editors-10x-over-0.25x --events 1 --sessions
 
 | Command | What it does |
 | --- | --- |
-| `stack.sh setup` | Builds `envoy-dispatch` (from `LOADTEST_DISPATCH_SRC`, or `LOADTEST_DISPATCH_COMMIT`'s commit), `envoy-listener` and `loadgen` into `$LOADTEST_ROOT/bin`, with `bin/envoy-dispatch.json`, the build's record. Installs `nats-server` at the version that `packages/envoy/go.mod` pins, with `go install`. Installs Postgres with pgvector from the `pgserver` wheel, and builds `btree_gin` into it. Runs `initdb`. Writes `stack.json`. Each run does it again, incrementally. |
-| `stack.sh start` | Starts Postgres, the proxy, NATS and the listener. It keeps a process that already runs. It refuses a port that another process holds, and names that process when this PID namespace can see it. Dispatch (and the listener's latency proxy) start only in `seed` and `reset`. |
-| `stack.sh seed [--force] [--min-events N]` | Makes the seed template `dispatch_seed` (The seed, below). It does nothing when `dispatch_seed` and `seed.meta.json` exist. `--force` drops the old seed and seeds again. `--min-events N` extends the event log to N rows (The seed, below); on an existing seed with fewer rows, it extends that seed in place, in seconds, without seeding again. |
+| `stack.sh setup` | Builds `envoy-dispatch` (from `LOADTEST_DISPATCH_SRC`, or `LOADTEST_DISPATCH_COMMIT`'s commit), `envoy-listener`, `dev-oidc-issuer`, `fixturebuckets` and `loadgen` into `$LOADTEST_ROOT/bin`, with `bin/envoy-dispatch.json`, the build's record. Installs `nats-server` at the version that `packages/envoy/go.mod` pins, with `go install`. Checks the selected native PostgreSQL 18 installation and its extensions without changing them. Runs `initdb` under the root for a new data directory. Writes `stack.json`, including `pg_bindir` and `postgres_version`. Later builds are incremental and compatible existing data is kept. |
+| `stack.sh start` | Starts Postgres, the proxy, NATS and the listener. NATS starts on a fresh store, and `fixturebuckets` gives it the buckets a listener copies before the listener starts; where `$LOADTEST_ROOT/bin` holds no `fixturebuckets`, `start` stops and says to run `stack.sh setup` first. It keeps a process that already runs. It refuses a port that another process holds, and names that process when this PID namespace can see it. Dispatch (and the listener's latency proxy) start only in `seed` and `reset`. |
+| `stack.sh seed [--force] [--min-events N] [--polls]` | Makes the seed template `dispatch_seed` (The seed, below). It does nothing when `dispatch_seed` and `seed.meta.json` exist. `--force` drops the old seed and seeds again. `--min-events N` extends the event log to N rows (The seed, below); on an existing seed with fewer rows, it extends that seed in place, in seconds, without seeding again. `--polls` runs `loadgen seed-polls` after `seed-refs`, links the recorded reply chains' `reply_to` in one statement before `seed-finish`, writes `polls-seed.json` and marks `seed.meta.json` with `polls`; over a kept seed without that mark it is refused, naming `--force --polls` (The polls run, above). |
 | `stack.sh reset [LOG]` | Resets the stack to the seed and starts Dispatch, with its log in `LOG` (default `$LOADTEST_ROOT/logs/dispatch.log`). `run-step.sh` does this before each step. |
 | `stack.sh reset --replay [LOG]` | The same from this build's prepared replay template (The replay, below), refused without one; before Dispatch starts, `loadgen replay-checksum -db dispatch` into `$LOADTEST_ROOT/replay/last-reset.json`. |
 | `stack.sh restart-dispatch` | Stops Dispatch by the pid in its pidfile (SIGTERM, then SIGKILL after 60 s) and starts it again as the last `reset` started it: the binary and database, the Postgres path (`pg_direct`), the listener path (`envoy_rtt`) and the log (`dispatch_log`) that `stack.json` recorded, the log appended after a `stack.sh: restart-dispatch` line. It waits for `/healthz`, and writes the new pid into `stack.json` and the pidfile. The listener's latency proxy keeps running. `loadgen run -restart-at` calls it. |
@@ -839,11 +987,19 @@ run at a time, above).
 
 The processes:
 
-- **Postgres** 16.2 with pgvector, from the `pgserver` wheel, and `btree_gin` built from
-  PostgreSQL 16.2's source. `initdb` adds the root report's settings: `max_connections 800`, `shared_buffers 1GB`, `fsync on`,
-  `log_min_duration_statement 50ms`, `log_lock_waits on`. It also adds
-  `track_commit_timestamp = on`, for the delivery latency from commit, and
+- **Postgres** 18 from the selected native installation, with `vector`, contrib `btree_gin` and `pg_textsearch` 1.5.1.
+  `initdb` adds the root report's settings: `max_connections 800`, `shared_buffers 1GB`, `fsync on`,
+  `full_page_writes on`, `synchronous_commit on`, `log_min_duration_statement 50ms` and `log_lock_waits on`.
+  It also adds `track_commit_timestamp = on`, for the delivery latency from commit, and
   `unix_socket_directories = ''`, for TCP only. Its logs are in `$LOADTEST_ROOT/pg/log`.
+  Every owned server start passes `-c shared_preload_libraries=pg_textsearch -c pg_textsearch.compress_segments=off`, independent of the installation's sample config.
+  The compression is off as production's Cloud SQL flag sets it: `pg_textsearch` 1.5.1 cannot read a compressed posting block near a segment's end ([timescale/pg_textsearch#584](https://github.com/timescale/pg_textsearch/issues/584)).
+  A running server must include `pg_textsearch` in its preload list and run with `pg_textsearch.compress_segments` off.
+  Other libraries in that list do not cause a refusal.
+  If the library is absent or the compression is on, run `stack.sh stop` and `stack.sh start`.
+  This is the load test's own durable server and superuser, not `legion-testpg` or a supplied DSN.
+  `psql`, shared `sql_dispatch`, replay's `pg_dump` and replay's `pg_restore` use only this installation's PostgreSQL 18 clients.
+  A missing or wrong-major client is an error, never a reason to use a system wrapper.
 - **The latency proxy**, `loadgen proxy -rtt 1ms -stats 127.0.0.1:<proxy_stats>`. It holds each
   chunk for half the round trip in each direction. Dispatch reaches Postgres through it. In the
   root report, `-rtt 1ms` added about 4 ms per round trip: `select 1` took 4.18 ms p50 through the
@@ -872,9 +1028,13 @@ The processes:
   Dispatch's `ENVOY_URL` names it; `loadgen` reaches the listener directly. `reset` starts it
   before Dispatch, and stops an earlier one first. Its log is `$LOADTEST_ROOT/logs/envoy-proxy.out`.
 
-`stack.json` holds the stack name (`loadtest-<random>`), the two random tokens, every port
-(`ports.metrics` included) and every pid, and how the running Dispatch was started: `pg_direct`,
-`envoy_rtt` and `dispatch_log`. It is mode 600. `loadgen` reads every endpoint and token from it.
+`stack.json` holds the stack name (`loadtest-<random>`), the two random tokens, every port,
+every pid, `pg_bindir` and `postgres_version` (the version observed at setup).
+It also records how the running Dispatch was started: `pg_direct`, `envoy_rtt` and `dispatch_log`.
+A patch upgrade within PostgreSQL 18 at the recorded binary directory is allowed.
+The data major and installation identity must still match.
+Postgres process identity also checks `-D` against this root's data directory because native executables are shared across roots.
+The file is mode 600. `loadgen` reads every endpoint and token from it.
 
 ## The seed
 
@@ -2488,8 +2648,8 @@ one action of one kind:
 | ask opened, answered, resolved; issue claimed | `ask-open`, `ask-answer`, `ask-resolve`, `claim` | `POST /issues/{key}/asks`; `GET /asks/{id}` -> `POST /asks/{id}/answer` as the answering person (`X-Dispatch-User`, with the ask's `edited_at`); `POST /asks/{id}/resolve`; `POST /issues/{key}/claim` |
 | `child.status`, `comment.anchor_refreshed`, `comment.reopened`, `issue.closed` beside its `issue.updated`, `message.delivery`/`accepted`, `user_state.*` | not sent | derived by the server |
 
-A file or an image whose recorded name gives a role document's slug (`plan.md`, `Verification.MD`,
-`decisions-md`) is seeded, adopted and sent under that name with ` (replayed file)` added
+A file or an image whose recorded name gives a role document's slug (`plan.md`, `Verification.MD`)
+is seeded, adopted and sent under that name with ` (replayed file)` added
 (`replayFileName`), since Dispatch refuses a file there (`400 ARTIFACT_ROLE_NAME`, R15 of
 dispatch://INFRA-4071/spec); its bytes, size and type stay as recorded.
 
@@ -2752,9 +2912,11 @@ again 1 s after the socket ends. With it, each socket reconnects as the dashboar
 
 A subscription's `events_start` says `replay_complete` true only when Dispatch replayed every
 event after the resume it was sent. `internal/dispatch/api/live_events.go` (`maxLiveReplay`,
-`maxLiveReplayBytes`) replays at most 256 events and 1 MiB of frames; past either bound it
-replays nothing and says false, as it does for a subscription that named no resume and for a
-resume above the head of a log this one replaced.
+`maxLiveReplayBytes`) replays at most 3000 events whose encodings, display trees included, total
+at most 16 MiB; past either bound it replays nothing and says false, as it does for a
+subscription that named no resume and for a resume above the head of a log this one replaced.
+The bounds limit the memory and the work of one replay, not a span of time: how many events
+commit in a minute varies.
 
 `--live-resume` needs the live socket. A build that serves the SSE feed instead (The dashboard
 stream, above) is refused before the window: its streams are read without resuming.
@@ -3723,13 +3885,14 @@ Give `-nats-server-name` to keep the NATS check. The sampler gets no pids. `meta
 - **gVisor.** Every syscall costs more in the sandbox. In the root report, `Syscall6` was 16-61% of
   Dispatch's CPU samples. INFERENCE: Dispatch's CPU per operation here is higher than in
   production, if the production node is not gVisor.
-- **The database.** Local Postgres 16.2 with pgvector, from the `pgserver` wheel, with the settings
-  above. Dispatch reaches it through the latency proxy at `-rtt 1ms`, which adds about 4 ms per
-  round trip, not 1 ms. `LOADTEST_PG_DIRECT=1` removes the proxy.
-- **Postgres 16, not 18.** The harness runs PostgreSQL 16.2 (the `pgserver` wheel), while
-  production Dispatch runs PostgreSQL 18 since 2026-10-28 (`gcp:Dispatch`'s default database
-  version is `POSTGRES_18`). So the harness compares a fix's before and after on one version, and
-  absolute numbers on 18 come from the cluster load test.
+- **The database.** Local native PostgreSQL 18 with the extensions and durable settings above, not the production database service.
+  Dispatch reaches it through the latency proxy at `-rtt 1ms`.
+  In the historical root report, that proxy added about 4 ms per round trip, not 1 ms.
+  `LOADTEST_PG_DIRECT=1` removes the proxy.
+- **Historical PostgreSQL 16 measurements.** Earlier local runs used PostgreSQL 16.2 from the `pgserver` wheel.
+  Production Dispatch used PostgreSQL 18 from 2026-10-28 (`gcp:Dispatch`'s default database version is `POSTGRES_18`).
+  Those local before/after comparisons used one PostgreSQL 16 version.
+  Their observed numbers remain historical and must not be read as PostgreSQL 18 results.
 - **Header identity.** A person's request names the person in `X-Dispatch-User`. Each such request
   also writes a `people` row. Production uses cookie identity. Agents use the shared bearer token
   and a session actor.
@@ -3887,13 +4050,16 @@ read, so those metric columns stay empty.
   `--stored-order-source` there too (The stored-order check, below).
 - **For browser typing:** the `--browsertype-commit` in this checkout's git store, with
   `packages/envoy/loadtest/browsertype` in its tree (Browser typing, below).
-- **Prebuilt binaries, to keep builds off the worker pod:** `up` builds loadgen (`./loadtest`) and
-  the stored-order checker (a static `envoy-dispatch`) with `go` on the worker unless
-  `LOADTEST_CLUSTER_LOADGEN` and `LOADTEST_CLUSTER_CHECKER` name static binaries built elsewhere,
-  such as a cluster Job. Each names one file, which `up` copies in place of that build, and `up`
-  refuses, before it creates anything, a variable that names no executable file, and a
-  `LOADTEST_CLUSTER_LOADGEN` whose `oidc-mint -h` lists no `-sub <subject>=<file>`, as it refuses
-  a built one (Dispatch's identity at the copy's listener, below).
+- **Prebuilt binaries, to keep builds off the worker pod:** `up` builds loadgen (`./loadtest`),
+  the stored-order checker (a static `envoy-dispatch`), and `fixturebuckets` (which provisions
+  the copy's NATS). Set `LOADTEST_CLUSTER_LOADGEN`, `LOADTEST_CLUSTER_CHECKER`, or
+  `LOADTEST_CLUSTER_FIXTUREBUCKETS`, respectively, to a static binary built elsewhere, such as
+  in a cluster Job. `up` copies each named binary instead of building it. Before it creates
+  anything, `up` refuses a nonempty value that does not name an executable regular file and
+  tells you to build the binary first or unset the variable to build it on the worker.
+  `up` also refuses a `LOADTEST_CLUSTER_LOADGEN` whose `oidc-mint -h` lists no
+  `-sub <subject>=<file>`, as it refuses a built one (Dispatch's identity at the copy's listener,
+  below).
   `LOADTEST_CLUSTER_CHECKER` must be built from the tree the checker would be built from (The
   stored-order check, below); `state.json`'s `stored_order` records `prebuilt: true`, since the
   caller vouches for that tree. `redeploy` with `LOADTEST_CLUSTER_CHECKER` set installs that file
@@ -3941,7 +4107,11 @@ cluster's own token issuer is out of their reach. The copy has an issuer of its 
   A send that did not run (an API server error, kubectl's own time-out, curl's exit 7 or 28) is made
   again the same way. Any other answer stops `up` and names it: 401 is a token the listener did not
   verify, 403 is another principal. A listener whose Deployment names no
-  `ENVOY_DISPATCH_PRINCIPAL` takes no mark from anyone, and `up` says it checks nothing.
+  `ENVOY_DISPATCH_PRINCIPAL` takes a send's source dispatch from no one, so it refuses every send
+  Dispatch makes, and Dispatch sends no direct message through its send route; a message to a
+  session that no store of the listener knows still goes, since Dispatch publishes it on the
+  session's subject itself (`queueForUnknownSession`). `up` stops there, naming the setting and
+  why, and makes no send.
 - A run that a `cluster.sh` from before this issuer started keeps the cluster's https issuer in its
   `state.json`, and no `oidc_key` or account token, so its manifests no longer render. `db-size` and
   `redeploy` refuse it before they change anything; take it `down` and start it `up` again.

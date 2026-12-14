@@ -36,7 +36,8 @@ func TestTheRetroThatEndsAChildrenHoldLandsOnTheBoard(t *testing.T) {
 	// heldSentence is the why of the root's hold that a person reads beside the board's move,
 	// naming the issue beneath it.
 	const heldSentence = "LEGION-208 waits before its retro while these issues beneath it are still in the workflow: LEGION-209. " +
-		"Legion starts the retro by itself once nothing holds it any longer: no issue beneath it is still in the workflow and not in verifying, " +
+		"Legion starts its merger and its retro together, or its retro alone on a run that started before this release, " +
+		"by itself once nothing holds it any longer: no issue beneath it is still in the workflow and not in verifying, " +
 		"no root that rests on its approval is still in the workflow, and no Dispatch child of it is open."
 	for _, tc := range []struct {
 		name string
@@ -94,6 +95,7 @@ func TestTheRetroThatEndsAChildrenHoldLandsOnTheBoard(t *testing.T) {
 				if result, err := intake.ApplyFact(ctx, pool, "dispatch", id, fact, engine, admission); err != nil || result.Refusal != nil {
 					t.Fatalf("apply %s = %+v, %v; want it taken", id, result.Refusal, err)
 				}
+				settleOwedPasses(t, pool, engine, admission)
 			}
 			// writeRootStatuses runs each status row of the root the outbox holds, oldest first, under
 			// a lease, and finishes it, as the outbox's status lane does.

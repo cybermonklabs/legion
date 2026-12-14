@@ -9,7 +9,8 @@
 # them; a branch forked from it 100 commits below both tips, past the script's first fetch depth;
 # a branch that merged main after it forked; branches that hold a newer commit of main only along
 # a path longer than the second fetch, or than the third, beside a short path to an older one; a
-# merge-group entry on top of main's tip; and a history that shares no commit with main. One case
+# merge queue of three groups, each entry's commit on the one ahead of it and the first on main's
+# tip; and a history that shares no commit with main. One case
 # breaks the checkout's object store once the fetch has written main's ref, so git merge-base
 # fails with 128 rather than answers. The last three cases run the script in a whole clone
 # instead, as a developer's clone or worktree is, where a fetch with a depth would make the clone
@@ -122,9 +123,15 @@ line 3 'no-fast-forward side' "$early_mark"
 no_ff_side_mark=$mark
 commit 'Merge no-fast-forward side into main' "$main_tip_mark" "$no_ff_side_mark"
 no_ff_mark=$mark
-# The commit the queue builds for a group's first entry: the change, on main's tip.
+# The commit the queue builds for a group's first entry: the change, on main's tip. The queue
+# builds each group on the head of the group ahead of it, so the second entry's commit is on the
+# first's, and the third's on the second's.
 commit 'merge group entry' "$main_tip_mark"
 entry_mark=$mark
+commit 'merge group entry 2' "$entry_mark"
+entry2_mark=$mark
+commit 'merge group entry 3' "$entry2_mark"
+entry3_mark=$mark
 line 3 'unrelated root'
 unrelated_mark=$mark
 
@@ -145,14 +152,18 @@ two_paths=${shas[$two_paths_mark]}
 mirror=${shas[$mirror_mark]}
 whole=${shas[$whole_mark]}
 entry=${shas[$entry_mark]}
+entry2=${shas[$entry2_mark]}
+entry3=${shas[$entry3_mark]}
 no_ff_side=${shas[$no_ff_side_mark]}
 no_ff=${shas[$no_ff_mark]}
 queue_ref="gh-readonly-queue/main/pr-7-$feature"
+queue2_ref="gh-readonly-queue/main/pr-8-$entry"
+queue3_ref="gh-readonly-queue/main/pr-9-$entry2"
 unrelated=${shas[$unrelated_mark]}
 {
   printf 'update refs/heads/%s %s\n' main "$main_tip" feature "$feature" merged "$merged" \
     no-ff "$no_ff" two-paths "$two_paths" two-paths-mirror "$mirror" two-paths-whole "$whole" \
-    "$queue_ref" "$entry" unrelated "$unrelated"
+    "$queue_ref" "$entry" "$queue2_ref" "$entry2" "$queue3_ref" "$entry3" unrelated "$unrelated"
   printf 'delete refs/fixture/commits\n'
 } > "$work/refs"
 git_fixture -C "$origin" update-ref --stdin < "$work/refs"
@@ -330,13 +341,45 @@ check "it names the base and why" \
   "$(contains "$err" "^edited-migrations base: $main_parent, the first parent of $main_tip, the commit this push run checked out\$")"
 check "the base is in the checkout" "$(holds "$dir" "$main_parent")"
 
-echo "control: a merge-group entry compares with its first parent, main's tip"
+echo "control: a merge group's first entry compares with its merge base with main, main's tip, which is its first parent too"
 dir=$(checkout "$queue_ref")
 pick "$dir" merge_group "refs/heads/$queue_ref" "$entry" ''
 check "it answers" "$(is "$status" 0)"
 check "the base is main's tip" "$(is "$out" "$main_tip")"
 check "it names the base and why" \
-  "$(contains "$err" "^edited-migrations base: $main_tip, the first parent of $entry, the commit this merge_group run checked out\$")"
+  "$(contains "$err" "^edited-migrations base: $main_tip, the merge base of HEAD $entry with main $main_tip: a merge group lands onto main, and from there it checks every entry ahead of it in the queue too\$")"
+
+# The queue builds the second group on the first group's head, E1, which is the event's
+# merge_group.base_sha and the commit's first parent; a passing second group must have checked E1's
+# change too, or the queue could land E1 on the word of a group that never checked it.
+echo "case: a merge group behind another compares with main's tip M, not with E1, the head of the group ahead"
+dir=$(checkout "$queue2_ref")
+pick "$dir" merge_group "refs/heads/$queue2_ref" "$entry2" ''
+check "it answers" "$(is "$status" 0)"
+check "the base is main's tip, not the first entry" "$(is "$out" "$main_tip")"
+check "it names the base and why" \
+  "$(contains "$err" "^edited-migrations base: $main_tip, the merge base of HEAD $entry2 with main $main_tip: a merge group lands onto main, ")"
+check "the base is in the checkout" "$(holds "$dir" "$main_tip")"
+check "main's tip is refs/remotes/origin/main" \
+  "$(is "$(git -C "$dir" rev-parse -q --verify refs/remotes/origin/main)" "$main_tip")"
+check "it settles while the checkout is still shallow, short of main's root" \
+  "$(is "$(git -C "$dir" rev-parse --is-shallow-repository)" true)"
+
+# Main moves to E1 for these two runs alone and back after them: every case below reads main at
+# main's tip.
+echo "case: once the group ahead has merged, a merge group compares with main's new tip, that group's head"
+git_fixture -C "$origin" update-ref refs/heads/main "$entry" "$main_tip"
+dir=$(checkout "$queue2_ref")
+pick "$dir" merge_group "refs/heads/$queue2_ref" "$entry2" ''
+check "it answers" "$(is "$status" 0)"
+check "the base is E1, main's tip now" "$(is "$out" "$entry")"
+check "it names the base and why" \
+  "$(contains "$err" "^edited-migrations base: $entry, the merge base of HEAD $entry2 with main $entry: a merge group lands onto main, ")"
+dir=$(checkout "$queue3_ref")
+pick "$dir" merge_group "refs/heads/$queue3_ref" "$entry3" ''
+check "a group two entries behind the merged one: it answers" "$(is "$status" 0)"
+check "  and its base is E1 too, not E2, the head of the group ahead of it" "$(is "$out" "$entry")"
+git_fixture -C "$origin" update-ref refs/heads/main "$main_tip" "$entry"
 
 echo "control: a workflow_dispatch on main that names no migration-base still exits 2"
 dir=$(checkout main)

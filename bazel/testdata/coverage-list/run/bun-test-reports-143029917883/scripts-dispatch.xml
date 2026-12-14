@@ -1,0 +1,271 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="bun test" tests="174" assertions="503" failures="0" skipped="0" time="6.223885201">
+  <testsuite name="scripts/dispatch/__tests__/ask-census-window.test.ts" file="scripts/dispatch/__tests__/ask-census-window.test.ts" tests="3" assertions="10" failures="0" skipped="0" time="0.627560452" hostname="runnervmu7lcj">
+    <properties>
+      <property name="ci" value="https://github.com/cybermonklabs/legion/actions/runs/46755317678" />
+      <property name="commit" value="f2eb04ee3d7fa4e1a46e1f600cd9b74640ea025b" />
+    </properties>
+    <testsuite name="ask census since #1671" file="scripts/dispatch/__tests__/ask-census-window.test.ts" line="16" tests="3" assertions="10" failures="0" skipped="0" time="0.614" hostname="runnervmu7lcj">
+      <testcase name="counts in-window hand-backs of an approval request opened before the window" classname="ask census since #1671" time="0.163182" file="scripts/dispatch/__tests__/ask-census-window.test.ts" line="17" assertions="3" />
+      <testcase name="refuses while only the OpenCode-era user file is there, naming the move and sending nothing" classname="ask census since #1671" time="0.205808" file="scripts/dispatch/__tests__/ask-census-window.test.ts" line="72" assertions="4" />
+      <testcase name="names a checkout&apos;s unread .opencode/envoy.json on stderr and uses the user file&apos;s server" classname="ask census since #1671" time="0.246904" file="scripts/dispatch/__tests__/ask-census-window.test.ts" line="130" assertions="3" />
+    </testsuite>
+  </testsuite>
+  <testsuite name="scripts/dispatch/__tests__/moved-approval-production-check.test.ts" file="scripts/dispatch/__tests__/moved-approval-production-check.test.ts" tests="21" assertions="42" failures="0" skipped="0" time="0.273324704" hostname="runnervmu7lcj">
+    <properties>
+      <property name="ci" value="https://github.com/cybermonklabs/legion/actions/runs/46755317678" />
+      <property name="commit" value="f2eb04ee3d7fa4e1a46e1f600cd9b74640ea025b" />
+    </properties>
+    <testsuite name="the report of a write that moved the request" file="scripts/dispatch/__tests__/moved-approval-production-check.test.ts" line="70" tests="7" assertions="8" failures="0" skipped="0" time="0.002" hostname="runnervmu7lcj">
+      <testcase name="a report naming the moved document passes and prints both versions of each" classname="the report of a write that moved the request" time="0.002295" file="scripts/dispatch/__tests__/moved-approval-production-check.test.ts" line="71" assertions="1" />
+      <testcase name="a report whose documents all stand at the version asked about fails" classname="the report of a write that moved the request" time="0.000099" file="scripts/dispatch/__tests__/moved-approval-production-check.test.ts" line="78" assertions="1" />
+      <testcase name="an answer with no report at all fails and names no document" classname="the report of a write that moved the request" time="0.000054" file="scripts/dispatch/__tests__/moved-approval-production-check.test.ts" line="88" assertions="1" />
+      <testcase name="another request&apos;s ask and another issue are printed as other" classname="the report of a write that moved the request" time="0.000058" file="scripts/dispatch/__tests__/moved-approval-production-check.test.ts" line="95" assertions="1" />
+      <testcase name="a document the check did not upload is printed as other, never by name" classname="the report of a write that moved the request" time="0.000105" file="scripts/dispatch/__tests__/moved-approval-production-check.test.ts" line="103" assertions="2" />
+      <testcase name="a report that holds no document at all prints none" classname="the report of a write that moved the request" time="0.000111" file="scripts/dispatch/__tests__/moved-approval-production-check.test.ts" line="113" assertions="1" />
+      <testcase name="a report that is not the shape the server sends is malformed" classname="the report of a write that moved the request" time="0.000546" file="scripts/dispatch/__tests__/moved-approval-production-check.test.ts" line="120" assertions="1" />
+    </testsuite>
+    <testsuite name="the negative control" file="scripts/dispatch/__tests__/moved-approval-production-check.test.ts" line="125" tests="2" assertions="2" failures="0" skipped="0" time="0" hostname="runnervmu7lcj">
+      <testcase name="an answer with no report passes" classname="the negative control" time="0.000136" file="scripts/dispatch/__tests__/moved-approval-production-check.test.ts" line="126" assertions="1" />
+      <testcase name="an answer carrying a report fails" classname="the negative control" time="0.000078" file="scripts/dispatch/__tests__/moved-approval-production-check.test.ts" line="133" assertions="1" />
+    </testsuite>
+    <testsuite name="parseArguments" file="scripts/dispatch/__tests__/moved-approval-production-check.test.ts" line="141" tests="5" assertions="7" failures="0" skipped="0" time="0" hostname="runnervmu7lcj">
+      <testcase name="a project key is read" classname="parseArguments" time="0.000138" file="scripts/dispatch/__tests__/moved-approval-production-check.test.ts" line="142" assertions="1" />
+      <testcase name="no --project is refused" classname="parseArguments" time="0.000067" file="scripts/dispatch/__tests__/moved-approval-production-check.test.ts" line="146" assertions="1" />
+      <testcase name="a value that is not a project key is refused without repeating it" classname="parseArguments" time="0.000041" file="scripts/dispatch/__tests__/moved-approval-production-check.test.ts" line="150" assertions="2" />
+      <testcase name="an unknown option is refused without repeating it" classname="parseArguments" time="0.000047" file="scripts/dispatch/__tests__/moved-approval-production-check.test.ts" line="161" assertions="2" />
+      <testcase name="a stray argument is refused" classname="parseArguments" time="0.000033" file="scripts/dispatch/__tests__/moved-approval-production-check.test.ts" line="172" assertions="1" />
+    </testsuite>
+    <testsuite name="a write that landed with no answer to give" file="scripts/dispatch/__tests__/moved-approval-production-check.test.ts" line="229" tests="3" assertions="18" failures="0" skipped="0" time="0.004" hostname="runnervmu7lcj">
+      <testcase name="is read back, and the run goes on from what it made" classname="a write that landed with no answer to give" time="0.004736" file="scripts/dispatch/__tests__/moved-approval-production-check.test.ts" line="243" assertions="8" />
+      <testcase name="is reported as landed, not as transport, when the read back finds nothing it made" classname="a write that landed with no answer to give" time="0.000413" file="scripts/dispatch/__tests__/moved-approval-production-check.test.ts" line="305" assertions="3" />
+      <testcase name="fails the status write when the read back finds the issue in another status" classname="a write that landed with no answer to give" time="0.000318" file="scripts/dispatch/__tests__/moved-approval-production-check.test.ts" line="322" assertions="7" />
+    </testsuite>
+    <testsuite name="the close of the scratch issue" file="scripts/dispatch/__tests__/moved-approval-production-check.test.ts" line="348" tests="1" assertions="4" failures="0" skipped="0" time="0.049" hostname="runnervmu7lcj">
+      <testcase name="the status write is sent although the closing reason was refused" classname="the close of the scratch issue" time="0.049215" file="scripts/dispatch/__tests__/moved-approval-production-check.test.ts" line="349" assertions="4" />
+    </testsuite>
+    <testsuite name="the session the check&apos;s writes act as" file="scripts/dispatch/__tests__/moved-approval-production-check.test.ts" line="376" tests="3" assertions="3" failures="0" skipped="0" time="0.007" hostname="runnervmu7lcj">
+      <testcase name="DISPATCH_SESSION_ID empty" classname="the session the check&apos;s writes act as" time="0.004263" file="scripts/dispatch/__tests__/moved-approval-production-check.test.ts" line="381" assertions="1" />
+      <testcase name="DISPATCH_SESSION_ID unset" classname="the session the check&apos;s writes act as" time="0.002141" file="scripts/dispatch/__tests__/moved-approval-production-check.test.ts" line="381" assertions="1" />
+      <testcase name="DISPATCH_SESSION_ID set" classname="the session the check&apos;s writes act as" time="0.001864" file="scripts/dispatch/__tests__/moved-approval-production-check.test.ts" line="381" assertions="1" />
+    </testsuite>
+  </testsuite>
+  <testsuite name="scripts/dispatch/__tests__/ask-census-json.test.ts" file="scripts/dispatch/__tests__/ask-census-json.test.ts" tests="3" assertions="50" failures="0" skipped="0" time="0.782833102" hostname="runnervmu7lcj">
+    <properties>
+      <property name="ci" value="https://github.com/cybermonklabs/legion/actions/runs/46755317678" />
+      <property name="commit" value="f2eb04ee3d7fa4e1a46e1f600cd9b74640ea025b" />
+    </properties>
+    <testsuite name="ask census --json" file="scripts/dispatch/__tests__/ask-census-json.test.ts" line="160" tests="3" assertions="50" failures="0" skipped="0" time="0.779" hostname="runnervmu7lcj">
+      <testcase name="carries the numbers the helpers count for the same asks, issues, and events" classname="ask census --json" time="0.232768" file="scripts/dispatch/__tests__/ask-census-json.test.ts" line="161" assertions="22" />
+      <testcase name="prints one JSON object on stdout and nothing else" classname="ask census --json" time="0.127743" file="scripts/dispatch/__tests__/ask-census-json.test.ts" line="228" assertions="4" />
+      <testcase name="refuses a value for --json, and keeps every other flag&apos;s refusal" classname="ask census --json" time="0.420199" file="scripts/dispatch/__tests__/ask-census-json.test.ts" line="246" assertions="24" />
+    </testsuite>
+  </testsuite>
+  <testsuite name="scripts/dispatch/__tests__/ask-census.test.ts" file="scripts/dispatch/__tests__/ask-census.test.ts" tests="12" assertions="33" failures="0" skipped="0" time="0.393776332" hostname="runnervmu7lcj">
+    <properties>
+      <property name="ci" value="https://github.com/cybermonklabs/legion/actions/runs/46755317678" />
+      <property name="commit" value="f2eb04ee3d7fa4e1a46e1f600cd9b74640ea025b" />
+    </properties>
+    <testsuite name="ask census" file="scripts/dispatch/__tests__/ask-census.test.ts" line="151" tests="11" assertions="27" failures="0" skipped="0" time="0.387" hostname="runnervmu7lcj">
+      <testcase name="keeps the half-open window and separates blocks, standalone questions, and approvals" classname="ask census" time="0.000074" file="scripts/dispatch/__tests__/ask-census.test.ts" line="152" assertions="2" />
+      <testcase name="reproduces the live census&apos;s approval rounds from the recorded events" classname="ask census" time="0.000221" file="scripts/dispatch/__tests__/ask-census.test.ts" line="168" assertions="2" />
+      <testcase name="counts the opening request and each hand-back since #1671, but no rewording" classname="ask census" time="0.000046" file="scripts/dispatch/__tests__/ask-census.test.ts" line="215" assertions="1" />
+      <testcase name="counts the arrivals the stage 4b proof reads as approval requests, before and since #1671" classname="ask census" time="0.010772" file="scripts/dispatch/__tests__/ask-census.test.ts" line="229" assertions="1" />
+      <testcase name="reads every event page before counting approval rounds" classname="ask census" time="0.003607" file="scripts/dispatch/__tests__/ask-census.test.ts" line="245" assertions="4" />
+      <testcase name="totals supplied judgment codes and excludes known old-plugin sessions" classname="ask census" time="0.000186" file="scripts/dispatch/__tests__/ask-census.test.ts" line="284" assertions="4" />
+      <testcase name="flags two Inbox arrivals with no human turn, before and since #1671" classname="ask census" time="0.000173" file="scripts/dispatch/__tests__/ask-census.test.ts" line="316" assertions="5" />
+      <testcase name="a hand-back after the human answers a decision block in the requested document is within budget" classname="ask census" time="0.000165" file="scripts/dispatch/__tests__/ask-census.test.ts" line="342" assertions="1" />
+      <testcase name="a reply on a decision block is a turn once the round begins, and only in the requested document" classname="ask census" time="0.000149" file="scripts/dispatch/__tests__/ask-census.test.ts" line="365" assertions="1" />
+      <testcase name="a reply its author deleted is still a turn, and no edit or delete is one" classname="ask census" time="0.000246" file="scripts/dispatch/__tests__/ask-census.test.ts" line="395" assertions="3" />
+      <testcase name="reads every issue when the whole run outlasts one client&apos;s deadline" classname="ask census" time="0.374647" file="scripts/dispatch/__tests__/ask-census.test.ts" line="436" assertions="3" />
+    </testsuite>
+    <testcase name="ask-census&apos;s own read hands its credential the request&apos;s deadline" classname="" time="0.000644" file="scripts/dispatch/__tests__/ask-census.test.ts" line="485" assertions="6" />
+  </testsuite>
+  <testsuite name="scripts/dispatch/__tests__/meaning-search-check.test.ts" file="scripts/dispatch/__tests__/meaning-search-check.test.ts" tests="61" assertions="153" failures="0" skipped="0" time="0.028667105" hostname="runnervmu7lcj">
+    <properties>
+      <property name="ci" value="https://github.com/cybermonklabs/legion/actions/runs/46755317678" />
+      <property name="commit" value="f2eb04ee3d7fa4e1a46e1f600cd9b74640ea025b" />
+    </properties>
+    <testsuite name="build" file="scripts/dispatch/__tests__/meaning-search-check.test.ts" line="119" tests="2" assertions="5" failures="0" skipped="0" time="0" hostname="runnervmu7lcj">
+      <testcase name="prints the commit and schema of a 503 body and counts as available" classname="build" time="0.000893" file="scripts/dispatch/__tests__/meaning-search-check.test.ts" line="120" assertions="2" />
+      <testcase name="a commit that is not a hex sha is malformed and unavailable" classname="build" time="0.000357" file="scripts/dispatch/__tests__/meaning-search-check.test.ts" line="132" assertions="3" />
+    </testsuite>
+    <testsuite name="A1" file="scripts/dispatch/__tests__/meaning-search-check.test.ts" line="142" tests="6" assertions="13" failures="0" skipped="0" time="0" hostname="runnervmu7lcj">
+      <testcase name="degraded present fails" classname="A1" time="0.000209" file="scripts/dispatch/__tests__/meaning-search-check.test.ts" line="143" assertions="2" />
+      <testcase name="degraded absent passes" classname="A1" time="0.000175" file="scripts/dispatch/__tests__/meaning-search-check.test.ts" line="156" assertions="3" />
+      <testcase name="an empty answer without degraded is unavailable" classname="A1" time="0.000216" file="scripts/dispatch/__tests__/meaning-search-check.test.ts" line="165" assertions="2" />
+      <testcase name="an empty degraded answer fails" classname="A1" time="0.000146" file="scripts/dispatch/__tests__/meaning-search-check.test.ts" line="177" assertions="2" />
+      <testcase name="a client error is unavailable" classname="A1" time="0.000157" file="scripts/dispatch/__tests__/meaning-search-check.test.ts" line="185" assertions="2" />
+      <testcase name="a non-JSON 2xx the client answers as a string is malformed" classname="A1" time="0.000194" file="scripts/dispatch/__tests__/meaning-search-check.test.ts" line="197" assertions="2" />
+    </testsuite>
+    <testsuite name="A2" file="scripts/dispatch/__tests__/meaning-search-check.test.ts" line="206" tests="14" assertions="30" failures="0" skipped="0" time="0.001" hostname="runnervmu7lcj">
+      <testcase name="the issue&apos;s own row at position 3 passes" classname="A2" time="0.001348" file="scripts/dispatch/__tests__/meaning-search-check.test.ts" line="213" assertions="3" />
+      <testcase name="the target&apos;s own document at position 1 with no issue row fails" classname="A2" time="0.000307" file="scripts/dispatch/__tests__/meaning-search-check.test.ts" line="221" assertions="3" />
+      <testcase name="one shared lexeme fails even with the issue row at position 1" classname="A2" time="0.00024" file="scripts/dispatch/__tests__/meaning-search-check.test.ts" line="229" assertions="2" />
+      <testcase name="a lexer that throws leaves the pair unchecked and unavailable" classname="A2" time="0.000294" file="scripts/dispatch/__tests__/meaning-search-check.test.ts" line="238" assertions="3" />
+      <testcase name="no lexer leaves the pair unchecked and unavailable" classname="A2" time="0.000239" file="scripts/dispatch/__tests__/meaning-search-check.test.ts" line="255" assertions="2" />
+      <testcase name="one passing pair of three passes A2 and every pair is printed" classname="A2" time="0.000361" file="scripts/dispatch/__tests__/meaning-search-check.test.ts" line="263" assertions="2" />
+      <testcase name="competing results above the target push it out of the top five" classname="A2" time="0.000216" file="scripts/dispatch/__tests__/meaning-search-check.test.ts" line="294" assertions="2" />
+      <testcase name="fewer than five results with the target at position 2 passes" classname="A2" time="0.000181" file="scripts/dispatch/__tests__/meaning-search-check.test.ts" line="308" assertions="2" />
+      <testcase name="an issue row of another key at position 1 is not counted" classname="A2" time="0.00023" file="scripts/dispatch/__tests__/meaning-search-check.test.ts" line="315" assertions="2" />
+      <testcase name="asks search for the query&apos;s top five alone" classname="A2" time="0.000234" file="scripts/dispatch/__tests__/meaning-search-check.test.ts" line="324" assertions="1" />
+      <testcase name="a failed issue read is unavailable with its category" classname="A2" time="0.000302" file="scripts/dispatch/__tests__/meaning-search-check.test.ts" line="338" assertions="2" />
+      <testcase name="a failed search prints the pair&apos;s category alone" classname="A2" time="0.000239" file="scripts/dispatch/__tests__/meaning-search-check.test.ts" line="352" assertions="2" />
+      <testcase name="a search Dispatch refuses as too long is refused" classname="A2" time="0.000209" file="scripts/dispatch/__tests__/meaning-search-check.test.ts" line="365" assertions="2" />
+      <testcase name="a result without an owner kind is malformed" classname="A2" time="0.000322" file="scripts/dispatch/__tests__/meaning-search-check.test.ts" line="378" assertions="2" />
+    </testsuite>
+    <testsuite name="queryTreeLexemes" file="scripts/dispatch/__tests__/meaning-search-check.test.ts" line="388" tests="4" assertions="5" failures="0" skipped="0" time="0" hostname="runnervmu7lcj">
+      <testcase name="reads each quoted lexeme of a querytree, phrases included" classname="queryTreeLexemes" time="0.000169" file="scripts/dispatch/__tests__/meaning-search-check.test.ts" line="389" assertions="1" />
+      <testcase name="undoubles an escaped quote and backslash" classname="queryTreeLexemes" time="0.000053" file="scripts/dispatch/__tests__/meaning-search-check.test.ts" line="400" assertions="1" />
+      <testcase name="a query with nothing indexable holds no lexeme" classname="queryTreeLexemes" time="0.000025" file="scripts/dispatch/__tests__/meaning-search-check.test.ts" line="404" assertions="2" />
+      <testcase name="a repeated lexeme counts once" classname="queryTreeLexemes" time="0.000017" file="scripts/dispatch/__tests__/meaning-search-check.test.ts" line="409" assertions="1" />
+    </testsuite>
+    <testsuite name="A3" file="scripts/dispatch/__tests__/meaning-search-check.test.ts" line="414" tests="19" assertions="44" failures="0" skipped="0" time="0.004" hostname="runnervmu7lcj">
+      <testcase name="everything current passes on one read and prints each kind" classname="A3" time="0.001572" file="scripts/dispatch/__tests__/meaning-search-check.test.ts" line="429" assertions="2" />
+      <testcase name="a failed item fails on the first read without waiting" classname="A3" time="0.000192" file="scripts/dispatch/__tests__/meaning-search-check.test.ts" line="444" assertions="3" />
+      <testcase name="an item lacking on every read fails once the wait runs out" classname="A3" time="0.000393" file="scripts/dispatch/__tests__/meaning-search-check.test.ts" line="454" assertions="3" />
+      <testcase name="a wait of 0 reads once" classname="A3" time="0.000195" file="scripts/dispatch/__tests__/meaning-search-check.test.ts" line="466" assertions="1" />
+      <testcase name="zero items fails" classname="A3" time="0.000175" file="scripts/dispatch/__tests__/meaning-search-check.test.ts" line="474" assertions="2" />
+      <testcase name="another identity fails on one read and is never printed" classname="A3" time="0.000193" file="scripts/dispatch/__tests__/meaning-search-check.test.ts" line="482" assertions="5" />
+      <testcase name="a null identity fails" classname="A3" time="0.000202" file="scripts/dispatch/__tests__/meaning-search-check.test.ts" line="497" assertions="2" />
+      <testcase name="lacking on the first read and current on the second passes on two reads" classname="A3" time="0.000201" file="scripts/dispatch/__tests__/meaning-search-check.test.ts" line="505" assertions="2" />
+      <testcase name="empty kinds is malformed" classname="A3" time="0.000303" file="scripts/dispatch/__tests__/meaning-search-check.test.ts" line="520" assertions="2" />
+      <testcase name="a kind whose counts do not add up is malformed" classname="A3" time="0.000278" file="scripts/dispatch/__tests__/meaning-search-check.test.ts" line="520" assertions="2" />
+      <testcase name="a missing field is malformed" classname="A3" time="0.000215" file="scripts/dispatch/__tests__/meaning-search-check.test.ts" line="520" assertions="2" />
+      <testcase name="a place outside the enum is malformed" classname="A3" time="0.000244" file="scripts/dispatch/__tests__/meaning-search-check.test.ts" line="520" assertions="2" />
+      <testcase name="a kind name outside the pattern is malformed" classname="A3" time="0.000191" file="scripts/dispatch/__tests__/meaning-search-check.test.ts" line="520" assertions="2" />
+      <testcase name="a 429 on the first read is transport" classname="A3" time="0.000229" file="scripts/dispatch/__tests__/meaning-search-check.test.ts" line="526" assertions="2" />
+      <testcase name="a body that is not JSON is malformed on the real read" classname="A3" time="0.003944" file="scripts/dispatch/__tests__/meaning-search-check.test.ts" line="532" assertions="3" />
+      <testcase name="a 404 on the first read is unavailable" classname="A3" time="0.000243" file="scripts/dispatch/__tests__/meaning-search-check.test.ts" line="561" assertions="3" />
+      <testcase name="a 404 on the second read is unavailable" classname="A3" time="0.000293" file="scripts/dispatch/__tests__/meaning-search-check.test.ts" line="568" assertions="2" />
+      <testcase name="a report listing other kinds passes when it otherwise holds" classname="A3" time="0.000212" file="scripts/dispatch/__tests__/meaning-search-check.test.ts" line="574" assertions="3" />
+      <testcase name="the identity is never printed" classname="A3" time="0.000176" file="scripts/dispatch/__tests__/meaning-search-check.test.ts" line="587" assertions="1" />
+    </testsuite>
+    <testsuite name="exit code" file="scripts/dispatch/__tests__/meaning-search-check.test.ts" line="593" tests="3" assertions="8" failures="0" skipped="0" time="0" hostname="runnervmu7lcj">
+      <testcase name="a failure without an unavailable check is 1" classname="exit code" time="0.000318" file="scripts/dispatch/__tests__/meaning-search-check.test.ts" line="597" assertions="3" />
+      <testcase name="an unavailable check outranks a failure" classname="exit code" time="0.000238" file="scripts/dispatch/__tests__/meaning-search-check.test.ts" line="606" assertions="3" />
+      <testcase name="every check passing is 0" classname="exit code" time="0.000188" file="scripts/dispatch/__tests__/meaning-search-check.test.ts" line="620" assertions="2" />
+    </testsuite>
+    <testsuite name="output hygiene" file="scripts/dispatch/__tests__/meaning-search-check.test.ts" line="627" tests="5" assertions="31" failures="0" skipped="0" time="0" hostname="runnervmu7lcj">
+      <testcase name="a 502 gateway error prints only its category" classname="output hygiene" time="0.000387" file="scripts/dispatch/__tests__/meaning-search-check.test.ts" line="654" assertions="7" />
+      <testcase name="a 401 gateway error prints only its category" classname="output hygiene" time="0.000152" file="scripts/dispatch/__tests__/meaning-search-check.test.ts" line="654" assertions="7" />
+      <testcase name="a 429 gateway error prints only its category" classname="output hygiene" time="0.000162" file="scripts/dispatch/__tests__/meaning-search-check.test.ts" line="654" assertions="7" />
+      <testcase name="a 408 gateway error prints only its category" classname="output hygiene" time="0.000103" file="scripts/dispatch/__tests__/meaning-search-check.test.ts" line="654" assertions="7" />
+      <testcase name="the issue title and the queries never appear" classname="output hygiene" time="0.000329" file="scripts/dispatch/__tests__/meaning-search-check.test.ts" line="671" assertions="3" />
+    </testsuite>
+    <testsuite name="parseArguments" file="scripts/dispatch/__tests__/meaning-search-check.test.ts" line="683" tests="7" assertions="11" failures="0" skipped="0" time="0" hostname="runnervmu7lcj">
+      <testcase name="--coverage without --expect-model is refused" classname="parseArguments" time="0.000095" file="scripts/dispatch/__tests__/meaning-search-check.test.ts" line="684" assertions="1" />
+      <testcase name="--expect-model without --coverage is refused" classname="parseArguments" time="0.000053" file="scripts/dispatch/__tests__/meaning-search-check.test.ts" line="688" assertions="1" />
+      <testcase name="no check flag is refused" classname="parseArguments" time="0.000051" file="scripts/dispatch/__tests__/meaning-search-check.test.ts" line="694" assertions="1" />
+      <testcase name="a malformed pair key is refused without repeating it" classname="parseArguments" time="0.000081" file="scripts/dispatch/__tests__/meaning-search-check.test.ts" line="698" assertions="3" />
+      <testcase name="an unknown option is refused without repeating it" classname="parseArguments" time="0.000041" file="scripts/dispatch/__tests__/meaning-search-check.test.ts" line="711" assertions="2" />
+      <testcase name="--coverage-wait must be a whole number of seconds" classname="parseArguments" time="0.00009" file="scripts/dispatch/__tests__/meaning-search-check.test.ts" line="722" assertions="2" />
+      <testcase name="a pair splits at its first =" classname="parseArguments" time="0.000037" file="scripts/dispatch/__tests__/meaning-search-check.test.ts" line="727" assertions="1" />
+    </testsuite>
+    <testsuite name="liveDispatch" file="scripts/dispatch/__tests__/meaning-search-check.test.ts" line="734" tests="1" assertions="6" failures="0" skipped="0" time="0" hostname="runnervmu7lcj">
+      <testcase name="meaning-search-check&apos;s coverage read hands its credential the request&apos;s deadline" classname="liveDispatch" time="0.000177" file="scripts/dispatch/__tests__/meaning-search-check.test.ts" line="735" assertions="6" />
+    </testsuite>
+  </testsuite>
+  <testsuite name="scripts/dispatch/__tests__/comment-delivery.test.ts" file="scripts/dispatch/__tests__/comment-delivery.test.ts" tests="41" assertions="158" failures="0" skipped="0" time="1.078211805" hostname="runnervmu7lcj">
+    <properties>
+      <property name="ci" value="https://github.com/cybermonklabs/legion/actions/runs/46755317678" />
+      <property name="commit" value="f2eb04ee3d7fa4e1a46e1f600cd9b74640ea025b" />
+    </properties>
+    <testsuite name="the pairs and the comments" file="scripts/dispatch/__tests__/comment-delivery.test.ts" line="124" tests="15" assertions="42" failures="0" skipped="0" time="0.001" hostname="runnervmu7lcj">
+      <testcase name="a person&apos;s reply in a thread they started, owed to the claimant, not addressed and not received, is not-addressed:claimant" classname="the pairs and the comments" time="0.000096" file="scripts/dispatch/__tests__/comment-delivery.test.ts" line="130" assertions="2" />
+      <testcase name="the control comment, addressed and received, is delivered" classname="the pairs and the comments" time="0.000027" file="scripts/dispatch/__tests__/comment-delivery.test.ts" line="137" assertions="2" />
+      <testcase name="an unlisted receipt makes the comment delivered; its pair alone keeps its cause" classname="the pairs and the comments" time="0.000053" file="scripts/dispatch/__tests__/comment-delivery.test.ts" line="144" assertions="3" />
+      <testcase name="an unlisted row with no checked_session is read as one with it" classname="the pairs and the comments" time="0.000843" file="scripts/dispatch/__tests__/comment-delivery.test.ts" line="154" assertions="1" />
+      <testcase name="each unknown reason stays unknown, never delivered, and the comment names the pair" classname="the pairs and the comments" time="0.00009" file="scripts/dispatch/__tests__/comment-delivery.test.ts" line="165" assertions="6" />
+      <testcase name="a BTW reply is delivered evidence" classname="the pairs and the comments" time="0.000054" file="scripts/dispatch/__tests__/comment-delivery.test.ts" line="186" assertions="2" />
+      <testcase name="a role mention that resolved to a session, received there, is delivered" classname="the pairs and the comments" time="0.000032" file="scripts/dispatch/__tests__/comment-delivery.test.ts" line="195" assertions="3" />
+      <testcase name="each pair cause, and each not-delivered comment class" classname="the pairs and the comments" time="0.000054" file="scripts/dispatch/__tests__/comment-delivery.test.ts" line="202" assertions="7" />
+      <testcase name="a mention&apos;s attempts keep their envelope ids and modes aligned, an empty id for none" classname="the pairs and the comments" time="0.000024" file="scripts/dispatch/__tests__/comment-delivery.test.ts" line="213" assertions="2" />
+      <testcase name="a comment takes the first cause of its pairs; a sent mention counts as addressed" classname="the pairs and the comments" time="0.000039" file="scripts/dispatch/__tests__/comment-delivery.test.ts" line="219" assertions="2" />
+      <testcase name="a pending mention not addressed is not-addressed; a pair owed twice names both reasons" classname="the pairs and the comments" time="0.000792" file="scripts/dispatch/__tests__/comment-delivery.test.ts" line="227" assertions="1" />
+      <testcase name="a queued mention is addressed, is not delivered yet, and is refused by nothing" classname="the pairs and the comments" time="0.000798" file="scripts/dispatch/__tests__/comment-delivery.test.ts" line="237" assertions="4" />
+      <testcase name="not-running reads the checked session&apos;s start too, and an end left empty means still running" classname="the pairs and the comments" time="0.001222" file="scripts/dispatch/__tests__/comment-delivery.test.ts" line="251" assertions="2" />
+      <testcase name="a mention&apos;s error names its class" classname="the pairs and the comments" time="0.000042" file="scripts/dispatch/__tests__/comment-delivery.test.ts" line="266" assertions="3" />
+      <testcase name="a quoted field with a comma, a quote and a newline is one field" classname="the pairs and the comments" time="0.000689" file="scripts/dispatch/__tests__/comment-delivery.test.ts" line="272" assertions="2" />
+    </testsuite>
+    <testsuite name="the document" file="scripts/dispatch/__tests__/comment-delivery.test.ts" line="283" tests="5" assertions="57" failures="0" skipped="0" time="0.57" hostname="runnervmu7lcj">
+      <testcase name="opens with the identity and the window, includes each trace verbatim, and gives the same document and pairs file on a re-run" classname="the document" time="0.141618" file="scripts/dispatch/__tests__/comment-delivery.test.ts" line="284" assertions="16" />
+      <testcase name="a value with a backtick or a pipe is still one code span, in its table cell" classname="the document" time="0.076099" file="scripts/dispatch/__tests__/comment-delivery.test.ts" line="357" assertions="4" />
+      <testcase name="the pairs file holds every pair, after a header, in the order of the comments" classname="the document" time="0.072543" file="scripts/dispatch/__tests__/comment-delivery.test.ts" line="374" assertions="27" />
+      <testcase name="the pairs file writes a tab, a newline and a backslash in a value as \t, \n and \\" classname="the document" time="0.071715" file="scripts/dispatch/__tests__/comment-delivery.test.ts" line="415" assertions="4" />
+      <testcase name="puts each findings file in verbatim, in the order given, after the causes table" classname="the document" time="0.210539" file="scripts/dispatch/__tests__/comment-delivery.test.ts" line="433" assertions="6" />
+    </testsuite>
+    <testsuite name="refusals" file="scripts/dispatch/__tests__/comment-delivery.test.ts" line="457" tests="21" assertions="59" failures="0" skipped="0" time="0.467" hostname="runnervmu7lcj">
+      <testcase name="a duplicated listed row is refused, naming both lines, and writes nothing" classname="refusals" time="0.071629" file="scripts/dispatch/__tests__/comment-delivery.test.ts" line="467" assertions="5" />
+      <testcase name="a findings or trace file that cannot be read is refused, and writes nothing" classname="refusals" time="0.12433" file="scripts/dispatch/__tests__/comment-delivery.test.ts" line="478" assertions="8" />
+      <testcase name="a run with no --pairs is refused, and prints nothing" classname="refusals" time="0.068156" file="scripts/dispatch/__tests__/comment-delivery.test.ts" line="488" assertions="3" />
+      <testcase name="a duplicated unlisted row is refused: comment_id and target repeat" classname="refusals" time="0.000837" file="scripts/dispatch/__tests__/comment-delivery.test.ts" line="502" assertions="1" />
+      <testcase name="an unlisted row whose target is not session:&lt;id&gt; is refused" classname="refusals" time="0.000568" file="scripts/dispatch/__tests__/comment-delivery.test.ts" line="517" assertions="1" />
+      <testcase name="receipts.tsv out of order is refused, naming the first row out of order" classname="refusals" time="0.001175" file="scripts/dispatch/__tests__/comment-delivery.test.ts" line="527" assertions="3" />
+      <testcase name="a time in receipts.tsv that is not YYYY-MM-DDTHH:MM:SS.mmmZ is refused" classname="refusals" time="0.000423" file="scripts/dispatch/__tests__/comment-delivery.test.ts" line="544" assertions="1" />
+      <testcase name="a duplicated comments.csv pair is refused" classname="refusals" time="0.000413" file="scripts/dispatch/__tests__/comment-delivery.test.ts" line="561" assertions="1" />
+      <testcase name="a pair with no listed row is refused" classname="refusals" time="0.068284" file="scripts/dispatch/__tests__/comment-delivery.test.ts" line="568" assertions="3" />
+      <testcase name="a listed row that comments.csv does not hold is refused" classname="refusals" time="0.000878" file="scripts/dispatch/__tests__/comment-delivery.test.ts" line="578" assertions="1" />
+      <testcase name="a row whose comment or event comments.csv does not hold is refused" classname="refusals" time="0.001027" file="scripts/dispatch/__tests__/comment-delivery.test.ts" line="598" assertions="2" />
+      <testcase name="a header that is not the expected columns is refused" classname="refusals" time="0.063706" file="scripts/dispatch/__tests__/comment-delivery.test.ts" line="624" assertions="5" />
+      <testcase name="a status, reason or evidence outside its values, or one that disagrees with another, is refused" classname="refusals" time="0.001252" file="scripts/dispatch/__tests__/comment-delivery.test.ts" line="640" assertions="3" />
+      <testcase name="mention envelope ids that do not align with the modes are refused" classname="refusals" time="0.000422" file="scripts/dispatch/__tests__/comment-delivery.test.ts" line="665" assertions="1" />
+      <testcase name="receipts-counts.txt with a sum that its own numbers do not make is refused" classname="refusals" time="0.06874" file="scripts/dispatch/__tests__/comment-delivery.test.ts" line="673" assertions="6" />
+      <testcase name="receipts-counts.txt with a number that is not what the report counts is refused" classname="refusals" time="0.000896" file="scripts/dispatch/__tests__/comment-delivery.test.ts" line="699" assertions="2" />
+      <testcase name="receipts-counts.txt whose empty_target_pairs is not comments.csv&apos;s is refused" classname="refusals" time="0.000486" file="scripts/dispatch/__tests__/comment-delivery.test.ts" line="716" assertions="1" />
+      <testcase name="receipts-counts.txt with rows_without_id not 0 is refused" classname="refusals" time="0.000525" file="scripts/dispatch/__tests__/comment-delivery.test.ts" line="725" assertions="1" />
+      <testcase name="receipts-counts.txt with keys out of order, missing or extra is refused" classname="refusals" time="0.001263" file="scripts/dispatch/__tests__/comment-delivery.test.ts" line="733" assertions="4" />
+      <testcase name="receipts-counts.txt with a malformed value is refused" classname="refusals" time="0.001895" file="scripts/dispatch/__tests__/comment-delivery.test.ts" line="759" assertions="6" />
+      <testcase name="rows of one comment that disagree are refused" classname="refusals" time="0.000391" file="scripts/dispatch/__tests__/comment-delivery.test.ts" line="781" assertions="1" />
+    </testsuite>
+  </testsuite>
+  <testsuite name="scripts/dispatch/__tests__/display-read-census.test.ts" file="scripts/dispatch/__tests__/display-read-census.test.ts" tests="33" assertions="57" failures="0" skipped="0" time="3.01693484" hostname="runnervmu7lcj">
+    <properties>
+      <property name="ci" value="https://github.com/cybermonklabs/legion/actions/runs/46755317678" />
+      <property name="commit" value="f2eb04ee3d7fa4e1a46e1f600cd9b74640ea025b" />
+    </properties>
+    <testsuite name="the display read census classes a text" file="scripts/dispatch/__tests__/display-read-census.test.ts" line="50" tests="13" assertions="15" failures="0" skipped="0" time="0" hostname="runnervmu7lcj">
+      <testcase name="the two agree: a-heading-and-a-paragraph" classname="the display read census classes a text" time="0.000238" file="scripts/dispatch/__tests__/display-read-census.test.ts" line="52" assertions="1" />
+      <testcase name="the two agree: a-table-whose-body-row-is-short" classname="the display read census classes a text" time="0.000153" file="scripts/dispatch/__tests__/display-read-census.test.ts" line="52" assertions="1" />
+      <testcase name="the two agree: an-answered-ask-read-as-a-version" classname="the display read census classes a text" time="0.000025" file="scripts/dispatch/__tests__/display-read-census.test.ts" line="52" assertions="1" />
+      <testcase name="the browser lost text: a-table-row-wider-than-its-header" classname="the display read census classes a text" time="0.00022" file="scripts/dispatch/__tests__/display-read-census.test.ts" line="52" assertions="1" />
+      <testcase name="the browser lost text: a-used-link-reference-definition" classname="the display read census classes a text" time="0.000559" file="scripts/dispatch/__tests__/display-read-census.test.ts" line="52" assertions="1" />
+      <testcase name="the browser cannot read it: a-block-of-html" classname="the display read census classes a text" time="0.000007" file="scripts/dispatch/__tests__/display-read-census.test.ts" line="52" assertions="1" />
+      <testcase name="Go loses text: an-ask-attribute-holding-an-escaped-quote" classname="the display read census classes a text" time="0.000051" file="scripts/dispatch/__tests__/display-read-census.test.ts" line="52" assertions="1" />
+      <testcase name="the text differs both ways: a-text-holding-a-nul" classname="the display read census classes a text" time="0.000036" file="scripts/dispatch/__tests__/display-read-census.test.ts" line="52" assertions="1" />
+      <testcase name="format differs: one-text-drawn-as-two-blocks" classname="the display read census classes a text" time="0.000026" file="scripts/dispatch/__tests__/display-read-census.test.ts" line="52" assertions="1" />
+      <testcase name="Go cannot read it: no-tree-from-the-display-read" classname="the display read census classes a text" time="0.000002" file="scripts/dispatch/__tests__/display-read-census.test.ts" line="52" assertions="1" />
+      <testcase name="every class the census can report has a case" classname="the display read census classes a text" time="0.00008" file="scripts/dispatch/__tests__/display-read-census.test.ts" line="57" assertions="1" />
+      <testcase name="the readers themselves made every case but the two the fixture says are written" classname="the display read census classes a text" time="0.000033" file="scripts/dispatch/__tests__/display-read-census.test.ts" line="61" assertions="1" />
+      <testcase name="a document version is held to the editing engine, every other text to the read-only one" classname="the display read census classes a text" time="0.000033" file="scripts/dispatch/__tests__/display-read-census.test.ts" line="68" assertions="3" />
+    </testsuite>
+    <testsuite name="the comparison the classes rest on" file="scripts/dispatch/__tests__/display-read-census.test.ts" line="75" tests="6" assertions="13" failures="0" skipped="0" time="0" hostname="runnervmu7lcj">
+      <testcase name="block ids, null attributes and mark order do not make two trees differ" classname="the comparison the classes rest on" time="0.000193" file="scripts/dispatch/__tests__/display-read-census.test.ts" line="76" assertions="1" />
+      <testcase name="an attribute that is not the block id does make them differ" classname="the comparison the classes rest on" time="0.000035" file="scripts/dispatch/__tests__/display-read-census.test.ts" line="112" assertions="1" />
+      <testcase name="a short table body row is padded to the header&apos;s width" classname="the comparison the classes rest on" time="0.000194" file="scripts/dispatch/__tests__/display-read-census.test.ts" line="118" assertions="3" />
+      <testcase name="the visible text is every text node&apos;s text, run together" classname="the comparison the classes rest on" time="0.000053" file="scripts/dispatch/__tests__/display-read-census.test.ts" line="148" assertions="1" />
+      <testcase name="a subsequence is the whole with characters deleted, equality included" classname="the comparison the classes rest on" time="0.000027" file="scripts/dispatch/__tests__/display-read-census.test.ts" line="167" assertions="5" />
+      <testcase name="versions are read newest first, one document at a time round the documents" classname="the comparison the classes rest on" time="0.000153" file="scripts/dispatch/__tests__/display-read-census.test.ts" line="175" assertions="2" />
+    </testsuite>
+    <testsuite name="the report" file="scripts/dispatch/__tests__/display-read-census.test.ts" line="193" tests="5" assertions="9" failures="0" skipped="0" time="0" hostname="runnervmu7lcj">
+      <testcase name="every class is printed, a class with nothing in it as zero" classname="the report" time="0.000037" file="scripts/dispatch/__tests__/display-read-census.test.ts" line="205" assertions="2" />
+      <testcase name="each class splits by group" classname="the report" time="0.000026" file="scripts/dispatch/__tests__/display-read-census.test.ts" line="210" assertions="1" />
+      <testcase name="the groups count the same texts as the classes" classname="the report" time="0.000016" file="scripts/dispatch/__tests__/display-read-census.test.ts" line="215" assertions="1" />
+      <testcase name="a class that must be empty is reported text by text" classname="the report" time="0.000017" file="scripts/dispatch/__tests__/display-read-census.test.ts" line="219" assertions="1" />
+      <testcase name="the requests, the reading time and the refused units come from the units read" classname="the report" time="0.000013" file="scripts/dispatch/__tests__/display-read-census.test.ts" line="227" assertions="4" />
+    </testsuite>
+    <testsuite name="--check-no-stored-text" file="scripts/dispatch/__tests__/display-read-census.test.ts" line="235" tests="4" assertions="6" failures="0" skipped="0" time="0" hostname="runnervmu7lcj">
+      <testcase name="a paragraph shorter than the guard&apos;s length is not indexed" classname="--check-no-stored-text" time="0.000064" file="scripts/dispatch/__tests__/display-read-census.test.ts" line="239" assertions="2" />
+      <testcase name="a file holding a stored paragraph is refused, and the stored text named" classname="--check-no-stored-text" time="0.000141" file="scripts/dispatch/__tests__/display-read-census.test.ts" line="246" assertions="2" />
+      <testcase name="a file holding none is accepted" classname="--check-no-stored-text" time="0.000049" file="scripts/dispatch/__tests__/display-read-census.test.ts" line="252" assertions="1" />
+      <testcase name="re-wrapping a stored paragraph does not hide it" classname="--check-no-stored-text" time="0.000106" file="scripts/dispatch/__tests__/display-read-census.test.ts" line="256" assertions="1" />
+    </testsuite>
+    <testsuite name="reading production" file="scripts/dispatch/__tests__/display-read-census.test.ts" line="264" tests="5" assertions="14" failures="0" skipped="0" time="3.007" hostname="runnervmu7lcj">
+      <testcase name="display-read-census&apos;s read hands its credential the request&apos;s deadline" classname="reading production" time="0.000489" file="scripts/dispatch/__tests__/display-read-census.test.ts" line="265" assertions="6" />
+      <testcase name="a read answered 408 is read again, as an outage" classname="reading production" time="1.004614" file="scripts/dispatch/__tests__/display-read-census.test.ts" line="278" assertions="2" />
+      <testcase name="a read answered 429 is read again, as an outage" classname="reading production" time="1.00213" file="scripts/dispatch/__tests__/display-read-census.test.ts" line="278" assertions="2" />
+      <testcase name="a read answered 503 is read again, as an outage" classname="reading production" time="1.001633" file="scripts/dispatch/__tests__/display-read-census.test.ts" line="278" assertions="2" />
+      <testcase name="a read answered 404 is this run&apos;s own answer, thrown at once" classname="reading production" time="0.000436" file="scripts/dispatch/__tests__/display-read-census.test.ts" line="297" assertions="2" />
+    </testsuite>
+  </testsuite>
+</testsuites>

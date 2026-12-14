@@ -31,8 +31,8 @@ const (
 	providerErrorRunTold = 6
 )
 
-// The two classes of a failed prompt (StreamPromptResult.Code, shimwire.PromptError.Code) and of
-// a refused turn's report (RequestTurnOutcome.Code) that decide something here. Oh My Pi declares
+// The classes of a failed prompt (StreamPromptResult.Code, shimwire.PromptError.Code) and of a
+// refused turn's report (RequestTurnOutcome.Code) that decide something here. Oh My Pi declares
 // them on `RpcPromptError.code` (packages/coding-agent/src/modes/rpc/rpc-types.ts of
 // cybermonklabs/oh-my-pi at the pinned tag); pi-legion classifies a refused turn with the host's
 // own `isCyberPolicyRefusal`, the classifier that sets that code (packages/pi-legion/src/turn-outcome.ts).
@@ -60,6 +60,17 @@ const (
 	// goes on the ladder; it is named as the cause (classifyProviderError), so the controller's
 	// notice says what a person has to raise.
 	codeCostCap = "cost_cap"
+	// codeNoRoute is Oh My Pi's route stop for a turn that no model the session may use can serve,
+	// with none of them cooling: each is above the session's effort cap, or the turn holds it back
+	// (spent usage, a usage reserve that the `fail-closed` policy keeps). The run ends before its
+	// first request, with retryable false and no status. Only the result of the daemon's own prompt
+	// carries the code: the pinned Oh My Pi gives an extension no route stop, so pi-legion reports
+	// such a run as refused with no code (packages/pi-legion/src/turn-outcome.ts), and a turn that
+	// ran no prompt of the daemon's is named as a provider error. A usage limit or reserve clears
+	// with time, so it goes on the ladder and fails no claim; it is named as the cause
+	// (classifyProviderError), so the notice at providerErrorRunTold says that no model may serve
+	// the session.
+	codeNoRoute = "no_route"
 )
 
 // promptRetryDelay is the wait before the attempt-th send of a task a provider error took back,
@@ -128,9 +139,19 @@ func (m *Machine) providerErrored(ctx context.Context, r StreamPromptResult) err
 // classifier), so a cyber-policy refusal is named here and fails nothing, as its prompt's result
 // would, and the notice names no model, since a report carries none. Whether the report failed
 // the claim is what the turn-outcome answer says (Machine.turnOutcomeFailed, HandleTurnOutcome).
+//
+// A refusal whose report reaches the daemon after the clean report of a later turn
+// (cleanTurnAfter) is in no run the claim counts: the producer numbers a turn before it classes a
+// refusal (packages/pi-legion/src/turn-outcome.ts), so the next turn's clean report can arrive
+// first, and the run that refusal was part of ended at that clean turn. Such a refusal adds nothing
+// to ProviderErrorRun and tells nothing (beforeCleanTurn), so it starts no run again that the clean
+// report put back to zero, and a run already at providerErrorRunTold is not told twice. It is
+// classified, logged, charged and written as any other, and one that cannot clear still fails the
+// claim.
 func (m *Machine) unpromptedTurnEnded(ctx context.Context, r RequestTurnOutcome) error {
+	beforeClean := m.cleanTurnAfter(TurnOutcome{Generation: r.Generation, Sequence: r.Sequence})
 	_, failed, err := m.providerErrorTurnEnded(ctx, providerErrorTurn{
-		status: r.HTTPStatus, code: r.Code,
+		status: r.HTTPStatus, code: r.Code, beforeCleanTurn: beforeClean,
 		line:  "supervise: a turn that ran no prompt of the daemon's ended in a provider error",
 		attrs: []any{"generation", r.Generation, "sequence", r.Sequence, "code", r.Code},
 		turn:  "a turn this claim's agent ran with no prompt of the daemon's",
@@ -147,33 +168,39 @@ func (m *Machine) unpromptedTurnEnded(ctx context.Context, r RequestTurnOutcome)
 // providerErrorTurn is one turn that ended in a provider error, as providerErrorTurnEnded counts
 // it: the status, Oh My Pi's class of the failure and the model the error named (each zero where
 // it named none), the warning line's message and its own attributes, the failure sentence's words
-// for the turn, the notice's words for what the daemon does now, and what runs before a failure,
-// if anything. A turn-outcome report carries the class only for a cyber-policy refusal.
+// for the turn, the notice's words for what the daemon does now, what runs before a failure, if
+// anything, and whether the turn ran before a clean turn whose report has already arrived, which
+// keeps it out of the run (unpromptedTurnEnded). A turn-outcome report carries the class only for a
+// cyber-policy refusal.
 type providerErrorTurn struct {
-	status int
-	code   string
-	model  string
-	line   string
-	attrs  []any
-	turn   string
-	next   string
-	before func(context.Context) error
+	status          int
+	code            string
+	model           string
+	line            string
+	attrs           []any
+	turn            string
+	next            string
+	before          func(context.Context) error
+	beforeCleanTurn bool
 }
 
 // providerErrorTurnEnded is what every turn that ended in a provider error does, whatever ran it
 // (providerErrored, unpromptedTurnEnded), so that both kinds make the claim's one run: the error
 // classified once from the status and the class alone (classifyProviderError), one more turn in
-// the run, the warning line, the notice at providerErrorRunTold (tellOfProviderErrors), then
-// t.before, then the charge of runtime.OutcomeProviderError, which the one policy waives for both
-// kinds (chargePrompt, Charges), and, for an error that cannot clear, the claim's failure under
-// the word that classification gives, which holds the issue for its architect. It answers the
-// cause, and whether it failed the claim; what a turn whose error can clear does next is its
+// the run and the notice at providerErrorRunTold (tellOfProviderErrors), both skipped for a turn
+// that ran before a clean turn whose report has arrived (t.beforeCleanTurn), the warning line,
+// then t.before, then the charge of runtime.OutcomeProviderError, which the one policy waives for
+// both kinds (chargePrompt, Charges), and, for an error that cannot clear, the claim's failure
+// under the word that classification gives, which holds the issue for its architect. It answers
+// the cause, and whether it failed the claim; what a turn whose error can clear does next is its
 // caller's.
 func (m *Machine) providerErrorTurnEnded(ctx context.Context, t providerErrorTurn) (string, bool, error) {
 	class := classifyProviderError(t.status, t.code)
-	m.claim.ProviderErrorRun++
+	if !t.beforeCleanTurn {
+		m.claim.ProviderErrorRun++
+		m.tellOfProviderErrors(t.model, class.cause, t.next)
+	}
 	m.log.Warn(t.line, append(t.attrs, "httpStatus", t.status, "model", t.model, "providerErrorRun", m.claim.ProviderErrorRun)...)
-	m.tellOfProviderErrors(t.model, class.cause, t.next)
 	if t.before != nil {
 		if err := t.before(ctx); err != nil {
 			return class.cause, false, err
@@ -217,9 +244,10 @@ type providerErrorClass struct {
 // class alone: the words that name it and whether it fails the claim. A new class of error is
 // added here and nowhere else.
 //
-// The words are a cyber-policy refusal or the session's cost cap by name, with the status when
-// the refusal carried one, else the HTTP status the provider answered, else nothing more than that
-// a provider failed. A refusal's own explanation is itself refused when it is sent back
+// The words are a cyber-policy refusal, the session's cost cap or a turn that no model may serve
+// by name, with the status when the refusal carried one, else the HTTP status the provider
+// answered, else nothing more than that a provider failed. A refusal's own explanation is itself
+// refused when it is sent back
 // (dispatch://INFRA-956/artifact/cause-evidence-md), so the provider's text reaches neither the
 // prompt they are written into nor the controller's notice. A content filter's refusal carries no
 // status, so it is the last of these.
@@ -237,7 +265,7 @@ type providerErrorClass struct {
 //     (dispatch://INFRA-956/comment/838bf35d-69dd-4fb2-a1b3-4b474b4525b3). Failing every claim
 //     whose turn hits one is worse than sending the task again: the notice at
 //     providerErrorRunTold (tellOfProviderErrors) tells a person at six such turns in a row;
-//   - no status at all is a turn that ends with nothing but a message, three kinds among them.
+//   - no status at all is a turn that ends with nothing but a message, four kinds among them.
 //     A content-filter refusal clears because the plugin has already moved the session down its
 //     model chain, so the next prompt goes to another model. A turn whose provider key could not
 //     be read (a `!command` apiKey that printed nothing, such as `!cat` of a token file not yet
@@ -245,7 +273,9 @@ type providerErrorClass struct {
 //     serve for a while) ends with the error of its last auto-retry, `retryable` and with no
 //     status; the plugin reads it as a provider error and moves nothing, and the key, like a
 //     401 or a 403, is the fleet's to restore, so the task goes again on the same model. A
-//     session past its cost cap (codeCostCap) clears when a person raises the cap. A Claude Code
+//     session past its cost cap (codeCostCap) clears when a person raises the cap. A turn that
+//     no model the session may use can serve (codeNoRoute) sent no request, and clears when the
+//     usage that held its models back resets or a person raises the effort cap. A Claude Code
 //     worker's bridge names a status only for a result Claude Code marked api_error
 //     (internal/claudebridge's result), so its statusless turns go again here too.
 //
@@ -263,8 +293,11 @@ func classifyProviderError(status int, code string) providerErrorClass {
 		return providerErrorClass{cause: withStatus("OpenAI's cyber_policy refusal of this session's content")}
 	}
 	class := providerErrorClass{cause: withStatus("a provider error")}
-	if code == codeCostCap {
+	switch code {
+	case codeCostCap:
 		class.cause = "the session's cost cap (Oh My Pi's session.maxCost, cost_cap)"
+	case codeNoRoute:
+		class.cause = "no model this session may use can serve its turn (no_route)"
 	}
 	if httpoutage.Is(status) {
 		return class

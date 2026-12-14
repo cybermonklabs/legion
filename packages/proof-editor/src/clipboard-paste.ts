@@ -1,6 +1,7 @@
 import { editorViewOptionsCtx, parserCtx, schemaCtx } from "@milkdown/core";
 import { isTextOnlySlice } from "@milkdown/kit/prose";
 import {
+  type Attrs,
   DOMParser,
   DOMSerializer,
   Fragment,
@@ -26,13 +27,15 @@ import { Transform } from "@milkdown/kit/prose/transform";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
 import { htmlTableCells } from "./clipboard-html";
+import type { CellAlignment } from "./table-cell-alignment";
 
 /**
  * What a paste into the editor means, beyond what `@milkdown/plugin-clipboard` does: a paste keeps
- * the caret's typed block and table cell whole, a paste onto table cells is a grid, and a pasted
- * soft line break is a hard break. `@milkdown/plugin-clipboard` stays installed, unpatched, for
- * what it alone does (the cleanup of a Google Docs paste's HTML, a copy from VS Code, HTML pasted
- * without a slice, and the text a copy writes), and this plugin runs before it.
+ * the caret's typed block and table cell whole, a paste onto table cells is a grid, a pasted table
+ * cell with no alignment of its own keeps the alignment of the cell it replaces, and a pasted soft
+ * line break is a hard break. `@milkdown/plugin-clipboard` stays installed, unpatched, for what it
+ * alone does (the cleanup of a Google Docs paste's HTML, a copy from VS Code, HTML pasted without a
+ * slice, and the text a copy writes), and this plugin runs before it.
  *
  * It answers a paste at two places, in this order:
  *
@@ -194,10 +197,29 @@ function gridCells(rows: ProseMirrorNode[]): __Area | null {
   return __pastedCells(new Slice(Fragment.from(rows), 0, 0));
 }
 
-function fitCell(cellType: NodeType, slice: Slice): ProseMirrorNode {
-  const cell = cellType.createAndFill();
+function fitCell(cellType: NodeType, slice: Slice, attrs?: Attrs): ProseMirrorNode {
+  const cell = cellType.createAndFill(attrs);
   if (!cell) throw new Error(`a ${cellType.name} node cannot be filled`);
   return new Transform(cell).replace(0, cell.content.size, slice).doc;
+}
+
+// A pasted cell with no alignment of its own (plain text, tab-separated values, or a copied cell
+// that carries none) says nothing of how its column aligns, so it takes the alignment of the cell
+// it replaces: pasted over a header cell, which Milkdown's keepTableAlignPlugin reads for every
+// body cell of its column, it would otherwise take the whole column's alignment away. A cell that
+// carries its own keeps it, and a cell the paste adds to the table aligns nowhere ("none").
+function pastedAlignment(
+  cell: ProseMirrorNode,
+  rect: TableRect,
+  row: number,
+  column: number
+): CellAlignment {
+  const own = cell.attrs.alignment;
+  if (own !== "none" && own !== null) return own;
+  const { map, table } = rect;
+  if (row >= map.height || column >= map.width) return "none";
+  const replaced = table.nodeAt(map.map[row * map.width + column])?.attrs.alignment;
+  return replaced === "left" || replaced === "center" || replaced === "right" ? replaced : "none";
 }
 
 function fitCells(cells: __Area, rect: TableRect): __Area {
@@ -209,10 +231,11 @@ function fitCells(cells: __Area, rect: TableRect): __Area {
         rect.table.child(Math.min(rect.top + index, rect.table.childCount - 1)).type
       );
       const fitted: ProseMirrorNode[] = [];
-      row.forEach((cell) => {
+      row.forEach((cell, _offset, column) => {
+        const alignment = pastedAlignment(cell, rect, rect.top + index, rect.left + column);
         fitted.push(
           type.create(
-            cell.attrs,
+            { ...cell.attrs, alignment },
             defaultTypeOf(type).create(null, inlineSlice(cell.content, schema).content),
             cell.marks
           )
@@ -224,7 +247,7 @@ function fitCells(cells: __Area, rect: TableRect): __Area {
 }
 
 // The cells of clipboard HTML that is only a copy of cells, as ./clipboard-html.ts reads them, each
-// flattened to one line; or null.
+// flattened to one line and with the alignment the copy gave it; or null.
 function copiedCells(html: string, schema: Schema): __Area | null {
   const copied = htmlTableCells(html, schema);
   if (copied === null) return null;
@@ -233,7 +256,9 @@ function copiedCells(html: string, schema: Schema): __Area | null {
     copied.map((cells) =>
       row.create(
         null,
-        cells.map((content) => fitCell(cell, inlineSlice(content, schema)))
+        cells.map(({ alignment, content }) =>
+          fitCell(cell, inlineSlice(content, schema), { alignment })
+        )
       )
     )
   );

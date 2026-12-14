@@ -1,6 +1,6 @@
 /** @stack real the server's decisions read sorts the view; a sent Change is re-read */
 import { isIdPrefix } from "@legion/contracts";
-import type { Page } from "@playwright/test";
+import type { Browser, Page } from "@playwright/test";
 
 import { IDENTITY_HEIGHT_PROPERTY } from "../web/src/features/issue-page/identity-block";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
@@ -10,11 +10,23 @@ import {
   NODE_STATE_WORDS,
 } from "../web/src/features/issue-page/page-words";
 import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
-import { getArtifact, getAsk, getIssueDecisions, listComments } from "./api";
-import { nextFrames } from "./frames";
+import {
+  answerAsk,
+  createAsk,
+  createIssue,
+  createProject,
+  editArtifact,
+  getArtifact,
+  getAsk,
+  getIssueDecisions,
+  listComments,
+  patchIssue,
+} from "./api";
+import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
 import { seedDecisionsFilter, seedReviewList } from "./issue-layout-seed";
+import { asPlanner } from "./issue-layout-seed-support";
 import { OPEN_QUESTION_BLOCK_ID } from "./issue-layout-seed-text";
-import { gotoIssue, phase } from "./issue-page";
+import { gotoIssue, openDetails, phase } from "./issue-page";
 import {
   DESKTOP,
   drawnRows,
@@ -32,6 +44,7 @@ import {
   rowOf,
   unfoldEveryBranch,
 } from "./issue-page-g";
+import { liveUpdateTakesTheParentLink } from "./issue-page-h";
 import {
   expectFallbackLine,
   FALLBACK_LINES,
@@ -44,6 +57,7 @@ import {
   tabStopRow,
 } from "./issue-page-i";
 import { planBody } from "./issue-page-k";
+import { withIssuePage } from "./issue-page-option";
 import {
   computedBorderWidth,
   controlLook,
@@ -61,6 +75,7 @@ import {
 import { openSettledView, verificationBody } from "./issue-page-v";
 import { expect, test } from "./test";
 import { expectLoadSettled, watchApiRequests } from "./traffic";
+import { asUser } from "./users";
 
 /** A stored text as the renderer draws its paragraphs and `drawnRows` reads them back: the blocks
  *  between its blank lines, each with the up to three spaces of indentation its first line may
@@ -122,11 +137,12 @@ function paragraphForm(stored: string): string {
 const VIOLET = "rgb(124, 58, 237)";
 const PAPER = "rgb(255, 255, 255)";
 
-// c-decisions. Clause by clause, at 1440 px and at 390 px. What waits on the decisions model
-// and is not read here: an agent decision's author (`decided_by`), its level of uncertainty and
-// its reason, the reading under an agent's decision, and the `shaped` tuple itself (today's tie
-// is a decision block's link to a spec block). What waits on the conversion of issues: the
-// unconverted issue, `?view=decisions`, and "the page makes no request to /decisions".
+// c-decisions. Clause by clause, at 1440 px and at 390 px. Each decision is a `decision` block of
+// the spec, whose `shaped` attribute is its tie and whose `from_ask` names the question it
+// settles (`issue-layout-seed-text.ts`'s `decisionsPart`). What is not read here: an agent
+// decision's author (`decided_by`), its level of uncertainty and its reason, and the reading
+// under an agent's decision. What waits on the conversion of issues: the unconverted issue,
+// `?view=decisions`, and "the page makes no request to /decisions".
 // SLOW(>=2s): the whole issue seeded with three more writes, the view loaded and read at two
 // widths with a focus and the foot's unfolding waited on each time, then the outline loaded.
 test("the Decisions filter draws its four parts and quotes the person's answer", async ({
@@ -135,8 +151,7 @@ test("the Decisions filter draws its four parts and quotes the person's answer",
   test.setTimeout(240_000);
   await phase(browser, seedDecisionsFilter, async (page, seeded) => {
     const specSlug = (await getArtifact(seeded.specArtifactId)).slug;
-    const decisionsSlug = (await getArtifact(seeded.decisionsArtifactId)).slug;
-    const D = (index: number) => blockNodeId(decisionsSlug, seeded.decisions[index] ?? "");
+    const D = (index: number) => blockNodeId(specSlug, seeded.decisions[index] ?? "");
     const open = blockNodeId(specSlug, OPEN_QUESTION_BLOCK_ID);
     const stored = (await getAsk(seeded.optionedAskId)).ask.answer;
     expect(stored?.text ?? "", "the seed's answered ask holds no answer").not.toBe("");
@@ -146,7 +161,7 @@ test("the Decisions filter draws its four parts and quotes the person's answer",
     const headings = {
       agents: squeezed(`3 ${DECISIONS_WORDS.agents_many}`),
       open_questions: squeezed(`${DECISIONS_WORDS.parts.open_questions} 1`),
-      review: squeezed(`${DECISIONS_WORDS.parts.review} 2`),
+      review: squeezed(`${DECISIONS_WORDS.parts.review} 3`),
       yours: squeezed(`${DECISIONS_WORDS.parts.yours} 4`),
     };
     const parts = async () =>
@@ -158,13 +173,15 @@ test("the Decisions filter draws its four parts and quotes the person's answer",
       const at = `at ${size.width} px`;
       await page.setViewportSize(size);
       await openPreset(page, seeded.key, "decisions");
-      // Four parts under their own headings, in this order: the open question first, the two
-      // decisions waiting for review newest first, the reader's own decisions newest first -
-      // the one kept, the question declined, the two answered - and the foot, folded. This is
-      // the row's first reading, so a page whose view draws nothing fails here.
+      // Four parts under their own headings, in this order: the open question first, the three
+      // decisions waiting for review newest first - the two the seed wrote in one edit in the
+      // order the outline draws them, the one under no question before the one that settles the
+      // answered question - the reader's own decisions newest first - the one kept, the question
+      // declined, the two answered - and the foot, folded. This is the row's first reading, so a
+      // page whose view draws nothing fails here.
       await expect.poll(parts, { message: `the four parts ${at}` }).toEqual([
         { count: "1", heading: headings.open_questions, part: "open_questions", rows: [open] },
-        { count: "2", heading: headings.review, part: "review", rows: [D(5), D(0)] },
+        { count: "3", heading: headings.review, part: "review", rows: [D(5), D(0), D(1)] },
         {
           count: "4",
           heading: headings.yours,
@@ -207,13 +224,11 @@ test("the Decisions filter draws its four parts and quotes the person's answer",
       });
 
       // The answered ask draws its question and options; with the focus on it, the person's
-      // answer as the store holds it, by who answered, with no reading under it: the section of
-      // decisions.md that restates it is no row of the filter. The answer is drawn by the
-      // renderer, a paragraph to each block of its words, so it is read paragraph by paragraph
-      // (`drawnRows`' `answerText`): each paragraph's words and inner spaces as stored, and only
-      // the indentation a paragraph's first line may carry, up to three spaces, which markdown
-      // reads as no part of it, left out, as the outline's answer row reads it (part Q's
-      // decision 416).
+      // answer as the store holds it, by who answered. The answer is drawn by the renderer, a
+      // paragraph to each block of its words, so it is read paragraph by paragraph (`drawnRows`'
+      // `answerText`): each paragraph's words and inner spaces as stored, and only the indentation
+      // a paragraph's first line may carry, up to three spaces, which markdown reads as no part of
+      // it, left out, as the outline's answer row reads it (part Q's decision 416).
       const asked = nodeRow(page, seeded.optionedAskId).first();
       await asked.focus();
       await expect
@@ -228,7 +243,9 @@ test("the Decisions filter draws its four parts and quotes the person's answer",
         rowOf(await drawnRows(page), seeded.optionedAskId)?.answerAuthor,
         `the answered ask does not name who answered ${at}`
       ).toBe(stored?.user);
-      expect(await nodeRow(page, D(1)).count(), `the reading is a row of the filter ${at}`).toBe(0);
+      // The decision that settles the seed's answered question (`from_ask`) is an agent's own:
+      // one row, of the review list as read above, and drawn nowhere in the answer's place.
+      expect(await nodeRow(page, D(1)).count(), `the settling decision's rows ${at}`).toBe(1);
 
       // The three states, as words: waiting for review, kept with the keeper's name, replaced.
       await decisionsFoot(page).click();
@@ -254,12 +271,13 @@ test("the Decisions filter draws its four parts and quotes the person's answer",
         CONTROL_LABELS.unsure
       );
 
-      // The person's decision that shaped three statements is one entry with one node id - the
-      // answer itself - and it reaches each of the three; the agent's reaches its two.
+      // The person's decision is one entry with one node id - the answered ask itself - and the
+      // agent's decision that settles it reaches each of the three statements it shaped; the
+      // first decision reaches its two.
       expect(await nodeRow(page, seeded.answeredAskId).count()).toBe(1);
       await expect(
-        nodeRow(page, seeded.answeredAskId).locator("[data-decision-statement] a"),
-        `the person's decision does not reach the three statements it shaped ${at}`
+        nodeRow(page, D(1)).locator("[data-decision-statement] a"),
+        `the decision that settles the answered question does not reach the three statements it shaped ${at}`
       ).toHaveCount(3);
       await expect(nodeRow(page, D(0)).locator("[data-decision-statement] a")).toHaveCount(2);
 
@@ -278,7 +296,7 @@ test("the Decisions filter draws its four parts and quotes the person's answer",
     }
 
     // The same three words wherever a decision is drawn: with no filter on too, where the
-    // section that restates the person's answer hangs under the ask it answers. The tree is
+    // decision that settles the person's answer hangs under the ask it settles. The tree is
     // drawn with the issue alone and the decisions and the asks arrive after it, each maybe
     // folded where it lands, so the facts are read again, every branch unfolded first, until
     // the reads are in.
@@ -311,8 +329,8 @@ test("the Decisions filter draws its four parts and quotes the person's answer",
   });
 });
 
-// c-review-list, the rule for what waits on the reader's review. What waits on the decisions
-// model: the `shaped` tuple itself; today's tie is a decision block's link to a block of the spec.
+// c-review-list, the rule for what waits on the reader's review. A tie is a decision block's
+// `shaped` attribute naming a block of the spec, which the seed writes in its words as well.
 // SLOW(>=2s): a seeded issue whose view is loaded and read at two widths with the foot's
 // unfolding waited on each time, then the outline loaded with two rows focused.
 test("only a decision that changed a statement waits for review @phone", async ({ browser }) => {
@@ -323,7 +341,7 @@ test("only a decision that changed a statement waits for review @phone", async (
   const phone = test.info().project.name === "iphone";
   const sizes = phone ? [PHONE] : [DESKTOP, PHONE];
   await phase(browser, seedReviewList, async (page, seeded) => {
-    const id = (block: string) => blockNodeId(seeded.decisionsSlug, block);
+    const id = (block: string) => blockNodeId(seeded.specSlug, block);
     for (const size of sizes) {
       const at = `at ${size.width} px`;
       await page.setViewportSize(size);
@@ -405,7 +423,7 @@ test("a change sent on a decision is drawn on it, and the decision leaves the re
 }) => {
   test.setTimeout(150_000);
   await phase(browser, seedReviewList, async (page, seeded) => {
-    const id = (block: string) => blockNodeId(seeded.decisionsSlug, block);
+    const id = (block: string) => blockNodeId(seeded.specSlug, block);
     const changed = id(seeded.tiedNewer);
     const words = "Tie it to the first statement instead.";
 
@@ -546,7 +564,7 @@ test("the Decisions view draws Keep and Change on each decision that waits, and 
   const size = test.info().project.name === "iphone" ? PHONE : DESKTOP;
   const at = `at ${size.width} px`;
   await phase(browser, seedReviewList, async (page, seeded) => {
-    const id = (block: string) => blockNodeId(seeded.decisionsSlug, block);
+    const id = (block: string) => blockNodeId(seeded.specSlug, block);
     const newer = id(seeded.tiedNewer);
     const older = id(seeded.tiedOlder);
     const review = decisionsPart(page, "review");
@@ -616,10 +634,10 @@ test("the Decisions view draws Keep and Change on each decision that waits, and 
       state: "kept",
       stateWord: `${NODE_STATE_WORDS.decision.kept} alice`,
     });
-    const kept = ((await getIssueDecisions(seeded.key)).decisions ?? []).find(
-      (decision) => decision.block_id === seeded.tiedNewer
-    )?.kept;
-    expect(kept?.kept_by, "the server holds no Keep by alice of the newer decision").toBe("alice");
+    const kept = ((await getIssueDecisions(seeded.key)).entries ?? []).find(
+      (entry) => entry.document?.block_id === seeded.tiedNewer
+    )?.kept_by;
+    expect(kept, "the server holds no Keep by alice of the newer decision").toBe("alice");
     await expect
       .poll(() => focusedNodeId(page), {
         message: `Keep did not leave the focus on the next decision that waits ${at}`,
@@ -1087,4 +1105,164 @@ test("an address the view draws no row for draws the outline's line for it in th
       `the task's fragment again under Plan draws the outline in the view's place ${at}`
     ).toHaveCount(0);
   });
+});
+
+// WebKit: the "A focused control taken away" clause reads the parent's link removed in Details;
+// see the module doc of `web/src/components/focus-place.ts`.
+// SLOW(>=2s): seeds an untied decision, holds the asks read, and waits for a live parent removal.
+test("a late Decisions foot after a reader act and a live focus loss keeps focus on the body and scrolls nothing @webkit", async ({
+  browser,
+}) => {
+  await createProject({ key: "VLF", name: "View landings" });
+  const parent = await createIssue({ project: "VLF", title: "Parent" });
+  const issue = await createIssue({
+    force: true,
+    parent: parent.key,
+    project: "VLF",
+    spec: ":::requirement{#r1}\nThe page draws the agents' decisions at its foot.\n:::\n",
+    title: "Only the folded foot",
+  });
+  await editArtifact(
+    issue.primary_artifact_id ?? "",
+    {
+      ops: [
+        {
+          after: "end",
+          markdown:
+            "## Decisions\n\n:::decision{#d-untied}\n### Tie nothing\n\nA choice no statement rests on.\n:::\n",
+          op: "insert",
+        },
+      ],
+    },
+    asPlanner
+  );
+  const reader = await asUser(browser, "alice");
+  try {
+    await withIssuePage(reader, "alice");
+    const page = await reader.newPage();
+    await page.setViewportSize(DESKTOP);
+    const release = Promise.withResolvers<void>();
+    let held = 0;
+    await page.route(
+      (url) => url.pathname === `/api/v1/issues/${issue.key}/asks`,
+      async (route) => {
+        if (route.request().method() === "GET") {
+          held += 1;
+          await release.promise;
+        }
+        await route.continue();
+      }
+    );
+    const traffic = watchApiRequests(page);
+    await gotoIssue(page, presetPath(issue.key, "decisions"));
+    await expect.poll(() => held).toBeGreaterThan(0);
+    const foot = decisionsFoot(page);
+    await expect(foot).toBeVisible();
+    await expect(foot).not.toBeFocused();
+    await expect(decisionsBody(page).locator("[data-node-row]")).toHaveCount(0);
+    await openDetails(page);
+    await liveUpdateTakesTheParentLink(page, issue.key, parent.key);
+    const offsets = await scrollOffsets(page);
+    const before = await offsets();
+    release.resolve();
+    await expectLoadSettled(traffic);
+    await expect(foot).toBeVisible();
+    await expectStillOnBody(page, offsets, before, "the foot's asks read answered");
+  } finally {
+    await reader.close();
+  }
+});
+
+/** Holds an answered question's read through Details' parent removal, with or without an
+ *  addressed row; see the module doc of `web/src/components/focus-place.ts`. */
+async function lateDecisionRow(browser: Browser, addressed: boolean): Promise<void> {
+  await createProject({ key: "VLD", name: "View landings" });
+  const parent = await createIssue({ project: "VLD", title: "Parent" });
+  const issue = await createIssue({ parent: parent.key, project: "VLD", title: "A late decision" });
+  await patchIssue(issue.key, { assignee: "alice" });
+  const asked = await createAsk(
+    issue.key,
+    { question: "Which transport do the services speak?", urgency: "med" },
+    asPlanner
+  );
+  await answerAsk(asked.id, {
+    expected_edited_at: null,
+    selected: [],
+    text: "Plain HTTP for every service.",
+  });
+  const reader = await asUser(browser, "alice");
+  try {
+    await withIssuePage(reader, "alice");
+    const page = await reader.newPage();
+    await page.setViewportSize(DESKTOP);
+    const released = Promise.withResolvers<void>();
+    let requests = 0;
+    await page.route(
+      (url) => url.pathname === `/api/v1/issues/${issue.key}/asks`,
+      async (route) => {
+        requests += 1;
+        await released.promise;
+        await route.continue();
+      }
+    );
+    const traffic = watchApiRequests(page);
+    await gotoIssue(
+      page,
+      `${presetPath(issue.key, "decisions")}${addressed ? `?ask=${asked.id}` : ""}`
+    );
+    await expect.poll(() => requests).toBeGreaterThan(0);
+    await expect(decisionsBody(page)).toBeAttached();
+    const row = nodeRow(page, asked.id);
+    await expect(row).toHaveCount(0);
+    await expect(decisionsBody(page).locator("[data-node-row]")).toHaveCount(0);
+    const mutations = await page.evaluateHandle(() => {
+      const box = document.querySelector("[data-decisions-body]")?.parentElement;
+      if (box === undefined || box === null) throw new Error("The view has no stage");
+      const counted = { held: 0 };
+      new MutationObserver(() => {
+        const active = document.activeElement;
+        if (active !== null && active !== document.body && !active.contains(box)) counted.held += 1;
+      }).observe(box, { childList: true, subtree: true });
+      return counted;
+    });
+    await openDetails(page);
+    await liveUpdateTakesTheParentLink(page, issue.key, parent.key);
+    await expect(row).toHaveCount(0);
+    await nextFrames(page);
+    expect(
+      await mutations.evaluate((counted) => counted.held),
+      "a held focus already ended the old take"
+    ).toBe(0);
+    const offsets = await scrollOffsets(page);
+    const before = await offsets();
+    released.resolve();
+    await expect(row).toHaveCount(1);
+    await expectLoadSettled(traffic);
+    await expectStillOnBody(
+      page,
+      offsets,
+      before,
+      addressed ? "the addressed decision was drawn" : "the view's first row was drawn"
+    );
+  } finally {
+    await reader.close();
+  }
+}
+
+// WebKit: the "A focused control taken away" clause reads a late addressed decision after
+// parent removal; see the module doc of `web/src/components/focus-place.ts`.
+// SLOW(>=2s): seeds and answers a question, holds its read, and waits for a live parent removal.
+test("a late decision address after a reader act and a live focus loss keeps focus on the body and scrolls nothing @webkit", async ({
+  browser,
+}) => {
+  await lateDecisionRow(browser, true);
+});
+
+// WebKit: the "A focused control taken away" clause reads the stage's take without an address
+// landing after parent removal; see the module doc of `web/src/components/focus-place.ts`.
+// SLOW(>=2s): seeds and answers a question, holds its read, and waits for a live parent removal.
+test("a view's late first row after a reader act and a live focus loss keeps focus on the body and scrolls nothing @webkit", async ({
+  browser,
+}) => {
+  await lateDecisionRow(browser, false);
 });

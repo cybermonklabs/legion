@@ -38,6 +38,8 @@
 -- A daemon of an earlier release cannot run on this schema while a root is in awaiting_person: it
 -- does not know the phase, and a write of such a row that leaves the phase without clearing the
 -- columns fails the shape check below.
+--
+-- It carries no way back.
 alter table issues drop constraint issues_phase_check;
 alter table issues add constraint issues_phase_check check (phase in (
   'admitted', 'awaiting_person', 'planning', 'implementing', 'testing', 'reviewing', 'accepting',

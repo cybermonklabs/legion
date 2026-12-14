@@ -1,9 +1,12 @@
 import type {
   BlockMark,
   DocumentJSON,
+  EditorInsertHost,
   EditorReferencePicker,
   EditorReferences,
+  PendingPicture,
   ReferenceInsertion,
+  RetryPlace,
 } from "@legion/proof-editor";
 import { Awareness, Y } from "@legion/proof-editor/testing";
 import type {
@@ -15,14 +18,14 @@ import type {
 
 import { installTypedBlocks } from "../features/doc/ask-block";
 import type { ConnectDocument } from "../features/doc/connection";
-import {
-  type CreateEditor,
-  type EditorConstruction,
-  type EditorHandle,
-  type EditorOptions,
-  editorAttributes,
-  type StoredMark,
+import type {
+  CreateEditor,
+  EditorConstruction,
+  EditorHandle,
+  EditorOptions,
+  StoredMark,
 } from "../features/doc/editor";
+import { editorAttributes } from "../features/doc/editor-attributes";
 import type { DocumentRuntimeValue } from "../features/doc/runtime";
 
 export interface FakeEditor {
@@ -39,6 +42,19 @@ export interface FakeEditor {
   focused: string[];
   markdown: string | undefined;
   focusedBlocks: string[];
+  /** Each focus the host asked for (`focusMark` and `focusBlock`), in order: the mark's or the
+   *  block's id, and whether that focus opens the folds that hide it (`reveal`, which the real
+   *  editor reads as true unless the host passes false). Each answers, as the real one does,
+   *  whether the editor draws its target: here, whether the root holds an element carrying the
+   *  mark's `data-id` or the block's `data-block-id`, which a test draws itself. */
+  focuses: { id: string; reveal: boolean }[];
+  insertHost: EditorInsertHost | null | undefined;
+  insertedPictures: [RetryPlace, PendingPicture][];
+  insertPictureResult: boolean;
+  removedPictures: string[];
+  removePictureResult: RetryPlace | undefined;
+  resolvedPictures: [string, string][];
+  resolvePictureResult: boolean;
   options: EditorOptions;
   remoteMarks: Record<string, StoredMark>[];
   root: HTMLElement;
@@ -159,12 +175,20 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
       documentJSON: undefined,
       focused: [],
       focusedBlocks: [],
+      focuses: [],
+      insertHost: undefined,
+      insertedPictures: [],
+      insertPictureResult: false,
       insertions: [],
       markdown: undefined,
       options,
       remoteMarks: [],
       references: undefined,
       referencePicker: undefined,
+      removedPictures: [],
+      removePictureResult: undefined,
+      resolvedPictures: [],
+      resolvePictureResult: false,
       root,
       revealed: false,
       selectionEmpty: true,
@@ -187,11 +211,19 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
         editor.destroyed = true;
         root.style.removeProperty("display");
       },
-      focusBlock(blockId: string) {
+      focusBlock(blockId: string, options?: { reveal?: boolean }) {
         editor.focusedBlocks.push(blockId);
+        editor.focuses.push({ id: blockId, reveal: options?.reveal ?? true });
+        return [...root.querySelectorAll<HTMLElement>("[data-block-id]")].some(
+          (element) => element.dataset.blockId === blockId
+        );
       },
-      focusMark(markId: string) {
+      focusMark(markId: string, options?: { reveal?: boolean }) {
         editor.focused.push(markId);
+        editor.focuses.push({ id: markId, reveal: options?.reveal ?? true });
+        return [...root.querySelectorAll<HTMLElement>("[data-id]")].some(
+          (element) => element.dataset.id === markId
+        );
       },
       getMarkdown: () => editor.markdown ?? root.textContent ?? "",
       markOffsets() {
@@ -230,6 +262,23 @@ export function fakeDocumentRuntime(seed: { text?: string } = {}): FakeDocumentR
       insertReference(insertion: ReferenceInsertion) {
         editor.insertions.push(insertion);
         return true;
+      },
+      setInsertHost(host: EditorInsertHost | null) {
+        editor.insertHost = host;
+      },
+      resolvePendingPicture(address: string, markdown: string) {
+        editor.resolvedPictures.push([address, markdown]);
+        return !editor.destroyed && editor.access === "edit" && editor.resolvePictureResult;
+      },
+      removePendingPicture(address: string) {
+        editor.removedPictures.push(address);
+        return !editor.destroyed && editor.access === "edit"
+          ? editor.removePictureResult
+          : undefined;
+      },
+      insertPendingPicture(place: RetryPlace, picture: PendingPicture) {
+        editor.insertedPictures.push([place, picture]);
+        return !editor.destroyed && editor.access === "edit" && editor.insertPictureResult;
       },
       setAccess(access: FakeEditor["access"]) {
         editor.access = access;

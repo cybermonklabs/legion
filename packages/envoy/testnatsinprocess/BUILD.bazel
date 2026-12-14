@@ -1,0 +1,12 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "testnatsinprocess",
+    srcs = [
+        "hooks.go",
+        "inprocess.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/testnatsinprocess",
+    visibility = ["//visibility:public"],
+    deps = ["//packages/envoy/internal/testnats"],
+)

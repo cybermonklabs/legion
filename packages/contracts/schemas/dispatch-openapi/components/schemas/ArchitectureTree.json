@@ -1,0 +1,61 @@
+{
+  "properties": {
+    "components": {
+      "items": {
+        "$ref": "#/components/schemas/ArchitectureComponentRead"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "not_architectural": {
+      "items": {
+        "$ref": "#/components/schemas/ArchitectureTreeNoneRead"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "retired_links": {
+      "items": {
+        "$ref": "#/components/schemas/ArchitectureTreeRetired"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "sources": {
+      "items": {
+        "$ref": "#/components/schemas/ArchitectureTreeSource"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "totals": {
+      "$ref": "#/components/schemas/ArchitectureTreeTotals"
+    },
+    "unassigned": {
+      "items": {
+        "$ref": "#/components/schemas/ArchitectureTreeIssueRef"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "sources",
+    "totals",
+    "components",
+    "unassigned",
+    "not_architectural",
+    "retired_links"
+  ],
+  "type": "object"
+}

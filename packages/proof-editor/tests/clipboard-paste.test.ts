@@ -6,14 +6,18 @@ import type { EditorView } from "@milkdown/kit/prose/view";
 import { inertCells } from "../src/clipboard-html";
 import { serverBlockSchema as blockSchema, blocks } from "./block-schema-fixture";
 import { withDomWindow } from "./dom-window";
-import { withMarksEditor } from "./marks-editor";
+import { clipboardOfCells, withMarksEditor } from "./marks-editor";
 import {
+  cellAlignments,
+  cellHolding,
   cellPositions,
+  delimiterAlignments,
   pasteClipboard,
   pasteHtml,
   pastePlainText,
   placeCaret,
   selectCells,
+  storedAlignments,
   tableRows,
   withHTMLElementGlobal,
 } from "./paste";
@@ -23,9 +27,12 @@ import {
  * runs: a paste keeps the caret's typed block whole, a soft line break is pasted as a hard break,
  * and tab-separated text pasted onto selected cells is a grid. Those were two `legion:` regions of
  * a patch of `@milkdown/plugin-clipboard`, so the first row holds that no such region comes back
- * with a patch of that package. The rows after the TSV row hold each rule by which
- * src/clipboard-html.ts rebuilds a copy of cells for the editor's parser, and the last row holds
- * the pastes the plugin leaves to Milkdown's own clipboard plugin, which stays installed after it.
+ * with a patch of that package. The rows after the TSV row hold the alignment a grid paste gives
+ * each cell it writes: a copied cell's own, the alignment of the cell it replaces for a cell with
+ * none of its own, and "none" for a cell of a column the paste adds. The rows after those hold
+ * each rule by which src/clipboard-html.ts rebuilds a copy of cells for the editor's parser, and
+ * the last row holds the pastes the plugin leaves to Milkdown's own clipboard plugin, which stays
+ * installed after it.
  *
  * Each paste goes through `view.someProp("handlePaste", ...)`, as a browser paste does
  * (tests/paste.ts).
@@ -170,6 +177,82 @@ test("pasting TSV onto selected table cells writes each cell into the grid", asy
         ["table_header:a", "table_header:b"],
         ["table_cell:c", "table_cell:d"],
       ]);
+    }
+  );
+});
+
+/** A table whose columns align left, centre, right and nowhere, each header cell named for its
+ *  column. */
+const ALIGNED_TABLE =
+  "| Left | Centre | Right | None |\n| :--- | :---: | ---: | --- |\n| l | c | r | n |\n";
+
+/** The alignment each column of `ALIGNED_TABLE` holds, in each of its cells. */
+const ALIGNMENTS = ["left", "center", "right", "none"];
+
+// A header cell copied as a cell selection carries its column's alignment in its clipboard HTML
+// (`data-proof-text-align`), and a paste of it onto itself keeps that alignment and the column's
+// delimiter. The header of a column aligned nowhere holds "none", which it copies and pastes as it
+// is, and which the markdown spells `---`.
+for (const [index, header] of ["Left", "Centre", "Right", "None"].entries()) {
+  test(`the header cell ${header}, copied and pasted onto itself, holds ${JSON.stringify(ALIGNMENTS[index])} and its column keeps its delimiter`, async () => {
+    const clipboard = await clipboardOfCells(ALIGNED_TABLE, header, header);
+    await withMarksEditor(ALIGNED_TABLE, ({ handle, view }) => {
+      const markdown = handle.getMarkdown();
+      const rows = tableRows(view.state.doc);
+      const cell = cellHolding(view.state.doc, header);
+      selectCells(view, cell, cell);
+      withHTMLElementGlobal(() => pasteClipboard(view, clipboard));
+
+      expect(tableRows(view.state.doc)).toEqual(rows);
+      // Milkdown's keepTableAlignPlugin gives each body cell its header cell's alignment.
+      expect(cellAlignments(view.state.doc)[0]).toEqual([ALIGNMENTS, ALIGNMENTS]);
+      expect(delimiterAlignments(handle.getMarkdown())).toEqual([
+        ["left", "center", "right", null],
+      ]);
+      expect(handle.getMarkdown()).toBe(markdown);
+    });
+  });
+}
+
+test("a header cell copied from another page keeps the alignment its style sets", async () => {
+  await withMarksEditor("| head |\n| --- |\n| body |\n", ({ handle, view }) => {
+    const cell = cellHolding(view.state.doc, "head");
+    selectCells(view, cell, cell);
+    withHTMLElementGlobal(() =>
+      pasteClipboard(view, {
+        html: '<table><tr><th style="text-align: center">A</th></tr></table>',
+      })
+    );
+
+    expect(tableRows(view.state.doc)).toEqual([["table_header:A"], ["table_cell:body"]]);
+    expect(cellAlignments(view.state.doc)[0]).toEqual([["center"], ["center"]]);
+    expect(delimiterAlignments(handle.getMarkdown())).toEqual([["center"]]);
+  });
+});
+
+test('a grid paste that adds a column writes "none" in each cell of it and leaves the other columns aligned as they were', async () => {
+  await withMarksEditor(
+    "| a | b |\n| :--- | ---: |\n| c | d |\n| e | f |\n",
+    ({ handle, view, ydoc }) => {
+      placeCaret(view, positionAfter(view, "d"));
+      // Two cells from the caret's column on: the second lands in a column the table lacks.
+      withHTMLElementGlobal(() =>
+        pasteClipboard(view, { html: "<table><tr><td>x</td><td>y</td></tr></table>" })
+      );
+
+      expect(tableRows(view.state.doc)).toEqual([
+        ["table_header:a", "table_header:b", "table_header:"],
+        ["table_cell:c", "table_cell:x", "table_cell:y"],
+        ["table_cell:e", "table_cell:f", "table_cell:"],
+      ]);
+      const aligned = [
+        ["left", "right", "none"],
+        ["left", "right", "none"],
+        ["left", "right", "none"],
+      ];
+      expect(cellAlignments(view.state.doc)[0]).toEqual(aligned);
+      expect(storedAlignments(ydoc)[0]).toEqual(aligned);
+      expect(delimiterAlignments(handle.getMarkdown())).toEqual([["left", "right", null]]);
     }
   );
 });

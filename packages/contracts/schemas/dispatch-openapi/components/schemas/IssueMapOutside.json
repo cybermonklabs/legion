@@ -1,0 +1,29 @@
+{
+  "properties": {
+    "key": {
+      "type": "string"
+    },
+    "status": {
+      "type": "string"
+    },
+    "title": {
+      "type": "string"
+    },
+    "waited_on_by": {
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "key",
+    "title",
+    "status",
+    "waited_on_by"
+  ],
+  "type": "object"
+}

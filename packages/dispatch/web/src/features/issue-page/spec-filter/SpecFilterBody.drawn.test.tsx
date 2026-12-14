@@ -12,6 +12,7 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, type NavigateFunction, useLocation } from "react-router-dom";
 
+import { codeHighlightsSettled } from "../../../__tests__/code-highlights";
 import { type HeldNotifications, holdNotifications } from "../../../__tests__/commits";
 import { displayTree } from "../../../__tests__/display-trees";
 import { nextFrame } from "../../../__tests__/frames";
@@ -35,6 +36,7 @@ import type {
   IssueDecisions,
   IssueDetails,
 } from "../../../api/types";
+import { SCROLLER_LABELS } from "../../../components/scroller-labels";
 import { pageFocusedRow } from "../../../theme/classes";
 import { KEY } from "../../decision-card/decision-fixture";
 import { issueDecisionsQuery } from "../../doc/spec-marks";
@@ -58,7 +60,6 @@ import { presetPath } from "../issue-address";
 import { buildIssueTree, type TreeNode } from "../issue-tree";
 import { shortDay } from "../node-time";
 import { TWO_THREADS } from "../outline-fixtures";
-import { NO_FAILED_READS } from "../outline-reads";
 import { OutlineRequestProvider } from "../outline-request";
 import { AUTHOR_TEXT_ATTRIBUTE, KEY_REPORTS } from "../page-structure";
 import {
@@ -76,9 +77,11 @@ import { ViewStage } from "../slots/stage";
 import { drawStage } from "../slots/stage-fixtures";
 import { nodeRowSelectorOf } from "../tree-focus";
 import { decisionBehind } from "../tree-keys";
+import { NO_FAILED_READS } from "../tree-read-state";
 import { issueCommentsQuery, issueMessagesQuery, treeDocumentIds } from "../useIssueTree";
 import type { OnEditing } from "../useNodeEditing";
 import { check, checkNode, result } from "../verification-filter/verification-fixtures";
+import { overflowing, wordsScrollSheet } from "../words-scroll-fixtures";
 import { SpecFilterBody } from "./SpecFilterBody";
 import {
   answeredAsk,
@@ -190,9 +193,8 @@ beforeAll(async () => {
  *  `asks`, `decisions`, `results`, `coverage` and `blocks` (every document's blocks but those a
  *  case names below) each say how that read stands - answered, failed, or still out - and each
  *  is answered unless a case says so; `verification` and `plan`, where a case names them, give
- *  the issue that document, whose blocks read stands so, and `decisionBlocks` says how the
- *  decisions document's blocks read stands; `names` is what the page's batched reference read
- *  named; `query` is the reader's filter by words, which leaves the view as the slot's does
+ *  the issue that document, whose blocks read stands so; `names` is what the page's batched
+ *  reference read named; `query` is the reader's filter by words, which leaves the view as the slot's does
  *  (`presetView`); `staleTime` is how long an answer stays fresh, which the shell sets to 30 s;
  *  `stage` draws the body inside the stage the page draws every view in (`ViewStage`), which
  *  places the focus on a view's load and moves it on as a failed read's line that held it leaves.
@@ -212,7 +214,6 @@ function drawBody(
     context = new Set<string>(),
     counts,
     coverage = "answered",
-    decisionBlocks,
     decisions = "answered",
     editor,
     named = [],
@@ -234,7 +235,6 @@ function drawBody(
     context?: Set<string>;
     counts?: BriefCounts;
     coverage?: ReadState;
-    decisionBlocks?: ReadState;
     decisions?: ReadState;
     editor?: ReactNode;
     named?: readonly string[];
@@ -309,16 +309,9 @@ function drawBody(
     spies.asks.mockResolvedValue([]);
   });
   // Each document's blocks read stands as the case says: the Verification document's as
-  // `verification`, the plan's as `plan`, the decisions document's as `decisionBlocks`, and
-  // every other document's - the spec's - as `blocks`.
+  // `verification`, the plan's as `plan`, and every other document's - the spec's - as `blocks`.
   const blocksOf = (id: string): ReadState =>
-    (id === "artifact-ver"
-      ? verification
-      : id === "artifact-plan"
-        ? plan
-        : id === issue.decisions_artifact_id
-          ? decisionBlocks
-          : undefined) ?? blocks;
+    (id === "artifact-ver" ? verification : id === "artifact-plan" ? plan : undefined) ?? blocks;
   for (const id of treeDocumentIds(issue)) {
     if (blocksOf(id) === "answered") client.setQueryData(artifactBlocksQuery(id).queryKey, []);
   }
@@ -687,14 +680,14 @@ test("a decision with no author draws none, and says Author unknown with the foc
       // (`tree-drafts.ts`): the first with the time of its last change, the second with none.
       node({
         at: "2026-11-13T07:00:00Z",
-        id: "decisions-md#b-d1",
-        reference: `dispatch://${KEY}/artifact/decisions-md#b-d1`,
+        id: "spec#b-d1",
+        reference: `dispatch://${KEY}/spec#b-d1`,
         text: "The decision d1.",
         type: "decision",
       }),
       node({
-        id: "decisions-md#b-d2",
-        reference: `dispatch://${KEY}/artifact/decisions-md#b-d2`,
+        id: "spec#b-d2",
+        reference: `dispatch://${KEY}/spec#b-d2`,
         text: "The decision d2.",
         type: "decision",
       }),
@@ -712,9 +705,7 @@ test("a decision with no author draws none, and says Author unknown with the foc
     ]
   );
   const cellOf = (block: string) =>
-    view.container.querySelector<HTMLElement>(
-      `[data-spec-cell][data-node-id="decisions-md#b-${block}"]`
-    );
+    view.container.querySelector<HTMLElement>(`[data-spec-cell][data-node-id="spec#b-${block}"]`);
   try {
     const heading = view.container.querySelector("[data-spec-group-heading]");
     for (const drawn of [
@@ -866,19 +857,15 @@ test("a cell whose group is headed by its question draws the question's first se
   }
 });
 
-/** `ref`'s tie as `shaped` makes it, made at `created`, whose far end - the statement - last
- *  changed at `changed`. */
-function tieChangedAt(ref: string, created: string, changed: string | null): DecisionLink {
-  const tie = shaped(ref);
-  return { ...tie, created_at: created, to: { ...tie.to, changed_at: changed } };
+/** `ref`'s tie as `shaped` makes it, with the decisions read's word for whether the statement's
+ *  text changed since the tie (`changed_since_tie`). */
+function tieChanged(ref: string, changed: boolean): DecisionLink {
+  return { ...shaped(ref), changed_since_tie: changed };
 }
 
 // R5: where a statement's words changed after the tie that names its decision, its because line
-// says "Changed since": the tie's far end's `changed_at` is later than the tie's `created_at`,
-// both of today's decisions read, read as the times they name. A statement the decision named
-// after its last change says nothing of it, and so does r3, whose two times would order the
-// other way read as text: its far end changed 0.12 s past the second, before the tie made
-// 0.123456 s past it, though "…00.12Z" sorts after "…00.123456Z".
+// says "Changed since": the tie's own word for it in the decisions read (`changed_since_tie`). A
+// statement whose tie says no change says nothing of it.
 test("a statement changed after its tie says Changed since", () => {
   const { read, view } = drawBody(
     issueTree([statement("r1"), statement("r2"), statement("r3"), decisionNode("d1")]),
@@ -887,13 +874,9 @@ test("a statement changed after its tie says Changed since", () => {
         block_id: "d1",
         kind: "agent",
         links: [
-          tieChangedAt(statementRef("r1"), "2026-11-14T10:00:00Z", "2026-11-15T08:00:00Z"),
-          tieChangedAt(statementRef("r2"), "2026-11-14T10:00:00Z", "2026-11-14T09:00:00Z"),
-          tieChangedAt(
-            statementRef("r3"),
-            "2026-11-14T10:00:00.123456Z",
-            "2026-11-14T10:00:00.12Z"
-          ),
+          tieChanged(statementRef("r1"), true),
+          tieChanged(statementRef("r2"), false),
+          tieChanged(statementRef("r3"), false),
         ],
       }),
     ]
@@ -1169,15 +1152,9 @@ test("the Spec view opened more than 30 s after whoami answered asks for it noth
   }
 });
 
-// The address's statement takes the tab stop only where the reader has not acted since they
-// followed the address, in whatever render the view first draws it. The coverage and every
-// document's blocks, which the statements come from and the settling waits on as well, are held,
-// so the view draws no statement and the stage finds no row to give the focus, which stays on the
-// page's body. The reader turns the wheel there. The reads then answer together, and the
-// statements are first drawn in the render the reads settle in: the landing yields to the wheel,
-// and the stage gives the focus it finds on nothing to the tab-stop row, the first statement, and
-// not the address's, which a spec taller than the screen draws below it.
-test("a Spec address whose statements are drawn only once the reads settle keeps the stop off the address's statement where the reader acted first", async () => {
+// A wheel before the reads settle ends the stage's take as well as the addressed landing,
+// without moving the tab stop; see the module doc of `components/focus-place.ts`.
+test("a Spec address whose statements arrive after a wheel keeps focus on the body and the stop off the addressed statement", async () => {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
@@ -1210,19 +1187,13 @@ test("a Spec address whose statements are drawn only once the reads settle keeps
     await act(async () => answered.resolve());
     const first = await waitFor(() => {
       const row = rowOf(view, "spec#b-r1");
-      expect(
-        row,
-        `the statements drawn after a turn of the wheel left the focus on ${document.activeElement?.closest<HTMLElement>("[data-node-row]")?.dataset.nodeId ?? document.activeElement?.tagName}`
-      ).toHaveFocus();
+      expect(row).toHaveAttribute("tabindex", "0");
       return row;
     });
-    // The frame a landing would have asked for as the reads settled.
+    // The landing's frame is read too; see `components/focus-place.ts`'s module doc.
     await act(() => nextFrame());
     const addressed = rowOf(view, "spec#b-r2");
-    expect(
-      first,
-      `the reads settling moved the focus to ${document.activeElement?.tagName}`
-    ).toHaveFocus();
+    expect(document.activeElement).toBe(document.body);
     expect(
       [first.tabIndex, addressed.tabIndex],
       "the address's statement took the tab stop after the reader acted"
@@ -1709,7 +1680,7 @@ test("w on a statement goes to the cell beside it, whichever decision the tree's
     decisions: decisionsRead(made),
     issue: issueDetails(),
   });
-  expect(decisionBehind(tree, "spec#b-r4")?.id).toBe("decisions-md#b-d5");
+  expect(decisionBehind(tree, "spec#b-r4")?.id).toBe("spec#b-d5");
   const user = userEvent.setup();
   const { read, view } = drawBody(tree, made);
   try {
@@ -1802,7 +1773,7 @@ test("a cell or a link inside a statement takes the focus, its look and Details 
     await user.keyboard("w");
     expect(document.activeElement?.hasAttribute("data-spec-cell")).toBe(true);
     expect(looksFocused("spec#b-r1")).toBe(false);
-    expect(focusedNodeIn(view)).toEqual({ id: "decisions-md#b-d1", type: "decision" });
+    expect(focusedNodeIn(view)).toEqual({ id: "spec#b-d1", type: "decision" });
     act(() => rowOf(view, "spec#b-r1").focus());
     const link = await waitFor(() => {
       const found = rowOf(view, "spec#b-r2").querySelector<HTMLElement>("[data-node-words] a");
@@ -2467,7 +2438,7 @@ test("a statement or a cell a key moves the focus to is scrolled down from under
     expect(scrolledBy(), "the statement stays under the heads").toContainEqual(27 - 31 - 8);
     scrolls.mockClear();
     await user.keyboard("w");
-    expect(document.activeElement?.getAttribute("data-decision-id")).toBe("decisions-md#b-d1");
+    expect(document.activeElement?.getAttribute("data-decision-id")).toBe("spec#b-d1");
     expect(scrolledBy(), "the cell's words stay under the heads").toContainEqual(10 - 31 - 8);
   } finally {
     view.unmount();
@@ -2765,17 +2736,14 @@ function askedOf(read: Reads): Record<string, number> {
 }
 
 // R5, R17 and R35: the view waits on the reads of what it draws and on no other. A refused read
-// of a document it draws nothing from - the plan, the decisions document's blocks - changes
-// nothing in it: every statement is drawn and marked, and no line says a read failed. Waiting on
-// every document's blocks, the view left every statement unmarked, with no empty line, no
-// sentences and nothing saying why, as two review findings and the tester saw.
+// of a document it draws nothing from - the plan - changes nothing in it: every statement is drawn
+// and marked, and no line says a read failed. Waiting on every document's blocks, the view left
+// every statement unmarked, with no empty line, no sentences and nothing saying why, as two review
+// findings and the tester saw.
 test("a refused read of a document the view draws nothing from leaves every statement drawn and marked", async () => {
   const passed = check({ block_id: "c1", results: [result({ id: "p1" })] });
   const tree = issueTree([statement("r1", { children: [checkNode(passed)] })]);
-  for (const [refused, document] of [
-    [{ plan: "failed" }, "artifact-plan"],
-    [{ decisionBlocks: "failed" }, issueDetails().decisions_artifact_id],
-  ] as const) {
+  for (const [refused, document] of [[{ plan: "failed" }, "artifact-plan"]] as const) {
     const { client, read, view } = drawBody(tree, [], { checks: [passed], ...refused });
     try {
       await waitFor(() =>
@@ -2808,7 +2776,7 @@ test("a refused decisions read says so in its own line, and its Retry asks that 
     await waitFor(() =>
       expect(
         view.container.querySelector("[data-spec-cell]")?.getAttribute("data-decision-id")
-      ).toBe("decisions-md#b-d1")
+      ).toBe("spec#b-d1")
     );
     expect(askedOf(read)).toEqual({ ...before, decisions: before.decisions + 1 });
     expect(view.container.querySelector('[role="alert"]')).toBeNull();
@@ -2840,7 +2808,7 @@ test("a refused read's line stays, its Retry busy, while the read runs again, an
     await waitFor(() =>
       expect(
         view.container.querySelector("[data-spec-cell]")?.getAttribute("data-decision-id")
-      ).toBe("decisions-md#b-d1")
+      ).toBe("spec#b-d1")
     );
   } finally {
     view.unmount();
@@ -3731,5 +3699,207 @@ test("the body drawn again over a refused read asks for it no more times", async
   } finally {
     view.unmount();
     read.mockRestore();
+  }
+});
+
+/** A code block of one line far wider than any box, in a text. */
+const WIDE_CODE = "```sh\nbun run e2e --project=chromium --workers=1 --retries=0\n```";
+
+/** What the first code block in the words of `scope` reads as to the keyboard: its tab index,
+ *  whether `useOutOfTabOrder` marks it kept, and its name and role. */
+function codeBlockOf(scope: Element): {
+  kept: boolean;
+  label: string | null;
+  role: string | null;
+  tabIndex: string | null;
+} {
+  const pre = scope.querySelector("[data-node-words] pre");
+  if (pre === null) throw new Error("the words draw no code block");
+  return {
+    kept: pre.hasAttribute("data-kept-scroller"),
+    label: pre.getAttribute("aria-label"),
+    role: pre.getAttribute("role"),
+    tabIndex: pre.getAttribute("tabindex"),
+  };
+}
+
+/** A code block kept out of the tab order, which has no name while it is. */
+const OUT_OF_THE_TAB_ORDER = { kept: false, label: null, role: null, tabIndex: "-1" } as const;
+
+/** A code block that keeps its Tab stop, named by what it scrolls. */
+const NAMED_TAB_STOP = {
+  kept: true,
+  label: SCROLLER_LABELS.code,
+  role: "region",
+  tabIndex: "0",
+} as const;
+
+// A code block in a statement's words that runs past its box has a keyboard path: it is a Tab
+// stop named "Code, scrolls sideways" while the statement holds the focus, the focus on the block
+// itself included, and out of the tab order while another does, as a row of the outline keeps it
+// (`RowText`'s `focused`). happy-dom lays nothing out, so the block is laid out past its box as
+// `components/scroll-box-names.test.tsx` does.
+test("the focused statement's wide code block is a Tab stop named Code, scrolls sideways, and another statement's is out of the tab order", async () => {
+  const sheet = wordsScrollSheet();
+  document.head.append(sheet);
+  const restoreOverflow = overflowing("[data-node-words] pre");
+  const text = `Run the command.\n\n${WIDE_CODE}`;
+  const { read, view } = drawBody(
+    issueTree([
+      statement("r1", { text, tree: displayTree(text) }),
+      statement("r2", { text, tree: displayTree(text) }),
+    ])
+  );
+  try {
+    const first = rowOf(view, "spec#b-r1");
+    const second = rowOf(view, "spec#b-r2");
+    await waitFor(() => {
+      expect(codeBlockOf(first)).toEqual(OUT_OF_THE_TAB_ORDER);
+      expect(codeBlockOf(second)).toEqual(OUT_OF_THE_TAB_ORDER);
+    });
+    act(() => first.focus());
+    expect(codeBlockOf(first)).toEqual(NAMED_TAB_STOP);
+    expect(codeBlockOf(second)).toEqual(OUT_OF_THE_TAB_ORDER);
+    // The focus on the block is a focus in the statement, so the block keeps its stop.
+    act(() => first.querySelector<HTMLElement>("[data-node-words] pre")?.focus());
+    expect(codeBlockOf(first)).toEqual(NAMED_TAB_STOP);
+    act(() => second.focus());
+    expect(codeBlockOf(first)).toEqual(OUT_OF_THE_TAB_ORDER);
+    expect(codeBlockOf(second)).toEqual(NAMED_TAB_STOP);
+  } finally {
+    view.unmount();
+    read.mockRestore();
+    restoreOverflow();
+    sheet.remove();
+  }
+});
+
+// The same for a row the address named that is no statement (`OtherRow`).
+test("the focused row an address named keeps its wide code block as a named Tab stop, and loses it with the focus", async () => {
+  const sheet = wordsScrollSheet();
+  document.head.append(sheet);
+  const restoreOverflow = overflowing("[data-node-words] pre");
+  const text = `A remark.\n\n${WIDE_CODE}`;
+  const remark = node({ id: "comment-1", text, tree: displayTree(text), type: "comment" });
+  const { read, view } = drawBody(issueTree([statement("r1"), remark]), [], {
+    named: [remark.id],
+  });
+  try {
+    const other = rowOf(view, "comment-1");
+    await waitFor(() => expect(codeBlockOf(other)).toEqual(OUT_OF_THE_TAB_ORDER));
+    act(() => other.focus());
+    expect(codeBlockOf(other)).toEqual(NAMED_TAB_STOP);
+    act(() => rowOf(view, "spec#b-r1").focus());
+    expect(codeBlockOf(other)).toEqual(OUT_OF_THE_TAB_ORDER);
+  } finally {
+    view.unmount();
+    read.mockRestore();
+    restoreOverflow();
+    sheet.remove();
+  }
+});
+
+// The browser's keys on a kept block are the browser's, in a statement as in the outline
+// (`useTreeKeymap.ts`'s `scrollsABlock`): the arrows, Home and End scroll it and move no row, and
+// Escape gives the row back; `j`, which scrolls nothing, still moves on.
+test("on a statement's kept code block the keys the browser scrolls by are left to it", async () => {
+  const sheet = wordsScrollSheet();
+  document.head.append(sheet);
+  const restoreOverflow = overflowing("[data-node-words] pre");
+  const text = `Run the command.\n\n${WIDE_CODE}`;
+  const { read, view } = drawBody(
+    issueTree([statement("r1", { text, tree: displayTree(text) }), statement("r2")])
+  );
+  const press = (key: string): KeyboardEvent => {
+    const event = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key });
+    act(() => {
+      document.activeElement?.dispatchEvent(event);
+    });
+    return event;
+  };
+  try {
+    const first = rowOf(view, "spec#b-r1");
+    act(() => first.focus());
+    const keptBlock = (): HTMLElement => {
+      const found = first.querySelector<HTMLElement>("[data-kept-scroller]");
+      if (found === null) throw new Error("the focused statement keeps no block");
+      return found;
+    };
+    // The block the keys go to is the one the page keeps once the highlighter has answered.
+    await waitFor(keptBlock);
+    await codeHighlightsSettled(first);
+    const block = await waitFor(keptBlock);
+    act(() => block.focus());
+    for (const key of ["ArrowRight", "ArrowLeft", "ArrowDown", "ArrowUp", "Home", "End"]) {
+      expect(press(key).defaultPrevented, `the page took ${key} from the block`).toBe(false);
+      expect(document.activeElement, `${key} moved the focus off the block`).toBe(block);
+    }
+    press("Escape");
+    expect(document.activeElement, "Escape did not give the statement back").toBe(first);
+    act(() => block.focus());
+    expect(press("j").defaultPrevented, "j on the block was left to the browser").toBe(true);
+    expect(document.activeElement).toBe(rowOf(view, "spec#b-r2"));
+  } finally {
+    view.unmount();
+    read.mockRestore();
+    restoreOverflow();
+    sheet.remove();
+  }
+});
+
+// A decision's cell has no `data-node-row`, and the focus on it is the reader on that decision
+// (`w` from its statement): the wide code block in an agent's words there keeps its named Tab stop
+// while the focus is anywhere in the cell, and the arrows on it are the browser's, but `j` leaves
+// the cell for the statement after its run.
+test("an agent's decision keeps its wide code block as a named Tab stop while the focus is in its cell", async () => {
+  const sheet = wordsScrollSheet();
+  document.head.append(sheet);
+  const restoreOverflow = overflowing("[data-node-words] pre");
+  const text = `Draw every statement whole.\n\n${WIDE_CODE}`;
+  const tree = displayTree(text);
+  const { read, view } = drawBody(
+    issueTree([statement("r1"), statement("r2"), decisionNode("d1", { text, tree })]),
+    [
+      decision({
+        block_id: "d1",
+        kind: "agent",
+        links: [shaped(statementRef("r1"))],
+        text,
+        ...(tree === undefined ? {} : { text_tree: tree }),
+      }),
+    ]
+  );
+  const press = (key: string): KeyboardEvent => {
+    const event = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key });
+    act(() => {
+      document.activeElement?.dispatchEvent(event);
+    });
+    return event;
+  };
+  try {
+    const cell = view.container.querySelector<HTMLElement>("[data-spec-cell][data-decision-id]");
+    if (cell === null) throw new Error("the body draws no cell for the agent's decision");
+    await waitFor(() => expect(codeBlockOf(cell)).toEqual(OUT_OF_THE_TAB_ORDER));
+    await codeHighlightsSettled(cell);
+    act(() => cell.focus());
+    expect(codeBlockOf(cell)).toEqual(NAMED_TAB_STOP);
+    // The focus on the block is a focus in the cell: the block keeps its stop, and the cell is
+    // no longer the one that holds the focus itself.
+    const block = cell.querySelector<HTMLElement>("[data-node-words] pre");
+    act(() => block?.focus());
+    expect(document.activeElement).toBe(block);
+    expect(codeBlockOf(cell)).toEqual(NAMED_TAB_STOP);
+    for (const key of ["ArrowRight", "ArrowLeft", "ArrowDown", "ArrowUp", "Home", "End"]) {
+      expect(press(key).defaultPrevented, `the page took ${key} from the block`).toBe(false);
+      expect(document.activeElement, `${key} moved the focus off the block`).toBe(block);
+    }
+    expect(press("j").defaultPrevented, "j on the block was left to the browser").toBe(true);
+    expect(document.activeElement).toBe(rowOf(view, "spec#b-r2"));
+    expect(codeBlockOf(cell)).toEqual(OUT_OF_THE_TAB_ORDER);
+  } finally {
+    view.unmount();
+    read.mockRestore();
+    restoreOverflow();
+    sheet.remove();
   }
 });

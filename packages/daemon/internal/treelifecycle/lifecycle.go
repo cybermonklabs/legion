@@ -45,10 +45,24 @@ var (
 	ErrCleanupReserved = wait.New("tree cleanup is reserved")
 	ErrLifecycleAbsent = errors.New("tree lifecycle is absent")
 	ErrLifecycleClosed = errors.New("tree cleanup is confirmed")
+	// ErrEpochStale refuses work bound to an earlier lifetime, rather than a store read that failed.
+	ErrEpochStale = errors.New("tree lifecycle epoch is stale")
 	// ErrAuthorityHeld is an open lifecycle of the other authority: a workflow root whose key names
 	// a tree the operator opened, or the reverse. It refuses only that tree.
 	ErrAuthorityHeld = errors.New("tree lifecycle is open under another authority")
 )
+
+// staleEpochError keeps the refused tree and epochs in the answer while exposing its cause.
+type staleEpochError struct {
+	tree           string
+	epoch, current uint64
+}
+
+func (e staleEpochError) Error() string {
+	return fmt.Sprintf("check work of tree %s: bound epoch %d is stale; current is %d", e.tree, e.epoch, e.current)
+}
+
+func (staleEpochError) Unwrap() error { return ErrEpochStale }
 
 // Serialize is the same global fact serializer intake.ApplyFact uses. Facts promote other trees
 // under one transaction, so a per-tree lock would introduce a cross-tree lock order. Every non-fact
@@ -219,7 +233,7 @@ func CheckWork(ctx context.Context, tx pgx.Tx, project, tree string, epoch uint6
 		return err
 	}
 	if bound != epoch {
-		return fmt.Errorf("check work of tree %s: bound epoch %d is stale; current is %d", tree, epoch, bound)
+		return staleEpochError{tree: tree, epoch: epoch, current: bound}
 	}
 	return nil
 }

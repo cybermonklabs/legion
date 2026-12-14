@@ -27,13 +27,17 @@
 -- after; a row whose act the runtime shows was not made is deleted, and one whose act the runtime
 -- cannot show made or not stands.
 --
--- The release before reads and writes no such row. A rollback to it drops the table with whatever
--- rows it holds, and each of them is a notice the architect is not sent: run the way back below,
--- the last paragraph of this header (migrations.WayBack), with every daemon of the database
--- stopped, before the earlier image is pinned, and a rollback past 20261123050533 runs it first
--- (docs/kubernetes.md, "Rolling back the release that keeps no saved workspace"). It drops the table
--- and deletes this migration's version row, so a roll forward runs this file again.
+-- The release before reads and writes no such row. A rollback to the release that keeps no saved
+-- workspace but whose launcher makes no read (contract 217) leaves this table and its rows in
+-- place. A rollback past 20261123050533, or to a release that holds 20261125023041 but not this
+-- migration, drops it. Run the way back below with every daemon of the database stopped, before
+-- the earlier image is pinned. Each row it drops is a notice the architect is not sent: read
+-- those rows and tell each architect first. The grouped transaction and partial-crossing rules
+-- are in docs/rollbacks/20261123050533_idle_release_keeps_no_workspace.md.
+-- It deletes this migration's version row, so a roll forward runs it again.
 --
+-- -- Only past 20261123050533, or when the target holds 20261125023041 but not this migration.
+-- -- Not in a rollback to contract 217. Use the grouped transaction of the procedure above.
 -- drop table if exists public.pod_replacements;
 -- delete from public.schema_version where version = 20261125023100;
 create table if not exists pod_replacements (

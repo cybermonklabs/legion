@@ -61,7 +61,6 @@ func stepRunsOf(t *testing.T, pool *pgxpool.Pool, key string) []string {
 // kept: task a's step 1 ends passed with the move, naming the same read, and nothing is logged.
 func TestARunOnNoStepOfItsWalkEndsAtTheNextSettle(t *testing.T) {
 	t.Parallel()
-	const offWalk = "workflow: a run on no step of the walk of its run is ended"
 	for _, dropped := range []bool{true, false} {
 		name := "the plan rows dropped by the way back"
 		if !dropped {
@@ -111,9 +110,9 @@ func TestARunOnNoStepOfItsWalkEndsAtTheNextSettle(t *testing.T) {
 			if !reflect.DeepEqual(ends, wantEnds) {
 				t.Fatalf("the ends of task a's step 1 = %v, want %v", ends, wantEnds)
 			}
-			if said := strings.Contains(logged.String(), offWalk); said != dropped ||
+			if said := strings.Contains(logged.String(), offWalkEndedLine); said != dropped ||
 				dropped && !strings.Contains(logged.String(), "the plan rows that named its step are gone") {
-				t.Fatalf("the log =\n%s\nwant the line %q naming why only where the plan rows are gone", logged.String(), offWalk)
+				t.Fatalf("the log =\n%s\nwant the line %q naming why only where the plan rows are gone", logged.String(), offWalkEndedLine)
 			}
 		})
 	}
@@ -185,6 +184,7 @@ func TestAHoldWhosePlanRowsTheWayBackDroppedIsAPlainHold(t *testing.T) {
 			seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
 			stepChild(t, pool, heldParentChild, phase.Implementing, nil)
 			move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+			walksTodaysLine(t, pool, root.Key, root.Generation)
 			move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 			approveReview(t, pool, engine)
 			if held := issueOf(t, pool, engine, root.Key); !record.HeldForChildren(held) {

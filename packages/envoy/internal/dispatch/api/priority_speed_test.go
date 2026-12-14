@@ -64,6 +64,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -396,7 +397,7 @@ func TestPrioritiesReadSpeed(t *testing.T) {
 func measureSpeedCorpus(t *testing.T) speedReadings {
 	t.Helper()
 	corpus := seedSpeedCorpus(t)
-	withRelation := listIssuesPageQuery
+	withRelation := listingTextsV1.walk.paged
 	withoutRelation := issueSummaryQuery(false, true, false, listingWalk)
 	arguments := speedPageArguments(speedCorpusPage, 0)
 
@@ -824,6 +825,8 @@ func speedLiterals(t *testing.T, arguments []any) string {
 				continue
 			}
 			literals = append(literals, quote(value.Format(time.RFC3339Nano)))
+		case time.Time:
+			literals = append(literals, quote(value.Format(time.RFC3339Nano)))
 		default:
 			t.Fatalf("write a %T as a literal: no literal is written for it", argument)
 		}
@@ -885,7 +888,7 @@ func assertSpeedPriorities(t *testing.T, corpus speedCorpusShape) {
 		t.Fatalf("the paged listing holds %d issues of %d, want %d of %d",
 			len(page.Issues), page.Total, speedCorpusPage, speedCorpusIssues)
 	}
-	body := decodeBody[model.Priorities](t, speedRequest(t, ctx, corpus, "/api/v1/priorities"))
+	body := decodeBody[displaymodel.Priorities](t, speedRequest(t, ctx, corpus, "/api/v1/priorities"))
 	if len(body.Priorities) != speedCorpusPriorities {
 		t.Fatalf("the priorities body draws %d priorities, want the corpus's %d",
 			len(body.Priorities), speedCorpusPriorities)
@@ -899,7 +902,7 @@ func assertSpeedPriorities(t *testing.T, corpus speedCorpusShape) {
 	if advanced == 0 {
 		t.Fatal("the priorities body counts no work at all; a measurement of it measures an empty read")
 	}
-	summary := decodeBody[model.Priorities](t, speedRequest(t, ctx, corpus, "/api/v1/priorities?summary=true"))
+	summary := decodeBody[displaymodel.Priorities](t, speedRequest(t, ctx, corpus, "/api/v1/priorities?summary=true"))
 	if len(summary.Priorities) != 0 || summary.WorkUnderNoPriority.Count != body.WorkUnderNoPriority.Count {
 		t.Fatalf("the summary draws %d priorities and counts %d work under none, want none and the body's %d",
 			len(summary.Priorities), summary.WorkUnderNoPriority.Count, body.WorkUnderNoPriority.Count)

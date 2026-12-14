@@ -38,19 +38,25 @@
  *     hold, and no fingerprint more times than the base's does, so the file only shrinks. A swap
  *     of one fingerprint for a new one at the same total fails. Without it, `--update-baseline`
  *     would record a new copy and the scan would pass it. The base is `--base <rev>` where given;
- *     on CI, by GITHUB_EVENT_NAME, the merge group's `merge_group.base_sha`, the first parent of a
- *     pull request's merge ref (on `pull_request`, and on `pull_request_review`, the event of the
- *     approval-time run that .github/workflows/large-pr-lanes.yaml calls ci.yaml under), the
+ *     on CI, by GITHUB_EVENT_NAME, main's commit under a merge group (the merge base of HEAD with
+ *     origin's main, which .github/scripts/edited-migrations-base.sh finds and fetches, run from
+ *     the repository's root, and not the payload's `merge_group.base_sha`, the head of the group
+ *     ahead: a group then holds every entry ahead of it to the ratchet too), the first parent of a
+ *     pull request's merge ref (on `pull_request` or `pull_request_review`), the
  *     commit a `workflow_dispatch` names in ci.yaml's `migration-base` input, read from the event
  *     payload (the bypass check of .github/workflows/main-bypass-check.yaml passes the commit main
  *     pointed at before a push that skipped the merge queue), and HEAD itself on a `schedule` run
  *     and on a `workflow_dispatch` that names none; and on a local run (no GITHUB_EVENT_NAME)
- *     `git merge-base HEAD origin/main`. A base commit the checkout lacks is fetched from origin as
- *     .github/scripts/check-daemon-api-contract.sh fetches one. A base with no baseline passes.
+ *     `git merge-base HEAD origin/main`. A pull request's or a dispatch's base commit that the
+ *     checkout lacks is fetched from origin, one commit deep and without blobs. A base with no
+ *     baseline passes. With the no-base fact CI_COMPARISON_KIND=none the ratchet compares
+ *     nothing and says so, and the scan, the marks and the head's own baseline are checked as
+ *     ever.
  *
  * `--update-baseline` first rewrites the baseline from the tree on disk (jscpd's own
- * `--update-baseline`), then runs the three parts, so the ratchet still refuses a baseline that
- * grew. Run it after removing a copy and commit the file it writes; never edit the file by hand.
+ * `--update-baseline`), then runs the three parts, so in a run with a base the ratchet still
+ * refuses a baseline that grew; in a run with no base the ratchet compares nothing. Run it after
+ * removing a copy and commit the file it writes; never edit the file by hand.
  *
  * It exits 0 when every part passes, 1 when a part failed (a fault, a read that failed, or a scan
  * that read no file), and 2 with a usage line on an argument it does not know.
@@ -112,6 +118,9 @@ const MARK_START = "jscpd:ignore-start";
 
 const USAGE = "usage: bun run check:clones [--base <rev>] [--update-baseline]";
 
+/** The script, below the repository's root, that finds main's commit under a merge group. */
+const BASE_SCRIPT = ".github/scripts/edited-migrations-base.sh";
+
 /** What to do about a new copy, in each fault that names one. */
 const ADVICE =
   "remove the copy, or put it between a `jscpd:ignore-start` mark that says why on its line and a `jscpd:ignore-end` mark; an edit inside a copy the baseline holds reads as a new copy too, and passes only in the same two ways";
@@ -140,7 +149,8 @@ interface Ran {
   stderr: string;
 }
 
-type Base = { sha: string; what: string } | { error: string };
+/** The ratchet's base: a commit, a fault, or the no-base fact with its reason. */
+type Base = { sha: string; what: string } | { error: string } | { none: string };
 
 type Side =
   | { kind: "none" }
@@ -196,14 +206,15 @@ function annotation(message: string, file?: string, line?: number): string {
   return `::error${where}::${escaped(message)}`;
 }
 
-/** `command` run in PACKAGE_DIR with its output kept. GIT_TERMINAL_PROMPT=0, so a fetch that needs
- *  credentials fails by name rather than waiting on a prompt no one answers. */
-function run(command: string[]): Ran {
+/** `command` run in `cwd` (PACKAGE_DIR unless given) with its output kept, and `env` over this
+ *  process's environment. GIT_TERMINAL_PROMPT=0, so a fetch that needs credentials fails by name
+ *  rather than waiting on a prompt no one answers. */
+function run(command: string[], cwd: string = PACKAGE_DIR, env: Record<string, string> = {}): Ran {
   try {
     const done = Bun.spawnSync({
       cmd: command,
-      cwd: PACKAGE_DIR,
-      env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+      cwd,
+      env: { ...process.env, ...env, GIT_TERMINAL_PROMPT: "0" },
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -599,8 +610,42 @@ function headBase(why: string): Base {
   return { sha, what: `HEAD (${sha})` };
 }
 
+/** Main's commit under this merge group: the merge base of HEAD with origin's main, which
+ *  BASE_SCRIPT prints, run from the repository's root, once it has fetched main and both
+ *  histories deep enough that no newer common commit hides past the fetch. Its messages are
+ *  printed as they came; its stdout is the base. */
+function mergeGroupBase(top: string): Base {
+  const what = "main's commit under this merge group";
+  const head = git(["rev-parse", "--verify", "HEAD^{commit}"]);
+  if (head.code !== 0) return { error: `could not read HEAD: ${said("git rev-parse", head)}` };
+  const done = run([join(top, BASE_SCRIPT)], top, {
+    GITHUB_EVENT_NAME: "merge_group",
+    GITHUB_SHA: head.stdout.trim(),
+  });
+  if (done.stderr !== "") process.stderr.write(done.stderr);
+  const sha = done.stdout.trim();
+  if (done.code !== 0 || sha === "" || /\s/.test(sha)) {
+    return { error: `could not read ${what}: ${said(BASE_SCRIPT, done)}` };
+  }
+  return { sha, what: `${what} (${sha})` };
+}
+
 /** The commit the ratchet reads the base's baseline at; see the header's part (3). */
-function baseCommit(given: string | undefined): Base {
+function baseCommit(given: string | undefined, top: string): Base {
+  const comparison = process.env.CI_COMPARISON_KIND;
+  if (comparison !== undefined) {
+    if (comparison !== "none") {
+      return {
+        error: `CI_COMPARISON_KIND is "${comparison}": a run with no base passes none, and a run with a base passes no CI_COMPARISON_KIND`,
+      };
+    }
+    if (given !== undefined) {
+      return {
+        error: `--base ${given} names a base, and CI_COMPARISON_KIND=none says this run has none`,
+      };
+    }
+    return { none: "this run has no base (CI_COMPARISON_KIND=none)" };
+  }
   if (given !== undefined) {
     const done = git(["rev-parse", "--verify", "--end-of-options", `${given}^{commit}`]);
     if (done.code !== 0)
@@ -617,17 +662,7 @@ function baseCommit(given: string | undefined): Base {
     }
     return { sha: done.stdout.trim(), what: "the merge base of HEAD and origin/main" };
   }
-  if (event === "merge_group") {
-    const read = eventPayload(event);
-    if ("error" in read) return read;
-    const { path, payload } = read;
-    const sha =
-      isObject(payload) && isObject(payload.merge_group) ? payload.merge_group.base_sha : undefined;
-    if (typeof sha !== "string" || sha === "") {
-      return { error: `the event payload at ${path} has no merge_group.base_sha` };
-    }
-    return fetched(sha, `the commit the queue built this group on (${sha})`);
-  }
+  if (event === "merge_group") return mergeGroupBase(top);
   if (event === "pull_request" || event === "pull_request_review") {
     // The checkout is one commit deep, which grafts HEAD's parents away: `git rev-parse HEAD^1`
     // answers as if the merge ref had none. The commit object keeps them. A merge ref is a merge
@@ -715,9 +750,31 @@ function headSide(path: string): Side {
   }
 }
 
-function ratchet(given: string | undefined, path: string, fault: Fault): void {
-  const base = baseCommit(given);
+/** The faults of the head's own baseline, which the ratchet reads with a base or without one. */
+function headFaults(head: Side, path: string, fault: Fault): void {
+  if (head.kind === "none") {
+    fault(
+      annotation(
+        `clone baseline: the head has no baseline at ${path}: write it with \`bun run check:clones --update-baseline\``,
+        path
+      )
+    );
+  }
+  if (head.kind === "invalid") {
+    fault(annotation(`clone baseline: the head's baseline is unreadable: ${head.why}`, path));
+  }
+}
+
+function ratchet(given: string | undefined, path: string, top: string, fault: Fault): void {
+  const base = baseCommit(given, top);
   const head = headSide(path);
+  if ("none" in base) {
+    console.log(
+      `clone baseline: ${base.none}, so the ratchet compares no base's baseline; head holds ${describeSide(head)}`
+    );
+    headFaults(head, path, fault);
+    return;
+  }
   const baseRead = "error" in base ? null : baseSide(base.sha, path, fault);
   const baseText =
     "error" in base || baseRead === null
@@ -734,17 +791,7 @@ function ratchet(given: string | undefined, path: string, fault: Fault): void {
       )
     );
   }
-  if (head.kind === "none") {
-    fault(
-      annotation(
-        `clone baseline: the head has no baseline at ${path}: write it with \`bun run check:clones --update-baseline\``,
-        path
-      )
-    );
-  }
-  if (head.kind === "invalid") {
-    fault(annotation(`clone baseline: the head's baseline is unreadable: ${head.why}`, path));
-  }
+  headFaults(head, path, fault);
   if (head.kind !== "read" || baseRead === null || baseRead.kind === "invalid") return;
   const baseline = baseRead.kind === "read" ? baseRead.baseline : null;
   for (const line of compareBaselines(baseline, head.baseline)) {
@@ -800,7 +847,7 @@ function main(given: string | undefined, update: boolean): number {
     }
   }
   if (files !== null) marks(files, fault);
-  ratchet(given, baselinePath, fault);
+  ratchet(given, baselinePath, top, fault);
   return faults === 0 ? 0 : 1;
 }
 
