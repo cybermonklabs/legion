@@ -1014,6 +1014,24 @@ step_test(
     ],
 )
 
+# Job envoy-smoke: what its later steps run, which its smoke-image unit builds beside the image in
+# that unit's one Bazel invocation (.github/workflows/ci-job-envoy-smoke.yaml, bazel-test's
+# build-only-target): the smoke test and live test binaries, the plugin the live tests run and the
+# plugin the schema step reads. A filegroup holds the test rules' executables without making them
+# tests of that invocation, so they compile under the envoy-smoke configuration while Docker builds
+# the image, and the smoke and pulumi-host units and the schema step find them built.
+# keep
+filegroup(
+    name = "smoke_compile",
+    testonly = True,
+    srcs = [
+        "//packages/envoy/infra/cmd/pulumi-resource-envoy-infra:pulumi-resource-envoy-infra-live",
+        "//packages/envoy/infra/cmd/pulumi-resource-envoy-infra:pulumi-resource-envoy-infra-schema",
+        "//packages/envoy/infra/host:host_test",
+        "//packages/envoy/internal/smoke:smoke_test",
+    ],
+)
+
 # Job envoy-go (unit envoy-go/skips, .github/workflows/ci-job-envoy-go.yaml): the modellive vet of
 # agentloop's live proof (no model call) and the moto vet of agent-secrets' moto run in cmd/cipher
 # (no moto), each a go vet with its analyzers in the checkout: no compile-only build stands in for

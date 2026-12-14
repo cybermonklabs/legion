@@ -108,12 +108,22 @@ build:natslive --@rules_go//go/config:tags=natslive
 build:serverchange --@rules_go//go/config:tags=serverchange
 build:twobuild --@rules_go//go/config:tags=twobuild
 
-# One configuration for envoy-smoke's two Go test units, which run in one job:
+# One configuration for envoy-smoke's Go test units, which run in one job:
 # //packages/envoy/internal/smoke:smoke_test (tag smoke) and //packages/envoy/infra/host:host_test
 # (tag pulumilive). Each tag set is a Go configuration of its own: built apart, the packages both
 # tests import compiled once for each -tags value. Under this one set they compile once in the
 # job, and so do the packages of the envoy-infra plugin, whose two binaries the job builds under it
 # too (host_test's data and the job's schema step). The smoke tag selects no file of the host
 # test's packages and pulumilive none of the smoke test's, so each test builds the files it built
-# under its own tag.
+# under its own tag. The job's smoke-image unit takes this configuration as well, since its one
+# invocation builds those four binaries (//packages/envoy:smoke_compile) while it builds the image.
 build:envoy-smoke --@rules_go//go/config:tags=pulumilive,smoke
+# These binaries are built for this job's tests alone, so they compile with no DWARF, no
+# optimization and no inlining, which spends less CPU on the compile than the default build does.
+# Released and image binaries are built elsewhere and keep the default.
+build:envoy-smoke --@rules_go//go/config:gc_goopts=-dwarf=false,-N,-l
+# The configuration's outputs in a directory of their own. Each step's own tools (bazel-shards,
+# bazel-cache) build without this configuration, and rules_go 0.65.0 builds the standard library
+# with the gc flags above (stdlib.bzl passes go.mode.gc_goopts to its GoStdlib action): in one
+# shared output directory each switch between the two would build the standard library again.
+build:envoy-smoke --platform_suffix=envoy-smoke

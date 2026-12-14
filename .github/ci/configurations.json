@@ -1638,7 +1638,7 @@
       "architecture": "x86-64",
       "execution": "bazel",
       "command": "test",
-      "flags": ["--test_timeout=1200", "--test_env=ENVOY_SMOKE_IMAGE"],
+      "flags": ["--config=envoy-smoke", "--test_timeout=1200", "--test_env=ENVOY_SMOKE_IMAGE"],
       "executor": {
         "workflow": ".github/workflows/ci-job-envoy-smoke.yaml",
         "job": "envoy-smoke",

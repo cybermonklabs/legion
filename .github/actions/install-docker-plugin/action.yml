@@ -11,6 +11,14 @@ description: >-
 
   Nothing is installed here: the live tests are handed the path and install the verified tarball
   into a PULUMI_HOME of their own, so the pulumi CLI downloads no plugin.
+inputs:
+  background:
+    description: >-
+      'true' queues the download in the job's harness-pool and returns its destination path.
+      The caller must wait for and judge that pool before reading the tarball, including when
+      an earlier step failed.
+    required: false
+    default: "false"
 outputs:
   tarball:
     description: >-
@@ -23,6 +31,8 @@ runs:
     - id: fetch
       name: Download the docker provider plugin
       shell: bash
+      env:
+        BACKGROUND: ${{ inputs.background }}
       run: |
         set -euo pipefail
         # shellcheck source=.github/scripts/ci-tools.sh
@@ -31,5 +41,12 @@ runs:
         # tarball whose base name does not hold `-v<DockerPluginVersion>-`.
         version=$(ci_tools_field pulumi-docker version)
         tarball="$RUNNER_TEMP/pulumi-resource-docker-v$version-linux-amd64.tar.gz"
-        ci_tools_fetch pulumi-docker "$tarball"
+        if [ "$BACKGROUND" = true ]; then
+          # shellcheck disable=SC2016 # the pooled shell sources the tool reader itself
+          "$GITHUB_ACTION_PATH/../../scripts/harness-pool.sh" start install-docker-plugin \
+            bash -euo pipefail -c '. "$1"; ci_tools_fetch pulumi-docker "$2"' install-docker-plugin \
+            "$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh" "$tarball"
+        else
+          ci_tools_fetch pulumi-docker "$tarball"
+        fi
         echo "tarball=$tarball" >> "$GITHUB_OUTPUT"

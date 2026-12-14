@@ -8,16 +8,35 @@ description: >-
   way round: its primary is the vendor, get.pulumi.com, and its second source is the GitHub
   release asset pulumi/pulumi publishes those same bytes as, which this install reads when
   get.pulumi.com does not serve them.
+inputs:
+  background:
+    description: >-
+      'true' queues the install in the job's harness-pool. The caller must wait for and judge
+      that pool before running Pulumi, including when an earlier step failed.
+    required: false
+    default: "false"
 runs:
   using: composite
   steps:
     - name: Install the Pulumi CLI
       shell: bash
+      env:
+        BACKGROUND: ${{ inputs.background }}
       run: |
         set -euo pipefail
-        # shellcheck source=.github/scripts/ci-tools.sh
-        . "$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh"
-        tarball="$RUNNER_TEMP/$(basename "$(ci_tools_field pulumi-cli primary)")"
-        ci_tools_fetch pulumi-cli "$tarball"
-        tar -xzf "$tarball" -C "$RUNNER_TEMP"
+        install_pulumi() {
+          # shellcheck source=.github/scripts/ci-tools.sh
+          . "$GITHUB_ACTION_PATH/../../scripts/ci-tools.sh"
+          local tarball
+          tarball="$RUNNER_TEMP/$(basename "$(ci_tools_field pulumi-cli primary)")"
+          ci_tools_fetch pulumi-cli "$tarball"
+          tar -xzf "$tarball" -C "$RUNNER_TEMP"
+        }
+        if [ "$BACKGROUND" = true ]; then
+          export -f install_pulumi
+          "$GITHUB_ACTION_PATH/../../scripts/harness-pool.sh" start install-pulumi \
+            bash -euo pipefail -c install_pulumi
+        else
+          install_pulumi
+        fi
         echo "$RUNNER_TEMP/pulumi" >> "$GITHUB_PATH"

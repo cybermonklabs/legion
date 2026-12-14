@@ -255,3 +255,100 @@ func TestSharePreservesOriginalContiguousLegs(t *testing.T) {
 		t.Fatal("unused literal leg acquired another leg's work")
 	}
 }
+
+func TestRunBuildOnlyFilegroupKeepsTheSelectedTests(t *testing.T) {
+	t.Setenv("GITHUB_RUN_ID", "42")
+	t.Setenv("GITHUB_RUN_ATTEMPT", "1")
+	p, _ := planFixture(t, "pull_request")
+	for i := range p.Entries {
+		p.Entries[i].Groups[0].StartupFlags = []string{"--host_jvm_args=-Xmx1g"}
+	}
+	root := t.TempDir()
+	planPath := filepath.Join(root, "plan", "configured-plan.json")
+	if err := writePlan(planPath, p); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(root, "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\nprintf '%s\\n' '"+testHead+"'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	bazel := filepath.Join(bin, "bazel")
+	if err := os.WriteFile(bazel, []byte(`#!/bin/sh
+if [ "$1" != --host_jvm_args=-Xmx1g ]; then
+  echo "the unit's startup options are not first: $*" >&2
+  exit 2
+fi
+if [ "$2" = query ]; then
+  printf '{"type":"RULE","rule":{"name":"//p:compile"}}\n'
+  exit 0
+fi
+for arg in "$@"; do
+  case "$arg" in
+    --target_pattern_file=*) cp "${arg#*=}" "$CAPTURE/actual-targets.txt" ;;
+    --build_event_json_file=*) bep=${arg#*=} ;;
+  esac
+done
+printf '{"id":{"started":{}},"started":{"command":"test"}}\n{"id":{"buildFinished":{}},"finished":{"exitCode":{"code":0}}}\n{"id":{"last":{}},"lastMessage":true}\n' > "$bep"
+exit "${BAZEL_EXIT:-0}"
+`), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	reader := filepath.Join(bin, "reader")
+	if err := os.WriteFile(reader, []byte(`#!/bin/sh
+[ "$1" = verdict ] && [ "$2" = --command ] && [ "$3" = test ] && [ "$4" = --requested ] || exit 2
+cp "$5" "$CAPTURE/judged-targets.txt"
+printf '{"outcome":"%s","complete":true}\n' "${NATIVE_OUTCOME:-PASS}"
+`), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("CAPTURE", root)
+	args := []string{"--plan", planPath, "--workflow", ".github/workflows/work.yaml", "--source", "caller/unit",
+		"--root", root, "--keep", filepath.Join(root, "evidence"), "--bazel", bazel,
+		"--verdict-reader", reader, "--build-only-target", "//p:compile"}
+	var out, diagnostics bytes.Buffer
+	if code := runRun(args, &out, &diagnostics); code != 0 {
+		t.Fatalf("build companion exited %d: %s", code, diagnostics.String())
+	}
+	for _, name := range []string{"actual-targets.txt", "judged-targets.txt"} {
+		raw, err := os.ReadFile(filepath.Join(root, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(raw) != "//p:a_test\n//p:compile\n" {
+			t.Fatalf("%s = %q: selected test or compile-only target was lost", name, raw)
+		}
+	}
+	for name, want := range map[string]string{"targets.txt": "//p:a_test\n", "build-only-targets.txt": "//p:compile\n"} {
+		raw, err := os.ReadFile(filepath.Join(root, "evidence", name))
+		if err != nil || string(raw) != want {
+			t.Fatalf("%s = %q, %v; want %q", name, raw, err, want)
+		}
+	}
+	for _, tc := range []struct {
+		name, bazelExit, nativeOutcome string
+		want                           int
+	}{
+		{"compile command failed", "1", "PASS", statusIncomplete},
+		{"selected test failed", "0", "FAIL", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("BAZEL_EXIT", tc.bazelExit)
+			t.Setenv("NATIVE_OUTCOME", tc.nativeOutcome)
+			out.Reset()
+			diagnostics.Reset()
+			if code := runRun(args, &out, &diagnostics); code != tc.want {
+				t.Fatalf("got exit %d, want %d: %s", code, tc.want, diagnostics.String())
+			}
+		})
+	}
+	args[len(args)-1] = "//p:a_test"
+	out.Reset()
+	diagnostics.Reset()
+	if code := runRun(args, &out, &diagnostics); code != statusIncomplete || !strings.Contains(diagnostics.String(), "filegroup") {
+		t.Fatalf("a test passed as a build-only companion: exit %d, %s", code, diagnostics.String())
+	}
+}

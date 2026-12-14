@@ -17,9 +17,10 @@ type target struct {
 	Manual, Quality bool
 }
 
-// bazelQuery reads one streamed rule per result, with its tags only.
+// bazelQuery reads one streamed rule per result, with its tags only, under the startup options
+// of the command that follows it, so the query does not restart the Bazel server.
 // Query files avoid command-line limits and preserve quoted target-pattern syntax.
-func bazelQuery(bazel, root, scratch, expression string) ([]target, error) {
+func bazelQuery(bazel, root, scratch, expression string, startup ...string) ([]target, error) {
 	file, err := os.CreateTemp(scratch, "query-*.txt")
 	if err != nil {
 		return nil, err
@@ -32,7 +33,7 @@ func bazelQuery(bazel, root, scratch, expression string) ([]target, error) {
 	if err := file.Close(); err != nil {
 		return nil, err
 	}
-	args := []string{"query", "--output=streamed_jsonproto", "--proto:output_rule_attrs=tags", "--noproto:rule_inputs_and_outputs", "--noproto:locations", "--order_output=no", "--query_file=" + file.Name()}
+	args := append(slices.Clone(startup), "query", "--output=streamed_jsonproto", "--proto:output_rule_attrs=tags", "--noproto:rule_inputs_and_outputs", "--noproto:locations", "--order_output=no", "--query_file="+file.Name())
 	cmd := exec.Command(bazel, args...)
 	cmd.Dir = root
 	var stderr bytes.Buffer

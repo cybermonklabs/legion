@@ -3,6 +3,7 @@
 Each Bazel unit run of `ci.yaml` runs through `.github/actions/bazel-test` (`bazel test --config=ci`, which sets `GO_TEST_WRAP_TESTV=1` so `rules_go` runs Go tests with `-test.v=test2json` and writes JUnit `test.xml` for Go and Bun targets alike), and uploads `bazel-bep-<job>-<unit>-<leg>` holding the Build Event Protocol file (`bep.json`) and each target's `testlogs/` (`test.xml`, `test.log`, and undeclared outputs).
 The producer uploads `configured-plan`: `configured-plan.json` plus each group's immutable label file and digest.
 The work artifact also keeps `targets.txt`, `invocation.json` (head, run, attempt, entry and configuration) and the existing native verdict reader's `verdict.json`.
+A leg whose step names a `build-only-target` also keeps `build-only-targets.txt`, the filegroup its one invocation built beside the selected tests in `targets.txt`, and `invocation-targets.txt`, every label that invocation requested and the verdict judged; the filegroup's verdict is a build, and none of its tests ran there.
 Stable proofs compare the requested groups with their own terminal native evidence, never with whichever artifacts happened to finish.
 Missing groups, labels, terminal results or run/head identity refuse the proof; reused passes remain distinct from execution in this job.
 The same artifact's `test-results.jsonl` records each BEP result's label, run, shard, attempt, status and `execution`: `executed`, `reused-local` (`cachedLocally`) or `reused-remote` (`executionInfo.cachedRemotely`).

@@ -34,6 +34,15 @@ inputs:
       the targets this step read.
     required: false
     default: "false"
+  build-only-target:
+    description: >-
+      A filegroup the leg's one Bazel invocation builds beside its selected tests: a job's later
+      steps run what it holds, and its build overlaps the selected tests. bazel-shards refuses a
+      label that is not a filegroup, so no test runs under this name. Its label is kept in
+      build-only-targets.txt, apart from the selected tests in targets.txt, and the native verdict
+      judges it as a build. Empty builds nothing beside the selected tests.
+    required: false
+    default: ""
 outputs:
   labels:
     description: >-
@@ -60,6 +69,7 @@ runs:
         UNIT: ${{ inputs.unit }}
         LEG: ${{ inputs.leg }}
         LIST_ONLY: ${{ inputs.list-only }}
+        BUILD_ONLY_TARGET: ${{ inputs.build-only-target }}
       run: |
         set -euo pipefail
         # Bazel records its client's environment in the uploaded build events.
@@ -102,6 +112,9 @@ runs:
             '[.entries[] | select(.caller == $caller and .unit == $unit)] | length' "$plan")
           echo "bazel-test: $JOB/$UNIT leg $LEG of $legs runs $(wc -l < "$out/targets.txt") target(s):"
           cat "$out/targets.txt"
+          if [ -n "$BUILD_ONLY_TARGET" ]; then
+            echo "bazel-test: $JOB/$UNIT leg $LEG also builds $BUILD_ONLY_TARGET and runs none of its tests"
+          fi
         fi
         if [ "$COMMAND" = test ] && [ -s "$out/targets.txt" ]; then
           evidence="$RUNNER_TEMP/go-test-events/bazel/$JOB-$UNIT-$LEG"
@@ -112,8 +125,13 @@ runs:
         fi
         bazel build --config=ci //tools/bazelci/cmd/bazel-cache
         reader="$(bazel info bazel-bin)/tools/bazelci/cmd/bazel-cache/bazel-cache_/bazel-cache"
+        build_only=()
+        if [ -n "$BUILD_ONLY_TARGET" ]; then
+          build_only=(--build-only-target "$BUILD_ONLY_TARGET")
+        fi
         "${command[@]}" run --plan "$plan" --workflow "$WORKFLOW_FILE" --source "$JOB/$UNIT" --leg "$LEG" \
-          --selection "$(jq -er .selection "$out/selection.json")" --keep "$out" --verdict-reader "$reader"
+          --selection "$(jq -er .selection "$out/selection.json")" --keep "$out" --verdict-reader "$reader" \
+          "${build_only[@]}"
 
 
     # Each target's testlogs directory, found by the test.log the BEP file names for it, so the

@@ -44,6 +44,8 @@ go_test(
         "no-sandbox",
         "requires-network",
     ],  # keep
+    # //packages/envoy:smoke_compile builds this test's binary beside the envoy-smoke job's image.
+    visibility = ["//packages/envoy:__pkg__"],  # keep
     deps = [
         "//packages/envoy/infra/core",
         "//packages/envoy/infra/internal/pulumitest",

@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The `envoy-smoke` CI job builds the smoke and live test binaries and both envoy-infra plugin
+  binaries in the Bazel invocation that builds its listener image, so their compile runs while
+  Docker builds the image. They compile with `-dwarf=false -N -l` under the job's own Bazel
+  configuration, whose outputs have a directory of their own. Released binaries and the image's
+  binaries build as before.
+time: 2026-12-14T00:05:48Z
+custom:
+    Issue: pr9226

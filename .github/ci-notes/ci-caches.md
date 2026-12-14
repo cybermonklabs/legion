@@ -426,7 +426,13 @@ configuration of .bazelrc), as targets of `//packages/envoy/infra/cmd/pulumi-res
 `pulumitest.Plugin` runs it by its runfile path. `pulumi-resource-envoy-infra-schema`, stamped
 version 1.2.3 and the download URL `repo-paths.sh` derives for another repository, is what the
 schema step builds and reads. `smoke_test`, `host_test` and both plugin binaries share the
-packages they compile, which the Bazel remote cache holds.
+packages they compile, which the Bazel remote cache holds. The job's smoke-image unit builds all
+four in the invocation that builds the listener image, through the filegroup
+`//packages/envoy:smoke_compile` (bazel-test's `build-only-target`), so their compile runs while
+Docker builds the image and the later steps find them built. The envoy-smoke configuration
+compiles them with `-dwarf=false -N -l`, since only this job's tests run them, and puts its
+outputs in a directory of their own (`--platform_suffix`), so the default-configuration builds of
+each step's own tools never replace its standard library.
 
 Why a family of its own. No other family holds the build of these three packages. go-notices
 builds envoy-infra's commands too (ci-caches.yaml's notices job runs

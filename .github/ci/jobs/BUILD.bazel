@@ -152,11 +152,15 @@ filegroup(
     ],
 )
 
+# With `background: 'true'`, the two Pulumi actions queue their download through the harness pool
+# and its line stamper.
 filegroup(
     name = "action_install_docker_plugin",
     srcs = [
         ":ci_tools",
         "//.github/actions/install-docker-plugin:all_files",
+        "//.github/scripts:harness-pool.sh",
+        "//.github/scripts:harness_line_times.py",
     ],
 )
 
@@ -215,6 +219,8 @@ filegroup(
     srcs = [
         ":ci_tools",
         "//.github/actions/install-pulumi:all_files",
+        "//.github/scripts:harness-pool.sh",
+        "//.github/scripts:harness_line_times.py",
     ],
 )
 

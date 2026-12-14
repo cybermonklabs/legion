@@ -174,6 +174,7 @@ func runRun(args []string, stdout, stderr io.Writer) int {
 	keep := flags.String("keep", "", "raw native evidence directory")
 	bazel := flags.String("bazel", "bazel", "Bazel executable")
 	reader := flags.String("verdict-reader", "", "existing bazel-cache native verdict executable")
+	buildOnly := flags.String("build-only-target", "", "filegroup to build beside the selected tests, without running its test dependencies")
 	local := flags.Bool("local", false, "run a local plan with native evidence, never a CI plan")
 	if err := flags.Parse(args); err != nil {
 		return 2
@@ -255,6 +256,35 @@ func runRun(args []string, stdout, stderr io.Writer) int {
 			continue
 		}
 		labels := filepath.Join(filepath.Dir(fromWorkingDirectory(*selection.plan)), filepath.FromSlash(g.LabelsFile))
+		if *buildOnly != "" {
+			if len(e.Groups) != 1 || g.Command != "test" {
+				fmt.Fprintln(stderr, "--build-only-target requires an entry of one test invocation")
+				incomplete = true
+				continue
+			}
+			quoted, _ := json.Marshal(*buildOnly)
+			targets, err := bazelQuery(*bazel, *selection.root, dir, `kind("filegroup rule", `+string(quoted)+`)`, g.StartupFlags...)
+			if err != nil || len(targets) != 1 || targets[0].Label != *buildOnly {
+				fmt.Fprintf(stderr, "--build-only-target must name one filegroup, not a test: %s: %v\n", *buildOnly, err)
+				incomplete = true
+				continue
+			}
+			if err := os.WriteFile(filepath.Join(dir, "build-only-targets.txt"), []byte(*buildOnly+"\n"), 0o644); err != nil {
+				fmt.Fprintln(stderr, err)
+				incomplete = true
+				continue
+			}
+			requested := append(slices.Clone(g.Labels), *buildOnly)
+			slices.Sort(requested)
+			requested = slices.Compact(requested)
+			labels = filepath.Join(dir, "invocation-targets.txt")
+			if err := os.WriteFile(labels, []byte(strings.Join(requested, "\n")+"\n"), 0o644); err != nil {
+				fmt.Fprintln(stderr, err)
+				incomplete = true
+				continue
+			}
+			fmt.Fprintf(stdout, "bazel-shards: %s also builds the filegroup %s and runs none of its tests\n", g.Configuration, *buildOnly)
+		}
 		command := groupCommand(g, *selection.root, labels, dir)
 		fmt.Fprintf(stdout, "bazel-shards: %s: %s %s\n", g.Configuration, *bazel, strings.Join(command, " "))
 		cmd := exec.Command(*bazel, command...)

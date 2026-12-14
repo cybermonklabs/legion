@@ -63,6 +63,31 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # YAML programs with the pinned Pulumi CLI (.github/actions/install-pulumi) against this
+      # runner's Docker, on the held-port image built below and on the docker provider the plugin's
+      # first consumer pins. Each download is checked against its SHA-256 before it is unpacked or
+      # installed. Neither download needs anything but the checkout, so each is queued in the job's
+      # harness pool (.github/scripts/harness-pool.sh) here and runs while the steps below set up
+      # Go and Bazel and build the image; the step "Wait for the Pulumi downloads and judge them"
+      # waits for both before anything runs Pulumi, and fails the job when either failed.
+      - name: Install the Pulumi CLI
+        uses: ./.github/actions/install-pulumi
+        with:
+          background: 'true'
+      # The `pulumi-docker` row of .github/ci-tools.yaml pins the version and the sha256 of that
+      # tarball, and .github/scripts/check-ci-tools.sh holds the row's version to
+      # `packages/envoy/infra/internal/pulumitest/pulumitest.go#const DockerPluginVersion`, the constant the live
+      # programs pin the plugin at. The step hands the tarball's path to the live tests as its
+      # `tarball` output, set in their step's env as ENVOY_INFRA_DOCKER_PLUGIN (not written to
+      # $GITHUB_ENV, which every later step would inherit). The live tests install the verified
+      # tarball into a
+      # PULUMI_HOME of their own, so the CLI downloads none.
+      - name: Download the docker provider plugin the live tests install
+        id: docker-plugin
+        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-smoke']['pulumi-host'] != null
+        uses: ./.github/actions/install-docker-plugin
+        with:
+          background: 'true'
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -125,6 +150,10 @@ jobs:
       # ENVOY_SMOKE_IMAGE from Docker. When smoke-image itself was reached, run it through
       # bazel-test; otherwise build it so the reached downstream tests find the image on this
       # fresh runner.
+      # The unit's one Bazel invocation also builds //packages/envoy:smoke_compile, the filegroup of
+      # what the later steps run: the smoke and live test binaries and both plugin binaries, under
+      # the envoy-smoke configuration that those steps use. So the Go compile runs while Docker
+      # builds the image, and the later steps find it built. A failure of either fails this step.
       - name: Build the listener image the smoke test runs against
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-smoke']['smoke-image'] != null
         uses: ./.github/actions/bazel-test
@@ -133,6 +162,7 @@ jobs:
           job: envoy-smoke
           changes: ${{ inputs.ci-ok-changes }}
           unit: smoke-image
+          build-only-target: //packages/envoy:smoke_compile
       - name: Build the listener image for downstream reached tests
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-smoke']['smoke-image'] == null
         run: bazel test --config=ci --test_timeout=1200 --test_env=ENVOY_SMOKE_IMAGE //packages/envoy:smoke_image
@@ -171,24 +201,26 @@ jobs:
       - name: Build the held-port listener image for reached pulumi-host tests
         if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-smoke']['heldport-image'] == null && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-smoke']['pulumi-host'] != null
         run: bazel test --config=ci --test_timeout=900 --test_env=ENVOY_SMOKE_IMAGE --test_env=ENVOY_SMOKE_HELD_PORT_IMAGE //packages/envoy/infra/host/heldportwrapper:heldport_image
-      # YAML programs with the pinned Pulumi CLI (.github/actions/install-pulumi) against this
-      # runner's Docker, on the held-port image built above and on the docker provider the plugin's
-      # first consumer pins. Each download is checked against its SHA-256 before it is unpacked or
-      # installed.
-      - name: Install the Pulumi CLI
-        uses: ./.github/actions/install-pulumi
-      # The `pulumi-docker` row of .github/ci-tools.yaml pins the version and the sha256 of that
-      # tarball, and .github/scripts/check-ci-tools.sh holds the row's version to
-      # `packages/envoy/infra/internal/pulumitest/pulumitest.go#const DockerPluginVersion`, the constant the live
-      # programs pin the plugin at. The step hands the tarball's path to the live tests as its
-      # `tarball` output, set in their step's env as ENVOY_INFRA_DOCKER_PLUGIN (not written to
-      # $GITHUB_ENV, which every later step would inherit). The live tests install the verified
-      # tarball into a
-      # PULUMI_HOME of their own, so the CLI downloads none.
-      - name: Download the docker provider plugin the live tests install
-        id: docker-plugin
-        if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-smoke']['pulumi-host'] != null
-        uses: ./.github/actions/install-docker-plugin
+      # The verdict on the two Pulumi downloads queued after the checkout: it waits for both, prints
+      # each one's log with its wall and CPU seconds, and fails naming each that failed. The CLI's
+      # install is queued whenever the job reaches it, so a wait that finds no entry fails a job
+      # that passed every step to here; a job that failed before then may have queued none, and
+      # --allow-none keeps that from adding a second error. `!cancelled()` and `exec`, as lint's
+      # pool wait has them, so a cancel's signal reaches the wait and it names what still ran.
+      - id: harness-wait
+        name: Wait for the Pulumi downloads and judge them
+        if: ${{ !cancelled() }}
+        env:
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          args=()
+          if [[ $JOB_STATUS != success ]]; then args+=(--allow-none); fi
+          exec .github/scripts/harness-pool.sh wait "${args[@]}"
+      # A job cancelled, or past its timeout, before the step above began: name each download it
+      # queued as it is, with its log so far, rather than lose them with the job.
+      - name: Name the Pulumi downloads a cancelled job left
+        if: cancelled() && steps.harness-wait.outcome == 'skipped'
+        run: .github/scripts/harness-pool.sh wait --allow-none --now
       # The live tests build container images on this runner's disk, and a job that runs out of
       # space says only that it did. The pair around the step measures it, and measures the two
       # readings beside it: `start` prints what each file system the job writes to has free and
@@ -220,8 +252,9 @@ jobs:
       # version, and the download URL .github/scripts/repo-paths.sh derives from a repository
       # (release-envoy-infra.yaml's "Derive the plugin's download URL" and its build step). Bazel
       # builds the plugin so stamped, pulumi-resource-envoy-infra-schema, under the live tests'
-      # configuration (--config=envoy-smoke), so it links the packages their build compiled. Its
-      # URL is the one repo-paths.sh derives for acme/widgets, not provider.go's default, this
+      # configuration (--config=envoy-smoke), so it links the packages their build compiled; where
+      # the smoke-image unit ran, its invocation built it already (//packages/envoy:smoke_compile).
+      # Its URL is the one repo-paths.sh derives for acme/widgets, not provider.go's default, this
       # repository's: a link that dropped the URL would serve that default, which the jq refuses.
       # The step fails first where the two are one URL, since it could not tell them apart there.
       - name: The envoy-infra plugin's schema carries the version and the download URL it was built with
