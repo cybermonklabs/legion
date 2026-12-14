@@ -56,7 +56,7 @@ export type Population =
   | "e2e-sql";
 
 export type Rule = {
-  /** The rule's id; its baseline is `baselines/<id>.txt`. */
+  /** The rule's id; its baseline is `e2e/census-baselines/<id>.txt`. */
   readonly id: string;
   /** One line that says what an item of the rule is, printed above its items. */
   readonly summary: string;

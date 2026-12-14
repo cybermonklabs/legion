@@ -23,6 +23,7 @@ import { hostTool } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 import { readRevisionPopulations, readWorkingTreePopulations } from "../tools/census/files";
+import { baselineRelPath, headsRelPath } from "../tools/census/items";
 import { type CensusFile, compareCodeUnit, type Item } from "../tools/census/rule";
 import {
   rule as fixedWaits,
@@ -190,11 +191,11 @@ function runCensus(
 }
 
 function baselinePath(root: string, ruleId: string): string {
-  return join(root, "packages", "dispatch", "e2e", "tools", "census", "baselines", `${ruleId}.txt`);
+  return join(root, baselineRelPath(ruleId));
 }
 
 function headsPath(root: string): string {
-  return join(root, "packages", "dispatch", "e2e", "tools", "census", "baselines", "heads.txt");
+  return join(root, headsRelPath());
 }
 
 function writeBaseline(root: string, ruleId: string, lines: readonly string[]): void {

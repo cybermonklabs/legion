@@ -19,7 +19,7 @@
     "test": "bun run build:contracts && bun run test:web web/src --path-ignore-patterns web/src/app-sign-out.test.tsx && bun run test:web web/src/app-sign-out.test.tsx && bun run test:harness e2e/__tests__",
     "test:web": "bun test --parallel=8 --timeout 60000 --preload ./web/src/__tests__/timer-crossings.ts --preload ./web/src/__tests__/register-dom.ts --preload ./web/src/__tests__/setup.ts --preload @legion/test-fixtures/row-deadline",
     "test:web:cold": "bun run test:web --preload ./web/src/__tests__/hold-lazy-loads.ts",
-    "test:harness": "bun test --parallel=8 --timeout 60000 --preload ./e2e/tools/warm-listings-preload.ts",
+    "test:harness": "bun test --parallel=8 --timeout 60000 --preload ./e2e/__tests__/warm-listings-preload.ts",
     "dispatch:local": "bun e2e/local-instance.ts",
     "build:contracts": "bun run --filter @legion/contracts build:dispatch",
     "e2e": "bun run build:contracts && bun run build:web && playwright test --config e2e/playwright.config.ts",

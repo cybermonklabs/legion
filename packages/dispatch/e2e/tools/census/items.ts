@@ -35,8 +35,9 @@ const prPattern = /^#\d+$/;
 const digits = /^\d+$/;
 
 /** The directory of the baselines, from the repository root; the census reads the base's
- *  baselines by it. */
-export const baselinesRelDir = "packages/dispatch/e2e/tools/census/baselines";
+ *  baselines by it. It is outside `tools`, because `census:structure`'s `scripts` group takes each
+ *  file under a `tools` directory for a script that needs a CI place. */
+export const baselinesRelDir = "packages/dispatch/e2e/census-baselines";
 
 export function baselineRelPath(ruleId: string): string {
   return `${baselinesRelDir}/${ruleId}.txt`;
