@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -122,6 +123,8 @@ func TestARelayListTheDropCutOffListsAgainAndTheRelayKeepsItsConsumer(t *testing
 		answered <- len(listed)
 	}()
 	awaitHeldList(t, held)
+	cut := client.Connection()
+	cutLife, cutReconnects := bus.CurrentLife(cut), cut.Stats().Reconnects
 	hold.Drop()
 	if n := testwait.Receive(t, "an answer of the relays' list", answered); listedRun == nil {
 		t.Fatalf("the relays' list whose connection the drop cut off came back with %d consumers and not the session's, want it listed again on the new connection", n)
@@ -130,10 +133,22 @@ func TestARelayListTheDropCutOffListsAgainAndTheRelayKeepsItsConsumer(t *testing
 	// The restart reads the session's interest row through the listener's own client, which
 	// reconnects on its own one-second wait, apart from the session consumers' client the list
 	// went through. The relay loop would wait for it (relayReconnected); this row makes one restart,
-	// so it waits for that client first, up to testwait's give-up.
-	testwait.Until(t, "the listener's own client to read its connection back (the last read is whether it read connected)", func() (bool, bool) {
-		connected := client.Connected()
-		return connected, connected
+	// so it waits for that client first, up to testwait's give-up, on nats.go's own state: the
+	// connection's life before the drop has ended (bus.CurrentLife), so the read goes out on a later
+	// one, and the connection has reconnected since and is connected. client.Connected's flag is no
+	// such state: only the connection's callbacks move it, after nats.go's report of the drop, so it
+	// can still read the connection up from before the drop.
+	testwait.Until(t, "the listener's own client to read its connection back (the last read is nats.go's state of it)", func() (string, bool) {
+		select {
+		case <-cutLife:
+		default:
+			return "the connection's life before the drop has not ended", false
+		}
+		now := client.Connection()
+		reconnects := now.Stats().Reconnects
+		status := now.Status()
+		return fmt.Sprintf("status %v, %d reconnect(s) where the connection before the drop had %d", status, reconnects, cutReconnects),
+			status == nats.CONNECTED && (now != cut || reconnects > cutReconnects)
 	})
 	ctx := testwait.Context(t)
 	_, pull, outcome := relays.restart(ctx, listedRun)

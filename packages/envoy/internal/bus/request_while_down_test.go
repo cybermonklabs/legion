@@ -63,7 +63,15 @@ func TestARequestWhileTheConnectionIsDownIsNotSentAndIsSentOnceItIsBack(t *testi
 	if !Reconnected(ctx, err) {
 		t.Fatal("Reconnected did not report the connection back once the proxy was restored")
 	}
-	if _, err := RequestOnConnection(ctx, client, read); err != nil || sends != 2 {
+	// nats.go's own status, which Reconnected waits for: so the read-again below cannot stand in for
+	// a Reconnected that reported the connection back too early.
+	if !natsReadsConnected(client) {
+		t.Fatal("Reconnected reported the connection back and the client is not connected")
+	}
+	if err := madeAgainOnceBack(ctx, func() error {
+		_, err := RequestOnConnection(ctx, client, read)
+		return err
+	}); err != nil || sends != 2 {
 		t.Fatalf("the request made again once the connection was back answered %v after %d sends in all, want an answer after two", err, sends)
 	}
 }

@@ -70,8 +70,8 @@ const (
 // the request's own (ownWait), waits until the hold has withheld its reply and, for a request that
 // flushes, forwarded that flush's PONG, so the request is past its publish and its flush and
 // waiting for its reply, then cuts the connection (testnats.ReplyHold.Cut). It requires send to
-// fail with ErrRequestLostWithConnection while its own context is still running and while client's
-// own report of whether it is connected is still false, and only then restores the hold, so the
+// fail with ErrRequestLostWithConnection while its own context is still running and while nats.go
+// still reads client's connection down (natsReadsConnected), and only then restores the hold, so the
 // client reconnects for what the row does next. It logs the answer's time after the cut and after
 // nats.go's own report of the drop (dropReport). Every wait is bounded by the test's deadline
 // alone.
@@ -122,15 +122,31 @@ func requireLostAtTheDrop(t *testing.T, hold *testnats.ReplyHold, client *Client
 }
 
 // natsReadsConnected reports whether nats.go reads client's connection connected now: the check a
-// row makes that the client is still disconnected when its request or pull answers the loss. It
-// reads nats.go's own status rather than client.Connected, whose flag only the connection's
-// callbacks move (noteConnection), on nats.go's callback goroutine and after nats.go's report of
-// the drop: a request answers the loss at that report (connWatch.life), so the disconnect callback
-// can run after the answer, and Connected would still read the connection up although nothing has
-// reconnected it. A row's hold refuses every reconnect until it is restored, so the read waits for
-// nats.go's connection lock no longer than one refused attempt.
+// row makes that the client is still disconnected when its request or pull answers the loss, and
+// the wait a row makes for the connection to be back once the hold is restored. It reads nats.go's
+// own status rather than client.Connected, whose flag only the connection's callbacks move
+// (noteConnection), on nats.go's callback goroutine and after nats.go's report of the drop: a
+// request answers the loss at that report (connWatch.life), so the disconnect callback can run
+// after the answer, and Connected would still read the connection up although nothing has
+// reconnected it; a wait on Connected for the connection to be back can end there, before nats.go
+// has reconnected anything. The read waits for nats.go's connection lock no longer than one
+// reconnect attempt: one the cut hold refuses, or the handshake through the restored one.
 func natsReadsConnected(client *Client) bool {
 	return client.Connection().Status() == nats.CONNECTED
+}
+
+// madeAgainOnceBack makes call, and makes it again each time it answers a loss that sent nothing
+// (RequestUnsent) and the connection is back within ctx (Reconnected), as a caller that holds
+// nothing across that wait does, and returns the last answer. A call a row makes once nats.go reads
+// the connection back can still read it down, on a loaded machine: the client reads it within
+// ConnLockWait (connForRequest), and a read that waits longer for nats.go's connection lock reads
+// down.
+func madeAgainOnceBack(ctx context.Context, call func() error) error {
+	err := call()
+	for RequestUnsent(err) && Reconnected(ctx, err) {
+		err = call()
+	}
+	return err
 }
 
 // A request on a client's connection whose reply the connection's drop lost fails at the drop with
@@ -258,11 +274,16 @@ func TestAStreamReadTheDropCutOffReleasesTheCallsWaitingOnIt(t *testing.T) {
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), ownWait(t))
 	defer cancel()
-	testwait.Until(t, "the session consumers' connection to be back (the last read is whether it read connected)", func() (bool, bool) {
-		connected := consumers.client.Connected()
+	testwait.Until(t, "the session consumers' connection to be back (the last read is whether nats.go read it connected)", func() (bool, bool) {
+		connected := natsReadsConnected(consumers.client)
 		return connected, connected
 	})
-	if id, err := consumers.StreamID(ctx); err != nil || id == "" {
+	var id string
+	err = madeAgainOnceBack(ctx, func() (err error) {
+		id, err = consumers.StreamID(ctx)
+		return err
+	})
+	if err != nil || id == "" {
 		t.Fatalf("the stream read made once the connection was back answered %q, %v; want the stream's id", id, err)
 	}
 }

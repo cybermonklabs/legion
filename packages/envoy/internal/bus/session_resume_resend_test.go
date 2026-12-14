@@ -281,14 +281,23 @@ func replacementDownRow(t *testing.T, session string, closeAgain bool) {
 	if closeAgain && client.Connection() == replaced {
 		t.Fatal("Reconnected reported the connection back on the closed replacement, with no connection dialled in its place")
 	}
-	if _, err := consumers.Info(ctx, session); err != nil {
+	if err := madeAgainOnceBack(ctx, func() error {
+		_, err := consumers.Info(ctx, session)
+		return err
+	}); err != nil {
 		t.Fatalf("the consumer's info after the delete that wrote no record = %v, want the consumer still there", err)
 	}
-	floor, err = consumers.Delete(ctx, session, nil)
+	err = madeAgainOnceBack(ctx, func() (err error) {
+		floor, err = consumers.Delete(ctx, session, nil)
+		return err
+	})
 	if err != nil {
 		t.Fatalf("the delete made again once the connection was back answered %v, want the floor recorded and the consumer deleted", err)
 	}
-	if _, err := consumers.Info(ctx, session); !errors.Is(err, ErrSessionConsumerNotFound) {
+	if err := madeAgainOnceBack(ctx, func() error {
+		_, err := consumers.Info(ctx, session)
+		return err
+	}); !errors.Is(err, ErrSessionConsumerNotFound) {
 		t.Fatalf("the consumer's info after the second delete = %v, want ErrSessionConsumerNotFound", err)
 	}
 	if stored := storedOn(t, subject); stored != 1 {
@@ -350,7 +359,11 @@ func TestAResumeRecordWhoseAckTheDropLostAnswersTheLossOnTheSessionConsumersClie
 		t.Fatalf("the client did not recover its connection within the row's wait: %v", err)
 	}
 	later := publishStored(t, owner, contracts.LegacyAgentSubject(session), "stored before the retry")
-	if recorded, err := consumers.recordResumeFloorAt(ctx, session, later); err != nil || recorded != later {
+	var recorded uint64
+	if err := madeAgainOnceBack(ctx, func() (err error) {
+		recorded, err = consumers.recordResumeFloorAt(ctx, session, later)
+		return err
+	}); err != nil || recorded != later {
 		t.Fatalf("the caller's retry of the resume record = %d, %v; want the floor %d", recorded, err, later)
 	}
 	if stored := storedOn(t, subject); stored != 2 {

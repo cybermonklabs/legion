@@ -135,19 +135,32 @@ func lossAtOnceRow(t *testing.T, sessionID string, closeIt bool) {
 	if !Reconnected(ctx, lost) {
 		t.Fatal("Reconnected did not report the connection back once the proxy was restored")
 	}
-	if !consumers.client.Connected() {
+	// nats.go's own status, which Reconnected waits for: client.Connected's flag moves only once the
+	// reconnect's callback has run, after nats.go reads the connection connected.
+	if !natsReadsConnected(consumers.client) {
 		t.Fatal("Reconnected reported the connection back and the client is not connected")
 	}
 	if closeIt && consumers.client.Connection() == down {
 		t.Fatal("Reconnected reported the connection back on the closed connection, with no replacement dialled")
 	}
-	if id, err := consumers.StreamID(ctx); err != nil || id == "" {
+	var id string
+	err = madeAgainOnceBack(ctx, func() (err error) {
+		id, err = consumers.StreamID(ctx)
+		return err
+	})
+	if err != nil || id == "" {
 		t.Fatalf("the stream read made once the connection was back answered %q, %v", id, err)
 	}
-	if _, err := consumers.Delete(ctx, sessionID, nil); err != nil {
+	if err := madeAgainOnceBack(ctx, func() error {
+		_, err := consumers.Delete(ctx, sessionID, nil)
+		return err
+	}); err != nil {
 		t.Fatalf("the delete made once the connection was back answered %v", err)
 	}
-	if _, err := consumers.Info(ctx, sessionID); !errors.Is(err, ErrSessionConsumerNotFound) {
+	if err := madeAgainOnceBack(ctx, func() error {
+		_, err := consumers.Info(ctx, sessionID)
+		return err
+	}); !errors.Is(err, ErrSessionConsumerNotFound) {
 		t.Fatalf("the consumer's info after the delete made once the connection was back = %v, want ErrSessionConsumerNotFound", err)
 	}
 }

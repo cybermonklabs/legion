@@ -154,7 +154,16 @@ func TestASessionConsumerCallDuringAHeldHandshakeAnswersAtOnce(t *testing.T) {
 	if !Reconnected(ctx, lost) {
 		t.Fatal("Reconnected did not report the connection back once the hold ended")
 	}
-	if id, err := consumers.StreamID(ctx); err != nil || id == "" {
+	// nats.go's own status, which Reconnected waits for: so the read-again below cannot stand in for
+	// a Reconnected that reported the connection back too early.
+	if !natsReadsConnected(consumers.client) {
+		t.Fatal("Reconnected reported the connection back and the client is not connected")
+	}
+	var id string
+	if err := madeAgainOnceBack(ctx, func() (err error) {
+		id, err = consumers.StreamID(ctx)
+		return err
+	}); err != nil || id == "" {
 		t.Fatalf("the stream read made once the connection was back answered %q, %v", id, err)
 	}
 }

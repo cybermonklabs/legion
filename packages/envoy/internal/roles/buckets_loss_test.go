@@ -76,8 +76,11 @@ func TestABucketsReadLostWithItsConnectionInFlightIsReadAgainOnTheNewConnection(
 	})
 	conn := client.Connection()
 	relay.Drop()
+	// nats.go's own status: client.Connected's flag moves only on the connection's callbacks, after
+	// nats.go's report of the drop, so it can still read the connection up from before it.
 	testwait.Until(t, "the client to reconnect once the relay cut its link (the last read is whether it was connected again on a later connection)", func() (bool, bool) {
-		again := client.Connected() && (client.Connection() != conn || conn.Stats().Reconnects > 0)
+		now := client.Connection()
+		again := (now != conn || conn.Stats().Reconnects > 0) && now.IsConnected()
 		return again, again
 	})
 
