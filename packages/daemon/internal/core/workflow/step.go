@@ -205,7 +205,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		}
 	case Testing, StepPhase:
 		if stands == StepPhase {
-			st.s.Rows = putRow(st.s.Rows, reviewedHead(s, t, row, entry, r))
+			st.s.Rows = putRow(st.s.Rows, reviewedHead(s, row, entry, r))
 		}
 		switch r.Verdict {
 		case VerdictPass:

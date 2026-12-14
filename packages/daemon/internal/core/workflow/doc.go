@@ -47,7 +47,7 @@
 //   - Runs, by (Task, Place, Role, Entry): each start of a step: its Claim, the Entry it raised, one
 //     above the highest entry its role held on the issue, whether the move that raised it moved the
 //     task back (MovedBack), and whether the entry's task was written on it (Given).
-//   - A run's ReviewType: the type its start kept is review (record.Run.Kept.Type, step_starts).
+//   - A run's ReviewType: the step record its start kept names the type review (record.Run.Kept.Type).
 //   - Rows, by (Task, Place, Role): each role's phases row at one place: the Claim that completed it,
 //     the Commit, Verdict and Summary it reported, the handoff Record and Version the daemon wrote,
 //     the Report body and the Session the record was written under, Completed (the time it was
