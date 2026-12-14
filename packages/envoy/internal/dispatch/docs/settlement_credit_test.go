@@ -495,11 +495,13 @@ func connectBrowser(t *testing.T, serverURL, artifactID, login string) *docstest
 // update, under the copy's own lock, which the browser's reader applies the room's updates under.
 // ygo applies the update to the room in its own transaction, under the room's lock - the path every
 // browser edit takes. It returns once the room's update observer has run for that update -
-// creditContentChange credited it and queueUpdateClass counted its durable append - whether or not
-// the append has reached storage. The signal is an observer this helper registers on the room after
-// the service's own: ygo fires a transaction's update observers in the order they were registered
-// (reearth/ygo crdt/doc.go, the onUpdate snapshot loop), so this one runs after the service's has
-// finished with the same update.
+// queueUpdateClass counted its durable append - whether or not the append has reached storage. The
+// signal is an observer this helper registers on the room after the service's own: ygo fires a
+// transaction's update observers in the order they were registered, on the goroutine that
+// committed (reearth/ygo crdt/doc.go, the onUpdate snapshot loop), so this one runs after the
+// service's has finished with the same update. It reads the update its own commit carries, not the
+// room's state vector: another commit's observers can run after the browser's commit has landed
+// and before the room's observer has counted it, and the state vector would end the wait there.
 func editAsBrowser(t *testing.T, service *Service, artifactID string, browser *docstest.Peer, markdown string) {
 	t.Helper()
 	recorded, unsubscribe := sendAsBrowser(t, service, artifactID, browser, markdown)
@@ -522,8 +524,13 @@ func sendAsBrowser(t *testing.T, service *Service, artifactID string, browser *d
 	}
 	recorded := make(chan struct{})
 	var once sync.Once
-	unsubscribe := room.OnUpdate(func([]byte, any) {
-		if room.StateVector().Clock(client) > sentFrom {
+	unsubscribe := room.OnUpdate(func(update []byte, _ any) {
+		_, carries, err := crdt.ParseUpdateMeta(update)
+		if err != nil {
+			t.Errorf("read the clocks of an update the room committed: %v", err)
+			return
+		}
+		if carries.Clock(client) > sentFrom {
 			once.Do(func() { close(recorded) })
 		}
 	})
