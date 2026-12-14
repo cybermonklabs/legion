@@ -10,6 +10,7 @@ import (
 
 	"golang.org/x/sync/singleflight"
 
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -37,8 +38,8 @@ type versionEntry struct {
 }
 
 // versionBlocks is the text of each block of a version's stored markdown by block id, the first
-// block of each id, and the ids more than one of its blocks holds, as a paste of a block beside
-// itself leaves them (versionTextsOf).
+// block of each id, and the ids of the typed blocks a sibling reads the same as, as a paste of a
+// block beside itself leaves them (versionTextsOf).
 type versionBlocks struct {
 	texts    map[string]string
 	repeated map[string]struct{}
@@ -75,8 +76,8 @@ func (c *VersionTexts) BlockText(ctx context.Context, q store.Queryer, artifactI
 	return text, held, err
 }
 
-// OnlyBlockText is BlockText, held false also where more than one block of the version holds the
-// id, whose history no one text then stands for.
+// OnlyBlockText is BlockText, held false also where a sibling of the block reads the same as it,
+// a paste of the block beside itself, whose history no one text then stands for.
 func (c *VersionTexts) OnlyBlockText(ctx context.Context, q store.Queryer, artifactID string, version int, blockID string) (text string, held bool, err error) {
 	blocks, err := c.versionBlocks(ctx, q, artifactID, version)
 	if _, repeated := blocks.repeated[blockID]; repeated {
@@ -157,24 +158,51 @@ func (c *VersionTexts) put(key versionKey, blocks versionBlocks) {
 
 // versionTextsOf is the text of each block of a version's stored markdown by its block id, as the
 // renderer cuts it for the block index (versionBlockOffsets), the first block of each id: the
-// texts a pass indexing that version from its stored markdown records, with the ids a later block
-// repeats. Each text is a slice of the one rendering. A version that does not read back holds no
-// block.
+// texts a pass indexing that version from its stored markdown records. Each text is a slice of
+// the one rendering. That parse mints a new id for each later holder of an id, so the stored
+// markdown is read again whole, minting none (pmdoc.ReadVersion), and a typed block that a sibling
+// under its parent reads the same as is repeated: a typed block's reading counts its id, so that
+// sibling is a paste of the block beside itself, and the reconciliation carries no row through a
+// version where a group of identical siblings changed its count (CarryRows). A version that does
+// not read back, or whose two reads list different blocks, holds no block.
 func versionTextsOf(markdown string) versionBlocks {
 	rendered, offsets, read := versionBlockOffsets(markdown)
 	if !read {
 		return versionBlocks{}
 	}
-	blocks := versionBlocks{texts: make(map[string]string, len(offsets))}
-	for _, offset := range offsets {
-		if _, seen := blocks.texts[offset.ID]; seen {
-			if blocks.repeated == nil {
-				blocks.repeated = map[string]struct{}{}
-			}
-			blocks.repeated[offset.ID] = struct{}{}
-			continue
+	stored, err := pmdoc.ReadVersion(markdown)
+	if err != nil || stored == nil || len(stored.Blocks) != len(offsets) {
+		return versionBlocks{}
+	}
+	digests := stored.ReadingDigests()
+	type sibling struct {
+		parent int
+		digest uint64
+	}
+	siblings := make(map[sibling][]int)
+	for index, block := range stored.Blocks {
+		if block.Type != offsets[index].Type {
+			return versionBlocks{}
 		}
-		blocks.texts[offset.ID] = rendered[offset.From:offset.To]
+		if pmdoc.IsTypedBlock(block.Type) {
+			key := sibling{block.Parent, digests[index]}
+			siblings[key] = append(siblings[key], index)
+		}
+	}
+	blocks := versionBlocks{texts: make(map[string]string, len(offsets))}
+	for index, offset := range offsets {
+		if _, seen := blocks.texts[offset.ID]; !seen {
+			blocks.texts[offset.ID] = rendered[offset.From:offset.To]
+		}
+		for _, other := range siblings[sibling{stored.Blocks[index].Parent, digests[index]}] {
+			if other != index && stored.SameReading(index, stored, other) {
+				if blocks.repeated == nil {
+					blocks.repeated = map[string]struct{}{}
+				}
+				blocks.repeated[offset.ID] = struct{}{}
+				break
+			}
+		}
 	}
 	return blocks
 }

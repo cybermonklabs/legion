@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -105,5 +106,38 @@ func TestAThirtyThirdVersionEvictsTheOneReadLeastRecently(t *testing.T) {
 	}
 	if parses := cache.Parses(); parses != 0 {
 		t.Fatalf("the cache parsed %d versions, want none: every version was put or held", parses)
+	}
+}
+
+// A version's stored markdown that holds a typed block twice under one parent, as a paste of the
+// block beside itself stores it, holds that id repeated, whose first holder's text BlockText still
+// answers, and two typed blocks of the same words under their own ids are not repeated. The read
+// that cuts the texts mints a new id for a later holder of an id, so only a read of the stored
+// markdown itself sees the repeat.
+func TestAVersionHoldingAPasteBesideItselfRepeatsTheBlocksID(t *testing.T) {
+	t.Parallel()
+	const decision = ":::decision{#d0}\nThe spec keeps one decision.\n:::\n\n"
+	for _, test := range []struct {
+		name, markdown string
+		repeated       bool
+	}{
+		{"a paste beside itself", decision + decision + ":::decision{#d1}\nAnother.\n:::\n", true},
+		{"a paste of a reading beside itself", "::::decision{#d1}\nWith a reading.\n\n:::reading{#g1}\nThe reading.\n:::\n\n:::reading{#g1}\nThe reading.\n:::\n::::\n", true},
+		{"the same words under two ids", decision + ":::decision{#d2}\nThe spec keeps one decision.\n:::\n", false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			id := "d0"
+			if strings.Contains(test.name, "reading") {
+				id = "g1"
+			}
+			blocks := versionTextsOf(test.markdown)
+			if _, held := blocks.texts[id]; !held {
+				t.Fatalf("the version holds no text of %s: %v", id, blocks.texts)
+			}
+			if _, repeated := blocks.repeated[id]; repeated != test.repeated {
+				t.Fatalf("%s repeated = %t, want %t", id, repeated, test.repeated)
+			}
+		})
 	}
 }
