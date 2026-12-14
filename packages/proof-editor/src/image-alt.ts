@@ -5,10 +5,12 @@
  * write escapes every label as upstream's image handler does.
  *
  * An incomplete HTML tag in an alt can close after the image and consume its `](url)`, so a label
- * is chosen in its completed textblock: the textblock is written alone (`standaloneTrial`), with
- * its labels plain and with them escaped, and both writings are read back. The chosen writing of
- * the whole document is then read once, and each such textblock must read there as its escaped
- * writing read alone; otherwise every label stays escaped.
+ * is chosen by reading its completed textblock: the escaped writing and the plain one are read
+ * back, and each textblock's plain labels stand where it reads as it does escaped. Where the
+ * escaped writing of the document passed the write's ceiling, or the plain one reads as other
+ * textblocks or changes a textblock that holds no such label, the textblocks are written alone
+ * instead (`standaloneTrial`), as paragraphs of one root. Every chosen writing is read once more,
+ * and each textblock must read as it does escaped.
  */
 import type { MarkdownNode } from "@milkdown/kit/transformer";
 import { defaultHandlers, type Info, type State } from "mdast-util-to-markdown";
@@ -124,12 +126,76 @@ function withoutChangedImages(
     drop(children[index] as MarkdownNode);
 }
 
+/** One writing and the textblocks it reads as, one for each textblock it was written from. */
+interface Reading {
+  readonly writing: string;
+  readonly blocks: readonly MarkdownNode[];
+}
+
+/** Whether each textblock of `writing` reads as `reference` reads it. */
+function readsAs(reference: readonly MarkdownNode[], writing: Reading | undefined): boolean {
+  return (
+    writing !== undefined &&
+    reference.every((block, index) => sameReading(block.children, writing.blocks[index]?.children))
+  );
+}
+
+/**
+ * The images of `differing` in `blocks` that keep a plain label: those in a textblock whose plain
+ * writing reads as `reference` reads it, and, in a textblock that does not, those that the
+ * changed region of its reading leaves alone, where the writing with them all then reads as
+ * `reference`. `write` writes the textblocks with the given labels plain; undefined where it
+ * reads as other textblocks. Undefined where no label can be blamed: the plain writing reads as
+ * other textblocks, or changes a textblock that holds no such image.
+ */
+function chosenLabels(
+  blocks: readonly MarkdownNode[],
+  reference: readonly MarkdownNode[],
+  differing: ReadonlySet<object>,
+  write: (plain: ReadonlySet<object>) => Reading | undefined
+): { readonly plain: ReadonlySet<object>; readonly writing?: Reading } | undefined {
+  const proposed = write(differing);
+  if (proposed === undefined) return undefined;
+  const plain = new Set<object>();
+  let partial = false;
+  for (const [index, block] of blocks.entries()) {
+    const all = imagesOf(block);
+    const images = all.filter((node) => differing.has(node));
+    const want = reference[index] as MarkdownNode;
+    const got = proposed.blocks[index] as MarkdownNode;
+    if (sameReading(want.children, got.children)) {
+      for (const node of images) plain.add(node);
+      continue;
+    }
+    if (images.length === 0) return undefined;
+    partial = true;
+    const read = imagesOf(want);
+    if (read.length !== all.length) continue;
+    const kept = new Set<object>(images);
+    withoutChangedImages(
+      want,
+      got,
+      new Map(read.map((node, at) => [node, all[at] as object])),
+      kept
+    );
+    for (const node of kept) plain.add(node);
+  }
+  if (!partial) return { plain, writing: proposed };
+  if (plain.size === 0) return { plain };
+  const mixed = write(plain);
+  return mixed !== undefined && readsAs(reference, mixed)
+    ? { plain, writing: mixed }
+    : { plain: NONE };
+}
+
 /**
  * The image handler and the compiler wrapper that choose each image's label, for the writer whose
- * caller `caller` answers. A write gives each textblock that holds an image whose plain label
- * differs at most three standalone writings and reads, and the whole document at most three
- * compilations and one read, whatever the number of images; the plain-address pass, which wraps
- * this writer, can call it three times in one write.
+ * caller `caller` answers. A server write compiles the document at most four times and reads it
+ * at most three times, whatever the number of images. Where its escaped writing passed the
+ * write's ceiling, or no label can be blamed for a changed reading, it also writes the textblocks
+ * alone, twice or three times, each writing held to the trial's bound (`writingCeiling`), and
+ * reads each; where even those cannot tell the textblocks apart, every label stays escaped. The
+ * plain-address pass, which wraps this writer, can call it three times in one write.
  */
 export function imageAltWriter(readSyntax: ReadSyntax, caller: () => WriterCaller) {
   let pass: Pass | undefined;
@@ -188,11 +254,8 @@ export function imageAltWriter(readSyntax: ReadSyntax, caller: () => WriterCalle
         pass = next;
         return String(compile(node as never, file));
       };
-      /** The one textblock `writing`, a textblock written alone, reads as. */
-      const readAlone = (writing: string): MarkdownNode | undefined => {
-        const [block, ...rest] = textblocksOf(readSyntax(writing) as MarkdownNode);
-        return rest.length === 0 ? block : undefined;
-      };
+      const readBlocks = (writing: string): MarkdownNode[] =>
+        textblocksOf(readSyntax(writing) as MarkdownNode);
       try {
         const differing = new Set<object>();
         let escaped: string | undefined;
@@ -205,57 +268,56 @@ export function imageAltWriter(readSyntax: ReadSyntax, caller: () => WriterCalle
         }
         if (escaped !== undefined && differing.size === 0) return escaped;
         const held = textblocksOf(tree as MarkdownNode);
-        const chosen = new Set<object>();
-        const readings = new Map<number, MarkdownNode>();
-        held.forEach((block, index) => {
-          const images = imagesOf(block);
-          // Where the whole escaped writing stopped at the ceiling, it did not visit every image.
-          if (images.length === 0) return;
-          if (escaped !== undefined && !images.some((node) => differing.has(node))) return;
-          const alone = (next: Pass): string =>
-            standaloneTrial(() =>
-              write({ type: "root", children: [{ ...block, type: "paragraph" }] }, next)
-            );
-          const differs = new Set<object>();
-          const reading = readAlone(alone({ plain: NONE, differing: differs }));
-          if (reading === undefined || differs.size === 0) return;
-          const proposed = readAlone(alone({ plain: differs }));
-          if (proposed === undefined) return;
-          const plain = new Set(differs);
-          if (!sameReading(reading, proposed)) {
-            const read = imagesOf(reading);
-            if (read.length !== images.length) return;
-            const written = new Map(read.map((node, at) => [node, images[at] as object]));
-            withoutChangedImages(reading, proposed, written, plain);
-            if (plain.size === 0) return;
-            const mixed = readAlone(alone({ plain }));
-            if (mixed === undefined || !sameReading(reading, mixed)) return;
-          }
-          for (const node of plain) chosen.add(node);
-          readings.set(index, reading);
-        });
-        if (chosen.size > 0) {
-          let writing: string | undefined;
+        const whole = (plain: ReadonlySet<object>): Reading | undefined => {
+          let writing: string;
           try {
-            writing = write(tree, { plain: chosen });
+            writing = write(tree, { plain });
           } catch (error) {
-            if (!(error instanceof PastTheCeiling)) throw error;
+            if (error instanceof PastTheCeiling) return undefined;
+            throw error;
           }
-          if (writing !== undefined && fitsTheCap(writing)) {
-            const read = textblocksOf(readSyntax(writing) as MarkdownNode);
-            if (
-              read.length === held.length &&
-              [...readings].every(([index, reading]) =>
-                sameReading(read[index]?.children, reading.children)
-              )
-            ) {
-              return writing;
-            }
+          if (!fitsTheCap(writing)) return undefined;
+          const blocks = readBlocks(writing);
+          return blocks.length === held.length ? { writing, blocks } : undefined;
+        };
+        let guard: readonly MarkdownNode[] | undefined;
+        if (escaped !== undefined) {
+          guard = readBlocks(escaped);
+          if (guard.length !== held.length) return escaped;
+          const chosen = chosenLabels(held, guard, differing, whole);
+          if (chosen?.writing !== undefined) return chosen.writing.writing;
+          // The host's block spans belong to the last compilation.
+          if (chosen !== undefined) return write(tree, { plain: NONE });
+        }
+        // Where the escaped writing did not fit, it did not visit every image, and the textblocks
+        // written alone are each one's escaped reading for the check of the chosen writing.
+        const blocks =
+          escaped === undefined
+            ? held
+            : held.filter((block) => imagesOf(block).some((node) => differing.has(node)));
+        const alone = (next: Pass): Reading | undefined => {
+          const writing = standaloneTrial(() =>
+            write(
+              { type: "root", children: blocks.map((block) => ({ ...block, type: "paragraph" })) },
+              next
+            )
+          );
+          const read = readBlocks(writing);
+          return read.length === blocks.length ? { writing, blocks: read } : undefined;
+        };
+        const differs = new Set<object>();
+        const reference = alone({ plain: NONE, differing: differs });
+        const chosen =
+          reference === undefined
+            ? undefined
+            : chosenLabels(blocks, reference.blocks, differs, (plain) => alone({ plain }));
+        if (chosen !== undefined && chosen.plain.size > 0) {
+          const writing = whole(chosen.plain);
+          if (writing !== undefined && readsAs(guard ?? reference?.blocks ?? [], writing)) {
+            return writing.writing;
           }
         }
         if (overflow !== undefined) throw overflow;
-        // The host's block spans belong to the last compilation, so the escaped writing is
-        // compiled again after any trial.
         return write(tree, { plain: NONE });
       } finally {
         pass = outer;
