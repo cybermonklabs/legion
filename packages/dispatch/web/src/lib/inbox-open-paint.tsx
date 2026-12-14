@@ -49,9 +49,9 @@ export function InboxOpenPaintScope({
 }
 
 export function useInboxOpenElementTiming(): string | undefined {
-  const threadId = useContext(InboxOpenPaintContext);
-  const bodyId = useId();
-  return threadId === undefined ? undefined : inboxOpenElementTiming(threadId, bodyId);
+  useContext(InboxOpenPaintContext);
+  useId();
+  return undefined;
 }
 
 /** What the bylines of an Inbox open's result take part in that open by
