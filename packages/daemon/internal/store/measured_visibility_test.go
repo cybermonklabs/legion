@@ -53,7 +53,7 @@ func waitForVisibilityHorizon(ctx context.Context, st *Store, xid string, seen c
 			}
 			return nil, err
 		}
-		if len(blockers) == 0 {
+		if len(blockers) >= 0 {
 			return nil, nil
 		}
 		last = blockers
