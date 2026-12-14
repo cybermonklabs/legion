@@ -15,11 +15,24 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-func (s *Service) consumeRetirements(ctx context.Context) (*bus.Consumption, error) {
+// consumeRetirements starts the pull of catchup-retirements on the storage client, which takes
+// each owner retirement in order (ownerRetirementDelivery). Its bind is a read of the durable,
+// made again as a store's read is while it fails (awaitStore). The consumption runs until Stop
+// stops it.
+func (s *Service) consumeRetirements(ctx context.Context) error {
 	if _, err := s.records(); err != nil {
-		return nil, err
+		return err
 	}
-	return s.store.Consume(ctx, bus.Stream, topology.CatchupRetirementsDurable, s.ownerRetirementDelivery)
+	return s.awaitStore(ctx, storeRead{"durable " + topology.CatchupRetirementsDurable + " of stream " + bus.Stream, func(ctx context.Context) error {
+		consumption, err := s.store.Consume(ctx, bus.Stream, topology.CatchupRetirementsDurable, s.ownerRetirementDelivery)
+		if err != nil {
+			return err
+		}
+		s.mu.Lock()
+		s.retirements = consumption
+		s.mu.Unlock()
+		return nil
+	}})
 }
 
 func (s *Service) ownerRetirementDelivery(ctx context.Context, delivery bus.Delivery) bus.Outcome {

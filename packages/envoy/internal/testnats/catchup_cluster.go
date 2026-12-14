@@ -16,6 +16,10 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
+// notificationsStream is bus.Stream, which testnats cannot import: the bus package's own tests
+// import testnats.
+const notificationsStream = "ENVOY_NOTIFICATIONS"
+
 // The two accounts of a catch-up cluster (StartCatchupCluster), as the native path lays a hub out:
 // a session reaches the store account only through what that account exports, so a reply a
 // session aims at a store's subject lands in the session account, where no store is.
@@ -241,12 +245,14 @@ func (c *CatchupCluster) authorization(t testing.TB, config CatchupClusterConfig
 			[]string{
 				live,
 				topology.CatchupRequestsSubjects,
-				// The acknowledgements of the queue's durable, in nats-server's subject form
-				// $JS.ACK.<stream>.<consumer>.… and in the form its ack format v2 feature flag turns
-				// on (FeatureFlagJsAckFormatV2, server/consumer.go in v2.15.1), which puts the domain
-				// and the account's hash first.
+				// The acknowledgements of the queue's durable and of catchup-retirements, each in
+				// nats-server's subject form $JS.ACK.<stream>.<consumer>.… and in the form its ack
+				// format v2 feature flag turns on (FeatureFlagJsAckFormatV2, server/consumer.go in
+				// v2.15.1), which puts the domain and the account's hash first.
 				"$JS.ACK." + topology.CatchupRequestsStream + "." + topology.CatchupRequestsDurable + ".>",
 				"$JS.ACK.*.*." + topology.CatchupRequestsStream + "." + topology.CatchupRequestsDurable + ".>",
+				"$JS.ACK." + notificationsStream + "." + topology.CatchupRetirementsDurable + ".>",
+				"$JS.ACK.*.*." + notificationsStream + "." + topology.CatchupRetirementsDurable + ".>",
 				native.ContextPrefix + ">",
 				native.DeadLetterPrefix + ">",
 				// The dead-letter notice goes to the sender's direct subject,
