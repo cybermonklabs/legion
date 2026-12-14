@@ -1,0 +1,17 @@
+{
+  "control": "Only PR273's interruption exception removed; UI, probe and every other patch unchanged",
+  "files": [
+    {
+      "path": "/work/src/node_modules/.bun/micromark@4.0.2/node_modules/micromark/lib/initialize/document.js",
+      "relative": "lib/initialize/document.js",
+      "before": "92b0e5c89534b9991196f734cf148a6a5a0aa2bc7bfaf5de57b2a6eef09add46",
+      "after": "d3d7d09501a606fb1f51e15d48b7a00a4d481ce583bd00ebb37ba9511183d7c6"
+    },
+    {
+      "path": "/work/src/node_modules/.bun/micromark@4.0.2/node_modules/micromark/dev/lib/initialize/document.js",
+      "relative": "dev/lib/initialize/document.js",
+      "before": "ee0aab68465dc7d3496e40c6a0978f3cd4307600cbc0c7fd3e6a86bbbc532c32",
+      "after": "4ec11d2e35f00abf792af9470f3f7f56194a629821a30797a62cdee5da7dfe08"
+    }
+  ]
+}
