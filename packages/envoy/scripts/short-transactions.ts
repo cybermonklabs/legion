@@ -12,6 +12,10 @@
 //              lock-wait phase's own (--match-run)
 //   match-resources  names each field two runs' resources.json files hold apart that makes them
 //              runs on different machines (--match-run)
+//   match-manifest  names each way a run's records differ from an expected environment
+//              (--match-manifest): its machine, PostgreSQL settings, fixture and recipe digests
+//   expected-environment  writes that expected environment from a valid run's records, a
+//              fixture's pin and digests, and a checkout's recipe files
 //   query-vectors  writes the stub embedder's -query-vectors file: each search query of the
 //              fixture answered with one vector the seed wrote
 //   docs       creates the fixture's editable documents through Dispatch's API
@@ -141,6 +145,8 @@ function main(argv: string[]): Promise<number> {
     inputs: runInputs,
     "match-inputs": runMatchInputs,
     "match-resources": runMatchResources,
+    "match-manifest": runMatchManifest,
+    "expected-environment": runExpectedEnvironment,
     "query-vectors": runQueryVectors,
     docs: runDocs,
     preflight: runPreflight,
@@ -149,6 +155,7 @@ function main(argv: string[]): Promise<number> {
     "clock-sample": runClockSample,
     "lock-sample": runLockSample,
     "small-cases": runSmallCases,
+    "search-exclusion": runSearchExclusion,
     load: runLoad,
     prime: runPrime,
     "commit-drain": runCommitDrain,
@@ -632,6 +639,177 @@ async function runMatchResources(flags: Flags): Promise<number> {
   return differ.length === 0 ? 0 : 1;
 }
 
+/**
+ * ExpectedEnvironment is the environment a run must find where no compared run stands for it
+ * (--match-manifest; expected-environment writes it): the machine (resources.json: its CPU model,
+ * quota and GOMAXPROCS, its memory and the PostgreSQL container's limits), PostgreSQL's version and
+ * settings (postgres-settings.json), the fixture (the object a run restores, its compressed and
+ * sealed tar digests, and the fingerprint, query vectors and loadgen its record names) and the
+ * recipe's own digest (st_recipe_sha256), with where each part was taken from.
+ */
+export interface ExpectedEnvironment {
+  kind: "expected-environment";
+  resources: Record<string, unknown>;
+  postgres_settings: Record<string, unknown>;
+  fixture: {
+    object: string;
+    generation: string;
+    sha256: string;
+    tar_sha256: string;
+    fingerprint: string;
+    query_vectors_sha256: string;
+    loadgen_sha256: string;
+  };
+  recipe_sha256: string;
+  sources: Record<string, string>;
+}
+
+/** expectedEnvironmentProblems is each way value is no ExpectedEnvironment. */
+export function expectedEnvironmentProblems(value: unknown): string[] {
+  const record = (item: unknown) =>
+    item !== null && typeof item === "object" && !Array.isArray(item);
+  const problems: string[] = [];
+  if (member(value, "kind") !== "expected-environment")
+    problems.push('kind is not "expected-environment"');
+  for (const part of ["resources", "postgres_settings", "sources"])
+    if (!record(member(value, part))) problems.push(`${part} is no object`);
+  const fixture = member(value, "fixture");
+  if (!/^out\/\S+$/.test(stringMember(fixture, "object") ?? ""))
+    problems.push("fixture.object is no out/ object name");
+  if (!/^\d+$/.test(stringMember(fixture, "generation") ?? ""))
+    problems.push("fixture.generation is no generation number");
+  for (const digest of [
+    "sha256",
+    "tar_sha256",
+    "fingerprint",
+    "query_vectors_sha256",
+    "loadgen_sha256",
+  ])
+    if (!/^[0-9a-f]{64}$/.test(stringMember(fixture, digest) ?? ""))
+      problems.push(`fixture.${digest} is no sha256`);
+  if (!/^[0-9a-f]{64}$/.test(stringMember(value, "recipe_sha256") ?? ""))
+    problems.push("recipe_sha256 is no sha256");
+  return problems;
+}
+
+/**
+ * environmentDiffer names each way a run's records differ from an expected environment, a line
+ * each with both values: its resources as resourcesDiffer compares two runs', each PostgreSQL
+ * setting, and the inputs' fixture fingerprint, query vectors, loadgen and recipe digests.
+ */
+export function environmentDiffer(
+  expected: ExpectedEnvironment,
+  inputs: Record<string, unknown>,
+  resources: unknown,
+  settings: Record<string, unknown>
+): string[] {
+  const line = (where: string, field: string, ours: unknown, theirs: unknown) =>
+    `${where} ${field}: ${JSON.stringify(ours ?? null)} here, ${JSON.stringify(theirs ?? null)} expected`;
+  const wanted: [string, unknown][] = [
+    ["fixture_fingerprint", expected.fixture.fingerprint],
+    ["query_vectors_sha256", expected.fixture.query_vectors_sha256],
+    ["loadgen_sha256", expected.fixture.loadgen_sha256],
+    ["recipe_sha256", expected.recipe_sha256],
+  ];
+  return [
+    ...resourcesDiffer(resources, expected.resources).map(({ field, ours, theirs }) =>
+      line("resources.json", field, ours, theirs)
+    ),
+    ...[...new Set([...Object.keys(settings), ...Object.keys(expected.postgres_settings)])]
+      .sort()
+      .filter(
+        (key) =>
+          canonical(settings[key] ?? null) !== canonical(expected.postgres_settings[key] ?? null)
+      )
+      .map((key) =>
+        line("postgres-settings.json", key, settings[key], expected.postgres_settings[key])
+      ),
+    ...wanted
+      .filter(([key, value]) => inputs[key] !== value)
+      .map(([key, value]) => line("inputs.json", key, inputs[key], value)),
+  ];
+}
+
+/**
+ * runMatchManifest is --match-manifest's comparison of a drive's inputs.json, resources.json and
+ * postgres-settings.json with an expected environment (environmentDiffer): a line for each
+ * difference, and exit 1 where any is, 0 where none is. A manifest that is no ExpectedEnvironment
+ * is refused.
+ */
+async function runMatchManifest(flags: Flags): Promise<number> {
+  refuseUnknown(flags, ["--manifest", "--inputs", "--resources", "--postgres-settings"]);
+  const manifest = readRecordFlag(flags, "--manifest");
+  const problems = expectedEnvironmentProblems(manifest);
+  if (problems.length > 0)
+    throw new InputError(`--manifest is no expected environment: ${problems.join("; ")}`);
+  const differ = environmentDiffer(
+    manifest as unknown as ExpectedEnvironment,
+    readRecordFlag(flags, "--inputs"),
+    readRecordFlag(flags, "--resources"),
+    readRecordFlag(flags, "--postgres-settings")
+  );
+  for (const line of differ) console.log(line);
+  return differ.length === 0 ? 0 : 1;
+}
+
+/** recipeDigest is st_recipe_sha256's digest of the recipe's three files under a checkout's root. */
+export function recipeDigest(root: string): string {
+  const file = (path: string) =>
+    createHash("sha256")
+      .update(readFileSync(`${root}/${path}`))
+      .digest("hex");
+  return sha256(
+    ["short-transactions.sh", "short-transactions.ts", "lib-baseline.sh"]
+      .map((name) => `${file(`packages/envoy/scripts/${name}`)}\n`)
+      .join("")
+  );
+}
+
+/**
+ * runExpectedEnvironment writes an expected environment (--out): the machine and PostgreSQL as a
+ * run recorded them (--resources, --postgres-settings: a valid run's own resources.json and
+ * postgres-settings.json), the fixture's restore pin and record digests (--fixture: a JSON object
+ * of ExpectedEnvironment's fixture fields), and the digest of the recipe files under --recipe-root,
+ * which every run it admits must match byte for byte; --source names where the first two came from.
+ */
+async function runExpectedEnvironment(flags: Flags): Promise<number> {
+  refuseUnknown(flags, [
+    "--resources",
+    "--postgres-settings",
+    "--fixture",
+    "--recipe-root",
+    "--source",
+    "--out",
+  ]);
+  const fixture = readRecordFlag(flags, "--fixture");
+  const manifest: ExpectedEnvironment = {
+    kind: "expected-environment",
+    resources: readRecordFlag(flags, "--resources"),
+    postgres_settings: readRecordFlag(flags, "--postgres-settings"),
+    fixture: {
+      object: stringMember(fixture, "object") ?? "",
+      generation: stringMember(fixture, "generation") ?? "",
+      sha256: stringMember(fixture, "sha256") ?? "",
+      tar_sha256: stringMember(fixture, "tar_sha256") ?? "",
+      fingerprint: stringMember(fixture, "fingerprint") ?? "",
+      query_vectors_sha256: stringMember(fixture, "query_vectors_sha256") ?? "",
+      loadgen_sha256: stringMember(fixture, "loadgen_sha256") ?? "",
+    },
+    recipe_sha256: recipeDigest(required(flags, "--recipe-root")),
+    sources: {
+      resources: required(flags, "--source"),
+      postgres_settings: required(flags, "--source"),
+      fixture: required(flags, "--fixture"),
+      recipe: required(flags, "--recipe-root"),
+    },
+  };
+  const problems = expectedEnvironmentProblems(manifest);
+  if (problems.length > 0)
+    throw new InputError(`the expected environment is incomplete: ${problems.join("; ")}`);
+  writeFileSync(required(flags, "--out"), canonical(manifest));
+  return 0;
+}
+
 async function runInputs(flags: Flags): Promise<number> {
   refuseUnknown(flags, [
     "--rate",
@@ -691,9 +869,11 @@ async function runInputs(flags: Flags): Promise<number> {
         : integer(interval, "--sample-interval-ms", 10, MAX_SAMPLE_INTERVAL_MS),
     lock_waits: LOCK_PLAN,
     lock_wait_phase: lockWaits,
-    ...(optional(flags, "--site-times") === undefined ? {} : {
-      lock_wait_times: readJSON<SiteTimeRows>(required(flags, "--site-times")),
-    }),
+    ...(optional(flags, "--site-times") === undefined
+      ? {}
+      : {
+          lock_wait_times: readJSON<SiteTimeRows>(required(flags, "--site-times")),
+        }),
     fixture_fingerprint: hex(required(flags, "--fixture-fingerprint"), "--fixture-fingerprint", 64),
     loadgen_sha256: hex(required(flags, "--loadgen-sha256"), "--loadgen-sha256", 64),
     stub_port: integer(required(flags, "--stub-port"), "--stub-port", 1024, 65535),
@@ -9368,22 +9548,49 @@ interface LockWaitSchedule {
 function siteResources(site: Site): string[] {
   const steps = [...site.setup, ...(site.beforeHold ?? []), ...(site.afterHold ?? [])];
   const resources = new Set<string>();
-  const own = new Proxy<Record<string, string>>({}, {
-    get: (_target, key) => `own:${String(key)}`,
-  });
-  const context = { session: "fixture-session", login: "fixture-person",
-    project: "fixture-project", otherProject: "fixture-other-project", o: own };
+  const own = new Proxy<Record<string, string>>(
+    {},
+    {
+      get: (_target, key) => `own:${String(key)}`,
+    }
+  );
+  const context = {
+    session: "fixture-session",
+    login: "fixture-person",
+    project: "fixture-project",
+    otherProject: "fixture-other-project",
+    o: own,
+  };
   // A request this context cannot build boots nothing by its method; reach and the setup steps
   // below still say whether it needs a second boot.
   let method = "";
-  try { method = site.request(context).method; } catch { method = ""; }
+  try {
+    method = site.request(context).method;
+  } catch {
+    method = "";
+  }
   const key = site.key(context);
-  if (site.lock === "registry" || steps.includes("legacy-process") ||
-      key === "project:fixture-project" || site.lock === "rank" ||
-      (site.lock === "marks" && key === "fixture-person")) return ["*"];
-  if (["BOOT", "COMMAND", "STOP"].includes(method) || site.reach === "census" ||
-      steps.some((step) => ["backfill-document", "last-actor-room", "compaction-sweep-room",
-        "replaced-history-room", "project-owner-target"].includes(step))) {
+  if (
+    site.lock === "registry" ||
+    steps.includes("legacy-process") ||
+    key === "project:fixture-project" ||
+    site.lock === "rank" ||
+    (site.lock === "marks" && key === "fixture-person")
+  )
+    return ["*"];
+  if (
+    ["BOOT", "COMMAND", "STOP"].includes(method) ||
+    site.reach === "census" ||
+    steps.some((step) =>
+      [
+        "backfill-document",
+        "last-actor-room",
+        "compaction-sweep-room",
+        "replaced-history-room",
+        "project-owner-target",
+      ].includes(step)
+    )
+  ) {
     // The intake and auxiliary servers run the same duty leases as a second boot, so neither may
     // stand while one runs (runLockWaits stops them first); undeliverable-mention's maintenance
     // sweep was taken by the intake server's process in its place.
@@ -9391,15 +9598,49 @@ function siteResources(site: Site): string[] {
     resources.add("intake/durables");
     resources.add("aux/listener-gate/model");
   }
-  if (site.on === "intake" || site.on === "window-intake" || site.lock === "claim" ||
-      site.nats === true || steps.some((step) => ["legion-state-event", "legion-read-in-flight",
-        "window-approved-pull", "window-link-read", "window-facts-row", "window-checks-row",
-        "window-group-row", "window-queued-row", "intake-pull-request", "intake-run",
-        "change-log-free-write"].includes(step))) resources.add("intake/durables");
-  if (site.on === "aux" || site.on === "spec" || site.gate !== undefined ||
-      steps.some((step) => ["block-ask", "rebuild-issue", "rebuild-room-idle", "spec-tree",
-        "approved-spec", "closed-browser-spec", "mention", "session-message",
-        "undeliverable-mention", "changed-spec", "suggestion-comment", "approval-request"].includes(step)))
+  if (
+    site.on === "intake" ||
+    site.on === "window-intake" ||
+    site.lock === "claim" ||
+    site.nats === true ||
+    steps.some((step) =>
+      [
+        "legion-state-event",
+        "legion-read-in-flight",
+        "window-approved-pull",
+        "window-link-read",
+        "window-facts-row",
+        "window-checks-row",
+        "window-group-row",
+        "window-queued-row",
+        "intake-pull-request",
+        "intake-run",
+        "change-log-free-write",
+      ].includes(step)
+    )
+  )
+    resources.add("intake/durables");
+  if (
+    site.on === "aux" ||
+    site.on === "spec" ||
+    site.gate !== undefined ||
+    steps.some((step) =>
+      [
+        "block-ask",
+        "rebuild-issue",
+        "rebuild-room-idle",
+        "spec-tree",
+        "approved-spec",
+        "closed-browser-spec",
+        "mention",
+        "session-message",
+        "undeliverable-mention",
+        "changed-spec",
+        "suggestion-comment",
+        "approval-request",
+      ].includes(step)
+    )
+  )
     resources.add("aux/listener-gate/model");
   if (site.readWitness !== undefined || site.id === "counts-reconcile")
     resources.add("postgres-statement-log");
@@ -9413,14 +9654,31 @@ function siteResources(site: Site): string[] {
   if (site.lock === "observations") resources.add("observations");
   if (site.lock === "deploy-program") resources.add(`deploy-program:${key}`);
   if (key.includes("fixture-other-project")) resources.add("fixture-other-project");
-  if (site.lock === "copy" || site.lock === "project-documents" ||
-      steps.some((step) => ["project-block-ask", "project-document", "project-browser"].includes(step)))
+  if (
+    site.lock === "copy" ||
+    site.lock === "project-documents" ||
+    steps.some((step) =>
+      ["project-block-ask", "project-document", "project-browser"].includes(step)
+    )
+  )
     resources.add("fixture-project-documents/copies");
   if (site.lock === "agent-documents") resources.add("fixture-session-documents");
   if (site.lock === "cursor") resources.add("suggestion-cursor");
-  if (["source-reindex", "scope-reindex", "window-item", "item-block-index", "edit-notice",
-    "reference-excerpt", "document-window", "block-index-comment-nodes", "block-index",
-    "room-history-replaced"].includes(site.id)) resources.add("running-document-loops");
+  if (
+    [
+      "source-reindex",
+      "scope-reindex",
+      "window-item",
+      "item-block-index",
+      "edit-notice",
+      "reference-excerpt",
+      "document-window",
+      "block-index-comment-nodes",
+      "block-index",
+      "room-history-replaced",
+    ].includes(site.id)
+  )
+    resources.add("running-document-loops");
   return [...resources].sort();
 }
 
@@ -9459,15 +9717,27 @@ export function lockWaitSchedule(
     const rows = table?.rows.filter((row) => row.id === id) ?? [];
     const row = rows[0];
     const raw = row?.elapsed_s ?? null;
-    const measured = rows.length === 1 && row?.status === "ok" && typeof raw === "number" &&
-      Number.isFinite(raw) && raw >= 5 &&
+    const measured =
+      rows.length === 1 &&
+      row?.status === "ok" &&
+      typeof raw === "number" &&
+      Number.isFinite(raw) &&
+      raw >= 5 &&
       (recipeSha256 === undefined || table?.recipe_sha256 === recipeSha256);
     if (!measured) missing.push(id);
     const resources = siteResources(site);
-    return { id, lane: 0, resources, reason: resources.length === 0
-      ? "holder and setup use this site's own issue/document"
-      : `serialized phase paths: ${resources.join(", ")}`,
-      estimated_s: measured ? raw as number : defaultS, raw_span_s: raw, measured };
+    return {
+      id,
+      lane: 0,
+      resources,
+      reason:
+        resources.length === 0
+          ? "holder and setup use this site's own issue/document"
+          : `serialized phase paths: ${resources.join(", ")}`,
+      estimated_s: measured ? (raw as number) : defaultS,
+      raw_span_s: raw,
+      measured,
+    };
   });
   // Longest first, so a wave's sites take similar times and a short site never waits out a long one.
   pending.sort((a, b) => b.estimated_s - a.estimated_s);
@@ -9476,10 +9746,16 @@ export function lockWaitSchedule(
   while (pending.length > 0) {
     const sites: LaneSite[] = [];
     const used = new Set<string>();
-    for (let index = 0; index < pending.length && sites.length < lanes.length;) {
+    for (let index = 0; index < pending.length && sites.length < lanes.length; ) {
       const site = pending[index] as LaneSite;
-      if (used.has("*") || (sites.length > 0 && site.resources.includes("*")) ||
-          site.resources.some((resource) => used.has(resource))) { index++; continue; }
+      if (
+        used.has("*") ||
+        (sites.length > 0 && site.resources.includes("*")) ||
+        site.resources.some((resource) => used.has(resource))
+      ) {
+        index++;
+        continue;
+      }
       pending.splice(index, 1);
       site.lane = sites.length + 1;
       sites.push(site);
@@ -9489,17 +9765,32 @@ export function lockWaitSchedule(
     elapsed += duration;
     for (const site of sites) {
       const lane = lanes[site.lane - 1];
-      if (lane !== undefined) { lane.work_s += site.estimated_s; lane.estimated_s = elapsed; }
+      if (lane !== undefined) {
+        lane.work_s += site.estimated_s;
+        lane.estimated_s = elapsed;
+      }
     }
     waves.push({ sites, estimated_s: duration });
   }
   const overhead = table?.overhead;
-  const overheadMeasured = overhead !== undefined && Number.isFinite(overhead.setup_s) &&
+  const overheadMeasured =
+    overhead !== undefined &&
+    Number.isFinite(overhead.setup_s) &&
     Number.isFinite(overhead.teardown_s) &&
     (recipeSha256 === undefined || table?.recipe_sha256 === recipeSha256);
-  return { lanes, waves, margin: 1.25, longest_s: elapsed, default_s: defaultS, missing,
-    overhead_s: overheadMeasured && overhead !== undefined ? overhead.setup_s + overhead.teardown_s : defaultS,
-    overhead_measured: overheadMeasured };
+  return {
+    lanes,
+    waves,
+    margin: 1.25,
+    longest_s: elapsed,
+    default_s: defaultS,
+    missing,
+    overhead_s:
+      overheadMeasured && overhead !== undefined
+        ? overhead.setup_s + overhead.teardown_s
+        : defaultS,
+    overhead_measured: overheadMeasured,
+  };
 }
 
 /**
@@ -9509,20 +9800,32 @@ export function lockWaitSchedule(
  */
 export function lockWaitBudget(schedule: LockWaitSchedule, limitS: number, diagnostic = false) {
   const requiredS = (schedule.longest_s + schedule.overhead_s) * schedule.margin;
-  return { pass: (diagnostic || (schedule.missing.length === 0 && schedule.overhead_measured)) &&
+  return {
+    pass:
+      (diagnostic || (schedule.missing.length === 0 && schedule.overhead_measured)) &&
       requiredS <= limitS,
-    required_s: requiredS, limit_s: limitS, margin: schedule.margin,
-    missing: schedule.missing, overhead_measured: schedule.overhead_measured, diagnostic };
+    required_s: requiredS,
+    limit_s: limitS,
+    margin: schedule.margin,
+    missing: schedule.missing,
+    overhead_measured: schedule.overhead_measured,
+    diagnostic,
+  };
 }
 
 async function runLockWaitBudget(flags: Flags): Promise<number> {
   refuseUnknown(flags, ["--inputs", "--phase-limit-s", "--diagnostic", "--out"]);
   const inputs = readJSON<Inputs>(required(flags, "--inputs"));
-  const schedule = lockWaitSchedule(inputs.lock_waits.sites.map(({ id }) => id), inputs.lock_wait_times,
-    optional(flags, "--diagnostic") === "true" ? undefined : inputs.recipe_sha256);
-  const budget = lockWaitBudget(schedule,
+  const schedule = lockWaitSchedule(
+    inputs.lock_waits.sites.map(({ id }) => id),
+    inputs.lock_wait_times,
+    optional(flags, "--diagnostic") === "true" ? undefined : inputs.recipe_sha256
+  );
+  const budget = lockWaitBudget(
+    schedule,
     integer(optional(flags, "--phase-limit-s") ?? "14400", "--phase-limit-s", 1, 86400),
-    optional(flags, "--diagnostic") === "true");
+    optional(flags, "--diagnostic") === "true"
+  );
   const record = { ...budget, schedule };
   const out = optional(flags, "--out");
   if (out !== undefined) writeFileSync(out, canonical(record));
@@ -9905,11 +10208,23 @@ interface LockWaitsFile {
   /** Active attempts by lane; writing one lane never removes another lane's evidence. */
   in_flight: Record<string, InFlight>;
   /** The quiet-owner sites' issues prepareQuietOwners made before the phase loop. */
-  prepared?: { id: string; key: string | null; created_us: number; settled_ms: number | null; failure?: string }[];
+  prepared?: {
+    id: string;
+    key: string | null;
+    created_us: number;
+    settled_ms: number | null;
+    failure?: string;
+  }[];
   /** The second boots, by log name, that held the decisions step (secondBootEnv). */
   decisions_step_held?: string[];
   /** When the phase's process, its quiet-owner preparation, its sites and its whole run began and ended. */
-  overhead?: { process_start_us: number; preparing_us: number; sites_start_us: number; sites_end_us: number; ended_us: number };
+  overhead?: {
+    process_start_us: number;
+    preparing_us: number;
+    sites_start_us: number;
+    sites_end_us: number;
+    ended_us: number;
+  };
 }
 
 /**
@@ -10347,7 +10662,11 @@ export function rollbackLines(text: string, log: string, held = HELD_MESSAGE): R
     const at = rfc3339Micros(stringMember(fields, "time") ?? "");
     const msg = stringMember(fields, "msg") ?? "";
     const path = stringMember(fields, "path") ?? "";
-    const message = msg.endsWith(ROLLBACK_MESSAGE) ? "rollback" : msg.endsWith(held) ? "held" : null;
+    const message = msg.endsWith(ROLLBACK_MESSAGE)
+      ? "rollback"
+      : msg.endsWith(held)
+        ? "held"
+        : null;
     if (stringMember(fields, "level") !== "WARN" || message === null || Number.isNaN(at)) continue;
     lines.push({
       at_us: at,
@@ -10497,7 +10816,8 @@ export function rollbackTable(
     table[phase.name] = paths.map((path) => {
       const ofPath = inPhase.filter((line) => line.path === path && line.message === "rollback");
       const held = inPhase.filter((line) => line.path === path && line.message === "held").length;
-      if (path === "claim") return { path, lines: ofPath.length, held, rows: null, committed: null };
+      if (path === "claim")
+        return { path, lines: ofPath.length, held, rows: null, committed: null };
       const last = new Map<string, RollbackLine>();
       for (const line of ofPath) {
         const key = JSON.stringify([line.kind, line.id]);
@@ -11670,16 +11990,25 @@ async function runLockWaits(flags: Flags): Promise<number> {
     );
   }
   const selected = optional(flags, "--witness-sites")?.split(",") ?? plan.sites.map(({ id }) => id);
-  if (optional(flags, "--witness-sites") !== undefined && optional(flags, "--diagnostic") !== "true")
+  if (
+    optional(flags, "--witness-sites") !== undefined &&
+    optional(flags, "--diagnostic") !== "true"
+  )
     throw new InputError("--witness-sites requires --diagnostic true; it counts for no check");
   const diagnostic = optional(flags, "--diagnostic") === "true";
   // A diagnostic drives each selected site alone, timed, and counts for no check.
-  const schedule = lockWaitSchedule(selected, inputs.lock_wait_times,
-    diagnostic ? undefined : inputs.recipe_sha256, diagnostic ? 1 : 4);
+  const schedule = lockWaitSchedule(
+    selected,
+    inputs.lock_wait_times,
+    diagnostic ? undefined : inputs.recipe_sha256,
+    diagnostic ? 1 : 4
+  );
   const budget = lockWaitBudget(schedule, phaseLimitS, diagnostic);
   console.log(canonical({ budget, schedule }));
   if (!diagnostic && !budget.pass)
-    throw new InputError("the resource-constrained lock-wait schedule lacks whole-site timings or exceeds its bound with margin");
+    throw new InputError(
+      "the resource-constrained lock-wait schedule lacks whole-site timings or exceeds its bound with margin"
+    );
   const booted = plan.sites.filter(({ id }) => {
     const reach = SITES.find((site) => site.id === id)?.reach;
     return reach === "boot" || reach === "census";
@@ -11784,9 +12113,13 @@ async function runLockWaits(flags: Flags): Promise<number> {
     }
     const lanes: Phase[] = [phase];
     for (let lane = 2; lane <= schedule.lanes.length; lane++) {
-      const next = { ...phase, holder: connect(database), watch: connect(database),
+      const next = {
+        ...phase,
+        holder: connect(database),
+        watch: connect(database),
         stage: connect({ ...statistics, dbname: database.dbname }),
-        contention: new ContentionWorker({ ...statistics, dbname: database.dbname }) };
+        contention: new ContentionWorker({ ...statistics, dbname: database.dbname }),
+      };
       extraLanes.push(next);
       next.sessions = [
         await nameSession(next.holder, "holder", HOLDER_APPLICATION),
@@ -11796,7 +12129,10 @@ async function runLockWaits(flags: Flags): Promise<number> {
       ].map((session) => ({ ...session, lane }));
       for (const key of ["aux", "auxStarts", "intake", "intakeStarts"] as const) {
         Object.defineProperty(next, key, {
-          get: () => phase[key], set: (value) => { Reflect.set(phase, key, value); },
+          get: () => phase[key],
+          set: (value) => {
+            Reflect.set(phase, key, value);
+          },
         });
       }
       file.sessions.push(...next.sessions);
@@ -11808,30 +12144,35 @@ async function runLockWaits(flags: Flags): Promise<number> {
     let phaseStopped = false;
     const readers = lanes.map(() => {
       const dir = out.includes("/") ? out.slice(0, out.lastIndexOf("/")) : ".";
-      return ["samples", "clock-samples", "lock-samples"].map((name) =>
-        new LiveSamplerReader(`${dir}/${name}.ndjson.gz.live.ndjson`));
+      return ["samples", "clock-samples", "lock-samples"].map(
+        (name) => new LiveSamplerReader(`${dir}/${name}.ndjson.gz.live.ndjson`)
+      );
     });
     const runLane = async (phase: Phase, lane: number, laneSites: LaneSite[]) => {
-    const { holder, watch, stage, contention, sessions } = phase;
-    const [activityLive, clockLive, lockLive] = readers[lane - 1] as [LiveSamplerReader, LiveSamplerReader, LiveSamplerReader];
-    // The site whose drive a bound stopped (stopDrive), whose holder and watch sessions it ended.
-    // Typed by assertion: stopDrive assigns it from a closure, which narrowing does not follow.
-    let stoppedSite = null as string | null;
-    // stopDrive ends the drive a bound left in flight before the phase goes on. The holder and
-    // watch sessions end at once, so each statement of the drive on them fails and it takes, holds
-    // and polls nothing more; their backends end too, one waiting for a lock among them, and the
-    // staging session's statement is cancelled, which keeps that session for the cleanup. The
-    // drive's own finally (driveSite) then opens its gates, lets its paused processes go on, stops
-    // its second boots and servers and runs its site cleanups, each failure in its record, which
-    // stopDrive answers once the drive has ended, or null where the drive itself failed.
-    const stopDrive = async (siteId: string, work: Promise<WaitRecord>) => {
-      stoppedSite = siteId;
-      phaseStopped = true;
-      await Promise.all([holder.close({ timeout: 0 }), watch.close({ timeout: 0 })]);
-      const control = connect(statistics);
-      try {
-        const named = sessions.filter(({ role }) => role !== "contention");
-        const signalled: { role: string; pid: number; ended: boolean }[] = await control`
+      const { holder, watch, stage, contention, sessions } = phase;
+      const [activityLive, clockLive, lockLive] = readers[lane - 1] as [
+        LiveSamplerReader,
+        LiveSamplerReader,
+        LiveSamplerReader,
+      ];
+      // The site whose drive a bound stopped (stopDrive), whose holder and watch sessions it ended.
+      // Typed by assertion: stopDrive assigns it from a closure, which narrowing does not follow.
+      let stoppedSite = null as string | null;
+      // stopDrive ends the drive a bound left in flight before the phase goes on. The holder and
+      // watch sessions end at once, so each statement of the drive on them fails and it takes, holds
+      // and polls nothing more; their backends end too, one waiting for a lock among them, and the
+      // staging session's statement is cancelled, which keeps that session for the cleanup. The
+      // drive's own finally (driveSite) then opens its gates, lets its paused processes go on, stops
+      // its second boots and servers and runs its site cleanups, each failure in its record, which
+      // stopDrive answers once the drive has ended, or null where the drive itself failed.
+      const stopDrive = async (siteId: string, work: Promise<WaitRecord>) => {
+        stoppedSite = siteId;
+        phaseStopped = true;
+        await Promise.all([holder.close({ timeout: 0 }), watch.close({ timeout: 0 })]);
+        const control = connect(statistics);
+        try {
+          const named = sessions.filter(({ role }) => role !== "contention");
+          const signalled: { role: string; pid: number; ended: boolean }[] = await control`
           select s.role, a.pid,
                  case when s.role = 'stage' then pg_cancel_backend(a.pid)
                       else pg_terminate_backend(a.pid, 5000) end as ended
@@ -11841,264 +12182,266 @@ async function runLockWaits(flags: Flags): Promise<number> {
                  s (role, pid, backend_start_us)
           join pg_stat_activity a on a.pid = s.pid
            and (extract(epoch from a.backend_start) * 1000000)::float8 = s.backend_start_us`;
-        for (const { role, pid, ended } of signalled) {
-          if (role !== "stage" && !ended)
-            file.failures.push(`the ${role} backend ${pid} did not end within 5 s of the bound`);
-        }
-      } catch (error) {
-        file.failures.push(
-          `the bound could not end the holder and watch backends: ${messageOf(error)}`
-        );
-      } finally {
-        await control.close();
-      }
-      try {
-        return await work;
-      } catch (error) {
-        file.failures.push(
-          `the drive the bound stopped at site ${siteId} failed: ${messageOf(error)}`
-        );
-        return null;
-      }
-    };
-    {
-      // A site's own record, or a bound reached while the site ran (its own attempt bound, or
-      // the phase's backstop): the drive is then stopped, and the phase ends naming it.
-      for (const { id } of laneSites) {
-        const index = plan.sites.findIndex((site) => site.id === id);
-        const siteStarted = performance.now();
-        const elapsedS = () => Math.round((performance.now() - siteStarted) / 1000);
-        const notDriven = selected.filter((id) => !file.waits.some((wait) => wait.id === id));
-        if (phaseLeftMs() <= 0) {
+          for (const { role, pid, ended } of signalled) {
+            if (role !== "stage" && !ended)
+              file.failures.push(`the ${role} backend ${pid} did not end within 5 s of the bound`);
+          }
+        } catch (error) {
           file.failures.push(
-            `the lock-wait phase reached its ${phaseLimitS} s bound before site ${id}; ${notDriven.length} sites were not driven: ${notDriven.join(", ")}`
+            `the bound could not end the holder and watch backends: ${messageOf(error)}`
           );
-          console.log(
-            `${isoOf(nowMicros())} BOUND before ${id}: ${notDriven.length} sites not driven`
+        } finally {
+          await control.close();
+        }
+        try {
+          return await work;
+        } catch (error) {
+          file.failures.push(
+            `the drive the bound stopped at site ${siteId} failed: ${messageOf(error)}`
           );
-          break;
+          return null;
         }
-        const site = SITES.find((candidate) => candidate.id === id) as Site;
-        if (arm === "base" && site.baseAbsent !== undefined) {
-          file.not_applicable = [...(file.not_applicable ?? []), { id, reason: site.baseAbsent }];
-          console.log(`${isoOf(nowMicros())} not applicable ${id}: ${site.baseAbsent}`);
-          continue;
-        }
-        const resources = siteResources(site);
-        if (resources.includes("second-boot/census")) {
-          if (!(site.on === "intake" || site.on === "window-intake")) await stopIntake(phase);
-          if (!(site.on === "aux" || site.on === "spec" || site.gate !== undefined)) {
-            await phase.aux?.booted.stop();
-            phase.aux = null;
+      };
+      {
+        // A site's own record, or a bound reached while the site ran (its own attempt bound, or
+        // the phase's backstop): the drive is then stopped, and the phase ends naming it.
+        for (const { id } of laneSites) {
+          const index = plan.sites.findIndex((site) => site.id === id);
+          const siteStarted = performance.now();
+          const elapsedS = () => Math.round((performance.now() - siteStarted) / 1000);
+          const notDriven = selected.filter((id) => !file.waits.some((wait) => wait.id === id));
+          if (phaseLeftMs() <= 0) {
+            file.failures.push(
+              `the lock-wait phase reached its ${phaseLimitS} s bound before site ${id}; ${notDriven.length} sites were not driven: ${notDriven.join(", ")}`
+            );
+            console.log(
+              `${isoOf(nowMicros())} BOUND before ${id}: ${notDriven.length} sites not driven`
+            );
+            break;
           }
-        }
-        const siteLimitS = siteBoundS(plan, site);
-        console.log(
-          `${isoOf(nowMicros())} start ${id} (site ${index + 1} of ${plan.sites.length}; attempt bound ${siteLimitS} s, phase bound ${Math.round(phaseLeftMs() / 1000)} s left)`
-        );
-        const paused: WaitRecord[] = [];
-        // Before each attempt the file names it, with the site's attempts already ended, so a
-        // phase ended from outside (the drive's process-group timeout, a kill) leaves which site
-        // and which attempt it was driving.
-        const attempt = (): InFlight => {
-          const inFlight: InFlight = {
-            lane,
-            site: id,
-            site_number: index + 1,
-            sites: plan.sites.length,
-            attempt: paused.length + 1,
-            started_us: nowMicros(),
-            finished_attempts: [...paused],
-            not_driven_whole: notDriven,
-            stopped: null,
+          const site = SITES.find((candidate) => candidate.id === id) as Site;
+          if (arm === "base" && site.baseAbsent !== undefined) {
+            file.not_applicable = [...(file.not_applicable ?? []), { id, reason: site.baseAbsent }];
+            console.log(`${isoOf(nowMicros())} not applicable ${id}: ${site.baseAbsent}`);
+            continue;
+          }
+          const resources = siteResources(site);
+          if (resources.includes("second-boot/census")) {
+            if (!(site.on === "intake" || site.on === "window-intake")) await stopIntake(phase);
+            if (!(site.on === "aux" || site.on === "spec" || site.gate !== undefined)) {
+              await phase.aux?.booted.stop();
+              phase.aux = null;
+            }
+          }
+          const siteLimitS = siteBoundS(plan, site);
+          console.log(
+            `${isoOf(nowMicros())} start ${id} (site ${index + 1} of ${plan.sites.length}; attempt bound ${siteLimitS} s, phase bound ${Math.round(phaseLeftMs() / 1000)} s left)`
+          );
+          const paused: WaitRecord[] = [];
+          // Before each attempt the file names it, with the site's attempts already ended, so a
+          // phase ended from outside (the drive's process-group timeout, a kill) leaves which site
+          // and which attempt it was driving.
+          const attempt = (): InFlight => {
+            const inFlight: InFlight = {
+              lane,
+              site: id,
+              site_number: index + 1,
+              sites: plan.sites.length,
+              attempt: paused.length + 1,
+              started_us: nowMicros(),
+              finished_attempts: [...paused],
+              not_driven_whole: notDriven,
+              stopped: null,
+            };
+            file.in_flight[String(lane)] = inFlight;
+            writeLockWaits(out, file);
+            return inFlight;
           };
-          file.in_flight[String(lane)] = inFlight;
-          writeLockWaits(out, file);
-          return inFlight;
-        };
-        const withinBounds = async (inFlight: InFlight, work: Promise<WaitRecord>) => {
-          const outcome = await withinBound(work, Math.min(siteLimitS * 1000, phaseLeftMs()));
-          if (outcome !== "phase bound") return outcome;
-          const bound =
-            phaseLeftMs() <= 0
-              ? `the lock-wait phase reached its ${phaseLimitS} s bound`
-              : `site ${id} passed its ${siteLimitS} s attempt bound`;
-          const atS = elapsedS();
-          console.log(`${isoOf(nowMicros())} BOUND during ${id} after ${atS} s: ${bound}`);
-          inFlight.stopped = await stopDrive(id, work);
-          console.log(
-            `${isoOf(nowMicros())} stopped ${id}'s drive ${elapsedS() - atS} s after its bound`
-          );
-          return { bound, atS };
-        };
-        // A site whose drive past 5 s ends in a refusal is driven again, its holder letting go
-        // before the site's own deadline, so the waiting call succeeds (Site.contention).
-        // All samplers' actual shared-pause rule selects retries, including a contention gap
-        // at most 100 ms that joins another sampler's wide gap, and so does a read-only site's
-        // protected read that was not seen or not tied to its waiting request. Every attempt
-        // remains evidence.
-        const drive = async (): Promise<WaitRecord> => {
-          const record = await driveSite(phase, site, "hold");
-          if (
-            site.contention !== undefined &&
-            stoppedSite === null &&
-            !(site.id === "shutdown-cursor" && record.waiters.length === 0)
-          )
-            record.contention_drive = await driveSite(phase, site, "contention");
-          return record;
-        };
-        const gapped = async (record: WaitRecord) => {
-          let start = Number.POSITIVE_INFINITY;
-          let end = Number.NEGATIVE_INFINITY;
-          for (const drive of allWaitDrives(record)) {
-            const reads = drive.contention?.reads;
-            start = Math.min(start, reads?.[0]?.[3] ?? Number.POSITIVE_INFINITY);
-            end = Math.max(end, reads?.at(-1)?.[3] ?? Number.NEGATIVE_INFINITY);
-          }
-          if (!Number.isFinite(start) || end <= start) return false;
-          // Read through the drive's final answer, rather than decide on an incomplete journal.
-          const deadline = performance.now() + plan.reach_limit_s * 1000;
-          try {
-            const [activity, clock, locks] = await Promise.all([
-              activityLive.read(start, end, deadline),
-              clockLive.read(start, end, deadline),
-              lockLive.read(start, end, deadline),
-            ]);
-            return driveNeedsRetry(record, {
-              windowStart: start,
-              windowEnd: end,
-              activity: activity.samples.map((sample) => sample.paced),
-              activityTimes: activity.samples.map((sample) => sample.t_us ?? sample.paced[3]),
-              activityPid: activity.pid,
-              unpaced: 0,
-              hidden: new Map(),
-              activityHeldOff: activity.samples.flatMap((sample) =>
-                sample.held_off === null
-                  ? []
-                  : [
-                      {
-                        ended_us: sample.t_us ?? sample.paced[3],
-                        ...sample.held_off,
-                      },
-                    ]
-              ),
-              clock: {
-                pid: clock.pid,
-                samples: clock.samples.map((sample) => sample.paced),
-                heldOff: clock.samples.flatMap((sample) =>
+          const withinBounds = async (inFlight: InFlight, work: Promise<WaitRecord>) => {
+            const outcome = await withinBound(work, Math.min(siteLimitS * 1000, phaseLeftMs()));
+            if (outcome !== "phase bound") return outcome;
+            const bound =
+              phaseLeftMs() <= 0
+                ? `the lock-wait phase reached its ${phaseLimitS} s bound`
+                : `site ${id} passed its ${siteLimitS} s attempt bound`;
+            const atS = elapsedS();
+            console.log(`${isoOf(nowMicros())} BOUND during ${id} after ${atS} s: ${bound}`);
+            inFlight.stopped = await stopDrive(id, work);
+            console.log(
+              `${isoOf(nowMicros())} stopped ${id}'s drive ${elapsedS() - atS} s after its bound`
+            );
+            return { bound, atS };
+          };
+          // A site whose drive past 5 s ends in a refusal is driven again, its holder letting go
+          // before the site's own deadline, so the waiting call succeeds (Site.contention).
+          // All samplers' actual shared-pause rule selects retries, including a contention gap
+          // at most 100 ms that joins another sampler's wide gap, and so does a read-only site's
+          // protected read that was not seen or not tied to its waiting request. Every attempt
+          // remains evidence.
+          const drive = async (): Promise<WaitRecord> => {
+            const record = await driveSite(phase, site, "hold");
+            if (
+              site.contention !== undefined &&
+              stoppedSite === null &&
+              !(site.id === "shutdown-cursor" && record.waiters.length === 0)
+            )
+              record.contention_drive = await driveSite(phase, site, "contention");
+            return record;
+          };
+          const gapped = async (record: WaitRecord) => {
+            let start = Number.POSITIVE_INFINITY;
+            let end = Number.NEGATIVE_INFINITY;
+            for (const drive of allWaitDrives(record)) {
+              const reads = drive.contention?.reads;
+              start = Math.min(start, reads?.[0]?.[3] ?? Number.POSITIVE_INFINITY);
+              end = Math.max(end, reads?.at(-1)?.[3] ?? Number.NEGATIVE_INFINITY);
+            }
+            if (!Number.isFinite(start) || end <= start) return false;
+            // Read through the drive's final answer, rather than decide on an incomplete journal.
+            const deadline = performance.now() + plan.reach_limit_s * 1000;
+            try {
+              const [activity, clock, locks] = await Promise.all([
+                activityLive.read(start, end, deadline),
+                clockLive.read(start, end, deadline),
+                lockLive.read(start, end, deadline),
+              ]);
+              return driveNeedsRetry(record, {
+                windowStart: start,
+                windowEnd: end,
+                activity: activity.samples.map((sample) => sample.paced),
+                activityTimes: activity.samples.map((sample) => sample.t_us ?? sample.paced[3]),
+                activityPid: activity.pid,
+                unpaced: 0,
+                hidden: new Map(),
+                activityHeldOff: activity.samples.flatMap((sample) =>
                   sample.held_off === null
                     ? []
                     : [
                         {
-                          answered_us: sample.paced[3],
+                          ended_us: sample.t_us ?? sample.paced[3],
                           ...sample.held_off,
                         },
                       ]
                 ),
-                errors: 0,
-                failures: [],
-                ended: true,
-              },
-              locks: {
-                pid: locks.pid,
-                samples: locks.samples.map((sample) => sample.paced),
-                heldOff: locks.samples.flatMap((sample) =>
-                  sample.held_off === null
-                    ? []
-                    : [{ answered_us: sample.paced[3], ...sample.held_off }]
-                ),
-                errors: 0,
-                failures: [],
-                ended: true,
-              },
-              waits: [],
-              outage: null,
-            });
-          } catch (error) {
-            record.failures.push(`reading live pause evidence: ${messageOf(error)}`);
-            return true;
-          }
-        };
-        const first = await withinBounds(attempt(), drive());
-        if ("bound" in first) {
-          file.failures.push(
-            `${first.bound} while site ${id} ran (${first.atS} s in); ${notDriven.length} sites were not driven whole: ${notDriven.join(", ")}`
-          );
-          writeLockWaits(out, file);
-          break;
-        }
-        let record = first;
-        let bounded: { bound: string; atS: number } | null = null;
-        const againReason = async (record: WaitRecord): Promise<string | null> =>
-          (await gapped(record))
-            ? "its drive has a proved node pause or a sampler coverage gap over 100 ms"
-            : site.readWitness !== undefined && readWitnessMissing(record, site.readWitness)
-              ? `its protected read of ${site.readWitness} was not seen tied to its waiting request`
-              : null;
-        for (
-          let reason = await againReason(record);
-          paused.length < DRIVE_AGAINS && reason !== null;
-          reason = await againReason(record)
-        ) {
-          paused.push(record);
-          console.log(`${isoOf(nowMicros())} again ${id}: ${reason}; earlier evidence is retained`);
-          const again = await withinBounds(attempt(), drive());
-          if ("bound" in again) {
-            bounded = again;
+                clock: {
+                  pid: clock.pid,
+                  samples: clock.samples.map((sample) => sample.paced),
+                  heldOff: clock.samples.flatMap((sample) =>
+                    sample.held_off === null
+                      ? []
+                      : [
+                          {
+                            answered_us: sample.paced[3],
+                            ...sample.held_off,
+                          },
+                        ]
+                  ),
+                  errors: 0,
+                  failures: [],
+                  ended: true,
+                },
+                locks: {
+                  pid: locks.pid,
+                  samples: locks.samples.map((sample) => sample.paced),
+                  heldOff: locks.samples.flatMap((sample) =>
+                    sample.held_off === null
+                      ? []
+                      : [{ answered_us: sample.paced[3], ...sample.held_off }]
+                  ),
+                  errors: 0,
+                  failures: [],
+                  ended: true,
+                },
+                waits: [],
+                outage: null,
+              });
+            } catch (error) {
+              record.failures.push(`reading live pause evidence: ${messageOf(error)}`);
+              return true;
+            }
+          };
+          const first = await withinBounds(attempt(), drive());
+          if ("bound" in first) {
+            file.failures.push(
+              `${first.bound} while site ${id} ran (${first.atS} s in); ${notDriven.length} sites were not driven whole: ${notDriven.join(", ")}`
+            );
+            writeLockWaits(out, file);
             break;
           }
-          record = again;
-        }
-        if (bounded !== null) {
-          // The attempts already ended stay as evidence (in_flight.finished_attempts); the site
-          // holds no record of a whole drive.
-          file.failures.push(
-            `${bounded.bound} while site ${id} ran again (${bounded.atS} s in); ${notDriven.length} sites were not driven whole: ${notDriven.join(", ")}`
-          );
+          let record = first;
+          let bounded: { bound: string; atS: number } | null = null;
+          const againReason = async (record: WaitRecord): Promise<string | null> =>
+            (await gapped(record))
+              ? "its drive has a proved node pause or a sampler coverage gap over 100 ms"
+              : site.readWitness !== undefined && readWitnessMissing(record, site.readWitness)
+                ? `its protected read of ${site.readWitness} was not seen tied to its waiting request`
+                : null;
+          for (
+            let reason = await againReason(record);
+            paused.length < DRIVE_AGAINS && reason !== null;
+            reason = await againReason(record)
+          ) {
+            paused.push(record);
+            console.log(
+              `${isoOf(nowMicros())} again ${id}: ${reason}; earlier evidence is retained`
+            );
+            const again = await withinBounds(attempt(), drive());
+            if ("bound" in again) {
+              bounded = again;
+              break;
+            }
+            record = again;
+          }
+          if (bounded !== null) {
+            // The attempts already ended stay as evidence (in_flight.finished_attempts); the site
+            // holds no record of a whole drive.
+            file.failures.push(
+              `${bounded.bound} while site ${id} ran again (${bounded.atS} s in); ${notDriven.length} sites were not driven whole: ${notDriven.join(", ")}`
+            );
+            writeLockWaits(out, file);
+            break;
+          }
+          if (paused.length > 0) record.paused_attempts = paused;
+          record.lane = lane;
+          record.span_s = (performance.now() - siteStarted) / 1000;
+          file.waits.push(record);
+          delete file.in_flight[String(lane)];
+          // A later site can wait for a natural claim lapse or compaction. Preserve completed-site
+          // evidence if the enclosing process is interrupted before the final record is written.
           writeLockWaits(out, file);
-          break;
+          const problems = waitProblems(record, plan);
+          console.log(
+            `${isoOf(nowMicros())} ${problems.length === 0 ? "ok  " : "FAIL"} ${id} after ${elapsedS()} s: reached ${record.reached?.how ?? "never"}, held ${Math.round(record.held_ms ?? 0)} ms, ${record.waiters.length} waiting transactions, answered ${record.answer?.status ?? "nothing"}${problems.length === 0 ? "" : `: ${problems.join("; ")}`}`
+          );
         }
-        if (paused.length > 0) record.paused_attempts = paused;
-        record.lane = lane;
-        record.span_s = (performance.now() - siteStarted) / 1000;
-        file.waits.push(record);
-        delete file.in_flight[String(lane)];
-        // A later site can wait for a natural claim lapse or compaction. Preserve completed-site
-        // evidence if the enclosing process is interrupted before the final record is written.
-        writeLockWaits(out, file);
-        const problems = waitProblems(record, plan);
-        console.log(
-          `${isoOf(nowMicros())} ${problems.length === 0 ? "ok  " : "FAIL"} ${id} after ${elapsedS()} s: reached ${record.reached?.how ?? "never"}, held ${Math.round(record.held_ms ?? 0)} ms, ${record.waiters.length} waiting transactions, answered ${record.answer?.status ?? "nothing"}${problems.length === 0 ? "" : `: ${problems.join("; ")}`}`
-        );
       }
-    }
-    // The analysis leaves these backends' transactions out of the server's, so they must still be
-    // the backends they were named as. A bound that stopped a drive ended the holder and watch
-    // sessions itself (stopDrive), which is said rather than read.
-    const contentionNow = await contention.session();
-    const contentionNamed = sessions.find((session) => session.role === "contention");
-    if (
-      contentionNamed !== undefined &&
-      (contentionNow.pid !== contentionNamed.pid ||
-        contentionNow.backend_start_us !== contentionNamed.backend_start_us)
-    ) {
-      file.failures.push("the contention session's backend changed during the phase");
-    }
-    if (stoppedSite !== null)
-      file.failures.push(
-        `the bound ended the holder and watch sessions to stop site ${stoppedSite}'s drive, so their backends are not read again`
-      );
-    for (const [index, sql] of [holder, watch, stage].entries()) {
-      const named = sessions[index];
-      if (stoppedSite !== null && sql !== stage) continue;
-      const now = await sessionOf(sql);
+      // The analysis leaves these backends' transactions out of the server's, so they must still be
+      // the backends they were named as. A bound that stopped a drive ended the holder and watch
+      // sessions itself (stopDrive), which is said rather than read.
+      const contentionNow = await contention.session();
+      const contentionNamed = sessions.find((session) => session.role === "contention");
       if (
-        named !== undefined &&
-        (now.pid !== named.pid || now.backend_start_us !== named.backend_start_us)
+        contentionNamed !== undefined &&
+        (contentionNow.pid !== contentionNamed.pid ||
+          contentionNow.backend_start_us !== contentionNamed.backend_start_us)
       ) {
-        file.failures.push(`the ${named.role} session's backend changed during the phase`);
+        file.failures.push("the contention session's backend changed during the phase");
       }
-    }
+      if (stoppedSite !== null)
+        file.failures.push(
+          `the bound ended the holder and watch sessions to stop site ${stoppedSite}'s drive, so their backends are not read again`
+        );
+      for (const [index, sql] of [holder, watch, stage].entries()) {
+        const named = sessions[index];
+        if (stoppedSite !== null && sql !== stage) continue;
+        const now = await sessionOf(sql);
+        if (
+          named !== undefined &&
+          (now.pid !== named.pid || now.backend_start_us !== named.backend_start_us)
+        ) {
+          file.failures.push(`the ${named.role} session's backend changed during the phase`);
+        }
+      }
     };
     const preparingUs = nowMicros();
     phase.prepared = await prepareQuietOwners(
@@ -12113,16 +12456,23 @@ async function runLockWaits(flags: Flags): Promise<number> {
     try {
       for (const wave of schedule.waves) {
         if (phaseStopped || phaseLeftMs() <= 0) break;
-        await Promise.all(wave.sites.map((site) =>
-          runLane(lanes[site.lane - 1] as Phase, site.lane, [site])));
+        await Promise.all(
+          wave.sites.map((site) => runLane(lanes[site.lane - 1] as Phase, site.lane, [site]))
+        );
       }
     } finally {
       sitesEndUs = nowMicros();
-      try { await phase.aux?.booted.stop(); }
-      catch (error) { file.failures.push(`the auxiliary server's stop: ${messageOf(error)}`); }
+      try {
+        await phase.aux?.booted.stop();
+      } catch (error) {
+        file.failures.push(`the auxiliary server's stop: ${messageOf(error)}`);
+      }
       phase.aux = null;
-      try { await stopIntake(phase); }
-      catch (error) { file.failures.push(`the intake server's stop: ${messageOf(error)}`); }
+      try {
+        await stopIntake(phase);
+      } catch (error) {
+        file.failures.push(`the intake server's stop: ${messageOf(error)}`);
+      }
     }
     file.failures.push(...installed.failures);
     if (file.waits.length + (file.not_applicable?.length ?? 0) !== selected.length)
@@ -12166,9 +12516,13 @@ async function runLockWaits(flags: Flags): Promise<number> {
       ? 0
       : 1;
   } finally {
-    for (const lane of extraLanes) await Promise.all([
-      lane.holder.close(), lane.watch.close(), lane.stage.close(), lane.contention.close(),
-    ]);
+    for (const lane of extraLanes)
+      await Promise.all([
+        lane.holder.close(),
+        lane.watch.close(),
+        lane.stage.close(),
+        lane.contention.close(),
+      ]);
     gate?.stop();
     model?.stop();
     await Promise.all([
@@ -12287,7 +12641,13 @@ export async function prepareQuietOwners(
     const key = stringMember(body, "key");
     const doc = stringMember(body, "primary_artifact_id");
     if (answer.status < 200 || answer.status >= 300 || key === undefined || doc === undefined) {
-      file.prepared.push({ id, key: null, created_us: answer.endUs, settled_ms: null, failure: `answered ${answer.status}` });
+      file.prepared.push({
+        id,
+        key: null,
+        created_us: answer.endUs,
+        settled_ms: null,
+        failure: `answered ${answer.status}`,
+      });
       continue;
     }
     prepared.set(id, { key, doc });
@@ -13206,7 +13566,9 @@ export async function setupSite(
           select exists(select 1 from refs_forms_owed where kind='comment' and id=${c.o.comment}::uuid) as owed`;
         if (rows[0]?.owed === false) break;
         if (performance.now() >= by)
-          throw new Error(`the forms drain did not take the comment within ${phase.plan.complete_limit_s} s`);
+          throw new Error(
+            `the forms drain did not take the comment within ${phase.plan.complete_limit_s} s`
+          );
         await Bun.sleep(phase.plan.poll_ms);
       }
       record.setup.push({
@@ -15708,7 +16070,7 @@ interface BoundedShutdown {
 /**
  * A line of PostgreSQL's log under the recipe's log_line_prefix ('%m [%p] %u@%d %a xid=%x '), or
  * under a read witness's (WITNESS_LOG_PREFIX), which adds the statement's virtual transaction and
- * the backend's session.
+ * the backend's session, and, under the search-exclusion case's (SEARCH_CASE_LOG), the query id.
  */
 interface StatementLogEntry {
   at_ms: number;
@@ -15722,10 +16084,12 @@ interface StatementLogEntry {
   vxid?: string;
   /** %c's first part: the backend's start, in whole seconds since the epoch. */
   session_start_s?: number;
+  /** %Q where the prefix holds it and it is not 0: the query id of the statement the line names. */
+  query_id?: string;
 }
 
 const STATEMENT_LOG_LINE =
-  /^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}) \S+ \[(\d+)\] \S*@\S* (.*?) ?xid=\d+ (?:vxid=(\S*) session=([0-9a-f]+)\.([0-9a-f]+) )?([A-Z]+):\s+(.*)$/;
+  /^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}) \S+ \[(\d+)\] \S*@\S* (.*?) ?xid=\d+ (?:vxid=(\S*) session=([0-9a-f]+)\.([0-9a-f]+) )?(?:qid=(-?\d+) )?([A-Z]+):\s+(.*)$/;
 
 function statementLogEntries(log: string): StatementLogEntry[] {
   const entries: StatementLogEntry[] = [];
@@ -15741,12 +16105,13 @@ function statementLogEntries(log: string): StatementLogEntry[] {
       at_ms: Date.parse(`${(match[1] ?? "").replace(" ", "T")}Z`),
       pid: Number(match[2]),
       app: match[3] ?? "",
-      level: match[7] ?? "",
-      text: (match[8] ?? "").replace(/\s+/g, " ").trim(),
+      level: match[8] ?? "",
+      text: (match[9] ?? "").replace(/\s+/g, " ").trim(),
       // %c names the backend's pid too; a line whose two pids differ is no session's.
       ...(session === undefined || Number.parseInt(match[6] ?? "", 16) !== Number(match[2])
         ? {}
         : { vxid: match[4] ?? "", session_start_s: session }),
+      ...(match[7] === undefined || match[7] === "0" ? {} : { query_id: match[7] }),
     });
   }
   const active = new Map<number, StatementLogEntry>();
@@ -17441,7 +17806,10 @@ function framesName(path: PathDef | undefined, functions: string[]): boolean {
   return (path?.frames ?? []).some((pattern) =>
     functions.some((fn) => {
       const parts = fn.split(".");
-      return fn === pattern || (pattern.split(".").length === 2 && `${parts[0]}.${parts.at(-1)}` === pattern);
+      return (
+        fn === pattern ||
+        (pattern.split(".").length === 2 && `${parts[0]}.${parts.at(-1)}` === pattern)
+      );
     })
   );
 }
@@ -17701,6 +18069,42 @@ interface MeaningCatalogReading {
   file: string | null;
   sha256: string | null;
   reason: string | null;
+}
+
+type CatalogIndex = Map<string, MeaningCatalog["entries"]>;
+
+/** catalogIndex is a catalog's entries by query_id. */
+export function catalogIndex(catalog: MeaningCatalog | null): CatalogIndex {
+  const index: CatalogIndex = new Map();
+  for (const entry of catalog?.entries ?? []) {
+    if (entry.query_id === null) continue;
+    index.set(entry.query_id, [...(index.get(entry.query_id) ?? []), entry]);
+  }
+  return index;
+}
+
+/**
+ * catalogTies is each of queryIds that ties its transaction to a search by meaning alone
+ * (Verification v25): one the catalog holds as a bm25-read, meaning or fallback statement, every
+ * entry of which no path outside the exclusion sends, by established evidence.
+ */
+export function catalogTies(queryIds: string[], index: CatalogIndex): string[] {
+  return queryIds.filter((queryId) => {
+    const entries = index.get(queryId) ?? [];
+    return (
+      entries.some(
+        (entry) =>
+          entry.statement !== undefined &&
+          ["bm25-read", "meaning", "fallback"].includes(entry.statement)
+      ) &&
+      entries.every(
+        (entry) =>
+          entry.outside_exclusion_shared === false &&
+          entry.statement !== "other" &&
+          (entry.sharing_evidence ?? "") !== ""
+      )
+    );
+  });
 }
 
 interface MeaningAttribution {
@@ -18767,19 +19171,29 @@ function readLockWaits(dir: string, plan: LockPlan, failures: string[]): LockWai
   if (canonical(file.plan) !== canonical(plan)) {
     failures.push("lock-waits.json ran another plan than the run's inputs name");
   }
-  const lanes = new Map(file.schedule?.waves.flatMap((wave) => wave.sites.map((site) => [site.id, site.lane])) ?? []);
+  const lanes = new Map(
+    file.schedule?.waves.flatMap((wave) => wave.sites.map((site) => [site.id, site.lane])) ?? []
+  );
   if (file.schedule === undefined) failures.push("lock-waits.json holds no lane schedule");
   for (const wait of file.waits) {
     if (wait.lane === undefined || lanes.get(wait.id) !== wait.lane)
-      failures.push(`lock-waits.json drove ${wait.id} in lane ${wait.lane ?? "none"}, not its scheduled lane ${lanes.get(wait.id) ?? "none"}`);
+      failures.push(
+        `lock-waits.json drove ${wait.id} in lane ${wait.lane ?? "none"}, not its scheduled lane ${lanes.get(wait.id) ?? "none"}`
+      );
   }
   for (const lane of new Set(file.waits.map((wait) => wait.lane))) {
     for (const [role, application] of [
       ["holder", HOLDER_APPLICATION],
       ["watch", WATCH_APPLICATION],
     ] as const) {
-      if (!file.sessions.some((s) => s.lane === lane && s.role === role && s.application_name === application))
-        failures.push(`lock-waits.json names no lane ${lane ?? "none"} ${role} session named ${application}`);
+      if (
+        !file.sessions.some(
+          (s) => s.lane === lane && s.role === role && s.application_name === application
+        )
+      )
+        failures.push(
+          `lock-waits.json names no lane ${lane ?? "none"} ${role} session named ${application}`
+        );
     }
   }
   failures.push(...file.failures.map((failure) => `the lock-wait phase: ${failure}`));
@@ -19283,7 +19697,10 @@ export function storageGate(
   min_blocks: number;
   problems: string[];
 } {
-  const pair = embeddingCommitPair(before, after, { before: "the gate's first read", after: "the gate's second read" });
+  const pair = embeddingCommitPair(before, after, {
+    before: "the gate's first read",
+    after: "the gate's second read",
+  });
   const blocks = pair.shared_blks_read;
   const ms = pair.ms_per_block_read;
   const verdict =
@@ -19310,11 +19727,23 @@ export function storageGate(
  * nothing but those files.
  */
 async function runStorageGate(flags: Flags): Promise<number> {
-  refuseUnknown(flags, ["--run", "--before", "--after", "--min-ms-per-block", "--min-blocks", "--out"]);
+  refuseUnknown(flags, [
+    "--run",
+    "--before",
+    "--after",
+    "--min-ms-per-block",
+    "--min-blocks",
+    "--out",
+  ]);
   const dir = required(flags, "--run");
   const minMsPerBlock = Number(optional(flags, "--min-ms-per-block") ?? "0.687");
   if (!(minMsPerBlock > 0)) throw new InputError("--min-ms-per-block must be a positive number");
-  const minBlocks = integer(optional(flags, "--min-blocks") ?? "1000", "--min-blocks", 1, 10_000_000);
+  const minBlocks = integer(
+    optional(flags, "--min-blocks") ?? "1000",
+    "--min-blocks",
+    1,
+    10_000_000
+  );
   const gate = storageGate(
     readStatementsRead(dir, required(flags, "--before")),
     readStatementsRead(dir, required(flags, "--after")),
@@ -19334,7 +19763,8 @@ const DIAGNOSTIC_PATHS = ["window-write", "version-insert", "embedding-commit", 
 /** The analysis's failure lines of each kind of incomplete observation, by its own wording. */
 const OBSERVATION_FAILURES = {
   sampler_gaps: /sampler: coverage gap .* is not a node pause/,
-  contention_records_missing: /hold contention sampler: missing or invalid due\/woke\/sent\/answered records/,
+  contention_records_missing:
+    /hold contention sampler: missing or invalid due\/woke\/sent\/answered records/,
   r3_unresolved: /^R3 reports \d+ coverage records|^R3's coverage does not hold its span/,
 };
 
@@ -19343,17 +19773,32 @@ const OBSERVATION_FAILURES = {
  * sampler gap that no node pause explains, no hold contention sampler without its records, and no
  * R3 coverage record left unresolved. Each kind keeps its lines.
  */
-export function observationHealth(failures: string[]): Record<keyof typeof OBSERVATION_FAILURES, string[]> & {
+export function observationHealth(failures: string[]): Record<
+  keyof typeof OBSERVATION_FAILURES,
+  string[]
+> & {
   whole: boolean;
 } {
   const kinds = Object.fromEntries(
-    Object.entries(OBSERVATION_FAILURES).map(([kind, pattern]) => [kind, failures.filter((line) => pattern.test(line))])
+    Object.entries(OBSERVATION_FAILURES).map(([kind, pattern]) => [
+      kind,
+      failures.filter((line) => pattern.test(line)),
+    ])
   ) as Record<keyof typeof OBSERVATION_FAILURES, string[]>;
   return { ...kinds, whole: Object.values(kinds).every((lines) => lines.length === 0) };
 }
 
-/** The small cases every diagnostic runs (runSmallCases), each of which its record must hold. */
-const SMALL_CASE_IDS = ["version-insert", "claim-commit", "search-coverage", "search-exclusion", "window-row"];
+/**
+ * The small cases every diagnostic runs (runSmallCases and runSearchExclusion), each of which its
+ * summary must hold.
+ */
+const SMALL_CASE_IDS = [
+  "version-insert",
+  "claim-commit",
+  "search-coverage",
+  "search-exclusion",
+  "window-row",
+];
 
 /**
  * diagnosticExemption names the rule, if any, that exempts one of the analysis's failure lines from
@@ -19370,7 +19815,8 @@ function diagnosticExemption(line: string, scheduled: Set<string>): string | nul
  * verdict. The verdict passes only where the analysis exists and every one of its failures counts
  * against it but those a named rule exempts (diagnosticExemption); its cold phase holds no unknown
  * observation; every small case is recorded (SMALL_CASE_IDS) and passed (a lone timing failure that
- * waited on I/O alone is unproven on storage slower per block read than production's); and every
+ * waited on I/O alone is unproven on storage slower per block read than production's), the
+ * search-exclusion case judged against the meaning catalog the analysis read and accepted; and every
  * site the lock-wait phase scheduled ran and finished, driven whole by the analysis's own report of
  * it, with no attempt left in flight. The summary also keeps the storage gates, the lock-wait
  * budget, the observation's failures by kind (observationHealth), each of DIAGNOSTIC_PATHS's long
@@ -19384,43 +19830,85 @@ async function runDiagnosticSummary(flags: Flags): Promise<number> {
   const analysis = read("analysis.json");
   const lockWaits = read("lock-waits.json");
   const paths = (member(analysis, "paths") as { id: string }[] | undefined) ?? [];
-  const census = (member(member(analysis, "census"), "paths") as { path: string }[] | undefined) ?? [];
+  const census =
+    (member(member(analysis, "census"), "paths") as { path: string }[] | undefined) ?? [];
   const failures = (member(analysis, "failures") as string[] | undefined) ?? [];
   const scheduled = new Set(
-    ((member(member(lockWaits, "schedule"), "waves") as { sites: { id: string }[] }[] | undefined) ?? [])
-      .flatMap((wave) => wave.sites.map((site) => site.id))
+    (
+      (member(member(lockWaits, "schedule"), "waves") as
+        | { sites: { id: string }[] }[]
+        | undefined) ?? []
+    ).flatMap((wave) => wave.sites.map((site) => site.id))
   );
   const counted = failures.filter((line) => diagnosticExemption(line, scheduled) === null);
   const exempted = failures
     .map((line) => ({ rule: diagnosticExemption(line, scheduled), line }))
     .filter((entry) => entry.rule !== null);
   const storage = member(member(member(analysis, "pressure"), "time_per_block_read"), "storage");
-  const cases = ((member(read("small-cases.json"), "cases") as SmallCase[] | undefined) ?? null)?.map((one) =>
-    one.verdict === "fail" && one.io_only === true && storage === "slower"
-      ? {
-          ...one,
-          verdict: "unproven" as const,
-          reasons: [...one.reasons, "its one failure is its timing, spent waiting on I/O alone on storage slower per block read than production's, which proves nothing until it fails again on storage no slower (Verification v25)"],
-        }
-      : one
-  ) ?? null;
-  const reports = (member(analysis, "lock_waits") as { id: string; driven: boolean }[] | undefined) ?? [];
-  const undriven = [...scheduled].filter((id) => reports.find((report) => report.id === id)?.driven !== true);
+  const smallCases =
+    ((member(read("small-cases.json"), "cases") as SmallCase[] | undefined) ?? null)?.map((one) =>
+      one.verdict === "fail" && one.io_only === true && storage === "slower"
+        ? {
+            ...one,
+            verdict: "unproven" as const,
+            reasons: [
+              ...one.reasons,
+              "its one failure is its timing, spent waiting on I/O alone on storage slower per block read than production's, which proves nothing until it fails again on storage no slower (Verification v25)",
+            ],
+          }
+        : one
+    ) ?? null;
+  const catalogRecord = member(member(analysis, "meaning_search"), "catalog");
+  const catalogFile = stringMember(catalogRecord, "file");
+  const catalogText = catalogFile === undefined ? undefined : readIfPresent(catalogFile);
+  const catalogReason =
+    member(catalogRecord, "usable") !== true
+      ? (stringMember(catalogRecord, "reason") ?? "the analysis records no usable meaning catalog")
+      : catalogText === undefined || sha256(catalogText) !== stringMember(catalogRecord, "sha256")
+        ? "the catalog file is not the one the analysis read"
+        : null;
+  const cases = [
+    ...(smallCases ?? []),
+    searchExclusionCase(
+      read("search-exclusion.json") as SearchExclusionRecord | null,
+      catalogIndex(
+        catalogReason === null ? (parseJSON(catalogText ?? "null") as MeaningCatalog) : null
+      ),
+      catalogReason
+    ),
+  ];
+  const reports =
+    (member(analysis, "lock_waits") as { id: string; driven: boolean }[] | undefined) ?? [];
+  const undriven = [...scheduled].filter(
+    (id) => reports.find((report) => report.id === id)?.driven !== true
+  );
   const inFlight = member(lockWaits, "in_flight") ?? null;
-  const coldUnknown = (member(member(analysis, "cold_phase"), "unknown") as unknown[] | undefined) ?? [];
+  const coldUnknown =
+    (member(member(analysis, "cold_phase"), "unknown") as unknown[] | undefined) ?? [];
   const reasons = [
     ...(analysis === null ? ["the run holds no analysis.json"] : []),
-    ...(counted.length === 0 ? [] : [`${counted.length} analysis failures count (analysis_failures)`]),
-    ...(coldUnknown.length === 0 ? [] : [`the cold phase holds ${coldUnknown.length} unknown observations (cold_phase.unknown)`]),
-    ...(cases === null
-      ? ["the run holds no small-cases.json"]
-      : [
-          ...SMALL_CASE_IDS.filter((id) => !cases.some((one) => one.id === id)).map((id) => `small case ${id} did not run`),
-          ...cases.filter((one) => one.verdict !== "pass").map((one) => `small case ${one.id}: ${one.verdict}`),
-        ]),
-    ...(lockWaits === null || scheduled.size === 0 ? ["the lock-wait phase scheduled no site (lock-waits.json)"] : []),
-    ...(member(lockWaits, "ended_us") === 0 || inFlight !== null ? ["the lock-wait phase did not finish"] : []),
-    ...(undriven.length === 0 ? [] : [`${undriven.length} scheduled sites not driven whole: ${undriven.join(", ")}`]),
+    ...(counted.length === 0
+      ? []
+      : [`${counted.length} analysis failures count (analysis_failures)`]),
+    ...(coldUnknown.length === 0
+      ? []
+      : [`the cold phase holds ${coldUnknown.length} unknown observations (cold_phase.unknown)`]),
+    ...(smallCases === null ? ["the run holds no small-cases.json"] : []),
+    ...SMALL_CASE_IDS.filter((id) => !cases.some((one) => one.id === id)).map(
+      (id) => `small case ${id} did not run`
+    ),
+    ...cases
+      .filter((one) => one.verdict !== "pass")
+      .map((one) => `small case ${one.id}: ${one.verdict}`),
+    ...(lockWaits === null || scheduled.size === 0
+      ? ["the lock-wait phase scheduled no site (lock-waits.json)"]
+      : []),
+    ...(member(lockWaits, "ended_us") === 0 || inFlight !== null
+      ? ["the lock-wait phase did not finish"]
+      : []),
+    ...(undriven.length === 0
+      ? []
+      : [`${undriven.length} scheduled sites not driven whole: ${undriven.join(", ")}`]),
   ];
   const summary = {
     run: dir,
@@ -19464,7 +19952,13 @@ async function runDiagnosticSummary(flags: Flags): Promise<number> {
 export interface SmallCase {
   id: string;
   fixture_state: string;
-  invocation: { what: string; started_us: number; ended_us: number; status: number | null; detail: string };
+  invocation: {
+    what: string;
+    started_us: number;
+    ended_us: number;
+    status: number | null;
+    detail: string;
+  };
   witness: unknown;
   verdict: "pass" | "fail" | "unproven";
   io_only?: boolean;
@@ -19492,6 +19986,10 @@ export interface LoggedTransaction {
   /** Each statement's text, with its bind parameters (its DETAIL line) after it. */
   statements: string[];
   read_ms: number;
+  /** Every query id its lines carry (%Q, where the log's prefix holds it). */
+  query_ids: string[];
+  /** The statement a statement timeout cancelled (its ERROR and STATEMENT lines), and when. */
+  cancelled: { at_ms: number; statement: string } | null;
 }
 
 /** The key of a logged line's transaction: its backend's pid and start, and its virtual transaction. */
@@ -19517,8 +20015,11 @@ function planRecord(text: string): {
   const returned = /actual rows=([\d.]+)/.exec(body)?.[1];
   // Each ModifyTable node's child names the rows it wrote: each a new row version with its index
   // inserts, an HNSW insert where the row holds a vector, apart from the rows the statement returns.
-  const modified = [...body.matchAll(/(?:Update|Insert|Delete) on \w+.*?\(actual rows=[\d.]+.*?actual rows=([\d.]+)/g)]
-    .map((match) => Number(match[1]));
+  const modified = [
+    ...body.matchAll(
+      /(?:Update|Insert|Delete) on \w+.*?\(actual rows=[\d.]+.*?actual rows=([\d.]+)/g
+    ),
+  ].map((match) => Number(match[1]));
   return {
     query: body,
     duration_ms: Number(plan[1]),
@@ -19553,11 +20054,28 @@ export function loggedTransactions(log: string): LoggedTransaction[] {
       const next = entries.slice(index + 1).find((other) => other.pid === pid);
       statements.push(next?.level === "DETAIL" ? `${statement} ${next.text}` : statement);
     }
-    const end = [...own].reverse().find((entry) => END_STATEMENT.test(loggedStatement(entry) ?? ""));
-    const completed = end !== undefined && end.ended_ms !== undefined &&
+    const end = [...own]
+      .reverse()
+      .find((entry) => END_STATEMENT.test(loggedStatement(entry) ?? ""));
+    const timeout = indices.find(
+      (index) =>
+        entries[index]?.level === "ERROR" &&
+        entries[index]?.text.startsWith("canceling statement due to statement timeout")
+    );
+    const timedOut =
+      timeout === undefined
+        ? undefined
+        : entries
+            .slice(timeout + 1)
+            .find((other) => other.pid === pid && other.level === "STATEMENT");
+    const completed =
+      end !== undefined &&
+      end.ended_ms !== undefined &&
       !own.some((entry) => entry.level === "ERROR" && entry.at_ms >= end.at_ms);
     const lastIndex = indices[indices.length - 1] ?? 0;
-    const next = entries.slice(lastIndex + 1).find((other) => other.pid === pid && loggedKey(other) !== key);
+    const next = entries
+      .slice(lastIndex + 1)
+      .find((other) => other.pid === pid && loggedKey(other) !== key);
     return {
       key,
       pid,
@@ -19566,10 +20084,19 @@ export function loggedTransactions(log: string): LoggedTransaction[] {
       end_ms: completed ? (end?.ended_ms ?? null) : (next?.at_ms ?? null),
       end_proven: completed,
       outcome: completed
-        ? /^(commit|end)\b/i.test(loggedStatement(end as StatementLogEntry) ?? "") ? "committed" : "rolled back"
-        : own.some((entry) => entry.level === "ERROR") ? "rolled back" : "unknown",
+        ? /^(commit|end)\b/i.test(loggedStatement(end as StatementLogEntry) ?? "")
+          ? "committed"
+          : "rolled back"
+        : own.some((entry) => entry.level === "ERROR")
+          ? "rolled back"
+          : "unknown",
       statements,
       read_ms: readMs,
+      query_ids: [...new Set(own.flatMap((entry) => entry.query_id ?? []))],
+      cancelled:
+        timeout === undefined
+          ? null
+          : { at_ms: entries[timeout]?.at_ms ?? 0, statement: timedOut?.text ?? "" },
     };
   });
 }
@@ -19590,8 +20117,14 @@ export function invocationWitness(
   const candidates = transactions
     .filter((tx) => tx.first_ms >= fromUs / 1000 - 1000 && tx.first_ms <= toUs / 1000 + 1000)
     .filter((tx) => tx.statements.some((statement) => pathID(classify(statement)) === pathId));
-  const own = needle === undefined ? candidates : candidates.filter((tx) => tx.statements.some((text) => text.includes(needle)));
-  return { witness: own.length === 1 ? (own[0] as LoggedTransaction) : null, candidates: own.length };
+  const own =
+    needle === undefined
+      ? candidates
+      : candidates.filter((tx) => tx.statements.some((text) => text.includes(needle)));
+  return {
+    witness: own.length === 1 ? (own[0] as LoggedTransaction) : null,
+    candidates: own.length,
+  };
 }
 
 /** One 50 ms sample of a backend in a transaction open past 500 ms: its wait, as pg_stat_activity names it. */
@@ -19607,15 +20140,29 @@ export interface WaitSample {
  * start to its last line with no gap past MAX_GAP_US, each waiting on I/O: complete evidence that
  * its time was spent on I/O alone, with no lock, client or other wait.
  */
-export function ioWaitAlone(tx: { pid: number; key: string; first_ms: number; last_ms: number }, samples: WaitSample[]): boolean {
+export function ioWaitAlone(
+  tx: { pid: number; key: string; first_ms: number; last_ms: number },
+  samples: WaitSample[]
+): boolean {
   const start = Number(/@(\d+)#/.exec(tx.key)?.[1]);
   const own = samples
-    .filter((sample) => sample.pid === tx.pid && sample.session_start_s === start &&
-      sample.at_us >= tx.first_ms * 1000 && sample.at_us <= tx.last_ms * 1000)
+    .filter(
+      (sample) =>
+        sample.pid === tx.pid &&
+        sample.session_start_s === start &&
+        sample.at_us >= tx.first_ms * 1000 &&
+        sample.at_us <= tx.last_ms * 1000
+    )
     .sort((a, b) => a.at_us - b.at_us);
   if (own.length === 0 || !own.every((sample) => sample.wait_event_type === "IO")) return false;
-  const points = [tx.first_ms * 1000 + 500_000, ...own.map((sample) => sample.at_us), tx.last_ms * 1000];
-  return points.every((at, index) => index === 0 || at - (points[index - 1] as number) <= MAX_GAP_US);
+  const points = [
+    tx.first_ms * 1000 + 500_000,
+    ...own.map((sample) => sample.at_us),
+    tx.last_ms * 1000,
+  ];
+  return points.every(
+    (at, index) => index === 0 || at - (points[index - 1] as number) <= MAX_GAP_US
+  );
 }
 
 /**
@@ -19639,14 +20186,19 @@ export function boundedCase(
   const tx = found.witness;
   let timing = false;
   if (tx === null) {
-    if (found.candidates > 1) unproven.push(`${found.candidates} transactions could be its own, so none is its witness`);
+    if (found.candidates > 1)
+      unproven.push(`${found.candidates} transactions could be its own, so none is its witness`);
     else failures.push("no transaction of its own ran within its invocation (no reach witness)");
   } else if (tx.last_ms - tx.first_ms > boundMs) {
-    failures.push(`its transaction ran at least ${tx.last_ms - tx.first_ms} ms, over ${boundMs} ms`);
+    failures.push(
+      `its transaction ran at least ${tx.last_ms - tx.first_ms} ms, over ${boundMs} ms`
+    );
     timing = true;
   } else if (tx.end_ms === null) unproven.push("its transaction's end is unknown");
   else if (tx.end_ms - tx.first_ms > boundMs)
-    unproven.push(`its transaction ran at least ${tx.last_ms - tx.first_ms} ms and at most ${tx.end_ms - tx.first_ms} ms, either side of ${boundMs} ms`);
+    unproven.push(
+      `its transaction ran at least ${tx.last_ms - tx.first_ms} ms and at most ${tx.end_ms - tx.first_ms} ms, either side of ${boundMs} ms`
+    );
   const ioOnly = timing && failures.length === 1 && tx !== null && ioWaitAlone(tx, samples);
   return {
     ...base,
@@ -19699,10 +20251,13 @@ export function statementExecutions(log: string): StatementExecution[] {
     if (key === null) return;
     const plan = entry.level === "LOG" ? planRecord(entry.text) : null;
     const cancelled =
-      entry.level === "ERROR" && /^canceling statement due to (statement timeout|user request)/.test(entry.text);
+      entry.level === "ERROR" &&
+      /^canceling statement due to (statement timeout|user request)/.test(entry.text);
     const statementText = cancelled
-      ? entries.slice(index + 1).find((next) => next.pid === entry.pid && next.level === "STATEMENT")?.text ?? ""
-      : plan?.query ?? "";
+      ? (entries
+          .slice(index + 1)
+          .find((next) => next.pid === entry.pid && next.level === "STATEMENT")?.text ?? "")
+      : (plan?.query ?? "");
     const statement = plan === null && !cancelled ? null : executionStatement(statementText);
     if (statement === null) return;
     executions.push({
@@ -19717,7 +20272,10 @@ export function statementExecutions(log: string): StatementExecution[] {
       read_ms: plan?.read_ms ?? null,
       cancelled,
       lock_waits: entries
-        .filter((other) => loggedKey(other) === key && /still waiting for \w+ on transaction/.test(other.text))
+        .filter(
+          (other) =>
+            loggedKey(other) === key && /still waiting for \w+ on transaction/.test(other.text)
+        )
         .map((other) => other.text.slice(0, 300)),
     });
   });
@@ -19748,7 +20306,9 @@ export function claimCommitCase(
       failures.push(`no ${statement} execution ran in the case's window (no reach witness)`);
   const waited = executions.filter((execution) => execution.lock_waits.length > 0);
   if (waited.length > 0 || sampledWaits.length > 0)
-    failures.push(`${waited.length + sampledWaits.length} claim or commit waits on another transaction's lock`);
+    failures.push(
+      `${waited.length + sampledWaits.length} claim or commit waits on another transaction's lock`
+    );
   const byKey = new Map(transactions.map((tx) => [tx.key, tx]));
   const long: LoggedTransaction[] = [];
   let unknown = 0;
@@ -19760,13 +20320,19 @@ export function claimCommitCase(
     else if (tx.end_ms - tx.first_ms > bound) either++;
   }
   if (long.length > 0) failures.push(`${long.length} claim or commit transactions ran past 5 s`);
-  const oneRow = executions.filter((execution) => execution.modified_rows === 1 && (execution.duration_ms ?? 0) > bound);
-  if (oneRow.length > 0) failures.push(`${oneRow.length} statements that wrote one row ran past 5 s: the owner's one-row case`);
+  const oneRow = executions.filter(
+    (execution) => execution.modified_rows === 1 && (execution.duration_ms ?? 0) > bound
+  );
+  if (oneRow.length > 0)
+    failures.push(
+      `${oneRow.length} statements that wrote one row ran past 5 s: the owner's one-row case`
+    );
   const cancelled = executions.filter((execution) => execution.cancelled).length;
   if (cancelled > 0) unproven.push(`${cancelled} executions were cancelled, their cost unknown`);
   if (unknown > 0) unproven.push(`${unknown} executions' transaction ends are unknown`);
   if (either > 0) unproven.push(`${either} executions' transactions lie either side of 5 s`);
-  const ioOnly = failures.length === 1 && long.length > 0 && long.every((tx) => ioWaitAlone(tx, samples));
+  const ioOnly =
+    failures.length === 1 && long.length > 0 && long.every((tx) => ioWaitAlone(tx, samples));
   return {
     ...base,
     witness: { executions, sampled_waits: sampledWaits },
@@ -19790,7 +20356,8 @@ export function blockIndexPasses(text: string): PassLine[] {
     if (!line.includes("leased pass ran") || !line.includes("lease=block-index")) continue;
     const at = rfc3339Micros(/^time=(\S+)/.exec(line)?.[1] ?? "");
     const due = rfc3339Micros(/ due=(\S+)/.exec(line)?.[1] ?? "");
-    if (!Number.isNaN(at) && !Number.isNaN(due)) passes.push({ at_us: at, due_us: due, line: line.slice(0, 400) });
+    if (!Number.isNaN(at) && !Number.isNaN(due))
+      passes.push({ at_us: at, due_us: due, line: line.slice(0, 400) });
   }
   return passes;
 }
@@ -19815,7 +20382,8 @@ export interface LoggedInvocation {
 }
 
 /** The window arm's try of an owner's window rows (refs.TryLockOwnerWindows at 7f847e19). */
-const TRY_OWNER_WINDOWS = /^with taken as materialized \( select 1 from embeddings where kind = \$1 .*for update skip locked/i;
+const TRY_OWNER_WINDOWS =
+  /^with taken as materialized \( select 1 from embeddings where kind = \$1 .*for update skip locked/i;
 
 /**
  * windowInvocations finds, in a statement log written under WITNESS_LOG_PREFIX with log_duration
@@ -19835,15 +20403,24 @@ export function windowInvocations(log: string, ownerKey: string): LoggedInvocati
     .map((key): LoggedInvocation => {
       const own = entries.filter((entry) => loggedKey(entry) === key);
       const end = own.find(
-        (entry) => /^(commit|end|rollback|abort)\b/i.test(loggedStatement(entry) ?? "") && entry.ended_ms !== undefined
+        (entry) =>
+          /^(commit|end|rollback|abort)\b/i.test(loggedStatement(entry) ?? "") &&
+          entry.ended_ms !== undefined
       );
       return {
         key,
         pid: own[0]?.pid ?? 0,
         first_ms: Math.min(...own.map((entry) => entry.at_ms)),
         last_ms: Math.max(...own.map((entry) => entry.ended_ms ?? entry.at_ms)),
-        ended: end === undefined ? null : /^(commit|end)\b/i.test(loggedStatement(end) ?? "") ? "commit" : "rollback",
-        statements: own.flatMap((entry) => loggedStatement(entry) ?? []).map((text) => text.slice(0, 200)),
+        ended:
+          end === undefined
+            ? null
+            : /^(commit|end)\b/i.test(loggedStatement(end) ?? "")
+              ? "commit"
+              : "rollback",
+        statements: own
+          .flatMap((entry) => loggedStatement(entry) ?? [])
+          .map((text) => text.slice(0, 200)),
       };
     })
     .sort((a, b) => a.first_ms - b.first_ms);
@@ -19891,25 +20468,54 @@ export function windowRowCase(
 ): SmallCase {
   const reasons: string[] = [];
   const same = (a: WindowState | null, b: WindowState | null) =>
-    a !== null && b !== null && a.state_xmin === b.state_xmin && canonical(a.rows) === canonical(b.rows);
+    a !== null &&
+    b !== null &&
+    a.state_xmin === b.state_xmin &&
+    canonical(a.rows) === canonical(b.rows);
   const pass = evidence.protected_pass;
   if (evidence.held_row === null) reasons.push("the holder held no window row of the document");
-  if (evidence.released_us - evidence.held_us <= LONG_US) reasons.push("the hold did not last more than 5 s");
-  if (pass === null || pass.ended === null || pass.first_ms * 1000 < evidence.held_us || pass.last_ms * 1000 > evidence.released_us)
+  if (evidence.released_us - evidence.held_us <= LONG_US)
+    reasons.push("the hold did not last more than 5 s");
+  if (
+    pass === null ||
+    pass.ended === null ||
+    pass.first_ms * 1000 < evidence.held_us ||
+    pass.last_ms * 1000 > evidence.released_us
+  )
     reasons.push("no protected pass of this document began and ended during the hold");
-  const passUngranted = pass === null
-    ? []
-    : evidence.ungranted.filter((request) => request.pid === pass.pid && request.at_us >= pass.first_ms * 1000 && request.at_us <= pass.last_ms * 1000 + MAX_GAP_US);
-  if (passUngranted.length > 0) reasons.push(`the protected pass made ${passUngranted.length} ungranted lock requests`);
+  const passUngranted =
+    pass === null
+      ? []
+      : evidence.ungranted.filter(
+          (request) =>
+            request.pid === pass.pid &&
+            request.at_us >= pass.first_ms * 1000 &&
+            request.at_us <= pass.last_ms * 1000 + MAX_GAP_US
+        );
+  if (passUngranted.length > 0)
+    reasons.push(`the protected pass made ${passUngranted.length} ungranted lock requests`);
   if (!(same(evidence.staged, evidence.during) && evidence.during?.owed === true))
     reasons.push("the protected rows were written, or the debt cleared, during the hold");
   const later = evidence.later_pass;
-  if (later === null || later.ended !== "commit" || later.first_ms * 1000 < evidence.released_us || evidence.after_release?.owed !== false)
+  if (
+    later === null ||
+    later.ended !== "commit" ||
+    later.first_ms * 1000 < evidence.released_us ||
+    evidence.after_release?.owed !== false
+  )
     reasons.push("no pass of this document after the release committed and cleared the debt");
-  if (evidence.further_pass === null || !same(evidence.after_release, evidence.after_further) || evidence.after_further?.owed !== false)
+  if (
+    evidence.further_pass === null ||
+    !same(evidence.after_release, evidence.after_further) ||
+    evidence.after_further?.owed !== false
+  )
     reasons.push("the further pass wrote again or did not run");
-  if (evidence.samples === 0 || evidence.sample_gaps_us.some((gap) => gap > MAX_GAP_US) ||
-      later === null || evidence.sampled_until_us < later.last_ms * 1000)
+  if (
+    evidence.samples === 0 ||
+    evidence.sample_gaps_us.some((gap) => gap > MAX_GAP_US) ||
+    later === null ||
+    evidence.sampled_until_us < later.last_ms * 1000
+  )
     reasons.push("the sampling did not run whole from the hold through the later pass");
   return { ...base, witness: evidence, verdict: reasons.length === 0 ? "pass" : "fail", reasons };
 }
@@ -19918,13 +20524,20 @@ export function windowRowCase(
  * runSmallCases is a diagnostic drive's small cases, each its own drive under the recipe's load on
  * the measured server: an edit alone of a large editable document as the load edits it
  * (version-insert), the claims and embedding commits it brings and every other in the window
- * (claim-commit), a coverage read (search-coverage) and a search (search-exclusion), all inside one
- * statement log with auto_explain at 0 ms for its span only; then, under the usual logging, the
+ * (claim-commit) and a coverage read (search-coverage), all inside one statement log with
+ * auto_explain at 0 ms for its span only; then, under the usual logging, the
  * embedding window row's no-wait drive (window-row). It writes small-cases.json (--out) with each
  * case and its own sessions, which the analysis leaves out of the server's transactions.
  */
 async function runSmallCases(flags: Flags): Promise<number> {
-  refuseUnknown(flags, ["--url", "--token-env", "--admin-env", "--fixture", "--server-log", "--out"]);
+  refuseUnknown(flags, [
+    "--url",
+    "--token-env",
+    "--admin-env",
+    "--fixture",
+    "--server-log",
+    "--out",
+  ]);
   const url = required(flags, "--url").replace(/\/+$/, "");
   const bearer = { bearer: secretFrom(flags, "--token-env") };
   const admin = parseConninfo(secretFrom(flags, "--admin-env"));
@@ -19946,9 +20559,18 @@ async function runSmallCases(flags: Flags): Promise<number> {
     const person = { cookie: await signIn(url, fixture.person) };
     const timed = async (what: string, run: () => Promise<Answer>) => {
       const answer = await run();
-      return { what, started_us: answer.startUs, ended_us: answer.endUs, status: answer.status, detail: answer.error ?? answer.text.slice(0, 300) };
+      return {
+        what,
+        started_us: answer.startUs,
+        ended_us: answer.endUs,
+        status: answer.status,
+        detail: answer.error ?? answer.text.slice(0, 300),
+      };
     };
-    const statementLog = await openWitnessLog(stage, cleanups, { ...SMALL_CASE_LOG, "auto_explain.log_min_duration": "0" });
+    const statementLog = await openWitnessLog(stage, cleanups, {
+      ...SMALL_CASE_LOG,
+      "auto_explain.log_min_duration": "0",
+    });
     const windowStartMs = Date.now();
     let sampling = true;
     const samples: WaitSample[] = [];
@@ -19963,8 +20585,17 @@ async function runSmallCases(flags: Flags): Promise<number> {
           where datname = current_database() and pid <> pg_backend_pid()
             and xact_start < clock_timestamp() - interval '500 milliseconds'`;
         for (const row of rows) {
-          samples.push({ at_us: row.at_us, pid: row.pid, session_start_s: row.session_start_s, wait_event_type: row.wait_event_type });
-          if (row.wait_event_type === "Lock" && row.wait_event === "transactionid" && executionStatement(row.query) !== null)
+          samples.push({
+            at_us: row.at_us,
+            pid: row.pid,
+            session_start_s: row.session_start_s,
+            wait_event_type: row.wait_event_type,
+          });
+          if (
+            row.wait_event_type === "Lock" &&
+            row.wait_event === "transactionid" &&
+            executionStatement(row.query) !== null
+          )
             sampledWaits.push(`${isoOf(row.at_us)} pid ${row.pid}: ${row.query}`);
         }
         await Bun.sleep(50);
@@ -19972,30 +20603,48 @@ async function runSmallCases(flags: Flags): Promise<number> {
     })();
     const doc = fixture.docs.find((one) => one.band === "large") ?? fixture.docs[0];
     if (doc === undefined) throw new InputError("the fixture holds no editable document");
-    let edit = await timed("no edit", async () => ({ status: 0, text: "", startUs: nowMicros(), endUs: nowMicros() }));
+    let edit = await timed("no edit", async () => ({
+      status: 0,
+      text: "",
+      startUs: nowMicros(),
+      endUs: nowMicros(),
+    }));
     let editToken = "";
     for (let attempt = 0; attempt < 3; attempt++) {
       const text = await call(url, "GET", `/api/v1/artifacts/${doc.artifact_id}/text`, bearer);
-      const revision = Number(REVISION_PATTERN.exec(stringMember(parseJSON(text.text), "markdown") ?? "")?.[1] ?? -1);
-      const request = editRequest(doc.artifact_id, revision, "small case version-insert", LOCK_WAIT_SESSION);
+      const revision = Number(
+        REVISION_PATTERN.exec(stringMember(parseJSON(text.text), "markdown") ?? "")?.[1] ?? -1
+      );
+      const request = editRequest(
+        doc.artifact_id,
+        revision,
+        "small case version-insert",
+        LOCK_WAIT_SESSION
+      );
       // The new revision token is the edit's own value, which its version insert's parameters hold.
       editToken = revisionToken(revision + 1);
       edit = await timed(`POST ${request.path} r${revision} to r${revision + 1}`, () =>
-        call(url, request.method, request.path, bearer, request.body));
+        call(url, request.method, request.path, bearer, request.body)
+      );
       if (edit.status >= 200 && edit.status < 300) break;
     }
-    const coverage = await timed("GET /api/v1/search/coverage", () => call(url, "GET", "/api/v1/search/coverage", person));
-    const query = fixture.search_queries[0] ?? "";
-    const search = await timed(`GET /api/v1/search?q=${query}`, () =>
-      call(url, "GET", `/api/v1/search?q=${encodeURIComponent(query)}&limit=20`, bearer));
+    const coverage = await timed("GET /api/v1/search/coverage", () =>
+      call(url, "GET", "/api/v1/search/coverage", person)
+    );
     // The edit's windows owe embedding: the queue claims and commits them, among the load's own.
     const by = performance.now() + plan.complete_limit_s * 1000;
     let text = "";
     for (;;) {
       text = await statementLog.read();
-      const seen = statementExecutions(text).filter((execution) => execution.at_ms * 1000 >= edit.started_us);
-      if ((seen.some((one) => one.statement === "claim") && seen.some((one) => one.statement === "commit")) ||
-          performance.now() >= by) break;
+      const seen = statementExecutions(text).filter(
+        (execution) => execution.at_ms * 1000 >= edit.started_us
+      );
+      if (
+        (seen.some((one) => one.statement === "claim") &&
+          seen.some((one) => one.statement === "commit")) ||
+        performance.now() >= by
+      )
+        break;
       await Bun.sleep(5000);
     }
     // A last read after a pause, so each transaction begun in the window has its end in the log.
@@ -20005,51 +20654,74 @@ async function runSmallCases(flags: Flags): Promise<number> {
     await sampler;
     await statementLog.close();
     const transactions = loggedTransactions(text);
-    const loadState = "the fixture's state under the recipe's own load, which runs on through the case";
-    cases.push(boundedCase({
-      id: "version-insert",
-      fixture_state: `${loadState}; the large editable document ${doc.key} (${doc.bytes} bytes), edited as the load edits it`,
-      invocation: edit,
-    }, invocationWitness(transactions, "version-insert", edit.started_us, edit.ended_us, editToken), LONG_US / 1000, samples));
-    cases.push(claimCommitCase({
-      id: "claim-commit",
-      fixture_state: `${loadState}; the version-insert edit's windows owed embedding, beside the load's`,
-      invocation: { what: "the queue's claims and commits from the edit to the case window's end", started_us: edit.started_us, ended_us: nowMicros(), status: null, detail: `statement log from ${new Date(windowStartMs).toISOString()}` },
-    }, statementExecutions(text).filter((execution) => execution.at_ms >= windowStartMs), transactions, sampledWaits, samples));
-    cases.push(boundedCase({
-      id: "search-coverage",
-      fixture_state: `${loadState}; recorded for the census, under the route's own 10 s bound`,
-      invocation: coverage,
-    }, invocationWitness(transactions, "search-coverage", coverage.started_us, coverage.ended_us), 10_000, samples));
-    const meaning = invocationWitness(transactions, "meaning-search", search.started_us, search.ended_us, query);
-    const searchCase = boundedCase({
-      id: "search-exclusion",
-      fixture_state: `${loadState}; the fixture's first search query`,
-      invocation: search,
-    }, meaning, Number.POSITIVE_INFINITY, samples);
-    const opened = meaning.witness === null ? null : meaning.witness.last_ms - meaning.witness.first_ms;
-    if (opened !== null && opened >= 2500) {
-      // A search by meaning of 2.5 s or more must carry its evidence line, tied by its backend and
-      // virtual transaction, naming its initiating search (Verification v25).
-      const [pid, rest] = (meaning.witness?.key ?? "").split("@");
-      const [start, vxid] = (rest ?? "").split("#");
-      const tied = [...evidencePathsOf(readIfPresent(serverLog) ?? "")].some(([tx, initiating]) => {
-        const match = /^(\d+)@(\d+)#(.+)$/.exec(tx);
-        return match !== null && match[1] === pid && Math.floor(Number(match[2]) / 1_000_000) === Number(start) &&
-          match[3] === vxid && initiatingSearch(initiating) !== null;
-      });
-      if (!tied) {
-        searchCase.verdict = "fail";
-        searchCase.reasons.push(`its ${opened} ms search by meaning carries no evidence line naming its initiating search`);
-      }
-    } else if (searchCase.verdict === "pass") {
-      searchCase.verdict = "unproven";
-      searchCase.reasons.push("its search by meaning stayed open under 2.5 s, so no evidence line was exercised");
-    }
-    cases.push(searchCase);
-    cases.push(await windowRowDrive(stage, holder, watch, fixture, doc.artifact_id, serverLog, plan, cleanups));
+    const loadState =
+      "the fixture's state under the recipe's own load, which runs on through the case";
+    cases.push(
+      boundedCase(
+        {
+          id: "version-insert",
+          fixture_state: `${loadState}; the large editable document ${doc.key} (${doc.bytes} bytes), edited as the load edits it`,
+          invocation: edit,
+        },
+        invocationWitness(
+          transactions,
+          "version-insert",
+          edit.started_us,
+          edit.ended_us,
+          editToken
+        ),
+        LONG_US / 1000,
+        samples
+      )
+    );
+    cases.push(
+      claimCommitCase(
+        {
+          id: "claim-commit",
+          fixture_state: `${loadState}; the version-insert edit's windows owed embedding, beside the load's`,
+          invocation: {
+            what: "the queue's claims and commits from the edit to the case window's end",
+            started_us: edit.started_us,
+            ended_us: nowMicros(),
+            status: null,
+            detail: `statement log from ${new Date(windowStartMs).toISOString()}`,
+          },
+        },
+        statementExecutions(text).filter((execution) => execution.at_ms >= windowStartMs),
+        transactions,
+        sampledWaits,
+        samples
+      )
+    );
+    cases.push(
+      boundedCase(
+        {
+          id: "search-coverage",
+          fixture_state: `${loadState}; recorded for the census, under the route's own 10 s bound`,
+          invocation: coverage,
+        },
+        invocationWitness(transactions, "search-coverage", coverage.started_us, coverage.ended_us),
+        10_000,
+        samples
+      )
+    );
+    cases.push(
+      await windowRowDrive(
+        stage,
+        holder,
+        watch,
+        fixture,
+        doc.artifact_id,
+        serverLog,
+        plan,
+        cleanups
+      )
+    );
     writeFileSync(out, canonical({ cases, sessions }));
-    for (const one of cases) console.log(`small case ${one.id}: ${one.verdict}${one.reasons.length === 0 ? "" : `: ${one.reasons.join("; ")}`}`);
+    for (const one of cases)
+      console.log(
+        `small case ${one.id}: ${one.verdict}${one.reasons.length === 0 ? "" : `: ${one.reasons.join("; ")}`}`
+      );
     return 0;
   } finally {
     for (const cleanup of cleanups) await cleanup();
@@ -20069,8 +20741,19 @@ const SMALL_CASE_LOG: Record<string, string> = { ...WITNESS_SETTINGS, log_durati
  * protected pass has ended and for more than 5 s; then a later pass must commit and a further one
  * pass, each within a census reach.
  */
-async function windowRowDrive(stage: SQL, holder: SQL, watch: SQL, fixture: Fixture, editedDoc: string, serverLog: string, plan: LockPlan, cleanups: SiteResources["cleanups"]): Promise<SmallCase> {
-  const owner = fixture.docs.find((one) => one.band === "ordinary" && one.artifact_id !== editedDoc) ?? fixture.docs[0];
+async function windowRowDrive(
+  stage: SQL,
+  holder: SQL,
+  watch: SQL,
+  fixture: Fixture,
+  editedDoc: string,
+  serverLog: string,
+  plan: LockPlan,
+  cleanups: SiteResources["cleanups"]
+): Promise<SmallCase> {
+  const owner =
+    fixture.docs.find((one) => one.band === "ordinary" && one.artifact_id !== editedDoc) ??
+    fixture.docs[0];
   const ownerKey = owner?.artifact_id ?? "";
   const startedUs = nowMicros();
   const stateOf = async (): Promise<WindowState> => {
@@ -20102,10 +20785,15 @@ async function windowRowDrive(stage: SQL, holder: SQL, watch: SQL, fixture: Fixt
       await Bun.sleep(50);
     }
   })();
-  const invocationAfter = async (fromUs: number, done: (pass: LoggedInvocation) => Promise<boolean>): Promise<LoggedInvocation | null> => {
+  const invocationAfter = async (
+    fromUs: number,
+    done: (pass: LoggedInvocation) => Promise<boolean>
+  ): Promise<LoggedInvocation | null> => {
     const by = performance.now() + plan.census_reach_limit_s * 1000;
     for (;;) {
-      const found = windowInvocations(await statementLog.read(), ownerKey).find((pass) => pass.first_ms * 1000 >= fromUs);
+      const found = windowInvocations(await statementLog.read(), ownerKey).find(
+        (pass) => pass.first_ms * 1000 >= fromUs
+      );
       if (found !== undefined && (await done(found))) return found;
       if (performance.now() >= by) return found ?? null;
       await Bun.sleep(plan.poll_ms * 10);
@@ -20125,15 +20813,23 @@ async function windowRowDrive(stage: SQL, holder: SQL, watch: SQL, fixture: Fixt
   // The no-write baseline is the state after the staging write, which itself gives the state row a
   // new version.
   const staged = await stateOf();
-  const protectedPass = held.length === 0
-    ? null
-    : await invocationAfter(heldUs, async (pass) => pass.ended !== null && nowMicros() - heldUs > LONG_US + 1_000_000);
+  const protectedPass =
+    held.length === 0
+      ? null
+      : await invocationAfter(
+          heldUs,
+          async (pass) => pass.ended !== null && nowMicros() - heldUs > LONG_US + 1_000_000
+        );
   const during = await stateOf();
   await holder.unsafe("rollback");
   const releasedUs = nowMicros();
-  const laterPass = protectedPass === null
-    ? null
-    : await invocationAfter(releasedUs, async (pass) => pass.ended === "commit" && !(await stateOf()).owed);
+  const laterPass =
+    protectedPass === null
+      ? null
+      : await invocationAfter(
+          releasedUs,
+          async (pass) => pass.ended === "commit" && !(await stateOf()).owed
+        );
   const afterRelease = await stateOf();
   sampling = false;
   await sampler;
@@ -20141,31 +20837,500 @@ async function windowRowDrive(stage: SQL, holder: SQL, watch: SQL, fixture: Fixt
   const by = performance.now() + plan.census_reach_limit_s * 1000;
   let furtherPass: PassLine | null = null;
   while (laterPass !== null && furtherPass === null && performance.now() < by) {
-    furtherPass = blockIndexPasses(readIfPresent(serverLog) ?? "").find((pass) => pass.due_us >= laterPass.last_ms * 1000) ?? null;
+    furtherPass =
+      blockIndexPasses(readIfPresent(serverLog) ?? "").find(
+        (pass) => pass.due_us >= laterPass.last_ms * 1000
+      ) ?? null;
     if (furtherPass === null) await Bun.sleep(plan.poll_ms * 10);
   }
   const afterFurther = await stateOf();
-  return windowRowCase({
-    id: "window-row",
-    fixture_state: `the fixture's state under the recipe's load; ordinary editable document ${owner?.key ?? "none"}'s windows, one row held FOR UPDATE and its windows owed at the head of the queue`,
-    invocation: { what: "the running block-index tick's window arm, three passes", started_us: startedUs, ended_us: nowMicros(), status: null, detail: `held ${isoOf(heldUs)} to ${isoOf(releasedUs)}` },
-  }, {
-    held_row: held[0]?.id ?? null,
-    before_staging: beforeStaging,
-    staged,
-    during,
-    after_release: afterRelease,
-    after_further: afterFurther,
-    held_us: heldUs,
-    released_us: releasedUs,
-    protected_pass: protectedPass,
-    later_pass: laterPass,
-    further_pass: furtherPass,
-    ungranted,
-    sample_gaps_us: gaps,
-    samples,
-    sampled_until_us: sampledUntil,
+  return windowRowCase(
+    {
+      id: "window-row",
+      fixture_state: `the fixture's state under the recipe's load; ordinary editable document ${owner?.key ?? "none"}'s windows, one row held FOR UPDATE and its windows owed at the head of the queue`,
+      invocation: {
+        what: "the running block-index tick's window arm, three passes",
+        started_us: startedUs,
+        ended_us: nowMicros(),
+        status: null,
+        detail: `held ${isoOf(heldUs)} to ${isoOf(releasedUs)}`,
+      },
+    },
+    {
+      held_row: held[0]?.id ?? null,
+      before_staging: beforeStaging,
+      staged,
+      during,
+      after_release: afterRelease,
+      after_further: afterFurther,
+      held_us: heldUs,
+      released_us: releasedUs,
+      protected_pass: protectedPass,
+      later_pass: laterPass,
+      further_pass: furtherPass,
+      ungranted,
+      sample_gaps_us: gaps,
+      samples,
+      sampled_until_us: sampledUntil,
+    }
+  );
+}
+
+// --- the search-exclusion case ------------------------------------------------------------------
+
+/** The search-exclusion case's statement log: SMALL_CASE_LOG's, each line with its query id (%Q). */
+const SEARCH_CASE_LOG: Record<string, string> = {
+  ...SMALL_CASE_LOG,
+  log_line_prefix: `${WITNESS_LOG_PREFIX}qid=%Q `,
+};
+
+/** The search-exclusion case's requests, each a search of a fixture query of its own. */
+const SEARCH_REQUESTS = [
+  "meaning",
+  "fallback",
+  "keyword-only",
+  "shared-caller",
+  "slot-1",
+  "slot-2",
+] as const;
+
+/** How long the case holds embeddings at most, waiting for the fallback search to answer. */
+const SEARCH_HOLD_LIMIT_MS = 60_000;
+
+/** The meaning-search path's statement patterns: a statement any of them names is a meaning statement. */
+const MEANING_PATTERNS = PATHS.find((path) => path.id === "meaning-search")?.patterns ?? [];
+
+/** One request of the search-exclusion case and how the server answered it. */
+export interface SearchRequest {
+  id: (typeof SEARCH_REQUESTS)[number];
+  text: string;
+  invocation: SmallCase["invocation"];
+  /** The answer's degraded mark (meaning_timeout, embedder_unavailable), or null. */
+  degraded: string | null;
+}
+
+/** A table the case's holder took ACCESS EXCLUSIVE: its backend, and when it took and let it go. */
+export interface TableHold {
+  table: string;
+  holder: { pid: number; session_start_s: number } | null;
+  requested_us: number;
+  started_us: number | null;
+  ended_us: number | null;
+  error: string | null;
+}
+
+/** A transaction of the case's statement log that bound one of its requests' texts as $1. */
+export interface SearchTransaction extends LoggedTransaction {
+  /** Each request text its statements bound as $1, the search's own text. */
+  texts: string[];
+  /** Whether one of its statements is a meaning statement (MEANING_PATTERNS). */
+  meaning_statement: boolean;
+  /** Its evidence line's initiating_path, tied by backend and virtual transaction, else null. */
+  evidence_path: string | null;
+}
+
+/** search-exclusion.json: the case's hold, its requests, their transactions and its sessions. */
+export interface SearchExclusionRecord {
+  hold: TableHold;
+  requests: SearchRequest[];
+  transactions: SearchTransaction[];
+  sessions: RecipeSession[];
+}
+
+/** The text a statement bound as $1, from its DETAIL line's parameters, or null. */
+function boundText(statement: string): string | null {
+  const match = /Parameters: \$1 = '((?:[^']|'')*)'/.exec(statement);
+  return match === null ? null : (match[1] ?? "").replaceAll("''", "'");
+}
+
+/**
+ * searchTransactions is each transaction of a statement log written under SEARCH_CASE_LOG that
+ * bound one of texts as $1, with whether it ran a meaning statement and its evidence line's
+ * initiating_path from evidence (evidencePathsOf), tied by pid, backend start and vxid. Each
+ * statement is kept to its first 400 characters.
+ */
+export function searchTransactions(
+  log: string,
+  texts: string[],
+  evidence: Map<string, string>
+): SearchTransaction[] {
+  return loggedTransactions(log).flatMap((tx) => {
+    const bound = [
+      ...new Set(tx.statements.flatMap((statement) => boundText(statement) ?? [])),
+    ].filter((text) => texts.includes(text));
+    if (bound.length === 0) return [];
+    const [pid, rest] = tx.key.split("@");
+    const [start, vxid] = (rest ?? "").split("#");
+    const path = [...evidence].find(([key]) => {
+      const match = /^(\d+)@(\d+)#(.+)$/.exec(key);
+      return (
+        match !== null &&
+        match[1] === pid &&
+        Math.floor(Number(match[2]) / 1_000_000) === Number(start) &&
+        match[3] === vxid
+      );
+    })?.[1];
+    return [
+      {
+        ...tx,
+        statements: tx.statements.map((statement) =>
+          statement.length > 400 ? `${statement.slice(0, 400)} …` : statement
+        ),
+        texts: bound,
+        meaning_statement: tx.statements.some((statement) =>
+          MEANING_PATTERNS.some((pattern) => pattern.test(statement))
+        ),
+        evidence_path: path ?? null,
+      },
+    ];
   });
+}
+
+/**
+ * searchWitness is a request's own transaction of one kind, by meaning or by keywords: of the
+ * transactions begun within its span (a second either side) that bound its text as $1, the only one
+ * of that kind, and none where none or two or more are.
+ */
+export function searchWitness(
+  transactions: SearchTransaction[],
+  request: SearchRequest | undefined,
+  meaning: boolean
+): { witness: SearchTransaction | null; candidates: number } {
+  if (request === undefined) return { witness: null, candidates: 0 };
+  const from = request.invocation.started_us / 1000 - 1000;
+  const to = request.invocation.ended_us / 1000 + 1000;
+  const own = transactions.filter(
+    (tx) =>
+      tx.texts.includes(request.text) &&
+      tx.meaning_statement === meaning &&
+      tx.first_ms >= from &&
+      tx.first_ms <= to
+  );
+  return {
+    witness: own.length === 1 ? (own[0] as SearchTransaction) : null,
+    candidates: own.length,
+  };
+}
+
+/**
+ * searchExclusionCase judges the search-exclusion case (runSearchExclusion) against the run's
+ * meaning catalog (catalogIndex; catalogReason names why it is unusable, else null). It passes
+ * only where the holder took embeddings and let it go; the fallback search's meaning transaction
+ * ran inside the hold until its statement timeout ended its meaning statement, the hold outlasting
+ * that transaction's bound (its first statement_timeout setting, recorded), its own keyword
+ * transaction followed, and its evidence line names its initiating search through the fallback
+ * path; the search by meaning answered 2xx from a meaning transaction open 2.5 s or more that no
+ * timeout ended, its evidence line naming runMeaningSearch; and the keyword-only search and the
+ * shared-caller search (a search by meaning answered by keywords after every meaning slot stayed
+ * held) each ran one keyword transaction and no meaning statement, which no opening path ties to a
+ * search by meaning and no catalog query_id ties either, with at least one of its query_ids in the
+ * catalog. Every transaction is its own witness, by backend and virtual transaction.
+ */
+export function searchExclusionCase(
+  record: SearchExclusionRecord | null,
+  index: CatalogIndex,
+  catalogReason: string | null
+): SmallCase {
+  const requests = record?.requests ?? [];
+  const request = (id: SearchRequest["id"]) => requests.find((one) => one.id === id);
+  const base = {
+    id: "search-exclusion",
+    fixture_state:
+      "the fixture's state after the measured window closed, its load ended: embeddings held ACCESS EXCLUSIVE past the meaning statement's bound",
+    invocation: {
+      what: "six searches of the fixture's queries: one taking the fallback, two holding meaning slots, one by meaning, one answered by keywords with every slot held, then one keywords_only",
+      started_us: Math.min(
+        ...requests.map((one) => one.invocation.started_us),
+        Number.MAX_SAFE_INTEGER
+      ),
+      ended_us: Math.max(...requests.map((one) => one.invocation.ended_us), 0),
+      status: null,
+      detail:
+        record === null
+          ? ""
+          : `held ${record.hold.table} from ${record.hold.started_us ?? "never"} to ${record.hold.ended_us ?? "never"}`,
+    },
+  };
+  if (record === null)
+    return {
+      ...base,
+      witness: null,
+      verdict: "fail",
+      reasons: ["the run holds no search-exclusion.json"],
+    };
+  const failures: string[] = [];
+  const unproven: string[] = [];
+  const hold = record.hold;
+  const held =
+    hold.started_us !== null &&
+    hold.ended_us !== null &&
+    hold.holder !== null &&
+    hold.error === null;
+  if (!held)
+    failures.push(
+      `the ${hold.table} hold was not taken and let go whole${hold.error === null ? "" : `: ${hold.error}`}`
+    );
+  const found = (id: SearchRequest["id"], meaning: boolean): SearchTransaction | null => {
+    const one = searchWitness(record.transactions, request(id), meaning);
+    const kind = meaning ? "meaning" : "keyword";
+    if (request(id) === undefined) failures.push(`the ${id} search was not sent`);
+    else if (one.witness === null)
+      (one.candidates > 1 ? unproven : failures).push(
+        `the ${id} search has ${one.candidates} ${kind} transactions of its own, where one is its witness`
+      );
+    return one.witness;
+  };
+  const fallbackMeaning = found("fallback", true);
+  const fallbackKeyword = found("fallback", false);
+  let boundMs: number | null = null;
+  if (fallbackMeaning !== null) {
+    const setting = /statement_timeout = (\d+)/.exec(fallbackMeaning.statements.join("; "));
+    boundMs = setting === null ? null : Number(setting[1]);
+    const cancel = fallbackMeaning.cancelled;
+    if (cancel === null || !MEANING_PATTERNS.some((pattern) => pattern.test(cancel.statement)))
+      failures.push(
+        "the fallback search's meaning statement was not ended by its statement timeout"
+      );
+    else if (
+      held &&
+      (fallbackMeaning.first_ms * 1000 < (hold.started_us ?? 0) ||
+        cancel.at_ms * 1000 > (hold.ended_us ?? 0))
+    )
+      failures.push(
+        "the fallback search's meaning transaction did not run and end inside the hold"
+      );
+    if (boundMs === null)
+      unproven.push(
+        "the fallback search's transaction logged no statement_timeout, so its bound is unknown"
+      );
+    else if (held && ((hold.ended_us ?? 0) - (hold.started_us ?? 0)) / 1000 <= boundMs)
+      failures.push(
+        `the hold lasted ${((hold.ended_us ?? 0) - (hold.started_us ?? 0)) / 1000} ms, not past the meaning statement's ${boundMs} ms bound`
+      );
+    const path = fallbackMeaning.evidence_path;
+    if (
+      path === null ||
+      initiatingSearch(path) === null ||
+      !pathFunctions(path).some(
+        (fn) => fn === "runMeaningSearchWithFallback" || fn === "runHedgedMeaningSearch"
+      )
+    )
+      failures.push(
+        "the fallback search's evidence line does not name its initiating search through the fallback path"
+      );
+  }
+  if (
+    fallbackMeaning !== null &&
+    fallbackKeyword !== null &&
+    fallbackKeyword.first_ms < fallbackMeaning.first_ms
+  )
+    failures.push("the fallback search's keyword transaction began before its meaning transaction");
+  const meaning = found("meaning", true);
+  const meaningStatus = request("meaning")?.invocation.status ?? 0;
+  if (request("meaning") !== undefined && (meaningStatus < 200 || meaningStatus >= 300))
+    failures.push(`the search by meaning answered ${meaningStatus}, not 2xx`);
+  if (meaning !== null) {
+    if (meaning.cancelled !== null)
+      failures.push(
+        "the search by meaning's statement was ended by its timeout, so it never answered by meaning"
+      );
+    if (meaning.last_ms - meaning.first_ms < 2500)
+      failures.push(
+        `the search by meaning's transaction was open ${meaning.last_ms - meaning.first_ms} ms, under 2.5 s`
+      );
+    if (
+      meaning.evidence_path === null ||
+      initiatingSearch(meaning.evidence_path)?.caller !== "runMeaningSearch"
+    )
+      failures.push(
+        "the search by meaning's evidence line does not name runMeaningSearch as its initiating search"
+      );
+  }
+  const shared = request("shared-caller");
+  if (
+    shared !== undefined &&
+    shared.degraded !== "embedder_unavailable" &&
+    !shared.invocation.detail.includes("SEARCH_BUSY")
+  )
+    failures.push(
+      "the shared-caller search was not answered by keywords after every meaning slot stayed held"
+    );
+  for (const id of ["keyword-only", "shared-caller"] as const) {
+    const tx = found(id, false);
+    if (searchWitness(record.transactions, request(id), true).candidates > 0)
+      failures.push(`the ${id} search ran a meaning statement`);
+    if (tx === null) continue;
+    if (tx.evidence_path !== null && initiatingSearch(tx.evidence_path) !== null)
+      failures.push(`the ${id} search's opening path ties it to a search by meaning`);
+    if (catalogReason !== null)
+      unproven.push(
+        `the run's meaning catalog is unusable (${catalogReason}), so the ${id} search's query_ids were not tried`
+      );
+    else if (!tx.query_ids.some((queryId) => index.has(queryId)))
+      unproven.push(
+        `none of the ${id} search's query_ids is in the catalog, so no shared one was tried`
+      );
+    else {
+      const tied = catalogTies(tx.query_ids, index);
+      if (tied.length > 0)
+        failures.push(`query_id ${tied[0]} ties the ${id} search to a search by meaning`);
+    }
+  }
+  return {
+    ...base,
+    witness: {
+      hold,
+      meaning_statement_bound_ms: boundMs,
+      transactions: {
+        meaning: meaning?.key ?? null,
+        fallback_meaning: fallbackMeaning?.key ?? null,
+        fallback_keyword: fallbackKeyword?.key ?? null,
+        keyword_only:
+          searchWitness(record.transactions, request("keyword-only"), false).witness?.key ?? null,
+        shared_caller:
+          searchWitness(record.transactions, request("shared-caller"), false).witness?.key ?? null,
+      },
+    },
+    verdict: failures.length > 0 ? "fail" : unproven.length > 0 ? "unproven" : "pass",
+    reasons: [...failures, ...unproven],
+  };
+}
+
+/**
+ * runSearchExclusion is a diagnostic drive's search-exclusion case, run once its measured window
+ * has closed and its samplers have stopped, so nothing it causes falls in a judged span. Under one
+ * statement log (SEARCH_CASE_LOG), a holder session takes embeddings ACCESS EXCLUSIVE (lock_timeout
+ * 10 s) and records its backend; the fallback search and two slot searches start, each blocked at
+ * its meaning statement; 5 s on the search by meaning starts, taking the last meaning slot; 2 s on
+ * the shared-caller search finds every slot held and is answered by keywords. The hold lasts until
+ * the fallback search has answered, its meaning statement ended by its bound (within
+ * SEARCH_HOLD_LIMIT_MS), and the search by meaning has waited 3 s; it is let go on any failure.
+ * Then a keywords_only search runs. It writes search-exclusion.json (--out), which the diagnostic
+ * summary judges against the run's catalog (searchExclusionCase).
+ */
+async function runSearchExclusion(flags: Flags): Promise<number> {
+  refuseUnknown(flags, [
+    "--url",
+    "--token-env",
+    "--admin-env",
+    "--fixture",
+    "--server-log",
+    "--out",
+  ]);
+  const url = required(flags, "--url").replace(/\/+$/, "");
+  const bearer = { bearer: secretFrom(flags, "--token-env") };
+  const admin = parseConninfo(secretFrom(flags, "--admin-env"));
+  const fixture = readJSON<Fixture>(required(flags, "--fixture"));
+  const serverLog = required(flags, "--server-log");
+  const out = required(flags, "--out");
+  const texts = [...new Set(fixture.search_queries)];
+  if (texts.length < SEARCH_REQUESTS.length)
+    throw new InputError(
+      `the search-exclusion case needs ${SEARCH_REQUESTS.length} distinct search queries, and the fixture holds ${texts.length}`
+    );
+  const stage = connect(admin);
+  const holder = connect(admin);
+  const cleanups: SiteResources["cleanups"] = [];
+  const requests: SearchRequest[] = [];
+  const hold: TableHold = {
+    table: "embeddings",
+    holder: null,
+    requested_us: 0,
+    started_us: null,
+    ended_us: null,
+    error: null,
+  };
+  try {
+    const sessions = [
+      await nameSession(stage, "stage", "short-transactions-search-stage"),
+      await nameSession(holder, "holder", "short-transactions-search-holder"),
+    ];
+    const statementLog = await openWitnessLog(stage, cleanups, SEARCH_CASE_LOG);
+    const search = async (id: SearchRequest["id"], extra = ""): Promise<SearchRequest> => {
+      const text = texts[SEARCH_REQUESTS.indexOf(id)] ?? "";
+      const answer = await call(
+        url,
+        "GET",
+        `/api/v1/search?q=${encodeURIComponent(text)}&limit=20${extra}`,
+        bearer
+      );
+      const one: SearchRequest = {
+        id,
+        text,
+        invocation: {
+          what: `GET /api/v1/search?q=${text}${extra}`,
+          started_us: answer.startUs,
+          ended_us: answer.endUs,
+          status: answer.status,
+          detail: answer.error ?? answer.text.slice(0, 300),
+        },
+        degraded: stringMember(parseJSON(answer.text), "degraded") ?? null,
+      };
+      requests.push(one);
+      return one;
+    };
+    const sent: Promise<SearchRequest>[] = [];
+    hold.requested_us = nowMicros();
+    await holder.unsafe("begin");
+    try {
+      const me: { pid: number; session_start_s: number }[] = await holder`
+        select pid, floor(extract(epoch from backend_start))::float8 as session_start_s
+        from pg_stat_activity where pid = pg_backend_pid()`;
+      hold.holder = me[0] ?? null;
+      await holder.unsafe("set local lock_timeout = '10s'");
+      await holder.unsafe("lock table embeddings in access exclusive mode");
+      hold.started_us = nowMicros();
+      const fallback = search("fallback");
+      sent.push(fallback, search("slot-1"), search("slot-2"));
+      await Bun.sleep(5000);
+      const meaningSent = performance.now();
+      sent.push(search("meaning"));
+      await Bun.sleep(2000);
+      sent.push(search("shared-caller"));
+      const answered = await Promise.race([
+        fallback.then(() => true),
+        Bun.sleep(SEARCH_HOLD_LIMIT_MS).then(() => false),
+      ]);
+      if (!answered)
+        throw new Error(
+          `the fallback search did not answer within ${SEARCH_HOLD_LIMIT_MS} ms of the hold`
+        );
+      await Bun.sleep(Math.max(0, meaningSent + 3000 - performance.now()));
+    } catch (error) {
+      hold.error = messageOf(error);
+    } finally {
+      try {
+        await holder.unsafe("rollback");
+      } catch (error) {
+        hold.error ??= `the release failed: ${messageOf(error)}`;
+      }
+      if (hold.started_us !== null) hold.ended_us = nowMicros();
+    }
+    await Promise.all(sent);
+    await search("keyword-only", "&keywords_only=true");
+    // A last read after a pause, so each transaction's end is in the log.
+    await Bun.sleep(2000);
+    const text = await statementLog.read();
+    await statementLog.close();
+    const record: SearchExclusionRecord = {
+      hold,
+      requests,
+      transactions: searchTransactions(
+        text,
+        requests.map((one) => one.text),
+        evidencePathsOf(readIfPresent(serverLog) ?? "")
+      ),
+      sessions,
+    };
+    writeFileSync(out, canonical(record));
+    console.log(
+      `search-exclusion: held embeddings ${hold.started_us === null ? "never" : `from ${isoOf(hold.started_us)} to ${isoOf(hold.ended_us ?? 0)}`}${hold.error === null ? "" : ` (${hold.error})`}; ${requests.length} searches, ${record.transactions.length} transactions`
+    );
+    return 0;
+  } finally {
+    for (const cleanup of cleanups) await cleanup();
+    await Promise.all([stage.close(), holder.close()]);
+  }
 }
 
 /**
@@ -20443,8 +21608,13 @@ async function readPlans(path: string, database: string, pids: Set<number>): Pro
       const match = header.exec(line);
       // A diagnostic's small cases log every plan for their span (runSmallCases); only those past
       // the 5 s threshold are the plans this reads.
-      if (match === null || match[4] !== database || !pids.has(Number(match[3])) ||
-          Number(match[5]) < LONG_US / 1000) continue;
+      if (
+        match === null ||
+        match[4] !== database ||
+        !pids.has(Number(match[3])) ||
+        Number(match[5]) < LONG_US / 1000
+      )
+        continue;
       current = {
         pid: Number(match[3]),
         ended: new Date(`${match[1]}T${match[2]}Z`).toISOString(),
@@ -21266,13 +22436,14 @@ function readMeaningCatalog(path: string | undefined, run: Run): MeaningCatalogR
 
 /** The bare function names of an opening path's frames, line numbers and receivers left out. */
 function pathFunctions(path: string): string[] {
-  return path.split(/\s*<\s*/).map((frame) =>
-    (frame.trim().split(" ")[0] ?? "")
-      .replace(/\[[^\]]*\]/g, "")
-      .replace(/(?:\.(?:func|gowrap|deferwrap)?\d+)+$/, "")
-      .replace(/-fm$/, "")
-      .split(".")
-      .at(-1) ?? ""
+  return path.split(/\s*<\s*/).map(
+    (frame) =>
+      (frame.trim().split(" ")[0] ?? "")
+        .replace(/\[[^\]]*\]/g, "")
+        .replace(/(?:\.(?:func|gowrap|deferwrap)?\d+)+$/, "")
+        .replace(/-fm$/, "")
+        .split(".")
+        .at(-1) ?? ""
   );
 }
 
@@ -21289,13 +22460,22 @@ function initiatingSearch(path: string): { caller: string } | null {
   const meaning = functions.indexOf("beginMeaningScan");
   const meaningCaller = functions
     .slice(meaning + 1)
-    .find((fn) => ["runMeaningSearch", "relatedMeaningSearch", "relatedOtherProjects"].includes(fn));
+    .find((fn) =>
+      ["runMeaningSearch", "relatedMeaningSearch", "relatedOtherProjects"].includes(fn)
+    );
   if (meaning >= 0 && meaningCaller !== undefined) return { caller: meaningCaller };
   const keyword = functions.indexOf("runKeywordSearch");
   if (keyword < 0) return null;
   const caller = functions
     .slice(keyword + 1)
-    .find((fn) => ["runMeaningSearchWithFallback", "runHedgedMeaningSearch", "runKeywordFallback", "runKeywordsOnly"].includes(fn));
+    .find((fn) =>
+      [
+        "runMeaningSearchWithFallback",
+        "runHedgedMeaningSearch",
+        "runKeywordFallback",
+        "runKeywordsOnly",
+      ].includes(fn)
+    );
   return caller === "runMeaningSearchWithFallback" || caller === "runHedgedMeaningSearch"
     ? { caller }
     : null;
@@ -21326,7 +22506,10 @@ export function transactionEvidence(logs: { name: string; text: string }[]): Tra
     .map(({ name, text }) => {
       const line = text.split("\n").find((entry) => entry.includes(EVIDENCE_THRESHOLD_MESSAGE));
       const threshold = line === undefined ? null : Number(/threshold_ms=(\d+)/.exec(line)?.[1]);
-      return { log: name, threshold_ms: threshold === null || Number.isNaN(threshold) ? null : threshold };
+      return {
+        log: name,
+        threshold_ms: threshold === null || Number.isNaN(threshold) ? null : threshold,
+      };
     });
   return {
     setting_ms: EVIDENCE_AFTER_MS,
@@ -21378,7 +22561,11 @@ function evidencePathsOf(text: string): Map<string, string> {
         if (key !== undefined) fields[key] = value?.startsWith('"') ? parseJSON(value) : value;
     const tx = stringMember(fields, "tx");
     const initiating = stringMember(fields, "initiating_path");
-    if (stringMember(fields, "msg") === EVIDENCE_MESSAGE && tx !== undefined && initiating !== undefined)
+    if (
+      stringMember(fields, "msg") === EVIDENCE_MESSAGE &&
+      tx !== undefined &&
+      initiating !== undefined
+    )
       paths.set(tx, initiating);
   }
   return paths;
@@ -21418,13 +22605,7 @@ async function runAnalyze(flags: Flags): Promise<number> {
   const catalogPath =
     run.meaning_catalog === undefined ? undefined : `${dir}/${run.meaning_catalog}`;
   const meaningCatalog = readMeaningCatalog(catalogPath, run);
-  const catalogByQueryId = new Map<string, MeaningCatalog["entries"]>();
-  for (const entry of meaningCatalog.catalog?.entries ?? []) {
-    if (entry.query_id === null) continue;
-    const entries = catalogByQueryId.get(entry.query_id) ?? [];
-    entries.push(entry);
-    catalogByQueryId.set(entry.query_id, entries);
-  }
+  const catalogByQueryId = catalogIndex(meaningCatalog.catalog);
   const evidence = evidencePaths(dir);
   const evidenceOn = run.transaction_evidence?.accepted === true;
   const coldCase = run.cold_case ?? null;
@@ -21678,14 +22859,23 @@ async function runAnalyze(flags: Flags): Promise<number> {
           ? ""
           : active.length === 0
             ? "; lock-waits.json named no site attempt in flight when it was last written"
-            : active.map((attempt) => `; lane ${attempt.lane} site ${attempt.site} (${attempt.site_number} of ${attempt.sites}) was in flight at attempt ${attempt.attempt}, after ${attempt.finished_attempts.length} attempts of it that ended (kept in lock-waits.json), and ${attempt.not_driven_whole.length} sites were not driven whole`).join("")
+            : active
+                .map(
+                  (attempt) =>
+                    `; lane ${attempt.lane} site ${attempt.site} (${attempt.site_number} of ${attempt.sites}) was in flight at attempt ${attempt.attempt}, after ${attempt.finished_attempts.length} attempts of it that ended (kept in lock-waits.json), and ${attempt.not_driven_whole.length} sites were not driven whole`
+                )
+                .join("")
       }`
     );
   }
-  // The lock-wait phase's sessions, and the small cases' own (small-cases.json).
-  const smallCaseSessions =
-    (member(parseJSON(readIfPresent(`${dir}/small-cases.json`) ?? "null"), "sessions") as RecipeSession[] | undefined) ?? [];
-  const recipeSessions = [...(lockWaits?.sessions ?? []), ...smallCaseSessions];
+  // The lock-wait phase's sessions, and the small cases' own (small-cases.json, search-exclusion.json).
+  const caseSessions = ["small-cases.json", "search-exclusion.json"].flatMap(
+    (name) =>
+      (member(parseJSON(readIfPresent(`${dir}/${name}`) ?? "null"), "sessions") as
+        | RecipeSession[]
+        | undefined) ?? []
+  );
+  const recipeSessions = [...(lockWaits?.sessions ?? []), ...caseSessions];
   const waiterPaths = new Map<string, number>();
   for (const record of (lockWaits?.waits ?? []).flatMap(allWaitDrives)) {
     const index = PATHS.findIndex((path) => path.wait === record.holder?.lock);
@@ -22565,30 +23755,18 @@ async function runAnalyze(flags: Flags): Promise<number> {
         : undefined);
     const sightings =
       judgement.activity === tx.interior ? [...judgement.activity.activeStatements.values()] : [];
-    const witnessed = sightings.flatMap((run) => {
-      const entries = catalogByQueryId.get(run.queryId) ?? [];
-      const usable = entries.some(
-        (entry) =>
-          entry.statement !== undefined &&
-          ["bm25-read", "meaning", "fallback"].includes(entry.statement)
-      );
-      return usable &&
-        entries.every(
-          (entry) =>
-            entry.outside_exclusion_shared === false &&
-            entry.statement !== "other" &&
-            (entry.sharing_evidence ?? "") !== ""
-        )
-        ? [run.queryId]
-        : [];
-    });
+    const witnessed = catalogTies(
+      sightings.map((run) => run.queryId),
+      catalogByQueryId
+    );
     if (opening !== undefined) {
       answer.excluded = true;
       answer.opening_proved = true;
       answer.tie = r3Path !== undefined ? "R3 opening path" : "evidence opening path";
       answer.caller = initiatingSearch(opening)?.caller ?? null;
       answer.path = opening;
-      answer.reason = "its initiating search path ties it to a search by meaning (Verification v25)";
+      answer.reason =
+        "its initiating search path ties it to a search by meaning (Verification v25)";
     } else if (meaningCatalog.catalog !== null && witnessed.length > 0) {
       answer.excluded = true;
       answer.tie = "catalog query_id";
@@ -22963,7 +24141,9 @@ async function runAnalyze(flags: Flags): Promise<number> {
   // Outside a cold case, whose window decides on every path, one whose stack names no function of
   // an R1 group or a moved wait is the census's (r3CensusPath), listed here and failing nothing.
   const r3CensusOnly = new Set(
-    coldCase === null ? r3Unmatched.filter((confirmed) => r3CensusPath(confirmed.Path) !== null) : []
+    coldCase === null
+      ? r3Unmatched.filter((confirmed) => r3CensusPath(confirmed.Path) !== null)
+      : []
   );
   for (const confirmed of r3CensusOnly) {
     const backendStartUs = Number(/@([0-9]+)#/.exec(confirmed.Tx)?.[1]);

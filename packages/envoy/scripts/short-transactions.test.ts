@@ -26,23 +26,35 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 import {
+  blockIndexPasses,
+  bootServer,
+  boundedCase,
   boundedShutdownEvidence,
   browserDeleteUpdate,
   browserParagraphUpdate,
   type ContentionRecord,
+  catalogIndex,
   changedWindowMarkdown,
+  claimCommitCase,
+  DECISIONS_STEP_HELD,
   type DrainPoll,
   drainSettled,
   driveNeedsRetry,
   fillsSettled,
   historyReplacedClosed,
+  invocationWitness,
   type LoadSpanRead,
+  lockWaitBudget,
+  lockWaitSchedule,
   loggedReadTies,
+  loggedTransactions,
   type MeaningCatalog,
   type NodePauseInput,
   notApplicableAtBase,
+  observationHealth,
   pickProtectedRead,
   postgresScramVerifier,
+  prepareQuietOwners,
   productionPathTableProblems,
   type ReadWitness,
   type RecoverySnapshot,
@@ -55,33 +67,23 @@ import {
   rollbackTable,
   runSiteCleanups,
   SampleOutput,
+  type SearchExclusionRecord,
   SITES,
+  searchExclusionCase,
   searchIndexBuildState,
+  searchTransactions,
   setupSite,
   shutdownProblems,
   siteBounds,
+  statementExecutions,
   statementLogWitness,
+  storageGate,
+  transactionEvidence,
   type WaitRecord,
   watchProtectedRead,
-  withinBound,
-} from "./short-transactions";
-import {
-  bootServer,
-  DECISIONS_STEP_HELD,
-  lockWaitBudget,
-  lockWaitSchedule,
-  prepareQuietOwners,
-  storageGate,
-  blockIndexPasses,
-  boundedCase,
-  claimCommitCase,
-  loggedTransactions,
-  observationHealth,
-  invocationWitness,
-  statementExecutions,
   windowInvocations,
   windowRowCase,
-  transactionEvidence,
+  withinBound,
 } from "./short-transactions";
 
 test("the production path table covers every driven moved-wait site", () => {
@@ -1716,7 +1718,9 @@ function writeRun(c: Case): string {
   // A drive's lock-wait phase's record, which a drive with no lock-wait phase does not write.
   if (!noPhase) {
     const schedule = lockWaitSchedule(runInputs.lock_waits.sites.map(({ id }) => id));
-    const laneOf = new Map(schedule.waves.flatMap((wave) => wave.sites.map((site) => [site.id, site.lane])));
+    const laneOf = new Map(
+      schedule.waves.flatMap((wave) => wave.sites.map((site) => [site.id, site.lane]))
+    );
     const sessions = schedule.lanes.flatMap(({ lane }) =>
       [
         ["holder", lane === 1 ? LOCK_HOLD.holder : 920 + lane, "short-transactions-holder"],
@@ -1740,7 +1744,10 @@ function writeRun(c: Case): string {
         ended_us: LOCK_END,
         sessions,
         schedule,
-        waits: (c.waits ?? headWaits()).map((wait) => ({ ...wait, lane: laneOf.get(wait.id) })),
+        waits: (c.waits ?? headWaits()).map((wait) => ({
+          ...wait,
+          lane: laneOf.get(String(wait.id)),
+        })),
         failures: [],
         in_flight: {},
         capture: {
@@ -1905,6 +1912,7 @@ interface Analysis {
     drives_again: { site: string; pause: string; final: boolean }[];
   } | null;
   census: { transactions: Record<string, unknown>[] };
+  paths: { id: string; phases: { measured: { over_5s: number } } }[];
   notes: string[];
   cold_phase: {
     transactions: Record<string, unknown>[];
@@ -3709,18 +3717,40 @@ test("A0: quiet-owner sites' issues are made and settled before the phase loop, 
     phase.prepared = await prepareQuietOwners(phase, ["edit-owner", "source-reindex"], file);
     expect(created).toEqual(["Lock wait source-reindex"]);
     expect(file.prepared).toEqual([
-      expect.objectContaining({ id: "source-reindex", key: "LW-1", settled_ms: expect.any(Number) }),
+      expect.objectContaining({
+        id: "source-reindex",
+        key: "LW-1",
+        settled_ms: expect.any(Number),
+      }),
     ]);
     const site = SITES.find((candidate) => candidate.id === "source-reindex");
     if (site === undefined) throw new Error("no source-reindex site");
-    const c = { session: "writer", login: "person", project: "SMK", otherProject: "SMKB", o: {} as Record<string, string> };
+    const c = {
+      session: "writer",
+      login: "person",
+      project: "SMK",
+      otherProject: "SMKB",
+      o: {} as Record<string, string>,
+    };
     const record = { setup: [] } as unknown as WaitRecord;
-    await setupSite(phase, { ...site, setup: ["issue"] }, c, record, {} as Parameters<typeof setupSite>[4]);
+    await setupSite(
+      phase,
+      { ...site, setup: ["issue"] },
+      c,
+      record,
+      {} as Parameters<typeof setupSite>[4]
+    );
     expect(created).toHaveLength(1);
     expect(c.o).toMatchObject({ key: "LW-1", doc: "doc-LW-1" });
     // A drive again makes its own issue, as before.
     const again = { ...c, o: {} as Record<string, string> };
-    await setupSite(phase, { ...site, setup: ["issue"] }, again, record, {} as Parameters<typeof setupSite>[4]);
+    await setupSite(
+      phase,
+      { ...site, setup: ["issue"] },
+      again,
+      record,
+      {} as Parameters<typeof setupSite>[4]
+    );
     expect(created).toHaveLength(2);
     expect(again.o.key).toBe("LW-2");
   } finally {
@@ -3767,7 +3797,12 @@ test("S1: a second boot under the test hooks holds the decisions step and is nam
   const dir = join(work, `second-boots-${runs++}`);
   const script = fakeBootScript(dir);
   await withBootWork(dir, async () => {
-    const held = bootServer(script, "boot-hooked", { DISPATCH_TEST_HOOKS: "1", PGAPPNAME: "a" }, 10);
+    const held = bootServer(
+      script,
+      "boot-hooked",
+      { DISPATCH_TEST_HOOKS: "1", PGAPPNAME: "a" },
+      10
+    );
     const kept = bootServer(script, "boot-plain", { PGAPPNAME: "b" }, 10);
     try {
       expect((await held.answer).status).toBe(200);
@@ -3777,14 +3812,24 @@ test("S1: a second boot under the test hooks holds the decisions step and is nam
       await kept.stop();
     }
   });
-  expect(readFileSync(join(dir, "boot-hooked.args"), "utf8").split("\n")).toContain("DISPATCH_TEST_HOLD_DECISIONS_STEP=1");
-  expect(readFileSync(join(dir, "boot-plain.args"), "utf8")).not.toContain("DISPATCH_TEST_HOLD_DECISIONS_STEP");
+  expect(readFileSync(join(dir, "boot-hooked.args"), "utf8").split("\n")).toContain(
+    "DISPATCH_TEST_HOLD_DECISIONS_STEP=1"
+  );
+  expect(readFileSync(join(dir, "boot-plain.args"), "utf8")).not.toContain(
+    "DISPATCH_TEST_HOLD_DECISIONS_STEP"
+  );
   expect(DECISIONS_STEP_HELD).toContain("boot-hooked");
   expect(DECISIONS_STEP_HELD).not.toContain("boot-plain");
   // backfill-asks' drive is the decisions step itself: its boot runs without the hooks.
   const backfill = SITES.find((candidate) => candidate.id === "backfill-asks");
   if (backfill === undefined) throw new Error("no backfill-asks site");
-  const request = backfill.request({ session: "s", login: "l", project: "P", otherProject: "Q", o: {} });
+  const request = backfill.request({
+    session: "s",
+    login: "l",
+    project: "P",
+    otherProject: "Q",
+    o: {},
+  });
   expect(request.method).toBe("BOOT");
   expect(request.env?.DISPATCH_TEST_HOOKS).toBeUndefined();
 });
@@ -3805,8 +3850,24 @@ test("R6: a second boot that listens without taking the evidence setting is refu
       await untaken.stop();
     }
   });
-  expect(Bun.spawnSync([process.execPath, SCRIPT, "transaction-evidence", "--log", join(dir, "logs", "boot-taken.log")]).exitCode).toBe(0);
-  expect(Bun.spawnSync([process.execPath, SCRIPT, "transaction-evidence", "--log", join(dir, "logs", "boot-untaken.log")]).exitCode).toBe(2);
+  expect(
+    Bun.spawnSync([
+      process.execPath,
+      SCRIPT,
+      "transaction-evidence",
+      "--log",
+      join(dir, "logs", "boot-taken.log"),
+    ]).exitCode
+  ).toBe(0);
+  expect(
+    Bun.spawnSync([
+      process.execPath,
+      SCRIPT,
+      "transaction-evidence",
+      "--log",
+      join(dir, "logs", "boot-untaken.log"),
+    ]).exitCode
+  ).toBe(2);
 });
 
 test("S2: the parent-status-fix drive still empties the fix's record and proves the pair it staged", () => {
@@ -3814,9 +3875,14 @@ test("S2: the parent-status-fix drive still empties the fix's record and proves 
   if (site === undefined) throw new Error("no parent-status-fix site");
   expect(site.setup.slice(0, 3)).toEqual(["parent-fix-unrecorded", "issue", "not-started-parent"]);
   const c = { session: "s", login: "l", project: "P", otherProject: "Q", o: { key: "P-7" } };
-  expect(site.request(c)).toMatchObject({ method: "BOOT", env: { DISPATCH_PARENT_STATUS_RULE: "on" } });
-  const proof = site.proof(c);
-  expect("sql" in proof && proof.sql).toContain("status = 'in_progress' and exists (select 1 from parent_status_fix)");
+  expect(site.request(c)).toMatchObject({
+    method: "BOOT",
+    env: { DISPATCH_PARENT_STATUS_RULE: "on" },
+  });
+  const proof = site.proof(c, null);
+  expect("sql" in proof && proof.sql).toContain(
+    "status = 'in_progress' and exists (select 1 from parent_status_fix)"
+  );
   expect("params" in proof && proof.params).toEqual(["P-7"]);
   expect(site.readWitness).toBe("issues");
 });
@@ -3850,7 +3916,13 @@ test("S3: the abandoned mention stops the intake and the auxiliary server before
     if (site === undefined) throw new Error("no outbox-settle-abandoned site");
     const c = { session: "s", login: "l", project: "P", otherProject: "Q", o: { key: "P-1" } };
     await expect(
-      setupSite(phase, { ...site, setup: ["abandoned-mention"] }, c, { setup: [] } as unknown as WaitRecord, {} as Parameters<typeof setupSite>[4])
+      setupSite(
+        phase,
+        { ...site, setup: ["abandoned-mention"] },
+        c,
+        { setup: [] } as unknown as WaitRecord,
+        {} as Parameters<typeof setupSite>[4]
+      )
     ).rejects.toThrow();
     expect(order).toEqual([
       "aux stopped",
@@ -3876,15 +3948,33 @@ test("S4: scope-reindex's comment has its forms drained before the hold, and its
   };
   let reads = 0;
   const watch = async () => [{ owed: reads++ === 0 }];
-  const phase = { stage, watch, plan: { complete_limit_s: 5, poll_ms: 1 } } as unknown as Parameters<typeof setupSite>[0];
-  const c = { session: "s", login: "l", project: "P", otherProject: "Q", o: { comment: "c1", doc: "d1" } };
+  const phase = {
+    stage,
+    watch,
+    plan: { complete_limit_s: 5, poll_ms: 1 },
+  } as unknown as Parameters<typeof setupSite>[0];
+  const c = {
+    session: "s",
+    login: "l",
+    project: "P",
+    otherProject: "Q",
+    o: { comment: "c1", doc: "d1" },
+  };
   const record = { setup: [] } as unknown as WaitRecord;
-  await setupSite(phase, { ...site, setup: ["forms-settled", "owed-scope"] }, c, record, {} as Parameters<typeof setupSite>[4]);
+  await setupSite(
+    phase,
+    { ...site, setup: ["forms-settled", "owed-scope"] },
+    c,
+    record,
+    {} as Parameters<typeof setupSite>[4]
+  );
   expect(reads).toBe(2);
   expect(record.setup.map((step) => step.name)).toEqual(["forms-settled", "owed-scope"]);
   const insert = statements.find((text) => text.includes("insert into refs_grammar_owed")) ?? "";
   expect(insert).toContain("least(clock_timestamp(),");
-  expect(insert).toContain("(select min(enqueued_at) from refs_grammar_owed) - interval '1 microsecond'");
+  expect(insert).toContain(
+    "(select min(enqueued_at) from refs_grammar_owed) - interval '1 microsecond'"
+  );
   // A stamp that is not at the head, and a forms drain that never takes the comment, both refuse.
   const behind = {
     ...phase,
@@ -3892,11 +3982,27 @@ test("S4: scope-reindex's comment has its forms drained before the hold, and its
       strings.join("").includes("insert into refs_grammar_owed") ? [{ ahead: false }] : [],
   } as unknown as Parameters<typeof setupSite>[0];
   await expect(
-    setupSite(behind, { ...site, setup: ["owed-scope"] }, c, record, {} as Parameters<typeof setupSite>[4])
+    setupSite(
+      behind,
+      { ...site, setup: ["owed-scope"] },
+      c,
+      record,
+      {} as Parameters<typeof setupSite>[4]
+    )
   ).rejects.toThrow("not at the head of refs_grammar_owed");
-  const stuck = { ...phase, watch: async () => [{ owed: true }], plan: { complete_limit_s: 0, poll_ms: 1 } } as unknown as Parameters<typeof setupSite>[0];
+  const stuck = {
+    ...phase,
+    watch: async () => [{ owed: true }],
+    plan: { complete_limit_s: 0, poll_ms: 1 },
+  } as unknown as Parameters<typeof setupSite>[0];
   await expect(
-    setupSite(stuck, { ...site, setup: ["forms-settled"] }, c, record, {} as Parameters<typeof setupSite>[4])
+    setupSite(
+      stuck,
+      { ...site, setup: ["forms-settled"] },
+      c,
+      record,
+      {} as Parameters<typeof setupSite>[4]
+    )
   ).rejects.toThrow("the forms drain did not take the comment");
 });
 
@@ -3910,7 +4016,13 @@ test("S5: window-item waits a census reach, not a boot's, for the running tick t
   } as unknown as Parameters<typeof setupSite>[0];
   const c = { session: "s", login: "l", project: "P", otherProject: "Q", o: { comment: "c1" } };
   const record = { setup: [] } as unknown as WaitRecord;
-  await setupSite(phase, { ...site, setup: ["windowed-comment"] }, c, record, {} as Parameters<typeof setupSite>[4]);
+  await setupSite(
+    phase,
+    { ...site, setup: ["windowed-comment"] },
+    c,
+    record,
+    {} as Parameters<typeof setupSite>[4]
+  );
   expect(reads).toBe(2);
   expect(record.setup.map((step) => step.name)).toEqual(["windowed-comment"]);
 });
@@ -4226,9 +4338,27 @@ test("rollback table: lines, rows and rows committed later by phase and path; on
     "window-prewrite",
     "window-final",
   ]);
-  expect(count("cold", "claim")).toEqual({ path: "claim", lines: 1, held: 0, rows: null, committed: null });
-  expect(count("cold", "commit")).toEqual({ path: "commit", lines: 3, held: 0, rows: 2, committed: 1 });
-  expect(count("measured", "commit")).toEqual({ path: "commit", lines: 0, held: 0, rows: 0, committed: 0 });
+  expect(count("cold", "claim")).toEqual({
+    path: "claim",
+    lines: 1,
+    held: 0,
+    rows: null,
+    committed: null,
+  });
+  expect(count("cold", "commit")).toEqual({
+    path: "commit",
+    lines: 3,
+    held: 0,
+    rows: 2,
+    committed: 1,
+  });
+  expect(count("measured", "commit")).toEqual({
+    path: "commit",
+    lines: 0,
+    held: 0,
+    rows: 0,
+    committed: 0,
+  });
   expect(count("measured", "window-final")).toEqual({
     path: "window-final",
     lines: 1,
@@ -4236,7 +4366,13 @@ test("rollback table: lines, rows and rows committed later by phase and path; on
     rows: 1,
     committed: 1,
   });
-  expect(count("measured", "retry")).toEqual({ path: "retry", lines: 2, held: 0, rows: 2, committed: 1 });
+  expect(count("measured", "retry")).toEqual({
+    path: "retry",
+    lines: 2,
+    held: 0,
+    rows: 2,
+    committed: 1,
+  });
   const unread = rollbackTable(lines, null, phases).cold?.find((entry) => entry.path === "commit");
   expect(unread?.committed).toBeNull();
   // The red control: the table counts each line, so one line fewer is one fewer in its path.
@@ -4255,11 +4391,22 @@ test("rollback table: the commit's held-row lines count in their own column, nev
   ].join("\n");
   const phases = [{ name: "measured", from_us: T0, to_us: T0 + 10 * S }];
   const table = rollbackTable(rollbackLines(log, "logs/measured.log"), null, phases).measured;
-  expect(table?.find((entry) => entry.path === "commit")).toEqual({ path: "commit", lines: 1, held: 2, rows: 1, committed: null });
-  expect(table?.filter((entry) => entry.lines > 0 || entry.held > 0).map((entry) => entry.path)).toEqual(["commit"]);
+  expect(table?.find((entry) => entry.path === "commit")).toEqual({
+    path: "commit",
+    lines: 1,
+    held: 2,
+    rows: 1,
+    committed: null,
+  });
+  expect(
+    table?.filter((entry) => entry.lines > 0 || entry.held > 0).map((entry) => entry.path)
+  ).toEqual(["commit"]);
   // The control: another message for a held row is neither counted nor taken for a rollback.
   const other = rollbackTable(
-    rollbackLines(log.replaceAll("a commit found its row held", "a commit saw its row held"), "logs/measured.log"),
+    rollbackLines(
+      log.replaceAll("a commit found its row held", "a commit saw its row held"),
+      "logs/measured.log"
+    ),
     null,
     phases
   ).measured?.find((entry) => entry.path === "commit");
@@ -10167,27 +10314,47 @@ function meaningCase(tx: Tx, kind: "restart" | "failover" = "failover"): Case {
 for (const build of ["base", "head"] as const) {
   for (const caller of ["runMeaningSearch", "relatedMeaningSearch", "relatedOtherProjects"]) {
     test(`v25: the ${build}'s R3 beginMeaningScan path from ${caller} ties by its initiating search alone`, () => {
-      const tx: Tx = { ...MARGIN_TX, query: MEANING.query, queryId: "42", to: MARGIN_TX.from + 7 * S };
+      const tx: Tx = {
+        ...MARGIN_TX,
+        query: MEANING.query,
+        queryId: "42",
+        to: MARGIN_TX.from + 7 * S,
+      };
       const c = meaningCase(tx);
       c.r3 = { Transactions: [meaningR3(tx, caller, build)] };
       const result = analyzeCold(writeRun(c), "head");
       expect(result.exit).toBe(0);
       expect(result.meaning_search.phases.measured.meaning_search.transactions).toContainEqual(
-        expect.objectContaining({ tie: "R3 opening path", caller, ended: "rollback", excluded: true })
+        expect.objectContaining({
+          tie: "R3 opening path",
+          caller,
+          ended: "rollback",
+          excluded: true,
+        })
       );
     });
   }
 }
 
 /** A v25 catalog entry: the statement's form and whether any path outside the exclusion sends it. */
-function v25Entries(queryId: string | null, statement: string, outside: boolean | undefined, text = MEANING.query) {
+function v25Entries(
+  queryId: string | null,
+  statement: string,
+  outside: boolean | undefined,
+  text = MEANING.query
+) {
   return {
     function: statement === "fallback" ? "runKeywordSearch" : "runMeaningSearch",
     opened_by: statement === "fallback" ? "runKeywordSearch" : "beginMeaningScan",
     query_id: queryId,
     statement,
     keyword_only_shared: outside === true,
-    ...(outside === undefined ? {} : { outside_exclusion_shared: outside, sharing_evidence: "tested-commit source and keyword-only run" }),
+    ...(outside === undefined
+      ? {}
+      : {
+          outside_exclusion_shared: outside,
+          sharing_evidence: "tested-commit source and keyword-only run",
+        }),
     text,
     text_sha256: createHash("sha256").update(text).digest("hex"),
   };
@@ -10212,18 +10379,32 @@ test("v25: an R3 path that names the initiating search ties a meaning transactio
     [MEANING_STACKS.head("relatedOtherProjects"), true],
     [V24_FALLBACK_PATH, true],
     [KEYWORD_STACKS.head, false],
-    ["dispatch/api.(*server).beginSearchScan search.go:1312 < dispatch/api.(*server).beginSearchRead < dispatch/store.(*Pool).BeginTx", false],
+    [
+      "dispatch/api.(*server).beginSearchScan search.go:1312 < dispatch/api.(*server).beginSearchRead < dispatch/store.(*Pool).BeginTx",
+      false,
+    ],
   ] as const) {
-    const dir = v25Run(tx, { r3: { Transactions: [{ ...meaningR3(tx), Path: path }] } }, [v25Entries(null, "other", true, "savepoint s")]);
+    const dir = v25Run(tx, { r3: { Transactions: [{ ...meaningR3(tx), Path: path }] } }, [
+      v25Entries(null, "other", true, "savepoint s"),
+    ]);
     const result = analyzeCold(dir, "head");
     expect(result.meaning_search.verification).toBe("Verification v25");
-    const all = Object.values(result.meaning_search.phases.measured).flatMap((part) => part.transactions);
-    expect(all).toContainEqual(expect.objectContaining({ excluded, ...(excluded ? { tie: "R3 opening path" } : {}) }));
+    const all = Object.values(result.meaning_search.phases.measured).flatMap(
+      (part) => part.transactions
+    );
+    expect(all).toContainEqual(
+      expect.objectContaining({ excluded, ...(excluded ? { tie: "R3 opening path" } : {}) })
+    );
   }
 });
 
 test("v25: an evidence line's initiating path ties by pid, backend start and vxid; with the setting off it ties nothing, and only that transaction fails", () => {
-  const tx: Tx = { ...MARGIN_TX, query: MEANING.query, queryId: "42", to: MARGIN_TX.from + 2.7 * S };
+  const tx: Tx = {
+    ...MARGIN_TX,
+    query: MEANING.query,
+    queryId: "42",
+    to: MARGIN_TX.from + 2.7 * S,
+  };
   const line = `time=${new Date((MARGIN_TX.from + 2.5 * S) / 1000).toISOString()} level=INFO msg="dispatch: transaction open past the evidence threshold" process=p1 tx=${tx.pid}@${BACKEND_START}#${tx.vxid} path="dispatch/api.(*server).beginSearchRead search.go:1312" initiating_path="${V24_FALLBACK_PATH}" pid=${tx.pid} vxid=${tx.vxid} age_ms=2500 threshold_ms=2500`;
   for (const accepted of [true, false]) {
     const dir = v25Run(tx, {}, [v25Entries(null, "other", true, "savepoint s")], accepted);
@@ -10233,8 +10414,14 @@ test("v25: an evidence line's initiating path ties by pid, backend start and vxi
     expect(result.meaning_search.phases.measured.meaning_search.count).toBe(accepted ? 1 : 0);
     expect(result.failures).not.toContainEqual(expect.stringContaining("setting was not on"));
     if (!accepted) {
-      expect(result.meaning_search.phases.measured.all_other_transactions.transactions).toContainEqual(
-        expect.objectContaining({ excluded: false, reason: "the transaction evidence setting was not on and accepted, so no evidence line can tie it" })
+      expect(
+        result.meaning_search.phases.measured.all_other_transactions.transactions
+      ).toContainEqual(
+        expect.objectContaining({
+          excluded: false,
+          reason:
+            "the transaction evidence setting was not on and accepted, so no evidence line can tie it",
+        })
       );
       expect(result.exit).toBe(1);
     }
@@ -10242,15 +10429,30 @@ test("v25: an evidence line's initiating path ties by pid, backend start and vxi
 });
 
 test("R6: with the evidence setting off, a cold case whose R3 path names the initiating search still excludes it and fails nothing for the setting", () => {
-  const tx: Tx = { ...MARGIN_TX, query: MEANING.query, queryId: "42", to: MARGIN_TX.from + 2.7 * S };
-  const dir = v25Run(tx, { r3: { Transactions: [{ ...meaningR3(tx), Path: V24_FALLBACK_PATH }] } }, [v25Entries(null, "other", true, "savepoint s")], false);
+  const tx: Tx = {
+    ...MARGIN_TX,
+    query: MEANING.query,
+    queryId: "42",
+    to: MARGIN_TX.from + 2.7 * S,
+  };
+  const dir = v25Run(
+    tx,
+    { r3: { Transactions: [{ ...meaningR3(tx), Path: V24_FALLBACK_PATH }] } },
+    [v25Entries(null, "other", true, "savepoint s")],
+    false
+  );
   const result = analyzeCold(dir, "head");
   expect(result.meaning_search.phases.measured.meaning_search.count).toBe(1);
   expect(result.failures).toEqual([]);
 });
 
 test("v25: a catalog query_id ties only where the tested commit proves no path outside the exclusion sends it", () => {
-  const tx: Tx = { ...MARGIN_TX, query: MEANING.query, queryId: "42", to: MARGIN_TX.from + 2.7 * S };
+  const tx: Tx = {
+    ...MARGIN_TX,
+    query: MEANING.query,
+    queryId: "42",
+    to: MARGIN_TX.from + 2.7 * S,
+  };
   for (const [entries, excluded] of [
     [[v25Entries("42", "meaning", false)], true],
     [[v25Entries("42", "meaning", false), v25Entries("42", "bm25-read", true)], false],
@@ -11007,25 +11209,41 @@ test("lock split: the lock reader must identify its own complete process", () =>
 
 test("R3 distinguishes the search coverage route from the recount group", () => {
   const route: Tx = {
-    pid: 760, vxid: "17/1", from: LOAD_START, to: LOAD_START + 7.55 * S,
+    pid: 760,
+    vxid: "17/1",
+    from: LOAD_START,
+    to: LOAD_START + 7.55 * S,
     query: "select kind, model, matched, dead, items from search_coverage_counts",
   };
   const recount: Tx = { ...route, pid: 761, vxid: "17/2" };
-  const result = analyze(writeRun({
-    transactions: [route, recount],
-    r3: { Transactions: [
-      { ...r3Of(route, 7550), Path: "dispatch/embedqueue.Coverage coverage.go:1251 < dispatch/api.(*server).searchCoverage" },
-      { ...r3Of(recount, 7550), Path: "dispatch/embedqueue.CountsDeps.recountGroups counts.go:790 < dispatch/embedqueue.CountsDeps.recount" },
-    ] },
-  }), "head");
+  const result = analyze(
+    writeRun({
+      transactions: [route, recount],
+      r3: {
+        Transactions: [
+          {
+            ...r3Of(route, 7550),
+            Path: "dispatch/embedqueue.Coverage coverage.go:1251 < dispatch/api.(*server).searchCoverage",
+          },
+          {
+            ...r3Of(recount, 7550),
+            Path: "dispatch/embedqueue.CountsDeps.recountGroups counts.go:790 < dispatch/embedqueue.CountsDeps.recount",
+          },
+        ],
+      },
+    }),
+    "head"
+  );
   expect(result.paths.find((path) => path.id === "recount")?.phases.measured.over_5s).toBe(1);
   expect(result.census.transactions.filter((tx) => tx.path === "search-coverage")).toHaveLength(1);
   expect(result.failures).toContainEqual(expect.stringContaining("a recount transaction (pid 761"));
   expect(result.failures).not.toContainEqual(expect.stringContaining("(pid 760"));
 });
 
-const RETAIN_STACK = "dispatch/texttreefill.retain texttreefill.go:746 < dispatch/texttreefill.pass < dispatch/texttreefill.Run.func1 < dispatch/duty.exclusiveOn.func2";
-const REPARENT_STACK = "dispatch/api.(*server).writeIssue issue_patch.go:551 < dispatch/api.(*server).writeIssuePrepared.func1 < dispatch/docs.(*Service).withPreparedOnce";
+const RETAIN_STACK =
+  "dispatch/texttreefill.retain texttreefill.go:746 < dispatch/texttreefill.pass < dispatch/texttreefill.Run.func1 < dispatch/duty.exclusiveOn.func2";
+const REPARENT_STACK =
+  "dispatch/api.(*server).writeIssue issue_patch.go:551 < dispatch/api.(*server).writeIssuePrepared.func1 < dispatch/docs.(*Service).withPreparedOnce";
 
 test("A7: a re-parent and a display-tree retention open past 5 s in the measured window are the census's; the re-parent waiting on the owner lock fails", () => {
   const reparent: Tx = {
@@ -11033,27 +11251,48 @@ test("A7: a re-parent and a display-tree retention open past 5 s in the measured
     vxid: "12/1",
     from: LOAD_END + 2 * S,
     to: LOAD_END + 12 * S,
-    query: "update issues set parent_key = $2, updated_at = greatest(updated_at, clock_timestamp()) where key = $1",
+    query:
+      "update issues set parent_key = $2, updated_at = greatest(updated_at, clock_timestamp()) where key = $1",
   };
-  const retain: Tx = { ...reparent, pid: 812, vxid: "12/2", query: "delete from text_trees t where t.version < $1" };
+  const retain: Tx = {
+    ...reparent,
+    pid: 812,
+    vxid: "12/2",
+    query: "delete from text_trees t where t.version < $1",
+  };
   const census = analyze(
     writeRun({
       transactions: [...headTries(), reparent, retain],
-      r3: { Transactions: [
-        { ...r3Of(reparent, 10000), Path: REPARENT_STACK },
-        { ...r3Of(retain, 9000), Path: RETAIN_STACK },
-      ] },
+      r3: {
+        Transactions: [
+          { ...r3Of(reparent, 10000), Path: REPARENT_STACK },
+          { ...r3Of(retain, 9000), Path: RETAIN_STACK },
+        ],
+      },
     }),
     "head"
   );
   expect(census.failures).toEqual([]);
   expect(census.exit).toBe(0);
-  expect(census.census.transactions.filter((tx) => tx.pid === 811 || tx.pid === 812).map((tx) => [tx.pid, tx.path]).sort()).toEqual([[811, "other"], [812, "other"]]);
+  expect(
+    census.census.transactions
+      .filter((tx) => tx.pid === 811 || tx.pid === 812)
+      .map((tx) => [tx.pid, tx.path])
+      .sort()
+  ).toEqual([
+    [811, "other"],
+    [812, "text-tree-retention"],
+  ]);
   const waiting = analyze(
     writeRun({
       transactions: [
         ...headTries(),
-        { ...reparent, query: "select locked_key, legacy_fleet from public.owner_lock('exclusive', $1::text[], $2, $3)", waitType: "Lock" },
+        {
+          ...reparent,
+          query:
+            "select locked_key, legacy_fleet from public.owner_lock('exclusive', $1::text[], $2, $3)",
+          waitType: "Lock",
+        },
       ],
     }),
     "head"
@@ -11069,31 +11308,59 @@ test("A7: a long transaction no sample saw is the census's where R3's stack name
     ...r3Of({ pid, vxid: `13/${pid}`, from: LOAD_END, to: LOAD_END, query: "" }, 9000),
     Path,
   });
-  const census = analyze(writeRun({ transactions: headTries(), r3: { Transactions: [unseen(901, RETAIN_STACK)] } }), "head");
+  const census = analyze(
+    writeRun({ transactions: headTries(), r3: { Transactions: [unseen(901, RETAIN_STACK)] } }),
+    "head"
+  );
   expect(census.failures).toEqual([]);
   expect(census.census.transactions).toContainEqual(
-    expect.objectContaining({ pid: 901, path: "other", indeterminate_because: "no sample saw it" })
+    expect.objectContaining({
+      pid: 901,
+      path: "text-tree-retention",
+      indeterminate_because: "no sample saw it",
+    })
   );
   for (const [pid, stack] of [
     [902, "dispatch/embedqueue.commitEmbeddings commit.go:212 < dispatch/embedqueue.scanPending"],
     [903, REPARENT_STACK],
     [904, ""],
   ] as const) {
-    const result = analyze(writeRun({ transactions: headTries(), r3: { Transactions: [unseen(pid, stack)] } }), "head");
+    const result = analyze(
+      writeRun({ transactions: headTries(), r3: { Transactions: [unseen(pid, stack)] } }),
+      "head"
+    );
     expect(result.exit).toBe(1);
     expect(result.failures).toContainEqual(
-      expect.stringContaining(`R3 confirmed ${pid}@${BACKEND_START}#13/${pid} long (9000 ms), a transaction no sample saw`)
+      expect.stringContaining(
+        `R3 confirmed ${pid}@${BACKEND_START}#13/${pid} long (9000 ms), a transaction no sample saw`
+      )
     );
     expect(result.census.transactions.filter((tx) => tx.pid === pid)).toEqual([]);
   }
 });
 
 test("lock wait lanes serialize shared resources and cover each object-local site once", () => {
-  const ids = ["edit-owner", "edit-room", "counts-fold", "counts-reconcile", "registry-heartbeat", "session-group-create", "session-group-delete"];
-  const schedule = lockWaitSchedule(ids, { rows: ids.map((id) => ({ id, status: "ok", elapsed_s: 30 })) });
+  const ids = [
+    "edit-owner",
+    "edit-room",
+    "counts-fold",
+    "counts-reconcile",
+    "registry-heartbeat",
+    "session-group-create",
+    "session-group-delete",
+  ];
+  const schedule = lockWaitSchedule(ids, {
+    rows: ids.map((id) => ({ id, status: "ok", elapsed_s: 30 })),
+  });
   expect(schedule.lanes).toHaveLength(4);
-  expect(schedule.waves.flatMap((wave) => wave.sites.map((site) => site.id)).sort()).toEqual([...ids].sort());
-  expect(schedule.waves.some((wave) => ["edit-owner", "edit-room"].every((id) => wave.sites.some((site) => site.id === id)))).toBe(true);
+  expect(schedule.waves.flatMap((wave) => wave.sites.map((site) => site.id)).sort()).toEqual(
+    [...ids].sort()
+  );
+  expect(
+    schedule.waves.some((wave) =>
+      ["edit-owner", "edit-room"].every((id) => wave.sites.some((site) => site.id === id))
+    )
+  ).toBe(true);
   for (const wave of schedule.waves) {
     const resources = wave.sites.flatMap((site) => site.resources);
     expect(new Set(resources).size).toBe(resources.length);
@@ -11112,13 +11379,24 @@ test("lock wait budget refuses missing whole-site measurements and applies its m
   expect(schedule.overhead_s).toBe(10);
   expect(lockWaitBudget(schedule, 125).pass).toBe(true);
   expect(lockWaitBudget(schedule, 124).pass).toBe(false);
-  const unmeasured = lockWaitSchedule(["edit-owner"], { ...table, overhead: undefined }, table.recipe_sha256);
+  const unmeasured = lockWaitSchedule(
+    ["edit-owner"],
+    { ...table, overhead: undefined },
+    table.recipe_sha256
+  );
   expect(unmeasured.overhead_measured).toBe(false);
   expect(lockWaitBudget(unmeasured, 14400).pass).toBe(false);
   expect(lockWaitBudget(unmeasured, 14400, true).pass).toBe(true);
   expect(schedule.margin).toBe(1.25);
-  for (const row of [{ status: "ok", elapsed_s: 0 }, { status: "FAIL", elapsed_s: 300 }]) {
-    const invalid = lockWaitSchedule(["edit-owner"], { ...table, rows: [{ id: "edit-owner", ...row }] }, table.recipe_sha256);
+  for (const row of [
+    { status: "ok", elapsed_s: 0 },
+    { status: "FAIL", elapsed_s: 300 },
+  ]) {
+    const invalid = lockWaitSchedule(
+      ["edit-owner"],
+      { ...table, rows: [{ id: "edit-owner", ...row }] },
+      table.recipe_sha256
+    );
     expect(invalid.missing).toEqual(["edit-owner"]);
     expect(invalid.waves[0]?.sites[0]?.raw_span_s).toBe(row.elapsed_s);
     expect(lockWaitBudget(invalid, 14400).pass).toBe(false);
@@ -11130,26 +11408,61 @@ test("lock wait budget refuses missing whole-site measurements and applies its m
 
 test("storage gate refuses storage faster than production's, passes slower, and leaves too few blocks or a broken pair unproven", () => {
   const commit = (calls: number, rows: number, read: number, readMs: number) => ({
-    queryid: "42", userid: "10", dbid: "5", toplevel: true,
-    stats_since: "2026-12-14 05:00:00+00", calls, rows,
-    total_exec_time: readMs * 2, max_exec_time: readMs,
-    shared_blks_hit: 10, shared_blks_read: read, shared_blk_read_time: readMs,
-    query: "update embeddings e set embedding = v.embedding::vector from unnest($1) v where e.id = v.id",
+    queryid: "42",
+    userid: "10",
+    dbid: "5",
+    toplevel: true,
+    stats_since: "2026-12-14 05:00:00+00",
+    calls,
+    rows,
+    total_exec_time: readMs * 2,
+    max_exec_time: readMs,
+    shared_blks_hit: 10,
+    shared_blks_read: read,
+    shared_blk_read_time: readMs,
+    query:
+      "update embeddings e set embedding = v.embedding::vector from unnest($1) v where e.id = v.id",
   });
-  const state = { pg_stat_statements_max: 10000, pg_stat_statements_save: true, dealloc: 0,
-    stats_reset_us: 1, postmaster_start_us: 2, read_us: 3 };
+  const state = {
+    pg_stat_statements_max: 10000,
+    pg_stat_statements_save: true,
+    dealloc: 0,
+    stats_reset_us: 1,
+    postmaster_start_us: 2,
+    read_us: 3,
+  };
   const before = { rows: [commit(1, 2, 100, 50)], state, startBound: undefined };
   // 2,000 blocks in 400 ms: 0.2 ms a block, faster than production's 0.687.
-  const fast = storageGate(before, { rows: [commit(9, 20, 2100, 450)], state, startBound: undefined }, 0.687, 1000);
+  const fast = storageGate(
+    before,
+    { rows: [commit(9, 20, 2100, 450)], state, startBound: undefined },
+    0.687,
+    1000
+  );
   expect(fast).toMatchObject({ verdict: "refuse", shared_blks_read: 2000, ms_per_block_read: 0.2 });
   // 2,000 blocks in 2 s: 1 ms a block, no faster than production's.
-  const slow = storageGate(before, { rows: [commit(9, 20, 2100, 2050)], state, startBound: undefined }, 0.687, 1000);
+  const slow = storageGate(
+    before,
+    { rows: [commit(9, 20, 2100, 2050)], state, startBound: undefined },
+    0.687,
+    1000
+  );
   expect(slow).toMatchObject({ verdict: "pass", ms_per_block_read: 1 });
   // Too few blocks prove nothing either way.
-  const few = storageGate(before, { rows: [commit(2, 3, 200, 60)], state, startBound: undefined }, 0.687, 1000);
+  const few = storageGate(
+    before,
+    { rows: [commit(2, 3, 200, 60)], state, startBound: undefined },
+    0.687,
+    1000
+  );
   expect(few).toMatchObject({ verdict: "unproven", shared_blks_read: 100 });
   // A pair whose entry was evicted between the reads is no pair, so it proves nothing either.
-  const reset = storageGate(before, { rows: [commit(9, 20, 2100, 450)], state: { ...state, dealloc: 1 }, startBound: undefined }, 0.687, 1000);
+  const reset = storageGate(
+    before,
+    { rows: [commit(9, 20, 2100, 450)], state: { ...state, dealloc: 1 }, startBound: undefined },
+    0.687,
+    1000
+  );
   expect(reset.verdict).toBe("unproven");
 });
 
@@ -11157,14 +11470,29 @@ test("R1: the storage gate admits only a proven pair: it passes slower storage, 
   const dir = join(work, `storage-gate-${runs++}`);
   mkdirSync(dir, { recursive: true });
   const commit = (calls: number, read: number, readMs: number) => ({
-    queryid: "42", userid: "10", dbid: "5", toplevel: true,
-    stats_since: "2026-12-14 05:00:00+00", calls, rows: calls * 2,
-    total_exec_time: readMs * 2, max_exec_time: readMs,
-    shared_blks_hit: 10, shared_blks_read: read, shared_blk_read_time: readMs,
-    query: "update embeddings e set embedding = v.embedding::vector from unnest($1) v where e.id = v.id",
+    queryid: "42",
+    userid: "10",
+    dbid: "5",
+    toplevel: true,
+    stats_since: "2026-12-14 05:00:00+00",
+    calls,
+    rows: calls * 2,
+    total_exec_time: readMs * 2,
+    max_exec_time: readMs,
+    shared_blks_hit: 10,
+    shared_blks_read: read,
+    shared_blk_read_time: readMs,
+    query:
+      "update embeddings e set embedding = v.embedding::vector from unnest($1) v where e.id = v.id",
   });
-  const state = { pg_stat_statements_max: 10000, pg_stat_statements_save: true, dealloc: 0,
-    stats_reset_us: 1, postmaster_start_us: 2, read_us: 3 };
+  const state = {
+    pg_stat_statements_max: 10000,
+    pg_stat_statements_save: true,
+    dealloc: 0,
+    stats_reset_us: 1,
+    postmaster_start_us: 2,
+    read_us: 3,
+  };
   const write = (name: string, row: ReturnType<typeof commit>, dealloc = 0) => {
     writeFileSync(join(dir, `${name}.json`), JSON.stringify([row]));
     writeFileSync(join(dir, `${name}-info.json`), JSON.stringify({ ...state, dealloc }));
@@ -11175,8 +11503,19 @@ test("R1: the storage gate admits only a proven pair: it passes slower storage, 
   write("few", commit(2, 200, 60));
   write("evicted", commit(9, 2100, 2050), 1);
   const gate = (after: string) =>
-    Bun.spawnSync([process.execPath, SCRIPT, "storage-gate", "--run", dir, "--before", "before.json",
-      "--after", `${after}.json`, "--out", join(dir, `${after}-gate.json`)]).exitCode;
+    Bun.spawnSync([
+      process.execPath,
+      SCRIPT,
+      "storage-gate",
+      "--run",
+      dir,
+      "--before",
+      "before.json",
+      "--after",
+      `${after}.json`,
+      "--out",
+      join(dir, `${after}-gate.json`),
+    ]).exitCode;
   expect(gate("slow")).toBe(0);
   expect(gate("fast")).toBe(2);
   expect(gate("few")).toBe(3);
@@ -11185,7 +11524,8 @@ test("R1: the storage gate admits only a proven pair: it passes slower storage, 
 });
 
 test("transaction evidence is accepted only where every boot logged the 2500 ms threshold", () => {
-  const listening = 'time=2026-12-14T05:00:00Z level=INFO msg="dispatch: listening" addr=127.0.0.1:1';
+  const listening =
+    'time=2026-12-14T05:00:00Z level=INFO msg="dispatch: listening" addr=127.0.0.1:1';
   const threshold = (ms: number) =>
     `time=2026-12-14T05:00:00Z level=INFO msg="dispatch: transaction evidence threshold" threshold_ms=${ms}`;
   const on = transactionEvidence([
@@ -11212,11 +11552,20 @@ function witnessLine(at: string, pid: number, vxid: string, level: string, text:
   return `2026-12-14 05:00:${at} UTC [${pid}] dispatch@st_run [unknown] xid=0 vxid=${vxid} session=6b1f90b1.${pid.toString(16)} ${level}:  ${text}`;
 }
 
-const CLAIM_TEXT = "with head as ( select kind, id from embeddings where embedded_hash is distinct from content_hash limit $1 for update skip locked ) select 1";
-const COMMIT_TEXT = "update embeddings e set embedding = v.embedding::vector from unnest($1) v where e.id = v.id";
+const CLAIM_TEXT =
+  "with head as ( select kind, id from embeddings where embedded_hash is distinct from content_hash limit $1 for update skip locked ) select 1";
+const COMMIT_TEXT =
+  "update embeddings e set embedding = v.embedding::vector from unnest($1) v where e.id = v.id";
 
 /** An auto_explain plan record: its duration, the rows its top node returned and the rows its update wrote. */
-function planText(text: string, ms: number, returned: number, modified: number, read: number, readMs: number): string {
+function planText(
+  text: string,
+  ms: number,
+  returned: number,
+  modified: number,
+  read: number,
+  readMs: number
+): string {
   return `duration: ${ms} ms  plan:\n\tQuery Text: ${text}\n\tUpdate on embeddings  (actual rows=${returned}.00 loops=1)\n\t  Buffers: shared hit=10 read=${read}\n\t  I/O Timings: shared read=${readMs}\n\t  ->  Seq Scan on embeddings  (actual rows=${modified}.00 loops=1)`;
 }
 
@@ -11230,7 +11579,13 @@ const EXECUTION_LOG = [
   witnessLine("16.100", 12, "4/9", "LOG", planText(COMMIT_TEXT, 6100, 0, 5, 900, 5900)),
   witnessLine("16.200", 12, "4/10", "LOG", "statement: select 1"),
   witnessLine("20.000", 13, "5/2", "LOG", `execute s1: ${COMMIT_TEXT}`),
-  witnessLine("21.000", 13, "5/2", "LOG", "process 13 still waiting for ShareLock on transaction 991 after 1000.05 ms"),
+  witnessLine(
+    "21.000",
+    13,
+    "5/2",
+    "LOG",
+    "process 13 still waiting for ShareLock on transaction 991 after 1000.05 ms"
+  ),
   witnessLine("21.500", 13, "5/2", "LOG", planText(COMMIT_TEXT, 1500, 0, 2, 0, 0)),
   witnessLine("21.600", 13, "5/2", "LOG", "statement: rollback"),
   witnessLine("21.601", 13, "5/2", "LOG", "duration: 0.100 ms"),
@@ -11250,29 +11605,107 @@ const EXECUTION_LOG = [
   witnessLine("55.000", 15, "9/1", "LOG", planText("select 1 from issues", 1, 1, 0, 0, 0)),
 ].join("\n");
 
-const SMALL_BASE = (id: string) => ({ id, fixture_state: "f", invocation: { what: "w", started_us: 0, ended_us: 0, status: null, detail: "" } });
+const SMALL_BASE = (id: string) => ({
+  id,
+  fixture_state: "f",
+  invocation: { what: "w", started_us: 0, ended_us: 0, status: null, detail: "" },
+});
 
 test("R8-R10, F4, F5: each claim and commit is judged by its own plan record and its transaction's proven or bounded end; a cancelled one or an unknown end cannot pass", () => {
   const executions = statementExecutions(EXECUTION_LOG);
-  expect(executions.map(({ statement, pid, returned_rows, modified_rows, blocks_read, cancelled, lock_waits }) =>
-    ({ statement, pid, returned_rows, modified_rows, blocks_read, cancelled, waits: lock_waits.length }))).toEqual([
-    { statement: "claim", pid: 11, returned_rows: 4, modified_rows: 3, blocks_read: 3, cancelled: false, waits: 0 },
-    { statement: "commit", pid: 12, returned_rows: 0, modified_rows: 5, blocks_read: 900, cancelled: false, waits: 0 },
-    { statement: "commit", pid: 13, returned_rows: 0, modified_rows: 2, blocks_read: 0, cancelled: false, waits: 1 },
-    { statement: "commit", pid: 14, returned_rows: null, modified_rows: null, blocks_read: null, cancelled: true, waits: 0 },
-    { statement: "commit", pid: 16, returned_rows: 0, modified_rows: 2, blocks_read: 0, cancelled: false, waits: 0 },
-    { statement: "commit", pid: 17, returned_rows: 0, modified_rows: 3, blocks_read: 1, cancelled: false, waits: 0 },
+  expect(
+    executions.map(
+      ({ statement, pid, returned_rows, modified_rows, blocks_read, cancelled, lock_waits }) => ({
+        statement,
+        pid,
+        returned_rows,
+        modified_rows,
+        blocks_read,
+        cancelled,
+        waits: lock_waits.length,
+      })
+    )
+  ).toEqual([
+    {
+      statement: "claim",
+      pid: 11,
+      returned_rows: 4,
+      modified_rows: 3,
+      blocks_read: 3,
+      cancelled: false,
+      waits: 0,
+    },
+    {
+      statement: "commit",
+      pid: 12,
+      returned_rows: 0,
+      modified_rows: 5,
+      blocks_read: 900,
+      cancelled: false,
+      waits: 0,
+    },
+    {
+      statement: "commit",
+      pid: 13,
+      returned_rows: 0,
+      modified_rows: 2,
+      blocks_read: 0,
+      cancelled: false,
+      waits: 1,
+    },
+    {
+      statement: "commit",
+      pid: 14,
+      returned_rows: null,
+      modified_rows: null,
+      blocks_read: null,
+      cancelled: true,
+      waits: 0,
+    },
+    {
+      statement: "commit",
+      pid: 16,
+      returned_rows: 0,
+      modified_rows: 2,
+      blocks_read: 0,
+      cancelled: false,
+      waits: 0,
+    },
+    {
+      statement: "commit",
+      pid: 17,
+      returned_rows: 0,
+      modified_rows: 3,
+      blocks_read: 1,
+      cancelled: false,
+      waits: 0,
+    },
   ]);
   const transactions = loggedTransactions(EXECUTION_LOG);
-  const tx = (pid: number) => transactions.find((one) => one.pid === pid && !one.statements.every((text) => text === "select 1"));
+  const tx = (pid: number) =>
+    transactions.find(
+      (one) => one.pid === pid && !one.statements.every((text) => text === "select 1")
+    );
   expect(tx(11)).toMatchObject({ outcome: "committed", end_proven: true });
   expect(tx(13)).toMatchObject({ outcome: "rolled back", end_proven: true });
   // F5: a logged COMMIT its transaction then errored on is no commit; without the error it is one.
   expect(tx(16)).toMatchObject({ outcome: "rolled back", end_proven: false });
-  const clean = loggedTransactions(EXECUTION_LOG.replace(/^.*could not serialize.*$/m, witnessLine("40.201", 16, "7/3", "LOG", "duration: 0.150 ms")));
-  expect(clean.find((one) => one.key.startsWith("16@") && one.key.endsWith("#7/3"))).toMatchObject({ outcome: "committed", end_proven: true });
+  const clean = loggedTransactions(
+    EXECUTION_LOG.replace(
+      /^.*could not serialize.*$/m,
+      witnessLine("40.201", 16, "7/3", "LOG", "duration: 0.150 ms")
+    )
+  );
+  expect(clean.find((one) => one.key.startsWith("16@") && one.key.endsWith("#7/3"))).toMatchObject({
+    outcome: "committed",
+    end_proven: true,
+  });
   // An implicit transaction's end is bounded by its backend's next line, never taken for a commit.
-  expect(tx(12)).toMatchObject({ outcome: "unknown", end_proven: false, end_ms: Date.parse("2026-12-14T05:00:16.200Z") });
+  expect(tx(12)).toMatchObject({
+    outcome: "unknown",
+    end_proven: false,
+    end_ms: Date.parse("2026-12-14T05:00:16.200Z"),
+  });
   const pick = (...pids: number[]) => executions.filter((one) => pids.includes(one.pid));
   const all = claimCommitCase(SMALL_BASE("claim-commit"), executions, transactions, [], []);
   expect(all.verdict).toBe("fail");
@@ -11281,31 +11714,68 @@ test("R8-R10, F4, F5: each claim and commit is judged by its own plan record and
     "1 claim or commit transactions ran past 5 s",
     "1 executions were cancelled, their cost unknown",
   ]);
-  expect(claimCommitCase(SMALL_BASE("claim-commit"), pick(11, 17), transactions, [], []).verdict).toBe("pass");
-  expect(claimCommitCase(SMALL_BASE("claim-commit"), pick(11, 17), transactions, ["pid 9 waiting"], []).verdict).toBe("fail");
+  expect(
+    claimCommitCase(SMALL_BASE("claim-commit"), pick(11, 17), transactions, [], []).verdict
+  ).toBe("pass");
+  expect(
+    claimCommitCase(SMALL_BASE("claim-commit"), pick(11, 17), transactions, ["pid 9 waiting"], [])
+      .verdict
+  ).toBe("fail");
   // F4's control: a claim beside a cancelled commit of unknown cost no longer passes.
-  expect(claimCommitCase(SMALL_BASE("claim-commit"), pick(11, 14), transactions, [], [])).toMatchObject({ verdict: "unproven" });
+  expect(
+    claimCommitCase(SMALL_BASE("claim-commit"), pick(11, 14), transactions, [], [])
+  ).toMatchObject({ verdict: "unproven" });
   // An errored commit's end is bounded by its backend's next line, here within 5 s.
-  expect(claimCommitCase(SMALL_BASE("claim-commit"), pick(11, 16), transactions, [], []).verdict).toBe("pass");
-  expect(claimCommitCase(SMALL_BASE("claim-commit"), pick(17), transactions, [], []).reasons).toContain(
-    "no claim execution ran in the case's window (no reach witness)"
-  );
+  expect(
+    claimCommitCase(SMALL_BASE("claim-commit"), pick(11, 16), transactions, [], []).verdict
+  ).toBe("pass");
+  expect(
+    claimCommitCase(SMALL_BASE("claim-commit"), pick(17), transactions, [], []).reasons
+  ).toContain("no claim execution ran in the case's window (no reach witness)");
   // F6: the long commit is I/O-only only with complete samples of its backend, each an I/O wait.
   const at = (s: number) => Date.parse(`2026-12-14T05:00:${s.toFixed(3).padStart(6, "0")}Z`) * 1000;
-  const io = Array.from({ length: 113 }, (_, n) => ({ at_us: at(10.5) + n * 50_000, pid: 12, session_start_s: 0x6b1f90b1, wait_event_type: "IO" }));
-  expect(claimCommitCase(SMALL_BASE("claim-commit"), pick(11, 12), transactions, [], io)).toMatchObject({ verdict: "fail", io_only: true });
-  const lockSample = io.map((sample, n) => (n === 40 ? { ...sample, wait_event_type: "Lock" } : sample));
-  expect(claimCommitCase(SMALL_BASE("claim-commit"), pick(11, 12), transactions, [], lockSample).io_only).toBeUndefined();
-  expect(claimCommitCase(SMALL_BASE("claim-commit"), pick(11, 12), transactions, [], io.filter((_, n) => n !== 40 && n !== 41)).io_only).toBeUndefined();
+  const io = Array.from({ length: 113 }, (_, n) => ({
+    at_us: at(10.5) + n * 50_000,
+    pid: 12,
+    session_start_s: 0x6b1f90b1,
+    wait_event_type: "IO",
+  }));
+  expect(
+    claimCommitCase(SMALL_BASE("claim-commit"), pick(11, 12), transactions, [], io)
+  ).toMatchObject({ verdict: "fail", io_only: true });
+  const lockSample = io.map((sample, n) =>
+    n === 40 ? { ...sample, wait_event_type: "Lock" } : sample
+  );
+  expect(
+    claimCommitCase(SMALL_BASE("claim-commit"), pick(11, 12), transactions, [], lockSample).io_only
+  ).toBeUndefined();
+  expect(
+    claimCommitCase(
+      SMALL_BASE("claim-commit"),
+      pick(11, 12),
+      transactions,
+      [],
+      io.filter((_, n) => n !== 40 && n !== 41)
+    ).io_only
+  ).toBeUndefined();
   // A second failure beside the timing (a lock wait) is never demoted.
-  expect(claimCommitCase(SMALL_BASE("claim-commit"), pick(11, 12, 13), transactions, [], io).io_only).toBeUndefined();
+  expect(
+    claimCommitCase(SMALL_BASE("claim-commit"), pick(11, 12, 13), transactions, [], io).io_only
+  ).toBeUndefined();
 });
 
 test("F2: a small case's witness is its own invocation's transaction, and it passes only on a proven end or bound within its bound", () => {
-  const insert = "insert into artifact_versions (artifact_id, version, content) values ($1, $2, $3)";
+  const insert =
+    "insert into artifact_versions (artifact_id, version, content) values ($1, $2, $3)";
   const edit = (at: string, pid: number, vxid: string, revision: number) => [
     witnessLine(at, pid, vxid, "LOG", `execute s2: ${insert}`),
-    witnessLine(at, pid, vxid, "DETAIL", `Parameters: $1 = 'doc', $2 = ${revision}, $3 = 'Revision token r${revision}.'`),
+    witnessLine(
+      at,
+      pid,
+      vxid,
+      "DETAIL",
+      `Parameters: $1 = 'doc', $2 = ${revision}, $3 = 'Revision token r${revision}.'`
+    ),
   ];
   const log = [
     witnessLine("10.000", 21, "8/1", "LOG", "statement: begin"),
@@ -11323,31 +11793,79 @@ test("F2: a small case's witness is its own invocation's transaction, and it pas
   ].join("\n");
   const at = (s: number) => Date.parse(`2026-12-14T05:00:${String(s).padStart(2, "0")}Z`) * 1000;
   const transactions = loggedTransactions(log);
-  const base = (from: number, to: number, status = 200) =>
-    ({ id: "version-insert", fixture_state: "f", invocation: { what: "edit", started_us: at(from), ended_us: at(to), status, detail: "" } });
-  const own = invocationWitness(transactions, "version-insert", at(10), at(13), "Revision token r9.");
+  const base = (from: number, to: number, status = 200) => ({
+    id: "version-insert",
+    fixture_state: "f",
+    invocation: { what: "edit", started_us: at(from), ended_us: at(to), status, detail: "" },
+  });
+  const own = invocationWitness(
+    transactions,
+    "version-insert",
+    at(10),
+    at(13),
+    "Revision token r9."
+  );
   expect(own.witness?.key).toBe(`21@${0x6b1f90b1}#8/1`);
   expect(boundedCase(base(10, 13), own, 5000, []).verdict).toBe("pass");
   // The neighbouring edit in the same span is no witness; without the edit's own value either could be.
   const either = invocationWitness(transactions, "version-insert", at(10), at(13));
   expect(either.candidates).toBe(2);
   expect(boundedCase(base(10, 13), either, 5000, []).verdict).toBe("unproven");
-  const slow = invocationWitness(transactions, "version-insert", at(20), at(26), "Revision token r10.");
+  const slow = invocationWitness(
+    transactions,
+    "version-insert",
+    at(20),
+    at(26),
+    "Revision token r10."
+  );
   expect(boundedCase(base(20, 26), slow, 5000, []).verdict).toBe("fail");
   // An end the log never shows is unproven, never a pass.
-  const open = invocationWitness(transactions, "version-insert", at(30), at(31), "Revision token r11.");
-  expect(boundedCase(base(30, 31), open, 5000, [])).toMatchObject({ verdict: "unproven", reasons: ["its transaction's end is unknown"] });
+  const open = invocationWitness(
+    transactions,
+    "version-insert",
+    at(30),
+    at(31),
+    "Revision token r11."
+  );
+  expect(boundedCase(base(30, 31), open, 5000, [])).toMatchObject({
+    verdict: "unproven",
+    reasons: ["its transaction's end is unknown"],
+  });
   // F6: a refused invocation beside the timing failure is never demoted to I/O-only.
-  const io = Array.from({ length: 111 }, (_, n) => ({ at_us: at(20) + 500_000 + n * 50_000, pid: 23, session_start_s: 0x6b1f90b1, wait_event_type: "IO" }));
-  expect(boundedCase(base(20, 26), slow, 5000, io)).toMatchObject({ verdict: "fail", io_only: true });
+  const io = Array.from({ length: 111 }, (_, n) => ({
+    at_us: at(20) + 500_000 + n * 50_000,
+    pid: 23,
+    session_start_s: 0x6b1f90b1,
+    wait_event_type: "IO",
+  }));
+  expect(boundedCase(base(20, 26), slow, 5000, io)).toMatchObject({
+    verdict: "fail",
+    io_only: true,
+  });
   expect(boundedCase(base(20, 26, 409), slow, 5000, io).io_only).toBeUndefined();
 });
 
 test("F3: the window row's no-wait drive judges from the state after its own staging write, a hold past 5 s and the protected pass's own backend, sampled through the later commit", () => {
-  const rows = [{ id: "d#1", xmin: "100" }, { id: "d#2", xmin: "100" }];
-  const written = { rows: [{ id: "d#1", xmin: "120" }, { id: "d#2", xmin: "120" }], owed: false, state_xmin: "121" };
-  const invocation = (firstUs: number, lastUs: number, ended: "commit" | "rollback" | null) =>
-    ({ key: "31@1#5/1", pid: 31, first_ms: firstUs / 1000, last_ms: lastUs / 1000, ended, statements: [] as string[] });
+  const rows = [
+    { id: "d#1", xmin: "100" },
+    { id: "d#2", xmin: "100" },
+  ];
+  const written = {
+    rows: [
+      { id: "d#1", xmin: "120" },
+      { id: "d#2", xmin: "120" },
+    ],
+    owed: false,
+    state_xmin: "121",
+  };
+  const invocation = (firstUs: number, lastUs: number, ended: "commit" | "rollback" | null) => ({
+    key: "31@1#5/1",
+    pid: 31,
+    first_ms: firstUs / 1000,
+    last_ms: lastUs / 1000,
+    ended,
+    statements: [] as string[],
+  });
   const evidence = {
     held_row: "d#1" as string | null,
     // The staging write gives the state row a new version: the baseline is the state after it.
@@ -11367,13 +11885,25 @@ test("F3: the window row's no-wait drive judges from the state after its own sta
     samples: 2,
     sampled_until_us: 10_000_000,
   };
-  expect(windowRowCase(SMALL_BASE("window-row"), evidence)).toMatchObject({ verdict: "pass", reasons: [] });
+  expect(windowRowCase(SMALL_BASE("window-row"), evidence)).toMatchObject({
+    verdict: "pass",
+    reasons: [],
+  });
   const failing: [string, Partial<typeof evidence>][] = [
     ["protected rows were written", { during: { rows, owed: true, state_xmin: "52" } }],
     ["did not last more than 5 s", { released_us: 5_500_000 }],
-    ["no protected pass of this document began and ended during the hold", { protected_pass: invocation(2_000_000, 3_000_000, null) }],
-    ["the protected pass made 1 ungranted lock requests", { ungranted: [{ at_us: 2_500_000, pid: 31, locktype: "transactionid", mode: "ShareLock" }] }],
-    ["no pass of this document after the release committed", { later_pass: invocation(9_000_000, 10_000_000, "rollback") }],
+    [
+      "no protected pass of this document began and ended during the hold",
+      { protected_pass: invocation(2_000_000, 3_000_000, null) },
+    ],
+    [
+      "the protected pass made 1 ungranted lock requests",
+      { ungranted: [{ at_us: 2_500_000, pid: 31, locktype: "transactionid", mode: "ShareLock" }] },
+    ],
+    [
+      "no pass of this document after the release committed",
+      { later_pass: invocation(9_000_000, 10_000_000, "rollback") },
+    ],
     ["the further pass wrote again", { after_further: { ...written, state_xmin: "130" } }],
     ["sampling did not run whole", { sampled_until_us: 9_500_000 }],
     ["sampling did not run whole", { sample_gaps_us: [50_000, 150_000] }],
@@ -11384,7 +11914,8 @@ test("F3: the window row's no-wait drive judges from the state after its own sta
     expect(judged.reasons.join("; ")).toContain(reason);
   }
   // The protected pass is the transaction whose try of the window rows names this document.
-  const tryText = "with taken as materialized ( select 1 from embeddings where kind = $1 and kind in ('document_block') and split_part(id, '#', 1) = $2 for update skip locked ) select (select count(*) from taken) = 1";
+  const tryText =
+    "with taken as materialized ( select 1 from embeddings where kind = $1 and kind in ('document_block') and split_part(id, '#', 1) = $2 for update skip locked ) select (select count(*) from taken) = 1";
   const log = [
     witnessLine("01.000", 31, "5/1", "LOG", "statement: begin"),
     witnessLine("01.100", 31, "5/1", "LOG", `execute s3: ${tryText}`),
@@ -11395,26 +11926,631 @@ test("F3: the window row's no-wait drive judges from the state after its own sta
     witnessLine("02.000", 32, "6/1", "DETAIL", "Parameters: $1 = 'document_block', $2 = 'doc-b'"),
   ].join("\n");
   expect(windowInvocations(log, "doc-a")).toEqual([
-    expect.objectContaining({ pid: 31, ended: "rollback", first_ms: Date.parse("2026-12-14T05:00:01.000Z") }),
+    expect.objectContaining({
+      pid: 31,
+      ended: "rollback",
+      first_ms: Date.parse("2026-12-14T05:00:01.000Z"),
+    }),
   ]);
   const passLog = [
     'time=2026-12-14T08:44:27.343Z level=INFO msg="dispatch duty: leased pass ran" lease=block-index due=2026-12-14T08:42:37.621826279Z period=2026-12-14T08:42:36Z',
     'time=2026-12-14T08:44:28.000Z level=INFO msg="dispatch duty: leased pass ran" lease=refs-forms-result due=2026-12-14T08:44:00Z period=2026-12-14T08:44:00Z',
   ].join("\n");
   expect(blockIndexPasses(passLog)).toEqual([
-    expect.objectContaining({ at_us: Date.parse("2026-12-14T08:44:27.343Z") * 1000, due_us: Date.parse("2026-12-14T08:42:37.621Z") * 1000 + 826 }),
+    expect.objectContaining({
+      at_us: Date.parse("2026-12-14T08:44:27.343Z") * 1000,
+      due_us: Date.parse("2026-12-14T08:42:37.621Z") * 1000 + 826,
+    }),
   ]);
 });
 
+/** A statement log line under the search-exclusion case's prefix, with its query id (%Q). */
+function searchLine(
+  at: string,
+  pid: number,
+  vxid: string,
+  level: string,
+  text: string,
+  qid = 0
+): string {
+  return `2026-12-14 05:01:${at} UTC [${pid}] dispatch@st_run [unknown] xid=0 vxid=${vxid} session=6b1f90b1.${pid.toString(16)} qid=${qid} ${level}:  ${text}`;
+}
+
+const SEARCH_AT = (s: string) => Date.parse(`2026-12-14T05:01:${s}Z`) * 1000;
+const MEANING_SQL =
+  "with meaning as (select id from embeddings order by embedding <=> $9 limit $3) select id from meaning";
+const KEYWORD_SQL =
+  "select id from search_items where words @@ websearch_to_tsquery('english', $1) limit $3";
+const BM25_SQL = "select list, kind, id, written from search_items where text @@@ 'w' limit 50";
+/** The initiating path of a search by meaning of the present, through the fallback (no hedge). */
+const MEANING_OPENING = [
+  "dispatch/api.(*server).beginSearchScan search.go:1375",
+  "dispatch/api.(*server).beginSearchRead search.go:1322",
+  "dispatch/api.(*server).beginMeaningScan search.go:1306",
+  "dispatch/api.(*server).runMeaningSearch search.go:3190",
+  "dispatch/api.(*server).runMeaningSearchWithFallback search.go:2845",
+  "dispatch/api.(*server).runSearch.func3 search.go:2790",
+].join(" < ");
+
+/** One search transaction's lines: its begin, bound, bm25 read, its statement binding text, then its end. */
+function searchTransactionLines(
+  pid: number,
+  vxid: string,
+  times: [string, string, string],
+  text: string,
+  sql: string,
+  opts: { timeout?: number; cancel?: boolean } = {}
+): string[] {
+  const [begin, execute, end] = times;
+  return [
+    searchLine(begin, pid, vxid, "LOG", "statement: begin isolation level repeatable read"),
+    searchLine(
+      begin,
+      pid,
+      vxid,
+      "LOG",
+      `statement: set local statement_timeout = ${opts.timeout ?? 15000}; set local client_connection_check_interval = '1s'; set local statement_timeout = 4500`
+    ),
+    searchLine(begin, pid, vxid, "LOG", `statement: ${BM25_SQL}`),
+    searchLine(begin, pid, vxid, "LOG", "duration: 9.000 ms", 111),
+    searchLine(execute, pid, vxid, "LOG", `execute <unnamed>: ${sql}`),
+    searchLine(
+      execute,
+      pid,
+      vxid,
+      "DETAIL",
+      `Parameters: $1 = '${text.replaceAll("'", "''")}', $2 = NULL`
+    ),
+    ...(opts.cancel === true
+      ? [
+          searchLine(
+            end,
+            pid,
+            vxid,
+            "ERROR",
+            "canceling statement due to statement timeout",
+            sql === MEANING_SQL ? 222 : 333
+          ),
+          searchLine(end, pid, vxid, "STATEMENT", sql),
+        ]
+      : [searchLine(end, pid, vxid, "LOG", "duration: 3.000 ms", sql === MEANING_SQL ? 222 : 333)]),
+    searchLine(end, pid, vxid, "LOG", "statement: rollback"),
+    searchLine(end, pid, vxid, "LOG", "duration: 0.050 ms"),
+  ];
+}
+
+const SEARCH_TEXTS = [
+  "common",
+  "medium",
+  "rare",
+  "common medium",
+  "medium rare",
+  '"common medium"',
+];
+
+/** A search-exclusion record of a case that passes, and the catalog it is judged against. */
+function searchCaseFixture(
+  change: {
+    lines?: (lines: string[]) => string[];
+    evidence?: Record<string, string | null>;
+    requests?: (requests: SearchExclusionRecord["requests"]) => SearchExclusionRecord["requests"];
+  } = {}
+): { record: SearchExclusionRecord; catalog: MeaningCatalog } {
+  const lines = [
+    ...searchTransactionLines(41, "20/1", ["00.300", "00.340", "15.320"], "medium", MEANING_SQL, {
+      cancel: true,
+    }),
+    ...searchTransactionLines(42, "21/1", ["15.340", "15.360", "15.380"], "medium", KEYWORD_SQL),
+    ...searchTransactionLines(43, "22/1", ["05.100", "05.150", "16.100"], "common", MEANING_SQL),
+    ...searchTransactionLines(
+      44,
+      "23/1",
+      ["09.200", "09.220", "09.230"],
+      "common medium",
+      KEYWORD_SQL
+    ),
+    ...searchTransactionLines(45, "24/1", ["20.000", "20.020", "20.030"], "rare", KEYWORD_SQL),
+  ];
+  const evidence = { "41@20/1": MEANING_OPENING, "43@22/1": MEANING_OPENING, ...change.evidence };
+  const evidenceMap = new Map(
+    Object.entries(evidence).flatMap(([key, path]) => {
+      const [pid, vxid] = key.split("@");
+      return path === null
+        ? []
+        : [[`${pid}@${0x6b1f90b1 * 1_000_000}#${vxid}`, path] as [string, string]];
+    })
+  );
+  const request = (
+    id: SearchExclusionRecord["requests"][number]["id"],
+    text: string,
+    from: string,
+    to: string,
+    degraded: string | null = null
+  ) => ({
+    id,
+    text,
+    invocation: {
+      what: `GET /api/v1/search?q=${text}`,
+      started_us: SEARCH_AT(from),
+      ended_us: SEARCH_AT(to),
+      status: 200,
+      detail: "",
+    },
+    degraded,
+  });
+  const requests = [
+    request("fallback", "medium", "00.250", "15.400", "meaning_timeout"),
+    request("slot-1", "medium rare", "00.250", "15.500"),
+    request("slot-2", '"common medium"', "00.250", "15.500"),
+    request("meaning", "common", "05.050", "16.200"),
+    request("shared-caller", "common medium", "07.050", "09.300", "embedder_unavailable"),
+    request("keyword-only", "rare", "19.950", "20.100"),
+  ];
+  const entry = (
+    queryId: string,
+    statement: "bm25-read" | "meaning" | "fallback",
+    shared: boolean
+  ) => ({
+    function: "runMeaningSearch",
+    opened_by: "beginMeaningScan",
+    query_id: queryId,
+    text_sha256: "0".repeat(64),
+    text: statement,
+    statement,
+    keyword_only_shared: shared,
+    outside_exclusion_shared: shared,
+    sharing_evidence: shared ? "runKeywordsOnly sends it" : "no other path sends it",
+  });
+  return {
+    record: {
+      hold: {
+        table: "embeddings",
+        holder: { pid: 40, session_start_s: 0x6b1f90b1 },
+        requested_us: SEARCH_AT("00.000"),
+        started_us: SEARCH_AT("00.100"),
+        ended_us: SEARCH_AT("16.000"),
+        error: null,
+      },
+      requests: change.requests?.(requests) ?? requests,
+      transactions: searchTransactions(
+        (change.lines?.(lines) ?? lines).join("\n"),
+        SEARCH_TEXTS,
+        evidenceMap
+      ),
+      sessions: [],
+    },
+    catalog: {
+      commit: "c".repeat(40),
+      binary_sha256: "b".repeat(64),
+      generator: `g ${"f".repeat(40)}`,
+      database: { name: "st_run", system_identifier: "1", oid: "2" },
+      entries: [
+        entry("111", "bm25-read", true),
+        entry("222", "meaning", false),
+        entry("333", "fallback", true),
+      ],
+    },
+  };
+}
+
+test("F7: the search-exclusion case passes only with each search's own transaction, the hold past the bound, evidence naming the search by meaning, and no tie of the keyword controls", () => {
+  const judge = (fixture: ReturnType<typeof searchCaseFixture>, reason: string | null = null) =>
+    searchExclusionCase(fixture.record, catalogIndex(fixture.catalog), reason);
+  const whole = searchCaseFixture();
+  const passed = judge(whole);
+  expect(passed).toMatchObject({ verdict: "pass", reasons: [] });
+  expect(passed.witness).toMatchObject({
+    meaning_statement_bound_ms: 15000,
+    transactions: {
+      meaning: `43@${0x6b1f90b1}#22/1`,
+      fallback_meaning: `41@${0x6b1f90b1}#20/1`,
+      fallback_keyword: `42@${0x6b1f90b1}#21/1`,
+      keyword_only: `45@${0x6b1f90b1}#24/1`,
+      shared_caller: `44@${0x6b1f90b1}#23/1`,
+    },
+  });
+  // Each line's query id is kept; the keyword-only search's are the shared bm25 read's and keyword statement's.
+  expect(whole.record.transactions.find((tx) => tx.pid === 45)?.query_ids).toEqual(["111", "333"]);
+  const pid = (n: number) => (line: string) => line.includes(`[${n}]`);
+  const fails: [string, ReturnType<typeof searchCaseFixture>][] = [
+    [
+      "the embeddings hold was not taken and let go whole",
+      (() => {
+        const f = searchCaseFixture();
+        f.record.hold.ended_us = null;
+        f.record.hold.error = "the release failed: gone";
+        return f;
+      })(),
+    ],
+    [
+      "not past the meaning statement's 20000 ms bound",
+      searchCaseFixture({
+        lines: (l) =>
+          l.map((line) =>
+            pid(41)(line)
+              ? line.replace("statement_timeout = 15000", "statement_timeout = 20000")
+              : line
+          ),
+      }),
+    ],
+    [
+      "the fallback search's meaning statement was not ended by its statement timeout",
+      searchCaseFixture({
+        lines: (l) => l.filter((line) => !(pid(41)(line) && / (ERROR|STATEMENT):/.test(line))),
+      }),
+    ],
+    [
+      "does not name its initiating search through the fallback path",
+      searchCaseFixture({ evidence: { "41@20/1": null } }),
+    ],
+    [
+      "does not name its initiating search through the fallback path",
+      searchCaseFixture({
+        evidence: {
+          "41@20/1": MEANING_OPENING.replace(
+            " < dispatch/api.(*server).runMeaningSearchWithFallback search.go:2845",
+            ""
+          ),
+        },
+      }),
+    ],
+    [
+      "the fallback search has 0 keyword transactions",
+      searchCaseFixture({ lines: (l) => l.filter((line) => !pid(42)(line)) }),
+    ],
+    [
+      "under 2.5 s",
+      searchCaseFixture({
+        lines: (l) =>
+          l.map((line) => (pid(43)(line) ? line.replace("05:01:16.100", "05:01:05.900") : line)),
+      }),
+    ],
+    [
+      "ended by its timeout, so it never answered by meaning",
+      searchCaseFixture({
+        lines: (l) =>
+          l.flatMap((line) =>
+            pid(43)(line) && line.includes("duration: 3.000 ms")
+              ? [
+                  searchLine(
+                    "16.100",
+                    43,
+                    "22/1",
+                    "ERROR",
+                    "canceling statement due to statement timeout"
+                  ),
+                  searchLine("16.100", 43, "22/1", "STATEMENT", MEANING_SQL),
+                ]
+              : [line]
+          ),
+      }),
+    ],
+    [
+      "does not name runMeaningSearch as its initiating search",
+      searchCaseFixture({ evidence: { "43@22/1": null } }),
+    ],
+    [
+      "the search by meaning answered 503, not 2xx",
+      searchCaseFixture({
+        requests: (r) =>
+          r.map((one) =>
+            one.id === "meaning" ? { ...one, invocation: { ...one.invocation, status: 503 } } : one
+          ),
+      }),
+    ],
+    [
+      "the shared-caller search ran a meaning statement",
+      searchCaseFixture({
+        lines: (l) => [
+          ...l,
+          ...searchTransactionLines(
+            46,
+            "25/1",
+            ["07.100", "07.120", "09.000"],
+            "common medium",
+            MEANING_SQL
+          ),
+        ],
+      }),
+    ],
+    [
+      "was not answered by keywords after every meaning slot stayed held",
+      searchCaseFixture({
+        requests: (r) =>
+          r.map((one) => (one.id === "shared-caller" ? { ...one, degraded: null } : one)),
+      }),
+    ],
+    [
+      "the shared-caller search's opening path ties it",
+      searchCaseFixture({
+        evidence: {
+          "44@23/1": MEANING_OPENING.replace(
+            "beginMeaningScan search.go:1306 < dispatch/api.(*server).runMeaningSearch search.go:3190",
+            "runKeywordSearch search.go:3128"
+          ),
+        },
+      }),
+    ],
+  ];
+  for (const [reason, fixture] of fails) {
+    const judged = judge(fixture);
+    expect(judged.verdict).toBe("fail");
+    expect(judged.reasons.join("; ")).toContain(reason);
+  }
+  // A catalog that marks the keyword statement as sent by no other path ties both keyword controls.
+  const tying = searchCaseFixture();
+  tying.catalog.entries = tying.catalog.entries.map((one) =>
+    one.query_id === "333" ? { ...one, outside_exclusion_shared: false } : one
+  );
+  expect(judge(tying).reasons).toEqual(
+    expect.arrayContaining([
+      "query_id 333 ties the keyword-only search to a search by meaning",
+      "query_id 333 ties the shared-caller search to a search by meaning",
+    ])
+  );
+  // Without the shared ids in the catalog, or without a usable catalog, the controls prove nothing.
+  const absent = searchCaseFixture();
+  absent.catalog.entries = absent.catalog.entries.filter((one) => one.query_id === "222");
+  expect(judge(absent)).toMatchObject({ verdict: "unproven" });
+  expect(judge(absent).reasons).toContain(
+    "none of the keyword-only search's query_ids is in the catalog, so no shared one was tried"
+  );
+  expect(judge(searchCaseFixture(), "meaning catalog not supplied")).toMatchObject({
+    verdict: "unproven",
+  });
+  // Two keyword transactions of the same text in its span: neither is its witness.
+  expect(
+    judge(
+      searchCaseFixture({
+        lines: (l) => [
+          ...l,
+          ...searchTransactionLines(
+            47,
+            "26/1",
+            ["20.040", "20.050", "20.060"],
+            "rare",
+            KEYWORD_SQL
+          ),
+        ],
+      })
+    )
+  ).toMatchObject({ verdict: "unproven" });
+  expect(searchExclusionCase(null, catalogIndex(whole.catalog), null)).toMatchObject({
+    verdict: "fail",
+    reasons: ["the run holds no search-exclusion.json"],
+  });
+});
+
+/**
+ * FIRST_BOOT_SHELL with the drive's own records of its machine and settings (resources.json,
+ * postgres-settings.json) and inputs given by the test, and its comparisons (match-*) run by the
+ * real script.
+ */
+const MATCH_SHELL = FIRST_BOOT_SHELL.replace(" st_postgres_setup_record", "")
+  .replace(" st_resources", "")
+  .replace(
+    "st_guard_dsns() {",
+    'st_resources() { cp "$ST_TEST_RESOURCES" "$1"; }\nst_postgres_setup_record() { cp "$ST_TEST_SETTINGS" "$st_out/postgres-settings.json"; }\nst_guard_dsns() {'
+  )
+  .replace(
+    "inputs) printf '{}\\n' ;;",
+    'inputs) printf \'%s\\n\' "$ST_TEST_INPUTS" ;;\n    match-*) shift; "$ST_TEST_BUN" "$ST_TEST_TS" "$@" ;;'
+  );
+
+test("F8: a drive is held before its setup to the compared run or the expected environment it names, and refuses either on any difference", () => {
+  const root = join(work, `match-forms-${runs++}`);
+  const fixture = join(root, "fixture");
+  mkdirSync(fixture, { recursive: true });
+  writeFileSync(join(fixture, "fixture.json"), "{}\n");
+  writeFileSync(join(fixture, "query-vectors.json"), "[]\n");
+  const resources = { ...RESOURCES, cpu_model: CPU_MODEL };
+  const settings = { server_version: "18.6", shared_buffers: "384MB", track_io_timing: "on" };
+  const inputs = {
+    fixture_fingerprint: "1".repeat(64),
+    query_vectors_sha256: "2".repeat(64),
+    loadgen_sha256: "3".repeat(64),
+    recipe_sha256: "4".repeat(64),
+  };
+  const write = (name: string, value: unknown) => {
+    const path = join(root, `${runs++}-${name}`);
+    writeFileSync(path, JSON.stringify(value));
+    return path;
+  };
+  const env = {
+    TMPDIR: root,
+    ST_TEST_FILLS_FAIL: "",
+    ST_TEST_BUN: process.execPath,
+    ST_TEST_TS: SCRIPT,
+    ST_TEST_INPUTS: JSON.stringify(inputs),
+    ST_TEST_RESOURCES: write("resources.json", resources),
+    ST_TEST_SETTINGS: write("settings.json", settings),
+  };
+  const drive = (...match: string[]) => {
+    const record = write("record", "");
+    writeFileSync(record, "");
+    rmSync(join(root, "filled"), { force: true });
+    const ran = recipeShell(
+      ["st_drive", "st_value"],
+      MATCH_SHELL,
+      [
+        record,
+        root,
+        "st_drive",
+        "--admin-dsn-env",
+        "ST_ADMIN",
+        "--app-dsn-env",
+        "ST_APP",
+        "--fixture-dir",
+        fixture,
+        "--database",
+        "st_run",
+        "--server-commit",
+        "0".repeat(40),
+        "--loadgen-binary",
+        process.execPath,
+        "--lock-waits",
+        "none",
+        ...match,
+        "--out",
+        join(root, `out-${runs++}`),
+      ],
+      env
+    );
+    return {
+      exit: ran.exitCode,
+      stderr: ran.stderr.toString(),
+      steps: readFileSync(record, "utf8")
+        .split("\n")
+        .filter((step) => step !== ""),
+    };
+  };
+  const runDir = (theirs: { resources?: unknown; settings?: unknown; inputs?: unknown } = {}) => {
+    const dir = join(root, `compared-${runs++}`);
+    mkdirSync(dir);
+    writeFileSync(join(dir, "inputs.json"), JSON.stringify(theirs.inputs ?? inputs));
+    writeFileSync(join(dir, "resources.json"), JSON.stringify(theirs.resources ?? resources));
+    writeFileSync(join(dir, "postgres-settings.json"), JSON.stringify(theirs.settings ?? settings));
+    return dir;
+  };
+  // The run form: a compared run on the same machine and settings, with the same inputs.
+  expect(drive("--match-run", runDir())).toMatchObject({
+    exit: 0,
+    stderr: "",
+    steps: ["fills", "preflight", "stop"],
+  });
+  const otherModel = "Intel(R) Xeon(R) Platinum 8581C CPU @ 2.10GHz";
+  expect(
+    drive("--match-run", runDir({ resources: { ...resources, cpu_model: otherModel } }))
+  ).toEqual({
+    exit: 2,
+    stderr: `short-transactions.sh: resources.json differs from --match-run's: cpu_model: "${CPU_MODEL}" here, "${otherModel}" in the compared run\n`,
+    steps: [],
+  });
+  // The manifest form: the expected environment, with no compared run.
+  const fixturePin = {
+    object: "out/linux/linux-2878/transaction-recipe/fixture/sealed-fixture.tar.zst",
+    generation: "1797",
+    sha256: "5".repeat(64),
+    tar_sha256: "6".repeat(64),
+    fingerprint: inputs.fixture_fingerprint,
+    query_vectors_sha256: inputs.query_vectors_sha256,
+    loadgen_sha256: inputs.loadgen_sha256,
+  };
+  const manifest = (change: Record<string, unknown> = {}) =>
+    write("manifest.json", {
+      kind: "expected-environment",
+      resources,
+      postgres_settings: settings,
+      fixture: fixturePin,
+      recipe_sha256: inputs.recipe_sha256,
+      sources: { resources: "test" },
+      ...change,
+    });
+  expect(drive("--match-manifest", manifest())).toMatchObject({
+    exit: 0,
+    stderr: "",
+    steps: ["fills", "preflight", "stop"],
+  });
+  expect(drive("--match-manifest", manifest({ recipe_sha256: "7".repeat(64) }))).toEqual({
+    exit: 2,
+    stderr: `short-transactions.sh: the run differs from --match-manifest's expected environment: inputs.json recipe_sha256: "${"4".repeat(64)}" here, "${"7".repeat(64)}" expected\n`,
+    steps: [],
+  });
+  const mismatched = drive(
+    "--match-manifest",
+    manifest({
+      postgres_settings: { ...settings, server_version: "17.4" },
+      resources: { ...resources, cgroup: { ...RESOURCES.cgroup, memory_max: "1" } },
+    })
+  );
+  expect(mismatched).toMatchObject({ exit: 2, steps: [] });
+  expect(mismatched.stderr).toContain(
+    'postgres-settings.json server_version: "18.6" here, "17.4" expected'
+  );
+  expect(mismatched.stderr).toContain("resources.json cgroup.memory_max:");
+  expect(drive("--match-manifest", manifest({ kind: "run" }))).toMatchObject({
+    exit: 2,
+    steps: [],
+  });
+  expect(drive("--match-run", runDir(), "--match-manifest", manifest()).stderr).toBe(
+    "short-transactions.sh: --match-run and --match-manifest each name what the run must match: give one\n"
+  );
+});
+
+test("F8: expected-environment writes a valid run's machine and settings, the fixture's pin and digests, and the checkout's recipe digest", () => {
+  const dir = join(work, `expected-${runs++}`);
+  mkdirSync(dir);
+  const file = (name: string, value: unknown) => {
+    writeFileSync(join(dir, name), JSON.stringify(value));
+    return join(dir, name);
+  };
+  const fixturePin = {
+    object: "out/linux/x/sealed-fixture.tar.zst",
+    generation: "17",
+    sha256: "5".repeat(64),
+    tar_sha256: "6".repeat(64),
+    fingerprint: "1".repeat(64),
+    query_vectors_sha256: "2".repeat(64),
+    loadgen_sha256: "3".repeat(64),
+  };
+  const repo = join(import.meta.dir, "..", "..", "..");
+  const build = (fixture: unknown) =>
+    Bun.spawnSync([
+      process.execPath,
+      SCRIPT,
+      "expected-environment",
+      "--resources",
+      file("resources.json", RESOURCES),
+      "--postgres-settings",
+      file("settings.json", { server_version: "18.6" }),
+      "--fixture",
+      file("fixture.json", fixture),
+      "--recipe-root",
+      repo,
+      "--source",
+      "linux2878-base-v31-z24jq-qcpns",
+      "--out",
+      join(dir, "manifest.json"),
+    ]);
+  expect(build(fixturePin).exitCode).toBe(0);
+  const digest = (name: string) =>
+    createHash("sha256")
+      .update(readFileSync(join(import.meta.dir, name)))
+      .digest("hex");
+  const recipe = createHash("sha256")
+    .update(
+      ["short-transactions.sh", "short-transactions.ts", "lib-baseline.sh"]
+        .map((name) => `${digest(name)}\n`)
+        .join("")
+    )
+    .digest("hex");
+  expect(JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8"))).toMatchObject({
+    kind: "expected-environment",
+    resources: RESOURCES,
+    postgres_settings: { server_version: "18.6" },
+    fixture: fixturePin,
+    recipe_sha256: recipe,
+    sources: { resources: "linux2878-base-v31-z24jq-qcpns" },
+  });
+  // A fixture pin without its sealed tar digest makes no manifest.
+  const incomplete = build({ ...fixturePin, tar_sha256: undefined });
+  expect(incomplete.exitCode).toBe(2);
+  expect(incomplete.stderr.toString()).toContain("fixture.tar_sha256 is no sha256");
+});
+
 const OBSERVATION_LINES = {
-  sampler_gaps: "activity sampler: coverage gap 341.6 ms ending at 2026-12-14T05:20:00Z is not a node pause proved by every sampler under Verification v21",
-  contention_records_missing: "window-item 1 hold contention sampler: missing or invalid due/woke/sent/answered records",
-  r3_unresolved: "R3 reports 18 coverage records, observation it left incomplete: unresolved (1@2#3/4)",
+  sampler_gaps:
+    "activity sampler: coverage gap 341.6 ms ending at 2026-12-14T05:20:00Z is not a node pause proved by every sampler under Verification v21",
+  contention_records_missing:
+    "window-item 1 hold contention sampler: missing or invalid due/woke/sent/answered records",
+  r3_unresolved:
+    "R3 reports 18 coverage records, observation it left incomplete: unresolved (1@2#3/4)",
 };
 
 for (const [kind, line] of Object.entries(OBSERVATION_LINES)) {
   test(`R2: the diagnostic verdict keeps the analysis's ${kind} and fails on it`, () => {
-    const control = "a embedding-commit transaction (pid 1, vxid 2/3, first seen 2026-12-14T05:00:00Z) was open at least 6000 ms";
+    const control =
+      "a embedding-commit transaction (pid 1, vxid 2/3, first seen 2026-12-14T05:00:00Z) was open at least 6000 ms";
     const health = observationHealth([control, line]);
     expect(health[kind as keyof typeof OBSERVATION_LINES]).toEqual([line]);
     expect(health.whole).toBe(false);
@@ -11426,48 +12562,144 @@ for (const [kind, line] of Object.entries(OBSERVATION_LINES)) {
 test("F1: the diagnostic verdict keeps every analysis failure but a named exemption, every small case and every scheduled site, and makes only an I/O-only timing failure on slower storage unproven", () => {
   const dir = join(work, `diagnostic-${runs++}`);
   mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, "storage-gate-load-span.json"), JSON.stringify({ verdict: "pass", ms_per_block_read: 0.9 }));
-  writeFileSync(join(dir, "lock-wait-budget.json"), JSON.stringify({ pass: false, missing: ["edit-owner"] }));
-  writeFileSync(join(dir, "site-times.json"), JSON.stringify({ recipe_sha256: "r", rows: [{ id: "edit-owner", status: "ok", elapsed_s: 11 }] }));
+  writeFileSync(
+    join(dir, "storage-gate-load-span.json"),
+    JSON.stringify({ verdict: "pass", ms_per_block_read: 0.9 })
+  );
+  writeFileSync(
+    join(dir, "lock-wait-budget.json"),
+    JSON.stringify({ pass: false, missing: ["edit-owner"] })
+  );
+  writeFileSync(
+    join(dir, "site-times.json"),
+    JSON.stringify({
+      recipe_sha256: "r",
+      rows: [{ id: "edit-owner", status: "ok", elapsed_s: 11 }],
+    })
+  );
   const smallCase = (id: string, verdict = "pass", ioOnly = false) => ({
-    id, fixture_state: "f", invocation: { what: "w", started_us: 0, ended_us: 0, status: 200, detail: "" },
-    witness: null, verdict, ...(ioOnly ? { io_only: true } : {}), reasons: verdict === "pass" ? [] : ["its transaction ran at least 7300 ms, over 5000 ms"],
+    id,
+    fixture_state: "f",
+    invocation: { what: "w", started_us: 0, ended_us: 0, status: 200, detail: "" },
+    witness: null,
+    verdict,
+    ...(ioOnly ? { io_only: true } : {}),
+    reasons: verdict === "pass" ? [] : ["its transaction ran at least 7300 ms, over 5000 ms"],
   });
-  const every = ["version-insert", "claim-commit", "search-coverage", "search-exclusion", "window-row"].map((id) => smallCase(id));
-  const write = (analysis: Record<string, unknown>, cases: unknown[] = every, lockWaits: Record<string, unknown> = {}) => {
-    writeFileSync(join(dir, "analysis.json"), JSON.stringify({
-      paths: [{ id: "embedding-commit", over_5s: 0 }],
-      census: { paths: [{ path: "search-coverage", sampled_over_5s: 1 }] },
-      failures: [],
-      cold_phase: { unknown: [] },
-      lock_waits: [{ id: "edit-owner", driven: true }],
-      pressure: { time_per_block_read: { storage: "same" } },
-      ...analysis,
-    }));
+  const every = ["version-insert", "claim-commit", "search-coverage", "window-row"].map((id) =>
+    smallCase(id)
+  );
+  // The search-exclusion case is judged here, against the catalog the analysis read and accepted.
+  const search = searchCaseFixture();
+  const catalogText = JSON.stringify(search.catalog);
+  writeFileSync(join(dir, "meaning-catalog.json"), catalogText);
+  const catalogSha = createHash("sha256").update(catalogText).digest("hex");
+  const catalog = {
+    file: join(dir, "meaning-catalog.json"),
+    sha256: catalogSha,
+    usable: true,
+    reason: null,
+  };
+  const write = (
+    analysis: Record<string, unknown>,
+    cases: unknown[] = every,
+    lockWaits: Record<string, unknown> = {},
+    record: unknown = search.record
+  ) => {
+    writeFileSync(join(dir, "search-exclusion.json"), JSON.stringify(record));
+    writeFileSync(
+      join(dir, "analysis.json"),
+      JSON.stringify({
+        paths: [{ id: "embedding-commit", over_5s: 0 }],
+        census: { paths: [{ path: "search-coverage", sampled_over_5s: 1 }] },
+        failures: [],
+        cold_phase: { unknown: [] },
+        lock_waits: [{ id: "edit-owner", driven: true }],
+        pressure: { time_per_block_read: { storage: "same" } },
+        meaning_search: { catalog },
+        ...analysis,
+      })
+    );
     writeFileSync(join(dir, "small-cases.json"), JSON.stringify({ cases, sessions: [] }));
-    writeFileSync(join(dir, "lock-waits.json"), JSON.stringify({
-      schedule: { waves: [{ sites: [{ id: "edit-owner" }] }] }, in_flight: null, ended_us: 5, ...lockWaits,
-    }));
+    writeFileSync(
+      join(dir, "lock-waits.json"),
+      JSON.stringify({
+        schedule: { waves: [{ sites: [{ id: "edit-owner" }] }] },
+        in_flight: null,
+        ended_us: 5,
+        ...lockWaits,
+      })
+    );
     const out = join(dir, "diagnostic-summary.json");
-    const ran = Bun.spawnSync([process.execPath, SCRIPT, "diagnostic-summary", "--run", dir, "--out", out]);
+    const ran = Bun.spawnSync([
+      process.execPath,
+      SCRIPT,
+      "diagnostic-summary",
+      "--run",
+      dir,
+      "--out",
+      out,
+    ]);
     return { exit: ran.exitCode, summary: JSON.parse(readFileSync(out, "utf8")) };
   };
   const whole = write({});
-  expect(whole).toMatchObject({ exit: 0, summary: { verdict: "pass", reasons: [], preflight: { storage_gates: { load_span: { verdict: "pass" } } } } });
-  expect(whole.summary.site_times.rows).toEqual([{ id: "edit-owner", status: "ok", elapsed_s: 11 }]);
+  expect(whole).toMatchObject({
+    exit: 0,
+    summary: {
+      verdict: "pass",
+      reasons: [],
+      preflight: { storage_gates: { load_span: { verdict: "pass" } } },
+    },
+  });
+  expect(whole.summary.site_times.rows).toEqual([
+    { id: "edit-owner", status: "ok", elapsed_s: 11 },
+  ]);
   // Every failure line counts, not only the three observation kinds: an R1 recurrence, a sampler
   // that failed, an R3 reading missing.
-  const r1 = "a embedding-commit transaction (pid 1, vxid 2/3, first seen 2026-12-14T05:00:00Z) was open at least 6000 ms";
-  for (const line of [r1, "the activity sampler failed inside the window", "R3's reading of the measured window is missing", OBSERVATION_LINES.sampler_gaps]) {
-    expect(write({ failures: [line] })).toMatchObject({ exit: 1, summary: { verdict: "fail", reasons: ["1 analysis failures count (analysis_failures)"] } });
+  const r1 =
+    "a embedding-commit transaction (pid 1, vxid 2/3, first seen 2026-12-14T05:00:00Z) was open at least 6000 ms";
+  for (const line of [
+    r1,
+    "the activity sampler failed inside the window",
+    "R3's reading of the measured window is missing",
+    OBSERVATION_LINES.sampler_gaps,
+  ]) {
+    expect(write({ failures: [line] })).toMatchObject({
+      exit: 1,
+      summary: { verdict: "fail", reasons: ["1 analysis failures count (analysis_failures)"] },
+    });
   }
   // The one named exemption is a moved wait outside the scheduled sites; a scheduled one counts.
-  expect(write({ failures: ["moved wait window-item was not driven: outside --witness-sites"] }).summary).toMatchObject({ verdict: "pass", exempted: [{ rule: "witness-subset" }] });
-  expect(write({ failures: ["moved wait edit-owner was not driven: no work reached the lock"] }).summary.verdict).toBe("fail");
-  expect(write({ cold_phase: { unknown: [{ pid: 1 }] } }).summary.reasons).toEqual(["the cold phase holds 1 unknown observations (cold_phase.unknown)"]);
-  expect(write({}, every.slice(0, 4)).summary.reasons).toEqual(["small case window-row did not run"]);
-  expect(write({ lock_waits: [{ id: "edit-owner", driven: false }] }).summary.reasons).toEqual(["1 scheduled sites not driven whole: edit-owner"]);
-  expect(write({}, every, { in_flight: { attempt: 1 } }).summary.reasons).toEqual(["the lock-wait phase did not finish"]);
+  expect(
+    write({ failures: ["moved wait window-item was not driven: outside --witness-sites"] }).summary
+  ).toMatchObject({ verdict: "pass", exempted: [{ rule: "witness-subset" }] });
+  expect(
+    write({ failures: ["moved wait edit-owner was not driven: no work reached the lock"] }).summary
+      .verdict
+  ).toBe("fail");
+  expect(write({ cold_phase: { unknown: [{ pid: 1 }] } }).summary.reasons).toEqual([
+    "the cold phase holds 1 unknown observations (cold_phase.unknown)",
+  ]);
+  expect(write({}, every.slice(0, 3)).summary.reasons).toEqual([
+    "small case window-row did not run",
+  ]);
+  expect(
+    write(
+      {},
+      every,
+      {},
+      { ...search.record, hold: { ...search.record.hold, error: "lock timeout" } }
+    ).summary.reasons
+  ).toEqual(["small case search-exclusion: fail"]);
+  expect(
+    write({ meaning_search: { catalog: { ...catalog, sha256: "0".repeat(64) } } }).summary.reasons
+  ).toEqual(["small case search-exclusion: unproven"]);
+  expect(write({ lock_waits: [{ id: "edit-owner", driven: false }] }).summary.reasons).toEqual([
+    "1 scheduled sites not driven whole: edit-owner",
+  ]);
+  expect(write({}, every, { in_flight: { attempt: 1 } }).summary.reasons).toEqual([
+    "the lock-wait phase did not finish",
+  ]);
   // An I/O-only timing failure on storage slower than production's proves nothing; on storage as fast it fails.
   const ioCase = [smallCase("version-insert", "fail", true), ...every.slice(1)];
   const slower = write({ pressure: { time_per_block_read: { storage: "slower" } } }, ioCase);
@@ -11475,6 +12707,18 @@ test("F1: the diagnostic verdict keeps every analysis failure but a named exempt
   expect(slower.summary.reasons).toEqual(["small case version-insert: unproven"]);
   expect(write({}, ioCase).summary.small_cases[0].verdict).toBe("fail");
   rmSync(join(dir, "analysis.json"));
-  expect(Bun.spawnSync([process.execPath, SCRIPT, "diagnostic-summary", "--run", dir, "--out", join(dir, "diagnostic-summary.json")]).exitCode).toBe(1);
-  expect(JSON.parse(readFileSync(join(dir, "diagnostic-summary.json"), "utf8")).reasons).toContain("the run holds no analysis.json");
+  expect(
+    Bun.spawnSync([
+      process.execPath,
+      SCRIPT,
+      "diagnostic-summary",
+      "--run",
+      dir,
+      "--out",
+      join(dir, "diagnostic-summary.json"),
+    ]).exitCode
+  ).toBe(1);
+  expect(JSON.parse(readFileSync(join(dir, "diagnostic-summary.json"), "utf8")).reasons).toContain(
+    "the run holds no analysis.json"
+  );
 });

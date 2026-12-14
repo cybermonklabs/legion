@@ -5473,7 +5473,8 @@ waits, and `site-times.json`. The drive exits 0 only on that verdict's pass. The
 `--lock-wait-limit-s` up to 86400 for a diagnostic, and needs `--compared-json`, `--base` and
 `--workspace` given outright: the drive compares the diagnostic with that base run (`--match-run`:
 its inputs but the lock-wait phase's, its resources with the CPU model, and its PostgreSQL
-settings), and its cold phase and load span are the counted head's.
+settings) or, where `--compared-json` is an expected environment, with that (`--match-manifest`,
+below), and its cold phase and load span are the counted head's.
 
 The small cases (`short-transactions.ts small-cases`, `small-cases.json`) are each a drive of its
 own on the measured server under the recipe's load, after the load span: an explicit invocation,
@@ -5496,18 +5497,16 @@ fails where either statement never ran, one waited on another transaction's lock
 `log_lock_waits` lines and a 50 ms `pg_stat_activity` sampler), its transaction ran past 5 s, or a
 statement that wrote one row ran past 5 s (the owner's one-row case); it is unproven where an
 execution was cancelled, its cost unknown, or an end is unknown. `search-coverage` records the
-coverage read for the census under its 10 s bound. `search-exclusion` sends the fixture's first
-search: a search by meaning of 2.5 s or more passes only with its evidence line naming its
-initiating search, and a shorter one leaves the case unproven, since it exercised no evidence
-line. Those four run inside one statement log (`log_statement=all`, `log_duration=on`, the
-witness prefix with `%v` and `%c`, and `auto_explain.log_min_duration=0`) for their span only,
-put back after it; the analysis still reads only plans past 5 s. `window-row` holds one of an
-ordinary editable document's window rows `FOR UPDATE` for more than 5 s, owes the document's
-windows at the head of the block-index queue, and passes only on Verification v25's whole no-wait
-predicate, judged from the state after its own staging write: in the hold, the protected pass
-(the window arm's transaction whose try of the window rows names the document, from the statement
-log) began and ended, its backend made no ungranted lock request, and the window rows and
-block-index state kept their row versions with the debt still owed; after the release a later
+coverage read for the census under its 10 s bound. Those three run inside one statement log
+(`log_statement=all`, `log_duration=on`, the witness prefix with `%v` and `%c`, and
+`auto_explain.log_min_duration=0`) for their span only, put back after it; the analysis still
+reads only plans past 5 s. `window-row` holds one of an ordinary editable document's window rows
+`FOR UPDATE` for more than 5 s, owes the document's windows at the head of the block-index queue,
+and passes only on Verification v25's whole no-wait predicate, judged from the state after its own
+staging write: in the hold, the protected pass (the window arm's transaction whose try of the
+window rows names the document, from the statement log) began and ended, its backend made no
+ungranted lock request, and the window rows and block-index state kept their row versions with
+the debt still owed; after the release a later
 pass of the document committed and cleared the debt; a further pass changed no row version; and
 the 50 ms sampling of `pg_locks` ran from the hold through the later pass with no gap past 100 ms.
 A case whose one failure is its timing is I/O-only only where complete samples of its backend
@@ -5515,6 +5514,31 @@ A case whose one failure is its timing is I/O-only only where complete samples o
 case is unproven, never a failure, where the analysis finds the storage slower per block read than
 production's. The small cases' sessions are in `small-cases.json`, and the analysis leaves them
 out of the server's transactions.
+
+The search-exclusion case (`short-transactions.ts search-exclusion`, `search-exclusion.json`) runs
+in a diagnostic only, once the measured window has closed and the samplers have stopped, before
+the server stops, so nothing it causes falls in a judged span. Under one statement log whose
+prefix also holds each line's query id (`%Q`), a holder session takes `embeddings` ACCESS
+EXCLUSIVE (`lock_timeout` 10 s), recording its backend and the hold's start and end, and lets it
+go on any failure. Six searches of the fixture's six queries run: the fallback search and two
+slot searches start at once, each blocked at its meaning statement; 5 s on the search by meaning
+takes the last of the server's four meaning slots; 2 s on the shared-caller search finds every
+slot held and is answered by keywords alone through `beginSearchScan`. The hold lasts until the
+fallback search has answered, its meaning statement ended by its statement timeout, and the search
+by meaning has waited 3 s, 60 s at most; then a `keywords_only` search runs. Each search's
+transactions are found by the text they bind as `$1` within its span, each by its backend and
+virtual transaction, with its evidence line's `initiating_path`. The diagnostic summary judges the
+case against the meaning catalog the analysis read (its file and sha256): it passes only where the
+fallback search's meaning transaction ran inside the hold until its timeout ended its meaning
+statement, the hold outlasting that transaction's bound (its first `statement_timeout`, recorded,
+15000 ms at the tested commit), a keyword transaction of its own followed, and its evidence line
+names its initiating search through `runMeaningSearchWithFallback` or `runHedgedMeaningSearch`;
+the search by meaning answered 2xx from a meaning transaction open 2.5 s or more that no timeout
+ended, its evidence line naming `runMeaningSearch`; and the keyword-only and shared-caller searches
+each ran one keyword transaction and no meaning statement, which no opening path ties and no
+catalog `query_id` ties (`catalogTies`, the analysis's own rule), at least one of its query ids
+being in the catalog. A missing or unusable catalog, or two transactions that could each be a
+search's own, leaves it unproven.
 
 The storage gate stops a drive in its first minutes: the embedding commit's time per block read,
 taken from `pg_stat_statements` alone as the analysis takes it, must be no faster than
@@ -6019,6 +6043,20 @@ lock-wait plan among it; what made the fixture is the fixture's own record, `fix
 fingerprint, which no drive rewrites. A drive checks only that record, its loadgen, its query
 vectors and its comment, so a fixture sealed by an earlier version of the recipe is driven as it
 was sealed.
+
+Where no compared run stands for one yet, as before a diagnostic whose recipe no base run has
+driven, `--match-manifest <file>` holds the drive instead to an expected environment, before its
+setup, and refuses it on any difference (`short-transactions.ts match-manifest`, which names each):
+its `resources.json` compared as `match-resources` compares two runs', every PostgreSQL setting
+(`server_version` among them) and, from `inputs.json`, the fixture's fingerprint, query vectors and
+`loadgen` digests and the recipe's own digest, byte for byte. A drive takes one of `--match-run`
+and `--match-manifest`. `short-transactions.ts expected-environment` writes the file: the machine
+and settings from a valid run's own `resources.json` and `postgres-settings.json`, the fixture's
+restore pin (its object, generation, compressed sha256 and sealed tar sha256) and record digests,
+and the digest of the recipe files under `--recipe-root`, which the runs it admits must match. The
+launcher takes such a file as a diagnostic's `--compared-json`, refuses one whose recipe digest is
+not the staged recipe's before any Job exists, and its runner checks the node's CPU model against
+the file's, restores the fixture it pins, and passes it to the drive as `--match-manifest`.
 
 `postgres-start --shared-buffers` sets `shared_buffers` for that start, on a new cluster and on one
 made earlier or restored from an archive alike, whose own `postgresql.conf` names the size it was

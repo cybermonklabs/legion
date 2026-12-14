@@ -80,7 +80,8 @@ usage: short-transactions.sh postgres-start --pgbin DIR --dir DIR --port N
                                     [--lock-wait-limit S] [--site-times FILE]
                                     [--diagnostic --witness-sites ID,...] | --lock-waits none)
                                    [--rate kind=r,...] [--concurrency N] [--cold-s N]
-                                   [--duration-s N] [--sample-interval-ms N] [--match-run DIR]
+                                   [--duration-s N] [--sample-interval-ms N]
+                                   [--match-run DIR | --match-manifest FILE]
                                    [--r3-reader PATH] [--expect baseline|head|none]
                                    [--production-io FILE]
                                    [--historical-fixes GROUP=COMMIT,...] [--listen-limit S]
@@ -93,7 +94,8 @@ usage: short-transactions.sh postgres-start --pgbin DIR --dir DIR --port N
                                        --database NAME --server-commit SHA [--server-binary PATH]
                                        --loadgen-binary PATH --r3-reader PATH --out DIR
                                        [--rate kind=r,...] [--concurrency N] [--cold-s N]
-                                       [--duration-s N] [--sample-interval-ms N] [--match-run DIR]
+                                       [--duration-s N] [--sample-interval-ms N]
+                                       [--match-run DIR | --match-manifest FILE]
                                        [--expect head|control|none] [--production-io FILE]
                                        [--listen-limit S] [--fill-limit S] [--keep-database]
                                        [--meaning-catalog-command PATH |
@@ -1957,7 +1959,7 @@ st_meaning_catalog_generation() {
 st_drive() {
   local admin_env="" app_env="" fixture_dir="" database="" commit="" binary="" loadgen="" out=""
   local rates="" concurrency="" cold="" duration="" interval="" match="" r3="" expect=none fixes=""
-  local production_io=""
+  local production_io="" match_manifest=""
   local meaning_catalog_command="" meaning_catalog_test="" meaning_catalog_test_sha256=""
   local server_binary_sha256=""
   local listen_limit=3600 fill_limit=3600 lock_wait_limit=14400 keep="" natsd="" listener="" oidc_issuer=""
@@ -1986,6 +1988,7 @@ st_drive() {
       --duration-s) duration=${2:-}; st_value "$1" "$duration"; shift 2 ;;
       --sample-interval-ms) interval=${2:-}; st_value "$1" "$interval"; shift 2 ;;
       --match-run) match=${2:-}; st_value "$1" "$match"; shift 2 ;;
+      --match-manifest) match_manifest=${2:-}; st_value "$1" "$match_manifest"; shift 2 ;;
       --r3-reader) r3=${2:-}; st_value "$1" "$r3"; shift 2 ;;
       --expect) expect=${2:-}; st_value "$1" "$expect"; shift 2 ;;
       --listen-limit) listen_limit=${2:-}; st_value "$1" "$listen_limit"; shift 2 ;;
@@ -2020,6 +2023,10 @@ st_drive() {
   fi
   # A diagnostic drive counts for no check: it times the sites it names, each alone, under the load.
   [[ -z "$witness_sites" || -n "$diagnostic" ]] || st_refuse "--witness-sites needs --diagnostic"
+  # A run is compared with a run (--match-run) or, where none stands for one, with an expected
+  # environment (--match-manifest, short-transactions.ts expected-environment); never both.
+  [[ -z "$match" || -z "$match_manifest" ]] || st_refuse "--match-run and --match-manifest each name what the run must match: give one"
+  [[ -z "$match_manifest" || -f "$match_manifest" ]] || st_refuse "--match-manifest names no file"
   [[ -z "$site_times" || -f "$site_times" ]] || st_refuse "--site-times names no file"
   require_commands bun cmp curl diff grep openssl psql python3 sha256sum timeout
   st_database_name --database "$database"
@@ -2137,6 +2144,16 @@ st_drive() {
       st_refuse "resources.json differs from --match-run's: $(printf '%s' "$differ" | tr '\n' ' ')"
     cmp -s "$st_out/postgres-settings.json" "$match/postgres-settings.json" ||
       st_refuse "postgres-settings.json differs from --match-run's: $(diff "$match/postgres-settings.json" "$st_out/postgres-settings.json" | tr '\n' ' ')"
+  fi
+  if [[ -n "$match_manifest" ]]; then
+    # Where no compared run stands for one, the run is held, before its setup, to the expected
+    # environment the manifest names (short-transactions.ts environmentDiffer): the same machine
+    # and PostgreSQL version and settings, the fixture its fingerprint, query vectors and loadgen
+    # name, and the recipe's own digest, byte for byte.
+    local manifest_differ
+    manifest_differ="$(bun "$st_ts" match-manifest --manifest "$match_manifest" --inputs "$st_out/inputs.json" \
+      --resources "$st_out/resources.json" --postgres-settings "$st_out/postgres-settings.json")" ||
+      st_refuse "the run differs from --match-manifest's expected environment: $(printf '%s' "$manifest_differ" | tr '\n' ' ')"
   fi
   # The lock-wait schedule fits its bound with its margin, or the drive stops before the fixture
   # is copied: every site needs a whole-site time of this recipe's own (short-transactions.ts
@@ -2662,6 +2679,18 @@ st_drive_window() {
   st_statements "$stats_conninfo" "$database" "$st_out/statements.json"
   sleep "$st_settle_s"
   st_stop_samplers
+  if [[ -n "$diagnostic" ]]; then
+    # A diagnostic's search-exclusion case runs once the measured window has closed and the
+    # samplers have stopped, so nothing it causes falls in a judged span: embeddings held past the
+    # meaning statement's bound while its searches run (short-transactions.ts search-exclusion,
+    # search-exclusion.json). The summary judges it, so a failed case stops nothing here.
+    st_log "the search-exclusion case runs after the measured window (logs/search-exclusion.log, search-exclusion.json)"
+    ST_AGENT_TOKEN="$baseline_token" ST_SMALL_ADMIN="$admin_conninfo" bun "$st_ts" search-exclusion \
+      --url "$baseline_url" --token-env ST_AGENT_TOKEN --admin-env ST_SMALL_ADMIN \
+      --fixture "$fixture_json" --server-log "$baseline_log" --out "$st_out/search-exclusion.json" \
+      >"$st_out/logs/search-exclusion.log" 2>&1 ||
+      st_log "the search-exclusion case ended in an error (logs/search-exclusion.log); the summary finds no search-exclusion.json"
+  fi
   baseline_stop_server
   # No Dispatch process writes any more, so the capture's triggers come off without queueing one.
   ST_CAPTURE_DATABASE="$admin_conninfo" bun "$st_ts" capture remove --database-env ST_CAPTURE_DATABASE \
