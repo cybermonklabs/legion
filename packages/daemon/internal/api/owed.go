@@ -193,7 +193,7 @@ func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim
 // has moved past (HANDOFF_STALE_ENTRY) or of a phase the role does not work
 // (HANDOFF_NOT_CURRENT_PHASE). The other way does not hold, and it is not wanted: the route also
 // records a completion that arrives after the daemon moved the issue out of the role's phase
-// (workflow's leftItsPhase), and a phase the daemon ended is not reminded (R8).
+// (the workflow core's left-phase rule), and a phase the daemon ended is not reminded (R8).
 //
 // A step is owed only by its stored run's claim. A keyed agent can work a run of another
 // role, and an owner can work an implementer's retro; stepRole reads that immutable run role.
@@ -272,7 +272,7 @@ func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim
 //     the role of the open run of the pull request's task (record.MergeForwardWorker), for an ask
 //     of the implementer made after implementing, in that phase or carried into it, one that
 //     records no asked role included, and not once the implementer was told the ask is withdrawn.
-//     The completion fence of a merge forward (workflow's mergedForwardRefusal) reads that rule
+//     The completion fence of a merge forward (the workflow core's merged-forward rule) reads that rule
 //     too, and so does every start of the phase's worker, which holds that worker by it rather
 //     than asking it (workflow's holdStartedWorker, mergeForwardOnEntry). The hold never reaches
 //     the role the daemon asked to make the merge (record.MergeForward.Asked): the implementer, in

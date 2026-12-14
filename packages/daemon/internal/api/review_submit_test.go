@@ -111,20 +111,23 @@ func (g *reviewGitHub) creates() []map[string]any {
 	return append([]map[string]any(nil), g.created...)
 }
 
-// newReviewHarness serves the daemon's routes with the workflow deciding every fact they apply, the
-// review App named owedReviewApp, over reviewGitHub.
+// newReviewHarness serves the daemon's routes with the workflow deciding every fact they apply, a
+// completion through the workflow core's runner over the same engine, the review App named
+// owedReviewApp, over reviewGitHub.
 func newReviewHarness(t *testing.T) (*harness, *workflow.Engine, *reviewGitHub) {
 	t.Helper()
 	h := newHarness(t)
 	h.handoffs = &statusRecorder{}
 	github := newReviewGitHub(t)
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories,
+	records := record.NewStore()
+	engine := workflow.New(records, workflow.Config{Project: testProject, Repositories: testRepositories,
 		Steps: config.DesignGateRootIssues.Steps(), ReviewRoundCap: 3, ReviewAppLogin: owedReviewApp}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	h.completions = workflowCompletions(h, records, engine)
 	h.handler = NewServer("127.0.0.1", 8437, Options{
 		Steps:      config.DesignGateRootIssues.Steps(),
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken,
-		Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: record.NewStore(),
-		Handlers: []intake.Handler{engine}, Dispatch: h.handoffs, Acceptance: engine, AcceptanceRetryWait: time.Millisecond,
+		Controller: h.store, Grants: credential.New(nil), Pool: h.store.Pool(), Record: records,
+		Handlers: []intake.Handler{engine}, Completions: h.completions, Dispatch: h.handoffs, Acceptance: engine, AcceptanceRetryWait: time.Millisecond,
 		Tokens: handoffTokens{}, GitHubAPI: github.url,
 	}).Handler
 	return h, engine, github
