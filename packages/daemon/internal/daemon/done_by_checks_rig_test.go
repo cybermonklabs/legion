@@ -107,6 +107,9 @@ type doneByChecksOptions struct {
 	// beforeBoot, when set, seeds a state left by an earlier daemon after the rig's usual
 	// issue and GitHub setup. It runs before any daemon can process the operation under test.
 	beforeBoot func(*doneByChecksRig, []madeIssue)
+	// dispatchEnv is settings of the scratch Dispatch's own, each NAME=value, such as
+	// DISPATCH_PARENT_STATUS_RULE=on (scratchDispatchOptions.env).
+	dispatchEnv []string
 }
 
 // doneByChecksIssueSpec is one issue a run makes, in Dispatch and in the daemon's store: its title,
@@ -171,9 +174,9 @@ func newDoneByChecksRigWith(t *testing.T, options doneByChecksOptions) *doneByCh
 	if options.githubURL != nil {
 		githubURL = options.githubURL(githubURL)
 	}
-	var dispatchEnv []string
+	dispatchEnv := slices.Clone(options.dispatchEnv)
 	if options.seedStagedDocuments {
-		dispatchEnv = []string{"DISPATCH_TEST_HOOKS=1", "DISPATCH_TEST_CREATE_STAGED=1"}
+		dispatchEnv = append(dispatchEnv, "DISPATCH_TEST_HOOKS=1", "DISPATCH_TEST_CREATE_STAGED=1")
 	}
 	scratch := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL, github: githubURL, env: dispatchEnv})
 	// stepRecordsRig's boot points the daemon at its github's url, which is the rig's own stand-in
