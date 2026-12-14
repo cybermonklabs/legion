@@ -70,6 +70,11 @@
       "test": "TestLean_relaunch_started_wanted"
     },
     {
+      "name": "Sessions.slot_holders_justified",
+      "module": "Cores.Sessions.Proofs",
+      "test": "TestLean_slot_holders_justified"
+    },
+    {
       "name": "Sessions.late_admission_returned",
       "module": "Cores.Sessions.Proofs",
       "test": "TestLean_late_admission_returned"
