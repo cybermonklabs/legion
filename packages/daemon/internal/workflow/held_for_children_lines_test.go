@@ -735,7 +735,7 @@ func heldParentReaders() []heldParentReader {
 						Role: role, Generation: issue.Generation, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByOperator,
 						Session: "ses-" + string(role)})
 				}
-				stranded, err := Stranded(ctx, tx, h.r.engine.store, "LEGION", nil, claims, nil, h.r.engine.now())
+				stranded, err := Stranded(ctx, tx, h.r.engine.store, "LEGION", nil, claims)
 				if err != nil {
 					return nil, err
 				}

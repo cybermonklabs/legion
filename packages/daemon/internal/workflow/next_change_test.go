@@ -1882,7 +1882,7 @@ func TestARootsNextChangeKeepsEachMembersFences(t *testing.T) {
 		values ('legion', $1, $2, 5, 6, 10, 0, 'architect', '{}', now())`, waitChild, waitGeneration); err != nil {
 		t.Fatalf("mark the release of %s: %v", waitChild, err)
 	}
-	putMemberClaim(t, st, waitChild, supervise.StateSuspended, supervise.SuspendedByReleased)
+	putMemberClaim(t, st, waitChild, supervise.StateSuspended, supervise.SuspendedByDaemon)
 	putMemberClaim(t, st, leftDone, supervise.StateSuspended, supervise.SuspendedByDaemon)
 	rig.mergeRoot()
 	treeRun := rig.issue(waitRoot).TreeRun()

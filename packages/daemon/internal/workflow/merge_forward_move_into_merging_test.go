@@ -30,7 +30,7 @@ func mergerClaimAt(t *testing.T, pool *pgxpool.Pool, launch uint64, state superv
 	t.Helper()
 	var by supervise.SuspendSource
 	if state == supervise.StateSuspended {
-		by = supervise.SuspendedByReleased
+		by = supervise.SuspendedByDaemon
 	}
 	if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
 		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, suspended_by)

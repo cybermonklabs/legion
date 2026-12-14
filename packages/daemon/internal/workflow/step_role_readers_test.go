@@ -167,7 +167,7 @@ func TestTheResumePathsGiveTheRunningDeploymentRoleItsWork(t *testing.T) {
 		}
 		s := &strandedStore{issues: []record.Issue{atStep, heldFromStep}, slots: slotsOf("LEGION-30", "LEGION-31"), claims: stored}
 
-		got, err := Stranded(t.Context(), nil, s, "LEGION", nil, claims, nil, strandedNow)
+		got, err := Stranded(t.Context(), nil, s, "LEGION", nil, claims)
 		if err != nil {
 			t.Fatalf("Stranded: %v", err)
 		}
