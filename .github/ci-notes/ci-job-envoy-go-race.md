@@ -4,8 +4,8 @@
 
 The `envoy-go-race/forced-order` unit runs four targets from `packages/envoy/scripts/BUILD.bazel`.
 `forced_order_test` runs the refusal harness.
-`forced_order_linked_test` runs `forced-order.sh` on `./internal/testnats/hooktest/`, `./internal/bus/`, `./consumernames/`, `./cmd/listener/` and `./internal/dispatch/legion/` against the nats-server version the workspace links.
-`forced_order_v2_15_3_test` runs hooktest, `./internal/bus/`, `./consumernames/` and listener against v2.15.3.
+`forced_order_linked_test` runs `forced-order.sh` on `./internal/testnats/hooktest/`, `./internal/bus/`, `./consumernames/`, `./cmd/event-store/`, `./cmd/listener/`, `./internal/dispatch/legion/` and `./internal/topology/` against the nats-server version the workspace links.
+`forced_order_v2_15_3_test` runs hooktest, `./internal/bus/`, `./consumernames/`, `./cmd/event-store/` and listener against v2.15.3.
 `forced_order_v2_10_29_test` runs hooktest and `./consumernames/` against v2.10.29.
 That server writes a consumer's state file in place, so a read during the write can find the file empty or cut short.
 Every reader of the file in these runs reads it again until it is whole (`testnats.AwaitConsumerStored`, `forcedorder.StoredState` and hooktest's `state`), so the target runs beside the others: a busy machine only makes such a reader read again.
@@ -28,6 +28,11 @@ The rig opens its database through `storetest.Open`, so the forced-order job sta
 It sets `DISPATCH_TEST_DATABASE_URL`, which the `test:ci` configuration in `.bazelrc` supplies to Bazel's tests.
 The job reads the service settings back and checks the connection ceiling before the tests run.
 An absent database must not turn this proof into skipped tests.
+
+The event store's row, `TestForcedOrderCoverageWaitsForAMessageItsDurablesLeaderHasNotStored` in `cmd/event-store/forced_order_test.go`, runs on the linked server and on v2.15.3, on a three-member cluster.
+It holds `stream.apply` on the member that leads the writer's durable, a follower of the stream, after the stream's leader has acknowledged the message, and checks that the writer's coverage check does not cover that message.
+It needs no service.
+Both targets declare the package's `all_files`, and `forced_order_go_srcs` depends on `event-store_test`, whose visibility admits the scripts package.
 
 Every target keeps the job's 10-minute `GO_TEST_TIMEOUT`.
 Every row of `internal/bus` and `consumernames` runs on one copy, an R1 cluster and R3.

@@ -46,10 +46,9 @@ func TestStoreRestoredBehindTheDurableIsReadBack(t *testing.T) {
 	stop()
 	tables.restore(backup)
 	startWriter(t, url, replica)
-	waitUntil(t, "the retained messages read back", 15*time.Second, func() bool {
-		raws := tables.raws()
-		return raws["kept-4"] == 1 && raws["kept-5"] == 1
-	})
+	// The read-back writes its gap after its inserts; only its last checkpoint, written after the
+	// gap, covers through 5.
+	waitUntil(t, "the read-back's last checkpoint", 15*time.Second, func() bool { return tables.checkpoint().Covered >= 5 })
 	if got := tables.raws(); len(got) != 3 || got["kept-1"] != 1 {
 		t.Fatalf("stored rows = %v, want kept-1, kept-4 and kept-5 once each", got)
 	}

@@ -165,6 +165,8 @@ The checkpoint, keyed by the stream's persistent id, serves gap accounting only.
 Gap rows are potential losses: expired messages may have belonged to subjects the writer excludes.
 Run `bash cmd/event-store/testdata/run-live.sh` for its two-replica acceptance scenario.
 Each run prints a new directory, where it keeps one log file per case and the whole `go test` output.
+Run `bash scripts/forced-order.sh ./cmd/event-store/` for its coverage check on a three-member
+cluster whose durable's leader has not stored a message the stream acknowledged.
 
 `internal/dispatch/pmdoc` tests compare with the browser editor through bun scripts in
 `pmdoc/gen`: they need `bun` and a `bun install` at the repository root. Without `bun` they

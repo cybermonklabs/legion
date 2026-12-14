@@ -30,6 +30,7 @@ go_test(
         "checkpoint_test.go",
         "coverage_test.go",
         "failover_test.go",
+        "forced_order_test.go",
         "grant_test.go",
         "harness_test.go",
         "observed_test.go",
@@ -39,6 +40,8 @@ go_test(
     ],
     data = glob(["testdata/**"]),  # keep
     embed = [":event-store_lib"],
+    # forced-order.sh compiles this package's tests through //packages/envoy/scripts:forced_order_go_srcs.
+    visibility = ["//packages/envoy/scripts:__pkg__"],  # keep
     deps = select({
         "@rules_go//go/platform:aix": [
             "//packages/envoy/internal/bus",

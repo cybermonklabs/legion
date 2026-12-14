@@ -334,6 +334,14 @@ func (w *writer) checkCoverage(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("read consumer: %w", err)
 	}
+	caughtUp := consumer.NumPending == 0 && consumer.NumAckPending == 0
+	if caughtUp {
+		if caughtUp, err = w.allDelivered(ctx, consumer.Delivered.Stream, snapshot.State.LastSeq); err != nil {
+			return err
+		}
+	}
+	// Read after the stored messages, so a message that left the stream while they were read is in
+	// the gap.
 	current, err := w.js.StreamInfo(streamName, nats.Context(ctx))
 	if err != nil {
 		return err
@@ -343,7 +351,7 @@ func (w *writer) checkCoverage(ctx context.Context) error {
 	} else if reason != "" {
 		return errStreamReset
 	}
-	first, last, next := checkpointDecision(w.covered, current.State.FirstSeq, snapshot.State.LastSeq, consumer.NumPending == 0 && consumer.NumAckPending == 0)
+	first, last, next := checkpointDecision(w.covered, current.State.FirstSeq, snapshot.State.LastSeq, caughtUp)
 	if first != 0 {
 		if err := w.writeGap(ctx, first, last, reasonExpired); err != nil {
 			return err
@@ -353,4 +361,28 @@ func (w *writer) checkCoverage(ctx context.Context) error {
 		return w.storeCheckpoint(ctx, next, w.lastSeen, w.lastSeenAt)
 	}
 	return nil
+}
+
+// allDelivered reports whether the stream itself holds no captured message past delivered through
+// last. A pending count of zero does not show it: nats-server acknowledges a publish before the
+// durable counts the message, and a clustered durable's leader counts it only once its own copy of
+// the stream has applied it. A stored-message read is answered by the stream's leader, which holds
+// every message it acknowledged.
+func (w *writer) allDelivered(ctx context.Context, delivered, last uint64) (bool, error) {
+	if delivered >= last {
+		return true, nil
+	}
+	for _, filter := range captureFilters {
+		msg, err := w.stored(ctx, filter, delivered+1)
+		if errors.Is(err, nats.ErrMsgNotFound) {
+			continue
+		}
+		if err != nil {
+			return false, fmt.Errorf("read %s past delivered %d: %w", filter, delivered, err)
+		}
+		if msg.Sequence <= last {
+			return false, nil
+		}
+	}
+	return true, nil
 }

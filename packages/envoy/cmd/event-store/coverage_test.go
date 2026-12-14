@@ -65,6 +65,70 @@ func TestCoverageDoesNotCoverMessagePublishedAfterConsumerRead(t *testing.T) {
 	})
 }
 
+// staleCount answers the durable's info as nats-server does before the durable has counted the
+// newest message the stream acknowledged: the pending count is one message short.
+type staleCount struct {
+	nats.JetStreamContext
+}
+
+func (j staleCount) ConsumerInfo(stream, consumer string, opts ...nats.JSOpt) (*nats.ConsumerInfo, error) {
+	info, err := j.JetStreamContext.ConsumerInfo(stream, consumer, opts...)
+	if err == nil && info.NumPending > 0 {
+		short := *info
+		short.NumPending--
+		return &short, nil
+	}
+	return info, err
+}
+
+func TestCoverageDoesNotTrustAPendingCountBehindTheStream(t *testing.T) {
+	url := testnats.URL(t)
+	nc := testnats.Connect(t, url)
+	defer nc.Close()
+	js, err := nc.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	notificationStream(t, js, "stale-count")
+	if _, err = js.AddConsumer(streamName, &nats.ConsumerConfig{Durable: "event-store", AckPolicy: nats.AckExplicitPolicy, FilterSubjects: captureFilters}); err != nil {
+		t.Fatal(err)
+	}
+	publishAll(t, js, "notifications.legion.p.state", "uncounted-1")
+	waitUntil(t, "the real count to hold uncounted-1", 30*time.Second, func() bool {
+		info, err := js.ConsumerInfo(streamName, "event-store")
+		return err == nil && info.NumPending == 1
+	})
+	tables := newFakeTables()
+	_, server := serveReplica(t, tables)
+	w := stepWriter(t, staleCount{js}, url, server)
+	w.stream = checkpointKey("stale-count")
+	ctx := context.Background()
+	if err = w.checkCoverage(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if w.covered != 0 || tables.checkpoint().Covered != 0 {
+		t.Fatalf("covered through %d, stored %d, while the stream holds uncounted-1 at sequence 1 undelivered", w.covered, tables.checkpoint().Covered)
+	}
+	// Control: once the durable delivered the message and the writer stored it, the check covers it.
+	sub, err := js.PullSubscribe("", "", nats.Bind(streamName, "event-store"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	msgs, err := sub.Fetch(1, nats.MaxWait(5*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = w.insertAndAck(ctx, msgs); err != nil {
+		t.Fatal(err)
+	}
+	if err = w.checkCoverage(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if w.covered != 1 {
+		t.Fatalf("covered through %d after uncounted-1 was stored and acknowledged, want 1", w.covered)
+	}
+}
+
 func TestCoveredExcludedMessagesExpireWithoutGap(t *testing.T) {
 	nc := testnats.Connect(t, testnats.URL(t))
 	defer nc.Close()

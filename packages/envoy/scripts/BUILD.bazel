@@ -508,14 +508,14 @@ exports_files(
 # the run fails until the hooks are ported. The v2.15.3 runs hook the clustered hub's server.
 # The daemon refuses nats:2.10's server (envoy's natsversion.Refusal), so it has no v2.10.29 run.
 # envoy's runs on the linked server and on v2.15.3 take the hooks' own tests (hooktest), the
-# session consumers' rows (internal/bus), the naming protocol's rows (consumernames) and the
-# listener durable's (cmd/listener), and the linked run also the consumer remake's row
-# (internal/topology), under the job's 10-minute GO_TEST_TIMEOUT: every row of internal/bus and
-# consumernames runs on one copy, an R1 cluster and R3, and internal/bus, the longest of them,
-# took 175 to 197 s in four-CPU build Jobs. The 10-minute package deadline fits the target's
-# 900-second bound when compilation and listing take at most five minutes; on an empty Go cache
-# the forced-order targets' builds, which run at once, ended at 334 s in such a Job, so Bazel can
-# end a hung run before Go prints its timeout dump.
+# session consumers' rows (internal/bus), the naming protocol's rows (consumernames), the event
+# store's coverage row (cmd/event-store) and the listener durable's (cmd/listener), and the linked
+# run also the consumer remake's row (internal/topology), under the job's 10-minute
+# GO_TEST_TIMEOUT: every row of internal/bus and consumernames runs on one copy, an R1 cluster and
+# R3, and internal/bus, the longest of them, took 175 to 197 s in four-CPU build Jobs. The
+# 10-minute package deadline fits the target's 900-second bound when compilation and listing take
+# at most five minutes; on an empty Go cache the forced-order targets' builds, which run at once,
+# ended at 334 s in such a Job, so Bazel can end a hung run before Go prints its timeout dump.
 # The v2.10.29 run takes hooktest and consumernames alone: the session consumers and the listener
 # refuse 2.10.29 (natsversion.Refusal), and cmd/listener's row also holds the hooked server where
 # a stream update has re-armed its purge of remembered duplicate ids and not stored the new window
@@ -585,6 +585,7 @@ harness_test(
         "./internal/testnats/hooktest/",
         "./internal/bus/",
         "./consumernames/",
+        "./cmd/event-store/",
         "./cmd/listener/",
         "./internal/dispatch/legion/",
         "./internal/topology/",
@@ -595,6 +596,7 @@ harness_test(
         ":forced_order_go_srcs",
         ":forced_order_linked_go_srcs",
         "//:go_work",
+        "//packages/envoy/cmd/event-store:all_files",
         "//packages/envoy/cmd/listener:all_files",
         "//packages/envoy/consumernames:all_files",
         "//packages/envoy/internal/bus:all_files",
@@ -622,6 +624,7 @@ harness_test(
         "./internal/testnats/hooktest/",
         "./internal/bus/",
         "./consumernames/",
+        "./cmd/event-store/",
         "./cmd/listener/",
     ],
     checkout = True,
@@ -629,6 +632,7 @@ harness_test(
         ":files",
         ":forced_order_go_srcs",
         "//:go_work",
+        "//packages/envoy/cmd/event-store:all_files",
         "//packages/envoy/cmd/listener:all_files",
         "//packages/envoy/consumernames:all_files",
         "//packages/envoy/internal/bus:all_files",
@@ -681,6 +685,7 @@ go_srcs(
     testonly = True,
     deps = [
         "//packages/daemon/internal/testnats:testnats_test",
+        "//packages/envoy/cmd/event-store:event-store_test",
         "//packages/envoy/cmd/listener:listener_test",
         "//packages/envoy/consumernames:consumernames_test",
         "//packages/envoy/internal/bus:bus_test",
