@@ -116,6 +116,10 @@ def main():
             status = getattr(error, "status", None)
             label = type(error).__name__ + ("" if status is None else f" {status}")
             row = {"case_id": case["case_id"], "kind": case["kind"], "error": label}
+            if hasattr(error, "shape"):
+                row["shape"] = error.shape
+            if getattr(error, "attempts", None):
+                row["attempts"] = error.attempts
         row["mode"] = mode
         with lock:
             handle.write(json.dumps(row) + "\n")
@@ -236,12 +240,20 @@ def measure(dispatch, case, query, limit, mode, start_search):
     if mode == "keywords_only":
         parameters["keywords_only"] = "true"
     path = "/api/v1/search/results?" + urllib.parse.urlencode(parameters)
-    started = start_search()
+    shape = request_shape(query, mode, limit)
+    attempts = []
     try:
-        answer = dispatch.get(path, tries=1)
-    except RuntimeError:
         started = start_search()
-        answer = dispatch.get(path, tries=1)
+        try:
+            answer = dispatch.get(path, tries=1)
+        except RuntimeError as error:
+            attempts += getattr(error, "attempts", [])
+            started = start_search()
+            answer = dispatch.get(path, tries=1)
+    except Exception as failed:
+        # Only the record is added: the same exception ends the search, with its own label.
+        failed.attempts, failed.shape = attempts + getattr(failed, "attempts", []), shape
+        raise
     wall = (time.monotonic() - started) * 1000
     results = answer.get("results") or []
     row = {
@@ -262,6 +274,9 @@ def measure(dispatch, case, query, limit, mode, start_search):
         # kind and id alone: a row of this file carries no Dispatch text.
         "top": [{"kind": result.get("kind"), "id": str(result.get("id"))} for result in results[:5]],
     }
+    row["shape"] = shape
+    if attempts:
+        row["attempts"] = attempts
     if case.get("doc_artifact_id"):
         row["doc_rank"] = rank_of(results, "document", case["doc_artifact_id"])
     if case.get("issue"):
@@ -272,6 +287,18 @@ def measure(dispatch, case, query, limit, mode, start_search):
             None,
         )
     return row
+
+
+def request_shape(query, mode, limit):
+    """What a search asked, with none of its words: their count, the mode and the page size, and
+    the marks that make websearch_to_tsquery read operators, as words split at white space show
+    them: a double quote, a dash followed by more of a word, the word "or". The server splits at
+    ASCII white space alone and also decides by the tsquery (searchEngineReadingSQL), so these marks
+    approximate its reading."""
+    words = query.split()
+    return {"nwords": len(words), "mode": mode, "limit": limit, "quote": '"' in query,
+            "dash_words": sum(1 for word in words if len(word) > 1 and word.startswith("-")),
+            "or_words": sum(1 for word in words if word.lower() == "or")}
 
 
 def rank_of(results, kind, identifier):

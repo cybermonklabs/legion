@@ -55,11 +55,14 @@ class StandInDispatch(BaseHTTPRequestHandler):
         body = json.dumps(answer).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(body)))
+        # A cut answer promises more body than it sends, so reading it fails.
+        self.send_header("Content-Length", str(len(body) + (100 if answer.get("cut") else 0)))
         if status == 302:
             self.send_header("Location", answer["location"])
         self.end_headers()
         self.wfile.write(body)
+        if answer.get("cut"):
+            self.close_connection = True
 
     def log_message(self, *_args):
         pass
@@ -205,17 +208,31 @@ class MeasureTest(unittest.TestCase):
                 self.assertEqual(self.server.requests, [])
 
     def test_a_search_error_row_has_its_mode_and_its_status_alone(self):
+        timeout = {"error": f"the search for {DOCUMENT_QUERY} did not finish", "code": "SEARCH_TIMEOUT"}
         for status, label, searches in ((429, "DispatchRefused 429", 1), (503, "DispatchUnanswered 503", 2)):
             with self.subTest(status=status):
                 self.server.requests.clear()
-                self.server.routes[SEARCH_PATH] = (status, {"error": "no answer"})
+                self.server.routes[SEARCH_PATH] = (status, timeout)
                 row = self.measure([case("document")], "--mode", "full")["document"]
                 self.assertEqual(row["error"], label)
                 self.assertEqual(row["mode"], "full")
                 self.assertNotIn("rank", row)
-                # The error's message names the request, which quotes the query.
+                # The error's message names the request, which quotes the query, and so does the body.
                 self.assertNotIn(DOCUMENT_QUERY.split()[0], json.dumps(row))
                 self.assertEqual([path for path, *_ in self.server.requests].count(SEARCH_PATH), searches)
+                self.assertEqual([(a["status"], a["code"], a["transport"]) for a in row["attempts"]],
+                                 [(status, "SEARCH_TIMEOUT", None)] * searches)
+                self.assertEqual(row["shape"], {"nwords": len(DOCUMENT_QUERY.split()), "mode": "full", "limit": 50,
+                                                "quote": False, "dash_words": 0, "or_words": 0})
+
+    def test_an_error_body_that_cannot_be_read_ends_the_search_under_the_read_error(self):
+        self.server.routes[SEARCH_PATH] = (503, {"error": "busy", "code": "SEARCH_TIMEOUT", "cut": True})
+        row = self.measure([case("document")])["document"]
+        self.assertEqual(row["error"], "IncompleteRead")
+        self.assertEqual([path for path, *_ in self.server.requests].count(SEARCH_PATH), 1)
+        self.assertEqual([(a["status"], a["code"], a["transport"]) for a in row["attempts"]],
+                         [(503, None, "IncompleteRead")])
+        self.assertEqual(row["shape"]["nwords"], len(DOCUMENT_QUERY.split()))
 
     def test_pace_spaces_search_starts_across_workers_and_warmup(self):
         rows, starts = self.paced_measure([case("document"), case("ask", question=True)],

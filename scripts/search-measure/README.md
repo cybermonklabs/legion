@@ -54,6 +54,10 @@ The runner checks each query against its descriptor's hash and refuses the case 
 
 - Every row carries its mode.
 Measured rows carry ranks, counts and times, not the query or the results' titles.
+A measured row, and a row whose search Dispatch refused or did not answer, also carries the request's shape: the word count, the mode, the page size, whether the words hold a double quote, how many words are a `-` followed by more characters, and how many are the word `or`; these are the marks that can make Dispatch read operators.
+A failed search's row carries its error as a class, with the HTTP status where its last try was answered with an error status; a try whose error body cannot be read ends the search under the read error's class, with no second try.
+A row of a search with a failed try, measured or failed, lists each try that Dispatch answered with an error status, or that failed in transport or with an answer that is not JSON: the error status where one came, the fixed `code` of Dispatch's refusal, the class of the transport, read or decoding error and the elapsed time, never a body, since a body can quote the request.
+Some answers the runner cannot use list no try: a redirect to another origin, read with a token, gives its class, the redirect's status and the shape (through `dispatch proxy`, which follows no redirect, it is an error answer and lists its try); JSON that is not an object, or results that are not objects, gives only the class of the error it raises.
 
 - `--workers 1`, one request at a time, is the latency measurement; more workers measure recall faster and say nothing about latency.
 

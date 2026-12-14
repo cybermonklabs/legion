@@ -18,6 +18,7 @@ import io
 import json
 import os
 import queue
+import re
 import socket
 import sys
 import threading
@@ -104,6 +105,7 @@ class ReadOnlyDispatch:
 
     def _get(self, path, tries, decode):
         last, status = None, None
+        attempts = []
         headers = {}
         if self.user_agent is not None:
             headers["User-Agent"] = self.user_agent
@@ -111,18 +113,30 @@ class ReadOnlyDispatch:
         for attempt in range(tries):
             if attempt:
                 time.sleep(1.0 * attempt)
+            started = time.monotonic()
             try:
                 return send(path, headers, decode)
             except DispatchRefused:
                 raise
             except urllib.error.HTTPError as error:
-                body = error.read()[:400].decode("utf-8", "replace")
+                try:
+                    body = error.read()[:400].decode("utf-8", "replace")
+                except Exception as unreadable:
+                    # The read's own error ends the search, as before tries were recorded; the try
+                    # is kept with it.
+                    attempts.append(failed_attempt(error.code, "", type(unreadable).__name__, started))
+                    unreadable.attempts = attempts
+                    raise
                 last, status = f"{error.code} {body}", error.code
+                attempts.append(failed_attempt(error.code, body, None, started))
                 if error.code < 500:
-                    raise DispatchRefused(error.code, body) from error
+                    refused = DispatchRefused(error.code, body)
+                    refused.attempts = attempts
+                    raise refused from error
             except Exception as error:  # noqa: BLE001 - a transport error is worth another try
                 last, status = repr(error), None
-        raise DispatchUnanswered(path, status, last)
+                attempts.append(failed_attempt(None, "", type(error).__name__, started))
+        raise DispatchUnanswered(path, status, last, attempts)
 
     def _send(self, path, headers, decode):
         request = urllib.request.Request(self.base + path, headers=headers, method="GET")
@@ -163,12 +177,25 @@ class DispatchUnanswered(RuntimeError):
     """Every try of a GET failed. status is the last try's HTTP status, None for a transport error.
 
     The message names the path, which for a search holds the query: a record that must carry no
-    Dispatch text keeps the class and the status alone.
+    Dispatch text keeps the class and the status alone, and attempts, which hold no text.
     """
 
-    def __init__(self, path, status, last):
+    def __init__(self, path, status, last, attempts=()):
         super().__init__(f"GET {path}: {last}")
         self.status = status
+        self.attempts = list(attempts)
+
+
+# A Dispatch refusal's fixed code, as its JSON body names it, and nothing else of the body.
+_CODE_RE = re.compile(r'"code"\s*:\s*"([A-Z][A-Z0-9_]{0,63})"')
+
+
+def failed_attempt(status, body, transport, started):
+    """One failed try: its HTTP status, the refusal's fixed code, the transport error's class and
+    the try's elapsed time. It keeps no body text, since a body can quote the request."""
+    match = _CODE_RE.search(body)
+    return {"status": status, "code": match.group(1) if match else None, "transport": transport,
+            "elapsed_ms": round((time.monotonic() - started) * 1000, 1)}
 
 
 def _token():
