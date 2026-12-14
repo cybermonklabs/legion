@@ -182,6 +182,11 @@ func (e *Engine) expireDeferredReviews(ctx context.Context, tx pgx.Tx) error {
 		} else {
 			s, found = scopeOrNoPlan(*issue, stored, row.StepTask)
 		}
+		if found && s.at() == phase.Held && s.placedAt() == phase.Reviewing {
+			// The release of the hold puts the task back at its review, where the wait still
+			// stands for the round it held.
+			continue
+		}
 		if !found || s.at() != phase.Reviewing {
 			if err := e.clearDeferredReview(ctx, tx, row); err != nil {
 				return err
