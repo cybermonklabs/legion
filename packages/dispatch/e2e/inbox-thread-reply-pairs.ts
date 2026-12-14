@@ -1,5 +1,11 @@
 import { writeFile } from "node:fs/promises";
-import type { Browser, BrowserContext, Page, TestInfo } from "@playwright/test";
+import type {
+  Browser,
+  BrowserContext,
+  Page,
+  Request as PlaywrightRequest,
+  TestInfo,
+} from "@playwright/test";
 import {
   type ConversationObservation,
   FROZEN_THREAD_BASE,
@@ -28,7 +34,12 @@ import {
   listAgentMessages,
   replyToMessageDelivery,
 } from "./api";
-import { apiPinCookie, pagePinCookie } from "./harness-processes";
+import {
+  apiPinCookie,
+  pagePinCookie,
+  processPinHeader,
+  responseAttributionHeader,
+} from "./harness-processes";
 import { observePairPage, readEventReceipt } from "./inbox-thread-pair-observations";
 import {
   type ParitySeed,
@@ -62,6 +73,168 @@ import { signIn } from "./users";
 
 type Build = "a" | "b";
 type EventHold = Awaited<ReturnType<typeof holdConversationEvents>>;
+
+interface ResourcePhases {
+  url: string;
+  fetchStart: number;
+  connectStart: number;
+  connectEnd: number;
+  requestStart: number;
+  responseStart: number;
+  responseEnd: number;
+  protocol: string;
+}
+
+interface FetchCall {
+  at: number;
+  url: string;
+  method: string;
+  open: number;
+  settledAt: number | null;
+}
+
+interface ReadTimingWindow extends Window {
+  __readTiming?: () => {
+    installedAt: number;
+    openAtInstall: { path: string; calledAt: number }[];
+    calls: FetchCall[];
+    resources: ResourcePhases[];
+  };
+}
+
+/** Records, on both pages from now until `read`, each API GET's browser network phases
+ *  (Playwright's `request.timing()` and the page's own Resource Timing entry, matched by URL and
+ *  start), its proxy attribution and process pin, and how many of the page's fetches were open
+ *  when the app called it: whether a late read waited before `requestStart` (the browser's six
+ *  connections per origin over HTTP/1.1) or after it (proxy or server). No verdict reads it. */
+async function installReadTiming(pages: readonly [Page, Page]): Promise<{
+  read: (releasedAt: number | null) => Promise<unknown[]>;
+}> {
+  const finished: PlaywrightRequest[][] = [[], []];
+  const listeners = pages.map((page, side) => {
+    const listener = (request: PlaywrightRequest) => finished[side].push(request);
+    page.on("requestfinished", listener);
+    return listener;
+  });
+  await Promise.all(
+    pages.map((page) =>
+      page.evaluate(() => {
+        const now = () => performance.timeOrigin + performance.now();
+        const observed = Reflect.get(window, "__pairObservation") as
+          | { fetches: { path: string; calledAt: number; fetchFulfilledAt: number | null }[] }
+          | undefined;
+        const openAtInstall = (observed?.fetches ?? [])
+          .filter((entry) => entry.fetchFulfilledAt === null)
+          .map(({ path, calledAt }) => ({ path, calledAt }));
+        const calls: FetchCall[] = [];
+        let open = 0;
+        const original = window.fetch;
+        window.fetch = new Proxy(original, {
+          apply(target, receiver, args: Parameters<typeof window.fetch>) {
+            const [input, init] = args;
+            const request = input instanceof Request ? input : null;
+            const call: FetchCall = {
+              at: now(),
+              url: new URL(request?.url ?? String(input), location.href).href,
+              method: (init?.method ?? request?.method ?? "GET").toUpperCase(),
+              open,
+              settledAt: null,
+            };
+            calls.push(call);
+            open += 1;
+            const answer = Reflect.apply(target, receiver, args) as Promise<Response>;
+            void answer
+              .catch(() => undefined)
+              .finally(() => {
+                open -= 1;
+                call.settledAt = now();
+              });
+            return answer;
+          },
+        });
+        const resources: ResourcePhases[] = [];
+        const observer = new PerformanceObserver((list) => {
+          for (const entry of list.getEntries() as PerformanceResourceTiming[])
+            resources.push({
+              url: entry.name,
+              fetchStart: performance.timeOrigin + entry.fetchStart,
+              connectStart: performance.timeOrigin + entry.connectStart,
+              connectEnd: performance.timeOrigin + entry.connectEnd,
+              requestStart: performance.timeOrigin + entry.requestStart,
+              responseStart: performance.timeOrigin + entry.responseStart,
+              responseEnd: performance.timeOrigin + entry.responseEnd,
+              protocol: entry.nextHopProtocol,
+            });
+        });
+        observer.observe({ type: "resource" });
+        const installedAt = now();
+        (window as ReadTimingWindow).__readTiming = () => {
+          observer.disconnect();
+          window.fetch = original;
+          return { installedAt, openAtInstall, calls, resources };
+        };
+      })
+    )
+  );
+  return {
+    read: (releasedAt) =>
+      Promise.all(
+        pages.map(async (page, side) => {
+          page.off("requestfinished", listeners[side]);
+          const probe = await page.evaluate(() => {
+            const read = (window as ReadTimingWindow).__readTiming;
+            if (read === undefined) throw new Error("the read-timing probe is not installed");
+            return read();
+          });
+          const reads = await Promise.all(
+            finished[side]
+              .filter(
+                (request) =>
+                  request.method() === "GET" && new URL(request.url()).pathname.startsWith("/api/")
+              )
+              .map(async (request) => {
+                const timing = request.timing();
+                const response = await request.response();
+                const resource = probe.resources
+                  .filter((entry) => entry.url === request.url())
+                  .sort(
+                    (a, b) =>
+                      Math.abs(a.fetchStart - timing.startTime) -
+                      Math.abs(b.fetchStart - timing.startTime)
+                  )[0];
+                const call = probe.calls
+                  .filter(
+                    (entry) => entry.url === request.url() && entry.at <= timing.startTime + 1
+                  )
+                  .at(-1);
+                return {
+                  path: new URL(request.url()).pathname,
+                  start: timing.startTime,
+                  playwright: {
+                    connectStart: timing.connectStart,
+                    connectEnd: timing.connectEnd,
+                    requestStart: timing.requestStart,
+                    responseStart: timing.responseStart,
+                    responseEnd: timing.responseEnd,
+                  },
+                  resource: resource ?? null,
+                  openAtCall: call?.open ?? null,
+                  status: response?.status() ?? null,
+                  attribution: response?.headers()[responseAttributionHeader.toLowerCase()] ?? null,
+                  pin: (await request.allHeaders())[processPinHeader.toLowerCase()] ?? null,
+                };
+              })
+          );
+          return {
+            installedAt: probe.installedAt,
+            openAtInstall: probe.openAtInstall,
+            calls: probe.calls,
+            reads: reads.filter((entry) => releasedAt === null || entry.start >= releasedAt),
+          };
+        })
+      ),
+  };
+}
 
 const READ_MARK_WRITES = [
   "**/api/v1/me/threads/*/read",
@@ -411,6 +584,12 @@ async function measureReplyUpdate(
             captureRetiredQuestion(pair.pages[0], thread, aliases, await retiredReadiness.read()),
           15_000
         );
+  const readTiming =
+    process.env.DISPATCH_E2E_THREAD_PAINT_TRACE === "1"
+      ? await pair.stages.run(`${stage}/read-timing-install`, () => installReadTiming(pair.pages))
+      : undefined;
+  if (readTiming !== undefined)
+    await pair.stages.run(`${stage}/trace-start`, () => pair.startTrace(info, `${key}-trace`));
   for (const hold of events) hold.hold();
   let released = false;
   try {
@@ -511,6 +690,17 @@ async function measureReplyUpdate(
           censuses.map((read) => read().catch((error: unknown) => ({ error: String(error) })))
         ),
       });
+    if (readTiming !== undefined) {
+      const releasedAt = await measuring.then(
+        (result) => result.releasedAt,
+        () => null
+      );
+      await pair.stages.run(`${stage}/trace-stop`, () => pair.stopTrace(), 45_000, true);
+      await attachJson(info, `${key}-read-timing`, {
+        releasedAt,
+        sides: await pair.stages.run(`${stage}/read-timing`, () => readTiming.read(releasedAt)),
+      });
+    }
     const measured = await measuring;
     await writeFile(
       info.outputPath(`${key}-native.json`),

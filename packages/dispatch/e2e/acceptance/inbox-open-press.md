@@ -389,8 +389,11 @@ For each page, from witness installation to the measured paint, it lists every p
 No verdict reads it: it shows whether the Inbox-open paint renewal ran on an update long after the open completed.
 
 With `DISPATCH_E2E_THREAD_PAINT_TRACE=1`, the selected-conversation retention row traces each side's browser from its draft step until its first measured update completes, or until the row fails, and attaches `retention-trace-selected.json.gz` and `retention-trace-control.json.gz`.
+Each reply-pair update is traced the same way, from before its write until its measurement ends, as `<update>-trace-selected.json.gz` and `<update>-trace-control.json.gz`.
 Chromium stops recording when its 64 MiB trace buffer fills.
-No verdict reads the traces: they show why a native frame command got no answer.
+Each reply-pair update also attaches `<update>-read-timing.json`: for every API read either page starts after the release, Playwright's request timing, the page's own Resource Timing phases (`fetchStart`, `connectStart`, `connectEnd`, `requestStart`, `responseStart`, `responseEnd`, matched by URL and start), the proxy's attribution, the `X-Dispatch-E2E-Process` pin, and how many of the page's fetches were open when the app called it, together with the reads still open when recording began.
+A wait before `requestStart` is the browser's own queue (six connections per origin over HTTP/1.1); a wait after it is the proxy's or the server's.
+No verdict reads the traces or the read timing: they show why a native frame command got no answer, or where a later read spent its time.
 
 For the old-client rows, `dispatch-e2e-page=b` takes each page and asset from the frozen base, and `dispatch-e2e-api=a` takes its API, sockets and `/auth` from the candidate.
 The spec checks those assignments in the proxy's request and socket records.
