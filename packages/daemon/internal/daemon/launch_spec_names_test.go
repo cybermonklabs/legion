@@ -1,7 +1,5 @@
 package daemon
 
-//ci:reads packages/daemon/internal/runtime/tmux/testdata/launch_spec_names.txt TestTheTmuxRuntimesListOfLaunchSpecNamesIsWhatTheBuildersCarry reads it as ../runtime/tmux/testdata/launch_spec_names.txt and holds it to the names the daemon's builders put in a launch spec
-
 import (
 	"context"
 	"maps"

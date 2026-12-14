@@ -12,10 +12,10 @@ go_library(
     deps = [
         "//packages/daemon/internal/clock",
         "//packages/daemon/internal/redact",
-        "//packages/daemon/internal/tlsalert",
         "//packages/daemon/internal/wakepace",
         "//packages/envoy/fileerr",
         "//packages/envoy/httpoutage",
+        "//packages/envoy/tlsalert",
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@com_github_google_uuid//:uuid",
     ],

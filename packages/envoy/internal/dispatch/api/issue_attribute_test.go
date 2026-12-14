@@ -1,7 +1,5 @@
 package api
 
-//ci:reads packages/contracts/fixtures/dispatch-version-blocks/* TestAVersionsBlocksCarryTheIssueOfATaskBlock
-
 import (
 	"context"
 	"encoding/json"
