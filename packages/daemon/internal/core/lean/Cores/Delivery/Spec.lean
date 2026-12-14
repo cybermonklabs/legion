@@ -120,14 +120,31 @@ def CloseAtOutcome (f : StepFn) : Prop :=
     ∀ x ∈ (f l s e).2, x.kind = EffectClose → CloseAt e x.close ∧
       ∃ o ∈ s.owed, o.kind = x.close.kind ∧ o.subject = x.close.subject ∧ o.episode = x.close.episode
 
-/-- The withdrawing events of the delivery core: its producer withdrew the task, or the notice; the
-sessions core blocked the agent (a backlog move, a pause, a stop), naming why; or the task's render
-found nothing left to say. -/
+/-- The eight words of `core.Withdrawal`: the only `By` the composed step ends an entry by. -/
+def withdrawals : List Core.Withdrawal :=
+  [Core.TaskStopped, Core.EntrySuperseded, Core.TaskWithdrawn, Core.NoLongerWanted, Core.Backlog,
+   Core.ProjectPause, Core.RunEnd, Core.NothingToTell]
+
+/-- The withdrawing events of the delivery core, each with its word of `core.Withdrawal`: its producer
+withdrew the task, or the notice (`task_withdrawn`); the sessions core blocked the agent, by its
+block's word (`backlog`, `project_pause`, else `task_stopped`); or the task's render found nothing
+left to say (`nothing_to_tell`). -/
 def MootAt (e : Event) (m : Core.Moot) : Prop :=
-  (m.kind = KindDeliver ∧ e.kind = EventTaskWithdrawn ∧ m.by_ = e.withdrawn.why) ∨
-  (m.kind = KindNotice ∧ e.kind = EventNoticeWithdrawn ∧ m.subject = e.withdrawn.id ∧ m.by_ = e.withdrawn.why) ∨
-  (m.kind = KindDeliver ∧ e.kind = EventFacts ∧ e.facts.facts.blocked ≠ "" ∧ m.by_ = e.facts.facts.blocked) ∨
-  (m.kind = KindDeliver ∧ e.kind = EventRendered ∧ e.rendered.nothing = true ∧ m.by_ = "nothing left to say")
+  (m.kind = KindDeliver ∧ e.kind = EventTaskWithdrawn ∧ m.by_ = Core.TaskWithdrawn) ∨
+  (m.kind = KindNotice ∧ e.kind = EventNoticeWithdrawn ∧ m.subject = e.withdrawn.id ∧ m.by_ = Core.TaskWithdrawn) ∨
+  (m.kind = KindDeliver ∧ e.kind = EventFacts ∧ e.facts.facts.blocked ≠ "" ∧
+    m.by_ = blockWithdrawal e.facts.facts.blocked) ∨
+  (m.kind = KindDeliver ∧ e.kind = EventRendered ∧ e.rendered.nothing = true ∧ m.by_ = Core.NothingToTell)
+
+/-- Every Moot at a withdrawing event names one of the eight words. -/
+theorem mootAt_by_mem {e : Event} {m : Core.Moot} (h : MootAt e m) : m.by_ ∈ withdrawals := by
+  rcases h with ⟨-, -, h⟩ | ⟨-, -, -, h⟩ | ⟨-, -, -, h⟩ | ⟨-, -, -, h⟩ <;> rw [h]
+  · decide
+  · decide
+  · unfold blockWithdrawal; split
+    · decide
+    · split <;> decide
+  · decide
 
 /-- `delivery_moot_at_withdrawing`: the step emits a Moot only at a withdrawing event, naming it,
 and each Moot names an obligation the core held. -/

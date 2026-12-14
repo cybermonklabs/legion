@@ -26,6 +26,9 @@ def TaskPreparing : TaskPhase := "preparing"
 def TaskPrompting : TaskPhase := "prompting"
 def TaskAccepted : TaskPhase := "accepted"
 def TaskRunning : TaskPhase := "running"
+def BlockedBacklog : String := "backlog"
+def BlockedPaused : String := "paused"
+def BlockedTaskStopped : String := "task_stopped"
 def NoticeWaiting : NoticePhase := "waiting"
 def NoticePublishing : NoticePhase := "publishing"
 def NoticeAccepted : NoticePhase := "accepted"
@@ -174,6 +177,7 @@ structure Invocation where
   prepared : Bool
   accepted : Bool
   sawStart : Bool
+  refusalTold : Bool
   deriving DecidableEq, Repr, Inhabited
 
 /-- `delivery.Task` -/
@@ -199,7 +203,7 @@ structure Task where
   providerErrors : Int64
   interrupted : Bool
   note : String
-  withdrawn : String
+  withdrawn : Core.Withdrawal
   deriving DecidableEq, Repr, Inhabited
 
 /-- `delivery.Attempt` -/

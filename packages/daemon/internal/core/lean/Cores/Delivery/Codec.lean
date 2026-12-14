@@ -219,7 +219,8 @@ instance : Wire Invocation where
     Wire.put x.digest <|
     Wire.put x.prepared <|
     Wire.put x.accepted <|
-    Wire.put x.sawStart <| rest
+    Wire.put x.sawStart <|
+    Wire.put x.refusalTold <| rest
   get bs := do
     let (f1, bs) ← Wire.get bs
     let (f2, bs) ← Wire.get bs
@@ -229,7 +230,8 @@ instance : Wire Invocation where
     let (f6, bs) ← Wire.get bs
     let (f7, bs) ← Wire.get bs
     let (f8, bs) ← Wire.get bs
-    pure (⟨f1, f2, f3, f4, f5, f6, f7, f8⟩, bs)
+    let (f9, bs) ← Wire.get bs
+    pure (⟨f1, f2, f3, f4, f5, f6, f7, f8, f9⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Mark Invocation where
@@ -240,7 +242,8 @@ instance : Mark Invocation where
     Mark.mark (p + 5) x.digest,
     Mark.mark (p + 6) x.prepared,
     Mark.mark (p + 7) x.accepted,
-    Mark.mark (p + 8) x.sawStart⟩
+    Mark.mark (p + 8) x.sawStart,
+    Mark.mark (p + 9) x.refusalTold⟩
 
 instance : Wire Task where
   put x rest :=
