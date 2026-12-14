@@ -142,17 +142,19 @@ func identifierRequireWitnessed(t *testing.T, label string, body []byte, clocks 
 
 // identifierPassRecord is what the harness knows of the one reconcile pass a delivery process it
 // launched runs: the harness reading just before the launch, the progress each windowed step had
-// stored then, which nothing writes until the process starts, so it is what the pass reads, and the
-// process. The process's stand-in receipts and its log, both whole once it has exited, give the
-// rest, with the rows the pass left each runs backfill it walks (pass).
+// stored then, which nothing writes until the process starts, so it is what the pass reads, the
+// github_rate_limits rows then, and the process. The process's stand-in receipts and its log, both
+// whole once it has exited, give the rest, with the rows the pass left each runs backfill it walks
+// and the rate limits it left (pass).
 type identifierPassRecord struct {
-	role      string
-	started   identifierClockReading
-	steps     []identifierReconcileStep
-	process   *dispatchProcess
-	alignment *identifierProcessAlignment
-	gh        identifierPassStandIn
-	pool      *pgxpool.Pool
+	role         string
+	started      identifierClockReading
+	steps        []identifierReconcileStep
+	limitsBefore map[string]time.Time
+	process      *dispatchProcess
+	alignment    *identifierProcessAlignment
+	gh           identifierPassStandIn
+	pool         *pgxpool.Pool
 	// settled is the witness settle read while pool was open, for a stack that closes its pool
 	// before the comparison runs.
 	settled *identifierReconcilePass
@@ -251,8 +253,8 @@ func identifierRunsStepKey(workflowPath string) string {
 
 // identifierReconcilePassStart reads, while no process serves s's database, each windowed step's
 // stored progress (delivery/reconcile.go stepSince and delivery/reconcile_backfill.go backfillRuns
-// read it by step and scope), then the harness clock, and marks the reading on gh, the stand-in the
-// next process reads.
+// read it by step and scope) and the github_rate_limits rows, then the harness clock, and marks the
+// reading on gh, the stand-in the next process reads.
 func identifierReconcilePassStart(t *testing.T, s *identifierRoleStack, scopes identifierPassScopes, gh identifierPassStandIn) *identifierPassRecord {
 	t.Helper()
 	ctx := context.Background()
@@ -283,7 +285,11 @@ func identifierReconcilePassStart(t *testing.T, s *identifierRoleStack, scopes i
 			t.Fatalf("%s read %s progress: %v", s.Role, step.Step, err)
 		}
 	}
-	record := &identifierPassRecord{role: s.Role, steps: steps, gh: gh, pool: s.Pool}
+	limits, err := identifierRateLimitRows(ctx, s.Pool)
+	if err != nil {
+		t.Fatalf("%s read github_rate_limits before the pass: %v", s.Role, err)
+	}
+	record := &identifierPassRecord{role: s.Role, steps: steps, limitsBefore: limits, gh: gh, pool: s.Pool}
 	record.started = identifierReadHarnessClock()
 	gh.mark(record.started)
 	return record
@@ -302,6 +308,26 @@ func identifierBackfillRowOf(ctx context.Context, pool *pgxpool.Pool, step, scop
 		return nil, err
 	}
 	return &row, nil
+}
+
+// identifierRateLimitRows is each scope's github_rate_limits.updated_at, the column a held
+// request's text names (githubapp/deliveries.go:153, ratelimit.Store.Wait).
+func identifierRateLimitRows(ctx context.Context, pool *pgxpool.Pool) (map[string]time.Time, error) {
+	rows, err := pool.Query(ctx, `select scope, updated_at from github_rate_limits`)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]time.Time{}
+	for rows.Next() {
+		var scope string
+		var updated time.Time
+		if err := rows.Scan(&scope, &updated); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		out[scope] = updated
+	}
+	return out, rows.Err()
 }
 
 // launched names the process s now runs as the record's.
@@ -384,6 +410,19 @@ func (r *identifierPassRecord) pass() *identifierReconcilePass {
 		}
 		steps[index].Backfill = &identifierBackfillRows{Before: before.Before, After: after}
 	}
+	after, err := identifierRateLimitRows(context.Background(), r.pool)
+	if err != nil {
+		return gap("read the github_rate_limits rows its pass left: %v", err)
+	}
+	limits := map[string]identifierLimitRows{}
+	for scope, updated := range r.limitsBefore {
+		limits[scope] = identifierLimitRows{Before: &updated}
+	}
+	for scope, updated := range after {
+		rows := limits[scope]
+		rows.After = &updated
+		limits[scope] = rows
+	}
 	stepKeys := map[string]bool{"search": true}
 	for _, step := range steps {
 		if step.WorkflowPath != "" {
@@ -398,7 +437,7 @@ func (r *identifierPassRecord) pass() *identifierReconcilePass {
 	}
 	one := identifierOnePassOf(r.started, requests, identifierOutputsOf(r.process))
 	pass := &one
-	pass.Steps, pass.DispatchPID, pass.Alignment = steps, r.process.Cmd.Process.Pid, r.alignment
+	pass.Steps, pass.Limits, pass.DispatchPID, pass.Alignment = steps, limits, r.process.Cmd.Process.Pid, r.alignment
 	return pass
 }
 
@@ -470,7 +509,7 @@ func (f *identifierDerivedFacts) passFor(name string, resolved map[*identifierPa
 func identifierFragmentPaths(path string, value any, found map[string]bool) {
 	switch node := value.(type) {
 	case string:
-		if identifierPrintsWindow(node) {
+		if identifierPrintsPassValue(node) {
 			found[path] = true
 		}
 	case map[string]any:
@@ -590,7 +629,7 @@ func identifierDerivedConfig(t *testing.T, cfg *r4ComparisonConfig, left, right 
 		for _, side := range []*r4Observation{left, right} {
 			for _, entry := range side.Logs[stream] {
 				for attr, value := range entry.Attrs {
-					if text, ok := value.(string); ok && identifierPrintsWindow(text) {
+					if text, ok := value.(string); ok && identifierPrintsPassValue(text) {
 						attrs[attr] = true
 					}
 				}

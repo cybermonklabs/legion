@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"hash/fnv"
+	"maps"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -605,14 +606,24 @@ func identifierPassSteps(deployRepo, deployPath, prPath string, authors, exclude
 
 // identifierReconcilePass is one reconcile pass's witness: the harness readings that bound the
 // sample (*Reconcile).runOnce takes before its first GitHub call, the steps the pass read progress
-// for, and the process the alignment record aligns. Gap says why no witness exists.
+// for, the github_rate_limits rows read before and after its process ran, and the process the
+// alignment record aligns. Gap says why no witness exists.
 type identifierReconcilePass struct {
 	Lower, Upper             identifierClockReading
 	LowerSource, UpperSource string
 	Steps                    []identifierReconcileStep
+	Limits                   map[string]identifierLimitRows
 	DispatchPID              int
 	Alignment                *identifierProcessAlignment
 	Gap                      string
+}
+
+// identifierLimitRows is one scope's github_rate_limits.updated_at as the harness read it before
+// the pass's process started and after it exited, nil where the scope had no row. Record and
+// Strike (githubapp/ratelimit/ratelimit.go) write the column with the database's now(), so a value
+// that changed between the reads was written while the process ran.
+type identifierLimitRows struct {
+	Before, After *time.Time
 }
 
 // identifierReconcilePassesOf is the witness of each reconcile pass of one process, in order, from
@@ -684,6 +695,23 @@ var identifierPassFailureLine = regexp.MustCompile(`^time=\S+ level=ERROR msg="d
 	`reconcile merged pull requests|reconcile partial pull requests|reconcile pull request heads|close pull requests|` +
 	`reconcile deploy workflow runs|reconcile PR-checks workflow runs|read attribution inputs of stored pull requests|` +
 	`attribute merged pull requests to deploys|GitHub App permission check)" error=`)
+
+// identifierPassWarningLine is a line (*Reconcile).runOnce logs at ERROR or WARN with the messages
+// only delivery/reconcile.go and delivery/reconcile_backfill.go give: the pass's own failures, and
+// the warning of one pull request, run or backfill window a step went past.
+var identifierPassWarningLine = regexp.MustCompile(`^time=\S+ level=(ERROR|WARN) msg="dispatch delivery: (` +
+	`prune the applied deliveries|read settings for reconcile|deploy_repo setting|record reconcile success|record reconcile error|` +
+	`record issue\.deployed events|merged-PR search result|reconcile pull request|re-read a pull request head|read attribution inputs|` +
+	`stopped reading attribution inputs: rate limit|store back the attribution inputs of a gone pull request|` +
+	`mark pull request unfetchable|resolve the issue of a backfilled pull request|store attribution inputs|partial pull request|` +
+	`stopped completing partial pull requests?: rate limit|complete partial pull request(; it stays partial for the next pass)?|` +
+	`reconcile run|mark run jobs unfetchable|backfill runs: [^"]*)" `)
+
+// identifierPassLogged reports whether line is one a reconcile pass logs with a diagnostic: a
+// step's failure (identifierPassFailureLine) or identifierPassWarningLine's.
+func identifierPassLogged(line string) bool {
+	return identifierPassFailureLine.MatchString(line) || identifierPassWarningLine.MatchString(line)
+}
 
 // identifierOnePassOf is the witness of a process's one reconcile pass from the stand-in's receipts
 // of its requests (identifierReconcilePassesOf) and the lines the process wrote. Where the pass sent
@@ -1131,9 +1159,52 @@ func identifierTargetWindows(text string) ([]identifierTargetCreated, error) {
 	return out, nil
 }
 
-// identifierPrintsWindow reports whether text prints a reconcile window or a created window.
-func identifierPrintsWindow(text string) bool {
-	return len(identifierWindowFragments(text)) > 0 || identifierRunsTargetPattern.MatchString(text)
+// identifierPrintsPassValue reports whether text prints a value its pass derives or stores: a
+// reconcile window, a created window or a held limit's recorded time.
+func identifierPrintsPassValue(text string) bool {
+	return len(identifierWindowFragments(text)) > 0 || identifierRunsTargetPattern.MatchString(text) || identifierHeldLimitPattern.MatchString(text)
+}
+
+// identifierHeldLimitPattern is the text of a request the client held behind a rate limit
+// (githubapp/deliveries.go:153): the limit's scope and its github_rate_limits.updated_at as the
+// client read it (ratelimit.Store.Wait), formatted RFC3339Nano in UTC.
+var identifierHeldLimitPattern = regexp.MustCompile(`GitHub rate limit on (\S+) recorded at (\S+) is in force; the request was not sent`)
+
+// identifierHeldLimit is one held request in a text: its limit's scope, and its recorded time and
+// where that starts and ends.
+type identifierHeldLimit struct {
+	Scope, Recorded string
+	At, End         int
+}
+
+func identifierHeldLimits(text string) []identifierHeldLimit {
+	var out []identifierHeldLimit
+	for _, match := range identifierHeldLimitPattern.FindAllStringSubmatchIndex(text, -1) {
+		out = append(out, identifierHeldLimit{Scope: text[match[2]:match[3]], Recorded: text[match[4]:match[5]], At: match[4], End: match[5]})
+	}
+	return out
+}
+
+// identifierHeldLimitsError checks that each held limit names the row its pass wrote: the scope's
+// github_rate_limits.updated_at as the harness read it after the process exited, which a write
+// while the process ran set (identifierLimitRows).
+func identifierHeldLimitsError(limits []identifierHeldLimit, pass *identifierReconcilePass) error {
+	if len(limits) > 0 && pass == nil {
+		return fmt.Errorf("its held limit has no pass")
+	}
+	for _, limit := range limits {
+		rows, ok := pass.Limits[limit.Scope]
+		switch {
+		case !ok || rows.After == nil:
+			return fmt.Errorf("its held limit on %s names no github_rate_limits row its pass left", limit.Scope)
+		case rows.Before != nil && rows.Before.Equal(*rows.After):
+			return fmt.Errorf("its held limit on %s names a github_rate_limits row no write while its pass ran set", limit.Scope)
+		case limit.Recorded != rows.After.UTC().Format(time.RFC3339Nano):
+			return fmt.Errorf("its held limit on %s recorded at %s is not the updated_at %s its pass wrote", limit.Scope, limit.Recorded,
+				rows.After.UTC().Format(time.RFC3339Nano))
+		}
+	}
+	return nil
 }
 
 // identifierCreatedSamples is every sample in within for which, for each created window, a step
@@ -1238,6 +1309,19 @@ func (p *identifierReconcilePass) summary(feasible identifierSampleSet) string {
 	text := fmt.Sprintf("pass pid=%d L=%s (%s) U=%s (%s) width=%s steps=[%s]", p.DispatchPID,
 		p.Lower.Wall.Format(time.RFC3339Nano), p.LowerSource, p.Upper.Wall.Format(time.RFC3339Nano), p.UpperSource,
 		p.Upper.Wall.Sub(p.Lower.Wall), strings.Join(steps, ", "))
+	if len(p.Limits) > 0 {
+		stamp := func(at *time.Time) string {
+			if at == nil {
+				return "none"
+			}
+			return at.UTC().Format(time.RFC3339Nano)
+		}
+		var limits []string
+		for _, scope := range slices.Sorted(maps.Keys(p.Limits)) {
+			limits = append(limits, scope+" before="+stamp(p.Limits[scope].Before)+" after="+stamp(p.Limits[scope].After))
+		}
+		text += " limits=[" + strings.Join(limits, ", ") + "]"
+	}
 	if feasible != nil {
 		text += " explaining samples=" + feasible.String()
 	}
@@ -1246,9 +1330,11 @@ func (p *identifierReconcilePass) summary(feasible identifierSampleSet) string {
 
 // identifierFragmentBound binds the same diagnostic or request target of two programs, each
 // written by its own pass: every window fragment and created window of each must be explained by
-// one sample of that side's pass, and left is answered with each printed bound and created window
-// replaced by right's, so that every other byte compares exactly. A side that names runs requests
-// the other does not keeps its own created windows, for the R4 rule to judge.
+// one sample of that side's pass, every held limit must name the github_rate_limits row that side's
+// pass wrote (identifierHeldLimitsError), and left is answered with each printed bound, created
+// window and recorded time replaced by right's, so that every other byte compares exactly. A side
+// that names runs requests the other does not keeps its own created windows, for the R4 rule to
+// judge.
 func identifierFragmentBound(left, right string, lp, rp *identifierReconcilePass) (string, string, error) {
 	lprints, lset, err := identifierPassSamples(left, lp)
 	if err != nil {
@@ -1262,12 +1348,30 @@ func identifierFragmentBound(left, right string, lp, rp *identifierReconcilePass
 	if len(lf) != len(rf) {
 		return "", "", fmt.Errorf("the two sides print %d and %d window fragments", len(lf), len(rf))
 	}
-	if len(lf) == 0 && len(lprints.Created) == 0 && len(rprints.Created) == 0 {
+	lh, rh := identifierHeldLimits(left), identifierHeldLimits(right)
+	if len(lh) != len(rh) {
+		return "", "", fmt.Errorf("the two sides print %d and %d held limits", len(lh), len(rh))
+	}
+	if err := identifierHeldLimitsError(lh, lp); err != nil {
+		return "", "", fmt.Errorf("left %w", err)
+	}
+	if err := identifierHeldLimitsError(rh, rp); err != nil {
+		return "", "", fmt.Errorf("right %w", err)
+	}
+	windowed := len(lf) > 0 || len(lprints.Created) > 0 || len(rprints.Created) > 0
+	if !windowed && len(lh) == 0 {
 		return left, "", nil
 	}
-	return identifierWindowsReplaced(left, right, lf, rf, lprints.Created, rprints.Created),
-		"delivery/windowed.go walkWindowed's window from delivery/reconcile.go stepSince over the pass sample, and the created " +
-			"windows delivery/github_runs.go fetchWorkflowRunsPage asked for; left " + lp.summary(lset) + "; right " + rp.summary(rset), nil
+	var sources []string
+	if windowed {
+		sources = append(sources, "delivery/windowed.go walkWindowed's window from delivery/reconcile.go stepSince over the pass sample, and the created "+
+			"windows delivery/github_runs.go fetchWorkflowRunsPage asked for")
+	}
+	if len(lh) > 0 {
+		sources = append(sources, "the github_rate_limits.updated_at each held request's limit was written with while its pass ran")
+	}
+	return identifierWindowsReplaced(left, right, lf, rf, lprints.Created, rprints.Created, lh, rh),
+		strings.Join(sources, "; ") + "; left " + lp.summary(lset) + "; right " + rp.summary(rset), nil
 }
 
 // identifierFragmentBinding binds a diagnostic on each side through its own pass's witness, then
@@ -1338,12 +1442,30 @@ func identifierFragmentLogCheck(lp, rp *identifierReconcilePass) func(left, righ
 	}
 }
 
-// identifierFragmentBoundsReplaced is text with each window bound and created window it prints
-// replaced, in order, by the one from prints at the same place.
+// identifierBackfillBoundLogCheck is identifierBackfillBoundBinding for the window_start, or the
+// window_end where until, of a runs backfill's warning line of step.
+func identifierBackfillBoundLogCheck(lp, rp *identifierReconcilePass, step string, until bool) func(left, right string) error {
+	binding := identifierBackfillBoundBinding(lp, rp, step, until)
+	return func(left, right string) error {
+		var res identifierComparisonResult
+		binding.Derived("its bound", left, right, nil, &res)
+		if len(res.Differences) > 0 {
+			return fmt.Errorf("%s", strings.Join(res.Differences, "; "))
+		}
+		return nil
+	}
+}
+
+// identifierFragmentBoundsReplaced is text with each window bound, created window and held limit's
+// recorded time it prints replaced, in order, by the one from prints at the same place.
 func identifierFragmentBoundsReplaced(text, from string) (string, error) {
 	tf, ff := identifierWindowFragments(text), identifierWindowFragments(from)
 	if len(tf) != len(ff) {
 		return "", fmt.Errorf("the two texts print %d and %d window fragments", len(tf), len(ff))
+	}
+	th, fh := identifierHeldLimits(text), identifierHeldLimits(from)
+	if len(th) != len(fh) {
+		return "", fmt.Errorf("the two texts print %d and %d held limits", len(th), len(fh))
 	}
 	tc, err := identifierTargetWindows(text)
 	if err != nil {
@@ -1353,13 +1475,13 @@ func identifierFragmentBoundsReplaced(text, from string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return identifierWindowsReplaced(text, from, tf, ff, tc, fc), nil
+	return identifierWindowsReplaced(text, from, tf, ff, tc, fc, th, fh), nil
 }
 
-// identifierWindowsReplaced is text, which prints the window fragments tf and created windows tc,
-// with each replaced by the one from prints at the same place (ff, fc): every fragment, and the
-// created windows where the two print as many.
-func identifierWindowsReplaced(text, from string, tf, ff []identifierWindowFragment, tc, fc []identifierTargetCreated) string {
+// identifierWindowsReplaced is text, which prints the window fragments tf, created windows tc and
+// held limits th, with each replaced by the one from prints at the same place (ff, fc, fh): every
+// fragment and held limit's recorded time, and the created windows where the two print as many.
+func identifierWindowsReplaced(text, from string, tf, ff []identifierWindowFragment, tc, fc []identifierTargetCreated, th, fh []identifierHeldLimit) string {
 	type replacement struct {
 		at, end int
 		with    string
@@ -1374,6 +1496,9 @@ func identifierWindowsReplaced(text, from string, tf, ff []identifierWindowFragm
 		for index, created := range tc {
 			replacements = append(replacements, replacement{created.At, created.End, from[fc[index].At:fc[index].End]})
 		}
+	}
+	for index, held := range th {
+		replacements = append(replacements, replacement{held.At, held.End, fh[index].Recorded})
 	}
 	slices.SortFunc(replacements, func(a, b replacement) int { return b.at - a.at })
 	for _, r := range replacements {
@@ -1470,33 +1595,38 @@ func r4PreparedStoredEntryError(stored string, failures []r4PreparedStepFailure,
 	return relation, nil
 }
 
-// r4PreparedContributionSteps are the reconcile steps whose failure is a named contribution's
-// diagnostic view: each lists one workflow's runs through reconcileWorkflow
-// (delivery/reconcile.go), whose workflow page, per-run reads and repository token show GitHub's
-// text with each lone CR written as LF (githubapp.PreparedError), and record logs that one error
-// on the step's ERROR line and joins it into last_error.
-var r4PreparedContributionSteps = map[string]bool{
-	"reconcile deploy workflow runs":    true,
-	"reconcile PR-checks workflow runs": true,
-}
+// r4PreparedContributionError is an error the delivery package's reconciliation logs that is, or
+// wraps with fixed text, a named contribution's prepared view. The source lines below are H's; W
+// and B write the same texts at the lines the report lists.
+//   - A workflow's listing, "list <kind> workflow runs: " from reconcileWorkflow
+//     (delivery/reconcile.go:949) and backfillWindow (delivery/reconcile_backfill.go:106): its page
+//     failures show through reconciledView (delivery/github_runs.go:289-294), and its repository
+//     token's through githubapp.PreparedError (github_runs.go:346-350).
+//   - A run's jobs listing, the per-run read, "list jobs: " (reconcile.go:986): as reconcileRun
+//     returns it (the reconcile run line, reconcile.go:920), as backfillWindow wraps it
+//     (reconcile_backfill.go:114), and as reconcileWorkflow joins it as the pass's one run failure
+//     (reconcile.go:921, :931, :952).
+var r4PreparedContributionError = regexp.MustCompile(`^(list (deploy|pr_checks) workflow runs: |(run \d+: )?list jobs: |` +
+	`1 of \d+ (deploy|pr_checks) runs (failed|attempted before a rate limit stopped the rest): run \d+: list jobs: )`)
 
-// r4PreparedContributionLine names the step of entry where entry is the ERROR line on which record
-// logs a contribution step's failure.
+// r4PreparedContributionLine names entry where the delivery package's reconciliation logs it with a
+// contribution's prepared view as its error (r4PreparedContributionError).
 func r4PreparedContributionLine(entry r4LogEntry) (string, bool) {
 	msg, _ := entry.Attrs["msg"].(string)
-	step, found := strings.CutPrefix(msg, "dispatch delivery: ")
-	return step, found && entry.Attrs["level"] == "ERROR" && r4PreparedContributionSteps[step]
+	step, _ := entry.Attrs["step"].(string)
+	failure, _ := entry.Attrs["error"].(string)
+	return msg + "|" + step, strings.HasPrefix(msg, "dispatch delivery: ") && r4PreparedContributionError.MatchString(failure)
 }
 
 // r4PreparedPermitContributionLines lets the error attribute of each line of stream that B and H
-// both log as one contribution step's failure differ only by the lone-CR-to-LF conversion of B's
-// value, which the step's view gives GitHub's text on H: the window binding and every other check
-// of the attribute read B's value converted.
+// both log as the same contribution line (r4PreparedContributionLine) differ only by the
+// lone-CR-to-LF conversion of B's value, which the view gives GitHub's text on H: the window and
+// held-limit bindings and every other check of the attribute read B's value converted.
 func r4PreparedPermitContributionLines(cfg *r4ComparisonConfig, b, h *r4Observation, stream string) {
 	for index := range min(len(b.Logs[stream]), len(h.Logs[stream])) {
-		bStep, bLine := r4PreparedContributionLine(b.Logs[stream][index])
-		hStep, hLine := r4PreparedContributionLine(h.Logs[stream][index])
-		if !bLine || !hLine || bStep != hStep {
+		bLine, bView := r4PreparedContributionLine(b.Logs[stream][index])
+		hLine, hView := r4PreparedContributionLine(h.Logs[stream][index])
+		if !bView || !hView || bLine != hLine {
 			continue
 		}
 		if cfg.LogLeftLineFeeds == nil {
@@ -2016,6 +2146,153 @@ func TestIdentifierClockDerivedValuesRejectUnexplainedForms(t *testing.T) {
 			}
 			if len(seen) != len(control.reasons) {
 				t.Fatalf("failed for %v of the reasons %q: %v", seen, control.reasons, result.Differences)
+			}
+		})
+	}
+	// The runs backfill's warning as its pass logs it: the listing's failure through reconciledView,
+	// GitHub's answer or a request the client held behind the limit the pass recorded, whose text
+	// names the limit's stored updated_at.
+	const limitScope, backfillStream = "installation:1", "backfill-log|backfill/runs/deploy"
+	leftWrote, rightWrote := leftSample.Add(40*time.Millisecond).Truncate(time.Microsecond), rightSample.Add(40*time.Millisecond).Truncate(time.Microsecond)
+	otherWrote := leftWrote.Add(-time.Hour)
+	limitedPass := func(pid int, sample time.Time, rows *identifierBackfillRows, limits map[string]identifierLimitRows) *identifierReconcilePass {
+		limited := runsPass(pid, sample, rows)
+		limited.Limits = limits
+		return limited
+	}
+	wrote := func(before *time.Time, after time.Time) map[string]identifierLimitRows {
+		return map[string]identifierLimitRows{limitScope: {Before: before, After: &after}, "graphql": {After: &otherWrote}}
+	}
+	held := func(recorded time.Time) string {
+		return "GitHub rate limit on " + limitScope + " recorded at " + recorded.UTC().Format(time.RFC3339Nano) + " is in force; the request was not sent"
+	}
+	backfillLine := func(rows *identifierBackfillRows, failure string) r4LogEntry {
+		since := rows.After.Through
+		until := since.Add(time.Hour)
+		if rows.After.BeganAt.Before(until) {
+			until = rows.After.BeganAt
+		}
+		return r4LogEntry{Attrs: map[string]any{"level": "WARN", "msg": "dispatch delivery: backfill runs: window", "step": "backfill/runs/deploy",
+			"error":        "list deploy workflow runs: " + runsScope + " in [" + bound(since) + ", " + bound(until.Add(-time.Second)) + "]: page 1 (after 1 attempts): " + failure,
+			"window_start": bound(since), "window_end": bound(until)}}
+	}
+	// unlisted is the backfill's warning for a window whose runs listed and whose next read failed
+	// (delivery/reconcile_backfill.go:110), no contribution's view.
+	unlisted := func(rows *identifierBackfillRows, failure string) r4LogEntry {
+		line := backfillLine(rows, "")
+		line.Attrs["error"] = "list deploy runs whose jobs the backfill skips: " + failure
+		return line
+	}
+	compareBackfillLines := func(left, right r4LogEntry, lp, rp *identifierReconcilePass) identifierComparisonResult {
+		observe := func(role string, entry r4LogEntry) *r4Observation {
+			return &r4Observation{Role: role, Answers: map[string]identifierObservedAnswer{}, Tables: map[string][]r4TableRow{},
+				Logs: map[string][]r4LogEntry{backfillStream: {entry}}, Probes: map[string]int64{}}
+		}
+		b, h := observe("B", left), observe("H", right)
+		cfg := r4ComparisonConfig{LogRunScopedAttrs: map[string]func(string, string) error{
+			backfillStream + ".error":        identifierFragmentLogCheck(lp, rp),
+			backfillStream + ".window_start": identifierBackfillBoundLogCheck(lp, rp, "backfill/runs/deploy", false),
+			backfillStream + ".window_end":   identifierBackfillBoundLogCheck(lp, rp, "backfill/runs/deploy", true),
+		}}
+		r4PreparedPermitContributionLines(&cfg, b, h, backfillStream)
+		return compareR4BToH(*b, *h, cfg)
+	}
+	leftLimited, rightLimited := limitedPass(leftPID, leftSample, leftRows, wrote(nil, leftWrote)), limitedPass(rightPID, rightSample, rightRows, wrote(nil, rightWrote))
+	t.Run("backfill-lines-of-each-pass-bind", func(t *testing.T) {
+		for _, form := range []struct{ name, left, right string }{
+			{"held-behind-the-limit-its-pass-wrote", held(leftWrote), held(rightWrote)},
+			{"github-text-takes-the-lone-cr-conversion", "GET http://github-stand-in/x: status 404: R4A\rB\r\nC", "GET http://github-stand-in/x: status 404: R4A\nB\r\nC"},
+		} {
+			t.Run(form.name, func(t *testing.T) {
+				result := compareBackfillLines(backfillLine(leftRows, form.left), backfillLine(rightRows, form.right), leftLimited, rightLimited)
+				if !result.Equal {
+					t.Fatalf("a backfill line of each pass did not bind: %v", result.Differences)
+				}
+				if got := count(result, "log-run-scoped"); got != 3 {
+					t.Fatalf("bound %d backfill line attributes, want 3", got)
+				}
+			})
+		}
+	})
+	for _, control := range []struct {
+		name, reason string
+		left, right  r4LogEntry
+		lp           *identifierReconcilePass
+	}{
+		{"held-limit-bound-to-another-row", "is not the updated_at", backfillLine(leftRows, held(otherWrote)), backfillLine(rightRows, held(rightWrote)), leftLimited},
+		{"held-limit-of-a-write-not-watched", "no write while its pass ran set", backfillLine(leftRows, held(leftWrote)), backfillLine(rightRows, held(rightWrote)),
+			limitedPass(leftPID, leftSample, leftRows, wrote(&leftWrote, leftWrote))},
+		{"held-limit-of-no-row-its-pass-left", "names no github_rate_limits row", backfillLine(leftRows, held(leftWrote)), backfillLine(rightRows, held(rightWrote)),
+			limitedPass(leftPID, leftSample, leftRows, nil)},
+		{"backfill-line-differs-by-another-byte", "differs outside its window fragments",
+			backfillLine(leftRows, "status 404: R4A\rB"), backfillLine(rightRows, "status 404: R4A\nBX"), leftLimited},
+		{"backfill-line-keeps-a-lone-cr-its-view-converts", "differs outside its window fragments",
+			backfillLine(leftRows, "status 404: R4A\nB"), backfillLine(rightRows, "status 404: R4A\rB"), leftLimited},
+		{"conversion-on-an-unlisted-caller-s-line", "differs outside its window fragments",
+			unlisted(leftRows, "R4A\rB"), unlisted(rightRows, "R4A\nB"), leftLimited},
+	} {
+		t.Run(control.name, func(t *testing.T) {
+			result := compareBackfillLines(control.left, control.right, control.lp, rightLimited)
+			if result.Equal {
+				t.Fatalf("an unexplained backfill line compared equal; want it refused because of %q", control.reason)
+			}
+			for _, difference := range result.Differences {
+				if !strings.Contains(difference, control.reason) {
+					t.Fatalf("failed for another reason than %q: %v", control.reason, result.Differences)
+				}
+			}
+		})
+	}
+	// Every reconciliation line whose error is, or wraps with fixed text, a contribution's prepared
+	// view takes the conversion, and no other line does.
+	compareLines := func(left, right map[string]any) identifierComparisonResult {
+		const stream = "pass-log"
+		observe := func(role string, attrs map[string]any) *r4Observation {
+			return &r4Observation{Role: role, Answers: map[string]identifierObservedAnswer{}, Tables: map[string][]r4TableRow{},
+				Logs: map[string][]r4LogEntry{stream: {{Attrs: attrs}}}, Probes: map[string]int64{}}
+		}
+		b, h := observe("B", left), observe("H", right)
+		var cfg r4ComparisonConfig
+		r4PreparedPermitContributionLines(&cfg, b, h, stream)
+		return compareR4BToH(*b, *h, cfg)
+	}
+	runLine := func(failure string) map[string]any {
+		return map[string]any{"level": "WARN", "msg": "dispatch delivery: reconcile run", "repo": "acme/r4widgets", "run_id": "7001", "error": failure}
+	}
+	stepLine := func(failure string) map[string]any {
+		return map[string]any{"level": "ERROR", "msg": "dispatch delivery: reconcile deploy workflow runs", "error": failure}
+	}
+	const jobs = "list jobs: GET http://github-stand-in/repos/acme/r4widgets/actions/runs/7001/jobs: status 422: "
+	t.Run("contribution-views-of-every-reconciliation-line-convert", func(t *testing.T) {
+		for _, form := range []struct {
+			name        string
+			left, right map[string]any
+		}{
+			{"per-run-read-on-its-run-line", runLine(jobs + "R4A\rB"), runLine(jobs + "R4A\nB")},
+			{"per-run-read-joined-on-its-step-line", stepLine("1 of 1 deploy runs failed: run 7001: " + jobs + "R4A\rB"), stepLine("1 of 1 deploy runs failed: run 7001: " + jobs + "R4A\nB")},
+		} {
+			t.Run(form.name, func(t *testing.T) {
+				if result := compareLines(form.left, form.right); !result.Equal {
+					t.Fatalf("a contribution's view did not take the conversion: %v", result.Differences)
+				}
+			})
+		}
+	})
+	for _, control := range []struct {
+		name        string
+		left, right map[string]any
+	}{
+		{"run-line-differs-by-another-byte", runLine(jobs + "R4A\rB"), runLine(jobs + "R4A\nBX")},
+		{"run-line-other-attribute-differs", runLine(jobs + "R4A\rB"), map[string]any{"level": "WARN", "msg": "dispatch delivery: reconcile run",
+			"repo": "acme/r4widgets", "run_id": "7002", "error": jobs + "R4A\nB"}},
+		{"conversion-on-a-run-line-s-store-failure", runLine("upsert run: R4A\rB"), runLine("upsert run: R4A\nB")},
+		{"conversion-on-a-step-line-s-store-failure", stepLine("list unfetchable deploy run jobs: R4A\rB"), stepLine("list unfetchable deploy run jobs: R4A\nB")},
+		{"conversion-on-two-joined-run-failures", stepLine("2 of 2 deploy runs failed: run 7001: " + jobs + "R4A\rB; run 7002: upsert run: R4C\rD"),
+			stepLine("2 of 2 deploy runs failed: run 7001: " + jobs + "R4A\nB; run 7002: upsert run: R4C\nD")},
+	} {
+		t.Run(control.name, func(t *testing.T) {
+			if result := compareLines(control.left, control.right); result.Equal {
+				t.Fatalf("a line outside the contribution views compared equal")
 			}
 		})
 	}
