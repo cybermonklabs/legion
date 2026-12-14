@@ -10,14 +10,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+// Admission passes leave the parent's testing round alone whatever its children, so the tester's
+// completion is what reads whether the pending testing echo, newer than the child's record, reopened
+// the committed close: the parent's next start must run.
 func TestAChildCloseBeforeItsTestingEchoKeepsTheParentsTaskLive(t *testing.T) {
 	// Not parallel: this proof owns the NATS stream and daemon log supplied by its runner.
 	r, before, mark := closeBeforeTestingEcho(t)
 	r.parentKeeps(before, mark, "the child's pending testing echo interrupted its parent after the close")
+	r.nextStartRuns("the parent's next start, implementing, running after the close while the child's testing echo is pending")
 }
 
 // The testing echo that the close overtook arrives after the close, and the close echo after it.
-// Neither event is a move of the child's own: both are the daemon's writes coming back.
+// Neither event is a move of the child's own: both are the daemon's writes coming back, so the
+// parent's next start after each of them runs.
 func TestALateTestingEchoAfterTheChildCloseKeepsTheParentsTaskLive(t *testing.T) {
 	// Not parallel: this proof owns the NATS stream and daemon log supplied by its runner.
 	r, before, mark := closeBeforeTestingEcho(t)
@@ -30,6 +35,9 @@ func TestALateTestingEchoAfterTheChildCloseKeepsTheParentsTaskLive(t *testing.T)
 	r.note("after the late testing echo: record phase %s, status %s, DispatchStatus %s at %d; mirror %s at %d",
 		child.Phase, child.Status, child.DispatchStatus, child.LastDispatchSeq, mirror.Status, mirror.Seq)
 	r.parentKeeps(before, mark, "the late testing echo interrupted the parent after the child's close")
+	r.nextStartRuns("the parent's next start, implementing, running after the late testing echo")
+	r.worker.endTurn()
+	before, mark = r.workNextTask()
 	r.releaseClose()
 	testwait.Eventually(t, "the child's done write to reach Dispatch", func() bool { return r.board.wrote(r.child, "done") })
 	r.publishIssue(r.child, "done", r.key, true)
@@ -41,12 +49,14 @@ func TestALateTestingEchoAfterTheChildCloseKeepsTheParentsTaskLive(t *testing.T)
 	if child, _ := r.childAndMirror(r.child); child == nil || child.Phase != phase.Done || child.Status != "done" {
 		t.Fatalf("the child is not closed after both echoes: %+v", child)
 	}
+	r.nextStartRuns("the parent's next start, testing, running after the close echo")
 }
 
-// closeBeforeTestingEcho brings a child through its merge to verifying (mergeChildToVerifying)
-// and commits its checks close before its record applies the echo of the daemon's testing write,
-// which a controller listing has already put in the mirror. The close's done write waits at its
-// outbox barrier. It answers the parent's persisted work and the durable outbox mark at the close.
+// closeBeforeTestingEcho brings a child through its merge to verifying (mergeChildToVerifying),
+// has the parent's tester take its returned task, and commits the child's checks close before its
+// record applies the echo of the daemon's testing write, which a controller listing has already
+// put in the mirror. The close's done write waits at its outbox barrier. It answers the parent's
+// persisted work and the durable outbox mark at the close.
 func closeBeforeTestingEcho(t *testing.T) (*parentWaitsCloseLive, parentWaitsWork, int64) {
 	t.Helper()
 	return closeUnderTestingEcho(t, false)
@@ -66,16 +76,7 @@ func closeUnderTestingEcho(t *testing.T, held bool) (*parentWaitsCloseLive, pare
 		mirror.Status != "testing" || mirror.Seq != r.seq+1 {
 		t.Fatalf("the delayed-testing-echo ordering was not established: child %+v, mirror %+v", child, mirror)
 	}
-	returned := r.imp.takeTask("")
-	before := r.parentWork()
-	if before.phase != phase.Implementing || before.slot < 0 || before.deliveryID != returned.DeliveryID ||
-		before.deliveryEntry != before.entry || before.confirmed == 0 {
-		t.Fatalf("the parent has no confirmed task to preserve: %+v", before)
-	}
-	var mark int64
-	if err := r.st.Pool().QueryRow(t.Context(), "select coalesce(max(id), 0) from outbox_written").Scan(&mark); err != nil {
-		t.Fatal(err)
-	}
+	before, mark := r.workNextTask()
 	r.holdDone.Store(held)
 	r.holdReads.Store(false)
 	if held {

@@ -18,13 +18,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // The change's actual marked todo remains in HTTP history while its change resolves and the
 // checks close commits. A real controller read, not a pre-classified tick, must keep that close
-// and the parent's work. Later passes make no new reading, including after the marked delivery.
+// and the parent's work, and hold none of its next start. Later passes make no new reading,
+// including after the marked delivery. Admission passes leave a running parent alone whatever its
+// children, so after each reading the parent's worker completes its phase, alternating its
+// implementer and its tester, and the next start must run.
 func TestARealMirrorReadingOfAnEndedChangesMarkedTodoKeepsTheParentLive(t *testing.T) {
 	// Not parallel: this proof owns the NATS stream and daemon log supplied by its runner.
 	r, before, mark, marked := closedAfterRealNextChange(t)
@@ -34,14 +36,20 @@ func TestARealMirrorReadingOfAnEndedChangesMarkedTodoKeepsTheParentLive(t *testi
 	v := marked.seq + 2
 	r.readControllerTurn()
 	r.parentKeeps(before, mark, "the stale marked todo reading interrupted its parent's work")
+	r.nextStartRuns("the parent's next start, testing, running after the stale marked todo reading")
 	r.assertClosedTodoReading(v)
 	if line := logLineWithFields(daemonLogged(t), staleMarkedTodoLine, "issue="+r.child,
 		fmt.Sprintf("seq=%d", v), fmt.Sprintf("source_seq=%d", marked.seq)); line == "" {
 		t.Fatalf("no exact marked-source decision was logged after the real reading at %d", v)
 	}
+	r.worker.endTurn()
+	before, mark = r.workNextTask()
 	r.publishRetained(marked)
 	r.parentKeeps(before, mark, "the marked todo's native delivery interrupted its parent's work")
+	r.nextStartRuns("the parent's next start, implementing, running after the marked todo's native delivery")
 	r.assertClosedTodoReading(v)
+	r.worker.endTurn()
+	before, mark = r.workNextTask()
 
 	// The actual status-repair ticks above retire the identity, whose row finished when its
 	// request landed. A comment raises V, but it cannot make the consumed status source S fresh.
@@ -57,7 +65,10 @@ func TestARealMirrorReadingOfAnEndedChangesMarkedTodoKeepsTheParentLive(t *testi
 	r.readControllerTurn()
 	r.note("the comment's real mirror-only reading committed; the next admission pass makes no new reading")
 	r.parentKeeps(before, mark, "a comment after the native identity sweep interrupted its parent's work")
+	r.nextStartRuns("the parent's next start, testing, running after the comment's reading")
 	r.assertClosedTodoReading(comment.seq)
+	r.worker.endTurn()
+	r.workNextTask()
 
 	// A person then moves away and back. The newest source is now fresh, even though the todo
 	// endpoint equals the record's DispatchStatus. No same-status shortcut may hide that reopen.
@@ -148,7 +159,9 @@ const staleMarkedTodoLine = "workflow: a controller turn's todo of a closed memb
 
 // closedAfterRealNextChange drives the child's merge, failed after-merge read, actual marked
 // request, resolving read, endChange and checks close. Only external phase/close status writes
-// wait. No identity, change-end flag, generation or close is seeded for the proof.
+// wait. No identity, change-end flag, generation or close is seeded for the proof. The parent's
+// tester fails its round while the next change is open, so the change holds the parent's next
+// start, implementing, which the change's end and close return it to.
 func closedAfterRealNextChange(t *testing.T) (*parentWaitsCloseLive, parentWaitsWork, int64, liveDispatchEvent) {
 	t.Helper()
 	r := newParentWaitsCloseLive(t)
@@ -180,8 +193,8 @@ func closedAfterRealNextChange(t *testing.T) (*parentWaitsCloseLive, parentWaits
 		t.Fatalf("the actual request has no coherent unmatched identity: %+v, source %+v", identity, source)
 	}
 	r.note("native next change started generation 2; actual marked request retained UUID %s at S=%d, read fence %d, unmatched", identity.WriteID, marked.seq, identity.ReadSeq)
-	r.heldOn(r.child, "the open next change holds the parent")
-	r.imp.endTurn()
+	r.nextStartHeld(r.child, "the open next change holds the parent")
+	r.worker.endTurn()
 	r.showAfterMergeCheck(true)
 	resolved := r.board.retainCue(r.child, "result.recorded", map[string]any{
 		"result_id": "pass-after-change", "check_block_id": "after-merge", "verdict": "pass", "commit_sha": parentWaitsChildMerge,
@@ -196,21 +209,12 @@ func closedAfterRealNextChange(t *testing.T) (*parentWaitsCloseLive, parentWaits
 		parent := state.Issues[r.key]
 		return parent.Phase == phase.Implementing && parent.Slot != nil && parent.PhaseEntry == parent.GivenEntry
 	})
-	returned := r.imp.takeTask("")
-	before := r.parentWork()
-	if before.phase != phase.Implementing || before.slot < 0 || before.entry == 0 || before.confirmed == 0 ||
-		before.deliveryID != returned.DeliveryID || before.deliveryEntry != before.entry || before.claimState != supervise.StateWorking {
-		t.Fatalf("the real change close has no confirmed parent work to preserve: %+v", before)
-	}
+	before, mark := r.workNextTask()
 	child, _ := r.childAndMirror(r.child)
 	if child.LastDispatchSeq >= marked.seq || child.DispatchStatus != "testing" || r.board.wrote(r.child, "done") {
 		t.Fatalf("the marked todo was not still unapplied after the real change ended and closed: %+v; writes %+v", child, r.board.writes())
 	}
 	r.note("real resolving read ended generation 2, then checks closed it: done/done, NextChange=0, DispatchStatus=%s at L=%d; marked todo remains only in HTTP history at S=%d", child.DispatchStatus, child.LastDispatchSeq, marked.seq)
-	var mark int64
-	if err := r.st.Pool().QueryRow(t.Context(), "select coalesce(max(id), 0) from outbox_written").Scan(&mark); err != nil {
-		t.Fatal(err)
-	}
 	r.board.listing()
 	return r, before, mark, marked
 }
@@ -303,8 +307,13 @@ func (r *parentWaitsCloseLive) assertClosedTodoReading(seq int64) {
 	}
 }
 
+// assertTodoHolds has the parent's worker complete its phase (finishPhase) while the child's newer
+// todo, at observed, is in the mirror alone and the child's record is still closed at recorded, and
+// requires that todo to hold the parent's next start. The route applies the completion before it
+// answers, so the parent's work is read at once.
 func (r *parentWaitsCloseLive) assertTodoHolds(what string, recorded, observed int64) {
 	r.t.Helper()
+	r.finishPhase()
 	if work := r.parentWork(); work.phase != phase.AwaitingChildren || work.slot != -1 {
 		r.t.Fatalf("%s: %+v", what, work)
 	}

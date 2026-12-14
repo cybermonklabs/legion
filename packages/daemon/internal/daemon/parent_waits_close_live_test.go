@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -48,6 +49,10 @@ type parentWaitsCloseLive struct {
 	tune     func(*overrides)
 	appliers chan func(context.Context, string, string, intake.Fact) (intake.Result, error)
 	ticks    int
+	// test is the parent's tester once the parent first tests, and worker the claimant whose task
+	// the parent's work is: the implementer or the tester, whichever works the phase the parent
+	// stands in (workNextTask).
+	test, worker *liveClaimant
 }
 
 func TestParentWaitsCloseEchoLive(t *testing.T) {
@@ -64,7 +69,7 @@ func newParentWaitsCloseLive(t *testing.T) *parentWaitsCloseLive {
 	t.Helper()
 	p := &parentWaitsLive{liveIssueProof: newLiveIssueProof(t, "scripts/e2e/parent-waits.sh", parentWaitsBase, "the parent whose child's close is not echoed yet")}
 	p.child, p.childPR, p.seq = p.cfg.Project+"-2", p.number+1, 1
-	p.serveGitHub(&liveGitHub{sha: parentWaitsHead})
+	p.serveGitHub(&liveGitHub{sha: parentWaitsHead, also: map[string]any{}})
 	p.seed()
 	// The merge advances the stored task and run, not an issue's phase copy.
 	ctx := context.Background()
@@ -169,7 +174,8 @@ func newParentWaitsCloseLive(t *testing.T) *parentWaitsCloseLive {
 	return r
 }
 
-// parentWaitsWork is the persisted identity of the parent's current work, not just its API phase.
+// parentWaitsWork is the persisted identity of the parent's current work, not just its API phase:
+// the phase, the slot, and the entry run and claim of its worker (parentWaitsCloseLive.worker).
 // The phase task and the confirmed delivery must both survive without a replacement start.
 type parentWaitsWork struct {
 	phase         phase.Phase
@@ -205,7 +211,7 @@ func (r *parentWaitsCloseLive) parentWork() parentWaitsWork {
 		if err != nil {
 			return err
 		}
-		worker, _ := record.RoleEntryRun(runs, r.key, claim.RoleImplementer)
+		worker, _ := record.RoleEntryRun(runs, r.key, r.worker.role)
 		work.entry, work.entryTask = worker.Entry.Entry, worker.Entry.Task
 		slots, err := r.records.Slots(ctx, tx)
 		if err != nil {
@@ -220,9 +226,9 @@ func (r *parentWaitsCloseLive) parentWork() parentWaitsWork {
 	}); err != nil {
 		r.t.Fatalf("read the parent's persisted work: %v", err)
 	}
-	worker, found, err := r.st.ReadClaim(ctx, r.imp.token)
+	worker, found, err := r.st.ReadClaim(ctx, r.worker.token)
 	if err != nil || !found {
-		r.t.Fatalf("read the parent's persisted implementer: found %t, %v", found, err)
+		r.t.Fatalf("read the parent's persisted %s: found %t, %v", r.worker.role, found, err)
 	}
 	work.given, work.claimState = worker.GivenEntry, worker.State
 	if worker.Pending != nil {
@@ -274,35 +280,39 @@ func (r *parentWaitsCloseLive) tick(observed ...intake.IssueStatus) {
 }
 
 // mergeChildToVerifying is the merging-child setup shared by mergedChildReturnsTheParent and
-// closeBeforeTestingEcho. The child's merge is real; only the child at merging is seeded.
-// The parent's wait and return run through admission. Its implementer first takes the phase task
-// its ready is given (workflow's readyWorkerTask), so no earlier prompt is left unread on its
-// connection for a later read to take as the return's. It returns once the child is verifying,
-// the parent is back in implementing with a slot and Dispatch has accepted the daemon's testing
-// write of the child. Each caller orders the echo and acknowledges the returned task.
+// closeBeforeTestingEcho. The child's merge is real; only the child at merging is seeded. Its
+// implementer first takes the phase task its ready is given (workflow's readyWorkerTask), so no
+// earlier prompt is left unread on its connection for a later read to take as another task. A real
+// controller observation then puts the merging child, open, under the parent: admission passes
+// leave the implementer at work in its slot, and its completion of implementing has the child hold
+// the parent's next start, testing, in awaiting_children with no slot. The wait and the return run
+// through admission. It returns once the child is verifying, the parent is back in testing with a
+// slot and its tester given the entry the return raised, and Dispatch has accepted the daemon's
+// testing write of the child. Each caller orders the echo and has the tester take its task.
 func (r *parentWaitsCloseLive) mergeChildToVerifying() {
 	r.t.Helper()
 	r.arch = r.register(claim.RoleArchitect, "ses_architect")
 	r.arch.ready()
 	r.imp = r.claimant(claim.RoleImplementer, "ses_implementer")
+	r.worker = r.imp
 	initial := r.imp.takeTask("")
 	r.note("the implementer took the task its ready was given, delivery %s (%s)", initial.DeliveryID, firstLine(initial.Message))
+	before, mark := r.parentWork(), r.outboxMark()
 	r.tick(intake.IssueStatus{Key: r.child, Project: r.cfg.Project, Parent: r.key, Status: "retro", Seq: 1})
-	r.heldOn(r.child, "the merging child holds its parent's implementing phase")
+	r.parentKeeps(before, mark, "the open merging child stopped its parent's implementer in the middle of its phase")
+	r.nextStartHeld(r.child, "the merging child holds its parent's next start")
 	r.imp.endTurn()
 	r.publishChildPullRequest("closed")
-	r.waitForState("the merged child verifying and the parent working again", func(state api.State) bool {
+	r.waitForState("the merged child verifying and the parent back in testing, its tester given the return's entry", func(state api.State) bool {
 		root := state.Issues[r.key]
-		return state.Issues[r.child].Phase == phase.Verifying && root.Phase == phase.Implementing && root.Slot != nil &&
+		return state.Issues[r.child].Phase == phase.Verifying && root.Phase == phase.Testing && root.Slot != nil &&
 			root.PhaseEntry > 0 && root.PhaseEntry == root.GivenEntry
 	})
 	testwait.Eventually(r.t, "the child's testing write to reach Dispatch", func() bool { return r.board.wrote(r.child, "testing") })
 }
 
-// mergedChildReturnsTheParent applies the testing echo before the close. The return's task is
-// judged by the store, not by its words: the prompt the turn took must be the confirmed delivery
-// of the entry the return raised. C is in verifying, not done, so that task names no child as
-// merged (workflow's mergedChildren).
+// mergedChildReturnsTheParent applies the testing echo before the close, then has the parent's
+// tester take the task the return started (workNextTask).
 func (r *parentWaitsCloseLive) mergedChildReturnsTheParent() {
 	r.mergeChildToVerifying()
 	r.publishIssue(r.child, "testing", r.key, true)
@@ -310,27 +320,18 @@ func (r *parentWaitsCloseLive) mergedChildReturnsTheParent() {
 		child, mirror := r.childAndMirror(r.child)
 		return child != nil && child.DispatchStatus == "testing" && child.LastDispatchSeq == r.seq && mirror.Status == "testing" && mirror.Seq == r.seq
 	})
-	returned := r.imp.takeTask("")
-	if work := r.parentWork(); work.deliveryID != returned.DeliveryID || work.deliveryEntry != work.entry || work.confirmed == 0 {
-		r.t.Fatalf("the implementer took delivery %s after the return, want the confirmed delivery of the phase's current entry; the store holds %+v",
-			returned.DeliveryID, work)
-	}
-	r.note("the implementer took and works delivery %s, the confirmed task of the entry the return raised (%s)",
-		returned.DeliveryID, firstLine(returned.Message))
-	r.quoted("the child observed verifying and the parent working its returned task")
+	r.workNextTask()
+	r.quoted("the child observed verifying and the parent's tester working its returned task")
 }
 
 func (r *parentWaitsCloseLive) closeKeepsTheParent() {
 	before := r.parentWork()
-	if before.phase != phase.Implementing || before.slot < 0 || before.entry == 0 || before.given != before.entry ||
+	if before.phase != phase.Testing || before.slot < 0 || before.entry == 0 || before.given != before.entry ||
 		before.entryTask == "" || before.deliveryID == "" || before.task == "" || before.confirmed == 0 ||
 		before.deliveryEntry != before.entry || before.claimState != supervise.StateWorking {
 		r.t.Fatalf("the close interval has no working parent task to preserve: %+v", before)
 	}
-	var mark int64
-	if err := r.st.Pool().QueryRow(context.Background(), "select coalesce(max(id), 0) from outbox_written").Scan(&mark); err != nil {
-		r.t.Fatalf("mark the durable outbox history: %v", err)
-	}
+	mark := r.outboxMark()
 	r.holdReads.Store(false)
 	testwait.Receive(r.t, "the committed close's done write to reach its outbox barrier", r.closeBlocked)
 	child, mirror := r.childAndMirror(r.child)
@@ -352,7 +353,7 @@ func (r *parentWaitsCloseLive) closeKeepsTheParent() {
 	})
 	r.undisturbed(before, mark, "done", r.seq)
 	r.quoted("after the close echo, with the same parent task")
-	r.note("preserved throughout the close and echo: %+v; no parent phase/slot/wait transition, replacement start, retirement or awaiting-children effect was queued", before)
+	r.note("preserved throughout the close and echo: %+v; no parent phase/slot/wait transition, replacement start or awaiting-children effect was queued", before)
 }
 
 func (r *parentWaitsCloseLive) undisturbed(before parentWaitsWork, mark int64, status string, seq int64) {
@@ -398,7 +399,7 @@ func (r *parentWaitsCloseLive) noParentEffects(mark int64) {
 				r.t.Fatal(err)
 			}
 			forbidden = request.Op == "issue_close" || request.Op == "tree_close" ||
-				request.Op == "suspend" || request.Op == "step_stop" || request.Op == "start" && request.Role == claim.RoleImplementer
+				request.Op == "suspend" || request.Op == "step_stop" || request.Op == "start" && request.Role == r.worker.role
 		case record.OutboxKindNotice:
 			var notice record.Notice
 			if err := json.Unmarshal(payload, &notice); err != nil {
@@ -436,7 +437,99 @@ func (r *parentWaitsCloseLive) heldOn(key, what string) {
 	}
 }
 
+// outboxMark is the newest row of the durable outbox history now, which a check of the parent's
+// effects reads after (noParentEffects).
+func (r *parentWaitsCloseLive) outboxMark() int64 {
+	r.t.Helper()
+	var mark int64
+	if err := r.st.Pool().QueryRow(context.Background(), "select coalesce(max(id), 0) from outbox_written").Scan(&mark); err != nil {
+		r.t.Fatalf("mark the durable outbox history: %v", err)
+	}
+	return mark
+}
+
+// finishPhase has the parent's worker complete the phase it works, at the root's head, from the
+// turn of its task and naming a handoff record of its own: the implementer completes implementing,
+// and the tester fails its round, which takes the parent back to implementing. Either completion
+// raises the parent's next start, which an open Dispatch child holds and a closed one does not, so
+// a step reads the child's judgement there: admission passes leave a parent's phase under way
+// alone, whatever its children. The route applies the completion before it answers. finishPhase
+// answers the phase of the start the completion raised.
+func (r *parentWaitsCloseLive) finishPhase() phase.Phase {
+	r.t.Helper()
+	worker, word, summary, verdict, next := r.worker, "implement", "implemented the parent's own part", "", phase.Testing
+	if worker.role == claim.RoleTester {
+		word, summary, verdict, next = "test", "a criterion of the parent's own part fails", "fail", phase.Implementing
+	}
+	handoff := worker.handoff(word)
+	if status, failure := worker.complete(summary, parentWaitsHead, verdict, handoff); status != http.StatusOK {
+		r.t.Fatalf("the %s's completion of its phase at %s naming its own %s record %s = %d %s %s, want 200",
+			worker.role, parentWaitsHead, word, handoff, status, failure.Code, failure.Error)
+	}
+	r.note("drove the %s's POST /legion/v1/handoff/complete at %s naming its own %s record %s, verdict %q: 200",
+		worker.role, parentWaitsHead, word, handoff, verdict)
+	return next
+}
+
+// nextStartHeld has the parent's worker complete its phase (finishPhase) and requires the open
+// child key to hold the parent's next start: the parent waits in awaiting_children on key alone
+// (heldOn).
+func (r *parentWaitsCloseLive) nextStartHeld(key, what string) {
+	r.t.Helper()
+	r.finishPhase()
+	r.heldOn(key, what)
+}
+
+// nextStartRuns has the parent's worker complete its phase (finishPhase) and requires no child to
+// hold the parent's next start: the parent stands in the next phase in its slot, out of
+// admission.blocked, with that phase's worker given the entry the start raised.
+func (r *parentWaitsCloseLive) nextStartRuns(what string) {
+	r.t.Helper()
+	next := r.finishPhase()
+	r.waitForState(what, func(state api.State) bool {
+		root := state.Issues[r.key]
+		return root.Phase == next && root.Slot != nil && blockedBy(state, r.key) == nil &&
+			root.PhaseEntry > 0 && root.PhaseEntry == root.GivenEntry
+	})
+}
+
+// workNextTask makes the worker of the phase the parent stands in the parent's worker, registering
+// the tester the first time the parent tests, and has it take the task of that phase's start. The
+// task is judged by the store, not by its words: the prompt the turn took must be the confirmed
+// delivery of the phase's current entry, in the parent's slot. It answers the parent's work then
+// and the durable outbox mark the next checks read after.
+func (r *parentWaitsCloseLive) workNextTask() (parentWaitsWork, int64) {
+	r.t.Helper()
+	at := r.issue(r.key).Phase
+	switch at {
+	case phase.Implementing:
+		r.worker = r.imp
+	case phase.Testing:
+		if r.test == nil {
+			r.test = r.claimant(claim.RoleTester, "ses_tester")
+		}
+		r.worker = r.test
+	default:
+		r.t.Fatalf("%s stands in %s, want implementing or testing for its worker to take a task", r.key, at)
+	}
+	prompt := r.worker.takeTask("")
+	work := r.parentWork()
+	if work.phase != at || work.slot < 0 || work.entry == 0 || work.deliveryID != prompt.DeliveryID || work.deliveryEntry != work.entry ||
+		work.confirmed == 0 || work.claimState != supervise.StateWorking {
+		r.t.Fatalf("the %s took delivery %s in %s, want the confirmed delivery of the phase's current entry in the parent's slot; the store holds %+v",
+			r.worker.role, prompt.DeliveryID, at, work)
+	}
+	r.note("the %s took and works delivery %s, the confirmed task of %s's entry %d in %s (%s)",
+		r.worker.role, prompt.DeliveryID, r.key, work.entry, at, firstLine(prompt.Message))
+	return work, r.outboxMark()
+}
+
+// mirroredReopenHolds puts a person's reopen of the closed child in the mirror, through a real
+// controller observation, before its issue event reaches the child's record. Admission passes
+// leave the parent's tester at work, and its completion then has the reopen hold the parent's next
+// start before the event; once the event applies, further passes keep the parent waiting.
 func (r *parentWaitsCloseLive) mirroredReopenHolds() {
+	before, mark := r.parentWork(), r.outboxMark()
 	reopen := r.seq + 1
 	r.board.place(r.child, "todo", r.key, false)
 	r.tick(intake.IssueStatus{Key: r.child, Project: r.cfg.Project, Parent: r.key, Status: "todo", Seq: reopen})
@@ -445,11 +538,13 @@ func (r *parentWaitsCloseLive) mirroredReopenHolds() {
 		!child.Behind(mirror.Seq) || mirror.Status != "todo" || mirror.Seq != reopen {
 		r.t.Fatalf("the mirror-before-record control did not establish its ordering: child %+v, mirror %+v", child, mirror)
 	}
+	r.note("newer reopen in mirror before record: %s todo at %d, record still done at %d", r.child, mirror.Seq, child.LastDispatchSeq)
+	r.parentKeeps(before, mark, "the newer mirrored reopen stopped the parent's tester in the middle of its phase")
+	r.nextStartHeld(r.child, "the newer mirrored reopen holds the parent before its issue event")
 	if work := r.parentWork(); work.phase != phase.AwaitingChildren || work.slot != -1 {
 		r.t.Fatalf("the newer mirrored reopen did not hold the parent's persisted work before its issue event: %+v", work)
 	}
-	r.note("newer reopen in mirror before record: %s todo at %d, record still done at %d", r.child, mirror.Seq, child.LastDispatchSeq)
-	r.heldOn(r.child, "the newer mirrored reopen holds the parent before its issue event")
+	r.worker.endTurn()
 	// publishIssue advances r.seq to reopen: this envelope is the observation the tick saw.
 	r.publishIssue(r.child, "todo", r.key, false)
 	testwait.Eventually(r.t, "the same reopen to reach the child record", func() bool {

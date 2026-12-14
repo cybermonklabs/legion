@@ -9,22 +9,30 @@
 # the child's pull request has merged and the child is done, the root stands in testing again, and
 # its tester gets a start whose task names the child that merged and asks for no merge of the
 # default branch.
-# A second run seeds the child at merging, then drives GitHub's merge to verifying and the
-# daemon's checks close while the mirror still shows testing. Repeated real
-# admission passes must keep the parent's phase, phase entry, slot and confirmed worker task,
-# with no retirement or children-wait effect in the durable history before and after the echo.
-# A newer reopen already in the mirror must hold the parent before and after it reaches the
-# child record, and a filed child that was never released must hold it too.
+# A second run seeds the child at merging: admission passes leave the parent's implementer at
+# work while that open child stands under it, and its completion of implementing has the child
+# hold the parent's next start, testing, in awaiting_children. GitHub's merge then takes the
+# child to verifying and the parent back to testing, and the daemon's checks close commits while
+# the mirror still shows testing. Repeated real admission passes must keep the parent's phase,
+# phase entry, slot and confirmed worker task, with no replacement start or children-wait effect
+# in the durable history before and after the echo. A newer reopen already in the mirror must
+# stop no worker and hold the parent's next start, which its tester's completion raises, before
+# and after it reaches the child record, and a filed child that was never released must hold it
+# too. Admission passes leave a running parent alone whatever its children, so every later run
+# reads the child at the parent's next start: the parent's worker completes its phase, and the
+# next start must run where the child reads closed and wait where it reads open.
 # A third run seeds the child at merging too and drives its merge to verifying. The daemon's
 # checks close then commits after the daemon wrote testing but before the child's record applied
 # that testing echo, while the mirror already shows testing. Three real admission passes must
 # keep the parent's phase, slot and confirmed worker task, and queue no parent effect in the
-# durable history. A fourth run takes the same close further: the late testing echo reaches the
-# child's record, then the close echo does, and the parent keeps its work after each while the
-# record keeps the child closed. A fifth run puts a person's reopen in the mirror before the
-# close echo reaches the record; once the close echo and then the reopen apply, the reopen holds
-# the parent. A sixth run closes a child that ran as a tree of its own and moves it to
-# in_progress with no legion label: the parent keeps its work before the move's event and after.
+# durable history, and the parent's next start must run. A fourth run takes the same close
+# further: the late testing echo reaches the child's record, then the close echo does, and the
+# parent keeps its work and runs its next start after each while the record keeps the child
+# closed. A fifth run puts a person's reopen in the mirror before the close echo reaches the
+# record; once the close echo applies, and again once the reopen applies, the reopen holds the
+# parent's next start. A sixth run closes a child that ran as a tree of its own and moves it to
+# in_progress with no legion label: the parent keeps its work and runs its next start before the
+# move's event and after.
 # A seventh run makes the third run's close with its done write held unmade, and restarts the
 # daemon: while none runs, the testing echo reaches the stream and Dispatch's event log, and the
 # listing shows the child at testing, so the boot holds the child's summary until the consumer
@@ -34,44 +42,51 @@
 # finds the daemon's own testing the newest status change, and the record keeps the close. Two
 # further caught-up restarts show a person's title edit and same-status write without a new move;
 # both keep the close and the parent's work. In the seventh and eighth runs, the parent keeps its
-# work across the restart, the done write and its echo, and a person's reopen after them holds it.
+# work across the restart, the done write and its echo, and a person's reopen after them holds
+# its next start.
 # A ninth run puts a person's move of the closed child to in_progress after the daemon's testing,
-# both in that log alone: the caught-up listing applies the move, and it holds the parent.
+# both in that log alone: the caught-up listing applies the move, and it holds the parent's next
+# start.
 # A tenth run first applies the testing echo through the real consumer, then restarts with a
 # person's in_progress and testing round trip in the log alone. The naturally caught-up listing
-# applies testing despite its equality with the last observed Dispatch status, and holds the parent.
+# applies testing despite its equality with the last observed Dispatch status, and holds the
+# parent's next start.
 # An eleventh run seeds a closed own-tree child whose last observed Dispatch status is todo at
 # sequence 1, with its legion label retained, then restarts through the real boot listing with
 # no new stream event. The child must keep its phase, status, generation and sequence, and the
-# parent must keep its work with no parent effect in the durable history. This case seeds the
-# close rather than executing the close handler.
+# parent must keep its work with no parent effect in the durable history and run its next start.
+# This case seeds the close rather than executing the close handler.
 # That run gets a 5m test deadline: it restarts a seeded fixture and waits for no merge or
 # held close.
 # Three more runs prepare a verifying child's testing listing before its real checks close:
 # boot and HTTP-503 retry listings held behind another event, and a person's history-only round
 # trip under that same hold. The first two keep the close and parent's work through release and
-# the done echo; the person's fresh move must apply and hold the parent.
+# the done echo; the person's fresh move must apply and hold the parent's next start.
 # Two more runs answer the boot's history read of a verifying child with HTTP 503, so the boot
 # leaves it out, and commit its real checks close before the first retry pass, with the consumer
 # caught up. Once the read answers again, that pass applies a person's history-only round trip,
-# which holds the parent, or keeps the close over the daemon's own testing and the parent's work.
+# which holds the parent's next start, or keeps the close over the daemon's own testing and the
+# parent's work.
 # Three more runs read mirror-only todos through the actual controller's HTTP source recovery.
 # A failed after-merge check starts a real next change and its marked todo request; a passing read
 # ends that change and the real checks close commits while later status writes stay unrun.
-# The marked todo keeps the close and parent's work before and after native delivery and across
-# later admission passes with no reading. After the native identity sweep, a non-status comment
-# raises the reading sequence but its consumed status source still keeps that work.
+# The marked todo keeps the close and parent's work, and holds no next start, before and after
+# native delivery and across later admission passes with no reading. After the native identity
+# sweep, a non-status comment raises the reading sequence but its consumed status source still
+# keeps that work and holds no next start.
 # A person's subsequent away-and-back todo, a fresh unmarked todo after a real close, and the
-# architect's actual rerun_child todo before its route applies must each hold the parent.
+# architect's actual rerun_child todo before its route applies must each hold the parent's next
+# start.
 # The whole daemon is booted by the function
 # `legion start` calls, over a real PostgreSQL and a real nats-server, and driven through
 # Dispatch's and GitHub's envelopes on the ENVOY_NOTIFICATIONS stream, the daemon's own HTTP
 # routes and its worker stream, plus real controller ticks through the supervising hook.
 # The driver speaks the stream as `legion worker-shim` does. It reads the state API, persisted
 # records and durable outbox history, Dispatch's and the listener's stand-ins, and the
-# implementer's connection (packages/daemon/internal/daemon/parent_waits*_live_test.go,
-# built with `-tags e2e`). Each check prints `== <name>`, what it observed and
-# `ok <name>`; the first that fails ends the run non-zero, naming it.
+# implementer's and the tester's connections
+# (packages/daemon/internal/daemon/parent_waits*_live_test.go, built with `-tags e2e`). Each check
+# prints `== <name>`, what it observed and `ok <name>`; the first that fails ends the run non-zero,
+# naming it.
 #
 # Run it from a checkout on a Linux host with go, awk and python3, as
 #   LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \

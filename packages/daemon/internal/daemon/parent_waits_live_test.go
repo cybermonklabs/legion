@@ -10,11 +10,14 @@
 // its tester is started with a task that names the child that merged and asks for no merge of the
 // default branch.
 //
-// A second run, in parent_waits_close_live_test.go, closes the merged child through the daemon's
-// checks while its mirror still shows testing. Real admission passes and durable outbox history
-// must leave the running parent's slot, entry and confirmed task intact before and after the
-// close echo. A newer mirror reopen must hold it before and after that event reaches the record;
-// a filed child that was never released must still hold it too.
+// A second run, in parent_waits_close_live_test.go, takes a merging child through its merge and the
+// daemon's checks close while the child's mirror still shows testing. Real admission passes and
+// durable outbox history must leave the running parent's slot, entry and confirmed task intact
+// before and after the close echo. A newer mirror reopen must hold the parent's next start, which
+// its worker's completion raises, before and after that event reaches the record; a filed child
+// that was never released must still hold it too. The other parent_waits_*_live_test.go runs order
+// the child's close against its echoes, a restart, a held listing and a stale todo, and read the
+// child's judgement at the parent's next start.
 // scripts/e2e/parent-waits.sh builds one driver binary with `-tags e2e` and gives each test a
 // fresh nats-server through lib/live-daemon-proof.sh. PostgreSQL is LEGION_TEST_PG_DSN's server.
 //
@@ -28,10 +31,11 @@
 // daemon's own HTTP routes for each role's registration, readiness, grants, the architect's
 // set_child_todo and the implementer's completion; and the daemon's worker stream for the
 // implementer's and the tester's turns.
-// The second run also applies controller observations through the supervising hook, with the
-// daemon's own mirror, workflow and admission handlers.
-// Each step reads the state API, the Dispatch and listener stand-ins and the implementer's
-// connection; the close interval also reads persisted work and the complete committed outbox
+// The other runs also apply controller observations through the supervising hook, with the
+// daemon's own mirror, workflow and admission handlers, and the completions of the parent's
+// implementer and tester over the daemon's HTTP routes.
+// Each step reads the state API, the Dispatch and listener stand-ins and the workers'
+// connections; the close interval also reads persisted work and the complete committed outbox
 // history, including state changes whose effects have already run.
 //
 // What the proof stands in for lies outside the change. The broker is a native nats-server the

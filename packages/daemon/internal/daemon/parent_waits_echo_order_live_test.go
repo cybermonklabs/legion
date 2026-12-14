@@ -19,11 +19,13 @@ import (
 
 // A person reopens the child after Dispatch took the daemon's done write, and a controller
 // listing puts that reopen in the mirror before the child's record applies the close echo. Once
-// the close echo and then the reopen reach the record, the reopen holds the parent.
+// the close echo reaches the record, admission passes still leave the parent's tester at work, and
+// the reopen holds the parent's next start; once the reopen reaches the record too, it still holds.
 func TestAReopenSeenBeforeTheCloseEchoHoldsTheParentOnceTheEchoAppliesLive(t *testing.T) {
 	// Not parallel: this proof owns the NATS stream and daemon log supplied by its runner.
 	r := newParentWaitsCloseLive(t)
 	r.mergedChildReturnsTheParent()
+	before, mark := r.parentWork(), r.outboxMark()
 	r.holdReads.Store(false)
 	testwait.Receive(t, "the checks close to commit before its done write", r.closeBlocked)
 	r.releaseClose()
@@ -45,8 +47,9 @@ func TestAReopenSeenBeforeTheCloseEchoHoldsTheParentOnceTheEchoAppliesLive(t *te
 	if _, mirror := r.childAndMirror(r.child); mirror.Status != "todo" || mirror.Seq != reopen {
 		t.Fatalf("the close echo replaced the newer reopen in the mirror: %+v", mirror)
 	}
-	r.tick()
-	r.heldOn(r.child, "the reopen seen before the close echo holds the parent once the close echo applies")
+	r.parentKeeps(before, mark, "the reopen seen before the close echo stopped the parent's tester in the middle of its phase")
+	r.nextStartHeld(r.child, "the reopen seen before the close echo holds the parent once the close echo applies")
+	r.worker.endTurn()
 	r.publishIssue(r.child, "todo", r.key, false)
 	testwait.Eventually(t, "the reopen to reach the child's record", func() bool {
 		child, _ := r.childAndMirror(r.child)
@@ -60,24 +63,23 @@ func TestAReopenSeenBeforeTheCloseEchoHoldsTheParentOnceTheEchoAppliesLive(t *te
 
 // A closed child that ran as a tree of its own is moved back to in_progress by a person, and a
 // controller listing puts that move in the mirror before its event. Without the legion label the
-// move re-admits nothing, so the child's own record reads it closed once the event applies: the
-// running parent keeps its work before the event and after it.
+// move re-admits nothing, so the child's own record reads it closed once the event applies: no
+// admission pass interrupts the running parent, and its next start runs before the event and
+// after it.
 func TestAClosedChildThatIsATreeOfItsOwnMovedToInProgressKeepsItsParentLive(t *testing.T) {
 	// Not parallel: this proof owns the NATS stream and daemon log supplied by its runner.
 	r := newClosedRootChildLive(t)
 	r.arch = r.register(claim.RoleArchitect, "ses_architect")
 	r.arch.ready()
 	r.imp = r.claimant(claim.RoleImplementer, "ses_implementer")
+	r.worker = r.imp
 	r.imp.takeTask("")
 	r.tick(intake.IssueStatus{Key: r.child, Project: r.cfg.Project, Parent: r.key, Status: "done", Seq: r.seq})
 	before := r.parentWork()
 	if before.phase != phase.Implementing || before.slot < 0 {
 		t.Fatalf("the parent is not working in its slot: %+v", before)
 	}
-	var mark int64
-	if err := r.st.Pool().QueryRow(t.Context(), "select coalesce(max(id), 0) from outbox_written").Scan(&mark); err != nil {
-		t.Fatal(err)
-	}
+	mark := r.outboxMark()
 	moved := r.seq + 1
 	r.board.place(r.child, "in_progress", r.key, false)
 	r.tick(intake.IssueStatus{Key: r.child, Project: r.cfg.Project, Parent: r.key, Status: "in_progress", Seq: moved})
@@ -89,6 +91,9 @@ func TestAClosedChildThatIsATreeOfItsOwnMovedToInProgressKeepsItsParentLive(t *t
 		t.Fatalf("moving the closed child that is a tree of its own to in_progress interrupted its parent before the event: got %+v, want %+v", got, before)
 	}
 	r.noParentEffects(mark)
+	r.nextStartRuns("the parent's next start, testing, running while the move to in_progress is in the mirror alone")
+	r.worker.endTurn()
+	before, mark = r.workNextTask()
 	r.publishIssue(r.child, "in_progress", r.key, false)
 	testwait.Eventually(t, "the move to reach the child's record", func() bool {
 		child, _ := r.childAndMirror(r.child)
@@ -97,6 +102,7 @@ func TestAClosedChildThatIsATreeOfItsOwnMovedToInProgressKeepsItsParentLive(t *t
 	child, _ = r.childAndMirror(r.child)
 	r.note("after the move's event: record phase %s, status %s, tree %s, in the workflow %t", child.Phase, child.Status, child.Tree, record.InWorkflow(*child))
 	r.parentKeeps(before, mark, "moving the closed child that is a tree of its own to in_progress interrupted its parent after the event")
+	r.nextStartRuns("the parent's next start, implementing, running after the move's event")
 }
 
 // newClosedRootChildLive boots the daemon over the parent seed implements, implementing in its
@@ -134,23 +140,22 @@ func newClosedRootChildLive(t *testing.T) *parentWaitsCloseLive {
 }
 
 // A completed own-tree child can still show its previously applied todo in Dispatch before the
-// daemon's queued phase and close writes echo. Reading that same sequence is not a new reopen.
+// daemon's queued phase and close writes echo. Reading that same sequence is not a new reopen, so
+// it holds no next start of the parent.
 func TestAnEqualSequenceTodoListingOfAClosedOwnTreeChildKeepsItsParentLive(t *testing.T) {
 	// Not parallel: this proof owns the stream and daemon log supplied by its runner.
 	r := newClosedRootChildLive(t)
 	r.arch = r.register(claim.RoleArchitect, "ses_architect")
 	r.arch.ready()
 	r.imp = r.claimant(claim.RoleImplementer, "ses_implementer")
+	r.worker = r.imp
 	r.imp.takeTask("")
 	r.tick(intake.IssueStatus{Key: r.child, Project: r.cfg.Project, Parent: r.key, Status: "done", Seq: r.seq})
 	before := r.parentWork()
 	if before.phase != phase.Implementing || before.slot < 0 {
 		t.Fatalf("the parent is not working in its slot: %+v", before)
 	}
-	var mark int64
-	if err := r.st.Pool().QueryRow(t.Context(), "select coalesce(max(id), 0) from outbox_written").Scan(&mark); err != nil {
-		t.Fatal(err)
-	}
+	mark := r.outboxMark()
 	r.restart(func() {
 		// Seed the closed child's last applied observation as todo, with the legion label still
 		// present. This is a fixture snapshot, not a simulated status-change event or move proof.
@@ -174,4 +179,5 @@ func TestAnEqualSequenceTodoListingOfAClosedOwnTreeChildKeepsItsParentLive(t *te
 		t.Fatalf("equal-sequence todo listing re-admitted the committed close of own-tree child %s: got %+v", r.child, child)
 	}
 	r.parentKeeps(before, mark, "equal-sequence todo listing of closed own-tree child interrupted the parent")
+	r.nextStartRuns("the parent's next start, testing, running after the equal-sequence todo listing")
 }

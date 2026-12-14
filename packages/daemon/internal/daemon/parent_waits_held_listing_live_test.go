@@ -77,7 +77,7 @@ func TestAHeldListingPreparedBeforeTheChecksCloseAppliesAPersonsMoveLive(t *test
 		t.Fatalf("the held listing hid the person's fresh testing round trip behind the checks close: child %+v, mirror %+v", child, mirror)
 	}
 	r.tick()
-	r.heldOn(r.child, "the person's move from the original held listing holds the parent")
+	r.nextStartHeld(r.child, "the person's move from the original held listing holds the parent")
 }
 
 func TestARetryAfterTheChecksCloseAppliesAPersonsMoveTheBootLeftOutLive(t *testing.T) {
@@ -88,7 +88,7 @@ func TestARetryAfterTheChecksCloseAppliesAPersonsMoveTheBootLeftOutLive(t *testi
 		t.Fatalf("the retry after the checks close did not apply the person's testing round trip the boot left out: child %+v, mirror %+v", child, mirror)
 	}
 	r.tick()
-	r.heldOn(r.child, "the person's move the retry applied after the checks close holds the parent")
+	r.nextStartHeld(r.child, "the person's move the retry applied after the checks close holds the parent")
 }
 
 func TestARetryAfterTheChecksCloseKeepsTheCloseOverTheDaemonsEchoTheBootLeftOutLive(t *testing.T) {
@@ -215,24 +215,16 @@ func closeWithVerifyingListingHeld(t *testing.T, retry, personRoundTrip bool) (*
 
 // verifyingChildWithConfirmedParent is the start every ordering of this file shares: C's real
 // merge has taken it to verifying, the daemon's real testing write of C has reached Dispatch at 2
-// but its event never reaches NATS or the record, and R works its confirmed returned task. It
-// answers R's work then and the mark of the durable outbox history the parent checks read after.
+// but its event never reaches NATS or the record, and R's tester works its confirmed returned
+// task. It answers R's work then and the mark of the durable outbox history the parent checks read
+// after.
 func verifyingChildWithConfirmedParent(t *testing.T) (*parentWaitsCloseLive, parentWaitsWork, int64) {
 	t.Helper()
 	r := newParentWaitsCloseLive(t)
 	r.mergeChildToVerifying()
 	// The real testing write reached Dispatch, but its event never reaches NATS or the record.
 	r.tick(intake.IssueStatus{Key: r.child, Project: r.cfg.Project, Parent: r.key, Status: "testing", Seq: 2})
-	returned := r.imp.takeTask("")
-	before := r.parentWork()
-	if before.phase != phase.Implementing || before.slot < 0 || before.deliveryID != returned.DeliveryID ||
-		before.deliveryEntry != before.entry || before.confirmed == 0 {
-		t.Fatalf("the parent has no confirmed returned task to preserve: %+v", before)
-	}
-	var mark int64
-	if err := r.st.Pool().QueryRow(t.Context(), "select coalesce(max(id), 0) from outbox_written").Scan(&mark); err != nil {
-		t.Fatal(err)
-	}
+	before, mark := r.workNextTask()
 	return r, before, mark
 }
 
