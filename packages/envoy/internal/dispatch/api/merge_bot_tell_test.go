@@ -108,6 +108,7 @@ func TestMergeBotTellerExplainsEachDepartureWithoutPrivateRankText(t *testing.T)
 }
 
 func TestMergeBotTellerNamesPersonOrderOnHolderConflict(t *testing.T) {
+	t.Parallel()
 	left := mergebot.StagingLeft{
 		Repo: "cybermonklabs/legion", Number: 1, Head: strings.Repeat("a", 40),
 		Reason: mergebot.LeftConflict, Test: "a.go",
