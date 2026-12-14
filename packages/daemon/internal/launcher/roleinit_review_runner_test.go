@@ -195,6 +195,22 @@ func TestAReviewerFirstOnANewVolumeReachesItsLaunchCommitGitWithNoScratch(t *tes
 	}
 }
 
+// A reviewer told a recorded head but no repository to fetch it from is refused, naming
+// workspace.ReviewRepositoryEnv, before it looks for a git: the daemon tells that repository with
+// every head, and no other repository holds the commits of another repository's pull request. PATH
+// holds no git, so a preparation that went on past the variable would be refused for the git
+// instead, naming no variable.
+func TestAReviewerToldNoReviewRepositoryIsRefusedNamingIt(t *testing.T) {
+	// Not parallel: it sets the reviewer's launch variables and PATH in the whole process's environment (t.Setenv).
+	t.Setenv(workspace.ReviewHeadEnv, strings.Repeat("1", 40))
+	t.Setenv(workspace.ReviewBaseEnv, strings.Repeat("2", 40))
+	t.Setenv(workspace.ReviewRepositoryEnv, "")
+	t.Setenv("PATH", t.TempDir())
+	if err := prepareReviewObjects(t.Context(), t.TempDir()); err == nil || !strings.Contains(err.Error(), workspace.ReviewRepositoryEnv) {
+		t.Fatalf("the preparation of a reviewer told no repository = %v, want a refusal naming %s", err, workspace.ReviewRepositoryEnv)
+	}
+}
+
 // TestReviewRunnerHelper is the reviewer's role-init as far as its launch-commit preparation, in
 // user and mount namespaces where it is uid 0: roleWorkspace for a reviewer told a recorded head,
 // whose first git is the probe, then, where the plan asks for it, the probe under a runner with no
@@ -221,7 +237,7 @@ func TestReviewRunnerHelper(t *testing.T) {
 	}
 	told := map[string]string{
 		"PATH": plan.Bin + string(os.PathListSeparator) + os.Getenv("PATH"), "LEGION_WORKSPACE": plan.Workspace,
-		workspace.ReviewHeadEnv: strings.Repeat("1", 40), workspace.ReviewBaseEnv: strings.Repeat("2", 40),
+		workspace.ReviewHeadEnv: strings.Repeat("1", 40), workspace.ReviewBaseEnv: strings.Repeat("2", 40), workspace.ReviewRepositoryEnv: "acme/widgets",
 	}
 	if plan.TempDir != "" {
 		// The helper is told the plan's scratch and none of this process's own, which are the

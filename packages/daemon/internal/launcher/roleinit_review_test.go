@@ -336,7 +336,7 @@ func (s *reviewStage) roleEnv(workspaceDir, head string, extra ...string) []stri
 		"TMPDIR="+s.tmp)
 	env = append(env, extra...)
 	if head != "" {
-		env = append(env, workspace.ReviewHeadEnv+"="+head, workspace.ReviewBaseEnv+"="+s.base)
+		env = append(env, workspace.ReviewHeadEnv+"="+head, workspace.ReviewBaseEnv+"="+s.base, workspace.ReviewRepositoryEnv+"=acme/widgets")
 	}
 	return env
 }

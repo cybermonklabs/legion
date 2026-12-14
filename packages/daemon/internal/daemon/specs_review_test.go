@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -22,10 +23,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -46,7 +49,7 @@ func TestHostReviewerUsesCompiledGitBehindTheWorkspaceWrapper(t *testing.T) {
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+filepath.Dir(git))
 	p := plan{
 		tools: map[string]string{"git": wrapper},
-		prepareReview: func(context.Context, string, ghrepo.Repository, string, string, string) error {
+		prepareReview: func(context.Context, string, ghrepo.Repository, ghrepo.Repository, string, string, string) error {
 			return nil
 		},
 	}
@@ -74,7 +77,7 @@ func TestHostReviewerPreparesObjectsInTheExistingWorkspace(t *testing.T) {
 	const base = "1123456789abcdef0123456789abcdef01234567"
 	var ensured, headsRead []string
 	var refuse, refuseHead error
-	repo := ghrepo.MustParse("acme/widgets")
+	repo, reviewed := ghrepo.MustParse("acme/widgets"), ghrepo.MustParse("acme/deploy")
 	bot := runtime.GitIdentity{Name: "legion-review[bot]", Email: "9+legion-review[bot]@users.noreply.github.com"}
 	state := t.TempDir()
 	s := specs{
@@ -90,12 +93,12 @@ func TestHostReviewerPreparesObjectsInTheExistingWorkspace(t *testing.T) {
 			ensured = append(ensured, "workspace "+issue+" "+repo.String()+"@"+defaultBranch)
 			return nil
 		},
-		reviewCommits: func(_ context.Context, issue string, _ claim.Token) (string, string, error) {
+		reviewCommits: func(_ context.Context, issue string, _ claim.Token) (ghrepo.Repository, string, string, error) {
 			headsRead = append(headsRead, issue)
-			return head, base, refuseHead
+			return reviewed, head, base, refuseHead
 		},
-		prepareReview: func(_ context.Context, issue string, repo ghrepo.Repository, _, base, at string) error {
-			ensured = append(ensured, "review objects "+issue+" "+repo.String()+" "+base+".."+at)
+		prepareReview: func(_ context.Context, issue string, repo, from ghrepo.Repository, _, base, at string) error {
+			ensured = append(ensured, "review objects "+issue+" "+repo.String()+" from "+from.String()+" "+base+".."+at)
 			return refuse
 		},
 		reviewGit: "/usr/bin/git",
@@ -113,7 +116,7 @@ func TestHostReviewerPreparesObjectsInTheExistingWorkspace(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SpawnSpec of the reviewer: %v", err)
 	}
-	if want := []string{"workspace S1-2 acme/widgets@release/v7.1", "review objects S1-2 acme/widgets " + base + ".." + head}; !slices.Equal(ensured, want) {
+	if want := []string{"workspace S1-2 acme/widgets@release/v7.1", "review objects S1-2 acme/widgets from acme/deploy " + base + ".." + head}; !slices.Equal(ensured, want) {
 		t.Errorf("the reviewer's launch ensured %q, want %q", ensured, want)
 	}
 	if spec.ReviewHead != head || !slices.Equal(headsRead, []string{"S1-2"}) {
@@ -174,8 +177,8 @@ func TestHostReviewerPreparesObjectsInTheExistingWorkspace(t *testing.T) {
 	if len(ensured) != 0 {
 		t.Errorf("a pod reviewer's launch ensured %q on the host, want nothing", ensured)
 	}
-	if spec.ReviewHead != head || spec.ReviewBase != base {
-		t.Errorf("pod review commits = %s..%s, want %s..%s", spec.ReviewBase, spec.ReviewHead, base, head)
+	if spec.ReviewHead != head || spec.ReviewBase != base || spec.ReviewRepository != reviewed {
+		t.Errorf("pod review commits = %s..%s of %s, want %s..%s of %s", spec.ReviewBase, spec.ReviewHead, spec.ReviewRepository, base, head, reviewed)
 	}
 	for name := range spec.Env {
 		if name == "PATH" || strings.HasPrefix(name, "GIT_CONFIG_") {
@@ -193,7 +196,7 @@ func TestAReviewersHeadIsThePullRequestHeadTheStoreRecords(t *testing.T) {
 	if head, err := w.reviewHead(t.Context(), "CAPTURE-1", captureReviewClaim); err != nil || head != "" {
 		t.Fatalf("the head of an issue with no pull request recorded = %q, %v; want none", head, err)
 	}
-	if head, base, err := w.reviewCommits(t.Context(), "CAPTURE-1", captureReviewClaim); err == nil || errors.Is(err, supervise.ErrLaunchWaits) || head != "" || base != "" {
+	if _, head, base, err := w.reviewCommits(t.Context(), "CAPTURE-1", captureReviewClaim); err == nil || errors.Is(err, supervise.ErrLaunchWaits) || head != "" || base != "" {
 		t.Fatalf("review launch without a pull request = %q..%q, %v; want a refusal that is no wait", base, head, err)
 	}
 	seedCapture(t, pool, phase.Reviewing, "in_progress")
@@ -437,7 +440,7 @@ func TestAReviewersLaunchReadsThePullRequestItsIssueLinksOnAnotherBranch(t *test
 			tc.seed(t, pool)
 			seedLinks(t, pool, "CAPTURE-1", []record.PullRequestLink{{Issue: "CAPTURE-1", Repo: "acme/widgets", Number: 9118}}, tc.linked)
 			w := readRuntime(pool, github, quietLogger())
-			head, base, err := w.reviewCommits(t.Context(), "CAPTURE-1", tc.token)
+			reviewed, head, base, err := w.reviewCommits(t.Context(), "CAPTURE-1", tc.token)
 			fenced, fenceErr := w.reviewHead(t.Context(), "CAPTURE-1", tc.token)
 			if !tc.reads {
 				if err == nil || errors.Is(err, supervise.ErrLaunchWaits) || head != "" || base != "" || fenceErr != nil || fenced != "" {
@@ -445,13 +448,97 @@ func TestAReviewersLaunchReadsThePullRequestItsIssueLinksOnAnotherBranch(t *test
 				}
 				return
 			}
-			if err != nil || head != linkedHead || base != linkedBase {
-				t.Fatalf("%s's launch reads %q..%q, %v; want linked #9118's %s..%s", tc.token, base, head, err, linkedBase, linkedHead)
+			if err != nil || head != linkedHead || base != linkedBase || reviewed != acmeWidgets {
+				t.Fatalf("%s's launch reads %q..%q of %s, %v; want linked #9118's %s..%s of %s", tc.token, base, head, reviewed, err, linkedBase, linkedHead, acmeWidgets)
 			}
 			if fenceErr != nil || fenced != linkedHead {
 				t.Fatalf("a send to %s is fenced to %q, %v; want the head its launch read, %s", tc.token, fenced, fenceErr, linkedHead)
 			}
 		})
+	}
+}
+
+// fetchOriginActs is workspace acts whose review preparation records where its fetch goes and the
+// token it presents, and fetches nothing. Every other act is the embedded nil interface's, so a
+// test that reaches one fails.
+type fetchOriginActs struct {
+	workspaceActs
+	mu      sync.Mutex
+	fetches []string
+}
+
+func (a *fetchOriginActs) PrepareReview(ctx context.Context, _ string, _ reviewObjects, origin reviewOrigin, _ paneuser.Lines) error {
+	token, err := origin.Token(ctx)
+	if err != nil {
+		return err
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.fetches = append(a.fetches, origin.URL+" as "+token)
+	return nil
+}
+
+func (*fetchOriginActs) CloneLockAcross(string) sync.Locker { return nil }
+
+// A tmux reviewer's launch prepares the commits it reviews from the repository of the pull request
+// it reviews, which can be another than the issue's. CAPTURE-1, of acme/widgets, links
+// partner/deploy#6990, open on fix/deploy, and has no pull request of its own, so the launch reads
+// #6990's head and base. Its preparation (outbox.ensureReviewObjects) fetches them into CAPTURE-1's
+// shared clone from partner/deploy on GitHub, with the implement App's read token for partner.
+//
+// The fault it catches is a preparation that fetches from the issue's own repository, which holds
+// neither commit of another repository's pull request, so the launch fails there.
+func TestAReviewersLaunchFetchesFromTheRepositoryOfThePullRequestItReviews(t *testing.T) {
+	t.Parallel()
+	const head, base = "6990000000000000000000000000000000006990", "ba5e000000000000000000000000000000006990"
+	deploy := ghrepo.MustParse("partner/deploy")
+	github := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/repos/partner/deploy/pulls/6990" {
+			githubtest.Unexpected(t, w, r)
+			return
+		}
+		fmt.Fprintf(w, `{"number":6990,"head":{"sha":%q},"base":{"sha":%q}}`, head, base)
+	}})
+	pool := isolatedOutboxPool(t)
+	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := seedIssueAt(ctx, tx, record.NewStore(), record.Issue{Key: "CAPTURE-1", Repo: "acme/widgets", DefaultBranch: "main",
+			GitHubRepo: "acme/widgets", Tree: "CAPTURE-1", Project: "CAPTURE", Title: "root", Phase: phase.Reviewing, Generation: 1,
+			Status: "in_progress", Rank: "U"}, phase.Reviewing)
+		return err
+	}); err != nil {
+		t.Fatalf("seed CAPTURE-1 at reviewing: %v", err)
+	}
+	seedLinks(t, pool, "CAPTURE-1", []record.PullRequestLink{{Issue: "CAPTURE-1", Repo: deploy.String(), Number: 6990}},
+		linkedPullRow("CAPTURE-1", deploy.String(), 6990, "fix/deploy", head))
+	composer, err := prompts.New(t.TempDir())
+	if err != nil {
+		t.Fatalf("compose the shipped prompts: %v", err)
+	}
+	acts := &fetchOriginActs{}
+	r := &outbox{stateDir: t.TempDir(), tokens: roleTokens{}, log: quietLogger(),
+		supervisor: &supervisor{deps: supervise.Deps{Runtime: fake.NewRuntime()}}, acts: acts}
+	w := readRuntime(pool, github, quietLogger())
+	s := specs{
+		stateDir: t.TempDir(), project: "capture", prompts: composer, appOwners: noAppOwners,
+		repository: func(context.Context, string) (launchRepository, error) {
+			return launchRepository{Repo: acmeWidgets, DefaultBranch: "main"}, nil
+		},
+		identity: func(context.Context, appauth.AppRole, claim.Role, ghrepo.Repository) (runtime.GitIdentity, error) {
+			return runtime.GitIdentity{Name: "legion-review[bot]", Email: "9+legion-review[bot]@users.noreply.github.com"}, nil
+		},
+		hostWorkspaces:  true,
+		ensureWorkspace: func(context.Context, string, ghrepo.Repository, string) error { return nil },
+		reviewCommits:   w.reviewCommits,
+		prepareReview:   r.ensureReviewObjects,
+		reviewGit:       "/usr/bin/git",
+	}
+	spec, err := s.SpawnSpec(t.Context(), supervise.Claim{Token: captureReviewClaim, Issue: "CAPTURE-1", Tree: "CAPTURE-1", Role: claim.RoleReviewer})
+	if err != nil || spec.ReviewHead != head || spec.ReviewBase != base {
+		t.Fatalf("the reviewer's launch = %q..%q, %v; want #6990's %s..%s", spec.ReviewBase, spec.ReviewHead, err, base, head)
+	}
+	want := workspace.GitHubURL(deploy) + " as " + string(appauth.Implement) + "-app-token-for-partner-read"
+	if !slices.Equal(acts.fetches, []string{want}) {
+		t.Fatalf("the reviewer's launch prepared its commits fetching %q, want once from %s", acts.fetches, want)
 	}
 }
 

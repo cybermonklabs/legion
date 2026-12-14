@@ -13,7 +13,6 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 )
@@ -83,7 +82,6 @@ type reviewObjectStore struct {
 	run      Runner
 	metadata string // the read's own bare Git directory, under a trusted staging root
 	objects  string // the workspace's shared object directory
-	repo     ghrepo.Repository
 
 	verified    map[string]bool
 	commits     map[string][]string // verified commit parent headers, bounded by readObjects
@@ -139,7 +137,7 @@ func openReviewObjectStore(ctx context.Context, run Runner, dir string) (*review
 	if err != nil {
 		return nil, err
 	}
-	store.objects, store.repo = objects, workspace.Repo
+	store.objects = objects
 	return store, nil
 }
 

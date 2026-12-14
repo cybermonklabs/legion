@@ -72,11 +72,11 @@ func TestAReviewersNextRoundWaitsForAProcessAtTheNewHead(t *testing.T) {
 		},
 		hostWorkspaces:  true,
 		ensureWorkspace: func(context.Context, string, ghrepo.Repository, string) error { return nil },
-		reviewCommits: func(ctx context.Context, issue string, token claim.Token) (string, string, error) {
+		reviewCommits: func(ctx context.Context, issue string, token claim.Token) (ghrepo.Repository, string, string, error) {
 			head, err := recorded.read(ctx, issue, token)
-			return head, "", err
+			return acmeWidgets, head, "", err
 		},
-		prepareReview: func(_ context.Context, _ string, _ ghrepo.Repository, _, _, at string) error {
+		prepareReview: func(_ context.Context, _ string, _, _ ghrepo.Repository, _, _, at string) error {
 			mu.Lock()
 			defer mu.Unlock()
 			clones = append(clones, at)

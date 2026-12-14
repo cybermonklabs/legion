@@ -1185,11 +1185,14 @@ func (k Known) Validate() error {
 // the plan of Issue defines; Backends); "" is Oh My Pi (Of). ReviewHead and ReviewBase are the
 // commits a reviewer's launch is given: the head of the issue's pull request the daemon records
 // and the pull request's base tip read from the forge (internal/daemon's specs reads them,
-// reviewCommits); "" for every other role and for a launch with no repository. The Sandbox runtime
-// tells a pod's reviewer them as workspace.ReviewHeadEnv and workspace.ReviewBaseEnv, and its
-// role-init fills any of them the shared object store lacks before its shim starts
-// (internal/launcher's prepareReviewObjects). The tmux runtime ignores them: the daemon fills them
-// itself and puts the variables in Env before the launch (internal/daemon's reviewerEnvironment).
+// reviewCommits); "" for every other role and for a launch with no repository. ReviewRepository
+// is that pull request's repository, which holds the two commits and can be another than
+// Repository, since an issue's pull request can be of any repository. The Sandbox runtime tells a
+// pod's reviewer the three as workspace.ReviewHeadEnv, workspace.ReviewBaseEnv and
+// workspace.ReviewRepositoryEnv, and its role-init fills either commit the shared object store
+// lacks from that repository before its shim starts (internal/launcher's prepareReviewObjects).
+// The tmux runtime ignores them: the daemon fills them itself and puts the variables in Env
+// before the launch (internal/daemon's reviewerEnvironment).
 // Neither moves the issue workspace's checkout. They are the commits of this launch alone: a
 // reviewer whose record's head has moved since is started again, on its session, at the new head
 // (supervise's ReviewHeadMoved). Model is the model the harness runs, the `model` the settings
@@ -1227,6 +1230,7 @@ type SpawnSpec struct {
 	Backend           Backend
 	ReviewHead        string
 	ReviewBase        string
+	ReviewRepository  ghrepo.Repository
 	Model             string
 	MergedHeads       []string
 	PlanRole          bool

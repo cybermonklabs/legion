@@ -77,11 +77,13 @@ func TestTheTmuxRuntimesListOfLaunchSpecNamesIsWhatTheBuildersCarry(t *testing.T
 		},
 		hostWorkspaces:  true,
 		ensureWorkspace: func(context.Context, string, ghrepo.Repository, string) error { return nil },
-		reviewCommits: func(context.Context, string, claim.Token) (string, string, error) {
-			return strings.Repeat("a", 40), strings.Repeat("b", 40), nil
+		reviewCommits: func(context.Context, string, claim.Token) (ghrepo.Repository, string, string, error) {
+			return acmeWidgets, strings.Repeat("a", 40), strings.Repeat("b", 40), nil
 		},
-		prepareReview: func(context.Context, string, ghrepo.Repository, string, string, string) error { return nil },
-		reviewGit:     "/usr/bin/git",
+		prepareReview: func(context.Context, string, ghrepo.Repository, ghrepo.Repository, string, string, string) error {
+			return nil
+		},
+		reviewGit: "/usr/bin/git",
 	}
 	claims := []supervise.Claim{{Token: claim.ControllerToken("s1"), Project: "s1", Role: claim.RoleController}}
 	for _, role := range append(slices.Clone(claim.Roles), checker.Name) {

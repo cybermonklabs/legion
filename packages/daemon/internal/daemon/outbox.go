@@ -5974,21 +5974,22 @@ func (r *outbox) ensureWorkspace(ctx context.Context, key string, repo ghrepo.Re
 	return r.provisionIn(ctx, key, repo, defaultBranch, true)
 }
 
-// ensureReviewObjects fills key's workspace's shared object store with the two commits a tmux
-// reviewer's launch reads, base and head, where it lacks them (workspace.PrepareReviewObjects),
-// with the same compiled Git the reviewer reads with, under the issue's turn and the store lock,
-// as a provision of the issue's workspace takes them. The reviewer reads that store without
-// changing the checkout. Under a runtime whose pods provision their own workspaces it does
-// nothing: the reviewer's role-init prepares the objects there.
+// ensureReviewObjects fills key's workspace's shared object store, the clone of repo, with the two
+// commits a tmux reviewer's launch reads, base and head, where it lacks them
+// (workspace.PrepareReviewObjects), with the same compiled Git the reviewer reads with, under the
+// issue's turn and the store lock, as a provision of the issue's workspace takes them. The
+// reviewer reads that store without changing the checkout. Under a runtime whose pods provision
+// their own workspaces it does nothing: the reviewer's role-init prepares the objects there.
 //
 // The acts make the preparation (paneActs.PrepareReview): in this process with no pane user, and
 // in the pane user's helper under one, since the shared clone is then that user's. A commit the
-// store lacks is fetched from where reviewFetchURL says, trusting the configured git origin's CA
-// bundle for its base alone (reviewOrigin.Git), with the implement App's read lease of the owner
-// GitHub holds the record's repository under now, minted only when that fetch runs, under the
-// store lock and the context the act hands it, which under a pane user is the act's own bound
+// store lacks is fetched from reviewed, the repository of the pull request under review, which
+// alone holds its commits and can be another than repo, at where reviewFetchURL says, trusting the
+// configured git origin's CA bundle for its base alone (reviewOrigin.Git), with the implement App's
+// read lease of the owner GitHub holds reviewed under now, minted only when that fetch runs, under
+// the store lock and the context the act hands it, which under a pane user is the act's own bound
 // (reviewOrigin): the acts write it to a one-shot credential where they make a provision's.
-func (r *outbox) ensureReviewObjects(ctx context.Context, key string, repo ghrepo.Repository, git, base, head string) error {
+func (r *outbox) ensureReviewObjects(ctx context.Context, key string, repo, reviewed ghrepo.Repository, git, base, head string) error {
 	if r.podsProvision() {
 		return nil
 	}
@@ -5996,7 +5997,7 @@ func (r *outbox) ensureReviewObjects(ctx context.Context, key string, repo ghrep
 	if err != nil {
 		return err
 	}
-	served := r.repositories.serving(repo)
+	served := r.repositories.serving(reviewed)
 	readToken := func(ctx context.Context) (string, error) {
 		if r.tokens == nil {
 			return "", errors.New("supervise executor has no GitHub App token manager")
@@ -6014,14 +6015,14 @@ func (r *outbox) ensureReviewObjects(ctx context.Context, key string, repo ghrep
 	store, releaseStore := r.provisions.stores.take(located.Clone, r.acts.CloneLockAcross)
 	defer releaseStore()
 	return r.acts.PrepareReview(ctx, r.stateDir, reviewObjects{located: located, git: git, base: base, head: head, store: store},
-		reviewOrigin{URL: reviewFetchURL(r.gitOrigin, repo, served), Token: readToken, Git: r.gitOrigin},
+		reviewOrigin{URL: reviewFetchURL(r.gitOrigin, reviewed, served), Token: readToken, Git: r.gitOrigin},
 		paneuser.Lines{Log: r.log, Level: slog.LevelWarn, Message: "review objects: ", Attrs: []any{"issue", key}})
 }
 
-// reviewFetchURL is where a tmux review fetches the commits its issue's shared clone lacks: GitHub
-// at served, the name a configured rename moved repo to; under a configured git origin, repo under
-// its base, the repository the shared clone is provisioned from and a pod's role-init fetches from
-// (workspace.PreparePodReviewObjects), so the fetch fills the clone from its own repository.
+// reviewFetchURL is where a tmux review fetches the commits its issue's shared clone lacks from
+// repo, the repository of the pull request under review: GitHub at served, the name a configured
+// rename moved repo to; under a configured git origin, repo under its base, its recorded name, as
+// the base mirrors it and as a pod's role-init fetches it (workspace.PreparePodReviewObjects).
 func reviewFetchURL(origin workspace.GitOrigin, repo, served ghrepo.Repository) string {
 	if origin.IsZero() {
 		return workspace.GitHubURL(served)
