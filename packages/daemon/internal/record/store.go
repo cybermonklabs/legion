@@ -94,8 +94,9 @@ func (s *Postgres) StatePublished() bool { return s.state.Load() != nil }
 // record reads its running steps from (issueColumns' last column, pods.RunningColumn,
 // Issue.Running), the daemon's claims, whose recorded role says whether each such step is of its
 // agent's own role and so which claim it runs on (pods.AgentRoleSQL, PlanStep.OfAnotherRole), the
-// step-run rows the record of an issue at step, or held from step, computes its step role from
-// (observedStepRoleColumn, stepRoleSQL, Issue.ObservedStepRole), and the delivery rank state
+// step-run and plan rows the record of an issue at step, or held from step, computes its step role
+// and that standing from (observedStepRoleColumn, standsAtStepSQL, stepRoleSQL,
+// Issue.ObservedStepRole), and the delivery rank state
 // the line is ordered by (RankState).
 // TestAnAdmissionJudgementReadsOnlyTheJudgedTables holds a judgement's reads to this list.
 var judgedTables = []string{"issues", "issue_holds", "slots", "slot_waits", "tree_lifecycles", "design_gates", "outbox",
@@ -191,14 +192,14 @@ var issueColumns = builtSQL(`key, tree, project, title, parent, phase, issues.is
 	pods.RunningColumn("issues.key", "issues.generation"))
 
 // observedStepRoleColumn is the step role of the issue of the outer row of issues, as its read
-// computes it from the issue's step-run rows (stepRoleSQL, the one function of it), where the
-// issue stands at step, held from step or not (StandsAt), and the empty role at every other phase:
-// Issue.ObservedStepRole, which the state route serves. PutStanding writes issues.observed_step_role
-// from the same function, the copy a state event compares, so the route and the events answer
-// with one value.
-var observedStepRoleColumn = builtSQL(`case when issues.phase = '` + string(phase.Step) + `' or issues.phase = '` + string(phase.Held) +
-	`' and issues.held_from = '` + string(phase.Step) + `' and coalesce(issues.hold_reason, '') <> '` + string(HoldForChildren) +
-	`' then ` + stepRoleSQL("issues.key", "issues.generation") + ` else '' end`)
+// computes it from the issue's step-run rows (stepRoleSQL, the one function of it), where those
+// rows put the issue at step, held from step or not (standsAtStepSQL), and the empty role
+// wherever they put it at another phase: Issue.ObservedStepRole, which the state route serves. It
+// reads no copy of the issue's phase (issues.phase). PutStanding writes issues.observed_step_role
+// from the same function, gated on the standing the workflow computed from the same rows, the copy
+// a state event compares, so the route and the events answer with one value.
+var observedStepRoleColumn = builtSQL(`case when ` + standsAtStepSQL("issues") + ` then ` +
+	stepRoleSQL("issues.key", "issues.generation") + ` else '' end`)
 
 var issueByKeySQL builtSQL = "select " + issueColumns + " from issues where key = $1"
 
@@ -431,7 +432,11 @@ func (s *Postgres) SlottedIssues(ctx context.Context, tx pgx.Tx, project string)
 // which takes the issue's generation: a root that an orphan's re-admission made
 // starts its tree's run at its own generation, and the tree it left keeps its own. Every other
 // update leaves it, so a root's next change, which raises the root's generation, leaves the tree's
-// run, and only a rerun of the whole tree raises it (ClearTreeGeneration).
+// run, and only a rerun of the whole tree raises it (ClearTreeGeneration). newest_next_change, the
+// generation the issue's newest next change opened, which no field of Issue carries, only rises: an
+// insert writes the next change the copy names ($48), and an update the greater of what the row
+// holds and that next change, so the end of the change and a re-admission, which write next_change
+// back to none, keep it (AssignTaskBranch reads it).
 //
 // The answered document's three columns (awaiting_answered_version, awaiting_answered_artifact
 // and awaiting_answered_step) are written with the answer's own moment beside them
@@ -462,7 +467,7 @@ var putIssueSQL = builtSQL(`insert into issues (key, tree, project, title, paren
 		close_wait_since, close_wait, closed_on_checks_at, next_change, next_change_follows, next_changes, merger_completion_owed, standing_told_at, tree_generation,
 		observed_step_role, readmitted_generation, readmitted_seq, children_wait_readmission, issue_state, next_change_follows_repo,
 		next_change_start_number, next_change_start_base, next_change_start_head, children_wait_owner,
-		children_wait_pull_known, children_wait_pull_repo, children_wait_pull_number)
+		children_wait_pull_known, children_wait_pull_repo, children_wait_pull_number, newest_next_change)
 		values ($1, $2, $3, $4, $5, $6::text, $7, $8, $9, $10, $11, $12::text, $13,
 		nullif($14::text, ''), $15, $16, $17, $18, $19, $20, $21, $22, nullif($23::text, ''), nullif($24::text, ''), $25, $26,
 		coalesce($27::text[], '{}'), $28, nullif($29::text, ''), nullif($30::integer, 0), $31, nullif($32::text, ''), nullif($33::text, ''), nullif($34::text, ''),
@@ -470,7 +475,7 @@ var putIssueSQL = builtSQL(`insert into issues (key, tree, project, title, paren
 		coalesce(nullif($54::bigint, 0), $7),
 		case when $53::boolean then ` + stepRoleSQL("$1", "$7") + ` else '' end, $55, $56, $57, $58, nullif($59::text, ''),
 		nullif($60::integer, 0), case when $60::integer > 0 then nullif($61::text, '') end, case when $60::integer > 0 then nullif($62::text, '') end,
-		$63::text, $64::boolean, $65::text, $66::integer)
+		$63::text, $64::boolean, $65::text, $66::integer, $48::bigint)
 		on conflict (key) do update set tree = excluded.tree, project = excluded.project, title = excluded.title,
 		parent = excluded.parent, phase = excluded.phase, generation = excluded.generation,
 		status = excluded.status, rank = excluded.rank, handed_over = excluded.handed_over, taken_back = excluded.taken_back,
@@ -493,6 +498,7 @@ var putIssueSQL = builtSQL(`insert into issues (key, tree, project, title, paren
 		close_wait_since = excluded.close_wait_since, close_wait = excluded.close_wait, closed_on_checks_at = excluded.closed_on_checks_at,
 		next_change = excluded.next_change, next_change_follows = excluded.next_change_follows,
 		next_change_follows_repo = excluded.next_change_follows_repo, next_changes = excluded.next_changes,
+		newest_next_change = greatest(issues.newest_next_change, excluded.newest_next_change),
 		merger_completion_owed = excluded.merger_completion_owed,
 		standing_told_at = excluded.standing_told_at,
 		tree_generation = case when issues.tree = excluded.tree then issues.tree_generation else excluded.generation end,
@@ -7266,8 +7272,8 @@ var (
 // token, and otherwise for the role's own claim on the row's own issue, as the executors read it
 // (ClaimOrOwn, SuperviseRequest.ClaimOf); the merge-queue message goes to the issue's merger, whose
 // token its executor builds (the daemon's mergeQueueRemoval); a role message names the claim's
-// token itself (record.RoleMessage.Role); and the review round cap's prompt names the claim it
-// carries, the worker on its agent's step, which can be another role's claim
+// token itself (record.RoleMessage.Role); and a kept prompt to an agent of a task names the claim
+// it carries, the worker on that agent's step, which can be another role's claim
 // (record.CapPrompt.Claim, the daemon's capPrompt).
 func pauseHeldClaim(project string, row OutboxRow, role string, named claim.Token) claim.Token {
 	switch row.Kind {

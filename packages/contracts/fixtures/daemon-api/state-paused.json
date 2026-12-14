@@ -434,7 +434,6 @@
       "memoryDrawnAt": "2126-09-20T11:04:05Z",
       "phaseEntry": 4,
       "givenEntry": 4,
-      "phaseEntryRole": "implementer",
       "entryQueuedAt": "2126-09-22T08:58:14Z",
       "entryConfirmedAt": "2126-09-22T08:58:51Z",
       "treeMovedAt": "2126-09-22T09:17:12Z",
@@ -465,6 +464,9 @@
           "role": "implementer",
           "agent": "implementer",
           "claim": "legion-legion-legion-208-implementer",
+          "phaseEntry": 4,
+          "givenEntry": 4,
+          "phaseEntryRole": "implementer",
           "pullRequest": {
             "repo": "acme/widgets",
             "number": 1247,
@@ -677,7 +679,6 @@
       },
       "phaseEntry": 2,
       "givenEntry": 1,
-      "phaseEntryRole": "implementer",
       "treeMovedAt": "2126-09-21T09:18:00Z",
       "quietHours": 24.002777777777776,
       "tasks": [
@@ -692,6 +693,9 @@
           "role": "implementer",
           "agent": "implementer",
           "claim": "legion-legion-legion-211-implementer",
+          "phaseEntry": 2,
+          "givenEntry": 1,
+          "phaseEntryRole": "implementer",
           "counts": {
             "pass": 0,
             "rounds": 1
@@ -993,7 +997,6 @@
       },
       "phaseEntry": 1,
       "givenEntry": 1,
-      "phaseEntryRole": "reviewer",
       "treeMovedAt": "2126-09-22T09:07:21Z",
       "quietHours": 0.1802777777777778,
       "tasks": [
@@ -1008,6 +1011,9 @@
           "role": "reviewer",
           "agent": "reviewer",
           "claim": "legion-legion-legion-218-reviewer",
+          "phaseEntry": 1,
+          "givenEntry": 1,
+          "phaseEntryRole": "reviewer",
           "pullRequest": {
             "repo": "acme/widgets",
             "number": 1251,
@@ -1148,7 +1154,6 @@
       },
       "phaseEntry": 2,
       "givenEntry": 2,
-      "phaseEntryRole": "reviewer",
       "treeMovedAt": "2126-09-20T16:42:58Z",
       "quietHours": 40.586666666666666,
       "podHold": {
@@ -1169,6 +1174,9 @@
           "role": "reviewer",
           "agent": "reviewer",
           "claim": "legion-legion-legion-219-reviewer",
+          "phaseEntry": 2,
+          "givenEntry": 2,
+          "phaseEntryRole": "reviewer",
           "pullRequest": {
             "repo": "zeta/tools",
             "number": 642,
@@ -1254,7 +1262,6 @@
       "memoryDrawnAt": "2126-09-20T11:04:05Z",
       "phaseEntry": 1,
       "givenEntry": 1,
-      "phaseEntryRole": "implementer",
       "treeMovedAt": "2126-09-22T09:17:12Z",
       "quietHours": 0.01611111111111111,
       "assignments": [
@@ -1295,6 +1302,9 @@
           "role": "implementer",
           "agent": "implementer",
           "claim": "legion-legion-legion-220-implementer",
+          "phaseEntry": 1,
+          "givenEntry": 1,
+          "phaseEntryRole": "implementer",
           "counts": {
             "pass": 0,
             "rounds": 0
@@ -1335,7 +1345,6 @@
         "since": "2126-09-22T08:36:09Z"
       },
       "phaseEntry": 1,
-      "phaseEntryRole": "checker",
       "treeMovedAt": "2126-09-22T08:36:09Z",
       "quietHours": 0.7002777777777778,
       "startWaitsForPod": [
@@ -1355,6 +1364,8 @@
           "position": 2,
           "role": "checker",
           "claim": "legion-legion-legion-240-checker",
+          "phaseEntry": 1,
+          "phaseEntryRole": "checker",
           "counts": {
             "pass": 0,
             "rounds": 0

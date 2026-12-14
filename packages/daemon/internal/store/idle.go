@@ -24,9 +24,9 @@ type builtSQL string
 
 // idleWaitingKinds are the outbox kinds that reach a role's own session, which is what "a task, a
 // notice, a message or a start waits for a role of the pod" means: a supervise row (a start, the
-// task it carries, a stop), an architect's notice, the words a hook fired on a move
-// back puts in front of a role (record.HookPrompt), the review round cap's prompt to an agent of a
-// task (record.CapPrompt), the ask an update round puts to a role of the
+// task it carries, a stop), an architect's notice, the words a hook fired on a move back puts in
+// front of a role (record.HookPrompt), a kept prompt to an agent of a task, the review round cap's
+// among them (record.CapPrompt), the ask an update round puts to a role of the
 // pod (record.UpdateAsk), the message that tells the merger its pull request left the merge queue
 // (record.MergeQueueRemoval), and each merge-forward message: the ask to the task's implementation
 // agent or, in merging, the merger, and the word to the worker of the phase the issue stays in
@@ -114,10 +114,10 @@ const slotWaitingStart = `kind = 'supervise' and payload->>'op' = 'start' and co
 
 // heldMessageForNoClaimThisPodAnswers is the predicate, over an outbox row the statement names
 // `outbox`, of a kept role message with no claim on the issue that runs, is starting, or was
-// suspended by an idle release, of the one claim the row is for. For the review round cap's prompt
-// that is the claim the row carries and its executor publishes to
-// (`outbox.payload->>'claim'`, record.CapPrompt.Claim, the daemon's capPrompt): the worker on its
-// agent's step when the cap was reached, which can be another role's claim, as the planner's can
+// suspended by an idle release, of the one claim the row is for. For a kept prompt to an agent of a
+// task (record.CapPrompt) that is the claim the row carries and its executor publishes to
+// (`outbox.payload->>'claim'`, record.CapPrompt.Claim, the daemon's capPrompt): the worker on the
+// agent's step when the prompt was written, which can be another role's claim, as the planner's can
 // work the implementer's step. A later change of the role's run does not move it, and the pause's
 // read of the row names the same claim (record's pauseHeldClaim). For a hook prompt it is the
 // claim the daemon's executor delivers it to (record.ClaimOrOwn): the claim the row names

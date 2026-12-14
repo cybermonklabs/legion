@@ -370,6 +370,68 @@ var stepRolePhasesSQL = builtSQL(func() string {
 	return cases + " else '" + string(phase.Step) + "' end"
 }())
 
+// standsAtStepSQL is whether the issue of a row of issues named issue stands at step, held from
+// step or not (StandsAtOf), computed from the plan rows of its generation and its wait on its open
+// children, never from the copy of its phase (issues.phase): the SQL statement of the step half of
+// the one function of where an issue stands (workflow's derivedStanding over issuePhaseOfTasks and
+// tasksPhaseBesides, with TaskStanding and PhaseAt), so a change of that rule changes both. Each
+// task in the state running, held or stopped stands at the phase its place derives: the phase the
+// role of its plan step there runs as (plan.RunsAs, planStepPhasesSQL), retro, merging, or
+// admitted at no act. Where a task runs, the issue stands where the running task first by its
+// rank in today's order (orderRankSQL) and then by task id stands; the task whose start the wait
+// on its open children holds (Issue.WaitHolds) counts as none, and where it is the one running
+// task the issue waits in awaiting_children whatever else is held. Where no task runs, the issue is
+// held from where the held or stopped task first in that order stands: from no phase where its
+// hold's origin is unknown, and at its retro where it is held for its children. A generation with
+// no plan rows has no task row, and stands at no step.
+func standsAtStepSQL(issue string) string {
+	from := `case when w.state <> 'running' and w.hold_origin_unknown then '' else w.at end`
+	return (`coalesce((select (w.state = 'running' or not w.hold_origin_unknown and not (w.state = 'held'
+		and w.hold_reason = '` + string(HoldForChildren) + `')) and w.at = '` + string(phase.Step) + `'
+		from (select p.*, bool_or(p.owner) over () as owned from (select t.task, t.state, coalesce(t.hold_reason, '') as hold_reason,
+			t.hold_origin_unknown, a.at, coalesce(`) +
+		(issue + `.children_wait_start = a.at and ` + issue + `.children_wait_owner = t.task and t.state = 'running', false) as owner
+			from plan_tasks t cross join lateral (select case t.running_kind when '` + PlaceRetro + `' then '` + string(phase.Retro) + `'
+				when '` + PlaceMerge + `' then '` + string(phase.Merging) + `'
+				when '` + PlaceStep + `' then coalesce((select case s.role` + string(planStepPhasesSQL) + ` from plan_steps s
+					where s.issue = t.issue and s.generation = t.generation and s.task = t.task and s.position = t.position), '')
+				else '` + string(phase.Admitted) + `' end as at) a`) +
+		(` where t.issue = ` + issue + `.key and t.generation = ` + issue + `.generation and t.state in ('running', 'held', 'stopped')) p) w
+		where not w.owner and (w.state = 'running' or not w.owned)
+		order by w.state <> 'running', ` + orderRankSQL(from) + `, w.task collate "C" limit 1), false)`)
+}
+
+// planStepPhasesSQL projects plan.RunsAs into SQL once, over the role of a plan step: each of
+// Legion's own roles of a step the phase it runs as, and step for every other role, as the line of
+// a task's steps reads them (Line).
+var planStepPhasesSQL = builtSQL(func() string {
+	cases := ""
+	for _, role := range plan.BuiltinRolesInOrder() {
+		cases += " when '" + role.Name + "' then '" + string(plan.RunsAs(role.Name)) + "'"
+	}
+	return cases + " else '" + string(phase.Step) + "' end"
+}())
+
+// orderRankSQL is the rank of the SQL phase p in today's order (phase.Order) from 1, step ranked as
+// implementing, a step of a role the deployment defines standing at the place of implementing, and
+// 0 for every other phase: the workflow's orderRank, which issuePhaseOfTasks ranks tasks by.
+func orderRankSQL(p string) string {
+	return `coalesce(array_position(` + string(phaseOrderSQL) + `, case when ` + p + ` = '` + string(phase.Step) + `' then '` +
+		string(phase.Implementing) + `' else ` + p + ` end), 0)`
+}
+
+// phaseOrderSQL is today's order (phase.Order) as an SQL array of text.
+var phaseOrderSQL = builtSQL(func() string {
+	order := "array["
+	for i, p := range phase.Order {
+		if i > 0 {
+			order += ", "
+		}
+		order += "'" + string(p) + "'"
+	}
+	return order + "]::text[]"
+}())
+
 // stepStandsFence is the shared fence of a start or delivery: the actual claim token runs an open
 // run of issue at generation in current, and its task is neither held nor stopped. issue,
 // generation, token and current are SQL expressions; taskMatches is the condition on the run's

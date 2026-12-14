@@ -16,8 +16,9 @@ import (
 // startTaskCopy gives s's task its branch at a start of the task at its first step, in the
 // transaction that starts it (record.Store.AssignTaskBranch: once, the issue's own branch for the
 // first task of the generation to start, else the first give of the task's slug the generation gave
-// no task, nor, on a next change, an earlier generation, and the issue's own branch again for the
-// one task a later version of a plan of one gives in place of its stopped task). A task whose
+// no task, nor, from the issue's newest next change on, a generation before that change, and the
+// issue's own branch again for the one task a later version of a plan of one gives in place of its
+// stopped task). A task whose
 // branch is not the issue's own, or that needs other tasks, then waits for the join of its needs
 // (joinsNeeds): the move that starts it writes the wait (Engine.moveTask), and the start queues the
 // task's task_branch row (Engine.start). The task that holds the issue's own branch and needs none

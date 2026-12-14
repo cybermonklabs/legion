@@ -1543,13 +1543,14 @@ func strandedSummary(stranded []api.StrandedClaim, suspended api.Suspenders) str
 	return fmt.Sprintf("claims nothing will wake: %d — %s", len(stranded), strings.Join(groups, "; "))
 }
 
-// entryBehind is one issue the plain state names for its phase entry: the issue, the role it is
-// named for, the entry the open run of the role of its current phase raised and the entry that
-// role was given (the role the state serves the two numbers with, api.Issue.PhaseEntryRole), and,
-// for a root's architect, the arms the state names for it.
+// entryBehind is one worker the plain state names for its phase entry: the issue, the task where
+// the numbers are a task's (api.TaskView.PhaseEntry) and "" where they are the issue's own, the
+// role it is named for, the entry the open run of that role raised and the entry that role was
+// given (the role the state serves the two numbers with, api.Issue.PhaseEntryRole or
+// api.TaskView.PhaseEntryRole), and, for a root's architect, the arms the state names for it.
 type entryBehind struct {
-	issue string
-	role  legionclaim.Role
+	issue, task string
+	role        legionclaim.Role
 	// numbered is whether entry and given are role's own, which they are for every row but the
 	// architect of a root past the phases its architect works, where they are that phase's
 	// worker's and the line leaves them off the architect.
@@ -1561,54 +1562,83 @@ type entryBehind struct {
 	arms []record.ArchitectStallArm
 }
 
-// entriesBehind is every issue of the state the plain line names, by issue key: a tree's own root
-// the state names an arm of the architect-stalled reading for (api.Issue.ArchitectStalls), as its
-// architect, and an issue that is not its tree's root whose phase worker has not been given the
-// work its phase entry names (api.Issue.PhaseEntry and GivenEntry). The daemon reads the arms by
-// the predicates its own wake uses and serves them whether or not the controller was told, so
+// entriesBehind is every worker of the state the plain line names, by issue key and then in task
+// id order: a tree's own root the state names an arm of the architect-stalled reading for
+// (api.Issue.ArchitectStalls), as its architect, and on an issue that is not its tree's root each
+// phase worker that has not been given the work its phase entry names. The daemon reads the arms
+// by the predicates its own wake uses and serves them whether or not the controller was told, so
 // this reads no arm of its own.
 //
 // A root is named for the arms alone, whatever role works the phase it stands in
 // (dispatch://INFRA-2614, R6): every root reads as behind for the moments between a transition
 // and its delivery, so the difference alone would name a healthy root at every read. A root is an
 // issue whose tree is its own key (api.Issue.Tree, claim.IsTreeRoot), and the numbers it carries
-// past its architect's phases are its phase worker's, which the line names for no root. The
-// numbers are named for the role a phase worker works on any other issue, which is
+// past its architect's phases are its phase workers', which the line names for no root. The
+// numbers are named for each role a phase worker works on any other issue, which is
 // dispatch://INFRA-2800's line; a role of the architect's, a child at admitted among them, whose
-// phase the architect works, is named for nothing. The role is the one the state serves beside the
-// two numbers (api.Issue.PhaseEntryRole), which the daemon read from the step whose run raised the
-// entry, never from the phase alone, since several tasks of one issue can stand at several steps.
-// An issue whose current phase names no role at all, a held one among them, carries neither
-// number and is never named for them: the projection writes them only where a role works the
-// issue's phase, and that is the role this reads back for the line.
+// phase the architect works, is named for nothing. Each pair is read with the role the state
+// serves beside it, which the daemon read from the step whose run raised the entry, never from the
+// phase alone: the issue's own pair where it names a role (api.Issue.PhaseEntryRole: the architect
+// at admitted, and the one step of an issue with no plan rows), and each task's own
+// (api.TaskView.PhaseEntry), since several tasks of one issue stand at several steps. An issue
+// whose plan serves its tasks carries its own pair with no role, the first task's for a caller
+// before that contract, which this names for nothing. A worker whose phase no role works, a held
+// one among them, carries neither number and is never named for them.
 func entriesBehind(issues map[string]api.Issue) []entryBehind {
 	var behind []entryBehind
 	for _, key := range slices.Sorted(maps.Keys(issues)) {
 		issue := issues[key]
-		role := issue.PhaseEntryRole
 		if legionclaim.IsTreeRoot(key, issue.Tree) {
 			if len(issue.ArchitectStalls) == 0 {
 				continue
 			}
 			row := entryBehind{issue: key, role: legionclaim.RoleArchitect, arms: issue.ArchitectStalls}
-			if role == legionclaim.RoleArchitect {
-				row.numbered, row.entry, row.given = true, issue.PhaseEntry, issue.GivenEntry
+			if entry, given, works := architectEntry(issue); works {
+				row.numbered, row.entry, row.given = true, entry, given
 			}
 			behind = append(behind, row)
 			continue
 		}
-		if role == "" || role == legionclaim.RoleArchitect || issue.PhaseEntry == issue.GivenEntry {
-			continue
+		if phaseWorkerBehind(issue.PhaseEntryRole, issue.PhaseEntry, issue.GivenEntry) {
+			behind = append(behind, entryBehind{issue: key, role: issue.PhaseEntryRole, numbered: true, entry: issue.PhaseEntry, given: issue.GivenEntry})
 		}
-		behind = append(behind, entryBehind{issue: key, role: role, numbered: true, entry: issue.PhaseEntry, given: issue.GivenEntry})
+		for _, task := range issue.Tasks {
+			if phaseWorkerBehind(task.PhaseEntryRole, task.PhaseEntry, task.GivenEntry) {
+				behind = append(behind, entryBehind{issue: key, task: task.ID, role: task.PhaseEntryRole, numbered: true,
+					entry: task.PhaseEntry, given: task.GivenEntry})
+			}
+		}
 	}
 	return behind
 }
 
+// phaseWorkerBehind is whether role, a phase worker's role the state serves a pair of entries with,
+// was given an entry other than the one it stands on. The architect is no phase worker.
+func phaseWorkerBehind(role legionclaim.Role, entry, given int64) bool {
+	return role != "" && role != legionclaim.RoleArchitect && entry != given
+}
+
+// architectEntry is the architect's two numbers on issue and true, where the state serves a pair
+// as the architect's: the issue's own at admitted, or a task's whose running step is the owner's
+// acceptance, which the architect works. Every such pair is the architect's one phases row's and
+// its one claim's, so the first is the one.
+func architectEntry(issue api.Issue) (entry, given int64, works bool) {
+	if issue.PhaseEntryRole == legionclaim.RoleArchitect {
+		return issue.PhaseEntry, issue.GivenEntry, true
+	}
+	for _, task := range issue.Tasks {
+		if task.PhaseEntryRole == legionclaim.RoleArchitect {
+			return task.PhaseEntry, task.GivenEntry, true
+		}
+	}
+	return 0, 0, false
+}
+
 // entrySummary is the one line an operator reads for the roles that have not been given the work
-// their phase entry names and for the roots a wake names: how many, and each by issue and role
-// with the two numbers where they are that role's, a root with the words of each arm the state
-// names for it (record.ArchitectStallArm.Words, the words the wake's reason begins with). For a
+// their phase entry names and for the roots a wake names: how many, and each by issue, by task
+// where the numbers are a task's (`task <id>`), and by role, with the two numbers where they are
+// that role's, a root with the words of each arm the state names for it
+// (record.ArchitectStallArm.Words, the words the wake's reason begins with). For a
 // role a phase worker works on an issue that is not its tree's root, a difference here is one of
 // four things. An entry raised seconds ago, which the next pass closes: the daemon sends that
 // entry's work on every admission pass and on a sweep of its own each minute (admit's
@@ -1640,7 +1670,11 @@ func entrySummary(issues map[string]api.Issue) string {
 		for _, arm := range row.arms {
 			parts = append(parts, arm.Words())
 		}
-		named[i] = fmt.Sprintf("%s %s: %s", row.issue, row.role, strings.Join(parts, ", "))
+		if row.task != "" {
+			named[i] = fmt.Sprintf("%s task %s %s: %s", row.issue, row.task, row.role, strings.Join(parts, ", "))
+		} else {
+			named[i] = fmt.Sprintf("%s %s: %s", row.issue, row.role, strings.Join(parts, ", "))
+		}
 	}
 	return fmt.Sprintf("roles not given their phase entry, and roots a wake names: %d — %s",
 		len(behind), strings.Join(named, "; "))

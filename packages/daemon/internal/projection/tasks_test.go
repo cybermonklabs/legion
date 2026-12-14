@@ -125,7 +125,7 @@ func TestTheStateServesEachTaskOfAnIssue(t *testing.T) {
 		{ID: "a", State: "done", Needs: none, Kind: "step", Phase: "done", Branch: "legion/LEGION-208", Position: 2,
 			Counts: api.TaskCountsView{Pass: 1}},
 		{ID: "b", State: "running", Needs: none, Kind: "step", Phase: "reviewing", Branch: branches["b"], Position: 2, Role: "reviewer", Agent: "reviewer-b",
-			Claim:       "legion-legion-legion-208-reviewer-b",
+			Claim: "legion-legion-legion-208-reviewer-b", PhaseEntry: 1, PhaseEntryRole: claim.RoleReviewer,
 			PullRequest: &api.PullRequestView{Repo: repo, Number: 42, Head: "hb", State: "open", MergeState: "blocked", ReviewDecision: "approved"},
 			MergeWait:   &api.MergeWaitView{WaitsOn: "hb", MergeState: "blocked"}, Counts: api.TaskCountsView{Pass: 3, Rounds: 2}},
 		{ID: "c", State: "waiting", Needs: []string{"a", "b"}},
@@ -138,7 +138,7 @@ func TestTheStateServesEachTaskOfAnIssue(t *testing.T) {
 		{ID: "x", State: "running", Needs: none, Kind: "step", Phase: "implementing", Branch: branches["x"], Position: 1,
 			Role: "implementer", Agent: "k", Claim: "legion-legion-legion-208-k", Wait: "agent", WaitsFor: &api.AgentStepView{Agent: "k", Task: "y", Position: 1}},
 		{ID: "y", State: "running", Needs: none, Kind: "step", Phase: "implementing", Branch: branches["y"], Position: 1, Role: "implementer", Agent: "k",
-			Claim: "legion-legion-legion-208-k"},
+			Claim: "legion-legion-legion-208-k", PhaseEntryRole: claim.RoleImplementer},
 	}
 	view := state.Issues[key]
 	if !reflect.DeepEqual(view.Tasks, want) {

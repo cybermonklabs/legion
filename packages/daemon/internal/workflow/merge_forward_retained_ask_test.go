@@ -196,6 +196,7 @@ func TestARetainedMergeForwardAskKeepsTheHoldAndCompletionFenceInAgreement(t *te
 				}
 				return nil
 			})
+			standAsRows(t, pool, root.Key)
 			seedRunAt(t, pool, root.Key, 1, record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: 1},
 				agentClaim(t, root.Key, "impl-b"), record.RunEntry{Entry: 3}, stepClock.Add(2*time.Second), true)
 			seedRunAt(t, pool, root.Key, 1, record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 1},

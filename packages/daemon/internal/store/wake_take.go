@@ -88,8 +88,8 @@ type DeliveryWake struct {
 }
 
 // TakeDeliveryWake takes the wake of the outbox's delivery wake (internal/daemon's
-// wakeForDelivery) in a transaction of its own: the wake for a notice, a hook prompt, the review
-// round cap's prompt, a merge-queue removal or a merge forward's message
+// wakeForDelivery) in a transaction of its own: the wake for a notice, a hook prompt, a kept
+// prompt to an agent of a task, a merge-queue removal or a merge forward's message
 // that found the claim it is for released. While a release mark of issue stands, it writes nothing
 // and answers InRelease. While a marked merger start at generation is queued, even with an open
 // resume, or an unconditional start is queued with no open resume, it writes nothing and answers
