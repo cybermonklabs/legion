@@ -209,12 +209,12 @@ The component sends an empty custom-health configuration so ECS can report task 
 An unpatched AWS provider drops that empty object, and a preview of an existing service then plans to replace it.
 So the component reads the version the engine recorded for the AWS provider you pass, and refuses before it registers anything when that version is missing, unreadable or not the corrected build its release requires.
 
-Each corrected build is the GitHub release tagged `envoy-infra-aws-v<aws version>`, where `<aws version>` is `aws-provider/pins.json`'s version, `7.50.0-infra8591.1` for this one.
+Each corrected build is the GitHub release tagged `envoy-infra-aws-v<aws version>`, where `<aws version>` is the `version` in `aws-provider/pins.json`.
 For linux and darwin, each on amd64 and arm64, it holds the plugin archive, with the build's corresponding source, license notices and build record, `SHA256SUMS` and a build provenance attestation.
 Verify the archive, then install it:
 
 ```sh
-aws_version=7.50.0-infra8591.1
+aws_version=<aws version>
 archive=pulumi-resource-aws-v$aws_version-<os>-<arch>.tar.gz
 gh release download "envoy-infra-aws-v$aws_version" --repo cybermonklabs/legion --pattern "$archive"
 gh attestation verify "$archive" --repo cybermonklabs/legion \
@@ -229,7 +229,7 @@ Keep the single quotes: Pulumi fills in `${VERSION}` with the AWS plugin's versi
 
 #### The consumer contract
 
-Set both the version and the download URL of the corrected provider on the consumer's existing explicit AWS provider registration, as the Python examples in `packages/envoy/infra/README.md` show.
+Set both the version and the download URL of the corrected provider on the consumer's existing explicit AWS provider registration, as the [Python example](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/README.md#python-example) of `packages/envoy/infra/README.md` shows.
 Pass that provider in the component's `providers` option.
 Installing an archive or changing the Envoy-infra SDK pin alone does not select an AWS provider for the component.
 
@@ -238,7 +238,7 @@ In it, the same `aws` provider registration changes only its version and downloa
 Run a preview of that update first, and apply it only when the preview shows no replacement of the Cloud Map service or the ECS service.
 The component refuses any other provider version, so an update that moves the component without the provider fails before it changes anything.
 
-Every other resource that uses the same registration moves to the corrected provider too, which is built on Pulumi AWS 7.50.0.
+Every other resource that uses the same registration moves to the corrected provider too, which is built on the Pulumi AWS release its version starts with.
 Nothing here proves that move for those resources: for a registration on a newer AWS provider it can be a downgrade, so read their part of the preview as well.
 A separate `aws` provider instance for the component suits a new stack only: moving an existing component's children to another provider instance is a change no proof covers.
 
@@ -4299,7 +4299,7 @@ aws_provider = aws.Provider(
     "envoy-aws",
     region=region,
     opts=pulumi.ResourceOptions(
-        version="7.50.0-infra8591.1",
+        version="<aws version>",
         plugin_download_url="https://github.com/cybermonklabs/legion/releases/download/envoy-infra-aws-v${VERSION}",
     ),
 )
@@ -4366,7 +4366,7 @@ aws_provider = aws.Provider(
     "envoy-aws",
     region=region,
     opts=pulumi.ResourceOptions(
-        version="7.50.0-infra8591.1",
+        version="<aws version>",
         plugin_download_url="https://github.com/cybermonklabs/legion/releases/download/envoy-infra-aws-v${VERSION}",
     ),
 )
