@@ -30,15 +30,15 @@ import (
 // its handler.
 func startJoiningReceiverRig(t *testing.T, uri, machineID string, adjust func(*receiverRig, *durableReceiverOptions)) *receiverRig {
 	t.Helper()
-	return startJoiningReceiverRigVia(t, uri, uri, machineID, adjust)
+	return startJoiningReceiverRigVia(t, uri, uri, machineID, testLeaseTiming(), adjust)
 }
 
 // startJoiningReceiverRigVia is startJoiningReceiverRig with the bus client connected at busURI
-// (a proxy, say) and the listener state bucket's connection at stateURI.
-func startJoiningReceiverRigVia(t *testing.T, busURI, stateURI, machineID string, adjust func(*receiverRig, *durableReceiverOptions)) *receiverRig {
+// (a proxy, say), the listener state bucket's connection at stateURI and the lease on leaseTiming.
+func startJoiningReceiverRigVia(t *testing.T, busURI, stateURI, machineID string, leaseTiming leaseConfig, adjust func(*receiverRig, *durableReceiverOptions)) *receiverRig {
 	t.Helper()
 	handle, _ := recordingHandler()
-	rig := newReceiverRigVia(t, busURI, stateURI, machineID, "pod-a", handle, testReceiveTiming(), testLeaseTiming())
+	rig := newReceiverRigVia(t, busURI, stateURI, machineID, "pod-a", handle, testReceiveTiming(), leaseTiming)
 	// The rig's own receiver was made with its lease; this one is made without, from the same
 	// options (newDurableReceiver leaves the lease out of them), and it is the one the rig's
 	// reconnect hook and cleanup reach, since both read rig.receiver when they run.
@@ -724,18 +724,18 @@ func TestALateLeaseJoinTakesADeadHoldersRecordAndKeepsItsSubscription(t *testing
 // (bindAsAHolder), which takes two messages and goes, restores the connection, and joins the lease
 // once the pod is bound again; it publishes two newer messages after the join, inside the held
 // messages' ack wait. All four reach the handler once, in stream order, and none is left
-// unacknowledged.
+// unacknowledged. The lease holds from the join until the held messages come back
+// (lateJoinLeaseTiming).
 //
 // Before, the join adopted the term with no hold: the newer messages reached the handler at once,
 // and the held ones a whole ack wait later, after them.
 func TestALateLeaseJoinOverAHolderThatTookMessagesDeliversThoseFirst(t *testing.T) {
-	// Not parallel: its test lease lapses if one renewal is 300 ms late, and the join must come
-	// inside the held messages' 6 s ack wait.
+	// Not parallel: the join must come inside the held messages' 6 s ack wait.
 	uri := testnats.URL(t)
 	const machineID = "box-join-held"
 	proxy := testnats.StartProxy(t, uri)
 	handle, received := recordingHandler()
-	rig := startJoiningReceiverRigVia(t, proxy.URL(), uri, machineID, func(_ *receiverRig, options *durableReceiverOptions) {
+	rig := startJoiningReceiverRigVia(t, proxy.URL(), uri, machineID, lateJoinLeaseTiming(), func(_ *receiverRig, options *durableReceiverOptions) {
 		options.handle = handle
 	})
 	rig.awaitState(t, receiveActive, 10*time.Second)
@@ -793,4 +793,18 @@ func TestALateLeaseJoinOverAHolderThatTookMessagesDeliversThoseFirst(t *testing.
 	default:
 	}
 	rig.awaitRecord(t, "pod-a's, no longer unsettled", func(record leaseRecord) bool { return record.Holder == "pod-a" && !record.Unsettled })
+}
+
+// lateJoinLeaseTiming is testLeaseTiming with a validity of 1.2 s from each renewal's start, so the
+// lease outlasts a renewal that lands up to 1.1 s late, where testLeaseTiming's lapses at 300 ms.
+// The row that joins over a dead holder's record needs its lease held from the join until the held
+// messages come back at their ack wait: a lapse in that time ends the adopted term with the newer
+// messages in hand and unacknowledged (durableReceiver.endLost), and the resumed term, which must
+// settle, takes every message again at its ack wait, each delivered twice. The join still takes
+// the dead holder's record once it has stood unchanged for the 1.5 s ttl, inside the held
+// messages' 6 s ack wait.
+func lateJoinLeaseTiming() leaseConfig {
+	timing := testLeaseTiming()
+	timing.ttl, timing.margin = 1500*time.Millisecond, 300*time.Millisecond
+	return timing
 }
