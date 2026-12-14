@@ -11,4 +11,4 @@ LEGION_E2E_SANDBOX_IMAGE='<head image>@sha256:<digest>' \
   bash scripts/e2e/first-message-pod-kind.sh
 ```
 
-The run creates its own kind cluster and PostgreSQL container and removes both at exit. Set `FIRST_MESSAGE_POD_EVIDENCE_DIR` to choose the evidence directory.
+The run creates its own kind cluster and PostgreSQL container and removes both at exit. Set `FIRST_MESSAGE_POD_EVIDENCE_DIR` to choose the evidence directory. Set `LEGION_E2E_RACE=1` to build the daemon test driver with the race detector; the listener runs separately without it.

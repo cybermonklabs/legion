@@ -78,5 +78,6 @@ docker run --rm --name "$kind_cluster-driver" --network "container:$pg" --user "
   -e LEGION_TEST_PG_DSN='postgres://postgres:pw@127.0.0.1:5432/postgres?sslmode=disable' \
   -e LEGION_E2E_STREAM_HOST="$host" -e LEGION_E2E_SANDBOX_IMAGE="$image" \
   -e LEGION_E2E_KUBECONFIG="$work/kubeconfig-internal" -e LEGION_E2E_KUBECONTEXT="kind-$kind_cluster" \
+  -e LEGION_E2E_RACE="${LEGION_E2E_RACE:-}" \
   -e GOFLAGS="${GOFLAGS:-}" -e CGO_ENABLED=1 --entrypoint /bin/bash "$image" \
   "$root/scripts/e2e/first-message-pod-kind.sh"
