@@ -1,12 +1,11 @@
 package legion
 
 // fill.go holds the fill of a project's cursor from the state messages the notification stream
-// still holds past it: the stored-message reader the intake reads them with (storedMessages), the
-// fill and what it comes to (Intake.fill, fillResult, Intake.fillOne, Intake.fillEnd), the
-// position its last gap stood at (fillPosition), the fill a message past stateMaxWaiting queues
-// (Intake.queueFill), a fill with its database steps tried again in place (Intake.fillInPlace),
-// and the stream's last sequence on the state lanes a whole read reads before it begins
-// (Intake.streamFloor).
+// still holds past it: the fill and what it comes to (Intake.fill, fillResult, Intake.fillOne,
+// Intake.fillEnd), the position its last gap stood at (fillPosition), the fill a message past
+// stateMaxWaiting queues (Intake.queueFill), a fill with its database steps tried again in place
+// (Intake.fillInPlace), and the stream's last sequence on the state lanes a whole read reads before
+// it begins (Intake.streamFloor). It reads the stream through storedMessages (intake.go).
 
 import (
 	"context"
@@ -16,19 +15,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
-
-	"github.com/sjawhar/envoy/internal/bus"
 )
-
-// storedMessages reads the messages the notification stream stores: the first one at or after a
-// stream sequence on a subject (wildcards allowed), nats.ErrMsgNotFound past the last, and the
-// newest stream sequence on a subject, 0 for none. bus.Client's NextStoredMessage and
-// LastStoredSequence are it, each a request Dispatch's NATS user holds the grant of, and neither
-// takes a message of the durable's window. NewIntake gives the intake its bus client (Intake.stored).
-type storedMessages interface {
-	NextStoredMessage(ctx context.Context, subject string, seq uint64) (bus.StoredMessage, error)
-	LastStoredSequence(ctx context.Context, subject string) (uint64, error)
-}
 
 // fillResult is what a fill of a project's cursor from the stream came to (Intake.fill).
 type fillResult int
@@ -120,15 +107,16 @@ const (
 // replay to record it; after a step down of the store's sequence that nothing places, it is
 // unplaced, unless the cursor's own message, of its run at exactly its sequence, comes after it;
 // otherwise it is a late publish the baseline holds and is skipped with no WARN. A boot at the
-// cursor's next sequence that the store's sequence steps down after is from before that restore,
-// and places nothing. What it skipped before any other placing message nothing places: where the
-// cursor last moved by a delivered message (lastMoveDelivered) those messages, the late ones among
-// them, are after the baseline, and it stops at a gap for the read's replay to record them;
-// otherwise it logs the unplaced ones (unplacedLine) and goes on. With nothing to place the
-// baseline it stops at a gap, and the read places it (replaySnapshot). The first message such a
-// fill takes gives the cursor its first stream position, after which no scan meets the messages
-// before it again: right after it is taken, the fill logs positionLine and the unplaced late
-// messages it passed (unplacedRestore).
+// cursor's next sequence that the store's sequence steps down after may be from before a restore
+// older than the baseline, and places nothing. What it skipped before any other placing message
+// nothing places: where the cursor last moved by a delivered message (lastMoveDelivered) those
+// messages, the late ones among them, are after the baseline, and it stops at a gap for the read's
+// replay to record them; otherwise it logs the unplaced ones
+// (unplacedLine) and goes on. With nothing to place the baseline it stops at a gap, and the read
+// places it (replaySnapshot). The first message such a fill takes gives the cursor its first stream
+// position, unless it is the first part of a split one, which is held, after which no scan meets the
+// messages before it again: right after that first take, the fill logs positionLine and the
+// unplaced late messages it passed (unplacedRestore).
 // A known position starts after cursor.streamSeq. A prior stopped position answers fillGap
 // without scanning. NextStoredMessage then reads each answer's sequence + 1 until ErrMsgNotFound.
 // It skips messages that are not state messages of the project (another
@@ -209,7 +197,7 @@ func (in *Intake) fill(ctx context.Context, msg *natsgo.Msg, project, subject st
 			in.inProgress(msg)
 			progress = time.Now()
 		}
-		var stored bus.StoredMessage
+		var stored storedMessage
 		var message stateMessage
 		if len(placed) > 0 {
 			m, held, err := in.full(ctx, project, placed[0])
@@ -410,7 +398,7 @@ func (in *Intake) placeFill(ctx context.Context, project, identity string, curre
 //     pending until those events reach its sequence.
 //
 // Any other failure of the database answers its error.
-func (in *Intake) fillOne(ctx context.Context, project, identity string, message stateMessage, stored bus.StoredMessage) (fillStep, error) {
+func (in *Intake) fillOne(ctx context.Context, project, identity string, message stateMessage, stored storedMessage) (fillStep, error) {
 	tx, err := in.pool.Begin(ctx)
 	if err != nil {
 		return fillMoved, fmt.Errorf("open the transaction of a Legion state message of %s read back from the stream: %w", project, err)
@@ -732,7 +720,7 @@ func (in *Intake) replayPass(ctx context.Context, owed owedRead, read *wholeRead
 			}
 			in.logPlaced(project, scanRead, by, "reasons", owed.joined)
 		}
-		return false, in.replayOne(ctx, project, read, nil, bus.StoredMessage{})
+		return false, in.replayOne(ctx, project, read, nil, storedMessage{})
 	}
 	pastLive, first := false, true
 	// firstOfSnapshot is the project's first retained message being of the snapshot's run
@@ -741,6 +729,21 @@ func (in *Intake) replayPass(ctx context.Context, owed owedRead, read *wholeRead
 	order := storeOrder{lastSeq: *current.lastSeq, restore: current.holdsStore(*read.stateID) && *read.stateSeq < *current.lastSeq}
 	firstOfSnapshot := false
 	lastCursor := *current.lastSeq
+	// beforeSnapshot is whether a message of another run, at place at and stream sequence sequence,
+	// was stored before the snapshot was taken, a restore between them where its sequence is above
+	// the snapshot's: a retained message of the snapshot's run at or below its sequence comes after
+	// it, or it was stored at or below the stream end read before the request (wholeRead.floor),
+	// which the daemon answered after.
+	lastOfSnapshot := -1
+	for at, m := range scan.messages {
+		if m.state && m.message.StateID == *read.stateID && (read.stateRun == nil || m.message.Run == *read.stateRun) &&
+			m.message.Seq <= *read.stateSeq {
+			lastOfSnapshot = at
+		}
+	}
+	beforeSnapshot := func(at int, sequence int64) bool {
+		return at < lastOfSnapshot || read.floor != nil && sequence <= *read.floor
+	}
 	progress := time.Now()
 	for at, m := range scan.messages {
 		if owed.message != nil && time.Since(progress) >= applyLastRetry {
@@ -829,9 +832,8 @@ func (in *Intake) replayPass(ctx context.Context, owed owedRead, read *wholeRead
 		}
 		// A later message of the snapshot's store is past the snapshot, whatever its run, since the
 		// store counts its sequence across its runs: it is left to its delivery. A message of another
-		// run that the store's sequence steps down after is from before that restore, not past the
-		// snapshot: it is recorded in its order.
-		if inSnapshotStore && message.Seq > *read.stateSeq && (ofSnapshot || !ofCursor && !scan.stepsDownAfter(at, message.StateID)) {
+		// run stored before the snapshot was taken is recorded in its order (beforeSnapshot).
+		if inSnapshotStore && message.Seq > *read.stateSeq && (ofSnapshot || !ofCursor && !beforeSnapshot(at, sequence)) {
 			if ofSnapshot && current.holdsStore(*read.stateID) &&
 				(read.stateRun == nil || current.run == nil || *read.stateRun == *current.run) {
 				return finish()
@@ -871,7 +873,7 @@ func (in *Intake) replayPass(ctx context.Context, owed owedRead, read *wholeRead
 // first such commit of a read also owes the read for retry, which no fill takes out (fillEnd), so
 // a stop before the record leaves a read that records the snapshot and moves the baseline, not a
 // position past messages the baseline does not hold.
-func (in *Intake) replayOne(ctx context.Context, project string, read *wholeRead, message *stateMessage, stored bus.StoredMessage) error {
+func (in *Intake) replayOne(ctx context.Context, project string, read *wholeRead, message *stateMessage, stored storedMessage) error {
 	tx, err := in.pool.Begin(ctx)
 	if err != nil {
 		return err

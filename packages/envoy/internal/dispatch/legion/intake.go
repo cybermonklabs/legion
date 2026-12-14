@@ -354,6 +354,21 @@ func (b busRequests) publish(ctx context.Context, topic string, envelope contrac
 	return err
 }
 
+// storedMessages reads the messages the notification stream stores: the first one at or after a
+// stream sequence on a subject (wildcards allowed), nats.ErrMsgNotFound past the last, and the
+// newest stream sequence on a subject, 0 for none. bus.Client's NextStoredMessage and
+// LastStoredSequence are it, each a request Dispatch's NATS user holds the grant of, and neither
+// takes a message of the durable's window. NewIntake gives the intake its bus client (Intake.stored).
+// It and storedMessage are here, beside the intake's other uses of the bus client, since this is
+// the one file of the package that names Envoy's internal bus package (.golangci-boundaries.yml).
+type storedMessages interface {
+	NextStoredMessage(ctx context.Context, subject string, seq uint64) (storedMessage, error)
+	LastStoredSequence(ctx context.Context, subject string) (uint64, error)
+}
+
+// storedMessage is a message the notification stream stores, as storedMessages reads it back.
+type storedMessage = bus.StoredMessage
+
 // newIntake is an intake on pool, reading the settings again on each signal of settingsWake, with
 // every field NewIntake makes but the durable and its bus client: the wall clock, the hand-back,
 // the retry waits, the snapshot's bounds and every map. NewIntake completes it with the durable and

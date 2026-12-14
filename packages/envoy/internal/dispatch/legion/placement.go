@@ -15,8 +15,6 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
-
-	"github.com/sjawhar/envoy/internal/bus"
 )
 
 // positionLine is logged at INFO at each whole read of a cursor that had no stream position, and
@@ -32,8 +30,11 @@ const positionLine = "legion intake: a scan of a cursor with no stream position"
 // and messages (how many it holds). A range holds no other message of the project, so from and
 // through name no message the scan placed. The scan records none of them: a read's snapshot covers
 // them, and each message the scan places is still recorded as its own change. A late row of the
-// cursor's store (storeOrder) is the baseline's, and is not one of them. A message is named before
-// any commit that gives the cursor a stream position passes it, since no later scan meets it again.
+// cursor's store (storeOrder) is the baseline's, and is not one of them. Messages passed before
+// the scan places the baseline are named when it places it, or at its end; a late row after a
+// restore (unplacedRestore) is named right after the first take or commit after it, before
+// the scan reads, records or fails on anything else, since once a commit gives the cursor a stream
+// position past it no later scan meets it again.
 const unplacedLine = "legion intake: retained state messages that nothing places before or after the cursor's baseline are passed"
 
 // The scans positionLine names.
@@ -53,9 +54,9 @@ const (
 	// the baseline. A boot at the cursor's next sequence is one (stateMessage.bootsNext). So is a
 	// message at or below the cursor's sequence that follows a message of the store at or above its
 	// own: the store's sequence went back after the baseline (replayPass). A message above the
-	// cursor's sequence that the store's sequence steps down after (retained.down) is from before
-	// that restore, and nothing shows whether it came before or after the baseline, so its sequence
-	// places nothing.
+	// cursor's sequence that the store's sequence steps down after (retained.down), a boot at its
+	// next sequence among them, may be from before a restore that came before the baseline, so its
+	// sequence places nothing.
 	placedStoreSequence = "store-sequence"
 	// placedSnapshotRun is the project's first retained message being of the snapshot's run, which
 	// serves the cursor's store and is not the cursor's run. Each boot makes a run of its own and one
@@ -171,7 +172,7 @@ const scanPayloadBudget = 64 << 20
 // part, or a message that does not decode, is one too, with state false. Past scanPayloadBudget its
 // payload and events are let go.
 type retainedMessage struct {
-	stored    bus.StoredMessage
+	stored    storedMessage
 	bytes     int
 	message   stateMessage
 	state     bool
@@ -187,7 +188,7 @@ type retainedMessage struct {
 // baseline itself, which also orders the late messages stored before it after a restore
 // (lateUnordered). down is, for each store, the last message whose sequence is below the message of
 // the store before it: the store's sequence went back there, so a message of another run of the
-// store stored before it is from before that restore, and its sequence places nothing
+// store stored before it may be from before a restore that came before the baseline
 // (placedStoreSequence).
 type retained struct {
 	messages    []retainedMessage

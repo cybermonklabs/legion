@@ -398,6 +398,19 @@ func lineageRows() []lineageRow {
 			stream: slices.Concat(oldHistory, lineageBoot("b", 51), lineageMoves("b", 52, 55)),
 			snap:   lineagePoint{letter: "b", seq: 55}, want: slices.Concat(lineagePhases("c", 40, 60), lineagePhases("b", 52, 55)),
 			at: lineagePoint{letter: "b", seq: 55}, onR: true, by: []string{"kept", "delivery"}, noAddressReplay: true},
+		{num: 50, name: "row 38 with a restore of the store after the run that boots after the snapshot's", when: liveDuringHeldRead,
+			stream: slices.Concat(lineageBoot("b", 51), lineageMoves("b", 52, 52)),
+			live:   slices.Concat(lineageBoot("c", 53), lineageMoves("c", 54, 54), lineageBoot("d", 30), lineageMoves("d", 31, 31)),
+			snap:   lineagePoint{letter: "b", seq: 52}, want: []string{"b 52", "c 54", "d 31"}, at: lineagePoint{letter: "d", seq: 31},
+			by: []string{"store-sequence", "snapshot-run"}, servesAt: true},
+		{num: 51, name: "row 48 with a boot at the cursor's next sequence first in the old run's history",
+			stream: slices.Concat(lineageBoot("c", 51), lineageMoves("c", 52, 60), lineageBoot("b", 51), lineageMoves("b", 52, 55)),
+			snap:   lineagePoint{letter: "b", seq: 55}, want: lineagePhases("b", 52, 55), at: lineagePoint{letter: "b", seq: 55},
+			unplaced: []int{0, 1, 2, 3, 4, 5, 6, 7, 8, 9}, onR: true, by: []string{"kept", "store-sequence"}, noAddressReplay: true},
+		{num: 52, name: "a later run, then a snapshot of a run after a restore below it with no message retained",
+			stream: slices.Concat(lineageMoves("a", 50, 50), lineageBoot("c", 51), lineageMoves("c", 52, 60)),
+			snap:   lineagePoint{letter: "b", seq: 40}, want: slices.Concat(lineagePhases("c", 52, 60), []string{"b 40"}),
+			at: lineagePoint{letter: "b", seq: 40}, by: []string{"cursor-run", "store-sequence"}},
 	}
 }
 

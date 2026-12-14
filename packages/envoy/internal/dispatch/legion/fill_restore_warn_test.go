@@ -21,9 +21,9 @@ import (
 // position, and goes on. Spec v8 has the scan that gives the cursor its first stream position pass
 // D 30 unrecorded and log a WARN naming the project, a reason and D 30's stream range. The control
 // path reads the stream without a fault and must log that WARN. One fault path fails the stream
-// read of B 52 once, wherever the fill reads it; another has the database fail the take of B 52,
-// the commit after the one that gave the cursor its stream position, once. A retry that starts past
-// B 51 must not lose the WARN.
+// read of B 52 once, wherever the fill reads it, which is before any take; another has the database
+// fail the take of B 52, the commit after the one that gave the cursor its stream position, once.
+// A retry that starts past B 51 must not lose the WARN.
 func TestAFillThatFailsAfterItsFirstTakeStillNamesTheRestoredMessagesItPassed(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -31,7 +31,7 @@ func TestAFillThatFailsAfterItsFirstTakeStillNamesTheRestoredMessagesItPassed(t 
 		fault, dbFault bool
 	}{
 		{name: "no fault (control)"},
-		{name: "a stream read fails after the first take", fault: true},
+		{name: "a stream read fails", fault: true},
 		{name: "the database fails the take after the first", dbFault: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

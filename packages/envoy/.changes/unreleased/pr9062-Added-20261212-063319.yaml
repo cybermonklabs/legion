@@ -62,9 +62,9 @@ body: |-
   cannot place (a step down of the store's sequence in the stream, or a snapshot of the store below
   the cursor's sequence) and the cursor's own message at its sequence does not follow it; and it
   otherwise passes with no WARN. Messages nothing places are logged with the project, a reason and
-  each stream range of them, one line per range, right after the commit that gives the cursor its
-  first stream position as well as at the scan's end, and the snapshot covers them. Stream
-  failures retry without treating retained messages as absent. A good snapshot
+  each stream range of them, one line per range, and the snapshot covers them; a late row after a
+  restore is logged right after the first take or commit after it, as well as at the scan's end.
+  Stream failures retry without treating retained messages as absent. A good snapshot
   authorizes replay across missing intervals, including a restored run's lower counter or a
   replaced store: the old cursor's retained suffix and the snapshot's verified prefix, including
   fetch-time arrivals, are recorded separately in stored order before snapshot observations.
@@ -76,7 +76,9 @@ body: |-
   counter, so a replay never moves the stream position past a stored message it neither recorded,
   nor left to a later delivery, nor passed as a late row the snapshot holds. A message of the
   snapshot's store above the snapshot's sequence is left to its delivery, whatever its run, but for
-  one of another run that the store's sequence steps down after, which is recorded in its order; and
+  one of another run stored before the snapshot was taken (before a retained message of the
+  snapshot's run at or below its sequence, or at or below the stream end read before the request),
+  which is recorded in its order; and
   replay scans every state lane where the snapshot is of another store. The snapshot's store is
   recorded even where the cursor marked it as no daemon of the project, a mark the good read
   clears; a store the cursor drops stays
