@@ -2447,8 +2447,6 @@ Postgres is the only channel between the rooms (`docs/room_sync.go`), so the mes
   Every durable change notifies `dispatch_doc_head` (`{"r": artifact id, "v": head,
   "p": process id}`) and `dispatch_doc_changed` (the bare artifact id, which the earlier build reads) from inside the transaction that wrote it.
   Every other process that holds a room of the document reads the stored rows its room does not hold from `doc_updates` and applies them as one batch.
-  This build reads those rows through `doc_catch_up_rows` (migration `20261213131500`), a PL/pgSQL function that keeps one generic plan for its session, so a catch-up does not plan the read on each call; Postgres plans it again when those tables or their statistics change.
-  The earlier build sends its own statement and never calls the function.
   The room stays open, and its browsers see the edit on the socket they already have.
 
 - **Closes.**
@@ -2705,14 +2703,6 @@ So for each surface the two builds share, this is what build N+1 may change whil
   An upgrade of that dependency that changes the encoding is therefore a release deployed with no server of the earlier release running, like the migrations that took that exception, rather than a roll.
   What this build does answer is an element it does not know (`DOC_NEWER_CONTENT`, above) and the encodings two deployed builds already speak, which the two-build documents test drives; neither is the upgrade.
   This is the one statement of that rule; the other documents point here for it.
-
-- **Stored documents: a page's held-back part.**
-  This build checks what each page update inserts before it has any effect (`internal/dispatch/docs/page_update_check.go`), and refuses a node, mark or attribute the schema never admits at its place with `4413` (reason `DOC_UPDATE_REFUSED`) after a stateless message naming the refused Yjs clients and clocks.
-  A part of a page update that waits for an edit the room lacks is stored as the earlier build stores it, with a marker beside it in `doc_guarded_ranges` (migration `20261209061329`), and every read of this build lands it only through the same check.
-  The earlier build reads neither `doc_guarded_ranges` nor `doc_refused_clients`, and loads and serves those bytes as it always did, so a page's held-back part that the earlier build loads together with its predecessor lands there unjudged, as it did before this build.
-  When a room lands such a part, the append that stores the landing also moves the landed bytes out of the row that held them back, leaving a skip, and deletes their marker, in one transaction: either build then meets the part once, in the landing's own row.
-  A later refusal of such a part closes no page: the first process to record the client in `doc_refused_clients` removes the part from every stored update, checkpoint and snapshot under the document's lock, so a process of either build that loads the document afterwards finds none of it.
-  The refused client's later structs are never stored: an append that the database orders after the refusal leaves them out.
 
 - **NATS.**
   Dispatch does not create, reconcile or keep `ENVOY_NOTIFICATIONS` across a roll.
@@ -6324,8 +6314,6 @@ A row after which the fold parks structs is that only when no later row carries 
 the room stores a peer's edit that arrives ahead of the edit it builds on at once, so a restart keeps it, and the commit that integrates it once that edit arrives stores it again, so the check folds the history a second time without such rows and reports them as `pending` only when that fold differs.
 A row still parked when the history ends is counted as `awaiting`, not a mismatch:
 the store alone cannot tell an edit whose predecessor has not arrived from a dependency never stored, and a dependency the room held and the store lost also leaves every later version rendering text the fold lacks.
-The part of a row a marker of `doc_guarded_ranges` names, a page's part a room held back until its predecessor arrived, is taken out of that row in the fold and in its second fold alike, read in the same snapshot, and lands in the fold only through the check a room makes of what a page inserts, as a room's load lands it.
-Once a room has landed such a part, its row holds a skip where the part stood and the landing's own row holds the part, so the fold meets the content change at the update whose class records it.
 It reads `DATABASE_URL` as the other subcommands do and runs no migration; with no `--artifact` it checks every document.
 Each document is read in one repeatable-read transaction, which stays open while the check renders the document at every checked update:
 tens of thousands of updates hold one snapshot for minutes, and an open snapshot on the primary holds back vacuum.
