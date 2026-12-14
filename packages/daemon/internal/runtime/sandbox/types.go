@@ -273,11 +273,9 @@ type Options struct {
 	// RoleCommits says whether a claim's role commits in its phase on its issue, by the definition
 	// the issue's plan in force gives the role, else the deployment's or Legion's (the daemon's
 	// roleCommits, plan.RoleCommits). The runtime asks it where no launch's answer serves: for a
-	// launch whose spec carries none (Runtime.prepare), and for the drift of a pod read by the
-	// issue alone or for a process this runtime did not launch (launchReviewRole). A review worker
-	// is told the recorded commits it reviews at launch, starts only in a pod whose role-init
-	// prepares them, and drifts a pod that does not. Nil reads the built-in roles alone, so it
-	// selects the reviewer only.
+	// launch whose spec carries none (Runtime.prepare). A review worker is told the recorded
+	// commits it reviews at launch and starts only in a pod whose role-init prepares them. Nil
+	// reads the built-in roles alone, so it selects the reviewer only.
 	RoleCommits plan.RoleCommits
 	// RoleConfigFiles is the operator's `role_config_files`: absolute paths of Oh My Pi settings
 	// overlays a role alone names in PI_CONFIG_FILES, by role, after the operator's own (Pod.Env's

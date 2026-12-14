@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -114,10 +115,10 @@ func TestAFailedReadOfARoleLeavesItsWaitsInItsOwnSlotJudged(t *testing.T) {
 		asked = append(asked, role)
 		return record.PlanRole{}, false, errors.New("the store did not answer")
 	}
-	rt := lacksReviewCommitsToo{podRolesRuntime{podFacts: podFacts{lacks: map[claim.Role]string{checkerRole: podUpdatePod}}}}
+	rt := podRolesRuntime{podFacts: podFacts{lacks: map[claim.Role]string{checkerRole: podUpdatePod}, made: belowReviewCommits(podUpdatePod)}}
 	// The supervision as the daemon composes it: its runtime, its reader of a role of a plan and
-	// the deployment's roles (newSupervision, openSupervision).
-	s := &supervision{log: quietLogger(), runtime: rt, supervisor: &supervisor{}, planRole: read, roles: config.Config{}.Deployment()}
+	// its configuration, which defines no role of its own (newSupervision, openSupervision).
+	s := &supervision{log: quietLogger(), runtime: rt, supervisor: &supervisor{}, planRole: read}
 	plans := s.readPodPlanRoles(context.Background(), podUpdateIssue, waiting, nil)
 	if plans.err() == nil || !slices.Equal(asked, []claim.Role{checkerRole}) {
 		t.Fatalf("the reading asked the plan for %v and failed with %v, want one read of the checker, which fails", asked, plans.err())
@@ -126,30 +127,6 @@ func TestAFailedReadOfARoleLeavesItsWaitsInItsOwnSlotJudged(t *testing.T) {
 	if got := s.waitingStartDrift(podUpdateIssue, podUpdatePod, waiting, plans); !slices.Equal(got, want) {
 		t.Errorf("waitingStartDrift = %+v, want the reason of the start in the checker's own slot alone, %+v", got, want)
 	}
-}
-
-// lacksReviewCommitsToo is podRolesRuntime whose issue pod also lacks the role-init that prepares
-// the recorded review commits of every role but the built-in reviewer, as reviewCommitsRuntime's
-// does.
-type lacksReviewCommitsToo struct{ podRolesRuntime }
-
-func (r lacksReviewCommitsToo) PodLacksReviewCommits(issue string, role claim.Role) (string, runtime.DriftReason, bool) {
-	return reviewCommitsRuntime{pod: podUpdatePod}.PodLacksReviewCommits(issue, role)
-}
-
-// reviewCommitsRuntime is the fake runtime whose issue pod, pod, lacks the role-init that prepares
-// the recorded review commits of every role but the built-in reviewer (runtime.IssuePodReviewCommits),
-// which its caller has read is a review role, and lacks nothing else.
-type reviewCommitsRuntime struct {
-	*fake.Runtime
-	pod string
-}
-
-func (r reviewCommitsRuntime) PodLacksReviewCommits(_ string, role claim.Role) (string, runtime.DriftReason, bool) {
-	if role == claim.RoleReviewer {
-		return "", runtime.DriftReason{}, false
-	}
-	return r.pod, runtime.DriftReason{Kind: runtime.DriftRoles, Text: "review role " + string(role) + " lacks its review commits"}, true
 }
 
 // A start of a role of type review the issue's plan defines that waits on the issue's pod, which
@@ -162,13 +139,15 @@ func (r reviewCommitsRuntime) PodLacksReviewCommits(_ string, role claim.Role) (
 func TestAWaitingStartOfAPlanReviewRoleWaitsForThePodsReviewCommits(t *testing.T) {
 	t.Parallel()
 	var unread error
-	deployment, read := planRolesFixture(podUpdateIssue, map[claim.Role]stepplan.Type{"prober": stepplan.TypeReview},
+	_, read := planRolesFixture(podUpdateIssue, nil,
 		map[claim.Role]stepplan.Type{"critic": stepplan.TypeReview, "prober": stepplan.TypeTesting}, &unread)
 	waiting := []record.WaitingStart{{Role: "critic", Slot: "critic"}, {Role: "prober", Slot: "prober"}}
-	s := &supervision{log: quietLogger(), runtime: reviewCommitsRuntime{Runtime: fake.NewRuntime(), pod: podUpdatePod}, supervisor: &supervisor{},
-		planRole: read, roles: deployment}
-	reasonOf := func(role string) runtime.DriftReason {
-		return runtime.DriftReason{Kind: runtime.DriftRoles, Text: "review role " + role + " lacks its review commits"}
+	made := belowReviewCommits(podUpdatePod)
+	s := &supervision{log: quietLogger(), runtime: podRolesRuntime{Runtime: fake.NewRuntime(), podFacts: podFacts{made: made}}, supervisor: &supervisor{},
+		planRole: read, cfg: deployedRoles(map[claim.Role]stepplan.Type{"prober": stepplan.TypeReview})}
+	reasonOf := func(role claim.Role) runtime.DriftReason {
+		reason, _ := sandboxContracts().ReviewRolesGap(made, role)
+		return reason
 	}
 	for _, tc := range []struct {
 		issue string
@@ -192,6 +171,78 @@ func TestAWaitingStartOfAPlanReviewRoleWaitsForThePodsReviewCommits(t *testing.T
 	}
 	if got := s.waitingStartDrift(podUpdateIssue, podUpdatePod, waiting, plans); len(got) != 0 {
 		t.Errorf("the waiting starts with the plan unread give %+v, want none", got)
+	}
+}
+
+// deployedRoles is the configuration of a deployment that defines each role of deployed, of its
+// type, as a supervision reads the deployment's roles (config.Config.Deployment).
+func deployedRoles(deployed map[claim.Role]stepplan.Type) config.Config {
+	var cfg config.Config
+	for role, typ := range deployed {
+		cfg.Roles = append(cfg.Roles, config.Role{Name: role, Type: typ})
+	}
+	return cfg
+}
+
+// A claim of a role of type review that the issue's plan defines, whose process runs in an issue
+// pod made below the review-commits capability, opens that pod's update round by the claim's role
+// and the plan in force at the sweep: its machine and the delivery gate judge the role so
+// (supervise's roleCommits, reviewRolePods.waits) and hold its tasks and held messages until a
+// pod whose role-init prepares its recorded review commits runs it. A numbered agent of the plan's
+// critic is judged by the critic, though its slot, critic-2, names no role; and a critic launched
+// while the plan gave it the type testing, whose next version makes it a review role, is judged by
+// the type in force, though its launch read the other. While the plan gives it the type testing,
+// no round opens.
+//
+// The fault it guards: the sweep leaves the reason of a claim with a process to the runtime's
+// drift, which reads the slot's name and the answer its launch kept, so it finds no review role in
+// critic-2 and keeps the critic's launch's answer, and no round opens to free the held task.
+func TestAPlanReviewRoleInAnOlderPodOpensItsRoundByItsClaimsRole(t *testing.T) {
+	t.Parallel()
+	numbered := readyWorker("critic")
+	numbered.agent = "critic-2"
+	for _, tc := range []struct {
+		name   string
+		critic podUpdateRole
+		// launched is the type the plan gives the critic over the first sweeps, before its version
+		// that makes it a review role; "" for a review role from the start.
+		launched stepplan.Type
+	}{
+		{name: "a numbered agent of the plan's review role", critic: numbered},
+		{name: "a role the plan makes a review role after its launch", critic: readyWorker("critic"), launched: stepplan.TypeTesting},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			made := belowReviewCommits(podUpdatePod)
+			rig := newPodUpdateRigWith(t, podUpdateRigOptions{pod: podFacts{made: made}}, readyWorker(claim.RoleImplementer), tc.critic)
+			var typ atomic.Value
+			typ.Store(stepplan.TypeReview)
+			if tc.launched != "" {
+				typ.Store(tc.launched)
+			}
+			rig.s.planRole = func(_ context.Context, issue string, role claim.Role) (record.PlanRole, bool, error) {
+				if issue != podUpdateIssue || role != "critic" {
+					return record.PlanRole{}, false, nil
+				}
+				return record.PlanRole{Issue: issue, Role: "critic", Type: typ.Load().(stepplan.Type), Prompt: "# critic"}, true, nil
+			}
+			if tc.launched != "" {
+				rig.sweepsSettled(2)
+				rig.wantNoRound("sweeps while the plan gives the critic the type " + string(tc.launched))
+				typ.Store(stepplan.TypeReview)
+				rig.clock.advance(time.Minute)
+			}
+			rig.sweepsSettled(1)
+			reason, lacks := sandboxContracts().ReviewRolesGap(made, "critic")
+			if !lacks {
+				t.Fatalf("a pod made at %s lacks no review commits, so the case proves nothing", made.Recorded)
+			}
+			for _, role := range []claim.Role{claim.RoleImplementer, "critic"} {
+				if c := rig.claimOf(role); c.UpdateRound != podUpdateRound || c.UpdateReasons != reason.Text {
+					t.Errorf("the %s records round %q for %q, want the round %s for %q", role, c.UpdateRound, c.UpdateReasons, podUpdateRound, reason.Text)
+				}
+			}
+		})
 	}
 }
 

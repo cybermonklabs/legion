@@ -4,7 +4,8 @@ package daemon
 // recorded review commits and tells it LEGION_REVIEW_GIT for it, as every role-init does for the
 // built-in reviewer (sandbox.Contracts.ReviewRolesGap): a pod made below that capability prepares
 // them for the built-in reviewer alone. Such a pod is replaced through its normal update round,
-// which the role's drift opens (podupdate.go). The runtime refuses new launches of the role there
+// which the pod-update sweep opens for the role's claim or start, by the claim's role and the plan
+// in force (podupdate.go's groupDrift). The runtime refuses new launches of the role there
 // (sandbox's reviewRoleAwaitsCommits, runtime.AwaitingPodRound), and the role's live process there
 // receives no new task or held message (waits). The built-in reviewer waits on nothing here, and no
 // role waits on the contract floor here: the general update round replaces a pod below the floor.

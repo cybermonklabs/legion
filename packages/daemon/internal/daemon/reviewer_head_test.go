@@ -350,44 +350,37 @@ func TestAMessageHeldForAPlanReviewRoleWaitsForAProcessAtTheRecordedHead(t *test
 	})
 	t.Run("the plan's testing role over the deployment's review role", func(t *testing.T) {
 		t.Parallel()
-		publisher := &holderPublisher{}
-		runner, sup, _ := runnerIn(t, phase.Step, "in_progress", publisher, quietLogger())
-		sup.deps.RoleCommits = planCriticCommits(stepplan.TypeReview, stepplan.TypeTesting)
-		sup.deps.ReviewHead = (&pullRequestHead{head: "sha-2"}).read
-		ctx := context.Background()
-		token := mustClaimToken(t, "LEGION-208", "critic")
-		live := liveClaim(1, token, sup.deps.PluginContract)
-		live.Token, live.Project, live.Tree, live.Issue, live.Role, live.State = token, "legion", "LEGION-208", "LEGION-208", "critic", supervise.StateIdle
-		machine, _, err := sup.Create(ctx, live, "")
-		if err != nil {
-			t.Fatalf("create the critic's claim: %v", err)
-		}
-		sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
-		payload := record.MergeForwardMessage{Role: "critic", Step: record.MergeForwardLanded, Head: "sha-1", Landed: "sha-2",
-			Base: "main", Phase: phase.Step, PullRequest: 86}
-		row := mustOutboxRow(t, "LEGION-208", payload, time.Now())
-		held := heldMessage{issue: record.Issue{Key: "LEGION-208", Tree: "LEGION-208", Repo: "acme/widgets", Phase: phase.Step}, token: token,
-			role: "critic", what: "the merge-forward landed message of LEGION-208", message: "go on at sha-2", attributes: []any{"row", row.ID},
-			claimEnded: "ended", delivered: "delivered", reviews: reviewsOf(t, sup, "LEGION-208", "critic")}
-		err = runner.deliverHeld(ctx, row, held)
-		machine.Wait()
-		if err != nil {
+		h := newHeldLanding(t, "critic", planCriticCommits(stepplan.TypeReview, stepplan.TypeTesting))
+		if err := h.attempt(); err != nil {
 			t.Fatalf("the attempt to the plan's testing critic = %v, want the message published at once", err)
 		}
-		if _, delivered := publisher.snapshot(); len(delivered) != 1 || delivered[0].message != held.message {
+		if _, delivered := h.publisher.snapshot(); len(delivered) != 1 || delivered[0].message != h.held.message {
 			t.Fatalf("delivered %+v, want the message once", delivered)
 		}
-		if resumes := sup.deps.Runtime.(*fake.Runtime).CallsOf("Resume"); len(resumes) != 0 {
+		if resumes := h.rt.CallsOf("Resume"); len(resumes) != 0 {
 			t.Fatalf("the plan's testing critic was resumed %+v, want its process left as it is", resumes)
 		}
 	})
 }
 
-// testHeldReviewMessageAtHead holds a merge forward's landed message for role, a review role by
-// commits (the reader of whether a role commits in its phase; nil reads the built-in roles), whose
-// process stands at the old head, and requires the row to wait while the role is started again at
-// the record's head and to publish once that process is ready.
-func testHeldReviewMessageAtHead(t *testing.T, role claim.Role, commits stepplan.RoleCommits) {
+// heldLanding is a merge forward's landed message of LEGION-208 held for role, whose claim is idle
+// in a process launched at sha-1 while the record holds sha-2, with what a test reads of it: the
+// built-in reviewer's process is an earlier release's, which records no launch head. commits is
+// the reader of whether a role commits in its phase (nil reads the built-in roles), which the
+// supervisor's machines and the held message read (heldMessage.reviews).
+type heldLanding struct {
+	sup       *supervisor
+	rt        *fake.Runtime
+	publisher *holderPublisher
+	machine   *supervise.Machine
+	live      supervise.Claim
+	held      heldMessage
+	// attempt is one attempt of the outbox to deliver the message, which waits for the machine's
+	// decisions it raised.
+	attempt func() error
+}
+
+func newHeldLanding(t *testing.T, role claim.Role, commits stepplan.RoleCommits) heldLanding {
 	t.Helper()
 	at := phase.Reviewing
 	if role != claim.RoleReviewer {
@@ -401,8 +394,6 @@ func testHeldReviewMessageAtHead(t *testing.T, role claim.Role, commits stepplan
 	}
 	sup.deps.ReviewHead = recorded.read
 	sup.deps.Specs = headSpecs{recorded: recorded, commits: sup.deps.RoleCommits}
-	rt := sup.deps.Runtime.(*fake.Runtime)
-	conns := sup.deps.Conns.(*fake.Conns)
 
 	ctx := context.Background()
 	token := mustClaimToken(t, "LEGION-208", role)
@@ -415,9 +406,9 @@ func testHeldReviewMessageAtHead(t *testing.T, role claim.Role, commits stepplan
 	}
 	machine, _, err := sup.Create(ctx, live, "")
 	if err != nil {
-		t.Fatalf("create the re-adopted reviewer's claim: %v", err)
+		t.Fatalf("create the %s's claim: %v", role, err)
 	}
-	conns.Register(token, fake.NewConn())
+	sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
 
 	payload := record.MergeForwardMessage{Role: role, Step: record.MergeForwardLanded, Head: "sha-1", Landed: "sha-2",
 		Base: "main", Phase: at, PullRequest: 86}
@@ -426,43 +417,54 @@ func testHeldReviewMessageAtHead(t *testing.T, role claim.Role, commits stepplan
 	held := heldMessage{issue: issue, token: token, role: role, what: "the merge-forward landed message of LEGION-208",
 		message: "read what changed since sha-1 and go on at sha-2", attributes: []any{"row", row.ID},
 		claimEnded: "ended", delivered: "delivered", reviews: reviewsOf(t, sup, "LEGION-208", role)}
-	attempt := func() error {
-		t.Helper()
-		err := runner.deliverHeld(ctx, row, held)
-		machine.Wait()
-		return err
-	}
-	if err := attempt(); !errors.Is(err, wait.ErrWaiting) {
+	return heldLanding{sup: sup, rt: sup.deps.Runtime.(*fake.Runtime), publisher: publisher, machine: machine, live: live, held: held,
+		attempt: func() error {
+			t.Helper()
+			err := runner.deliverHeld(ctx, row, held)
+			machine.Wait()
+			return err
+		}}
+}
+
+// testHeldReviewMessageAtHead holds a merge forward's landed message for role, a review role by
+// commits (the reader of whether a role commits in its phase; nil reads the built-in roles), whose
+// process stands at the old head (newHeldLanding), and requires the row to wait while the role is
+// started again at the record's head and to publish once that process is ready.
+func testHeldReviewMessageAtHead(t *testing.T, role claim.Role, commits stepplan.RoleCommits) {
+	t.Helper()
+	h := newHeldLanding(t, role, commits)
+	if err := h.attempt(); !errors.Is(err, wait.ErrWaiting) {
 		t.Fatalf("the first attempt = %v, want a wait for the reviewer at sha-2", err)
 	}
-	if attempts, _ := publisher.snapshot(); attempts != 0 {
+	if attempts, _ := h.publisher.snapshot(); attempts != 0 {
 		t.Fatalf("the first attempt published %d times to the reviewer at an unknown head, want none", attempts)
 	}
-	resumes := rt.CallsOf("Resume")
+	resumes := h.rt.CallsOf("Resume")
 	if len(resumes) != 1 || resumes[0].Spec.ReviewHead != "sha-2" {
 		t.Fatalf("the reviewer was resumed %+v, want once, at sha-2", resumes)
 	}
-	if err := attempt(); !errors.Is(err, wait.ErrWaiting) {
+	if err := h.attempt(); !errors.Is(err, wait.ErrWaiting) {
 		t.Fatalf("the attempt while the reviewer launches = %v, want a wait", err)
 	}
 
-	generation := machine.Claim().Generation
+	ctx := context.Background()
+	generation := h.machine.Claim().Generation
 	for _, ev := range []supervise.Event{
-		supervise.RequestRegister{Claim: token, Generation: generation, Session: live.Session, SessionFile: live.SessionFile, PluginContract: sup.deps.PluginContract},
-		supervise.RequestReady{Claim: token, Generation: generation, Session: live.Session},
+		supervise.RequestRegister{Claim: h.live.Token, Generation: generation, Session: h.live.Session, SessionFile: h.live.SessionFile, PluginContract: h.sup.deps.PluginContract},
+		supervise.RequestReady{Claim: h.live.Token, Generation: generation, Session: h.live.Session},
 	} {
-		if err := machine.Handle(ctx, ev); err != nil {
+		if err := h.machine.Handle(ctx, ev); err != nil {
 			t.Fatalf("handle %T: %v", ev, err)
 		}
 	}
-	machine.Wait()
-	if err := attempt(); err != nil {
+	h.machine.Wait()
+	if err := h.attempt(); err != nil {
 		t.Fatalf("the attempt once the reviewer is ready at sha-2 = %v, want the message published", err)
 	}
-	if _, delivered := publisher.snapshot(); len(delivered) != 1 || delivered[0].message != held.message {
+	if _, delivered := h.publisher.snapshot(); len(delivered) != 1 || delivered[0].message != h.held.message {
 		t.Fatalf("delivered %+v, want the message once", delivered)
 	}
-	if resumes := rt.CallsOf("Resume"); len(resumes) != 1 {
+	if resumes := h.rt.CallsOf("Resume"); len(resumes) != 1 {
 		t.Fatalf("the reviewer was resumed %d times, want once", len(resumes))
 	}
 }

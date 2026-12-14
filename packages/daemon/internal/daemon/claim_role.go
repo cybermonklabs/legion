@@ -75,16 +75,18 @@ func planRoleOnPool(pool *store.Pool) planRoleReader {
 // definition the name takes (source: Legion's, the issue's plan's or the deployment's, by
 // stepplan.SourceOf), the plan's prompt for a role of the plan (a role of the deployment runs the
 // daemon's copy of its prompt file, config.RolePromptCopy), the App it acts as
-// (appauth.AppRoleFor), and planned, the role of the name the plan in force of the issue defines
-// (nil where it defines none), by which the launch reads whether the role commits in its phase
-// (stepplan.Deployment.CommitsInPhase). A role nobody defines resolves with source SourceNone and
-// no App, and its launch is refused (specs.rolePromptPaths).
+// (appauth.AppRoleFor), and commits, whether the role commits in its phase
+// (stepplan.Deployment.CommitsInPhase), by the role of the name the plan in force of the issue
+// defines, else the deployment's, else Legion's: a review role commits nothing in its phase, is
+// given the commits it reviews (specs.reviewCommits) and, on the daemon's host, its review
+// environment (specs.reviewerEnvironment). A role nobody defines resolves with source SourceNone
+// and no App, and its launch is refused (specs.rolePromptPaths).
 type claimRole struct {
 	def     stepplan.RoleDef
 	source  stepplan.Source
 	prompt  string
 	app     appauth.AppRole
-	planned *stepplan.PlanRole
+	commits bool
 }
 
 // resolveClaimRole is the one resolution of a claim's role on its issue, which the launch, its git
@@ -117,7 +119,7 @@ func resolveClaimRole(ctx context.Context, read planRoleReader, roleOf func(clai
 			apps = deploymentApps([]config.Role{deployed})
 		}
 	}
-	resolved := claimRole{planned: planned}
+	resolved := claimRole{commits: d.CommitsInPhase(role, planned)}
 	resolved.def, resolved.source = stepplan.RoleOf(string(role), planned, d)
 	if resolved.source == stepplan.SourcePlan {
 		resolved.prompt = planned.Prompt

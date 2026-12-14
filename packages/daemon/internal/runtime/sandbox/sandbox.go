@@ -259,13 +259,6 @@ type Runtime struct {
 	// with the watch's record when the process is let go or the claim's next launch begins
 	// (forget, forgetIf). Memory only; a restarted daemon answers none.
 	sessions map[claim.Token]launchedSession
-	// reviewRoles is, by claim, what the runtime keeps of the claim's latest launch for its pod's
-	// drift: whether each role the drift asked about is a review role on the claim's issue
-	// (keepReviewRole, launchReviewRole). The launch writes its own role's answer (relaunch), and a
-	// drift of a process this runtime did not launch, as after a restart, reads and writes one. It
-	// holds one entry for each claim: the claim's next launch replaces it (relaunch's forget, then
-	// its own answer), and its release drops it (Release's forget). Memory only.
-	reviewRoles map[claim.Token]keptReview
 	// dispatchTokenClaims is, by claim, the incarnation of its live generation whose start carried
 	// DISPATCH_TOKEN in its Files (DispatchTokens' LiveLaunches): set when a launch's start is sent,
 	// from that launch's own decision (launchedDispatchToken), and at each observation of a live
@@ -588,7 +581,6 @@ func configureProber(opts Options) (*Runtime, error) {
 		changed: make(chan struct{}), watch: map[claim.Token]runtime.Locator{}, podTurns: map[string]chan struct{}{}, stranded: map[string]string{},
 		intendedEnds: map[string]intendedEnd{}, endReadings: map[string]endReading{},
 		taken: map[string]sandboxTaken{}, sessions: map[claim.Token]launchedSession{}, dispatchTokenClaims: map[claim.Token]string{},
-		reviewRoles: map[claim.Token]keptReview{},
 		slotFences:  map[slotKey]*slotFence{},
 		cacheConfig: opts.RepositoryCache, cacheRepositories: opts.CacheRepositories, gitBaseURL: opts.GitBaseURL, gitCA: slices.Clone(opts.GitCA),
 		cacheDial: (&net.Dialer{}).DialContext, occupiedCaches: map[string]bool{}, cacheBearers: map[string]string{},
@@ -1352,18 +1344,6 @@ func (r *Runtime) StartAtBranch(ctx context.Context, loc runtime.Locator, at run
 		return runtime.StartedAt{}, fmt.Errorf("start %s's working copy at %s: %w", loc.Claim, at.Bookmark, err)
 	}
 	return started, nil
-}
-
-// reviewRole is whether role is a review worker on issue (Options.RoleCommits,
-// plan.RoleCommits.ReviewsRecordedHead): the reviewer, and a role of type review the deployment or
-// the issue's plan defines, by the plan's definition where the plan defines the name; the reviewer
-// alone where no reading was given. A read that fails is the error, naming the role and the issue.
-func (r *Runtime) reviewRole(ctx context.Context, issue string, role claim.Role) (bool, error) {
-	reviews, err := r.roleCommits.ReviewsRecordedHead(ctx, issue, role)
-	if err != nil {
-		return false, fmt.Errorf("read whether %s reviews a recorded head on %s: %w", role, issue, err)
-	}
-	return reviews, nil
 }
 
 var _ runtime.WorkspaceWorkReader = (*Runtime)(nil)

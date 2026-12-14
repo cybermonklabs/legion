@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-    A role of type review that the deployment or the issue's plan defines (the plan's type decides for a name both define) with no recorded pull request starts with no review head at its own step before its task's implementer step, when its agent runs no step, and for an issue with no plan rows or no record; its own step after that implementer step, and a built-in reviewer in every state, are still refused a launch with no pull request.
+    A deployment review role with no recorded pull request starts with no review head at its own step before its task's implementer step, when its agent runs no step, and for an issue with no plan rows or no record; its own step after that implementer step, and a built-in reviewer in every state, are still refused a launch with no pull request.
     A review role's launch that waits only for its pod to prepare recorded review commits dates its wait, so an older declined release of that pod no longer holds back the update round that replaces it.
 time: 2026-12-13T05:52:08Z
 custom:

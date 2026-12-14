@@ -21,9 +21,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// An idle custom review role can be relaunched before there is a pull request. The built-in
-// reviewer still requires one, and neither rule depends on whether the issue has plan rows.
-func TestAnIdleDeploymentReviewRoleLaunchesWithoutAPullRequest(t *testing.T) {
+// An idle review role that the deployment or the issue's plan defines can be relaunched before
+// there is a pull request. The built-in reviewer still requires one, and neither rule depends on
+// whether the issue has plan rows.
+func TestAnIdleReviewRoleLaunchesWithoutAPullRequest(t *testing.T) {
 	t.Parallel()
 	const key = "CAPTURE-1"
 	const head = "1111111111111111111111111111111111111111"
@@ -103,7 +104,7 @@ func TestAnIdleDeploymentReviewRoleLaunchesWithoutAPullRequest(t *testing.T) {
 			builder := specs{
 				stateDir: t.TempDir(), project: "capture", prompts: composer, appOwners: noAppOwners,
 				reviewCommits: w.reviewCommits, planRole: planRoleOnPool(pool),
-				roleOf: cfg.RoleOf, deployment: cfg.Deployment(),
+				roleOf: cfg.RoleOf,
 				repository: func(context.Context, string) (launchRepository, error) {
 					return launchRepository{Repo: ghrepo.MustParse("acme/widgets"), DefaultBranch: "main"}, nil
 				},

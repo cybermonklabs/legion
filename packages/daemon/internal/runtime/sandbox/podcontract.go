@@ -1,7 +1,6 @@
 package sandbox
 
 import (
-	"context"
 	"fmt"
 	"strconv"
 
@@ -54,81 +53,6 @@ type PodContract struct {
 func templateContract(annotations map[string]string) PodContract {
 	raw, present := annotations[contractAnnotation]
 	return PodContract{Recorded: raw, Present: present}
-}
-
-// reviewRolesDrift adds to drifted the reason of each of roles that waits in a pod whose template
-// records pod (Contracts.ReviewRolesGap) and that is a review role on issue (launchReviewRole, for
-// launch, the launch whose process the drift is read for). The role's definition is asked only for
-// a role the pod's record holds below the capability, so a pod at or above it asks nothing. A read
-// that fails is the error.
-func (r *Runtime) reviewRolesDrift(ctx context.Context, drifted runtime.DriftReasons, pod PodContract, launch launchAt, issue string, roles []claim.Role) (runtime.DriftReasons, error) {
-	for _, role := range roles {
-		reason, gap := r.contracts.ReviewRolesGap(pod, role)
-		if !gap {
-			continue
-		}
-		reviews, err := r.launchReviewRole(ctx, launch, issue, role)
-		if err != nil {
-			return nil, err
-		}
-		if reviews {
-			drifted = drifted.Union(reason)
-		}
-	}
-	return drifted, nil
-}
-
-// launchAt is one launch of a claim: the claim and the generation of the process the launch starts
-// (runtime.SpawnSpec.Generation, which the process's locator names, runtime.SandboxLocator). The
-// zero value is no launch: a reading by the issue alone (IssuePodDrift).
-type launchAt struct {
-	claim      claim.Token
-	generation uint64
-}
-
-// keptReview is what the runtime keeps of one launch of a claim (Runtime.reviewRoles): its
-// generation, and whether each role it was asked about is a review role on the claim's issue.
-type keptReview struct {
-	generation uint64
-	roles      map[claim.Role]bool
-}
-
-// keepReviewRole keeps reviews, whether role is a review role on the issue of launch's claim, for
-// that launch (Runtime.reviewRoles): beside what it keeps of the same launch, and in place of what
-// it keeps of any other launch of the claim, so it keeps one launch of each claim.
-func (r *Runtime) keepReviewRole(launch launchAt, role claim.Role, reviews bool) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	kept, ok := r.reviewRoles[launch.claim]
-	if !ok || kept.generation != launch.generation {
-		kept = keptReview{generation: launch.generation, roles: map[claim.Role]bool{}}
-	}
-	kept.roles[role] = reviews
-	r.reviewRoles[launch.claim] = kept
-}
-
-// launchReviewRole is whether role is a review role on issue for the process of launch: the answer
-// the runtime keeps for that launch (keepReviewRole), which the launch recorded for its own role
-// (relaunch), else one read (reviewRole) that is then kept, as for a process a restart adopted. So
-// the drift, which the sweep asks of every claim at every tick (PodDrift), asks the store at most
-// once for each role of a launch. A reading by the issue alone (the zero launch) keeps nothing and
-// reads each time. A read that fails is the error, and keeps nothing.
-func (r *Runtime) launchReviewRole(ctx context.Context, launch launchAt, issue string, role claim.Role) (bool, error) {
-	if launch.claim != "" {
-		r.mu.Lock()
-		kept, ok := r.reviewRoles[launch.claim]
-		reviews, known := kept.roles[role]
-		r.mu.Unlock()
-		if ok && known && kept.generation == launch.generation {
-			return reviews, nil
-		}
-	}
-	reviews, err := r.reviewRole(ctx, issue, role)
-	if err != nil || launch.claim == "" {
-		return reviews, err
-	}
-	r.keepReviewRole(launch, role, reviews)
-	return reviews, nil
 }
 
 // Below is the floor's reason for pod, whose template records its maker's contract, and whether
@@ -195,12 +119,11 @@ func (c Contracts) BelowResumeInCWD(pod PodContract) bool {
 // made below ReviewRoles by belowCapability's rule, the one every capability is read by, since that
 // pod's role-init cannot be shown to prepare the recorded review commits for it. The reason names
 // the role, the capability and the contract the pod records: no record, a record that cannot be
-// read, or the number. A launch (reviewRoleAwaitsCommits), the drift read (reviewRolesDrift), the
-// targeted read (Runtime.PodLacksReviewCommits) and the daemon's waits (internal/daemon's
-// reviewRolePods) each read it for a review role: the launch by its one answer of whether role is
-// one (prepare), the drift read by the answer kept for the launch it is read for
-// (launchReviewRole), and the targeted read and the daemon's waits by their callers' answers. A
-// zero ReviewRoles holds no pod below it.
+// read, or the number. A launch (reviewRoleAwaitsCommits), the targeted read
+// (Runtime.PodLacksReviewCommits) and the daemon's waits and pod-update sweep (internal/daemon's
+// reviewRolePods, groupDrift) each read it for a review role: the launch by its one answer of
+// whether role is one (prepare), and the targeted read and the daemon by their callers' answers.
+// A zero ReviewRoles holds no pod below it.
 func (c Contracts) ReviewRolesGap(pod PodContract, role claim.Role) (runtime.DriftReason, bool) {
 	if role == claim.RoleReviewer || !c.belowCapability(pod, c.ReviewRoles) {
 		return runtime.DriftReason{}, false

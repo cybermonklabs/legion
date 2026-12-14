@@ -709,7 +709,7 @@ func sandboxRuntime(rc *rest.Config, opts sandbox.Options, served func(ghrepo.Re
 		// Whether a role commits in its phase on its issue, and so whether it is a review role told
 		// its recorded commits and held to the pods that prepare them: the boot's one reader of it,
 		// which the machines and the held messages read too. The runtime asks it for a launch whose
-		// spec carries no answer and for a pod's drift that no launch of its own answers.
+		// spec carries no answer.
 		opts.RoleCommits = commits
 		// Each role's start in a pod whose Sandbox owns the issue's kept volume records that pod
 		// with its volume, which the issue's update round reads, and no role starts there until

@@ -278,9 +278,6 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		return runtime.Locator{}, err
 	}
 	r.forget(spec.Claim)
-	// The drift of the pod this launch's process runs in reads the launch's answer for its role
-	// (reviewRolesDrift), with no read of its own.
-	r.keepReviewRole(launchAt{claim: spec.Claim, generation: spec.Generation}, spec.Role, l.reviewRole)
 	release, err := r.lockPod(ctx, l.name)
 	if err != nil {
 		return runtime.Locator{}, fmt.Errorf("launch %s: take its pod's launch turn: %w", spec.Claim, err)
@@ -1071,9 +1068,9 @@ func (r *Runtime) listenerAwaitsPodRound(trades bool) bool {
 // review commits, and tells LEGION_REVIEW_GIT, only for the built-in reviewer, so the role would
 // start without them. The refusal is runtime.AwaitingPodRound naming the pod by the locator this
 // launch's process in it would have had (locatorFor), with the rule's one reason: the supervisor
-// waits for the pod's update round, charging nothing, and the round, which the role's drift opens
-// (reviewRolesDrift), replaces the pod. The built-in reviewer and every role that is no review role
-// are never refused here, nor is a pod at or above the capability.
+// waits for the pod's update round, charging nothing, and the round, which the daemon's sweep opens
+// for the claim's role (internal/daemon's groupDrift), replaces the pod. The built-in reviewer and
+// every role that is no review role are never refused here, nor is a pod at or above the capability.
 func (r *Runtime) reviewRoleAwaitsCommits(l launch, s *sandbox, pod *corev1.Pod) error {
 	if !l.reviewRole {
 		return nil

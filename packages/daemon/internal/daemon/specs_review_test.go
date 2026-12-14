@@ -190,7 +190,7 @@ func TestHostReviewerPreparesObjectsInTheExistingWorkspace(t *testing.T) {
 		{Name: "security-reviewer", Type: planwords.TypeReview},
 		{Name: "critic", Type: planwords.TypeReview},
 	}}
-	s.roleOf, s.deployment = cfg.RoleOf, cfg.Deployment()
+	s.roleOf = cfg.RoleOf
 	s.deployed = appauth.DeploymentApps{"security-reviewer": appauth.Review, "critic": appauth.Review}
 	for _, role := range []claim.Role{"security-reviewer", "critic"} {
 		ensured, headsRead = nil, nil
@@ -306,7 +306,7 @@ func planCriticSpecs(t *testing.T, cfg config.Config, project, issue string, pla
 	}
 	return specs{
 		stateDir: t.TempDir(), project: project, prompts: composer, appOwners: noAppOwners,
-		roleOf: cfg.RoleOf, deployment: cfg.Deployment(), deployed: deploymentApps(cfg.Roles),
+		roleOf: cfg.RoleOf, deployed: deploymentApps(cfg.Roles),
 		planRole:      planRoleOn(issue, record.PlanRole{Role: "critic", Type: planned, Model: "m-plan", Prompt: "# Critic\n\n" + marker}),
 		reviewCommits: reviewCommits,
 		repository: func(context.Context, string) (launchRepository, error) {
@@ -452,7 +452,7 @@ func TestAReviewRoleReadsItsStepsTaskPullRequestHead(t *testing.T) {
 			head, err := w.reviewHead(ctx, issue, role, token)
 			return head, "", err
 		},
-		roleOf: cfg.RoleOf, deployment: cfg.Deployment(),
+		roleOf: cfg.RoleOf,
 		repository: func(context.Context, string) (launchRepository, error) {
 			return launchRepository{Repo: ghrepo.MustParse("acme/widgets"), DefaultBranch: "main"}, nil
 		},

@@ -391,6 +391,8 @@ func (d Deployment) CommitsInPhase(role claim.Role, planned *PlanRole) bool {
 	return role != claim.RoleReviewer
 }
 
+// ReviewsRecordedHead is whether role is a review worker (ReviewWorker) by its answer to
+// CommitsInPhase with planned, the role of its name the plan in force of the claim's issue defines.
 func (d Deployment) ReviewsRecordedHead(role claim.Role, planned *PlanRole) bool {
 	return ReviewWorker(role, d.CommitsInPhase(role, planned))
 }
@@ -407,7 +409,7 @@ func ReviewWorker(role claim.Role, commits bool) bool {
 // issue, with the role of its name the plan in force of issue defines, which decides over the
 // deployment's (Deployment.CommitsOf builds it). It serves a reader that holds no read of the
 // plan's role: a claim's machine for a launch whose spec carries no answer, the daemon's held
-// messages, and the Sandbox runtime for a launch or a pod's drift that carries none. A reader that
+// messages, and the Sandbox runtime for a launch that carries none. A reader that
 // read the plan's role itself asks CommitsInPhase or ReviewsRecordedHead of that read. A nil
 // RoleCommits reads Legion's built-in roles alone, as a Deployment with no roles and no plan does,
 // and reads nothing.

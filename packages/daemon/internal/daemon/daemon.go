@@ -2125,8 +2125,7 @@ func (p plan) appOwners(runtimeName string) func(app appauth.AppRole, role claim
 // both nil without a workflow), roleApps the boot's one reader of a claim's App (roleApps), which
 // the runtime's gh credential and its walks read, commits the boot's one reader of whether a
 // role commits in its phase on an issue (roleCommits), which the Sandbox runtime asks for a launch
-// whose spec carries no answer and for a pod's drift that no launch of its own answers, st the
-// store the runtime reads, and cached the
+// whose spec carries no answer, st the store the runtime reads, and cached the
 // repositories the Sandbox runtime keeps a repository cache of: the repositories of the project's
 // live issue records and of the launches since their last read (workflowRuntime.cacheRepositories;
 // none without a workflow). The rename rule every role's gh bundle resolves a configured pair by,
@@ -2931,15 +2930,9 @@ type supervision struct {
 	backends roleBackend
 	// planRole is the reader of a role an issue's plan defines that run builds (planRoleOf), which
 	// the stall backstop reads for a role the deployment gives a bound of its own (stallBackstopOf)
-	// and the pod-update walk for a start that waits on its pod (readPodPlanRoles); nil in a
-	// supervision a test builds by hand reads no plan.
+	// and the pod-update walk for a start that waits on its pod or a claim on it
+	// (readPodPlanRoles); nil in a supervision a test builds by hand reads no plan.
 	planRole planRoleReader
-	// roles is the deployment's roles (config.Config.Deployment), by which the pod-update walk reads
-	// whether the role of a start or a process-less claim that waits on the issue's pod is a review
-	// role on its issue, with the role of the issue's plan it read through planRole
-	// (readPodPlanRoles, stepplan.Deployment.ReviewsRecordedHead); the zero value, in a supervision a
-	// test builds by hand, reads the built-in roles alone.
-	roles stepplan.Deployment
 	// afterRefreshAdmit is a test's seam between Admit and supervisor.post in
 	// refreshStalePlugins, run for each admitted claim with no lock held; nil runs nothing. A
 	// test sets it on the supervision it builds by hand, and no production path sets it.
@@ -3440,7 +3433,6 @@ func launchSpecs(cfg config.Config, p *plan, log *slog.Logger, hostWorkspaces bo
 		roleOf:          cfg.RoleOf,
 		roles:           cfg.Roles,
 		rolePromptFiles: cfg.RolePromptFiles,
-		deployment:      cfg.Deployment(),
 		models:          cfg.ListedModels(), planRole: planRole,
 		identity: p.identityAs, knownIdentity: p.knownIdentity, repository: p.launchRepository, owner: p.owner, log: log,
 		appOwners: p.appOwners(cfg.Runtime.Name), deployed: p.deploymentApps,
@@ -3458,9 +3450,7 @@ func launchSpecs(cfg config.Config, p *plan, log *slog.Logger, hostWorkspaces bo
 // newSupervision is the supervision the boot builds over sup, whose machines hold claims: the
 // daemon's configuration, logger and plan, the runtime rt and its repository caches
 // (repositoryCachesOf), the supervisor, the claims and their sessions' stored capability reports
-// (reportsOfClaims), and the deployment's roles (config.Config.Deployment), by which the pod-update
-// walk reads whether a start or a claim that waits on a pod is a review role (readPodPlanRoles).
-// The state route reads nothing else the boot gives a supervision
+// (reportsOfClaims). The state route reads nothing else the boot gives a supervision
 // (stateSource); the image probe's report comes after, from run. openSupervision builds the
 // daemon's supervision with it and adds what runs the claims, the refresh gate among them, and the
 // state fixtures build theirs with it (TestTheStateFixturesAreTheDaemonsCompositionOfTheirSeeds),
@@ -3470,7 +3460,7 @@ func newSupervision(cfg config.Config, log *slog.Logger, p plan, rt runtime.Runt
 	return &supervision{
 		cfg: cfg, log: log, plan: p, runtime: rt, supervisor: sup, claims: claims,
 		reports: reportsOfClaims(reports, claims), cacheStatuses: repositoryCachesOf(rt),
-		roles: cfg.Deployment(), reviewRolePods: newReviewRolePods(rt, sandboxContracts(), log),
+		reviewRolePods: newReviewRolePods(rt, sandboxContracts(), log),
 	}
 }
 

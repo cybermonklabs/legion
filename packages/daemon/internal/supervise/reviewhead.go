@@ -146,11 +146,12 @@ func relaunchAtReviewHead(m *Machine, ctx context.Context, ev Event) error {
 // reviewTurnEnded asks, at the end of a turn of a review role, whether its process still reads the
 // head the record holds (reviewHeadHolds, turn true), and raises its relaunch at the record's head
 // where it does not: the turn may have answered a request for another head, which this process
-// cannot read. Every other role, and a review role whose head holds, is left as it is. A record that
-// does not answer raises nothing, and the next send asks again.
+// cannot read. Every other role, and a review role whose head holds, is left as it is. A read that
+// does not answer, of the role's definition or of the record's head, raises nothing, and the next
+// send asks again.
 func (m *Machine) reviewTurnEnded(ctx context.Context) {
 	if _, err := m.reviewHeadHolds(ctx, true); err != nil {
-		m.log.Warn("supervise: the record did not answer which head the reviewer's turn ended at; the next send asks again", "error", err)
+		m.log.Warn("supervise: the store did not answer whether this claim's role reviews a recorded head, or the record did not answer which head the reviewer's turn ended at; the next send asks again", "error", err)
 	}
 }
 

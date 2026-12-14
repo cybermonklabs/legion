@@ -487,15 +487,16 @@ func (s *supervision) tellPauseHeldWait(ctx context.Context, issue, pod string, 
 // now, read by the issue alone (runtime.IssuePodReader), as podlessRound reads it. A runtime that
 // cannot say, and an issue with no pod, tell nothing. The hold makes the pod the walk's
 // (walkOwnsPod), so the fence of a start that waits on it tells nothing of the wait. No drift is
-// read here, so the plan of the waiting starts is read here (readPodPlanRoles): a start in a slot
-// of another name whose role cannot be read is not named this sweep.
+// read here, so the plan of the waiting starts and of the claims on the pod is read here
+// (readPodPlanRoles): a start in a slot of another name whose role cannot be read is not named this
+// sweep.
 func (s *supervision) tellPodlessPauseHeldWait(ctx context.Context, issue string, group []supervise.Claim, waiting []record.WaitingStart, holds podHolds) {
 	reader, ok := s.runtime.(runtime.IssuePodReader)
 	if !ok {
 		return
 	}
 	if pod, read := reader.IssuePod(issue); read && pod != "" {
-		s.tellPauseHeldWait(ctx, issue, pod, group, waiting, s.readPodPlanRoles(ctx, issue, waiting, group), holds)
+		s.tellPauseHeldWait(ctx, issue, pod, group, waiting, s.readPodPlanRoles(ctx, issue, waiting, podClaimRoles(group)), holds)
 	}
 }
 

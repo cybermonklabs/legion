@@ -240,9 +240,11 @@ func TestDeploymentReviewRolesAreToldTheirRecordedCommits(t *testing.T) {
 // A review role the deployment defines starts only in a pod whose role-init prepares its recorded
 // review commits (Contracts.ReviewRoles): a launch that keeps a pod recorded below that capability
 // is refused with the rule's one reason, naming the pod's contract, which the targeted read
-// (PodLacksReviewCommits) and the pod's drift give too, so the pod's update round replaces it. The
-// built-in reviewer and every other role start in that same pod, which stands above the general
-// floor, and the review role starts in the kept pod once the capability covers it.
+// (PodLacksReviewCommits) gives too. The pod's drift judges no role and gives no such reason:
+// the daemon's sweep gives it, by the claim's role (internal/daemon's groupDrift), and its round
+// replaces the pod. The built-in reviewer and every other role start in that same pod, which
+// stands above the general floor, and the review role starts in the kept pod once the capability
+// covers it.
 func TestCustomReviewStartsWaitForTheReviewCommitsCapabilityOnly(t *testing.T) {
 	t.Parallel()
 	contracts := Contracts{Daemon: 250, Floor: 230, FirstFloor: 219, ReviewRoles: 245}
@@ -284,8 +286,8 @@ func TestCustomReviewStartsWaitForTheReviewCommitsCapabilityOnly(t *testing.T) {
 				t.Fatalf("targeted read = %s, %+v, %t, want the old pod %s and the launch's reason", pod, gap, lacks, loc.Sandbox.PodUID)
 			}
 			drift, err := r.IssuePodDrift(g.ctx, testTree, loc.Sandbox.PodUID, []claim.Role{role})
-			if err != nil || !drift.OpensRound() || !slices.Contains(drift, gap) {
-				t.Fatalf("the waiting review start's drift = %+v, %v, want a round-opening role capability reason %+v", drift, err, gap)
+			if err != nil || slices.Contains(drift, gap) {
+				t.Fatalf("the waiting review start's drift = %+v, %v, want no error and no review commits reason %+v", drift, err, gap)
 			}
 			for _, ordinary := range []claim.Role{claim.RoleReviewer, claim.RoleTester, claim.RoleImplementer} {
 				control := launchOf(t, r, testSpec(t, otherToken, ordinary, testTree))
@@ -384,13 +386,13 @@ func TestPlanReviewRolesAreToldTheirRecordedCommits(t *testing.T) {
 
 // A role of type review the issue's plan defines starts only in a pod whose role-init prepares its
 // recorded review commits, as a review role of the deployment does: its launch into a kept pod
-// recorded below that capability is refused with the rule's one reason, and the pod's drift read
-// for it gives that reason, so the pod's update round replaces the pod. The plan's role of type
-// testing over the deployment's review role of its name starts in that same pod, and its drift
-// gives no such reason. A drift read by the issue whose read of the plan fails is an error, never a
-// pod read as whole. The drift of a claim's own process reads the answer its launch recorded, so a
-// store that no longer answers changes nothing of it; a runtime that did not launch the process,
-// as after a restart, reads the answer once and keeps it for that launch.
+// recorded below that capability is refused with the rule's one reason, which the targeted read
+// gives too (PodLacksReviewCommits). The plan's role of type testing over the deployment's review
+// role of its name starts in that same pod. The pod's drift judges no role: read by the issue or
+// for a claim's process, it gives neither role a review commits reason and reads no role's
+// definition, so a store that does not answer changes nothing of it. Whether a claim's role
+// reviews is the daemon's sweep's to read, by the claim's role and the plan in force
+// (internal/daemon's readPodPlanRoles).
 func TestAPlanReviewRoleWaitsForTheReviewCommitsCapability(t *testing.T) {
 	t.Parallel()
 	contracts := Contracts{Daemon: 250, Floor: 230, FirstFloor: 219, ReviewRoles: 245}
@@ -432,35 +434,27 @@ func TestAPlanReviewRoleWaitsForTheReviewCommitsCapability(t *testing.T) {
 	if !errors.As(err, &wait) || !strings.Contains(err.Error(), reason) {
 		t.Fatalf("the plan's critic's start at contract 240 = %v, want a capability wait saying %q", err, reason)
 	}
-	drift, err := r.IssuePodDrift(g.ctx, testTree, loc.Sandbox.PodUID, []claim.Role{"critic", "prober"})
-	if err != nil || !drift.OpensRound() || !slices.ContainsFunc(drift, func(d runtime.DriftReason) bool { return d.Text == reason }) {
-		t.Fatalf("the pod's drift for the plan's critic = %+v, %v, want a round-opening reason %q", drift, err, reason)
-	}
-	if slices.ContainsFunc(drift, func(d runtime.DriftReason) bool { return strings.Contains(d.Text, "review role prober") }) {
-		t.Errorf("the pod's drift = %+v, want no review commits reason for the plan's prober of type testing", drift)
+	pod, gap, lacks := r.PodLacksReviewCommits(testTree, "critic")
+	if !lacks || pod != loc.Sandbox.PodUID || gap.Text != reason {
+		t.Fatalf("the targeted read for the plan's critic = %s, %+v, %t, want the kept pod %s and the reason %q", pod, gap, lacks, loc.Sandbox.PodUID, reason)
 	}
 	probing, err := start("prober")
 	if err != nil {
 		t.Fatalf("the plan's prober of type testing over the deployment's review role started = %v, want it started in the kept pod", err)
 	}
-	failing.Store(true)
-	if drift, err := r.IssuePodDrift(g.ctx, testTree, loc.Sandbox.PodUID, []claim.Role{"critic"}); !errors.Is(err, unread) {
-		t.Errorf("the pod's drift with the plan unread = %+v, %v, want the read's error %v", drift, err, unread)
-	}
 	noReviewReason := func(what string, drift runtime.DriftReasons, err error) {
 		t.Helper()
-		if err != nil || slices.ContainsFunc(drift, func(d runtime.DriftReason) bool { return strings.Contains(d.Text, "review role prober") }) {
-			t.Errorf("%s = %+v, %v, want no error and no review commits reason for the plan's prober of type testing", what, drift, err)
+		if err != nil || slices.ContainsFunc(drift, func(d runtime.DriftReason) bool { return strings.HasPrefix(d.Text, "review role ") }) {
+			t.Errorf("%s = %+v, %v, want no error and no review commits reason", what, drift, err)
 		}
 	}
-	drift, err = r.PodDrift(g.ctx, runtime.Known{Claim: probing.Claim, Locator: &probing})
-	noReviewReason("the prober's drift with the plan unread, read by the runtime that launched it", drift, err)
-	failing.Store(false)
-	adopting := secondRuntime(t, g, options)()
-	noReviewReason("the prober's drift read by a restarted runtime", driftReasonsOf(t, g, adopting, probing), nil)
+	drift, err := r.IssuePodDrift(g.ctx, testTree, loc.Sandbox.PodUID, []claim.Role{"critic", "prober"})
+	noReviewReason("the pod's drift read by the issue for the plan's critic and prober", drift, err)
 	failing.Store(true)
-	drift, err = adopting.PodDrift(g.ctx, runtime.Known{Claim: probing.Claim, Locator: &probing})
-	noReviewReason("the prober's drift with the plan unread, read again by the restarted runtime", drift, err)
+	drift, err = r.IssuePodDrift(g.ctx, testTree, loc.Sandbox.PodUID, []claim.Role{"critic"})
+	noReviewReason("the pod's drift read by the issue for the plan's critic with the plan unread", drift, err)
+	drift, err = r.PodDrift(g.ctx, runtime.Known{Claim: probing.Claim, Locator: &probing})
+	noReviewReason("the prober's drift with the plan unread", drift, err)
 }
 
 // A review role's start frame carries its recorded commits (LEGION_REVIEW_HEAD,

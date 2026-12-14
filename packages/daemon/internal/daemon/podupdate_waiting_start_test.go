@@ -14,18 +14,21 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -435,22 +438,6 @@ func TestAStartWaitingOnATaskBranchOpensItsPodsUpdateRound(t *testing.T) {
 	})
 }
 
-// reviewCommitsPodRuntime adds a review-commits capability answer to the existing pod fixture.
-type reviewCommitsPodRuntime struct {
-	podRolesRuntime
-	role   claim.Role
-	pod    string
-	reason runtime.DriftReason
-	lacks  bool
-}
-
-func (r reviewCommitsPodRuntime) PodLacksReviewCommits(issue string, role claim.Role) (string, runtime.DriftReason, bool) {
-	if issue != podUpdateIssue || role != r.role {
-		return "", runtime.DriftReason{}, false
-	}
-	return r.pod, r.reason, r.lacks
-}
-
 // A review-commits wait opens a round even when the pod supports the start's role, slot and
 // branch. Its recorded Since dates the wait, not the older row's creation or the later sweep,
 // so a decline read between creation and the wait does not hold the round back.
@@ -461,23 +448,20 @@ func TestAStartWaitingOnReviewCommitsOpensItsPodsUpdateRound(t *testing.T) {
 	const taskBranch = "legion/" + podUpdateIssue + ".b"
 	for _, tc := range []struct {
 		name      string
-		pod       string
-		lacks     bool
+		made      sandbox.PodContract
 		wantRound bool
 	}{
-		{name: "the same pod lacks review commits", pod: podUpdatePod, lacks: true, wantRound: true},
-		{name: "the pod prepares review commits", pod: podUpdatePod},
-		{name: "another live pod lacks review commits", pod: podUpdateReplacementPod, lacks: true},
+		{name: "the same pod lacks review commits", made: belowReviewCommits(podUpdatePod), wantRound: true},
+		{name: "the pod prepares review commits", made: sandbox.PodContract{Pod: podUpdatePod, Recorded: strconv.Itoa(api.DaemonAPIReviewRoles()), Present: true}},
+		{name: "another live pod lacks review commits", made: belowReviewCommits(podUpdateReplacementPod)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
-			reason := runtime.DriftReason{Kind: runtime.DriftRoles,
-				Text: "pod " + tc.pod + " cannot prepare recorded review commits for " + string(role)}
-			rt := reviewCommitsPodRuntime{podRolesRuntime: podRolesRuntime{Runtime: rig.rt},
-				role: role, pod: tc.pod, reason: reason, lacks: tc.lacks}
-			rig.s.runtime = rt
-			rig.s.roles, rig.s.planRole = planRolesFixture(podUpdateIssue, map[claim.Role]stepplan.Type{role: stepplan.TypeReview}, nil, nil)
+			rig := newPodUpdateRigWith(t, podUpdateRigOptions{pod: podFacts{made: tc.made}}, readyWorker(claim.RoleImplementer))
+			reason, _ := sandboxContracts().ReviewRolesGap(belowReviewCommits(podUpdatePod), role)
+			rt := rig.s.runtime
+			_, rig.s.planRole = planRolesFixture(podUpdateIssue, nil, nil, nil)
+			rig.s.cfg.Roles = deployedRoles(map[claim.Role]stepplan.Type{role: stepplan.TypeReview}).Roles
 			token := agentClaimToken(t, podUpdateIssue, "critic-2")
 			row := rig.startWaitsOn(role, token, taskBranch, "transient error", false)
 			rig.clock.advance(time.Minute)
@@ -647,12 +631,10 @@ func TestAReviewOnlyClaimWaitOutdatesADeclineWithoutDatingAnOlderUnrelatedWait(t
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(critic))
-			reason := runtime.DriftReason{Kind: runtime.DriftRoles,
-				Text: "pod " + podUpdatePod + " cannot prepare recorded review commits for critic"}
-			rt := reviewCommitsPodRuntime{podRolesRuntime: podRolesRuntime{Runtime: rig.rt},
-				role: critic, pod: podUpdatePod, reason: reason, lacks: true}
-			rig.s.runtime = rt
+			made := belowReviewCommits(podUpdatePod)
+			rig := newPodUpdateRigWith(t, podUpdateRigOptions{pod: podFacts{made: made}}, readyWorker(claim.RoleImplementer), readyWorker(critic))
+			reason, _ := sandboxContracts().ReviewRolesGap(made, critic)
+			rt := rig.s.runtime
 			deployed, planned := map[claim.Role]stepplan.Type{}, map[claim.Role]stepplan.Type{}
 			if tc.deployed != "" {
 				deployed[critic] = tc.deployed
@@ -660,7 +642,8 @@ func TestAReviewOnlyClaimWaitOutdatesADeclineWithoutDatingAnOlderUnrelatedWait(t
 			if tc.planned != "" {
 				planned[critic] = tc.planned
 			}
-			rig.s.roles, rig.s.planRole = planRolesFixture(podUpdateIssue, deployed, planned, nil)
+			_, rig.s.planRole = planRolesFixture(podUpdateIssue, nil, planned, nil)
+			rig.s.cfg.Roles = deployedRoles(deployed).Roles
 
 			// A remembered launch refusal no longer has a live drift reason.
 			rig.drifts(podUpdateExchangeDrift)
@@ -691,9 +674,6 @@ func TestAReviewOnlyClaimWaitOutdatesADeclineWithoutDatingAnOlderUnrelatedWait(t
 				}
 			}
 			rig.rt.OnSpawn, rig.rt.OnResume = refuse("Spawn"), refuse("Resume")
-			if tc.reviews {
-				rig.rt.ScriptPodDrift(rig.tokens[critic], reason)
-			}
 			rig.clock.advance(time.Minute)
 			reviewSince := rig.clock.Now()
 			rig.diesRefused(critic)
@@ -722,7 +702,7 @@ func TestAReviewOnlyClaimWaitOutdatesADeclineWithoutDatingAnOlderUnrelatedWait(t
 			if err != nil || !stands || !declined.At.Equal(declinedAt) {
 				t.Fatalf("decline = %+v, stands=%t, error=%v; want the standing decline at %s", declined, stands, err, declinedAt)
 			}
-			plans := rig.s.readPodPlanRoles(rig.ctx, podUpdateIssue, nil, group)
+			plans := rig.s.readPodPlanRoles(rig.ctx, podUpdateIssue, nil, podClaimRoles(group))
 			wantSince := time.Time{}
 			if tc.reviews {
 				wantSince = reviewSince

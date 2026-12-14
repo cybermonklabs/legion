@@ -408,14 +408,14 @@ func podImageDrift(s *sandbox, want string) bool {
 // reads — the operator's volume and mount holding its role's overlays, the secrets broker's
 // enrollment, the exchange identity, the session store, and the GitHub owners its gh volume
 // projects a directory for. Beside them is the contract of the daemon that made the pod, read
-// against the floor (Contracts.Below) and, for a review role the deployment or the issue's plan
-// defines read here, against the capability whose role-init prepares that role's recorded review
-// commits (reviewRolesDrift, by the answer the claim's launch recorded). The daemon opens an
-// update round over the pod for a kind that breaks (runtime.DriftReasons.Breaks), and for the
-// roles of a claim the pod was built without, which a start waits on (runtime.DriftKind.StartWaits,
-// runtime.DriftReasons.OpensRound); a pod whose drift only drains otherwise keeps working until a
-// release of it. The two facets whose worker cannot be reached at all stay a launch's business and
-// are never a round's (movedInPod).
+// against the floor (Contracts.Below). The daemon opens an update round over the pod for a kind
+// that breaks (runtime.DriftReasons.Breaks), and for the roles of a claim the pod was built
+// without, which a start waits on (runtime.DriftKind.StartWaits, runtime.DriftReasons.OpensRound);
+// a pod whose drift only drains otherwise keeps working until a release of it. The two facets
+// whose worker cannot be reached at all stay a launch's business and are never a round's
+// (movedInPod). No reason of it says that a review role's pod lacks the role-init that prepares
+// its recorded review commits: the daemon judges that by the claim's role and the plan in force
+// (PodLacksReviewCommits, internal/daemon's groupDrift), which a slot's name does not show.
 //
 // It answers nothing for a claim with no process — such a claim records no pod, so no pod of it
 // is gone — and nothing for a pod no round covers (roundCovers), today the project controller's:
@@ -444,11 +444,8 @@ func podImageDrift(s *sandbox, want string) bool {
 // of the operating mode, one of the issue the Sandbox is labelled with and one of the annotations
 // the stored template records, against the shape the runtime holds for an issue pod in that
 // issue's sandbox (r.podShapes, storedShapeKey), all strings of the object this call already
-// holds. The Sandbox itself is decoded only where the two shapes differ. Whether a role of a pod
-// below the review-commits capability is a review role is the answer the runtime keeps for the
-// claim's launch (launchReviewRole): the store is read for it at most once for each launch, as
-// for a process a restart adopted, and never at each tick.
-func (r *Runtime) PodDrift(ctx context.Context, k runtime.Known) (runtime.DriftReasons, error) {
+// holds. The Sandbox itself is decoded only where the two shapes differ.
+func (r *Runtime) PodDrift(_ context.Context, k runtime.Known) (runtime.DriftReasons, error) {
 	if err := k.Validate(); err != nil {
 		return nil, fmt.Errorf("sandbox runtime: pod drift: %w", err)
 	}
@@ -471,29 +468,25 @@ func (r *Runtime) PodDrift(ctx context.Context, k runtime.Known) (runtime.DriftR
 	if base, ok := claim.NumberedAgentRole(string(slot), r.issueRoles); ok {
 		roles = append(roles, base)
 	}
-	issue, _ := k.Claim.IssueKey()
-	launch := launchAt{claim: k.Claim, generation: k.Locator.Sandbox.Generation}
-	return r.drift(ctx, k.Locator.Sandbox.Name, k.Locator.Sandbox.PodUID, launch, issue, roles, string(k.Claim))
+	return r.drift(k.Locator.Sandbox.Name, k.Locator.Sandbox.PodUID, roles, string(k.Claim))
 }
 
 // IssuePodDrift satisfies runtime.IssuePodDriftReader: PodDrift's reading of the pod podUID of
 // issue's Sandbox, asked by the issue alone, with the facets driftedFacets reads for each of
 // roles. It answers runtime.ErrPodGone as PodDrift does, and an error for an issue key no Sandbox
 // name can be built from.
-func (r *Runtime) IssuePodDrift(ctx context.Context, issue, podUID string, roles []claim.Role) (runtime.DriftReasons, error) {
+func (r *Runtime) IssuePodDrift(_ context.Context, issue, podUID string, roles []claim.Role) (runtime.DriftReasons, error) {
 	name, err := issueSandboxName(r.project, issue)
 	if err != nil {
 		return nil, fmt.Errorf("sandbox runtime: pod drift of %s: %w", issue, err)
 	}
-	return r.drift(ctx, name, podUID, launchAt{}, issue, roles, issue)
+	return r.drift(name, podUID, roles, issue)
 }
 
 // drift is PodDrift's reading of the issue pod podUID of the Sandbox named name, the facets
-// driftedFacets reads for each of roles, each reason once, a review role's read on issue, the
-// pod's issue, for launch, the launch whose process it is read for, or the zero launch for a
-// reading by the issue alone (reviewRolesDrift). of names what the caller reads it for, a claim or
-// an issue, in an error.
-func (r *Runtime) drift(ctx context.Context, name, podUID string, launch launchAt, issue string, roles []claim.Role, of string) (runtime.DriftReasons, error) {
+// driftedFacets reads for each of roles, each reason once. of names what the caller reads it for, a
+// claim or an issue, in an error.
+func (r *Runtime) drift(name, podUID string, roles []claim.Role, of string) (runtime.DriftReasons, error) {
 	u, err := r.storedObject(name)
 	if err != nil {
 		return nil, fmt.Errorf("sandbox runtime: pod drift %s: %w", of, err)
@@ -557,10 +550,6 @@ func (r *Runtime) drift(ctx context.Context, name, podUID string, launch launchA
 		}
 	}
 	contract := templateContract(annotations)
-	drifted, err = r.reviewRolesDrift(ctx, drifted, contract, launch, issue, roles)
-	if err != nil {
-		return nil, fmt.Errorf("sandbox runtime: pod drift %s: %w", of, err)
-	}
 	if floor, below := r.contracts.Below(contract); below {
 		drifted = append(drifted, floor)
 	}

@@ -332,7 +332,6 @@ func newPodUpdateRigWith(t *testing.T, opts podUpdateRigOptions, roles ...podUpd
 		// The daemon's one reader of a role of a plan, over the rig's store, as openSupervision
 		// wires it (daemon.go's supervisionOf.planRole): the walk judges each wait by it.
 		planRole: planRoleOf(st),
-		roles:    config.Config{}.Deployment(),
 	}
 	// The runtime's launches read the update round over a pod they would keep through the
 	// supervision, bound once it exists and before any machine is restored, as the daemon's boot
@@ -2082,7 +2081,6 @@ func (r *podUpdateRig) restart() *podUpdateRig {
 		applySweepFacts: r.s.applySweepFacts,
 		refreshGate:     supervise.NewRefreshGate(0),
 		planRole:        planRoleOf(st),
-		roles:           r.s.cfg.Deployment(),
 	}
 	// The second daemon binds its own reading of the round over a pod to its runtime before it
 	// restores a machine, as the first did (newPodUpdateRigWith).

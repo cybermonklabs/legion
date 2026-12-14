@@ -5,9 +5,8 @@ body: |-
   testing without a joined reviewer still defer the conflict.
   A join checks both reports against the current pull request head before returning or advancing.
   It reruns only stale steps, keeps current reports, and discards a stale tester's return target.
-  The reviewer and each role of type review that the deployment or the issue's plan defines (the
-  plan's type decides for a name both define) review in the issue's shared workspace. Each launch
-  is told the recorded head and base of its task's pull request
+  Every review role the deployment defines reviews as the built-in reviewer does, in the issue's
+  shared workspace. Its launch is told the recorded head and base of its task's pull request
   when its agent runs a step of its own role, or the issue's pull request when it runs no step
   (LEGION_REVIEW_HEAD, LEGION_REVIEW_BASE), on tmux and in issue pods.
   The daemon on tmux, or the role's role-init in a pod, prepares those commits and tells the
@@ -22,9 +21,8 @@ body: |-
   Held messages follow that same pull request head.
   A review role's phase task adopts no working copy, and its turn and background jobs hold a
   writer's adoption of the shared checkout as every role's do.
-  Each role of type review that the deployment or the issue's plan defines (the plan's type decides
-  for a name both define) returns its shared-workspace shim read directly, regardless of its
-  recorded contract, and can answer fallback reads. A workspace read through the built-in
+  Every deployment review role returns its shared-workspace shim read directly, regardless of
+  its recorded contract, and can answer fallback reads. A workspace read through the built-in
   reviewer on an older or unrecorded contract whose shim answers clean is checked by another
   reader of the same pod. Workspace removal waits for every claim of the issue to retire.
   Rollback, slot, retro, review-round and status handling follow the stored run and planned

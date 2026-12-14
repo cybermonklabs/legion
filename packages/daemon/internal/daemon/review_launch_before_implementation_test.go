@@ -22,35 +22,50 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// Before the implementer opens a pull request there is no recorded head to give a custom review
-// role. After that step, a missing pull request is an error rather than a headless review.
-func TestADeploymentReviewRoleBeforeTheImplementerLaunchesWithNoPullRequest(t *testing.T) {
+// launchWant is what one launch of a review-role test is due: refused for the missing pull request,
+// or launched told the recorded head and base or neither, with its spec's commit policy.
+type launchWant struct {
+	refused, head, commits bool
+}
+
+// Before the implementer opens a pull request there is no recorded head to give a review role the
+// deployment or the issue's plan defines. After that step, a missing pull request is an error
+// rather than a headless review. The built-in reviewer is refused a launch with no pull request in
+// every state, and a role of any other type launches told no head and commits in its phase.
+func TestAReviewRoleBeforeTheImplementerLaunchesWithNoPullRequest(t *testing.T) {
 	t.Parallel()
 	const key = "CAPTURE-1"
 	const head = "1111111111111111111111111111111111111111"
 	const base = "2222222222222222222222222222222222222222"
 	unread := errors.New("the plan-role store did not answer")
+	refused := launchWant{refused: true}
+	headless := launchWant{}
+	toldHead := launchWant{head: true}
+	writer := launchWant{commits: true}
 	for _, tc := range []struct {
 		name                    string
 		deployed, planned, next planwords.Type
 		after, prepared         bool
 		reviewer, failedRead    bool
+		// first is what the first launch is due, and then what the launch after the plan's next
+		// version is due, where next names one.
+		first, then launchWant
 	}{
-		{name: "a deployment critic before the implementer", deployed: planwords.TypeReview},
-		{name: "a deployment critic after the implementer", deployed: planwords.TypeReview, after: true, prepared: true},
-		{name: "a deployment critic after the implementer without a pull request", deployed: planwords.TypeReview, after: true},
-		{name: "a plan critic before the implementer", planned: planwords.TypeReview},
-		{name: "a plan critic after the implementer without a pull request", planned: planwords.TypeReview, after: true},
-		{name: "a plan testing role after the implementer", planned: planwords.TypeTesting, after: true},
-		{name: "a plan review role over a deployment testing role", deployed: planwords.TypeTesting, planned: planwords.TypeReview, after: true},
-		{name: "a plan testing role over a deployment review role", deployed: planwords.TypeReview, planned: planwords.TypeTesting, after: true},
-		{name: "a plan critic before the implementer with a pull request", planned: planwords.TypeReview, prepared: true},
-		{name: "a plan critic after the implementer with a pull request", planned: planwords.TypeReview, after: true, prepared: true},
-		{name: "a plan review role becomes a testing role", planned: planwords.TypeReview, next: planwords.TypeTesting, after: true},
-		{name: "a plan testing role becomes a review role", planned: planwords.TypeTesting, next: planwords.TypeReview, after: true},
+		{name: "a deployment critic before the implementer", deployed: planwords.TypeReview, first: headless},
+		{name: "a deployment critic after the implementer", deployed: planwords.TypeReview, after: true, prepared: true, first: toldHead},
+		{name: "a deployment critic after the implementer without a pull request", deployed: planwords.TypeReview, after: true, first: refused},
+		{name: "a plan critic before the implementer", planned: planwords.TypeReview, first: headless},
+		{name: "a plan critic after the implementer without a pull request", planned: planwords.TypeReview, after: true, first: refused},
+		{name: "a plan testing role after the implementer", planned: planwords.TypeTesting, after: true, first: writer},
+		{name: "a plan review role over a deployment testing role", deployed: planwords.TypeTesting, planned: planwords.TypeReview, after: true, first: refused},
+		{name: "a plan testing role over a deployment review role", deployed: planwords.TypeReview, planned: planwords.TypeTesting, after: true, first: writer},
+		{name: "a plan critic before the implementer with a pull request", planned: planwords.TypeReview, prepared: true, first: toldHead},
+		{name: "a plan critic after the implementer with a pull request", planned: planwords.TypeReview, after: true, prepared: true, first: toldHead},
+		{name: "a plan review role becomes a testing role", planned: planwords.TypeReview, next: planwords.TypeTesting, after: true, first: refused, then: writer},
+		{name: "a plan testing role becomes a review role", planned: planwords.TypeTesting, next: planwords.TypeReview, after: true, first: writer, then: refused},
 		{name: "a failed plan-role read", planned: planwords.TypeReview, failedRead: true},
-		{name: "the built-in reviewer before the implementer", reviewer: true},
-		{name: "the built-in reviewer after the implementer", reviewer: true, after: true},
+		{name: "the built-in reviewer before the implementer", reviewer: true, first: refused},
+		{name: "the built-in reviewer after the implementer", reviewer: true, after: true, first: refused},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -124,7 +139,7 @@ func TestADeploymentReviewRoleBeforeTheImplementerLaunchesWithNoPullRequest(t *t
 			read := planRoleOnPool(pool)
 			builder := specs{
 				stateDir: t.TempDir(), project: "capture", prompts: composer, appOwners: noAppOwners,
-				reviewCommits: w.reviewCommits, roleOf: cfg.RoleOf, deployment: cfg.Deployment(),
+				reviewCommits: w.reviewCommits, roleOf: cfg.RoleOf,
 				planRole: func(ctx context.Context, issue string, role claim.Role) (record.PlanRole, bool, error) {
 					reads++
 					if tc.failedRead {
@@ -144,7 +159,7 @@ func TestADeploymentReviewRoleBeforeTheImplementerLaunchesWithNoPullRequest(t *t
 			if err != nil {
 				t.Fatal(err)
 			}
-			launch := func(typ planwords.Type) {
+			launch := func(typ planwords.Type, want launchWant) {
 				t.Helper()
 				reads = 0
 				spec, err := builder.SpawnSpec(ctx, supervise.Claim{Token: token, Project: "capture", Tree: key, Issue: key, Role: role})
@@ -154,22 +169,21 @@ func TestADeploymentReviewRoleBeforeTheImplementerLaunchesWithNoPullRequest(t *t
 					}
 					return
 				}
-				reviews := tc.reviewer || typ == planwords.TypeReview
-				if reviews && !tc.prepared && (tc.after || tc.reviewer) {
+				if want.refused {
 					if err == nil || errors.Is(err, supervise.ErrLaunchWaits) || !strings.Contains(err.Error(), "no pull request is recorded for "+key) {
 						t.Fatalf("the %s launch = %q..%q, %v; want a refusal naming the missing pull request", typ, spec.ReviewBase, spec.ReviewHead, err)
 					}
 					return
 				}
 				wantHead, wantBase := "", ""
-				if reviews && tc.prepared {
+				if want.head {
 					wantHead, wantBase = head, base
 				}
 				if err != nil || spec.ReviewHead != wantHead || spec.ReviewBase != wantBase {
 					t.Fatalf("the %s launch reviews %q..%q, %v; want %q..%q", typ, spec.ReviewBase, spec.ReviewHead, err, wantBase, wantHead)
 				}
-				if !spec.PhaseCommits.Known || spec.PhaseCommits.Commits == reviews {
-					t.Fatalf("the %s launch's commit policy = %+v, want commits=%t", typ, spec.PhaseCommits, !reviews)
+				if !spec.PhaseCommits.Known || spec.PhaseCommits.Commits != want.commits {
+					t.Fatalf("the %s launch's commit policy = %+v, want commits=%t", typ, spec.PhaseCommits, want.commits)
 				}
 				if tc.planned != "" && (!spec.PlanRole || reads != 1) {
 					t.Fatalf("the plan's role launched with PlanRole=%t after %d reads, want true after one read", spec.PlanRole, reads)
@@ -179,7 +193,7 @@ func TestADeploymentReviewRoleBeforeTheImplementerLaunchesWithNoPullRequest(t *t
 			if tc.planned != "" {
 				typ = tc.planned
 			}
-			launch(typ)
+			launch(typ, tc.first)
 			if tc.next == "" {
 				return
 			}
@@ -200,7 +214,7 @@ func TestADeploymentReviewRoleBeforeTheImplementerLaunchesWithNoPullRequest(t *t
 			}); err != nil {
 				t.Fatal(fmt.Errorf("replace the plan's role while no task runs: %w", err))
 			}
-			launch(tc.next)
+			launch(tc.next, tc.then)
 		})
 	}
 }
