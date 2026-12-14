@@ -191,10 +191,11 @@ func TestTheRestoreAndTheConversionCarryAnApprovalForTheStepsOwnWriteAlone(t *te
 				// Another writer's version making the same change: a route's, an agent's upload.
 				want = ""
 			}
-			change, carried, err := carryVerdict(input)
+			change, cases, carried, err := carryVerdict(input)
 			if err != nil {
 				t.Fatalf("%s: %v", test.name, err)
 			}
+			requireCasesNameTheChange(t, test.name, cases, change, carried)
 			if carried != (want != "") || change != want {
 				t.Errorf("%s, the step's own write %v: carry = %v with the change %q, want carry %v with %q", test.name, step, carried, change, want != "", want)
 			}

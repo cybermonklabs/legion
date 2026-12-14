@@ -349,10 +349,11 @@ func TestCarryVerdictOverTheApprovedAndTheNewVersion(t *testing.T) {
 		{"nothing a case takes out: neither version holds the attributes", prose + ownBare + ownBody + "\n" + openBare + openBody, prose + ownBare + ownBody + "\n" + openBare + openBody, false},
 		{"approved bytes this build does not render so", strings.Replace(approvedText, "# Rollout\n\n", "Rollout\n=======\n\n", 1), prose + ownBare + ownBody + "\n" + openBare + openBody, false},
 	} {
-		change, carried, err := carryVerdict(carryInput{approved: parse(test.approved), approvedText: test.approved, version: parse(test.version)})
+		change, cases, carried, err := carryVerdict(carryInput{approved: parse(test.approved), approvedText: test.approved, version: parse(test.version)})
 		if err != nil {
 			t.Fatalf("%s: %v", test.name, err)
 		}
+		requireCasesNameTheChange(t, test.name, cases, change, carried)
 		if carried != test.carry {
 			t.Errorf("%s: carry = %v, want %v", test.name, carried, test.carry)
 		}
@@ -433,12 +434,13 @@ func TestCarryVerdictCarriesTheApproversAnswersGivenSinceTheApproval(t *testing.
 		if rendered, err := pmdoc.Render(parse(test.approved)); err != nil || rendered != test.approved {
 			t.Fatalf("%s: the approved version renders %q (%v), want itself: the verdict compares stored bytes", test.name, rendered, err)
 		}
-		change, carried, err := carryVerdict(carryInput{
+		change, cases, carried, err := carryVerdict(carryInput{
 			approved: parse(test.approved), approvedText: test.approved, version: parse(test.version), approverAnswered: test.approverAnswered,
 		})
 		if err != nil {
 			t.Fatalf("%s: %v", test.name, err)
 		}
+		requireCasesNameTheChange(t, test.name, cases, change, carried)
 		if carried != (test.change != "") || change != test.change {
 			t.Errorf("%s: carry = %v with the change %q, want carry %v with %q", test.name, carried, change, test.change != "", test.change)
 		}
@@ -564,10 +566,11 @@ func TestCarryVerdictCarriesTheReadingsOfDecisionsAndAnsweredAsks(t *testing.T) 
 		if rendered, err := pmdoc.Render(parse(test.approved)); err != nil || rendered != test.approved {
 			t.Fatalf("%s: the approved version renders %q (%v), want itself: the verdict compares stored bytes", test.name, rendered, err)
 		}
-		change, carried, err := carryVerdict(carryInput{approved: parse(test.approved), approvedText: test.approved, version: parse(test.version), answered: test.answered})
+		change, cases, carried, err := carryVerdict(carryInput{approved: parse(test.approved), approvedText: test.approved, version: parse(test.version), answered: test.answered})
 		if err != nil {
 			t.Fatalf("%s: %v", test.name, err)
 		}
+		requireCasesNameTheChange(t, test.name, cases, change, carried)
 		if carried != (test.change != "") || change != test.change {
 			t.Errorf("%s: carry = %v with the change %q, want carry %v with %q", test.name, carried, change, test.change != "", test.change)
 		}

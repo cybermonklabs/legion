@@ -96,27 +96,29 @@ func ScanReview(row pgx.Row) (model.ArtifactReview, error) {
 // the default logger as it is when the batch runs. A caller joined to a service's transaction
 // queues through its ledger instead (Ledger.QueueReview), whose warning goes to that service's.
 func QueueReview(b *store.WriteBatch, broker *events.Broker, artifact model.Artifact, version int, state, kind string, actor model.Actor, reason *string, askID *string, written func(model.ArtifactReview, model.Event)) error {
-	return queueReview(nil, b, broker, artifact, version, state, kind, actor, reason, askID, nil, written)
+	return queueReview(nil, b, broker, artifact, version, state, kind, actor, reason, askID, nil, nil, written)
 }
 
 // QueueReview is the package's QueueReview for a caller joined to this ledger's transaction, its
 // warning going to the logger of the service that joined it (Join), or where the default points
 // for a ledger of no service.
 func (l *Ledger) QueueReview(b *store.WriteBatch, broker *events.Broker, artifact model.Artifact, version int, state, kind string, actor model.Actor, reason *string, askID *string, written func(model.ArtifactReview, model.Event)) error {
-	return queueReview(l.logger(), b, broker, artifact, version, state, kind, actor, reason, askID, nil, written)
+	return queueReview(l.logger(), b, broker, artifact, version, state, kind, actor, reason, askID, nil, nil, written)
 }
 
 // queueReview is QueueReview with its warning going to logger, which it resolves (logTo) inside
 // the insert's callback, as the batch runs, rather than as the review is queued, and with
-// carriesVersion, the version of the approval a carry stands for (approvalOrigin), which
-// writeCarriedReview alone passes, and nil for every other review.
+// carriesVersion, the version of the approval a carry stands for (approvalOrigin), and capture,
+// how that carry decided (carryCapture), which writeCarriedReview alone passes, and nil for every
+// other review. The capture's rows are queued under the id chosen here, so they commit with the
+// review they describe and name no other.
 //
 // The insert names carries_version every time, null included: the column's default, 0, is for the
 // release before this one, whose insert names no carries_version, and its insert trigger
 // (migration 20261130181700) gives such a row its carry by the rule that reads that release's
 // carries. A review of this release is a carry only where its own carry says so, whatever its
 // reason's words, so its insert never takes the default.
-func queueReview(logger *slog.Logger, b *store.WriteBatch, broker *events.Broker, artifact model.Artifact, version int, state, kind string, actor model.Actor, reason *string, askID *string, carriesVersion *int, written func(model.ArtifactReview, model.Event)) error {
+func queueReview(logger *slog.Logger, b *store.WriteBatch, broker *events.Broker, artifact model.Artifact, version int, state, kind string, actor model.Actor, reason *string, askID *string, carriesVersion *int, capture *carryCapture, written func(model.ArtifactReview, model.Event)) error {
 	actorJSON, err := json.Marshal(actor)
 	if err != nil {
 		return fmt.Errorf("encode review actor: %w", err)
@@ -143,6 +145,9 @@ func queueReview(logger *slog.Logger, b *store.WriteBatch, broker *events.Broker
 		}
 		return nil
 	})
+	if capture != nil {
+		capture.queue(b, id)
+	}
 	if err := broker.QueueAppend(b, documentAskEvent(
 		artifactOwner{IssueKey: artifact.IssueKey}, artifact.ID, eventType, actor,
 		model.ArtifactReviewEventPayload{

@@ -10,19 +10,22 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // carryCase is one kind of difference between an approved version and a later one that carries
-// the approval: what its reason says the change was, and neutral, a copy of a tree with what the
-// case may change taken out of it, with whether it took anything out. Two versions that differ by
-// such changes alone are the same once both are taken through it. neutral reads the tree beside
-// what carryNewestApproval read of the two versions (carryInput): the ask blocks whose asks the
+// the approval: its name, which the capture of a carry it decides records (store.CarryCase), what
+// its reason says the change was, and neutral, a copy of a tree with what the case may change
+// taken out of it, with whether it took anything out. Two versions that differ by such changes
+// alone are the same once both are taken through it. neutral reads the tree beside what
+// carryNewestApproval read of the two versions (carryInput): the ask blocks whose asks the
 // approver answered since the approval, each ask block of the version whose ask holds an answer,
-// the marks each check block of A holds (checkMarksCase), the asks the restore returned,
-// and what the decisions step's write added (decisionStepCases); approved says whether the tree
-// is the approved version's, A's, or the new one's, N's, since the check marks, the restore and
-// the conversion take out of each only what changed in it.
+// the marks each check block of A holds (checkMarksCase), the asks the restore returned, and what
+// the decisions step's write added (decisionStepCases); approved says whether the tree is the
+// approved version's, A's, or the new one's, N's, since the check marks, the restore and the
+// conversion take out of each only what changed in it.
 type carryCase struct {
+	name    store.CarryCase
 	change  string
 	neutral func(tree *pmdoc.Node, input carryInput, approved bool) (*pmdoc.Node, bool)
 }
@@ -36,6 +39,7 @@ type carryCase struct {
 // and no document does (R3). A block someone else answered, one the approver answered before the
 // approval, and one nobody answered stay differences, and so does every byte outside such a block.
 var answerCase = carryCase{
+	name:   store.CarryCaseAnswer,
 	change: "the approver's answers to its ask blocks, given after the approval",
 	neutral: func(tree *pmdoc.Node, input carryInput, _ bool) (*pmdoc.Node, bool) {
 		if len(input.approverAnswered) == 0 {
@@ -54,6 +58,7 @@ var answerCase = carryCase{
 // decision, and stays a difference of its own: the write paths refuse one, and settlement flags
 // its ask block, which then agrees with no node.
 var readingCase = carryCase{
+	name:   store.CarryCaseReading,
 	change: "the readings of its decisions and of its answered asks, which change no decision",
 	neutral: func(tree *pmdoc.Node, input carryInput, _ bool) (*pmdoc.Node, bool) {
 		return withoutReadings(tree, input.answered)
@@ -65,6 +70,7 @@ var readingCase = carryCase{
 // which every change of an ask's state then rewrites, and which a write while two builds serve
 // keeps in step with an answer given since.
 var attributeRemovalCase = carryCase{
+	name:   store.CarryCaseAttributeRemoval,
 	change: "the server-owned attributes of its ask blocks, which hold no answer",
 	neutral: func(tree *pmdoc.Node, _ carryInput, _ bool) (*pmdoc.Node, bool) {
 		return withoutAskServerAttributes(tree)
@@ -79,6 +85,7 @@ var attributeRemovalCase = carryCase{
 // every other block, a check's words and its other attributes, so a mark changed or removed, or
 // anything changed beside the marks gained, still differs.
 var checkMarksCase = carryCase{
+	name:   store.CarryCaseCheckMarks,
 	change: "the marks its check blocks gained, subject or program, that the approved blocks lacked",
 	neutral: func(tree *pmdoc.Node, input carryInput, approved bool) (*pmdoc.Node, bool) {
 		if approved {
@@ -106,6 +113,7 @@ var checkMarksCase = carryCase{
 //
 // kept for one release: decisions-step
 var restoreCase = carryCase{
+	name:   store.CarryCaseRestore,
 	change: "the ask blocks its Decisions part holds again, which changed where they stand and not their words",
 	neutral: func(tree *pmdoc.Node, input carryInput, approved bool) (*pmdoc.Node, bool) {
 		if !input.steps.restore {
@@ -135,6 +143,7 @@ var restoreCase = carryCase{
 //
 // kept for one release: decisions-step
 var conversionCase = carryCase{
+	name: store.CarryCaseConversion,
 	change: "the decisions its Decisions part holds in place of the pointer line to the issue's decisions document, " +
 		"and the spec nodes its answered asks shaped, which an approval of a spec does not cover",
 	neutral: func(tree *pmdoc.Node, input carryInput, approved bool) (*pmdoc.Node, bool) {
@@ -492,11 +501,12 @@ func cutBlocks(tree *pmdoc.Node, drop func(*pmdoc.Node) bool, fill bool) (*pmdoc
 // still stands in N (blockIDsStand over the two trees each case left). It answers what the carried
 // reason says the change was: the change of each case the two trees render apart without, in
 // carryCases' order, joined and closed by carriedReasonEnd, or by carriedChainReasonEnd naming A
-// where the approval of A is itself a carry (input.carriedTo). Each case is skipped in turn, beside
-// every case before it that the trees rendered the same without, at two renders a case. A case
-// that took out of both trees only what stands the same in each - readings A holds and N holds
-// unchanged - changed nothing, and is not named. Its error is a refusal of this renderer.
-func carryVerdict(input carryInput) (string, bool, error) {
+// where the approval of A is itself a carry (input.carriedTo), and the names of those cases in the
+// same order, which the carry's capture records as its mechanism. Each case is skipped in turn,
+// beside every case before it that the trees rendered the same without, at two renders a case. A
+// case that took out of both trees only what stands the same in each - readings A holds and N
+// holds unchanged - changed nothing, and is not named. Its error is a refusal of this renderer.
+func carryVerdict(input carryInput) (string, []store.CarryCase, bool, error) {
 	return carryVerdictOver(input, carryCases[:])
 }
 
@@ -505,43 +515,45 @@ func carryVerdict(input carryInput) (string, bool, error) {
 // ParseRendering's read of its stored text, so for an A another renderer version stored, A's text
 // read and rendered again by this build (readsAs) is the rendering of that tree, which no second
 // parse needs to say.
-func carryVerdictOver(input carryInput, cases []carryCase) (string, bool, error) {
+func carryVerdictOver(input carryInput, cases []carryCase) (string, []store.CarryCase, bool, error) {
 	approvedText, err := pmdoc.Render(input.approved)
 	if err != nil || approvedText != input.approvedText && !input.approvedOtherRenderer {
-		return "", false, err
+		return "", nil, false, err
 	}
 	// skipped names the cases a comparison is made without: none, for the verdict itself.
 	skipped := make([]bool, len(cases))
 	approved, version, took := input.neutral(cases, skipped)
 	if !took {
-		return "", false, nil
+		return "", nil, false, nil
 	}
 	if same, err := renderSame(approved, version); err != nil || !same {
-		return "", false, err
+		return "", nil, false, err
 	}
 	if !blockIDsStand(approved, version) {
-		return "", false, nil
+		return "", nil, false, nil
 	}
 	var changes []string
+	var decided []store.CarryCase
 	for index, carried := range cases {
 		skipped[index] = true
 		approvedWithout, versionWithout, _ := input.neutral(cases, skipped)
 		same, err := renderSame(approvedWithout, versionWithout)
 		if err != nil {
-			return "", false, err
+			return "", nil, false, err
 		}
 		if !same {
 			skipped[index] = false
 			changes = append(changes, carried.change)
+			decided = append(decided, carried.name)
 		}
 	}
 	if len(changes) == 0 {
-		return "", false, nil
+		return "", nil, false, nil
 	}
 	if input.carriedTo > 0 {
-		return strings.Join(changes, ", and ") + fmt.Sprintf(carriedChainReasonEnd, input.carriedTo), true, nil
+		return strings.Join(changes, ", and ") + fmt.Sprintf(carriedChainReasonEnd, input.carriedTo), decided, true, nil
 	}
-	return strings.Join(changes, ", and ") + carriedReasonEnd, true, nil
+	return strings.Join(changes, ", and ") + carriedReasonEnd, decided, true, nil
 }
 
 // neutral is input's two trees, A's and N's, each taken through every case of cases in their
@@ -600,7 +612,7 @@ func changesAskAttributesAlone(ctx context.Context, tx pgx.Tx, artifactID string
 	if err != nil || !readable {
 		return false, err
 	}
-	_, alone, err := carryVerdictOver(carryInput{approved: approved, approvedText: approvedText, approvedOtherRenderer: otherRenderer, version: tree}, turnCases)
+	_, _, alone, err := carryVerdictOver(carryInput{approved: approved, approvedText: approvedText, approvedOtherRenderer: otherRenderer, version: tree}, turnCases)
 	if err != nil {
 		return false, skipUnreadableVersion(logger, artifactID, number, err)
 	}

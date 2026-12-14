@@ -285,8 +285,10 @@ func CarryUploadedApproval(ctx context.Context, tx pgx.Tx, broker *events.Broker
 // itself a carry to A of an earlier version's approval, A, the version the cases compared with
 // (carryInput.carriedTo, carriedChainReasonEnd), as restoredReason does for a restore. So
 // approvalOrigin, which reads newest's stored carry alone, is read before the verdict, which closes
-// the reason. gate is the form gate every carry asks (writeCarriedReview), and logger the carrying
-// service's, which its lines go to (logTo).
+// the reason. The carried review's capture records the mechanism that decided here and A, the
+// version compared, and a structural carry's witness is prepared here too, before the write phase
+// (carryCapture). gate is the form gate every carry asks (writeCarriedReview), and logger the
+// carrying service's, which its lines go to (logTo).
 func carryNewestApproval(ctx context.Context, logger *slog.Logger, tx pgx.Tx, broker *events.Broker, gate FormGate, artifactID string, number int, markdown string, tree *pmdoc.Node, newest model.ArtifactReview, origins text.Origins, steps decisionStepCases, sink func(model.Event)) error {
 	shown, agrees, err := asksAgreeWithTheirNodes(ctx, tx, artifactID, tree)
 	if err != nil || !agrees {
@@ -298,7 +300,7 @@ func carryNewestApproval(ctx context.Context, logger *slog.Logger, tx pgx.Tx, br
 	}
 	if restored {
 		reason, origin := restoredReason(newest)
-		return writeCarriedReview(ctx, logger, tx, broker, gate, artifactID, number, newest, reason, origin, origins, sink)
+		return writeCarriedReview(ctx, logger, tx, broker, gate, artifactID, number, newest, reason, origin, sameTextCapture(newest.Version), origins, sink)
 	}
 	if len(shown.nodes) == 0 && !holdsDecision(tree) && !holdsCheckMark(tree) {
 		return nil
@@ -325,14 +327,18 @@ func carryNewestApproval(ctx context.Context, logger *slog.Logger, tx pgx.Tx, br
 	if origin != newest.Version {
 		input.carriedTo = newest.Version
 	}
-	change, carried, err := carryVerdict(input)
+	change, cases, carried, err := carryVerdict(input)
 	if err != nil {
 		return skipUnreadableVersion(logger, artifactID, number, err)
 	}
 	if !carried {
 		return nil
 	}
-	return writeCarriedReview(ctx, logger, tx, broker, gate, artifactID, number, newest, fmt.Sprintf(carriedReasonPrefix, origin)+change, origin, origins, sink)
+	capture, err := structuralCapture(artifactID, number, markdown, newest, shown, input, cases)
+	if err != nil {
+		return err
+	}
+	return writeCarriedReview(ctx, logger, tx, broker, gate, artifactID, number, newest, fmt.Sprintf(carriedReasonPrefix, origin)+change, origin, capture, origins, sink)
 }
 
 // restoredReason is the reason of the carry of newest, the approval of version A, to a version
@@ -451,7 +457,6 @@ func approverAnswers(shown versionAsks, newest model.ArtifactReview) map[string]
 	if newest.Actor.Kind != "user" {
 		return nil
 	}
-	approver := model.CanonicalLogin(newest.Actor.ID)
 	var answered map[string]bool
 	for id := range shown.nodes {
 		ask, indexed := shown.rows[id]
@@ -461,9 +466,7 @@ func approverAnswers(shown versionAsks, newest model.ArtifactReview) map[string]
 		// An ask whose row names no node is absent from the answers, and reads as its row holds it
 		// (asks.NodeAnswer.ApplyTo).
 		shown.answers[ask.ID].ApplyTo(&ask)
-		answer := ask.Answer
-		if ask.State != asks.StateAnswered || answer == nil || model.CanonicalLogin(answer.User) != approver ||
-			!answer.At.After(newest.CreatedAt) || !answer.Act.Holds(model.ScopeApprove) {
+		if !answeredByApprover(ask, newest) {
 			continue
 		}
 		if answered == nil {
@@ -472,6 +475,17 @@ func approverAnswers(shown versionAsks, newest model.ArtifactReview) map[string]
 		answered[id] = true
 	}
 	return answered
+}
+
+// answeredByApprover reports whether ask, as its node holds it, holds an answer by the person who
+// gave newest, given after newest and one they could have approved with (approverAnswers). It
+// reads ask and newest alone, so a structural carry's witness, which records both, reproduces the
+// carry's answers by the same rule (CarryWitnessScope).
+func answeredByApprover(ask model.Ask, newest model.ArtifactReview) bool {
+	answer := ask.Answer
+	return newest.Actor.Kind == "user" && ask.State == asks.StateAnswered && answer != nil &&
+		model.CanonicalLogin(answer.User) == model.CanonicalLogin(newest.Actor.ID) &&
+		answer.At.After(newest.CreatedAt) && answer.Act.Holds(model.ScopeApprove)
 }
 
 // answeredAskBlocks is each ask block of a version, read as asksAgreeWithTheirNodes read it
@@ -611,15 +625,17 @@ func attributesOf(node *pmdoc.Node) *pmdoc.Node {
 // carry also records carries on the review it writes (carries_version), the one mark that tells
 // Dispatch's carry from a review the person gave: this release sets it here alone (queueReview's
 // carriesVersion), and a row the release before writes takes it from the insert trigger of
-// migration 20261130181700, by the rule that reads that release's carries. It holds no document
-// service: every write it makes is a package function over tx and the broker, which is what the
-// upload's own caller outside this package holds (CarryUploadedApproval), and its review's warning
-// goes to logger, the carrying service's (queueReview).
+// migration 20261130181700, by the rule that reads that release's carries. The review's capture,
+// how the carry decided (carryCapture), goes on the batch that inserts it, under its id, so the
+// two commit together or not at all. It holds no document service: every write it makes is a
+// package function over tx and the broker, which is what the upload's own caller outside this
+// package holds (CarryUploadedApproval), and its review's warning goes to logger, the carrying
+// service's (queueReview).
 // Every kind of carry writes here, so the form gate judges the approval first - this version, and
 // each other document of the open request the carried review is given against - and an approval
 // that breaks the form carries nothing, and nothing is written or queued in anyone's name. With
 // no gate, nothing is carried either.
-func writeCarriedReview(ctx context.Context, logger *slog.Logger, tx pgx.Tx, broker *events.Broker, gate FormGate, artifactID string, number int, review model.ArtifactReview, reason string, carries int, origins text.Origins, sink func(model.Event)) error {
+func writeCarriedReview(ctx context.Context, logger *slog.Logger, tx pgx.Tx, broker *events.Broker, gate FormGate, artifactID string, number int, review model.ArtifactReview, reason string, carries int, capture carryCapture, origins text.Origins, sink func(model.Event)) error {
 	if gate == nil {
 		return nil
 	}
@@ -674,7 +690,7 @@ func writeCarriedReview(ctx context.Context, logger *slog.Logger, tx pgx.Tx, bro
 	// the row; a review read from a row that names no kind is a person's.
 	kind := cmp.Or(review.Kind, ReviewKindPerson)
 	if err := write(ctx, tx, func(b *store.WriteBatch) error {
-		return queueReview(logger, b, broker, artifact, number, "approved", kind, review.Actor, &reason, askID, &carries, func(_ model.ArtifactReview, event model.Event) {
+		return queueReview(logger, b, broker, artifact, number, "approved", kind, review.Actor, &reason, askID, &carries, &capture, func(_ model.ArtifactReview, event model.Event) {
 			sink(event)
 		})
 	}); err != nil {
