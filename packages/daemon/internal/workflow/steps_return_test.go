@@ -542,9 +542,10 @@ func TestReturnToNamesAnEarlierStep(t *testing.T) {
 		if len(starts) != planners+1 {
 			t.Fatalf("the return wrote %d starts of the planner, want one", len(starts)-planners)
 		}
-		report := strings.TrimPrefix(handoffPartOf(t, "LEGION-208", "test", 1), " ") + " " + testerVerdictLabel + ": fail."
-		if start := starts[len(starts)-1]; start.FreshSession || start.Phase != phase.Planning || !strings.Contains(start.Task, report) {
-			t.Fatalf("the planner's start = %+v, want a start of planning in its own session whose task holds the tester's report %q", start, report)
+		handoff, verdict := strings.TrimPrefix(handoffPartOf(t, "LEGION-208", "test", 1), " "), testerVerdictLabel+": fail."
+		if start := starts[len(starts)-1]; start.FreshSession || start.Phase != phase.Planning || !strings.Contains(start.Task, handoff) ||
+			!strings.Contains(start.Task, "Its report: ") || !strings.Contains(start.Task, verdict) {
+			t.Fatalf("the planner's start = %+v, want a start of planning in its own session whose task holds the tester's handoff %q, its report and %q", start, handoff, verdict)
 		}
 		if got := len(roleStartsOf(t, pool, root.Key, claim.RoleImplementer)); got > implementers {
 			t.Fatalf("the return wrote %d starts of the implementer, want none: the report named the planner", got-implementers)
@@ -663,8 +664,12 @@ func TestALateFailNamingAStepOnALineThatLostItsPhaseIsRefused(t *testing.T) {
 		t.Fatalf("the tester's late fail sent again without returnTo was refused: %+v", result.Refusal)
 	}
 	assertWalksAt(t, pool, engine, root.Key, phase.Implementing, record.TaskPlace{Kind: record.PlaceStep, Position: 1})
-	if row := roleRowOf(t, pool, engine, root.Key, claim.RoleTester); !row.Completed() || row.HandoffRecord != "test-1" {
-		t.Fatalf("the tester's row = %+v, want its late fail recorded, naming test-1", row)
+	// A role's rows are kept by place: the late fail is recorded on the tester's row of step 2,
+	// the step it ran, which version 3 took off the line.
+	var recorded string
+	if err := pool.QueryRow(t.Context(), `select handoff_record from phases where issue = $1 and role = 'tester' and step_task = 'a' and step_place = 2`,
+		root.Key).Scan(&recorded); err != nil || recorded != "test-1" {
+		t.Fatalf("the tester's row of step 2 records %q (%v), want its late fail recorded, naming test-1", recorded, err)
 	}
 }
 

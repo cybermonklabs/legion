@@ -165,7 +165,7 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 			var err error
 			switch {
 			case (task.State == workflow.TaskRunning || task.State == workflow.TaskVerifying) && task.At != before.At && task.Wait == "" &&
-				deferMove(ctx, issue.Key, l, task.At, task.State):
+				deferMove(ctx, issue.Key, l, before.At, task.At, task.State):
 			case task.State == workflow.TaskStopped:
 				err = c.store.StopTask(ctx, tx, l.task.ID, task.StoppedReason)
 			case task.State == workflow.TaskHeldForChildren:
