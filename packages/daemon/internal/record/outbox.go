@@ -3553,11 +3553,11 @@ func mergeForwardReason(why ConflictWhy, base string, checks []string) string {
 // (workflow's startReport), and that the repository's own required checks and reviews still
 // apply, which the task does not say.
 //
-// The stored review row (MergeForwardReview) names both heads and
-// the phase, tells the reviewer to read the merge the same way and to approve the new head by its
-// SHA, with its review's Legion footer naming that head, or to request changes, with no handoff and
-// no completion, and then to tell what it decided, on their role topics, to the architect and to
-// the worker of the phase the issue stands in (tells).
+// The stored review row (MergeForwardReview) names both heads and the phase, tells the reviewer to
+// read the merge the same way and to approve the new head, or to request changes, with
+// submit_review, which the daemon posts at the head its record holds, with no handoff and no
+// completion, and then to tell what it decided, on their role topics, to the architect and to the
+// worker of the phase the issue stands in (tells).
 //
 // The withdrawal names the head, the base and the phase the issue stands in, and tells the agent
 // of the task's implementation step that the merge forward it was asked for is no longer its work
@@ -3629,7 +3629,7 @@ func (p MergeForwardMessage) Message(issue string, pr PullRequest) string {
 		}
 		return fmt.Sprintf("%s: the merge of %s forward landed on %s, and the issue stands in %s. The old head is %s, and the new head is %s."+
 			" Read what the merge changed since the old head: %s"+
-			" Then approve the new head %s by its SHA, with the Legion footer of your review naming that head, or request changes."+
+			" Then approve the new head %s, or request changes, with submit_review, which the daemon posts at the head its record holds."+
 			" Write no handoff and make no completion for this review. Then tell %s.",
 			issue, p.Base, pull, p.Phase, p.Head, p.Landed, p.readMerge(), p.Landed, tell)
 	}

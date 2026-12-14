@@ -46,15 +46,15 @@ func reviewerEntry(t *testing.T, pool *pgxpool.Pool) record.Run {
 // reviewTestedAt is when each review of these tests is submitted: just after the one moment the
 // test engine's clock reads (testEngine), at which every entry these tests raise is raised, as a
 // real review is submitted after its round's entry. No time decides whether a review moves the
-// commit the reviewer read: the entry its footer names does (workflow's review). It is within
-// answerSkew of a completion that clock applies, so it is no answer of the reviewer's to a round it
-// completed, as a review submitted before the completion is not.
+// commit the reviewer read: the entry the daemon recorded with it does (workflow's review). It is
+// within answerSkew of a completion that clock applies, so it is no answer of the reviewer's to a
+// round it completed, as a review submitted before the completion is not.
 var reviewTestedAt = time.Date(2026, 9, 23, 0, 0, 5, 0, time.UTC)
 
-// reviewAt is the review App's review of state as the reviewer posts it for the round that
-// stands, its Legion footer naming head, the session the shared fixtures record on the reviewer's
-// claim (seedRoundOneRows) and the entry the reviewer's row holds when it is built
-// (roundReviewBody). A review of another round sets its own body (reviewBodyOfEntry).
+// reviewAt is the review App's review of state as the reviewer submits it for the round that
+// stands, the daemon's record of it naming head, the claim the shared fixtures start the reviewer
+// under and the entry the reviewer's run holds when it is built (roundSubmitted). A review of
+// another round sets its own record (submittedAt).
 func reviewAt(t *testing.T, pool *pgxpool.Pool, id int64, state, head string, at time.Time) intake.PullRequestReview {
 	t.Helper()
 	return intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: id, State: state, CommitID: head,
@@ -85,7 +85,7 @@ func TestADecidingReviewRecordsTheCommitItRead(t *testing.T) {
 		t.Fatalf("after the request for changes the issue is in %s, want implementing", got)
 	}
 	if got := reviewerRow(t, pool).ReviewedHead; got != headOne {
-		t.Fatalf("the reviewer's row reads the reviewed commit %q, want %s, the head its footer names", got, headOne)
+		t.Fatalf("the reviewer's row reads the reviewed commit %q, want %s, the head its record names", got, headOne)
 	}
 
 	backToReviewing(t, apply, 2)
@@ -103,7 +103,7 @@ func TestADecidingReviewRecordsTheCommitItRead(t *testing.T) {
 
 // anEarlierReviewRead seeds LEGION-208's reviewer row with headEarlier as the commit an earlier
 // deciding review read, so a review that then records nothing still reads headEarlier and cannot
-// pass for one that recorded the head its own footer names.
+// pass for one that recorded the head its own record names.
 func anEarlierReviewRead(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	row := reviewerRow(t, pool)
@@ -112,13 +112,13 @@ func anEarlierReviewRead(t *testing.T, pool *pgxpool.Pool) {
 }
 
 // decidedAtHeadOne fails the test unless the reviewer's row reads headOne, the head its deciding
-// review of state named in its footer, as the commit that review read; and, after a request for
+// review of state was recorded at, as the commit that review read; and, after a request for
 // changes, unless the task of the reviewer's next round names headOne and not the headEarlier
 // anEarlierReviewRead seeded.
 func decidedAtHeadOne(t *testing.T, pool *pgxpool.Pool, engine *Engine, state string) {
 	t.Helper()
 	if got := reviewerRow(t, pool).ReviewedHead; got != headOne {
-		t.Fatalf("the reviewer's row reads the reviewed commit %q, want %s, the head its %s review's footer names", got, headOne, state)
+		t.Fatalf("the reviewer's row reads the reviewed commit %q, want %s, the head its %s review's record names", got, headOne, state)
 	}
 	if state != "changes_requested" {
 		return
@@ -132,14 +132,14 @@ func decidedAtHeadOne(t *testing.T, pool *pgxpool.Pool, engine *Engine, state st
 }
 
 // undecidingReview is a review that decides no round: a comment, a review refused for the head
-// its footer names, or a review of an issue outside reviewing. Each is the reviewer's own review
-// of the round that stands, its footer naming that round's entry, so only what decides the round
-// keeps it from moving the commit.
+// its record names, or a review of an issue outside reviewing. Each is the reviewer's own review
+// of the round that stands, recorded at that round's entry, so only what decides the round keeps
+// it from moving the commit.
 type undecidingReview struct {
 	name  string
 	state string
-	// footerHead is the head its footer names.
-	footerHead string
+	// recordedHead is the head its record names.
+	recordedHead string
 	// outsideReviewing puts the issue in testing before the review arrives.
 	outsideReviewing bool
 }
@@ -147,9 +147,9 @@ type undecidingReview struct {
 // reviewsThatDecideNothing are the three undeciding reviews of head.
 func reviewsThatDecideNothing(head string) []undecidingReview {
 	return []undecidingReview{
-		{name: "a comment", state: "commented", footerHead: head},
-		{name: "a review its footer's head refuses", state: "changes_requested", footerHead: headEarlier},
-		{name: "a review outside reviewing", state: "approved", footerHead: head, outsideReviewing: true},
+		{name: "a comment", state: "commented", recordedHead: head},
+		{name: "a review its recorded head refuses", state: "changes_requested", recordedHead: headEarlier},
+		{name: "a review outside reviewing", state: "approved", recordedHead: head, outsideReviewing: true},
 	}
 }
 
@@ -158,12 +158,12 @@ func reviewsThatDecideNothing(head string) []undecidingReview {
 func (u undecidingReview) review(t *testing.T, pool *pgxpool.Pool, id int64, head string, at time.Time) intake.PullRequestReview {
 	t.Helper()
 	review := reviewAt(t, pool, id, u.state, head, at)
-	review.Body = roundReviewBody(t, pool, "ses-reviewer", "the review", u.footerHead)
+	review.Submitted = roundSubmitted(t, pool, reviewClaim, u.recordedHead)
 	return review
 }
 
 // Only a review that decides the round in reviewing moves the commit: a comment decides nothing, a
-// review refused for the head its footer names decides nothing, and a review of an issue outside
+// review refused for the head its record names decides nothing, and a review of an issue outside
 // reviewing decides no round.
 func TestAReviewThatDecidesNothingRecordsNoCommit(t *testing.T) {
 	t.Parallel()
@@ -262,54 +262,6 @@ func TestAPersonsReviewDoesNotMoveTheReviewersCommit(t *testing.T) {
 	if !strings.Contains(third.Entry.Task, reviewedPartOf(headOne)) {
 		t.Fatalf("round 3's task = %q, want it to name %s, the commit the reviewer's own last review read, and not the person's %s",
 			third.Entry.Task, headOne, headTwo)
-	}
-}
-
-// A deciding review that is not of the reviewer's session moves no commit (byReviewer), whatever
-// its body says: here a person with write access, whose review body holds the reviewer's own
-// Legion footer in a quote, naming the reviewer's session and the entry that stands
-// (lastLegionFooter reads the last footer wherever it stands in the body). The person's review
-// decides the round, as a person's always does, on the commit_id its webhook carried, and the
-// commit stays the one the reviewer's own review read: the session condition of the write is the
-// one thing that holds it there, since the entry the footer names is the run's. The pull request
-// moves to headTwo before the person's review, so a commit moved by it would differ from the
-// reviewer's headOne. TestAPersonsReviewDoesNotMoveTheReviewersCommit is the person's review with
-// no footer.
-func TestAPersonsReviewThatQuotesTheReviewersFooterDoesNotMoveItsCommit(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	seedReviewOf(t, pool, headOne, "green")
-	engine := testEngine(config.DesignGateRootIssues, nil)
-	apply := applyFacts(t, pool, engine)
-	apply("reviewer-requests-changes", reviewAt(t, pool, 1, "changes_requested", headOne, reviewTestedAt))
-	if got := reviewerRow(t, pool).ReviewedHead; got != headOne {
-		t.Fatalf("after the reviewer's own review the reviewer's row reads the reviewed commit %q, want %s: its footer names the session on the reviewer's claim", got, headOne)
-	}
-	apply("reviewer-completes", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewClaim,
-		Summary: "reviewed", HandoffRecord: "review-1", HandoffVersion: 1})
-	mergesForward(t, pool, engine, headOne, headTwo, reviewTestedAt.Add(time.Hour))
-	backToReviewing(t, apply, 2)
-	if got := issuePhase(t, pool); got != phase.Reviewing {
-		t.Fatalf("after the tester passed round 2 the issue is in %s, want reviewing", got)
-	}
-
-	quoted := "Agreed: rename it.\n\n> " + strings.ReplaceAll(roundReviewBody(t, pool, "ses-reviewer", "rename it", headTwo), "\n", "\n> ")
-	review := intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 2, State: "changes_requested", CommitID: headTwo,
-		Author: "a-writer", AuthorCanWrite: true, Body: quoted, SubmittedAt: reviewTestedAt.Add(2 * time.Hour)}
-	if review.LegionSession() != "ses-reviewer" || review.LegionEntry() != reviewerEntry(t, pool).Entry.Entry {
-		t.Fatalf("the person's review names session %q and entry %d, want ses-reviewer and the run's entry %d: the quote must carry the reviewer's footer",
-			review.LegionSession(), review.LegionEntry(), reviewerEntry(t, pool).Entry.Entry)
-	}
-	apply("person-requests-changes", review)
-	if got := issuePhase(t, pool); got != phase.Implementing {
-		t.Fatalf("after the person's request for changes the issue is in %s, want implementing: its author can write, so it decides the round", got)
-	}
-	row := reviewerRow(t, pool)
-	if row.Decision == nil || row.Decision.State != "changes_requested" || row.Decision.Head != headTwo {
-		t.Fatalf("round 2's decision = %+v, want the person's request for changes at %s", row.Decision, headTwo)
-	}
-	if row.ReviewedHead != headOne {
-		t.Fatalf("the reviewer's row reads the reviewed commit %q, want %s: a person's review is no review the reviewer read, whatever footer it quotes", row.ReviewedHead, headOne)
 	}
 }
 
@@ -611,7 +563,6 @@ func TestTheReviewedCommitSurvivesEachWayBackIntoReviewing(t *testing.T) {
 	})
 	t.Run("the boot's resume", func(t *testing.T) {
 		pool, engine, _ := reviewRoundTwo(t)
-		entry := reviewerEntry(t, pool)
 		bootResumesTheReviewer(t, pool, engine)
 		if task, want := onlyReviewerStart(t, pool).Task, reviewedPartOf(headOne); !strings.HasSuffix(task, want) {
 			t.Fatalf("the resume's task = %q, want it to end with %q", task, want)

@@ -28,7 +28,7 @@ func cleanMergeState(t *testing.T, pool *pgxpool.Pool, repo string, number int) 
 
 func reviewerReview(repo string, number int, head, state string, id int64) intake.PullRequestReview {
 	return intake.PullRequestReview{Repo: repo, Number: number, ID: id, State: state, CommitID: head, HeadSHA: head,
-		Author: testReviewApp, Body: "review "+state, Submitted: reviewerSubmitted(head),
+		Author: testReviewApp, Body: "review " + state, Submitted: reviewerSubmitted(head),
 		SubmittedAt: time.Date(2026, 11, 17, 9, int(id), 0, 0, time.UTC)}
 }
 

@@ -288,11 +288,11 @@ func (s *server) reviewTarget(ctx context.Context, position completionPosition, 
 				}
 			}
 		}
-		head, assigned, err := s.assignedReview(ctx, tx, issue.Key, named.Repo, named.Number)
-		if err != nil || !assigned {
+		assigned, err := s.assignedReview(ctx, tx, issue.Key, named.Repo, named.Number)
+		if err != nil || assigned == nil {
 			return err
 		}
-		target = &record.PullRequest{Issue: issue.Key, Repo: named.Repo, Number: named.Number, HeadSHA: head}
+		target = assigned
 		return nil
 	})
 	if err != nil || target != nil {
@@ -317,10 +317,17 @@ func worksLinks(position completionPosition) bool {
 	return position.task == merging
 }
 
-// assignedReview is the head a review assignment of issue records for pull request number of
-// repo, and whether it records one.
-func (s *server) assignedReview(context.Context, pgx.Tx, string, string, int) (string, bool, error) {
-	return "", false, nil
+// assignedReview is the pull request a review assignment of issue records, at the assigned head,
+// where it is pull request number of repo, its repository compared without case as GitHub compares
+// names (record.ReviewAssignmentOf); nil for any other. It names the repository as the assignment
+// does, which is the spelling the route reads the pull request's reviews under.
+func (s *server) assignedReview(ctx context.Context, tx pgx.Tx, issue, repo string, number int) (*record.PullRequest, error) {
+	assigned, err := s.records.ReviewAssignmentOf(ctx, tx, issue)
+	if err != nil || assigned == nil || !strings.EqualFold(assigned.Repo, repo) || assigned.Number != number {
+		return nil, err
+	}
+	target := assigned.PullRequest()
+	return &target, nil
 }
 
 // postReview is the review GitHub holds for submitted: the one an earlier submission of the same

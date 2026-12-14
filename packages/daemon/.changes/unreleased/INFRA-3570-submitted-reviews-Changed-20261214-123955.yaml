@@ -1,0 +1,27 @@
+kind: Changed
+body: |-
+  The daemon records whose review a review-App review is, so no review footer says it.
+  `POST /legion/v1/reviews/submit` (`grantId`, `event` of `approve`, `request_changes` or
+  `comment`, `body`, optional inline `comments` and `pullRequest`) posts the review as the review
+  App on the pull request of the grant's task, a link of the issue the task works, or the side pull
+  request a review assignment of the issue records, at the head the record holds for it, and
+  records in the same request the review's id, the claim, the session that claim registered, that
+  head and the entry the claim served. A retry after a lost answer on either side posts no second
+  review. Only the reviewer, or a role whose step is of the type review, submits this way
+  (`REVIEW_ROLE_FORBIDDEN`); the other refusals are `REVIEW_EVENT_INVALID`, `REVIEW_BODY_REQUIRED`,
+  `REVIEW_COMMENT_INVALID`, `REVIEW_NO_PULL_REQUEST`, `REVIEW_PULL_REQUEST_NOT_ASSIGNED` and
+  `GITHUB_WRITE_FAILED`. The state and `read_record` show the record as `submittedReviews`.
+
+  A review-App review decides a round only when the daemon's record names the reviewer's claim and
+  the head it was posted at is the pull request's current head; one with no record is nobody's and
+  decides nothing. This replaces the Legion footer, the reviewer's session matched against it and
+  the wait while the claim recorded none, the daemon's read of each pull request's list of reviews
+  and its restore of a capped review body. A footered review submitted before this release has no
+  record and decides nothing. The reviewer's task ends with one sentence, ` Last reviewed commit:
+  <sha>.`, and no ` Review entry: <n>.`; the entry the claim served is recorded with the review.
+  The intake handler limit is three `worker_rpc_timeout_seconds` windows, not four, so windows of
+  150 to 200 seconds take the ten-minute floor. One migration adds the table `submitted_reviews`;
+  its way back is in its header. Daemon API contract entry review-submission.
+time: 2026-12-14T12:39:55Z
+custom:
+    Issue: INFRA-3570

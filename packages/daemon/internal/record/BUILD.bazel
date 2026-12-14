@@ -68,6 +68,7 @@ go_library(
         "step_agent.go",
         "step_starts.go",
         "store.go",
+        "submitted_reviews.go",
         "todo_wake.go",
         "update_ask_key.go",
     ],

@@ -4215,7 +4215,7 @@ func runStatements(where, phases string) []string {
 		// role was given for it (RunEntry.Given): they were the old run's. The generation alone would
 		// not retire them on a member of a re-admitted tree, which keeps its own generation while its
 		// root takes a new one. That the number is never reset is also what keeps a review of the
-		// old entry from moving the reviewer's commit after that run begins: its footer names a
+		// old entry from moving the reviewer's commit after that run begins: the daemon recorded it at a
 		// number the reviewer's run has left (PhaseRow.ReviewedHead), and until then the run holds
 		// no entry's task. The number the run's start raised stays, and so do the moment, the move
 		// that raised it (entry_moved_back) and the phase it moved from, which the promotion writes

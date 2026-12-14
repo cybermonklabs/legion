@@ -27,15 +27,15 @@ import (
 )
 
 // reviewGitHub is GitHub's REST API for acme/widgets as a review round reads and writes it: the
-// open pull request #42 at headSHA that a completing implementer lists on its branch, and #42's
-// reviews, which a submission creates (POST pulls/42/reviews) and a retry lists (GET). Each
-// review it creates is the review App's (owedReviewApp). lose answers the next create 502 after
-// GitHub took it, as a reply lost on its way back is; posted is called inside each create, before
-// it answers.
+// open pull request #42 at headSHA that a completing implementer lists on its branch, and each pull
+// request's reviews, which a submission creates (POST pulls/{number}/reviews) and a retry lists
+// (GET). Each review it creates is the review App's (owedReviewApp). lose answers the next create
+// 502 after GitHub took it, as a reply lost on its way back is; posted is called inside each
+// create, before it answers.
 type reviewGitHub struct {
 	url     string
 	mu      sync.Mutex
-	reviews []json.RawMessage
+	reviews map[string][]json.RawMessage
 	created []map[string]any
 	lose    bool
 	posted  func()
@@ -43,9 +43,11 @@ type reviewGitHub struct {
 
 func newReviewGitHub(t *testing.T) *reviewGitHub {
 	t.Helper()
-	g := &reviewGitHub{}
+	g := &reviewGitHub{reviews: map[string][]json.RawMessage{}}
 	g.url = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		path, ok := strings.CutPrefix(r.URL.Path, "/repos/acme/widgets/")
+		number, reviews := strings.CutSuffix(strings.TrimPrefix(path, "pulls/"), "/reviews")
+		reviews = reviews && strings.HasPrefix(path, "pulls/")
 		switch {
 		case !ok:
 			http.NotFound(w, r)
@@ -53,16 +55,16 @@ func newReviewGitHub(t *testing.T) *reviewGitHub {
 			_, _ = fmt.Fprintf(w, `[{"number":42,"state":"open","html_url":"https://github.com/acme/widgets/pull/42","body":"Dispatch: LEGION-208",`+
 				`"head":{"ref":"legion/LEGION-208","sha":%q,"repo":{"full_name":"acme/widgets"}},"base":{"ref":"main","repo":{"full_name":"acme/widgets"}},"updated_at":"2026-09-23T00:00:00Z"}]`,
 				headSHA)
-		case path == "pulls/42/reviews" && r.Method == http.MethodGet:
+		case reviews && r.Method == http.MethodGet:
 			g.mu.Lock()
-			listed, err := json.Marshal(g.reviews)
+			listed, err := json.Marshal(append([]json.RawMessage{}, g.reviews[number]...))
 			g.mu.Unlock()
 			if err != nil {
 				t.Errorf("encode the listed reviews: %v", err)
 			}
 			_, _ = w.Write(listed)
-		case path == "pulls/42/reviews" && r.Method == http.MethodPost:
-			g.create(t, w, r)
+		case reviews && r.Method == http.MethodPost:
+			g.create(t, w, r, number)
 		default:
 			http.NotFound(w, r)
 		}
@@ -70,23 +72,24 @@ func newReviewGitHub(t *testing.T) *reviewGitHub {
 	return g
 }
 
-// create is GitHub's create of a review on #42: it keeps the review, with the next id, the review
-// App as its author and the state its event submits, and answers it, or answers 502 where lose
-// stands.
-func (g *reviewGitHub) create(t *testing.T, w http.ResponseWriter, r *http.Request) {
+// create is GitHub's create of a review on pull request number: it keeps the review, with the next
+// id, the review App as its author and the state its event submits, and answers it, or answers 502
+// where lose stands. The body it was asked with is kept with the pull request's number as "pull".
+func (g *reviewGitHub) create(t *testing.T, w http.ResponseWriter, r *http.Request, number string) {
 	var asked map[string]any
 	if err := json.NewDecoder(r.Body).Decode(&asked); err != nil {
 		t.Errorf("decode the review create: %v", err)
 	}
 	state := map[string]string{"APPROVE": "APPROVED", "REQUEST_CHANGES": "CHANGES_REQUESTED", "COMMENT": "COMMENTED"}[fmt.Sprint(asked["event"])]
 	g.mu.Lock()
-	g.created = append(g.created, asked)
-	review, err := json.Marshal(map[string]any{"id": 4200 + len(g.created), "user": map[string]string{"login": owedReviewApp},
+	review, err := json.Marshal(map[string]any{"id": 4201 + len(g.created), "user": map[string]string{"login": owedReviewApp},
 		"body": asked["body"], "state": state, "commit_id": asked["commit_id"], "submitted_at": time.Now().UTC().Format(time.RFC3339Nano)})
 	if err != nil {
 		t.Errorf("encode the review: %v", err)
 	}
-	g.reviews = append(g.reviews, review)
+	asked["pull"] = number
+	g.created = append(g.created, asked)
+	g.reviews[number] = append(g.reviews[number], review)
 	lose, posted := g.lose, g.posted
 	g.lose = false
 	g.mu.Unlock()
@@ -305,4 +308,48 @@ func TestAReviewSubmittedAtAHeadThePullRequestLeftDecidesNothing(t *testing.T) {
 		t.Fatalf("the round holds %+v, want no decision from a review of a head the pull request left", decision)
 	}
 	assertIssuePhase(t, h, phase.Reviewing)
+}
+
+// assignedSideHead is the head a review assignment records for acme/widgets#77, a side pull
+// request no record of an issue names.
+const assignedSideHead = "7777777777777777777777777777777777777777"
+
+// A review assignment of the issue (#9389's assign_review) records a side pull request for its
+// reviewer, and the reviewer reviews it through submit_review naming it: the daemon posts the
+// review on that pull request at the assigned head, its repository matched without case. A pull
+// request the assignment does not record, nor the task's own nor a link of the issue, is refused
+// REVIEW_PULL_REQUEST_NOT_ASSIGNED and nothing is posted. Its control is assignedReview answering
+// no assignment, under which the assigned pull request is refused too.
+func TestASubmittedReviewOfTheAssignedSidePullRequestIsPostedAtTheAssignedHead(t *testing.T) {
+	h, _, github := newReviewHarness(t)
+	reviewer := inReview(t, h)
+	recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+		var generation, treeGeneration int64
+		if err := tx.QueryRow(ctx, `select i.generation, r.tree_generation from issues i join issues r on r.key = i.tree where i.key = 'LEGION-208'`).
+			Scan(&generation, &treeGeneration); err != nil {
+			return err
+		}
+		return records.PutReviewAssignment(ctx, tx, record.ReviewAssignment{Issue: "LEGION-208", Generation: uint64(generation),
+			TreeGeneration: uint64(treeGeneration), OwnPullRequest: 42, Repo: "acme/widgets", Number: 77, Head: assignedSideHead,
+			AssignedBy: "legion-legion-legion-208-architect", AssignedAt: time.Now().UTC()})
+	})
+
+	answer := submitted(t, submitReview(h, map[string]any{"grantId": reviewer.grant(t), "event": "comment", "body": "The side change reads well.",
+		"pullRequest": map[string]any{"repo": "ACME/widgets", "number": 77}}))
+	if answer.Head != assignedSideHead || answer.ReviewID == 0 {
+		t.Fatalf("the submission answered %+v, want a review id and the assigned head %s", answer, assignedSideHead)
+	}
+	creates := github.creates()
+	if len(creates) != 1 || creates[0]["pull"] != "77" || creates[0]["commit_id"] != assignedSideHead {
+		t.Fatalf("GitHub was asked to create %+v, want one review of #77 at %s", creates, assignedSideHead)
+	}
+
+	refused := submitReview(h, map[string]any{"grantId": reviewer.grant(t), "event": "comment", "body": "Another side change.",
+		"pullRequest": map[string]any{"repo": "acme/widgets", "number": 78}})
+	if refused.Code != http.StatusConflict || !strings.Contains(refused.Body.String(), "REVIEW_PULL_REQUEST_NOT_ASSIGNED") {
+		t.Fatalf("the review of #78 = %d %s, want 409 REVIEW_PULL_REQUEST_NOT_ASSIGNED", refused.Code, refused.Body)
+	}
+	if creates := github.creates(); len(creates) != 1 {
+		t.Fatalf("GitHub was asked for %d reviews, want the one of #77: a refused review posts nothing", len(creates))
+	}
 }
