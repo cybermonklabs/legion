@@ -93,8 +93,9 @@ func (s *Postgres) StatePublished() bool { return s.state.Load() != nil }
 // record reads its running steps from (issueColumns' last column, pods.RunningColumn,
 // Issue.Running), the daemon's claims, whose recorded role says whether each such step is of its
 // agent's own role and so which claim it runs on (pods.AgentRoleSQL, PlanStep.OfAnotherRole), the
-// step-run rows the record of an issue at step, or held from step, computes its step role from
-// (observedStepRoleColumn, stepRoleSQL, Issue.ObservedStepRole), and the delivery rank state
+// step-run and plan rows the record of an issue at step, or held from step, computes its step role
+// and that standing from (observedStepRoleColumn, standsAtStepSQL, stepRoleSQL,
+// Issue.ObservedStepRole), and the delivery rank state
 // the line is ordered by (RankState).
 // TestAnAdmissionJudgementReadsOnlyTheJudgedTables holds a judgement's reads to this list.
 var judgedTables = []string{"issues", "issue_holds", "slots", "slot_waits", "tree_lifecycles", "design_gates", "outbox",
@@ -190,14 +191,14 @@ var issueColumns = builtSQL(`key, tree, project, title, parent, phase, issues.is
 	pods.RunningColumn("issues.key", "issues.generation"))
 
 // observedStepRoleColumn is the step role of the issue of the outer row of issues, as its read
-// computes it from the issue's step-run rows (stepRoleSQL, the one function of it), where the
-// issue stands at step, held from step or not (StandsAt), and the empty role at every other phase:
-// Issue.ObservedStepRole, which the state route serves. PutStanding writes issues.observed_step_role
-// from the same function, the copy a state event compares, so the route and the events answer
-// with one value.
-var observedStepRoleColumn = builtSQL(`case when issues.phase = '` + string(phase.Step) + `' or issues.phase = '` + string(phase.Held) +
-	`' and issues.held_from = '` + string(phase.Step) + `' and coalesce(issues.hold_reason, '') <> '` + string(HoldForChildren) +
-	`' then ` + stepRoleSQL("issues.key", "issues.generation") + ` else '' end`)
+// computes it from the issue's step-run rows (stepRoleSQL, the one function of it), where those
+// rows put the issue at step, held from step or not (standsAtStepSQL), and the empty role
+// wherever they put it at another phase: Issue.ObservedStepRole, which the state route serves. It
+// reads no copy of the issue's phase (issues.phase). PutStanding writes issues.observed_step_role
+// from the same function, gated on the standing the workflow computed from the same rows, the copy
+// a state event compares, so the route and the events answer with one value.
+var observedStepRoleColumn = builtSQL(`case when ` + standsAtStepSQL("issues") + ` then ` +
+	stepRoleSQL("issues.key", "issues.generation") + ` else '' end`)
 
 var issueByKeySQL builtSQL = "select " + issueColumns + " from issues where key = $1"
 
