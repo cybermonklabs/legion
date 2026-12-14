@@ -10,8 +10,8 @@
 //   - Issue, Tree, Generation, MergerOwed, MovedAt: the issues row (record.Issue). Save writes
 //     MovedAt through record.Store.MarkIssueMoved, and a cleared MergerOwed as the merger's receipt
 //     (record.MarkMergerCompletion) and the issue's MergerCompletionOwed through the engine's one
-//     writer of an issue (workflow.Engine.WriteIssue), which also writes where the issue stands
-//     after a task moves.
+//     writer of an issue (Engine.WriteIssue), which also writes where the issue stands after a task
+//     moves, and then has the engine judge the issue's close again (Engine.JudgeClose).
 //   - Owner: the architect claim that owns the issue (record.ReadOwnerWalk).
 //   - Lingers: record.TreeLingers. Attests: the plan's TaskAttestations.
 //   - PullRequest: the pull request of the task a report names, as the engine's completion reads
@@ -29,8 +29,9 @@
 //     place (record.Store.EntryRuns); Given is a run whose entry holds its task. A new run is
 //     written by the owe_task carrier, the start that raises its entry.
 //   - Rows: phases, the role's row of a task's place (step_task, step_place: the retro on the
-//     implementer's row and the merge on the merger's at place 0). Save writes the fields the core
-//     holds, onto the row as it stands.
+//     implementer's row and the merge on the merger's at place 0), its handoff report and session
+//     among the fields read; a row holding none of the fields the core reads is no row. Save writes
+//     the fields the core holds, onto the row as it stands.
 //   - Applied: none is loaded. The runner keeps each spent key with its result (core_events) and
 //     answers a key spent before without a step, so the key of an event Load reads for is never
 //     one the issue applied.
@@ -40,11 +41,11 @@
 //
 // # How each effect is carried
 //
-//   - owe_task: the run of the owed place is opened with the entry and the task text
-//     (record.Store.StartRun), and the worker's start is queued through workflow.StartOrOwe with
-//     the same text, which tells the report the step follows (startText).
-//   - owe_entry: workflow.Engine.SendOwedEntry sends the claim of the run the effect names the task
-//     of that run's entry.
+//   - owe_task: the engine's start of the owed step (Engine.StartStep) composes the task from where
+//     the work stands and the phases row of the report the step follows, raises the entry, opens the
+//     run and queues the start; the apply fails where the run it opened is not at the entry owed.
+//   - owe_entry: Engine.SendOwedEntryOfStep sends the claim of the run the effect names the task of
+//     that run's entry.
 //   - stop and notice: a notice row to the issue's owning architect.
 //   - refuse: answered in the result (AnswerOf), carried nowhere.
 //   - open, close and moot: kept for the composed step (internal/core/daemon), which holds the

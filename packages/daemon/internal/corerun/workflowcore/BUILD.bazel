@@ -7,6 +7,7 @@ go_library(
         "doc.go",
         "line.go",
         "load.go",
+        "report.go",
         "save.go",
         "workflowcore.go",
     ],
@@ -17,11 +18,11 @@ go_library(
         "//packages/daemon/internal/core",
         "//packages/daemon/internal/core/workflow",
         "//packages/daemon/internal/corerun",
+        "//packages/daemon/internal/intake",
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/plan",
         "//packages/daemon/internal/record",
         "//packages/daemon/internal/store",
-        "//packages/daemon/internal/workflow",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )
@@ -29,6 +30,7 @@ go_library(
 go_test(
     name = "workflowcore_test",
     srcs = [
+        "report_test.go",
         "rig_test.go",
         "workflowcore_test.go",
     ],
@@ -45,6 +47,7 @@ go_test(
         "//packages/daemon/internal/core",
         "//packages/daemon/internal/core/workflow",
         "//packages/daemon/internal/corerun",
+        "//packages/daemon/internal/intake",
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/record",
         "//packages/daemon/internal/record/recordtest",

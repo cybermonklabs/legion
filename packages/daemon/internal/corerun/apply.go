@@ -139,6 +139,10 @@ func (r *Runner[S, E, F]) apply(ctx context.Context, tx pgx.Tx, subject, key str
 		return Result[F]{}, err
 	}
 	at = max(h.now, r.now())
+	settler, settles := r.core.(Settler)
+	if settles {
+		ctx = settler.OpenFact(ctx)
+	}
 	was, err := r.core.Load(ctx, tx, subject, e, Kept[F]{Now: h.now, Minted: h.minted, Effects: kept})
 	if err != nil {
 		return Result[F]{}, fmt.Errorf("load the state: %w", err)
@@ -177,6 +181,11 @@ func (r *Runner[S, E, F]) apply(ctx context.Context, tx pgx.Tx, subject, key str
 				name, subject, view.ID, view.Kind, view.Due, body); err != nil {
 				return Result[F]{}, fmt.Errorf("keep effect %d (%s): %w", view.ID, view.Kind, err)
 			}
+		}
+	}
+	if settles {
+		if err := settler.SettleFact(ctx, tx); err != nil {
+			return Result[F]{}, fmt.Errorf("settle the apply: %w", err)
 		}
 	}
 	if _, err := tx.Exec(ctx, `update core_subjects set now = $3, minted = $4 where core = $1 and subject = $2`,

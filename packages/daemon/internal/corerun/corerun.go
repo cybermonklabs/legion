@@ -62,6 +62,15 @@ type Core[S, E, F any] interface {
 	Carry(ctx context.Context, tx pgx.Tx, subject string, at core.Time, f F) error
 }
 
+// Settler is a Core that other rules of the daemon hold to each whole apply, as the workflow engine
+// holds the end of a step's run to a whole fact (intake.Settler): OpenFact answers ctx carrying what
+// those rules keep while the apply loads, saves and carries, and SettleFact decides them over what
+// the apply left, in its transaction, after its last carrier.
+type Settler interface {
+	OpenFact(ctx context.Context) context.Context
+	SettleFact(ctx context.Context, tx pgx.Tx) error
+}
+
 // Result is what one apply answers.
 type Result[F any] struct {
 	// At is the runner time the event applied at.

@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"reflect"
 	"slices"
 	"time"
 
@@ -79,7 +80,8 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 
 // rows is each phases row of issue that stands at a place of a task's line, as the core reads it,
 // in the order of task, place and role. A row of no step of the plan, the architect's among them,
-// is no row of the core's.
+// is no row of the core's, and neither is a row holding nothing the core reads, such as the one the
+// engine's start of a step's first run writes: the core reads a missing row as that empty one.
 func (c Core) rows(ctx context.Context, tx pgx.Tx, issue string, lines []line) ([]workflow.Row, error) {
 	phases, err := c.store.Phases(ctx, tx, issue)
 	if err != nil {
@@ -100,9 +102,12 @@ func (c Core) rows(ctx context.Context, tx pgx.Tx, issue string, lines []line) (
 		}
 		read := workflow.Row{Task: l.task.Task, Place: place, Role: string(row.Role), Claim: string(row.Claim),
 			Commit: row.HandoffCommit, Verdict: row.Verdict, Summary: row.Summary, Record: row.HandoffRecord,
-			Version: int64(row.HandoffVersion), Completed: timeOf(row.CompletedAt)}
+			Version: int64(row.HandoffVersion), Report: row.HandoffReport, Session: row.HandoffSession, Completed: timeOf(row.CompletedAt)}
 		if row.Decision != nil {
 			read.Decision, read.DecisionHead = row.Decision.State, row.Decision.Head
+		}
+		if reflect.DeepEqual(read, workflow.Row{Task: read.Task, Place: read.Place, Role: read.Role}) {
+			continue
 		}
 		rows = append(rows, read)
 	}

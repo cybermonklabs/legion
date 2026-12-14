@@ -15,8 +15,9 @@ import (
 // Save writes, in tx, what the step changed of issue subject's State: each row it wrote onto the
 // role's phases row of that place; each task it moved, stopped or finished onto the task's plan
 // row, after the end of the run of the place the task left, and the task's count of returns; the
-// merger's completion in verifying, its receipt and the issue's owed completion; the issue's
-// movement; and, where a task moved, the issue through the engine's one writer of an issue
+// merger's completion in verifying, its receipt and the issue's owed completion, after which the
+// issue's close is judged again (Engine.JudgeClose), as the engine's mergerCompleted does; the
+// issue's movement; and, where a task moved, the issue through the engine's one writer of an issue
 // (WriteIssue), which derives where the issue stands from its tasks.
 //
 // A run the step added is no write of Save's: the start that raises its entry writes it, the
@@ -55,10 +56,16 @@ func (c Core) Save(ctx context.Context, tx pgx.Tx, subject string, was, next wor
 			return err
 		}
 	}
-	if moved || completed {
-		return c.flow.WriteIssue(ctx, tx, *issue)
+	if !moved && !completed {
+		return nil
 	}
-	return nil
+	if err := c.flow.WriteIssue(ctx, tx, *issue); err != nil {
+		return err
+	}
+	if !completed {
+		return nil
+	}
+	return c.flow.JudgeClose(ctx, tx, *issue)
 }
 
 // saveRows writes each row of next that is not in was as it stands onto its phases row: the
@@ -91,6 +98,7 @@ func (c Core) saveRows(ctx context.Context, tx pgx.Tx, issue string, lines []lin
 		}
 		written.Claim, written.HandoffCommit, written.Verdict, written.Summary = claim.Token(row.Claim), row.Commit, row.Verdict, row.Summary
 		written.HandoffRecord, written.HandoffVersion, written.CompletedAt = row.Record, int(row.Version), clockOf(row.Completed)
+		written.HandoffReport, written.HandoffSession = row.Report, row.Session
 		switch {
 		case row.Decision == "" && row.DecisionHead == "":
 			written.Decision = nil

@@ -1,9 +1,12 @@
 package workflowcore_test
 
 import (
+	"context"
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/core"
@@ -30,8 +33,8 @@ func planned(t *testing.T) (*rig, workflow.Report) {
 // A taken report owes the next step's task to its worker, carrying the report: the start the
 // outbox holds tells the record's word and version, its author and session, the report verbatim
 // and the head, and the run of the next place holds the same task at the entry raised. What the
-// step left loads back as the step left it, but for what the runner keeps itself (Applied) and the
-// two row fields this tree's phases row has no column for (Report, Session).
+// step left loads back as the step left it, the report and session of the row it completed among
+// it, but for what the runner keeps itself (Applied).
 func TestATakenReportOwesTheNextTaskCarryingTheReport(t *testing.T) {
 	t.Parallel()
 	r, report := planned(t)
@@ -51,6 +54,9 @@ func TestATakenReportOwesTheNextTaskCarryingTheReport(t *testing.T) {
 		t.Fatalf("the outbox holds the starts %+v, want the implementer's one", starts)
 	}
 	start := starts[0]
+	if !strings.HasPrefix(start.Task, "Working copy: branch ") {
+		t.Errorf("the implementer's task %q does not open with the working copy line the engine's start composes", start.Task)
+	}
 	for _, said := range []string{planBody, "Handoff: plan version 1", "written for the planner's session ses-planner", "Handoff commit: c1."} {
 		if !strings.Contains(start.Task, said) {
 			t.Errorf("the implementer's task %q does not say %q", start.Task, said)
@@ -64,14 +70,40 @@ func TestATakenReportOwesTheNextTaskCarryingTheReport(t *testing.T) {
 		t.Errorf("open runs of step 2 at entry 1 holding the start's task under the owed claim = %d, want 1", n)
 	}
 	want.Applied = nil
-	for i := range want.Rows {
-		want.Rows[i].Report, want.Rows[i].Session = "", ""
-	}
 	if after := r.load(workflow.NewReport(0, report)); !reflect.DeepEqual(after, want) {
 		t.Fatalf("the state loaded after the apply = %+v, want the step's %+v", after, want)
 	}
 	if kept := r.keptIDs(); !reflect.DeepEqual(kept, []core.EffectID{1, 2}) {
 		t.Fatalf("kept effects = %v, want the owed task and its open", kept)
+	}
+}
+
+// Where the engine's start raises another entry than the one the core owes, here above an entry a
+// phases row of an earlier release holds, which the core does not read, the apply fails and leaves
+// nothing: no start, no run, no kept effect and the key unspent, so no wait names a run the record
+// does not hold.
+func TestAStartAtAnotherEntryThanTheCoreOwesLeavesNothing(t *testing.T) {
+	t.Parallel()
+	r, report := planned(t)
+	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		if err := record.NewStore().PutPhase(ctx, tx, record.PhaseRow{Issue: issueKey, Role: claim.RoleImplementer, StepTask: "default", StepPlace: 2}); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `update phases set entry = 3 where issue = $1 and role = 'implementer'`, issueKey)
+		return err
+	})
+	_, err := r.runner().Apply(r.t.Context(), issueKey, report.Key, workflow.NewReport(0, report))
+	if err == nil || !strings.Contains(err.Error(), "the core owes entry 1, and the engine's start left that place's run at entry 4") {
+		t.Fatalf("the apply answered %v, want its failure naming entry 1 owed and entry 4 raised", err)
+	}
+	if starts := r.starts(); len(starts) != 0 {
+		t.Fatalf("the outbox holds the starts %+v, want none", starts)
+	}
+	if n := r.count(`select count(*) from step_starts where issue = $1 and kind = 'step' and place = 2`, issueKey); n != 0 {
+		t.Fatalf("runs of step 2 = %d, want none", n)
+	}
+	if kept, spent := r.keptIDs(), r.count(`select count(*) from core_events where core = $1 and subject = $2`, workflowcore.Name, issueKey); len(kept) != 0 || spent != 0 {
+		t.Fatalf("kept effects = %v and spent keys = %d, want none of either", kept, spent)
 	}
 }
 

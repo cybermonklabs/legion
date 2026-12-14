@@ -52,7 +52,9 @@
 //     was down is delivered once, at the next sweep, with the time it was due.
 //  4. One transaction. Apply locks the subject, reads the key, loads the state, runs the step, writes
 //     the next state, carries each carried effect into its durable queue, keeps each kept one, stores
-//     the subject's time and last minted id and the spent key, and commits. It joins a transaction
-//     already open on ctx (store.Transact). An error anywhere rolls back everything of the apply.
+//     the subject's time and last minted id and the spent key, and commits. A Core that is a Settler
+//     opens its fact before the load and settles it after the last carrier, in the same
+//     transaction. It joins a transaction already open on ctx (store.Transact). An error anywhere
+//     rolls back everything of the apply.
 //  5. The composed step only. A Runner holds one Step and the one Core that adapts it.
 package corerun
