@@ -36,7 +36,8 @@ function deciderOf(decider: NonNullable<DecisionEntry["decided_by"]>): Actor {
  * left to the text where the text still holds its `Unsure:` paragraph, so a doubt is never drawn
  * twice: the entry's own text is read for that paragraph with its extent, an ask's question whole
  * and a decision block's markdown as a piece (`holdsUnsureParagraph`). A Keep names its person by
- * login. Only a tie to a block is a statement it shaped, and whether its statement changed since
+ * login. Only a tie to a block is a statement it shaped, drawn by the words and the reading the
+ * read gives its target (`to.text`, `to.text_tree`), and whether its statement changed since
  * the tie is the read's own word (`changed_since_tie`). An ask's text, its answer or the labels
  * chosen, is read as a whole stored text, as the server reads an ask's parts, and an agent's
  * decision's own content as a piece cut from inside its document (`whole_text`).
@@ -64,6 +65,8 @@ export function fromEntry(entry: DecisionEntry): CardDecision {
               created_at: link.created_at,
               ref: link.to.ref,
               stale: link.stale,
+              text: link.to.text,
+              ...(link.to.text_tree === undefined ? {} : { text_tree: link.to.text_tree }),
             },
           ]
     ),
@@ -80,12 +83,11 @@ export function fromEntry(entry: DecisionEntry): CardDecision {
   };
 }
 
-/** `card` with the words of each statement it shaped and the server's reading of them, from the
- *  caller's one batched read of the statements' names (`statementOf`: `useStatementExcerpts`, or
- *  Dashboard's names read). The decisions read gives a statement's stored text with no reading
- *  of it, so a line drawn from that text would parse it; the names read gives both, or nothing
- *  until it answers for one, so the card reads no statement of its own and draws the card's word
- *  for a statement it shaped (`DECISION_LINK_WORDS.statement`) until then. */
+/** `card` with the words of each statement it shaped that the decision's read holds none for,
+ *  from the caller's one batched read of the statements' names (`statementOf`:
+ *  `useStatementExcerpts`, or Dashboard's names read), which gives none until it
+ *  answers for one, so the card reads no statement of its own and draws the card's word for a
+ *  statement it shaped (`DECISION_LINK_WORDS.statement`) until then. */
 export function withStatementTexts(
   card: CardDecision,
   statementOf: (reference: string) => StatementWords
@@ -93,7 +95,9 @@ export function withStatementTexts(
   return {
     ...card,
     links: card.links.map((link) =>
-      link.ref === undefined ? link : { ...link, ...statementOf(link.ref) }
+      link.text !== undefined || link.ref === undefined
+        ? link
+        : { ...link, ...statementOf(link.ref) }
     ),
   };
 }

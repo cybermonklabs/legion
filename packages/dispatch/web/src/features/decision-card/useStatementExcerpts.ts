@@ -26,16 +26,15 @@ export interface StatementExcerpts {
 }
 
 /**
- * The words and the reading of each statement `decisions` shaped, by its reference: one batched
- * read of the names of them all (`GET /api/v1/reference-targets`), which a list of decision cards
- * makes once, so no card reads a statement of its own (`withStatementTexts`). The decisions read
- * gives a statement's stored text but no reading of it, so every statement is read here. A
- * statement's words are its stored excerpt, a typed block's directive left out (`blockWords`),
- * with the server's reading of its text where the read sent one. The read is kept fresh by the
- * events that name its key, never by its age (`EVENT_FRESH`), and the names in hand stand while
- * a set that grew is read. A failed read is shown by the caller with `StatementNamesError`
- * (`failure`), and each statement it holds no words for is still drawn, by the card's word for a
- * statement it shaped.
+ * The words of each statement `decisions` shaped that their read holds none for, by its
+ * reference: one batched read of the names of them all (`GET /api/v1/reference-targets`), which
+ * a list of decision cards makes once, so no card reads a statement of its own
+ * (`withStatementTexts`). A statement's words are its stored excerpt, a typed block's directive
+ * left out (`blockWords`), with the server's reading of its text where the read sent one. The
+ * read is kept fresh by the events that name its key, never by its age (`EVENT_FRESH`), and the
+ * names in hand stand while a set that grew is read. A failed read is shown by the caller with
+ * `StatementNamesError` (`failure`), and each statement it holds no words for is still drawn,
+ * by the card's word for a statement it shaped.
  */
 export function useStatementExcerpts(
   decisions: readonly Pick<DecisionEntry, "shaped">[] | null | undefined
@@ -44,7 +43,9 @@ export function useStatementExcerpts(
     () =>
       (decisions ?? []).flatMap((decision) =>
         (decision.shaped ?? []).flatMap((link) =>
-          link.to.block_id === undefined || link.to.ref === undefined ? [] : [link.to.ref]
+          link.to.block_id === undefined || link.to.text !== undefined || link.to.ref === undefined
+            ? []
+            : [link.to.ref]
         )
       ),
     [decisions]

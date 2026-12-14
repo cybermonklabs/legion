@@ -71,7 +71,7 @@ func shapedTargets(entry decisionEntry) []string {
 }
 
 // shapedLink is entry's link to the spec node target.
-func shapedLink(t *testing.T, entry decisionEntry, target string) model.DecisionLink {
+func shapedLink(t *testing.T, entry decisionEntry, target string) shapedLinkRead {
 	t.Helper()
 	for _, link := range entry.Shaped {
 		if link.To.ID == target {
@@ -79,7 +79,7 @@ func shapedLink(t *testing.T, entry decisionEntry, target string) model.Decision
 		}
 	}
 	t.Fatalf("the entry %s answers no link to %s; it answers %v", entryKey(entry), target, shapedTargets(entry))
-	return model.DecisionLink{}
+	return shapedLinkRead{}
 }
 
 // decisionMemberLink is the link to the spec node target of the decision at ref in the read's old

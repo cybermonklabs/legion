@@ -51,10 +51,11 @@ import (
 // (text_changed_event), stale, true when the decision's own words differ from those at the version
 // the tuple was written in and from those at the version that stood when the node's text last
 // changed, and changed_since_tie, true when the node's text changed after the tuple
-// (model.DecisionLink). readings are the `reading` nodes, at any state but gone, whose part_of
-// reaches this node, each with its node state and the far end of its authored_by tuple, null where
-// it holds none; a reading whose own document a delete marked is left out, its node and tuples
-// kept, so the restore lists it again.
+// (model.DecisionLink), and its target's words (`to.text`) with their reading (`to.text_tree`)
+// for a caller that sent `Dispatch-Trees: 1` (shapedLinkRead). readings are the `reading` nodes,
+// at any state but gone, whose part_of reaches this node, each with its node state and the far
+// end of its authored_by tuple, null where it holds none; a reading whose own document a delete
+// marked is left out, its node and tuples kept, so the restore lists it again.
 type decisionEntry struct {
 	Node     decisionEntryNode      `json:"node"`
 	Ref      string                 `json:"ref"`
@@ -95,12 +96,12 @@ type decisionEntry struct {
 	KeptBy            *string          `json:"kept_by"`
 	KeptTextSum       *string          `json:"kept_text_sum"`
 
-	Replaced       bool                 `json:"replaced"`
-	Kept           *model.DecisionKeep  `json:"kept"`
-	WaitingReview  bool                 `json:"waiting_review"`
-	ChangedVersion int                  `json:"changed_version"`
-	ChangedAt      *time.Time           `json:"changed_at"`
-	Shaped         []model.DecisionLink `json:"shaped"`
+	Replaced       bool                `json:"replaced"`
+	Kept           *model.DecisionKeep `json:"kept"`
+	WaitingReview  bool                `json:"waiting_review"`
+	ChangedVersion int                 `json:"changed_version"`
+	ChangedAt      *time.Time          `json:"changed_at"`
+	Shaped         []shapedLinkRead    `json:"shaped"`
 	// FromAsk is, for a decision node, the id of each ask its from_ask tuples reach (the questions
 	// it settles, decisionread's Decision.Asks), and [] for an ask's own entry.
 	FromAsk  []string          `json:"from_ask"`
@@ -108,6 +109,34 @@ type decisionEntry struct {
 
 	// openedAt is the ask row's created_at, which orders the open asks among themselves.
 	openedAt time.Time
+}
+
+// shapedLinkRead is one link of an entry's shaped: model.DecisionLink, its target carrying the
+// reading of its words (shapedTargetRead), so a card draws a statement's line from this read alone
+// and parses nothing.
+type shapedLinkRead struct {
+	model.DecisionLink
+	To shapedTargetRead `json:"to"`
+}
+
+// shapedTargetRead is a shaped link's target: the graph node, and the tree of its text, read as a
+// whole text in the latest mode, present only for a caller that sent `Dispatch-Trees: 1`.
+type shapedTargetRead struct {
+	model.GraphNode
+	TextTree displaymodel.DisplayTree `json:"text_tree,omitempty"`
+}
+
+// shapedLinkReads is links, each with its target as shapedTargetRead, the tree left for the
+// request's reader.
+func shapedLinkReads(links []model.DecisionLink) []shapedLinkRead {
+	if links == nil {
+		return nil
+	}
+	reads := make([]shapedLinkRead, len(links))
+	for index, link := range links {
+		reads[index] = shapedLinkRead{DecisionLink: link, To: shapedTargetRead{GraphNode: link.To}}
+	}
+	return reads
 }
 
 // decisionEntryNode names a node of the store: its kind and its id as graph_nodes keys it.
@@ -414,7 +443,8 @@ func (s *server) decisionEntries(ctx context.Context, who model.Actor, key strin
 			keptBy, keptSum := decision.Kept.KeptBy, decision.Kept.TextSHA256
 			entry.KeptBy, entry.KeptTextSum = &keptBy, &keptSum
 		}
-		entry.ChangedVersion, entry.ChangedAt, entry.Shaped = decision.ChangedVersion, decision.ChangedAt, decision.Links
+		entry.ChangedVersion, entry.ChangedAt = decision.ChangedVersion, decision.ChangedAt
+		entry.Shaped = shapedLinkReads(decision.Links)
 		entry.FromAsk = []string{}
 		if entry.Node.Kind != graphstore.KindAsk {
 			entry.FromAsk = append(entry.FromAsk, decision.Asks...)
@@ -441,6 +471,11 @@ func (s *server) decisionEntries(ctx context.Context, who model.Actor, key strin
 	for index := range entries {
 		registerBlockTree(reader, pmdoc.DisplayLatest, &entries[index].TextTree, entries[index].Text, called[entries[index].Node])
 		reader.textOf(&entries[index].AnswerTree, entries[index].Answer)
+		// A statement's words are its block's excerpt, which a card reads whole for its line.
+		for at := range entries[index].Shaped {
+			target := &entries[index].Shaped[at].To
+			reader.textIn(pmdoc.DisplayLatest, &target.TextTree, target.Text)
+		}
 	}
 	// kept for one release: compat-objects
 	for index := range decisions {

@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -169,28 +169,7 @@ beforeAll(async () => {
   await loadStoredTextReader();
 });
 
-// The panel reads the words of every statement a decision shaped through the batched names read
-// (`useStatementExcerpts`), which answers no target unless a row names its statements
-// (`nameStatements`).
-let names: Mock<typeof api.getReferenceTargets>;
-beforeEach(() => {
-  names = spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] });
-});
-
-afterEach(() => {
-  names.mockRestore();
-  cleanup();
-});
-
-/** Answers the names read with the words of each statement `words` names by its address. */
-function nameStatements(words: Readonly<Record<string, string>>): void {
-  names.mockImplementation(async (refs) => ({
-    targets: refs.flatMap((ref): ReferenceTarget[] => {
-      const name = words[ref];
-      return name === undefined ? [] : [{ gone: false, kind: "block", name, ref }];
-    }),
-  }));
-}
+afterEach(cleanup);
 
 function renderPanel(
   queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } }),
@@ -747,11 +726,10 @@ test("an open question and the Change's name read their text's plain-text projec
 });
 
 // A link under a decision names the statement it shaped by its first line (the decision card's
-// `decision-statement-line`), and never by the block's id. Its words are the names read's. A link
-// holds no markup, so the line is the statement's text as plain words: the formatting is gone and
-// a `dispatch://` address to an issue reads as the issue's key, as the same text reads in any
-// other plain line. Drawn as the characters it is, the link would hold
-// `**Warm** dispatch://CORE-2 before the cut.`.
+// `decision-statement-line`), and never by the block's id. A link holds no markup, so the line
+// is the statement's text as plain words: the formatting is gone and a `dispatch://` address to
+// an issue reads as the issue's key, as the same text reads in any other plain line. Drawn as the
+// characters it is, the link would hold `**Warm** dispatch://CORE-2 before the cut.`.
 test("a shaped block's link reads its first line as plain words, never by the block's id", async () => {
   const view = waitingView({
     shaped: [
@@ -780,7 +758,6 @@ test("a shaped block's link reads its first line as plain words, never by the bl
     status: "in_progress",
     title: "Cut the release",
   }));
-  nameStatements({ "dispatch://CORE-1/spec#b-p1": "**Warm** dispatch://CORE-2 before the cut." });
   try {
     renderPanel();
     const waiting = await screen.findByRole("region", { name: "Waiting for your review" });
@@ -827,10 +804,6 @@ test("a shaped node outside the spec links its own document at its block", async
       text: "## Order the tasks by their needs\n\nThe plan reads them so.",
     })
   );
-  nameStatements({
-    "dispatch://CORE-1/artifact/plan-md#b-t1": "Order the plan tasks.",
-    "dispatch://CORE-1/spec#b-p1": "Spec paragraph.",
-  });
   try {
     renderPanel();
     const waiting = await screen.findByRole("region", { name: "Waiting for your review" });

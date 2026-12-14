@@ -199,6 +199,32 @@ const oldMembersSpec = ":::requirement{#r1}\nThe service answers over one transp
 	":::ask{#a1 urgency=\"med\" multiple=\"false\" shaped=\"dispatch://CORE-1/spec#b-r1\"}\nWhich transport?\n\n- REST: Plain HTTP\n- gRPC: Streaming\n:::\n\n" +
 	":::ask{#a2 urgency=\"low\" multiple=\"false\"}\nWhich region first?\n\n- East: Near the team\n- West: Near the users\n:::\n"
 
+// A statement a decision shaped carries, beside its words (`shaped[].to.text`), their reading
+// (`to.text_tree`) for a caller that asked for the trees, and none for a caller that did not, so a
+// card draws the statement's line from the Decisions read alone and parses nothing. The
+// statement's words hold markup, so their reading is no plain run of them.
+func TestAShapedStatementCarriesTheReadingOfItsWords(t *testing.T) {
+	t.Parallel()
+	handler, _, deps := newTestServer(t, testServerOptions{settle: time.Hour})
+	createReferenceAPIProject(t, handler, "CORE")
+	issue := createSpecIssue(t, handler, "CORE",
+		":::requirement{#r1}\nThe service answers over **one** transport.\n:::\n\n"+
+			":::ask{#a1 urgency=\"med\" multiple=\"false\" shaped=\"dispatch://CORE-1/spec#b-r1\"}\nWhich transport?\n\n- REST: Plain HTTP\n- gRPC: Streaming\n:::\n")
+	if issue.Key != "CORE-1" {
+		t.Fatalf("the seeded issue is %s, want CORE-1, which the ask's shaped link names", issue.Key)
+	}
+	settleIssue(t, deps.Docs.(*docs.Service), issue.Key)
+	view := readIssueDecisions(t, handler, issue.Key)
+	for index, entry := range view.Entries {
+		if len(entry.Shaped) == 1 && entry.Shaped[0].To.Text != "" {
+			requireDisplayTree(t, handler, "/api/v1/issues/"+issue.Key+"/decisions",
+				fmt.Sprintf("entries.%d.shaped.0.to.text", index), fmt.Sprintf("entries.%d.shaped.0.to.text_tree", index))
+			return
+		}
+	}
+	t.Fatalf("no entry of the Decisions read answers the shaped statement with its words: %s", asJSON(t, view.Entries))
+}
+
 // The Decisions read's old members answer from the store for one release, for a page of the
 // release before. `decisions` answers each decision node
 // and each answered ask in displaymodel.Decision's shape: kind `agent` for a `decision` block and

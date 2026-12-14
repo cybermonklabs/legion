@@ -112,14 +112,14 @@ export interface CardLink {
   readonly created_at: string;
   /** Whether the decision changed after the tie. */
   readonly stale: boolean;
-  /** The statement's own `dispatch://` address, by which the caller reads its words and their
-   *  reading (`withStatementTexts`). */
+  /** The statement's own `dispatch://` address, by which the caller reads its words where the
+   *  read of the decision holds none (`withStatementTexts`). */
   readonly ref?: string;
-  /** The statement's words, whose first line is the link, from the caller's batched read of the
-   *  statements' names; none, or `""`, draws the card's word for a statement it shaped
-   *  (`DECISION_LINK_WORDS.statement`) as the link. */
+  /** The statement's words, whose first line is the link: the read of the decision's, else the
+   *  caller's batched read of the statements' names; none, or `""`, draws the card's word for a
+   *  statement it shaped (`DECISION_LINK_WORDS.statement`) as the link. */
   readonly text?: string;
-  /** The server's reading of `text`, from the same read. */
+  /** The server's reading of `text`, where the read that gave the words sent one. */
   readonly text_tree?: DisplayTree;
 }
 
@@ -272,8 +272,8 @@ function levelWord(decision: CardDecision, authorLine: boolean): string | undefi
 }
 
 /** One statement the decision shaped, as a link by its first line, with "Changed since" and
- *  "out of date" where they apply. Its words are the link's own (`CardLink.text`) and their
- *  reading the one the caller took from one batched read of the statements' names
+ *  "out of date" where they apply. Its words are the link's own (`CardLink.text`): the decision's
+ *  read's, with their reading, else the caller's one batched read of the statements' names
  *  (`withStatementTexts`). A statement with no words - that read has not answered, failed, or
  *  names the statement gone - is still drawn, as `main`'s tab drew every link with its "out of
  *  date": as a link to the same place by the card's word for a statement it shaped

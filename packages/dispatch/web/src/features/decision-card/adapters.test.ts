@@ -128,6 +128,7 @@ test("only a tie to a block is a statement the decision shaped, with the tie's o
       created_at: "2026-11-01T00:00:00Z",
       ref: "dispatch://CORE-1/spec#b-p1",
       stale: true,
+      text: "Notices are stored.",
     },
   ]);
 });
