@@ -1644,6 +1644,61 @@ func closesOnTheNewAssessment(r *doneByChecksRig, issue string, first record.Pro
 	}
 }
 
+// A person's todo on a merged issue whose branch holds a commit after its merged head starts the
+// next change with the branch left where it stands. The owning architect is told so and that the
+// base is to be merged into it, and the planner's first task, whose working copy starts at the
+// branch behind main, opens by telling it to merge main first.
+func TestANextChangesBranchWithLaterCommitsTellsTheOwnerAndTheWorkerToMergeItsBase(t *testing.T) {
+	t.Parallel()
+	r := newDoneByChecksRigWith(t, doneByChecksOptions{production: claim.RoleTester,
+		// The wall clock, in place of the rig's still one (daemon.go's RealClock for a nil
+		// override): the architect the request resumes has sent no report for its new launch, so
+		// the planner's adoption waits for its last turn's report until that turn's grace ends,
+		// which only a timer ends.
+		tune: func(o *overrides) { o.clock = nil },
+		issues: []doneByChecksIssueSpec{
+			{title: doneByChecksTitle, verification: doneByChecksBothChecks, number: doneByChecksPull, head: stepRecordsHead},
+		}})
+	key := r.key
+	branch := claim.IssueBranch(key)
+	closedByAPersonAfterItsMerge(r, key)
+	writes := len(r.standIn.refWritesOf(branch))
+	later := r.standIn.commitOnBranch(branch, doneByChecksBranchLaterCommit)
+	r.rt.ScriptStartAtBranch(runtime.StartedAt{From: later, At: later, BehindBase: true})
+	r.person(http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"status": "todo"}, http.StatusOK, nil)
+
+	prompt := r.taskOf(r.worker(claim.RolePlanner))
+	if head := r.standIn.head(branch); head != later {
+		t.Fatalf("%s on GitHub at the next change's first task stands at %s, want %s, the commit after its merged head", branch, head, later)
+	}
+	if moves := r.standIn.refWritesOf(branch); len(moves) > writes {
+		t.Fatalf("GitHub took the writes %+v of %s after the person's todo, want none: its tip %s is work the merge does not hold", moves[writes:], branch, later)
+	}
+
+	// Each issue_branch row of the change, the admission's and the gate opening's, finds the branch
+	// left and queues its own notice, so the owner may be told more than once.
+	var notices []listenerPublish
+	testwait.Eventually(t, "the owning architect's next-change-workspace notice of "+key, func() bool {
+		notices = r.architectNotices(key, "next-change-workspace")
+		return len(notices) > 0
+	})
+	for _, notice := range notices {
+		for _, want := range []string{
+			"Legion left branch " + branch + " where it stands, at " + later + ".",
+			"is told to merge main into " + branch + ".",
+		} {
+			if !strings.Contains(notice.Payload, want) {
+				t.Fatalf("the owning architect of %s was told %q, want it to say %q", key, notice.Payload, want)
+			}
+		}
+	}
+
+	behind := "Branch main on origin holds commits that " + branch + " does not hold. Merge main into " + branch + " before you start this task.\n\n"
+	if !strings.HasPrefix(prompt.Message, behind) {
+		t.Fatalf("the planner's first task of the next change is %q, want it to begin %q", prompt.Message, behind)
+	}
+}
+
 // A fresh generation-2 read passes a before_merge check outside the production look's set while
 // its after_merge check, which the look runs, still answers no result, so the production repair
 // stays open. Before that read a result of the after_merge check at a commit before the merge asked

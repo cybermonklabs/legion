@@ -61,6 +61,9 @@ const (
 	doneByChecksBaseCommit  = "ba5e000000000000000000000000000000000000"
 	doneByChecksMergeCommit = "3e46e00000000000000000000000000000000000"
 	doneByChecksLaterCommit = "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1"
+	// doneByChecksBranchLaterCommit is a commit pushed to the issue's branch after the head its
+	// pull request merged, which main does not hold (commitOnBranch).
+	doneByChecksBranchLaterCommit = "d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5"
 	// doneByChecksAppToken is the installation token the stand-in mints for Dispatch's App.
 	doneByChecksAppToken = "ghs_done_by_checks_rig"
 	// doneByChecksRepoNodeID is the repository's node id, which the stand-in answers beside its
@@ -1644,6 +1647,16 @@ func (g *doneByChecksGitHub) commitOnMain(commit string) string {
 	defer g.mu.Unlock()
 	g.parents[commit] = []string{g.refs["main"]}
 	g.refs["main"] = commit
+	return commit
+}
+
+// commitOnBranch is a commit pushed to branch after its head, which branch stands at from now on.
+// It answers the commit.
+func (g *doneByChecksGitHub) commitOnBranch(branch, commit string) string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.parents[commit] = []string{g.refs[branch]}
+	g.refs[branch] = commit
 	return commit
 }
 
