@@ -235,6 +235,7 @@ go_test(
         "addressing_owner_test.go",
         "admission_boot_bound_test.go",
         "admission_issues_live_test.go",
+        "admission_liveness_test.go",
         "admission_load_live_test.go",
         "admission_load_readers_test.go",
         "admission_load_rig_live_test.go",
