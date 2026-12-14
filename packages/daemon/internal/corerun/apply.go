@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/core"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
@@ -65,7 +66,7 @@ func (r *Runner[S, E, F]) Sweep(ctx context.Context) (int, error) {
 
 type deadline struct {
 	Subject string
-	ID      EffectID
+	ID      core.EffectID
 }
 
 // deliver applies d's delivery under the key deadline:<id>, if d is still kept once its subject is
@@ -99,8 +100,8 @@ func (r *Runner[S, E, F]) deliver(ctx context.Context, d deadline) (bool, error)
 
 // held is what core_subjects holds of a subject, read under its row's lock.
 type held struct {
-	now    Time
-	minted EffectID
+	now    core.Time
+	minted core.EffectID
 }
 
 func (r *Runner[S, E, F]) lock(ctx context.Context, tx pgx.Tx, subject string) (held, error) {
@@ -118,7 +119,7 @@ func (r *Runner[S, E, F]) lock(ctx context.Context, tx pgx.Tx, subject string) (
 
 func (r *Runner[S, E, F]) apply(ctx context.Context, tx pgx.Tx, subject, key string, e E, h held) (Result[F], error) {
 	name := r.core.Name()
-	var at Time
+	var at core.Time
 	var stored []byte
 	err := tx.QueryRow(ctx, `select at, effects from core_events where core = $1 and subject = $2 and key = $3`,
 		name, subject, key).Scan(&at, &stored)
@@ -154,15 +155,16 @@ func (r *Runner[S, E, F]) apply(ctx context.Context, tx pgx.Tx, subject, key str
 	if err := r.core.Save(ctx, tx, subject, was, next); err != nil {
 		return Result[F]{}, fmt.Errorf("save the next state: %w", err)
 	}
-	if id := r.core.Names(e); id != 0 {
-		if _, err := tx.Exec(ctx, `delete from core_effects where core = $1 and subject = $2 and id = $3`, name, subject, id); err != nil {
-			return Result[F]{}, fmt.Errorf("end kept effect %d: %w", id, err)
-		}
+	if err := r.end(ctx, tx, subject, r.core.Names(e)); err != nil {
+		return Result[F]{}, err
 	}
 	for i, f := range effects {
 		view := views[i]
+		if err := r.end(ctx, tx, subject, view.Ends); err != nil {
+			return Result[F]{}, err
+		}
 		if view.Carry {
-			if err := r.core.Carry(ctx, tx, subject, f); err != nil {
+			if err := r.core.Carry(ctx, tx, subject, at, f); err != nil {
 				return Result[F]{}, fmt.Errorf("carry effect %d (%s): %w", view.ID, view.Kind, err)
 			}
 		}
@@ -196,7 +198,7 @@ func (r *Runner[S, E, F]) apply(ctx context.Context, tx pgx.Tx, subject, key str
 
 // mintedInOrder refuses effects whose ids do not rise from stored, the last id the subject's state
 // minted before the step, to minted, the next state's: a reused id would name two effects.
-func mintedInOrder(stored EffectID, views []Effect, minted EffectID) error {
+func mintedInOrder(stored core.EffectID, views []Effect, minted core.EffectID) error {
 	last := stored
 	for _, v := range views {
 		if v.ID <= last {
@@ -206,6 +208,17 @@ func mintedInOrder(stored EffectID, views []Effect, minted EffectID) error {
 	}
 	if minted < last {
 		return fmt.Errorf("the next state's last minted id %d is below id %d, which the step emitted or the subject minted", minted, last)
+	}
+	return nil
+}
+
+// end deletes the kept effect id of subject, which an event names or an effect settles; 0 is none.
+func (r *Runner[S, E, F]) end(ctx context.Context, tx pgx.Tx, subject string, id core.EffectID) error {
+	if id == 0 {
+		return nil
+	}
+	if _, err := tx.Exec(ctx, `delete from core_effects where core = $1 and subject = $2 and id = $3`, r.core.Name(), subject, id); err != nil {
+		return fmt.Errorf("end kept effect %d: %w", id, err)
 	}
 	return nil
 }
@@ -228,4 +241,4 @@ func (r *Runner[S, E, F]) kept(ctx context.Context, tx pgx.Tx, subject string) (
 	return kept, nil
 }
 
-func (r *Runner[S, E, F]) now() Time { return Time(r.clock.Now().UnixMilli()) }
+func (r *Runner[S, E, F]) now() core.Time { return core.Time(r.clock.Now().UnixMilli()) }

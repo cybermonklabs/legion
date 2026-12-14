@@ -9,16 +9,18 @@
 // To the runner an event is a core (Core.Name), a subject (the key of the state the event applies
 // to: an issue for the workflow core), an idempotency key, a time and a payload, the core's own
 // event. A key is unique within its core and subject, and Apply refuses an empty one. The time is
-// the runner's monotone time: the later of the subject's last applied time and the clock, in Unix
-// milliseconds, so it never goes back across a restart or a step of the clock. Core.At writes it
-// into the payload; nothing inside the step reads a clock.
+// the runner's monotone time (core.Time): the later of the subject's last applied time and the
+// clock, in Unix milliseconds, so it never goes back across a restart or a step of the clock.
+// Core.At writes it into the payload, and Core.Carry is handed it; nothing inside the step reads a
+// clock.
 //
 // # The step
 //
 // Step(State, Event) (State, []Effect) is the composed step: no clock, database, network, random
-// source or goroutine. Every effect carries an id the step minted from its state. The runner reads
-// the rest of an effect through Core.Effect: whether it is carried in the apply's transaction,
-// whether it is kept until an event names its id, and, for a deadline, the time it is due.
+// source or goroutine. Every effect carries an id (core.EffectID) the step minted from its state.
+// The runner reads the rest of an effect through Core.Effect: whether it is carried in the apply's
+// transaction, whether it is kept until an event naming its id is applied, for a deadline the time
+// it is due, and the kept effect it settles, if any.
 //
 // # What it stores
 //
@@ -41,7 +43,8 @@
 //     minted, which core_subjects keeps; an apply whose effects do not take ids above the stored one,
 //     in order, up to the next state's, is refused. A kept effect is stored with its id in the commit,
 //     and its result comes back as an event naming that id (Core.Names), whose apply deletes the kept
-//     row.
+//     row; so does the apply of an effect that settles it (Effect.Ends), such as the close of a wait
+//     the kept effect opened.
 //  3. Deadline events delivered after downtime. A deadline effect is kept with its due time. Sweep,
 //     run at boot and on each sweep after, delivers every kept deadline due at runner time, earliest
 //     first, as the event Core.Deliver makes of it, carrying its due time, under the key

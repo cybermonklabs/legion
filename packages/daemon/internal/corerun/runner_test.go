@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
-	"github.com/sjawhar/legion/daemon/internal/corerun"
+	"github.com/sjawhar/legion/daemon/internal/core"
 )
 
 // An event applied a second time under its key changes nothing and is answered the first apply's
@@ -149,11 +149,11 @@ func TestAnEffectsResultEventNamesItsID(t *testing.T) {
 	c := clocktest.New(epoch)
 	r := newTally(pool, c)
 	apply(t, r, "s", "ask", tallyEvent{Kind: "add", N: 1, Ask: true})
-	var id corerun.EffectID
+	var id core.EffectID
 	if err := pool.QueryRow(t.Context(), `select id from corerun_queue where subject = 's'`).Scan(&id); err != nil {
 		t.Fatalf("read the queued ask: %v", err)
 	}
-	apply(t, r, "s", "result:"+itoa(corerun.Time(id)), tallyEvent{Kind: "result", Effect: id})
+	apply(t, r, "s", "result:"+itoa(core.Time(id)), tallyEvent{Kind: "result", Effect: id})
 	if n := count(t, pool, `select count(*) from core_effects where subject = 's'`); n != 0 {
 		t.Fatalf("kept effects after the result = %d, want the ask ended", n)
 	}
@@ -163,4 +163,43 @@ func TestAnEffectsResultEventNamesItsID(t *testing.T) {
 	}
 }
 
-func itoa(n corerun.Time) string { return strconv.FormatInt(int64(n), 10) }
+// An effect that settles a kept effect ends it in the same apply, as an event naming it would, and
+// leaves every other kept effect kept; a carried effect's queue row is written at the apply's
+// runner time.
+func TestAnEffectThatSettlesAKeptEffectEndsIt(t *testing.T) {
+	t.Parallel()
+	pool := tallyPool(t)
+	c := clocktest.New(epoch)
+	r := newTally(pool, c)
+	apply(t, r, "s", "asks", tallyEvent{Kind: "add", N: 1, Ask: true})
+	c.Advance(time.Minute)
+	apply(t, r, "s", "ask-again", tallyEvent{Kind: "add", N: 1, Ask: true})
+	if n := count(t, pool, `select count(*) from corerun_queue where subject = 's' and (id, at) in ((2, $1), (4, $2))`,
+		ms(epoch), ms(epoch.Add(time.Minute))); n != 2 {
+		t.Fatalf("queued asks at their applies' times = %d, want both", n)
+	}
+	withdrawn := apply(t, r, "s", "withdraw-2", tallyEvent{Kind: "withdraw", Effect: 2})
+	if want := []tallyEffect{{ID: 5, Kind: "withdrawn", Ends: 2}}; !reflect.DeepEqual(withdrawn.Effects, want) {
+		t.Fatalf("the withdrawal emitted %+v, want %+v", withdrawn.Effects, want)
+	}
+	rows, err := pool.Query(t.Context(), `select id from core_effects where subject = 's' order by id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kept []core.EffectID
+	for rows.Next() {
+		var id core.EffectID
+		if err := rows.Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		kept = append(kept, id)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if want := []core.EffectID{4}; !reflect.DeepEqual(kept, want) {
+		t.Fatalf("kept effects after the withdrawal = %v, want %v: the settled ask ended and the other kept", kept, want)
+	}
+}
+
+func itoa(n core.Time) string { return strconv.FormatInt(int64(n), 10) }
