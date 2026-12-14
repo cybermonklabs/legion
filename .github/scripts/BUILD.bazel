@@ -1060,7 +1060,7 @@ harness_test(
     ],
 )
 
-# Job test: the download retry helper, install-frozen-bun.sh, the retried actions, the four
+# Job test: the download retry helper, install-frozen-bun.sh, the retried actions, the five
 # Dockerfiles' inline retry() copies, and pi-legion's rig archive fetch. Its kill-grace cases judge
 # real-clock waits against 6 to 9 s windows, which a busy machine breaks: exclusive, so Bazel runs
 # it alone.
@@ -1074,6 +1074,7 @@ harness_test(
         "install-frozen-bun.sh",
         "test-lib.sh",
         "//:.github/docker/browser.Dockerfile",
+        "//:github_pgvector_textsearch",
         "//.github/actions/install-omp:all_files",
         "//.github/actions/install-tmux:all_files",
         "//.github/actions/pull-test-images:all_files",

@@ -109,12 +109,16 @@ It selects nothing from Bazel graph reach and is true only with `download-retry=
 `all` or `omp-payload`; `omp-payload` admits only the two recovering OMP groups and the two
 recovering Go module groups within that job.
 
-## download_retry_images: The four Dockerfiles whose network RUN lines carry the inline retry
+## download_retry_images: The four Dockerfiles these lanes build
 
-This policy-only output covers the image steps, proxy and rig, and the four Dockerfiles whose
-network RUN lines carry the inline retry: the worker (`packages/daemon/docker/worker.Dockerfile`),
+This policy-only output covers the image steps, proxy and rig, and the four Dockerfiles these lanes
+build: the worker (`packages/daemon/docker/worker.Dockerfile`),
 Envoy (`packages/envoy/docker/Dockerfile`), held-port (`packages/envoy/infra/host/heldportwrapper/Dockerfile`)
 and browser (`.github/docker/browser.Dockerfile`) images.
+`.github/pgvector-textsearch/pgvector-textsearch.Dockerfile` holds the fifth copy of the inline
+retry, on its network RUN lines; no lane builds it, so its proof is the shared code
+(`.github/scripts/ci-retry.test.sh` drives its copies) and its own CI build, with no fault leg of
+its own.
 It requires `download-retry=true`; `all`, `images` and `omp-payload` admit all three image jobs,
 while `images-main` admits only download-retry-images.
 It selects nothing from Bazel graph reach.
