@@ -3,6 +3,7 @@ package docs
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"math"
 	"slices"
 	"sync"
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -128,6 +130,66 @@ func TestTheSettleTimerFiresOnDepsClockOnlyOnceTheClockReachesIt(t *testing.T) {
 	}
 	fake.Advance(time.Nanosecond)
 	testwait.Receive(t, "the room's settlement to start once the fake reached its timer", started)
+}
+
+// settleFiredMessage is the line a room's settlement timer logs as it fires.
+const settleFiredMessage = "dispatch: a room's settle timer fired"
+
+// When a room's settlement timer fires, the service logs one line naming the room's document and
+// the generation the timer was armed at, before the settlement starts. A timer armed, and one a
+// later write stopped to arm another, log nothing.
+//
+// Failing control: the line logged where a timer is armed or stopped is there before the fake
+// reaches the timer.
+func TestASettleTimerLogsOneLineAsItFires(t *testing.T) {
+	t.Parallel()
+	const settle = time.Hour
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "# First")
+	fake := clocktest.New(time.Date(2026, 11, 28, 9, 0, 0, 0, time.UTC))
+	var logs logtest.Buffer
+	deps := testServiceDeps(database)
+	deps.Settle, deps.Clock, deps.Logger = settle, fake, slog.New(slog.NewJSONHandler(&logs, nil))
+	service := newSeamService(t, deps)
+	service.SetFormGate(formKept)
+	seedServiceText(t, service, artifactID, "Before.\n")
+	settleCurrentGeneration(t, service, artifactID)
+	started := make(chan struct{}, 1)
+	service.beforeSettleStart = func(room string) {
+		if room != artifactID {
+			return
+		}
+		select {
+		case started <- struct{}{}:
+		default:
+		}
+	}
+	fired := func() []map[string]any {
+		var lines []map[string]any
+		for _, line := range logtest.JSONLines(t, logs.String()) {
+			if line["msg"] == settleFiredMessage {
+				lines = append(lines, line)
+			}
+		}
+		return lines
+	}
+
+	editLiveTree(t, service, artifactID, replaceRun("Before.", "Between."))
+	editLiveTree(t, service, artifactID, replaceRun("Between.", "After."))
+	requireDueAt(t, fake, "the room's settlement after the second write", fake.Now().Add(settle))
+	if lines := fired(); len(lines) != 0 {
+		t.Fatalf("before the fake reached the timer the service logged %v, want no line: a timer armed or stopped has not fired", lines)
+	}
+	fake.Advance(time.Nanosecond)
+	testwait.Receive(t, "the room's settlement to start once the fake reached its timer", started)
+	lines := fired()
+	if len(lines) != 1 {
+		t.Fatalf("the timer's firing logged %d lines %v, want one", len(lines), lines)
+	}
+	generation, isNumber := lines[0]["generation"].(float64)
+	if lines[0]["level"] != "INFO" || lines[0]["artifact_id"] != artifactID || !isNumber || generation < 1 || len(lines[0]) != 5 {
+		t.Errorf("the firing line reads %v, want an INFO line of the room's artifact_id and its generation alone", lines[0])
+	}
 }
 
 // A socket write deadline left zero hands ygo production's write bound, peerWriteTimeout, and a

@@ -13,6 +13,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -116,6 +117,10 @@ type Observation struct {
 	// never a document of no units.
 	Unknown Reason
 	Units   []Unit
+	// Started is when the document's read transaction began, and Committed when it committed, on
+	// the wall clock; a read that did not commit, Unknown's, has no Committed. A run that measures
+	// a write beside the census compares them with its own times.
+	Started, Committed time.Time
 }
 
 // ReportPage is the unit the CLI and the log runner walk the census in: at most the limit it was
@@ -175,7 +180,7 @@ func ReadPage(ctx context.Context, db *store.Store, afterID string, limit int) (
 			case i > 0:
 				return page, nil
 			}
-			page.add(Observation{ArtifactID: id, Unknown: ReadCut})
+			page.add(Observation{ArtifactID: id, Unknown: ReadCut, Started: observation.Started})
 			return page, nil
 		}
 		page.add(observation)
@@ -211,26 +216,27 @@ func documentsAfter(ctx context.Context, db *store.Store, afterID string, limit 
 // readDocument reads artifactID's versions and Keeps against their capture records in one
 // read-only repeatable-read transaction. The leading mark is read from the stored Markdown's
 // first character alone (substr reads a slice of a stored value, where left reads it whole), so
-// no text leaves the database.
+// no text leaves the database. A read that fails still answers when it began.
 func readDocument(ctx context.Context, db *store.Store, artifactID string) (Observation, error) {
+	o := Observation{ArtifactID: artifactID, Started: time.Now()}
 	tx, err := db.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
-		return Observation{}, fmt.Errorf("open the census snapshot of document %s: %w", artifactID, err)
+		return o, fmt.Errorf("open the census snapshot of document %s: %w", artifactID, err)
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
-	o := Observation{ArtifactID: artifactID}
 	if err := tx.QueryRow(ctx, `select pg_current_snapshot()::text`).Scan(&o.Cut); err != nil {
-		return Observation{}, fmt.Errorf("read the census snapshot of document %s: %w", artifactID, err)
+		return o, fmt.Errorf("read the census snapshot of document %s: %w", artifactID, err)
 	}
 	if err := readVersions(ctx, tx, &o); err != nil {
-		return Observation{}, err
+		return o, err
 	}
 	if err := readKeeps(ctx, tx, &o); err != nil {
-		return Observation{}, err
+		return o, err
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return Observation{}, fmt.Errorf("end the census snapshot of document %s: %w", artifactID, err)
+		return o, fmt.Errorf("end the census snapshot of document %s: %w", artifactID, err)
 	}
+	o.Committed = time.Now()
 	return o, nil
 }
 

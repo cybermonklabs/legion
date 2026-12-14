@@ -5,6 +5,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -131,9 +132,11 @@ const versionCensusPageRead = 5 * time.Second
 // (versioncensus.ReadPage), each document in a read-only snapshot of its own, printing each page's
 // identity lines (versioncensus.WriteReport) and then the walk's totals (versioncensus.WriteTotals).
 // A document a page's read cut while it was that page's first is printed unknown and counted
-// apart, and the walk moves past it. It exits 0 once the walk has passed every document, and 2
-// where it could not read (errOut says why).
+// apart, and the walk moves past it. On errOut it logs one line for each document a page read
+// (logCensusReads). It exits 0 once the walk has passed every document, and 2 where it could not
+// read (errOut says why).
 func versionCensus(ctx context.Context, databaseURL string, out, errOut io.Writer) int {
+	reads := slog.New(slog.NewTextHandler(errOut, nil))
 	database, err := store.Open(ctx, databaseURL)
 	if err != nil {
 		writeCensusFailure(errOut, fmt.Errorf("open the database: %w", err))
@@ -151,6 +154,7 @@ func versionCensus(ctx context.Context, databaseURL string, out, errOut io.Write
 			writeCensusFailure(errOut, err)
 			return 2
 		}
+		logCensusReads(reads, page)
 		if err := versioncensus.WriteReport(out, page); err != nil {
 			writeCensusFailure(errOut, fmt.Errorf("write the report: %w", err))
 			return 2
@@ -166,6 +170,24 @@ func versionCensus(ctx context.Context, databaseURL string, out, errOut io.Write
 		return 2
 	}
 	return 0
+}
+
+// versionCensusReadMessage is the message of the line `census --versions` logs for each document a
+// page read.
+const versionCensusReadMessage = "dispatch: the version census read a document"
+
+// logCensusReads logs one line for each document page read: its id and its read transaction's
+// start and commit, on the wall clock and in the form the capture visits log their batches in, or
+// the start and why the read was cut. No line holds document text. A run that writes beside the
+// census reads from it whether one document's read overlapped a write, and how long it took.
+func logCensusReads(logger *slog.Logger, page versioncensus.ReportPage) {
+	for _, o := range page.Observations {
+		if o.Unknown != "" {
+			logger.Info(versionCensusReadMessage, "artifact_id", o.ArtifactID, "started_at", o.Started, "unknown", string(o.Unknown))
+			continue
+		}
+		logger.Info(versionCensusReadMessage, "artifact_id", o.ArtifactID, "started_at", o.Started, "committed_at", o.Committed)
+	}
 }
 
 // versions is `envoy-dispatch versions`: what schema_migrations, on the database DATABASE_URL

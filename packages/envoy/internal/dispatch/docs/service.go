@@ -1852,6 +1852,8 @@ func (s *Service) scheduleSettleAfterLocked(room string, state *roomState, delay
 			s.scheduleSettle(room)
 			return
 		}
+		// A run that times a settlement's write from this firing, not from its update, reads the line.
+		s.log().Info("dispatch: a room's settle timer fired", "artifact_id", room, "generation", generation)
 		s.settleRoom(room, generation)
 	})
 	state.settle, state.settleDue = timer, due

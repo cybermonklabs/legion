@@ -1102,20 +1102,7 @@ func TestCaptureVisitHookAnswersTestHooksOff(t *testing.T) {
 // on-demand visit of the document and answers what it recorded.
 func TestCaptureVisitHookVisitsTheDocument(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
-	documents := docs.New(docs.Deps{Store: database, Identity: headerIdentity(database), Origins: testOrigins, Settle: time.Hour, TestHooks: true})
-	shutDownAtEnd(t, documents)
-	seedPeople(t, database, "alice", "bob")
-	deps, err := NewDeps(DepsInput{
-		Store: database, Identity: headerIdentity(database), AgentTokens: sharedAgentTokens(t, "agent-token"),
-		Docs: documents, ServerURL: testServerURL, TestHooksEnabled: true,
-	})
-	if err != nil {
-		t.Fatalf("new API dependencies: %v", err)
-	}
-	handler := http.NewServeMux()
-	testcleanup.Add(t, Register(handler, t.Context(), deps).Wait)
-	rig := hookRig(t, handler, database)
+	handler, rig := captureVisitServer(t, true)
 	choices := rig.writeDecisions(t, "choices.md", "choices-md", "We ship REST first.")
 	_, sum := rig.served(t, choices, "d1")
 	rig.keepAsTheReleaseBefore(t, choices.id, "d1", sum, "alice")
@@ -1129,6 +1116,46 @@ func TestCaptureVisitHookVisitsTheDocument(t *testing.T) {
 	if input, found := rig.input(t, choices.id, "d1"); !found || input.Basis != store.KeepInputRecordedText {
 		t.Errorf("after the hook d1 holds %+v (%t), want its recorded text", input, found)
 	}
+}
+
+// Without DISPATCH_TEST_HOOKS the capture visit hook is not mounted, though the document service
+// beside it carries its test hooks: the request answers 404 with no hook's code, and the Keep stays
+// owed.
+//
+// Failing control: a hook mounted whatever the API's test hooks say visits the document and
+// answers 200.
+func TestCaptureVisitHookIsAbsentWithoutTestHooks(t *testing.T) {
+	t.Parallel()
+	handler, rig := captureVisitServer(t, false)
+	choices := rig.writeDecisions(t, "choices.md", "choices-md", "We ship REST first.")
+	_, sum := rig.served(t, choices, "d1")
+	rig.keepAsTheReleaseBefore(t, choices.id, "d1", sum, "alice")
+	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+choices.id+"/_test/capture-visit", nil, "alice")
+	if response.Code != http.StatusNotFound || strings.Contains(response.Body.String(), "TEST_HOOKS_OFF") {
+		t.Fatalf("the capture visit hook without DISPATCH_TEST_HOOKS: status=%d body=%s, want 404 and no route",
+			response.Code, response.Body.String())
+	}
+	rig.requireOwed(t, "after the unmounted hook", choices.id, "d1")
+}
+
+// captureVisitServer is a server whose document service carries its test hooks, with the API's
+// own test hooks (DISPATCH_TEST_HOOKS) where hooks is true, and a walker rig on it.
+func captureVisitServer(t *testing.T, hooks bool) (http.Handler, walkerRig) {
+	t.Helper()
+	database := storetest.Open(t)
+	documents := docs.New(docs.Deps{Store: database, Identity: headerIdentity(database), Origins: testOrigins, Settle: time.Hour, TestHooks: true})
+	shutDownAtEnd(t, documents)
+	seedPeople(t, database, "alice", "bob")
+	deps, err := NewDeps(DepsInput{
+		Store: database, Identity: headerIdentity(database), AgentTokens: sharedAgentTokens(t, "agent-token"),
+		Docs: documents, ServerURL: testServerURL, TestHooksEnabled: hooks,
+	})
+	if err != nil {
+		t.Fatalf("new API dependencies: %v", err)
+	}
+	handler := http.NewServeMux()
+	testcleanup.Add(t, Register(handler, t.Context(), deps).Wait)
+	return handler, hookRig(t, handler, database)
 }
 
 // hookRig is a walker rig on a server the test built, with a project and an issue of its own.

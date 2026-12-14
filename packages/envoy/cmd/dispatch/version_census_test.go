@@ -6,6 +6,8 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"log/slog"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -213,6 +215,120 @@ func readCensusLines(t *testing.T, out string) []versionCensusLine {
 	return lines
 }
 
+// slogTextFields reads one line slog's text handler wrote as its key=value fields, in order, a
+// quoted value unquoted (the handler quotes, with strconv.Quote, a value holding a space, a quote or
+// an `=`). It answers an error naming the first part that is no field.
+func slogTextFields(line string) ([][2]string, error) {
+	var fields [][2]string
+	rest := strings.TrimSuffix(line, "\n")
+	for rest != "" {
+		key, value, ok := strings.Cut(rest, "=")
+		if !ok || key == "" || strings.ContainsAny(key, ` "`) {
+			return nil, fmt.Errorf("%q holds %q, which is no key=value field", line, rest)
+		}
+		var field string
+		if strings.HasPrefix(value, `"`) {
+			quoted, err := strconv.QuotedPrefix(value)
+			if err != nil {
+				return nil, fmt.Errorf("%q holds the field %s, whose value is no quoted string: %w", line, key, err)
+			}
+			field, _ = strconv.Unquote(quoted)
+			value = value[len(quoted):]
+		} else {
+			end := strings.IndexByte(value, ' ')
+			if end < 0 {
+				end = len(value)
+			}
+			field, value = value[:end], value[end:]
+		}
+		if value != "" && value[0] != ' ' {
+			return nil, fmt.Errorf("%q holds the field %s, whose value runs on into %q", line, key, value)
+		}
+		fields = append(fields, [2]string{key, field})
+		rest = strings.TrimPrefix(value, " ")
+	}
+	return fields, nil
+}
+
+// censusRead is one document's read as `census --versions` logs it: its read transaction's start,
+// and its commit or why the read was cut.
+type censusRead struct {
+	started, committed time.Time
+	unknown            string
+}
+
+// censusReadLines reads the read line of each document on stderr, by document, failing t on a
+// line that is no such line, on a field beside the line's own, and on a second line for one
+// document.
+func censusReadLines(t *testing.T, stderr string) map[string]censusRead {
+	t.Helper()
+	reads := map[string]censusRead{}
+	for line := range strings.Lines(stderr) {
+		fields, err := slogTextFields(line)
+		if err != nil {
+			t.Fatalf("census --versions wrote on stderr: %v", err)
+		}
+		named := map[string]string{}
+		for _, field := range fields {
+			if _, twice := named[field[0]]; twice {
+				t.Fatalf("census --versions wrote %q, which names %s twice", line, field[0])
+			}
+			named[field[0]] = field[1]
+		}
+		end := "committed_at"
+		if _, cut := named["unknown"]; cut {
+			end = "unknown"
+		}
+		want := []string{"artifact_id", "level", "msg", "started_at", "time", end}
+		if got := slices.Sorted(maps.Keys(named)); !slices.Equal(got, slices.Sorted(slices.Values(want))) ||
+			named["msg"] != versionCensusReadMessage || named["level"] != "INFO" {
+			t.Fatalf("census --versions wrote %q, want an INFO line %q of the fields %v alone", line, versionCensusReadMessage, want)
+		}
+		read := censusRead{unknown: named["unknown"]}
+		if read.started, err = time.Parse(time.RFC3339, named["started_at"]); err != nil {
+			t.Fatalf("census --versions wrote %q, whose started_at is no time: %v", line, err)
+		}
+		if end == "committed_at" {
+			if read.committed, err = time.Parse(time.RFC3339, named["committed_at"]); err != nil {
+				t.Fatalf("census --versions wrote %q, whose committed_at is no time: %v", line, err)
+			}
+		}
+		artifact := named["artifact_id"]
+		if _, twice := reads[artifact]; twice {
+			t.Fatalf("census --versions logged a second read of %s: %q", artifact, line)
+		}
+		reads[artifact] = read
+	}
+	return reads
+}
+
+// A document a page's deadline cut while it was the page's first is logged with the start of its
+// read and the reason it was cut, in place of a commit; a document read is logged with both times.
+func TestVersionCensusReadLinesNameEachDocument(t *testing.T) {
+	t.Parallel()
+	started := time.Date(2026, 12, 14, 9, 30, 0, 123_000_000, time.UTC)
+	page := versioncensus.ReportPage{Observations: []versioncensus.Observation{
+		{ArtifactID: "00000000-0000-4000-8000-000000000001", Cut: "1:2:", Started: started, Committed: started.Add(40 * time.Millisecond),
+			Units: []versioncensus.Unit{{Group: versioncensus.Unrecorded, Version: 1}}},
+		{ArtifactID: "00000000-0000-4000-8000-000000000002", Unknown: versioncensus.ReadCut, Started: started.Add(time.Second)},
+	}}
+	var stderr bytes.Buffer
+	logCensusReads(slog.New(slog.NewTextHandler(&stderr, nil)), page)
+	want := map[string]censusRead{
+		"00000000-0000-4000-8000-000000000001": {started: started, committed: started.Add(40 * time.Millisecond)},
+		"00000000-0000-4000-8000-000000000002": {started: started.Add(time.Second), unknown: string(versioncensus.ReadCut)},
+	}
+	got := censusReadLines(t, stderr.String())
+	if len(got) != len(want) {
+		t.Fatalf("the read lines name %v, want %v:\n%s", got, want, stderr.String())
+	}
+	for artifact, read := range want {
+		if line := got[artifact]; !line.started.Equal(read.started) || !line.committed.Equal(read.committed) || line.unknown != read.unknown {
+			t.Errorf("the read line of %s reads %+v, want %+v:\n%s", artifact, line, read, stderr.String())
+		}
+	}
+}
+
 // The version census over a database holding one row of each capture class reports each version
 // and Keep under its class by its identity, with the counts of each class apart, and no text.
 // The seeded document holds a written, an auth_direct_cut and an upload_positive_origin source,
@@ -223,10 +339,12 @@ func readCensusLines(t *testing.T, out string) []versionCensusLine {
 // issue holds a file version, which stays out of the Markdown versions, and a deleted document,
 // which the census still reads, holds a version with neither record. `census --store` reads the
 // database the same before and after, and --versions beside each of the store census's flags is
-// refused with no report.
+// refused with no report. On stderr the census logs one line for each document it read, naming
+// the document and its read transaction's start and commit times, and nothing else.
 //
 // Failing controls: classifying a Keep by its basis alone puts the unconfirmed conversion under
-// keep_native; counting a file version as a Markdown version raises markdown_versions to 8.
+// keep_native; counting a file version as a Markdown version raises markdown_versions to 8; a
+// document read with no read line, or a read line carrying a field beside its own, fails the lines.
 func TestVersionCensusSeparatesCaptureClasses(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -264,13 +382,26 @@ func TestVersionCensusSeparatesCaptureClasses(t *testing.T) {
 		delete from decision_keep_owed where artifact_id = $1 and block_id = 'keep-none'`, doc)
 
 	var out, errOut bytes.Buffer
+	// slog writes a time to the millisecond, so a read that began in this millisecond reads as it.
+	before := time.Now().Truncate(time.Millisecond)
 	code := census(ctx, []string{"--versions"}, databaseURL, &out, &errOut)
+	after := time.Now()
 	t.Logf("census --versions exited %d:\n%s%s", code, out.String(), errOut.String())
-	if code != 0 || errOut.Len() != 0 {
-		t.Fatalf("census --versions = %d with stderr %q, want 0 and nothing on stderr", code, errOut.String())
+	if code != 0 {
+		t.Fatalf("census --versions = %d with stderr %q, want 0", code, errOut.String())
 	}
-	if strings.Contains(out.String(), censusSentinel) {
-		t.Errorf("census --versions printed document text:\n%s", out.String())
+	if strings.Contains(out.String()+errOut.String(), censusSentinel) {
+		t.Errorf("census --versions printed document text:\n%s%s", out.String(), errOut.String())
+	}
+	reads := censusReadLines(t, errOut.String())
+	if got, want := slices.Sorted(maps.Keys(reads)), slices.Sorted(slices.Values([]string{doc, file, deleted})); !slices.Equal(got, want) {
+		t.Errorf("census --versions logged the reads of %v, want one line for each document it read, %v", got, want)
+	}
+	for artifact, read := range reads {
+		if read.unknown != "" || read.started.Before(before) || read.committed.Before(read.started) || read.committed.After(after) {
+			t.Errorf("census --versions logged the read of %s as %+v, want a committed read inside the command's run, %s to %s",
+				artifact, read, before, after)
+		}
 	}
 
 	identity := func(group versioncensus.Group, artifact, at string) string {
