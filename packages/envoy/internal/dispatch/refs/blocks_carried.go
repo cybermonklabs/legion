@@ -103,7 +103,7 @@ func CarryRows(ctx context.Context, q store.Queryer, index BlockIndex, artifactI
 				return -1
 			}
 		}
-		if then.Blocks[at].Parent != thenParent {
+		if thenGroups.parents[at] != thenParent {
 			return -1
 		}
 		digest := thenGroups.digests[at]
@@ -124,12 +124,13 @@ func CarryRows(ctx context.Context, q store.Queryer, index BlockIndex, artifactI
 	return carried, nil
 }
 
-// readingGroups is a version's read with its blocks grouped by parent and reading digest
-// (pmdoc.VersionRead.ReadingDigests), and each group split, on first use, into the classes of
-// blocks that read the same (SameReading), so a lookup compares a block with one block of each
-// class under the parent, not with every sibling.
+// readingGroups is a version's read with its blocks grouped by parent, as a row's parent column
+// names it (readParents), and reading digest (pmdoc.VersionRead.ReadingDigests), and each group
+// split, on first use, into the classes of blocks that read the same (SameReading), so a lookup
+// compares a block with one block of each class under the parent, not with every sibling.
 type readingGroups struct {
 	read    *pmdoc.VersionRead
+	parents []int
 	digests []uint64
 	members map[readingGroup][]int
 	classes map[readingGroup][]readingClass
@@ -145,13 +146,13 @@ type readingClass struct {
 }
 
 func newReadingGroups(read *pmdoc.VersionRead) readingGroups {
-	groups := readingGroups{read: read, digests: read.ReadingDigests(),
+	groups := readingGroups{read: read, parents: readParents(read), digests: read.ReadingDigests(),
 		members: make(map[readingGroup][]int, len(read.Blocks)), classes: map[readingGroup][]readingClass{}}
 	for index, block := range read.Blocks {
 		if block.From < 0 {
 			continue
 		}
-		group := readingGroup{parent: block.Parent, digest: groups.digests[index]}
+		group := readingGroup{parent: groups.parents[index], digest: groups.digests[index]}
 		groups.members[group] = append(groups.members[group], index)
 	}
 	return groups

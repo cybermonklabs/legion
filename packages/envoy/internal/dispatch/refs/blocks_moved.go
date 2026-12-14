@@ -122,12 +122,13 @@ type earlierChildren struct {
 func (s *indexedSource) childrenOf(above int, sum string) earlierChildren {
 	if s.children == nil {
 		s.children = make(map[earlierPlace]earlierChildren, len(s.read.Blocks))
+		parents := readParents(s.read)
 		for index, block := range s.read.Blocks {
 			s.visits++
 			if block.From < 0 {
 				continue
 			}
-			place := earlierPlace{parent: block.Parent, sum: s.sum(index)}
+			place := earlierPlace{parent: parents[index], sum: s.sum(index)}
 			children := s.children[place]
 			if children.count == 0 {
 				children.first, children.same = index, true
@@ -140,6 +141,20 @@ func (s *indexedSource) childrenOf(above int, sum string) earlierChildren {
 	}
 	s.visits++
 	return s.children[earlierPlace{parent: above, sum: sum}]
+}
+
+// readParents is, for each block of read, the block holding it as a row's parent column names it:
+// by the ranges the writer listed (blockParents), as the index wrote that column, rather than by
+// the read's own nesting (pmdoc.ReadBlock.Parent). The two differ for an empty paragraph standing
+// at the very end of the block around it, such as an empty last item's paragraph, whose zero-width
+// range blockParents places outside that block; placed by the read's nesting, its row would match
+// no block.
+func readParents(read *pmdoc.VersionRead) []int {
+	blocks := make([]model.ArtifactBlock, len(read.Blocks))
+	for index, block := range read.Blocks {
+		blocks[index] = model.ArtifactBlock{From: block.From, To: block.To}
+	}
+	return blockParents(blocks)
 }
 
 type blockReading uint8

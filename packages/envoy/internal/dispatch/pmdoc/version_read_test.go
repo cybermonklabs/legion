@@ -95,7 +95,9 @@ func TestAVersionReadPlacesEveryBlockWhereThisWriterDoes(t *testing.T) {
 // The engine writer's TestWriteEngineSpellings (version_read_test.go at
 // ee75970a9b78406d95aeed99caac7bc55cf3a2b4, until the one-engine switch carries it) generates this
 // fixture from this package's spelling inputs and testdata/corpus, run at the switch's head
-// f435acfec3301fe266bb71a8254a1ed80c7221ac. Counter-minted ids make the corpus comparison
+// f435acfec3301fe266bb71a8254a1ed80c7221ac. Its corpus callout.md version holds the #c9 paragraph
+// as e6ab438093 later reworded it in the corpus, a text that writer writes as it stands, so each
+// pair still compares two spellings of one text. Counter-minted ids make the corpus comparison
 // independent of randomly assigned identities.
 func engineSpelledVersions(t *testing.T) []struct {
 	Name     string      `json:"name"`
