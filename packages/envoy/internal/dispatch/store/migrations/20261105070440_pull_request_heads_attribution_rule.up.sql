@@ -24,7 +24,7 @@
 -- stamped the row at that rule whether or not it could attribute it, so every row stored before
 -- this deploy was re-judged once and then left: one offer per rule version, not a merged row
 -- re-read every pass for ever. A later change to the attribution reaches the rows already stored
--- by raising that constant by one (`delivery.ListStalePullRequestHeads`, below).
+-- by raising that constant by one (`delivery.ListStalePullRequestHeads`).
 --
 -- Adding a column with a constant default writes the catalog alone (Postgres 11 on), so the
 -- statement holds pull_request_heads' ACCESS EXCLUSIVE lock for milliseconds and rewrites no row,
@@ -44,18 +44,15 @@
 -- in the replacement index, with `checked_at` left to the recheck. The index changes the plan,
 -- never the answer, so a sequential scan would also answer correctly.
 --
--- `20261111060005_pull_request_heads_merged_rule` restores the third once the arm widens again, and
--- gives the merged rows an older rule judged an index of their own.
---
--- `delivery.ListStalePullRequestHeads` now offers open and merged rows judged under an older
--- `delivery.AttributionRuleVersion`, even if they were attributed. It also offers rows that a fresh
--- write leaves unread.
+-- A later release, `20261111060005_pull_request_heads_merged_rule`, restored the third once the arm
+-- widened again, and gave the merged rows an older rule judged an index of their own.
 --
 -- The `ALTER` takes `ACCESS EXCLUSIVE` on `pull_request_heads` until commit. Reads and writes wait
 -- through the `drop index` and `create index` that follow. The table holds a row per pull request
 -- Dispatch has seen an event for.
 -- replaces: 20261105070440_pull_request_heads_attribution_rule.up.sql sha256:053dc3dd2f6586833dfb6c37f99d7b30de8be4fdcfcd98c09c5f7b9e71b1ee55
 -- replaces: 20261105070440_pull_request_heads_attribution_rule.up.sql sha256:0b7b47e2a0dcf958b92cf96f993433046731f1172e40489d782f4c82ed842151
+-- replaces: 20261105070440_pull_request_heads_attribution_rule.up.sql sha256:149cd3bf1a71f5ece9df7bedf2773c236b0fdbe4cabde80ca59475fdc2836dfc
 alter table pull_request_heads add column attribution_rule integer not null default 0;
 
 -- The merged arm's index follows the arm it serves. pull_request_heads_merged_unread

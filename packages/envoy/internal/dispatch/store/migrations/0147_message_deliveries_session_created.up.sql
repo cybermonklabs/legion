@@ -19,8 +19,8 @@
 --
 -- `0147_message_deliveries_session_created` created `message_deliveries_session_created` on
 -- `message_deliveries (session_id, created_at desc) include (message_id)` where `state` is `sent`.
--- `20261114081436_drop_message_deliveries_session_created` drops it. The answers route now reads
--- queued deliveries too and uses `message_deliveries_session_taken` (`20261114081435`).
+-- `20261114081436_drop_message_deliveries_session_created` dropped it, and from then on the answers
+-- route read queued deliveries too and used `message_deliveries_session_taken` (`20261114081435`).
 --
 -- On the local Postgres 17 seed used for `0145` and `0146`, one session had 60,003 sent deliveries,
 -- 1,019 since an hour before its window. In custom and generic plans alike the read went from
@@ -28,6 +28,7 @@
 -- (11 buffers, 0.3–0.4 ms). The index built in 0.34–0.52 s over three runs on 110,003 deliveries.
 -- replaces: 0147_message_deliveries_session_created.up.sql sha256:66ee13bc351c5481b45e6e6c2d37e0900d8e11e42ae63bed9604c729bbf769a8
 -- replaces: 0147_message_deliveries_session_created.up.sql sha256:e1f0f83814edc6049da0675cc08be9ec26e1c0eadc2320c6407fc093d6eb8f09
+-- replaces: 0147_message_deliveries_session_created.up.sql sha256:682548f7474465961f8d790ae19ea34d9b0e90aa31fb8f7895d44fffa3140f6e
 create index message_deliveries_session_created on message_deliveries (session_id, created_at desc)
   include (message_id)
   where state = 'sent';

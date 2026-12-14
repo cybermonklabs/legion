@@ -140,13 +140,14 @@
 -- past this release, the triggers stay and keep writing delta rows that no process folds, a few
 -- for each write statement, until a release with the counts loop runs again.
 --
--- internal/dispatch/embedqueue (counts.go, coverage.go) holds the current maintenance and reads of
--- these counts.
+-- internal/dispatch/embedqueue (counts.go, coverage.go) held the maintenance and reads of these
+-- counts.
 --
 -- The runner retries lock failures with capped doubling pauses and a shared run budget, holding
 -- no migration lock during a pause. Each failed transaction rolled back, so retrying is safe.
 -- An uncancellable holder through every first-lock attempt can still fail boot.
 -- replaces: 20261124011834_search_coverage_counts.up.sql sha256:191e36a646e32ba1e87f33c067b94ac47b90090819572d041ccf90a08b590d2f
+-- replaces: 20261124011834_search_coverage_counts.up.sql sha256:e492a6ad141f5da6882b8668105f8f4b152b8a29855aca12267b81526ce62f20
 set local lock_timeout = '500ms';
 
 create table public.search_coverage_counts (

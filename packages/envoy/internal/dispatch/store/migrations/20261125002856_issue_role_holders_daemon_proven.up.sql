@@ -27,9 +27,10 @@
 -- mark. Rolling back past this migration is an image rollback alone; the column is read by nothing.
 -- replaces: 20261125002856_issue_role_holders_daemon_proven.up.sql sha256:acd172f60615186d8df54b0b9ceec3669e4d5f6f80e971883213dc6a0c6c026b
 -- replaces: 20261125002856_issue_role_holders_daemon_proven.up.sql sha256:af0902b06bbb6fa2203cd811c1f8c745186750e4eb4f3b18e09261f951871650
+-- replaces: 20261125002856_issue_role_holders_daemon_proven.up.sql sha256:847f6df61dc38be6cd15d9ac1ee640ebb147c30a7f4e2600ca41a9533d3ee84c
 --
 -- `issue_role_holders.daemon_proven` is `boolean not null default false`.
--- The current role-holder route neither writes nor reads this column
--- (api/issue_role_holders.go, putIssueRoleHoldersFrom), so a pair it inserts takes the default.
--- The column remains in the schema for a later release to drop.
+-- A later release's role-holder route neither wrote nor read this column
+-- (api/issue_role_holders.go, putIssueRoleHoldersFrom), so a pair it inserted took the default.
+-- The column stayed in the schema for a later release to drop.
 alter table issue_role_holders add column daemon_proven boolean not null default false;

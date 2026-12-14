@@ -1,6 +1,7 @@
 -- 20261117093000_check_results_commit_repo.up.sql
 -- replaces: 20261117093000_check_results_commit_repo.up.sql sha256:cf4860d39b3b0e76399617ead5c2a2b21d331fb1cdbf9f0d00a2978865b1e6f4
 -- replaces: 20261117093000_check_results_commit_repo.up.sql sha256:3c82258c0eaeade2a4f856400762b0fedd47beb02073add464b73fadcfc5486d
+-- replaces: 20261117093000_check_results_commit_repo.up.sql sha256:0bd85f9d5a0f82937be26a240df58a197bf4dd155aa98d411f6bb02b1340192f
 --
 -- #4426: the repository a result's commit is taken to be of, where that is not the repository
 -- the check's issue resolves to (api/results.go, recordCheckResult).
@@ -35,8 +36,7 @@
 -- during the roll carries null and is compared as it compares every row. Rolling back past this
 -- migration is an image rollback alone; the column left behind is read by nothing.
 --
--- The current record route also considers stored and attributed heads in `refuseUnknownCommit`. A
--- linked read failure with no repository shown to hold the commit refuses with `502
+-- A linked read failure with no repository shown to hold the commit refuses with `502
 -- GITHUB_UNREADABLE`. A `before_merge` result uses the repository recorded in this column to select
 -- its pull requests.
 alter table check_results add column commit_repo text;

@@ -2,6 +2,7 @@
 -- replaces: 20261201193844_graph_supertags_version_15.up.sql sha256:52b32192184ce040f0ab0a06f4651d2c7fb0e4136cc41d7d2fba784829d2a891
 -- replaces: 20261201193844_graph_supertags_version_15.up.sql sha256:7e6a68fdd4dbefb6092a9d5b6ca303a771131e152a14ad1dfd85684042e0a7a1
 -- replaces: 20261201193844_graph_supertags_version_15.up.sql sha256:da8864cf3058a08adde549ecea629c948d7d2c719cece1140de81052260b31b4
+-- replaces: 20261201193844_graph_supertags_version_15.up.sql sha256:13192147db09c332df17cca278cc0c9d132a51eee1936fb18f87776374e6b804
 -- 20261201193844_graph_supertags_version_15.up.sql
 --
 -- The block schema moves from version 14 to 15. `pmdoc/schema/blocks.json` declared version 15,
@@ -19,7 +20,7 @@
 -- `ci_repo`, which 20261201081635 adds, read from version 14. A raise of the version by a change
 -- that is not an element's writer sets that element's `creatable_since` to the new version plus one
 -- where it stands at the new version or below, and this release writes neither: the file then
--- created each from 16 (20261210181500 moves both to 17, and 20261211210457 to 18). This
+-- created each from 16 (20261210181500 moved both to 17, and 20261211210457 to 18). This
 -- migration moves the `creatable_since` of the type node `plan_role` and the attribute node
 -- `check/ci_repo` from 15 to 16 and leaves their
 -- `since` as it was: a store at version 15 whose nodes kept 15 would have every build of this

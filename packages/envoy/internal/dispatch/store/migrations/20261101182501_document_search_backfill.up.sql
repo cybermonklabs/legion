@@ -28,10 +28,11 @@
 --
 -- `document_search_backfill` inserts one progress row and locks only the table it creates.
 -- replaces: 20261101182501_document_search_backfill.up.sql sha256:d25090c2d9b4857ddb01a0e02ba6dafb31e484075759b65b652e4db80f9bc242
+-- replaces: 20261101182501_document_search_backfill.up.sql sha256:bc5ec13047391e181d50673a03636880d8c399c8dd88cb0f963e9f366e498c0d
 -- The old fill read `insert … select distinct on (artifact_id) … from
--- artifact_versions where markdown is not null order by artifact_id, number desc`. The current
--- owner lock is `store.LockOwner`; the older version writer described above serialized on the issue
--- row itself.
+-- artifact_versions where markdown is not null order by artifact_id, number desc`. A later release
+-- moved the version writer to the issue's owner lock (`store.LockOwner`); the writer described
+-- above serialized on the issue row itself.
 --
 -- Each committed batch takes the next `store.DocumentSearchFillBatch` documents above the cursor,
 -- writes their latest versions under the trigger's same guard (`on conflict (artifact_id) do update
@@ -44,7 +45,7 @@
 -- batches idempotent, including with two processes filling at once.
 --
 -- A failure logs `slog.Error` and stops boot with exit 1, unlike the warning for the count beside
--- it (`asks_anchor_artifact_id`). The release that shipped this migration reads `document_search`
+-- it (`asks_anchor_artifact_id`). The release that shipped this migration read `document_search`
 -- alone for current document matches, so a process serving before the fill would omit documents. In
 -- a rolling deployment the earlier release serves until the fill completes and the new process is
 -- ready. The first boot waits for the fill (about 35 s on the measured production shape); the boot

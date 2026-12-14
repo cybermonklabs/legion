@@ -34,11 +34,11 @@
 -- the issue's keyword vector (`internal/dispatch/api/search.go`), as `0140` did for the embedding.
 --
 -- The `artifact_versions_issues_search` trigger runs `after insert` on `artifact_versions` and uses
--- `0140`'s join to the primary artifact. `20261124034909_artifact_versions_issues_search_latest`
--- later restricted the update to an inserted version with no higher version with markdown visible.
+-- `0140`'s join to the primary artifact.
 --
 -- The trigger runs only on versions written after it.
 -- replaces: 20261105145243_artifact_versions_issues_search_trigger.up.sql sha256:5e968714153006d090fc3c3f6dfc8aa596bd0a9a21e2d106279d74e74bbb9b16
+-- replaces: 20261105145243_artifact_versions_issues_search_trigger.up.sql sha256:2baf01f4827ff4cbd38726ec79c546799836958e26fd2763d19a826d0c54b69b
 create function artifact_versions_issues_search() returns trigger language plpgsql as $$
 declare
   v_key text;

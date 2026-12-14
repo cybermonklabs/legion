@@ -28,15 +28,14 @@
 -- server applies both before it serves, and an older one never reads the column.
 --
 -- `0088` adds `issues.title_lexemes` with the constant default `{}`. The measured catalog change
--- took 3 ms on 2,905 issues with production's titles. The current issues trigger uses
--- `issue_search_vector`, which calls `search_vector` (`20261105145242_issues_search_spec`). The
--- current duplicate-title query is `duplicateEqualLexemesQuery`.
+-- took 3 ms on 2,905 issues with production's titles.
 --
 -- Migrations `0088_issues_title_lexemes` and `0089_issues_title_lexemes_backfill` store the title
 -- lexemes that the duplicate-title check reads (`api/duplicates.go`). Neither migration refuses a
 -- row.
 -- replaces: 0088_issues_title_lexemes.up.sql sha256:59dd863557c638b7314f18d6ac249ab988b790229f7ead68e7e6ae2d7cf7a420
 -- replaces: 0088_issues_title_lexemes.up.sql sha256:cbcb5a9a5fad3381bdb6e004026ea9a7dd9315e8ef9bb32bb79103c5e057fd9d
+-- replaces: 0088_issues_title_lexemes.up.sql sha256:a9050bebd2f90022235f547b2e669e410c8f632625308a52b86c7ba278fa621a
 alter table issues add column title_lexemes text[] not null default '{}';
 
 create function title_lexemes(title text) returns text[]

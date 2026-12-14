@@ -1,5 +1,6 @@
 -- replaces: 0117_architecture_sources_per_repo.up.sql sha256:c5994ab4b5b10342c3dff500716de149c9ece176aaacdbf5894a099f58b5a26d
 -- replaces: 0117_architecture_sources_per_repo.up.sql sha256:0addd907cd393b4108905798827c9caa5dfcb1fe14715f31ea92d6b0104b8519
+-- replaces: 0117_architecture_sources_per_repo.up.sql sha256:9ee587c84c3e441e37232e6d48ed9ab413b6eeafc733bd46501893cbe1fb6800
 --
 -- 0117_architecture_sources_per_repo.up.sql — a project imports its components from more than one
 -- repository.
@@ -47,8 +48,9 @@
 --
 -- Deploy `0117` with no server of the earlier release running, and never start a release older than
 -- `0117` over it again. A deployment still on a release before it crosses it once with Dispatch
--- stopped, before it runs more than one replica. The last migration requiring a stop was
--- `20261111210103_projects_default_assignee_not_null`; subsequent migrations must support a roll.
+-- stopped, before it runs more than one replica. The last migration that required a stop was a
+-- later release's `20261111210103_projects_default_assignee_not_null`, and every release after it
+-- could roll.
 -- Stop the earlier release, or scale it to zero, before the new release boots and migrates.
 -- `envoy-infra:gcp:Dispatch` uses a Kubernetes Deployment with `strategy: Recreate` at its default
 -- one replica; scale a deployment running more than one replica to zero first because it rolls. The

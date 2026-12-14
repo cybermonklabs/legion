@@ -48,11 +48,12 @@
 -- former name (`ENVOY_GITHUB_REPOSITORY_RENAMES`, `cmd/listener/main.go`, `internal/ghrename`).
 -- The operator configured there each pair the rows held. From the release of
 -- `20261119000230_projects_default_repo` onward no route wrote `renamed_to`, and the server read
--- the pairs once at boot until a later release removed the rename pass. The column stays with its
--- table `repo_projects`, and no code of the server reads or writes either.
+-- the pairs once at boot until a later release removed the rename pass. After that, the column
+-- stayed with its table `repo_projects`, and no code of the server read or wrote either.
 --
 -- replaces: 20261105075455_repo_projects_renamed_to.up.sql sha256:ce73196de02cd3b41c0f57ab1a89c9d03b80145ce7d39b617df9c040faa7fc24
 -- replaces: 20261105075455_repo_projects_renamed_to.up.sql sha256:575309776e727e9b35e8991025c3de96cf2914f4a67d7ea0d1820f0a9383450d
+-- replaces: 20261105075455_repo_projects_renamed_to.up.sql sha256:9bc0d7b08e6532862f013e0b38c7950b84cd4940846c881fca776d92c7812ab3
 alter table repo_projects
   add column renamed_to text
   check (renamed_to is null or renamed_to <> repo);

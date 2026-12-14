@@ -33,10 +33,12 @@
 -- head row.
 -- replaces: 20261202010918_pull_request_link_reads.up.sql sha256:e27bff2f1050546a243340f40be6e3dd6948ddb4c90ca60281f6fe724270508c
 -- replaces: 20261202010918_pull_request_link_reads.up.sql sha256:abb7cad41ff8b0915500c1fa76886d6745f76d031349b97e29d0632e1741aec9
+-- replaces: 20261202010918_pull_request_link_reads.up.sql sha256:4ff31d982b9b9fc71e75766486bca9b8093fa2515791ecbbf13a68be2ad0e941
 --
 -- Until a later release removed it, the repository rename pass moved a pending read to the new
 -- name and folded it into any entry already present, assigning a new generation for a collision
--- and retaining the earlier due time. No statement moves an entry to another name now.
+-- and retaining the earlier due time. After that removal, no statement moved an entry to another
+-- name.
 -- The index on `(repo, due_at)` serves the window's selection of due reads.
 create sequence pull_request_link_read_generations;
 

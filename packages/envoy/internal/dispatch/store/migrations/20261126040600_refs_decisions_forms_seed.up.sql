@@ -37,13 +37,15 @@
 -- (20261126040100_refs_forms_decisions_relay_trigger.up.sql).
 -- The written table is new and the inserts are new work, not a rewrite.
 -- replaces: 20261126040600_refs_decisions_forms_seed.up.sql sha256:1f4a0dffa933ed99e6e0aa2da745c1faa6916f0b39ecca821ee44809c02db672
+-- replaces: 20261126040600_refs_decisions_forms_seed.up.sql sha256:83ef43a487bf8b64048081dafe895040d3b4971ed6d074701effa4e4ab56f604
 --
 -- docs.Service.RunRefsFormsReconciliation and docs.newFormsDrains
 -- (internal/dispatch/docs/refs_forms.go) own the queues, their order and the tick's scheduling.
 -- The first bootstrap pass that runs without an error and leaves it empty ends its drain,
 -- logs that once and reads it no more for the process's life. An empty seed costs one read and count.
--- Its lease is `refs-forms-result` (docs.RefsFormsLease), which no earlier build takes: the
--- result forms queue's relay migration, `20261211023100_refs_forms_result_relay_trigger.up.sql`, says why.
+-- A later release gave the duty the lease `refs-forms-result` (docs.RefsFormsLease), which no
+-- earlier build took: the result forms queue's relay migration,
+-- `20261211023100_refs_forms_result_relay_trigger.up.sql`, says why.
 -- The duty reserves the one connection of the lease pool the forms drain holds (`refs forms` in
 -- `cmd/dispatch/startup_leases.go`), so the pool is no larger.
 -- During a roll a process of the release before still drains `refs_forms_owed` with the grammar it

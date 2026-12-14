@@ -31,10 +31,10 @@
 -- attempt or boot.
 --
 -- `issues_open_p0` keys `issues (project_key) where priority = 0 and status <> 'done'`, which held
--- 161 of 13,279 production issues. It now supplies the open seeds for `openP0Descent`
--- in `internal/dispatch/delivery/unowned.go`; `20261127112234_issues_done_p0` supplies the done
--- seeds. The runner uses the file's `-- pgmigrate:non-transactional` marker.
+-- 161 of 13,279 production issues. The runner uses
+-- the file's `-- pgmigrate:non-transactional` marker.
 -- An ordinary index refuses and rewrites no row.
 -- replaces: 20261117100010_issues_unowned_p0.up.sql sha256:6c81979440a253750c01d2032f6de1891ea80bed9e0ae780f409e94235dec896
+-- replaces: 20261117100010_issues_unowned_p0.up.sql sha256:b1b7b93059f266b292b07683d5c0ee5ebf83f990f235547802f085af4e630c24
 create index concurrently if not exists issues_open_p0 on issues (project_key)
     where priority = 0 and status <> 'done';

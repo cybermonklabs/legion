@@ -1,5 +1,6 @@
 -- replaces: 20261206010101_priority_members_fields_trigger.up.sql sha256:d94c2f9e701db84ac90696cdf32c315f5eed7a89f33fe1b58a2fdb4e6b9012ef
 -- replaces: 20261206010101_priority_members_fields_trigger.up.sql sha256:66c90a6f6f57cccf3c7a8a5145f7c2b268f17b17307f71005667e634e9394cba
+-- replaces: 20261206010101_priority_members_fields_trigger.up.sql sha256:7884190f71afb0ac734d3b90594ecf29aef93f7dd719a1a71566904320f89127
 -- 20261206010101_priority_members_fields_trigger.up.sql — the three deferred constraint triggers on
 -- `issues` that keep the values 20261206010100 stores on `priority_members` equal to its issue's,
 -- and keep no row of an issue that is gone, the immediate twins of the four deferred triggers
@@ -61,7 +62,8 @@
 -- take it exclusive: two recomputes each read what the other may write, so they run one after the other,
 -- and a recompute deletes and inserts the rows of every issue it reaches, which no other writer
 -- may update beside it.
--- The three triggers of `20261206010101` and the rank's of `20261206095643` take it shared
+-- The three triggers of `20261206010101`, and the rank's that a later release added in
+-- `20261206095643`, take it shared
 -- (`priority_members_lock_shared`): each
 -- writes only the rows of the one issue whose `issues` row the write that fired it holds, so two
 -- of them over one issue already run one after the other on that row, and two over two issues
@@ -146,11 +148,12 @@
 -- Every stop of the deploys keeps that order.
 -- The runner commits each migration in its own transaction while the release before serves, so
 -- writes run after each of `20261206010000` to `20261206010103`, the concurrent `issues_in_flight`
--- build included, and `20261206095642` to `20261206095645`, the concurrent `priority_members_order`
--- build included. The order's stops add a shared trigger after every twin exists and none taking
--- the lock exclusive, so none permits a shared-to-exclusive upgrade. The intervening embeddings
--- index builds (`20261206023335` to `20261206023337`) take no priority_members lock and fire no
--- trigger, so they are no stops of either deploy.
+-- build included, and, in a later release, after each of `20261206095642` to `20261206095645`, the
+-- concurrent `priority_members_order` build included. The order's stops added a shared trigger
+-- after every twin existed and none taking the lock exclusive, so none permitted a
+-- shared-to-exclusive upgrade. The intervening embeddings index builds (`20261206023335` to
+-- `20261206023337`) took no priority_members lock and fired no trigger, so they were no stops of
+-- either deploy.
 -- Before `20261206010101` commits, no trigger takes the lock shared and `events_session_title`
 -- takes no lock, as before this release; the triggers of `issue_resolved` (`20261205103100`,
 -- `20261205103101`), which the release before deploys, take it exclusive at every stop.

@@ -19,10 +19,10 @@
 -- `ask.answered`, `comment.created`, `message.created` and `message.answered` events.
 --
 -- The route began reading a fifth type with `events_person_words_with_declines` (`20261111002444`),
--- and `20261111002445_drop_events_person_words` drops this index. Until `20261125131000`, the reads
--- using either index scanned the window's qualifying human events newest first and filtered
+-- and `20261111002445_drop_events_person_words` dropped this index. Until `20261125131000`, the
+-- reads using either index scanned the window's qualifying human events newest first and filtered
 -- `published_destinations` by the session's topic. The hypothetical write cost of indexing all
--- events does not apply to the partial GIN created by `20261125131000`: it takes entries only for a
+-- events did not apply to the partial GIN created by `20261125131000`: it took entries only for a
 -- person's events of the five types.
 --
 -- Both plain builds ran inside `internal/pgmigrate` transactions and held `SHARE` on their own
@@ -33,6 +33,7 @@
 -- Neither index build in `0145`–`0146` refuses or rewrites a row.
 -- replaces: 0145_events_person_words.up.sql sha256:71baf46a23d3e89114418b26c3f12a11c6a9c065c6bb9d19e8716103945625df
 -- replaces: 0145_events_person_words.up.sql sha256:39fc730b99aa9e834ec86bb670b584e867d88af41919c66bfcafceb8edb0a531
+-- replaces: 0145_events_person_words.up.sql sha256:87c5ee665e71be8c33c8595a6cd677b8002194f34c07fac7a36da09023df901f
 create index events_person_words on events (created_at desc, id desc)
   where actor->>'kind' = 'user'
     and type in ('ask.answered', 'comment.created', 'message.created', 'message.answered');

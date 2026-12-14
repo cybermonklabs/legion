@@ -15,6 +15,7 @@
 -- or in a parent loop, naming up to 20 of them and the repair, and applies nothing.
 -- replaces: 0113_repo_projects_default_and_issue_repo.up.sql sha256:639bf55a3122813650c267b3824c6d25104485ecff6a4f11124fa6f7d47f5860
 -- replaces: 0113_repo_projects_default_and_issue_repo.up.sql sha256:42860b1e475b759d2ab3af7540f558595cfc01da413e28f535d4991cabce2079
+-- replaces: 0113_repo_projects_default_and_issue_repo.up.sql sha256:5d59d49c63bbb3e94ccd21f5dbfbd6fcdb3e8506fdcbf04e9ccc1df9f92e9739
 --
 -- It takes both tables it changes in ACCESS EXCLUSIVE before it counts, and holds them to commit,
 -- so no earlier release's write commits between the count and the ALTERs: a create that commits
@@ -32,14 +33,13 @@
 -- auto-deployer, below). A chain built anyway, or by direct SQL, fails the reads of its issues
 -- (500) until it is repaired (the chain repair, below).
 --
--- `0113` adds `repo_projects.is_default` and `issues.repo`. The current project default lives in
--- `projects.default_repo` (`20261119000230_projects_default_repo`). A write exceeding the
+-- `0113` adds `repo_projects.is_default` and `issues.repo`. A write exceeding the
 -- parent-chain cap answers `409 PARENT_INPUT` on `/api/v1` and `409 PARENT_TOO_DEEP` on `/api/v2`.
 --
 -- `0113` was deployed with no server of the earlier release running. Do not start a release older
 -- than `0113` over it again. This was `0113`'s own instruction, not the rule for the migrations
--- from `0114` onward: `0113` is applied in production, and releases whose migrations follow the
--- rolling-release rule in `internal/dispatch/store/README.md` can roll.
+-- from `0114` onward: once `0113` was applied in production, later releases whose migrations
+-- followed the rolling-release rule in `internal/dispatch/store/README.md` could roll.
 -- The `0113` deploy stopped or scaled the earlier release to zero before the new release booted
 -- and migrated, with a Kubernetes Deployment's `strategy: Recreate`.
 --
@@ -52,7 +52,7 @@
 -- An acyclic chain can be repaired on the release still running: `PATCH /api/v1/issues/<ancestor>`
 -- with `{"parent": null}`. Pick an ancestor that still reads (its `GET` answers `200`). The patch
 -- reads the issue it changes first (`api/issue_patch.go`), so a parent loop none of whose members
--- reads, which only direct SQL can write now, needs a database repair:
+-- reads, which only direct SQL can write, needs a database repair:
 --
 --     update issues set parent_key = null where key = '<a member>';
 --

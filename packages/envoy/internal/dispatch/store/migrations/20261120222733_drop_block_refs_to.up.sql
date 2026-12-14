@@ -1,6 +1,7 @@
 -- 20261120222733_drop_block_refs_to.up.sql
 -- replaces: 20261120222733_drop_block_refs_to.up.sql sha256:7c07a67953717c3bfb41f56e20266f836218a49b77d28ac8dbda246ce54bba16
 -- replaces: 20261120222733_drop_block_refs_to.up.sql sha256:e549afe00bcdd8cd92a6ab6ebf591283ba7ca244c6bf2725048f5c535cbf9aa0
+-- replaces: 20261120222733_drop_block_refs_to.up.sql sha256:e5031b2f1854d9a610b2f1534336f195741333e4b30dca574acc8ee67c0d5644
 -- block_refs_to, `block_refs (to_kind, to_id)` (0121), was block_refs' index of targets until
 -- block_refs_to_source (20261120222732), `block_refs (to_kind, to_id, ((artifact_id)::text))`, took
 -- its place. Its whole key is the new index's first two columns, so every read it served reads
@@ -35,8 +36,7 @@
 -- only once it has migrated, so a drop that waits out what the boot leaves of those 90 s has the
 -- deployer stop the image; the build before the drop has applied by then, so the deployer refuses
 -- to roll back, and recovery is forward. Lowering a per-wait bound does not eliminate retry
--- time or that failed-roll cost. The original override was chosen for a one-pod Recreate rollout;
--- current shared-budget and startup/progress-deadline semantics are at the runner/store homes.
+-- time or that failed-roll cost. The original override was chosen for a one-pod Recreate rollout.
 --
 -- After this drop, `block_refs` keeps one index of targets, with the same target-and-source key
 -- shape as the indexes of `comment_block_refs`, `message_block_refs` and `ask_block_refs`. Where

@@ -14,14 +14,16 @@
 -- neither reads nor writes it, so it rolls beside this one
 -- (`internal/dispatch/store/README.md`). Rolling back past it is an image rollback alone.
 -- replaces: 20261102122400_default_branch_commits.up.sql sha256:5ce4ec9706d09a42f3e123b08f14e3542fbae4a7108173de7954f8c4b0e2c8ca
+-- replaces: 20261102122400_default_branch_commits.up.sql sha256:ae8174ecbdbef167636ad88f60c8c4bf6fcc34dde375e0efae1248c60c26d7a1
 --
--- `20261107234701_branch_commits` took over the answer, keyed by branch as well and seeded by a
--- merge with its merge commit on the base branch. `20261110004829_drop_default_branch_commits`
--- drops this table. A build from before the branch-cache release can still serve after the drop,
--- but for each uncached comparison of an `after_merge` or `default_branch` result it falls back
--- to GitHub if it can read the repository. It logs `dispatch: read a commit's default-branch
--- answer` at WARN on the failed cache read and `dispatch: record a commit's default-branch
--- answer` at WARN if the GitHub read succeeds and the cache write fails.
+-- A later release's `20261107234701_branch_commits` took over the answer, keyed by branch as well
+-- and seeded by a merge with its merge commit on the base branch, and a later release,
+-- `20261110004829_drop_default_branch_commits`, dropped this table. A build from before the
+-- branch-cache release could still serve after the drop, but for each uncached comparison of an
+-- `after_merge` or `default_branch` result it fell back to GitHub if it could read the repository.
+-- It logged `dispatch: read a commit's default-branch answer` at WARN on the failed cache read and
+-- `dispatch: record a commit's default-branch answer` at WARN if the GitHub read succeeded and the
+-- cache write failed.
 create table default_branch_commits (
     repo text not null,
     sha text not null,

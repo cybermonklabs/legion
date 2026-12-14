@@ -28,10 +28,11 @@
 -- neither reads nor writes it, so it rolls beside this one
 -- (`internal/dispatch/store/README.md`). Rolling back past it is an image rollback alone.
 -- replaces: 20261116094741_spec_check_results.up.sql sha256:1a1b3fce6c0d6ae0fdb733d15fe64fb1da7b612763c6752e466ab63a452538f8
+-- replaces: 20261116094741_spec_check_results.up.sql sha256:6bb2fcff539d7fd6b5e074acb2f627a8474b1a56871db8841df4b60670f044d4
 --
--- Dispatch can also write results from its own CI run read since
--- `20261201131239_spec_check_run_reads`. Such a result has session `dispatch:ci-results-read`
--- rather than the token's workflow session.
+-- From a later release's `20261201131239_spec_check_run_reads` on, Dispatch could also write
+-- results from its own CI run read. Such a result had session `dispatch:ci-results-read` rather
+-- than the token's workflow session.
 --
 -- `spec_check_results_commit` on `(project_key, commit_sha, check_id)` serves the read of one
 -- project's results at one commit.

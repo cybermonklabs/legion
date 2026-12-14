@@ -23,7 +23,7 @@
 -- only stored closed heads and sent attempts. An unapplied sent close costs
 -- one fresh read and one issue-events lookup before Dispatch clears the marker.
 -- Until a later release removed it, the boot's repository rename pass rewrote repo
--- so attempts followed the pull request under its new name. No statement does so now.
+-- so attempts followed the pull request under its new name.
 --
 -- Creating the table and its indexes locks only the new relations and takes
 -- SHARE ROW EXCLUSIVE on issues for the foreign key, until the transaction
@@ -31,6 +31,7 @@
 -- The previous release neither reads nor writes the new table.
 -- replaces: 20261202061244_pull_request_closes.up.sql sha256:7ee6a5175f31572fe6c95a03061a3a573fe7aae6690b6dbf7d341baaf5f6006d
 -- replaces: 20261202061244_pull_request_closes.up.sql sha256:a1344d0d859780ebfb9d06fc5f629a97dcca342270154c7c2e8f4b54ed7d80ca
+-- replaces: 20261202061244_pull_request_closes.up.sql sha256:2fa48f6f99d3383492ac0c7980ea127c7ed095930ab40bf0948dc703c0bb66e8
 --
 -- The attempt also records the comment ID (`comment_id`) and when it was refused, dropped or
 -- recorded closed (`refused_at`, `dropped_at`, `closed_at`).

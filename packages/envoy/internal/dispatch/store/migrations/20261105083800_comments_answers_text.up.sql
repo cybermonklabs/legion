@@ -7,12 +7,12 @@
 -- checks.
 --
 -- replaces: 20261105083800_comments_answers_text.up.sql sha256:a2a6629adc7a324af95aff8c02c08002001071e48b53aa70a6fd8456f4113947
+-- replaces: 20261105083800_comments_answers_text.up.sql sha256:440c667e12e46cb845e8300f3cf13ce320e48fad53c87597dfee3698ed56d8ac
 -- It holds `comments` in `SHARE` while the index builds and refuses and rewrites no row.
 -- This file does not re-state `graph_edges`. The release's
 -- `20261105014808_comments_answers` migration re-states the view from the arm list of
 -- `20261101183525_graph_edges_ask_parts_and_block_pointers`, with `answers` beside the comment
 -- reply arm. It holds `graph_edges` in `ACCESS EXCLUSIVE` until commit, so a reference read waits.
--- The next migration to re-state that list is `20261109215947_graph_edges_tuples`.
 --
 -- The release before the `answers` column was added named it in no statement and wrote replies with
 -- `reply_to` alone. A reply it writes during the roll or after rollback carries no `answers` and

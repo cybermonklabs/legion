@@ -8,10 +8,7 @@
 -- run holds, so it read every job of every deploy run GitHub created from the window's start,
 -- where the production job each run is judged by is one row of it. With this index it read each
 -- run's production jobs by name (delivery.ListRunJobsForRuns) and its failed jobs through this
--- index, so the read grew with the runs' failures and not with every job they ran. Migration
--- 20261211100639 builds delivery_run_jobs_failing, which also holds timed-out jobs and now serves
--- that read (delivery.runJobsFailedForRunsQuery), and 20261211125128 drops this index in the same
--- release.
+-- index, so the read grew with the runs' failures and not with every job they ran.
 --
 -- The predicate was that read's own `conclusion = 'failure'`, written into its statement rather
 -- than bound, so the planner proved the index from the statement under a generic plan too, and the
@@ -39,5 +36,6 @@
 -- The first-line `-- pgmigrate:non-transactional` marker directs `internal/pgmigrate`.
 -- This non-unique index refuses and rewrites no row.
 -- replaces: 20261126203311_delivery_run_jobs_failed.up.sql sha256:32ebcf717a1b16011997cabe6236bfb5898211e56f6336e25a8d9d733e560efb
+-- replaces: 20261126203311_delivery_run_jobs_failed.up.sql sha256:4def3aa7dc7c4169c84d36954b8590c246b1168c1f117f61953413a3bef543d3
 create index concurrently if not exists delivery_run_jobs_failed on delivery_run_jobs (repo, run_id)
     where conclusion = 'failure';

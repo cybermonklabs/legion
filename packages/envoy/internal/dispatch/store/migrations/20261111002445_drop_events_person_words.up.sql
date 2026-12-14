@@ -20,10 +20,11 @@
 -- when its event's `published_destinations` contains the session's topic. The four-type predicate
 -- cannot serve that five-type read.
 --
--- `api.TestTheAnswersListHoldsADeclineForEachSessionItReached` requires the five-type index for
--- both historical `= any` reads on seeded `events` rows, and `events_person_words_destinations` for
--- the current `@>` read.
+-- `api.TestTheAnswersListHoldsADeclineForEachSessionItReached` required the five-type index for
+-- both historical `= any` reads on seeded `events` rows, and, from a later release on,
+-- `events_person_words_destinations` for its `@>` read.
 --
 -- An index build and index drop each refuse and rewrite no row.
 -- replaces: 20261111002445_drop_events_person_words.up.sql sha256:66b20107129f6ada87e5b7534c4767871fd013f33cce69cc0af253eaa0455a36
+-- replaces: 20261111002445_drop_events_person_words.up.sql sha256:e956ad86aa4d68a0a4ff38452f068c165c885512be19dcc1f54d4f899b63955a
 drop index events_person_words;

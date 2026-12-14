@@ -1,6 +1,7 @@
 -- 20261101182454_artifact_versions_document_search_trigger.up.sql
 -- replaces: 20261101182454_artifact_versions_document_search_trigger.up.sql sha256:834613b9af6276ef128b73659e9ed282ffeb57f6cdfcc52e5e085f2174f73793
 -- replaces: 20261101182454_artifact_versions_document_search_trigger.up.sql sha256:2457a177c3e7f00adcac1f3c44270bab3cdec01f09d53ea675e8abe63b8a37f6
+-- replaces: 20261101182454_artifact_versions_document_search_trigger.up.sql sha256:baa637a72e13f4138d0bc740a18c07713eba2480e269048350ff8dd6ebba8c0f
 -- Keeps 20261101182447's document_search in step with artifact_versions: every version any build
 -- writes replaces its document's row, unless the row already names a higher version.
 --
@@ -34,9 +35,9 @@
 -- later writes and rewrites no stored row.
 --
 -- The risk is its lock. `create trigger` takes `SHARE ROW EXCLUSIVE` on `artifact_versions`, the
--- table document saves write and current search reads for document snippets. It does not conflict
--- with `ACCESS SHARE` reads, but waits for in-flight version writes and holds other version writes
--- until commit.
+-- table every document save writes and every search page reads for its snippet. It does not
+-- conflict with `ACCESS SHARE` reads, but waits for in-flight version writes and holds other
+-- version writes until commit.
 --
 -- `internal/pgmigrate` bounds the runner's first lock with `pgmigrate.FirstLockTimeout` and the
 -- trigger statement's wait with `pgmigrate.LockTimeout`. Lock timeouts retry within the run's

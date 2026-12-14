@@ -17,8 +17,7 @@
 -- index-only scan, which reads no heap page that the visibility map marks all-visible. It costs
 -- one more index entry for each job a write records, and an update of a job's started_at,
 -- completed_at, apply_step or apply_step_conclusion, which no other index holds, is no longer a
--- HOT update: it writes an entry of every index of the table, as an update of its conclusion
--- already did (delivery_run_jobs_failing's predicate reads it, 20261211100639).
+-- HOT update: it writes an entry of every index of the table.
 --
 -- It is built `concurrently`, outside the runner's transaction, because delivery_run_jobs is the
 -- table every job listing the intake and the reconcile store writes. A plain build holds SHARE on
@@ -37,5 +36,6 @@
 -- The first-line `-- pgmigrate:non-transactional` marker directs `internal/pgmigrate`.
 -- This non-unique index refuses and rewrites no row.
 -- replaces: 20261117100023_delivery_run_jobs_named.up.sql sha256:92ea0dda1f73565730482fe0f4607b56474eef0f2b999cbfdee5ec573810800c
+-- replaces: 20261117100023_delivery_run_jobs_named.up.sql sha256:199c7f62d8439e44e73151a328603cbb6e93b0ed1cff9488f180b772fe694035
 create index concurrently if not exists delivery_run_jobs_named on delivery_run_jobs (repo, name, run_id)
     include (started_at, completed_at, conclusion, apply_step, apply_step_conclusion);

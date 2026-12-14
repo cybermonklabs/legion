@@ -20,13 +20,15 @@
 -- `search_term_stats` counts a project's searchable items containing each lexeme, and
 -- `search_term_totals` records the number of searchable items and when they were counted. The
 -- release that added these tables rebuilt a project's statistics at boot and every ten minutes.
--- `20261101182508_search_term_queue` through `20261101182522_search_term_queue_triggers` let later
--- passes apply queued changes, rebuilding in full when no usable snapshot exists. The check reads
+-- Later releases' `20261101182508_search_term_queue` through
+-- `20261101182522_search_term_queue_triggers` let passes apply queued changes, rebuilding in full
+-- when no usable snapshot existed. The check reads
 -- the statistics; when no totals row exists it can start a refresh (`api.ensureSearchTermStats`).
 --
 -- Each row references its project with `on delete cascade`; a check also cascades from its issue,
 -- document or ask. The tables are new, so the migration refuses and rewrites no row.
 -- replaces: 0139_related_checks.up.sql sha256:51d233c23153a0da525fd670b662815930cb908e3a720aa2644892bd1f47e5a6
+-- replaces: 0139_related_checks.up.sql sha256:aaf86ffa61702fbaa22524a7fa47a52bb4c4cc7635a945fb185151570ee796fc
 -- Its foreign keys take the referenced tables' locks for milliseconds, as `0070`'s
 -- did.
 

@@ -24,12 +24,13 @@
 -- topic. The build uses the `-- pgmigrate:non-transactional` marker in `internal/pgmigrate`.
 --
 -- The drop shipped with the build: the preceding release's four types imply the new five-type
--- predicate. `api.TestTheAnswersListHoldsADeclineForEachSessionItReached` requires this index for
--- both historical `= any` reads (four and five types), and the destination index for the current
--- `@>` read, on seeded `events` rows.
+-- predicate. `api.TestTheAnswersListHoldsADeclineForEachSessionItReached` required this index for
+-- both historical `= any` reads (four and five types), and, from a later release on, the
+-- destination index for its `@>` read, on seeded `events` rows.
 --
 -- An index build and index drop each refuse and rewrite no row.
 -- replaces: 20261111002444_events_person_words_with_declines.up.sql sha256:a802742dd108328773d78a46f466f2a7275cdfe4a07eb80c3b974187285ce513
+-- replaces: 20261111002444_events_person_words_with_declines.up.sql sha256:401f04241a38b4f88c99174ea3d1e9e661b41ae14c2aab3def57a5bde51a0b42
 create index concurrently if not exists events_person_words_with_declines on events (created_at desc, id desc)
   where actor->>'kind' = 'user'
     and type in ('ask.answered', 'comment.created', 'message.created', 'message.answered', 'ask.resolved');

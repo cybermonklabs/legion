@@ -37,14 +37,15 @@
 -- the roll. The copy fills a column only this release reads and changes no value any reader had.
 -- replaces: 20261119000230_projects_default_repo.up.sql sha256:ccad4afc07bcb40c3f174fa1b39c82807f07d6bd3ecd85c10a4cd94643dbd9d5
 -- replaces: 20261119000230_projects_default_repo.up.sql sha256:7a4b30f87f2ec03341d5a2ac12cce64463575b60ad3f7b5fdb2192337fa36ba4
+-- replaces: 20261119000230_projects_default_repo.up.sql sha256:29705fa835131168b93caa45d3053fcfd8c82a26d5e3f90c65a05445ce08a786
 --
 -- The same release ended writes of rename pairs in `repo_projects.renamed_to`.
 -- Until a later release removed the rename pass, the server read the pairs once at boot, and a
 -- boot task wrote the new name of each pair in place of the old name in Dispatch's stored
 -- repository fields before the server served. Until then, writes of those fields also stored the
 -- new name, and readers of repository names read each name under the new name of its pair.
--- Since the removal, the server reads no pair, and no write or read puts a new name in place of
--- an old one: a stored name stays as it was stored.
+-- After the removal, the server read no pair, and no write or read put a new name in place of an
+-- old one: a stored name stayed as it was stored.
 
 alter table projects add column default_repo text
   check (default_repo <> '' and default_repo = lower(default_repo));

@@ -29,9 +29,10 @@
 -- each take artifacts' ACCESS EXCLUSIVE lock in this transaction.
 -- replaces: 20261102110000_artifact_document_roles.up.sql sha256:c1baf6dd0b73518908dcb2ea3e1c75266785ddd26f4cfdfd2f6c7d40071beeec
 -- replaces: 20261102110000_artifact_document_roles.up.sql sha256:e115a323a6bb24d737ca4996fe74e79c13c54b644b792c31996b12111dff2ae0
+-- replaces: 20261102110000_artifact_document_roles.up.sql sha256:b5a52d598ebf3d4ce72c8f515f8d1fbda1226deee235d220b4426b71f4f72564
 --
--- `artifacts_issue_role` is the partial unique index. `20261105232931_artifact_decisions_role`
--- later added `decisions`. A later Markdown upload can also turn an older file or image at a
+-- `artifacts_issue_role` is the partial unique index. A later Markdown upload can also turn an
+-- older file or image at a
 -- reserved slug into a role-bearing document. Adding the column does not rewrite the table; the
 -- backfill updates only matching documents, and no existing row is refused.
 alter table artifacts

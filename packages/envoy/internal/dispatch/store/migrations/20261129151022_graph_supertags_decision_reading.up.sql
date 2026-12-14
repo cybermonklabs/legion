@@ -1,11 +1,12 @@
 -- 20261129151022_graph_supertags_decision_reading.up.sql
 -- replaces: 20261129151022_graph_supertags_decision_reading.up.sql sha256:430c6e3479ad9e8a9a649187d37b63f230780feb729343642d10bf4bc59cdf3a
 -- replaces: 20261129151022_graph_supertags_decision_reading.up.sql sha256:5175b48b3b05914fa6d5a3e11286ee67cd3dade60c21dafc60b765d61e34a5d2
+-- replaces: 20261129151022_graph_supertags_decision_reading.up.sql sha256:55f1f5ead6f0652b412f822e96973cc0b1ab0c598b3a2fcd9925808c370ecca0
 --
 -- The block schema moves from version 11 to version 12, for the decision and reading block
 -- types. `pmdoc/schema/blocks.json` added two typed blocks and one attribute of `ask`, each read
 -- from version 12. `decision` and `reading`, every attribute of `decision`, and `ask`'s `shaped`
--- were created only from version 13 (`creatable_since` 13, raised to 15 by 20261201081635), so a
+-- were created only from version 13 (`creatable_since` 13), so a
 -- build of version 12 reads and validates a stored one and refuses to create one:
 --
 -- - `decision`, an agent's decision, holding any blocks (`block+`), with the attributes
@@ -82,8 +83,6 @@
 -- migration records no event, so every tuple it writes carries the `source_event` sentinel 0, and
 -- its rows carry a writer of their own, so a reader of the store can tell them from the seed's
 -- and from the earlier type migrations'.
---
--- The creation gate this migration recorded as 13 is now 15, from `20261201081635`.
 
 -- The two supertag nodes become block types: what the seed builds for a type of the file, its
 -- content rule, who draws it, the schema's version and its place among the types (callout, ask,

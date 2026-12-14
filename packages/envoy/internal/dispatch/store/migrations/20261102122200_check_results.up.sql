@@ -37,10 +37,11 @@
 -- neither reads nor writes it, so it rolls beside this one
 -- (`internal/dispatch/store/README.md`). Rolling back past it is an image rollback alone.
 -- replaces: 20261102122200_check_results.up.sql sha256:b921c3fda08ec1a9b0b8e0a263704d01c5a9a2a82ac4a8f68a836ec0756afeae
+-- replaces: 20261102122200_check_results.up.sql sha256:53e9ec869c5a665ce2c313715f1f70931cd955c024a9c9d9340d1c69b8b456b0
 --
--- Since `20261128161114_check_results_no_role`, `POST /api/v1/issues/{key}/results` stores the role
--- the session held on the recording issue, or `""` for none. Older rows retain the role the request
--- named.
+-- From `20261128161114_check_results_no_role` on, `POST /api/v1/issues/{key}/results` stored the
+-- role the session held on the recording issue, or `""` for none; a row recorded before that kept
+-- the role its request named.
 --
 -- The read also compares the changed version: the check's words moved only where both it and the
 -- digest differ. The table's own check refuses a `pass` that counts a failed, skipped or excluded

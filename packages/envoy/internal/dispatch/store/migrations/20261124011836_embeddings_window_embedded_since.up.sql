@@ -55,8 +55,9 @@
 -- are built before the old indexes are dropped in the same release.
 -- Building or dropping an index refuses and rewrites no row.
 -- replaces: 20261124011836_embeddings_window_embedded_since.up.sql sha256:b543ff3e8a1fecb31eb6d139068eba69d3c8ba7657c4187044fd3f69f05e1ef4
+-- replaces: 20261124011836_embeddings_window_embedded_since.up.sql sha256:eef12a4fe5c74a958bf57a37310a84624aeb2c589a6221c1e9e48db4cd577a1f
 --
--- `coverageRead` in `internal/dispatch/embedqueue` defines the current coverage read paths. A
+-- `coverageRead` in `internal/dispatch/embedqueue` defined the coverage read paths. A
 -- lock-timeout retry can also clean up an invalid index, rather than waiting for a later boot.
 create index concurrently if not exists embeddings_window_embedded_since
     on embeddings (kind, dead, model, pending_since)

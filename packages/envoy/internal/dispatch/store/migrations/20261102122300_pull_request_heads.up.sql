@@ -33,6 +33,7 @@
 -- replaces: 20261102122300_pull_request_heads.up.sql sha256:5223eda555b98037553f43f3c05461a782a2570763315bc615755096a25e95de
 -- replaces: 20261102122300_pull_request_heads.up.sql sha256:2136de197e0be3ff984ddb7e9ab0ef3aa55e4431cb8345bfc8060c1df5a94cce
 -- replaces: 20261102122300_pull_request_heads.up.sql sha256:6a65418809020ac8c90c34cc133934948288ab7817807ec148dcf1050cb7b13d
+-- replaces: 20261102122300_pull_request_heads.up.sql sha256:23f044786a350c7ca0d67af2f0c0333ffc15f27c06e25fb59204bd7ec1696daa
 --
 -- `repo` uses the name the row's writer gives the repository. Read-throughs can also create head
 -- rows without a `pull_request` event.
@@ -107,12 +108,12 @@
 -- its answer only for that request, taking no shared claim.
 --
 -- `pull_request_heads_issue_head` serves the results comparison. `pull_request_heads_open_stale`
--- serves the reconcile's open rows. `pull_request_heads_merged_unread` is now partial on
--- `state = 'merged' and checked_at is null`, and `pull_request_heads_merged_rule` keys merged rows
--- by `attribution_rule` (`20261111060005_pull_request_heads_merged_rule`).
--- `pull_request_heads_repo_head` (`20261105112616_pull_request_heads_repo_head`) supports the
--- results lookup before asking GitHub: does any open or merged pull request in this repository have
--- this commit as its head?
+-- serves the reconcile's open rows. `20261128191029_pull_request_heads_merged_unread_any_issue`
+-- made `pull_request_heads_merged_unread` partial on `state = 'merged' and checked_at is null`, and
+-- `20261111060005_pull_request_heads_merged_rule` keyed merged rows by `attribution_rule` in
+-- `pull_request_heads_merged_rule`. `20261105112616_pull_request_heads_repo_head` added
+-- `pull_request_heads_repo_head` for the results lookup before asking GitHub: does any open or
+-- merged pull request in this repository have this commit as its head?
 create table pull_request_heads (
     repo text not null,
     number integer not null,

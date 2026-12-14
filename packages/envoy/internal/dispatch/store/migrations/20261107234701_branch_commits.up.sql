@@ -41,10 +41,10 @@
 -- (`internal/dispatch/store/README.md`). Rolling back past it is an image rollback alone.
 -- replaces: 20261107234701_branch_commits.up.sql sha256:544e5f82281b023a0e83a098416fdb9d3792761eb6752868ef1c6a0ee4934440
 -- replaces: 20261107234701_branch_commits.up.sql sha256:5358f3b7d63ed3472227290e393d54fdd3992ed60cd6515620686153af4d78b2
+-- replaces: 20261107234701_branch_commits.up.sql sha256:bf4d90e688e88295ca9eb38dd7a95895ff8595c43b680c86ef62ad1c0f87b407
 --
--- The primary key is `(repo, branch, sha)`. The current comparison uses `branchBases` and
--- `branchesIn` in `api/results_comparison.go` to choose branch bases and any required merge
--- commit. If an integration base is deleted after a squash merge to the default branch, a later
+-- The primary key is `(repo, branch, sha)`. If an integration base is deleted after a squash
+-- merge to the default branch, a later
 -- compare cannot prove the issue's original merge commit was on the base branch: the default
 -- branch carries only a squash of it.
 --
