@@ -10,7 +10,7 @@ daemon_go_results() {
       if . == $module then "."
       elif startswith($module + "/") then "./" + .[(($module | length) + 1):]
       else . end;
-    (reduce inputs as $event ({};
+    (reduce inputs as $raw ({}; ($raw | if (.Test | type) == "string" then .Test |= split("/")[0] else . end) as $event |
       if ($event | type) == "object" and
          ($event.Test | type) == "string" and ($event.Package | type) == "string" and
          (["pass", "skip", "fail"] | index($event.Action)) != null and
