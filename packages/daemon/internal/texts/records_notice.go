@@ -1055,7 +1055,7 @@ type ProviderErrorsRecord struct {
 }
 
 // ClaimWriteRefusedRecord is the notice that the store refused a write of a claim for good
-// (supervise's refusedWrite and SortClaimWriteFailure, told by workflow's claimWriteRefused with
+// (supervise's refusedWrite and fault.ClaimWrite, told by workflow's claimWriteRefused with
 // the notice that workflow's ClaimWriteRefusedNotice builds): the store, the server or the driver
 // judged the row the daemon's memory held, so the same write would be refused again. The daemon
 // put the claim back to the row the store holds and asks the agent for its state. It names the

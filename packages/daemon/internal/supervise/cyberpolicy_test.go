@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -226,30 +227,33 @@ func TestARefusedAdmissionLeavesTheSessionARetryInANewSessionWouldLeaveBehind(t 
 	}
 }
 
-// One classification decides both what a provider error is called and whether it fails the claim
-// (classifyProviderError), so the two cannot drift for a class. A cyber-policy refusal is named by
-// its class and clears whatever its status, a 400 among them; a client error that is none of 401,
-// 403, 408 and 429 fails under provider_error, a cost cap among them, and every other error clears.
+// One classification decides what a provider error is called, the code the daemon's texts carry
+// where they name it (namedCode), and whether it fails the claim (classifyProviderError), so the
+// three cannot drift for a class. A cyber-policy refusal is named by its class and clears whatever
+// its status, a 400 among them; a client error that is none of 401, 403, 408 and 429 fails under
+// provider_error, a cost cap among them, and every other error clears.
 func TestOneClassificationNamesAProviderErrorAndDecidesItsFailure(t *testing.T) {
 	for _, tc := range []struct {
 		status int
 		code   string
 		cause  string
+		kept   string
 		fails  FailureCause
 	}{
-		{0, codeCyberPolicy, "OpenAI's cyber_policy refusal of this session's content", ""},
-		{400, codeCyberPolicy, "OpenAI's cyber_policy refusal of this session's content (HTTP 400)", ""},
-		{503, codeCyberPolicy, "OpenAI's cyber_policy refusal of this session's content (HTTP 503)", ""},
-		{0, codeCostCap, "the session's cost cap (Oh My Pi's session.maxCost, cost_cap)", ""},
-		{400, codeCostCap, "the session's cost cap (Oh My Pi's session.maxCost, cost_cap)", CauseProviderError},
-		{400, "", "a provider error (HTTP 400)", CauseProviderError},
-		{429, "", "a provider error (HTTP 429)", ""},
-		{401, "", "a provider error (HTTP 401)", ""},
-		{529, "", "a provider error (HTTP 529)", ""},
-		{0, "", "a provider error", ""},
+		{0, codeCyberPolicy, "OpenAI's cyber_policy refusal of this session's content", fault.CyberPolicy, ""},
+		{400, codeCyberPolicy, "OpenAI's cyber_policy refusal of this session's content (HTTP 400)", fault.CyberPolicy, ""},
+		{503, codeCyberPolicy, "OpenAI's cyber_policy refusal of this session's content (HTTP 503)", fault.CyberPolicy, ""},
+		{0, fault.CostCap, "the session's cost cap (Oh My Pi's session.maxCost, cost_cap)", fault.CostCap, ""},
+		{400, fault.CostCap, "the session's cost cap (Oh My Pi's session.maxCost, cost_cap)", fault.CostCap, CauseProviderError},
+		{0, fault.NoRoute, "no model this session may use can serve its turn (no_route)", fault.NoRoute, ""},
+		{400, "", "a provider error (HTTP 400)", "400", CauseProviderError},
+		{429, "", "a provider error (HTTP 429)", "429", ""},
+		{401, "", "a provider error (HTTP 401)", "401", ""},
+		{529, "", "a provider error (HTTP 529)", "529", ""},
+		{0, "", "a provider error", fault.UnknownCode, ""},
 	} {
-		if got := classifyProviderError(tc.status, tc.code); got != (providerErrorClass{cause: tc.cause, fails: tc.fails}) {
-			t.Errorf("classifyProviderError(%d, %q) = %+v, want cause %q failing under %q", tc.status, tc.code, got, tc.cause, tc.fails)
+		if got := classifyProviderError(tc.status, tc.code); got != (providerErrorClass{cause: tc.cause, code: tc.kept, fails: tc.fails}) {
+			t.Errorf("classifyProviderError(%d, %q) = %+v, want cause %q and code %q failing under %q", tc.status, tc.code, got, tc.cause, tc.kept, tc.fails)
 		}
 	}
 }

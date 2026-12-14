@@ -1367,11 +1367,11 @@ func (d *destinations) end(cause error) error {
 	return cause
 }
 
-// eventDestinations lists item's destinations in the order they are sent and recorded: its owner's
-// topic (item.item.Topic), then - for an event that notifies and is not a targeted message - its
-// owner's route, its claimant route, its primary document's sessions and its author routes, then
-// its follower routes, the agents and roles an answer's text names (addAnswerParties) and the
-// previous claimant's notice. It answers the whole reading: the list,
+// eventDestinations lists item's destinations in the order they are recorded: its owner's
+// topic (item.item.Topic) and the project-keyed form for an issue, then - for an event that
+// notifies and is not a targeted message - its owner's route, its claimant route, its primary
+// document's sessions and its author routes, then its follower routes, the agents and roles an
+// answer's text names (addAnswerParties) and the previous claimant's notice. It answers the list
 // and whether a session's copy waits for a mention, in the list or outside it
 // (destinations.waitForCredits). A delivered mention owns its copy; a credit's row that sent
 // nothing gives way when another route reaches its session. Selection plans those effects, and
@@ -1421,9 +1421,17 @@ func selectEventDestinations(item *batchEvent, look lookup) (*destinations, erro
 			return d, err
 		}
 	}
-	ownerTopic := item.item.Topic
+	// Owner subjects need no recipient lookup. Build them only on the send-planning pass.
+	if _, collecting := look.(*wanted); !collecting {
+		ownerTopic := item.item.Topic
+		d.add(ownerTopic, "publish owner topic", ownerTopic)
+		// A row without a stored project still reaches its legacy issue topic.
+		if event.IssueKey != nil && event.ArtifactID == nil && event.Project != "" {
+			subject := contracts.DispatchIssueSubject(event.Project, *event.IssueKey, event.Type)
+			d.add(subject, "publish owner topic", subject)
+		}
+	}
 	routing := item.routing
-	d.add(ownerTopic, "publish owner topic", ownerTopic)
 	targeted := (event.Type == "message.created" || event.Type == "message.answered") &&
 		payloadString(event.Payload, "target") != ""
 	if event.Notify && !targeted {
@@ -2073,7 +2081,7 @@ func envelope(event model.Event, slug string) (contracts.Envelope, error) {
 		}
 		topic = documentTopicPrefix + event.Project + "." + slug + "." + event.Type
 	} else if event.IssueKey != nil {
-		topic = dispatchTopicPrefix + "issue." + *event.IssueKey + "." + event.Type
+		topic = contracts.LegacyDispatchIssueSubject(*event.IssueKey, event.Type)
 	} else if event.Project != "" {
 		topic = dispatchTopicPrefix + "project." + event.Project + "." + event.Type
 	} else {

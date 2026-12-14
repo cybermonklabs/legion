@@ -66,6 +66,7 @@ function Harness({ messages }: { messages: KeyedMessage[] }): ReactNode {
     <AssistantRuntimeProvider runtime={runtime}>
       <AgentThread
         commands={undefined}
+        composer={runtime.thread.composer}
         contentIds={messages.map((message) => turnKey(message.metadata?.custom ?? {}, message.id))}
         empty="Nothing yet."
         front

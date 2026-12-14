@@ -274,6 +274,9 @@ func windowWithAnotherStream(t *testing.T, subject string) (*bus.Client, natsgo.
 		t.Fatalf("open the admin's JetStream context: %v", err)
 	}
 	bustest.RemoveStream(t, js)
+	// Deleting the account's last stream leaves a goroutine removing its empty directories.
+	// The next create must not race that removal.
+	testnats.AwaitStreamDeleteCleanups(t)
 	testnats.CreateStreamOn(t, admin, natsgo.StreamConfig{Name: alternateWindowStream, Subjects: []string{subject}})
 	return client, js
 }

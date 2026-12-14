@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/texts"
@@ -283,15 +284,15 @@ func TestACostCapClimbsTheLadderAndIsNamed(t *testing.T) {
 
 	sent := 1
 	for turn := range providerErrorRunTold {
-		h.errorTurn(StreamPromptResult{Error: refusal, Code: codeCostCap})
+		h.errorTurn(StreamPromptResult{Error: refusal, Code: fault.CostCap})
 		message := h.climbs(sent, promptRetryDelay(turn+1))
 		sent++
-		wantSays(t, message, "kind: "+string(texts.ProviderErrorNote), "code: "+codeCostCap)
+		wantSays(t, message, "kind: "+string(texts.ProviderErrorNote), "code: "+fault.CostCap)
 	}
 	if state := h.state(); state != StateWorking {
 		t.Fatalf("the claim is %s after %d cost-cap turns, want it working the task it was sent again", state, providerErrorRunTold)
 	}
-	if len(notices) != 1 || notices[0].Code != codeCostCap {
+	if len(notices) != 1 || notices[0].Code != fault.CostCap {
 		t.Fatalf("the run was handed on as %+v, want one notice naming cost_cap", notices)
 	}
 }
