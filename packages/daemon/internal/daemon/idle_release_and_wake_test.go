@@ -456,7 +456,7 @@ func TestIdleReleaseAndWake(t *testing.T) {
 		issue := rig.issue(idleRigRestart)
 		token := string(rig.token(issue))
 		session := rig.session(issue)
-		beforeResumes := len(rig.resumesOf(issue))
+		beforeResumes := idleRigReplayResumeCount(t, rig, issue)
 		stream, err := rig.js.Stream(context.Background(), "ENVOY_NOTIFICATIONS")
 		if err != nil {
 			t.Fatalf("read the listener's notification stream: %v", err)
@@ -515,8 +515,8 @@ func TestIdleReleaseAndWake(t *testing.T) {
 		// its sender has no second attempt to make.
 		idleRigDeliveredOnce(t, rig, issue, "sent while the daemon was down")
 		idleRigDeliveredOnce(t, rig, issue, "sent to the session while the daemon was down")
-		if resumes := rig.resumesOf(issue); len(resumes) != beforeResumes+1 {
-			t.Fatalf("the replayed wakes left %d resume records for %s, want %d", len(resumes), issue.key, beforeResumes+1)
+		if resumes := idleRigReplayResumeCount(t, rig, issue); resumes != beforeResumes+1 {
+			t.Fatalf("the replayed wakes left %d resume records for %s, want %d", resumes, issue.key, beforeResumes+1)
 		}
 		seen := rig.agents.role(issue.key, string(issue.role))
 		if seen.Registered != 2 || seen.Session != session {
@@ -526,6 +526,15 @@ func TestIdleReleaseAndWake(t *testing.T) {
 	})
 
 	rig.kube.requireServed(t)
+}
+
+func idleRigReplayResumeCount(t *testing.T, rig *idleWakeRig, issue idleRigIssue) int {
+	t.Helper()
+	var count int
+	if err := rig.pool.QueryRow(context.Background(), `select count(*) from pod_resumes where project = $1 and issue = $2`, rig.project, issue.key).Scan(&count); err != nil {
+		t.Fatalf("count resume records for %s: %v", issue.key, err)
+	}
+	return count
 }
 
 // idleRigWakePreamble is the sentence every wake's task opens with (workflow.WakeTask).
