@@ -11,8 +11,8 @@ import (
 // below seq, the sequence of a read of the issue that showed it in status; zero where it never did.
 // A merge of a blocker's work made before that moment counts for nothing (record.BlockerMerge). A
 // log that ends before seq, one whose issue events leave the issue in another status than status
-// at seq, and one walkIssueEvents cannot read are refused: none of them can say no reopen came
-// before the read.
+// at seq, one whose reopen names no time, and one walkIssueEvents cannot read are refused: none of
+// them can say when the last reopen before the read came.
 func BlockerReopenedAt(events []json.RawMessage, seq int64, status string) (time.Time, error) {
 	var last struct {
 		Seq int64 `json:"seq"`
@@ -33,6 +33,9 @@ func BlockerReopenedAt(events []json.RawMessage, seq int64, status string) (time
 			break
 		}
 		if known && at == "done" && event.Status != "done" {
+			if event.CreatedAt.IsZero() {
+				return time.Time{}, fmt.Errorf("the reopen at sequence %d names no time", event.Seq)
+			}
 			reopened = event.CreatedAt
 		}
 		at, known = event.Status, true

@@ -36,6 +36,8 @@ func TestBlockerReopenedAtIsTheLastMoveFromDoneTheReadCovers(t *testing.T) {
 		{name: "a log that ends before the read", events: events[:4], seq: 5, status: "verifying", fails: true},
 		{name: "a log whose status differs from the read", events: events, seq: 5, status: "in_progress", fails: true},
 		{name: "a log with no issue event", events: events[2:3], seq: 3, status: "todo", fails: true},
+		{name: "a reopen that names no time", events: []json.RawMessage{events[0], events[1],
+			json.RawMessage(`{"seq":4,"type":"issue.updated","payload":{"status":"in_progress","changed":["status"]}}`)}, seq: 4, status: "in_progress", fails: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
