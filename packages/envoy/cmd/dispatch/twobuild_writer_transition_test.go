@@ -1978,28 +1978,51 @@ func (run *writerTransitionRun) controls(input *writerTransitionInput, build str
 				continue
 			}
 			paragraph := writerTransitionParagraph("Written before the delete.")
-			editor, err := run.dial(other, doc.id, run.pages[other], nil)
-			if err != nil {
-				run.add(doc, "once", other, "room", "not observed: "+err.Error(), "")
-				continue
+			edit := func(changes ...func(tree *pmdoc.Node) error) error {
+				editor, err := run.dial(other, doc.id, run.pages[other], nil)
+				if err != nil {
+					return err
+				}
+				defer editor.Close()
+				for _, change := range changes {
+					if err := writerTransitionEdit(editor, change); err != nil {
+						return err
+					}
+				}
+				_, err = writerTransitionRoom(editor)
+				return err
 			}
-			err = writerTransitionEdit(editor, func(tree *pmdoc.Node) error {
+			owed := func() bool {
+				deadline := time.Now().Add(writerTransitionSettleDelay)
+				for !settlementOwed(run.t, run.builds.database, doc.id) && time.Now().Before(deadline) {
+					time.Sleep(20 * time.Millisecond)
+				}
+				return settlementOwed(run.t, run.builds.database, doc.id)
+			}
+			appendParagraph := func(tree *pmdoc.Node) error {
 				tree.Children = append(tree.Children, writerTransitionClone(paragraph))
 				return nil
-			})
-			if err == nil {
-				_, err = writerTransitionRoom(editor)
 			}
-			editor.Close()
-			if err != nil {
+			if err := edit(appendParagraph); err != nil {
 				run.add(doc, "once", other, "room", "not observed: "+err.Error(), "")
 				continue
 			}
-			deadline := time.Now().Add(writerTransitionSettleDelay)
-			for !settlementOwed(run.t, run.builds.database, doc.id) && time.Now().Before(deadline) {
-				time.Sleep(20 * time.Millisecond)
+			if !owed() {
+				// A settlement timer that either process armed at an earlier write of this document
+				// can run between this edit's mark and the first read above, and its settlement
+				// clears that mark too. Every such timer has run by now, so the room is
+				// marked again by taking the paragraph out and putting it back, which leaves its tree
+				// as the first edit made it.
+				removeParagraph := func(tree *pmdoc.Node) error {
+					tree.Children = tree.Children[:len(tree.Children)-1]
+					return nil
+				}
+				if err := edit(removeParagraph, appendParagraph); err != nil {
+					run.add(doc, "once", other, "room", "not observed: "+err.Error(), "")
+					continue
+				}
 			}
-			if !settlementOwed(run.t, run.builds.database, doc.id) {
+			if !owed() {
 				run.add(doc, "once", other, "settlement", "the room edit was never stored as owing a settlement, so the delete does not cross one", "")
 				continue
 			}
