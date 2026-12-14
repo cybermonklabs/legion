@@ -2,27 +2,27 @@ package api
 
 import (
 	"context"
-	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // owedReadVersion is the markdown of one version of the spec an owed-read row writes: decision d0
 // with text d0, decision d1 holding reading g1 with text g1, and decision d2 with text other, which
 // a row changes to make a version that leaves d0 and g1 alone. heavy puts the list past the block
-// bound first, so the version's write leaves its blocks to the reconciliation. pasted names a
-// block, d0 or g1, that the version holds twice byte for byte under its one parent, as a paste of
-// the block beside itself stores it.
-func owedReadVersion(heavy bool, d0, g1, other, pasted string) string {
+// bound first, so the version's write leaves its blocks to the reconciliation.
+func owedReadVersion(heavy bool, d0, g1, other string) string {
 	var markdown strings.Builder
 	if heavy {
 		for range itemsOverTheBlockBound {
@@ -30,69 +30,81 @@ func owedReadVersion(heavy bool, d0, g1, other, pasted string) string {
 		}
 		markdown.WriteString("\n")
 	}
-	decision := ":::decision{#d0}\n" + d0 + "\n:::\n\n"
-	reading := ":::reading{#g1}\n" + g1 + "\n:::\n"
-	switch pasted {
-	case "d0":
-		decision += decision
-	case "g1":
-		reading += "\n" + reading
-	}
-	markdown.WriteString(decision)
-	markdown.WriteString("::::decision{#d1}\nThe spec decides with a reading.\n\n" + reading + "::::\n\n")
+	markdown.WriteString(":::decision{#d0}\n" + d0 + "\n:::\n\n")
+	markdown.WriteString("::::decision{#d1}\nThe spec decides with a reading.\n\n:::reading{#g1}\n" + g1 + "\n:::\n::::\n\n")
 	markdown.WriteString(":::decision{#d2}\n" + other + "\n:::\n")
 	return markdown.String()
 }
 
-// writePastedVersion writes version number of document artifactID by its row, stamped with this
-// build's renderer, as this build renders markdown, which holds block id twice, and with listed
-// the listing a write records of that rendering (docs' listedBlock, each block's text sum
-// included). No route stores a version that repeats an id (an upload mints a new id for the
-// second holder), so the row and its listing are written here as the store would hold them.
-func writePastedVersion(t *testing.T, database *store.Store, artifactID string, number int, markdown, id string, listed bool) {
+// namePastedVersion has a browser peer paste a copy of block id beside itself in the live
+// document of artifactID, under the same id, as the editor's paste leaves it until a settlement
+// stamps a new one, and put the list past the block bound first, then names version number from
+// that live tree (POST /api/v1/artifacts/{id}/versions). A named version is written from the live
+// tree as it stands, repeat included, and its write leaves its blocks to the reconciliation with
+// the listing of that tree, which names the id twice. With listed false that listing is deleted,
+// as a build before the listings table leaves the version.
+func namePastedVersion(t *testing.T, handler http.Handler, deps Deps, database *store.Store, artifactID string, number int, id string, listed bool) {
 	t.Helper()
 	ctx := context.Background()
-	tree, err := pmdoc.ParseRendering(markdown)
-	if err != nil {
-		t.Fatalf("parse version %d: %v", number, err)
-	}
-	rendered, offsets, err := pmdoc.RenderWithBlockOffsets(tree)
-	if err != nil {
-		t.Fatalf("render version %d: %v", number, err)
-	}
-	if held := blockIDsNamed(rendered, id); held != 2 {
-		t.Fatalf("version %d renders %d blocks of id %s, want the two a paste leaves", number, held, id)
-	}
-	if _, err := database.Pool.Exec(ctx, `
-		insert into artifact_versions (artifact_id, number, markdown, authors, renderer_version)
-		select artifact_id, $2::integer, $3::text, authors, $4::integer from artifact_versions where artifact_id = $1::uuid and number = 1
-	`, artifactID, number, rendered, pmdoc.RendererVersion); err != nil {
-		t.Fatalf("write version %d by its row: %v", number, err)
-	}
-	if !listed {
-		return
-	}
-	type listedBlock struct {
-		ID         string                      `json:"id"`
-		Type       string                      `json:"type"`
-		From       int                         `json:"from"`
-		To         int                         `json:"to"`
-		Attributes []model.BlockAttributeValue `json:"attributes,omitempty"`
-		Sum        string                      `json:"sum,omitempty"`
-	}
-	listing := make([]listedBlock, len(offsets))
-	for index, offset := range offsets {
-		listing[index] = listedBlock{ID: offset.ID, Type: offset.Type, From: offset.From, To: offset.To,
-			Attributes: offset.Attributes, Sum: refs.BlockTextSum(rendered[offset.From:offset.To])}
-	}
-	encoded, err := json.Marshal(listing)
+	heavy, err := pmdoc.Parse(strings.Repeat("- x\n", itemsOverTheBlockBound))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := database.Pool.Exec(ctx, `insert into document_version_listings (artifact_id, version, carried, blocks) values ($1, $2, false, $3)`,
-		artifactID, number, encoded); err != nil {
-		t.Fatalf("record the listing of version %d: %v", number, err)
+	peer := connectBrowserPeer(t, deps.Docs.(*docs.Service), artifactID)
+	testcleanup.Add(t, peer.close)
+	peer.edit(t, func(tree *pmdoc.Node) error {
+		pasted := false
+		pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+			for index, child := range node.Children {
+				if child.ID() == id {
+					node.Children = slices.Insert(node.Children, index+1, copyNode(child))
+					pasted = true
+					break
+				}
+			}
+			return !pasted
+		})
+		if !pasted {
+			return fmt.Errorf("the live document holds no block %s", id)
+		}
+		tree.Children = append(heavy.Children, tree.Children...)
+		return nil
+	})
+	peer.barrier(t)
+	wantStatus(t, "name version "+strconv.Itoa(number), dispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/versions",
+		map[string]string{"summary": "a paste beside itself"}, "alice"), http.StatusCreated)
+	waitForArtifactVersion(t, handler, artifactID, number)
+	var markdown string
+	var listedHolders *int
+	if err := database.Pool.QueryRow(ctx, `
+		select v.markdown, (
+			select jsonb_array_length(jsonb_path_query_array(l.blocks, '$[*] ? (@.id == $id)', jsonb_build_object('id', $3::text)))
+			from document_version_listings l where l.artifact_id = v.artifact_id and l.version = v.number)
+		from artifact_versions v where v.artifact_id = $1::uuid and v.number = $2
+	`, artifactID, number, id).Scan(&markdown, &listedHolders); err != nil {
+		t.Fatalf("read version %d and its listing: %v", number, err)
 	}
+	if held := blockIDsNamed(markdown, id); held != 2 {
+		t.Fatalf("version %d stores %d blocks of id %s, want the two the paste left", number, held, id)
+	}
+	if listedHolders == nil || *listedHolders != 2 {
+		t.Fatalf("the listing version %d's write recorded names block %s %v times, want twice", number, id, listedHolders)
+	}
+	if !listed {
+		if _, err := database.Pool.Exec(ctx, `delete from document_version_listings where artifact_id = $1::uuid and version = $2`, artifactID, number); err != nil {
+			t.Fatalf("delete the listing of version %d: %v", number, err)
+		}
+	}
+}
+
+// copyNode is node and a copy of each node under it.
+func copyNode(node *pmdoc.Node) *pmdoc.Node {
+	copied := *node
+	copied.Children = make([]*pmdoc.Node, len(node.Children))
+	for index, child := range node.Children {
+		copied.Children[index] = copyNode(child)
+	}
+	return &copied
 }
 
 // blockIDsNamed is how many typed-block openers of markdown name id.
@@ -108,7 +120,8 @@ func blockIDsNamed(markdown, id string) int {
 // (A, B, A), it answers version 3, which the reconciliation records. Where version 2 holds no
 // markdown, or markdown the parse refuses (A, X, A), its history is unknown and the read answers
 // the owed version, 3. Where version 2 holds the block twice under its one parent and version 3
-// restores one copy (A, P, A), the reconciliation indexes the first copy of a listed version 2 and
+// restores one copy (A, P, A), named from a live document a browser's paste left holding the copy
+// under the same id, the reconciliation indexes the first copy of a listed version 2 and
 // keeps version 1, which the read answers; it carries no row through an unlisted version 2 whose
 // group of identical siblings changed its count, and records version 3, which the read answers.
 // Where a version 4 holds A as version 3 does (A, B, A, A), the reconciliation records version 3
@@ -153,14 +166,15 @@ func TestTheOwedReadOfABlockAnswersNoEarlierVersionThanTheReconciliationRecords(
 			t.Run(block+" "+row.name, func(t *testing.T) {
 				t.Parallel()
 				ctx := context.Background()
-				handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{settle: time.Hour})
+				paste := row.second == pastedListed || row.second == pastedUnlisted
+				handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{settle: time.Hour, documentSocket: paste})
 				texts := func(text string) (string, string) {
 					if block == "d0" {
 						return text, a
 					}
 					return a, text
 				}
-				issue := createInteractionIssue(t, handler, "OWED", "An owed read", owedReadVersion(false, a, a, "First.", ""))
+				issue := createInteractionIssue(t, handler, "OWED", "An owed read", owedReadVersion(false, a, a, "First."))
 				spec, specID := "dispatch://"+issue.Key+"/spec", issue.PrimaryArtifactID
 				if indexed := blockIndexVersion(t, database, specID); indexed == nil || *indexed != 1 {
 					t.Fatalf("the spec's first version is indexed at %v, want version 1", indexed)
@@ -169,7 +183,7 @@ func TestTheOwedReadOfABlockAnswersNoEarlierVersionThanTheReconciliationRecords(
 					t.Helper()
 					switch k {
 					case listed, unlisted:
-						if got := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "spec.md", owedReadVersion(true, d0Text, g1Text, other, "")).Version.Number; got != number {
+						if got := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "spec.md", owedReadVersion(true, d0Text, g1Text, other)).Version.Number; got != number {
 							t.Fatalf("the upload wrote version %d, want %d", got, number)
 						}
 						if k == unlisted {
@@ -178,11 +192,11 @@ func TestTheOwedReadOfABlockAnswersNoEarlierVersionThanTheReconciliationRecords(
 							}
 						}
 					case pastedListed, pastedUnlisted:
-						writePastedVersion(t, database, specID, number, owedReadVersion(true, d0Text, g1Text, other, block), block, k == pastedListed)
+						namePastedVersion(t, handler, deps, database, specID, number, block, k == pastedListed)
 					case noMarkdown, refused:
 						var markdown *string
 						if k == refused {
-							refusedText := owedReadVersion(true, d0Text, g1Text, other, "") + "\n| one | two |\n| --- | --- |\n| 1 | 2 | 3 |\n"
+							refusedText := owedReadVersion(true, d0Text, g1Text, other) + "\n| one | two |\n| --- | --- |\n| 1 | 2 | 3 |\n"
 							markdown = &refusedText
 						}
 						if _, err := database.Pool.Exec(ctx, `
