@@ -2447,7 +2447,8 @@ Postgres is the only channel between the rooms (`docs/room_sync.go`), so the mes
   Every durable change notifies `dispatch_doc_head` (`{"r": artifact id, "v": head,
   "p": process id}`) and `dispatch_doc_changed` (the bare artifact id, which the earlier build reads) from inside the transaction that wrote it.
   Every other process that holds a room of the document reads the stored rows its room does not hold from `doc_updates` and applies them as one batch.
-  This build reads those rows through `doc_catch_up_rows` (migration `20261213131500`), a PL/pgSQL function that keeps one generic plan for its session, so a catch-up never plans the read again; the earlier build sends its own statement and never calls the function.
+  This build reads those rows through `doc_catch_up_rows` (migration `20261213131500`), a PL/pgSQL function that keeps one generic plan for its session, so a catch-up does not plan the read on each call; Postgres plans it again when those tables or their statistics change.
+  The earlier build sends its own statement and never calls the function.
   The room stays open, and its browsers see the edit on the socket they already have.
 
 - **Closes.**
