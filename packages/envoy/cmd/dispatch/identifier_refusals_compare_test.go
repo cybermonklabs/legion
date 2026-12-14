@@ -173,6 +173,10 @@ type identifierEffectSnapshot struct {
 	// At is when the snapshot began to be read: a before snapshot's At precedes each write the
 	// request makes, and an after snapshot's follows each.
 	At time.Time `json:"-"`
+	// Unlisted is the fingerprint of every table of schema public outside the snapshot's compared
+	// set (Tables), by name, which identifierTableGuard holds unchanged; nil where no database was
+	// read.
+	Unlisted map[string]identifierTableFingerprint `json:"-"`
 }
 
 type identifierSnapshotTable struct {
@@ -217,6 +221,9 @@ func identifierSnapshotProbeDiffs(before, after identifierEffectSnapshot, allowe
 	return diffs
 }
 
+// identifierSnapshotTableDiffs names each compared table that changed between before and after,
+// but those allowed names, and then each finding of the table guard (identifierTableGuard), which
+// allowed does not lift.
 func identifierSnapshotTableDiffs(before, after identifierEffectSnapshot, allowed map[string]bool) []string {
 	tables := map[string]bool{}
 	for table := range before.Tables {
@@ -279,6 +286,7 @@ func identifierSnapshotTableDiffs(before, after identifierEffectSnapshot, allowe
 			}
 		}
 	}
+	diffs = append(diffs, identifierTableGuard(before, after)...)
 	slices.Sort(diffs)
 	return diffs
 }
@@ -9889,11 +9897,23 @@ func (c *identifierEffectContext) bind(path, member, label string, l, r, lPrev, 
 // comparison bound exactly these two; as each side's stored value where the request found the
 // row holding it, before the request or unchanged by it; and otherwise to each side's capture
 // window, as a value its own request wrote or sent. A side with no capture window binds no time.
+// Two UTC days bind as a time its request wrote binds, each to its own side's window (utcDay):
+// a date column holds the day of a time the row was written at, as word_questions.day holds
+// written_at's (store.RecordDefineUse). A day the request found stored binds to nothing.
 func (c *identifierEffectContext) timeBinding(label string, l, r, lPrev, rPrev any, place identifierEffectPlace) (identifierTimestampBinding, bool) {
 	ls, lok := l.(string)
 	rs, rok := r.(string)
 	if !lok || !rok {
 		return identifierTimestampBinding{}, false
+	}
+	stored := place == identifierEffectBefore ||
+		place == identifierEffectAfter && lPrev != nil && rPrev != nil && jsonEqualExact(l, lPrev) && jsonEqualExact(r, rPrev)
+	_, _, windowed := c.windows()
+	if identifierUTCDay(ls) && identifierUTCDay(rs) {
+		if stored || !windowed {
+			return identifierTimestampBinding{}, false
+		}
+		return identifierTimestampBinding{Derived: c.utcDay}, true
 	}
 	lt, le := time.Parse(time.RFC3339Nano, ls)
 	rt, re := time.Parse(time.RFC3339Nano, rs)
@@ -9905,12 +9925,10 @@ func (c *identifierEffectContext) timeBinding(label string, l, r, lPrev, rPrev a
 			return binding, true
 		}
 	}
-	stored := place == identifierEffectBefore ||
-		place == identifierEffectAfter && lPrev != nil && rPrev != nil && jsonEqualExact(l, lPrev) && jsonEqualExact(r, rPrev)
 	if stored {
 		return identifierTimestampBinding{SourceColumn: label + " (as the request found it)", LeftExpected: lt, RightExpected: rt, Preexisting: true}, true
 	}
-	if _, _, ok := c.windows(); !ok {
+	if !windowed {
 		return identifierTimestampBinding{}, false
 	}
 	source := label
@@ -9918,6 +9936,26 @@ func (c *identifierEffectContext) timeBinding(label string, l, r, lPrev, rPrev a
 		source = "capture window"
 	}
 	return identifierTimestampBinding{SourceColumn: source}, true
+}
+
+// identifierUTCDay reports whether s is a date as Postgres writes a date column: YYYY-MM-DD.
+func identifierUTCDay(s string) bool {
+	day, err := time.Parse(time.DateOnly, s)
+	return err == nil && day.Format(time.DateOnly) == s
+}
+
+// utcDay binds two UTC days each inside the UTC days its own side's capture window spans.
+func (c *identifierEffectContext) utcDay(path string, left, right any, _ func(left, right any) error, res *identifierComparisonResult) {
+	lWin, rWin, ok := c.windows()
+	inside := func(v any, win identifierTimeWindow) bool {
+		day, _ := v.(string)
+		return identifierUTCDay(day) && day >= win.Start.UTC().Format(time.DateOnly) && day <= win.End.UTC().Format(time.DateOnly)
+	}
+	if ok && inside(left, lWin) && inside(right, rWin) {
+		res.Bindings = append(res.Bindings, identifierBindingRecord{Path: path, Kind: "timestamp", Source: "UTC day of the capture window"})
+		return
+	}
+	res.differ(path+" UTC day outside the capture window", identifierGeneratedFact("timestamp", path, "UTC day outside the capture window", left, right))
 }
 
 // epochMillis binds two epoch-millisecond times each inside its own side's capture window.
@@ -10631,9 +10669,9 @@ func identifierBindRowIdentity(table string, l, r r4TableRow, binder *identifier
 }
 
 // identifierEffectRowSignature is a row's columns with each value the binder pairs written as the
-// right side's, and each generated value set aside: a UUID, an RFC 3339 time, a run of hex, the
-// stored bytes of a value (a bytea column's hex text among them), and an integer an id, key or
-// sequence column holds.
+// right side's, and each generated value set aside: a UUID, an RFC 3339 time, a UTC day, a run of
+// hex, the stored bytes of a value (a bytea column's hex text among them), and an integer an id,
+// key or sequence column holds.
 func identifierEffectRowSignature(row r4TableRow, binder *identifierIDBinder, left bool) string {
 	keyCols := identifierRowKeyColumns(row.Key)
 	generatedNumber := func(member string) bool {
@@ -10675,6 +10713,9 @@ func identifierEffectRowSignature(row r4TableRow, binder *identifierIDBinder, le
 			}
 			if _, err := time.Parse(time.RFC3339Nano, tv); err == nil {
 				return "\x00time"
+			}
+			if identifierUTCDay(tv) {
+				return "\x00day"
 			}
 			if _, ok := identifierByteaHex(tv); ok {
 				return "\x00bytes"
@@ -12156,6 +12197,41 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 		}
 		if equal(l, r("issue.created", rWin.Start.Add(-time.Hour)), identifierComparisonConfig{}) {
 			t.Fatal("a time written before the request's window must fail")
+		}
+	})
+
+	t.Run("a-define-use's-word-row-binds-its-id-key-time-and-day-to-its-own-side", func(t *testing.T) {
+		const lDefinition, rDefinition = "0195d1a0-3242-7000-8000-0000000000c1", "0195d1a0-3242-7000-8000-0000000000c2"
+		// The right window opens past UTC midnight, so each row's day is another.
+		nextDay := identifierTimeWindow{Start: time.Date(2026, 12, 15, 0, 0, 5, 0, time.UTC), End: time.Date(2026, 12, 15, 0, 0, 7, 0, time.UTC)}
+		row := func(id int, definition string, at time.Time, day string) map[string][]r4TableRow {
+			return map[string][]r4TableRow{"word_questions": {{Key: fmt.Sprintf("id=%d", id), Columns: map[string]any{
+				"operation": "added",
+				"after": map[string]any{
+					"id": json.Number(strconv.Itoa(id)), "source": "define", "text_key": "define:" + definition,
+					"written_at": at.Format(time.RFC3339Nano), "day": day, "words": []any{"transaction"},
+				},
+			}}}}
+		}
+		bound := func(at time.Time, day string) bool {
+			binder := newIdentifierIDBinder()
+			if err := binder.BindPair(lDefinition, rDefinition, "definitions.id"); err != nil {
+				t.Fatal(err)
+			}
+			return equal(
+				delta(lWin, 0, nil, map[string][]map[string]any{}, row(5, lDefinition, lWin.Start.Add(time.Second), "2026-12-14")),
+				delta(nextDay, 0, nil, map[string][]map[string]any{}, row(9, rDefinition, at, day)),
+				identifierComparisonConfig{IDBinder: binder},
+			)
+		}
+		if !bound(nextDay.Start.Add(time.Second), "2026-12-15") {
+			t.Fatal("the word rows each Define wrote must pair and bind their id, key, time and day each to its own side")
+		}
+		if bound(nextDay.Start.Add(time.Second), "2026-12-16") {
+			t.Fatal("a day outside the UTC days of its own window must fail")
+		}
+		if bound(nextDay.End.Add(time.Hour), "2026-12-15") {
+			t.Fatal("a time outside its own window must fail")
 		}
 	})
 

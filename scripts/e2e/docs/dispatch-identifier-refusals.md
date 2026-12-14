@@ -73,12 +73,12 @@ bash "$REMOTE" --ref <sha> --second-ref 6cece6d2631cdcae657df24b08c873a9acc6e08d
   --out "$TMPDIR/process/live-labels.log"
 ```
 
-No-build-tag comparator, layered scanner, and fixture-parser tests (CI runs these on every pull request):
+No-build-tag comparator, layered scanner, fixture-parser and table guard tests (CI runs these on every pull request; the table guard's needs `DISPATCH_TEST_DATABASE_URL`):
 
 ```sh
 bash "$REMOTE" --ref <sha> --namespace builds-linux --project linux \
   --go packages/envoy ./cmd/dispatch \
-  --run '^(TestIdentifierComparisonsRejectUnexplainedValues|TestIdentifierRefusalParsersReadCapturedOutput)$' \
+  --run '^(TestIdentifierComparisonsRejectUnexplainedValues|TestIdentifierRefusalParsersReadCapturedOutput|TestIdentifierTableGuardNamesEachUnlistedTableThatChanged)$' \
   --count 1 -v --out "$TMPDIR/process/unit-parsers-compare.log"
 ```
 
@@ -273,7 +273,7 @@ For the removed-builder control, run every shard and the union: each record hold
 - `IDENTIFIER_REFUSALS_UNION` — a directory holding every shard's evidence directory, record or `artifacts.tar.gz`; the wrapper then builds nothing, needs no `LEGION_TEST_PG_DSN`, and runs the union check (default `go test -timeout 30m`).
 
 - `IDENTIFIER_REFUSALS_DIFFERENCE_INVENTORY` — an absolute directory that is absent or empty, where every `W`-to-`B` comparison records each unexplained difference and every case records whether it was compared.
-  The mode only adds records: every comparison result, assertion, failure and verdict stays as it is, and `B`-to-`H` comparisons are neither recorded nor filtered.
+  The mode adds records, and the capture windows they come from, whose table guard fails its case as every other window's does ([Storage a case compares](#storage-a-case-compares)); every other comparison result, assertion, failure and verdict stays as it is, and `B`-to-`H` comparisons are neither recorded nor filtered.
   The wrapper refuses a directory that already holds files, records the path in `manifest.json` as `difference_inventory`, prints the summary's counts and largest difference groups, and copies the records into `<evidence>/difference-inventory/` (`IDENTIFIER_REFUSALS_EVIDENCE_DIR`, or the kept work directory's `evidence/`).
 
 - Verdict — [`lib/go-tests-passed.sh`](./lib/go-tests-passed.md#libgo-tests-passedsh) and [`lib/run-verdict.sh`](./lib/run-verdict.md#librun-verdictsh) enforce that `TestIdentifierRefusalsLive` (in union mode, `TestIdentifierRefusalsShardUnion`, `TestIdentifierRefusalsShardAssignment` and `TestIdentifierRefusalsShardUnionNamesEachFault`) prints `--- PASS` and that zero `FAIL` or `SKIP` lines appear.
@@ -283,6 +283,19 @@ The HEAD body must be empty, its status must match the paired GET's status, and 
 When both carry `Content-Length`, the HEAD length must match the paired GET body length; a builder may declare `HeadVolatileTimestamps` for JSON paths whose server-time values the request cannot fix, each bound to a request-window timestamp inside the paired GET's operation window, recording `derived-head-content-length` with the declared paths and window.
 When both omit `Content-Length` (for responses that overflow Go's 2048-byte `bufferBeforeChunkingSize` before handler return, so the paired GET is chunked), the check records `head-content-length-absent` with the paired GET's body length and `Transfer-Encoding`.
 HEAD absent while GET carries `Content-Length`, or the reverse, fails, and cross-build comparison checks `Content-Length` presence.
+
+## Storage a case compares
+
+A case that snapshots storage before and after its request (`captureEffectSnapshot`, and the inventory's capture of `W`'s and `B`'s request) reads its compared set row by row: the default tables (`issues`, `near_copy_checks`, `events`, `graph_tuples`, `graph_nodes`, `request_keys`, `request_key_steps` and `message_send_request_keys`) and the tables its builder names (`ExtraTables`; an act-row entry's are its inventory `effects` that name a table).
+A Define entry's `effects` name `word_questions`, the row `store.RecordDefineUse` writes in the request's own transaction, so `H`'s no-effect assertion, the inventory's capture and its `W`-to-`B` comparison each read the word row; the `B`-to-`H` comparison compares answers alone.
+In the `W`-to-`B` comparison the word row binds as every row a request writes binds: its `id` as the row's own identity, its `text_key` through the `definitions.id` pair the case binds, its `written_at` to each side's capture window, and its `day` to the UTC days that window spans.
+Each snapshot also fingerprints every other table of schema `public` (the table guard, `identifierTableGuard`): the rows it holds and the MD5 of each row version's `ctid` and `xmin` in `ctid` order, in one statement that scans each table once, after one read of the catalog.
+An insert, a delete and an update each change a fingerprint, an update that writes every value as it was among them; VACUUM and freezing change none.
+Every assertion that diffs two snapshots (`identifierSnapshotTableDiffs`, `r4PreparedClaimEffects`) and the inventory's capture fail the case naming each table outside the compared set that changed, was created or was dropped between them, and a table an assertion allows to change is still guarded where it is outside the compared set.
+No table is left out: a write that background work makes inside the window, such as a hold's renewal in `duty_holds`, a heartbeat in `server_processes` or a leased timer's pass in `duty_passes`, fails the case as the request's own would.
+With `IDENTIFIER_REFUSALS_DIFFERENCE_INVENTORY` set, each finding is also recorded in `differences.jsonl` ([Difference inventory records](#difference-inventory-records)).
+An R4 case that reads only the rows it names after its request takes no snapshot before it, so the guard does not hold its window.
+`TestIdentifierTableGuardNamesEachUnlistedTableThatChanged` holds the guard to a real database.
 
 ## Synthetic evidence output format
 
@@ -330,14 +343,16 @@ These collection errors and differences do not change the test's assertions or v
 Full snapshots and their probe closures live for one request only; `W` retains only its compact request delta until the corresponding `B` comparison, then releases it.
 The process holds the real `block-index` duty lease with its other idle-duty leases, waiting out any active pass before fixture writes: the periodic object-node fill must not materialize older fixtures' graph nodes and tuples inside a later request's effect window.
 No table, row or column is excluded.
+The table guard holds each capture window as it holds every other ([Storage a case compares](#storage-a-case-compares)): a table outside the compared set that changed in the window fails the case, and is recorded with the comparator `table-guard`.
 An uncompared area is never evidence of no difference, even when the answers compare equal and the case has no difference records.
 `warning-build` runs `W` alone, so its cases are listed as not compared and point at the `refusal-build` case of the same form.
 
-- `differences.jsonl` holds one record per unexplained difference: `case_id`, `mode`, `compat_list`, `comparison` (its number within the case), `comparator` (`answers` or `r4-observations`), `area` (`status`, `header`, `body`, `table`, `log`, `storage`, `effect`, `answer`, `paired-get`), `kind`, `location` and `location_group`, a fixed `detail`, `left` (`W`) and `right` (`B`), and `message_sha256`.
+- `differences.jsonl` holds one record per unexplained difference: `case_id`, `mode`, `compat_list`, `comparison` (its number within the case), `comparator` (`answers`, `r4-observations` or `table-guard`), `area` (`status`, `header`, `body`, `table`, `log`, `storage`, `effect`, `answer`, `paired-get`), `kind`, `location` and `location_group`, a fixed `detail`, `left` (`W`) and `right` (`B`), and `message_sha256`.
   Each side gives `observed`, `present`, `type` and a `class`: `absent`, `literal` (an exact value such as `[]`, `null`, a count, an error code, an enum word, an event name, or a header token list, printed in `literal`), `generated` (a bound ID, timestamp, digest or ETag), `fixture-bound` (a lone-CR slot or a registered fixture value), `text`, or `structure`.
   A side that is not `literal` prints only its `length`, a 16-hex `sha256` and, for an object with plain member names, its `keys`.
   A location keeps schema words, replaces each row key and each segment that is not a plain schema word by `#<sha256 prefix>`, and its `location_group` also folds array indexes, so records of many cases group.
   A compatibility-list rule that did not hold is recorded as `kind=compat-rule` naming its entry (such as `WB-4`), and any other difference no check describes structurally as `kind=unclassified`, each with its location and message digest only.
+  A table guard finding has `mode` `before-after`, `comparison` 0, `area` `storage`, `kind` `unlisted-table` and `location` `storage:<table>`, and its `left` and `right` are the table's rows before and after the window (roles `before` and `after`, `absent` for a table created or dropped in it); it counts among its case's and the summary's `unexplained_differences`.
 
 - `cases.jsonl` holds one record per case: `compared` (with `w_to_b_comparisons` and `unexplained_differences`) or `not-compared` with a `reason`: `not-built-at-head`, `unreachable-entry`, `did-not-run`, `ran-only-in-warning-build` (a `warning-build` form no `refusal-build` case ran), `w-answer-not-observed` (a `refusal-build` case whose form `warning-build` stored no answer for), `no-w-or-b-in-mode` (production), `ended-by-start-failure`, `ended-by-migration-failure`, `ended-by-sign-in-failure`, `ended-by-harness-failure` (with the last step), `skipped`, or `no-w-to-b-comparison-in-case` (with why, such as `warning-build` cases that run `W` alone).
   A test whose subtests are cases is not listed itself.
@@ -392,7 +407,7 @@ Against the recovery image the test asserts:
   It compares against the stored answer, or against `H`'s own replay for the routes that rebuild their answer from the resource (the comment, the re-read and the finished status change).
   Date presence and buffered HTTP/1.1 Content-Length or chunked transfer encoding are checked independently from the expected body, not copied from the observed answer.
 
-- Each replay writes nothing: the `captureEffectSnapshot` row digests of its default tables and of `artifacts`, `artifact_versions`, `comments`, `asks`, `ask_followers` and `architecture_sources` are equal before and after it.
+- Each replay writes nothing: the `captureEffectSnapshot` row digests of its default tables and of `artifacts`, `artifact_versions`, `comments`, `asks`, `ask_followers` and `architecture_sources` are equal before and after it, and no other table of schema `public` changes (the table guard, [Storage a case compares](#storage-a-case-compares)).
 
 - Fresh object, 204 and array writes are each written once and replayed under every preference.
 

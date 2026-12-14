@@ -277,6 +277,7 @@ go_test(
         "identifier_refusals_replay_e2e_test.go",
         "identifier_refusals_replay_run_e2e_test.go",
         "identifier_refusals_shards_e2e_test.go",
+        "identifier_refusals_table_guard_test.go",
         "identifier_refusals_wholeset_e2e_test.go",
         "issue_ask_repair_test.go",
         "issue_create_clients_e2e_test.go",
