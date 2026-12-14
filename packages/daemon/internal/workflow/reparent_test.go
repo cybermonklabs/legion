@@ -16,10 +16,10 @@ import (
 )
 
 // A person who makes a root that already ran a child of a running tree changes nothing in Legion:
-// no release of children and no admission sweep takes such a root in, so it stays a tree of its
+// no set_child_todo and no admission sweep takes such a root in, so it stays a tree of its
 // own. The daemon says so once per parent — on the issue, where the person reads it, and to the
-// architect of the tree it was moved under, which would otherwise wait for a release it cannot
-// make (dispatch://INFRA-714/spec R3). A later event under the same parent repeats nothing; a move
+// architect of the tree it was moved under, which would otherwise wait for a set_child_todo it
+// cannot make (dispatch://INFRA-714/spec R3). A later event under the same parent repeats nothing; a move
 // under another live tree is told anew. The engine does no I/O, so the move queues a re-parent seed
 // whose read of the parent decides the words (dispatch://INFRA-3320, R2), and the message and the
 // notice come with that read's fact.
@@ -112,7 +112,7 @@ func TestAReparentReadNamesR1sPathOnlyWhereItIsOpen(t *testing.T) {
 	t.Parallel()
 	const ran = "it ran as a tree of its own"
 	stays := "LEGION-500 is now a child of LEGION-208 in Dispatch, and it stays a tree of its own in Legion: " + ran +
-		", so the tree of LEGION-208 cannot take it in and no architect of that tree can release it."
+		", so the tree of LEGION-208 cannot take it in and no architect of that tree can set it todo."
 	today := stays + " It runs under its own architect, and its work reaches the tree of LEGION-208 only through that tree's own issues."
 	path := stays + " It runs under its own architect. LEGION-208 carries the legion label and marks requirement blocks in its primary document. " +
 		"A person's approval of that document stands for its version 7, which is its latest version. So the architect of LEGION-500 can write it as a view on LEGION-208. " +
@@ -152,8 +152,8 @@ func TestAReparentReadNamesR1sPathOnlyWhereItIsOpen(t *testing.T) {
 	}
 }
 
-// A root that never ran is adopted rather than refused, so it is told nothing: the release of
-// children takes it into the tree, and a message saying it stays its own would be false.
+// A root that never ran is adopted rather than refused, so it is told nothing: set_child_todo
+// takes it into the tree, and a message saying it stays its own would be false.
 func TestARootThatNeverRanIsToldNothingWhenItIsReparented(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -167,10 +167,10 @@ func TestARootThatNeverRanIsToldNothingWhenItIsReparented(t *testing.T) {
 		Title: "a root waiting for a slot", Parent: "LEGION-208", Rank: "Z", HandedOver: true})
 
 	if got := dispatchMessages(t, pool, "LEGION-501"); len(got) != 0 {
-		t.Fatalf("the messages on a queued root a person re-parented = %q, want none: the release adopts it", got)
+		t.Fatalf("the messages on a queued root a person re-parented = %q, want none: set_child_todo adopts it", got)
 	}
 	if got := reparentSeeds(t, pool, "LEGION-501"); len(got) != 0 {
-		t.Fatalf("the re-parent seeds of a queued root a person re-parented = %#v, want none: the release adopts it", got)
+		t.Fatalf("the re-parent seeds of a queued root a person re-parented = %#v, want none: set_child_todo adopts it", got)
 	}
 	if got := toldParent(t, pool, "LEGION-501"); got != "" {
 		t.Fatalf("the parent recorded as told = %q, want none", got)

@@ -247,7 +247,9 @@ func TestARetainedMergeForwardAskKeepsTheHoldAndCompletionFenceInAgreement(t *te
 }
 
 // An old ask whose own task row cannot identify a worker must not be delivered to the sibling,
-// the role's unscoped row, or a made-up role token.
+// the role's unscoped row, or a made-up role token. Task join, waiting, needs a, b and other, so
+// none of them merges by itself and a's line after version 2 is its reviewer's step alone, with no
+// retro or merge an implementer's place could stand on.
 func TestARetainedMergeForwardAskRequiresARecordedTaskWorker(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
@@ -273,7 +275,9 @@ func TestARetainedMergeForwardAskRequiresARecordedTaskWorker(t *testing.T) {
 				planTask{id: "a", steps: []string{"implementer", "implementer"}, agents: []claim.Agent{"impl-old", "impl-a"},
 					state: record.TaskRunning, place: stepPlace(1)},
 				planTask{id: "b", steps: []string{"implementer"}, agents: []claim.Agent{"impl-b"}, state: record.TaskRunning, place: stepPlace(1)},
-				planTask{id: "other", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskRunning, place: stepPlace(1)})
+				planTask{id: "other", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskRunning, place: stepPlace(1)},
+				planTask{id: "join", steps: []string{"implementer"}, agents: []claim.Agent{"impl-join"}, needs: []string{"a", "b", "other"},
+					state: record.TaskWaiting})
 			for _, row := range tc.rows {
 				row.Issue = key
 				seedPhase(t, pool, row)

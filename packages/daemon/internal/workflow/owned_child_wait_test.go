@@ -727,8 +727,10 @@ func TestTheFirstStepOfAnUnrelatedTaskDoesNotInheritAParentsChildWait(t *testing
 // parked at done (moveIntoTree), a child's re-entry (ReenterChild) and a next change
 // (StartNextChange). A write that raises the generation and keeps the wait is refused by the store
 // before it writes (record.Store.PutStanding). Each case seeds LEGION-208 waiting, its one task a the
-// owner, holding implementing; the re-admissions, ordinary and of a carried orphan, are admission's
-// (admit's readmit) and are held there.
+// owner, holding implementing: a root of its own, but for the re-entry, where it is a child of
+// LEGION-300's live tree, since a re-entry takes only an issue Dispatch shows under a parent
+// (treerule.ShownAsRoot leaves a parentless one to admission). The re-admissions, ordinary and of
+// a carried orphan, are admission's (admit's readmit) and are held there.
 //
 // The fault it catches is a move that keeps the old wait and owner, or names a task of the new
 // generation as its owner.
@@ -738,6 +740,7 @@ func TestEveryGenerationAdvanceClearsTheChildWaitOwner(t *testing.T) {
 		name    string
 		advance func(ctx context.Context, tx pgx.Tx, engine *Engine, issue record.Issue, root record.Issue) error
 		refused bool
+		child   bool
 	}{
 		{name: "adoption of a todo member", advance: func(ctx context.Context, tx pgx.Tx, engine *Engine, issue, root record.Issue) error {
 			issue.Status = "todo"
@@ -746,7 +749,7 @@ func TestEveryGenerationAdvanceClearsTheChildWaitOwner(t *testing.T) {
 		{name: "adoption of a member parked at done", advance: func(ctx context.Context, tx pgx.Tx, engine *Engine, issue, root record.Issue) error {
 			return engine.moveIntoTree(ctx, tx, issue, root, intake.AdoptedChild{Issue: issue.Key, Parent: root.Key})
 		}},
-		{name: "re-entry of a child", advance: func(ctx context.Context, tx pgx.Tx, engine *Engine, issue, _ record.Issue) error {
+		{name: "re-entry of a child", child: true, advance: func(ctx context.Context, tx pgx.Tx, engine *Engine, issue, _ record.Issue) error {
 			return engine.ReenterChild(ctx, tx, issue, RecordedFact(issue))
 		}},
 		{name: "next change", advance: func(ctx context.Context, tx pgx.Tx, engine *Engine, issue, _ record.Issue) error {
@@ -767,8 +770,12 @@ func TestEveryGenerationAdvanceClearsTheChildWaitOwner(t *testing.T) {
 			pool := migratedPool(t)
 			engine := returnEngine()
 			root := stepRootOf(t, pool, "LEGION-300", phase.Implementing)
-			waiting := cwSeedWaiting(t, pool, cwParent, phase.Implementing)
-			seedTreeLifecycle(t, pool, cwParent)
+			var under []func(*record.Issue)
+			if tc.child {
+				under = append(under, func(issue *record.Issue) { issue.Tree, issue.Parent = root.Key, &root.Key })
+			}
+			waiting := cwSeedWaitingOn(t, pool, cwParent, phase.Implementing, nil, under...)
+			seedTreeLifecycle(t, pool, waiting.Tree)
 			before := storedIssue(t, pool, cwParent)
 			if before.ChildrenWait == nil || before.ChildrenWait.Owner.String() != "default" {
 				t.Fatalf("premise: %s holds the wait %+v, want one of its one task, default", cwParent, before.ChildrenWait)

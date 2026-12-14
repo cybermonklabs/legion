@@ -83,6 +83,10 @@ func (s taskRecords) Runs(ctx context.Context, _ pgx.Tx, issues []string) ([]rec
 	return s.Store.Runs(ctx, s.tx, issues)
 }
 
+func (s taskRecords) PullRequestLinksOf(ctx context.Context, _ pgx.Tx, issue string) ([]record.PullRequestLink, error) {
+	return s.Store.PullRequestLinksOf(ctx, s.tx, issue)
+}
+
 // roundKey is the issue of the tests of a review round read by task.
 const roundKey = "LEGION-208"
 

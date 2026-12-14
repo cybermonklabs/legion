@@ -139,14 +139,15 @@ func TestEveryMoveIntoHeldKeepsWhenItsHoldBegan(t *testing.T) {
 
 // The move of one task that leaves its issue held for another task's hold is a move into held, and
 // dates that hold at the engine's clock (record.Hold.Since) as the other moves into held do. With
-// task a at its one step, implementing, with its own pull request, and task b at its review, the
-// owner's stop of b while a runs holds no issue and dates no hold (stopTask). An hour later a's
-// implementation passes: a is done at its last step and no task runs, so the move leaves the issue
-// held for b's stop, and its hold began at that move.
+// task a at its one step, implementing, with its own pull request, task b at its review, and task
+// c, which needs both, waiting, the owner's stop of b while a runs holds no issue and dates no hold
+// (stopTask). c needs a and b, so neither merges by itself and a's line ends at its one step. An
+// hour later a's implementation passes: a is done at its last step, c still waits on b, and no task
+// runs, so the move leaves the issue held for b's stop, and its hold began at that move.
 //
 // The fault it catches is a move into held that dates no hold, so the hold reads no moment, or the
 // moment of an earlier hold that ended (its control: arrive dating only a hold it was given, the
-// guard `if hold != nil && standsHeld(written) {`, under which the hold reads no moment).
+// guard `if hold != nil && heldAsWritten(written) {`, under which the hold reads no moment).
 func TestAMoveThatLeavesTheIssueHeldForAnotherTaskDatesItsHold(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -154,7 +155,8 @@ func TestAMoveThatLeavesTheIssueHeldForAnotherTaskDatesItsHold(t *testing.T) {
 	root := stepRoot(t, pool, phase.Implementing)
 	seedTasks(t, pool, root.Key, root.Generation,
 		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, state: record.TaskRunning, place: stepPlace(1)},
-		planTask{id: "b", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer-2", "reviewer"}, state: record.TaskRunning, place: stepPlace(2)})
+		planTask{id: "b", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer-2", "reviewer"}, state: record.TaskRunning, place: stepPlace(2)},
+		planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-3"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
 	seedTaskPRs(t, pool, root.Key, "a")
 
 	if result := applyFacts(t, pool, engine)("stop", ownersStop(t, root, "b")); result.Refusal != nil {

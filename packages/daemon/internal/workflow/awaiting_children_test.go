@@ -73,16 +73,16 @@ func cwSeedWaiting(t *testing.T, pool *pgxpool.Pool, key string, start phase.Pha
 }
 
 // cwSeedWaitingOn is cwSeedWaiting on the plan rows ownPlan writes (cwSeedParentOn), whose task
-// runs at the place of start.
-func cwSeedWaitingOn(t *testing.T, pool *pgxpool.Pool, key string, start phase.Phase, ownPlan func()) record.Issue {
+// runs at the place of start, with each of change applied after the wait.
+func cwSeedWaitingOn(t *testing.T, pool *pgxpool.Pool, key string, start phase.Phase, ownPlan func(), change ...func(*record.Issue)) record.Issue {
 	t.Helper()
 	waited := cwAt.Add(-time.Hour)
-	return cwSeedParentOn(t, pool, key, phase.AwaitingChildren, 42, ownPlan, func(issue *record.Issue) {
+	return cwSeedParentOn(t, pool, key, phase.AwaitingChildren, 42, ownPlan, append([]func(*record.Issue){func(issue *record.Issue) {
 		issue.Status = "in_progress"
 		issue.ChildrenWait = &record.ChildrenWait{Start: start, Task: "Continue parent. Issue: " + key + ". Phase: " + string(start) + ".",
 			Reason: "the tester completed testing, while these Dispatch children of " + key + " were open: " + cwChild + " (todo)", Since: waited}
 		issue.ChildrenWaitedAt = &waited
-	})
+	}}, change...)...)
 }
 
 // cwTransition applies one transition of key on trigger toward target, with handoff the row the
@@ -274,10 +274,10 @@ func TestTheAwaitingChildrenNoticeNamesTheWaitAndCarriesWhatItReplaces(t *testin
 				cwParent + " is in awaiting_children",
 				"open child under it: " + cwChild + " (todo), LEGION-210 (backlog).",
 				ChildCycleReason(cwChild, cwParent) + ".",
-				"The wait ends when no child under " + cwParent + " is open",
+				"The wait ends when no child under " + cwParent + " is open: each one set todo and run until it leaves the workflow",
 				"goes back to the start it held by itself",
 				"(" + waitingOnChildren + ")",
-				"A child you released and a child you did not release leave by the same status write. " + record.EndChildRule,
+				"Set each child that should run todo with set_child_todo. " + record.EndChildRule,
 			}, tc.carries...) {
 				if !strings.Contains(notice.Reason, want) {
 					t.Fatalf("the notice's reason %q does not say %q", notice.Reason, want)
@@ -309,33 +309,39 @@ func TestTheChildrenNoticesEndEachCycleSentenceWithAFullStop(t *testing.T) {
 	}
 }
 
-// The children-first notice suggests no move of a child under another issue of the parent's tree,
-// since an open child holds every phase start of the issue it stands under, so that issue would
-// wait too (dispatch://INFRA-3320 R11, "so the texts stop suggesting it"): the one move it names
-// takes a child out from under the parent to an issue outside its tree or to no parent, and it
-// says the child goes never under another issue of this tree, with the reason.
+// The children-first notice suggests no move of a child at all: an architect detaches no child,
+// and the controller or a person moves one (dispatch://INFRA-3320 R11), so the notice names none
+// out from under the parent and none under another issue of the parent's tree, where an open
+// child would hold every phase start of the issue it stands under. It says the parent starts once
+// the last child has closed or the controller or a person has moved it, and that a child set todo
+// stays under the parent, since the wait ends when that child closes.
 func TestTheChildrenFirstNoticeNamesNoMoveUnderAnotherIssueOfTheTree(t *testing.T) {
 	t.Parallel()
 	reason := ChildrenFirstNotice(record.ChildWait{Parent: cwParent, Open: []record.OpenChild{{Key: cwChild, Status: "todo"}}}).Reason
 	for _, want := range []string{
-		"moved out from under " + cwParent + " to an issue outside its tree or to no parent;",
-		"Move out from under " + cwParent + ", to no parent, only a child you have not released and that should not run now, and never under another issue of this tree: an open child holds every phase start of the issue it stands under.",
+		cwParent + " starts its own first phase when the last of them has closed, or the controller or a person has moved it.",
+		"A child set todo, a held one included, stays under " + cwParent + ", because this wait ends when that child closes.",
 	} {
 		if !strings.Contains(reason, want) {
 			t.Errorf("the children-first notice's reason %q does not say %q", reason, want)
 		}
 	}
+	for _, move := range []string{"out from under", "under another issue"} {
+		if strings.Contains(reason, move) {
+			t.Errorf("the children-first notice's reason %q names a move of a child (%q), want none", reason, move)
+		}
+	}
 }
 
 // A child of another project counts as an open child of its parent, but the parent's architect
-// neither releases nor ends it: it runs as the top of a tree of its own, in its own project, once
-// it has the legion label. Each text that tells that architect to release and run each open child
-// says so once: the children-first notice, the awaiting_children notice, the sign-off's and the
-// close's refusals over an open Dispatch child, the retro-held notice of such a child, and the
+// neither sets it todo nor ends it: it runs as the top of a tree of its own, in its own project,
+// once it has the legion label. Each text that tells that architect to set todo and run each open
+// child says so once: the children-first notice, the awaiting_children notice, the sign-off's and
+// the close's refusals over an open Dispatch child, the retro-held notice of such a child, and the
 // WAITING_ON_CHILDREN refusal an architect receives.
 func TestTheChildrenWaitNoticesSayAChildOfAnotherProjectIsNotTheirs(t *testing.T) {
 	t.Parallel()
-	const sentence = "A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, " +
+	const sentence = "A child of another project is not yours to set todo or end: it runs as the top of a tree of its own, in its own project, " +
 		"once it has the legion label, and its own architect or a person moves it."
 	open := []record.OpenChild{{Key: "OTHR-9", Status: "todo"}, {Key: cwChild, Status: "backlog"}}
 	held := acceptanceHold{code: signOffChildOpen, names: openChildNames(open)}
