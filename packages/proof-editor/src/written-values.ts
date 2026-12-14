@@ -206,6 +206,11 @@ const list: Handle = (node, parent, state, info) => {
   const bullet = state.options.bullet;
   const increment = state.options.incrementListMarker;
   state.options.bullet = needsAsterisk ? "*" : "-";
+  // mdast-util-to-markdown keeps the last list's bullet across a container's opening, so the first
+  // list inside a quote, typed block or definition would look adjacent to a list before it.
+  if (siblings[index] !== node || siblings[index - 1]?.type !== "list") {
+    state.bulletLastUsed = undefined;
+  }
   try {
     if (shaped.ordered !== true) return defaultHandlers.list(shaped, parent, state, info);
     const order = shaped.start;
@@ -228,10 +233,24 @@ const list: Handle = (node, parent, state, info) => {
   }
 };
 
+const thematicBreak: Handle = (node, parent, state) => {
+  const rule = state.options.rule;
+  if (parent?.type === "listItem" && parent.children[0] === node) {
+    // Adjacent lists can switch to `*` after the list handler checks for a rule's `*`.
+    state.options.rule = state.bulletCurrent === "*" ? "-" : "*";
+  }
+  try {
+    return defaultHandlers.thematicBreak(node, parent, state);
+  } finally {
+    state.options.rule = rule;
+  }
+};
+
 const extension: Options = {
   handlers: {
     containerDirective,
     list,
+    thematicBreak,
     ...writtenFootnoteHandlers,
     ...codeSpanHandlers,
     ...quotedListSpacingHandlers,

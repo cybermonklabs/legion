@@ -278,10 +278,7 @@ func TestEveryAttributeEncodingIsTheBases(t *testing.T) {
 				// rows' trees only hold in part (an absent level or rowspan the reader defaults, a column
 				// width Markdown has no syntax for). Any other writing must read back as the tree.
 				if prefix, markdown := strings.CutSuffix(field, "markdown"); markdown {
-					if attributeRecordedBytes(input.Fields[field], actual) {
-						continue
-					}
-					if err := attributeMarkdownReadback(actual, writtenTrees[prefix], input.Source, prefix); err != nil {
+					if err := attributeMarkdownVerdict(input.attributeEncodingRef, prefix, input.Fields[field], actual, writtenTrees[prefix]); err != nil {
 						t.Errorf("%s: field %s: %v", input.Name, field, err)
 					}
 					continue
@@ -334,6 +331,62 @@ func attributeRecordedBytes(want, actual string) bool {
 	return actual == want
 }
 
+func attributeMarkdownVerdict(row attributeEncodingRef, prefix, recorded, markdown string, tree *Node) error {
+	if (row.Source == "corpus" && row.Name == "testdata/corpus/marks-on-images.md") ||
+		(row.Source == "fixtures.json" && row.Name == "marks-on-images") {
+		original, err := os.ReadFile(attributeImageBaseline)
+		if err != nil {
+			return err
+		}
+		if attributeEncodingSHA256(original) != attributeImageBaselineSHA {
+			return fmt.Errorf("the original image byte capture changed")
+		}
+		want, err := attributeImageBytes(string(original))
+		if err != nil {
+			return err
+		}
+		got, err := attributeImageBytes(markdown)
+		if err != nil {
+			return err
+		}
+		if len(got) != len(want) {
+			return fmt.Errorf("written markdown holds %d images, the original capture %d", len(got), len(want))
+		}
+		var differs []string
+		for index := range want {
+			if got[index] != want[index] {
+				differs = append(differs, fmt.Sprintf("image %d written %q, original %q", index+1, got[index], want[index]))
+			}
+		}
+		if len(differs) > 0 {
+			return fmt.Errorf("written image bytes differ from the original capture: %s", strings.Join(differs, "; "))
+		}
+	}
+	if attributeRecordedBytes(recorded, markdown) {
+		return nil
+	}
+	return attributeMarkdownReadback(markdown, tree, row.Source, prefix)
+}
+
+func attributeImageBytes(markdown string) ([]string, error) {
+	tree, err := ReadSyntax(markdown)
+	if err != nil {
+		return nil, err
+	}
+	var images []string
+	WalkSyntax(tree, func(node *SyntaxNode) bool {
+		if node.Type == "image" {
+			if node.From < 0 || node.To < node.From || node.To > len(markdown) {
+				err = fmt.Errorf("image has no source span: %d:%d", node.From, node.To)
+				return false
+			}
+			images = append(images, markdown[node.From:node.To])
+		}
+		return true
+	})
+	return images, err
+}
+
 // attributeFieldUnpinned reports whether D4 leaves field of row unpinned: the full JSON of the int64
 // spans at 2^53 and 2^53+1 and of the 1.5 colspan. Their number, token and equality are still
 // compared, without pinning the source form.
@@ -364,7 +417,24 @@ func attributeMarkdownReadback(markdown string, tree *Node, source, prefix strin
 			return fmt.Errorf("read written markdown: %w", err)
 		}
 	}
-	if difference := readDifference(asWritten(tree), back, skip{}); difference != "" {
+	written := cloneNode(tree)
+	Walk(written, func(node *Node) bool {
+		if listSpread(node).state != attrAbsent {
+			return true
+		}
+		switch node.Type {
+		case "bullet_list", "ordered_list", "list_item":
+			for _, field := range nodeAttrCodecs[node.Type].decls {
+				if field.name == "spread" && field.hasDefault {
+					if value, ok := field.editorDefault.(bool); ok {
+						setListSpread(node, Some(value))
+					}
+				}
+			}
+		}
+		return true
+	})
+	if difference := readDifference(asWritten(written), back, skip{}); difference != "" {
 		return fmt.Errorf("written markdown changes the recorded tree: %s", difference)
 	}
 	return nil
@@ -399,6 +469,110 @@ func TestAttributeMarkdownReadbackKeepsWrittenAttributes(t *testing.T) {
 			}
 			if err := attributeMarkdownReadback(dropped, tree, policy.source, policy.prefix); err == nil || !strings.Contains(err.Error(), "title") {
 				t.Fatalf("a writer dropping the title = %v, want a title difference", err)
+			}
+		})
+	}
+}
+
+func TestAttributeMarkdownReadbackUsesTheListsDeclaredSpreadDefault(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct{ name, tight, spread string }{
+		{"bullet", "- one\n- two\n", "- one\n\n- two\n"},
+		{"ordered", "1. one\n2. two\n", "1. one\n\n2. two\n"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			tight, err := parseAttributeMarkdown(test.tight, "b")
+			if err != nil {
+				t.Fatal(err)
+			}
+			absent := cloneNode(tight)
+			absent.Children[0].ClearListSpread()
+			before, err := absent.JSON()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := attributeMarkdownReadback(test.tight, absent, "in-memory-ygo", ""); err != nil {
+				t.Errorf("an absent list spread does not read as its declared default: %v", err)
+			}
+			after, err := absent.JSON()
+			if err != nil || !bytes.Equal(before, after) {
+				t.Errorf("the Markdown comparison changed the captured absent attribute: %s (%v), want %s", after, err, before)
+			}
+			spread, err := parseAttributeMarkdown(test.spread, "b")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, changed := range []struct {
+				markdown string
+				tree     *Node
+			}{{test.tight, spread}, {test.spread, tight}} {
+				if err := attributeMarkdownReadback(changed.markdown, changed.tree, "in-memory-ygo", ""); err == nil || !strings.Contains(err.Error(), "spread") {
+					t.Errorf("a real true/false spread change returned %v, want a spread mismatch", err)
+				}
+			}
+		})
+	}
+}
+
+const attributeImageBaseline = "testdata/marks-on-images-original.md"
+const attributeImageBaselineSHA = "6cfcd2d6a8dbf4bca79187919ac5ef8d1b35337b7e7357e3371c4d70a73c1cd6"
+
+func TestAttributeMarkdownVerdictPinsImageBytes(t *testing.T) {
+	t.Parallel()
+	raw, err := os.ReadFile(attributeImageBaseline)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := attributeEncodingSHA256(raw); got != attributeImageBaselineSHA {
+		t.Fatalf("the original image byte capture has SHA-256 %s, want %s", got, attributeImageBaselineSHA)
+	}
+	original := string(raw)
+	tree, err := parseAttributeMarkdown(original, "b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []attributeEncodingRef{
+		{Source: "corpus", Name: "testdata/corpus/marks-on-images.md"},
+		{Source: "fixtures.json", Name: "marks-on-images"},
+	} {
+		t.Run(row.Source, func(t *testing.T) {
+			recorded := "sha256:" + attributeImageBaselineSHA
+			if err := attributeMarkdownVerdict(row, "", recorded, original, tree); err != nil {
+				t.Fatalf("the original image bytes are refused: %v", err)
+			}
+			for _, outside := range []struct{ name, old, new string }{
+				{"space entity", "&#32;", "&#x20;"},
+				{"bullets", "- ![x](i.png)", "* ![x](i.png)"},
+				{"table padding", "| a |\n| --- |\n| ![x](i.png) |", "| a           |\n| ----------- |\n| ![x](i.png) |"},
+			} {
+				t.Run(outside.name, func(t *testing.T) {
+					respelled := strings.ReplaceAll(original, outside.old, outside.new)
+					if respelled == original {
+						t.Fatal("the non-image control changed no bytes")
+					}
+					if err := attributeMarkdownVerdict(row, "", recorded, respelled, tree); err != nil {
+						t.Errorf("a non-image spelling with the same reading is refused: %v", err)
+					}
+				})
+			}
+			for _, image := range []struct{ name, old, new string }{
+				{"HTML", "![r <b> s]", `![r \<b> s]`},
+				{"CDATA", `![r \<\!\[CDATA\[x\]\]\> s]`, `![r \<!\[CDATA\[x\]\]> s]`},
+			} {
+				t.Run(image.name, func(t *testing.T) {
+					changed := strings.Replace(original, image.old, image.new, 1)
+					if changed == original {
+						t.Fatal("the image control changed no bytes")
+					}
+					if err := attributeMarkdownReadback(changed, tree, row.Source, ""); err != nil {
+						t.Fatalf("the image spelling control must keep the parsed tree: %v", err)
+					}
+					for _, captured := range []string{recorded, "sha256:" + attributeEncodingSHA256([]byte(changed))} {
+						if err := attributeMarkdownVerdict(row, "", captured, changed, tree); err == nil {
+							t.Errorf("changed image bytes passed with capture %s; neither read-back nor a recaptured hash may excuse them", captured)
+						}
+					}
+				})
 			}
 		})
 	}

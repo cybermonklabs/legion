@@ -582,9 +582,9 @@ func TestRejectSuggestionRefusesARemovalTheDocumentCannotHold(t *testing.T) {
 
 // A reject whose removal empties a task item's first paragraph above a block of its own is taken:
 // the document stores the item as the plain item, the same list with the emptied item's box
-// removed, the block after it kept, and reads on. The live item keeps its emptied first paragraph,
-// which the writer writes as nothing, so the stored text is compared by the tree it reads as, not
-// by its spelling.
+// removed and the block after it on its marker's line. The live item keeps its emptied first
+// paragraph, but a second paragraph reads back as the item's first in either spelling, so the
+// writer must use the spelling that its next parse and render keep.
 func TestRejectSuggestionEmptyingATaskAboveABlockStoresThePlainItem(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ name, spec, want string }{
@@ -593,10 +593,6 @@ func TestRejectSuggestionEmptyingATaskAboveABlockStoresThePlainItem(t *testing.T
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			want, err := pmdoc.Parse(test.want)
-			if err != nil {
-				t.Fatalf("parse the plain item: %v", err)
-			}
 			service, artifactID := newTestService(t)
 			service.settle = time.Hour
 			seedServiceText(t, service, artifactID, test.spec)
@@ -604,14 +600,7 @@ func TestRejectSuggestionEmptyingATaskAboveABlockStoresThePlainItem(t *testing.T
 			if err := joinedRejectSuggestion(service, artifactID, "ins", model.Actor{Kind: "user", ID: "alice"}); err != nil {
 				t.Fatalf("reject: %v", err)
 			}
-			testwait.Until(t, fmt.Sprintf("the document to read as the plain item %q", test.want), func() (string, bool) {
-				stored, err := service.Text(context.Background(), artifactID)
-				if err != nil {
-					return fmt.Sprintf("%q (%v)", stored, err), false
-				}
-				read, err := pmdoc.Parse(stored)
-				return fmt.Sprintf("%q (%v)", stored, err), err == nil && read.Equal(want)
-			})
+			waitForDocumentText(t, service, artifactID, test.want)
 		})
 	}
 }
