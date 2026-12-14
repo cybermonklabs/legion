@@ -741,9 +741,15 @@ test("hidden MathML on an ask paints nothing and takes no sampled hit points", a
     };
     const reading = await readFormula(page, "ask", shell, formula, false, neighbours, true);
     const wrapper = shell.locator(".katex-mathml");
+    // The drawn formula lies over the wrapper's box, so the wrapper takes hit points only once its
+    // clip is gone and the drawing lets pointer events through.
+    const drawing = shell.locator(".katex-html");
     let exposed: Reading;
     await wrapper.evaluate((element) => {
       (element as HTMLElement).style.setProperty("clip-path", "none", "important");
+    });
+    await drawing.evaluate((element) => {
+      (element as HTMLElement).style.setProperty("pointer-events", "none", "important");
     });
     try {
       exposed = await readFormula(
@@ -758,6 +764,9 @@ test("hidden MathML on an ask paints nothing and takes no sampled hit points", a
     } finally {
       await wrapper.evaluate((element) => {
         (element as HTMLElement).style.removeProperty("clip-path");
+      });
+      await drawing.evaluate((element) => {
+        (element as HTMLElement).style.removeProperty("pointer-events");
       });
     }
     await testInfo.attach("ask-mathml-readings.json", {
@@ -774,7 +783,7 @@ test("hidden MathML on an ask paints nothing and takes no sampled hit points", a
     ).toBeGreaterThan(0.5);
     expect(
       exposed.mathML?.hit,
-      "removing the MathML clip lets the wrapper take sampled hit points"
+      "the unclipped wrapper takes sampled hit points once the drawing lets them through"
     ).toBeGreaterThan(0);
   } finally {
     await alice.close();
