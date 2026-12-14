@@ -414,12 +414,11 @@ The job `.github/workflows/release.yaml#worker_image_attest` passes `needs.worke
 
 ## Why a kind proof dispatches the build of its own head first
 
-Eight hosted proofs need the worker image of their checkout's own commit, ghcr.io/cybermonklabs/legion-worker:sha-<12 hex of HEAD>, which `scripts/e2e/lib/kind-sandbox.sh#kind_sandbox_worker_image` reads by digest.
-Seven run it: shared-clone-kind.sh, shared-review-kind.sh, cache-remake-kind.sh, issue-pod-start-kind.sh, issue-pod-start-small-kind.sh (which runs issue-pod-start-kind.sh with --small), role-profile-kind.sh and automatic-upgrade-kind.sh.
-The eighth, stale-plugin-no-install-kind.sh, first launches its Claude Code worker with the older commit's own daemon and image, then boots HEAD over the same store configured with HEAD's image.
+Hosted proofs that read their checkout's own worker image use ghcr.io/cybermonklabs/legion-worker:sha-<12 hex of HEAD>, which `scripts/e2e/lib/kind-sandbox.sh#kind_sandbox_worker_image` reads by digest.
+stale-plugin-no-install-kind.sh first launches its Claude Code worker with the older commit's own daemon and image, then boots HEAD over the same store configured with HEAD's image.
 HEAD must accept the worker's genuine ready and activity calls, deliver an operator task and keep its older pod, so the proof needs HEAD's image digest even though no pod runs it.
 Their rows in .github/e2e-scripts.json carry `"head_worker_image": true`.
-The last case of .github/scripts/select-e2e-proofs.test.sh holds that list to what scripts/e2e calls: it fails for a script that calls kind_sandbox_worker_image, or execs one that does, and is not on it.
+The script scan in .github/scripts/select-e2e-proofs.test.sh finds those calls and wrapper scripts, requires the flag on their hosted rows, and checks the real selector's output for every hosted row.
 
 No pull request builds that image now.
 The router's job runs on merge groups and the daily full run ([its section](#why-the-job-runs-on-merge-groups-and-the-daily-full-run)), and neither call pushes an image ([its section](#why-a-merge-group-pushes-and-attests-nothing)).
