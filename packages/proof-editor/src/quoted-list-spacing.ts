@@ -272,11 +272,23 @@ function spacingAfterList(scope: Scope, list: Block, next: Block): [Block | unde
   return [spaced, blanks];
 }
 
-/** The blank lines after `list`, before `next`, where the reader's count decides them; undefined
- *  where any count spaces nothing and the other rules decide. */
-function afterList(scope: Scope, list: Block, next: Block): number | undefined {
+/** The blank lines after `list`, before `next`, in `parent`, where the reader's count decides
+ *  them; undefined where any count spaces nothing and the other rules decide. */
+function afterList(scope: Scope, list: Block, next: Block, parent: Block): number | undefined {
   const last = lastChild(list);
   if (definitionEndsItem(scope, last)) return afterDefinitionItem(scope, last as Block, next);
+  // In a definition outside a quote, the reader ends an empty item at a blank line after it, so
+  // after a list that ends in one the line spreads the item holding the list: a spread item
+  // writes it, as outside a definition.
+  if (
+    scope.definition &&
+    scope.quotes === 0 &&
+    parent.type === "listItem" &&
+    parent.spread === true &&
+    holdsOnlyAnEmptyParagraph(spacedAfter(list, false))
+  ) {
+    return undefined;
+  }
   const [spaced, spacing] = spacingAfterList(scope, list, next);
   if (spaced?.spread === true) return spacing;
   // A blank line inside a definition can spread the list item around it even when the next
@@ -334,7 +346,7 @@ export const quotedListSpacingJoin: Join = (left, right, parent, state) => {
       return betweenItems(scope, leftBlock, rightBlock);
     }
     if (left.type === "list") {
-      const after = afterList(scope, leftBlock, rightBlock);
+      const after = afterList(scope, leftBlock, rightBlock, parent as Block);
       if (after !== undefined) return after;
     }
   }

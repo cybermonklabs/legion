@@ -1131,19 +1131,25 @@ for (const [state, seed, quotedSpread = true] of yRows)
 // and then, but in the last row, the word of the item that holds the sublist (`P`, or `Q` a level
 // down). The sublist ends in an empty item, which both writers write as its marker alone, and the
 // item's next block after a blank line, which keeps the item spread; the block reads back after
-// the sublist, in the item.
+// the sublist, in the item. The same holds in a footnote definition, where the reader gives a
+// blank line after an item to that item (./quoted-list-spacing.ts), but ends an empty item there.
+const inDefinition = (markdown: string): string =>
+  `x[^f]\n\n[^f]: a\n\n${markdown.replace(/^(?=.)/gm, "    ")}`;
 for (const [seed, words, written] of [
   ["- P\n\n  - k\n\n  y\n", ["k", "P"], "-\n  -\n\n  y\n"],
   ["- P\n\n  - k\n\n  ```\n  c\n  ```\n", ["k", "P"], "-\n  -\n\n  ```\n  c\n  ```\n"],
   ["- P\n\n  - Q\n\n    - k\n\n    y\n", ["k", "Q"], "- P\n\n  -\n    -\n\n    y\n"],
   ["- w\n\n  - k\n\n  y\n", ["k"], "- w\n\n  -\n\n  y\n"],
-] as const)
-  addWithQuote({
-    state: `${words.join(", then ")} deleted, leaving a sublist that ends in an empty item before the item's next block`,
-    seed,
+] as const) {
+  const state = `${words.join(", then ")} deleted, leaving a sublist that ends in an empty item before the item's next block`;
+  addWithQuote({ state, seed, make: deleteWords(...words), written });
+  exactTreeRows.push({
+    state: `${state}, in a footnote definition`,
+    seed: inDefinition(seed),
     make: deleteWords(...words),
-    written,
+    written: inDefinition(written),
   });
+}
 
 for (const times of [1, 2, 3])
   exactTreeRows.push({
