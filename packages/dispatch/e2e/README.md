@@ -1845,6 +1845,9 @@ Each names a `testIgnore` of its own because `e2e/playwright.config.ts`'s own `t
 project's `testIgnore` replaces this one's, so an array without `stubSpecs` is what lets these
 rows reach the projects that exist for them: `[]` for `stub-phone` and `stub-layout`, and for
 `stub` the layout spec alone (`layoutRuleSpecs`), whose rows `stub-layout` runs.
+`stub-layout` is declared beside the list, as `stubLayoutProject`, under the same
+`stub.declared`, because the config lists it first (the paragraph of `stub-layout`); what this
+paragraph says of the three holds for it too.
 Recording (`DISPATCH_E2E_STUB_RECORD=1`) is the one run where these rows meet the real stack:
 the project takes the harness's base URL, the static server is not started, and each row writes
 what it fetched (e2e/stub/stub-test.ts).
