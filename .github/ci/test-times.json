@@ -1,13 +1,13 @@
 {
   "head": "61b3bdad9f8fbb7a1b7ec275b0651d1fa9c52825",
   "runs": {
-    "pack": ["49384048764", "49384059347", "49384068897", "49422519350", "49608249571"],
+    "pack": ["49384048764", "49384059347", "49384068897", "49422519350", "49622495694"],
     "ordinary": [],
     "pair": ["49384048764", "49384059347", "49384068897"]
   },
   "supplemental_heads": {
     "49422519350": "9442a79a2f26676e4e068e93942725db4b64e98a",
-    "49608249571": "48c2b55eb3828f3098020f99955448fb1005f716"
+    "49622495694": "ffcf1c6adee6baee2280ce36b2a52b6fc6f8b278"
   },
   "targets": {
     "//.github/actions/architecture-check:check_test": {
@@ -463,8 +463,8 @@
       "uncached_runs": ["49384048764"]
     },
     "//.github/scripts:shellcheck_changed": {
-      "uncached_seconds": 385.9,
-      "uncached_runs": ["49608249571"]
+      "uncached_seconds": 209,
+      "uncached_runs": ["49622495694"]
     },
     "//.github/scripts:squawk_migrations_test": {
       "uncached_seconds": 1.9,
