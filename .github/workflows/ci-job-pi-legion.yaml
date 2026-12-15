@@ -111,7 +111,7 @@ jobs:
     timeout-minutes: 40
     env:
       JOB_TIMEOUT_MINUTES: 40 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-      # The nats service below; .bazelrc's ci configuration passes it to the tests.
+      # The nats service below; the test macros give it to the job's external tests.
       LEGION_TEST_NATS_URL: nats://127.0.0.1:4222
       CONFIGURED_GROUP: pi-legion/pi-legion
     # The NATS server the Envoy role claim of extensions/controller-start-omp.test.ts's controller

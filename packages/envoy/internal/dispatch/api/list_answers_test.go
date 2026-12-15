@@ -165,17 +165,18 @@ func TestAnUnchangedListAnswersNotModifiedToItsOwnETag(t *testing.T) {
 }
 
 func TestTimedCommentListGetsAFreshIDWhenNotModified(t *testing.T) {
-	// Not parallel: captureLog swaps the default logger.
-	handler := newTestHandler(t)
+	t.Parallel()
+	logged, logger := serverLog()
+	handler, _, _ := newTestServer(t, testServerOptions{logger: logger})
 	_, comments, _ := listTargets(t, handler, "TIMED", 1)
-	logged := captureLog(t)
+	before := len(accessLines(t, logged))
 
 	first := listRead(t, handler, comments, listReadOptions{timed: true})
 	etag := listETagOf(t, first, comments)
 	again := listRead(t, handler, comments, listReadOptions{timed: true, etag: etag})
 	requireNotModified(t, again, etag, comments)
 
-	lines := accessLines(t, logged)
+	lines := accessLines(t, logged)[before:]
 	if len(lines) != 2 {
 		t.Fatalf("two requests wrote %d access-log lines: %v", len(lines), lines)
 	}
@@ -485,7 +486,7 @@ func TestAWarmGzipReadOfAListIsCompressedOnce(t *testing.T) {
 }
 
 // emptyIssuesAsAScenarioResetDoes leaves the database as the browser harness leaves it between
-// scenarios (packages/dispatch/e2e/seed.ts): every issue and everything keyed to one is gone, and
+// scenarios (packages/dispatch/e2e/reset.ts): every issue and everything keyed to one is gone, and
 // each project numbers from 1 again, so the issues of what follows take the keys of what came
 // before. comment_watermarks is not emptied here for the same reason the reset does not empty it:
 // it carries no foreign key into anything the reset names, so nothing reaches it (migration

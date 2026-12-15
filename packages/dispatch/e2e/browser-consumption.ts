@@ -44,6 +44,7 @@ const environmentNames = [
   "DISPATCH_E2E_FIRST_ROLLOUT_COMMIT",
   "DISPATCH_E2E_BINARY_B",
   "DISPATCH_E2E_SERVER_BIN",
+  "DISPATCH_E2E_WEB_DIST",
   "DISPATCH_E2E_WEB_DIST_B",
   "DISPATCH_E2E_RETENTION_BUILD",
 ] as const;
@@ -54,13 +55,15 @@ type SourceBinding =
   | "build-dispatch-build-directory-commit-file"
   | "none";
 
-/** This tree's own `web/dist` (`webDistOf("a")`) is built by the job's dashboard step, outside
- *  Bazel, and is a declared input of the browser test spawn: Bazel records each of its files'
- *  digests among that spawn's inputs, and the expected commit is the `GITHUB_SHA` Bazel records in
- *  the same spawn's environment. A dist with a `COMMIT` beside it (`distCommit`) is a
- *  `build-dispatch-build.sh` directory, known by that file alone: a plain workflow step can write
- *  such a directory with no Bazel build spawn and no receipt, so its label claims neither. Any
- *  other dist has no binding. Neither binding shows which sources were built. */
+/** In a Bazel browser target, this tree's own dist (`webDistOf("a")`) is
+ *  `//packages/dispatch:web_dist`, a Bazel build output and a declared input of the test spawn:
+ *  Bazel records each of its files' digests among that spawn's inputs, and the build spawn that
+ *  wrote it in the same execution log, so the dist is tied to the sources that build read. No
+ *  browser target inherits `GITHUB_SHA`, so no expected commit comes from the test spawn's
+ *  environment. A dist with a `COMMIT` beside it (`distCommit`) is a `build-dispatch-build.sh`
+ *  directory, known by that file alone: a plain workflow step can write such a directory with no
+ *  Bazel build spawn and no receipt, so its label claims neither. Any other dist has no binding.
+ *  Neither label alone shows which sources were built. */
 function sourceBindingOf(dir: string): SourceBinding {
   const resolved = resolve(dir);
   if (resolved === webDistOf("a")) return "native-test-spawn-declared-input-digests";
@@ -188,9 +191,10 @@ export async function measureBrowserResponse(
   }: BrowserResponseExpectation,
   before: ReadonlySet<string>,
   requests: readonly ProxiedRequest[],
-  problems: string[]
+  problems: string[],
+  capturedBytes?: Buffer
 ): Promise<BrowserBodyMeasurement> {
-  const bytes = await response.body();
+  const bytes = capturedBytes ?? (await response.body());
   const sha256 = createHash("sha256").update(bytes).digest("hex");
   const isDocument = component === "web/index.html";
   let componentSha256 = sha256;
@@ -270,6 +274,20 @@ export async function measureBrowserLoad<T>(
 ): Promise<T> {
   const origin = new URL(side.origin).origin;
   const before = new Set((await proxyRequests(origin)).map((request) => request.id));
+  const bodies = new Map<Response, Promise<PromiseSettledResult<Buffer>[]>>();
+  const captureBody = (response: Response) => {
+    const request = response.request();
+    const url = new URL(response.url());
+    if (
+      request.frame() === page.mainFrame() &&
+      url.origin === origin &&
+      (request.isNavigationRequest() ||
+        (request.resourceType() === "script" && url.pathname === side.dist.entry))
+    ) {
+      bodies.set(response, Promise.allSettled([response.body()]));
+    }
+  };
+  page.on("response", captureBody);
   const documentResponse = page.waitForResponse(
     (response) =>
       response.request().isNavigationRequest() &&
@@ -291,6 +309,7 @@ export async function measureBrowserLoad<T>(
     entryResponse,
     Promise.resolve().then(navigate),
   ]);
+  page.off("response", captureBody);
   let requests: ProxiedRequest[] = [];
   try {
     requests = await proxyRequests(origin);
@@ -308,6 +327,10 @@ export async function measureBrowserLoad<T>(
       continue;
     }
     try {
+      const captured = bodies.get(result.value);
+      if (captured === undefined) throw new Error("response body was not captured");
+      const [bytes] = await captured;
+      if (bytes.status === "rejected") throw bytes.reason;
       const body = await measureBrowserResponse(
         result.value,
         {
@@ -319,7 +342,8 @@ export async function measureBrowserLoad<T>(
         },
         before,
         requests,
-        problems
+        problems,
+        bytes.value
       );
       if (kind === "document") {
         documentBody = body;

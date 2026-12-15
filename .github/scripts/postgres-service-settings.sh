@@ -99,6 +99,12 @@
 # fails its query with "could not resize shared memory segment" rather than slowing it.
 # --shm-size is a `docker create` option, not a server setting, so the read-back asks docker.
 #
+# A step that sets DATA_TMPFS to a directory also holds the container to a tmpfs mounted there,
+# the service's `--tmpfs <directory>:...` option, as docker inspect reports HostConfig.Tmpfs. A
+# service whose data directory is a tmpfs copies each test database's files in memory, and a
+# job that asks for one would otherwise run on the image's volume with nothing that names it. A
+# step that sets none asks docker nothing about tmpfs.
+#
 # The health check in the same `options:` probes every second until the server first answers
 # (--health-start-interval 1s, within a --health-start-period of 60 s) and every 10 s after that.
 # The runner's "Initialize containers" waits for the first healthy probe, so the probe's interval
@@ -113,10 +119,11 @@
 # checked-out commit` (or `..., beside the checked-out commit <sha>` for a revision it read from
 # git), or with no revision `<service id>: no workflow revision given, so the settings list of the
 # checked-out commit <sha>`. Then one line, `<service id>: <container id>: fsync=off ...
-# shm_size=1073741824 (shared_memory_size=<n>MB)`, the values as the server and docker reported
-# them, and before it an ::error:: for each one that differs, naming the service, the setting,
-# what it read and what it wants. It reads all of them before it exits 1, so one red step names
-# every setting that is off. A read that docker cannot make ends it at once with an ::error::
+# shm_size=1073741824 [data_tmpfs=<directory>] (shared_memory_size=<n>MB)`, the values as the
+# server and docker reported them, and before it an ::error:: for each one that differs, naming
+# the service, the setting, what it read and what it wants. It reads all of them before it exits
+# 1, so one red step names every setting that is off. A read that docker cannot make ends it at
+# once with an ::error::
 # naming the service and the container. WORKFLOW_REPOSITORY or WORKFLOW_SHA set without the other,
 # empty, or of another shape, a checkout whose commit git cannot read, and a revision whose list it
 # cannot read (the fetch, the file at that commit, its --command, or a line of another shape) each
@@ -306,6 +313,10 @@ if ! shm=$(docker inspect --format '{{.HostConfig.ShmSize}}' "$id"); then
   echo "::error::$label: docker inspect could not read the shared memory size of $id"
   exit 1
 fi
+if [ -n "${DATA_TMPFS:-}" ] && ! tmpfs=$(docker inspect --format '{{json .HostConfig.Tmpfs}}' "$id"); then
+  echo "::error::$label: docker inspect could not read the tmpfs mounts of $id"
+  exit 1
+fi
 
 failed=0
 read_back=
@@ -323,6 +334,14 @@ read_back+=" shm_size=$shm"
 if [ "$shm" != "$shm_size" ]; then
   echo "::error::the Postgres service $label has a /dev/shm of $shm bytes, not $shm_size (--shm-size=1g)"
   failed=1
+fi
+if [ -n "${DATA_TMPFS:-}" ]; then
+  if [[ $tmpfs == *"\"$DATA_TMPFS\":"* ]]; then
+    read_back+=" data_tmpfs=$DATA_TMPFS"
+  else
+    echo "::error::the Postgres service $label has no tmpfs at $DATA_TMPFS (--tmpfs $DATA_TMPFS); docker reports $tmpfs"
+    failed=1
+  fi
 fi
 echo "$label: $id:$read_back (shared_memory_size=${read_values[${#settings[@]}]})"
 exit "$failed"

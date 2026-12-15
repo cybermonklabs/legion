@@ -6,10 +6,11 @@ import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { once } from "node:events";
 
 import { harnessApplicationName, spawnPsql, sql } from "./psql";
-import { dateIssueBack, resetDatabase, sqlLiteral, tablesTheResetMisses } from "./seed";
+import { resetDatabase, tablesTheResetMisses } from "./reset";
+import { dateIssueBack, sqlLiteral } from "./seed";
 import { expect, test } from "./test";
 
-// The reset its row gave up on, which the comment above `resetDatabaseOnce` (e2e/seed.ts) tells
+// The reset its row gave up on, which the comment above `resetDatabaseOnce` (e2e/reset.ts) tells
 // of. This row stands one up and requires the next reset to end it and empty the database:
 //
 // - The abandoned reset is a psql under the harness's name (`harnessApplicationName`) that holds
@@ -30,14 +31,14 @@ import { expect, test } from "./test";
 //
 // And the row holds the reset to every table of the schema the server migrated: each base or
 // partitioned table of `public` has to be in one of the reset's five groups (the comment above
-// `tables`, e2e/seed.ts), or be a partition of a table the reset empties, and the row fails naming
+// `tables`, e2e/reset.ts), or be a partition of a table the reset empties, and the row fails naming
 // each table in none, whether or not it holds a row (`tablesTheResetMisses`), since a table empty
 // now is one the next row can write. A partition the row attaches to meaning_vectors, which the
 // reset empties, is not named, and a partitioned table of its own with a partition, which the
 // reset leaves, is named with that partition: that is the control.
 //
 // Last, the row runs a reset beside a CREATE INDEX CONCURRENTLY on that partition, as the server
-// builds each partition's index (rowLocked, e2e/seed.ts, says why the reset locks meaning_vectors
+// builds each partition's index (rowLocked, e2e/reset.ts, says why the reset locks meaning_vectors
 // in ROW EXCLUSIVE): the reset has to finish, empty the partition, and leave the build to finish
 // with a valid index. Its control runs ACCESS EXCLUSIVE on meaning_vectors from a DO block beside
 // another such build, and one of the two has to fail with "deadlock detected". The index

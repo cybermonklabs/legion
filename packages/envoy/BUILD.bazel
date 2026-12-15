@@ -1,5 +1,6 @@
 load("//bazel/go:defs.bzl", "all_files", "go_vet_darwin")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+load("//bazel/go:static_binaries.bzl", "static_binaries")  # keep
 load("//bazel/sh:defs.bzl", "step_test")  # keep
 
 # This package's all_files, context_files and go_files (bazel/go/defs.bzl).
@@ -458,6 +459,7 @@ filegroup(
         "//packages/envoy/testnatsstream:all_files",
         "//packages/envoy/testparallel:all_files",
         "//packages/envoy/testpool:all_files",
+        "//packages/envoy/testservicetiming:all_files",
         "//packages/envoy/testwait:all_files",
         "//packages/envoy/tlsalert:all_files",
         "//packages/envoy/tlsalert/tlsalerttest:all_files",
@@ -873,6 +875,7 @@ filegroup(
         "//packages/envoy/testnatsstream:context_files",
         "//packages/envoy/testparallel:context_files",
         "//packages/envoy/testpool:context_files",
+        "//packages/envoy/testservicetiming:context_files",
         "//packages/envoy/testwait:context_files",
         "//packages/envoy/tlsalert:context_files",
         "//packages/envoy/tlsalert/tlsalerttest:context_files",
@@ -1150,24 +1153,24 @@ go_vet_darwin(
     tags = ["x86_64"],
 )
 
-# The Go server's binaries the Dispatch browser suite runs (dispatch-browser.yaml's binaries job
-# builds them for the legs, and the multiprocess and embedder jobs build the server), and the
-# connection-limit command four of its jobs go run: the legs of //packages/dispatch name their
-# sources in their data, so a change to the server's Go reaches them. The sources,
-# not the binaries: no leg runs a binary Bazel built, so a leg's Bazel run compiles nothing of
-# them. The binaries of internal/ are visible inside this module alone, so the list lives here.
+# The Go programs the Dispatch browser suite runs, in one directory under the names its harness
+# runs them by (DISPATCH_E2E_BROKER_BIN_DIR, e2e/run-broker.sh): the server, the sign-in issuer,
+# the secrets broker, the request seeder, natsd, and the command that prints the connections each
+# stack's Postgres must allow. The browser targets of //packages/dispatch run them from their
+# runfiles (.github/scripts/dispatch-browser-built-inputs.sh), so the targets' keys hold these
+# bytes. The binaries of internal/ are visible inside this module alone, so the list lives here.
 # keep
-go_srcs(
+static_binaries(
     name = "dispatch_e2e_binaries",
+    binaries = {
+        "//packages/envoy/cmd/cipherd": "broker",
+        "//packages/envoy/cmd/dev-oidc-issuer": "dev-oidc-issuer",
+        "//packages/envoy/cmd/dispatch": "dispatch",
+        "//packages/envoy/internal/cipher/ciphertest/requestseed": "requestseed",
+        "//packages/envoy/internal/dispatch/store/cmd/connections": "connections",
+        "//packages/envoy/internal/testnats/cmd/natsd": "natsd",
+    },
     visibility = ["//packages/dispatch:__pkg__"],
-    deps = [
-        "//packages/envoy/cmd/cipherd",
-        "//packages/envoy/cmd/dev-oidc-issuer",
-        "//packages/envoy/cmd/dispatch",
-        "//packages/envoy/internal/cipher/ciphertest/requestseed",
-        "//packages/envoy/internal/dispatch/store/cmd/connections",
-        "//packages/envoy/internal/testnats/cmd/natsd",
-    ],
 )
 
 # The files of this package the Bun targets of other packages read, one filegroup for each
@@ -1740,6 +1743,7 @@ go_srcs(
         "//packages/envoy/testnatsstream",
         "//packages/envoy/testparallel",
         "//packages/envoy/testpool",
+        "//packages/envoy/testservicetiming",
         "//packages/envoy/testwait",
         "//packages/envoy/tlsalert",
         "//packages/envoy/tlsalert/tlsalerttest",
@@ -2134,6 +2138,7 @@ filegroup(
         "//packages/envoy/testnatsstream:go_files",
         "//packages/envoy/testparallel:go_files",
         "//packages/envoy/testpool:go_files",
+        "//packages/envoy/testservicetiming:go_files",
         "//packages/envoy/testwait:go_files",
         "//packages/envoy/tlsalert:go_files",
         "//packages/envoy/tlsalert/tlsalerttest:go_files",

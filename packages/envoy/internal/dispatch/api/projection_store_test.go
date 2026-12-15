@@ -1127,9 +1127,11 @@ func requireNoStoredFunctionWritesAProjection(t *testing.T, ctx context.Context,
 	// prolang is the oid of a pg_language row, so the language is named through pg_language.
 	// An internal function's body is the name of a C entry point, not statements, so it is left
 	// out. 'internal'::regtype::oid is the oid of the type named internal (2281), which no
-	// language has, so comparing prolang with it left nothing out.
+	// language has, so comparing prolang with it left nothing out. A function whose body is
+	// stored parsed (begin atomic, or return) has an empty prosrc, and its statements are what
+	// pg_get_function_sqlbody prints, so each scan reads both.
 	functions, read := catalogueProjectionWrites(t, ctx, run, `
-		select p.proname, p.prosrc
+		select p.proname, p.prosrc || coalesce(E'\n' || pg_get_function_sqlbody(p.oid), '')
 		from pg_proc p
 		join pg_namespace n on n.oid = p.pronamespace
 		where n.nspname = current_schema()
@@ -1148,7 +1150,7 @@ func requireNoStoredFunctionWritesAProjection(t *testing.T, ctx context.Context,
 		select c.relname || '.' || t.tgname
 				|| case when t.tgdeferrable then ' (deferrable constraint trigger)' else '' end
 				|| ' -> ' || p.proname,
-			p.prosrc
+			p.prosrc || coalesce(E'\n' || pg_get_function_sqlbody(p.oid), '')
 		from pg_trigger t
 		join pg_class c on c.oid = t.tgrelid
 		join pg_namespace n on n.oid = c.relnamespace
