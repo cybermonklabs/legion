@@ -12,6 +12,8 @@ import (
 )
 
 func TestStartFailureRetryDoesNotBlockANewerLaunch(t *testing.T) {
+	// Not parallel: the newer launch's record must return within a second of real time, which the
+	// load of the package's parallel tests on a 4-CPU runner can take from a call that does not wait.
 	var calls atomic.Int32
 	inRetry, release := make(chan struct{}), make(chan struct{})
 	write := func(ctx context.Context, _ claim.Token, _ supervise.StartObligation, generation uint64, _ string) (bool, error) {
@@ -66,6 +68,7 @@ func TestStartFailureRetryDoesNotBlockANewerLaunch(t *testing.T) {
 }
 
 func TestStartFailureCrashBeforePersistenceIsUnknown(t *testing.T) {
+	t.Parallel()
 	var stored atomic.Int32
 	write := func(context.Context, claim.Token, supervise.StartObligation, uint64, string) (bool, error) {
 		return false, errors.New("store unavailable")
