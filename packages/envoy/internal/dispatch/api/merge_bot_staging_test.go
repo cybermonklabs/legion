@@ -166,6 +166,29 @@ func TestMergeBotTreeChecksRouteAnswersEachRowOfTheDay(t *testing.T) {
 	}
 }
 
+func TestMergeBotTreeChecksRouteDoesNotExposeDispatchIntent(t *testing.T) {
+	t.Parallel()
+	handler, db := newTestHandlerWithStore(t)
+	intent := uuid.Must(uuid.NewV7())
+	day := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
+	seedExec(t, db, "tree check", `insert into merge_bot_tree_checks
+  (repo,id,kind,head_sha,head_ref,base_sha,state,intended_at)
+  values ('acme/widgets',$1,'merge_group','1111111111111111111111111111111111111111','refs/heads/queue','base','ci_sending',$2)`, intent, day)
+	report := botDayJSON(t, handler, "tree-checks", "alice", "repo=acme/widgets&day=2026-12-07")
+	rows := report["tree_checks"].([]any)
+	if len(rows) != 1 {
+		t.Fatalf("day rows = %+v; want one", rows)
+	}
+	row := rows[0].(map[string]any)
+	body, err := json.Marshal(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := row["id"]; ok || strings.Contains(string(body), intent.String()) {
+		t.Fatalf("tree-check response exposes its dispatch intent: %s", body)
+	}
+}
+
 func TestMergeBotShadowAStageDayIsNoPrintOnlyDay(t *testing.T) {
 	t.Parallel()
 	for _, mode := range []string{mergebot.ModePrint, mergebot.ModeStage, mergebot.ModeLand} {
