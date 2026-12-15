@@ -1831,6 +1831,7 @@ exports_files(
     visibility = [
         "//packages/daemon:__pkg__",
         "//packages/pi-legion:__pkg__",
+        "//scripts/e2e/lib:__pkg__",
         "//tools:__pkg__",
     ],
 )
