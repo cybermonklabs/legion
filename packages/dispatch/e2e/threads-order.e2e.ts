@@ -177,7 +177,7 @@ test("the Inbox's pane, its reading view and the drawer's card read a thread in 
     ]);
     // The fifth reply, the first unread, is on screen. The pane draws this thread alone at the
     // press, opened at that reply, and placement keeps the reply's place but for the least move
-    // that brings the comment's mark into view; the spec is one heading and one sentence.
+    // that brings the comment's mark into view.
     expect(
       await inboxPane(page).evaluate((pane, text) => {
         let scroller = pane;
