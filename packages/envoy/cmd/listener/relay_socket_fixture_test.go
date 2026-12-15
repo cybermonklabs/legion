@@ -163,7 +163,8 @@ func withWriteWait(wait time.Duration) relaySocketRigOption {
 }
 
 // withHeldWrites has every connection the socket's replica accepts write through held's gate, so a
-// row holds a socket's writer inside a write for as long as the row takes (heldWrites).
+// row holds a socket's writer inside a write for as long as the row takes, or, under
+// heldWrites.deadlines, until the write's own deadline (heldWrites).
 func withHeldWrites(held *heldWrites) relaySocketRigOption {
 	return func(c *relaySocketRigConfig) { c.held = held }
 }
@@ -719,7 +720,8 @@ func (rig *relaySocketRig) dialCounted(t *testing.T, session, token string) (*we
 
 // heldWrites wraps the socket replica's listener (withHeldWrites) so a row can hold a socket's
 // writer inside a write, as a client that reads nothing holds it, and know that it stays held until
-// the row lets it go: the shape of internal/dispatch/api's heldWrites. gorilla/websocket holds its
+// the row lets it go, or, under deadlines, until the write's own deadline, whichever comes first:
+// the shape of internal/dispatch/api's heldWrites. gorilla/websocket holds its
 // connection's write lock for the whole of each write to the connection, so a writer held at the
 // gate holds that lock, and a close or a ping (WriteControl) waits for it. Holding the writer with
 // TCP backpressure instead (a client that reads nothing, through the least buffers the kernel
@@ -744,9 +746,10 @@ func (held *heldWrites) listen(listener net.Listener) net.Listener {
 	return heldListener{Listener: listener, held: held}
 }
 
-// hold makes selected writes wait until release, however long the row takes. By default every
-// write waits; dataOnly holds the first fragment of a text message. Cleanup releases the gate
-// ahead of the rig's cleanup, so no writer is left waiting.
+// hold makes selected writes wait until release, however long the row takes, or, under deadlines,
+// until each write's own deadline. By default every write waits; dataOnly holds the first fragment
+// of a text message. Cleanup releases the gate ahead of the rig's cleanup, so no writer is left
+// waiting.
 func (held *heldWrites) hold(t *testing.T) {
 	t.Helper()
 	held.mu.Lock()
@@ -768,7 +771,8 @@ func (held *heldWrites) release() {
 }
 
 // waitHeld returns once a write waits at the gate, bounded only by the test binary's deadline: from
-// then on its writer holds the connection's write lock until release.
+// then on its writer holds the connection's write lock until release, or, under deadlines, until
+// the write's own deadline.
 func (held *heldWrites) waitHeld(t *testing.T, what string) {
 	t.Helper()
 	testwait.Until(t, what, func() (int32, bool) {
