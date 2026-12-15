@@ -1036,8 +1036,11 @@ Single-writer controls keep their default placement and run on one process and o
 
 With `DISPATCH_E2E_BINARY_B` set, a page whose assets come from b is a previous-release page, even when its socket goes to a.
 An API write on b is a previous-release write.
-A new typist carries beside either release's page or server, except an API list-type replace on the previous server:
-that server mints fresh IDs, so the new page finds no target (R4's limit).
+A new typist carries beside either release's page or server, except an API list-type replace or an API move on the previous server.
+That server mints fresh IDs for a list-type replace, so the new page finds no target (R4's limit).
+Its move rewrites the moved item and the items it passes in place, as `main`'s does, so no element is replaced and nothing is carried (R5's fourth limit, R3 and R7 of the API's move).
+Those rows, `@api-b` and `@rollback` of the `K-api-move` family, are `placed as at main`: each surface must hold `main`'s document, which each case names in `previousApi`.
+`K-api-move-delete-item page-before-api` there is `refused as at main`: the previous server refuses the move with `409 EDIT_LOST_TO_CONCURRENT_CHANGE`, and the row requires that refusal and then `main`'s `KFIRST`, `KLAST`.
 An old typist carries nothing (D1).
 A new page promoter leaves one copy of matching runs (R2); only an API and an old page promoting leave `AA1` and `AA2` (D6).
 The marker-only producer's `page-before-api` rows follow the same limits:
