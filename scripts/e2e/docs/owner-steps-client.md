@@ -36,7 +36,7 @@ The walk reads `refs/remotes/origin/main` as the script fetched it, with main's 
 Which commit that is follows main's contract and this checkout's, so the driver holds that release only to what its own contract says: the number `scripts/daemon-contract.sh` prints for that tree, never one the driver names for it.
 The commit is taken with `git archive` into a directory of the run's own and given `bun install --frozen-lockfile --ignore-scripts` there, as [`busy-relaunch-delivery.sh`](./busy-relaunch-delivery.md#busy-relaunch-deliverysh) takes its base tree, and the directory goes when the run ends.
 
-The driver's daemon carries a merge order, the one daemon of an e2e driver that does, since it alone meets a plugin of another commit, and an unstamped build numbers its entries by id.
+The driver's daemon carries a merge order, as each driver that meets a plugin of another commit does ([`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md#liblive-daemon-proofsh)'s `STAMP` row names them), and an unstamped build numbers its entries by id.
 Before the checks of [`lib/live-daemon-proof.sh`](./lib/live-daemon-proof.md#liblive-daemon-proofsh), the script fetches without blobs the history of `HEAD` and of main, main into `refs/remotes/origin/main`
 — a shallow clone, as CI's checkout is, holds neither, and one that holds `HEAD`'s history fetches main alone —
 and takes the order with `scripts/daemon-contract-order.sh --stamp HEAD`: main's order with this checkout's own entries after it, the order main takes if this checkout merges next.
