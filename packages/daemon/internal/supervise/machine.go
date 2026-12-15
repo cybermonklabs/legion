@@ -4964,6 +4964,7 @@ type podGrant struct {
 func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGrant) error {
 	starting, started := m.startable(ctx)
 	defer started()
+	stopAsked := false
 	for {
 		var token string
 		var hold *podHold
@@ -4991,7 +4992,7 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 				return nil
 			}
 			if l.stopFirst {
-				l.stopFirst = false
+				l.stopFirst, stopAsked = false, true
 				if err := m.stopPrevious(starting); err != nil {
 					m.log.Warn("supervise: the runtime did not confirm the stop of the running process this launch replaces; its start waits that process out",
 						"generation", m.claim.Generation, "error", err)
@@ -5052,9 +5053,12 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			// recorded, which that suspension's own row then suspends (holdSuspendUntilReady), and
 			// which the next boot launches again once its orphan reconciliation has reaped every
 			// process no claim records, the one let go included. Until that boot the process this
-			// launch let go was never stopped, which is what the owner of a stalled worker is told
-			// (stopUnconfirmed).
-			m.stopUnconfirmed = true
+			// launch let go was never stopped, unless the launch stopped it before its start
+			// (stopFirst), whose answer the record already holds: that is what the owner of a
+			// stalled worker is told (stopUnconfirmed).
+			if !stopAsked {
+				m.stopUnconfirmed = true
+			}
 			m.log.Info("supervise: launch cut short; its context ended", "generation", m.claim.Generation, "error", err)
 			return err
 		}
