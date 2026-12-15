@@ -1710,8 +1710,8 @@ func fillTable(t *builder) {
 
 	t.row(onExit, "the agent reported its exit: release and retire a worker's claim, end the tree's root's session", exit,
 		[]ClaimState{StateRetired, StateQueued}, StateRegistered, StateReady, StateWorking, StateIdle)
-	t.row(onExit, "the exit of a process the daemon already ended", nothingToDo, nil, gone...)
-	t.ignore(onExit, notRegistered, StateQueued, StateLaunchUncertain, StateLaunching, StateShimConnected)
+	t.row(onExit, "the exit of a process the daemon already ended (a queued claim a registered agent reports from has had its session ended)", nothingToDo, nil, slices.Concat([]ClaimState{StateQueued}, gone)...)
+	t.ignore(onExit, notRegistered, StateLaunchUncertain, StateLaunching, StateShimConnected)
 
 	// The outcome of a turn, from the producer that ended it. Every live state takes one: the
 	// report is the producer's HTTP call, which races the turn's end on the worker stream and the

@@ -2346,18 +2346,20 @@ func TestARetirementOfADoubtfulConfirmationTellsTheEarlierEndAgain(t *testing.T)
 		wantNoLine(h, ResentInDoubtLine)
 	})
 
-	t.Run("daemon suspension at the end of a doubtful turn", func(t *testing.T) {
+	t.Run("daemon's end at the end of a doubtful turn", func(t *testing.T) {
 		h := newHarness(t)
 		doubt, ended := toldWhileTheSendWaits(h, stopped)
-		// The relaunched process reports in the turn that nothing runs, so the suspension's let-go,
+		// The relaunched process reports in the turn that nothing runs, so the end's let-go,
 		// which cuts off no turn, records no end of its own (recordEnd), and the record stands as
 		// the untelling leaves it.
 		h.reportActivity()
-		if err := h.handle(RequestEnd{Claim: h.token, Reason: "LEGION-209 left implementing"}); !errors.Is(err, ErrInTurn) {
-			t.Fatalf("fixture: the daemon's suspension of a claim in a turn answered %v, want it held for the turn's end", err)
+		end := RequestEnd{Claim: h.token, Reason: "LEGION-209 left implementing"}
+		if err := h.handle(end); !errors.Is(err, ErrInTurn) {
+			t.Fatalf("fixture: the daemon's end of a claim in a turn answered %v, want ErrInTurn", err)
 		}
 
 		h.mustQuiet(StreamTurnEnd{Claim: h.token})
+		h.must(end)
 		h.wantState(StateQueued)
 		if !deliveryRetired(h, doubt) {
 			t.Fatalf("after the daemon's suspension the store has not retired %s (delivery writes %v), want the phase's task retired with its phase (settle)",

@@ -569,7 +569,11 @@ func TestAPausesEndWhosePauseHasEndedEndsNothing(t *testing.T) {
 				h.wantCalls("Suspend", suspended+1)
 				return
 			}
-			if !errors.Is(err, ErrPauseEnded) {
+			if tc.state == StateQueued {
+				if err != nil {
+					t.Fatalf("the end of pause 7 of a claim whose session is already ended = %v, want nothing to do", err)
+				}
+			} else if !errors.Is(err, ErrPauseEnded) {
 				t.Fatalf("the end of pause 7, which has ended, = %v, want ErrPauseEnded", err)
 			}
 			h.wantState(tc.state)

@@ -299,28 +299,10 @@ func TestARelaunchRecordsTheRegistrationDeadline(t *testing.T) {
 	}
 }
 
-// A suspension records what its stop ended under the source that asked for it: the daemon's
-// suspension that stops a turn at its deadline — the turn and the task taken back from it — and
-// the release of an idle pod, whose process's own report named a job still running.
-func TestARelaunchRecordsASuspension(t *testing.T) {
-	t.Run("the held suspension's deadline stops the turn", func(t *testing.T) {
-		h := newHarness(t)
-		h.reach(StateWorking)
-		h.reportActivity("subagent")
-		if err := h.handle(RequestEnd{Claim: h.token}); !errors.Is(err, ErrInTurn) {
-			t.Fatalf("suspend mid-turn = %v, want ErrSuspendHeld", err)
-		}
-		stopped, at := h.generation(), h.clock.Now().Add(testStop)
-
-		h.advance(testStop)
-
-		h.wantState(StateQueued)
-		cause := endEnded
-		h.wantEnded(EndedWork{At: at, Cause: cause, Generation: stopped, Turn: true, TaskTurn: true,
-			Background: true, Kinds: []string{"subagent"}, Reported: true})
-		h.wantEndedLine(cause)
-	})
-
+// An end records what its stop ended: the release of an idle claim, whose process's own report
+// named a job still running. (An end never cuts a turn off: it answers ErrInTurn there and records
+// nothing, TestARelaunchRecordsNoTurnForAnEndAskedAgainAtTheTurnsEnd.)
+func TestARelaunchRecordsAnEnd(t *testing.T) {
 	t.Run("the idle pod's release", func(t *testing.T) {
 		h := newHarness(t)
 		h.reach(StateIdle)
@@ -1127,13 +1109,11 @@ func TestARealDeathAfterAFalseDeathDuringACompactionRecordsWhetherATurnRan(t *te
 	}
 }
 
-// A suspension held for a turn runs at that turn's end (turnEnded), and its stop cuts off no turn:
-// the turn is over, so the record reads the claim as the idle that end gives it
-// (suspendHeldAtEnd, endState), and the task that turn confirmed is no task cut off in its turn.
-// The resumed process is told it was in no turn. The control is the same hold landing at its
-// deadline while the turn still runs, which cuts that turn and its task off (suspendAtTimeout),
-// and the resumed process is told so in front of the task taken back from it.
-func TestARelaunchRecordsNoTurnForAHoldThatLandsAtTheTurnsEnd(t *testing.T) {
+// The daemon's end of a claim in a turn changes nothing (ErrInTurn); asked again once the turn has
+// ended, its stop cuts off no turn: the record reads the claim as the idle that end gave it, and the
+// task that turn confirmed is no task cut off in its turn. The started process is told it was in no
+// turn.
+func TestARelaunchRecordsNoTurnForAnEndAskedAgainAtTheTurnsEnd(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		land func(h *harness)
@@ -1141,19 +1121,20 @@ func TestARelaunchRecordsNoTurnForAHoldThatLandsAtTheTurnsEnd(t *testing.T) {
 		says string
 	}{
 		{name: "at the turn's end", land: func(h *harness) { h.must(StreamTurnEnd{Claim: h.token}) }, says: saysNoTurn},
-		{name: "at the hold's deadline, in the turn", land: func(h *harness) { h.advance(testStop) }, turn: true, says: saysTaskTurn},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t)
 			h.reach(StateWorking)
 			h.reportActivity("subagent")
-			held := RequestEnd{Claim: h.token, Reason: "the tree lingers"}
-			if err := h.handle(held); !errors.Is(err, ErrInTurn) {
-				t.Fatalf("the suspension answered %v, want it held for the turn's end", err)
+			end := RequestEnd{Claim: h.token, Reason: "the tree lingers"}
+			if err := h.handle(end); !errors.Is(err, ErrInTurn) {
+				t.Fatalf("the end answered %v, want ErrInTurn", err)
 			}
+			h.wantState(StateWorking)
 			stopped := h.generation()
 
 			tc.land(h)
+			h.must(end)
 
 			h.wantState(StateQueued)
 			cause := endEnded

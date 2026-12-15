@@ -218,7 +218,7 @@ func TestAFailedClaimCarriesItsCause(t *testing.T) {
 			name: "a suspended claim",
 			drive: func(t *testing.T) *harness {
 				h := newHarness(t)
-				h.reach(StateQueued)
+				h.ended()
 				return h
 			},
 		}, {

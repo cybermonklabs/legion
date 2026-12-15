@@ -790,7 +790,6 @@ func TestAForgottenSessionIsAskedOfTheStoreAgain(t *testing.T) {
 		h.store.setHold(name, taker)
 	}
 	enrolled := len(broker.enrolled())
-	h.must(RequestSpawn{Claim: h.token, Exempt: true})
 	h.helloWithIdentity()
 
 	err := h.handle(RequestRegister{Claim: h.token, Generation: h.generation(), Session: session, SessionFile: sessionFile,
@@ -1005,12 +1004,14 @@ func TestAResumeOfASessionTheClaimDoesNotHoldIsRefused(t *testing.T) {
 	if !errors.As(err, &refused) {
 		t.Fatalf("the operator's resume of a claim recording %s, which %s holds = %v, want a refusal", session, other, err)
 	}
-	for _, want := range []string{"legion claims forget-session --claim " + string(h.token), freshSessionTool} {
+	for _, want := range []string{"ask a fresh session of the agent", freshSessionTool} {
 		if !strings.Contains(err.Error(), want) {
 			t.Fatalf("the refusal %q does not name %q", err, want)
 		}
 	}
-	h.must(RequestSpawn{Claim: h.token})
+	if err := h.handle(RequestSpawn{Claim: h.token}); !errors.As(err, &refused) {
+		t.Fatalf("the daemon's start of the same claim = %v, want a refusal", err)
+	}
 	h.wantState(StateQueued)
 	if c := h.claim(); c.Budgets.LaunchFailures != 0 || c.Session != session {
 		t.Fatalf("the refused resumes left the claim with %d launch failures recording %q, want none and %s", c.Budgets.LaunchFailures, c.Session, session)
@@ -1039,7 +1040,6 @@ func TestAReleaseReportsNoAbandonedSessionTheClaimRecordsAgain(t *testing.T) {
 	h.reach(StateReady)
 	h.must(RequestEnd{Claim: h.token})
 	h.must(RequestFreshSession{Claim: h.token, By: AskedByOperator})
-	h.must(RequestSpawn{Claim: h.token, Exempt: true})
 	h.connect()
 	h.register()
 	if c := h.claim(); c.Session != session || c.Abandoned.Session != session {
@@ -1097,8 +1097,8 @@ func TestARetryOrDeliveryOfASessionTheClaimDoesNotHoldIsRefused(t *testing.T) {
 	}{
 		{name: "an operator's retry of a stopped claim", park: func(h *harness) { h.must(RequestStop{Claim: h.token, By: AskedByOperator}) }, state: StateRetired,
 			ask: func(h *harness) Event { return RequestAskedRetry{Claim: h.token, By: AskedByOperator} }},
-		{name: "an operator's delivery to a suspended claim", park: func(h *harness) { h.must(RequestEnd{Claim: h.token}) }, state: StateQueued,
-			ask: func(h *harness) Event { return RequestDeliver{Claim: h.token, Task: "the next task"} }},
+		{name: "an operator's start of an ended claim", park: func(h *harness) { h.must(RequestEnd{Claim: h.token}) }, state: StateQueued,
+			ask: func(h *harness) Event { return RequestSpawn{Claim: h.token, Exempt: true} }},
 		{name: "a retry for another step's agent", recorded: stepAgentA, park: func(h *harness) { h.must(RequestStop{Claim: h.token, By: AskedByOperator}) }, state: StateRetired,
 			ask: func(h *harness) Event { return RequestRetry{Claim: h.token, Start: StartWork{Agent: keyAgentB}} }},
 	} {
@@ -1128,7 +1128,7 @@ func TestARetryOrDeliveryOfASessionTheClaimDoesNotHoldIsRefused(t *testing.T) {
 			if !errors.As(err, &refused) {
 				t.Fatalf("%s recording %s, which %s holds = %v, want a refusal", tc.name, session, other, err)
 			}
-			for _, want := range []string{"legion claims forget-session --claim " + string(h.token), freshSessionTool} {
+			for _, want := range []string{"ask a fresh session of the agent", freshSessionTool} {
 				if !strings.Contains(err.Error(), want) {
 					t.Fatalf("the refusal %q does not name %q", err, want)
 				}
@@ -1181,16 +1181,12 @@ func TestADeathsRelaunchIntoAHeldSessionIsChargedToTheLaunchBudget(t *testing.T)
 	}
 }
 
-// The daemon's own resume of a claim it suspended, recording a session another claim holds, leaves
-// the claim suspended (resumeByRule, resumeRefusal) where the resume names no agent or the agent
-// whose session the claim records: nothing resumed, nothing charged, and the line says why. A
-// resume for another step's agent leaves that session behind instead and spawns the new agent in
-// one of its own (revive).
-//
-// The control (the pull request records the run): resumeByRule without its resumeRefusal answers the
-// hold's refusal from start; resumeRefusal without its start refuses the resume for another step's
-// agent, whose session the admission would leave behind.
-func TestARuleResumeOfASessionTheClaimDoesNotHoldLeavesItSuspended(t *testing.T) {
+// The daemon's start of a claim whose session it ended, recording a session another claim holds,
+// is refused (spawn, resumeRefusal) where the start names no agent or the agent whose session the
+// claim records: nothing resumed, nothing charged, the claim left queued. A start for another
+// step's agent leaves that session behind instead and spawns the new agent in one of its own
+// (revive).
+func TestAStartOfASessionTheClaimDoesNotHoldIsRefused(t *testing.T) {
 	const other = claim.Token("legion-legion-LEGION-209-tester")
 	for _, tc := range []struct {
 		name     string
@@ -1211,7 +1207,7 @@ func TestARuleResumeOfASessionTheClaimDoesNotHoldLeavesItSuspended(t *testing.T)
 			h.restart()
 			resumes, spawns := h.startsSoFar()
 
-			h.must(RequestSpawn{Claim: h.token, Start: StartWork{Agent: tc.start}})
+			err := h.handle(RequestSpawn{Claim: h.token, Start: StartWork{Agent: tc.start}})
 			if tc.recorded != "" {
 				if gotSpawns, gotResumes := len(h.calls("Spawn"))-spawns, len(h.calls("Resume"))-resumes; gotSpawns != 1 || gotResumes != 0 || h.claim().Session != "" {
 					t.Fatalf("the rule's resume for %s made %d spawns and %d resumes, the claim recording session %q; want one spawn of a session of its own and no resume of %s's",
@@ -1219,14 +1215,15 @@ func TestARuleResumeOfASessionTheClaimDoesNotHoldLeavesItSuspended(t *testing.T)
 				}
 				return
 			}
+			var refused *RefusedError
+			if !errors.As(err, &refused) {
+				t.Fatalf("the start of a claim recording %s, which %s holds = %v, want a refusal", session, other, err)
+			}
 			if c := h.claim(); c.State != StateQueued || c.Budgets.LaunchFailures != 0 {
-				t.Fatalf("the claim is %s with %d launch failures, want it suspended with none", c.State, c.Budgets.LaunchFailures)
+				t.Fatalf("the claim is %s with %d launch failures, want it queued with none", c.State, c.Budgets.LaunchFailures)
 			}
 			if calls := h.calls("Resume")[resumes:]; len(calls) != 0 {
 				t.Fatalf("the runtime was asked to resume %d times, want none", len(calls))
-			}
-			if lines := h.logs.lines("not resumed by rule: the claim records a session it does not hold"); len(lines) != 1 {
-				t.Fatalf("the rule's refusal wrote %d lines, want one: %v", len(lines), lines)
 			}
 		})
 	}

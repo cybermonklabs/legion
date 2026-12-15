@@ -40,7 +40,6 @@ func TestAReleaseFreesAClaimsOtherNamesOnlyOnceTheBrokerCarriesNothingOfThem(t *
 		h.must(RequestFreshSession{Claim: h.token, By: AskedByOperator})
 		const fresh, freshFile = "ses_after_forget", "/state/sessions/after-forget.jsonl"
 		h.store.fillHolds(h.token, MaxHeldNamesPerClaim-h.store.heldBy(h.token)-len(RecordedHolds(fresh, freshFile))+1)
-		h.must(RequestSpawn{Claim: h.token, Exempt: true})
 		h.connect()
 		registerFresh := func() error {
 			return h.handle(RequestRegister{Claim: h.token, Generation: h.generation(), Session: fresh, SessionFile: freshFile,

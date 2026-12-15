@@ -352,9 +352,12 @@ func TestEveryLaunchOfAClaimWithASessionAndNoFileNamesItsSession(t *testing.T) {
 				},
 			},
 		}},
-		{"the delivery of a task to a suspended claim", []path{{
-			claim:   byIDClaim(StateQueued, 3),
-			trigger: func(r *byIDRig) { r.must(RequestDeliver{Claim: testToken, Task: "the next task"}) },
+		{"the start of an ended claim holding a delivered task", []path{{
+			claim: byIDClaim(StateQueued, 3),
+			trigger: func(r *byIDRig) {
+				r.must(RequestDeliver{Claim: testToken, Task: "the next task"})
+				r.must(RequestSpawn{Claim: testToken})
+			},
 		}}},
 		{"the spawn of a queued claim", []path{
 			{name: "a claim queued at the generation of its last launch", claim: byIDClaim(StateQueued, 2), trigger: spawn},
@@ -572,13 +575,12 @@ func TestAnOperatorForgetBeforeTheFreshAgentIsReadyClearsTheForgetsCause(t *test
 	r.wantState(StateRegistered)
 
 	r.must(RequestEnd{Claim: testToken})
+	from := len(r.rt.Calls())
 	r.must(RequestFreshSession{Claim: testToken, By: AskedByOperator})
 	if c := r.claim(); c.Abandoned.Session != newSession || c.Session != "" || c.SessionFile != "" {
 		t.Fatalf("the claim abandoned %q and records session %q and file %q after the operator's forget; want %s abandoned and no session",
 			c.Abandoned.Session, c.Session, c.SessionFile, newSession)
 	}
-	from := len(r.rt.Calls())
-	r.must(RequestSpawn{Claim: testToken, Exempt: true})
 
 	starts := r.starts(from)
 	if len(starts) != 1 || starts[0].Method != "Spawn" {

@@ -2871,6 +2871,13 @@ func (m *Machine) confirmByQuestion(ctx context.Context, news []byte) error {
 // that leaves the work owed (providerErrored). The send's outcome and the prompt's result say which
 // turn it was, as they do for a prompt acknowledged first.
 //
+// An ended session ends the claim's phase task: the task queued for a phase that the end found
+// the claim holding (Machine.endRetires) is retired, so the next start of the claim is handed the
+// task its start brings, never the old one. A retirement that fails is reported, and the claim's
+// next decision retires it before anything else. A task of no phase — an operator's own, an
+// architect's — is not the workflow's to end, and the end leaves it; so is a task queued after the
+// end, which the start that follows it hands over.
+//
 // A task of a production check look that ended is retired from a claim that runs nothing: a queued
 // or failed claim holds no unconfirmed task of such a look. RetireLookTask
 // leaves a confirmed task to its turn's end, but a let-go there takes a confirmation in doubt back
@@ -2896,7 +2903,8 @@ func (m *Machine) settle(ctx context.Context) error {
 		}
 	}
 	turnOver := !p.ConfirmedAt.IsZero() && m.claim.State != StateWorking && !m.resultPending() && !m.podReplacementHolds()
-	if !turnOver {
+	ended := m.endRetires != "" && p.ID == m.endRetires
+	if !turnOver && !ended {
 		if !p.ConfirmedAt.IsZero() || p.CheckLook.Look <= 0 || m.send != nil ||
 			(m.claim.State != StateQueued && m.claim.State != StateFailed) {
 			return nil
@@ -2909,9 +2917,15 @@ func (m *Machine) settle(ctx context.Context) error {
 			return nil
 		}
 	}
-	completed := turnOver && p.Ran && m.completedTask == p.ID &&
+	completed := turnOver && !ended && p.Ran && m.completedTask == p.ID &&
 		m.claim.State != StateFailed && m.claim.State != StateRetired && !m.claim.answeredOpenRound()
-	return m.retirePendingWithCompletion(ctx, completed)
+	if err := m.retirePendingWithCompletion(ctx, completed); err != nil {
+		return err
+	}
+	if ended {
+		m.endRetires = ""
+	}
+	return nil
 }
 
 // sendUnproven is whether the pending task's confirmation is in doubt (confirmationInDoubt, which

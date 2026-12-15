@@ -44,7 +44,11 @@ func TestAnIssueCloseRetiresTheClaimAndKeepsItsSessionForAReopen(t *testing.T) {
 	for _, state := range []ClaimState{StateRegistered, StateReady, StateWorking, StateIdle, StateQueued} {
 		t.Run(string(state), func(t *testing.T) {
 			h := newHarness(t)
-			h.reach(state)
+			if state == StateQueued {
+				h.ended()
+			} else {
+				h.reach(state)
+			}
 			before := h.claim()
 			if before.Session != session || before.SessionFile != sessionFile {
 				t.Fatalf("claim %+v before the close, want its session recorded", before)

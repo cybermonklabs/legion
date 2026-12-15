@@ -101,11 +101,11 @@ var (
 		bring: func(r *profileRig) { r.reach(StateWorking) },
 		raise: func(r *profileRig) { r.dies() },
 	}
-	// deliveredAfterARestart is the role-profile proof's relaunch: the daemon suspends the claim,
-	// the daemon restarts on the new setting and reads the claim back, and the operator's delivery
-	// to the suspended claim revives it (deliverResuming).
+	// deliveredAfterARestart is the role-profile proof's relaunch: the daemon ends the claim's
+	// session, the daemon restarts on the new setting and reads the claim back, the operator's
+	// delivery to the ended claim waits for its start, and the start launches it.
 	deliveredAfterARestart = profileRelaunch{
-		name: "an operator's delivery to a claim suspended across a daemon restart", task: proofTask,
+		name: "an operator's delivery to a claim ended across a daemon restart, then its start", task: proofTask,
 		bring: func(r *profileRig) {
 			r.reach(StateReady)
 			r.must(RequestEnd{Claim: r.token})
@@ -114,6 +114,7 @@ var (
 		raise: func(r *profileRig) {
 			r.restart()
 			r.must(RequestDeliver{Claim: r.token, Task: proofTask})
+			r.must(RequestSpawn{Claim: r.token})
 		},
 	}
 )

@@ -160,15 +160,15 @@ func TestDeliveryBudgets(t *testing.T) {
 		// reach: carrying the failed write past loses nothing, because settle writes the record
 		// again at the next decision. Reading the stored row after another sweep would prove
 		// none of it — that sweep's own send fails too, and its putPending writes the row — so
-		// the decision after the store recovers must be one that touches no delivery. The rule's
-		// resume of a claim that runs is that decision: it has nothing to resume, and settle
-		// runs after it as after every decision.
+		// the decision after the store recovers must be one that touches no delivery. A message
+		// mark is that decision: it changes nothing but a paced wake's queue, and settle runs
+		// after it as after every decision.
 		//
 		// The assertion is that the stored record equals the record memory holds, not that it
 		// holds some count, so it reads the same against whichever write settle makes
 		// (putClaimAndPending today) and fails if settle stops making one at all.
 		h.store.fail("PutDelivery", nil)
-		h.must(RequestSpawn{Claim: testToken})
+		h.must(MessageMarked{Claim: testToken, At: h.clock.Now()})
 
 		stored := h.store.load(testToken).Pending
 		if stored == nil {

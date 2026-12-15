@@ -139,14 +139,14 @@ func replacingStart() RequestDeliver {
 }
 
 // The owner stops task t-pr-b while the implementer's claim holds a task of it that no turn has
-// taken, and a later version replaces t-pr-b with t-mechanism, whose step's start reaches the
-// claim as the daemon's outbox runs a start: the start recorded against the claim (StartedBy),
-// which drops the stop's suspension held for the agent's ready, then its task. The start takes the
-// held task's place, so the relaunch of the claim sends the agent t-mechanism's task, its Task line
-// and its text, and nothing of t-pr-b's. The held task carries no entry, as the resume task a ready
-// gives a worker does, so the step test the daemon answers (Deps.StepStands, here with the
-// implementer's run at entry 2) keeps it. The claim comes to hold that task in the turn of the
-// task, which the process's death took back, and the relaunch of that process comes up.
+// taken: the stop ends the claim's session at once, since its relaunch has not come ready. A later
+// version replaces t-pr-b with t-mechanism, whose step's start reaches the claim as the daemon's
+// outbox runs a start: the start recorded against the claim (StartedBy), then its task, then the
+// spawn. The start takes the held task's place, so the launch of the claim sends the agent
+// t-mechanism's task, its Task line and its text, and nothing of t-pr-b's. The held task carries no
+// entry, as the resume task a ready gives a worker does, so the step test the daemon answers
+// (Deps.StepStands, here with the implementer's run at entry 2) keeps it. The claim comes to hold
+// that task in the turn of the task, which the process's death took back.
 //
 // The fault it catches is a start of another plan task refused behind the held task: the relaunch
 // then sends the removed task, and the replacing start waits until a turn has worked it.
@@ -178,15 +178,15 @@ func TestARelaunchSendsTheStartOfTheTaskThatReplacedAStoppedTask(t *testing.T) {
 			h.start(c)
 			tc.hold(h)
 			sent := len(h.prompts())
-			if err := h.handle(RequestEnd{Claim: testToken, Reason: "task t-pr-b of LEGION-209 was stopped by its owner"}); !errors.Is(err, ErrInTurn) {
-				t.Fatalf("the stop's suspension of the launching claim = %v, want it held for the agent's ready", err)
-			}
+			h.must(RequestEnd{Claim: testToken, Reason: "task t-pr-b of LEGION-209 was stopped by its owner"})
+			h.wantState(StateQueued)
 
 			start := replacingStart()
 			if err := h.m.StartedBy(h.ctx, start.Row, &start); err != nil {
 				t.Fatalf("the replacing start's record against the claim: %v", err)
 			}
 			refused := h.handle(start)
+			h.must(RequestSpawn{Claim: testToken})
 			tc.bringUpOf(h)
 
 			prompts := h.prompts()[sent:]

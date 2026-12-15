@@ -154,6 +154,9 @@ func (m *Machine) ended(ctx context.Context, cause string, stops endStops) error
 		after.stops = []processStop{s}
 	}
 	m.claim.State = StateQueued
+	if p := m.claim.Pending; p != nil && p.Phase != "" {
+		m.endRetires = p.ID
+	}
 	m.awaitRecord(after)
 	if err := m.persist(ctx); err != nil {
 		return err

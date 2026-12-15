@@ -159,7 +159,6 @@ func TestForgetSessionDropsAReleasedUncertainLaunchBeforeItStartsAgain(t *testin
 	}
 
 	h.must(RequestFreshSession{Claim: testToken, By: AskedByOperator})
-	h.must(RequestSpawn{Claim: testToken})
 
 	spawns := h.rt.CallsOf("Spawn")
 	if len(spawns) != 1 || spawns[0].Spec.ResumeSessionFile != "" {

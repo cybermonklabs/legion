@@ -282,7 +282,7 @@ func TestEveryClaimWriteOfTheMachinePassesTheRule(t *testing.T) {
 			return h.handleQuiet(StreamPromptResult{Claim: h.token, DeliveryID: ran, AgentInvoked: true})
 		}},
 		{"AdmitClaim", func(h *harness, _ *pauseFlag, refuse func()) error {
-			h.reach(StateQueued)
+			h.ended()
 			refuse()
 			return h.handle(RequestSpawn{Claim: h.token, Exempt: true})
 		}},
@@ -392,8 +392,6 @@ var rebuildFields = map[string]string{
 	"carryPending":          built,
 	"askFirst":              built,
 	"unansweredAsks":        built,
-	"held":                  built,
-	"heldLaunch":            built,
 	"staleRelaunch":         built,
 	"turnRepoint":           built,
 	"busyTurn":              built,
@@ -403,7 +401,6 @@ var rebuildFields = map[string]string{
 	"compacting":            built,
 	"lostCompaction":        built,
 	"replaced":              built,
-	"heldStopBack":          built,
 	"processGone":           built,
 	"goneDeath":             built,
 	"relaunch":              built + ", and set for a row that names a launch no process carries (D4)",
@@ -417,6 +414,7 @@ var rebuildFields = map[string]string{
 	"unagedSession":         built,
 	"admitted":              built,
 	"stale":                 built,
+	"endRetires":            built,
 }
 
 // fieldValue is the value of the field numbered i of v, a Machine, unexported as it is.
@@ -645,7 +643,7 @@ func TestARefusedWriteLeavesTheMachineAsADaemonStartBuildsIt(t *testing.T) {
 		},
 		{
 			name: "suspended: a RequestResume asked by the operator", claim: queuedClaim(),
-			before: func(h *harness) *orderedConn { h.reach(StateQueued); return nil },
+			before: func(h *harness) *orderedConn { h.ended(); return nil },
 			refuse: refuseMethod("AdmitClaim"),
 			decide: func(h *harness) error { return h.handle(RequestSpawn{Claim: h.token, Exempt: true}) },
 		},
@@ -1278,7 +1276,7 @@ func TestALaunchThatMeetsTheWindowIsMadeAfterIt(t *testing.T) {
 		},
 		{
 			name: "an operator's resume", claim: queuedClaim(),
-			before: func(h *harness) { h.reach(StateQueued) },
+			before: func(h *harness) { h.ended() },
 			refuse: func(method string, _ Claim) bool { return method == "AdmitClaim" },
 			open: func(h *harness) error {
 				return h.handle(RequestSpawn{Claim: h.token, Exempt: true})

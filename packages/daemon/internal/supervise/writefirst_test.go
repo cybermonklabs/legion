@@ -195,12 +195,6 @@ func daemonDecisions() []daemonDecision {
 	relaunchOwed := acted{suspends: 2, revocations: 1, registrationStops: 1}
 	refuseSuspend := func(h *harness, err error) { h.rt.FailSuspend(err) }
 	refuseRelease := func(h *harness, err error) { h.rt.FailRelease(err) }
-	heldOverATurn := func(r *recordFirst) {
-		r.reachEnrolled(StateWorking)
-		if err := r.handle(RequestEnd{Claim: r.token}); !errors.Is(err, ErrInTurn) {
-			r.t.Fatalf("control: the suspension of a working claim answered %v, want it held", err)
-		}
-	}
 	return []daemonDecision{
 		{
 			name: "a failure: the death that spends the deaths", claim: withBudgets(Budgets{Deaths: 2}),
@@ -251,15 +245,6 @@ func daemonDecisions() []daemonDecision {
 			to: StateRetired, acts: releasedAfter,
 		},
 		{
-			name: "the suspension over a process found gone: a death under a held suspension", claim: queuedClaim,
-			before: heldOverATurn,
-			record: writesState(StateQueued),
-			decide: func(r *recordFirst) error {
-				return r.handle(RuntimeObservation{Observation: runtime.Observation{Locator: r.locator(), Kind: runtime.Gone, At: r.clock.Now()}})
-			},
-			to: StateQueued, first: died, acts: stoppedAndToldAfter,
-		},
-		{
 			// The read of the process is the first report of its death, so no death was judged
 			// and the suspension sends the dead session's clean stop itself, once its record is
 			// written: before the runtime's stop of the dead process, whatever that stop answers
@@ -279,23 +264,6 @@ func daemonDecisions() []daemonDecision {
 				return r.handle(RequestEnd{Claim: r.token, Reason: "a fresh session was asked for"})
 			},
 			to: StateQueued, acts: stoppedAndToldAfter,
-		},
-		{
-			name: "the suspension with no process: a waiting relaunch that a held suspension ends", claim: queuedClaim,
-			before: func(r *recordFirst) {
-				r.s.failWith(brokenConnection())
-				r.s.refuseWhere(writesState(StateLaunching))
-				_ = r.handle(RequestSpawn{Claim: r.token})
-				r.wantState(StateLaunching)
-				if err := r.handle(RequestEnd{Claim: r.token}); !errors.Is(err, ErrInTurn) {
-					r.t.Fatalf("control: the suspension of a launch waiting with no process answered %v, want it held", err)
-				}
-				r.s.refuseWhere(nil)
-				r.staleTimer()
-			},
-			record: writesState(StateQueued),
-			decide: func(r *recordFirst) error { return r.fireNow(TimerRelaunch) },
-			to:     StateQueued,
 		},
 		{
 			name: "the end of a live process: the daemon's end of an idle claim", claim: queuedClaim,

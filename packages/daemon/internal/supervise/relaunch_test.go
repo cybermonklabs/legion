@@ -755,14 +755,6 @@ func TestARelaunchSentenceStaysToldWhenTheTurnThatReadItIsInterrupted(t *testing
 			end: func(t *testing.T, h *harness) {
 				h.observe(runtime.Gone)
 			}},
-		{name: "a held suspension's deadline stops that turn", cause: endEnded,
-			end: func(t *testing.T, h *harness) {
-				if err := h.handle(RequestEnd{Claim: h.token}); !errors.Is(err, ErrInTurn) {
-					t.Fatalf("suspend mid-turn = %v, want ErrSuspendHeld", err)
-				}
-				h.advance(testStop)
-				h.wantState(StateQueued)
-			}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t)
@@ -854,19 +846,6 @@ func TestARelaunchSentenceIsToldAgainWhenATurnTakenBeforeItsPromptsResultIsCutOf
 			},
 			idle:   func(t *testing.T, h *harness) { h.observe(runtime.Gone) },
 			resend: func(t *testing.T, h *harness) { h.relaunched() }},
-		{name: "a held suspension's deadline stops the turn", cause: endEnded, takesBackFirst: true,
-			cut: func(t *testing.T, h *harness) {
-				if err := h.m.Handle(h.ctx, RequestEnd{Claim: h.token}); !errors.Is(err, ErrInTurn) {
-					t.Fatalf("suspend mid-turn = %v, want ErrSuspendHeld", err)
-				}
-				h.clock.Advance(testStop)
-			},
-			idle: func(t *testing.T, h *harness) { h.must(RequestEnd{Claim: h.token}) },
-			resend: func(t *testing.T, h *harness) {
-				h.wantState(StateQueued)
-				h.must(RequestSpawn{Claim: h.token, Exempt: true})
-				h.relaunched()
-			}},
 		{name: "a stale address replaces the turn's process", cause: endRepointed, takesBackFirst: true,
 			cut: func(t *testing.T, h *harness) {
 				stale := runtime.Observation{Locator: h.locator(), Kind: runtime.StaleAddress, At: h.clock.Now()}

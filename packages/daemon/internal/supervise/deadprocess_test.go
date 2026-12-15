@@ -150,7 +150,7 @@ func TestAReadThatFindsTheProcessRunningWritesTheClearSoTheNextDeathAfterARestar
 func TestReadProcessAsksNothingOfAClaimWithNoProcessOrADeadProcessAParkedLaunchReplaces(t *testing.T) {
 	t.Run("a claim that records no process", func(t *testing.T) {
 		h := newHarness(t)
-		h.reach(StateQueued)
+		h.ended()
 		if c := h.claim(); c.Locator != nil {
 			t.Fatalf("the suspended claim records %+v, want the process it let go", c.Locator)
 		}

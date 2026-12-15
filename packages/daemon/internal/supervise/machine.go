@@ -2442,6 +2442,11 @@ type Machine struct {
 	helloKey helloKey
 	// stale is every stale event already logged, so a repeated one is dropped in silence.
 	stale map[string]bool
+	// endRetires is the id of the phase task an end found the claim holding (ended), which settle
+	// retires with the phase the end ended, so the next start of the claim is handed the task its
+	// start brings; "" once retired, or where the end found none. A task queued after the end is
+	// not this one, and settle leaves it. Memory only: a restart forgets it with the decision.
+	endRetires string
 	// goroutines counts sends whose outcome has not been handled yet; idle wakes Wait.
 	goroutines int
 	idle       *sync.Cond

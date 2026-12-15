@@ -405,38 +405,6 @@ func TestATurnThatEndsClearsTheDeathsEvenWhenItNeverRanTheTask(t *testing.T) {
 	h.wantBudgets(Budgets{})
 }
 
-// A task that ends some other way than its turn's end — the daemon's suspension a transition or a
-// close sends, held for the turn and run when the process dies first — takes its deaths with it:
-// the claim's next round starts its count afresh. (An operator's forced stop does not end the task:
-// it goes back interrupted for the claim's next launch.)
-func TestATaskThatEndsTakesItsDeathsWithIt(t *testing.T) {
-	h := newHarness(t)
-	h.reach(StateReady)
-	h.must(RequestDeliver{Claim: testToken, Task: "round one", Phase: "implementing", Generation: 5})
-	h.must(StreamTurnStart{Claim: testToken})
-	for range testLimits().LaunchFailures - 1 {
-		h.observe(runtime.Gone)
-		h.relaunched()
-		h.must(StreamTurnStart{Claim: testToken})
-	}
-	if err := h.handle(RequestEnd{Claim: testToken}); !errors.Is(err, ErrInTurn) {
-		t.Fatalf("suspend mid-turn returned %v, want ErrSuspendHeld", err)
-	}
-	h.observe(runtime.Gone)
-	h.wantState(StateQueued)
-	if p := h.claim().Pending; p != nil {
-		t.Fatalf("pending %+v after the daemon's suspension, want the finished phase's task retired", p)
-	}
-
-	h.must(RequestDeliver{Claim: testToken, Task: "round two", Phase: "implementing", Generation: 6})
-	h.relaunched()
-	h.must(StreamTurnStart{Claim: testToken})
-	h.observe(runtime.Gone)
-
-	h.wantState(StateLaunching)
-	h.wantBudgets(Budgets{LaunchFailures: 1, Deaths: 1})
-}
-
 // Deaths are counted until the agent next completes a turn, so an agent that finishes each
 // re-sent task after the death that interrupted it is relaunched every time: a pod lost now and
 // then to its node is not a broken agent.

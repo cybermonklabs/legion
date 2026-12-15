@@ -1406,16 +1406,10 @@ func (h *harness) relaunched() {
 
 // reach walks the claim from where it is to state through the events that lead there. Working
 // and idle are reached through a delivered task, so they carry one: working holds it confirmed,
-// idle has retired it.
+// idle has retired it. A queued claim reaches queued by no step.
 func (h *harness) reach(state ClaimState) {
 	h.t.Helper()
 	steps := []ClaimState{StateQueued, StateLaunching, StateShimConnected, StateRegistered, StateReady, StateWorking, StateIdle}
-	if state == StateQueued {
-		h.reach(StateIdle)
-		h.must(RequestEnd{Claim: h.token})
-		h.wantState(StateQueued)
-		return
-	}
 	from, target := slices.Index(steps, h.state()), slices.Index(steps, state)
 	if from < 0 || target < from {
 		h.t.Fatalf("reach: no walk from %s to %s", h.state(), state)
@@ -1438,6 +1432,15 @@ func (h *harness) reach(state ClaimState) {
 		}
 		h.wantState(step)
 	}
+}
+
+// ended walks the claim to idle and has the daemon end its session (RequestEnd), which leaves it
+// queued with its session kept.
+func (h *harness) ended() {
+	h.t.Helper()
+	h.reach(StateIdle)
+	h.must(RequestEnd{Claim: h.token})
+	h.wantState(StateQueued)
 }
 
 // gatedConn holds every prompt at the door until the test lets it through, so a test can land a

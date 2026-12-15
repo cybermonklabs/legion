@@ -1099,7 +1099,7 @@ func (r *loadRig) seedRecords() {
 			held.GivenEntry, held.ServedEntry = 1, 1
 		}
 		if i.completion {
-			held.State, held.SuspendedBy, held.Session, held.SessionFile = supervise.StateLaunching, "", "", ""
+			held.State, held.Session, held.SessionFile = supervise.StateLaunching, "", ""
 			held.BootTokenHash = supervise.HashBootToken("interrupted-" + i.key)
 		}
 		if _, err := st.AdmitClaim(ctx, held); err != nil {

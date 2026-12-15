@@ -430,7 +430,7 @@ func TestAProbeTheRuntimeCannotAnswerIsRetriedWithoutAVerdict(t *testing.T) {
 	}
 }
 
-func TestSuspendKeepsTheSessionAndDropsTheLocator(t *testing.T) {
+func TestAnEndKeepsTheSessionAndDropsTheLocator(t *testing.T) {
 	for _, state := range []ClaimState{StateReady, StateWorking, StateIdle} {
 		t.Run(string(state), func(t *testing.T) {
 			h := newHarness(t)
@@ -441,13 +441,14 @@ func TestSuspendKeepsTheSessionAndDropsTheLocator(t *testing.T) {
 			if state != StateWorking {
 				h.must(request)
 			} else if err := h.handle(request); !errors.Is(err, ErrInTurn) {
-				t.Fatalf("suspend mid-turn returned %v, want ErrSuspendHeld", err)
+				t.Fatalf("an end mid-turn returned %v, want ErrInTurn", err)
 			} else {
 				h.must(StreamTurnEnd{Claim: testToken})
+				h.must(request)
 			}
 
-			if lines := h.logs.lines(`msg="supervise: suspended"`, "claim="+string(testToken), `reason="LEGION-208 left implementing"`); len(lines) != 1 {
-				t.Errorf("suspend lines %q, want one naming the claim and the reason", lines)
+			if lines := h.logs.lines(`msg="supervise: ending the claim's session"`, "claim="+string(testToken), `reason="LEGION-208 left implementing"`); len(lines) != 1 {
+				t.Errorf("end lines %q, want one naming the claim and the reason", lines)
 			}
 			if suspend := h.wantCalls("Suspend", 1)[0]; suspend.Locator != loc {
 				t.Errorf("suspended %+v, want %+v", suspend.Locator, loc)
@@ -455,10 +456,10 @@ func TestSuspendKeepsTheSessionAndDropsTheLocator(t *testing.T) {
 			h.wantState(StateQueued)
 			c := h.claim()
 			if c.Locator != nil || c.SessionFile != sessionFile || c.Session != session {
-				t.Errorf("suspended claim %+v, want no locator, the session kept, and the daemon recorded as who suspended it", c)
+				t.Errorf("ended claim %+v, want no locator and the session kept", c)
 			}
 			if stored := h.store.load(testToken); stored.State != StateQueued || stored.Locator != nil {
-				t.Errorf("stored %+v, want the suspension and its source persisted", stored)
+				t.Errorf("stored %+v, want the end persisted", stored)
 			}
 			if state == StateWorking && c.Pending != nil {
 				t.Errorf("pending %+v, want the turn's delivery retired", c.Pending)
@@ -467,32 +468,32 @@ func TestSuspendKeepsTheSessionAndDropsTheLocator(t *testing.T) {
 	}
 }
 
-func TestASuspendThatFailsChangesNothing(t *testing.T) {
+func TestAnEndThatFailsChangesNothing(t *testing.T) {
 	h := newHarness(t)
 	h.reach(StateIdle)
 	loc := h.locator()
 	h.rt.FailSuspend(errBoom)
 
 	if err := h.handle(RequestEnd{Claim: testToken}); !errors.Is(err, errBoom) {
-		t.Fatalf("suspend returned %v, want the runtime's error", err)
+		t.Fatalf("end returned %v, want the runtime's error", err)
 	}
 	h.wantState(StateIdle)
-	if lines := h.logs.lines(`msg="supervise: suspended"`); len(lines) != 0 {
-		t.Errorf("a failed suspend logged %q", lines)
+	if lines := h.logs.lines(`msg="supervise: the claim's session ended; the claim is queued with its session kept"`); len(lines) != 0 {
+		t.Errorf("a failed end logged %q", lines)
 	}
 	if h.locator() != loc {
 		t.Errorf("locator %+v, want %+v", h.locator(), loc)
 	}
 }
 
-func TestSuspendingASuspendedClaimIsANoOp(t *testing.T) {
+func TestEndingAnEndedClaimIsANoOp(t *testing.T) {
 	h := newHarness(t)
-	h.reach(StateQueued)
+	h.ended()
 	h.must(RequestEnd{Claim: testToken})
 	h.wantCalls("Suspend", 1)
 }
 
-func TestResumeRelaunchesTheSameSessionAfterTheSuspendedIncarnation(t *testing.T) {
+func TestAStartRelaunchesTheSameSessionAfterTheEndedIncarnation(t *testing.T) {
 	h := newHarness(t)
 	h.reach(StateIdle)
 	suspended := h.locator()
@@ -510,11 +511,11 @@ func TestResumeRelaunchesTheSameSessionAfterTheSuspendedIncarnation(t *testing.T
 	h.wantState(StateReady)
 }
 
-// A restart forgets the suspended incarnation; by the time a claim is suspended its process was
-// stopped, so the resume has nothing to wait out and says so with no previous locator (nil).
-func TestResumeAfterARestartHasNoIncarnationToWaitOut(t *testing.T) {
+// A restart forgets the ended incarnation; by the time a claim's session is ended its process was
+// stopped, so the start has nothing to wait out and says so with no previous locator (nil).
+func TestAStartAfterARestartHasNoIncarnationToWaitOut(t *testing.T) {
 	h := newHarness(t)
-	h.reach(StateQueued)
+	h.ended()
 	h.restart()
 
 	h.must(RequestSpawn{Claim: testToken, Exempt: true})
@@ -525,18 +526,22 @@ func TestResumeAfterARestartHasNoIncarnationToWaitOut(t *testing.T) {
 	}
 }
 
-func TestADeliveryToASuspendedClaimResumesIt(t *testing.T) {
+// A delivery to a claim whose session the daemon ended queues the task and starts nothing: what
+// runs is the desired state's to say, and the start that brings the claim back sends the task.
+func TestADeliveryToAnEndedClaimWaitsForItsStart(t *testing.T) {
 	h := newHarness(t)
 	// The agent's session reports at its turn's end that nothing of its own runs, as Oh My Pi's
-	// does, so the suspension ends no work and the task goes as it was queued (recordEnd).
+	// does, so the end ends no work and the task goes as it was queued (recordEnd).
 	h.reach(StateIdle)
 	h.reportActivity()
-	h.reach(StateQueued)
+	h.ended()
 
 	h.must(RequestDeliver{Claim: testToken, Task: "answer the review"})
 
+	h.wantCalls("Resume", 0)
+	h.wantState(StateQueued)
+	h.must(RequestSpawn{Claim: testToken})
 	h.wantCalls("Resume", 1)
-	h.wantState(StateLaunching)
 	h.relaunched()
 	prompts := h.wantPrompts(2)
 	if prompts[1].Message != "answer the review" || prompts[1].DeliveryID != h.pending().ID {
