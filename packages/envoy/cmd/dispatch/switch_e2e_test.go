@@ -212,7 +212,7 @@ func TestTheBuiltServerAnswersCIFromTheCopyWithNoGitHubRequest(t *testing.T) {
 	}
 
 	t.Logf("the GitHub stand-in took %d requests before the read: %v", len(requests.within(time.Time{}, started)), requests.within(time.Time{}, started))
-	if during := slices.DeleteFunc(requests.within(started, finished), func(call recordedCall) bool { return sweepPath.MatchString(call.path) }); len(during) > 0 {
+	if during := slices.DeleteFunc(requests.within(started, finished), func(call gitHubCall) bool { return sweepPath.MatchString(call.path) }); len(during) > 0 {
 		t.Errorf("the GitHub stand-in took %d requests other than the redelivery sweep's while dispatch results ran, want none: %v", len(during), during)
 	}
 	after := requests.within(finished, time.Time{})
