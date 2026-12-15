@@ -44,13 +44,14 @@ import (
 // socket resolves again as access changes (refreshSight). The relay reads and encodes each event
 // once for every subscriber, so a caller that sees every row (viewerSeesEveryRow) is sent the
 // relay's frames as they come and reads nothing more. Any other is sent the events of each batch it
-// sees (eventSeenClause), in one read per run of the batch, each with every name of a row it does
-// not see left out (leftOutHiddenNames) and its encoding held as GET /api/v1/events/log's answer is
-// (holdRelayed) (sendRun); a replay reads the log as the caller, under the viewer the socket holds
-// as it reads, and holds it the same way (replayThrough). The reads of the log's shape - its newest
-// id, the row at the relay's cursor, how many events a gap holds and the ids unbroken from 1 -
-// count every event, the caller's sight aside: they place the subscription in the whole log, which
-// the bounds and the reset check are kept against. An event that can move what a caller sees
+// sees by the event log's own rule (eventLogPassClause, eventLogJudgment), judged once per run of
+// the batch, each with every name of a row it does not see left out (leftOutHiddenNames) and its
+// encoding held as GET /api/v1/events/log's answer is (holdRelayed) (sendRun); a replay reads the
+// log as the caller, as that route reads a page (readSeenEventLog), under the viewer the socket
+// holds as it reads, and holds it the same way (replayThrough). The reads of the log's shape - its
+// newest id, the row at the relay's cursor, how many events a gap holds and the ids unbroken from
+// 1 - count every event, the caller's sight aside: they place the subscription in the whole log,
+// which the bounds and the reset check are kept against. An event that can move what a caller sees
 // (movesSight) makes the socket resolve its caller again before any event from it on is sent, and a
 // caller that came to see otherwise ends the subscription (behind), as an access change no event
 // tells of does once the socket hears of it (watchSight); the page then subscribes again under the
@@ -366,40 +367,72 @@ func (s *server) sendRun(ctx context.Context, stream liveStreamer, sub string, s
 	return sendReplayedEvents(ctx, stream, sub, seen)
 }
 
-// seenEventsStatement is the ids of the events $1 lists that the viewer bound at $2 sees
-// (eventSeenClause), in id order.
-var seenEventsStatement = `select e.id from events e
-	left join issues i on i.key = e.issue_key
-	left join artifacts ar on ar.id = e.artifact_id
-	where e.id = any($1) and ` + eventSeenClause("$2") + `
-	order by e.id`
+// relayedRunPass is the event log's cheap pass (eventLogPassClause, eventLogPassJudged) over the
+// events $1 of one relayed run, for the viewer bound at $3, which is where the pass's clauses read
+// it: each event the pass lets through, with whether it decided it. $2 is the run's highest id,
+// which bounds the scan as a page's through does. What the pass leaves undecided eventLogJudgment
+// judges, as readSeenEventLog does for a page of the log.
+var relayedRunPass = `select e.id, ` + eventLogPassJudged + `
+	from events e` + heldEventJoins + `
+	where e.id = any($1) and e.id <= $2 and ` + eventLogPassClause
 
-// seenRelayedEvents is the events of run viewer sees, in run's order, read in one statement
-// (seenEventsStatement), each with every name of a row viewer does not see left out
-// (leftOutHiddenNames) and its encoding held (holdRelayed). The relay's events are shared by every
-// subscriber, so the names are left out of copies, each with an act of its own, which leaveOutActor
-// writes through. leftOutHiddenNames does not say which events it changed, so once it left out any
-// name every kept event is encoded again.
+// seenRelayedEvents is the events of run viewer sees, in run's order, judged by the log's own rule
+// in two statements at most (relayedRunPass, then eventLogJudgment for what it left undecided),
+// each with every name of a row viewer does not see left out (leftOutHiddenNames) and its encoding
+// held (holdRelayed). The relay's events are shared by every subscriber, so the names are left out
+// of copies, each with an act of its own, which leaveOutActor writes through. leftOutHiddenNames
+// does not say which events it changed, so once it left out any name every kept event is encoded
+// again.
 func (s *server) seenRelayedEvents(ctx context.Context, viewer model.Viewer, run []relayedEvent) ([]relayedEvent, error) {
+	if len(run) == 0 {
+		return nil, nil
+	}
 	ids := make([]int64, len(run))
 	for i, event := range run {
 		ids[i] = event.Event.ID
 	}
-	rows, err := s.deps.Store.Pool.Query(ctx, seenEventsStatement, ids, access.VisibilityArgument(viewer))
+	seen := access.VisibilityArgument(viewer)
+	rows, err := s.deps.Store.Pool.Query(ctx, relayedRunPass, ids, ids[len(ids)-1], seen)
 	if err != nil {
 		return nil, err
 	}
-	seen, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	type passed struct {
+		id      int64
+		decided bool
+	}
+	passes, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (passed, error) {
+		var event passed
+		err := row.Scan(&event.id, &event.decided)
+		return event, err
+	})
 	if err != nil {
 		return nil, err
 	}
-	kept := make([]relayedEvent, 0, len(seen))
-	for _, event := range run {
-		if len(seen) == 0 {
-			break
+	sees := make(map[int64]bool, len(passes))
+	var undecided []int64
+	for _, event := range passes {
+		if event.decided {
+			sees[event.id] = true
+		} else {
+			undecided = append(undecided, event.id)
 		}
-		if event.Event.ID == seen[0] {
-			seen = seen[1:]
+	}
+	if len(undecided) > 0 {
+		rows, err := s.deps.Store.Pool.Query(ctx, eventLogJudgment, undecided, seen)
+		if err != nil {
+			return nil, err
+		}
+		judged, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+		if err != nil {
+			return nil, err
+		}
+		for _, id := range judged {
+			sees[id] = true
+		}
+	}
+	kept := make([]relayedEvent, 0, len(sees))
+	for _, event := range run {
+		if sees[event.Event.ID] {
 			kept = append(kept, event)
 		}
 	}
@@ -667,14 +700,14 @@ func readerOf(stream liveStreamer) eventReader {
 }
 
 // readReplay is at most maxLiveReplay events of (from, published] as reader reads them: every one
-// for a viewer that sees every row, with no other read, and for any other the events it sees
-// (readSeenEventsAfterID), each with every name of a row it does not see left out
-// (leftOutHiddenNames).
+// for a viewer that sees every row, with no other read, and for any other the events it sees, read
+// as GET /api/v1/events/log reads a page (readSeenEventLog), each with every name of a row it does
+// not see left out (leftOutHiddenNames).
 func (s *server) readReplay(ctx context.Context, reader eventReader, from, published int64) ([]model.Event, error) {
 	if viewerSeesEveryRow(reader.viewer) {
 		return s.readEventsAfterID(ctx, reader.who, from, published, maxLiveReplay)
 	}
-	missed, err := s.readSeenEventsAfterID(ctx, reader.who, reader.viewer, from, published, maxLiveReplay)
+	missed, err := s.readSeenEventLog(ctx, reader.who, reader.viewer, eventLogPage{after: from, through: published, limit: maxLiveReplay})
 	if err != nil {
 		return nil, err
 	}
