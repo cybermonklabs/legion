@@ -58,7 +58,13 @@ func main() {
 		for i := range 20 {
 			logins = append(logins, fmt.Sprintf("measure-%02d@example.com", i))
 		}
-		fmt.Println("the seed holds no person: 20 logins of no person stand in")
+		for _, login := range logins {
+			if _, err := pool.Exec(ctx, `insert into people (email) values ($1) on conflict (email) do nothing`, login); err != nil {
+				fmt.Fprintln(os.Stderr, "record a stand-in person:", err)
+				os.Exit(1)
+			}
+		}
+		fmt.Println("the seed holds no person: 20 logins recorded as people stand in")
 	}
 	measure := func(name string) {
 		cases := []struct {
