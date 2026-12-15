@@ -1,0 +1,2 @@
+# The worker image build: oci_context and oci_archive (defs.bzl), and the repository rules that
+# prepare its inputs by checksum (inputs.bzl).
