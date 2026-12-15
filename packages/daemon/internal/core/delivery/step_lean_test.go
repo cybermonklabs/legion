@@ -113,11 +113,19 @@ func TestStepAgreesWithLean_PlantedFault(t *testing.T) {
 	}
 }
 
+// carrier is the session whose turn shows a notice: the show records it, and this launch's turn end
+// carries it (notices.go carryShown).
+func carrier(agent string, launch int64) delivery.Session {
+	return delivery.Session{Agent: agent, Known: true, Up: true, Launch: launch, Activity: delivery.ActivityTurn,
+		Facts: delivery.Facts{Launch: launch, Ready: true, Recipient: true}}
+}
+
 // The comparison must distinguish both the former notice close and removing all matching rows.
 func TestStepAgreesWithLean_NoticeCarriage(t *testing.T) {
 	linked(t)
 	l := delivery.Defaults()
 	s := delivery.State{
+		Sessions: []delivery.Session{carrier("worker", 1)},
 		Notices: []delivery.Notice{{
 			ID: "N1", To: "owner", Phase: delivery.NoticeAccepted,
 			Attempt: delivery.Attempt{N: 1, Recipient: "worker", Launch: 1},
@@ -131,10 +139,11 @@ func TestStepAgreesWithLean_NoticeCarriage(t *testing.T) {
 	events := []delivery.Event{
 		delivery.NewNoticeShown(2000, delivery.NoticeShown{Agent: "worker", Launch: 1, Notice: "N1", Attempt: 1}),
 		delivery.NewNoticeShown(2100, delivery.NoticeShown{Agent: "worker", Launch: 1, Notice: "N1", Attempt: 1}),
+		delivery.NewTurnEnded(2200, delivery.Turn{Agent: "worker", Launch: 1, Obs: delivery.Obs{Conn: 1, Frame: 1}}),
 	}
 	removeAll := func(l delivery.Limits, s delivery.State, e delivery.Event) (delivery.State, []delivery.Effect) {
 		next, effects := delivery.Step(l, s, e)
-		if e.Kind == delivery.EventNoticeShown {
+		if e.Kind == delivery.EventTurnEnded {
 			kept := make([]delivery.Owed, 0, len(next.Owed))
 			for _, o := range next.Owed {
 				if o.Kind != delivery.KindNotice || o.Subject != "delivery:owner/N1" {
@@ -184,23 +193,31 @@ func TestStepAgreesWithLean_QualifiedNoticeCarriage(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := delivery.State{
+				Sessions: []delivery.Session{carrier("controller", 3)},
 				Notices: []delivery.Notice{{ID: "N1", To: "owner", Telling: tc.telling,
 					Phase: delivery.NoticeAccepted, Attempt: delivery.Attempt{N: 1, Recipient: "controller", Launch: 3}}},
 				Owed: tc.owed,
 			}
-			e := delivery.NewNoticeShown(2000, delivery.NoticeShown{Agent: "controller", Launch: 3, Notice: "N1", Attempt: 1})
-			_, effects := delivery.Step(delivery.Defaults(), s, e)
+			events := []delivery.Event{
+				delivery.NewNoticeShown(2000, delivery.NoticeShown{Agent: "controller", Launch: 3, Notice: "N1", Attempt: 1}),
+				delivery.NewTurnEnded(2100, delivery.Turn{Agent: "controller", Launch: 3, Obs: delivery.Obs{Conn: 1, Frame: 1}}),
+			}
+			next := s
 			var carried []delivery.NoticeCarried
-			for _, effect := range effects {
-				if effect.Kind == delivery.EffectNoticeCarried {
-					carried = append(carried, effect.NoticeCarried)
+			for _, e := range events {
+				var effects []delivery.Effect
+				next, effects = delivery.Step(delivery.Defaults(), next, e)
+				for _, effect := range effects {
+					if effect.Kind == delivery.EffectNoticeCarried {
+						carried = append(carried, effect.NoticeCarried)
+					}
 				}
 			}
 			want := delivery.NoticeCarried{Notice: "N1", Agent: "controller", Launch: 3, Subject: tc.subject, Episode: tc.episode}
 			if len(carried) != 1 || carried[0] != want {
 				t.Fatalf("carried = %v, want %v", carried, want)
 			}
-			if err := leancopy.Compare(delivery.Step, delivery.Defaults(), s, []delivery.Event{e}); err != nil {
+			if err := leancopy.Compare(delivery.Step, delivery.Defaults(), s, events); err != nil {
 				t.Fatal(err)
 			}
 		})

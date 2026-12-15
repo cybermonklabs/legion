@@ -729,6 +729,21 @@ def St.turnStarted (st : St) (ev : Turn) : St :=
         st.confirm u.seq
       else st.onTask u.seq fun v => { v with inv := { v.inv with sawStart := true } }
 
+/-- `carryShown`: carries, in `seq` order, each notice whose attempt a turn of `agent`'s launch
+showed; the `turn_ended` of that launch ends its obligation. A carried notice whose publish is still
+in flight leaves the publish's result to find no notice, so that result only leaves Pending. -/
+def St.carryShown (st : St) (agent : String) (launch : Int64) : St :=
+  (st.s.notices.filter fun n =>
+    n.attempt.shown && n.attempt.recipient == agent && n.attempt.launch == launch).foldl
+    (fun st n =>
+      let st := st.unneed n
+      let (st, subject, episode) :=
+        match st.owedOf KindNotice (Core.deliveryNoticeSubject n.to n.id) with
+        | none => (st, "", 0)
+        | some o => (st.setOwed (removeFirst (noticeWait n) st.s.owed), o.subject, o.episode)
+      let st := st.emit (noticeCarriedEffect ⟨n.id, agent, launch, subject, episode⟩)
+      st.removeNotice n.id) st
+
 def St.turnEnded (st : St) (ev : Turn) : St :=
   match st.session ev.agent with
   | none => st
@@ -745,7 +760,8 @@ def St.turnEnded (st : St) (ev : Turn) : St :=
         else st
       | none => st
     let st := st.onSession ev.agent fun y => { y with turnBy := "" }
-    st.emit (progressEffect ev.agent)
+    let st := st.emit (progressEffect ev.agent)
+    st.carryShown ev.agent ev.launch
 
 def St.stepSeen (st : St) (ev : Turn) : St :=
   match st.session ev.agent with
@@ -840,21 +856,16 @@ def St.published (st : St) (ev : Published) : St :=
       st.onNotice n.id fun m => { m with
         phase := NoticeWaiting, attempt := default, retryAt := now + st.l.publishRetry }
 
-/-- `noticeShown`: the recipient's report that a turn of its launch showed the attempt; only that
-report carries the notice. -/
+/-- `noticeShown`: the recipient's report that a turn of its launch showed the attempt: it records
+the show, and only the `turn_ended` of that launch carries the notice (`carryShown`). It may come
+before the publish's result. -/
 def St.noticeShown (st : St) (ev : NoticeShown) : St :=
   match st.noticeOf ev.notice with
   | none => st
   | some n =>
     if n.phase == NoticeWaiting || n.attempt.n != ev.attempt || n.attempt.recipient != ev.agent ||
         n.attempt.launch != ev.launch then st else
-    let st := st.unneed n
-    let (st, subject, episode) :=
-      match st.owedOf KindNotice (Core.deliveryNoticeSubject n.to n.id) with
-      | none => (st, "", 0)
-      | some o => (st.setOwed (removeFirst (noticeWait n) st.s.owed), o.subject, o.episode)
-    let st := st.emit (noticeCarriedEffect ⟨n.id, ev.agent, ev.launch, subject, episode⟩)
-    st.removeNotice n.id
+    st.onNotice n.id fun m => { m with attempt := { m.attempt with shown := true } }
 
 /-- `workPoint`: a deliver obligation's carrier that was accepted and never started is sent again
 in the same invocation, and a notice waiting out a failed publish goes at once. It ends no
@@ -1116,7 +1127,7 @@ def St.noticeSend (st : St) (i : Nat) : St × Bool :=
       let (st, eff) := st.emitAwaited (publishEffect ⟨n.id, attempts, n.route, launch, n.telling, n.cause⟩)
       let set := fun (m : Notice) => { m with
         attempts := attempts, phase := NoticePublishing,
-        attempt := ⟨attempts, n.route, launch, eff, 0⟩ }
+        attempt := ⟨attempts, n.route, launch, eff, 0, false⟩ }
       (st.onNoticeIdx i set, true)
     else if st.recipientAgent n.route && !st.needs n.route n.id then
       let st := st.onSession n.route fun x => { x with needs := insertStr n.id x.needs }

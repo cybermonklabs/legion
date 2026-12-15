@@ -92,14 +92,13 @@ info: 'Daemon.Faults.WorkflowDeliveryBinding.skip_binding_case' depends on axiom
 -/
 #guard_msgs in #print axioms skip_binding_case
 
-theorem skip_binding_refutes :
-    ¬ ∀ l dl s, WorkflowDeliveryWitness.FreshReached skipBinding l dl s → BindInv s := by
+theorem skip_binding_refutes : ¬ WorkflowDeliveryWitness.StopOnly skipBinding := by
   intro h
   have hfresh : WorkflowDeliveryWitness.StopsFresh defaultLimits initial stopEvent := by
     unfold WorkflowDeliveryWitness.StopsFresh; decide +kernel
   have hr : WorkflowDeliveryWitness.FreshReached skipBinding defaultLimits deliveryLimits skipped :=
     .step stopEvent hfresh (.init rfl rfl rfl (by decide))
-  have hi := h defaultLimits deliveryLimits skipped hr
+  have hi := (h defaultLimits deliveryLimits skipped hr).1
   obtain ⟨hn, hnone, _, _⟩ := skip_binding_case
   have hsome := hi.bound_any _ hn
   rw [hnone] at hsome
@@ -126,14 +125,13 @@ info: 'Daemon.Faults.WorkflowDeliveryBinding.outside_ready_case' depends on axio
 -/
 #guard_msgs in #print axioms outside_ready_case
 
-theorem outside_ready_refutes :
-    ¬ ∀ l dl s, WorkflowDeliveryWitness.FreshReached acceptOutsideReady l dl s → BindInv s := by
+theorem outside_ready_refutes : ¬ WorkflowDeliveryWitness.StopOnly acceptOutsideReady := by
   intro h
   have hfresh : WorkflowDeliveryWitness.StopsFresh defaultLimits initial outsideReady := by
     unfold WorkflowDeliveryWitness.StopsFresh; decide +kernel
   have hr : WorkflowDeliveryWitness.FreshReached acceptOutsideReady defaultLimits deliveryLimits accepted :=
     .step outsideReady hfresh (.init rfl rfl rfl (by decide))
-  have hi := h defaultLimits deliveryLimits accepted hr
+  have hi := (h defaultLimits deliveryLimits accepted hr).1
   obtain ⟨hn, hnone, _, _⟩ := outside_ready_case
   have hsome := hi.bound_any _ hn
   rw [hnone] at hsome
@@ -143,6 +141,96 @@ theorem outside_ready_refutes :
 info: 'Daemon.Faults.WorkflowDeliveryBinding.outside_ready_refutes' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms outside_ready_refutes
+
+/-- Does nothing while no binding exists, so it never applies the workflow core's step and never
+binds the first stop. -/
+def noFirstStop (l : Limits) (dl : Delivery.Limits) (s : WorkflowDeliveryState)
+    (e : WorkflowDeliveryEvent) : WorkflowDeliveryState × List WorkflowDeliveryEffect :=
+  if s.notices = [] then (s, []) else stepWorkflowDelivery l dl s e
+
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+/-- From the empty state, the failed audit is a routed event whose workflow answer holds a stop
+whose notice obligation its table opens; the copy binds that stop, and `noFirstStop` keeps the
+state. -/
+theorem first_stop_case :
+    WorkflowDeliveryWitness.RoutedEvent stopEvent ∧
+    (∃ g ∈ (stepWorkflow defaultLimits initial.workflow stopEvent.workflow).2,
+      WorkflowDeliveryWitness.isStop g = true ∧
+      (find? (WorkflowDeliveryWitness.stopRef g)
+        (stepWorkflow defaultLimits initial.workflow stopEvent.workflow).1.table.entries).isSome = true ∧
+      (⟨WorkflowDeliveryWitness.stopId g, WorkflowDeliveryWitness.stopRef g⟩ : WorkflowDeliveryNotice) ∈
+        (stepWorkflowDelivery defaultLimits deliveryLimits initial stopEvent).1.notices) ∧
+    noFirstStop defaultLimits deliveryLimits initial stopEvent = (initial, []) := by
+  decide +kernel
+
+/--
+info: 'Daemon.Faults.WorkflowDeliveryBinding.first_stop_case' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms first_stop_case
+
+theorem no_first_stop_refutes : ¬ WorkflowDeliveryWitness.StopOnly noFirstStop := by
+  intro h
+  have hfresh : WorkflowDeliveryWitness.StopsFresh defaultLimits initial stopEvent := by
+    unfold WorkflowDeliveryWitness.StopsFresh; decide +kernel
+  obtain ⟨-, -, -, hstep⟩ := h defaultLimits deliveryLimits initial (.init rfl rfl rfl (by decide))
+  obtain ⟨hr, ⟨g, hg, hgs, hT, -⟩, hnf⟩ := first_stop_case
+  obtain ⟨-, -, h3⟩ := hstep stopEvent hfresh
+  have hm := ((h3 hr).2 g hg hgs hT).1
+  rw [hnf] at hm
+  simp [initial] at hm
+
+/--
+info: 'Daemon.Faults.WorkflowDeliveryBinding.no_first_stop_refutes' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms no_first_stop_refutes
+
+/-- Applies the workflow core's step only when its answer holds a stop, and otherwise keeps the
+state. -/
+def dropStoplessStep (l : Limits) (dl : Delivery.Limits) (s : WorkflowDeliveryState)
+    (e : WorkflowDeliveryEvent) : WorkflowDeliveryState × List WorkflowDeliveryEffect :=
+  if WorkflowDeliveryWitness.RoutedEvent e ∧
+      ((stepWorkflow l s.workflow e.workflow).2.any WorkflowDeliveryWitness.isStop) = false then (s, [])
+  else stepWorkflowDelivery l dl s e
+
+def auditorPass : Report := { failedReport with key := "x-pass", verdict := VerdictPass }
+
+def passEvent : WorkflowDeliveryEvent :=
+  workflowDeliveryWorkflowEvent (workflowCoreEvent "L-7" (NewReport 200 auditorPass))
+
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+/-- From the empty state, the auditor's pass is a routed event whose workflow answer holds no stop
+and changes the workflow state; the copy takes that state, and `dropStoplessStep` keeps the old one. -/
+theorem stopless_case :
+    WorkflowDeliveryWitness.RoutedEvent passEvent ∧
+    ((stepWorkflow defaultLimits initial.workflow passEvent.workflow).2.any WorkflowDeliveryWitness.isStop) =
+      false ∧
+    (stepWorkflow defaultLimits initial.workflow passEvent.workflow).1 ≠ initial.workflow ∧
+    dropStoplessStep defaultLimits deliveryLimits initial passEvent = (initial, []) ∧
+    (stepWorkflowDelivery defaultLimits deliveryLimits initial passEvent).1.workflow ≠ initial.workflow := by
+  decide +kernel
+
+/--
+info: 'Daemon.Faults.WorkflowDeliveryBinding.stopless_case' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms stopless_case
+
+theorem drop_stopless_refutes : ¬ WorkflowDeliveryWitness.StopOnly dropStoplessStep := by
+  intro h
+  have hfresh : WorkflowDeliveryWitness.StopsFresh defaultLimits initial passEvent := by
+    unfold WorkflowDeliveryWitness.StopsFresh; decide +kernel
+  obtain ⟨-, -, -, hstep⟩ := h defaultLimits deliveryLimits initial (.init rfl rfl rfl (by decide))
+  obtain ⟨hr, -, hne, hd, -⟩ := stopless_case
+  obtain ⟨-, -, h3⟩ := hstep passEvent hfresh
+  have hw := (h3 hr).1
+  rw [hd] at hw
+  exact hne hw.symm
+
+/--
+info: 'Daemon.Faults.WorkflowDeliveryBinding.drop_stopless_refutes' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms drop_stopless_refutes
 
 def orphanBinding : WorkflowDeliveryNotice :=
   { notice := "workflow-stop:3:L-7:1",

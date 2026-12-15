@@ -58,6 +58,11 @@ func TestWorkflowDeliveryCarriesOnlyItsOwnNotice(t *testing.T) {
 	}
 	s, _ = daemon.StepWorkflowDelivery(l, dl, s, daemon.WorkflowDeliveryDeliveryEvent(delivery.NewNoticeShown(5100,
 		delivery.NoticeShown{Notice: publish.Notice, Agent: publish.Recipient, Launch: publish.Launch, Attempt: publish.Attempt})))
+	if _, ok := wfFind(s.Workflow.Table, workflowRef); !ok {
+		t.Fatal("the show carried the workflow notice before its turn ended")
+	}
+	s, _ = daemon.StepWorkflowDelivery(l, dl, s, daemon.WorkflowDeliveryDeliveryEvent(delivery.NewTurnEnded(5150,
+		delivery.Turn{Agent: publish.Recipient, Launch: publish.Launch, Obs: delivery.Obs{Conn: 1, Frame: 1}})))
 	if _, ok := wfFind(s.Workflow.Table, workflowRef); ok {
 		t.Fatal("the carried workflow notice is still open")
 	}
@@ -105,6 +110,11 @@ func TestWorkflowDeliveryNoticesStayBound(t *testing.T) {
 	}
 	step("shown", daemon.WorkflowDeliveryDeliveryEvent(delivery.NewNoticeShown(5100,
 		delivery.NoticeShown{Notice: publish.Notice, Agent: publish.Recipient, Launch: publish.Launch, Attempt: publish.Attempt})))
+	if len(s.Delivery.Notices) != 1 || len(s.Notices) != 1 {
+		t.Fatalf("the show alone carried the notice: delivery=%+v bindings=%+v", s.Delivery.Notices, s.Notices)
+	}
+	step("turn ended", daemon.WorkflowDeliveryDeliveryEvent(delivery.NewTurnEnded(5150,
+		delivery.Turn{Agent: publish.Recipient, Launch: publish.Launch, Obs: delivery.Obs{Conn: 1, Frame: 1}})))
 	if len(s.Delivery.Notices) != 0 || len(s.Notices) != 0 {
 		t.Fatalf("the carry left a notice or binding behind: delivery=%+v bindings=%+v", s.Delivery.Notices, s.Notices)
 	}

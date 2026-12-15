@@ -54,10 +54,17 @@ structure WorkflowDeliveryRouting where
   s : WorkflowDeliveryState
   effects : List WorkflowDeliveryEffect
 
+/-- `allowsDelivery`: lifecycle and retry facts, and results or receipts only for this route's own
+notices and publishes: a `turn_ended` only of the launch whose turn showed one of its notices, since
+that turn's end carries the notice. -/
 def allowsWorkflowDelivery (s : WorkflowDeliveryState) (e : Delivery.Event) : Bool :=
   if e.kind == Delivery.EventFacts || e.kind == Delivery.EventUp || e.kind == Delivery.EventDown ||
      e.kind == Delivery.EventTick || e.kind == Delivery.EventRestart then true
   else if e.kind == Delivery.EventNoticeShown then s.notices.any (fun n => n.notice == e.noticeShown.notice)
+  else if e.kind == Delivery.EventTurnEnded then
+    s.delivery.notices.any fun n =>
+      n.attempt.shown && n.attempt.recipient == e.turn.agent && n.attempt.launch == e.turn.launch &&
+        s.notices.any fun b => b.notice == n.id
   else if e.kind == Delivery.EventBegin then s.publishes.any (fun p => p.effect == e.effect)
   else if e.kind == Delivery.EventPublished then s.publishes.any (fun p => p.effect == e.published.effect)
   else false

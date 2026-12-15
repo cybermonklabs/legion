@@ -325,14 +325,16 @@ instance : Wire Attempt where
     Wire.put x.recipient <|
     Wire.put x.launch <|
     Wire.put x.effect <|
-    Wire.put x.acceptedAt <| rest
+    Wire.put x.acceptedAt <|
+    Wire.put x.shown <| rest
   get bs := do
     let (f1, bs) ← Wire.get bs
     let (f2, bs) ← Wire.get bs
     let (f3, bs) ← Wire.get bs
     let (f4, bs) ← Wire.get bs
     let (f5, bs) ← Wire.get bs
-    pure (⟨f1, f2, f3, f4, f5⟩, bs)
+    let (f6, bs) ← Wire.get bs
+    pure (⟨f1, f2, f3, f4, f5, f6⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Mark Attempt where
@@ -340,7 +342,8 @@ instance : Mark Attempt where
     Mark.mark (p + 2) x.recipient,
     Mark.mark (p + 3) x.launch,
     Mark.mark (p + 4) x.effect,
-    Mark.mark (p + 5) x.acceptedAt⟩
+    Mark.mark (p + 5) x.acceptedAt,
+    Mark.mark (p + 6) x.shown⟩
 
 instance : Wire Notice where
   put x rest :=

@@ -24,6 +24,7 @@ go_library(
 go_test(
     name = "sessions_test",
     srcs = [
+        "backlog_allocation_test.go",
         "cases_lean_test.go",
         "controller_want_lean_test.go",
         "defaults_test.go",
@@ -34,6 +35,7 @@ go_test(
         "older_manifest_lean_test.go",
         "ops_test.go",
         "other_volume_lean_test.go",
+        "relaunch_desired_test.go",
         "roundtrip_lean_test.go",
         "status_test.go",
         "step_lean_test.go",
@@ -42,6 +44,7 @@ go_test(
         "waits_test.go",
         "wake_stopped_task_test.go",
         "wake_task_id_test.go",
+        "workflow_only_test.go",
     ],
     embed = [":sessions"],
     deps = [

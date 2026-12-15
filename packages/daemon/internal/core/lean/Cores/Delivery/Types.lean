@@ -213,6 +213,7 @@ structure Attempt where
   launch : Int64
   effect : Core.EffectID
   acceptedAt : Core.Time
+  shown : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
 /-- `delivery.Notice` -/
