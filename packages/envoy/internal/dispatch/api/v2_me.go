@@ -606,36 +606,54 @@ func markThreadSight(threadExpr, viewerParam string) string {
 			from messages thread_message where thread_message.id = ` + threadExpr + ` and thread_message.in_reply_to is null`
 }
 
-// markTargetSight is, by a mark's kind, the statement of whether the viewer bound at $2 sees the
-// target $1 names: an issue, a document or a conversation's file, a message and an ask as the
-// sight gate reads each (sightStatements), a thread as markThreadSight reads it, each no row for a
-// target nobody holds, and an agent mark's session by access.SessionClause.
-var markTargetSight = map[string]string{
-	"issue":    sightStatements[projectPathIssue].statement,
-	"agent":    `select ` + access.SessionClause("$1::text", "$2"),
-	"document": sightStatements[projectPathArtifact].statement,
-	"thread":   markThreadSight("$1", "$2") + "\n\t\tlimit 1",
-	"message":  sightStatements[projectPathMessage].statement,
-	"ask":      sightStatements[projectPathAsk].statement,
-}
+// The statement of whether the viewer bound at $2 sees the target $1 names, by a mark's kind: an
+// issue, a document or a conversation's file, a message and an ask as the sight gate reads each
+// (sightStatements), a thread as markThreadSight reads it, each no row for a target nobody holds,
+// and an agent mark's session by access.SessionClause. Each is named where markTargetHidden sends
+// it, rather than looked up by kind, so the guard over a keyed write's bare statements
+// (TestEveryKeyedWriteCommitsInsideATransactionTheMarkHooks) reads every one: the mark writes send
+// them on the pool.
+var (
+	markIssueSight    = `select ` + access.IssueProjectClause("i.key", "$2") + ` from issues i where i.key = $1`
+	markAgentSight    = `select ` + access.SessionClause("$1::text", "$2")
+	markDocumentSight = `select ` + access.DocumentClause("a", "$2") + ` from artifacts a where a.id = $1`
+	markThreadSeen    = markThreadSight("$1", "$2") + "\n\t\tlimit 1"
+	markMessageSight  = `select ` + access.MessageClause("m", "$2") + ` from messages m where m.id = $1`
+	markAskSight      = `select ` + access.ItemOwnerClause("a.issue_key", "a.artifact_id", "$2") + ` from asks a where a.id = $1`
+)
 
 // markTargetHidden reports whether viewer does not see the target id names of a mark of kind
-// (markTargetSight). A target nobody holds, an id Postgres reads as no id of the kind, and a kind
-// no mark has are not hidden: each is answered as its own read answers it. The id is read in the
-// spelling that read reads it in, so a spelling only uuid.Parse reads, a urn:uuid: id, names the
-// same row here as there: a document's whole (parseArtifactID), every other as it is written.
+// (markIssueSight and the statements beside it). A target nobody holds, an id Postgres reads as no
+// id of the kind, and a kind no mark has are not hidden: each is answered as its own read answers
+// it. The id is read in the spelling that read reads it in, so a spelling only uuid.Parse reads, a
+// urn:uuid: id, names the same row here as there: a document's whole (parseArtifactID), every
+// other as it is written.
 func markTargetHidden(ctx context.Context, q queryer, viewer model.Viewer, kind, id string) (bool, error) {
-	statement, known := markTargetSight[kind]
-	if !known {
-		return false, nil
-	}
 	if kind == "document" {
 		if canonical, err := parseArtifactID(id); err == nil {
 			id = canonical
 		}
 	}
+	visibility := access.VisibilityArgument(viewer)
+	var row pgx.Row
+	switch kind {
+	case "issue":
+		row = q.QueryRow(ctx, markIssueSight, id, visibility)
+	case "agent":
+		row = q.QueryRow(ctx, markAgentSight, id, visibility)
+	case "document":
+		row = q.QueryRow(ctx, markDocumentSight, id, visibility)
+	case "thread":
+		row = q.QueryRow(ctx, markThreadSeen, id, visibility)
+	case "message":
+		row = q.QueryRow(ctx, markMessageSight, id, visibility)
+	case "ask":
+		row = q.QueryRow(ctx, markAskSight, id, visibility)
+	default:
+		return false, nil
+	}
 	var sees bool
-	if err := q.QueryRow(ctx, statement, id, access.VisibilityArgument(viewer)).Scan(&sees); err != nil {
+	if err := row.Scan(&sees); err != nil {
 		if unaddressed(err) {
 			return false, nil
 		}
