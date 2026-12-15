@@ -506,6 +506,35 @@ func attestSequences() []sequence {
 			steps:   []step{{NewReport(200, criticFails), criticReturned(criticizing, 1, 0), criticOwesA}},
 		},
 		{
+			name:    "an attested input returned to a busy agent keeps the failure and report on its waiting start",
+			control: "the attested failure is lost when the input waits for its agent",
+			start: with(criticizing, func(s *State) {
+				s.Tasks = append(s.Tasks, Task{ID: "m", At: 1, State: TaskRunning,
+					Line: []LineStep{{Phase: Implementing, Role: Implementer, Claim: cImplA, Implements: true}}})
+			}),
+			steps: []step{{NewReport(200, criticFails), with(criticReturned(with(criticizing, func(s *State) {
+				s.Tasks = append(s.Tasks, Task{ID: "m", At: 1, State: TaskRunning,
+					Line: []LineStep{{Phase: Implementing, Role: Implementer, Claim: cImplA, Implements: true}}})
+			}), 1, 0), func(s *State) {
+				s.Tasks[0].Wait = WaitAgent
+				s.Runs = slices.Delete(s.Runs, 1, 2)
+				s.Owed = nil
+				s.AgentWaiters = []AgentWaiter{{Generation: 3, Task: "a", Place: 1, Role: Implementer, Claim: cImplA,
+					ClaimAgent: cImplA, Since: 200, Episode: 1, Start: Owe{Claim: cImplA, Role: Implementer,
+						Task: "a", Place: 1, Phase: Implementing, MovedBack: true,
+						Report: Handoff{Role: trCritic, Session: "s-tester", Head: "c1", Verdict: VerdictFail, Summary: "tests fail"},
+						Failed: FailedInput{Task: "c", Place: 1, Input: "a", Head: "a1"}}}}
+			}), []Effect{
+				{ID: 1, Kind: EffectAwaitAgent, Owe: Owe{Claim: cImplA, Role: Implementer, Task: "a", Place: 1,
+					Phase: Implementing, MovedBack: true,
+					Report: Handoff{Role: trCritic, Session: "s-tester", Head: "c1", Verdict: VerdictFail, Summary: "tests fail"},
+					Failed: FailedInput{Task: "c", Place: 1, Input: "a", Head: "a1"}}, AgentWait: AgentWaitIdentity{Generation: 3, Since: 200, ClaimAgent: cImplA}},
+				{ID: 2, Kind: EffectOpen, Open: core.Open{Kind: "start", Subject: "LEG-7/a/1/implementer/agent-wait",
+					Episode: 1, Owner: owner, WorkLimit: core.StartBound}},
+				stepEnd(3, StepRecord{Task: "c", Place: 1, Role: trCritic, Claim: trClaim, Entry: 1, Result: ResultFailed, Commit: "c1"}),
+			}}},
+		},
+		{
 			name:    "an attester of the type review that fails an input whose own pull request owes a merge forward of its head counts a conflict round on it",
 			control: "a review round on a returned input reads no merge forward of its own pull request",
 			start:   with(criticizing, aMergeForward),
