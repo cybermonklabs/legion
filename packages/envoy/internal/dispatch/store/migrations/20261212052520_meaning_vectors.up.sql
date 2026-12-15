@@ -153,11 +153,64 @@ begin
   return new;
 end;
 $$;
-create function public.meaning_vectors_embedding_delete() returns trigger
-language plpgsql as $$
+-- meaning_vectors_embedding_delete_stmt handles all deleted rows in one pass rather than calling
+-- meaning_vectors_sync once per row. It looks up each deleted source's owner in one set-based
+-- query over the transition table (the same joins meaning_vectors_owner makes), takes each
+-- distinct owner's advisory key in shared mode, then deletes copies per project so the planner
+-- prunes to one partition per project. force_custom_plan makes each per-project delete plan with
+-- its literal project key, so the planner prunes to that partition and locks no other.
+create function public.meaning_vectors_embedding_delete_stmt() returns trigger
+language plpgsql set plan_cache_mode = force_custom_plan as $$
+declare
+  v_owner record;
+  v_project text;
 begin
-  perform public.meaning_vectors_sync(old.kind, old.id, old.project_key);
-  return old;
+  if current_setting('transaction_isolation') <> 'read committed' then
+    raise exception 'meaning vector copies require read committed isolation' using errcode = '25001';
+  end if;
+  -- One advisory lock per distinct owner, not per row.
+  for v_owner in
+    select distinct d.kind, split_part(d.id, '#', 1) as owner
+      from deleted d
+     where d.kind in ('issue', 'document_block', 'comment_block', 'message_block', 'ask_part')
+       and d.embedding is not null
+  loop
+    perform pg_advisory_xact_lock_shared(hashtextextended('meaning_vectors:' || v_owner.kind || '/' || v_owner.owner, 0));
+  end loop;
+  -- Delete copies per project: one DELETE per distinct owner project, so force_custom_plan
+  -- plans each with a literal project_key and PostgreSQL prunes to that one partition.
+  for v_project in
+    select distinct o.project_key
+      from deleted d
+     cross join lateral public.meaning_vectors_owner(d.kind, d.id) o
+     where d.kind in ('issue', 'document_block', 'comment_block', 'message_block', 'ask_part')
+       and d.embedding is not null
+  loop
+    delete from public.meaning_vectors v
+     using (
+       select d.kind, d.id
+         from deleted d
+        cross join lateral public.meaning_vectors_owner(d.kind, d.id) o
+        where d.kind in ('issue', 'document_block', 'comment_block', 'message_block', 'ask_part')
+          and d.embedding is not null
+          and o.project_key = v_project
+     ) s
+     where v.kind = s.kind and v.id = s.id and v.project_key = v_project;
+  end loop;
+  -- Queue a repair for any owner that still has other embedded sources.
+  insert into public.meaning_vectors_owner_repairs (kind, owner_id)
+  select distinct d.kind,
+         case when d.kind = 'issue' then d.id else split_part(d.id, '#', 1) end
+    from deleted d
+   where d.kind in ('issue', 'document_block', 'comment_block', 'message_block', 'ask_part')
+     and d.embedding is not null
+     and exists (
+       select 1 from public.embeddings e
+        where e.kind = d.kind and e.id = d.id
+          and e.embedding is not null and e.model is not null
+     )
+  on conflict do nothing;
+  return null;
 end;
 $$;
 create function public.meaning_vectors_embedding_truncate() returns trigger

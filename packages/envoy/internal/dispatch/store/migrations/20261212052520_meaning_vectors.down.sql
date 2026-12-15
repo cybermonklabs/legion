@@ -7,6 +7,7 @@ drop function if exists public.meaning_vectors_embedding_update();
 drop function if exists public.meaning_vectors_embedding_delete();
 drop function if exists public.meaning_vectors_embedding_truncate();
 drop function if exists public.meaning_vectors_sync(text, text, text);
+drop function if exists public.meaning_vectors_embedding_delete_stmt();
 drop function if exists public.meaning_vectors_fill_batch(integer);
 drop function if exists public.meaning_vectors_owner(text, text);
 drop function if exists public.meaning_vectors_partition_name(text);

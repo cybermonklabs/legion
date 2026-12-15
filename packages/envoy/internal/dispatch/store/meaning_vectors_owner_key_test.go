@@ -77,6 +77,13 @@ func TestMeaningVectorDocumentRewriteHoldsOneKey(t *testing.T) {
 		t.Fatalf("meaning_vectors_sync does not take the key as syncKeyLock says:\n%s", definition)
 	}
 	exec(strings.Replace(definition, syncKeyLock, `perform pg_advisory_xact_lock_shared(hashtextextended('meaning_vectors:' || p_kind || '/' || p_id, 0));`, 1))
+	// Also replace the statement-level delete trigger with a per-row trigger that uses per-window keys.
+	exec(`create or replace function public.meaning_vectors_embedding_delete_per_window() returns trigger
+		language plpgsql as $f$ begin perform public.meaning_vectors_sync(old.kind, old.id, old.project_key); return old; end; $f$`)
+	exec(`drop trigger meaning_vectors_delete on public.embeddings`)
+	exec(`create trigger meaning_vectors_delete after delete on public.embeddings
+		for each row when (old.embedding is not null and old.kind in ('issue','document_block','comment_block','message_block','ask_part'))
+		execute function public.meaning_vectors_embedding_delete_per_window()`)
 	if locks := rewrite(); locks != 2*windows {
 		t.Fatalf("control: with the key by window, the rewrite held %d advisory locks, want %d", locks, 2*windows)
 	}

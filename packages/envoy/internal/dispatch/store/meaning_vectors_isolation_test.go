@@ -91,6 +91,16 @@ func TestMeaningVectorFixedSnapshotRemovalDuringFillIsRefused(t *testing.T) {
 					if _, err := db.Pool.Exec(ctx, strings.Replace(def, newGuard, oldGuard, 1)); err != nil {
 						t.Fatal(err)
 					}
+					// Restore the per-row delete trigger for the legacy control, since the
+					// statement-level trigger does not call meaning_vectors_sync.
+					if _, err := db.Pool.Exec(ctx, `create or replace function public.meaning_vectors_embedding_delete_legacy() returns trigger
+						language plpgsql as $$ begin perform public.meaning_vectors_sync(old.kind, old.id, old.project_key); return old; end; $$;
+						drop trigger meaning_vectors_delete on public.embeddings;
+						create trigger meaning_vectors_delete after delete on public.embeddings
+						for each row when (old.embedding is not null and old.kind in ('issue','document_block','comment_block','message_block','ask_part'))
+						execute function public.meaning_vectors_embedding_delete_legacy()`); err != nil {
+						t.Fatal(err)
+					}
 				}
 				for _, sql := range []string{
 					`insert into embeddings (kind,id,text_snapshot,content_hash,embedded_hash,embedding,model,embedded_at)
@@ -126,11 +136,25 @@ func TestMeaningVectorFixedSnapshotRemovalDuringFillIsRefused(t *testing.T) {
 				}
 				done := make(chan error, 1)
 				go func() { _, err := writer.Exec(ctx, operation.sql); done <- err }()
-				testwait.Eventually(t, "writer to wait for the fill's owner key", func() bool {
-					var blocked bool
-					err := db.Pool.QueryRow(ctx, `select $1::int = any(pg_blocking_pids($2))`, fillPID, writerPID).Scan(&blocked)
-					return err == nil && blocked
-				})
+				if operation.name == "delete" && mode.iso == pgx.RepeatableRead && !mode.legacy {
+					// The statement-level delete trigger checks isolation before the advisory lock,
+					// so the writer raises 25001 without blocking on the fill. The clear path uses
+					// the per-row update trigger, which blocks on the lock before the check.
+				} else if operation.name == "delete" && mode.legacy {
+					// The legacy guard restores the per-row delete trigger, so the writer blocks
+					// on the per-row sync's advisory lock before the fill commits.
+					testwait.Eventually(t, "writer to wait for the fill's owner key", func() bool {
+						var blocked bool
+						err := db.Pool.QueryRow(ctx, `select $1::int = any(pg_blocking_pids($2))`, fillPID, writerPID).Scan(&blocked)
+						return err == nil && blocked
+					})
+				} else {
+					testwait.Eventually(t, "writer to wait for the fill's owner key", func() bool {
+						var blocked bool
+						err := db.Pool.QueryRow(ctx, `select $1::int = any(pg_blocking_pids($2))`, fillPID, writerPID).Scan(&blocked)
+						return err == nil && blocked
+					})
+				}
 				if err := fill.Commit(ctx); err != nil {
 					t.Fatal(err)
 				}

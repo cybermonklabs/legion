@@ -27,6 +27,9 @@ func TestMeaningVectorEmbeddingTriggersSkipNullVectors(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			// Instrument meaning_vectors_sync to count per-row calls. The statement-level delete
+			// trigger (meaning_vectors_embedding_delete_stmt) does not call it, so a sync call
+			// count on a delete measures whether the per-row path ran.
 			exec(`create table public.test_vector_sync_calls (n integer)`)
 			var definition string
 			if err := db.Pool.QueryRow(ctx, `select pg_get_functiondef('public.meaning_vectors_sync(text,text,text)'::regprocedure)`).Scan(&definition); err != nil {
@@ -38,50 +41,73 @@ func TestMeaningVectorEmbeddingTriggersSkipNullVectors(t *testing.T) {
 			}
 			exec(strings.Replace(definition, entry, "begin\n  insert into public.test_vector_sync_calls values (1);\n  if p_kind", 1))
 			if control {
+				// Restore unconditional per-row triggers: the insert fires on every kind, and the
+				// delete uses a per-row function that calls meaning_vectors_sync.
 				exec(`drop trigger meaning_vectors_insert on public.embeddings;
 					create trigger meaning_vectors_insert after insert on public.embeddings for each row
 					when (new.kind in ('issue','document_block','comment_block','message_block','ask_part'))
 					execute function public.meaning_vectors_embedding_insert();
+					create or replace function public.meaning_vectors_embedding_delete_control() returns trigger
+					language plpgsql as $f$ begin perform public.meaning_vectors_sync(old.kind, old.id, old.project_key); return old; end; $f$;
 					drop trigger meaning_vectors_delete on public.embeddings;
-					create trigger meaning_vectors_delete after delete on public.embeddings for each row
-					when (old.kind in ('issue','document_block','comment_block','message_block','ask_part'))
-					execute function public.meaning_vectors_embedding_delete()`)
+					create trigger meaning_vectors_delete after delete on public.embeddings
+					for each row when (old.kind in ('issue','document_block','comment_block','message_block','ask_part'))
+					execute function public.meaning_vectors_embedding_delete_control()`)
 			}
 			calls := func() int { return repairCount(t, db, `select count(*) from test_vector_sync_calls`) }
 			copies := func() int {
 				return repairCount(t, db, `select count(*) from meaning_vectors where kind='issue' and id='LABL-1'`)
 			}
-			wantNullCalls := 0
+			wantNullInsertCalls := 0
+			wantNullDeleteCalls := 0
 			if control {
-				wantNullCalls = 1
+				wantNullInsertCalls = 1
+				wantNullDeleteCalls = 1 // per-row delete trigger calls sync
 			}
 			exec(`insert into embeddings(kind,id,text_snapshot,content_hash) values ('issue','LABL-1','test','hash')`)
-			if got := calls(); got != wantNullCalls || copies() != 0 {
-				t.Fatalf("null insert: sync calls=%d copies=%d, want %d and 0", got, copies(), wantNullCalls)
+			if got := calls(); got != wantNullInsertCalls || copies() != 0 {
+				t.Fatalf("null insert: sync calls=%d copies=%d, want %d and 0", got, copies(), wantNullInsertCalls)
 			}
 			exec(`delete from embeddings where kind='issue' and id='LABL-1'`)
-			if got := calls(); got != 2*wantNullCalls || copies() != 0 {
-				t.Fatalf("null delete: sync calls=%d copies=%d, want %d and 0", got, copies(), 2*wantNullCalls)
-			}
-			exec(`truncate test_vector_sync_calls`)
-			exec(`insert into embeddings(kind,id,text_snapshot,content_hash,embedding,model,embedded_at)
-				values ('issue','LABL-1','test','hash', ('[' || array_to_string(array_fill(0.01::real,array[1536]),',') || ']')::vector,'first',now())`)
-			if calls() != 1 || copies() != 1 {
-				t.Fatalf("vector insert: sync calls=%d copies=%d, want 1 and 1", calls(), copies())
-			}
-			exec(`delete from embeddings where kind='issue' and id='LABL-1'`)
-			if calls() != 2 || copies() != 0 {
-				t.Fatalf("vector delete: sync calls=%d copies=%d, want 2 and 0", calls(), copies())
+			// The statement-level trigger does not call meaning_vectors_sync, so the call count
+			// stays at the insert's count unless the control's per-row trigger is active.
+			if got := calls(); got != wantNullInsertCalls+wantNullDeleteCalls || copies() != 0 {
+				t.Fatalf("null delete: sync calls=%d copies=%d, want %d and 0", got, copies(), wantNullInsertCalls+wantNullDeleteCalls)
 			}
 			exec(`insert into embeddings(kind,id,text_snapshot,content_hash,embedding,model,embedded_at)
 				values ('issue','LABL-1','test','hash', ('[' || array_to_string(array_fill(0.01::real,array[1536]),',') || ']')::vector,'first',now())`)
-			exec(`update embeddings set embedding=null where kind='issue' and id='LABL-1'`)
-			if calls() != 4 || copies() != 0 {
-				t.Fatalf("vector clear: sync calls=%d copies=%d, want 4 and 0", calls(), copies())
+			wantAfterVecInsert := wantNullInsertCalls + wantNullDeleteCalls + 1
+			if calls() != wantAfterVecInsert || copies() != 1 {
+				t.Fatalf("vector insert: sync calls=%d copies=%d, want %d and 1", calls(), copies(), wantAfterVecInsert)
 			}
 			exec(`delete from embeddings where kind='issue' and id='LABL-1'`)
-			if calls() != 4+wantNullCalls || copies() != 0 {
-				t.Fatalf("delete after clear: sync calls=%d copies=%d, want %d and 0", calls(), copies(), 4+wantNullCalls)
+			wantAfterVecDelete := wantAfterVecInsert
+			if control {
+				wantAfterVecDelete += 1
+			}
+			if calls() != wantAfterVecDelete || copies() != 0 {
+				t.Fatalf("vector delete: sync calls=%d copies=%d, want %d and 0", calls(), copies(), wantAfterVecDelete)
+			}
+			exec(`insert into embeddings(kind,id,text_snapshot,content_hash,embedding,model,embedded_at)
+				values ('issue','LABL-1','test','hash', ('[' || array_to_string(array_fill(0.01::real,array[1536]),',') || ']')::vector,'first',now())`)
+			wantAfterReinsert := wantAfterVecDelete + 1
+			if calls() != wantAfterReinsert || copies() != 1 {
+				t.Fatalf("vector reinsert: sync calls=%d copies=%d, want %d and 1", calls(), copies(), wantAfterReinsert)
+			}
+			// Clear: update with same kind/id only calls sync once (new row path, not the old-row
+			// path which fires only when kind or id changes).
+			exec(`update embeddings set embedding = null where kind='issue' and id='LABL-1'`)
+			wantAfterClear := wantAfterReinsert + 1
+			if calls() != wantAfterClear || copies() != 0 {
+				t.Fatalf("vector clear: sync calls=%d copies=%d, want %d and 0", calls(), copies(), wantAfterClear)
+			}
+			exec(`delete from embeddings where kind='issue' and id='LABL-1'`)
+			wantAfterClearedDelete := wantAfterClear
+			if control {
+				wantAfterClearedDelete += 1
+			}
+			if calls() != wantAfterClearedDelete || copies() != 0 {
+				t.Fatalf("delete after clear: sync calls=%d copies=%d, want %d and 0", calls(), copies(), wantAfterClearedDelete)
 			}
 		})
 	}

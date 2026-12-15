@@ -137,6 +137,7 @@ go_test(
         "machine_login_revocations_sendable_test.go",
         "machine_login_revocations_test.go",
         "meaning_vectors_attach_repair_test.go",
+        "meaning_vectors_bulk_delete_test.go",
         "meaning_vectors_fill_lock_test.go",
         "meaning_vectors_fill_phase_test.go",
         "meaning_vectors_fill_race_test.go",

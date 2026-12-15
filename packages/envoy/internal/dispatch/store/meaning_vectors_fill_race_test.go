@@ -16,7 +16,8 @@ import (
 // syncKeyLock is the writer's shared owner lock from migration 20261212052520.
 const syncKeyLock = `perform pg_advisory_xact_lock_shared(hashtextextended('meaning_vectors:' || p_kind || '/' || split_part(p_id, '#', 1), 0));`
 
-// dropSyncKeyLock removes the writer's lock, so the control can race the fill's copy.
+// dropSyncKeyLock removes the writer's lock from the per-row sync and the statement-level
+// delete trigger, so the control can race the fill's copy without blocking on its key.
 func dropSyncKeyLock(t *testing.T, db *Store) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -28,6 +29,25 @@ func dropSyncKeyLock(t *testing.T, db *Store) {
 		t.Fatalf("meaning_vectors_sync does not take the key as syncKeyLock says:\n%s", definition)
 	}
 	if _, err := db.Pool.Exec(ctx, strings.Replace(definition, syncKeyLock, "", 1)); err != nil {
+		t.Fatal(err)
+	}
+	// Also replace the statement-level delete trigger with one that skips the advisory lock.
+	var stmtDef string
+	if err := db.Pool.QueryRow(ctx, `select pg_get_functiondef('public.meaning_vectors_embedding_delete_stmt()'::regprocedure)`).Scan(&stmtDef); err != nil {
+		t.Fatal(err)
+	}
+	const stmtKeyLoop = "for v_owner in"
+	if !strings.Contains(stmtDef, stmtKeyLoop) {
+		t.Fatal("statement trigger does not contain the key loop")
+	}
+	const stmtKeyEnd = "end loop;"
+	loopStart := strings.Index(stmtDef, stmtKeyLoop)
+	loopEnd := strings.Index(stmtDef[loopStart:], stmtKeyEnd)
+	if loopEnd < 0 {
+		t.Fatal("statement trigger key loop has no end")
+	}
+	noKeyDef := stmtDef[:loopStart] + stmtDef[loopStart+loopEnd+len(stmtKeyEnd):]
+	if _, err := db.Pool.Exec(ctx, noKeyDef); err != nil {
 		t.Fatal(err)
 	}
 }

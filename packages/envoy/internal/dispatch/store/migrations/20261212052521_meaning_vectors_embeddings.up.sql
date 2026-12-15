@@ -15,7 +15,7 @@ for each row when ((old.kind, old.id, old.project_key) is distinct from (new.kin
     or new.kind in ('issue', 'document_block', 'comment_block', 'message_block', 'ask_part')))
 execute function public.meaning_vectors_embedding_update();
 create trigger meaning_vectors_delete after delete on public.embeddings
-for each row when (old.embedding is not null and old.kind in ('issue', 'document_block', 'comment_block', 'message_block', 'ask_part'))
-execute function public.meaning_vectors_embedding_delete();
+referencing old table as deleted
+for each statement execute function public.meaning_vectors_embedding_delete_stmt();
 create trigger meaning_vectors_truncate after truncate on public.embeddings
 for each statement execute function public.meaning_vectors_embedding_truncate();
