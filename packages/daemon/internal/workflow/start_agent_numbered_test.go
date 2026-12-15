@@ -178,10 +178,9 @@ func TestEnteringMergingUsesTheMergersOwnClaimInsteadOfAStaleRun(t *testing.T) {
 	stale := seedRunAt(t, pool, root.Key, root.Generation, record.StepPlace{Task: "a", Kind: record.PlaceMerge},
 		numbered, record.RunEntry{Entry: 1, Task: "merge", Given: "merge"}, stepClock, true)
 	root.Generation++
-	seedIssue(t, pool, root)
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
 	forgeTaskPlace(t, pool, root.Key, root.Generation, record.TaskPlace{Kind: record.PlaceMerge})
-	standAsRows(t, pool, root.Key)
+	seedRecord(t, pool, func(tx pgx.Tx) error { return engine.WriteIssue(t.Context(), tx, root) })
 	var current, last claim.Token
 	var old record.Run
 	var found bool

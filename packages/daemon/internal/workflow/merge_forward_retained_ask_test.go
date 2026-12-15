@@ -298,9 +298,10 @@ func TestARetainedMergeForwardAskRequiresARecordedTaskWorker(t *testing.T) {
 				version := stored.Version
 				version.Version = 2
 				var steps []record.PlanStep
-				for i := range stored.Tasks {
-					task := &stored.Tasks[i]
+				var given []record.PlanTask
+				for _, task := range stored.Tasks {
 					task.PlanVersion = 2
+					given = append(given, asGiven(task))
 					if task.Task == "a" {
 						steps = append(steps, record.PlanStep{Issue: key, Generation: 1, Task: "a", Position: 1,
 							Role: "reviewer", Type: "review", Agent: "rev-a"})
@@ -308,7 +309,7 @@ func TestARetainedMergeForwardAskRequiresARecordedTaskWorker(t *testing.T) {
 						steps = append(steps, stored.Steps[task.Task]...)
 					}
 				}
-				return records.PutPlan(t.Context(), tx, version, stored.Tasks, steps)
+				return records.PutPlan(t.Context(), tx, version, given, steps)
 			})
 			seedPhase(t, pool, record.PhaseRow{Issue: key, Role: claim.RoleImplementer, Claim: agentClaim(t, key, "implementer"), Entry: 4})
 			onTask(t, pool, engine, root.Key, "a", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {

@@ -74,20 +74,24 @@ func TestTheBootPassBeforeAFactRefusesARunAFactLeftUncounted(t *testing.T) {
 }
 
 // seedsPlanIn writes a later version of the root's plan at generation 1 in tx beside the task of
-// today's line it stands on (seedAt): task a of steps words, running at its first step.
+// today's line it stands on (seedAt): task a of steps words, which the version gives waiting, moved
+// to run at its first step.
 func seedsPlanIn(t *testing.T, tx pgx.Tx, words ...string) {
 	t.Helper()
 	v := record.PlanVersion{Issue: "LEGION-208", Generation: 1, Version: 2, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
 		GivenBy: claim.Token(treeRoleToken(t, "LEGION-208", claim.RoleArchitect)), GivenAt: stepClock}
-	task := record.PlanTask{Issue: "LEGION-208", Generation: 1, Task: "a", PlanVersion: 2, BlockText: "Build the widget.", State: record.TaskRunning,
-		Place: stepPlace(1)}
+	task := record.PlanTask{Issue: "LEGION-208", Generation: 1, Task: "a", PlanVersion: 2, BlockText: "Build the widget.", State: record.TaskWaiting}
 	roles := plan.BuiltinRoles()
 	steps := make([]record.PlanStep, 0, len(words))
 	for i, role := range words {
 		steps = append(steps, record.PlanStep{Issue: "LEGION-208", Generation: 1, Task: "a", Position: i + 1, Role: role, Type: roles[role].Type})
 	}
-	if err := record.NewStore().PutPlan(t.Context(), tx, v, []record.PlanTask{task}, steps); err != nil {
+	records := record.NewStore()
+	if err := records.PutPlan(t.Context(), tx, v, []record.PlanTask{task}, steps); err != nil {
 		t.Fatalf("write the plan of LEGION-208: %v", err)
+	}
+	if err := records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, "LEGION-208", 1, "a"), stepPlace(1), record.TaskRunning); err != nil {
+		t.Fatalf("move task a of LEGION-208 to its first step: %v", err)
 	}
 }
 

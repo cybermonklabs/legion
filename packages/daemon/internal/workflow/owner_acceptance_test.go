@@ -357,14 +357,14 @@ func TestAParentReturningFromItsChildrenIsToldItsAcceptance(t *testing.T) {
 }
 
 // acceptingChildPlan writes the plan of LEGION-209 at generation 3, the default steps as task a,
-// running at its acceptance, step 5: a child whose task stop_task can stop there.
+// which the version gives waiting, moved to run at its acceptance, step 5: a child whose task
+// stop_task can stop there.
 func acceptingChildPlan(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	const key = "LEGION-209"
 	v := record.PlanVersion{Issue: key, Generation: 3, Version: 2, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
 		GivenBy: claim.Token(treeRoleToken(t, key, claim.RoleArchitect)), GivenAt: stepClock}
-	task := record.PlanTask{Issue: key, Generation: 3, Task: "a", PlanVersion: 2, BlockText: "Build the widget.", State: record.TaskRunning,
-		Place: record.TaskPlace{Kind: record.PlaceStep, Position: 5}}
+	task := record.PlanTask{Issue: key, Generation: 3, Task: "a", PlanVersion: 2, BlockText: "Build the widget.", State: record.TaskWaiting}
 	roles := plan.BuiltinRoles()
 	var steps []record.PlanStep
 	for i, word := range []string{"planner", "implementer", "tester", "reviewer", "acceptance:owner"} {
@@ -372,7 +372,11 @@ func acceptingChildPlan(t *testing.T, pool *pgxpool.Pool) {
 		steps = append(steps, record.PlanStep{Issue: key, Generation: 3, Task: "a", Position: i + 1, Role: role, AgentKey: agentKey, Type: roles[role].Type})
 	}
 	seedRecord(t, pool, func(tx pgx.Tx) error {
-		return record.NewStore().PutPlan(t.Context(), tx, v, []record.PlanTask{task}, steps)
+		records := record.NewStore()
+		if err := records.PutPlan(t.Context(), tx, v, []record.PlanTask{task}, steps); err != nil {
+			return err
+		}
+		return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, key, 3, "a"), record.TaskPlace{Kind: record.PlaceStep, Position: 5}, record.TaskRunning)
 	})
 }
 
