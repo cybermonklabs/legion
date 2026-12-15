@@ -829,7 +829,7 @@ func TestIdentifierRecoveryOraclesRejectCorruption(t *testing.T) {
 }
 
 type recoveryRecordingTransport struct {
-	base   *http.Transport
+	base   http.RoundTripper
 	mu     sync.Mutex
 	role   string
 	phase  string
@@ -3183,13 +3183,12 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 	dbStack := &identifierRoleStack{Role: in.targetLabel(), DatabaseURL: dbURL, Pool: pool, Rig: &identifierSharedRig{}, natsDisabled: true}
 	dbStack.holdIdleDuties(t)
 
-	recording := &recoveryRecordingTransport{base: &http.Transport{DisableCompression: true}, role: "W", phase: "seed", banner: in.Banner}
+	recording := &recoveryRecordingTransport{base: identifierOneConnectionEach{}, role: "W", phase: "seed", banner: in.Banner}
 	client := &http.Client{
 		Transport:     recording,
 		Timeout:       30 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
-	t.Cleanup(recording.base.CloseIdleConnections)
 
 	report := recoveryEvidenceReport{
 		Role:                in.Role,

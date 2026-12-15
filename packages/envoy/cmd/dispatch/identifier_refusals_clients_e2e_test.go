@@ -141,12 +141,7 @@ func famClientStartProxy(t *testing.T, defaultTarget *identifierRoleStack, uploa
 		steps:         steps,
 		quit:          make(chan struct{}),
 	}
-	client := &http.Client{
-		Transport:     &http.Transport{DisableCompression: true},
-		Timeout:       30 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
-	t.Cleanup(func() { client.Transport.(*http.Transport).CloseIdleConnections() })
+	client := identifierDirectClient()
 
 	p.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		bodyBytes, err := io.ReadAll(r.Body)
