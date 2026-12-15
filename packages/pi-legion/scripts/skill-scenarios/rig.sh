@@ -339,6 +339,8 @@
 #                             SKILL_SCENARIOS_TIMEOUT; a call past it ends the judge, or the pull,
 #                             at once with a refusal that names the call, with no further call and
 #                             no further pull (cmd_judge_omp, cmd_judge_image)
+#   SKILL_SCENARIOS_JUDGE_GRACE  seconds a judge under bubblewrap gets past SKILL_SCENARIOS_TIMEOUT
+#                             before the hard kill of its process group (default 30)
 #   SKILL_SCENARIOS_CGROUP      writable cgroup v2 directory with memory enabled in
 #                             cgroup.subtree_control. The caller must be able to move a process
 #                             into it: cgroup v2 checks write access to the common ancestor's
@@ -2815,6 +2817,17 @@ judge_run_docker() {
     -w "$dir" "${extra[@]}" "$judge_image" "${judge_command[@]}" </dev/null >"$dir/out.txt" 2>&1 || status=$?
 }
 
+# judge_hard_grace prints the seconds a judge under bubblewrap gets past SKILL_SCENARIOS_TIMEOUT
+# before its hard kill (judge_run_bwrap): SKILL_SCENARIOS_JUDGE_GRACE, a whole number of seconds,
+# 30 when unset. A value of another shape fails the judge, naming it.
+# shellcheck disable=SC2329 # judge_run_bwrap, which cmd_judge_omp runs through run_judge, runs it
+judge_hard_grace() {
+  local grace=${SKILL_SCENARIOS_JUDGE_GRACE:-30}
+  [[ $grace =~ ^[1-9][0-9]*$ ]] ||
+    fail "judge-omp: SKILL_SCENARIOS_JUDGE_GRACE is '$grace', not a whole number of seconds"
+  printf '%s\n' "$grace"
+}
+
 judge_run_bwrap() {
   local view=() bound=() index
   system_view
@@ -2832,9 +2845,11 @@ judge_run_bwrap() {
   pid_view
   view+=(--chdir "$dir")
   # Let the inner timeout send TERM to omp. The outer timeout gives setup and shutdown
-  # time, then kills the group, including bubblewrap and its PID namespace.
-  local hard_timeout=$((omp_timeout + 30))
-  late_refusal="bwrap did not end within its bound of $hard_timeout s (SKILL_SCENARIOS_TIMEOUT plus 30 s)"
+  # time (judge_hard_grace), then kills the group, including bubblewrap and its PID namespace.
+  local grace hard_timeout
+  grace=$(judge_hard_grace) || exit 1
+  hard_timeout=$((omp_timeout + grace))
+  late_refusal="bwrap did not end within its bound of $hard_timeout s (SKILL_SCENARIOS_TIMEOUT plus $grace s)"
   bounded_call "$hard_timeout" "${cap[@]}" env -i "$bwrap" --args 3 -- env PATH=/usr/bin:/bin "${judge_env[@]}" \
     "${judge_command[@]}" 3< <(printf '%s\0' "${view[@]}") </dev/null >"$dir/out.txt" 2>&1 || status=$?
 }
@@ -2882,8 +2897,8 @@ stop_judge() {
 # that names the call and its bound: no further call, and no further pull after a pull its bound
 # ended, waits on a daemon that stalled, so a stalled daemon costs a judge one call's bound, not the
 # sum of every call's. A stall shorter than the bound costs only time.
-# Under bubblewrap, omp still gets SKILL_SCENARIOS_TIMEOUT. The outer hard limit gives
-# setup and shutdown 30 additional seconds before killing the process group.
+# Under bubblewrap, omp still gets SKILL_SCENARIOS_TIMEOUT. The outer hard limit gives setup and
+# shutdown SKILL_SCENARIOS_JUDGE_GRACE (30) additional seconds before killing the process group.
 cmd_judge_omp() {
   [ $# = 3 ] || fail "usage: rig.sh judge-omp <ste|bare> <dir> <output file name>"
   local kind=$1 dir output=$3 skills status=0 omp P agent keys key_file h=/home/judge

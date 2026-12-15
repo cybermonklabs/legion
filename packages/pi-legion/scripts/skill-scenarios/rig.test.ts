@@ -1834,19 +1834,44 @@ exec "\${argv[@]}"
     expect(read("out.txt")).toEndWith("received TERM\nexit=124\n");
   });
 
+  // The hard kill comes at SKILL_SCENARIOS_TIMEOUT plus the grace (judge_hard_grace), a wait this
+  // row sits through whole, so it takes a grace of 4 s rather than the 30 s default, which the
+  // row after it holds.
   test("the judge's hard deadline KILLs a bwrap call that ignores TERM", () => {
     const { exitCode, stderr, read } = judgeHost(true, "memory\n", ({ bin, parent }) => {
       writeFileSync(
         path.join(bin, "bwrap"),
         `#!/bin/bash\ntrap '' TERM\nfor group in "${parent}"/judge-*; do : >"$group/cgroup.procs"; done\necho started\nexec /bin/sleep 60\n`
       );
-      return { SKILL_SCENARIOS_DOCKER_TIMEOUT: "unused", SKILL_SCENARIOS_TIMEOUT: "1" };
+      return {
+        SKILL_SCENARIOS_DOCKER_TIMEOUT: "unused",
+        SKILL_SCENARIOS_TIMEOUT: "1",
+        SKILL_SCENARIOS_JUDGE_GRACE: "4",
+      };
     });
     expect(exitCode).toBe(1);
     expect(stderr.toString()).toBe(
-      "skill-scenarios: judge-omp: bwrap did not end within its bound of 31 s (SKILL_SCENARIOS_TIMEOUT plus 30 s)\n"
+      "skill-scenarios: judge-omp: bwrap did not end within its bound of 5 s (SKILL_SCENARIOS_TIMEOUT plus 4 s)\n"
     );
     expect(read("out.txt")).toBe("started\nexit=137\n");
+  });
+
+  test("the grace a bwrap judge gets past its timeout is 30 s unless SKILL_SCENARIOS_JUDGE_GRACE gives a whole number of seconds", () => {
+    const grace = (env: Record<string, string>) =>
+      bash(`${defs("fail", "judge_hard_grace")}\njudge_hard_grace`, [], env);
+    expect(grace({})).toEqual({ code: 0, stdout: "30\n", stderr: "" });
+    expect(grace({ SKILL_SCENARIOS_JUDGE_GRACE: "4" })).toEqual({
+      code: 0,
+      stdout: "4\n",
+      stderr: "",
+    });
+    for (const given of ["0", "-1", "2.5", "4s", " 4"]) {
+      expect(grace({ SKILL_SCENARIOS_JUDGE_GRACE: given })).toEqual({
+        code: 1,
+        stdout: "",
+        stderr: `skill-scenarios: judge-omp: SKILL_SCENARIOS_JUDGE_GRACE is '${given}', not a whole number of seconds\n`,
+      });
+    }
   });
 
   test("a judge refuses a bind that holds a label checkout", () => {

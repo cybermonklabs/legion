@@ -35,6 +35,7 @@ import {
   type StandinHooks,
   startDaemonController,
 } from "./controller-start-omp-support";
+import { prebuiltProgram } from "./prebuilt";
 
 const { setup } = ompNatsGuard();
 
@@ -121,25 +122,16 @@ const DISPATCH_PROJECT = PROJECT.toUpperCase();
 const PEER_SESSION = "ses-peer-agent";
 
 /**
- * The Dispatch server a test file's stacks run, as `RecordsFixture.server` takes it. Where the run
- * names one (LEGION_TEST_DISPATCH_SERVER: //packages/pi-legion:bun_test gives it the runfiles path
- * of //packages/envoy/cmd/dispatch, which Bazel builds from this checkout's sources and caches), it
- * is that binary, so no row links a server of its own; elsewhere it is the one ./cmd/dispatch the
- * file builds once with the host go (`useDispatchServerBuild`). A relative path is read under
- * TEST_SRCDIR, and one with no TEST_SRCDIR to read it under throws, naming the variable. Called
- * once per file, at its own module scope, as `useDispatchServerBuild` is.
+ * The Dispatch server a test file's stacks run, as `RecordsFixture.server` takes it: the one
+ * LEGION_TEST_DISPATCH_SERVER names (`prebuiltProgram`; //packages/pi-legion:bun_test names
+ * //packages/envoy/cmd/dispatch, which Bazel builds from this checkout's sources and caches), so no
+ * row links a server of its own; elsewhere the one ./cmd/dispatch the file builds once with the host
+ * go (`useDispatchServerBuild`). Called once per file, at its own module scope, as
+ * `useDispatchServerBuild` is.
  */
 function useControllerDispatchServer(): () => Promise<string> {
-  const given = process.env.LEGION_TEST_DISPATCH_SERVER;
-  if (given === undefined || given === "") return useDispatchServerBuild();
-  if (path.isAbsolute(given)) return async () => given;
-  const runfiles = process.env.TEST_SRCDIR;
-  if (runfiles === undefined || runfiles === "") {
-    throw new Error(
-      `LEGION_TEST_DISPATCH_SERVER is the runfiles path ${JSON.stringify(given)}, and TEST_SRCDIR, which it is read under, is unset`
-    );
-  }
-  const server = path.join(runfiles, given);
+  const server = prebuiltProgram("LEGION_TEST_DISPATCH_SERVER");
+  if (server === undefined) return useDispatchServerBuild();
   return async () => server;
 }
 
