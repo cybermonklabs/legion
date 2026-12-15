@@ -216,7 +216,7 @@ func (b *bridge) publishReceipts() {
 			line := receiptLine{Kind: r.Of, ID: r.Attempt.ID, UUID: r.Attempt.UUID}
 			switch r.Of {
 			case JournalAckSettled:
-				line.RowUUID = b.rowUUIDs[r.Attempt]
+				line.RowUUID = b.namedRow(r.Attempt)
 			case JournalAckRefused:
 				line.Error, line.Count, line.Withdrawn, line.Drop = cmp.Or(r.Reason, refusedReason), r.Count, r.Reason != "", r.Drop
 			case JournalAckUnsynced:
@@ -823,6 +823,9 @@ func (b *bridge) gone(d delivery) bool {
 //
 //   - Where that line did not leave Claude Code's queue unrun (gone), it may still run: nothing
 //     more of d is written, and d waits for that line's evidence, held undecided (awaitRead).
+//   - Where it left it and d is an agent's message (agentLine), d goes to Claude Code again under
+//     a new row id of the bridge's own with no announcement: no client maps an agent's rows, and
+//     the answer and receipts lines of d name its own uuid alone (namedRow).
 //   - Where it left it and d's line is not marked rehand_uuid, d's client knows no row id of the
 //     bridge's own: d is held undecided (holdUndecided) until the next start, whose Claude Code has
 //     read no uuid, and the queue behind it waits as long (seenHeld, framesHold).
@@ -833,9 +836,12 @@ func (b *bridge) gone(d delivery) bool {
 //     behind it, waits (sendable). The wait is bounded (expireRehand), and a connection that opens
 //     after the bound gets the line all the same (addReceipts): the frame goes on its ack, in its
 //     order.
+//
+// Either row id goes in the handover record (row_uuid), so the readers and a restart read it as
+// d's attempt's (relate).
 func (b *bridge) announceRehand() {
 	held := false
-	for len(b.queue) > 0 && b.seen(b.queue[0]) && !(b.gone(b.queue[0]) && b.queue[0].mark) {
+	for len(b.queue) > 0 && b.seen(b.queue[0]) && !(b.gone(b.queue[0]) && (b.queue[0].mark || agentLine(b.queue[0]))) {
 		d := b.queue[0]
 		b.queue[0] = delivery{}
 		b.queue = b.queue[1:]
@@ -857,6 +863,12 @@ func (b *bridge) announceRehand() {
 	d := &b.queue[0]
 	if _, wrote := b.wrote[d.row]; d.row == "" || wrote {
 		d.row = uuid.NewString()
+		if agentLine(*d) {
+			b.log.Printf("Envoy delivery %s, an agent's message a line of whose uuid Claude Code dropped for good, goes to Claude Code again under row %s, which no client is told of", d.id, d.row)
+		}
+	}
+	if agentLine(*d) {
+		return
 	}
 	a := JournalAttempt{ID: d.id, UUID: d.uuid}
 	w := b.rehanding
@@ -898,13 +910,19 @@ func (b *bridge) awaitRead(d delivery) {
 }
 
 // awaitsRehand is whether the delivery at the queue's head is a seen one whose row no client has
-// acknowledged yet (announceRehand).
+// acknowledged yet (announceRehand); an agent's message waits for no client.
 func (b *bridge) awaitsRehand() bool {
-	if len(b.queue) == 0 || !b.seen(b.queue[0]) {
+	if len(b.queue) == 0 || !b.seen(b.queue[0]) || agentLine(b.queue[0]) {
 		return false
 	}
 	w, d := b.rehanding, b.queue[0]
 	return w == nil || !w.acked || w.attempt != (JournalAttempt{ID: d.id, UUID: d.uuid}) || w.row != d.row
+}
+
+// agentLine is whether d is a line that names no Dispatch message, an agent's message: its client
+// never marks it rehand_uuid and keeps no row id of the bridge's own for it.
+func agentLine(d delivery) bool {
+	return d.message == ""
 }
 
 // rehandAcked takes a client's ack of the rehand line announced: the client holds the row, so the
@@ -963,8 +981,19 @@ func (b *bridge) expireRehand() {
 }
 
 // underRow is d naming, for its take's answer, the row id of the bridge's own its attempt went to
-// Claude Code under, where it has one (rowUUIDs).
+// Claude Code under, where its client was told of one (namedRow).
 func (b *bridge) underRow(d delivery) delivery {
-	d.row = b.rowUUIDs[JournalAttempt{ID: d.id, UUID: d.uuid}]
+	d.row = b.namedRow(JournalAttempt{ID: d.id, UUID: d.uuid})
 	return d
+}
+
+// namedRow is the row id of the bridge's own that attempt a went to Claude Code under, where a's
+// newest handover names a Dispatch message, and "" otherwise: an agent's message goes under a row
+// id no client is told of (announceRehand), so its answer and receipts lines name its own uuid
+// alone.
+func (b *bridge) namedRow(a JournalAttempt) string {
+	if s := b.attempts[a]; s == nil || s.handover == nil || s.handover.Message == "" {
+		return ""
+	}
+	return b.rowUUIDs[a]
 }
