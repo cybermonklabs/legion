@@ -251,6 +251,10 @@ type Reconciler struct {
 	// its episode was retired, so a failed delete can be retried without another read or stop.
 	// Only Verify touches it. Each listing drops entries whose requests it no longer holds.
 	verifyCurrentness map[verifyCurrentnessKey]verifyCurrentness
+	// answered is the sequence each whole read of a head since the verify loop last listed the
+	// contract's read requests committed as its read answer (answerWhole), which a pass and Verify
+	// both write, so Verify does not read again a head whose listed request such a read discharged.
+	answered wholeAnswers
 	// headWaits is the heads the pass left to read again on purpose: a head whose read
 	// failed, and a head whose record carries nothing after its read -- no webhook has marked it,
 	// or it holds no check run and no suite that holds it -- and, beside the older listener, a head

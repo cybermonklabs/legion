@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  Every whole read Dispatch makes of a head is now also the head's read answer of the CI evidence
+  contract: the reconcile pass's read, a verify request's and a listener's `read.` request's. Each
+  is written at the evidence sequence read before GitHub, as a partial answer, not complete, where
+  the read did not take the statuses list or the workflow runs, and not at all where a check
+  listing failed. It is then recorded as before, and deletes the head's `ci.ask.` request where
+  the answer's boundary is at or above its `seq`. The verify loop passes over a listed request
+  that such a read has since deleted, so a head the pass or a request just read costs no second
+  read. The `ci read answered` line names the request's `reason`. Two new WARN lines:
+  `ci reconcile did not write the read answer of a head` and `ci reconcile did not delete the
+  read requests a whole read answered`.
+time: 2026-12-15T17:44:52Z
+custom:
+    Issue: pr8560

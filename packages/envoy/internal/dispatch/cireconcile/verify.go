@@ -156,8 +156,10 @@ var errWriteNotLanded = errors.New("the CI store did not take a write of what Gi
 //
 // A verify request: the answer reads the head from GitHub whole -- every page of its check runs
 // and its check suites, of its statuses list where the token holds Commit statuses, and of its
-// workflow runs where the token holds Actions, unconditionally (readWhole) -- writes what it read
-// by the record's own rules (record), and then writes V0 as the record's VerifiedRev
+// workflow runs where the token holds Actions, unconditionally (readWhole) -- writes it as the head's
+// read answer of the contract at the evidence sequence read before the read (answerWhole), then
+// what it read by the record's own rules (record), deletes the contract's read requests the answer
+// covers (dischargeWhole), and then writes V0 as the record's VerifiedRev
 // (cistore.Writer.MarkVerified). V0 is read before the GitHub read and is never read again after
 // it, whatever the request's key holds by then, so an answer reaches only requests written before
 // the read began. A read that fails, a listing that does not end within maxPages, and a write that
@@ -178,8 +180,9 @@ var errWriteNotLanded = errors.New("the CI store did not take a write of what Gi
 // has not finished, quiet long enough that the webhook of its end may be lost. Where Dispatch's own
 // row of the pull request says it closed, merged or moved on to another head commit, nothing waits
 // on the head, and the request is deleted with no GitHub read (openHead). Otherwise the answer
-// reads the head whole and writes what it read, as a verify answer does, and deletes the request
-// where the key still holds it at the revision listed (cistore.Writer.DoneReading). A run GitHub
+// reads the head whole and writes what it read, as a verify answer does, read answer first, and
+// deletes the request where the key still holds it at the revision listed
+// (cistore.Writer.DoneReading). A run GitHub
 // has finished then reaches the record and the head settles; one GitHub still runs leaves the
 // record as it was, and the listener asks again later.
 //
@@ -229,6 +232,7 @@ func (r *Reconciler) Verify(ctx context.Context) time.Time {
 			r.Logger.Warn("ci verify did not list the read requests", "error", err)
 			reads = nil
 		}
+		r.answered.reset()
 		asks, err = writer.Asks(ctx)
 		if err != nil {
 			r.Logger.Warn("ci verify did not list the read requests of the contract", "error", err)
@@ -472,29 +476,41 @@ func verifyHeadKey(head contracts.CIHead) string {
 	return pullHead{owner: head.Owner, repo: head.Repo, number: head.Number, sha: head.SHA}.key()
 }
 
-// readRequested reads the head a request names from GitHub whole (readHeadWhole), records what it
-// read (record), and returns the answer with the pull's token and scope for a possible named-pull
-// read. A read that did not complete answers what failed and its error, for the caller to back off
-// or give up on (verifyFailure). stopped says a rate limit or the pass's own end stopped the read,
-// which is no failure of the head's, and goOn whether the pass goes on to the next request: a
-// limit on one installation's budget costs its heads alone, and a limit on the App's ends the pass.
+// readRequested reads the head a request names from GitHub whole (readHeadWhole), writes the read
+// as the head's read answer of the contract (answerWhole) and what it read by the record's own rules
+// (record), deletes the contract's read requests the answer covers (dischargeWhole), and returns
+// the answer with the pull's token and scope for a possible named-pull read. A read that did not
+// complete answers what failed and its error, for the caller to back off or give up on
+// (verifyFailure). stopped says a rate limit or the pass's own end stopped the read, which is no
+// failure of the head's, and goOn whether the pass goes on to the next request: a limit on one
+// installation's budget costs its heads alone, and a limit on the App's ends the pass.
 func (r *Reconciler) readRequested(ctx context.Context, writer Writer, head contracts.CIHead, c *counts) (answer headAnswer, pull pullHead, what string, err error, stopped, goOn bool) {
+	read, err := r.readPoint(ctx, writer, head.Owner, head.Repo, head.SHA)
+	if err != nil {
+		return headAnswer{}, pull, "the head's evidence record was not read", err, false, true
+	}
 	pull, answer, what, err, stopped, goOn = r.readHeadWhole(ctx, head.Owner, head.Repo, head.Number, head.SHA, c)
 	if stopped || err != nil {
 		return headAnswer{}, pull, what, err, stopped, goOn
 	}
-	// The answer of a verify request is two writes in this order, never one: what GitHub answered
-	// (record, the runs in one compare-and-swap), and then V0 as the record's verified_rev
-	// (MarkVerified), written only once the first landed whole. Two ordered writes are as safe as
-	// one: the listener judges readiness on the merged record, the observations of a complete read
-	// are durable before the stamp, any write between or after only adds observations (which
-	// re-arm the record and take the claim's snapshot away when they change it), and a new
-	// settlement episode writes a new request, which V0 is below. One compare-and-swap conditioned
-	// on the record's revision before the GitHub read would lose to every write of a waiting head,
-	// its own claim's refresh included, and a busy head could wait for ever.
+	// The answer of a verify request is these writes in this order, never one: the read answer,
+	// what GitHub answered (record, the runs in one compare-and-swap), and then V0 as the record's
+	// verified_rev (MarkVerified), written only once the first two landed whole. Ordered writes are
+	// as safe as one: the listener judges readiness on the merged record, the observations of a
+	// complete read are durable before the stamp, any write between or after only adds
+	// observations (which re-arm the record and take the claim's snapshot away when they change
+	// it), and a new settlement episode writes a new request, which V0 is below. One
+	// compare-and-swap conditioned on the record's revision before the GitHub read would lose to
+	// every write of a waiting head, its own claim's refresh included, and a busy head could wait
+	// for ever.
+	answered, err := r.answerWhole(ctx, writer, pull, answer, read)
+	if err != nil {
+		return headAnswer{}, pull, "the read answer of what GitHub answered was not written", err, false, true
+	}
 	if _, ok := r.record(ctx, writer, pull, answer); !ok {
 		return headAnswer{}, pull, "a write of what GitHub answered did not land", errWriteNotLanded, false, true
 	}
+	r.dischargeWhole(ctx, writer, pull, answered, read.Boundary)
 	return answer, pull, "", nil, false, true
 }
 
@@ -912,8 +928,9 @@ func (a *readAnswered) stated(state string, err error) {
 // the head's record as it stands, not complete, naming that failure
 // (cistore.Writer.RecordUnreadable), at the boundary read before the read began and never read
 // again after the failure, so no reader asks for the head for ever. Each answer logs one line,
-// `ci read answered`, with the head's repo and sha, its state, record_seq (the sequence its write
-// committed, which the acknowledged revision whose range holds it answers), complete, and cause
+// `ci read answered`, with the head's repo and sha, the reason the request names, its state,
+// record_seq (the sequence its write committed, which the acknowledged revision whose range holds
+// it answers), complete, and cause
 // where it is not complete; and requests, the GitHub requests the answer sent, as the read
 // request's line has them. The state is the line's alone, read once the answer is written
 // (headState, rowState): a read of it that fails leaves the answer as written, and the line names
@@ -927,6 +944,9 @@ func (a *readAnswered) stated(state string, err error) {
 // failure of such a renewal among them, leaves the request for a later pass after a wait that
 // doubles from verifyRetry to verifyRetryMax (askFailed), named at WARN.
 //
+// A request that a whole read of its head since the listing discharged (wholeAnswers.covers) is
+// passed over: the read's answer deleted it, and it costs no second read.
+//
 // Its calls to GitHub count under the verify loop's caller kind (verifyCaller), which answer tags,
 // as a read request's do.
 func (r *Reconciler) ask(ctx context.Context, writer Writer, asked askedRead) bool {
@@ -934,7 +954,7 @@ func (r *Reconciler) ask(ctx context.Context, writer Writer, asked askedRead) bo
 	key := head.String()
 	now := r.clock()
 	failed, held := r.askFailed[key]
-	if held && now.Before(failed.retryAt) {
+	if held && now.Before(failed.retryAt) || r.answered.covers(asked) {
 		return true
 	}
 	var c counts
@@ -957,7 +977,8 @@ func (r *Reconciler) ask(ctx context.Context, writer Writer, asked askedRead) bo
 		return true
 	}
 	delete(r.askFailed, key)
-	line := []any{"repo", head.Owner + "/" + head.Repo, "sha", head.SHA, "state", answer.state, "record_seq", answer.seq, "complete", answer.complete}
+	line := []any{"repo", head.Owner + "/" + head.Repo, "sha", head.SHA, "reason", asked.Reason, "state", answer.state,
+		"record_seq", answer.seq, "complete", answer.complete}
 	if answer.stateErr != nil {
 		line = append(line, "state_error", answer.stateErr)
 	}

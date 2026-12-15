@@ -156,8 +156,11 @@ func (r *Reconciler) leaveUnread(ctx context.Context, head unreadHead) {
 // listener asks Dispatch to read, or GitHub Actions' suite waiting for a person to approve its run,
 // which holds the head and has the listener ask for reads too. Such a head is stamped read with no
 // GitHub call. One with no record, or whose record carries nothing, is read from GitHub whole
-// (readWhole) and recorded by the record's own rules (record), under the name GitHub gives the
-// repository. So a pass costs GitHub the heads whose record no webhook has marked and nothing for
+// (readWhole), written as the head's read answer of the contract at the evidence sequence read
+// before the read (answerWhole), and recorded by the record's own rules (record), under the name
+// GitHub gives the repository; the answer then deletes the contract's read requests it covers
+// (dischargeWhole), so the verify loop does not read the head again for them. So a pass costs
+// GitHub the heads whose record no webhook has marked and nothing for
 // the rest, and a process's first pass the queries and reads of its start besides. A read whose
 // writes made the head's record where the bucket held none, or moved the record's snapshot, is
 // named at INFO (noteRepair). A process's first pass that reads the heads it takes up first reads
@@ -414,6 +417,13 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 		return at
 	}
 	pull := pullHead{token: token, scope: scope, owner: owner, repo: name, number: number, sha: head.sha, reads: reads}
+	read, err := r.readPoint(ctx, writer, owner, name, head.sha)
+	if err != nil {
+		if !r.cutShort(ctx, c) {
+			fail(err)
+		}
+		return nil
+	}
 	answer, err := r.readWhole(ctx, pull, c)
 	if err != nil {
 		if at := r.stopAt(err, scope); at != nil {
@@ -429,6 +439,11 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 	if gitHubOwner, gitHubName, ok := r.learnGitHubName(head.repo, answer.suites); ok {
 		pull.owner, pull.repo = gitHubOwner, gitHubName
 	}
+	if pull.owner != owner || pull.repo != name {
+		// The boundary was read under the row's spelling, which names no evidence record of the
+		// head: the answer covers none of the record GitHub's spelling names.
+		read.Boundary = 0
+	}
 	// before is the record the read's writes are judged against (noteRepair): the record under the
 	// key the writes go to, GitHub's name for the repository, as the bucket held it before them.
 	// Where that key is the one the head was looked up under, it is first. Where GitHub spells the
@@ -441,7 +456,16 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 		before, err = writer.ReadHead(pull.owner, pull.repo, number, head.sha)
 		judged = err == nil
 	}
-	changed, ok := r.record(ctx, writer, pull, answer)
+	// The read is the head's read answer first (answerWhole), then what it gave by the record's
+	// own rules, which names the pull request the answer cannot (record).
+	changed, ok := false, false
+	answered, err := r.answerWhole(ctx, writer, pull, answer, read)
+	if err == nil {
+		changed, ok = r.record(ctx, writer, pull, answer)
+	} else {
+		r.Logger.Warn("ci reconcile did not write the read answer of a head",
+			"repository", pull.repository(), "pr", number, "sha", head.sha, "error", err)
+	}
 	c.heads++
 	c.mark(pull)
 	if changed {
@@ -454,6 +478,7 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 		r.headFailed(head, r.clock())
 		return nil
 	}
+	r.dischargeWhole(ctx, writer, pull, answered, read.Boundary)
 	var clearRefused bool
 	if first.Stopped {
 		// The stop is cleared under the key it was read under, which pull's may no longer be.
