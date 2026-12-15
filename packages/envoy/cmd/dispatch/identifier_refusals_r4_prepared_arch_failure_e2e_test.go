@@ -10,6 +10,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptrace"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -366,20 +367,24 @@ func r4PreparedArchFailView(t *testing.T, base *r4Observation) *r4Observation {
 }
 
 // r4PreparedArchFailEffectsView is a window's delta as r4PreparedArchFailView leaves B's
-// observation: without the dropped event's row, each later event's seq and the project's last_seq
-// as they stand without it.
+// observation: without the dropped event's row, the notification that published it and its share
+// of the interests reads that named the audiences of the window's events, one share for each event
+// as across the case, with each later event's seq, in its row and in the event its notification
+// carries, each later notification's stream position, the project's last_seq and the window's
+// counts as they stand without it. The project's row leaves the delta where the dropped event's
+// append was all the window changed in it.
 func r4PreparedArchFailEffectsView(t *testing.T, delta *identifierRequestEffectDelta, dropped map[string]bool, droppedSequences []int64) *identifierRequestEffectDelta {
 	t.Helper()
-	seqOf := func(image map[string]any, column string) (int64, bool) {
+	numberOf := func(image map[string]any, column string) (int64, bool) {
 		raw, ok := image[column].(json.Number)
 		if !ok {
 			return 0, false
 		}
-		seq, err := raw.Int64()
+		n, err := raw.Int64()
 		if err != nil {
 			t.Fatal(err)
 		}
-		return seq, true
+		return n, true
 	}
 	droppedBelow := func(seq int64) int64 {
 		var n int64
@@ -405,11 +410,11 @@ func r4PreparedArchFailEffectsView(t *testing.T, delta *identifierRequestEffectD
 				case table == "events" && dropped[fmt.Sprint(image["id"])]:
 					columns = nil
 				case table == "events":
-					if seq, ok := seqOf(image, "seq"); ok {
+					if seq, ok := numberOf(image, "seq"); ok {
 						image["seq"] = json.Number(strconv.FormatInt(seq-droppedBelow(seq-1), 10))
 					}
 				case table == "projects" && image["key"] == r4PreparedArchFailProject:
-					if seq, ok := seqOf(image, "last_seq"); ok {
+					if seq, ok := numberOf(image, "last_seq"); ok {
 						image["last_seq"] = json.Number(strconv.FormatInt(seq-droppedBelow(seq), 10))
 					}
 				}
@@ -418,12 +423,133 @@ func r4PreparedArchFailEffectsView(t *testing.T, delta *identifierRequestEffectD
 				}
 				columns[side] = image
 			}
-			if columns != nil {
-				view.Tables[table] = append(view.Tables[table], r4TableRow{Key: row.Key, Columns: columns})
+			if columns == nil || table == "projects" && jsonEqualExact(columns["before"], columns["after"]) {
+				continue
 			}
+			view.Tables[table] = append(view.Tables[table], r4TableRow{Key: row.Key, Columns: columns})
+		}
+	}
+	var events []int64
+	for _, row := range delta.Tables["events"] {
+		after, _ := row.Columns["after"].(map[string]any)
+		if id, ok := numberOf(after, "id"); ok {
+			events = append(events, id)
+		}
+	}
+	slices.Sort(events)
+	var droppedAt []int
+	for index, id := range events {
+		if dropped[strconv.FormatInt(id, 10)] {
+			droppedAt = append(droppedAt, index)
+		}
+	}
+	if len(droppedAt) == 0 {
+		return &view
+	}
+	view.Calls, view.Probes = maps.Clone(delta.Calls), maps.Clone(delta.Probes)
+	if calls, ok := delta.Calls["nats"]; ok {
+		var removed []int64
+		kept := []map[string]any{}
+		for _, call := range calls {
+			data, _ := call["data"].(map[string]any)
+			envelope, _ := data["json"].(map[string]any)
+			if source, _ := envelope["source_event_id"].(string); dropped[source] {
+				if seq, ok := numberOf(call, "sequence"); ok {
+					removed = append(removed, seq)
+				}
+				continue
+			}
+			kept = append(kept, call)
+		}
+		for index, call := range kept {
+			kept[index] = r4PreparedArchFailCallView(t, call, removed, droppedBelow)
+		}
+		view.Calls["nats"] = kept
+		if n, ok := view.Probes["nats_stream_head"]; ok {
+			view.Probes["nats_stream_head"] = n - int64(len(removed))
+		}
+	}
+	if calls, ok := delta.Calls["listener"]; ok {
+		var reads []int
+		for index, call := range calls {
+			if path, _ := call["path"].(string); strings.HasPrefix(path, "/v1/interests/") {
+				reads = append(reads, index)
+			}
+		}
+		if len(reads)%len(events) != 0 {
+			t.Fatalf("B's window made %d interests reads for %d events, not the same reads for each", len(reads), len(events))
+		}
+		share := len(reads) / len(events)
+		removed := map[int]bool{}
+		for _, index := range droppedAt {
+			for _, read := range reads[index*share : (index+1)*share] {
+				removed[read] = true
+			}
+		}
+		kept := []map[string]any{}
+		for index, call := range calls {
+			if !removed[index] {
+				kept = append(kept, call)
+			}
+		}
+		view.Calls["listener"] = kept
+		if n, ok := view.Probes["listener_requests"]; ok {
+			view.Probes["listener_requests"] = n - int64(len(removed))
 		}
 	}
 	return &view
+}
+
+// r4PreparedArchFailCallView is a notification B's window kept as it stands without the ones
+// r4PreparedArchFailEffectsView drops: its stream position less each dropped one before it, and,
+// for an event of the case's project, the seq the event carries less each dropped seq before it,
+// in the event text the envelope carries and in the envelope's bytes alike.
+func r4PreparedArchFailCallView(t *testing.T, call map[string]any, removed []int64, droppedBelow func(int64) int64) map[string]any {
+	t.Helper()
+	call = maps.Clone(call)
+	if raw, ok := call["sequence"].(json.Number); ok {
+		seq, err := raw.Int64()
+		if err != nil {
+			t.Fatal(err)
+		}
+		below := int64(0)
+		for _, removedSeq := range removed {
+			if removedSeq < seq {
+				below++
+			}
+		}
+		call["sequence"] = json.Number(strconv.FormatInt(seq-below, 10))
+	}
+	data, _ := call["data"].(map[string]any)
+	envelope, _ := data["json"].(map[string]any)
+	text, _ := envelope["payload"].(string)
+	event, err := decodeStrictJSON([]byte(text))
+	object, _ := event.(map[string]any)
+	number, isNumber := object["seq"].(json.Number)
+	if err != nil || object["project"] != r4PreparedArchFailProject || !isNumber {
+		return call
+	}
+	seq, err := number.Int64()
+	if err != nil {
+		t.Fatal(err)
+	}
+	moved := seq - droppedBelow(seq-1)
+	if moved == seq {
+		return call
+	}
+	from, to := fmt.Sprintf(`"seq":%d,`, seq), fmt.Sprintf(`"seq":%d,`, moved)
+	raw, _ := data["raw"].(identifierRawJSONBytes)
+	rawFrom, rawTo := strings.ReplaceAll(from, `"`, `\"`), strings.ReplaceAll(to, `"`, `\"`)
+	if strings.Count(text, from) != 1 || strings.Count(string(raw), rawFrom) != 1 {
+		t.Fatalf("B's notification of event seq %d does not carry that seq once in its event and its bytes", seq)
+	}
+	envelope = maps.Clone(envelope)
+	envelope["payload"] = strings.Replace(text, from, to, 1)
+	data = maps.Clone(data)
+	data["json"] = envelope
+	data["raw"] = identifierRawJSONBytes(strings.Replace(string(raw), rawFrom, rawTo, 1))
+	call["data"] = data
+	return call
 }
 
 func r4PreparedArchFailure(t *testing.T, h *identifierRefusalsHarness, name string) {
@@ -676,7 +802,14 @@ func r4PreparedArchFailure(t *testing.T, h *identifierRefusalsHarness, name stri
 	}
 	baseline := left
 	if r4PreparedArchFailSuppressed(name) {
-		baseline = r4PreparedArchFailView(t, left)
+		// H's absent event is permitted only where H's text is the prior its failure record found,
+		// which leaves that record nothing to publish.
+		if prior := *r4PreparedArchFailPrior(name, raw); hLastError != prior {
+			t.Errorf("architecture-failure/%s: %s stored %s where the case seeded the prior %s, so the case does not meet the suppression it compares",
+				name, roles.Head.Name, r4PreparedShape(hLastError), r4PreparedShape(prior))
+		} else {
+			baseline = r4PreparedArchFailView(t, left)
+		}
 	}
 	bToH := r4ComparisonConfig{Permitted: r4PreparedPermitCopies("P12-last-error", baseline, leftLastError)}
 	if r4PreparedArchFailPrior(name, raw) != nil {
@@ -689,6 +822,9 @@ func r4PreparedArchFailure(t *testing.T, h *identifierRefusalsHarness, name stri
 			bToH.Permitted = append(bToH.Permitted, r4PreparedPermitCopies("P09-cause", baseline, cause)...)
 		}
 	}
+	// A failure record that changed the text publishes architecture.sync_failed, whose payload's
+	// error is the text source A's row stores.
+	r4AddEffectCopies(t, &bToH, *baseline, *hObs, r4PermitSources(bToH.Permitted), r4EventPayloadError)
 	if bObs == nil {
 		// W's comparison with P is W-to-B's (below) with P on the right: list v1's rules built for
 		// P's events, without the interests reads that resolve the write_recipients W never writes.
@@ -876,4 +1012,105 @@ func TestPreparedArchFailViewMovesEventSources(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPreparedArchFailEffectsViewLeavesOutTheDroppedEvent(t *testing.T) {
+	t.Parallel()
+	number := func(value int64) json.Number { return json.Number(strconv.FormatInt(value, 10)) }
+	const subject = "notifications.dispatch.project." + r4PreparedArchFailProject + ".architecture.sync_failed"
+	type event struct {
+		id, seq, sequence int64
+		repo              string
+	}
+	notification := func(e event) map[string]any {
+		text := fmt.Sprintf(`{"id":%d,"issue_key":null,"artifact_id":null,"project":%q,"seq":%d,"type":"architecture.sync_failed","payload":{"repo":%q}}`,
+			e.id, r4PreparedArchFailProject, e.seq, e.repo)
+		envelope, err := json.Marshal(map[string]any{"source_event_id": strconv.FormatInt(e.id, 10), "payload": text})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return map[string]any{"stream": "S", "sequence": number(e.sequence), "subject": subject, "data": identifierEffectPayload(envelope)}
+	}
+	read := map[string]any{"method": http.MethodGet, "path": "/v1/interests/" + subject, "status": http.StatusOK}
+	projects := func(before, after map[string]any) r4TableRow {
+		return r4TableRow{Key: "key=" + r4PreparedArchFailProject, Columns: map[string]any{"operation": "changed", "before": before, "after": after}}
+	}
+	project := func(lastSeq int64, extra ...any) map[string]any {
+		image := map[string]any{"key": r4PreparedArchFailProject, "last_seq": number(lastSeq)}
+		for index := 0; index+1 < len(extra); index += 2 {
+			image[extra[index].(string)] = extra[index+1]
+		}
+		return image
+	}
+	window := func(projectRow r4TableRow, events ...event) *identifierRequestEffectDelta {
+		d := &identifierRequestEffectDelta{
+			Tables: map[string][]r4TableRow{"projects": {projectRow}},
+			Probes: map[string]int64{"listener_requests": int64(len(events)), "nats_stream_head": int64(len(events))},
+			Calls:  map[string][]map[string]any{"nats": {}, "listener": {}},
+		}
+		for _, e := range events {
+			d.Tables["events"] = append(d.Tables["events"], r4TableRow{Key: "id=" + strconv.FormatInt(e.id, 10), Columns: map[string]any{
+				"operation": "added", "after": map[string]any{"id": number(e.id), "seq": number(e.seq), "payload": map[string]any{"repo": e.repo}},
+			}})
+			d.Calls["nats"] = append(d.Calls["nats"], notification(e))
+			d.Calls["listener"] = append(d.Calls["listener"], read)
+		}
+		return d
+	}
+	sourceA := event{id: 7, seq: 4, sequence: 11, repo: r4PreparedArchFailRepoA}
+	dropped := map[string]bool{"7": true}
+
+	t.Run("the-dropped-event-alone", func(t *testing.T) {
+		view := r4PreparedArchFailEffectsView(t, window(projects(project(3), project(4)), sourceA), dropped, []int64{4})
+		if _, held := view.Tables["events"]; held {
+			t.Error("the dropped event's row stayed")
+		}
+		if _, held := view.Tables["projects"]; held {
+			t.Error("the project's row stayed though the dropped event's append was its only change")
+		}
+		if len(view.Calls["nats"]) != 0 || len(view.Calls["listener"]) != 0 || view.Probes["nats_stream_head"] != 0 || view.Probes["listener_requests"] != 0 {
+			t.Errorf("the dropped event's notification or interests read stayed: nats=%d listener=%d probes=%v", len(view.Calls["nats"]), len(view.Calls["listener"]), view.Probes)
+		}
+	})
+
+	t.Run("an-event-after-the-dropped-one", func(t *testing.T) {
+		delta := window(projects(project(3), project(5)), sourceA, event{id: 8, seq: 5, sequence: 12, repo: r4PreparedArchFailRepoB})
+		view := r4PreparedArchFailEffectsView(t, delta, dropped, []int64{4})
+		if rows := view.Tables["events"]; len(rows) != 1 || rows[0].Key != "id=8" || rows[0].Columns["after"].(map[string]any)["seq"] != number(4) {
+			t.Errorf("the later event's row is not kept at the seq it has without the dropped one: %v", rows)
+		}
+		if rows := view.Tables["projects"]; len(rows) != 1 || !jsonEqualExact(rows[0].Columns["after"], project(4)) {
+			t.Errorf("the project's row is not kept at the last_seq it has without the dropped event: %v", rows)
+		}
+		calls := view.Calls["nats"]
+		if len(calls) != 1 || calls[0]["sequence"] != number(11) {
+			t.Fatalf("the later notification is not kept at the stream position it has without the dropped one: %v", calls)
+		}
+		data := calls[0]["data"].(map[string]any)
+		text, _ := data["json"].(map[string]any)["payload"].(string)
+		if data["json"].(map[string]any)["source_event_id"] != "8" || !strings.Contains(text, `"seq":4,`) ||
+			!strings.Contains(string(data["raw"].(identifierRawJSONBytes)), `\"seq\":4,`) {
+			t.Errorf("the later notification does not carry its event's seq without the dropped one in its text and bytes: %s", text)
+		}
+		if len(view.Calls["listener"]) != 1 || view.Probes["nats_stream_head"] != 1 || view.Probes["listener_requests"] != 1 {
+			t.Errorf("the window does not keep one notification and one interests read: listener=%d probes=%v", len(view.Calls["listener"]), view.Probes)
+		}
+		if len(delta.Calls["nats"]) != 2 || delta.Calls["nats"][1]["sequence"] != number(12) || len(delta.Tables["events"]) != 2 {
+			t.Error("the view changed B's own delta")
+		}
+	})
+
+	t.Run("a-project-row-changed-otherwise-stays", func(t *testing.T) {
+		view := r4PreparedArchFailEffectsView(t, window(projects(project(3, "name", "old"), project(4, "name", "new")), sourceA), dropped, []int64{4})
+		if len(view.Tables["projects"]) != 1 {
+			t.Error("a project row the window changed beyond the dropped event's append left the delta")
+		}
+	})
+
+	t.Run("an-event-the-case-did-not-drop-stays", func(t *testing.T) {
+		view := r4PreparedArchFailEffectsView(t, window(projects(project(3), project(4)), sourceA), map[string]bool{"9": true}, []int64{9})
+		if len(view.Tables["events"]) != 1 || len(view.Tables["projects"]) != 1 || len(view.Calls["nats"]) != 1 || len(view.Calls["listener"]) != 1 {
+			t.Errorf("a window without the dropped event lost rows or calls: %v %v", view.Tables, view.Calls)
+		}
+	})
 }

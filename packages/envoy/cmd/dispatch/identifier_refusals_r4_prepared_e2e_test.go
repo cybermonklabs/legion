@@ -438,8 +438,8 @@ func r4WindowCopies(left, right r4Observation, tables []string, paths ...string)
 
 // r4PermitStoredErrors permits, in cfg, H's copy of answer's error that a keyed write stored in
 // answer's window (a request_keys row) wherever transform reaches B's copy, as the case permits the
-// answer's own error: the decoded error is transform of B's, and the stored bytes are B's with only
-// the error transformed (r4StoredAnswerBytesCheck).
+// answer's own error: the decoded error is transform of B's, and so is the error in the stored
+// bytes, whose rest compares under the comparison's bound ids and times (r4TablePermission.Member).
 func r4PermitStoredErrors(cfg *r4ComparisonConfig, left, right r4Observation, answer, ruleID string, transform func(bVal string) (string, error)) {
 	for _, c := range r4WindowCopies(left, right, []string{"request_keys"}, "response.json.error") {
 		value, _ := c.value.(string)
@@ -450,7 +450,7 @@ func r4PermitStoredErrors(cfg *r4ComparisonConfig, left, right r4Observation, an
 		raw.path = "response.raw"
 		cfg.TablePermissions = append(cfg.TablePermissions,
 			r4TablePermission{RuleID: ruleID, Location: c.location(), Check: r4NativeExactStringPerm(ruleID, "", transform).Check},
-			r4TablePermission{RuleID: ruleID, Location: raw.location(), Check: r4StoredAnswerBytesCheck("error", transform)},
+			r4TablePermission{RuleID: ruleID, Location: raw.location(), Member: "error", Check: r4NativeExactStringPerm(ruleID, "", transform).Check},
 		)
 	}
 }
@@ -476,12 +476,16 @@ func r4PermitStoredAnswerBytes(cfg *r4ComparisonConfig, left, right r4Observatio
 	}
 }
 
+// r4EventPayloadError is where an event an outbox notification publishes (outbox/publisher.go
+// envelope) carries a stored error: a delivery receipt's (api/message_delivery.go
+// messageDeliveryReceipt) and architecture.sync_failed's (architecture/importer.go recordFailure).
+const r4EventPayloadError = "$.payload.error"
+
 // r4AddEffectCopies adds to cfg, for each answer whose window copies one of sources names, the
-// effect-call permissions of the notifications that answer's window published whose event carries
-// that stored text as its payload's error (r4EffectCopiesOf at $.payload.error, the event the
-// outbox publishes, outbox/publisher.go envelope). A count of such notifications that differs
-// between the sides fails t, naming the answer, and adds none of that answer's.
-func r4AddEffectCopies(t *testing.T, cfg *r4ComparisonConfig, left, right r4Observation, sources []r4EffectCopySource) {
+// effect-call permissions of the calls that answer's window made whose JSON text carries that
+// stored text at one of members, each a JSON path in the text (r4EffectCopiesOf). A count of such
+// calls that differs between the sides fails t, naming the answer, and adds none of that answer's.
+func r4AddEffectCopies(t *testing.T, cfg *r4ComparisonConfig, left, right r4Observation, sources []r4EffectCopySource, members ...string) {
 	t.Helper()
 	byAnswer := map[string][]r4EffectCopySource{}
 	for _, source := range sources {
@@ -491,7 +495,7 @@ func r4AddEffectCopies(t *testing.T, cfg *r4ComparisonConfig, left, right r4Obse
 		if answer == "" {
 			continue
 		}
-		copies, err := r4EffectCopiesOf(left, right, answer, byAnswer[answer], "$.payload.error")
+		copies, err := r4EffectCopiesOf(left, right, answer, byAnswer[answer], members...)
 		if err != nil {
 			t.Errorf("effect-call copies of answer %s: %v", answer, err)
 			continue
