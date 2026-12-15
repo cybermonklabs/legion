@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 func init() {
@@ -671,7 +672,7 @@ func TestAHeldEventLogPageIsWhatTheWholeLogStartsWith(t *testing.T) {
 	// Not parallel: it sets eventLogPassRows, which every held read of the log reads.
 	passRows := eventLogPassRows
 	eventLogPassRows = 2
-	t.Cleanup(func() { eventLogPassRows = passRows })
+	testcleanup.Add(t, func() { eventLogPassRows = passRows })
 	tour := newRouteTour(t)
 	var cut asof.Cut
 	f := sightFixtureOn(t, sightTourRig(tour), func(f *sightFixture) {
