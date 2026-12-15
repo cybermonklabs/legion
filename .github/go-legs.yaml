@@ -48,6 +48,7 @@ packages/envoy:
       - internal/cipher/requests                # 298 s
       - internal/cipher/api                     # 176 s
       - internal/cipher/helper                  # 114 s
+      - internal/cipher/secretstore/onepassword # 116 s (run 49565288052, job 152617332839, the unlisted leg)
       - internal/cipher/oauth                   # 102 s
       - internal/cipher/enroll                  # 77 s
       - internal/cipher/store                   # 62 s
@@ -75,6 +76,7 @@ packages/envoy:
       - internal/cipher/secretstore/memory      # 1 s (locally)
       - internal/cipher/secretstore/secretstoretest  # 1 s (locally)
       - internal/cipher/secretstore/aws         # 1 s (locally)
+      - internal/cipher/secretstore/onepassword/onepasswordtest  # under 1 s (run 49565288052)
       - internal/cipher/identity/google
       - internal/cipher/identity/kubernetes
       - internal/cipher/identity/github
@@ -149,7 +151,20 @@ packages/envoy:
       - internal/dispatch/asks                  # 5 s
       - internal/dispatch/texttrees             # 5 s
       - internal/dispatch/sessionanswers        # 4 s
+      - internal/dispatch/reviewer              # 4 s (run 49565288052, job 152617332839, the unlisted leg)
       - internal/dispatch/outbox/copyrule       # 2 s
+      - internal/dispatch/modelpace             # under 1 s (run 49565288052)
+      - internal/dispatch/modeltest             # under 1 s (run 49565288052)
+      - internal/dispatch/prompttags            # under 1 s (run 49565288052)
+      - internal/dispatch/pmdoc/genviews        # under 1 s (run 49565288052)
+      - internal/dispatch/memorybudget          # under 1 s (run 49565288052)
+      - internal/dispatch/writingcheck/plainwords  # under 1 s (run 49565288052)
+      # No test files: their go test only builds them.
+      - internal/dispatch/decisionread
+      - internal/dispatch/displaymodel
+      - internal/dispatch/graphstore/graphseedtest
+      - internal/dispatch/outbox/threadreach
+      - internal/dispatch/specsource
       - internal/dispatch/itemblocks
       - internal/dispatch/auth
       - internal/dispatch/specgraph/specgraphtest
@@ -233,6 +248,8 @@ packages/envoy:
       - loadtest/cmd/webhook-corpus             # 12 s (local run on a 2-CPU pod)
       - internal/dispatch/asof                  # 10 s (run 46107251772)
       - tlstimeout                              # 9 s (run 47450597182, the unlisted leg)
+      - cmd/merge-window-replay                 # 6 s (run 49565288052, job 152617332839, the unlisted leg)
+      - cmd/merge-bot-check                     # 3 s (run 49565288052)
       - cmd/merge-window
       - internal/dispatch/mergewindow/mergewindowtest
       - internal/dispatch/mergewindow/cancel
@@ -244,6 +261,9 @@ packages/envoy:
       - legiontasks
       - cievidence
       - cievidence/kvask
+      - internal/testnats/cmd/fixturebuckets    # under 1 s (run 49565288052)
+      - testcheckout                            # under 1 s (run 49565288052)
+      - testservicetiming                       # no test files
       - tlstimeout/tlstimeouttest
       - cmd/dev-oidc-issuer                     # 5 s
       - internal/roles                          # 5 s
