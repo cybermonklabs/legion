@@ -65,13 +65,20 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   `DISPATCH_APP_ID` is unset too.
 
   Set, change or unset the three settings only while each of the bot's repositories is in `off`
-  or `print` mode and nothing is in flight: no unfinished tree check
-  (`GET /api/v2/merge-bot/tree-checks`) and no unconfirmed queue intent
-  (`GET /api/v2/merge-bot/journal`). The bot stores no App beside a tree check or a queue intent,
-  and GitHub refuses an App's update of a check run another App created. So work in flight across
-  a switch fails at every step, and the bot's reads take the old App's runs and queue events for
-  another actor's. To move back to Dispatch's own App, first change each ruleset that requires
-  `merge-bot` from the bot's App: the bot can no longer complete or revoke that App's runs.
+  or `print` mode and nothing is in flight. Both reads that show what is in flight take
+  `?repo=<owner/name>&day=<YYYY-MM-DD>` and answer for that one UTC day:
+  `GET /api/v2/merge-bot/tree-checks` and `GET /api/v2/merge-bot/journal`. Read them for each
+  repository the bot serves, for every UTC day it ran there in `stage` or `land` mode. Nothing is
+  in flight when no tree check's `state` is other than `done` and no journal entry has a null
+  `confirmed_at`. The bot stores no App beside a tree check or a queue intent, and GitHub refuses
+  an App's update of a check run another App created. So work in flight across a switch fails at
+  every step, and the bot's reads take the old App's runs and queue events for another actor's.
+
+  To move back to Dispatch's own App, first put each repository in `off` or `print` mode with
+  nothing in flight, then change each ruleset that requires `merge-bot` from the bot's App, and
+  only then change the settings: the bot can no longer complete or revoke that App's runs. To give
+  the bot its App again, set the three settings, and move each ruleset's `merge-bot` requirement
+  to that App before the repository returns to `stage` or `land` mode.
 
 The generated rows specify complete accepted syntax, omissions and startup refusals. They come
 from the [registered setting declarations](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/settings_merge_window.go),
