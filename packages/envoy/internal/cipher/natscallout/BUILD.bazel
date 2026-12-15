@@ -585,6 +585,9 @@ go_tagged_test(
 )
 
 # The storm in the race build, in a part of its own: natscallout_test skips it (-test.skip).
+# Exclusive, so Bazel runs it alone in its leg: it holds the hub to its real 2 s authorization
+# timeout on the wall clock, with the clients, the hub and the returning service in race-built
+# processes of their own, and the leg's other tests can take the CPU those processes need.
 # keep
 go_test_part(
     name = "natscallout_storm_race_test",
@@ -596,6 +599,7 @@ go_test_part(
     deadline = 1800,
     race = "on",
     tags = [
+        "exclusive",
         "no-sandbox",
         "requires-network",
     ],
