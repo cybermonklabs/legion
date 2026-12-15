@@ -323,6 +323,52 @@ func TestAnAbsentProgramAndAPresentOneGiveDifferentIdentities(t *testing.T) {
 	}
 }
 
+// A host initdb runs `locale -a` and creates a collation for each locale it lists, which glibc
+// reads from <prefix>/lib/locale: the locale-archive and each locale's own directory. Those files
+// are keyed, so a runner whose locales differ, and a test's sort order with them, reuses no result.
+func TestRunnerKeysTheLocaleDataInitdbLists(t *testing.T) {
+	root, host := fixtureRunner(t)
+	prefix := root + "/usr"
+	files := map[string]string{
+		"lib/locale/locale-archive":         "\x00locale archive\n",
+		"lib/locale/C.utf8/LC_CTYPE":        "C.utf8 ctype\n",
+		"lib/locale/C.utf8/LC_MESSAGES/SYS": "C.utf8 messages\n",
+	}
+	for name, contents := range files {
+		writeFixture(t, prefix+"/"+name, contents, 0o644)
+	}
+	locales := func() string {
+		value, err := Runner(host)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := inputidentity.Canonical(value["host_locales"])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(got)
+	}
+	if got := locales(); got != "null" {
+		t.Errorf("no prefix: %s, want null", got)
+	}
+	host.PostgreSQLPrefix = root + "/missing"
+	if got := locales(); got != "null" {
+		t.Errorf("a prefix with no lib/locale: %s, want null", got)
+	}
+	host.PostgreSQLPrefix = prefix
+	want := `{"C.utf8/LC_CTYPE":"` + sha256Hex(files["lib/locale/C.utf8/LC_CTYPE"]) +
+		`","C.utf8/LC_MESSAGES/SYS":"` + sha256Hex(files["lib/locale/C.utf8/LC_MESSAGES/SYS"]) +
+		`","locale-archive":"` + sha256Hex(files["lib/locale/locale-archive"]) + `"}`
+	if got := locales(); got != want {
+		t.Fatalf("host_locales:\n got %s\nwant %s", got, want)
+	}
+	before := runnerIdentity(t, host)
+	writeFixture(t, prefix+"/lib/locale/locale-archive", files["lib/locale/locale-archive"]+"\x00", 0o644)
+	if changed := runnerIdentity(t, host); changed == before {
+		t.Error("a byte appended to the locale-archive did not change the runner identity")
+	}
+}
+
 // Debian's and Ubuntu's PostgreSQL is off PATH: each major's programs under
 // <prefix>/lib/postgresql/<major>/bin, its modules under .../lib and its extensions' files under
 // <prefix>/share/postgresql/<major>/extension. dev_postgres_test, legion-testpg and the API's
@@ -596,7 +642,7 @@ func TestRunnerWithNoToolsMatchesPython(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const want = "v1:sha256:968867dc63d11baab3009897f716aef601c2656a1cb96d67fc8340b879925ead"
+	const want = "v1:sha256:bcd5c6017b75f825078e67eaf340d76021ef1fad2f30830b0ee944c5479e3ae2"
 	if got != want {
 		t.Errorf("runner identity %s, want Python's %s", got, want)
 	}
@@ -719,4 +765,4 @@ func TestLookupAndKernelMachine(t *testing.T) {
 // Python's json.dumps (sort_keys, compact separators, ASCII escapes) of the value fixtureRunner's
 // layout gives; only its temporary absolute root has been replaced. No digest or projection is
 // computed by the code under test here.
-const pythonRunner = `{"compiler":{"cc1":{"bytes":"6a9b62ed34f291a4eac3b0a5ae4e8c2329334ce6c94a74714d045b829809a34b","libraries":{}},"collect2":{"bytes":"b6783e8117ca9089c1c3c87ab1f295d4a76c2205f2bc26556a30569e036e0e04","libraries":{}},"crtbegin.o":{"bytes":"8b3fd87f69cc56b3db11ca3a08264b03acd56617ea28c7909d4ac51efda2ea31","libraries":{}},"crtbeginS.o":null,"crtend.o":null,"crtendS.o":{"bytes":"a686a2bb9313f0564abcb9cdeb359bc3c3e33e0ab43e235007790e1ad7b5ae02","libraries":{}},"libgcc.a":{"bytes":"f0a17a43c74d2fe5474fa2fd29c8f14799e777d7d75a2cc4d11c20a6e7b161c5","libraries":{}},"libgcc_s.so.1":null,"liblto_plugin.so":{"bytes":"a2760b3ad107a56d74b3a4429f4b432db50c18427a0064357b5c1b17093bba0c","libraries":{"$ROOT/lib/ld-fake.so":"a7b535ddecc78867166390caf10d3772a3b033a3161bb5703e8b0d6b6d78cc18","$ROOT/lib/libfake.so.1.2":"717e91cb3bfd776bfbd979fabeb2c0a0e5a7d49f1ff35ec8b0713f3cc30032ec"}},"lto-wrapper":null,"lto1":null,"specs":null},"git_helpers":{".hidden":"e084a3683ef795d1cdbf5e9b253f2ca1f783ae0d0d6e47e419acbbc4fc80bbfa","a/b/c/deep":"64896f89fd11190013b70103e603a1c5826e56b7fb7d2197ab279b0690043599","bad\udcff":"1d7a363ce12430881ec56c9cf1409c49c491043618e598c356e2959040872f5a","caf\u00e9":"f6c83e3641a08ec21aebc01296ff12f5a46780f0fbadb1c8101309123b95d2c6","git-add":"0a18bec5e4bc66027ad63599f4ff2c31102274b6ecf596a0228dca6df5369ea6","git-commit":"0a18bec5e4bc66027ad63599f4ff2c31102274b6ecf596a0228dca6df5369ea6","mergetools/link":"ffc4d59b64ec9cb285f4ea0b69799aab12dd05d4aefb8ab5694c5363ea02ecf5","mergetools/meld":"ffc4d59b64ec9cb285f4ea0b69799aab12dd05d4aefb8ab5694c5363ea02ecf5"},"git_templates":{"description":"699aea17cac71d0302d7979d92197faa9981524f6d2f10d6b7aedd6f55a18cce","hooks/pre-commit.sample":"0a18bec5e4bc66027ad63599f4ff2c31102274b6ecf596a0228dca6df5369ea6","info/exclude":"7fe9659aaee5f225c10e7b1625369bfd2d59c82b4d446fb47b5505b8c6b40057"},"host_postgresql":null,"machine":"x86_64","python3_imports":null,"schema":1,"tools":{"ar":null,"as":null,"awk":null,"base64":null,"basename":null,"bash":null,"bazel":null,"blkid":null,"bun":null,"bunx":null,"busybox":null,"bwrap":null,"cat":null,"cc":{"bytes":"42a063b9742244e42f9d95fb64afef33da4a80d63085909fe41506693bec26d7","libraries":{}},"changie":null,"chmod":null,"cksum":null,"cmp":null,"codegraph":null,"comm":null,"cp":null,"curl":{"bytes":"07912551645109ad90e181a16be432ba940e6aab1e839850748d04f620a9430d","libraries":{"$ROOT/lib/ld-fake.so":"a7b535ddecc78867166390caf10d3772a3b033a3161bb5703e8b0d6b6d78cc18","$ROOT/lib/libfake.so.1.2":"717e91cb3bfd776bfbd979fabeb2c0a0e5a7d49f1ff35ec8b0713f3cc30032ec"}},"cut":null,"dash":null,"date":null,"dd":null,"df":null,"diff":null,"dirname":null,"docker":null,"du":null,"echo":null,"env":null,"false":null,"file":null,"find":null,"flock":null,"gcc":{"bytes":"42a063b9742244e42f9d95fb64afef33da4a80d63085909fe41506693bec26d7","libraries":{}},"getconf":null,"getent":null,"gh":null,"git":{"bytes":"6ae551e9f95d99cf7c23e51ebd919305b807d2ac6624a1f24e62fe7f1fbe5368","libraries":{}},"go":null,"gofmt":{"bytes":"3dcc864f7bcd960a1e1c9cf3cf46235d1f683e895e9740db28ccd644ff357bf1","libraries":{}},"grep":null,"gzip":null,"head":null,"iconv":null,"id":null,"initdb":null,"install":null,"jj":null,"jq":{"bytes":"8196d23ac8c03c26070c76c0f35d4a0f0b79d0b6aaca2a3a91ab317524645c24","libraries":{}},"kill":null,"ld":null,"ldd":{"bytes":"6439550f6827c8fa10771c57bf1981af43f9607edf7e58966cc72d3c831dbbe5","libraries":{}},"ln":null,"locale":null,"ls":null,"lscpu":null,"mkdir":null,"mkfifo":null,"mkfs.ext4":null,"mktemp":null,"mv":null,"nice":null,"nm":null,"node":null,"nohup":null,"npm":null,"nproc":null,"od":null,"openssl":null,"paste":null,"patch":null,"perl":null,"pg_config":null,"pg_dump":null,"pg_restore":null,"pgrep":null,"pkg-config":null,"pkill":null,"printenv":null,"ps":null,"psql":null,"python3":null,"quint":null,"readelf":null,"readlink":null,"realpath":null,"rm":null,"rmdir":null,"sed":null,"seq":null,"setpriv":null,"setsid":null,"sh":null,"sha256sum":null,"shasum":null,"sleep":null,"sort":null,"split":null,"ssh":null,"ssh-keygen":null,"stat":null,"strace":null,"sudo":null,"tac":null,"tail":null,"tar":null,"taskset":null,"tee":null,"timeout":null,"tmux":null,"touch":null,"tput":null,"tr":null,"true":null,"uname":null,"uniq":null,"unshare":null,"unzip":null,"wc":null,"weed":null,"wget":null,"whoami":null,"xargs":null,"yes":null,"yq":null,"zsh":null}}`
+const pythonRunner = `{"compiler":{"cc1":{"bytes":"6a9b62ed34f291a4eac3b0a5ae4e8c2329334ce6c94a74714d045b829809a34b","libraries":{}},"collect2":{"bytes":"b6783e8117ca9089c1c3c87ab1f295d4a76c2205f2bc26556a30569e036e0e04","libraries":{}},"crtbegin.o":{"bytes":"8b3fd87f69cc56b3db11ca3a08264b03acd56617ea28c7909d4ac51efda2ea31","libraries":{}},"crtbeginS.o":null,"crtend.o":null,"crtendS.o":{"bytes":"a686a2bb9313f0564abcb9cdeb359bc3c3e33e0ab43e235007790e1ad7b5ae02","libraries":{}},"libgcc.a":{"bytes":"f0a17a43c74d2fe5474fa2fd29c8f14799e777d7d75a2cc4d11c20a6e7b161c5","libraries":{}},"libgcc_s.so.1":null,"liblto_plugin.so":{"bytes":"a2760b3ad107a56d74b3a4429f4b432db50c18427a0064357b5c1b17093bba0c","libraries":{"$ROOT/lib/ld-fake.so":"a7b535ddecc78867166390caf10d3772a3b033a3161bb5703e8b0d6b6d78cc18","$ROOT/lib/libfake.so.1.2":"717e91cb3bfd776bfbd979fabeb2c0a0e5a7d49f1ff35ec8b0713f3cc30032ec"}},"lto-wrapper":null,"lto1":null,"specs":null},"git_helpers":{".hidden":"e084a3683ef795d1cdbf5e9b253f2ca1f783ae0d0d6e47e419acbbc4fc80bbfa","a/b/c/deep":"64896f89fd11190013b70103e603a1c5826e56b7fb7d2197ab279b0690043599","bad\udcff":"1d7a363ce12430881ec56c9cf1409c49c491043618e598c356e2959040872f5a","caf\u00e9":"f6c83e3641a08ec21aebc01296ff12f5a46780f0fbadb1c8101309123b95d2c6","git-add":"0a18bec5e4bc66027ad63599f4ff2c31102274b6ecf596a0228dca6df5369ea6","git-commit":"0a18bec5e4bc66027ad63599f4ff2c31102274b6ecf596a0228dca6df5369ea6","mergetools/link":"ffc4d59b64ec9cb285f4ea0b69799aab12dd05d4aefb8ab5694c5363ea02ecf5","mergetools/meld":"ffc4d59b64ec9cb285f4ea0b69799aab12dd05d4aefb8ab5694c5363ea02ecf5"},"git_templates":{"description":"699aea17cac71d0302d7979d92197faa9981524f6d2f10d6b7aedd6f55a18cce","hooks/pre-commit.sample":"0a18bec5e4bc66027ad63599f4ff2c31102274b6ecf596a0228dca6df5369ea6","info/exclude":"7fe9659aaee5f225c10e7b1625369bfd2d59c82b4d446fb47b5505b8c6b40057"},"host_locales":null,"host_postgresql":null,"machine":"x86_64","python3_imports":null,"schema":1,"tools":{"ar":null,"as":null,"awk":null,"base64":null,"basename":null,"bash":null,"bazel":null,"blkid":null,"bun":null,"bunx":null,"busybox":null,"bwrap":null,"cat":null,"cc":{"bytes":"42a063b9742244e42f9d95fb64afef33da4a80d63085909fe41506693bec26d7","libraries":{}},"changie":null,"chmod":null,"cksum":null,"cmp":null,"codegraph":null,"comm":null,"cp":null,"curl":{"bytes":"07912551645109ad90e181a16be432ba940e6aab1e839850748d04f620a9430d","libraries":{"$ROOT/lib/ld-fake.so":"a7b535ddecc78867166390caf10d3772a3b033a3161bb5703e8b0d6b6d78cc18","$ROOT/lib/libfake.so.1.2":"717e91cb3bfd776bfbd979fabeb2c0a0e5a7d49f1ff35ec8b0713f3cc30032ec"}},"cut":null,"dash":null,"date":null,"dd":null,"df":null,"diff":null,"dirname":null,"docker":null,"du":null,"echo":null,"env":null,"false":null,"file":null,"find":null,"flock":null,"gcc":{"bytes":"42a063b9742244e42f9d95fb64afef33da4a80d63085909fe41506693bec26d7","libraries":{}},"getconf":null,"getent":null,"gh":null,"git":{"bytes":"6ae551e9f95d99cf7c23e51ebd919305b807d2ac6624a1f24e62fe7f1fbe5368","libraries":{}},"go":null,"gofmt":{"bytes":"3dcc864f7bcd960a1e1c9cf3cf46235d1f683e895e9740db28ccd644ff357bf1","libraries":{}},"grep":null,"gzip":null,"head":null,"iconv":null,"id":null,"initdb":null,"install":null,"jj":null,"jq":{"bytes":"8196d23ac8c03c26070c76c0f35d4a0f0b79d0b6aaca2a3a91ab317524645c24","libraries":{}},"kill":null,"ld":null,"ldd":{"bytes":"6439550f6827c8fa10771c57bf1981af43f9607edf7e58966cc72d3c831dbbe5","libraries":{}},"ln":null,"locale":null,"ls":null,"lscpu":null,"mkdir":null,"mkfifo":null,"mkfs.ext4":null,"mktemp":null,"mv":null,"nice":null,"nm":null,"node":null,"nohup":null,"npm":null,"nproc":null,"od":null,"openssl":null,"paste":null,"patch":null,"perl":null,"pg_config":null,"pg_dump":null,"pg_restore":null,"pgrep":null,"pkg-config":null,"pkill":null,"printenv":null,"ps":null,"psql":null,"python3":null,"quint":null,"readelf":null,"readlink":null,"realpath":null,"rm":null,"rmdir":null,"sed":null,"seq":null,"setpriv":null,"setsid":null,"sh":null,"sha256sum":null,"shasum":null,"sleep":null,"sort":null,"split":null,"ssh":null,"ssh-keygen":null,"stat":null,"strace":null,"sudo":null,"tac":null,"tail":null,"tar":null,"taskset":null,"tee":null,"timeout":null,"tmux":null,"touch":null,"tput":null,"tr":null,"true":null,"uname":null,"uniq":null,"unshare":null,"unzip":null,"wc":null,"weed":null,"wget":null,"whoami":null,"xargs":null,"yes":null,"yq":null,"zsh":null}}`

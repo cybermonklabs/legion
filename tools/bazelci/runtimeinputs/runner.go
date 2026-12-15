@@ -2,9 +2,10 @@
 // repository into the values whose identities (inputidentity.Identity) key those results: the
 // runner's tools, with the bytes of each program and of each library the loader resolves for it,
 // Git's helpers and templates, GCC's named helpers and support files, the files the runner's
-// python3 loads for PyYAML and libpq, and the PostgreSQL server programs installed off PATH; and
-// the images and settings of the job's services. No connection coordinate is an input: no
-// container id, hostname, port, network or address reaches a value.
+// python3 loads for PyYAML and libpq, and the PostgreSQL server programs installed off PATH with
+// the locale data their initdb lists; and the images and settings of the job's services. No
+// connection coordinate is an input: no container id, hostname, port, network or address reaches a
+// value.
 package runtimeinputs
 
 import (
@@ -110,8 +111,8 @@ type Host struct {
 	// Machine is the kernel's machine name, as uname -m prints it.
 	Machine string
 	// PostgreSQLPrefix is where Debian's and Ubuntu's postgresql-<major> packages install, off
-	// PATH: lib/postgresql/<major>/{bin,lib} and share/postgresql/<major>/extension; empty for
-	// none.
+	// PATH: lib/postgresql/<major>/{bin,lib} and share/postgresql/<major>/extension, and where
+	// glibc keeps the locale data their initdb lists, lib/locale; empty for none.
 	PostgreSQLPrefix string
 }
 
@@ -135,12 +136,12 @@ func CurrentHost() (Host, error) {
 }
 
 // Runner returns the runner's value, whose identity is LEGION_RUNNER_TOOLS. A tool, a Git
-// directory, a GCC file or a python3 import that is not there is null, and so is the host's
-// PostgreSQL where the host names no prefix. A tool's bytes and its libraries come from its real
-// path, every symlink resolved; a library ldd cannot resolve is an error.
+// directory, a GCC file or a python3 import that is not there is null, and so are the host's
+// PostgreSQL and locale data where the host names no prefix. A tool's bytes and its libraries come
+// from its real path, every symlink resolved; a library ldd cannot resolve is an error.
 func Runner(host Host) (map[string]any, error) {
 	r := newRunner(host)
-	var tools, helpers, templates, compiler, imports, postgresql any
+	var tools, helpers, templates, compiler, imports, postgresql, locales any
 	sections := [...]func() error{
 		func() (err error) { tools, err = r.tools(); return err },
 		func() (err error) { helpers, err = r.gitHelpers(); return err },
@@ -148,6 +149,7 @@ func Runner(host Host) (map[string]any, error) {
 		func() (err error) { compiler, err = r.compiler(lookPath("gcc", host.Path)); return err },
 		func() (err error) { imports, err = r.python3Imports(lookPath("python3", host.Path)); return err },
 		func() (err error) { postgresql, err = r.hostPostgreSQL(host.PostgreSQLPrefix); return err },
+		func() (err error) { locales, err = r.hostLocales(host.PostgreSQLPrefix); return err },
 	}
 	if err := each(len(sections), func(i int) error { return sections[i]() }); err != nil {
 		return nil, err
@@ -161,7 +163,21 @@ func Runner(host Host) (map[string]any, error) {
 		"compiler":        compiler,
 		"python3_imports": imports,
 		"host_postgresql": postgresql,
+		"host_locales":    locales,
 	}, nil
+}
+
+// hostLocales returns the tree of prefix/lib/locale, glibc's locale-archive and each locale's own
+// directory: what `locale -a` lists, which a host initdb turns into one collation for each locale.
+// So which collations a test's database has, and how it sorts with them, is in the value. An empty
+// prefix, or one with no lib/locale, is null. The magic database `file` reads is not keyed: Bazel's
+// test-setup.sh runs file only for the MIME column of a test's undeclared-outputs manifest, which
+// decides no result.
+func (r *runner) hostLocales(prefix string) (any, error) {
+	if prefix == "" {
+		return nil, nil
+	}
+	return r.tree(prefix + "/lib/locale")
 }
 
 // runnerSlots is how many files the runner reads, and ldd runs it starts, at once. On a fresh
