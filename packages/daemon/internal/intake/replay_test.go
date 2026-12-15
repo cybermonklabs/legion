@@ -424,7 +424,7 @@ func TestAReplayOfAnEarlierStreamsMessageKeepsThatStreamsTime(t *testing.T) {
 			if !given.StoredAt.Before(current) {
 				t.Fatalf("the record's message was stored at %s, want it before the current stream's creation at %s", given.StoredAt, current)
 			}
-			giveUps, err := NewGiveUps(Records{Pool: pool, Spec: spec, Repositories: func() []ghrepo.Repository { return spec.Repositories }, created: current},
+			giveUps, err := NewGiveUps(Records{Pool: countedFixturePool(pool), Spec: spec, Repositories: func() []ghrepo.Repository { return spec.Repositories }, created: current},
 				&keysHandler{})
 			if err != nil {
 				t.Fatalf("NewGiveUps: %v", err)
