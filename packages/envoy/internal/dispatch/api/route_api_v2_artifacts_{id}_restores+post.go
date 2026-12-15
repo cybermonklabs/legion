@@ -10,6 +10,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/artifacts/{id}/restores", Auth: authAny,
+		Sight: sightPath,
 		Description: "Restore a deleted document of an issue or of a project {actor?}, on an open or a closed issue. " +
 			"A session names itself in actor where its credential proves none; a person's own credential - a browser " +
 			"cookie, or a personal token - is that person and names nothing. While a document is deleted, every read and " +

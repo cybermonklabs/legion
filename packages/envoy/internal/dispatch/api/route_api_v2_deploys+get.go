@@ -10,7 +10,8 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/deploys", Auth: authAny, Versions: onlyV2,
-		Read: declaredRead("GET /api/v1/deploys"),
+		Sight: sightDeployment,
+		Read:  declaredRead("GET /api/v1/deploys"),
 		Description: "The programs' current deploys in the repository repo= names (owner/repo; any other value, " +
 			"none among them, is 400 DEPLOY_INPUT), ordered by program, each with its source, its writer, its " +
 			"workflow run attempt, known or unknown, and the generation, image_digest and config_fingerprint its " +

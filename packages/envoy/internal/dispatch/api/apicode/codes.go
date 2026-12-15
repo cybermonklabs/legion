@@ -419,6 +419,10 @@ var (
 	// ProjectScopeDeployment refuses a project-scoped caller a write that belongs to the
 	// deployment rather than to any one project.
 	ProjectScopeDeployment = both("PROJECT_SCOPE_DEPLOYMENT", http.StatusForbidden)
+	// RestrictedMember refuses a restricted member a route that holds rows of projects it may not
+	// see and no rule of its own for them, and refuses every caller a route whose rows are not yet
+	// held to what its caller sees while any project is private (holdToSight).
+	RestrictedMember = both("RESTRICTED_MEMBER", http.StatusForbidden)
 	// QueuedOnBus is the queued-messages test hook's read on a process that publishes a queued
 	// message to NATS, where the stream holds it (#4088).
 	QueuedOnBus = both("QUEUED_ON_BUS", http.StatusNotFound)

@@ -725,6 +725,7 @@ go_library(
         "session_answers.go",
         "settings_delivery.go",
         "settings_legion.go",
+        "sight.go",
         "slow_write_hook.go",
         "source_maps.go",
         "spec_form.go",

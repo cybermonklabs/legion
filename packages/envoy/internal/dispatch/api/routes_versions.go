@@ -377,6 +377,9 @@ type routeRow struct {
 	Pattern string
 	// Auth is who may call the route, as its handler checks it.
 	Auth routeAuth
+	// Sight is what a caller that does not see a row the route reads or writes reaches
+	// (sightClass), at every version it is served in (routeDecl.Sight).
+	Sight sightClass
 	// Description is the route's prose, which the route index and the OpenAPI document both
 	// carry.
 	Description string
@@ -451,7 +454,9 @@ type routeRow struct {
 	// a caller by; every route whose method is not GET names one.
 	Scope writeScope
 	// ProjectOf is the object of the path whose project a scopeProject write belongs to, which
-	// every scopeProject row names (undecidableWrites).
+	// every scopeProject row names (undecidableWrites), and whose sight a sightPath route is held
+	// to on every method (holdToSight). A row that names none takes the object its pattern names
+	// (mountRow, projectPathOf).
 	ProjectOf projectPath
 	// SessionPath is the path value that names the one session a scopeSession write belongs to
 	// (`session_id`), which withinSessionScope holds a credential that proved a session to;
@@ -608,7 +613,7 @@ func (route apiRoute) shape() routeShape {
 // /api/v1 route these are the facts register has always read.
 func v1Route(s *server, declaration routeDecl, replays map[string]keyedRoute) apiRoute {
 	row := routeRow{
-		Method: declaration.Method, Pattern: declaration.Pattern, Auth: declaration.Auth,
+		Method: declaration.Method, Pattern: declaration.Pattern, Auth: declaration.Auth, Sight: declaration.Sight,
 		Description: declaration.Description, Handler: s.bound(declaration.Handler),
 		Scope: declaration.WriteClass, OAuthScopes: declaration.OAuthScopes, Shape: declaration.Shape,
 		IDs: declaration.ID, Read: declaration.Read, CreatesCredential: declaration.CreatesCredential,
@@ -646,8 +651,12 @@ func documentOwnerOf(pattern string) documentOwnerKind {
 
 // mountRow is the apiRoutes of one routeRow: one at /api/v2, and one at /api/v1 first where its
 // Versions is both, its zero value, whose successor is the /api/v2 one. Each carries the row's
-// own columns, its body bound resolved.
+// own columns, its body bound resolved, and the object its pattern names where the row names none
+// (projectPathOf), as v1Route reads a route file's.
 func mountRow(row routeRow) []apiRoute {
+	if row.ProjectOf == projectPathNone {
+		row.ProjectOf = projectPathOf(row.Pattern)
+	}
 	versions := []apiVersion{apiV1, apiV2}
 	if row.Versions == onlyV2 {
 		versions = []apiVersion{apiV2}

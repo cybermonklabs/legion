@@ -32,6 +32,7 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -46,6 +47,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -789,10 +791,26 @@ func (r *router) authWhoami(w http.ResponseWriter, req *http.Request) {
 	api.WriteJSON(w, http.StatusOK, whoamiAnswer{EventHead: strconv.FormatInt(head, 10), Kind: "user", Login: email, Origins: r.ctx.hosts.origins})
 }
 
-// apiGithubRest serves the web app's GitHub reads to a person, as the GitHub App.
+// apiGithubRest serves the web app's GitHub reads to a person, as the GitHub App. The App reads
+// every repository it is installed on for whoever asks, and no project's access list governs a
+// repository, so a restricted member, who sees only the projects whose lists name them, is refused
+// 403 RESTRICTED_MEMBER, and every other person is served as before.
 func (r *router) apiGithubRest(w http.ResponseWriter, req *http.Request) {
-	if _, ok := r.login(w, req); !ok {
+	login, ok := r.login(w, req)
+	if !ok {
 		return
+	}
+	if database := r.ctx.apiDeps.Store; database != nil {
+		kind, err := access.MemberKind(req.Context(), database.Pool, login)
+		if err != nil {
+			slog.Error("dispatch: the GitHub proxy could not read whether its caller is a restricted member", "error", err)
+			writeCodeError(w, http.StatusInternalServerError, "the GitHub proxy could not read what kind of member its caller is", apicode.InternalError.Name())
+			return
+		}
+		if kind == model.MemberRestricted {
+			writeCodeError(w, apicode.RestrictedMember.Status(), "the GitHub proxy is served to no restricted member", apicode.RestrictedMember.Name())
+			return
+		}
 	}
 	githubapi.ProxyREST(w, req, r.ctx.apiDeps.GitHub)
 }

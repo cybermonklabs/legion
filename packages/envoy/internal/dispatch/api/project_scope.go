@@ -178,25 +178,32 @@ func (s *server) resolverOf(of projectPath) (projectResolver, bool) {
 	return nil, false
 }
 
-// projectPathOf is the object a /api/v1 pattern names, read from its shape, which routes() copies
-// onto a v1 route's ProjectOf column (v1Route): the issue of /api/v1/issues/{key}, the project of
-// /api/v1/projects/{key}, and the artifact, ask, comment, message or check result of
-// /api/v1/<kind>/{id}, each with anything under it.
+// projectPathOf is the object a pattern names, read from its shape: the issue of /issues/{key},
+// the project of /projects/{key}, and the artifact, ask, comment, message or check result of
+// /<kind>/{id}, each with anything under it, under /api/v1, under /api/v2 or with no version
+// prefix, as a routeRow states its pattern. v1Route copies it onto a /api/v1 route's ProjectOf
+// column, and mountRow onto a row's that names no object of its own.
 func projectPathOf(pattern string) projectPath {
+	for _, prefix := range []string{versionPrefix(apiV1), versionPrefix(apiV2)} {
+		if after, versioned := strings.CutPrefix(pattern, prefix); versioned {
+			pattern = after
+			break
+		}
+	}
 	switch {
-	case addresses(pattern, "/api/v1/issues/{key}"):
+	case addresses(pattern, "/issues/{key}"):
 		return projectPathIssue
-	case addresses(pattern, "/api/v1/projects/{key}"):
+	case addresses(pattern, "/projects/{key}"):
 		return projectPathProject
-	case addresses(pattern, "/api/v1/artifacts/{id}"):
+	case addresses(pattern, "/artifacts/{id}"):
 		return projectPathArtifact
-	case addresses(pattern, "/api/v1/asks/{id}"):
+	case addresses(pattern, "/asks/{id}"):
 		return projectPathAsk
-	case addresses(pattern, "/api/v1/comments/{id}"):
+	case addresses(pattern, "/comments/{id}"):
 		return projectPathComment
-	case addresses(pattern, "/api/v1/messages/{id}"):
+	case addresses(pattern, "/messages/{id}"):
 		return projectPathMessage
-	case addresses(pattern, "/api/v1/results/{id}"):
+	case addresses(pattern, "/results/{id}"):
 		return projectPathResult
 	}
 	return projectPathNone

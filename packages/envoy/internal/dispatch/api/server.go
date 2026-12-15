@@ -1121,6 +1121,12 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 		// (routeDecl.Read, routeRow.Read, routeRow.CallerIntrospection).
 		panic("api.Register: the route table has invalid read classes or caller-introspection marks: " + strings.Join(refused, "; "))
 	}
+	if refused := sightClassRefusals(routes); len(refused) > 0 {
+		// A route that states no sight class is one nobody has read for what it answers a caller
+		// that does not see its rows, so the table is refused rather than mounted with such a
+		// caller served by nothing anyone decided (routeDecl.Sight, sight.go).
+		panic("api.Register: the route table holds a route whose sight class the gate cannot hold: " + strings.Join(refused, "; "))
+	}
 	// The route table carries both lists and the introspection routes the server will mount.
 	// The approve list was compiled into the rows as routes built them (applyApprovePolicy), which
 	// refused a table it does not map onto; the refusal's wording is read from those rows.
@@ -1170,10 +1176,12 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 		ServeHTTP(http.ResponseWriter, *http.Request)
 	}); ok {
 		// The document service admits a socket by its sign-in cookie alone, so its heartbeat
-		// re-checks that cookie and nothing the request carries beside it (signInStillResolves).
+		// re-checks that cookie and nothing the request carries beside it (signInStillResolves),
+		// and the sight gate reads what that cookie's person sees (browserViewer).
 		pattern := documentSocketPath.Pattern()
 		documentSocketPath.Handle(mux, accesslog.HandlerOn(pattern, s.whileCallerResolves(s.signInStillResolves,
-			trackTransactions(s.refuseUnstorableParameters(pattern, websocket.ServeHTTP))), s.clock(), s.deps.Logger))
+			trackTransactions(s.holdUntilPrivate("GET "+pattern, s.browserViewer,
+				s.refuseUnstorableParameters(pattern, websocket.ServeHTTP)))), s.clock(), s.deps.Logger))
 	}
 	liveSocketPath.Handle(mux, s.liveSocketHandler(s.serveLiveSocket))
 	return s
@@ -1248,6 +1256,11 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 		// replay would come first by itself, but a refused run would then claim its key, and
 		// the same intent sent again without the header would be answered the key reused.
 		handler = s.withinGoingRun(handler, keyedWrite)
+		// The sight gate, just inside the project check: a write to a row its caller does not see
+		// is answered as the same write to a row nobody holds, which is the project check's 403
+		// for a project-scoped credential and the route's own 404 for every other, and the login,
+		// sign-in and session checks outside answer first as they do for a missing row (sight.go).
+		handler = s.holdToSight(route, handler)
 		// Outside the keyed layer and the upload's spool, so a write to another project's
 		// object, into another session's own rows, or by a machine's credential that names no
 		// person claims no idempotency key and costs no body (withinProjectScope,
@@ -1266,6 +1279,10 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 		// (refuseLimitedToken).
 		handler = s.writeNeedsASignedInPerson(handler)
 		handler = s.refuseChangedLogin(handler)
+	} else {
+		// The sight gate of a read, just inside the prefix layer, so the row it reads is the
+		// whole id the handler reads (sight.go).
+		handler = s.holdToSight(route, handler)
 	}
 	// Outside the two scope checks and outside the GET test, so it runs before them and
 	// before every handler, on a read as on a write: the whole id it resolves a path
@@ -1389,11 +1406,14 @@ const liveSocketPattern = accesslog.LiveSocketRoute
 // and READ_ONLY_TOKEN for every other. A results token is answered 403 RESULTS_ONLY_TOKEN and an
 // approve-only token 403 APPROVE_ONLY_TOKEN there too. The socket is admitted by whichever
 // credential optionalActor resolves - a bearer, a broker-issued token or a sign-in cookie - so
-// its heartbeat resolves that same credential again (callerStillResolves).
+// its heartbeat resolves that same credential again (callerStillResolves). What the socket relays
+// is held to no viewer yet, so the sight gate serves it only to an open viewer while no project is
+// private (holdUntilPrivate).
 func (s *server) liveSocketHandler(serve http.HandlerFunc) http.Handler {
 	return accesslog.HandlerOn(liveSocketPattern, s.whileCallerResolves(s.callerStillResolves, s.decideBrokerToken(
 		s.refuseLimitedToken(apiRoute{},
-			trackTransactions(s.refuseUnstorableParameters(liveSocketPattern, serve))))), s.clock(), s.deps.Logger)
+			trackTransactions(s.holdUntilPrivate("GET "+liveSocketPattern, s.requestViewer,
+				s.refuseUnstorableParameters(liveSocketPattern, serve)))))), s.clock(), s.deps.Logger)
 }
 
 // trackTransactions marks the request's context for the pool's nested-acquire check

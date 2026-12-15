@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -140,6 +141,14 @@ func (s *server) resolveIDPrefixes(route apiRoute, handler http.HandlerFunc) htt
 		}
 		// The caller is resolved once a request: every layer below and the handler read this.
 		r = r.WithContext(context.WithValue(r.Context(), resolvedCallerKey{}, resolvedCaller{actor: actor, human: human}))
+		// What the caller sees, which the sight gate behind reads too (requestViewer): a prefix
+		// of a row it does not see is no candidate, so it matches nothing, as an id nobody
+		// holds does, and a prefix that row shares with one the caller sees names that one.
+		r, seen, resolved, err := s.requestViewer(r)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 		// Who asks: the acting person decides which items a prefix may name at all, since an
 		// item reserved for another author is no candidate (refs.ResolvePrefix), and whether
 		// a direct message's first line is listed among the candidates: a person reads any,
@@ -149,6 +158,9 @@ func (s *server) resolveIDPrefixes(route apiRoute, handler http.HandlerFunc) htt
 		// always did.
 		who := actor.Recorded()
 		viewer := refs.Viewer{Human: human, Session: requestSession(r), Origins: s.deps.Origins}
+		if resolved && !seesEveryRow(seen) {
+			viewer.Sees = &seen
+		}
 		if id != "" {
 			scope := refs.Scope{}
 			if entry.WithinIssue {
@@ -161,9 +173,10 @@ func (s *server) resolveIDPrefixes(route apiRoute, handler http.HandlerFunc) htt
 		if blockID != "" {
 			// A block id is unique within its document alone, so it is matched among the
 			// blocks of the document the {id} names, read under the id the step above left
-			// there. An {id} that is no document's names no blocks to match among, and the
-			// route answers for that {id} rather than for its block.
-			document, err := s.documentRefKey(r.Context(), r.PathValue("id"))
+			// there. An {id} that is no document's, or a document the caller does not see,
+			// names no blocks to match among, and the route answers for that {id} rather than
+			// for its block.
+			document, err := s.documentRefKey(r.Context(), r.PathValue("id"), viewer.Sees)
 			if err != nil {
 				s.writeHandlerError(w, r, err)
 				return
@@ -282,18 +295,24 @@ func itemNotFound(entry idRoute, prefix string) prefixNotFound {
 }
 
 // documentRefKey is the ref_key of the document id names, the address refs.Scope holds a
-// document under; "" for an id that is no uuid or that no document has, which is an id the
-// route behind this is about to refuse anyway.
+// document under; "" for an id that is no uuid, that no document has, or whose document the
+// caller does not see (sees, by access.DocumentClause; nil for a caller that sees every row),
+// which is an id the route behind this is about to refuse anyway.
 //
 // The id is the one this layer canonicalized a step earlier (canonicalizeUUIDPath), so it is
 // sent as it stands, and the parse here decides one thing only: whether the value is an id at
 // all, since a value that is none names no document.
-func (s *server) documentRefKey(ctx context.Context, id string) (string, error) {
+func (s *server) documentRefKey(ctx context.Context, id string, sees *model.Viewer) (string, error) {
 	if _, err := uuid.Parse(id); err != nil {
 		return "", nil
 	}
+	statement, args := `select ref_key from artifacts a where a.id = $1::uuid`, []any{id}
+	if sees != nil {
+		statement += ` and ` + access.DocumentClause("a", "$2")
+		args = append(args, access.VisibilityArgument(*sees))
+	}
 	var refKey string
-	if err := s.deps.Store.Pool.QueryRow(ctx, `select ref_key from artifacts where id = $1::uuid`, id).Scan(&refKey); err != nil {
+	if err := s.deps.Store.Pool.QueryRow(ctx, statement, args...).Scan(&refKey); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return "", nil
 		}

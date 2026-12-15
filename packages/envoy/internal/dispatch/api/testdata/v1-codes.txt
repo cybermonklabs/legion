@@ -353,6 +353,7 @@ READ_ONLY_TOKEN 403 # #4113, mint a read-only Dispatch token and serve it on the
 REFERENCES_TIMEOUT 503 # #4554, an issue's reference closure walk runs under a 2 s statement_timeout
 REPLACE_FIELDS 400 # #4610, a doc-edit replace with no with, or a member it does not take, is refused
 REPOSITORY_NOT_THE_PROJECTS 403 # #4184, a CI run's token writes its project's results and nothing else
+RESTRICTED_MEMBER 403 # INFRA-7414, every route declares what a viewer who does not see a row reaches
 RESULTS_ONLY_TOKEN 403 # #4184, a CI run's token writes its project's results and nothing else
 RESULTS_SCOPE_REQUIRED 403 # #4184, a CI run's token writes its project's results and nothing else
 REWRITE_NO_MODEL 503 # a person's Rewrite needs the model group of Rewrite and Define
