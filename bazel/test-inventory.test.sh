@@ -33,6 +33,9 @@
 #   Go file in an inner   a Go test file only a wrapper's inner go_test holds passes, from the
 #                         query of every go_test, which leaves out no inner; the same file in the
 #                         srcs of no go_test fails, naming it;
+#   excluded              two files EXCLUDED names, one through a * that crosses directories, pass
+#                         and count as excluded; a file beside them that no pattern matches fails,
+#                         naming it;
 #   query fails           a failed query of the wrappers fails the check;
 #   lock input missing    a Bun test target that installs without bun.lock fails, naming both;
 #   no Bun test target    a graph with no Bun test target fails, saying so;
@@ -426,6 +429,29 @@ run go_none "$work/tree-go"
 check "the same file in the srcs of no go_test fails" "$(is "$(cat "$work/go_none.status")" 1)"
 check "it names the Go file" \
   "$(contains "$(cat "$work/go_none.out")" "::error file=pkg/x_test.go::pkg/x_test.go is in the srcs of no go_test target")"
+
+echo "excluded"
+# Two files EXCLUDED names, one under a pattern whose * crosses directories and one it names whole,
+# need no target and count as excluded; a file beside them that no pattern matches still fails.
+make_tree "$work/tree-excluded"
+mkdir -p "$work/tree-excluded/scripts/nats-census/cmd" "$work/tree-excluded/docs/research/internet-of-cognition"
+printf 'package cmd\n' > "$work/tree-excluded/scripts/nats-census/cmd/a_test.go"
+printf '#!/usr/bin/env bash\n' > "$work/tree-excluded/docs/research/internet-of-cognition/check.test.sh"
+git -C "$work/tree-excluded" add -A
+pair > "$(case_dir excluded)/rules.jsonl"
+run excluded "$work/tree-excluded"
+check "it passes" "$(is "$(cat "$work/excluded.status")" 0)"
+check "it counts both as excluded and checks the harness alone" \
+  "$(contains "$(cat "$work/excluded.out")" "every test file git tracks is in a Bazel test target (1 files; 2 excluded with a reason)")"
+mkdir -p "$work/tree-excluded/scripts/nats-census-copy"
+printf 'package copy\n' > "$work/tree-excluded/scripts/nats-census-copy/a_test.go"
+git -C "$work/tree-excluded" add -A
+pair > "$(case_dir excluded_miss)/rules.jsonl"
+run excluded_miss "$work/tree-excluded"
+check "a file no pattern matches fails" "$(is "$(cat "$work/excluded_miss.status")" 1)"
+check "it names that file alone" \
+  "$(contains "$(cat "$work/excluded_miss.out")" "::error file=scripts/nats-census-copy/a_test.go::scripts/nats-census-copy/a_test.go is in the srcs of no go_test target")"
+check "it names nothing else" "$(is "$(grep -c '^::error file=' "$work/excluded_miss.out")" 1)"
 
 echo "query fails"
 pair > "$(case_dir query)/rules.jsonl"

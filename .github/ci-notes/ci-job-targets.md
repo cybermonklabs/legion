@@ -128,13 +128,20 @@ Its controls remove or duplicate either placement, remove job and leg gates, omi
 The command runs three checks, each to its end and each under its own ceiling, and fails when any fails:
 
 - the image trigger check, `.github/scripts/check-image-trigger-paths.sh`, 600 seconds;
-- the test inventory, `bazel/test-inventory.sh`, 120 seconds: every test file in a target, each wrapper's inner, and the lock inputs of the Bun tests;
+- the test inventory, `bazel/test-inventory.sh`, 360 seconds: every test file in a target, each wrapper's inner, and the lock inputs of the Bun tests;
 - the graph-input audit, 600 seconds for `.github/scripts/graph_inputs.py` and then `.github/scripts/go_name_lists.py`.
 
 `graph_inputs.py` reads what CI executes from `bazel run //tools/bazelci/cmd/ci-executed`, the same list the selection widens on, never from a catalog.
 Its cases: every executed or read file is read by a test target; each test that reads a directory whole holds every file there; no ignored directory holds a tracked file; Bazel's version pin and rc file are inputs of every test and Bun's version pin of every Bun test, each pin an executed file names is an input of some test, and bazel-diff's go.work answer names its tests; and the tree aggregates are whole.
 No CI step names a `.bazelrc` configuration other than `ci`, so no case holds the tag configurations to a reader.
 A ceiling is a bound, not a measured time: a check past it is stopped and fails as incomplete, never given more time, and the command prints each check's seconds.
+
+The inventory's 360 seconds are three times its slowest run seen, rounded up to a minute.
+Most of its time is not its own work: its queries are the first in the job to load the packages of every test's dependencies, which the graph-input audit's `rdeps(tests(//...), ...)` queries would load if it did not.
+In the targets job of run 49568906214 its two queries that load them took 25 s and 37 s; the same inventory run again on that runner took 18 s in all.
+On 22 of the 23 targets jobs of this layout run from 2026-12-14 to 2026-12-15 it took 55 to 113 s, median 74 s, and on the 56 `test-arm64` leg jobs 22 to 99 s, median 40 s.
+The 23rd, job 152612172345, stopped it at its old 120 s on a runner slow throughout: its graph-input audit took 79 s there, against 43 s on other runners.
+At that runner's 1.8 times the median, the inventory takes about 136 s, and 118 s without the 9.6 s (times 1.8) that its exclusion loop no longer spends; three times 118 s, rounded up to a minute, is 360 s.
 
 ## The comparison base
 

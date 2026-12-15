@@ -63,7 +63,7 @@
 #   files captures again.
 # The pins, bazel-diff's answer for go.work's go line, REPO.bazel's ignored directories and the
 # tree aggregates are the graph-input audit's (.github/scripts/graph_inputs.py); the one command
-# .github/scripts/graph-checks.sh runs both, this one under its 120 s ceiling.
+# .github/scripts/graph-checks.sh runs both, this one under its 360 s ceiling.
 # The lock checks run in one python3 program that asks Bazel through bazel/bazel_patterns.py:
 # one query for each list of files (rdeps of every file at once, intersected), and one more for
 # each file only where a target misses one, to name it.
@@ -97,13 +97,20 @@ packages/envoy/internal/bus/kv_stored_keys_capture_test.go no job runs it today:
 packages/daemon/docker/omp-plugins/codegraph-text.test.ts the worker image build runs it, in the codegraph-text-check stage of worker.Dockerfile, against the installed @bopstack/pi-codegraph and the CodeGraph CLI of the image, which no Bun target holds: //packages/daemon:worker_image builds that image, and the file is in its data through //packages/daemon:context_tree
 '
 
+# The patterns of EXCLUDED, read once: reading the here-string again for each of the ten thousand
+# test files took 9.6 s on a runner, where the loops below now take 0.7 s.
+excluded_patterns=()
+while read -r pattern _; do
+  [ -n "$pattern" ] || continue
+  excluded_patterns+=("$pattern")
+done <<< "$EXCLUDED"
+
 excluded() {
-  local path=$1 pattern reason
-  while read -r pattern reason; do
-    [ -n "$pattern" ] || continue
+  local pattern
+  for pattern in "${excluded_patterns[@]}"; do
     # shellcheck disable=SC2053 # the right-hand side is a pattern on purpose
-    [[ $path == $pattern ]] && return 0
-  done <<< "$EXCLUDED"
+    [[ $1 == $pattern ]] && return 0
+  done
   return 1
 }
 
@@ -178,25 +185,23 @@ tracked=$(git ls-files)
 go_tests=$(grep -E '(^|/)[^/]*_test\.go$' <<< "$tracked" | grep -Ev '(^|/)(testdata|[._][^/]*)/' || true)
 other_tests=$(grep -E '(\.test\.(ts|tsx|sh)|_test\.py)$|(^|/)test_[^/]*\.py$' <<< "$tracked" || true)
 
-: > "$scratch/go"
-: > "$scratch/other"
 excluded_count=0
 while IFS= read -r path; do
   [ -n "$path" ] || continue
   if excluded "$path"; then
     excluded_count=$((excluded_count + 1))
   else
-    echo "$path" >> "$scratch/go"
+    printf '%s\n' "$path"
   fi
-done <<< "$go_tests"
+done <<< "$go_tests" > "$scratch/go"
 while IFS= read -r path; do
   [ -n "$path" ] || continue
   if excluded "$path"; then
     excluded_count=$((excluded_count + 1))
   else
-    echo "$path" >> "$scratch/other"
+    printf '%s\n' "$path"
   fi
-done <<< "$other_tests"
+done <<< "$other_tests" > "$scratch/other"
 
 query 'labels(srcs, kind("^go_test rule$", //...))' > "$scratch/go-held"
 query 'labels(srcs, tests(//...)) + labels(data, kind("^sh_test rule$", //...))' > "$scratch/other-held"
