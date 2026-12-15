@@ -11,6 +11,7 @@ The three share one module, which pins their dependency versions, and one image;
 - The listener (`cmd/listener`) takes webhooks in, routes events over NATS JetStream and delivers them to sessions.
   Its durable state lives in NATS JetStream, in key-value buckets and the notification stream; the process keeps copies and short-lived records that a restart may lose.
   WhatsApp comes in through the MCP bridge (`cmd/mcp`) from an MCP server, not through a listener webhook.
+  It and Dispatch fold each pull request head's check runs, suites and statuses into one record in the bucket `envoy_ci_evidence` (`internal/cistore`), whose public contract is `cievidence`, and the listener publishes each change as a revision while its setting `ENVOY_CI_REVISIONS` is `on`.
 
 - The secrets broker (`cmd/cipherd`) is a product of its own; `agent-secrets` (`cmd/cipher`) is its client.
 
@@ -98,5 +99,7 @@ The three share one module, which pins their dependency versions, and one image;
 The notes in `.dispatch/architecture/` at the repository root that describe this module:
 
 - `envoy.md`: Envoy, with the packages no child note claims; `envoy-listener.md`, `mcp-bridge.md` and `contracts.md` describe the listener, the MCP bridge and the contracts.
+
+- `envoy-ci-evidence.md`: the CI evidence contract, `cievidence`.
 
 - `dispatch-server.md`: the Dispatch server; each note whose `parent` chain leads to it describes one part of the server.

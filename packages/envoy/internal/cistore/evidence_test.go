@@ -884,58 +884,115 @@ func TestEveryObservationCreatedHeadAsksARead(t *testing.T) {
 			asksARead(t, s, o)
 		})
 	}
-	t.Run("workflow event of no pull request", func(t *testing.T) {
+}
+
+// A workflow run's event alone starts no series: the head's first check run or status starts it
+// and asks the whole read, whose answer carries the event too, so a head GitHub sends nothing else
+// of costs no read. On a series that exists the event is recorded, and asks no read of its own,
+// also on a series that owes none.
+func TestAWorkflowEventAloneStartsNoSeries(t *testing.T) {
+	event := func(o contracts.CIObservation) contracts.CIObservation {
+		return contracts.CIObservation{Owner: o.Owner, Repo: o.Repo, SHA: o.SHA, SuiteID: o.CheckSuiteID, WorkflowEvent: "pull_request"}
+	}
+	t.Run("the head's first event", func(t *testing.T) {
 		s, _, _ := evidenceRig(t)
 		o := capturedEvidenceRun(t)
-		// The event of the workflow run of the captured run's own suite, as the webhook records it:
-		// it names no pull request.
-		suite := contracts.CIObservation{Owner: o.Owner, Repo: o.Repo, SHA: o.SHA, SuiteID: o.CheckSuiteID, WorkflowEvent: "pull_request"}
-		if err := s.RecordSuite(t.Context(), suite); err != nil {
+		if err := s.RecordSuite(t.Context(), event(o)); err != nil {
 			t.Fatal(err)
 		}
-		records, err := s.headRecords(t.Context(), evidenceHead(o))
-		if err != nil {
+		if v, _, err := s.readEvidence(t.Context(), evidenceHead(o)); err != nil || v.Seq != 0 {
+			t.Fatalf("the event alone made the series %+v (%v), want none", v, err)
+		}
+		assertEvidenceAsk(t, s, o, false)
+		observeEvidence(t, s, o)
+		if v := evidenceOf(t, s, o); v.Seq == 0 || v.Record.CheckRuns[0].WorkflowEvent != "" {
+			t.Fatalf("the check run after the event made %+v, want the series with no workflow event until the read", v)
+		}
+		assertEvidenceAsk(t, s, o, true)
+	})
+	t.Run("a head only the build before recorded", func(t *testing.T) {
+		g, o := newLegacyGuardHead(t)
+		if err := g.store.RecordSuite(t.Context(), event(o)); err != nil {
 			t.Fatal(err)
 		}
-		if len(records) != 0 {
-			t.Fatalf("the write made %d pull request records of the head, want none for the bridge to fold", len(records))
+		if v, _, err := g.store.readEvidence(t.Context(), evidenceHead(o)); err != nil || v.Seq != 0 {
+			t.Fatalf("the event alone bridged the build before's record into the series %+v (%v), want none", v, err)
 		}
-		asksARead(t, s, o)
+		assertEvidenceAsk(t, g.store, o, false)
+	})
+	t.Run("a series that owes no read", func(t *testing.T) {
+		s, w, _ := evidenceRig(t)
+		o := capturedEvidenceRun(t)
+		if _, _, err := w.RecordAnswer(t.Context(), cievidence.ReadAnswer{Head: evidenceHead(o), Read: cievidence.ReadPoint{ReadAt: evidenceReadTime()}}); err != nil {
+			t.Fatal(err)
+		}
+		assertEvidenceAsk(t, s, o, false)
+		if err := s.RecordSuite(t.Context(), event(o)); err != nil {
+			t.Fatal(err)
+		}
+		if suite := evidenceOf(t, s, o).Suites[o.CheckSuiteID]; suite.WorkflowEvent != "pull_request" {
+			t.Fatalf("the event on a series that owes no read kept suite %+v, want its event recorded", suite)
+		}
+		assertEvidenceAsk(t, s, o, false)
 	})
 }
 
-func TestASuitesWorkflowEventJoinsInEitherOrder(t *testing.T) {
-	for _, first := range []bool{false, true} {
-		t.Run(fmt.Sprint(first), func(t *testing.T) {
-			s, w, _ := evidenceRig(t)
-			o := capturedEvidenceRun(t)
-			suite := contracts.CIObservation{Owner: o.Owner, Repo: o.Repo, SHA: o.SHA, SuiteID: o.CheckSuiteID, WorkflowEvent: "pull_request"}
-			if first {
-				if err := s.RecordSuite(t.Context(), suite); err != nil {
-					t.Fatal(err)
-				}
-			}
-			observeEvidence(t, s, o)
-			if !first {
-				if _, err := w.RecordSuite(t.Context(), suite); err != nil {
-					t.Fatal(err)
-				}
-			}
-			v := evidenceOf(t, s, o)
-			if v.Record.CheckRuns[0].WorkflowEvent != "pull_request" {
-				t.Fatalf("run=%+v", v.Record.CheckRuns[0])
-			}
-			if !v.settled() {
-				t.Fatal("workflow-event metadata invented a holding suite")
-			}
-			before := v.Seq
-			if _, err := w.RecordSuite(t.Context(), suite); err != nil {
-				t.Fatal(err)
-			}
-			if evidenceOf(t, s, o).Seq != before {
-				t.Fatal("equal workflow event committed")
-			}
-		})
+// A head whose series expires between a workflow event's first look and its fenced write, while a
+// record the build before wrote stands, still gets no new series from the event: each fenced
+// decision judges the head afresh, so the retry after the expiry bridges nothing.
+func TestAWorkflowEventAloneStartsNoSeriesWhenItsSeriesExpiresMidWrite(t *testing.T) {
+	r := newRevisionRig(t, evidenceBucketConfig())
+	r.living(time.Second)
+	o := capturedRunAt(t, "in_progress")
+	observeEvidence(t, r.store, o)
+	main := openStore(t, r.conn)
+	if err := main.Record(t.Context(), capturedEvidenceRun(t)); err != nil {
+		t.Fatal(err)
+	}
+	head := evidenceHead(o)
+	testwait.Until(t, "the build before's completion to be there for the bridge", func() (int, bool) {
+		records, err := r.store.headRecords(t.Context(), head)
+		return len(records), err == nil && len(records) == 1 && records[0].Ext == nil
+	})
+	sweeper := r.skewed(t, 0)
+	r.fence(r.store).beforeNext(func() error {
+		r.awaitPast(t, sweeper, head)
+		outcome, err := sweeper.expireHead(t.Context(), head)
+		if err == nil && outcome != expiryWritten {
+			t.Errorf("the sweep did not expire the series: %v", outcome)
+		}
+		return err
+	})
+	event := contracts.CIObservation{Owner: o.Owner, Repo: o.Repo, SHA: o.SHA, SuiteID: o.CheckSuiteID, WorkflowEvent: "pull_request"}
+	if err := r.store.RecordSuite(t.Context(), event); err != nil {
+		t.Fatal(err)
+	}
+	if snap := r.snapshot(t, head); snap.receipt == nil && snap.sourceAt != 0 {
+		t.Fatalf("the event alone started a series %d asking %q after the old one expired", snap.source.Seq, snap.source.AskReason)
+	}
+}
+
+func TestASuitesWorkflowEventJoinsARunThatStartedTheSeries(t *testing.T) {
+	s, w, _ := evidenceRig(t)
+	o := capturedEvidenceRun(t)
+	suite := contracts.CIObservation{Owner: o.Owner, Repo: o.Repo, SHA: o.SHA, SuiteID: o.CheckSuiteID, WorkflowEvent: "pull_request"}
+	observeEvidence(t, s, o)
+	if _, err := w.RecordSuite(t.Context(), suite); err != nil {
+		t.Fatal(err)
+	}
+	v := evidenceOf(t, s, o)
+	if v.Record.CheckRuns[0].WorkflowEvent != "pull_request" {
+		t.Fatalf("run=%+v", v.Record.CheckRuns[0])
+	}
+	if !v.settled() {
+		t.Fatal("workflow-event metadata invented a holding suite")
+	}
+	before := v.Seq
+	if _, err := w.RecordSuite(t.Context(), suite); err != nil {
+		t.Fatal(err)
+	}
+	if evidenceOf(t, s, o).Seq != before {
+		t.Fatal("equal workflow event committed")
 	}
 }
 

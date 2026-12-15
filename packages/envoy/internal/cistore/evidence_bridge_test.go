@@ -308,7 +308,7 @@ func statePaths(typ reflect.Type, prefix string, paths map[string]bool) {
 // testdata/main-build/every-field-set.json (a record with every one of them set) to its own bytes.
 // That record stored at main's key, this build's write of a run the record already holds (Dispatch's
 // read of lint) keeps the value at each path: it restores schema 2 and Ext and re-arms nothing. A
-// write that re-arms (a new run) keeps #7974's claim id, merge window mark and App ids, and every
+// write that re-arms (a new run) keeps the record's claim id, merge window mark and App ids, and every
 // other path main's re-arming write keeps, and moves last_event_at, generation, settled_emitted and
 // settled_hash as main's does.
 func TestThisBuildKeepsEveryFieldOfARecordTheBuildBeforeWrote(t *testing.T) {

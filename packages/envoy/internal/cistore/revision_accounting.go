@@ -8,6 +8,9 @@ import (
 	"log/slog"
 	"math"
 	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -126,6 +129,10 @@ const (
 	// incompleteCounter: a series' cumulative counter went back between two ledgers the watch
 	// applied.
 	incompleteCounter
+	// incompleteUnconfirmed: a row a completed read found nothing of owes a revision in the segment,
+	// and no leader read since has confirmed whether the bucket still holds its series, so the row
+	// stays unproven until a later completed read confirms or loses it.
+	incompleteUnconfirmed
 )
 
 var incompleteNames = []struct {
@@ -139,6 +146,7 @@ var incompleteNames = []struct {
 	{incompleteBoundary, "eligibility boundary unknown"},
 	{incompleteUnbalanced, "counts do not balance"},
 	{incompleteCounter, "counter went back"},
+	{incompleteUnconfirmed, "series unconfirmed"},
 }
 
 // names is each reason r holds, by its name, in the order of incompleteNames; empty, not nil, for
@@ -184,6 +192,10 @@ type accounts struct {
 	// maxAge is the bucket's MaxAge as the watch's last read found it, which removes a source series'
 	// message that long after the leader stored it.
 	maxAge time.Duration
+	// unconfirmed are the rows the last completed read kept with no leader read confirming their
+	// series (unheldLocked): each segment they span is incomplete, until a completed read confirms
+	// or loses them.
+	unconfirmed map[string]struct{}
 }
 
 // repoAccount is one repository's accounting: the revisions its live heads owe now, its live rows,
@@ -273,14 +285,17 @@ func decodeIndexed(source bool, data []byte) (indexedValue, *expiredReceipt, err
 // value no newer than the one the row applied of its key, a read's delivery again, changes nothing. A
 // source key's marker, which no writer of this build leaves, is its series gone (loseLocked). The
 // head's newest value gives its row its ledger (applyLedgerLocked), or its series' receipt
-// (applyReceiptLocked).
+// (applyReceiptLocked). Only a source value of the row's own series, its series or its receipt, marks
+// the row seen by the read (completeReadLocked): another series' value, as the receipt a head's
+// later series leaves for days, is no evidence the bucket holds the row's, nor is a sending state,
+// which outlives no source of its series.
 func (l *RevisionLoop) applyHeadLocked(entry kvwatch.Entry, key string, source bool, head cievidence.Head) {
 	row := l.rows[key]
-	if row != nil {
-		row.read = l.read
-		if source && entry.Revision <= row.sourceRev || !source && entry.Revision <= row.sentRev {
-			return
+	if row != nil && (source && entry.Revision <= row.sourceRev || !source && entry.Revision <= row.sentRev) {
+		if source && keySeries(entry.Key) == row.series {
+			row.read = l.read
 		}
+		return
 	}
 	if entry.Op != kvwatch.OpPut {
 		if source && row != nil {
@@ -294,12 +309,15 @@ func (l *RevisionLoop) applyHeadLocked(entry kvwatch.Entry, key string, source b
 		return
 	}
 	if receipt != nil {
+		if row != nil && receipt.Series == row.series {
+			row.read = l.read
+		}
 		l.applyReceiptLocked(entry, row, head, receipt)
 		return
 	}
 	own := value.Ledger
 	if row == nil {
-		row = &revisionRow{head: head, read: l.read}
+		row = &revisionRow{head: head}
 		l.rows[key] = row
 		l.repoLocked(head.Owner+"/"+head.Repo).rows++
 	}
@@ -321,7 +339,20 @@ func (l *RevisionLoop) applyHeadLocked(entry kvwatch.Entry, key string, source b
 	if source {
 		row.legacyGuardAt, row.legacyGuardUnreadable = value.LegacyGuardAt, value.LegacyGuardUnreadable
 	}
+	if source && own.Series == row.series {
+		row.read = l.read
+	}
 	l.settleLocked(key, row)
+}
+
+// keySeries is the series a source key names. A value the row already applied is not decoded again,
+// so whether it is of the row's own series, and may mark the row read, comes from its key.
+func keySeries(key string) string {
+	parts := strings.SplitN(key, ".", 6)
+	if len(parts) < 6 {
+		return ""
+	}
+	return parts[5]
 }
 
 // applyLedgerLocked moves row to own, the ledger of the head's newest value, delivered in entry. A
@@ -430,8 +461,9 @@ func (l *RevisionLoop) applyReceiptLocked(entry kvwatch.Entry, row *revisionRow,
 }
 
 // loseLocked lets go the row of a head whose state the bucket no longer holds, with no receipt the
-// watch applied (a read that found none of it, a marker, or a sweep that found its source missing): its
-// owed revisions leave the owed index, uncounted, and the segment is incomplete where it owed any.
+// watch applied (a read that found none of it, of a series of which the stream's leader holds
+// nothing either; a marker; or a sweep that found its source missing): its owed revisions leave the
+// owed index, uncounted, and the segment is incomplete where it owed any.
 // A series that no receipt ended logs its end here (ci revision expiry outcome missing), with its
 // logical deadline, as a receipt's logs ci revision expired: the unreadable heads' set closes each
 // series by one of the two.
@@ -447,6 +479,7 @@ func (l *RevisionLoop) loseLocked(key string, row *revisionRow) {
 	repo.owed -= int64(row.count)
 	repo.rows--
 	delete(l.rows, key)
+	delete(l.acct.unconfirmed, key)
 }
 
 // beginReadLocked starts a read of the bucket in the accounting. A read of a bucket made again ends
@@ -465,15 +498,32 @@ func (l *RevisionLoop) beginReadLocked(read kvwatch.Read) {
 }
 
 // completeReadLocked ends a read that delivered every value of the bucket: the row of each head it
-// found nothing of is lost (loseLocked), and every live head that owes is queued again, even where
-// the read delivered no newer value. The first complete read takes the accounting's baseline,
-// starts its first segment and has the loop write its checkpoint (writeCut).
+// found nothing of, whose series the stream's leader holds nothing of either (unheldLocked), is lost
+// (loseLocked), one whose series no leader read confirmed leaves its hour incomplete where it owes,
+// and every live head that owes is queued again, even where the read delivered no newer value. The
+// first complete read takes the accounting's baseline, starts its first segment and has the loop
+// write its checkpoint (writeCut).
 func (l *RevisionLoop) completeReadLocked(read kvwatch.Read) {
+	var unread []string
 	for key, row := range l.rows {
 		if row.read != l.read {
-			l.loseLocked(key, row)
+			unread = append(unread, key)
 		} else if row.count > 0 {
 			l.settleLocked(key, row)
+		}
+	}
+	gone, unconfirmed := l.unheldLocked(unread)
+	for _, key := range gone {
+		l.loseLocked(key, l.rows[key])
+	}
+	if l.acct.unconfirmed == nil {
+		l.acct.unconfirmed = make(map[string]struct{})
+	}
+	clear(l.acct.unconfirmed)
+	for _, key := range unconfirmed {
+		l.acct.unconfirmed[key] = struct{}{}
+		if row := l.rows[key]; row.count > 0 && !row.expired && l.acct.counting {
+			l.repoLocked(row.head.Owner + "/" + row.head.Repo).seg.reasons |= incompleteUnconfirmed
 		}
 	}
 	if l.acct.counting {
@@ -494,6 +544,87 @@ func (l *RevisionLoop) completeReadLocked(read kvwatch.Read) {
 	}
 }
 
+// unheldReads bounds the leader reads of one completed read in flight at once: they run while the
+// index's lock is held, so they keep that hold short without a burst on the stream's leader.
+const unheldReads = 16
+
+// unheldLocked sorts keys, rows a completed read found nothing of, by whether the stream's leader
+// holds their series (holdsSeries): gone, those whose series it holds nothing of; and unconfirmed,
+// those whose leader read failed or that RecordWait left unread, which the next read judges again.
+// A read finds nothing of a series whose every message a write replaced before the read reached it:
+// that write lies past the read's stream read, and the watch delivers it only once the read has
+// completed, so its row stays for it, in neither answer. The leader reads run while the caller
+// holds the index's lock, and no delivery comes meanwhile, since the watch hands the cache one hook
+// at a time.
+func (l *RevisionLoop) unheldLocked(keys []string) (gone, unconfirmed []string) {
+	if len(keys) == 0 {
+		return nil, nil
+	}
+	type series struct {
+		head cievidence.Head
+		id   string
+	}
+	rows := make([]series, len(keys))
+	for i, key := range keys {
+		rows[i] = series{l.rows[key].head, l.rows[key].series}
+	}
+	ctx, cancel := l.store.clock.WithTimeout(context.Background(), RecordWait)
+	defer cancel()
+	const (
+		unknown = iota
+		held
+		unheld
+	)
+	verdicts := make([]uint8, len(keys))
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	for range min(len(keys), unheldReads) {
+		wg.Go(func() {
+			for i := int(next.Add(1) - 1); i < len(keys); i = int(next.Add(1) - 1) {
+				switch found, err := l.holdsSeries(ctx, rows[i].head, rows[i].id); {
+				case err != nil:
+				case found:
+					verdicts[i] = held
+				default:
+					verdicts[i] = unheld
+				}
+			}
+		})
+	}
+	wg.Wait()
+	for i, key := range keys {
+		switch verdicts[i] {
+		case unknown:
+			unconfirmed = append(unconfirmed, key)
+		case unheld:
+			gone = append(gone, key)
+		}
+	}
+	return gone, unconfirmed
+}
+
+// holdsSeries reports whether the stream's leader holds a value of head's series: the series' own
+// source key, whether the series or its receipt, or a sending state of the series. Another series'
+// value is no evidence of this one, since a receipt of it keeps its key for days after this series
+// is gone.
+func (l *RevisionLoop) holdsSeries(ctx context.Context, head cievidence.Head, series string) (bool, error) {
+	if series == "" {
+		return false, nil
+	}
+	msg, ok, err := l.store.lastOnLeader(ctx, evidenceSubject(head, sourceKeyPrefix+series))
+	if err != nil || ok && len(msg.Data) > 0 {
+		return err == nil, err
+	}
+	if msg, ok, err = l.store.lastOnLeader(ctx, evidenceSubject(head, sentKey)); err != nil || !ok || len(msg.Data) == 0 {
+		return false, err
+	}
+	var sent sentValue
+	if err := json.Unmarshal(msg.Data, &sent); err != nil {
+		return false, err
+	}
+	return sent.Series == series, nil
+}
+
 // applyCutLocked splits the segment at a checkpoint (cutKey) the watch delivered at seq: the lines of
 // the segment end there, and the next starts there, so every process's segments share it.
 func (l *RevisionLoop) applyCutLocked(seq uint64) {
@@ -512,8 +643,9 @@ func (l *RevisionLoop) endSegmentLocked(to time.Time, toSeq, cut uint64, reasons
 
 // startSegmentLocked starts a segment at from and after the stream sequence fromSeq, at the
 // checkpoint cut where it is one: each repository's owed revisions now are its owed_start, each live
-// head's owed revisions its first most-owed figures, and the tombstones of the segment before are let
-// go, with each repository that holds no live head and owes nothing.
+// head's owed revisions its first most-owed figures, each row a read kept unconfirmed marks the
+// segment incomplete where it owes, and the tombstones of the segment before are let go, with each
+// repository that holds no live head and owes nothing.
 func (l *RevisionLoop) startSegmentLocked(from time.Time, fromSeq, cut uint64) {
 	l.acct.segment++
 	l.acct.from, l.acct.fromSeq, l.acct.startCut, l.acct.reasons = from, fromSeq, cut, 0
@@ -528,6 +660,14 @@ func (l *RevisionLoop) startSegmentLocked(from time.Time, fromSeq, cut uint64) {
 			continue
 		}
 		repo.seg.noteMost(row.sending, row.count)
+	}
+	for key := range l.acct.unconfirmed {
+		row := l.rows[key]
+		if row == nil {
+			delete(l.acct.unconfirmed, key)
+		} else if row.count > 0 {
+			l.acct.repos[row.head.Owner+"/"+row.head.Repo].seg.reasons |= incompleteUnconfirmed
+		}
 	}
 	for repo, account := range l.acct.repos {
 		if account.rows <= 0 && account.owed == 0 {

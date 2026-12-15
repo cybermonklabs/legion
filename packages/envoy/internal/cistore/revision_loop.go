@@ -357,7 +357,7 @@ func (l *RevisionLoop) stop() {
 	l.sends.Wait()
 	ctx, cancel := l.store.clock.WithTimeout(context.Background(), RecordWait)
 	defer cancel()
-	l.releaseLease()
+	l.releaseLease(ctx)
 	<-l.accountsDone
 	l.endSegment(ctx)
 	l.watcher.End(ctx)
@@ -708,7 +708,8 @@ func (l *RevisionLoop) holds(ctx context.Context) bool {
 }
 
 // releaseLease lets the lease go cleanly at the loop's stop, so the next process takes it at once.
-func (l *RevisionLoop) releaseLease() {
+// The write is sent under ctx, the stop's bound of RecordWait (bus.KeyValue.UpdateWithin).
+func (l *RevisionLoop) releaseLease(ctx context.Context) {
 	l.mu.Lock()
 	held, revision := l.leased, l.leaseRevision
 	l.leased = false
@@ -718,7 +719,7 @@ func (l *RevisionLoop) releaseLease() {
 	}
 	data, err := json.Marshal(revisionLease{Kind: revisionLeaseKind})
 	if err == nil {
-		_, err = l.store.evidence.Update(revisionLeaseKey, data, revision)
+		_, err = l.store.evidence.UpdateWithin(ctx, revisionLeaseKey, data, revision)
 	}
 	if err != nil {
 		l.log.Warn("ci revision lease not let go", "error", err.Error())

@@ -543,8 +543,8 @@ func shortenEvidenceMaxAge(t *testing.T, admin *bus.Client) {
 	}
 }
 
-// subscribeSettlements subscribes conn to ciChecksSubject and answers each envelope published
-// there, as published. The subscription is in place on the server before it returns.
+// The subscription is in place on the server before subscribeSettlements returns, so a listener
+// started after it cannot publish a settlement past it.
 func subscribeSettlements(t *testing.T, conn *natsgo.Conn) <-chan string {
 	t.Helper()
 	settlements := make(chan string, 16)
@@ -564,8 +564,6 @@ func subscribeSettlements(t *testing.T, conn *natsgo.Conn) <-chan string {
 	return settlements
 }
 
-// awaitCIEvidenceDegraded waits for listener's /healthz to answer 200 degraded naming the CI
-// evidence bucket and words, the reason its start found the bucket not ready.
 func awaitCIEvidenceDegraded(t *testing.T, listener *listenerProcess, words string) {
 	t.Helper()
 	url := "http://127.0.0.1:" + strconv.Itoa(listener.port) + "/healthz"

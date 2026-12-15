@@ -1014,6 +1014,14 @@ func newStateRig(t *testing.T, bucket jetstream.KeyValueConfig, lifetime time.Du
 	return r, r.startAccounted(t, r.store, RevisionLoopConfig{})
 }
 
+// endedTimeouts is a clock whose every timeout has already ended, so each call bounded by one
+// fails as a call no answer reaches.
+type endedTimeouts struct{ clock.Clock }
+
+func (endedTimeouts) WithTimeout(ctx context.Context, _ time.Duration) (context.Context, context.CancelFunc) {
+	return context.WithDeadline(ctx, time.Unix(0, 0))
+}
+
 // entryOf is the newest message of subject in the evidence bucket's stream as the loop's watch
 // would deliver it.
 func (r *revisionRig) entryOf(t *testing.T, subject string) kvwatch.Entry {
@@ -1684,6 +1692,154 @@ func TestTheAccountingStateTable(t *testing.T) {
 		}
 	})
 
+	t.Run("a read a write overtook, and a head the stream no longer holds", func(t *testing.T) {
+		r, a := newStateRig(t, evidenceBucketConfig(), time.Hour)
+		observeEvidence(t, r.store, o)
+		key := indexKey(head)
+		testwait.Until(t, "the head's row", func() (bool, bool) {
+			a.loop.mu.Lock()
+			defer a.loop.mu.Unlock()
+			row := a.loop.rows[key]
+			return true, row != nil && row.count == 1
+		})
+		const ghostKey = "ghost-org.ghost-repo.0123456789abcdef0123456789abcdef01234567"
+		const ghostRepo = "ghost-org/ghost-repo"
+		a.loop.mu.Lock()
+		ghost := sentEntry(t, ghostKey, a.loop.acct.applied+1, headLedger{Series: "ghost", Transition: 1, Changes: 1, Mode: modeJoining,
+			Owed: []owedRange{{1, 1}}, Peak: peakOwed{Joining: 1}, Delta: ledgerDelta{Kind: transitionChange, Op: "ghost"}})
+		a.loop.mu.Unlock()
+		revisionIndex{a.loop}.Apply(ghost, kvwatch.Read{})
+
+		// The read reaches the head's one message only after a change replaced it, and the watch
+		// delivers the change after the read: the index's lock holds that delivery back. The ghost's
+		// row names a head the stream holds nothing of.
+		a.loop.mu.Lock()
+		read := kvwatch.Read{Epoch: 1, LastSeq: a.loop.acct.applied}
+		a.loop.read++
+		a.loop.beginReadLocked(read)
+		observeEvidence(t, r.store, capturedRunAt(t, "in_progress"))
+		a.loop.completeReadLocked(read)
+		kept, ghostLost := a.loop.rows[key] != nil, a.loop.rows[ghostKey] == nil
+		a.loop.mu.Unlock()
+		missing := func(sha string) int {
+			n := 0
+			for _, line := range loggedLines(r.logs, "ci revision expiry outcome missing") {
+				if line["sha"] == sha {
+					n++
+				}
+			}
+			return n
+		}
+		if !kept || missing(head.SHA) != 0 {
+			t.Errorf("the read let the head's row go (kept %t) with %d missing-outcome lines, though the stream holds its change past the read", kept, missing(head.SHA))
+		}
+		if !ghostLost || missing("0123456789abcdef0123456789abcdef01234567") != 1 {
+			t.Errorf("the read kept the ghost's row (lost %t) with %d missing-outcome lines, though the stream holds nothing of it", ghostLost, missing("0123456789abcdef0123456789abcdef01234567"))
+		}
+		testwait.Until(t, "the change delivered after the read", func() (bool, bool) {
+			a.loop.mu.Lock()
+			defer a.loop.mu.Unlock()
+			row := a.loop.rows[key]
+			return true, row != nil && row.counts.changes == 2
+		})
+		lines := a.endHour(t)
+		if line := lines[repo]; line["complete"] != true || !balanced(line) || num(line, "changes") != 2 || num(line, "joined") != 1 || num(line, "owed_end") != 1 {
+			t.Errorf("the head's hour is %v, want complete, counting each of its two changes once", line)
+		}
+		reasons, _ := lines[ghostRepo]["incomplete"].([]any)
+		if lines[ghostRepo]["complete"] != false || !slices.Contains(reasons, any("expiry outcome missing")) || num(lines[ghostRepo], "owed_end") != 0 {
+			t.Errorf("the ghost's hour is %v, want it incomplete for the missing expiry outcome", lines[ghostRepo])
+		}
+	})
+
+	t.Run("a read that finds only another series' receipt", func(t *testing.T) {
+		r, a := newStateRig(t, evidenceBucketConfig(), 2*time.Second)
+		observeEvidence(t, r.store, o)
+		r.awaitPast(t, r.store, head)
+		if outcome, err := r.store.expireHead(testwait.Context(t), head); err != nil || outcome != expiryWritten {
+			t.Fatalf("the sweep of the due series answered %v, %v", outcome, err)
+		}
+		key := indexKey(head)
+		testwait.Until(t, "the receipt applied", func() (bool, bool) {
+			a.loop.mu.Lock()
+			defer a.loop.mu.Unlock()
+			row := a.loop.rows[key]
+			return true, row != nil && row.expired
+		})
+		// The row names an earlier series of the head that owes a revision, which the stream holds
+		// nothing of: the receipt the stream holds is of the series the head had since.
+		a.loop.mu.Lock()
+		const gone = "a series the stream no longer holds"
+		a.loop.rows[key] = &revisionRow{head: head, series: gone, count: 1, owed: [2]owedRange{{1, 1}}, segment: a.loop.acct.segment}
+		a.loop.repoLocked(repo).owed++
+		read := kvwatch.Read{Epoch: 1, LastSeq: a.loop.acct.applied}
+		a.loop.read++
+		a.loop.beginReadLocked(read)
+		a.loop.completeReadLocked(read)
+		lost := a.loop.rows[key] == nil
+		a.loop.mu.Unlock()
+		missing := 0
+		for _, line := range loggedLines(r.logs, "ci revision expiry outcome missing") {
+			if line["sha"] == head.SHA && line["series"] == gone {
+				missing++
+			}
+		}
+		if !lost || missing != 1 {
+			t.Fatalf("the read kept the row of a series the stream holds nothing of (lost %t, %d missing-outcome lines), on another series' receipt", lost, missing)
+		}
+	})
+
+	t.Run("a read whose leader check fails", func(t *testing.T) {
+		r, a := newStateRig(t, evidenceBucketConfig(), time.Hour)
+		const ghostKey = "ghost-org.ghost-repo.0123456789abcdef0123456789abcdef01234567"
+		const ghostRepo = "ghost-org/ghost-repo"
+		a.loop.mu.Lock()
+		ghost := sentEntry(t, ghostKey, a.loop.acct.applied+1, headLedger{Series: "ghost", Transition: 1, Changes: 1, Mode: modeJoining,
+			Owed: []owedRange{{1, 1}}, Peak: peakOwed{Joining: 1}, Delta: ledgerDelta{Kind: transitionChange, Op: "ghost"}})
+		a.loop.mu.Unlock()
+		revisionIndex{a.loop}.Apply(ghost, kvwatch.Read{})
+		// Every leader read the completed read makes ends at once, as a read that no answer reaches.
+		a.loop.mu.Lock()
+		answering := r.store.clock
+		r.store.clock = endedTimeouts{answering}
+		read := kvwatch.Read{Epoch: 1, LastSeq: a.loop.acct.applied}
+		a.loop.read++
+		a.loop.beginReadLocked(read)
+		a.loop.completeReadLocked(read)
+		kept := a.loop.rows[ghostKey] != nil
+		r.store.clock = answering
+		a.loop.mu.Unlock()
+		if !kept {
+			t.Fatal("the read let the row go though its leader check never answered")
+		}
+		line := a.endHour(t)[ghostRepo]
+		reasons, _ := line["incomplete"].([]any)
+		if line["complete"] != false || !slices.Contains(reasons, any("series unconfirmed")) {
+			t.Fatalf("the hour of a row whose series no leader read confirmed is %v, want it incomplete for the unconfirmed series", line)
+		}
+		// With no read since, the row is as unproven in the next hour.
+		line = a.endHour(t)[ghostRepo]
+		reasons, _ = line["incomplete"].([]any)
+		if line["complete"] != false || !slices.Contains(reasons, any("series unconfirmed")) {
+			t.Fatalf("the next hour of the row no read has confirmed since is %v, want it incomplete for the unconfirmed series", line)
+		}
+		// A read whose leader answers finds nothing of the series and lets the row go; the hour it
+		// falls in still spans the time the row stood unproven.
+		a.loop.mu.Lock()
+		read = kvwatch.Read{Epoch: 1, LastSeq: a.loop.acct.applied}
+		a.loop.read++
+		a.loop.beginReadLocked(read)
+		a.loop.completeReadLocked(read)
+		_, unproven := a.loop.acct.unconfirmed[ghostKey]
+		lost := a.loop.rows[ghostKey] == nil
+		a.loop.mu.Unlock()
+		line = a.endHour(t)[ghostRepo]
+		reasons, _ = line["incomplete"].([]any)
+		if !lost || unproven || !slices.Contains(reasons, any("expiry outcome missing")) {
+			t.Fatalf("the read whose leader answered left the row (lost %t, still unconfirmed %t) and the hour %v, want the row lost for its missing outcome", lost, unproven, line)
+		}
+	})
+
 	t.Run("a rolling overlap", func(t *testing.T) {
 		r := newRevisionRig(t, evidenceBucketConfig())
 		r.makeStream(t, nil)
@@ -1772,6 +1928,67 @@ func TestTheAccountingStateTable(t *testing.T) {
 			t.Fatalf("the old process's lines and those of a process with no checkpoint (baseline %d) make a complete window: %v", baseline, withoutJoiner)
 		}
 	})
+}
+
+// A read confirms a row only by a value of the row's own series. The row's series has left the
+// stream with no receipt, and a read whose leader check failed kept the row unconfirmed. The head's
+// next series then lives and expires where the watch sees none of it, so the next read delivers that
+// series' receipt alone: it must leave the row unread, for the leader check that finds its series
+// gone.
+func TestAReceiptOfAnotherSeriesConfirmsNoRow(t *testing.T) {
+	bucket := evidenceBucketConfig()
+	bucket.TTL = 4 * time.Second
+	r := newRevisionRig(t, bucket)
+	r.living(time.Second)
+	o := capturedRunAt(t, "queued")
+	head := evidenceHead(o)
+	key := indexKey(head)
+	observeEvidence(t, r.store, o)
+	first := r.snapshot(t, head)
+	firstEntry := r.entryOf(t, evidenceSubject(head, sourceKeyPrefix+first.source.Series))
+	loop := &RevisionLoop{store: r.store, clock: r.store.clock, log: r.store.logger.Slog(), rows: map[string]*revisionRow{},
+		acct: accounts{counting: true, repos: map[string]*repoAccount{}}}
+	loop.read++
+	loop.applyHeadLocked(firstEntry, key, true, head)
+	loop.startSegmentLocked(time.Now(), firstEntry.Revision, 0)
+	r.awaitSnapshot(t, head, "the first series to leave the stream", func(s headSnapshot) bool { return s.sourceAt == 0 })
+
+	answering := r.store.clock
+	r.store.clock = endedTimeouts{answering}
+	loop.read++
+	loop.completeReadLocked(kvwatch.Read{})
+	r.store.clock = answering
+	if _, ok := loop.acct.unconfirmed[key]; !ok || loop.rows[key] == nil {
+		t.Fatalf("the read whose leader check failed left the row %+v, want it kept unconfirmed", loop.rows[key])
+	}
+
+	observeEvidence(t, r.store, capturedRunAt(t, "in_progress"))
+	later := r.awaitPast(t, r.store, head)
+	if later.source.Series == first.source.Series {
+		t.Fatalf("the second change continued the first series %s, want a new one", first.source.Series)
+	}
+	if outcome, err := r.store.expireHead(t.Context(), head); err != nil || outcome != expiryWritten {
+		t.Fatalf("the sweep of the second series answered %v, %v", outcome, err)
+	}
+	receipt := r.entryOf(t, evidenceSubject(head, sourceKeyPrefix+later.source.Series))
+	loop.read++
+	loop.applyHeadLocked(receipt, key, true, head)
+	loop.completeReadLocked(kvwatch.Read{})
+	_, unproven := loop.acct.unconfirmed[key]
+	if row := loop.rows[key]; row != nil || unproven {
+		t.Fatalf("the read that found only the second series' receipt kept the first series' row %+v (unconfirmed %t), want it lost", row, unproven)
+	}
+	loop.endSegmentLocked(time.Now(), receipt.Revision, 0, 0)
+	var line map[string]any
+	for _, l := range loggedLines(r.logs, "ci revisions hour") {
+		if l["repo"] == repoOf(o) {
+			line = l
+		}
+	}
+	reasons, _ := line["incomplete"].([]any)
+	if line["complete"] != false || !slices.Contains(reasons, any("expiry outcome missing")) || num(line, "owed_end") != 0 {
+		t.Fatalf("the hour the first series was lost in is %v, want it incomplete for the missing expiry outcome, owing nothing", line)
+	}
 }
 
 // An expiry whose read of the evidence stream's leader draws no answer, as a read sent across a

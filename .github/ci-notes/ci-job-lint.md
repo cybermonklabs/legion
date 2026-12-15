@@ -9,7 +9,8 @@ A value's own arithmetic stays beside the value.
 lint queues its four independent check commands through the harness pool, longest first,
 each multi-line script an exported shell function as in envoy-go-build, in two groups.
 One is queued after checkout, the base step, the base-commit fetch and setup-bazel. On a merge group
-the base step finds main's commit under the group and fetches it; the fetch step fetches each base commit
+the base step finds main's commit under the group and fetches it; a staging dispatch takes its base
+from `changes`. The fetch step fetches each base commit
 the daemon API contract check and ShellCheck compare with that the checkout lacks; and
 setup-bazel puts bazel on the PATH. The two fetch steps are the job's only fetches with a depth, and they run one after the other, so
 no pooled command fetches with a depth. Three are queued after setup-go and the `go-notices` restore,

@@ -2691,6 +2691,58 @@ module ci_fold {
       .then(core::answerReadOf(1))
       .expect(core::seq == 3 and core::record.runs.get(1).conclusion == core::FAILURE and not(core::record.runs.get(1).unresolved)
         and core::neverBackward)
+
+  // Run 1 completes by webhook and takes two read answers equal to it, then a differing completion.
+  // An equal answer of a resolved run that is not held changes none of its state, so the run keeps
+  // the webhook's; the differing completion then makes it unresolved. Go keeps the later equal
+  // answer, and keeps it when the run turns unresolved, so the replay checks both against Go.
+  pure val SUCCESS_RUN_1: core::Run = { status: core::COMPLETED, conclusion: core::SUCCESS, unresolved: false, read: 0,
+    boundary: 0, seq: 1, provenance: 0, held: false, full: { status: core::COMPLETED, conclusion: core::SUCCESS, unresolved: false },
+    guard: 0, covered: false }
+
+  run twoEqualReadsThenADifferingCompletionTest =
+    core::init
+      .then(core::advance(1))
+      .then(core::advance(1))
+      .then(core::recreate(core::completed(1, core::SUCCESS)))
+      .then(core::startRead)
+      .then(core::answerReadOf(1))
+      .expect(core::seq == 2 and core::record.runs.get(1) == SUCCESS_RUN_1 and core::record.complete and not(core::record.readAsked))
+      .then(core::publishRevision)
+      .then(core::startRead)
+      .then(core::answerReadOf(2))
+      .expect(core::seq == 3 and core::record.runs.get(1) == SUCCESS_RUN_1 and core::record.complete and not(core::record.readAsked))
+      .then(core::publishRevision)
+      .then(core::changeConclusion(1))
+      .then(core::observe(core::completed(1, core::FAILURE)))
+      .expect(core::seq == 4 and core::record.runs.get(1) == { ...UNRESOLVED_RUN_1, seq: 4 } and core::record.readAsked
+        and core::projections.get(1) == UNRESOLVED_PROJECTION_1 and core::settlements.get(1).generation == 2 and core::neverBackward)
+
+  // The build before writes PR 1's completed record while no series exists; a read begun then
+  // makes the series, and its answer equals the run its own step bridged from that record (Go keeps
+  // it as an equal read). It supplies the sparse fact's fields, but below the Option X guard's
+  // version it clears no guard; a covering read does, and the run then settles and passes.
+  run aReadEqualToTheRunItsOwnBridgeImportsTest =
+    core::init
+      .then(core::advance(1))
+      .then(core::advance(1))
+      .then(core::legacyWrite(1, core::completed(1, core::SUCCESS)))
+      .then(core::startRead)
+      .then(core::answerReadOf(1))
+      .expect(core::seq == 1 and core::record.first == 1 and core::record.runs.get(1).status == core::COMPLETED
+        and core::record.runs.get(1).conclusion == core::SUCCESS and not(core::record.runs.get(1).held)
+        and core::record.runs.get(1).read == 1 and core::record.runs.get(1).boundary == 0 and core::record.runs.get(1).guard == 1
+        and core::record.readAsked and core::projections.get(1).legacy and core::settlements.get(1).generation == 1)
+      .then(core::startRead)
+      .then(core::answerReadOf(2))
+      .expect(core::seq == 2 and core::record.runs.get(1).guard == 0 and core::record.runs.get(1).covered
+        and core::record.runs.get(1).read == 1 and core::record.complete and not(core::record.readAsked))
+      .then(core::observe(core::completed(1, core::SUCCESS)))
+      .expect(core::seq == 2 and not(core::projections.get(1).legacy) and core::projections.get(1).status == core::COMPLETED
+        and core::settlements.get(1).generation == 1)
+      .then(core::publishSettlements)
+      .expect(core::settlements.get(1).published == { generation: 1, entry: { id: 1, conclusion: core::SUCCESS, unresolved: false } }
+        and core::neverBackward and core::settlementGroupsSafe)
 }
 
 // TLC sees only this instance, with jointly ranked live names and constant diagnostics.

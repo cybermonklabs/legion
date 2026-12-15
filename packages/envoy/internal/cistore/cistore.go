@@ -1594,7 +1594,7 @@ func (s *Store) WaitForCacheReady(ctx context.Context) error {
 // folds it by its own rules, as the build before does (applyCheckRun).
 func (s *Store) Record(ctx context.Context, observation contracts.CIObservation) error {
 	if s.evidence.Opened() {
-		_, _, err := s.writeHead(ctx, evidenceHeadOf(observation), s.naming(observation.Number, byWebhook), foldRuns([]contracts.CIObservation{observation}), false)
+		_, _, err := s.writeHead(ctx, evidenceHeadOf(observation), s.naming(observation.Number, byWebhook), foldRuns([]contracts.CIObservation{observation}), listedWrite)
 		return err
 	}
 	_, err := s.update(ctx, observation.Owner, observation.Repo, observation.Number, observation.SHA, "", s.marked(byWebhook, withoutExt(func(st *State) bool {
@@ -1624,7 +1624,7 @@ func (s *Store) recordRuns(ctx context.Context, observations []contracts.CIObser
 		}
 	}
 	if s.evidence.Opened() {
-		_, changed, err := s.writeHead(ctx, evidenceHeadOf(head), s.naming(head.Number, byRead), foldRuns(observations), false)
+		_, changed, err := s.writeHead(ctx, evidenceHeadOf(head), s.naming(head.Number, byRead), foldRuns(observations), listedWrite)
 		return changed, err
 	}
 	return s.update(ctx, head.Owner, head.Repo, head.Number, head.SHA, "", s.marked(byRead, withoutExt(func(st *State) bool {
@@ -1828,12 +1828,15 @@ func (s *Store) RecordStatus(ctx context.Context, observation contracts.StatusOb
 //
 // With an evidence bucket the observation goes into the head's evidence record, and the record of
 // the pull request it names is derived from it (writeHead); a workflow run's event of a suite,
-// which names no pull request, writes no pull request's record and keeps deferred a read that
-// commit statuses deferred (statusesAlone).
-// Without one, a workflow run's event alone is no suite state the record keeps, and writes nothing.
+// which names no pull request, updates an existing series only. It neither starts a series nor
+// releases a read deferred by a commit status. Without an evidence bucket it writes nothing.
 func (s *Store) recordSuite(ctx context.Context, observation contracts.CIObservation, source writeSource) (bool, error) {
 	if s.evidence.Opened() {
-		_, changed, err := s.writeHead(ctx, evidenceHeadOf(observation), s.naming(observation.Number, source), foldSuite(observation), false)
+		kind := listedWrite
+		if observation.Status == "" {
+			kind = workflowEventOnly
+		}
+		_, changed, err := s.writeHead(ctx, evidenceHeadOf(observation), s.naming(observation.Number, source), foldSuite(observation), kind)
 		return changed, err
 	}
 	if observation.Status == "" && observation.WorkflowEvent != "" {
@@ -1900,7 +1903,11 @@ func (s *Store) recordStatus(ctx context.Context, observation contracts.StatusOb
 	}
 	if s.evidence.Opened() {
 		head := cievidence.Head{Owner: observation.Owner, Repo: observation.Repo, SHA: observation.SHA}
-		_, changed, err := s.writeHead(ctx, head, s.naming(observation.Number, byRead), foldStatus(observation), observation.Number == "")
+		kind := listedWrite
+		if observation.Number == "" {
+			kind = statusEventOnly
+		}
+		_, changed, err := s.writeHead(ctx, head, s.naming(observation.Number, byRead), foldStatus(observation), kind)
 		return changed, err
 	}
 	if observation.Number == "" || !contracts.TerminalStatusState(observation.State) {

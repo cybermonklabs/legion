@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -437,5 +438,93 @@ func TestDecodeChecksReadsTheSharedNameSettlements(t *testing.T) {
 	decoded := decodeSettlement(t, payload)
 	if want := fmt.Sprintf("check_runs names %q twice", entries[0]["name"]); decoded.Fact != nil || decoded.Refused == nil || decoded.Refused.reason != want {
 		t.Fatalf("a settlement naming %s twice decoded %#v, refused %+v; want it refused: %s", entries[0]["name"], decoded.Fact, decoded.Refused, want)
+	}
+}
+
+// mixedBuildLine is one line of the shared fixture
+// packages/contracts/fixtures/checks-settlement/mixed-builds.jsonl: an envelope a listener published
+// while both builds, main's and this change's, ran on one NATS server and store, as natstail captured
+// it, and the sequence it belongs to: the store it was published on, in whose order the lines of one
+// head stand.
+type mixedBuildLine struct {
+	Sequence string          `json:"sequence"`
+	Envelope json.RawMessage `json:"envelope"`
+}
+
+// mixedBuildLines is every line of the mixed-build fixture, in its order.
+func mixedBuildLines(t *testing.T) []mixedBuildLine {
+	t.Helper()
+	encoded, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "fixtures", "checks-settlement", "mixed-builds.jsonl"))
+	if err != nil {
+		t.Fatalf("read the mixed-build fixture: %v", err)
+	}
+	var lines []mixedBuildLine
+	for i, text := range strings.Split(strings.TrimSpace(string(encoded)), "\n") {
+		if text == "" {
+			continue
+		}
+		var line mixedBuildLine
+		if err := json.Unmarshal([]byte(text), &line); err != nil || line.Sequence == "" || len(line.Envelope) == 0 {
+			t.Fatalf("line %d of the mixed-build fixture is no sequence and envelope (%v): %s", i+1, err, text)
+		}
+		lines = append(lines, line)
+	}
+	if len(lines) == 0 {
+		t.Fatal("the mixed-build fixture holds no settlement")
+	}
+	return lines
+}
+
+// Every settlement the mixed-build surface published, by main's listener and by this change's,
+// decodes as the daemon reads it on the subject it was published on: its pull request at the head
+// the payload names, every run of check_runs with its id and its word, each run the skipped group
+// names skipped, the failed and cancelled names, the generation, snapshot and terminal statuses,
+// nothing unread and StatusesUnread false.
+func TestDecodeChecksReadsTheMixedBuildSettlements(t *testing.T) {
+	t.Parallel()
+	repositories := []ghrepo.Repository{ghrepo.MustParse("cybermonklabs/legion")}
+	for i, line := range mixedBuildLines(t) {
+		var envelope struct {
+			Topic   string `json:"topic"`
+			Payload string `json:"payload"`
+		}
+		var want struct {
+			Number    string `json:"number"`
+			SHA       string `json:"sha"`
+			CheckRuns []struct {
+				Name       string `json:"name"`
+				ID         int64  `json:"id"`
+				Conclusion string `json:"conclusion"`
+			} `json:"check_runs"`
+			Generation int64                     `json:"generation"`
+			Snapshot   string                    `json:"snapshot"`
+			Failed     struct{ Checks []string } `json:"failed"`
+			Cancelled  struct{ Checks []string } `json:"cancelled"`
+			Skipped    struct{ Checks []string } `json:"skipped"`
+			Statuses   []record.CommitStatus     `json:"statuses"`
+		}
+		if err := json.Unmarshal(line.Envelope, &envelope); err != nil || json.Unmarshal([]byte(envelope.Payload), &want) != nil {
+			t.Fatalf("line %d (%s): the envelope or its payload does not decode: %v", i+1, line.Sequence, err)
+		}
+		decoded, err := decodeMessage(envelope.Topic, "CAPTURE", repositories, nil, line.Envelope, nil)
+		if err != nil {
+			t.Fatalf("line %d (%s): decode %s: %v", i+1, line.Sequence, envelope.Topic, err)
+		}
+		checks := settledChecks(t, decoded)
+		runs := make([]record.AttemptRun, 0, len(want.CheckRuns))
+		for _, run := range want.CheckRuns {
+			wanted := record.AttemptRun{Name: run.Name, ID: run.ID, GitHubConclusion: run.Conclusion}
+			if slices.Contains(want.Skipped.Checks, run.Name) {
+				wanted.Conclusion = record.RunSkipped
+			}
+			runs = append(runs, wanted)
+		}
+		if checks.HeadSHA != want.SHA || fmt.Sprint(checks.Number) != want.Number || !reflect.DeepEqual(checks.CheckRuns, byName(runs)) ||
+			!slices.Equal(checks.Failing, want.Failed.Checks) || !slices.Equal(checks.Cancelled, want.Cancelled.Checks) ||
+			checks.Generation != want.Generation || checks.Snapshot != want.Snapshot || !reflect.DeepEqual(checks.Statuses, want.Statuses) ||
+			checks.StatusesUnread || len(decoded.Unread) != 0 {
+			t.Fatalf("line %d (%s): decoded %+v, reported %q; want #%s at %s, runs %+v, failing %v, cancelled %v, generation %d, snapshot %s, statuses %+v, nothing unread",
+				i+1, line.Sequence, checks, decoded.Unread, want.Number, want.SHA, byName(runs), want.Failed.Checks, want.Cancelled.Checks, want.Generation, want.Snapshot, want.Statuses)
+		}
 	}
 }

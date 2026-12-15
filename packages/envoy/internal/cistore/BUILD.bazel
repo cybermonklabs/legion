@@ -90,6 +90,7 @@ go_test(
         "record_wait_bound_test.go",
         "render_test.go",
         "revision_accounting_test.go",
+        "revision_drain_bench_test.go",
         "revision_guard_test.go",
         "revision_join_test.go",
         "revision_loop_test.go",

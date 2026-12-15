@@ -2,10 +2,12 @@ package classify
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -14,12 +16,45 @@ import (
 // sharedNameHead is the head the shared-name fixture's settlements are of.
 const sharedNameHead = "b3931ac9dde17d67298c99aeb35d1470a8ec04cf"
 
+// settlementPayload is the part of a checks settlement's payload the daemon's intake reads into a
+// candidate (decodeChecks).
+type settlementPayload struct {
+	Repo      string `json:"repo"`
+	Number    string `json:"number"`
+	SHA       string `json:"sha"`
+	CheckRuns []struct {
+		Name       string `json:"name"`
+		ID         int64  `json:"id"`
+		Conclusion string `json:"conclusion"`
+	} `json:"check_runs"`
+	Generation int64                     `json:"generation"`
+	Snapshot   string                    `json:"snapshot"`
+	Failed     struct{ Checks []string } `json:"failed"`
+	Cancelled  struct{ Checks []string } `json:"cancelled"`
+	Skipped    struct{ Checks []string } `json:"skipped"`
+	Statuses   []record.CommitStatus     `json:"statuses"`
+}
+
+// candidate is the settlement as the intake reads it: each check_runs entry with its id and word, a
+// run the skipped group names skipped, the failed and cancelled names, the generation and snapshot,
+// and the terminal statuses.
+func (s settlementPayload) candidate() SettlementCandidate {
+	candidate := SettlementCandidate{Head: s.SHA, Generation: s.Generation, Snapshot: s.Snapshot,
+		Failing: s.Failed.Checks, Cancelled: s.Cancelled.Checks, Statuses: s.Statuses}
+	for _, run := range s.CheckRuns {
+		attempt := record.AttemptRun{Name: run.Name, ID: run.ID, GitHubConclusion: run.Conclusion}
+		if slices.Contains(s.Skipped.Checks, run.Name) {
+			attempt.Conclusion = record.RunSkipped
+		}
+		candidate.CheckRuns = append(candidate.CheckRuns, attempt)
+	}
+	return candidate
+}
+
 // sharedNameCandidates is each settlement of the shared fixture
 // packages/contracts/fixtures/checks-settlement/shared-name-apps.json, which Envoy's listener test
-// writes from its fold, in order, as the daemon's intake reads one into a candidate (decodeChecks):
-// each check_runs entry with its id and word, a run the skipped group names skipped, the failed and
-// cancelled names, the generation and snapshot, and the terminal statuses; and whose summary loop
-// published each (settledBy).
+// writes from its fold, in order, as the daemon's intake reads one into a candidate, and whose
+// summary loop published each (settledBy).
 func sharedNameCandidates(t *testing.T) ([]SettlementCandidate, []string) {
 	t.Helper()
 	encoded, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "fixtures", "checks-settlement", "shared-name-apps.json"))
@@ -28,21 +63,8 @@ func sharedNameCandidates(t *testing.T) ([]SettlementCandidate, []string) {
 	}
 	var fixture struct {
 		Steps []struct {
-			SettledBy  string `json:"settledBy"`
-			Settlement struct {
-				SHA       string `json:"sha"`
-				CheckRuns []struct {
-					Name       string `json:"name"`
-					ID         int64  `json:"id"`
-					Conclusion string `json:"conclusion"`
-				} `json:"check_runs"`
-				Generation int64                     `json:"generation"`
-				Snapshot   string                    `json:"snapshot"`
-				Failed     struct{ Checks []string } `json:"failed"`
-				Cancelled  struct{ Checks []string } `json:"cancelled"`
-				Skipped    struct{ Checks []string } `json:"skipped"`
-				Statuses   []record.CommitStatus     `json:"statuses"`
-			} `json:"settlement"`
+			SettledBy  string            `json:"settledBy"`
+			Settlement settlementPayload `json:"settlement"`
 		} `json:"steps"`
 	}
 	if err := json.Unmarshal(encoded, &fixture); err != nil {
@@ -51,17 +73,7 @@ func sharedNameCandidates(t *testing.T) ([]SettlementCandidate, []string) {
 	candidates := make([]SettlementCandidate, 0, len(fixture.Steps))
 	settledBy := make([]string, 0, len(fixture.Steps))
 	for _, step := range fixture.Steps {
-		s := step.Settlement
-		candidate := SettlementCandidate{Head: s.SHA, Generation: s.Generation, Snapshot: s.Snapshot,
-			Failing: s.Failed.Checks, Cancelled: s.Cancelled.Checks, Statuses: s.Statuses}
-		for _, run := range s.CheckRuns {
-			attempt := record.AttemptRun{Name: run.Name, ID: run.ID, GitHubConclusion: run.Conclusion}
-			if slices.Contains(s.Skipped.Checks, run.Name) {
-				attempt.Conclusion = record.RunSkipped
-			}
-			candidate.CheckRuns = append(candidate.CheckRuns, attempt)
-		}
-		candidates = append(candidates, candidate)
+		candidates = append(candidates, step.Settlement.candidate())
 		settledBy = append(settledBy, step.SettledBy)
 	}
 	if len(candidates) == 0 {
@@ -117,5 +129,78 @@ func TestTheSharedNameSettlementsNeverReadAsOlder(t *testing.T) {
 	}
 	if !sawEqual {
 		t.Fatal("the shared fixture holds no settlement of the listener after the build before's of the same runs")
+	}
+}
+
+// mixedBuildSequence is the settlements of one head on one surface of the shared fixture
+// packages/contracts/fixtures/checks-settlement/mixed-builds.jsonl, in the order a listener of
+// either build published them: what one daemon subscribed to that surface receives of the head.
+type mixedBuildSequence struct {
+	key        string
+	candidates []SettlementCandidate
+}
+
+// mixedBuildSequences is the mixed-build fixture's settlements read as the intake reads each into a
+// candidate, grouped by the sequence each line names, its pull request and its head, each group in
+// the fixture's order.
+func mixedBuildSequences(t *testing.T) []mixedBuildSequence {
+	t.Helper()
+	encoded, err := os.ReadFile(filepath.Join("..", "..", "..", "contracts", "fixtures", "checks-settlement", "mixed-builds.jsonl"))
+	if err != nil {
+		t.Fatalf("read the mixed-build fixture: %v", err)
+	}
+	var sequences []mixedBuildSequence
+	at := map[string]int{}
+	for i, text := range strings.Split(strings.TrimSpace(string(encoded)), "\n") {
+		if text == "" {
+			continue
+		}
+		var line struct {
+			Sequence string `json:"sequence"`
+			Envelope struct {
+				Payload string `json:"payload"`
+			} `json:"envelope"`
+		}
+		var s settlementPayload
+		if err := json.Unmarshal([]byte(text), &line); err != nil || line.Sequence == "" || json.Unmarshal([]byte(line.Envelope.Payload), &s) != nil || s.SHA == "" {
+			t.Fatalf("line %d of the mixed-build fixture is no sequence and settlement (%v): %s", i+1, err, text)
+		}
+		key := fmt.Sprintf("%s %s#%s@%s", line.Sequence, s.Repo, s.Number, s.SHA)
+		j, ok := at[key]
+		if !ok {
+			j = len(sequences)
+			at[key] = j
+			sequences = append(sequences, mixedBuildSequence{key: key})
+		}
+		sequences[j].candidates = append(sequences[j].candidates, s.candidate())
+	}
+	if len(sequences) == 0 {
+		t.Fatal("the mixed-build fixture holds no settlement")
+	}
+	return sequences
+}
+
+// Each head's settlements of the mixed-build fixture, replayed in the order the surface published
+// them, main's listener's and this change's interleaved as a rolling deploy and a rollback publish
+// them, are each newer than the fence they meet, a news of statuses alone, or the same settlement
+// again: none reads older (stale) or mixed (conflict), and each newer one applies.
+func TestTheMixedBuildSettlementsNeverReadAsOlder(t *testing.T) {
+	for _, sequence := range mixedBuildSequences(t) {
+		head := sequence.candidates[0].Head
+		pr := record.PullRequest{HeadSHA: head, CheckedHead: head}
+		for i, in := range sequence.candidates {
+			switch classified := ClassifySettlement(pr, in); classified {
+			case SettlementNewer, SettlementStatusesOnly:
+				next, applied := ApplySettlement(pr, in)
+				if !applied {
+					t.Fatalf("%s: settlement %d is %s and does not apply to %+v", sequence.key, i, classified, pr)
+				}
+				pr = next
+			case SettlementDuplicate:
+			default:
+				t.Fatalf("%s: settlement %d (generation %d, runs %+v) is %s against the fence %+v at generation %d",
+					sequence.key, i, in.Generation, in.CheckRuns, classified, pr.CheckRuns, pr.Generation)
+			}
+		}
 	}
 }

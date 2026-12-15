@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  `fixtures/checks-settlement/mixed-builds.jsonl` holds every checks settlement Envoy's listeners of
+  this release and of the release before published while both ran on one store, in a rolling deploy
+  and in a rollback, as `{sequence, envelope}` lines in the order each sequence received them. The
+  Legion daemon's tests decode each one as its intake does and replay each head's settlements in
+  that order, and none reads as older than the one before it.
+time: 2026-12-15T08:57:08Z
+custom:
+    Issue: pr8560

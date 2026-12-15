@@ -25,7 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The eighteen read, request and revision loop sites besides update arm RecordWait on the store's
+// The nineteen read, request and revision loop sites besides update arm RecordWait on the store's
 // clock. Each call stays pending a nanosecond before four seconds and takes its timeout path at
 // four seconds. The proxy holds the site's request in flight. Bus-owned request limits use a
 // separate fake which never advances, ReadRequests reports the test's deadline to its legacy
@@ -231,6 +231,19 @@ func TestEachReadAndRequestTheCIStoreBoundsByRecordWaitEndsAtItOnTheStoresClock(
 		if err := r.boundEnd("stop", held, func() error { loop.stop(); return nil }); err != nil {
 			t.Fatalf("stop at its RecordWait answered %v", err)
 		}
+	})
+
+	t.Run("releaseLease", func(t *testing.T) {
+		r := newBoundRig(t)
+		r.withEvidence()
+		loop, _ := r.revisionLoop()
+		loop.leased, loop.leaseRevision = true, 1
+		// A stop that holds the lease sends its release first, under the bound the stop arms.
+		held := r.withhold(evidenceKey(revisionLeaseKey), "")
+		r.bound("releaseLease", held, func() error {
+			loop.stop()
+			return loggedError(r.logs, "ci revision lease not let go")
+		})
 	})
 
 	t.Run("keepLease", func(t *testing.T) {

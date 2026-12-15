@@ -47,6 +47,16 @@ func evidenceHeadOf(o contracts.CIObservation) cievidence.Head {
 	return cievidence.Head{Owner: o.Owner, Repo: o.Repo, SHA: o.SHA}
 }
 
+// headWriteKind distinguishes the two events that do not name a pull request. Only a
+// status can start a series without requesting a read, or update already listed pulls.
+type headWriteKind uint8
+
+const (
+	listedWrite headWriteKind = iota
+	workflowEventOnly
+	statusEventOnly
+)
+
 // writeHead is each source write of a head with an evidence bucket (Store.Record, recordRuns,
 // recordSuite, recordStatus, bridgeBeforeClaim), all of it within ctx and RecordWait:
 //
@@ -58,14 +68,13 @@ func evidenceHeadOf(o contracts.CIObservation) cievidence.Head {
 //     (takeCarriedFrom); the change renews the head's read request where the head it leaves owes a
 //     read. Where the write names no pull request (pull nil) and the bucket holds no pull request's
 //     record of the head, a series that defers its read defers it still (statusesAlone), and so
-//     does a series the change makes where statusAlone, fold being a commit status that names no
-//     pull request (recordStatus); any other change asks it.
+//     does a series a commit status starts without a pull request (statusEventOnly).
 //  3. It writes, from the evidence record (settlementFrom), the record of pull, the one pull
 //     request the newest listing names, and makes it where there is none. Every other record of
 //     the head is read and bridged, never written: GitHub's pull_requests names each pull request
 //     that carries the head and the webhook makes one observation of each, so a pull request no
 //     observation names (closed, or moved on to another head) gets no new settlement, as the
-//     build before never writes a record its observation does not name. Where statusAlone, no
+//     build before never writes a record its observation does not name. For statusEventOnly, no
 //     observation of the status names a pull request, so it writes each record of the head the
 //     first step read, by the listing and the webhook mark that record keeps: a status settles
 //     again each pull request a listing named for that commit, and no other. Any other write that
@@ -83,7 +92,7 @@ func evidenceHeadOf(o contracts.CIObservation) cievidence.Head {
 // since the evidence record has taken it, so its runs reach the evidence record before this build
 // writes the record. It answers the evidence record as it stands and whether the write changed it
 // or a pull request's record. With no evidence bucket it writes nothing.
-func (s *Store) writeHead(ctx context.Context, head cievidence.Head, pull *listedPull, fold func(*evidenceValue, uint64) bool, statusAlone bool) (evidenceValue, bool, error) {
+func (s *Store) writeHead(ctx context.Context, head cievidence.Head, pull *listedPull, fold func(*evidenceValue, uint64) bool, kind headWriteKind) (evidenceValue, bool, error) {
 	if !s.evidence.Opened() {
 		return evidenceValue{}, false, nil
 	}
@@ -100,7 +109,11 @@ func (s *Store) writeHead(ctx context.Context, head cievidence.Head, pull *liste
 		}
 		take := fold
 		value, took, err := s.changeEvidence(ctx, head, func(value *evidenceValue, seq uint64) bool {
-			deferring := pull == nil && len(records) == 0 && value.defersRead(statusAlone)
+			// Check inside the fence, before bridging. A series may expire between attempts.
+			if kind == workflowEventOnly && value.Seq == 0 {
+				return false
+			}
+			deferring := pull == nil && len(records) == 0 && value.defersRead(kind == statusEventOnly)
 			bridged := value.bridge(records, seq)
 			folded := take != nil && take(value, seq)
 			carried := value.takeCarriedFrom(records, seq)
@@ -130,7 +143,7 @@ func (s *Store) writeHead(ctx context.Context, head cievidence.Head, pull *liste
 		switch {
 		case pull != nil:
 			err = write(pull)
-		case statusAlone:
+		case kind == statusEventOnly:
 			for i := range records {
 				if err = write(&listedPull{number: records[i].Number, source: byRead}); err != nil {
 					break
@@ -293,7 +306,7 @@ func (s *Store) bridgeRead(ctx context.Context, st State) (bool, error) {
 		}
 		return false, nil
 	}
-	_, _, err = s.writeHead(ctx, head, &listedPull{number: st.Number, source: byRead}, nil, false)
+	_, _, err = s.writeHead(ctx, head, &listedPull{number: st.Number, source: byRead}, nil, listedWrite)
 	return true, err
 }
 
