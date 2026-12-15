@@ -27,10 +27,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
-	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
@@ -52,7 +52,7 @@ import (
 //
 // The rows cover every call site of the GitHub client that a path of the server reaches, as
 //
-//	git grep -n -E '\b(client|github|GitHub)\.(AppIdentity|ArtifactZip|Branch|BranchRuleChecks|CheckRun|CheckSource|ClosePullRequest|CommitCheckRuns|CommitCheckSuites|CommitOnBranch|CommitStatuses|CreateCheckRun|CreateIssueComment|DefaultBranch|DeliveryPage|DeliveryPermissions|Dir|DirFiles|File|ForceCancel|GraphQL|HasCommit|Installation|Installed|ListCommitPullRequests|ListInstallationRepositoriesByID|ListInstallations|ListIssueCommentsSince|ListPullRequestFiles|ListWorkflowRunArtifacts|ListWorkflowRunAttemptJobs|ListWorkflowRunJobs|ListWorkflowRuns|ListWorkflowRunsAtHead|NewestIssueCloseEventSince|PullRequestCommitMessages|Read|ReadConditionalWithin|ReadInstallations|ReadListPages|ReadPastHold|ReadToken|ReadWithin|Redeliver|Ref|RepositoryChecksToken|RepositoryContentsToken|RepositoryInstallation|RepositoryPullRequestsToken|RepositoryToken|RepositoryTokenWithStatuses|ScanCommitCheckRuns|Token|UpdateCheckRunOutput|WriteToken)\b' -- 'packages/envoy/internal/dispatch/*.go' 'packages/envoy/cmd/dispatch/*.go' ':!*_test.go' ':!packages/envoy/internal/dispatch/githubapp/*'
+//	git grep -n -E '\b(client|github|GitHub)\.(AppIdentity|ArtifactZip|Branch|BranchRuleChecks|CancelWorkflowRun|CheckRun|CheckRunAnnotationMessages|CheckRunsAt|CheckSource|ClosePullRequest|CommitCheckRuns|CommitCheckSuites|CommitOnBranch|CommitStatuses|CommitTree|CompleteCheckRun|CreateCheckRun|CreateIssueComment|DefaultBranch|DeliveryPage|DeliveryPermissions|Dir|DirFiles|DispatchStagingWorkflow|DispatchWorkflow|File|ForceCancel|GraphQL|HasCommit|Installation|Installed|ListCommitPullRequests|ListInstallationRepositoriesByID|ListInstallations|ListIssueCommentsSince|ListPullRequestFiles|ListRepositoryArtifacts|ListWorkflowRunArtifacts|ListWorkflowRunAttemptJobs|ListWorkflowRunJobs|ListWorkflowRuns|ListWorkflowRunsAtHead|MergeBase|NewestIssueCloseEventSince|PullRequestCommitMessages|Read|ReadConditionalWithin|ReadInstallations|ReadListPages|ReadPastHold|ReadToken|ReadWithin|Redeliver|Ref|RepositoryActionsWriteToken|RepositoryChecksToken|RepositoryContentsToken|RepositoryContentsWriteToken|RepositoryInstallation|RepositoryPullRequestsToken|RepositoryToken|RepositoryTokenWithStatuses|ScanCommitCheckRuns|Token|UpdateCheckRunOutput|WriteToken)\b' -- 'packages/envoy/internal/dispatch/*.go' 'packages/envoy/cmd/dispatch/*.go' ':!*_test.go' ':!packages/envoy/internal/dispatch/githubapp/*'
 //
 // finds them, and a path of the server reaches every call site it finds.
 // Four of the call sites are method values: the token mints the merge window evaluator hands its
@@ -109,12 +109,21 @@ import (
 //     (readToken, through ReadToken), stands for its reads, its write token's mint (writeToken,
 //     through WriteToken) and its force-cancels, all on the pass's context (Worker.work,
 //     pass.startHold).
-//   - merge_bot: delivery/merge_bot_reads.go and mergebot/mergebotgithub's reads.go,
-//     completed_attempts.go and removal_event.go, from the merge bot's reads
-//     (mergebotgithub.Reads, as newMergeBot builds them), each of which tags its own context
-//     merge_bot; and api/gate_results.go and api/results_ci.go, the merge bot's results read
-//     (api.GateReader.ResultsAt), on the context mergebot.Bot tags merge_bot before it calls
-//     Results. The merge_bot_results row drives that read.
+//   - merge_bot: the merge bot as main builds it (newMergeBot). Each method of its GitHub surfaces
+//     tags a context of its own merge_bot (mergebotgithub's botRepo), so a row drives each such
+//     method, and its first call stands for the others it makes on that context: the reads of
+//     mergebotgithub's reads.go, completed_attempts.go, removal_event.go, staging_reads.go and
+//     flaky_record.go (Bot.GitHub, StagingGitHub, TreeGitHub and Flaky) with the delivery reads
+//     they make (merge_bot_reads.go among them), the staging read of a cancelled job's annotations
+//     (listAttemptJobs) after its jobs' listing, and land_writes.go's check and workflow writes
+//     (Bot.Writes and StagingDispatch) after the token mint on the context checksWrite or
+//     actionsWrite tags. CheckRunsByExternalID, Confirmed and LandWrites.Runs hand their context
+//     to TreeCheckRuns, Read and DispatchRuns, which tag it. Bot.Tokens (cmd/dispatch/merge_bot.go)
+//     tags each of its two mints, and a row drives each. api/gate_results.go and api/results_ci.go,
+//     the merge bot's results read (api.GateReader.ResultsAt), run on the context mergebot.Bot
+//     tags merge_bot before it calls Results; the merge_bot_results row drives that read on a
+//     context it tags so, and its checks read stands for the acceptance carry's contents-token
+//     mint (GateReader.contentsToken) on the same context.
 //
 // Each CIResults.Read makes its calls on the one context its caller tags, so a call site of
 // ci_results.go or ReadArtifactFile that one of the two rows' reads stops before counts under that
@@ -319,6 +328,9 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 	}
 	window := delivery.NewWindowReconcile(database.Pool, appCtx.GitHub(), &windowCIRecords{client: natsClient}, []string{"acme/window"}, nil).
 		WithHeads(attributor, broker)
+	// Each merge_bot row but the first reads a repository no other row reads, so the client's
+	// repository cache holds none of it and the row's first read of it is a call the fake answers.
+	bot := newMergeBot(boot, database.Pool, appCtx.GitHub(), appCtx.APIDeps(), nil)
 
 	for _, row := range []struct {
 		name, caller, kind string
@@ -493,10 +505,72 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 			worker := &mergecancel.Worker{DB: database.Pool, GitHub: client, Entries: cancelBoot.MergeGroupCancels}
 			worker.Pass(t.Context())
 		}},
-		{"merge_bot", "the merge bot's pull request and removal-event reads (mergebotgithub.Reads)", mergebot.GitHubCaller, func(t *testing.T) {
-			reads := mergebotgithub.New(appCtx.GitHub())
-			_, _ = reads.PullRequest(t.Context(), "acme/widgets", 1)
-			_, _, _ = reads.RemovalEvent(t.Context(), "acme/widgets", 1, fmt.Sprintf("%040d", 1))
+		{"merge_bot", "the merge bot's pull request and removal-event reads (Bot.GitHub)", mergebot.GitHubCaller, func(t *testing.T) {
+			_, _ = bot.GitHub.PullRequest(t.Context(), "acme/widgets", 1)
+			_, _, _ = bot.GitHub.RemovalEvent(t.Context(), "acme/widgets", 1, fmt.Sprintf("%040d", 1))
+		}},
+		{"merge_bot_merge_group_runs", "the merge bot's read of a merge group's runs (Bot.GitHub.MergeGroupRuns)", mergebot.GitHubCaller, func(t *testing.T) {
+			_, _ = bot.GitHub.MergeGroupRuns(t.Context(), "acme/bot-merge-group-runs", fmt.Sprintf("%040d", 21))
+		}},
+		{"merge_bot_changes", "the merge bot's read of a member's change (Bot.GitHub.Changes)", mergebot.GitHubCaller, func(t *testing.T) {
+			_, _ = bot.GitHub.Changes(t.Context(), "acme/bot-changes", 22, fmt.Sprintf("%040d", 22))
+		}},
+		{"merge_bot_failed_targets", "the merge bot's read of a staging run's failed jobs (Bot.StagingGitHub.FailedTargets)", mergebot.GitHubCaller, func(t *testing.T) {
+			_, _ = bot.StagingGitHub.FailedTargets(t.Context(), "acme/bot-failed-targets", mergebot.GroupRun{ID: 23, Attempt: 1})
+		}},
+		{"merge_bot_staging_runs", "the merge bot's read of a staging commit's runs (Bot.StagingGitHub.StagingRuns)", mergebot.GitHubCaller, func(t *testing.T) {
+			_, _ = bot.StagingGitHub.StagingRuns(t.Context(), "acme/bot-staging-runs", fmt.Sprintf("%040d", 24))
+		}},
+		{"merge_bot_run_jobs", "the merge bot's read of a run's jobs (Bot.StagingGitHub.RunJobs)", mergebot.GitHubCaller, func(t *testing.T) {
+			_, _ = bot.StagingGitHub.RunJobs(t.Context(), "acme/bot-run-jobs", 25)
+		}},
+		{"merge_bot_executed_targets", "the merge bot's read of a run's executed targets (Bot.StagingGitHub.ExecutedTargets)", mergebot.GitHubCaller, func(t *testing.T) {
+			_, _ = bot.StagingGitHub.ExecutedTargets(t.Context(), "acme/bot-executed-targets", 26)
+		}},
+		{"merge_bot_attempt_started", "the merge bot's read of a run attempt's start (Bot.StagingGitHub.AttemptStarted)", mergebot.GitHubCaller, func(t *testing.T) {
+			_, _ = bot.StagingGitHub.AttemptStarted(t.Context(), "acme/bot-attempt-started", 27, 1)
+		}},
+		{"merge_bot_commit_tree", "the merge bot's read of a commit's root tree (Bot.TreeGitHub.CommitTree)", mergebot.GitHubCaller, func(t *testing.T) {
+			_, _ = bot.TreeGitHub.CommitTree(t.Context(), "acme/bot-commit-tree", fmt.Sprintf("%040d", 28))
+		}},
+		{"merge_bot_merge_base", "the merge bot's read of a head's merge base (Bot.TreeGitHub.MergeBase)", mergebot.GitHubCaller, func(t *testing.T) {
+			_, _ = bot.TreeGitHub.MergeBase(t.Context(), "acme/bot-merge-base", fmt.Sprintf("%040d", 29))
+		}},
+		{"merge_bot_intent_runs", "the merge bot's read of an intent's dispatched runs (Bot.TreeGitHub.IntentRuns)", mergebot.GitHubCaller, func(t *testing.T) {
+			_, _ = bot.TreeGitHub.IntentRuns(t.Context(), "acme/bot-intent-runs", fmt.Sprintf("%040d", 30), "intent")
+		}},
+		{"merge_bot_tree_check_runs", "the merge bot's read of its own check runs at a head (Bot.TreeGitHub.TreeCheckRuns)", mergebot.GitHubCaller, func(t *testing.T) {
+			_, _ = bot.TreeGitHub.TreeCheckRuns(t.Context(), "acme/bot-tree-check-runs", fmt.Sprintf("%040d", 31), "merge-bot", "external")
+		}},
+		{"merge_bot_dispatch_runs", "the merge bot's read of a staging commit's dispatched runs (Bot.StagingDispatch.Runs)", mergebot.GitHubCaller, func(t *testing.T) {
+			_, _ = bot.StagingDispatch.Runs(t.Context(), "acme/bot-dispatch-runs", fmt.Sprintf("%040d", 32))
+		}},
+		{"merge_bot_start_staging", "the merge bot's start of a staging's CI (Bot.StagingDispatch.Start)", mergebot.GitHubCaller, func(t *testing.T) {
+			_, _ = bot.StagingDispatch.Start(t.Context(), "acme/bot-start-staging", "staging", fmt.Sprintf("%040d", 33), "intent")
+		}},
+		{"merge_bot_post_check", "the merge bot's post of its check run (Bot.Writes.PostCheck)", mergebot.GitHubCaller, func(t *testing.T) {
+			_, _ = bot.Writes.PostCheck(t.Context(), "acme/bot-post-check", githubapp.CheckRunPost{})
+		}},
+		{"merge_bot_complete_check", "the merge bot's completion of its check run (Bot.Writes.CompleteCheck)", mergebot.GitHubCaller, func(t *testing.T) {
+			_ = bot.Writes.CompleteCheck(t.Context(), "acme/bot-complete-check", 34, "success", "title", "summary")
+		}},
+		{"merge_bot_start_ci", "the merge bot's start of a tested tree's CI (Bot.Writes.StartCI)", mergebot.GitHubCaller, func(t *testing.T) {
+			_ = bot.Writes.StartCI(t.Context(), "acme/bot-start-ci", "staging", fmt.Sprintf("%040d", 35), "intent")
+		}},
+		{"merge_bot_cancel_ci", "the merge bot's cancel of an extra CI run (Bot.Writes.CancelCI)", mergebot.GitHubCaller, func(t *testing.T) {
+			_ = bot.Writes.CancelCI(t.Context(), "acme/bot-cancel-ci", 36)
+		}},
+		{"merge_bot_contents_write_token", "the merge bot's mint of a staging's Contents write token (Bot.Tokens.ContentsWriteToken)", mergebot.GitHubCaller, func(t *testing.T) {
+			_, _ = bot.Tokens.ContentsWriteToken(t.Context(), "acme/bot-contents-write-token")
+		}},
+		{"merge_bot_actions_write_token", "the merge bot's mint of a staging's Actions write token (Bot.Tokens.ActionsWriteToken)", mergebot.GitHubCaller, func(t *testing.T) {
+			_, _ = bot.Tokens.ActionsWriteToken(t.Context(), "acme/bot-actions-write-token")
+		}},
+		{"merge_bot_flaky_record", "the merge bot's read of the main record a retry is confirmed by (Bot.Flaky.Confirmed)", mergebot.GitHubCaller, func(t *testing.T) {
+			flakyBoot := boot
+			flakyBoot.MergeBotRetryRecord = "on"
+			_, _ = newMergeBot(flakyBoot, database.Pool, appCtx.GitHub(), appCtx.APIDeps(), nil).Flaky.
+				Confirmed(t.Context(), "acme/bot-flaky-record", "//:target", strings.Repeat("a", 64), 37, time.Now())
 		}},
 		{"merge_bot_results", "the merge bot's results read (api.GateReader.ResultsAt)", mergebot.GitHubCaller, func(t *testing.T) {
 			reader := api.NewGateReader(appCtx.APIDeps(), nil)
