@@ -48,6 +48,8 @@ var scheduleNames = []string{
 	"aConcludedOlderRunRearmsAQueuedPrimaryTest",
 	"aSuccessThenAFailureLeaveOneUnresolvedRunTest",
 	"aFailureThenASuccessLeaveOneUnresolvedRunTest",
+	"twoEqualReadsThenADifferingCompletionTest",
+	"aReadEqualToTheRunItsOwnBridgeImportsTest",
 }
 
 // scheduleCall is how a chain step's callee is driven: the leaf whose carrier it writes, the fields

@@ -1,6 +1,6 @@
 // Package cifold replays the traces of the concrete model ci-fold (tests/models/ci-fold/ci_fold.qnt,
 // module ci_fold, NORMALIZE = false) against Envoy's CI evidence fold (internal/cistore) on a real
-// NATS server: 20 deterministic scripted schedules parsed from the model itself, and 12 sampled
+// NATS server: 22 deterministic scripted schedules parsed from the model itself, and 12 sampled
 // traces covering all 20 leaves. Each step dispatches on the model's mbtStep.leaf carrier and
 // checks Go's evidence record, revisions, per-PR projections with their stored concluded runs,
 // settlements, snapshots and dedupe identities against independent predictions from the model.
@@ -760,17 +760,14 @@ func (r *replay) runAgrees(id int64, want modelRun, h storedHead) error {
 		if !began || want.Boundary != r.modelBoundaries[want.Read] {
 			return fmt.Errorf("model read=%d keeps the boundary %d; that read began %t, at the model's boundary %d", want.Read, want.Boundary, began, r.modelBoundaries[want.Read])
 		}
-		switch {
-		case got.Read != nil:
+		if got.Read != nil {
 			if !got.Read.ReadAt.Equal(wantAt) || got.Read.Boundary != wantBoundary {
 				return fmt.Errorf("model read=%d (%s, boundary %d), Go read=%+v", want.Read, wantAt, wantBoundary, got.Read)
 			}
-		case h.source.EqualReads != nil:
-			if eq, ok := h.source.EqualReads[id]; !ok || !eq.ReadAt.Equal(wantAt) || eq.Boundary != wantBoundary {
-				return fmt.Errorf("model read=%d (%s, boundary %d), Go read=nil and equal_reads[%d]=%+v (ok=%t)", want.Read, wantAt, wantBoundary, id, eq, ok)
-			}
-		default:
-			return fmt.Errorf("model read=%d (%s), Go read=nil and no equal_reads", want.Read, wantAt)
+		} else if t, predicted := r.equalReads[id]; !predicted || t < want.Read {
+			// An equal answer that confirmed a held run is Go's equal read of it, which a later
+			// equal answer replaces while the model keeps the confirming read (trackEqualReads).
+			return fmt.Errorf("model read=%d (%s), Go read=nil and the replay predicts no equal read from it or later (read %d, predicted %t)", want.Read, wantAt, t, predicted)
 		}
 	}
 	if err := r.equalReadAgrees(id, h.source.EqualReads); err != nil {
@@ -909,6 +906,8 @@ func TestAnEqualReadAgreesWithTheReadItNames(t *testing.T) {
 	}
 	byEqualRead := resolved
 	byEqualRead.Read, byEqualRead.Boundary = 2, 2
+	byLaterEqualRead := resolved
+	byLaterEqualRead.Read, byLaterEqualRead.Boundary = 6, 6
 	unresolved := modelRun{
 		Status: statusCompleted, Conclusion: conclusionNone, Unresolved: true, Seq: 1,
 		Full: modelRunText{Status: statusCompleted, Conclusion: conclusionNone, Unresolved: true},
@@ -926,6 +925,10 @@ func TestAnEqualReadAgreesWithTheReadItNames(t *testing.T) {
 			equal: map[int64]cievidence.ReadPoint{1: {ReadAt: readAt(2), Boundary: 102}}},
 		{name: "an equal read alone carries the model's read", want: byEqualRead, predicted: 2,
 			equal: map[int64]cievidence.ReadPoint{1: {ReadAt: readAt(2), Boundary: 102}}},
+		{name: "a later equal read replaces the model's confirming read", want: byEqualRead, predicted: 6,
+			equal: map[int64]cievidence.ReadPoint{1: {ReadAt: readAt(6), Boundary: 106}}},
+		{name: "an equal read older than the model's confirming read", want: byLaterEqualRead, predicted: 2,
+			equal: map[int64]cievidence.ReadPoint{1: {ReadAt: readAt(2), Boundary: 102}}, fails: "from it or later"},
 		{name: "the run's read at boundary 999", want: resolved, read: &cievidence.ReadPoint{ReadAt: readAt(1), Boundary: 999},
 			fails: "Go read=&"},
 		{name: "an equal read at boundary 999 beside the run's intact read", want: resolved, read: readOne, predicted: 2,
@@ -980,9 +983,9 @@ func TestAnEqualReadAgreesWithTheReadItNames(t *testing.T) {
 	}
 }
 
-// TestTheReplayPredictsTheEqualReadGoKeeps steps trackEqualReads through paths that no replayed trace
-// reaches: a later equal answer replacing an earlier one, a run turning unresolved, a covering read
-// settling it, the series' end, and an answer equal to a run that the answer's own step bridges.
+// TestTheReplayPredictsTheEqualReadGoKeeps steps trackEqualReads through each of its rules alone: a
+// later equal answer replacing an earlier one, a run turning unresolved, a covering read settling it,
+// the series' end, and an answer equal to a run that the answer's own step bridges.
 func TestTheReplayPredictsTheEqualReadGoKeeps(t *testing.T) {
 	success := modelRunState{Status: statusCompleted, Conclusion: conclusionSuccess}
 	failure := modelRunState{Status: statusCompleted, Conclusion: conclusionFailure}
