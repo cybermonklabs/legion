@@ -62,8 +62,9 @@ type counts struct {
 	// could not ask for and those queued past CIResultsQueueLimit whose jobs it could not list, and
 	// runsCapped the runs no read was recorded of that the pass left unread once it had read
 	// CIResultsReadsPerPass: each waits for the next pass. runsAbandoned counts the runs it moved
-	// past unread because GitHub left them queued with no job (abandonedRun), each time a listing
-	// lists one.
+	// past unread because GitHub left them queued with no job, and runsNotFound those it moved past
+	// because GitHub answered 404 for the jobs of one it left queued (abandonedRun), each time a
+	// listing lists one.
 	runsListed    int
 	runsRead      int
 	runsRecorded  int
@@ -72,6 +73,7 @@ type counts struct {
 	runsFailed    int
 	runsCapped    int
 	runsAbandoned int
+	runsNotFound  int
 	// firstHead and lastHead are the first and the last head the pass read from GitHub, kept as the
 	// head's own parts and spelled `owner/repo#number` for the line alone (report).
 	firstHead headName
@@ -125,10 +127,11 @@ func (c *counts) mark(head pullHead) {
 // run's results (ci_results_runs_recorded), refused the run (ci_results_runs_refused), found it
 // not completed (ci_results_runs_pending) or failed (ci_results_runs_failed), the runs it left
 // unread once it had read CIResultsReadsPerPass (ci_results_runs_capped), and the runs it moved
-// past because GitHub left them queued with no job (ci_results_runs_abandoned). These stay in the
-// line alone, and ci_reconcile_passes gets no column for them: each read is recorded once, with its
-// outcome, in spec_check_run_reads, and a column would change the passes routes' documents (both
-// OpenAPI documents' PassCounts) for counts the line already carries. Last, what this process's
+// past because GitHub left them queued with no job (ci_results_runs_abandoned) or answered 404 for
+// the jobs of one it left queued (ci_results_runs_not_found). These stay in the line alone, and
+// ci_reconcile_passes gets no column for them: each read is recorded once, with its outcome, in
+// spec_check_run_reads, and a column would change the passes routes' documents (both OpenAPI
+// documents' PassCounts) for counts the line already carries. Last, what this process's
 // verify loop spent on the listener's read requests since the line before (read_requests_read,
 // read_request_requests). Read requests another process answers are on that process's verify
 // lines ("ci verify read a held head from GitHub", requests). A process that answers read requests
@@ -167,6 +170,7 @@ func (r *Reconciler) report(c *counts, at *stop, took time.Duration) {
 		"ci_results_runs_failed", c.runsFailed,
 		"ci_results_runs_capped", c.runsCapped,
 		"ci_results_runs_abandoned", c.runsAbandoned,
+		"ci_results_runs_not_found", c.runsNotFound,
 		"read_requests_read", r.readRequestsRead.Swap(0),
 		"read_request_requests", r.readRequestCalls.Swap(0))
 	r.Logger.Info("ci reconcile pass", attrs...)

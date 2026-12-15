@@ -88,12 +88,14 @@ const CIResultsShare = 5
 const CIResultsSweepInterval = 24 * time.Hour
 
 // CIResultsQueueLimit is how long a listing lets an attempt of a CI-results run stay queued before
-// it asks GitHub whether the attempt has any job (abandonedRun). GitHub's Actions limits give a
-// job's queue time as "A job can be in the queue for 24 hours before it is automatically
-// cancelled", so an attempt still queued past that with no job has nothing left to run. GitHub can
-// leave one so for good, and as a run not completed it would hold the watermark and every sweep's
-// position at its creation until it fell out of CIResultsSweepReach. A younger attempt can still
-// get its jobs, and holds the listing.
+// it asks GitHub whether the attempt has any job (abandonedRun): a margin this code chooses, since
+// GitHub documents no time within which it gives a queued run its jobs, and no queue limit for a
+// job on its own hosted runners, which the CI-results workflows run on. The one queue limit its
+// Actions limits give is a self-hosted runner's job's: "A job can be in the queue for 24 hours
+// before it is automatically cancelled". An attempt still queued with no job a day after it
+// started is one GitHub left so, possibly for good, and as a run not completed it would hold the
+// watermark and every sweep's position at its creation until it fell out of CIResultsSweepReach.
+// A younger attempt can still get its jobs, and holds the listing.
 const CIResultsQueueLimit = 24 * time.Hour
 
 // ciResultsRunsPerWindow is the most runs one window of a listing holds before the listing halves
@@ -538,56 +540,86 @@ func latestAttempt(run delivery.FetchedRun) int64 {
 	return int64(*run.RunAttempt)
 }
 
+// jobsAnswer is what GitHub answered a listing of the jobs of an attempt it held queued past
+// CIResultsQueueLimit (abandonedRun), which a process keeps for each such attempt
+// (Reconciler.queuedJobs).
+type jobsAnswer int
+
+const (
+	// jobsListed is GitHub listing a job of the attempt, which may still run.
+	jobsListed jobsAnswer = iota
+	// noJob is GitHub listing no job of the attempt.
+	noJob
+	// runNotFound is GitHub answering 404, as it does for a run deleted since the listing.
+	runNotFound
+)
+
+// reason is the reason the line that names an abandoned attempt gives (abandonedRun).
+func (a jobsAnswer) reason() string {
+	if a == runNotFound {
+		return "run_not_found"
+	}
+	return "no_job"
+}
+
 // abandonedRun reports whether GitHub abandoned key's attempt of run, which the listing found not
 // completed, of owner/name: the attempt has been queued longer than CIResultsQueueLimit, and GitHub
 // lists no job of it, or answers 404 for its jobs, as it does for a run deleted since the listing.
-// The listing moves past such a run unread, as one it finished (listRuns), and the pass counts
-// it. GitHub's run object carries no count of its jobs, so the answer costs a listing of the
-// attempt's jobs, paced and limited as a read of a run is, once in the process's life for each such
-// attempt (Reconciler.jobless); the process names each abandoned attempt at WARN that once. A
-// listing of the jobs that fails otherwise counts the run failed and leaves it to hold the listing,
-// as a failed read of a run does, and the next pass asks again. stopped reports that the pass ends
-// at the run: at its bound, or at the limit at, where.
+// The listing moves past such a run unread, as one it finished (listRuns), and the pass counts it
+// by which of the two it was. GitHub's run object carries no count of its jobs, so the answer
+// costs a listing of the attempt's jobs, paced and limited as a read of a run is, once in the
+// process's life for each such attempt (Reconciler.queuedJobs); the process names each abandoned
+// attempt at WARN that once, with the reason. A listing of the jobs that fails otherwise counts the
+// run failed and leaves it to hold the listing, as a failed read of a run does, and the next pass
+// asks again. stopped reports that the pass ends at the run: at its bound, or at the limit at,
+// where.
 func (r *Reconciler) abandonedRun(ctx context.Context, c *counts, owner, name string, key specresults.RunKey, run delivery.FetchedRun) (abandoned bool, at *stop, where string, stopped bool) {
 	if run.Status != "queued" || !r.clock().After(run.StartedAt.Add(CIResultsQueueLimit)) {
 		return false, nil, "", false
 	}
-	if jobless, listed := r.jobless[key]; listed {
-		if jobless {
-			c.runsAbandoned++
-		}
-		return jobless, nil, "", false
-	}
-	jobsOf := fmt.Sprintf("the jobs of run %d attempt %d of %s", key.RunID, key.Attempt, key.Repository)
-	if r.cutShort(ctx, c) {
-		return false, nil, "", true
-	}
-	if at := r.limited(ctx, githubapp.AppScope); at != nil {
-		return false, at, jobsOf, true
-	}
-	r.pace(ctx, c)
-	c.runCalls++
-	jobs, err := delivery.ListWorkflowRunAttemptJobs(ctx, r.deadlineClock(), r.GitHub, owner, name, key.RunID, int(key.Attempt))
-	if err != nil && !errors.Is(err, delivery.ErrRunNotFound) {
-		if at := r.stopAt(err, githubapp.AppScope); at != nil {
-			return false, at, jobsOf, true
-		}
+	answer, asked := r.queuedJobs[key]
+	if !asked {
+		jobsOf := fmt.Sprintf("the jobs of run %d attempt %d of %s", key.RunID, key.Attempt, key.Repository)
 		if r.cutShort(ctx, c) {
 			return false, nil, "", true
 		}
-		c.runsFailed++
-		githubreads.NoteFailure(ctx, err)
-		r.Logger.Warn("ci reconcile did not list the jobs of a CI-results run GitHub holds queued; the next pass lists them again",
-			"repository", key.Repository, "run_id", key.RunID, "attempt", key.Attempt, "error", err)
+		if at := r.limited(ctx, githubapp.AppScope); at != nil {
+			return false, at, jobsOf, true
+		}
+		r.pace(ctx, c)
+		c.runCalls++
+		jobs, err := delivery.ListWorkflowRunAttemptJobs(ctx, r.deadlineClock(), r.GitHub, owner, name, key.RunID, int(key.Attempt))
+		switch {
+		case errors.Is(err, delivery.ErrRunNotFound):
+			answer = runNotFound
+		case err != nil:
+			if at := r.stopAt(err, githubapp.AppScope); at != nil {
+				return false, at, jobsOf, true
+			}
+			if r.cutShort(ctx, c) {
+				return false, nil, "", true
+			}
+			c.runsFailed++
+			githubreads.NoteFailure(ctx, err)
+			r.Logger.Warn("ci reconcile did not list the jobs of a CI-results run GitHub holds queued; the next pass lists them again",
+				"repository", key.Repository, "run_id", key.RunID, "attempt", key.Attempt, "error", err)
+			return false, nil, "", false
+		case len(jobs) == 0:
+			answer = noJob
+		}
+		remember(&r.queuedJobs, key, answer)
+		if answer != jobsListed {
+			r.Logger.Warn("ci reconcile skips a CI-results run GitHub left queued for more than a day", "reason", answer.reason(),
+				"repository", key.Repository, "run_id", key.RunID, "attempt", key.Attempt, "created_at", run.CreatedAt, "queued_since", run.StartedAt)
+		}
+	}
+	switch answer {
+	case noJob:
+		c.runsAbandoned++
+	case runNotFound:
+		c.runsNotFound++
+	default:
 		return false, nil, "", false
 	}
-	jobless := len(jobs) == 0
-	remember(&r.jobless, key, jobless)
-	if !jobless {
-		return false, nil, "", false
-	}
-	c.runsAbandoned++
-	r.Logger.Warn("ci reconcile skips a CI-results run GitHub left queued with no job",
-		"repository", key.Repository, "run_id", key.RunID, "attempt", key.Attempt, "created_at", run.CreatedAt, "queued_since", run.StartedAt)
 	return true, nil, "", false
 }

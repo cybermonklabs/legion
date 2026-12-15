@@ -301,12 +301,11 @@ type Reconciler struct {
 	// recent window (recentSince, recentUntil) has finished (readRecentRuns). It is in memory
 	// alone, so a process's first pass sweeps once. Only Pass touches it.
 	ciRuns map[ciRunsKey]ciRunsListing
-	// jobless is what each listing of the jobs of an attempt GitHub held queued past
-	// CIResultsQueueLimit answered (abandonedRun): true where GitHub listed no job of it or no
-	// longer held it, false where it listed a job. It holds only such attempts, a handful, in
-	// memory alone, so a process lists each one's jobs once and names each abandoned one once.
-	// Only Pass touches it.
-	jobless map[specresults.RunKey]bool
+	// queuedJobs is what each listing of the jobs of an attempt GitHub held queued past
+	// CIResultsQueueLimit answered (abandonedRun): a job, no job, or 404. It holds only such
+	// attempts, a handful, in memory alone, so a process lists each one's jobs once and names each
+	// abandoned one once. Only Pass touches it.
+	queuedJobs map[specresults.RunKey]jobsAnswer
 	// recentSince and recentUntil are the window of creation times this process's recent listings
 	// list (readRecentRuns), every one of them, a retry in a later pass included.
 	//
