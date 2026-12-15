@@ -529,6 +529,8 @@ By the following source reasoning, not a run, no equal read changes a guard or a
 2. A marker or a first-commit Option X record constrains at S1, and the series' first commit bridges before it takes any read answer. A marker that first appears later comes from a record this build wrote in the series, whose run is then already guarded, unresolved or resolved by a read the model records.
 3. One read is in flight at a time, and the record held the completion when the equal read was answered, so the next read's boundary covers that completion's version: `settledByRead` and Go's later-read-wins rule both give newer.
 
+The replay still checks each Go `EqualReads` entry: it must name a read the model began, at that read's boundary, and that read's answer of the run must match the model's state, so a wrong entry fails even where it changes no guard or order (`TestAnEqualReadAgreesWithTheReadItNames` holds its controls).
+
 ## Commands
 
 From the repository root:
