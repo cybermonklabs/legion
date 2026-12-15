@@ -270,10 +270,13 @@ In base/base it leaves the count, so it cannot raise the bar the candidate is te
 In both controls it also leaves the count, so a control fails only on frames it drew later; a chosen pair of the positive control with no record still makes the run no pass.
 More than 2% unavailable pairs in a deciding pairing over the run, or more than 5% in one kind of it, makes the run no pass.
 A pair whose pages both painted but drew different content is judged on its content, not its frames.
-Its content result is recorded with the pair when the Job summarizes the block: the thread before and after the change, a retired document against its oracle, and the name drawn for a renamed session.
-In base/base such a pair is a fault of the harness, and the run is no pass, before any other verdict.
+Its content result is recorded with the pair: the thread before and after the change, a retired document against its oracle, and the name drawn for a renamed session.
+For refresh, withdrawal and rename, the retention proof's stage after each update writes where the selected page's drawn conversation differs from the frozen oracle into that pair's record as `mismatch` (dispatch://LINUX-3826/comment/977d4d95-7293-41d6-a646-c0e256b0eab6).
+The row then goes on, and writes its record even when a later step fails, so the content result is never lost as a crash.
+A stage that disagrees only because the oracle's own read failed gives its pair no usable answer instead.
+In base/base a pair whose content differs is a fault of the harness, and the run is no pass, before any other verdict.
 In candidate/base or candidate/candidate it fails the candidate for that kind, since matching the base's content is required, and content that varies between two copies of the candidate depends on timing.
-In a control it leaves the count, as an unavailable pair does.
+In a control it leaves the count, as an unavailable pair does, and it counts toward that control's caps.
 The deciding pairings are candidate/base, base/base and the two controls' pairings.
 The kind list, each pairing's pair count, the family level, both caps and the positive control's rate, seed and exact-lag share are fixed before the launch in `e2e/acceptance/inbox-thread-parity-launch.json`.
 The file holds 450 candidate/base, base/base and positive-control pairs, and 90 full-frame delay control and candidate/candidate pairs.

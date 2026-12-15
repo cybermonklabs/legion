@@ -39,6 +39,7 @@ import {
   type RetiredQuestionStage,
   type ReversePinStage,
   refetchIntervalWaitMs,
+  relativeUpdateDifferences,
   replyPairContentDifferences,
   replyPairDifferences,
   replyPairKeys,
@@ -46,6 +47,7 @@ import {
   type SelectedAgentCorrection,
   type SelectedConversationProof,
   selectedProofDifferences,
+  stageContentDifferences,
   summarizeCalibration,
   threadRegistryHasTitle,
   withPaintDeadline,
@@ -1037,6 +1039,54 @@ const paintedLater = <T extends PaintedPair>(pair: T, frames: number): T => {
 describe("the frozen selected-conversation proof", () => {
   test("accepts independent content, bounded reads, late stale answers and relative updates", () => {
     expect(selectedProofDifferences(frozenProofs())).toEqual([]);
+  });
+
+  test("records a retention update's drawn content failure as its pair's content result, and an oracle read failure as none", () => {
+    const [retention] = frozenProofs();
+    const stage = retention.stages.find((entry) => entry.key === "refresh");
+    const update = retention.updates?.find((entry) => entry.kind === "refresh");
+    if (stage === undefined || update === undefined) throw new Error("missing refresh fixture");
+    const unread = structuredClone(stage);
+    unread.authoritative.reader = "bob";
+    expect(conversationStageDifferences(unread, "alice", "agent/root")).not.toEqual([]);
+    expect(stageContentDifferences(unread, "alice", "agent/root")).toEqual([]);
+    stage.drawn.turns[1].body = "A reply body only the candidate drew.";
+    const drawn = stageContentDifferences(stage, "alice", "agent/root");
+    expect(drawn).toEqual([
+      'selected-agent-current:refresh.drawn.turns.1.body: "A reply body only the candidate drew." -> expected "Reply current"',
+    ]);
+    update.mismatch = drawn;
+    expect(relativeUpdateDifferences(update, "alice", "refresh")).toEqual(drawn);
+    const fixed = JSON.parse(
+      readFileSync(
+        fileURLToPath(new URL("../acceptance/inbox-thread-parity-launch.json", import.meta.url)),
+        "utf8"
+      )
+    ) as ParityLaunchConfig;
+    const block: BlockRecord = {
+      job: 1,
+      arm: "candidate",
+      pairing: "ab",
+      first: "selected",
+      round: 1,
+      runs: 1,
+      rows: "selected-conversation",
+      offset: 0,
+      configSha256: "",
+      exit: 1,
+    };
+    const pairs = summarizeBlock(fixed, block, [
+      {
+        path: "run/parity.json",
+        snapshot: {
+          records: [{ key: "agent/selected-proof/retention", selectedProof: retention }],
+        } as unknown as ParitySnapshot,
+      },
+    ]);
+    const summary = (kind: string) =>
+      pairs.find((pair) => pair.kind === `selected-conversation/${kind}`);
+    expect(summary("refresh")).toMatchObject({ mismatch: drawn, unavailable: [] });
+    expect(summary("withdrawal")).toMatchObject({ mismatch: [], unavailable: [] });
   });
 
   test("rejects a candidate oracle even when the wrong actual and expected content agree", () => {

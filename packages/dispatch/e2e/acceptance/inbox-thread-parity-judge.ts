@@ -801,24 +801,29 @@ export function judgeLaunch(
     built.push(`the Jobs built different base servers: ${servers.join(", ")}`);
   reasons.push(...built);
   // The caps make a run no pass before its verdict: past them a broken instrument, not the
-  // builds, would decide, whichever way a pairing counts its unavailable pairs.
+  // builds, would decide, whichever way a pairing counts its unavailable pairs. A control's pairs
+  // whose content differs leave its count as unavailable ones do, and count toward its caps
+  // (dispatch://LINUX-3826/comment/977d4d95-7293-41d6-a646-c0e256b0eab6).
   const capped: string[] = [];
   for (const arm of ARMS)
     for (const pairing of arm === "candidate" ? (["ab", "bb"] as const) : (["ab"] as const)) {
       const declared = launch.pairs[pairingKey(arm, pairing)];
+      const lost = (counted: PairingCounts) =>
+        counted.unavailable + (arm === "candidate" ? 0 : counted.mismatched);
+      const what = arm === "candidate" ? "unavailable" : "unavailable or with other content";
       const measured = rowKinds(config, ARM_PLAN[arm].rows).flatMap((kind) => {
         const counted = counts.get(key(arm, pairing, kind));
         return counted === undefined ? [] : [{ kind, counted }];
       });
-      const missing = measured.reduce((sum, { counted }) => sum + counted.unavailable, 0);
+      const missing = measured.reduce((sum, { counted }) => sum + lost(counted), 0);
       if (missing > config.unavailableCaps.pairing * declared * measured.length)
         capped.push(
-          `${PAIRING_NAMES[arm][pairing]}: ${missing} of ${declared * measured.length} pairs unavailable, more than ${config.unavailableCaps.pairing * 100}%`
+          `${PAIRING_NAMES[arm][pairing]}: ${missing} of ${declared * measured.length} pairs ${what}, more than ${config.unavailableCaps.pairing * 100}%`
         );
       for (const { kind, counted } of measured)
-        if (counted.unavailable > config.unavailableCaps.kind * declared)
+        if (lost(counted) > config.unavailableCaps.kind * declared)
           capped.push(
-            `${PAIRING_NAMES[arm][pairing]} ${kind}: ${counted.unavailable} of ${declared} pairs unavailable, more than ${config.unavailableCaps.kind * 100}%`
+            `${PAIRING_NAMES[arm][pairing]} ${kind}: ${lost(counted)} of ${declared} pairs ${what}, more than ${config.unavailableCaps.kind * 100}%`
           );
     }
   reasons.push(...capped);

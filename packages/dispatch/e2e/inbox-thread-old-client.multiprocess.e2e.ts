@@ -26,6 +26,7 @@ import {
   reversePinDifferences,
   type SelectedConversationProof,
   selectedProofPartDifferences,
+  stageContentDifferences,
   summarizeCalibration,
   threadRegistryHasTitle,
 } from "./acceptance/inbox-thread-parity-compare";
@@ -1092,207 +1093,245 @@ test("selected conversation: frozen oracle, scoped reads and equal-delivery upda
       flags: [...PAINT_BROWSER_FLAGS],
       frameIntervalMs: PAINT_FRAME_INTERVAL_MS,
     };
-    for (const kind of ["refresh", "withdrawal", "registry-rename"] as const) {
-      let selectedKeys: string[] = [];
-      let controlKeys: string[] = [];
-      const receiptIds: [string[], string[]] = [[], []];
-      let mutatedAt: number;
-      let rename: Awaited<ReturnType<typeof registryResponsePair>> | undefined;
-      let title: string | undefined;
-      expect(await page.evaluate(() => document.visibilityState)).toBe("visible");
-      expect(await control.page.evaluate(() => document.visibilityState)).toBe("visible");
-      await Promise.all(
-        [page, control.page].map((tab) =>
-          tab.evaluate(() => Reflect.set(window, "__dispatchE2EDelays", 0))
-        )
+    // The row's record from the stages and updates so far. An update that cannot be measured
+    // ends the row, but must not take the earlier pairs' records, and their content results,
+    // with it (dispatch://LINUX-3826/comment/977d4d95-7293-41d6-a646-c0e256b0eab6).
+    const writeRetention = async (): Promise<SelectedConversationProof> => {
+      const members = [
+        ...new Set(stages.flatMap((stage) => stage.authoritative.turns.map((turn) => turn.id))),
+      ];
+      const proof: SelectedConversationProof = {
+        kind: "retention",
+        reader: "alice",
+        root: seed.aliases[shown[0].id],
+        stages,
+        scope: await capture.finish(members, windows),
+        updates,
+      };
+      const controlScope = await controlCapture.finish(
+        [
+          ...new Set(
+            updates.flatMap((update) => update.controlContent.turns.map((turn) => turn.id))
+          ),
+        ],
+        windows
       );
-      if (kind === "registry-rename") {
-        const renamedTitle = "Release bot after independent registry update";
-        title = renamedTitle;
-        rename = await paint.stages.run("retention/registry-hold-arm", () =>
-          registryResponsePair(paint, renamedTitle)
-        );
-        mutatedAt = Date.now();
-        await setLiveSessions([{ ...THREAD_SESSION, title }]);
-        await expect
-          .poll(() => frozenRegistryTitle(context, THREAD_SESSION.session_id))
-          .toBe(title);
-        await expect.poll(() => rename?.ready()).toBe(true);
-      } else {
-        selectedEvents.hold();
-        controlEvents.hold();
-        mutatedAt = Date.now();
-        let eventType: string;
-        let selectedMessage: string;
-        let controlMessage: string;
-        if (kind === "refresh") {
-          const changed = [thread.members[6], control.thread.members[6]];
-          await sql(`update messages set body = 'The corresponding reply refreshed.', edited_at = now()
-            where id in (${changed.map(sqlLiteral).join(",")})`);
-          const trigger = await writeUnrelated(
-            writer,
-            "An unrelated event refreshes both windows."
-          );
-          eventType = "message.created";
-          selectedMessage = trigger;
-          controlMessage = trigger;
-        } else {
-          await sql(`update messages set body = '', deleted_at = now(), deleted_by = author
-            where id in (${[thread.members[7], control.thread.members[7]].map(sqlLiteral).join(",")})`);
-          await interruptThreads(
-            writer,
-            [thread.id, control.thread.id],
-            "selected-proof/withdrawal",
-            info,
-            seed.aliases
-          );
-          eventType = "message.withdrawn";
-          selectedMessage = shown[0].id;
-          controlMessage = shown[1].id;
-        }
-        await expect
-          .poll(() =>
-            selectedEvents
-              .events()
-              .some((event) => event.type === eventType && event.message === selectedMessage)
-          )
-          .toBe(true);
-        await expect
-          .poll(() =>
-            controlEvents
-              .events()
-              .some((event) => event.type === eventType && event.message === controlMessage)
-          )
-          .toBe(true);
-        selectedKeys = selectedEvents
-          .events()
-          .filter((event) => event.type === eventType && event.message === selectedMessage)
-          .map((event) => `${event.type}:corresponding-message`);
-        controlKeys = controlEvents
-          .events()
-          .filter((event) => event.type === eventType && event.message === controlMessage)
-          .map((event) => `${event.type}:corresponding-message`);
-        receiptIds[0] = selectedEvents
-          .events()
-          .filter((event) => event.type === eventType && event.message === selectedMessage)
-          .map((event) => event.id);
-        receiptIds[1] = controlEvents
-          .events()
-          .filter((event) => event.type === eventType && event.message === controlMessage)
-          .map((event) => event.id);
-        windows.push(await frozenConversationWindow(context, seed.aliases));
-      }
-      const expected = await readAuthoritativeConversation(
-        context,
-        "alice",
-        shown[0],
-        seed.aliases,
-        BASE
-      );
-      const baseControl = await readAuthoritativeConversation(
-        control.context,
-        "alice",
-        shown[1],
-        seed.aliases,
-        BASE
-      );
-      const update = await measureConversationUpdate(
-        info,
-        `retention-${kind}`,
-        paint,
-        "scheduled",
-        kind,
-        shown,
-        seed.aliases,
-        [expected, baseControl],
-        mutatedAt,
-        (releasedAt) => {
-          if (rename !== undefined) return rename.release(releasedAt);
-          for (const hold of paint.seated([selectedEvents, controlEvents])) hold.release();
+      await writeParity(info, [
+        {
+          key: "agent/selected-proof/retention",
+          selectedProof: proof,
+          evidence: {
+            initial,
+            marks: normalizedJson(selectedPayload, seed.aliases),
+            controlReads: normalizedJson(controlScope, seed.aliases),
+            reloads,
+            paintRuntime: normalizedJson(paintRuntime, seed.aliases),
+          },
         },
-        selectedKeys,
-        controlKeys,
-        receiptIds,
-        seats,
-        title
-      );
-      if (rename !== undefined) {
-        const held = rename;
-        await paint.stages.run("retention/registry-hold-stop", () => held.stop());
-        update.registryDelivery = rename.sides();
-      }
-      update.pairIndex = pairIndex;
-      update.hookDelays = (await Promise.all(
-        [page, control.page].map((tab) =>
-          tab.evaluate(() => Number(Reflect.get(window, "__dispatchE2EDelays") ?? 0))
-        )
-      )) as [number, number];
-      updates.push(update);
-      if (kind === "refresh")
-        await paint.stages.run("retention/trace-stop", () => paint.stopTrace(), 45_000, true);
-      stages.push(
-        await currentStage(
+      ]);
+      return proof;
+    };
+    try {
+      for (const kind of ["refresh", "withdrawal", "registry-rename"] as const) {
+        let selectedKeys: string[] = [];
+        let controlKeys: string[] = [];
+        const receiptIds: [string[], string[]] = [[], []];
+        let mutatedAt: number;
+        let rename: Awaited<ReturnType<typeof registryResponsePair>> | undefined;
+        let title: string | undefined;
+        expect(await page.evaluate(() => document.visibilityState)).toBe("visible");
+        expect(await control.page.evaluate(() => document.visibilityState)).toBe("visible");
+        await Promise.all(
+          [page, control.page].map((tab) =>
+            tab.evaluate(() => Reflect.set(window, "__dispatchE2EDelays", 0))
+          )
+        );
+        if (kind === "registry-rename") {
+          const renamedTitle = "Release bot after independent registry update";
+          title = renamedTitle;
+          rename = await paint.stages.run("retention/registry-hold-arm", () =>
+            registryResponsePair(paint, renamedTitle)
+          );
+          mutatedAt = Date.now();
+          await setLiveSessions([{ ...THREAD_SESSION, title }]);
+          await expect
+            .poll(() => frozenRegistryTitle(context, THREAD_SESSION.session_id))
+            .toBe(title);
+          await expect.poll(() => rename?.ready()).toBe(true);
+        } else {
+          selectedEvents.hold();
+          controlEvents.hold();
+          mutatedAt = Date.now();
+          let eventType: string;
+          let selectedMessage: string;
+          let controlMessage: string;
+          if (kind === "refresh") {
+            const changed = [thread.members[6], control.thread.members[6]];
+            await sql(`update messages set body = 'The corresponding reply refreshed.', edited_at = now()
+            where id in (${changed.map(sqlLiteral).join(",")})`);
+            const trigger = await writeUnrelated(
+              writer,
+              "An unrelated event refreshes both windows."
+            );
+            eventType = "message.created";
+            selectedMessage = trigger;
+            controlMessage = trigger;
+          } else {
+            await sql(`update messages set body = '', deleted_at = now(), deleted_by = author
+            where id in (${[thread.members[7], control.thread.members[7]].map(sqlLiteral).join(",")})`);
+            await interruptThreads(
+              writer,
+              [thread.id, control.thread.id],
+              "selected-proof/withdrawal",
+              info,
+              seed.aliases
+            );
+            eventType = "message.withdrawn";
+            selectedMessage = shown[0].id;
+            controlMessage = shown[1].id;
+          }
+          await expect
+            .poll(() =>
+              selectedEvents
+                .events()
+                .some((event) => event.type === eventType && event.message === selectedMessage)
+            )
+            .toBe(true);
+          await expect
+            .poll(() =>
+              controlEvents
+                .events()
+                .some((event) => event.type === eventType && event.message === controlMessage)
+            )
+            .toBe(true);
+          selectedKeys = selectedEvents
+            .events()
+            .filter((event) => event.type === eventType && event.message === selectedMessage)
+            .map((event) => `${event.type}:corresponding-message`);
+          controlKeys = controlEvents
+            .events()
+            .filter((event) => event.type === eventType && event.message === controlMessage)
+            .map((event) => `${event.type}:corresponding-message`);
+          receiptIds[0] = selectedEvents
+            .events()
+            .filter((event) => event.type === eventType && event.message === selectedMessage)
+            .map((event) => event.id);
+          receiptIds[1] = controlEvents
+            .events()
+            .filter((event) => event.type === eventType && event.message === controlMessage)
+            .map((event) => event.id);
+          windows.push(await frozenConversationWindow(context, seed.aliases));
+        }
+        const expected = await readAuthoritativeConversation(
+          context,
+          "alice",
+          shown[0],
+          seed.aliases,
+          BASE
+        );
+        const baseControl = await readAuthoritativeConversation(
+          control.context,
+          "alice",
+          shown[1],
+          seed.aliases,
+          BASE
+        );
+        const update = await measureConversationUpdate(
+          info,
+          `retention-${kind}`,
+          paint,
+          "scheduled",
+          kind,
+          shown,
+          seed.aliases,
+          [expected, baseControl],
+          mutatedAt,
+          (releasedAt) => {
+            if (rename !== undefined) return rename.release(releasedAt);
+            for (const hold of paint.seated([selectedEvents, controlEvents])) hold.release();
+          },
+          selectedKeys,
+          controlKeys,
+          receiptIds,
+          seats,
+          title
+        );
+        if (rename !== undefined) {
+          const held = rename;
+          await paint.stages.run("retention/registry-hold-stop", () => held.stop());
+          update.registryDelivery = rename.sides();
+        }
+        update.pairIndex = pairIndex;
+        update.hookDelays = (await Promise.all(
+          [page, control.page].map((tab) =>
+            tab.evaluate(() => Number(Reflect.get(window, "__dispatchE2EDelays") ?? 0))
+          )
+        )) as [number, number];
+        updates.push(update);
+        if (kind === "refresh")
+          await paint.stages.run("retention/trace-stop", () => paint.stopTrace(), 45_000, true);
+        const after = await recordConversationStage(
           kind === "withdrawal"
             ? "withdrawn"
             : kind === "registry-rename"
               ? "registry-updated"
               : "refresh",
-          view
-        )
+          view.page,
+          view.context,
+          "alice",
+          view.thread,
+          seed.aliases,
+          BASE
+        );
+        stages.push(after.stage);
+        // What the selected page drew after the update, where it is not the frozen oracle's, is
+        // the pair's content result: the row records it and goes on, so the judge reads it apart
+        // from a crash or a missing paint (dispatch://LINUX-3826/comment/977d4d95-7293-41d6-a646-c0e256b0eab6).
+        if (!after.agreed) {
+          const drawn = stageContentDifferences(
+            after.stage,
+            "alice",
+            seed.aliases[view.thread.id] ?? view.thread.id
+          );
+          // A disagreement with no drawn difference is the oracle's own read failing, so the pair
+          // has no usable answer and leaves the record.
+          if (drawn.length === 0) {
+            updates.pop();
+            throw new Error(`${after.stage.key}: the frozen oracle's read failed`);
+          }
+          update.mismatch = drawn;
+        }
+        windows.push(await frozenConversationWindow(context, seed.aliases));
+      }
+      expect(await conversationInteraction(page)).toEqual(before);
+      expect(reloads).toBe(0);
+      const bob = await browser.newContext();
+      fixture.contexts.push(bob);
+      await bob.addCookies([
+        { name: pagePinCookie, url: baseUrl, value: "a" },
+        { name: apiPinCookie, url: baseUrl, value: "a" },
+      ]);
+      await signIn(bob, "bob");
+      const other = await bob.newPage();
+      await other.goto(`/?assignee=everyone&item=${encodeURIComponent(thread.row)}`);
+      await watchConversation(other, thread, seed.aliases);
+      const otherStage = await recordConversationStage(
+        "other-reader",
+        other,
+        bob,
+        "bob",
+        thread,
+        seed.aliases,
+        BASE
       );
-      windows.push(await frozenConversationWindow(context, seed.aliases));
+      expect(otherStage.agreed).toBe(true);
+      stages.push(otherStage.stage);
+    } catch (error) {
+      // The row fails with its own error; a failure to write the partial record must not hide it.
+      await writeRetention().catch(() => undefined);
+      throw error;
     }
-    expect(await conversationInteraction(page)).toEqual(before);
-    expect(reloads).toBe(0);
-    const bob = await browser.newContext();
-    fixture.contexts.push(bob);
-    await bob.addCookies([
-      { name: pagePinCookie, url: baseUrl, value: "a" },
-      { name: apiPinCookie, url: baseUrl, value: "a" },
-    ]);
-    await signIn(bob, "bob");
-    const other = await bob.newPage();
-    await other.goto(`/?assignee=everyone&item=${encodeURIComponent(thread.row)}`);
-    await watchConversation(other, thread, seed.aliases);
-    const otherStage = await recordConversationStage(
-      "other-reader",
-      other,
-      bob,
-      "bob",
-      thread,
-      seed.aliases,
-      BASE
-    );
-    expect(otherStage.agreed).toBe(true);
-    stages.push(otherStage.stage);
-    const members = [
-      ...new Set(stages.flatMap((stage) => stage.authoritative.turns.map((turn) => turn.id))),
-    ];
-    const proof: SelectedConversationProof = {
-      kind: "retention",
-      reader: "alice",
-      root: seed.aliases[shown[0].id],
-      stages,
-      scope: await capture.finish(members, windows),
-      updates,
-    };
-    const controlScope = await controlCapture.finish(
-      [...new Set(updates.flatMap((update) => update.controlContent.turns.map((turn) => turn.id)))],
-      windows
-    );
-    await writeParity(info, [
-      {
-        key: "agent/selected-proof/retention",
-        selectedProof: proof,
-        evidence: {
-          initial,
-          marks: normalizedJson(selectedPayload, seed.aliases),
-          controlReads: normalizedJson(controlScope, seed.aliases),
-          reloads,
-          paintRuntime: normalizedJson(paintRuntime, seed.aliases),
-        },
-      },
-    ]);
+    const proof = await writeRetention();
     if (seats.selected === "a") expect(selectedProofPartDifferences(proof)).toEqual([]);
     else
       expect(

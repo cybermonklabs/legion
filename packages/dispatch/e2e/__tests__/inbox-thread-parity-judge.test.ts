@@ -607,17 +607,43 @@ describe("the two-build judge", () => {
     );
   });
 
-  for (const pairing of ["ab", "aa"] as const)
-    test(`fails the candidate on a kind whose ${pairing === "ab" ? "candidate/base" : "candidate/candidate"} pages drew different content, whatever the frames`, () => {
+  for (const kind of ["issue-comment/edit", REFRESH])
+    for (const pairing of ["ab", "aa"] as const)
+      test(`fails the candidate on ${kind} where its ${pairing === "ab" ? "candidate/base" : "candidate/candidate"} pages drew different content, whatever the frames`, () => {
+        const { launch, blocks } = launchOf(healthy);
+        markMismatched(blocks, "candidate", pairing, kind, 1);
+        const report = judgeLaunch(launch, blocks, BUILDS);
+        expect(judged(report, "candidate", kind).later).toBe(false);
+        expect(report.verdict).toBe("fail");
+        expect(report.reasons).toEqual([
+          `${kind}: the candidate drew content unlike its partner's in ${pairing === "ab" ? 1 : 0} candidate/base and ${pairing === "aa" ? 1 : 0} candidate/candidate pairs`,
+        ]);
+      });
+
+  test("counts a control's pairs that drew different content toward its caps, beside its unavailable pairs", () => {
+    const launched = (mismatched: number) => {
       const { launch, blocks } = launchOf(healthy);
-      markMismatched(blocks, "candidate", pairing, "issue-comment/edit", 1);
-      const report = judgeLaunch(launch, blocks, BUILDS);
-      expect(judged(report, "candidate", "issue-comment/edit").later).toBe(false);
-      expect(report.verdict).toBe("fail");
-      expect(report.reasons).toEqual([
-        `issue-comment/edit: the candidate drew content unlike its partner's in ${pairing === "ab" ? 1 : 0} candidate/base and ${pairing === "aa" ? 1 : 0} candidate/candidate pairs`,
-      ]);
+      markUnavailable(blocks, "delay-control", "ab", [WITHDRAWAL], 7);
+      const controlFirst = blocks
+        .filter(({ block }) => block.arm === "delay-control" && block.first === "control")
+        .flatMap(({ pairs }) => pairs.filter((pair) => pair.kind === WITHDRAWAL));
+      for (const pair of controlFirst.slice(0, mismatched))
+        pair.mismatch = [`${WITHDRAWAL}: other turns`];
+      return judgeLaunch(launch, blocks, BUILDS);
+    };
+    const within = launched(6);
+    expect(judged(within, "delay-control", WITHDRAWAL).pairings.ab).toMatchObject({
+      unavailable: 7,
+      mismatched: 6,
     });
+    expect(within.verdict).toBe("pass");
+    const over = launched(7);
+    expect(judged(over, "delay-control", WITHDRAWAL).later).toBe(true);
+    expect(over.verdict).toBe("no pass");
+    expect(over.reasons).toEqual([
+      `delay/base ${WITHDRAWAL}: 14 of 270 pairs unavailable or with other content, more than 5%`,
+    ]);
+  });
 
   test("reports no pass when more than 5% of one kind's pairs in a deciding pairing are unavailable", () => {
     const within = launchOf(healthy);

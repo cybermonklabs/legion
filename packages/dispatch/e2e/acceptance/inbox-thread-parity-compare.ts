@@ -278,6 +278,10 @@ export interface RelativeConversationUpdate extends PaintedPair {
     selected: RegistrySideDelivery;
     control: RegistrySideDelivery;
   };
+  /** Where the selected page's conversation, as the retention proof's stage after this update
+   *  read it, differs from the frozen oracle (`stageContentDifferences`): the pair's content
+   *  result, recorded apart from a crash or a missing paint. */
+  mismatch?: string[];
 }
 
 export type ReplyUpdate = "add" | "edit" | "delete";
@@ -657,6 +661,25 @@ export function conversationStageDifferences(
       out.push(`${at}.body: ${JSON.stringify(got.body)} -> expected ${JSON.stringify(want.body)}`);
   }
   return out;
+}
+
+/** The differences of `stage` in what the page drew of the conversation, not in the oracle's
+ *  own read or in whom the page and the read were for: the content result a retention update
+ *  records for its pair (dispatch://LINUX-3826/comment/977d4d95-7293-41d6-a646-c0e256b0eab6). An
+ *  empty list where the stage disagrees means the oracle's read failed, which is no answer, not
+ *  content. */
+export function stageContentDifferences(
+  stage: ConversationStage,
+  reader: string,
+  root: string
+): string[] {
+  const drawn = `selected-agent-current:${stage.key}.drawn`;
+  return conversationStageDifferences(stage, reader, root).filter(
+    (failure) =>
+      failure.startsWith(drawn) &&
+      !failure.startsWith(`${drawn}.reader`) &&
+      !failure.endsWith("the authoritative message has no rendered words")
+  );
 }
 
 export function firstWitnessFrame(
@@ -1289,18 +1312,19 @@ export function relativeUpdateDifferences(
       differences(update.titles.expected, update.titles.control, `${at}.control-title`, out);
     }
   }
+  out.push(...(update.mismatch ?? []));
   return out;
 }
 
-/** Where a selected-conversation update's pages drew different content: the name each drew for
- *  the renamed session. What else the candidate's page drew is the retention proof's own check
- *  (`selectedProofPartDifferences`). This is the pair's content result, which no frame count
- *  judges (`inbox-thread-parity-judge.ts`). */
+/** Where a selected-conversation update's pages drew different content: what the selected page
+ *  drew after the update against the frozen oracle, as the retention proof's stage recorded it
+ *  (`mismatch`), and the name each page drew for the renamed session. This is the pair's content
+ *  result, which no frame count judges (`inbox-thread-parity-judge.ts`). */
 export function relativeUpdateContentDifferences(
   update: RelativeConversationUpdate,
   at: string
 ): string[] {
-  const out: string[] = [];
+  const out = [...(update.mismatch ?? [])];
   if (update.titles !== undefined)
     differences(update.titles.control, update.titles.selected, `${at}.title`, out);
   return out;
