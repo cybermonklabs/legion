@@ -15,9 +15,11 @@ answers `outage_end` for that item, whether or not another entry is still in it.
 since `outage_item_holds` read only the table's `outage` field, never the `outage_end` effect.
 `OutageHolds` now states the effect (clause (e): a step answers `outage_end` of item k only when no
 entry is in k after it), and `endEarly_rejected` is the old `endEarly_outage_holds` negated.
-`endEarly` is the registered fault `stepOutageEndWhileOpen` (`endEarly_eq`). The other statements
-still hold of it; `endEarly_kept` is re-proved for the restated `Kept`, which says nothing of outage
-items. `ends_item_while_other_open` is the control: the copy answers nothing at that Close.
+`EffectsEmitted` now states the only-if direction too, so `endEarly_rejected_by_effects` is the old
+`endEarly_effects_emitted` negated. `endEarly` is the registered fault `stepOutageEndWhileOpen`
+(`endEarly_eq`). The other statements still hold of it; `endEarly_kept` is re-proved for the
+restated `Kept`, which says nothing of outage items. `ends_item_while_other_open` is the control:
+the copy answers nothing at that Close.
 -/
 
 namespace AcceptDaemon.OutageEndEarly
@@ -154,21 +156,10 @@ theorem endEarly_owner_told : OwnerToldAtCheck endEarly := by
   · rw [ha'] at hk
     exact absurd hk (by decide)
 
-theorem endEarly_effects_emitted : EffectsEmitted endEarly := by
-  obtain ⟨e1, e2, e3, e4⟩ := effects_emitted
-  refine ⟨?_, ?_, ?_, ?_⟩
-  · intro l t e x hk hp hx hdue hat
-    rw [eq_of_not_fires l t e (not_fires_of_kind t e (by rw [hk]; decide))]
-    exact e1 l t e x hk hp hx hdue hat
-  · intro l t e x hk hx hdue htold
-    rw [eq_of_not_fires l t e (not_fires_of_kind t e (by rw [hk]; decide))]
-    exact e2 l t e x hk hx hdue htold
-  · intro l t e x hk hp hx htold hat
-    rw [eq_of_not_fires l t e (not_fires_of_kind t e (by rw [hk]; decide))]
-    exact e3 l t e x hk hp hx htold hat
-  · intro l t e x hk hp hx h0 hat
-    rw [eq_of_not_fires l t e (not_fires_of_kind t e (by rw [hk]; decide))]
-    exact e4 l t e x hk hp hx h0 hat
+/-- The acceptance's `endEarly_effects_emitted`, negated. -/
+theorem endEarly_rejected_by_effects : ¬ EffectsEmitted endEarly := by
+  rw [endEarly_eq]
+  exact Daemon.Faults.outage_end_while_open_breaks_effects_emitted
 
 theorem endEarly_notice_discharge : NoticeDischarge endEarly := by
   intro l t e id x hn hx hgone
@@ -221,9 +212,9 @@ info: 'AcceptDaemon.OutageEndEarly.endEarly_owner_told' depends on axioms: [prop
 -/
 #guard_msgs in #print axioms endEarly_owner_told
 /--
-info: 'AcceptDaemon.OutageEndEarly.endEarly_effects_emitted' depends on axioms: [propext, Classical.choice, Quot.sound]
+info: 'AcceptDaemon.OutageEndEarly.endEarly_rejected_by_effects' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
-#guard_msgs in #print axioms endEarly_effects_emitted
+#guard_msgs in #print axioms endEarly_rejected_by_effects
 /--
 info: 'AcceptDaemon.OutageEndEarly.endEarly_notice_discharge' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/

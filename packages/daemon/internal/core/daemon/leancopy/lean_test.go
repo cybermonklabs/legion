@@ -107,6 +107,9 @@ var (
 	_ = fault("NoticeDischarge", "close_breaks_obligation_kept")
 	_ = fault("NoticeDischarge", "publish_breaks_obligation_kept")
 	_ = fault("NoticeDischarge", "notice_faults_valid")
+	_ = fault("OutageEndWhileOpen", "outage_end_while_open_breaks_effects_emitted")
+	_ = fault("ExtraJoin", "extra_join_breaks_effects_emitted")
+	_ = fault("ExtraJoin", "extra_join_valid")
 )
 
 func checkFault(t *testing.T, theorem string) {
@@ -237,4 +240,16 @@ func TestLean_publish_breaks_obligation_kept(t *testing.T) {
 
 func TestLean_notice_faults_valid(t *testing.T) {
 	checkFault(t, "notice_faults_valid")
+}
+
+func TestLean_outage_end_while_open_breaks_effects_emitted(t *testing.T) {
+	checkFault(t, "outage_end_while_open_breaks_effects_emitted")
+}
+
+func TestLean_extra_join_breaks_effects_emitted(t *testing.T) {
+	checkFault(t, "extra_join_breaks_effects_emitted")
+}
+
+func TestLean_extra_join_valid(t *testing.T) {
+	checkFault(t, "extra_join_valid")
 }
