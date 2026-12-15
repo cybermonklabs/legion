@@ -876,12 +876,15 @@ jobs:
             packages/envoy/internal/testnats/nats.go Image
             packages/envoy/internal/testnats/nats.go HubImage
       # internal/leakguard's recording push tests (leakguard_prepush_step_test, x86_64) read
-      # LEGION_PREPUSH_STRACE, built from the pinned 6.8 archive with the upstream next_event fix;
-      # before setup-bazel so runtime-inputs hashes this exact strace into LEGION_RUNNER_TOOLS.
-      # why: .github/ci-notes/ci-job-daemon-go.md#why-the-push-recorder-is-built-before-bazel-setup
+      # LEGION_PREPUSH_STRACE, the pinned 6.8 with the upstream next_event fix, copied out of its
+      # image by digest; before setup-bazel so runtime-inputs hashes this exact strace into
+      # LEGION_RUNNER_TOOLS.
+      # why: .github/ci-notes/ci-job-daemon-go.md#why-the-push-recorder-is-copied-out-of-an-image
+      # Run 49601860318 (job 152747060468): the pull 1.1 s and the copy 0.2 s; x1.15 is under 2 s,
+      # so the 2-minute floor, which also holds pull-test-images' one retry of a slow pull.
       - name: Install the prepush strace recorder
         if: steps.restores.outputs.empty != 'true'
-        timeout-minutes: 5
+        timeout-minutes: 2
         uses: ./.github/actions/install-strace
       - *setup-bazel
       - *postgres-settings

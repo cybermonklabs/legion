@@ -1,33 +1,32 @@
 name: Install prepush strace
-description: Builds or verifies the pinned strace recorder for the leak guard's push tests.
+description: Copies the pinned strace recorder for the leak guard's push tests out of its CI image.
 runs:
   using: composite
   steps:
-    - name: Read the recorder's build identity
-      id: strace-identity
-      shell: bash
-      run: bash "$GITHUB_ACTION_PATH/install.sh" --identity >> "$GITHUB_OUTPUT"
-
-    - name: Restore the recorder
-      id: strace-cache
-      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+    # why: .github/ci-notes/ci-job-daemon-go.md#why-the-push-recorder-is-copied-out-of-an-image
+    # The prepush-strace row of .github/ci-images.yaml: .github/prepush-strace/prepush-strace.Dockerfile
+    # built by .github/workflows/ci-image-build.yaml. The digest is the whole check of these bytes:
+    # Docker refuses a manifest or a layer whose content does not hash to it. The step below names
+    # the same digest.
+    - name: Pull the recorder's image
+      uses: ./.github/actions/pull-test-images
       with:
-        path: ${{ runner.temp }}/prepush-strace
-        key: prepush-strace-${{ runner.os }}-${{ runner.arch }}-${{ steps.strace-identity.outputs.platform }}-${{ steps.strace-identity.outputs.inputs }}
-
-    - name: Install or verify the recorder
+        images: ghcr.io/cybermonklabs/legion/ci@sha256:a668781fc12ae350bb8340f4c919ee3d5c149dd0cebf772e5c956cf6790df8a6
+    - name: Copy the recorder out of its image
       shell: bash
-      env:
-        CACHE_HIT: ${{ steps.strace-cache.outputs.cache-hit }}
       run: |
         set -euo pipefail
-        args=()
-        if [[ $CACHE_HIT == true ]]; then args+=(--check); fi
-        installed=$(bash "$GITHUB_ACTION_PATH/install.sh" "${args[@]}" "$RUNNER_TEMP/prepush-strace")
-        printf '%s\n' "$installed"
-        while IFS='=' read -r name value; do
-          if [[ $name == LEGION_PREPUSH_STRACE ]]; then
-            printf '%s=%s\n' "$name" "$value" >> "$GITHUB_ENV"
-            printf '%s\n' "${value%/*}" >> "$GITHUB_PATH"
-          fi
-        done <<< "$installed"
+        image=ghcr.io/cybermonklabs/legion/ci@sha256:a668781fc12ae350bb8340f4c919ee3d5c149dd0cebf772e5c956cf6790df8a6
+        dest=$RUNNER_TEMP/prepush-strace
+        # The image holds the recorder alone, with no shell and no command, so the container is
+        # created to copy from and never started; the argument only fills its command. --pull=never
+        # takes the image the step above pulled, or fails.
+        container=$(docker create --pull=never "$image" /prepush-strace/bin/strace)
+        trap 'docker rm --force "$container" >/dev/null' EXIT
+        rm -rf -- "$dest"
+        docker cp --quiet "$container:/prepush-strace" "$dest"
+        binary=$dest/bin/strace
+        "$binary" -V
+        sha256sum -- "$binary" "$dest/install-identity.json"
+        printf 'LEGION_PREPUSH_STRACE=%s\n' "$binary" >> "$GITHUB_ENV"
+        printf '%s\n' "$dest/bin" >> "$GITHUB_PATH"

@@ -57,6 +57,7 @@ UNKNOWN=sha256:9f8e7d6c5b4a30219f8e7d6c5b4a30219f8e7d6c5b4a30219f8e7d6c5b4a3021
 BROWSER=sha256:60718293a4b5c6d760718293a4b5c6d760718293a4b5c6d760718293a4b5c6d7
 PGVECTOR_TEXTSEARCH=sha256:718293a4b5c6d7e8718293a4b5c6d7e8718293a4b5c6d7e8718293a4b5c6d7e8
 PGVECTOR_DOCKERFILE=.github/pgvector-textsearch/pgvector-textsearch.Dockerfile
+STRACE_DOCKERFILE=.github/prepush-strace/prepush-strace.Dockerfile
 BUILT_WORKFLOW=.github/workflows/ci-image-build.yaml
 PGVECTOR_LABEL=legion.pgvector-textsearch-image.source-sha256
 BROWSER_LABEL=legion.browser-image.source-sha256
@@ -123,7 +124,7 @@ fixture() {
   fi
   mkdir -p "$root/.github/scripts" "$root/.github/workflows" "$root/.github/docker" \
     "$root/.github/actions/pull-test-images" \
-    "$root/.github/pgvector-textsearch" \
+    "$root/.github/pgvector-textsearch" "$root/.github/prepush-strace" \
     "$root/packages/envoy/docker" "$root/packages/envoy/infra/host/heldportwrapper" \
     "$root/packages/daemon/docker" "$root/packages/daemon/internal/testnats" \
     "$root/packages/daemon/internal/ompsessions" \
@@ -199,6 +200,13 @@ YAML
   cat > "$root/$PGVECTOR_DOCKERFILE" <<YAML
 FROM $REGISTRY@$NATS
 RUN echo the pgvector textsearch image
+YAML
+  # The recorder's image ends on the empty image, as the real one does.
+  cat > "$root/$STRACE_DOCKERFILE" <<YAML
+FROM $REGISTRY@$NATS AS build
+RUN echo the prepush strace recorder
+FROM scratch
+COPY --from=build /prepush-strace /prepush-strace
 YAML
   cat > "$root/packages/envoy/docker/Dockerfile" <<YAML
 FROM $REGISTRY@$GOLANG AS build
@@ -1202,6 +1210,18 @@ YAML
 run_check tree "$root"
 check "a third-party default fails" "$(is "$status" 1)"
 check "names the image the build fetches" "$(contains "$out" 'docker.io/library/debian:trixie-slim')"
+
+echo "case: a FROM on scratch written with a registry"
+# Docker reserves the bare name scratch for the empty image and pulls nothing for it, which is why
+# every fixture's recorder Dockerfile passes with one. Written with a registry, the name is a
+# repository like any other, which the build would fetch.
+root=$(fixture from-registry-scratch)
+cat > "$root/packages/envoy/docker/Dockerfile" <<'YAML'
+FROM docker.io/library/scratch
+YAML
+run_check tree "$root"
+check "fails" "$(is "$status" 1)"
+check "names the image the build fetches" "$(contains "$out" 'docker.io/library/scratch')"
 
 echo "case: a file of the \`no CI job runs it\` ground, moved into CI's reach"
 # A file with no CI job may name mirror.gcr.io. The same line in stage1-skeleton.sh,

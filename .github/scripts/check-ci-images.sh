@@ -148,7 +148,8 @@
 #     Docker builds `FROM` the default when no `--build-arg` overrides it, so the default is the
 #     image the build fetches. A `FROM` naming an earlier stage of the same Dockerfile is not a
 #     reference. A `FROM` on a variable the Dockerfile declares with no default anywhere is not
-#     one either: whoever runs the build passes that value, so no image can be read here;
+#     one either: whoever runs the build passes that value, so no image can be read here. Nor is
+#     `FROM scratch`: Docker reserves that name for the empty image and fetches nothing for it;
 #   * the image a `docker pull`, `docker run` or `docker create` fetches, in a `run:` script or a
 #     shell file. Every literal reference the command holds is read. A command holding none must
 #     name a variable this check can follow: one the same file assigns a literal reference to, or
@@ -1310,7 +1311,8 @@ def expand(text: str, defaults: dict[str, str]) -> str:
 def scan_dockerfile(path: Path, lines: list[str]) -> None:
     """Rules 4, 5 and 6 over a Dockerfile: every FROM, read with the ARG defaults substituted
     into it. A FROM naming an earlier stage of the same Dockerfile is not a reference, and
-    neither is a FROM on a variable the Dockerfile declares with no default anywhere."""
+    neither is a FROM on a variable the Dockerfile declares with no default anywhere, or
+    `FROM scratch`, the empty image Docker reserves that name for and fetches nothing for."""
     defaults: dict[str, str] = {}
     declared: set[str] = set()
     stages: set[str] = set()
@@ -1339,7 +1341,7 @@ def scan_dockerfile(path: Path, lines: list[str]) -> None:
         image = rest[0]
         if len(rest) > 2 and rest[1].upper() == "AS":
             stages.add(rest[2].lower())
-        if image.lower() in stages:
+        if image.lower() in stages or image == "scratch":
             continue
         if VARIABLE.search(image):
             resolved = expand(image, defaults)

@@ -9,24 +9,25 @@ say why each such step is as it is. The last two are the record of the legs the 
 pinned copies of go_legs.py under tools/bazelci/cmd/ci-test-results read old runs by, and of the
 groups of internal/daemon's tests, which are its targets still.
 
-## Why the push recorder is built before Bazel setup
+## Why the push recorder is copied out of an image
 
 Every `test-x86_64` leg installs the leak guard's pinned strace recorder through [the install-strace action](../actions/install-strace/action.yml), for internal/leakguard's recording push tests, which run in that class.
-The installer builds the verified original strace 6.8 archive with only the upstream `next_event` C correction.
-The action exports its absolute path as `LEGION_PREPUSH_STRACE` and puts its `bin` directory first on `PATH`.
+The recorder is strace 6.8 with only the upstream `next_event` C correction, built by [install.sh](../prepush-strace/install.sh) in [the recorder's image](../prepush-strace/prepush-strace.Dockerfile), which `.github/workflows/image-publish.yaml` publishes and the `prepush-strace` row of `.github/ci-images.yaml` pins by digest.
+The action pulls that image by its digest through the pull-test-images action, the leg's one pull path, which retries a transient registry error once; it then copies `/prepush-strace` out of the image, exports the binary's absolute path as `LEGION_PREPUSH_STRACE` and puts its `bin` directory first on `PATH`.
+The digest is the check of the bytes: Docker refuses a manifest or a layer whose content does not hash to it.
+The image's build stage takes its compiler and headers from one dated Ubuntu archive snapshot, so a rebuild that changes none of the source, the patch, the build flags or that snapshot (an edit of the build workflow, say) makes the same recorder bytes and leaves the key of every `test-x86_64` test as it was.
 It must precede `setup-bazel`: the runtime-input census includes `strace` and hashes that binary and its resolved shared libraries into `LEGION_RUNNER_TOOLS`.
 The explicit path and the census must identify the same recorder.
 The `test-arm64` and `test-browser` legs run no recording test and install no recorder.
 
-The action restores an exact source/recipe/platform key and checks `install-identity.json` against the actual binary on a hit.
-A miss builds before the tests, so a pull request works before main has filled a new key.
-The platform is in the key ([its fields](ci-caches.md#the-prepush-strace-recorder)), and the build is reproducible within one platform, so every cold leg of one image puts the same binary hash into `LEGION_RUNNER_TOOLS`.
-Each image rollout therefore builds from source until main's fill saves that platform's key.
-There is one Launchpad archive source, using the verified Ubuntu-download pattern rather than a `.github/ci-tools.yaml` release-asset row.
-See [the cache fill](ci-caches.md#the-prepush-strace-recorder) and [the local prerequisite](../../docs/testing/prepush-strace-recorder.md).
+A leg reads only this repository's package, which it already pulls its test images from: no leg builds strace or reads Launchpad.
+The legs used to restore the recorder from an Actions cache entry keyed on the runner image, and a leg on an image main had not filled built it from the Launchpad archive.
+In job [152624637526](https://github.com/cybermonklabs/legion/actions/runs/49567351843/job/152624637526) (2026-12-15) Launchpad served that archive at another size than the pin, and the leg failed before any test.
+Every leg now hashes one binary into `LEGION_RUNNER_TOOLS`, whatever its runner image.
+The image's build reads Launchpad once per recipe change, in image-publish.yaml; the image has no Bazel target, so no test leg builds it.
+See [the local prerequisite](../../docs/testing/prepush-strace-recorder.md).
 
 The action runs once per `test-x86_64` leg and adds no job.
-Cold: 48 s build, 49 s step (run 49158445475, job 151222215157). The warm restore and `--check` are unmeasured until `main`'s fill saves the key.
 Standard `ubuntu-24.04` runners on this public repository bill $0/day.
 
 ## Why tmux setup checks the runner first

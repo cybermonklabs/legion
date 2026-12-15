@@ -95,6 +95,9 @@ BUILT_IMAGES = {
     ".github/pgvector-textsearch/pgvector-textsearch.Dockerfile": BuiltImage(
         "legion.pgvector-textsearch-image.source-sha256", ("linux/amd64", "linux/arm64")
     ),
+    ".github/prepush-strace/prepush-strace.Dockerfile": BuiltImage(
+        "legion.prepush-strace-image.source-sha256", ("linux/amd64",)
+    ),
 }
 
 

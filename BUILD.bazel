@@ -488,11 +488,21 @@ filegroup(
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
-# The other built image's complete context, hashed by ci_images.recipe_sha256.
+# The pgvector-textsearch image's complete context, hashed by ci_images.recipe_sha256.
 # keep
 filegroup(
     name = "github_pgvector_textsearch",
     srcs = glob([".github/pgvector-textsearch/**"]),
+    visibility = [
+        "//.github/scripts:__pkg__",
+    ],
+)
+
+# The prepush strace recorder image's complete context, hashed by ci_images.recipe_sha256.
+# keep
+filegroup(
+    name = "github_prepush_strace",
+    srcs = glob([".github/prepush-strace/**"]),
     visibility = [
         "//.github/scripts:__pkg__",
     ],
