@@ -117,6 +117,7 @@ func (b *bridge) stateOf(a JournalAttempt) *attemptState {
 
 // indexJournal adds records, durable now, to what the bridge holds of each attempt, to the Sends
 // a stop withdrew (withdrawnSends), and to the refused lines a relay's notice may name (refused).
+// Of two stops' intents for one attempt the first stands (holdIntents).
 func (b *bridge) indexJournal(records []JournalRecord) {
 	for i := range records {
 		r := records[i]
@@ -148,7 +149,9 @@ func (b *bridge) indexJournal(records []JournalRecord) {
 				b.stateOf(a).output = true
 			}
 		case JournalStopTarget:
-			b.stateOf(JournalAttempt{ID: r.ID, UUID: r.UUID}).stopTarget = &r
+			if s := b.stateOf(JournalAttempt{ID: r.ID, UUID: r.UUID}); s.stopTarget == nil {
+				s.stopTarget = &r
+			}
 		case JournalWithdrawn:
 			if b.withdrawnSends == nil {
 				b.withdrawnSends = make(map[string]string)
@@ -161,16 +164,20 @@ func (b *bridge) indexJournal(records []JournalRecord) {
 				b.refusedLine(delivery{id: r.ID, uuid: r.UUID, message: r.Message}, false)
 			}
 		case JournalReleased:
-			// A stop that did not take gave the line back (giveBack): its withdrawal and its
-			// intent no longer stand.
-			if r.Message != "" {
+			// A stop that did not take gave the line back (giveBack): the withdrawal and the intent
+			// it recorded no longer stand. Its words name it, so another stop's stand.
+			s := b.attempts[JournalAttempt{ID: r.ID, UUID: r.UUID}]
+			if reason, withdrawn := b.withdrawnSends[r.Message]; withdrawn && reason == r.Reason {
 				delete(b.withdrawnSends, r.Message)
 				if f, kept := b.refused[r.ID]; kept && f.message == r.Message && !f.unrecorded {
 					delete(b.refused, r.ID)
 				}
+				if s != nil {
+					s.withdrawn = false
+				}
 			}
-			if s := b.attempts[JournalAttempt{ID: r.ID, UUID: r.UUID}]; s != nil {
-				s.withdrawn, s.stopTarget, s.intentOf = false, nil, nil
+			if s != nil && s.stopTarget != nil && s.stopTarget.Reason == r.Reason {
+				s.stopTarget, s.intentOf = nil, nil
 			}
 		}
 	}

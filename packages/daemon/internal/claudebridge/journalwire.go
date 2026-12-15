@@ -881,13 +881,15 @@ func (b *bridge) journalDurable(ops []*journalOp) {
 }
 
 // indexDurable indexes records, which this bridge made durable, as an open indexes the journal's
-// (indexJournal), but for each withdrawal a stop recorded before its outcome
-// (JournalRecord.Provisional): this bridge makes that withdrawal only once the stop's outcome is
-// known (withdrawRecorded). Indexed as durable, it would refuse a later line, card or notice of its
-// Send withdrawn while the stop might still give the Send back.
+// (indexJournal), but for what its stops hold themselves: each stop's intent, from its press until
+// its answer drops it (holdIntents, giveBack), and each withdrawal it recorded before its outcome
+// (JournalRecord.Provisional), until it makes it (withdrawRecorded). Indexed as durable, such a
+// withdrawal would refuse a later line, card or notice of its Send withdrawn while the stop might
+// still give the Send back, and an intent or a release made durable after its stop placed or
+// dropped that intent would undo what the stop holds now: another stop's intent, or its release.
 func (b *bridge) indexDurable(records []JournalRecord) {
 	for i := range records {
-		if r := &records[i]; r.Kind == JournalWithdrawn && r.Provisional {
+		if r := &records[i]; r.Kind == JournalStopTarget || r.Kind == JournalReleased || r.Kind == JournalWithdrawn && r.Provisional {
 			continue
 		}
 		b.indexJournal(records[i : i+1])

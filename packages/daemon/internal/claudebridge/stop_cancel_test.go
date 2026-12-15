@@ -1544,6 +1544,81 @@ func TestAStopWithNoResultByItsBoundDropsItsIntentForAnOwedSend(t *testing.T) {
 	}
 }
 
+// A stop that did not take leaves another stop's intent standing. Stop p1 stops its turn while a
+// Send a restart left owed waits for a read that succeeds, so p1's intent to withdraw that Send
+// applies; a later turn's stop p2 has no result by its bound and drops what it recorded. p2 neither
+// targets the owed Send nor releases it, so the read that then succeeds withdraws the Send late,
+// under p1's intent, and it never runs. A head that releases every Send p2 found owed voids p1's
+// intent, and the read hands the Send over after p1's stopped answer.
+func TestAStopThatDidNotTakeLeavesAnotherStopsIntentStanding(t *testing.T) {
+	r, _, clock, unreadable := owedRestartUnread(t)
+	t.Cleanup(func() { _ = os.WriteFile(filepath.Join(filepath.Dir(r.record), "no-result"), nil, 0o600) })
+	w := r.idleWatch()
+	r.prompt("first", "cancelscript queued,started,init,echo,line:P-started,waitinterrupt,aborted:self")
+	first := w.turnState("watch", true)
+	r.logged(notJSONLogged("P-started"))
+	took := r.requestStop("took", first)
+	r.waitInterrupts(1)
+	took.stopAnswer("took", "stopped")
+	r.expect("agent_start", nil)
+	r.endPrompt("first", true)
+	w.turnState("watch", false)
+	r.prompt("second", "cancelscript queued,started,init,echo,line:Q-started,waitinterrupt,gate:no-result,aborted:self")
+	second := w.turnState("watch", true)
+	r.logged(notJSONLogged("Q-started"))
+	untaken := r.requestStop("untaken", second)
+	r.waitInterrupts(2)
+	// The owed Send's read at owedReadSucceeds fails, so the second stop's bound comes before the
+	// read that succeeds, 4 reread delays after the bound.
+	clock.raise(rereadDelay + stopBound)
+	untaken.stopAnswer("untaken", "not_taken")
+	r.owedWait(3, 4*rereadDelay)
+	if err := os.RemoveAll(unreadable); err != nil {
+		t.Fatal(err)
+	}
+	clock.raise(rereadDelay + stopBound + 4*rereadDelay)
+	r.logged("a read of the restored transcript succeeded")
+	r.release("no-result")
+	if testwait.Holds(2*time.Second, 5*time.Millisecond, func() bool { return r.writes(dispatchUUID) != 0 }) {
+		t.Fatalf("Claude Code read the owed Send a stop that took meant to withdraw:\n%s", claudeRead(r.recorded()))
+	}
+	within(t, r, "the owed Send's late withdrawal", func() bool { return r.journalHolds(JournalWithdrawn, dispatchUUID) != nil })
+	if got := r.journalHolds(JournalWithdrawn, dispatchUUID).Reason; got != "withdrawn by a stop of turn "+first {
+		t.Fatalf("the owed Send was withdrawn with %q, want the words of the stop that took", got)
+	}
+}
+
+// A released record undoes only what its own stop recorded: an intent or a withdrawal whose
+// record carries the stop's words. An open that reads a stop's intent for an attempt, and then a
+// released record of that attempt by another stop, keeps the intent and the withdrawal; a released
+// record of the same stop voids both. A head that voids whatever stop placed them drops the first.
+func TestAReleasedRecordUndoesOnlyItsOwnStopsRecords(t *testing.T) {
+	const took, untaken = "withdrawn by a stop of turn took", "withdrawn by a stop of turn untaken"
+	a := JournalAttempt{ID: "send", UUID: dispatchUUID}
+	for _, row := range []struct {
+		name     string
+		released string
+		stands   bool
+	}{
+		{name: "another stop's release", released: untaken, stands: true},
+		{name: "the same stop's release", released: took},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			b := &bridge{}
+			b.indexJournal([]JournalRecord{
+				{Kind: JournalStopTarget, ID: a.ID, UUID: a.UUID, Message: "dispatch-send", Reason: took},
+				{Kind: JournalWithdrawn, ID: a.ID, UUID: a.UUID, Message: "dispatch-send", Reason: took, Provisional: true},
+				{Kind: JournalReleased, ID: a.ID, UUID: a.UUID, Message: "dispatch-send", Reason: row.released},
+			})
+			_, withdrawn := b.withdrawnSends["dispatch-send"]
+			if s := b.attempts[a]; (s.stopTarget != nil) != row.stands || s.withdrawn != row.stands || withdrawn != row.stands {
+				t.Fatalf("after a release with %q the intent stands %t, the attempt is withdrawn %t and the Send %t, want each %t",
+					row.released, s.stopTarget != nil, s.withdrawn, withdrawn, row.stands)
+			}
+		})
+	}
+}
+
 // After a restart, before any read of the transcript has succeeded, a stop records its intent for
 // a claude-envoy 7.3.0 card queued once Dispatch's record showed no withdrawal (cardIntents). Where
 // its step has no result by its bound, the stop did not take, and the intent goes with its
