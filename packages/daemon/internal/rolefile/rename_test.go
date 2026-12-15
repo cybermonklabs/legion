@@ -4,6 +4,7 @@ package rolefile
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -13,14 +14,24 @@ import (
 )
 
 // Where the system refuses the flag that keeps a rename off a taken name, as gVisor's gofer answers
-// EINVAL, the rename still takes only a free name.
+// EINVAL, the rename still takes only a free name. The last row is a refusal Go reads as
+// errors.ErrUnsupported and that is none of Linux's numbers, as darwin's EOPNOTSUPP is none.
 func TestARenameWhoseFlagIsRefusedTakesOnlyAFreeName(t *testing.T) {
 	t.Parallel()
-	for _, refusal := range []unix.Errno{unix.EINVAL, unix.ENOSYS, unix.ENOTSUP, unix.EOPNOTSUPP} {
-		t.Run(unix.ErrnoName(refusal), func(t *testing.T) {
+	for _, refusal := range []struct {
+		name string
+		err  error
+	}{
+		{"EINVAL", unix.EINVAL},
+		{"ENOSYS", unix.ENOSYS},
+		{"ENOTSUP", unix.ENOTSUP},
+		{"EOPNOTSUPP", unix.EOPNOTSUPP},
+		{"unsupported", fmt.Errorf("the flag: %w", errors.ErrUnsupported)},
+	} {
+		t.Run(refusal.name, func(t *testing.T) {
 			t.Parallel()
 			requireTakesOnlyAFreeName(t, func(dirfd int, from, to string) error {
-				return renameNoReplace(dirfd, from, to, func(int, string, string) error { return refusal })
+				return renameNoReplace(dirfd, from, to, func(int, string, string) error { return refusal.err })
 			})
 		})
 	}

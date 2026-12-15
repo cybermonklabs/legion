@@ -246,12 +246,13 @@ const (
 // exchangeRefusal is the error of writeDir when the system refuses the exchange with err. For each
 // refusal that a writer meets, it names the cause and the way out: EXDEV, which overlayfs answers
 // for a directory that comes from the layers of a container image; EBUSY, which the system answers
-// for a directory that is a mount point; and EINVAL (Linux) and ENOTSUP (macOS), which a file
-// system that does not exchange two directories answers. A copy of the directory in its place,
-// made in the container, or a mount of the checkout, or of the directory above the mount point,
-// lets print run there, since each puts the spec directory and the new directory beside it on one
-// file system and under one parent that the exchange can move them in; a checkout on a local file
-// system gives the exchange.
+// for a directory that is a mount point; and EINVAL and errors.ErrUnsupported (ENOSYS, ENOTSUP and
+// EOPNOTSUPP, each with its own system's number), which a file system that does not exchange two
+// directories answers, EINVAL on Linux and ENOTSUP or EOPNOTSUPP on macOS. A copy of the directory
+// in its place, made in the container, or a mount of the checkout, or of the directory above the
+// mount point, lets print run there, since each puts the spec directory and the new directory
+// beside it on one file system and under one parent that the exchange can move them in; a checkout
+// on a local file system gives the exchange.
 func exchangeRefusal(err error) error {
 	var wayOut string
 	switch {
@@ -259,7 +260,7 @@ func exchangeRefusal(err error) error {
 		wayOut = ". The file system refuses so to move a directory that comes from the layers of a container image (overlayfs): put a copy of the directory in its place in the container (cp -a <dir> <dir>.copy && rm -rf <dir> && mv <dir>.copy <dir>), or mount the checkout into the container, then run print again"
 	case errors.Is(err, syscall.EBUSY):
 		wayOut = ". The system refuses so to move a directory that is a mount point: " + mountPointWayOut
-	case errors.Is(err, syscall.EINVAL), errors.Is(err, syscall.ENOTSUP):
+	case errors.Is(err, syscall.EINVAL), errors.Is(err, errors.ErrUnsupported):
 		wayOut = noExchangeWayOut
 	}
 	return fmt.Errorf("print changes its files in one step, by an exchange of the directory with a new directory that it builds beside it, and the system refused the exchange: %w%s", err, wayOut)
@@ -557,12 +558,13 @@ func keep(fsys fileSystem, path string) (string, error) {
 
 // move renames from to to, and refuses when an entry has the name to: a rename that keeps an
 // existing name (moveNoReplace), or, where the system answers that it has no such rename (EINVAL,
-// ENOSYS or ENOTSUP), a move that refuses the name another way (moveByHand). A pod's gVisor volume
+// or errors.ErrUnsupported: ENOSYS, ENOTSUP or EOPNOTSUPP, each with its own system's number), a
+// move that refuses the name another way (moveByHand). A pod's gVisor volume
 // (v9fs) is such a system: it exchanges two directories with renameat2 and RENAME_EXCHANGE, and
 // answers EINVAL for RENAME_NOREPLACE.
 func move(fsys fileSystem, from, to string) error {
 	err := fsys.moveNoReplace(from, to)
-	if !errors.Is(err, syscall.EINVAL) && !errors.Is(err, syscall.ENOSYS) && !errors.Is(err, syscall.ENOTSUP) {
+	if !errors.Is(err, syscall.EINVAL) && !errors.Is(err, errors.ErrUnsupported) {
 		return err
 	}
 	if byHand := moveByHand(fsys, from, to); byHand != nil {
