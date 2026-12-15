@@ -78,6 +78,7 @@ go_test(
     ],
     data = glob(["testdata/**"]),
     embed = [":policy"],
+    tags = ["native-envoy-go"],
     deps = [
         "//packages/envoy/internal/cipher/githubname",
         "//packages/envoy/internal/cipher/groups/groupstest",

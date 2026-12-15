@@ -15,6 +15,7 @@ go_test(
     name = "modelpace_test",
     srcs = ["modelpace_test.go"],
     embed = [":modelpace"],
+    tags = ["native-envoy-go"],
     deps = [
         "//packages/envoy/internal/dispatch/modeltest",
         "@org_golang_x_time//rate",

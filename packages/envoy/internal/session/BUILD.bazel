@@ -86,7 +86,9 @@ go_test(
         "state_test.go",
         "stopwatch_test.go",
     ],
+    deadline = 1800,  # keep
     embed = [":session"],
+    race = "on",  # keep
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
@@ -109,12 +111,12 @@ go_test(
 
 # The moved stale-bound test ten times under -race, and only once all ten pass, the whole package
 # once under -race with no name filter. The host go runs both from the checkout, outside the
-# sandbox, on the Go environment job envoy-go-race's packages unit exports. :session_test stays in
-# that unit beside it: it is the one unit that holds the package's own test target.
+# sandbox, on the Go environment the test leg passes (--config=ci's GOCACHE, GOMODCACHE and
+# GOPROXY). Its 1,800 s deadline is the budget main's executor gave the pair (--test_timeout=1800).
+# :session_test is the package's own test target beside it.
 # keep
 step_test(
     name = "session_stale_bound_ten_runs_then_package_test",
-    timeout = "long",
     command = [
         "bash",
         "-c",
@@ -126,6 +128,7 @@ step_test(
         ":session_go_srcs",
         "//:go_work",
     ],
+    deadline = 1800,
     tags = [
         "no-sandbox",
         "requires-network",
