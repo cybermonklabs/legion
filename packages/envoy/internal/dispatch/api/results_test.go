@@ -4486,8 +4486,11 @@ func TestAReadOnlyResultsReadStoresNothingAndAnswersAsAWriter(t *testing.T) {
 		before := drainedSoFar(t, fixture)
 
 		// No stored row names the issue's merge or the repository's default branch yet: the
-		// head's pull requests and the default branch are owed, the after_merge check holds no
-		// merge to compare with, and the default_branch check no branch.
+		// head's pull requests, whose read GitHub failed when k1 was recorded, and the default
+		// branch are owed. The head's discovery failed, so the after_merge check, which holds no
+		// known merge, compares with nothing for read_failed and its pass is not known, as a failed
+		// GitHub read of the head's pull requests leaves it; the default_branch check holds no
+		// branch.
 		first := readOnlyThenWriter(t, fixture, issue.Key,
 			owedRead{kind: "commit_pulls", repo: "acme/widgets", sha: headCommit}, defaultBranch)
 		for _, answer := range []struct{ check, id string }{{"k1", atHead}, {"k5", onTrunk}} {
@@ -4495,7 +4498,7 @@ func TestAReadOnlyResultsReadStoresNothingAndAnswersAsAWriter(t *testing.T) {
 				t.Fatalf("the reads before the head was learned stand %s's result %s, want %s", answer.check, got, unknown)
 			}
 		}
-		comparedNothing(t, first, "k4", model.ReasonNotMerged, model.PassStandsNo)
+		comparedNothing(t, first, "k4", model.ReasonReadFailed, model.PassStandsUnknown)
 
 		// The pass learns the merge. The branch answers it exposes are owed by the next reads.
 		drainResultsComparisonPass(t, rig.served)
