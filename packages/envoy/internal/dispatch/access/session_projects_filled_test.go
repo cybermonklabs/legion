@@ -118,8 +118,8 @@ func TestAnOpenViewerReadsNoOtherSessionWhileTheFillIsUnfinished(t *testing.T) {
 }
 
 // TestARestrictedViewerReadsNoOtherSessionWhileTheFillIsUnfinished: before the start fill
-// (FillSessionProjects) commits, the append of each act has recorded its pair already (events'
-// queueSessionProject), so a session can hold the pair of a later act in a project the viewer
+// (FillSessionProjects) commits, the trigger on events has recorded the pair of each act inserted
+// since its migration, so a session can hold the pair of a later act in a project the viewer
 // sees and not yet its pair in a private project the viewer does not see. The arm of a viewer
 // that is not open trusted the pairs as the open arm, before it waited for the marker, did not:
 // so while a project is private and the marker is absent, bob, a restricted member who sees PRIV

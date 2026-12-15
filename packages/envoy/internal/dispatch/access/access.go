@@ -232,8 +232,9 @@ func PersonClause(loginExpr, viewerParam string) string {
 //
 // session_projects places every session in the projects it acted in only once the fill
 // cmd/dispatch runs at start (FillSessionProjects) has written session_projects_filled's row:
-// migration 20261116081157_session_projects_proven emptied both tables, and the append of each act
-// records its pair (events' queueSessionProject) before the fill has read the acts stored earlier.
+// migration 20261116081157_session_projects_proven emptied both tables, and the trigger on events
+// records the pair of each act inserted since migration 20261215094052, before the fill has read
+// the acts stored earlier.
 // Until the row is written a session of a private project may have no row placing it there, or
 // have the pair of a later act in a project the viewer sees before its pair in one the viewer
 // does not, so while any project is private no arm passes a session but the viewer's own: the

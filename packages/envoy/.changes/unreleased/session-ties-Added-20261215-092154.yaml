@@ -1,12 +1,12 @@
 kind: Added
 body: |-
   Dispatch now records which projects each session acted in, and which person each session acts
-  for. A session's write under a broker-issued token places the session in the write's project,
-  and each boot places the sessions of the stored events, all of them the first time and after that
-  those an older build stored since the last boot. A broker-issued token's request ties its
-  session to the token's person and records the private projects its list names. Once a project
-  is private, an open member's lists show the other sessions of the projects they see again,
-  where they showed no session but the member's own before.
+  for. Each event a broker-issued token's session writes places the session in the event's
+  project, whichever release writes the event, and the first boot places the sessions of the
+  events stored before. A broker-issued token's request ties its session to the token's person
+  and records the private projects its list names. Once a project is private, an open member's
+  lists show the other sessions of the projects they see again, where they showed no session but
+  the member's own before.
 time: 2026-12-15T09:21:54Z
 custom:
   Issue: session-ties

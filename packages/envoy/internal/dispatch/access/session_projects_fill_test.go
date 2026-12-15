@@ -31,29 +31,24 @@ func storeSessionAct(t *testing.T, database *store.Store, issueKey, artifactID, 
 	}
 }
 
-// fillSessionProjects runs one boot's fill in a transaction of its own through the newest stored
-// event, every one of which is committed, and commits it, and answers its pairs and whether it ran
-// the first fill.
+// fillSessionProjects runs the start fill in a transaction of its own and commits it, and answers
+// its pairs and whether it found the marker written.
 func fillSessionProjects(t *testing.T, database *store.Store) (int64, bool) {
 	t.Helper()
 	ctx := context.Background()
-	var through int64
-	if err := database.Pool.QueryRow(ctx, `select coalesce(max(id), 0) from events`).Scan(&through); err != nil {
-		t.Fatalf("read the newest event: %v", err)
-	}
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the fill: %v", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	pairs, full, err := FillSessionProjects(ctx, tx, through)
+	pairs, alreadyFilled, err := FillSessionProjects(ctx, tx)
 	if err != nil {
 		t.Fatalf("fill session_projects: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the fill: %v", err)
 	}
-	return pairs, full
+	return pairs, alreadyFilled
 }
 
 // sessionPairs is every session_projects pair, as "session project" mapped to its first_at.
@@ -88,7 +83,9 @@ func sessionPairs(t *testing.T, database *store.Store) map[string]time.Time {
 // the proven mark) or for its person (the act names it, marked session_proven), on an issue, on a
 // project's document and on a project itself, so each owner's current project places it. An act
 // with no mark places nothing, as a session a body named does not, however old it is. A pair no
-// stored act shows is removed, and the marker is written.
+// stored act shows is removed, the marker is written, and a second fill finds it and writes
+// nothing. The events here are stored with the trigger in place, so the fill's reset shows its
+// own work: it empties the pairs the trigger wrote before it records them again.
 //
 // Control: a first fill that drops the pairs it recorded in private projects, and ses_issue loses
 // its PRIV pair.
@@ -132,9 +129,9 @@ func TestAFillPlacesEverySessionInTheProjectsItActedIn(t *testing.T) {
 		"ses_person OTHER": at.Add(3 * time.Hour),
 		"ses_project PUB":  at.Add(4 * time.Hour),
 	}
-	pairs, full := fillSessionProjects(t, database)
-	if !full {
-		t.Fatalf("the fill ran as a catch-up before any fill ran")
+	pairs, alreadyFilled := fillSessionProjects(t, database)
+	if alreadyFilled {
+		t.Fatalf("the fill found session_projects filled before any fill ran")
 	}
 	got := sessionPairs(t, database)
 	if !maps.EqualFunc(got, want, time.Time.Equal) {
@@ -155,60 +152,8 @@ func TestAFillPlacesEverySessionInTheProjectsItActedIn(t *testing.T) {
 	if markers != 1 {
 		t.Fatalf("session_projects_filled holds %d rows after the fill, want its one marker", markers)
 	}
-}
-
-// TestEachBootCatchesUpTheActsAnOlderBuildStored: a build that predates the live write stores a
-// proven session's act with no pair, as the release before does while this one rolls out, or
-// after a rollback to it. The next boot's fill, which finds the marker written, places each
-// session such an act proved, acting as itself or for its person, in the project it acted in, and
-// an act whose session no credential proved stays unplaced. A boot with nothing stored since
-// places nothing.
-//
-// Control: a fill that does nothing where the marker is written, and the older build's acts stay
-// unplaced.
-func TestEachBootCatchesUpTheActsAnOlderBuildStored(t *testing.T) {
-	ctx := context.Background()
-	database := seedAccess(t)
-	if _, err := database.Pool.Exec(ctx, `
-		insert into issues (key, project_key, number, title, created_by, rank) values
-			('PUB-1', 'PUB', 1, 'One', '{"kind":"user","id":"olga@example.com"}', 'U'),
-			('PRIV-1', 'PRIV', 1, 'One', '{"kind":"user","id":"olga@example.com"}', 'U');
-	`); err != nil {
-		t.Fatalf("seed the issues: %v", err)
-	}
-	now := time.Now().UTC()
-	storeSessionAct(t, database, "PUB-1", "", "", 1, map[string]any{"kind": "session", "id": "ses_first", "proven": true}, now.Add(-2*time.Hour))
-	if _, full := fillSessionProjects(t, database); !full {
-		t.Fatalf("the first boot's fill ran as a catch-up")
-	}
-	storeSessionAct(t, database, "PRIV-1", "", "", 1, map[string]any{"kind": "session", "id": "ses_older", "proven": true}, now.Add(-time.Hour))
-	storeSessionAct(t, database, "PRIV-1", "", "", 2, map[string]any{
-		"kind": "user", "id": alice, "act": map[string]any{"session": "ses_older_person", "session_proven": true},
-	}, now.Add(-time.Hour))
-	storeSessionAct(t, database, "PUB-1", "", "", 2, map[string]any{"kind": "session", "id": "ses_named"}, now.Add(-time.Hour))
-
-	pairs, full := fillSessionProjects(t, database)
-	if full {
-		t.Fatalf("the next boot's fill ran the first fill again")
-	}
-	want := []string{"ses_first PUB", "ses_older PRIV", "ses_older_person PRIV"}
-	if got := slices.Sorted(maps.Keys(sessionPairs(t, database))); !slices.Equal(got, want) {
-		t.Fatalf("after the next boot's catch-up session_projects holds %v, want %v", got, want)
-	}
-	if pairs != 2 {
-		t.Errorf("the catch-up answered %d pairs, want the 2 the older build left unplaced", pairs)
-	}
-	var cursor, newest int64
-	if err := database.Pool.QueryRow(ctx, `
-		select coalesce((select through_event_id from session_projects_fill_cursor), 0), (select max(id) from events)
-	`).Scan(&cursor, &newest); err != nil {
-		t.Fatalf("read the fill's cursor: %v", err)
-	}
-	if cursor != newest {
-		t.Errorf("after the catch-up the fill's cursor stands at %d, want the newest event %d it read through", cursor, newest)
-	}
-	if pairs, full = fillSessionProjects(t, database); full || pairs != 0 {
-		t.Errorf("a boot with nothing stored since answered %d pairs, first fill %t; want a catch-up of none", pairs, full)
+	if pairs, alreadyFilled = fillSessionProjects(t, database); !alreadyFilled || pairs != 0 {
+		t.Fatalf("a second fill answered %d pairs, already filled %t; want it to find the marker and write nothing", pairs, alreadyFilled)
 	}
 }
 
@@ -218,9 +163,12 @@ func TestEachBootCatchesUpTheActsAnOlderBuildStored(t *testing.T) {
 // private project alice does not see, and whose credential the listener lists with PUB alone, so
 // only its PRIV pair keeps it from her. Before the start fill has written its marker,
 // SessionClause shows alice her own session alone. Once the real fill has run over their stored
-// acts, it shows her ses_pub beside her own, and still not ses_priv.
+// acts, it shows her ses_pub beside her own, and still not ses_priv. Then ses_pub acts in PRIV
+// through the release before, a plain insert with no word of session_projects, and with no boot
+// between, the session rule keeps ses_pub from her too: the trigger on events placed it.
 //
-// Control: a first fill that drops the pairs it recorded in private projects, and ses_priv shows.
+// Controls: a first fill that drops the pairs it recorded in private projects, and ses_priv
+// shows; drop the trigger, and ses_pub still shows after its private act.
 func TestWithAPrivateProjectTheSessionRuleShowsOtherPublicSessionsAfterTheFill(t *testing.T) {
 	ctx := context.Background()
 	database := seedAccess(t)
@@ -264,10 +212,14 @@ func TestWithAPrivateProjectTheSessionRuleShowsOtherPublicSessionsAfterTheFill(t
 	if got := listed(); !slices.Equal(got, []string{"ses_alice"}) {
 		t.Fatalf("before the fill alice sees the listed sessions %v, want her own alone", got)
 	}
-	if _, full := fillSessionProjects(t, database); !full {
-		t.Fatalf("the fill ran as a catch-up before any fill ran")
+	if _, alreadyFilled := fillSessionProjects(t, database); alreadyFilled {
+		t.Fatalf("the fill found session_projects filled before any fill ran")
 	}
 	if got := listed(); !slices.Equal(got, []string{"ses_alice", "ses_pub"}) {
 		t.Fatalf("after the fill alice sees the listed sessions %v, want her own and ses_pub, and not ses_priv", got)
+	}
+	storeSessionAct(t, database, "PRIV-1", "", "", 2, map[string]any{"kind": "session", "id": "ses_pub", "proven": true}, time.Now().UTC())
+	if got := listed(); !slices.Equal(got, []string{"ses_alice"}) {
+		t.Fatalf("after ses_pub acted in PRIV through the release before, alice sees the listed sessions %v, want her own alone", got)
 	}
 }
