@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  The `legion-pr-state` skill of the Legion plugins this package builds reads a base's protection
+  only where a role token can: `protection.enabled` and the required checks of
+  `repos/<o>/<r>/branches/<base>`, the review rules of the rulesets' `pull_request` entries, and a
+  classic rule's review settings from GraphQL `refUpdateRule`. It says never to read
+  `branches/<base>/protection`, a path under it, or GraphQL `branchProtectionRule` or
+  `branchProtectionRules`, which GitHub serves only to a token with `administration` read.
+time: 2026-12-15T08:24:43Z
+custom:
+    Issue: pr9625
