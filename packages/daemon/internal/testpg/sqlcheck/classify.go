@@ -25,20 +25,22 @@ type class struct {
 	err  error
 }
 
-// isProjectRead is whether text reads tree state project-wide: one of its statements has a SELECT
-// (a WITH's among them) as its top-level command, reads a table of tree state (Load), and walks a
-// recursive WITH or no key binds it. A key binds it where one of keyColumns, or a repository with
-// its number or branch, is compared to a parameter (or any() of one), and neither a NOT nor an OR
-// with a branch the key does not bind holds the comparison: under `$1 is null or key = any($1)`, a
-// null parameter reads every row. A UNION, INTERSECT or EXCEPT is keyed only where each of its
-// parts is, as an OR's branches are, each part with the keys of the WITH queries it reads: under
-// `… where project = $1 union all … where issue = any($2)`, the first part reads every row of the
-// project. A WITH whose top-level command is an INSERT, an UPDATE or a DELETE is a write, which the
-// write fence holds. A read through a SQL function, whose body the parse tree does not show, is no
-// read here. The tree is PostgreSQL's parser's, through pg_query_go.
+// isProjectRead is whether text reads tree state project-wide: one of its statements, or of the
+// body of a function one of them calls, has a SELECT (a WITH's among them) as its top-level
+// command, reads a table of tree state (Load), and walks a recursive WITH or no key binds it. A key
+// binds it where one of keyColumns, or a repository with its number or branch, is compared to a
+// parameter (or any() of one), and neither a NOT nor an OR with a branch the key does not bind
+// holds the comparison: under `$1 is null or key = any($1)`, a null parameter reads every row. A
+// UNION, INTERSECT or EXCEPT is keyed only where each of its parts is, as an OR's branches are,
+// each part with the keys of the WITH queries it reads: under `… where project = $1 union all …
+// where issue = any($2)`, the first part reads every row of the project. A WITH whose top-level
+// command is an INSERT, an UPDATE or a DELETE is a write, which the write fence holds. A statement
+// keyed itself that calls a function whose body is not reads tree state project-wide: the rows the
+// body reads are the project's, whatever the caller does with them. The tree is PostgreSQL's
+// parser's, through pg_query_go.
 func isProjectRead(text string) (bool, error) {
-	tables := treeState.Load()
-	if tables == nil {
+	tables, bodies := treeState.Load(), functions.Load()
+	if tables == nil || bodies == nil {
 		return false, errNotLoaded
 	}
 	classedMu.Lock()
@@ -46,14 +48,23 @@ func isProjectRead(text string) (bool, error) {
 	if known, ok := classed[text]; ok {
 		return known.read, known.err
 	}
-	read, err := classify(text, *tables)
+	read, err := classify(text, *tables, *bodies, nil)
 	classed[text] = class{read, err}
 	return read, err
 }
 
-// classify is isProjectRead of text over tables, with classedMu held.
-func classify(text string, tables map[string]bool) (bool, error) {
+// classify is isProjectRead of text over tables, the bodies of the database's own functions and the
+// functions whose bodies hold this one (expanded, so a function that calls itself ends), with
+// classedMu held.
+func classify(text string, tables map[string]bool, bodies map[string]function, expanded []string) (bool, error) {
 	tree, err := parseJSON(text)
+	if err != nil {
+		// PL/pgSQL runs an expression as the body of a SELECT, and holds the expression alone, which
+		// the statement parser refuses: `design_news_recipient(a, b, c)` is a body's query.
+		if wrapped, wrappedErr := parseJSON("select " + text); wrappedErr == nil {
+			tree, err = wrapped, nil
+		}
+	}
 	if err != nil {
 		return false, err
 	}
@@ -66,6 +77,9 @@ func classify(text string, tables map[string]bool) (bool, error) {
 		return false, err
 	}
 	for _, statement := range parsed.Stmts {
+		if read, err := classifyCalls(statement.Stmt, tables, bodies, expanded); read || err != nil {
+			return read, err
+		}
 		selected, ok := statement.Stmt["SelectStmt"].(map[string]any)
 		if !ok || !readsTable(selected, tables) {
 			continue
@@ -78,6 +92,52 @@ func classify(text string, tables map[string]bool) (bool, error) {
 		}
 	}
 	return false, nil
+}
+
+// classifyCalls is whether the body of a function node calls, or of one those bodies call, reads
+// tree state project-wide. A function the database holds under a name the statement calls and whose
+// body this package could not read answers the error that says so: a read inside it would be seen
+// as none.
+func classifyCalls(node any, tables map[string]bool, bodies map[string]function, expanded []string) (bool, error) {
+	for _, name := range calledFunctions(node) {
+		body, ours := bodies[name]
+		if !ours || slices.Contains(expanded, name) {
+			continue
+		}
+		if body.err != nil {
+			return false, body.err
+		}
+		for _, statement := range body.statements {
+			read, err := classify(statement, tables, bodies, append(expanded, name))
+			if read || err != nil {
+				return read, err
+			}
+		}
+	}
+	return false, nil
+}
+
+// calledFunctions is the name of each function node calls, innermost names included, each once.
+func calledFunctions(node any) []string {
+	var names []string
+	switch typed := node.(type) {
+	case []any:
+		for _, item := range typed {
+			names = append(names, calledFunctions(item)...)
+		}
+	case map[string]any:
+		for key, value := range typed {
+			if key == "FuncCall" {
+				if call, ok := value.(map[string]any); ok {
+					if parts := nodeNames(call["funcname"]); len(parts) > 0 {
+						names = append(names, parts[len(parts)-1])
+					}
+				}
+			}
+			names = append(names, calledFunctions(value)...)
+		}
+	}
+	return slices.Compact(slices.Sorted(slices.Values(names)))
 }
 
 // readsTable is whether node, a parse tree, reads one of tables: names it in a relation, a RangeVar

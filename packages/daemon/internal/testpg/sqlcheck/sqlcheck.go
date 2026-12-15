@@ -242,10 +242,12 @@ var treeState atomic.Pointer[map[string]bool]
 // errNotLoaded refuses every classing before Load has read the tables of tree state.
 var errNotLoaded = errors.New("the tables of tree state are not loaded: sqlcheck.Load reads them from the write fence's triggers")
 
-// Load reads the tables of tree state from the database q reaches: each table whose
+// Load reads from the database q reaches the tables of tree state — each table whose
 // <table>_tree_fence trigger calls legion_tree_fence with the tree, issue, claim or pull_request
-// class as its first argument. testpg.Main loads them from its template, which carries every
-// migration. A database with none refuses: the check would see no read.
+// class as its first argument — and the bodies of the database's own functions, so a read inside a
+// function a statement calls is classed as the statement's own are (loadFunctions). testpg.Main
+// loads them from its template, which carries every migration. A database with no fence trigger
+// refuses: the check would see no read.
 func Load(ctx context.Context, q querier) error {
 	rows, err := q.Query(ctx, `select c.relname::text
   from pg_trigger t
@@ -268,6 +270,71 @@ func Load(ctx context.Context, q querier) error {
 	for _, name := range names {
 		tables[name] = true
 	}
+	bodies, err := loadFunctions(ctx, q)
+	if err != nil {
+		return err
+	}
 	treeState.Store(&tables)
+	functions.Store(&bodies)
 	return nil
+}
+
+// function is the statements of one function of the database's own schema, or why this package
+// could not read them: a read inside a body it cannot read would be seen as none, so a statement
+// that calls such a function is not classed (classifyCalls).
+type function struct {
+	statements []string
+	err        error
+}
+
+// functions are the database's own functions, by name, once Load has read them.
+var functions atomic.Pointer[map[string]function]
+
+// loadFunctions is each function of the database's own schema, by name, with the statements of its
+// body: an SQL function's body is its statements, and a PL/pgSQL function's are the queries of its
+// parse tree, which bodyStatements reads. A name two functions share (an overload) keeps the
+// statements of both, so a call of either is classed against all of them.
+func loadFunctions(ctx context.Context, q querier) (map[string]function, error) {
+	rows, err := q.Query(ctx, `select p.proname::text, l.lanname::text, coalesce(p.prosrc, ''),
+		  case when p.prosqlbody is null then '' else pg_get_function_sqlbody(p.oid)::text end
+	  from pg_proc p join pg_language l on l.oid = p.prolang
+	 where p.pronamespace = current_schema()::regnamespace and l.lanname in ('sql', 'plpgsql')`)
+	if err != nil {
+		return nil, fmt.Errorf("read the bodies of the database's own functions: %w", err)
+	}
+	bodies := map[string]function{}
+	defer rows.Close()
+	for rows.Next() {
+		var name, language, source, sqlBody string
+		if err := rows.Scan(&name, &language, &source, &sqlBody); err != nil {
+			return nil, fmt.Errorf("read the bodies of the database's own functions: %w", err)
+		}
+		statements, err := bodyStatements(language, source, sqlBody)
+		held := bodies[name]
+		if err != nil {
+			held.err = fmt.Errorf("read the body of the function %s: %w", name, err)
+		}
+		held.statements = append(held.statements, statements...)
+		bodies[name] = held
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the bodies of the database's own functions: %w", err)
+	}
+	return bodies, nil
+}
+
+// bodyStatements is the statements of one function's body: an SQL function's source, or the body
+// PostgreSQL rewrote where the function was written with BEGIN ATOMIC and keeps no source; and a
+// PL/pgSQL function's queries, read from its parse tree (plpgsqlQueries). A body this package
+// cannot read answers the error that says so.
+func bodyStatements(language, source, sqlBody string) ([]string, error) {
+	switch {
+	case language == "plpgsql":
+		return plpgsqlQueries(source)
+	case source != "":
+		return []string{source}, nil
+	case sqlBody != "":
+		return []string{sqlBody}, nil
+	}
+	return nil, errors.New("the database holds neither its source nor a rewritten body")
 }

@@ -29,8 +29,6 @@ import (
 // guardsOutsideTheSweep are the functions that hold treelock.ProjectRead's guard whose read no call
 // of this test can show the trace, each with the reason and what checks it instead.
 var guardsOutsideTheSweep = map[string]string{
-	"internal/record (*Postgres).TreeTold": "reads through design_news_told_in, a SQL function whose body no parse tree shows; " +
-		"fencedByName holds it to ErrNeedsExclusive under ForTrees(A)",
 	"internal/daemon (*workflowRuntime).replayLaunches": "of internal/daemon, which imports this package; " +
 		"daemon's TestReplayLaunchesSendsItsReadOfTheProjectsLaunches shows the trace its read",
 }
@@ -39,11 +37,10 @@ var guardsOutsideTheSweep = map[string]string{
 type readCall func(ctx context.Context, tx pgx.Tx) error
 
 // fencedByName are the reads of tree state across the project that the trace cannot see, with the
-// reason: each must answer ErrNeedsExclusive under a tree scope.
-var fencedByName = map[string]string{
-	"record Postgres.TreeTold": "reads design_news_told_in, a SQL function whose body reads every confirmed delivery's " +
-		"carried news in the database (design_news_standing) to answer for one tree; a parse tree does not show a function's body",
-}
+// reason: each must answer ErrNeedsExclusive under a tree scope. The trace reads the body of each
+// function a statement calls (sqlcheck.Load), so a read through a function of the database's own
+// schema is not one of these.
+var fencedByName = map[string]string{}
 
 // listedFencedReads are the functions the plan names as reads of tree state across the project:
 // under Exclusive() the trace must see each send one, or the check cannot see the reads it holds.
@@ -53,7 +50,7 @@ var listedFencedReads = []string{
 	"record Postgres.SlottedIssues", "record Postgres.OpenPullRequestsOnBase", "record Postgres.Slots",
 	"record HeldTodoWake", "record Postgres.OpenPullRequests", "record Postgres.HolderClaims",
 	"record Postgres.AllPhases", "record Postgres.GatedIssues", "record Postgres.UnfinishedLanes",
-	"record Postgres.PendingStatusWrites", "record Postgres.Assignments",
+	"record Postgres.PendingStatusWrites", "record Postgres.Assignments", "record Postgres.TreeTold",
 }
 
 // argumentCalls calls each function that is no exported method, or whose SQL a zero argument does
@@ -63,6 +60,21 @@ var listedFencedReads = []string{
 func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) map[string]readCall {
 	return map[string]readCall{
 		"record HeldTodoWake": func(ctx context.Context, tx pgx.Tx) error { _, _, err := HeldTodoWake(ctx, tx, "TEST"); return err },
+		"record Postgres.BaselineAgentTold": func(ctx context.Context, tx pgx.Tx) error {
+			// A fresh agent's record is written from the record of the issue's own audience, and the
+			// standing credits that count on that record are copied onto it: the read of those
+			// credits is the project's (design_news_standing). Under a tree scope the call refuses
+			// before it reads, and the write fence would refuse the rows, so they are written only
+			// where the read runs.
+			if treelock.ProjectRead(ctx) == nil {
+				if _, err := tx.Exec(ctx, fenceSeed+`;
+					insert into design_news_told (issue, audience, agent, session, versions, opening_owed, opening_seq, told_at)
+					values ('A-1', 'holder', '', '', '{}'::jsonb, false, 0, now())`); err != nil {
+					return err
+				}
+			}
+			return records.BaselineAgentTold(ctx, tx, "A-1", ToldAgent{Name: "agent-a", Session: "session-a"}, "A", time.Now())
+		},
 		"record Postgres.AncestorsOf": func(ctx context.Context, tx pgx.Tx) error {
 			_, err := records.AncestorsOf(ctx, tx, "TEST", []string{"TEST-1"})
 			return err
