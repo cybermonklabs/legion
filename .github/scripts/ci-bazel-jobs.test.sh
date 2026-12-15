@@ -46,7 +46,8 @@
 #                              it.
 #   every-test-target-in-a-unit each test target is held by a modelled unit, or its tests run
 #                              through an actual native fallback command, or ALWAYS_RUN_STEPS
-#                              names the always-run step that runs it.
+#                              names the always-run step that runs it. A rig_binaries collector
+#                              holds its test executables as inputs, not as whole test runs.
 #                              Prepared native step targets remain declarations, not execution.
 #   every-test-file-in-a-target bazel/test-inventory.sh passes.
 #   tree-aggregates-complete   each tree aggregate (bazel/tree-aggregates.sh) lists the all_files
@@ -827,12 +828,13 @@ def every_test_target_in_a_unit():
     if not expressions:
         problems.append(".github/ci/configurations.json names no configured population")
         return
-    # A with_tools_test (bazel/tools/defs.bzl), an sh_test whose one src is with-tools.sh, runs the
-    # test in its data, which is tagged manual so that no wildcard runs it alone: a unit that holds
-    # the wrapper holds that test. No other test in a held test's data counts as held.
+    # with_tools_test executes its manual test directly. A held rig_binaries collector instead
+    # supplies its test executables to the rig, which selects individual cases itself: account for
+    # the executable targets without saying a full test run took place. Other data tests do not count.
     held = " + ".join(expressions)
     wrappers = r'attr(srcs, "^\[//bazel/tools:with-tools\.sh\]$", $held)'
-    unheld, error = query(f"let held = {held} in tests(//...) except ($held + tests(labels(data, {wrappers})))")
+    rig_parts = r'labels(binaries, kind("^rig_binaries rule$", deps($held)))'
+    unheld, error = query(f"let held = {held} in tests(//...) except ($held + tests(labels(data, {wrappers})) + {rig_parts})")
     if unheld is None:
         problems.append(f"the query of the test targets no unit holds fails: {error}")
         return

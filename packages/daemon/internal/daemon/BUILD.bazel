@@ -1322,6 +1322,18 @@ go_test(
     }),
 )
 
+# The skill-scenario rig runs this executable with its own -test.run selection.
+go_test_part(
+    name = "rig_binary",
+    of = "daemon_test",
+    args = [],
+    data = [],
+    gotags = ["e2e"],
+    services = [],
+    tags = ["manual"],
+    visibility = ["//packages/daemon:__pkg__"],
+)
+
 # The race legs' first two groups of the package's tests (test_groups.bzl); daemon_test runs the rest.
 # Group 1 also loads the claims inventory from the checkout with host Go. Only this part holds
 # the module trees and workspace files that walk reads, alongside the shared test fixtures.

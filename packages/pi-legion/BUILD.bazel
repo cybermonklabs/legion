@@ -52,8 +52,8 @@ _COMPILED = [
 # label-texts.sh's `go test -c` of internal/workflow, internal/daemon and internal/api
 # (their test_go_srcs); rig.sh's builds of the listener, the connections reader and loopbackhost
 # through packages/envoy/scripts/lib/nats-host.sh, and of the Dispatch server through
-# packages/dispatch/e2e/run-server.sh, also built by controller-start-omp.test.ts's real
-# open-records cases; dispatch-blocks.ts's `go build -overlay` of its parser in packages/envoy
+# packages/dispatch/e2e/run-server.sh, also built by the controller-start open-records cases;
+# dispatch-blocks.ts's `go build -overlay` of its parser in packages/envoy
 # (//packages/envoy:pi_legion_go_srcs).
 _SUITE_GO = [
     "//packages/daemon:daemon_pane_go_srcs",
@@ -102,33 +102,94 @@ _LANE_DATA = _PACK_DATA + _GUARD_DATA + _COMPILED + _SUITE_GO + glob(["**/*.test
     "//packages/envoy/scripts:reads_pi_legion",
 ]
 
-# The test script's first command (`bun run test:main`: every test file but
-# scripts/skill-scenarios/score.test.ts, in four workers ordered by the committed
-# test-timings.json; timeouts and preloads from bunfig.toml). The same run refreshes the copy's
-# timings, which the runner keeps as an undeclared output for updating the committed entries.
-# scripts/skill-scenarios/controller-p0.test.ts reads both Dispatch OpenAPI documents
-# (packages/contracts/schemas/dispatch-openapi*.json), which the install's postinstall assembles
-# from the committed entries, so the copy assembles them after its commit (GEN_API; git ignores
-# both).
-bun_test(
+# Run each test file as its own Bazel action. The package's test:main command still supplies its
+# preload and ignores score.test.ts; an explicit path confines Bun to this action's file.
+# A single-file Bun invocation has no parallel worker, so pass the worker's 300 s row guard.
+# These two files each take over five minutes. Their second actions run the complements of their
+# first patterns, so a new test in either file is included without changing these lists.
+_PHASE_STALL = "extensions/legion-phase-stall-omp.test.ts"
+_WATCHDOG = "extensions/legion-stall-watchdog-omp.test.ts"
+_PHASE_FIRST = "a.turn.that.ends.on|a.worker.the.daemon.says|a.WAITING.reply|a.run.of.unanswered|a.real.tool.call|a.daemon.that.answers|with.the.daemon.unreachable|a.role.whose.completion.was.refused|a.role.whose.completion.is.recorded|a.tester.the.daemon.moves|a.finished.role.woken.by.a.role-topic"
+_WATCHDOG_FIRST = "a.call.the.abort.does.not.end"
+_MAIN_TEST_FILES = glob(
+    ["**/*.test.ts"],
+    exclude = ["scripts/skill-scenarios/score.test.ts", _PHASE_STALL, _WATCHDOG],
+)
+
+_SPLIT_TESTS = [
+    ("phase_stall_first", _PHASE_STALL, "^(?:" + _PHASE_FIRST + ")"),
+    ("phase_stall_rest", _PHASE_STALL, "^(?!(?:" + _PHASE_FIRST + "))"),
+    ("watchdog_first", _WATCHDOG, "^(?:" + _WATCHDOG_FIRST + ")"),
+    ("watchdog_rest", _WATCHDOG, "^(?!(?:" + _WATCHDOG_FIRST + "))"),
+]
+
+_RIG_FILE = "scripts/skill-scenarios/controller-p0-run.test.ts"
+_RIG_BINARIES = {
+    "SKILL_SCENARIOS_PREBUILT_TEXTS": "//packages/daemon:rig_test_binaries",
+    "SKILL_SCENARIOS_PREBUILT_LISTENER": "//packages/envoy/cmd/listener:listener",
+    "SKILL_SCENARIOS_PREBUILT_DISPATCH": "//packages/envoy/cmd/dispatch:dispatch",
+    "SKILL_SCENARIOS_PREBUILT_FIXTUREBUCKETS": "//packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets",
+    "SKILL_SCENARIOS_PREBUILT_CONNECTIONS": "//packages/envoy/internal/dispatch/store/cmd/connections:connections",
+    "SKILL_SCENARIOS_PREBUILT_LOOPBACKHOST": "//packages/envoy/internal/testnats/cmd/loopbackhost:loopbackhost",
+}
+
+_RIG_ENV = dict(
+    [(key, "$(rlocationpath %s)" % label) for key, label in _RIG_BINARIES.items()] +
+    [(key.replace("SKILL_SCENARIOS_PREBUILT_", "BUN_RUNNER_RUNFILE_ONLY_"), "$(rlocationpath %s)" % label) for key, label in _RIG_BINARIES.items()],
+)
+
+# This file's measured cold parser build exceeded 300 seconds; the long action guard gives it
+# room without raising the other files' action limits.
+_CAPTURED_ASKS = "scripts/skill-scenarios/captured-asks.test.ts"
+
+[
+    bun_test(
+        name = "bun_file_" + file.replace("/", "_").replace(".", "_").replace("-", "_"),
+        size = "medium",
+        timeout = "long" if file == _CAPTURED_ASKS else "moderate",
+        srcs = [file],
+        before = _LANES_BEFORE + "\n" + GEN_API + "\n",
+        bun_args = ["./" + file, "--timeout", "300000"],
+        data = _LANE_DATA + (_RIG_BINARIES.values() if file == _RIG_FILE else []),
+        env = _RIG_ENV if file == _RIG_FILE else {},
+        git_index = True,
+        script = "test:main",
+        tags = [
+            "cpu:1",
+            "no-sandbox",
+            "requires-network",
+            "x86_64",
+        ],
+    )
+    for file in _MAIN_TEST_FILES
+]
+
+[
+    bun_test(
+        name = "bun_file_" + part,
+        size = "medium",
+        srcs = [file],
+        before = _LANES_BEFORE + "\n" + GEN_API + "\n",
+        bun_args = ["./" + file, "--timeout", "300000", "--test-name-pattern", pattern],
+        data = _LANE_DATA,
+        git_index = True,
+        script = "test:main",
+        tags = [
+            "cpu:1",
+            "no-sandbox",
+            "requires-network",
+            "x86_64",
+        ],
+    )
+    for part, file, pattern in _SPLIT_TESTS
+]
+
+test_suite(
     name = "bun_test",
-    timeout = "eternal",
-    srcs = glob(
-        ["**/*.test.ts"],
-        exclude = ["scripts/skill-scenarios/score.test.ts"],
-    ),
-    before = _LANES_BEFORE + "\n" + GEN_API + "\n",
-    bun_args = ["--update-timings"],
-    data = _LANE_DATA,
-    git_index = True,
-    output_files = ["test-timings.json"],
-    script = "test:main",
-    tags = [
-        "cpu:4",
-        "no-sandbox",
-        "requires-network",
-        "x86_64",
-    ],
+    tests = [
+        ":bun_file_" + file.replace("/", "_").replace(".", "_").replace("-", "_")
+        for file in _MAIN_TEST_FILES
+    ] + [":bun_file_" + entry[0] for entry in _SPLIT_TESTS],
 )
 
 # The test script's second command (`bun run test:score`: scripts/skill-scenarios/score.test.ts

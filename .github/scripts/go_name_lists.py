@@ -247,9 +247,9 @@ def units():
 def reached(patterns: list, graph: Graph) -> set:
     """The go_test labels of `graph` the patterns reach, read left to right (a leading - subtracts).
     The patterns are read against the go_test rules themselves, which is what
-    `kind("go_test rule", tests(...))` answers here: no test_suite widens a pattern (this tree
-    declares none), and only a label of `graph` is read below. A pattern of another shape is asked
-    of Bazel, one query a unit."""
+    `kind("go_test rule", tests(...))` answers here: this tree's test suites hold no Go tests,
+    and only a label of `graph` is read below. A pattern of another shape is asked of Bazel, one
+    query a unit."""
     if not any(not p.startswith("-") for p in patterns):
         return set()
     found = graph.evaluate(patterns)

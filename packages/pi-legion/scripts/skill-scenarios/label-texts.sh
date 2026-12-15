@@ -8,12 +8,11 @@
 # files are the shapes of scored-runs-contracts.ts.
 #
 #   label-texts.sh build [--compile]
-#       Compiles the three test binaries with `go test -c -tags e2e`, once for each state of the
-#       label's tree (its commit, and the digest of its changes when it has any), into
-#       $RIG_TEXTS_BIN/<commit>[-<digest>]/. The tag puts TestRigDaemonLive into the daemon
-#       binary. Then it runs the own case of TestRigWorld, TestRigLaunch and TestRigPlanCheck,
-#       with no request, and prints the three `--- PASS:` lines. With --compile it makes the
-#       binaries and runs no test.
+#       Uses the supplied prebuilt binaries for their named checkout and tree, otherwise compiles
+#       with `go test -c -tags e2e` once per tree state into $RIG_TEXTS_BIN/<commit>[-<digest>]/.
+#       The e2e tag puts TestRigDaemonLive into the daemon binary. Then it runs the own case of
+#       TestRigWorld, TestRigLaunch and TestRigPlanCheck, with no request, and prints the three
+#       `--- PASS:` lines. With --compile it prepares the binaries and runs no test.
 #   label-texts.sh world <request> <answer>        runs TestRigWorld      (internal/workflow)
 #   label-texts.sh launch <request> <answer>       runs TestRigLaunch     (internal/daemon)
 #   label-texts.sh plan-check <request> <answer>   runs TestRigPlanCheck  (internal/api)
@@ -44,6 +43,12 @@
 # under its work directory, or one that every label shares, SKILL_SCENARIOS_TEXTS_BIN (rig.sh
 # load_label), as it builds every other output there: each state of a tree has a directory of its
 # own under it, so the labels that share one compile each tree once.
+# RIG_TEXTS_PREBUILT_CHECKOUT, RIG_TEXTS_PREBUILT_KEY and RIG_TEXTS_PREBUILT_DIR together select
+# e2e-tagged workflow.test, daemon.test and api.test for that checkout and tree state alone. Other
+# labels and changed trees still build their own binaries.
+# RIG_TEXTS_REQUIRE_PREBUILT=1 refuses to compile that checkout when its directory is missing or
+# its tree changed. Other checkouts still compile their own binaries.
+#
 #
 # Exit codes:
 #   0  the verb did what it says.
@@ -145,10 +150,20 @@ tree_key() {
   echo "$commit-${digest:0:12}"
 }
 
+# The caller binds the binaries to one checkout; a historical label must compile its own code.
+use_prebuilt() {
+  [ -n "${RIG_TEXTS_PREBUILT_CHECKOUT:-}" ] &&
+    [ -n "${RIG_TEXTS_PREBUILT_DIR:-}" ] &&
+    [ -n "${RIG_TEXTS_PREBUILT_KEY:-}" ] &&
+    [ "$key" = "$RIG_TEXTS_PREBUILT_KEY" ] &&
+    [ "$(cd "$label" && pwd -P)" = "$(cd "$RIG_TEXTS_PREBUILT_CHECKOUT" && pwd -P)" ]
+}
+
 # require_binary prints the built binary of package pkg for this label's tree, and exits 1 when
 # build has not made it.
 require_binary() {
   local binary="$out/$1.test"
+  if use_prebuilt; then binary="$RIG_TEXTS_PREBUILT_DIR/$1.test"; fi
   if [ ! -x "$binary" ]; then
     echo "label-texts: there is no $binary for this label's tree: run label-texts.sh build first" >&2
     exit 1
@@ -167,6 +182,8 @@ require_pass() {
 
 # run_test <package> <test> [<request> <answer>] runs one built binary in its package's directory,
 # as go test runs a test binary, and exits 1 unless the test ran and passed.
+# rules_go test executables otherwise wrap themselves when Bazel supplies XML_OUTPUT_FILE, writing
+# their report over the outer test's and interposing a process on the daemon's signal path.
 run_test() {
   local pkg=$1 name=$2 request=${3:-} answer=${4:-}
   local binary output status=0
@@ -174,10 +191,10 @@ run_test() {
   if [ -n "$request" ]; then
     rm -f -- "$answer"
     output=$(cd "$daemon/internal/$pkg" &&
-      RIG_TEXTS_REQUEST=$request RIG_TEXTS_ANSWER=$answer "$binary" -test.run "^$name\$" -test.v 2>&1) || status=$?
+      GO_TEST_WRAP=0 RIG_TEXTS_REQUEST=$request RIG_TEXTS_ANSWER=$answer "$binary" -test.run "^$name\$" -test.v 2>&1) || status=$?
   else
     output=$(cd "$daemon/internal/$pkg" &&
-      env -u RIG_TEXTS_REQUEST -u RIG_TEXTS_ANSWER "$binary" -test.run "^$name\$" -test.v 2>&1) || status=$?
+      env -u RIG_TEXTS_REQUEST -u RIG_TEXTS_ANSWER GO_TEST_WRAP=0 "$binary" -test.run "^$name\$" -test.v 2>&1) || status=$?
   fi
   printf '%s\n' "$output" >&2
   if [ "$status" -ne 0 ]; then
@@ -224,7 +241,7 @@ run_daemon() {
   # so tee ends once the binary, and each process it gave its stdout or stderr, has ended.
   (exec {stream}>&-
     cd "$daemon/internal/daemon" &&
-    RIG_TEXTS_REQUEST=$request RIG_TEXTS_READY=$ready RIG_TEXTS_STATUS=$status_file RIG_TEXTS_RECORD=$record \
+    GO_TEST_WRAP=0 RIG_TEXTS_REQUEST=$request RIG_TEXTS_READY=$ready RIG_TEXTS_STATUS=$status_file RIG_TEXTS_RECORD=$record \
       LEGION_TEST_PG_DSN=$RIG_TEXTS_POSTGRES_URL exec "$binary" -test.run '^TestRigDaemonLive$' -test.v) >&"$stream" 2>&1 &
   # $! is the binary's pid, not tee's, so the status the waits below read is the binary's own.
   pid=$!
@@ -278,7 +295,26 @@ build() {
   local only_compile=$1
   mkdir -p "$bin_root"
   out="$bin_root/$key"
-  if [ ! -f "$out/built" ]; then
+  if [ "${RIG_TEXTS_REQUIRE_PREBUILT:-}" = 1 ]; then
+    [ -n "${RIG_TEXTS_PREBUILT_CHECKOUT:-}" ] || {
+      echo "label-texts: RIG_TEXTS_PREBUILT_CHECKOUT is missing" >&2
+      exit 1
+    }
+    if [ "$(cd "$label" && pwd -P)" = "$(cd "$RIG_TEXTS_PREBUILT_CHECKOUT" && pwd -P)" ]; then
+      [ "$key" = "${RIG_TEXTS_PREBUILT_KEY:-}" ] || {
+        echo "label-texts: current tree differs from RIG_TEXTS_PREBUILT_KEY" >&2
+        exit 1
+      }
+      [ -n "${RIG_TEXTS_PREBUILT_DIR:-}" ] || {
+        echo "label-texts: RIG_TEXTS_PREBUILT_DIR is missing for the current tree" >&2
+        exit 1
+      }
+    fi
+  fi
+  if use_prebuilt; then
+    local pkg
+    for pkg in workflow daemon api; do require_binary "$pkg" >/dev/null; done
+  elif [ ! -f "$out/built" ]; then
     local bin
     bin=$(mktemp -d "$bin_root/build.XXXXXX")
     if ! (compile "$bin"); then
