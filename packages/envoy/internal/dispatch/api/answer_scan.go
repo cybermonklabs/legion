@@ -26,17 +26,20 @@ import (
 // session of the deployment, while the set of the sessions the store knows is one set for the
 // whole process (AnswerNames.knownSessions).
 
-// scanAnswerCandidates is every name in body the hold must decide for viewer: the sessions, the
-// logins where persons says the hold reads them, and the projects the viewer does not see. known
-// is the session ids the store knows, and nil where the process cannot trust its set, which makes
-// every session-shaped string a candidate (text.IsSessionID), as the hold read before the fast
-// path. A body that is no JSON is an error, so the hold fails closed on it.
+// scanAnswerCandidates is every name in body the hold could hide for some caller: the sessions,
+// every canonical login, and every project a "project" member names. known is the session ids the
+// store knows, and nil where the process cannot trust its set, which makes every session-shaped
+// string a candidate (text.IsSessionID), as the hold read before the fast path. It reads nothing
+// of the caller, so an answer naming none of these is written as it stands without that caller's
+// viewer being read at all (answerCandidates); which of the names it found are hidden from one
+// caller is narrowed once that caller's viewer is known (heldAnswerBytes). A body that is no JSON
+// is an error, so the hold fails closed on it.
 //
-// A string value is a project candidate when the member key before it is "project" and the viewer
-// does not see what it names. That is a superset of the hold's rule, which names the project of an
-// actor-shaped object alone: a "project" elsewhere sends the answer down the slow path, where the
-// mask leaves every object that is no actor as it is, and the answer goes out unchanged.
-func scanAnswerCandidates(body []byte, known map[string]bool, persons bool, viewer model.Viewer) (answerNames, error) {
+// A string value is a project candidate when the member key before it is "project". That is a
+// superset of the hold's rule, which names the project of an actor-shaped object alone: a
+// "project" elsewhere sends the answer down the slow path, where the mask leaves every object
+// that is no actor as it is, and the answer goes out unchanged.
+func scanAnswerCandidates(body []byte, known map[string]bool) (answerNames, error) {
 	if !json.Valid(body) {
 		return answerNames{}, errors.New("the answer is no JSON")
 	}
@@ -56,7 +59,7 @@ func scanAnswerCandidates(body []byte, known map[string]bool, persons bool, view
 		index = end + 1
 		if answerStringIsKey(body, index) {
 			key = answerString(body, start, end, escaped)
-			found.scanned(key, known, persons)
+			found.scanned(key, known)
 			continue
 		}
 		value := ""
@@ -66,36 +69,51 @@ func scanAnswerCandidates(body []byte, known map[string]bool, persons bool, view
 			}
 			return value
 		}
-		// A token with no escape is tested as its own bytes, which allocates nothing: a map
-		// lookup of string(token) and a prefix test read the bytes where they stand, so only a
-		// token that can name something is made a string.
-		if escaped || known == nil || known[string(token)] || knownSessionTarget(token, known) ||
-			persons && bytes.IndexByte(token, '@') >= 0 {
-			found.scanned(read(), known, persons)
+		// A token with no escape is tested as its own bytes, which allocates nothing where it
+		// names nothing: a map lookup of string(token) reads the bytes where they stand, and
+		// only a token that holds a separator is cut into segments.
+		if escaped || known == nil || knownSessionSegment(token, known) || bytes.IndexByte(token, '@') >= 0 {
+			found.scanned(read(), known)
 		}
 		if key == "project" && len(token) > 0 {
-			if named := read(); !viewerSeesProject(viewer, named) {
-				found.projects[named] = true
-			}
+			found.projects[read()] = true
 		}
 		key = ""
 	}
 	return found, nil
 }
 
-// scanned puts into found what the one string value can name: a session the store knows, by its
-// own id or as the "session:<id>" of a route target, or, where known is nil, every session-shaped
-// string; and a canonical login where persons says the hold reads them.
-func (found answerNames) scanned(value string, known map[string]bool, persons bool) {
-	if id, routed := strings.CutPrefix(value, sessionTargetPrefix); routed && id != "" && sessionCandidate(id, known) {
-		found.sessions[id] = true
+// scanned puts into found what the one string value can name. A session's id stands in an answer
+// on its own, as the "session:<id>" of a route target, and inside a composite a reader follows:
+// a link "/agents/<id>/live", a conversation's ref_key "agent/<id>/<slug>", a page's id
+// "session/<id>". So the value is read segment by segment, split on the separators those
+// composites are written with, and a segment the store knows as a session makes the whole string
+// one the hold hides - the id cannot be taken out of a path and leave the rest meaning anything.
+// Where known is nil the process cannot trust its set, and every session-shaped segment is a
+// candidate instead. A canonical login is read whole, whoever reads the answer: which logins a
+// caller may not see is narrowed once its viewer is known (heldAnswerBytes).
+func (found answerNames) scanned(value string, known map[string]bool) {
+	for _, segment := range answerSegments(value) {
+		if sessionCandidate(segment, known) {
+			found.sessions[segment] = true
+		}
 	}
-	if sessionCandidate(value, known) {
-		found.sessions[value] = true
-	}
-	if persons && strings.Contains(value, "@") && model.CanonicalLogin(value) == value {
+	if strings.Contains(value, "@") && model.CanonicalLogin(value) == value {
 		found.persons[value] = true
 	}
+}
+
+// answerSegments is value and each part of it a separator of the composites an answer writes
+// cuts out: "/" for a path and a ref_key, ":" for a route target and a kinded id, "#" for a
+// block's address. A value holding none of them is one segment, itself.
+func answerSegments(value string) []string {
+	segments := []string{value}
+	if !strings.ContainsAny(value, "/:#") {
+		return segments
+	}
+	return append(segments, strings.FieldsFunc(value, func(r rune) bool {
+		return r == '/' || r == ':' || r == '#'
+	})...)
 }
 
 // sessionCandidate reports whether value can be a session the hold hides: one the store knows,
@@ -107,11 +125,21 @@ func sessionCandidate(value string, known map[string]bool) bool {
 	return known[value]
 }
 
-// knownSessionTarget reports whether token is the "session:<id>" of a session known holds, read
-// from the token's own bytes.
-func knownSessionTarget(token []byte, known map[string]bool) bool {
-	id, routed := bytes.CutPrefix(token, []byte(sessionTargetPrefix))
-	return routed && known[string(id)]
+// knownSessionSegment reports whether token holds, as one of its segments, a session known holds,
+// read from the token's own bytes where it has no separator.
+func knownSessionSegment(token []byte, known map[string]bool) bool {
+	if known[string(token)] {
+		return true
+	}
+	if bytes.IndexAny(token, "/:#") < 0 {
+		return false
+	}
+	for _, segment := range answerSegments(string(token)) {
+		if known[segment] {
+			return true
+		}
+	}
+	return false
 }
 
 // answerStringEnd is where the JSON string that starts at start ends - the index of its closing

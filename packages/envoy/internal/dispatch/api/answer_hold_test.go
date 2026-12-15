@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -31,6 +32,23 @@ func heldAnswerTo(t *testing.T, tour *routeTour, login string, ctx context.Conte
 	recorder := httptest.NewRecorder()
 	tour.served.holdAnswers(write)(recorder, request)
 	return recorder
+}
+
+// sessionTargetPrefix is how a route or a mention target names one session ("session:<id>").
+const sessionTargetPrefix = "session:"
+
+// holdAnswer is body, a JSON answer under the content coding encoding, held to what viewer sees:
+// the scan and the hold the answer hold runs (answerHoldWriter.heldBody), for a test that has its
+// viewer already. persons is whether logins are read.
+func (s *server) holdAnswer(ctx context.Context, viewer model.Viewer, persons bool, encoding string, body []byte) ([]byte, bool, error) {
+	plain, candidates, err := s.answerCandidates(ctx, encoding, body)
+	if err != nil {
+		return nil, false, err
+	}
+	if candidates == nil {
+		return body, false, nil
+	}
+	return s.heldAnswerBytes(ctx, viewer, persons, plain, body, *candidates)
 }
 
 // TestTheAnswerHoldAnswersNoNameItCouldNotHold: an answer naming HIDDEN's session in every shape
@@ -266,12 +284,18 @@ func TestTheAnswerHoldReadsNothingForAnAnswerThatNamesNoName(t *testing.T) {
 
 // TestTheAnswerHoldMasksEverySpellingOfAHiddenName drives the fast path's hit in each spelling a
 // name can take in an answer: a session id as a value, as a "session:<id>" route, written with \u
-// escapes, as an object key and as an array entry, and a login hidden from a restricted reader.
-// The answer is held in each case, and the names the viewer sees stay.
+// escapes, as an object key, as the "session:<id>" of an object key and as an array entry, and a
+// login hidden from a restricted reader. The answer is held in each case, and the names the viewer
+// sees stay.
 //
-// Control: in scanAnswerCandidates, read every token as its raw bytes (pass escaped as false to
-// answerString): the escaped spelling is then no candidate, and the "\u escapes" line fails with
-// the session still named.
+// Controls, each a scratch change that fails the test:
+//   - in scanAnswerCandidates, read every token as its raw bytes (pass escaped as false to
+//     answerString): the escaped spelling is then no candidate, and the "\u escapes" line fails
+//     with the session still named;
+//   - in answerNames.mask, drop a member by its key as one whole name, as the hold did before
+//     (`hidden.sessions[member.key] || hidden.persons[member.key]` in place of
+//     `hidden.hides(member.key)`): the "a route target as an object key" line fails with the
+//     member kept.
 func TestTheAnswerHoldMasksEverySpellingOfAHiddenName(t *testing.T) {
 	t.Parallel()
 	const collaborator = "hidden-collaborator@example.com"
@@ -292,6 +316,8 @@ func TestTheAnswerHoldMasksEverySpellingOfAHiddenName(t *testing.T) {
 		{"a route target", `{"route":"` + sessionTargetPrefix + session + `"}`, `{"route":""}`, false},
 		{"\\u escapes", `{"recorder":"` + escaped + `"}`, `{"recorder":""}`, false},
 		{"an object key", `{"titles":{"` + session + `":"Hidden","` + seen + `":"Seen"}}`, `{"titles":{"` + seen + `":"Seen"}}`, false},
+		{"a route target as an object key", `{"routes":{"` + sessionTargetPrefix + session + `":1,"` + sessionTargetPrefix + seen + `":2}}`,
+			`{"routes":{"` + sessionTargetPrefix + seen + `":2}}`, false},
 		{"an array entry", `{"listed":["` + session + `","` + seen + `"]}`, `{"listed":["` + seen + `"]}`, false},
 		{"a login", `{"assignee":"` + collaborator + `","owner":"` + brokerTestPerson + `"}`,
 			`{"assignee":"","owner":"` + brokerTestPerson + `"}`, true},
@@ -355,23 +381,42 @@ func TestASightFilteredRowResolvesNoViewerForAnAnswerItHoldsNothingOf(t *testing
 	}
 }
 
-// TestAnAnswerWhoseCallersSightCannotBeReadIsNotWritten drives the promise's failure: the viewer
-// of the row viewerOnFirstRead names is resolved at the answer hold's decision, and a resolve that
-// fails answers the server's error in place of the body, which has not been written yet.
+// TestAnAnswerWhoseCallersSightCannotBeReadIsNotWritten drives the promise's failure: the row
+// viewerOnFirstRead names first reads its caller's viewer inside a transaction it holds, under the
+// hold mark routeContext puts on every request of the table (store.WithTransactionTracking), where
+// the pool refuses the resolve a second connection (store.ErrNestedAcquire); once the transaction
+// has ended it answers a JSON body naming HIDDEN's session. The answer hold reads the same promise
+// when its scan finds that name (answerHoldWriter.heldBody), and the failed resolve answers the
+// server's error in place of the body, which has not been written yet. Nothing else of the hold
+// can fail here: its own reads run after the transaction has ended, on a live context.
 //
-// Control: in answerHoldWriter.decide, drop the `case err != nil` arm so a failed resolve falls to
-// the viewer that sees nothing: the answer is then held rather than refused, and the line "want
-// the server's error" fails with a 200.
+// Control: in answerHoldWriter.heldBody, drop the `case err != nil` arm, so a failed resolve falls
+// to the empty viewer the promise answers beside its error: the answer is then held rather than
+// refused, and the line "want the server's error" fails with a 200.
 func TestAnAnswerWhoseCallersSightCannotBeReadIsNotWritten(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
 	f := sightFixtureOn(t, sightTourRig(tour), nil)
+	served := tour.served
 	row := apiRoute{routeRow: routeRow{Method: http.MethodGet, Pattern: questionMapRoute, Sight: sightFiltered}}
-	ended, cancel := context.WithCancel(resolvedCallerContext(t, tour, sightOutsider))
-	cancel()
-	request := httptest.NewRequest(http.MethodGet, questionMapRoute, nil).WithContext(ended)
+	request := httptest.NewRequest(http.MethodGet, questionMapRoute, nil).
+		WithContext(store.WithTransactionTracking(resolvedCallerContext(t, tour, sightOutsider)))
 	recorder := httptest.NewRecorder()
-	tour.served.holdToSight(row, tour.served.holdAnswers(func(w http.ResponseWriter, _ *http.Request) {
+	served.holdToSight(row, served.holdAnswers(func(w http.ResponseWriter, r *http.Request) {
+		ctx := r.Context()
+		tx, err := served.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+		if err != nil {
+			served.writeHandlerError(w, r, err)
+			return
+		}
+		_, _, _, resolveErr := served.requestViewer(r)
+		if err := tx.Rollback(ctx); err != nil {
+			served.writeHandlerError(w, r, err)
+			return
+		}
+		if !errors.Is(resolveErr, store.ErrNestedAcquire) {
+			t.Errorf("the promise read inside the transaction answered %v, want store.ErrNestedAcquire: this test states nothing", resolveErr)
+		}
 		WriteJSON(w, http.StatusOK, map[string]string{"recorder": f.hiddenSession})
 	}))(recorder, request)
 	if recorder.Code == http.StatusOK || strings.Contains(recorder.Body.String(), f.hiddenSession) {
@@ -448,4 +493,122 @@ func TestAFilteredRowThatReadsItsViewerInATransactionAnswersWhatItsCallerSees(t 
 func resolvedCallerContext(t *testing.T, tour *routeTour, login string) context.Context {
 	t.Helper()
 	return context.WithValue(context.Background(), resolvedCallerKey{}, resolvedCaller{actor: model.BrowserActor(login)})
+}
+
+// TestAnOwnRowReadsItsCallersViewerOnlyForAnAnswerThatNamesAName drives the answer hold on a
+// sightOwn row, whose gate carries no viewer (holdToSight), in a deployment with no private
+// project - HIDDEN made public - where sightOutsider, a full member, sees every row and
+// sightRestricted, listed on SEEN alone, does not. An answer that names nothing the hold could
+// hide sends no statement for either caller: the hold scans the bytes before it reads anything of
+// its caller (answerHoldWriter.heldBody). An answer naming HIDDEN's session reads its caller's
+// viewer: sightOutsider is then answered the bytes as written, at the cost of that one statement,
+// and sightRestricted is answered the session masked.
+//
+// The known set is loaded first by an answer of its own, so the counts read the caller's viewer
+// and the decisions of the answer's own names alone.
+//
+// Controls, each a scratch change that fails the test:
+//   - in heldBody, read the viewer (requestViewer and the switch after it) before
+//     answerCandidates, as answerHoldWriter.decide did: each answer naming nothing sends the
+//     resolve's statement, and "an answer naming nothing" fails for both callers;
+//   - in heldBody, answer nil in place of body on the viewerSeesEveryRow arm, as the first draft
+//     of this change did: sightOutsider's answer naming HIDDEN's session is empty, and "the bytes
+//     as written" fails.
+func TestAnOwnRowReadsItsCallersViewerOnlyForAnAnswerThatNamesAName(t *testing.T) {
+	t.Parallel()
+	tour := newRouteTour(t)
+	f := sightFixtureOn(t, sightTourRig(tour), nil)
+	database := f.rig.database
+	f.hiddenNoLonger(t)
+	if viewer := resolvedViewer(t, database, sightOutsider); !viewerSeesEveryRow(viewer) {
+		t.Fatalf("%s's viewer once HIDDEN is public is %+v, which does not see every row: this test states nothing", sightOutsider, viewer)
+	}
+	names, stop := runningAnswerNames(t, database)
+	defer stop()
+	counter := &storetest.StatementCounter{}
+	served := &server{deps: tour.served.deps}
+	served.deps.Store = &store.Store{Pool: storetest.Traced(t, database.Pool, counter, nil)}
+	served.deps.AnswerNames = names
+	row := apiRoute{routeRow: routeRow{Method: http.MethodGet, Pattern: "/api/v1/answer-hold-own-row", Sight: sightOwn}}
+	answer := func(login string, body []byte) (*httptest.ResponseRecorder, int64) {
+		t.Helper()
+		request := httptest.NewRequest(http.MethodGet, row.Pattern, nil).WithContext(resolvedCallerContext(t, tour, login))
+		recorder := httptest.NewRecorder()
+		at := counter.Count()
+		served.holdToSight(row, served.holdAnswers(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write(body)
+		}))(recorder, request)
+		return recorder, counter.Count() - at
+	}
+	nothing := []byte(`{"scopes":["person","p0"],"read_only":false}` + "\n")
+	naming := []byte(`{"recorder":"` + f.hiddenSession + `"}` + "\n")
+	if loading, _ := answer(sightOutsider, nothing); loading.Code != http.StatusOK || loading.Body.String() != string(nothing) {
+		t.Fatalf("the answer that loads the known set: %d %q, want 200 and its own bytes", loading.Code, loading.Body.String())
+	}
+	for _, login := range []string{sightOutsider, sightRestricted} {
+		if recorder, read := answer(login, nothing); recorder.Code != http.StatusOK || recorder.Body.String() != string(nothing) || read != 0 {
+			t.Errorf("an answer naming nothing, to %s: %d %q, and it sent %d statements; want 200, its own bytes and none",
+				login, recorder.Code, recorder.Body.String(), read)
+		}
+	}
+	if whole, read := answer(sightOutsider, naming); whole.Code != http.StatusOK || whole.Body.String() != string(naming) || read != 1 {
+		t.Errorf("an answer naming HIDDEN's session, to %s, who sees every row: %d %q, and it sent %d statements; want 200, the bytes as written and one statement, its viewer",
+			sightOutsider, whole.Code, whole.Body.String(), read)
+	}
+	if masked, _ := answer(sightRestricted, naming); masked.Code != http.StatusOK || strings.Contains(masked.Body.String(), f.hiddenSession) {
+		t.Errorf("an answer naming HIDDEN's session, to %s: %d %s, want 200 and no name of the session",
+			sightRestricted, masked.Code, masked.Body.String())
+	}
+}
+
+// TestTheAnswerHoldHidesACompositeThatHoldsAHiddenSession drives the three composites an answer
+// writes a session's id inside - a link "/agents/<id>/live", a conversation's ref_key
+// "agent/<id>/<slug>" and a page id "session/<id>" - held for sightOutsider, once through a
+// process whose memory is live, whose scan reads the sessions the store knows, and once through
+// one with no memory, which takes every session-shaped segment for a candidate. Each composite
+// holding HIDDEN's session answers "" whole; each holding a session of SEEN, which sightOutsider
+// sees, is answered as written.
+//
+// Control: make answerSegments answer the value alone (return segments before the cut on "/", ":"
+// and "#"): no composite is then read as naming a session, and each line for HIDDEN's session
+// fails, under both memories, with the composite as written.
+func TestTheAnswerHoldHidesACompositeThatHoldsAHiddenSession(t *testing.T) {
+	t.Parallel()
+	const seen = "ses-composite-of-SEEN"
+	tour := newRouteTour(t)
+	f := sightFixtureOn(t, sightTourRig(tour), nil)
+	database := f.rig.database
+	// A pair in SEEN, which every viewer sees, and an owner, as the session of
+	// TestTheAnswerHoldKeepsWhatItDecidedUntilAWriteMovesIt has: a session the store knows.
+	seedExec(t, database, "place the session in SEEN", `insert into session_projects (session_id, project_key) values ($1, $2)`, seen, sightSeen)
+	seedExec(t, database, "record the session's owner", `insert into session_owners (session_id, login) values ($1, $2)`, seen, brokerTestPerson)
+	names, stop := runningAnswerNames(t, database)
+	defer stop()
+	viewer := resolvedViewer(t, database, sightOutsider)
+	for _, memory := range []struct {
+		what  string
+		names *AnswerNames
+	}{{"through a live memory", names}, {"through no memory", nil}} {
+		held := &server{deps: Deps{Store: database, AnswerNames: memory.names}}
+		for _, composite := range []struct{ what, key, before, after string }{
+			{"a link", "link", "/agents/", "/live"},
+			{"a ref_key", "ref_key", "agent/", "/notes"},
+			{"a page id", "page", "session/", ""},
+		} {
+			for _, session := range []string{f.hiddenSession, seen} {
+				body := `{"` + composite.key + `":"` + composite.before + session + composite.after + `"}`
+				answer, changed, err := held.holdAnswer(context.Background(), viewer, false, "", []byte(body))
+				hidden := `{"` + composite.key + `":""}`
+				switch {
+				case err != nil:
+					t.Errorf("%s, %s holding %s: %v", memory.what, composite.what, session, err)
+				case session == f.hiddenSession && (!changed || strings.TrimSpace(string(answer)) != hidden):
+					t.Errorf("%s, %s holding HIDDEN's session answers changed=%t %s, want %s", memory.what, composite.what, changed, answer, hidden)
+				case session == seen && (changed || string(answer) != body):
+					t.Errorf("%s, %s holding a session of SEEN answers changed=%t %s, want %s as written", memory.what, composite.what, changed, answer, body)
+				}
+			}
+		}
+	}
 }
