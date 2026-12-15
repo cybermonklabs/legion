@@ -153,13 +153,15 @@ bun_test(
 bun_script_test(
     name = "check_comment_citations",
     checkout = True,
+    # Bazel expands Make variables in args and splits them as a shell would: the script is one
+    # single-quoted word, each $ of it written $$.
     command = [
         "bash",
         ".github/scripts/with-legion-base.sh",
         "BASE",
         "bash",
         "-c",
-        "if [ -z \"${BASE:-}\" ]; then echo 'check-comment-citations: the run has no change base (CI_COMPARISON_KIND=none), so it reads no added comment'; exit 0; fi; exec bun scripts/check-comment-citations.ts \"$BASE\" HEAD",
+        "'if [ -z \"$${BASE:-}\" ]; then echo check-comment-citations: the run has no change base, so it reads no added comment; exit 0; fi; exec bun scripts/check-comment-citations.ts \"$$BASE\" HEAD'",
     ],
     data = [
         "check-comment-citations.go",
