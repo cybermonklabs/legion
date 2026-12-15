@@ -230,6 +230,8 @@ async function pane(
   const notifier = createInboxNotifier(path, path, path, { signal: lifetime.signal })
   const nats = new FakeNats()
   const dispatchCalls: unknown[][] = []
+  /** What the plugin posted to the attempt, in order: each reply and each write receipt. */
+  const posts: unknown[][] = []
   const accepted = (id: string) => ({
     message_id: id,
     body: "stored words",
@@ -247,6 +249,7 @@ async function pane(
     },
     confirmMessageDeliveryWritten: async (id: string, attempt: number) => {
       dispatchCalls.push(["written", id, attempt])
+      posts.push(["written", id, attempt])
       return { ...accepted(id), write_receipt: "written" }
     },
     getMessageThread: async (id: string) => ({
@@ -299,6 +302,7 @@ async function pane(
               if (replyPosts.mode === "hang") return new Promise<undefined>(() => undefined)
             }
             replies.push({ target, result })
+            posts.push(["reply", result])
             if ("error" in result && !("reason" in result)) failedAtDispatch.add(directory)
             if (replyPosts?.mode === "land, then hang" && "error" in result) {
               return new Promise<undefined>(() => undefined)
@@ -332,6 +336,7 @@ async function pane(
   return {
     nats,
     dispatchCalls,
+    posts,
     replies,
     takes,
     router: () => {
@@ -638,8 +643,12 @@ async function attemptQuiet(inbox: Bridge, acks: number) {
   await actOnAttempt(KEY, () => undefined)
 }
 
+// The bridge sends a settled line only once a read of the transcript found the Send's row and an
+// fsync covered it, so a watched Send's settled line posts its write receipt, after the cannot-tell
+// reply, which stays as posted, whether the Send's own row came before the line, comes after it,
+// or never comes.
 for (const order of ["the settled line, then the row", "the row, then the settled line"] as const) {
-  test(`a Send the bridge answered transcript_unread gets one write receipt once both its own row and the bridge's late settled line are in, though the cannot-tell reply ended its reservation (${order})`, async () => {
+  test(`a Send the bridge answered transcript_unread gets one write receipt at the bridge's late settled line, after the cannot-tell reply that ended its reservation (${order})`, async () => {
     const directory = scratch()
     const inbox = await bridge(join(directory, "inbox.sock"), "transcript_unread")
     const session = await pane(directory)
@@ -648,7 +657,9 @@ for (const order of ["the settled line, then the row", "the row, then the settle
       if (order === "the settled line, then the row") {
         await inbox.settle()
         await attemptQuiet(inbox, 1)
-        expect(session.dispatchCalls.filter(([call]) => call === "written")).toEqual([])
+        expect(session.dispatchCalls.filter(([call]) => call === "written")).toEqual([
+          ["written", MESSAGE, 1],
+        ])
         session.router().observe(liveRow(sent.uuid))
       } else {
         session.router().observe(liveRow(sent.uuid))
@@ -656,15 +667,12 @@ for (const order of ["the settled line, then the row", "the row, then the settle
         expect(session.dispatchCalls.filter(([call]) => call === "written")).toEqual([])
         await inbox.settle()
       }
-      await until("the write receipt", () =>
-        session.dispatchCalls.some(([call]) => call === "written"),
-      )
       await attemptQuiet(inbox, 1)
       await session.router().recover()
-      expect(session.dispatchCalls.filter(([call]) => call === "written")).toEqual([
+      expect(session.posts).toEqual([
+        ["reply", CANNOT_TELL.result],
         ["written", MESSAGE, 1],
       ])
-      expect(session.replies).toEqual([CANNOT_TELL])
     } finally {
       await session.close()
     }
@@ -696,17 +704,57 @@ test("a Send whose own row comes before the cannot-tell reply gets the write rec
   }
 })
 
-test("control: a late settled line of a Send answered transcript_unread whose own row never came posts no write receipt, and the cannot-tell reply stands", async () => {
+test("a late settled line of a Send answered transcript_unread whose own row never comes posts one write receipt, after the cannot-tell reply, which stays as posted", async () => {
   const directory = scratch()
   const inbox = await bridge(join(directory, "inbox.sock"), "transcript_unread")
   const session = await pane(directory)
   try {
     await answeredUnread(session, inbox)
+    expect(session.posts).toEqual([["reply", CANNOT_TELL.result]])
     await inbox.settle()
     await attemptQuiet(inbox, 1)
+    expect(session.posts).toEqual([
+      ["reply", CANNOT_TELL.result],
+      ["written", MESSAGE, 1],
+    ])
+    await until(
+      "the watch's end saved",
+      async () => (await session.savedLateWrites()) === undefined,
+    )
     await session.router().recover()
-    expect(session.dispatchCalls.filter(([call]) => call === "written")).toEqual([])
-    expect(session.replies).toEqual([CANNOT_TELL])
+    expect(session.posts).toEqual([
+      ["reply", CANNOT_TELL.result],
+      ["written", MESSAGE, 1],
+    ])
+  } finally {
+    await session.close()
+  }
+})
+
+// The settled line of a Send answered transcript_unread can come before recovery has posted its
+// cannot-tell reply. The watch keeps the line, and the write receipt posts once that reply is
+// recorded, after it.
+test("a late settled line that comes before the cannot-tell reply of a Send answered transcript_unread posts one write receipt once that reply is recorded, after it", async () => {
+  const directory = scratch()
+  const inbox = await bridge(join(directory, "inbox.sock"), "transcript_unread")
+  const session = await pane(directory)
+  try {
+    expect(await session.deliver(1)).toBe("nak")
+    await until("the receipts connection of the watch", () => inbox.receipts[0])
+    await inbox.settle()
+    await attemptQuiet(inbox, 1)
+    expect(session.posts).toEqual([])
+    await session.router().recover()
+    await actOnAttempt(KEY, () => undefined)
+    expect(session.posts).toEqual([
+      ["reply", CANNOT_TELL.result],
+      ["written", MESSAGE, 1],
+    ])
+    await session.router().recover()
+    expect(session.posts).toEqual([
+      ["reply", CANNOT_TELL.result],
+      ["written", MESSAGE, 1],
+    ])
   } finally {
     await session.close()
   }
@@ -777,28 +825,27 @@ test("a held person's Send the bridge's transcript_unread line names gets the ca
 // The bridge sends that line also where a sync has not covered the row within its bound yet, and
 // keeps the take owed: once a sync covers the row it sends the settled line too. The plugin takes
 // that settled line as the take of the Send it watches after the cannot-tell reply, and posts the
-// write receipt once, beside the Send's own row.
-test("a Send the bridge's transcript_unread line names gets one write receipt at the bridge's later settled line once its own row is in, after the cannot-tell reply", async () => {
-  const directory = scratch()
-  const inbox = await bridge(join(directory, "inbox.sock"), "undecided")
-  const session = await pane(directory)
-  try {
-    const sent = await unreadAtBridge(session, inbox)
-    session.router().observe(liveRow(sent.uuid))
-    await inbox.settle()
-    await until("the write receipt", () =>
-      session.dispatchCalls.some(([call]) => call === "written"),
-    )
-    await attemptQuiet(inbox, 2)
-    await session.router().recover()
-    expect(session.dispatchCalls.filter(([call]) => call === "written")).toEqual([
-      ["written", MESSAGE, 1],
-    ])
-    expect(session.replies).toEqual([CANNOT_TELL])
-  } finally {
-    await session.close()
-  }
-})
+// write receipt once, whether or not a row event of the Send came.
+for (const row of ["its own row came", "no event of its row came"] as const) {
+  test(`a Send the bridge's transcript_unread line names gets one write receipt at the bridge's later settled line, after the cannot-tell reply (${row})`, async () => {
+    const directory = scratch()
+    const inbox = await bridge(join(directory, "inbox.sock"), "undecided")
+    const session = await pane(directory)
+    try {
+      const sent = await unreadAtBridge(session, inbox)
+      if (row === "its own row came") session.router().observe(liveRow(sent.uuid))
+      await inbox.settle()
+      await attemptQuiet(inbox, 2)
+      await session.router().recover()
+      expect(session.posts).toEqual([
+        ["reply", CANNOT_TELL.result],
+        ["written", MESSAGE, 1],
+      ])
+    } finally {
+      await session.close()
+    }
+  })
+}
 
 // Beside a bridge that takes receipts the plugin syncs no row, so a Send's own row it recorded is
 // no durable write: only the bridge's synced take makes one. A bridge's transcript_unread of such a
@@ -933,11 +980,12 @@ for (const withdrawn of [true, false] as const) {
 }
 
 // The turn state saves the watch with whether the row and the settled line have come, so a
-// plugin restarted between them, as one is at each restart of its bridge, still posts the write
-// receipt once both are in, and a refused line after the restart still posts its reply.
+// plugin restarted after the row, as one is at each restart of its bridge, still posts the write
+// receipt at the settled line, and one restarted after the settled line, which posted the receipt,
+// posts none more for the row.
 const ROW_FIRST = "the row before the restart, the settled line after"
 for (const order of [ROW_FIRST, "the settled line before the restart, the row after"] as const) {
-  test(`a Send the bridge answered transcript_unread gets one write receipt once both its own row and the bridge's late settled line are in, across a restart of the plugin between them (${order})`, async () => {
+  test(`a Send the bridge answered transcript_unread gets one write receipt at the bridge's late settled line, across a restart of the plugin (${order})`, async () => {
     const directory = scratch()
     const inbox = await bridge(join(directory, "inbox.sock"), "transcript_unread")
     const first = await pane(directory)
@@ -949,14 +997,19 @@ for (const order of [ROW_FIRST, "the settled line before the restart, the row af
         await until("the row's arrival saved", async () =>
           (await first.savedLateWrites())?.some(({ row }) => row),
         )
+        await attemptQuiet(inbox, 0)
+        expect(first.dispatchCalls.filter(([call]) => call === "written")).toEqual([])
       } else {
         await inbox.settle()
-        await until("the settled line's arrival saved", async () =>
-          (await first.savedLateWrites())?.some(({ take }) => take),
+        await attemptQuiet(inbox, 1)
+        expect(first.dispatchCalls.filter(([call]) => call === "written")).toEqual([
+          ["written", MESSAGE, 1],
+        ])
+        await until(
+          "the watch's end saved",
+          async () => (await first.savedLateWrites()) === undefined,
         )
       }
-      await attemptQuiet(inbox, order === ROW_FIRST ? 0 : 1)
-      expect(first.dispatchCalls.filter(([call]) => call === "written")).toEqual([])
     } finally {
       await first.close()
       resetUserTurnAcceptsForTests()
@@ -967,22 +1020,23 @@ for (const order of [ROW_FIRST, "the settled line before the restart, the row af
       if (order === ROW_FIRST) {
         await until("the reopened receipts connection", () => inbox.receipts.length > opened)
         await inbox.settle()
+        await until("the write receipt", () =>
+          second.dispatchCalls.some(([call]) => call === "written"),
+        )
+        await attemptQuiet(inbox, 1)
+        await until(
+          "the watch's end saved",
+          async () => (await second.savedLateWrites()) === undefined,
+        )
       } else {
         second.router().observe(liveRow(sent.uuid))
+        await actOnAttempt(KEY, () => undefined)
       }
-      await until("the write receipt", () =>
-        second.dispatchCalls.some(([call]) => call === "written"),
-      )
-      await attemptQuiet(inbox, 1)
-      await until(
-        "the watch's end saved",
-        async () => (await second.savedLateWrites()) === undefined,
-      )
       await second.router().recover()
-      expect(second.dispatchCalls.filter(([call]) => call === "written")).toEqual([
+      expect([...first.posts, ...second.posts]).toEqual([
+        ["reply", CANNOT_TELL.result],
         ["written", MESSAGE, 1],
       ])
-      expect(second.replies).toEqual([])
     } finally {
       await second.close()
     }
@@ -1220,7 +1274,7 @@ test("a late refused line that says a Stop withdrew a Send answered transcript_u
 
 // The plugin keeps every watch until its settled or refused line ends it: the watches are as many
 // as the Sends whose owed mark the bridge holds, and none is dropped for a newer one.
-test("65 Sends the bridge answered transcript_unread are all watched, and each gets its write receipt once its row and the bridge's settled line are in", async () => {
+test("65 Sends the bridge answered transcript_unread are all watched, and each gets one write receipt at the bridge's settled line", async () => {
   const directory = scratch()
   const inbox = await bridge(join(directory, "inbox.sock"), "transcript_unread")
   const session = await pane(directory)
@@ -1263,26 +1317,31 @@ test("65 Sends the bridge answered transcript_unread are all watched, and each g
 
 // A row Claude Code wrote while no process of this plugin watched its transcript reaches no live
 // event: the restarted plugin finds the watched Send's row in the restore's read of the
-// transcript, or, where that read fails, in a recovery pass's read, and posts the write receipt
-// once the bridge's settled line is in too.
+// transcript, or, where that read fails, in a recovery pass's read. The write receipt posts at the
+// bridge's settled line, before the restart or after it, and that row posts none more.
 for (const order of [
   "the settled line after the restart",
   "the settled line before the restart",
   "the restore's read fails and a recovery pass's read finds the row",
 ] as const) {
-  test(`a Send the bridge answered transcript_unread whose own row was written while no plugin watched gets one write receipt after the restart (${order})`, async () => {
+  test(`a Send the bridge answered transcript_unread whose own row was written while no plugin watched gets one write receipt at the bridge's settled line, and none more for the row the restart reads (${order})`, async () => {
     const directory = scratch()
     const inbox = await bridge(join(directory, "inbox.sock"), "transcript_unread")
     const first = await pane(directory)
+    const settledFirst = order !== "the settled line after the restart"
     let sent: Line
     try {
       sent = await answeredUnread(first, inbox)
-      if (order !== "the settled line after the restart") {
+      if (settledFirst) {
         await inbox.settle()
-        await until("the settled line's arrival saved", async () =>
-          (await first.savedLateWrites())?.some(({ take }) => take),
-        )
         await attemptQuiet(inbox, 1)
+        expect(first.dispatchCalls.filter(([call]) => call === "written")).toEqual([
+          ["written", MESSAGE, 1],
+        ])
+        await until(
+          "the watch's end saved",
+          async () => (await first.savedLateWrites()) === undefined,
+        )
       }
     } finally {
       await first.close()
@@ -1302,19 +1361,20 @@ for (const order of [
         : row,
     )
     try {
-      if (order === "the settled line after the restart") {
+      if (!settledFirst) {
         await until("the reopened receipts connection", () => inbox.receipts.length > opened)
         await inbox.settle()
+        await until("the write receipt", () =>
+          second.dispatchCalls.some(([call]) => call === "written"),
+        )
       }
-      await until("the write receipt", () =>
-        second.dispatchCalls.some(([call]) => call === "written"),
-      )
       await attemptQuiet(inbox, 1)
       await second.router().recover()
-      expect(second.dispatchCalls.filter(([call]) => call === "written")).toEqual([
+      await second.router().recover()
+      expect([...first.posts, ...second.posts]).toEqual([
+        ["reply", CANNOT_TELL.result],
         ["written", MESSAGE, 1],
       ])
-      expect(second.replies).toEqual([])
     } finally {
       await second.close()
     }
@@ -1514,6 +1574,38 @@ for (const row of ["read", "live"] as const) {
     }
   })
 }
+
+// The settled line of a hold the turn state restored proves the Send's write as the settled line
+// of a frame's hold does: the restarted server records the take and posts the write receipt once
+// at that line, though neither the restore's read of the transcript nor a row event gave the
+// Send's row, as where the mod has no link, and a row event after it posts no second one.
+test("a restarted server posts one write receipt at the settled line that ends the hold its turn state saved, with no row of the Send read or reported, and none more for the row event after it", async () => {
+  const directory = scratch()
+  const inbox = await bridge(join(directory, "inbox.sock"), "undecided")
+  const sent = await heldThenClosed(directory, inbox.send)
+  const opened = inbox.receipts.length
+  const second = await pane(directory, new Set())
+  try {
+    await until("the reopened receipts connection", () => inbox.receipts.length > opened)
+    await second.router().recover()
+    expect(second.posts).toEqual([])
+
+    await inbox.settle()
+    await until("the acknowledgement", () => inbox.lines.some((line) => line.kind === "ack"))
+    await actOnAttempt(KEY, () => undefined)
+    expect(second.posts).toEqual([["written", MESSAGE, 1]])
+    expect(second.takes).toEqual([{ sessionId: SESSION, messageId: MESSAGE }])
+    await until("the hold's end saved", async () => (await second.savedHolds()) === undefined)
+
+    second.router().observe(liveRow(sent.uuid))
+    await actOnAttempt(KEY, () => undefined)
+    await second.router().recover()
+    expect(second.posts).toEqual([["written", MESSAGE, 1]])
+    expect(second.replies).toEqual([])
+  } finally {
+    await second.close()
+  }
+})
 
 /** Runs a first pane whose Send's line the bridge never answers, gives it Claude Code's row of
  *  the Send, then kills the bridge and closes the pane, as LINUX-2471's served run did (Send

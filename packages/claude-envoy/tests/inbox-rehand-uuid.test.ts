@@ -542,9 +542,10 @@ for (const row of ["read", "live"] as const) {
 
 // The bridge answers a marked Send `transcript_unread` where no sync covered its row within its
 // bound, and the plugin posts the cannot-tell reply and watches the line for its later settled
-// line. A settled line that names another row id has that row stand for the line's own.
+// line, which posts the write receipt. A settled line that names another row id has that row
+// stand for the line's own, tagged as the message whether it comes before the line or after.
 for (const order of ["the settled line, then the row", "the row, then the settled line"] as const) {
-  test(`a Send the bridge answered transcript_unread whose row came under the row id its later settled line names gets one write receipt once both are in (${order})`, async () => {
+  test(`a Send the bridge answered transcript_unread whose row came under the row id its later settled line names gets one write receipt at that line, and the row tagged as the message (${order})`, async () => {
     const directory = scratch()
     const inbox = await bridge(join(directory, "inbox.sock"), "transcript_unread")
     const session = await pane(directory)
@@ -567,8 +568,8 @@ for (const order of ["the settled line, then the row", "the row, then the settle
       await inbox.settle(ROW)
       await until("the acknowledgement", () => inbox.acks()[0])
       await attemptQuiet()
+      expect(session.written()).toEqual([["written", MESSAGE, 1]])
       if (order === "the settled line, then the row") {
-        expect(session.written()).toEqual([])
         session.router().observe(liveRow(ROW))
         await attemptQuiet()
       }
