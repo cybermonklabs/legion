@@ -3625,12 +3625,12 @@ func (m *Machine) takeRefusedEarly(send string) *StreamLateRefusal {
 //
 // It runs the late refusal's row inside the outcome's, outside handle, so it checks that row's
 // own ends itself (outsideRow), under the late refusal's name; handle then checks the outcome
-// row's ends over both. Those hold too: refused lists the same ends as the late refusal's rows,
-// and under acked and ackedInTurn, which list none, the kept refusal names the acknowledged send,
-// which no held entry carries (keepHeldPrompt runs on a refused outcome, and a send has one
-// outcome), so it answers an earlier send (answersEarlierSend) and refusedElsewhere clears a mark
-// or takes back a confirmation, moving no state. The settle handle runs after a row runs once, after
-// the outcome's row and this one.
+// row's ends over both. Those hold too: under refused, the late refusal's rows end in no state
+// refused does not list (lateRefused lists the same ends, and refusedUnprompted none), and under
+// acked and ackedInTurn, which list none, the kept refusal names the acknowledged send, which no
+// held entry carries (keepHeldPrompt runs on a refused outcome, and a send has one outcome), so it
+// answers an earlier send (answersEarlierSend) and refusedElsewhere clears a mark or takes back a
+// confirmation, moving no state. handle settles once, after both rows have run.
 func (m *Machine) readRefusedEarly(ctx context.Context, early *StreamLateRefusal, err *error) {
 	if early == nil || m.refusal != nil {
 		return

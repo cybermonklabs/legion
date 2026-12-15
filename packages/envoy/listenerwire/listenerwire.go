@@ -498,7 +498,8 @@ type PublishResponse struct {
 	// Duplicate reports that the stream already held another request's copy of this message,
 	// under this one's message id, so it stored nothing new and the envelope comes from the copy it
 	// holds (the listener's publishHeld) as a send's does (SendResponse). Every stored publish with
-	// an event_id gets a message id, so a repeat gets it under the id built from the key for a
+	// an event_id gets a message id, but for a delivery exception, which is sent once with none, so
+	// a repeat gets it under the id built from the key for a
 	// dedupe key that names its event (contracts.DedupeKeyNamesTheUpstreamEvent in the listener's
 	// module) or one that begins with legion-outbox:, the Legion daemon's outbox key, whose message
 	// id carries a hash of the payload_summary and payload too (bus.MsgIDKey) — the shared

@@ -36,7 +36,7 @@ type recordedSend struct {
 type sendAnswer uint8
 
 const (
-	sendUnanswered sendAnswer = iota
+	sendNoAnswer sendAnswer = iota
 	sendAccepted
 	sendUnansweredWritten
 	sendFailed

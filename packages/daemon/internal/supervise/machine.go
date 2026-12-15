@@ -4416,10 +4416,11 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 		// An unawaited refusal of the send still in flight, by its request id, is kept for that
 		// send's outcome to read (Machine.refusedEarly), whatever else would admit or drop it: it
 		// came first, and only the outcome says whether the send is the task's held prompt, whose
-		// refusal this is, or an acknowledged prompt, whose read mark it clears. The outcome's row
-		// reads it through this fence again (readRefusedEarly), with no send in flight. Admitted
-		// here as the refusal of the prompt that set the mark, it was used up clearing that mark, and
-		// the outcome then kept the prompt as held.
+		// refusal this is, or an acknowledged prompt, whose read mark it clears. Admitted here as
+		// the refusal of the prompt that set the mark, it would be used up clearing that mark before
+		// the outcome kept the prompt as held. The outcome's row reads it through this fence again
+		// (readRefusedEarly), once the outcome has ended the send or the row has started another,
+		// whose request id is not the refusal's, so it is not kept twice.
 		if send := m.send; ev.Unawaited && ev.SendID != "" && send != nil && send.request == ev.SendID {
 			early := ev
 			m.refusedEarly = &early

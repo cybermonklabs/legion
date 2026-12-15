@@ -13,7 +13,7 @@ import (
 
 func (w *workflowRuntime) queueWorkerEvent(ctx context.Context, tx pgx.Tx, event workerevent.Event) error {
 	at := time.Now().UTC()
-	payload := record.WorkerEvent{Project: w.dispatchProject, Run: w.stateRun, At: at, Events: []workerevent.Event{workerevent.Event(event)}}
+	payload := record.WorkerEvent{Project: w.dispatchProject, Run: w.stateRun, At: at, Events: []workerevent.Event{event}}
 	row, err := record.NewOutboxRow(w.dispatchProject, payload, at)
 	if err != nil {
 		return err
