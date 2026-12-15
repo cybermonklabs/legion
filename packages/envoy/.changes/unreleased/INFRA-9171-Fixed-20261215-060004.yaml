@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  A check that carries `ci_repo` carries `ci_check` again: a write that leaves one without it is
+  refused `400 INVALID_CI_CHECK`, and settlement deletes such a `ci_repo`, and the `ci_repo` beside
+  a broken `ci_check`, with one `block.invalid` each. An earlier release's settlement deletes a
+  `ci_repo` that has no `ci_check`, so while both builds served one database, and after a
+  rollback, it repaired documents this build had left alone and posted `block.invalid` for edits
+  nobody made then.
+time: 2026-12-15T06:00:04Z
+custom:
+  Issue: INFRA-9171

@@ -284,6 +284,7 @@ func TestWholeIssueChecksWaitOnlyForPartsInTheirCombinedScope(t *testing.T) {
 func TestACheckNamingItsCIRepositoryWaitsOnlyForAPartThere(t *testing.T) {
 	// Not parallel: it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
 	useTheNextReleasesManifest(t)
+	keepCIRepoWithoutCICheck(t)
 	const one, two = "acme/one", "acme/two"
 	github := newCIEachHeadGitHub()
 	handler, database, _ := resultsGitHubServed(t, map[string]bool{one: true, two: true}, nil, "main",

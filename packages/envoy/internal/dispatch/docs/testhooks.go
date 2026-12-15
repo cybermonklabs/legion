@@ -32,6 +32,21 @@ func countBlockReadBack() {
 	}
 }
 
+// keepsCIRepoWithoutCICheck is whether this process lets a check carry `ci_repo` with no
+// `ci_check` beside it (KeepCIRepoWithoutCICheckForTest).
+var keepsCIRepoWithoutCICheck atomic.Bool
+
+// KeepCIRepoWithoutCICheckForTest makes this process let a check carry `ci_repo` with no `ci_check`
+// beside it until restore is called: ciRepoRule holds such a check to its repository rule alone,
+// as a release after every build that holds the first rule of `ci_repo` will. It is how a test
+// reads the documents such a release writes, as pmdoc.CreateStagedForTest is how one writes what
+// the next release creates; Dispatch's test setting DISPATCH_TEST_CREATE_STAGED calls both.
+// restore may be called more than once.
+func KeepCIRepoWithoutCICheckForTest() (restore func()) {
+	previous := keepsCIRepoWithoutCICheck.Swap(true)
+	return func() { keepsCIRepoWithoutCICheck.Store(previous) }
+}
+
 // InjectSchemaInvalidForTest writes the malformed element a crafted client can persist. It is
 // mounted only through Dispatch's test-hook route.
 func (s *Service) InjectSchemaInvalidForTest(ctx context.Context, artifactID string) error {

@@ -187,6 +187,7 @@ func TestTheGateAtAHeadReadsTheChecksOfItsBranches(t *testing.T) {
 func TestTheGateAtAHeadKeepsEachCheckToItsRepository(t *testing.T) {
 	// Not parallel: it swaps pmdoc's schema manifest for the whole process (useTheNextReleasesManifest, pmdoc.UseManifestForTest).
 	useTheNextReleasesManifest(t)
+	keepCIRepoWithoutCICheck(t)
 	const partBranch = "legion/GATE-1-p1"
 	ciRepoCheck := func(ciRepo string) string {
 		return ":::check{#c1 surface=\"cli\" run=\"go test ./...\" ci_repo=\"" + ciRepo + "\"}\nThe widgets repository passes at its head.\n:::\n"

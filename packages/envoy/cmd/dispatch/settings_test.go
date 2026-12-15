@@ -745,9 +745,12 @@ func TestTheNATSSOCKS5ProxyCarriesTheConnect(t *testing.T) {
 //
 // A subprocess runs the shipped manifest alone, so this test writes three elements the shipped
 // manifest stages that stand in a document by themselves: plan_role, check's ci_repo and a check's
-// branches. The check carrying ci_repo keeps the rules of a check CI proves (ci_check set, no run,
-// no when but the default before_merge, and a negative control), so the setting alone decides the
-// answer. It moves to the next staged element at the version that makes them creatable. The hook
+// branches. The first check carrying ci_repo keeps the rules of a check CI proves (ci_check set,
+// no run, no when but the default before_merge, and a negative control), so the setting alone
+// decides the answer. The second is an ordinary check carrying ci_repo, which a told process takes
+// too, since it also lets a check carry ci_repo without ci_check, as the release that writes such
+// a check will (docs.KeepCIRepoWithoutCICheckForTest). It moves to the next staged element at the
+// version that makes them creatable. The hook
 // on a made-up element is pmdoc's TestATestProcessCreatesAStagedElementOnlyWhenTold. This manifest
 // creates the decision block and plan_task's merges, so each process, with the setting or without
 // it, takes a document that puts a decision, and a plan that puts merges, into a document that
@@ -758,6 +761,7 @@ func TestAProcessCreatesAStagedElementOnlyWhenTold(t *testing.T) {
 	staged := []struct{ element, name, content string }{
 		{`typed block "plan_role"`, "plan.md", ":::plan_task{#default}\nShip it.\n:::\n\n:::plan_role{#prober type=\"testing\" model=\"m\"}\nProbe it.\n:::\n"},
 		{`attribute "ci_repo" of typed block "check"`, "gate.md", "The gate CI proves.\n\n:::check{#gate ci_check=\"go-checks\" ci_repo=\"acme/widgets\" negative_control=\"Break the build and watch this fail.\"}\nThe build passes.\n:::\n"},
+		{`attribute "ci_repo" of typed block "check"`, "scope.md", "The source is read.\n\n:::check{#scope ci_repo=\"acme/widgets\" run=\"Read the source head.\"}\nThe source head is read.\n:::\n"},
 	}
 	created := []struct{ element, name, content string }{
 		{"a decision block", "decision.md", "The day it ships.\n\n:::decision{#decide}\nWe chose Friday.\n:::\n"},
