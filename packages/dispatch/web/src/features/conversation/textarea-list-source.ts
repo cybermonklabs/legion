@@ -400,26 +400,11 @@ function indentBefore(events: readonly Event[], prefix: Token): number {
     : 0;
 }
 
-/** micromark's events for `text`, read with `extensions`, and the columns from each item's marker
- *  to its content, by the token of the marker's prefix. The parser holds those columns only in its
- *  list's state, which the list's next item overwrites, so the list construct and its
- *  continuation, which go on tokenizing as they do, get a resolver that changes no event and runs
- *  as either succeeds. A token of a lookahead the parser takes back is kept too, but no event
- *  holds it. */
-export function readEvents(text: string, extensions: Options["extensions"]) {
-  const parser = parse({ extensions });
-  const widths = new WeakMap<Token, number>();
-  const observe: Resolver = (events, context) => {
-    const size = context.containerState?.size;
-    for (const [kind, token] of events) {
-      if (kind === "enter" && token.type === "listItemPrefix" && size !== undefined) {
-        widths.set(token, size - indentBefore(context.events, token));
-      }
-    }
-    return events;
-  };
+/** The list construct, and its continuation, with `observe` as a resolver that changes no event
+ *  and runs as either succeeds: one wrapped construct for each construct it is given. */
+function listObserver(observe: Resolver) {
   const wrapped = new Map<Construct, Construct>();
-  const observeList = (construct: Construct): Construct => {
+  return (construct: Construct): Construct => {
     if (construct.name !== "list") return construct;
     const kept = wrapped.get(construct);
     if (kept !== undefined) return kept;
@@ -433,6 +418,35 @@ export function readEvents(text: string, extensions: Options["extensions"]) {
     wrapped.set(construct, observed);
     return observed;
   };
+}
+
+/** A resolver that keeps in `widths` the columns from each item's marker to its content, by the
+ *  token of the marker's prefix, and hands `seen` the tokenizer it runs in: the document's, where
+ *  micromark reads lists. */
+function widthObserver(widths: WeakMap<Token, number>, seen?: (tokenizer: Tokenizer) => void) {
+  const observe: Resolver = (events, context) => {
+    seen?.(context);
+    const size = context.containerState?.size;
+    for (const [kind, token] of events) {
+      if (kind === "enter" && token.type === "listItemPrefix" && size !== undefined) {
+        widths.set(token, size - indentBefore(context.events, token));
+      }
+    }
+    return events;
+  };
+  return observe;
+}
+
+/** micromark's events for `text`, read with `extensions`, and the columns from each item's marker
+ *  to its content, by the token of the marker's prefix. The parser holds those columns only in its
+ *  list's state, which the list's next item overwrites, so the list construct and its
+ *  continuation, which go on tokenizing as they do, get a resolver that changes no event and runs
+ *  as either succeeds. A token of a lookahead the parser takes back is kept too, but no event
+ *  holds it. */
+export function readEvents(text: string, extensions: Options["extensions"]) {
+  const parser = parse({ extensions });
+  const widths = new WeakMap<Token, number>();
+  const observeList = listObserver(widthObserver(widths));
   const document = parser.constructs.document;
   for (const code of Object.keys(document)) {
     const entry = document[code];
@@ -445,6 +459,40 @@ export function readEvents(text: string, extensions: Options["extensions"]) {
   const events = postprocess(parser.document().write(preprocess()(text, undefined, true)));
   return { events, widths };
 }
+
+/** micromark's own list constructs, by the code each starts at. */
+const LISTS = Object.entries(parse().constructs.document).flatMap(([code, entry]) => {
+  const lists = (Array.isArray(entry) ? entry : entry === undefined ? [] : [entry]).filter(
+    (construct) => construct.name === "list"
+  );
+  return lists.length === 0 ? [] : [[code, lists] as const];
+});
+
+/** One parse of `source` as the box reads it (`BOX_READING`): its blocks, and the events and
+ *  item columns of that same parse (`readEvents`), which `readLines` reads, so a key that reads a
+ *  text reads it once and not twice. The observed list goes in as an extension, which micromark
+ *  tries before its own list, so its own runs only where the observed one fails as it would. The
+ *  events are the document tokenizer's: micromark finishes them in place, and `fromMarkdown`
+ *  compiles the blocks from them without changing them (its patch puts the items' events in a
+ *  copy). A text with no list runs no resolver, so it is parsed once more for its events. */
+function readSource(source: string) {
+  const widths = new WeakMap<Token, number>();
+  let document: Tokenizer | undefined;
+  const observeList = listObserver(widthObserver(widths, (tokenizer) => (document ??= tokenizer)));
+  const blocks = fromMarkdown(source, {
+    ...BOX_READING,
+    extensions: [
+      ...(BOX_READING.extensions ?? []),
+      {
+        document: Object.fromEntries(LISTS.map(([code, lists]) => [code, lists.map(observeList)])),
+      },
+    ],
+  }).children;
+  if (document === undefined) return { blocks, ...readEvents(source, BOX_READING.extensions) };
+  return { blocks, events: document.events, widths };
+}
+
+type SourceRead = ReturnType<typeof readSource>;
 
 /** A token's leading blanks in micromark's chunks, with source bytes and serialized characters
  *  counted separately because virtual columns of a cut tab have no source byte. */
@@ -468,16 +516,17 @@ function leadingBlanks(chunks: Chunks, byteLimit = Number.POSITIVE_INFINITY) {
   return { bytes, columns, valueLength: bytes + virtual };
 }
 
-/** What each line of `text` holds as micromark reads `source`: `text` itself, or `text` with
- *  probes put in, whose offsets `original` maps back onto `text` and whose own lines `inserted`
- *  tells apart (`withProbes`). */
+/** What each line of `text` holds as micromark read `source` in `read`: `text` itself, or `text`
+ *  with probes put in, whose offsets `original` maps back onto `text` and whose own lines
+ *  `inserted` tells apart (`withProbes`). */
 function readLines(
   text: string,
+  read: Pick<SourceRead, "events" | "widths">,
   source = text,
   original: (offset: number) => number = (offset) => offset,
   inserted: (offset: number) => boolean = () => false
 ): Reading["lines"] {
-  const { events, widths } = readEvents(source, BOX_READING.extensions);
+  const { events, widths } = read;
   const starts = [0];
   for (let at = source.indexOf("\n"); at !== -1; at = source.indexOf("\n", at + 1)) {
     starts.push(at + 1);
@@ -618,8 +667,9 @@ function readLines(
 function sourceReading(text: string): Reading {
   const kept = readings.get(text);
   if (kept !== undefined) return kept;
-  const tree = fromMarkdown(text, BOX_READING).children;
-  let lines = readLines(text);
+  const own = readSource(text);
+  const tree = own.blocks;
+  let lines = readLines(text, own);
   const raw = lines;
   const chainLines: {
     readonly at: number;
@@ -700,17 +750,19 @@ function sourceReading(text: string): Reading {
   let read: readonly Block[] = tree;
   let allHeld: readonly Block[] | undefined;
   // A pass can probe exactly the candidates a trial's last read probed, and a reading of the text
-  // with the same probes is the same reading, so each set of probes is read once.
-  const probedReads = new Map<string, readonly Block[]>();
-  const probed = (probes: readonly Probe[]): readonly Block[] => {
+  // with the same probes is the same reading, so each set of probes is read once, its line
+  // pieces included.
+  const probedReads = new Map<string, ProbedRead>();
+  const probedRead = (probes: readonly Probe[]): ProbedRead => {
     const key = JSON.stringify(probes.map(({ at, text: line }) => [at, line]));
-    let blocks = probedReads.get(key);
-    if (blocks === undefined) {
-      blocks = probedBlocks(text, probes);
-      probedReads.set(key, blocks);
+    let found = probedReads.get(key);
+    if (found === undefined) {
+      found = probedBlocks(text, probes);
+      probedReads.set(key, found);
     }
-    return blocks;
+    return found;
   };
+  const probed = (probes: readonly Probe[]): readonly Block[] => probedRead(probes).blocks;
   for (let settled = 0; ; ) {
     const inRead = held.slice();
     const probes = chainLines.filter((_, index) => inRead[index]).map(({ probe }) => probe);
@@ -793,12 +845,12 @@ function sourceReading(text: string): Reading {
       const freed = itemsAfterBoxCode(text, blocks, tree);
       if (freed.length > 0) {
         probes = [...probes, ...freed].sort((a, b) => a.at - b.at);
-        const freedBlocks = [...probedBlocks(text, probes)];
+        const freedBlocks = [...probedRead(probes).blocks];
         dropHeadingsAt(freedBlocks, new Set(freed.map(({ at }) => at)));
         blocks = freedBlocks;
       }
-      const { inserted, original, source } = withProbes(text, probes);
-      lines = readLines(text, source, original, inserted);
+      const final = probedRead(probes);
+      lines = readLines(text, final, final.source, final.original, final.inserted);
     }
   }
   const reading = { blocks, chains, lines, tree };
@@ -1134,13 +1186,15 @@ interface Placed {
   readonly children?: readonly Placed[];
 }
 
-/** `text` with `probes` put in (`withProbes`), read as the box reads it (`BOX_READING`), and each
+/** `text` with `probes` put in (`withProbes`), read as the box reads it (`readSource`), with each
  *  node's place written back as the place in `text` it stands at: its offset, and its line and
  *  column there, so the blocks read as `text`'s own. A probe puts in a blank line, which holds no
- *  node (`sourceReading`). */
-function probedBlocks(text: string, probes: readonly Probe[]): readonly Block[] {
-  const { original, source } = withProbes(text, probes);
-  const blocks = fromMarkdown(source, BOX_READING).children;
+ *  node (`sourceReading`). The read keeps the source and the maps between its offsets and
+ *  `text`'s, for its line pieces (`readLines`). */
+function probedBlocks(text: string, probes: readonly Probe[]) {
+  const { inserted, original, source } = withProbes(text, probes);
+  const read = readSource(source);
+  const blocks = read.blocks;
   const lineStarts = [0];
   for (let at = text.indexOf("\n"); at !== -1; at = text.indexOf("\n", at + 1)) {
     lineStarts.push(at + 1);
@@ -1163,8 +1217,10 @@ function probedBlocks(text: string, probes: readonly Probe[]): readonly Block[] 
     for (const child of node.children ?? []) visit(child);
   };
   for (const block of blocks) visit(block);
-  return blocks;
+  return { ...read, inserted, original, source };
 }
+
+type ProbedRead = ReturnType<typeof probedBlocks>;
 
 /** The list item whose own line starts at `start` in `tree`, `text`'s own as the box reads it
  *  (`boxBlocks`), where the caller has already read it: a line of markers alone right under an
