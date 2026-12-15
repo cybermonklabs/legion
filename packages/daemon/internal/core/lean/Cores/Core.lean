@@ -19,21 +19,6 @@ abbrev Bound := String
 
 def StartBound : Bound := "start"
 def DeliverBound : Bound := "deliver"
-def NoticeBound : Bound := "notice"
-
-def workflowNoticeSubject (issue task : String) := "workflow:" ++ issue ++ "/" ++ task
-def deliveryNoticeSubject (agent notice : String) := "delivery:" ++ agent ++ "/" ++ notice
-
-example : workflowNoticeSubject "LEG-7" "a" = "workflow:LEG-7/a" := by decide
-example : deliveryNoticeSubject "agent" "notice" = "delivery:agent/notice" := by decide
-
-theorem workflowNoticeSubject_slash_collision :
-    ("A/B" : String) ≠ "A" ∧ ("c" : String) ≠ "B/c" ∧
-      workflowNoticeSubject "A/B" "c" = workflowNoticeSubject "A" "B/c" := by
-  decide
-
-/-- info: 'Core.workflowNoticeSubject_slash_collision' depends on axioms: [propext] -/
-#guard_msgs in #print axioms workflowNoticeSubject_slash_collision
 
 /--
 `core.Open`: creates the obligation (kind, subject, episode), owed by `owner`. Its work limit is

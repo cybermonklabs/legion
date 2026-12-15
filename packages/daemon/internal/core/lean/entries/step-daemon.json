@@ -144,11 +144,6 @@
       "test": "TestLean_moot_get_put"
     },
     {
-      "name": "Core.workflowNoticeSubject_slash_collision",
-      "module": "Cores.Core",
-      "test": "TestLean_workflowNoticeSubject_slash_collision"
-    },
-    {
       "name": "Daemon.obligation_created",
       "module": "Cores.Daemon.TableProofs",
       "test": "TestLean_obligation_created"

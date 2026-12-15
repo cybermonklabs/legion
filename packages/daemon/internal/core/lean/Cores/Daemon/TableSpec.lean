@@ -48,10 +48,11 @@ the shared leaf's withdrawals (`LeafWithdrawal`, `core.go:90-109`). R7's notice 
 named withdrawing event of its producer"). No event of this slice does a notice's work or carries
 a notice: `table.go:27-30`, "Notice obligations have no valid Close: they end only by withdrawal in
 this slice, since no event carries a notice until the session feed returns with the stop route".
-No core opens a notice at this head (`OpenedKind`), but the table still takes one (`Limits.Work`
-names `NoticeBound`, `table.go:83-84`), and this is its rule for it. Tests: `TestStepTable` "a
-notice's close is refused and no other event ends it, so it ends only by withdrawal"
-(`table_test.go:152`) and "notice can end by withdrawal" (`table_test.go:166`). -/
+No core opens a notice at this head (`OpenedKind`) and the leaf names no notice bound (`core.go`,
+`Bound`), but the table takes an Open of any kind under a bound it names or an `until`
+(`table.go`, `Limits.Work`), so a notice entry can still exist, and this is its rule for it. Tests:
+`TestStepTable` "a notice's close is refused and no other event ends it, so it ends only by
+withdrawal" (`table_test.go:152`) and "notice can end by withdrawal" (`table_test.go:166`). -/
 def NoticeDischarge (step : StepFn) : Prop :=
   ∀ l t e id x, id.kind = "notice" → find? id t.entries = some x →
     find? id (step l t e).1.entries = none →
