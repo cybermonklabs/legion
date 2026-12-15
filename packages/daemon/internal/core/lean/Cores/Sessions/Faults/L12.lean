@@ -30,10 +30,10 @@ def displaced (e : Event) (r : State × List Effect) : State × List Effect :=
 
 def stepOwed : StepFn := fun l s e => displaced e (step l s e)
 
-/-- The worker's step ends while its turn runs; then its pod goes. -/
+/-- The worker's step ends while its launch is in progress; then its pod goes. -/
 def owedPrefix : List Event :=
-  [issueIn 1 "I" Workflow 1, admit 1 "I" 7, want 1 "w" "I" stepWant] ++ boot 2 "w" 1 ++
-  [work 3 "w" { busy := true, owes := true }, want 4 "w" "I" []]
+  [issueIn 1 "I" Workflow 1, admit 1 "I" 7, want 1 "w" "I" stepWant,
+   want 4 "w" "I" []]
 
 def podLoss : Event :=
   { kind := EventPodEnded, «at» := 5, podEnded := { pod := "p", ended := [{ agent := "w", launch := 1, cause := "gone" }] } }
@@ -93,13 +93,11 @@ def stepQueue : StepFn := fun l s e =>
 /-- One start a minute. -/
 def lr : Limits := { lf with ratePerMinute := 1 }
 
-/-- `b` on the rank-1 issue runs and its process ends; `a` on the rank-2 issue waits behind the
-bucket; both wait for the next token. -/
+/-- One launch ends on the rank-1 issue; both issues then wait for the next token. -/
 def queuePrefix : List Event :=
   [issueIn 1 "I1" Workflow 1, issueIn 1 "I2" Workflow 2, admit 1 "I1" 7, admit 1 "I2" 8,
-   want 1 "b" "I1" stepWant] ++ boot 2 "b" 1 ++
-  [want 3 "a" "I2" stepWant,
-   { kind := EventEnded, «at» := 4, ended := { agent := "b", launch := 1, cause := "gone" } }]
+   want 1 "b" "I1" stepWant, want 3 "a" "I2" stepWant,
+   { kind := EventEnded, «at» := 4, ended := { agent := "b", launch := 1, cause := "gone", outside := true } }]
 
 def nextToken : Event := { kind := EventTick, «at» := 60001 }
 
@@ -117,7 +115,13 @@ theorem queue_valid : ((step lr (runState step lr {} queuePrefix) nextToken).2.f
 /-- info: 'Sessions.Faults.L12.owed_refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms owed_refutes
 
+/-- info: 'Sessions.Faults.L12.owed_valid' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms owed_valid
+
 /-- info: 'Sessions.Faults.L12.queue_refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms queue_refutes
+
+/-- info: 'Sessions.Faults.L12.queue_valid' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms queue_valid
 
 end Sessions.Faults.L12

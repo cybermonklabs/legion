@@ -31,7 +31,7 @@ where sessions_defaults : Limits := {
   launchBackoffMax := 64000, drainBound := 1800000, opRetryFirst := 60000, opRetryMax := 600000,
   rateBurst := 1, rateExemptAfter := 600000 }
 
-/-- An admitted issue with its pod; its worker is ready, quiet, and waits 15 minutes for a reminder. -/
+/-- An admitted issue with its pod; its quiet worker waits 15 minutes for a reminder. -/
 def prefix_ : List Event :=
   [{
       kind := EventIssueFacts, «at» := 1,
@@ -40,8 +40,6 @@ def prefix_ : List Event :=
    {
       kind := EventDesired, «at» := 1,
       desired := { agent := "w", issue := "I", noPlugin := true, wants := [{ reason := ReasonStep, ref := "T1" }] } },
-   { kind := EventRegistered, «at» := 2, registered := { agent := "w", launch := 1, session := "s" } },
-   { kind := EventReady, «at» := 2, ready := { agent := "w", launch := 1 } },
    { kind := EventWork, «at» := 3, agent := "w", work := { quiet := true } },
    { kind := EventWaitDeclared, «at» := 3, waitDeclared := { wait := "remind", agent := "w", run := "r", «for» := 900000 } }]
 
@@ -57,5 +55,11 @@ theorem refutes : ¬ NoIdlePodStop stepL7 := by
 /-- The unchanged step on the same sequence releases no pod. -/
 theorem valid : ((step l (runState step l {} prefix_) tick).2.filter (·.kind == EffectReleasePod)).length = 0 := by
   decide +kernel
+
+/-- info: 'Sessions.Faults.L7.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms refutes
+
+/-- info: 'Sessions.Faults.L7.valid' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms valid
 
 end Sessions.Faults.L7
