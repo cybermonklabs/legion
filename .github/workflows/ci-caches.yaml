@@ -259,7 +259,7 @@ jobs:
         working-directory: packages/envoy
 
       # The API's counted coverage binary, in spec_form_terms_counted_test.go's command.
-      # Only arm64: its reader, api_norace_test, runs in ci.yaml's test-arm64 legs.
+      # Only arm64: its reader, api_norace_counted_test, runs in ci.yaml's test-arm64 legs.
       # why: .github/ci-notes/ci-caches.md#why-the-go-envoy-test-fill-builds-the-apis-counted-test-binary
       - name: Build the counted test binary of internal/dispatch/api, running no test
         if: runner.arch == 'ARM64'

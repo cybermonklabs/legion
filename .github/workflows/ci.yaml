@@ -480,9 +480,9 @@ jobs:
           cache: false
       # go-daemon, then go-envoy-test, for the tests that run the host go (api_census_test,
       # supervise_table_pins_test, legion-carry_test, the textcheck targets, the API's counted
-      # coverage build in api_norace_test, and cmd/cipher's agent-secrets builds): restored before
-      # setup-bazel and any module download, and passed at one fixed path (GOCACHE in the leg's
-      # runtime.bazelrc).
+      # coverage build in api_norace_counted_test, and cmd/cipher's agent-secrets builds):
+      # restored before setup-bazel and any module download, and passed at one fixed path (GOCACHE
+      # in the leg's runtime.bazelrc).
       # why: .github/ci-notes/ci-job-test-arm64.md#restore-ordering
       - if: steps.restores.outputs.empty != 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
