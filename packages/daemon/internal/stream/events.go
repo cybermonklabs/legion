@@ -188,17 +188,22 @@ type Passed struct {
 	Done chan<- struct{}
 }
 
-func (Hello) isEvent()        {}
-func (TurnStart) isEvent()    {}
-func (TurnEnd) isEvent()      {}
-func (ToolStep) isEvent()     {}
-func (PromptResult) isEvent() {}
-func (LateRefusal) isEvent()  {}
-func (Answered) isEvent()     {}
-func (FinalTotals) isEvent()  {}
-func (Closed) isEvent()       {}
-func (Drained) isEvent()      {}
-func (Passed) isEvent()       {}
+type UnmappedControl struct {
+	Done chan<- struct{}
+}
+
+func (Hello) isEvent()           {}
+func (TurnStart) isEvent()       {}
+func (TurnEnd) isEvent()         {}
+func (ToolStep) isEvent()        {}
+func (PromptResult) isEvent()    {}
+func (LateRefusal) isEvent()     {}
+func (Answered) isEvent()        {}
+func (FinalTotals) isEvent()     {}
+func (Closed) isEvent()          {}
+func (Drained) isEvent()         {}
+func (Passed) isEvent()          {}
+func (UnmappedControl) isEvent() {}
 
 // eventQueue is the ordered, unbounded hand-off between every connection's reader and the one
 // channel Events() returns.

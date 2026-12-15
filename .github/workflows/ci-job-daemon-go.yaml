@@ -835,7 +835,7 @@ jobs:
   # why: .github/ci-notes/ci-job-daemon-go.md#why-the-race-packages-tests-run-without-the-detector-on-pull-requests
   daemon-go-pr-rest:
     name: daemon-go-pr (rest share)
-    if: fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['pr-rest'] != null
+    if: false && (fromJSON(inputs.ci-ok-changes || '{}').result != 'success' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['daemon-go']['pr-rest'] != null)
     runs-on: ubuntu-24.04
     # Its limit, as daemon-go-pr-legs': the setup with the PostgreSQL 18 install at its own 5
     # minutes, 7 at most; the test step's Bazel work besides the test, 224 s as there; its

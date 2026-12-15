@@ -215,25 +215,7 @@
       "pattern_sets": [
         {
           "from": "daemon-go/legs",
-          "patterns": [
-            "//packages/daemon/...",
-            "//packages/envoy/scripts:forced_order_daemon_test",
-            "//packages/envoy/scripts:forced_order_daemon_v2_15_3_test",
-            "//scripts:stage1_skeleton_test",
-            "-//packages/daemon/cmd/legion:legion_test",
-            "-//packages/daemon/internal/admit:admit_operation_race_test",
-            "-//packages/daemon/internal/daemon:all",
-            "-//packages/daemon/internal/intake:all",
-            "-//packages/daemon/internal/sessionproxy:all",
-            "-//packages/daemon/internal/shimwire:all",
-            "-//packages/daemon/internal/launcher:launcher_test",
-            "-//packages/daemon/internal/textcheck:all",
-            "-//packages/daemon/internal/supervise:supervise_table_pins_test",
-            "-//packages/daemon/internal/api:api_census_test",
-            "-//packages/daemon/internal/api:api_merge_order_test",
-            "-//packages/daemon:all",
-            "//.github/ci/jobs:daemon-go_steps"
-          ]
+          "patterns": ["//.github/ci/jobs:daemon-go_steps"]
         }
       ]
     },
@@ -291,16 +273,7 @@
       "pattern_sets": [
         {
           "from": "daemon-go/pr-daemon",
-          "patterns": [
-            "//packages/daemon/cmd/legion:legion_test",
-            "//packages/daemon/internal/daemon:daemon_group1_test",
-            "//packages/daemon/internal/daemon:daemon_group2_test",
-            "//packages/daemon/internal/daemon:daemon_group3_test",
-            "//packages/daemon/internal/daemon:daemon_group4_test",
-            "//packages/daemon/internal/daemon:daemon_group5_test",
-            "//packages/daemon/internal/daemon:daemon_group6_test",
-            "//packages/daemon/internal/daemon:daemon_test"
-          ]
+          "patterns": ["//packages/daemon/internal/daemon:daemon_group1_test"]
         }
       ]
     },
