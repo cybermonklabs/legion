@@ -693,11 +693,13 @@ func TestAStopThatNoResultAnswersByItsBoundDidNotTake(t *testing.T) {
 // A stop line states how long its plugin waits for the answer, and the stop's bound is that wait
 // less the 500 ms the answer needs to reach the plugin. The current claude-envoy waits 4.5 s, so a
 // turn whose interrupted result comes 3.5 s after its stop's line, past the 3 s bound the bridge
-// held before, is a stop that took: it is answered stopped. claude-envoy 7.3.0's line states no
+// held before, is a stop that took: it is answered stopped; and its stop whose turn has no result
+// is answered not_taken at 4 s, while the plugin still waits. claude-envoy 7.3.0's line states no
 // wait, and that plugin gives the stop up at 3.5 s and drops a later answer, so its stop keeps the
 // 3 s bound and is answered not_taken then, while the plugin still waits. A head with one 3 s
-// bound answers the first not_taken; one that bounds every stop at 4 s leaves the second
-// unanswered until 7.3.0 has given it up.
+// bound answers the first not_taken; one that leaves the answer no room answers the second only at
+// 4.5 s, as the plugin gives it up; one that bounds every stop at 4 s leaves the third unanswered
+// until 7.3.0 has given it up.
 func TestAStopsBoundIsTheWaitItsLineStatesLessItsAnswer(t *testing.T) {
 	t.Run("the current claude-envoy's line", func(t *testing.T) {
 		clock := &stopClock{}
@@ -710,6 +712,23 @@ func TestAStopsBoundIsTheWaitItsLineStatesLessItsAnswer(t *testing.T) {
 		r.release("stop-result")
 		c.stopAnswer("stop", "stopped")
 		r.endPrompt("prompt", true)
+	})
+	t.Run("the current claude-envoy's line with no result", func(t *testing.T) {
+		clock := &stopClock{}
+		r := newRigOn(t, clock, "--resume", sessionID)
+		turn := r.beginStopPrompt("stop-no-init")
+		c := r.requestStop("stop", turn)
+		r.waitInterrupts(1)
+		// The plugin's 4.5 s less the 500 ms the answer needs to reach it, stated here rather than
+		// taken from the bridge's own constants.
+		clock.raise(4*time.Second - time.Nanosecond)
+		c.noAnswer()
+		clock.raise(4 * time.Second)
+		if got, answered := c.answerWithin(time.Second); !answered || got.Outcome != "not_taken" {
+			t.Fatalf("the stop got %+v (answered %t) at 4 s, want not_taken: its bound is the 4.5 s its line states less 500 ms", got, answered)
+		}
+		r.release("stop-result")
+		r.endPrompt("prompt", false)
 	})
 	t.Run("claude-envoy 7.3.0's line", func(t *testing.T) {
 		clock := &stopClock{}
