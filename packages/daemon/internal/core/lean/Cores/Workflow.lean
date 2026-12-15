@@ -55,6 +55,10 @@ import Cores.Workflow.Faults.AttestNamesOnly
 import Cores.Workflow.Rows.FailedFix
 import Cores.Workflow.Faults.FailedFixUncounted
 import Cores.Workflow.Faults.FailedFixCountsAll
+import Cores.Workflow.Rows.HeadFailed
+import Cores.Workflow.Rows.ChangeGuard
+import Cores.Workflow.Faults.HeadFailedIgnored
+import Cores.Workflow.Faults.WaitingHoldsChange
 
 /-!
 # The workflow core's copy, its proofs and its planted faults

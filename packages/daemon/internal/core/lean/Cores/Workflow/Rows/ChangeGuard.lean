@@ -1,0 +1,56 @@
+import Cores.Workflow.Rows.HeadFailed
+
+/-!
+# Row 6's guard: only an open run holds the defect's next change
+
+A recorded defect's next change starts only when no task runs (R22). LEGION ruled (19:28Z) what "runs" means
+for that guard: a task holds the next change only while one of its steps has an attempt in progress, an open
+run. A task that waits on its inputs, one that waits on a declared wait with no open run, and a cancelled task
+do not hold it; the change's plan version decides what becomes of them. The runner applies the guard
+(`startChangeIfDue`); the core holds the open runs it reads (`State.openRuns`).
+
+`cancel_frees_change` is row 1's cancel read against this guard: the cancel owes no start, so it opens no
+attempt, and once the open runs end the next change can start, whatever the cancelled task and the tasks that
+need it wait on. `Faults/WaitingHoldsChange.lean` plants the guard that counts a waiting task as running and
+shows the deadlock it makes.
+-/
+
+namespace Workflow.Rows.ChangeGuard
+
+open Workflow Workflow.Rows Workflow.Rows.HeadFailed
+
+/-- A task holds the next change while one of its steps has an open run. -/
+def holdsChange (s : State) (t : Task) : Bool := s.openRuns.any (fun r => r.task == t.id)
+
+/-- A guard: whether a task holds the next change. -/
+abbrev Guard := State → Task → Bool
+
+/-- The next change may start under guard `g`: no task holds it. -/
+def mayStart (g : Guard) (s : State) : Bool := !(s.tasks.any (g s))
+
+/-- The rule for a guard, read against row 1's cancel: from the state a cancel reaches, once the open runs
+have ended (the runner closes them on their `end_step`), the next change may start. -/
+def FreesChange (g : Guard) : Prop :=
+  ∀ (s : State) (at_ : Core.Time) (hf : HeadFailed), Contract s → CurrentHead s hf →
+    implements (named s hf) = false → (∀ x ∈ implementationInputs s.tasks (named s hf), OnMain (taskOf s.tasks x).1) →
+    ∀ s'' : State, s''.tasks = (step s (NewHeadFailed at_ hf)).1.tasks → s''.openRuns = [] → mayStart g s'' = true
+
+theorem frees_change : FreesChange holdsChange := by
+  intro s at_ hf _ _ _ _ s'' _ hruns
+  simp [mayStart, holdsChange, hruns]
+
+/-- Row 1's cancel against row 6's guard: the cancel opens no attempt (it owes no start of any task), and once
+the open runs end the next change may start. -/
+theorem cancel_frees_change (s : State) (at_ : Core.Time) (hf : HeadFailed) (hc : Contract s) (h : CurrentHead s hf)
+    (himp : implements (named s hf) = false)
+    (hall : ∀ x ∈ implementationInputs s.tasks (named s hf), OnMain (taskOf s.tasks x).1) :
+    (∀ i, countStarts i (step s (NewHeadFailed at_ hf)).2 = 0) ∧
+      ∀ s'' : State, s''.tasks = (step s (NewHeadFailed at_ hf)).1.tasks → s''.openRuns = [] →
+        mayStart holdsChange s'' = true :=
+  ⟨(((head_failed_rule s at_ hf hc).2 h).2.1 himp hall).2.2.2.2.2.1,
+    frees_change s at_ hf hc h himp hall⟩
+
+/-- info: 'Workflow.Rows.ChangeGuard.cancel_frees_change' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms cancel_frees_change
+
+end Workflow.Rows.ChangeGuard

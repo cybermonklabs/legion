@@ -43,6 +43,9 @@ def TaskPassed : TaskState := "passed"
 def TaskVerifying : TaskState := "verifying"
 def TaskDone : TaskState := "done"
 def TaskHeld : TaskState := "held"
+/-- `workflow.TaskCancelled` (design row 1 of INFRA-3570, R16's cancellation): the task ended with no
+merge and no pass; the runner keeps its pushed head under an archival tag with the reason. -/
+def TaskCancelled : TaskState := "cancelled"
 
 def PullRequestOpen : String := "open"
 def PullRequestMerged : String := "merged"
@@ -479,6 +482,13 @@ structure PullRequestEvent where
   own : Bool
   tells : Bool
   deriving DecidableEq, Repr, Inhabited
+/-- `workflow.HeadFailed` (design row 1 of INFRA-3570): a check of CI (`kind` "ci") or the merge
+(`kind` "merge") failed at `head`, the head of `task`'s own pull request. -/
+structure HeadFailed where
+  task : String
+  head : String
+  kind : String
+  deriving DecidableEq, Repr, Inhabited
 
 structure Event where
   kind : EventKind
@@ -491,6 +501,7 @@ structure Event where
   agentWithdrawal : Core.Withdrawal := ""
   agentStart : Owe := default
   starting : StartPlace := default
+  headFailed : HeadFailed := default
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.NewReport`. -/
@@ -543,6 +554,15 @@ def NewSettleStart (at_ : Core.Time) (task : String) (place : Int64) : Event :=
   { kind := EventSettleStart, «at» := at_, report := default, effect := 0, point := default,
     pullRequest := default, starting := { task, place } }
 
+def EventHeadFailed : EventKind := "head_failed"
+def HeadFailedCI : String := "ci"
+def HeadFailedMerge : String := "merge"
+
+/-- `workflow.NewHeadFailed`. -/
+def NewHeadFailed (at_ : Core.Time) (failed : HeadFailed) : Event :=
+  { kind := EventHeadFailed, «at» := at_, report := default, effect := 0, point := default,
+    pullRequest := default, headFailed := failed }
+
 /-- `workflow.EffectKind`. -/
 abbrev EffectKind := String
 
@@ -564,6 +584,9 @@ def EffectTakeMerge : EffectKind := "take_merge"
 /-- Go's `EffectRecordDefect` (`types.go`): the runner records `Defect` as a defect of the issue (R22),
 for the failure of a step of a task that implements nothing, where no return can take the work back. -/
 def EffectRecordDefect : EffectKind := "record_defect"
+/-- Go's `EffectCancelTask` (design row 1 of INFRA-3570): the runner cancels `Defect.Task` as R16's
+cancellation does, its pushed head kept under an archival tag, with `Defect.Why` as the reason. -/
+def EffectCancelTask : EffectKind := "cancel_task"
 def EffectTellCloseHolds : EffectKind := "tell_close_holds"
 def EffectAwaitAgent : EffectKind := "await_agent"
 

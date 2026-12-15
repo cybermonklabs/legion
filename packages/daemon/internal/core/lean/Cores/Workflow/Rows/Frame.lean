@@ -50,6 +50,19 @@ theorem forIn_inv {α β : Type} (l : List α) (init : β) (f : α → β → Id
     | yield y => exact ih y h1
     | done y => exact h1
 
+/-- `forIn_inv`, where the step may read that the element is one of the list's. -/
+theorem forIn_inv_mem {α β : Type} (l : List α) (init : β) (f : α → β → Id (ForInStep β)) (P : β → Prop)
+    (h0 : P init) (hs : ∀ a ∈ l, ∀ b, P b → P (ForInStep.val (f a b))) : P (forIn l init f) := by
+  induction l generalizing init with
+  | nil => exact h0
+  | cons a l ih =>
+    rw [List.forIn_cons]
+    have h1 := hs a List.mem_cons_self init h0
+    generalize f a init = m at h1 ⊢
+    cases m with
+    | yield y => exact ih y h1 fun b hb => hs b (List.mem_cons_of_mem _ hb)
+    | done y => exact h1
+
 /-! ## `taskIndex` reads only the ids -/
 
 def firstIndex (id : String) : List String → Option Nat
