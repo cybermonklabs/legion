@@ -5119,6 +5119,10 @@ envoy-infra topology check --servers nats://hub.internal.example:4222 \
 ```
 
 The token identifies a service listed as `topology/-/*=<account>` in `BROKER_NATS_SERVICES`.
+The broker must run a release that declares `dispatch-ci-delivery` before a hub's provisioning Job
+runs this release's `apply`: the topology grant the broker gives comes from its own table, so an
+older broker's grant refuses the read of the durable, and `apply` stops on that permission error
+and exits 1 until the broker moves to such a release.
 The broker must know the `topology` kind before it can admit the Job.
 On a hub without an auth callout, replace `--token-file` with `--seed-file <path>` and give the
 seeded user a copy of `natsgrant.Topology()` as its permissions.
