@@ -845,7 +845,12 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 		// does not exist. The status is 200: requireFreshTag read this answer here before, and
 		// reported its empty ETag rather than its status, which it refuses first.
 		invalidated, _ := srv.poll(t, "bob@example.com", "artifact", issueStayA.PrimaryArtifactID, bobPrivTag)
-		requireNoETag(invalidated, http.StatusOK, "bob's tag once he is out of the group STAY1 lists")
+		if invalidated.Code != http.StatusOK {
+			t.Fatalf("bob's tag once he is out of the group STAY1 lists: status=%d body=%s, want 200", invalidated.Code, invalidated.Body.String())
+		}
+		if got := invalidated.Header().Get("ETag"); got != "" {
+			t.Errorf("bob's tag once he is out of the group STAY1 lists: ETag=%q, want none", got)
+		}
 		gone := uuid.NewString()
 		missing, _ := srv.poll(t, "bob@example.com", "artifact", gone, bobPrivTag)
 		want := strings.ReplaceAll(missing.Body.String(), gone, issueStayA.PrimaryArtifactID)
