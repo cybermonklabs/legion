@@ -460,3 +460,14 @@ filegroup(
         "//packages/daemon/internal/ghroute:__pkg__",
     ],
 )
+
+# The tmux runtime's real-tmux tests take this legion as a runfile, linked as their host build was.
+# keep
+go_binary(
+    name = "legion_test_nocurl",
+    basename = "legion",
+    embed = [":legion_lib"],
+    race = "off",
+    visibility = ["//packages/daemon/internal/runtime/tmux:__pkg__"],
+    x_defs = {"main.leakguardCurl": "/nonexistent/legion-test-names-no-curl"},
+)
