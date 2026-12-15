@@ -571,9 +571,9 @@ select count(*)
 
 // listNearCopyChecksV2 answers GET /api/v2/projects/{key}/near-copy-checks: the rows GET
 // /api/v1/near-copy-checks?project={key} reads, in the envelope, paged by limit and offset in
-// place of /api/v1's after and next_after, since this read is none of the logs of
-// dispatch://INFRA-4071/spec R5. The sight gate holds the project to the caller; a parent of
-// another project it does not see is left out (hideUnseenParents).
+// place of /api/v1's after and next_after, since this read is no log. The sight gate holds the
+// project to the caller; a parent of another project it does not see is left out
+// (hideUnseenParents).
 func (s *server) listNearCopyChecksV2(w http.ResponseWriter, r *http.Request) {
 	_, viewer, ok := s.actingViewer(w, r)
 	if !ok {
@@ -623,7 +623,7 @@ func (s *server) listNearCopyChecksV2(w http.ResponseWriter, r *http.Request) {
 
 // getNearCopyCheckV2 answers GET /api/v2/near-copy-checks/{id}: the row GET
 // /api/v1/near-copy-checks/{id} reads (readNearCopyCheck), an id that is no uuid naming no row
-// either (dispatch://INFRA-4071/spec R7), nor one of a project the caller does not see.
+// either, nor one of a project the caller does not see.
 func (s *server) getNearCopyCheckV2(w http.ResponseWriter, r *http.Request) {
 	_, viewer, ok := s.actingViewer(w, r)
 	if !ok {

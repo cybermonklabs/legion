@@ -23,8 +23,7 @@ import (
 
 // listArchitectureSources answers every source of every project the caller sees
 // (access.ProjectClause), by project and then in the order each project's sources were added. Its
-// /api/v2 route is one project's list, so its /api/v1 answer links each project it holds
-// (dispatch://INFRA-4071/spec R3.1).
+// /api/v2 route is one project's list, so its /api/v1 answer links each project it holds.
 func (s *server) listArchitectureSources(w http.ResponseWriter, r *http.Request) {
 	_, viewer, ok := s.actingViewer(w, r)
 	if !ok {
