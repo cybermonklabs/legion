@@ -23,7 +23,8 @@ def openKey (x : Effect) : String × String × Int64 := (x.«open».kind, x.«op
 /-- The events at which the core opens a notice obligation: a `notice_ready` of a notice that tells
 no obligation, opening that notice; or a `prepared` whose refusal the owner is told of. -/
 def NoticeOpenAt (e : Event) (o : Core.Open) : Prop :=
-  (e.kind = EventNoticeReady ∧ e.noticeReady.telling = false ∧ o.subject = e.noticeReady.notice) ∨
+  (e.kind = EventNoticeReady ∧ e.noticeReady.telling = false ∧
+    o.subject = Core.deliveryNoticeSubject e.noticeReady.to e.noticeReady.notice) ∨
     e.kind = EventPrepared
 
 /-- `x` is an effect the step that applies `e` may emit, where the core held the obligations `O`. -/
@@ -53,19 +54,19 @@ theorem consecutive_append :
 theorem opens_append (a b : List Effect) : opens (a ++ b) = opens a ++ opens b := by
   simp [opens, List.filter_append]
 
-/-- An obligation ends by a Close, a Moot, or carriage of its notice. Carriage identifies the
-notice by subject, not episode. -/
+/-- An obligation ends by a Close, a Moot, or carriage of its notice. -/
 def Ends (x : Effect) (o : Owed) : Prop :=
   (x.kind = EffectClose ∧ (x.close.kind, x.close.subject, x.close.episode) = oKey o) ∨
   (x.kind = EffectMoot ∧ (x.moot.kind, x.moot.subject, x.moot.episode) = oKey o) ∨
-  (x.kind = EffectNoticeCarried ∧ o.kind = KindNotice ∧ x.noticeCarried.notice = o.subject)
+  (x.kind = EffectNoticeCarried ∧ o.kind = KindNotice ∧ x.noticeCarried.subject = o.subject ∧
+    x.noticeCarried.episode = o.episode)
 
 theorem Ends.of_key {x : Effect} {o o' : Owed} (h : Ends x o) (hk : oKey o = oKey o') : Ends x o' := by
-  rcases h with ⟨h1, h2⟩ | ⟨h1, h2⟩ | ⟨h1, h2, h3⟩
+  rcases h with ⟨h1, h2⟩ | ⟨h1, h2⟩ | ⟨h1, h2, h3, h4⟩
   · exact Or.inl ⟨h1, h2.trans hk⟩
   · exact Or.inr (Or.inl ⟨h1, h2.trans hk⟩)
   · simp only [oKey, Prod.mk.injEq] at hk
-    exact Or.inr (Or.inr ⟨h1, hk.1 ▸ h2, h3.trans hk.2.1⟩)
+    exact Or.inr (Or.inr ⟨h1, hk.1 ▸ h2, h3.trans hk.2.1, h4.trans hk.2.2⟩)
 
 /-- `st'` appended to `st` only effects that `P` takes, whose Opens name the next episodes; every
 obligation it holds it held before or opened among them; and every obligation it held it still
@@ -251,7 +252,8 @@ theorem St.openDeliver_ext (a id : String) : Ext (Allowed O e) st (st.openDelive
 /-- `addNotice` opens the next episode of a new notice that tells no obligation, at a `notice_ready`
 of that notice or at a `prepared`. -/
 theorem St.addNotice_ext (id to issue cause : String) (telling : Bool)
-    (he : (e.kind = EventNoticeReady ∧ id = e.noticeReady.notice ∧ telling = e.noticeReady.telling) ∨
+    (he : (e.kind = EventNoticeReady ∧ id = e.noticeReady.notice ∧ to = e.noticeReady.to ∧
+      telling = e.noticeReady.telling) ∨
       e.kind = EventPrepared) :
     Ext (Allowed O e) st (st.addNotice id to issue cause telling) := by
   unfold St.addNotice
@@ -262,8 +264,8 @@ theorem St.addNotice_ext (id to issue cause : String) (telling : Bool)
     · exact Ext.of_same rfl rfl rfl
     · rename_i ht
       refine (Ext.of_same rfl rfl rfl).trans (Ext.open_owe _ _ _ ⟨rfl, Or.inr ⟨rfl, rfl⟩⟩ (fun _ => ?_) rfl rfl)
-      rcases he with ⟨h1, h2, h3⟩ | h
-      · exact Or.inl ⟨h1, by rw [← h3]; simpa using ht, h2⟩
+      rcases he with ⟨h1, h2, hto, h3⟩ | h
+      · exact Or.inl ⟨h1, by rw [← h3]; simpa using ht, by simp [hto, h2]⟩
       · exact Or.inr h
 
 theorem St.setState_ext (s : State) (hl : s.lastEpisode = st.s.lastEpisode) (ho : s.owed = st.s.owed) :
@@ -720,7 +722,7 @@ theorem St.noticeWithdrawn_ext (w : Withdrawn) (hO : ∀ o ∈ st.s.owed, o ∈ 
       simp only [noticeWait, Bool.and_eq_true, beq_iff_eq] at hp
       refine ⟨by show ("moot" : String) ≠ "open"; decide,
         allowed_moot _ rfl ?_ ⟨o, hO o (by simpa using ho), rfl, rfl, rfl⟩, Or.inr (Or.inl ⟨rfl, rfl⟩)⟩
-      exact Or.inr (Or.inl ⟨hp.1, hk, hp.2.trans (St.noticeOf_id _ hn), rfl⟩)
+      exact Or.inr (Or.inl ⟨hp.1, hk, ⟨n.to, by rw [hp.2, St.noticeOf_id _ hn]⟩, rfl⟩)
 
 theorem St.noticeShown_ext (ev : NoticeShown)
     (he : e.kind = EventNoticeShown ∧ ev = e.noticeShown) : Ext (Allowed O e) st (st.noticeShown ev) := by
@@ -733,28 +735,39 @@ theorem St.noticeShown_ext (ev : NoticeShown)
     split
     · exact Ext.refl _
     · refine Ext.trans (St.unneed_ext st n) ?_
-      refine Ext.trans ?_ (St.removeNotice_ext _ _)
       let t := st.unneed n
-      have ht : (st.unneed n).s.owed = st.s.owed := by
-        unfold St.unneed
-        split <;> rfl
-      let x := noticeCarriedEffect ⟨n.id, e.noticeShown.agent, e.noticeShown.launch⟩
-      refine ⟨[{ x with id := t.s.lastEffect + 1 }], rfl, ?_, ?_, ?_, ?_⟩
-      · intro y hy
-        simp only [List.mem_singleton] at hy
-        subst y
-        exact allowed_carried _ rfl ⟨hk, St.noticeOf_id _ hn, rfl, rfl⟩
-      · simp [opens, x, noticeCarriedEffect, effect, EffectNoticeCarried, EffectOpen, Consecutive,
-          St.emit_eq, St.setOwed_eq]
-      · intro o ho
-        have ho' : o ∈ removeFirst (noticeWait n.id) t.s.owed := by
-          simpa only [t, St.emit_eq, St.setOwed_eq, ht] using ho
-        exact Or.inl ⟨o, mem_removeFirst_subset _ _ _ ho', rfl⟩
-      · intro o ho
-        rcases mem_removeFirst_or_match (noticeWait n.id) t.s.owed o ho with ho' | hm
-        · exact Or.inl ⟨o, by simpa only [t, St.emit_eq, St.setOwed_eq, ht] using ho', rfl⟩
-        · simp only [noticeWait, Bool.and_eq_true, beq_iff_eq] at hm
-          exact Or.inr ⟨_, List.mem_singleton_self _, Or.inr (Or.inr ⟨rfl, hm.1, hm.2.symm⟩)⟩
+      cases how : t.owedOf KindNotice (Core.deliveryNoticeSubject n.to n.id) with
+      | none =>
+        simp only [← t, how]
+        refine (Ext.emit t _ (by decide) (allowed_carried _ rfl
+          ⟨hk, St.noticeOf_id _ hn, rfl, rfl⟩)).trans (St.removeNotice_ext _ _)
+      | some owed =>
+        have hfind : t.s.owed.find? (noticeWait n) = some owed := by
+          simpa only [St.owedOf, noticeWait] using how
+        have hkind : owed.kind = KindNotice := by
+          have hp := List.find?_some hfind
+          simp only [noticeWait, Bool.and_eq_true, beq_iff_eq] at hp
+          exact hp.1
+        simp only [← t, how]
+        refine Ext.trans ?_ (St.removeNotice_ext _ _)
+        let x := noticeCarriedEffect ⟨n.id, e.noticeShown.agent, e.noticeShown.launch, owed.subject, owed.episode⟩
+        refine ⟨[{ x with id := t.s.lastEffect + 1 }], rfl, ?_, ?_, ?_, ?_⟩
+        · intro y hy
+          simp only [List.mem_singleton] at hy
+          subst y
+          exact allowed_carried _ rfl ⟨hk, St.noticeOf_id _ hn, rfl, rfl⟩
+        · simp [opens, x, noticeCarriedEffect, effect, EffectNoticeCarried, EffectOpen, Consecutive,
+            St.emit_eq, St.setOwed_eq]
+        · intro o ho
+          have ho' : o ∈ removeFirst (noticeWait n) t.s.owed := by
+            simpa only [St.emit_eq, St.setOwed_eq] using ho
+          exact Or.inl ⟨o, mem_removeFirst_subset _ _ _ ho', rfl⟩
+        · intro o ho
+          rcases mem_removeFirst_or_find (noticeWait n) t.s.owed o ho with ho' | hf
+          · exact Or.inl ⟨o, by simpa only [St.emit_eq, St.setOwed_eq] using ho', rfl⟩
+          · have : o = owed := Option.some.inj (hf.symm.trans hfind)
+            subst o
+            exact Or.inr ⟨_, List.mem_singleton_self _, Or.inr (Or.inr ⟨rfl, hkind, rfl, rfl⟩)⟩
 
 theorem St.taskReady_ext (ev : TaskReady) : Ext (Allowed O e) st (st.taskReady ev) := by
   unfold St.taskReady
@@ -854,7 +867,7 @@ theorem St.apply_ext (hO : ∀ o ∈ st.s.owed, o ∈ O) : Ext (Allowed O e) st 
        first
         | exact St.taskReady_ext _ _
         | exact St.taskWithdrawn_ext _ _ hO hk
-        | exact St.addNotice_ext _ _ _ _ _ _ (Or.inl ⟨hk, rfl, rfl⟩)
+        | exact St.addNotice_ext _ _ _ _ _ _ (Or.inl ⟨hk, rfl, rfl, rfl⟩)
         | exact St.noticeWithdrawn_ext _ _ hO ⟨hk, rfl⟩
         | exact St.compactAsked_ext _ _
         | exact St.begin_ext _ _

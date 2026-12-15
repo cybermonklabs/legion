@@ -97,7 +97,8 @@ def OpensAtTrigger (f : StepFn) : Prop :=
     (e.kind = EventNoticeReady → e.noticeReady.telling = false →
       (∀ n ∈ s.notices, n.id ≠ e.noticeReady.notice) →
       ((opens (f l s e).2).head?).map (·.«open») = some
-        ⟨KindNotice, e.noticeReady.notice, s.lastEpisode + 1, e.noticeReady.to, Core.NoticeBound, 0⟩) ∧
+        ⟨KindNotice, Core.deliveryNoticeSubject e.noticeReady.to e.noticeReady.notice,
+          s.lastEpisode + 1, e.noticeReady.to, Core.NoticeBound, 0⟩) ∧
     (e.kind = EventNoticeReady → (e.noticeReady.telling = true ∨ ∃ n ∈ s.notices, n.id = e.noticeReady.notice) →
       ∀ x ∈ (f l s e).2, x.kind = EffectOpen → x.«open».kind ≠ KindNotice)
 
@@ -134,7 +135,8 @@ block's word (`backlog`, `project_pause`, else `task_stopped`); or the task's re
 left to say (`nothing_to_tell`). -/
 def MootAt (e : Event) (m : Core.Moot) : Prop :=
   (m.kind = KindDeliver ∧ e.kind = EventTaskWithdrawn ∧ m.by_ = Core.TaskWithdrawn) ∨
-  (m.kind = KindNotice ∧ e.kind = EventNoticeWithdrawn ∧ m.subject = e.withdrawn.id ∧ m.by_ = Core.TaskWithdrawn) ∨
+  (m.kind = KindNotice ∧ e.kind = EventNoticeWithdrawn ∧
+    (∃ to_, m.subject = Core.deliveryNoticeSubject to_ e.withdrawn.id) ∧ m.by_ = Core.TaskWithdrawn) ∨
   (m.kind = KindDeliver ∧ e.kind = EventFacts ∧ e.facts.facts.blocked ≠ "" ∧
     m.by_ = blockWithdrawal e.facts.facts.blocked) ∨
   (m.kind = KindDeliver ∧ e.kind = EventRendered ∧ e.rendered.nothing = true ∧ m.by_ = Core.NothingToTell)
@@ -182,7 +184,8 @@ def ShowCarries (f : StepFn) : Prop :=
       n.phase ≠ NoticeWaiting → n.attempt.n = e.noticeShown.attempt →
       n.attempt.recipient = e.noticeShown.agent → n.attempt.launch = e.noticeShown.launch →
       ∃ x ∈ (f l s e).2, x.kind = EffectNoticeCarried ∧
-        x.noticeCarried = ⟨n.id, e.noticeShown.agent, e.noticeShown.launch⟩
+        x.noticeCarried.notice = n.id ∧ x.noticeCarried.agent = e.noticeShown.agent ∧
+          x.noticeCarried.launch = e.noticeShown.launch
 
 /-- `delivery_work_point_keeps`: at a `work_point` the core may send again, but ends no obligation:
 the step emits no Close and no Moot, and every obligation the core held, by its kind, subject and

@@ -551,6 +551,8 @@ structure NoticeCarried where
   notice : String
   agent : String
   launch : Int64
+  subject : String
+  episode : Int64
   deriving DecidableEq, Repr, Inhabited
 
 /-- `delivery.Need` -/

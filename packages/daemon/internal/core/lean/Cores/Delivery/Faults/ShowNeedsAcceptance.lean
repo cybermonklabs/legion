@@ -38,7 +38,8 @@ def ShowClause (f : StepFn) (l : Limits) (s : State) (e : Event) (n : Notice) : 
     n.phase ≠ NoticeWaiting → n.attempt.n = e.noticeShown.attempt →
     n.attempt.recipient = e.noticeShown.agent → n.attempt.launch = e.noticeShown.launch →
     ∃ x ∈ (f l s e).2, x.kind = EffectNoticeCarried ∧
-      x.noticeCarried = ⟨n.id, e.noticeShown.agent, e.noticeShown.launch⟩
+      x.noticeCarried.notice = n.id ∧ x.noticeCarried.agent = e.noticeShown.agent ∧
+        x.noticeCarried.launch = e.noticeShown.launch
 
 /-- The notice as the published state holds it. -/
 def heldNotice (f : StepFn) : Notice := ((runOf f defaults default published).notices.find? (·.id == "N1")).getD default

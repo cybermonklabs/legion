@@ -21,6 +21,12 @@ def StartBound : Bound := "start"
 def DeliverBound : Bound := "deliver"
 def NoticeBound : Bound := "notice"
 
+def workflowNoticeSubject (issue task : String) : String := "workflow:" ++ issue ++ "/" ++ task
+def deliveryNoticeSubject (agent notice : String) : String := "delivery:" ++ agent ++ "/" ++ notice
+
+example : workflowNoticeSubject "issue" "task" = "workflow:issue/task" := by decide
+example : deliveryNoticeSubject "agent" "notice" = "delivery:agent/notice" := by decide
+
 /--
 `core.Open`: creates the obligation (kind, subject, episode), owed by `owner`. Its work limit is
 the bound `workLimit` when `until` is 0, and ends at `until` otherwise.

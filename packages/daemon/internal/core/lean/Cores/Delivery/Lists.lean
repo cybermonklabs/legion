@@ -41,6 +41,22 @@ theorem mem_removeFirst_or_match {α : Type} (p : α → Bool) :
         · exact Or.inl (List.mem_cons_of_mem _ h)
         · exact Or.inr h
 
+theorem mem_removeFirst_or_find {α : Type} (p : α → Bool) :
+    ∀ (xs : List α) (x : α), x ∈ xs → x ∈ removeFirst p xs ∨ xs.find? p = some x
+  | [], _, h => by simp at h
+  | y :: ys, x, h => by
+    simp only [List.mem_cons] at h
+    simp only [removeFirst, List.find?_cons]
+    split
+    · rcases h with rfl | h
+      · exact Or.inr rfl
+      · exact Or.inl h
+    · rcases h with rfl | h
+      · exact Or.inl (List.mem_cons_self ..)
+      · rcases mem_removeFirst_or_find p ys x h with h | h
+        · exact Or.inl (List.mem_cons_of_mem _ h)
+        · exact Or.inr h
+
 theorem find?_modifyFirst {α κ : Type} (p q : α → Bool) (f : α → α) (key : α → κ)
     (hq : ∀ x, q (f x) = q x) (hk : ∀ x, key (f x) = key x) :
     ∀ xs : List α, ((modifyFirst p f xs).find? q).map key = (xs.find? q).map key
