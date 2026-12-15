@@ -220,7 +220,7 @@ func (a *Admission) tellStalledTrees(ctx context.Context, tx pgx.Tx, issues []re
 	// here only where such a tree stands, and otherwise by the clause, if the pass gets that far.
 	var working map[string]struct{}
 	if claimed {
-		if working, err = a.workingTrees(ctx, tx, issues, facts, claims, now); err != nil {
+		if working, err = a.workingTrees(ctx, tx, issues, claims, now); err != nil {
 			return err
 		}
 		stalled = slices.DeleteFunc(stalled, func(root record.Issue) bool {
@@ -284,7 +284,7 @@ func (a *Admission) tellStalledTrees(ctx context.Context, tx pgx.Tx, issues []re
 	// claim term reads the trees R6 counts at work, the set step 2 built if it built one.
 	holds := lineHoldsOf(issues, facts, slots, line, dropped)
 	if working == nil {
-		if working, err = a.workingTrees(ctx, tx, issues, facts, claims, now); err != nil {
+		if working, err = a.workingTrees(ctx, tx, issues, claims, now); err != nil {
 			return err
 		}
 	}
@@ -411,8 +411,7 @@ func (a *Admission) tellStalledTrees(ctx context.Context, tx pgx.Tx, issues []re
 // read inside the pass's own transaction, as the claims were. It reads no phase row
 // (workflow.PhaseWorkerOwedTurn), which the tick's list adds to leave out a worker owed no turn:
 // such a worker is stopped all the more, and R6 names SilentPhaseWorker alone.
-func (a *Admission) workingTrees(ctx context.Context, tx pgx.Tx, issues []record.Issue, facts record.LineFacts,
-	claims []record.TreeClaim, now time.Time,
+func (a *Admission) workingTrees(ctx context.Context, tx pgx.Tx, issues []record.Issue, claims []record.TreeClaim, now time.Time,
 ) (map[string]struct{}, error) {
 	byKey := make(map[string]record.Issue, len(issues))
 	memberOf := make(map[string]string, len(issues))
@@ -447,14 +446,13 @@ func (a *Admission) workingTrees(ctx context.Context, tx pgx.Tx, issues []record
 		asked[held.Issue] = struct{}{}
 		judged = append(judged, byKey[held.Issue])
 	}
-	workers, runs, err := a.phaseWorkers(ctx, tx, judged, byKey, facts)
+	workers, runs, err := a.phaseWorkers(ctx, tx, judged, byKey)
 	if err != nil {
 		return nil, err
 	}
 	silent := make(map[claim.Token]struct{}, len(workers))
 	for _, worker := range workers {
-		gate := facts.Gates[worker.issue.Tree]
-		if workflow.SilentPhaseWorker(worker.issue, worker.root, gate, worker.role, worker.step.Phase, runs[worker.token], a.workerSilence, now) {
+		if workflow.SilentPhaseWorker(worker.issue, worker.root, worker.role, worker.step.Phase, runs[worker.token], a.workerSilence, now) {
 			silent[worker.token] = struct{}{}
 		}
 	}

@@ -1485,14 +1485,14 @@ func later(a, b time.Time) time.Time {
 // narrower question than the cap asks. gate is the design
 // gate of the issue's tree root, the zero value for a root with no step of it registered.
 //
-// Four readers are left. Three ask about a worker rather than about the cap: CanWaitOnPerson,
-// which lets a root hand work to a person only while its architect has work to hand over;
+// Three readers are left. Two ask about a worker rather than about the cap: CanWaitOnPerson,
+// which lets a root hand work to a person only while its architect has work to hand over; and
 // admit's resumeSlottedWorkers, which starts the phase worker of an issue that has lost its task
-// and must pass over one whose phase has no worker at all; and workflow's unpromptedPhaseWorker,
-// which finds a live phase worker nothing will prompt. The fourth, blockers.waitsOf, asks it
+// and must pass over one whose phase has no worker at all. The third, blockers.waitsOf, asks it
 // of a started issue at phase.Admitted to decide a slot release: a tree's root there whose
 // design gate has never opened is its architect at work, so it waits on nothing and keeps its
-// row.
+// row. The silence rule reads no phase: it judges the worker of each open step
+// (workflow's unpromptedPhaseWorker).
 //
 // Planning, implementing, testing, reviewing, step and retro each have a worker with work: step's
 // is the role of the deployment or of the issue's plan that the plan names for the step the

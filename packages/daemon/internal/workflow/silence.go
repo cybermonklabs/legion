@@ -60,7 +60,7 @@ func (e *Engine) workerSilent(ctx context.Context, tx pgx.Tx, fact intake.Worker
 	}
 	issue, now := read.scope.issue, e.now()
 	current := read.scope.workPhase()
-	if unpromptedPhaseWorker(issue, read.root, read.gate, fact.Role, current, read.run) {
+	if unpromptedPhaseWorker(issue, read.root, fact.Role, current, read.run) {
 		if ReportExplainsQuiet(read.run.Claim.ActivityBackground, read.run.Claim.ActivityNextReminderAt, now) {
 			return intake.Result{Unspent: true}, nil
 		}
@@ -68,7 +68,7 @@ func (e *Engine) workerSilent(ctx context.Context, tx pgx.Tx, fact intake.Worker
 			return intake.Result{Unspent: true}, nil
 		}
 	}
-	if !SilentPhaseWorker(issue, read.root, read.gate, fact.Role, current, read.run, fact.Bound, now) {
+	if !SilentPhaseWorker(issue, read.root, fact.Role, current, read.run, fact.Bound, now) {
 		return intake.Result{}, nil
 	}
 	// A step after the fact's is a turn taken since the sweep read; that silence is over, and a
@@ -111,9 +111,10 @@ func (e *Engine) workerSilentWaiting(ctx context.Context, tx pgx.Tx, s TaskScope
 const workerSilentWaitDid = "the daemon wrote no start row: the issue gave its admission slot back to wait on another issue, and a start would wait for that slot and hold the pod meanwhile. " +
 	"The first sweep after the issue holds a slot again sends the worker its phase's task if it is still quiet; to reach it before then, message it"
 
-// phaseWorkerRecord reads what both silence facts are decided from: the issue, its tree root, the
-// tree's design gate, and the stored run of the named worker. The sweep cannot authorize a
-// different claim of the same role or a worker whose completion already stands.
+// phaseWorkerRecord reads what both silence facts are decided from: the issue, its tree root and
+// the stored run of the named worker, the worker of an open step of role (OpenStepsOf) whatever
+// phase the issue's record names. The sweep cannot authorize a different claim of the same role
+// or a worker whose completion already stands.
 func (e *Engine) phaseWorkerRecord(ctx context.Context, tx pgx.Tx, key string, generation uint64, role claim.Role, swept claim.Token) (*phaseWorkerReading, error) {
 	issue, err := e.store.Issue(ctx, tx, key)
 	if err != nil || issue == nil {
@@ -198,15 +199,11 @@ func (e *Engine) phaseWorkerRecord(ctx context.Context, tx pgx.Tx, key string, g
 			return nil, err
 		}
 	}
-	gates, err := e.store.GatesOf(ctx, tx, issue.Tree)
-	if err != nil {
-		return nil, err
-	}
 	run, err := e.store.RoleRun(ctx, tx, token, *issue, role)
 	if err != nil {
 		return nil, err
 	}
-	return &phaseWorkerReading{scope: scope, root: *root, gate: record.TreeGate{Steps: e.cfg.Steps, Rows: gates}, run: run, entry: entry}, nil
+	return &phaseWorkerReading{scope: scope, root: *root, run: run, entry: entry}, nil
 }
 
 // phaseWorkerReading is what phaseWorkerRecord answers: scope is the scope of the worker's step's
@@ -216,7 +213,6 @@ func (e *Engine) phaseWorkerRecord(ctx context.Context, tx pgx.Tx, key string, g
 type phaseWorkerReading struct {
 	scope TaskScope
 	root  record.Issue
-	gate  record.TreeGate
 	run   record.RoleRun
 	entry record.Run
 	waits bool
@@ -337,7 +333,7 @@ func (e *Engine) workerBackgroundStalled(ctx context.Context, tx pgx.Tx, fact in
 	}
 	issue, now := read.scope.issue, e.now()
 	current := read.scope.workPhase()
-	if !BackgroundStalledWorker(issue, read.root, read.gate, fact.Role, current, read.run, fact.Bound, now) {
+	if !BackgroundStalledWorker(issue, read.root, fact.Role, current, read.run, fact.Bound, now) {
 		return intake.Result{}, nil
 	}
 	// A report of another moment than the fact's is another reading than the one the sweep
@@ -360,10 +356,8 @@ func (e *Engine) workerBackgroundStalled(ctx context.Context, tx pgx.Tx, fact in
 // session reports background work of its own running, with that report past bound. current is the
 // phase of the selected task's step. This is the claim SilentPhaseWorker refuses for that report.
 // The `worker-background-stalled` handler and admission's tick list (admit's silentWorkers) read it.
-func BackgroundStalledWorker(issue, root record.Issue, gate record.TreeGate, role claim.Role, current phase.Phase, run record.RoleRun,
-	bound time.Duration, now time.Time,
-) bool {
-	if !unpromptedPhaseWorker(issue, root, gate, role, current, run) {
+func BackgroundStalledWorker(issue, root record.Issue, role claim.Role, current phase.Phase, run record.RoleRun, bound time.Duration, now time.Time) bool {
+	if !unpromptedPhaseWorker(issue, root, role, current, run) {
 		return false
 	}
 	c := run.Claim
