@@ -122,8 +122,9 @@ export interface Compared {
    *  the plain move's text has. From the text the key met and the key, never the box's output. */
   readonly movedEmptyMarkers?: readonly { readonly item: number; readonly line: number; readonly text: string; readonly lines: number }[];
   /** Every line of the plain move's text the key moves to a new place but code and HTML content,
-   *  with the independent model's bytes there, and how many lines that text has (`movedLinesAt`). */
-  readonly movedLines?: { readonly lines: number; readonly at: readonly { readonly line: number; readonly text: string }[] };
+   *  with the independent model's bytes there, whether GFM reads it as part of a link reference
+   *  definition, and how many lines that text has (`movedLinesAt`). */
+  readonly movedLines?: { readonly lines: number; readonly at: readonly { readonly line: number; readonly text: string; readonly definition?: boolean }[] };
   /** Reads Markdown as both boxes' items are read here, and their blocks. */
   read(markdown: string): readonly GfmItem[];
   readBlocks(markdown: string): readonly Block[];
@@ -1732,18 +1733,20 @@ export function classify(
   // Spec v86 R2 writes each structural whitespace piece of a moved line as spaces of its width
   // (`movedLinesAt`), code and HTML content apart. Where the textarea has the plain move's lines,
   // its line that holds the same bytes after its quotes, markers and padding as the model's holds
-  // no tab in them where the model's holds none, and an empty quote line is the model's bytes.
+  // no tab in them where the model's holds none, and an empty quote line is the model's bytes. A
+  // moved line of a link reference definition must hold the model's bytes after its quotes,
+  // markers and padding: no reading here compares a definition, so only its bytes show its loss.
   if (!compared.afterTyping && compared.movedLines !== undefined) {
     const lines = compared.textareaText.split("\n");
     const split = (line: string) => {
       const structure = LINE_STRUCTURE.exec(line)?.[0] ?? "";
       return { rest: line.slice(structure.length), structure };
     };
-    const wrong = lines.length === compared.movedLines.lines && compared.movedLines.at.some(({ line, text }) => {
+    const wrong = lines.length === compared.movedLines.lines && compared.movedLines.at.some(({ definition, line, text }) => {
       const got = lines[line] ?? "";
       const box = split(got);
       const model = split(text);
-      if (box.rest !== model.rest) return false;
+      if (box.rest !== model.rest) return definition === true;
       if (box.structure.includes("\t") && !model.structure.includes("\t")) return true;
       return model.rest === "" && model.structure.includes(">") && !LIST_MARKER_END.test(model.structure) && got !== text;
     });

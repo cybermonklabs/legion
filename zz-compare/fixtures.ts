@@ -5251,16 +5251,18 @@ const logicalEmptyHolder = "- a\n  - - \n  b\n  - - \n  b";
 const logicalEmptyPlan = adHoc(logicalEmptyHolder);
 const logicalOuter = logicalEmptyPlan.items.findIndex((item) => item.lineStart === 4);
 assert.ok(logicalOuter !== -1, "the logical-empty holder has its own original line-start place");
+// Plan v251: an empty item that holds a sublist, the box's empty outer holder of a line of two
+// markers included, splits as O3 says, so its parent's later paragraph stays where it was and X2
+// does not apply.
 for (const spec of [
   enterAt(logicalEmptyHolder, 4),
   { key: "Enter", scope: "caret", from: { item: logicalOuter, name: "line-start" } } satisfies KeySpec,
 ]) {
-  const refusal = readBackRefusalAt(logicalEmptyHolder, parse, logicalEmptyPlan.items, spec);
-  want(`O4 at ${spec.from.name} uses the box's empty outer holder, then X2 protects its parent's later paragraph`, [
+  want(`v251 O3 at ${spec.from.name} splits the box's empty outer holder before its parent's later paragraph`, [
     newlineIntentAt(logicalEmptyHolder, parse, logicalEmptyPlan.items, spec),
-    refusal?.reason,
-    refusal !== undefined && refusal.actual !== refusal.expected,
-  ], [{ operation: "O4", form: undefined }, "outside-block-changed", true]);
+    plainNewlineAt(logicalEmptyHolder, parse, logicalEmptyPlan.items, spec),
+    readBackRefusalAt(logicalEmptyHolder, parse, logicalEmptyPlan.items, spec),
+  ], [{ operation: "O3", form: 4 }, { text: "- a\n\n  - \n  - - \n  b\n\n  - - \n  b", caret: 14 }, undefined]);
 }
 for (const row of [
   {
@@ -5526,7 +5528,7 @@ for (const [name, text, caret, operation, form, after, afterCaret] of [
   ["C-4 a no-break space at a split inside strong words stays a word", "- Alpha **Bold\u00a0text**\n  - Bravo\n- Charlie", 14, "O2", 1, "- Alpha **Bold**\n- \u00a0**text**\n  - Bravo\n- Charlie", 19],
   ["C-5 a caret at the end of an empty marker line before a collapsed reference", "- Alpha\n- [Bold\n  text][]\n- Charlie\n\n[Bold text]: https://x.y", 15, "O3", 1, "- Alpha\n- \n- [Bold\n  text][]\n- Charlie\n\n[Bold text]: https://x.y", 13],
   ["C-6 a split inside a code span inside a link", "1. Alpha\n2. [`co\n   de`](https://x.y)\n3. Charlie", 21, "O2", 1, "1. Alpha\n2. [`co\n   d`](https://x.y)\n3. [`e`](https://x.y)\n3. Charlie", 41],
-  ["C-7 a caret right after the outer marker lifts the outer item", "- A\n  - -\n    2. C", 4, "O4", 1, "- A\n- - \n  2. C", 6],
+  ["C-7 (plan v251) a caret before the inner marker splits the outer item, which holds the chain", "- A\n  - -\n    2. C", 4, "O3", 2, "- A\n\n  - \n  - -\n    2. C", 14],
   ["D-2 O7 writes the emptied quote line with its space", "- Alpha\n> - ", 12, "O7", 1, "- Alpha\n>\n> ", 12],
   ["D-3 a moved empty marker gets one space where the number gains a digit", "9. a\n\n   -   \n     kid", 0, "O3", 1, "9. \n10. a\n\n    - \n      kid", 8],
   ["D-4a a lazy line in a moved sublist keeps its bytes", "- Alpha\n  - Bravo\n  - Charlie\nLazy\n- Delta", 7, "O1", 1, "- Alpha\n- \n  - Bravo\n  - Charlie\nLazy\n- Delta", 10],
@@ -5545,10 +5547,26 @@ for (const [name, text, caret, operation, form, after, afterCaret] of [
   ["F-6 a code span after a new task's box keeps its backticks", "- [ ] Alpha ```js\n  Bravo```\n- [x] Charlie", 17, "O2", 1, "- [ ] Alpha \n- [ ] ```js\n  Bravo```\n- [x] Charlie", 19],
   ["F-7 a split at a line start inside a linked code span", "1. Alpha\n2. [`co\n   de`](https://x.y)\n3. Charlie", 20, "O2", 1, "1. Alpha\n2. [`co\n   `](https://x.y)\n3. [`de`](https://x.y)\n3. Charlie", 40],
   ["F-8 words under an empty marker line join the new item's marker", "- Zero\n- \n  more\n  even\n- Bravo", 9, "O3", 1, "- Zero\n- \n- more\n  even\n- Bravo", 12],
-  ["F-9 the outer item of an indented two-marker line", "- Alpha\n  - - \n      - Bravo", 14, "O4", 3, "- Alpha\n\n  -\n  - \n    - Bravo", 17],
+  ["F-9 (plan v251) the inner item of an indented two-marker line, which holds Bravo, splits", "- Alpha\n  - - \n      - Bravo", 14, "O3", 2, "- Alpha\n\n  - - \n    - \n      - Bravo", 22],
+  ["v251 F3: the inner item of a line of two stars, which holds Bravo, splits", "* Alpha\n  * * \n      * Bravo", 14, "O3", 2, "* Alpha\n\n  * * \n    * \n      * Bravo", 22],
+  ["v251 F3: the inner item of a line of two numbers, which holds Bravo, splits and counts on", "1. Alpha\n   1. 1. \n         1. Bravo", 18, "O3", 2, "1. Alpha\n\n   1. 1. \n      2. \n         1. Bravo", 29],
+  ...[8, 10, 12].map((caret) => [
+    `v251 plan v220's shape at ${caret}: the outer item, which holds the inner item and Bravo, splits, the caret right after its marker`,
+    "- Alpha\n  - - \n    - Bravo", caret, "O3", 2, "- Alpha\n\n  - \n  - - \n    - Bravo", 18,
+  ] as const),
+  ...[8, 10, 12].map((caret) => [
+    `v251 plan v220's F3 shape at ${caret}: the outer item, which holds the inner item that holds Bravo, splits, the caret right after its marker`,
+    "- Alpha\n  - - \n      - Bravo", caret, "O3", 2, "- Alpha\n\n  - \n  - - \n      - Bravo", 18,
+  ] as const),
+  ["v251 control: a difference-(2) empty item that holds nothing still lifts (O5)", "- Alpha\n  - \n- Charlie", 12, "O5", 1, "- Alpha\n- \n- Charlie", 10],
+  ["v251 control: an ordinary empty last item that holds nothing still lifts (O5)", "- A\n  - b\n  - ", 13, "O5", 1, "- A\n  - b\n- ", 12],
   ["G-A a quote whose first line is empty moves under the new item", "9. a\n\n   > \n   > kid", 4, "O1", 1, "9. a\n\n10. \n    > \n    > kid", 10],
   ["G-B a moved tab after a marker before indented code", "9. a\n   -\tb\n\n\t\t    code", 0, "O3", 1, "9. \n10. a\n    -    b\n\n             code", 8],
   ["G-C1 code spans read as CommonMark reads them", "- Alpha ```js\n  `b` ``c`` Bravo```\n- Charlie", 7, "O2", 1, "- Alpha\n-  ```js `b` ``c`` Bravo```\n- Charlie", 10],
+  ["v252 a split before the blank in front of a code span that goes on puts the span on its first line, its fence kept", "- Alpha ```js\n  Bravo```\n- Charlie", 7, "O2", 1, "- Alpha\n-  ```js Bravo```\n- Charlie", 10],
+  ["v252 the same with a one-backtick span in a quote", "> - Alpha `js\n>   Bravo`\n> - Charlie", 9, "O2", 1, "> - Alpha\n> -  `js Bravo`\n> - Charlie", 14],
+  ["v252 the same in a numbered list, a span over three lines after words", "1. Alpha x `a\n   b\n   c` d\n2. Charlie", 8, "O2", 1, "1. Alpha\n2.  x `a b c` d\n2. Charlie", 12],
+  ["v252 control: a split after the blank keeps no blank as padding, so the span keeps its line ending", "- Alpha ```js\n  Bravo```\n- Charlie", 8, "O2", 1, "- Alpha \n- `js\n  Bravo`\n- Charlie", 11],
   ["G-C2 a split at a code span's nearer edge moves the whole span", "- Alpha ```js\n  `b` ``c`` Bravo```\n- Charlie", 13, "O2", 1, "- Alpha \n- ```js `b` ``c`` Bravo```\n- Charlie", 11],
   ["G-C3 a short code span closes on the caret's line", "- a ```x\n   y``` z", 12, "O2", 1, "- a ```x  ```\n- ```y``` z", 16],
   ["G-C3 a caret before a continuation line's extra code column leaves the column to the right span", "- a ```x\n   y``` z", 11, "O2", 1, "- a ```x ```\n- ``` y``` z", 15],
@@ -5572,7 +5590,7 @@ for (const [name, text, caret, operation, form, after, afterCaret] of [
   ["G-G a lazy > that the split leaves opening a line is escaped", "-    ab\n    > kid", 7, "O2", 1, "-    ab\n- \n  \\> kid", 10],
   ["H-1 a caret at the line start of a two-marker line splits the outer item", "- Alpha\n- - Bravo\n- Charlie", 8, "O3", 1, "- Alpha\n- \n- - Bravo\n- Charlie", 13],
   ["H-4 a lifted bare box gets its space", "- [ ] Alpha\n  - [x] Bravo\n  - [ ]\n- [x] Charlie", 33, "O5", 1, "- [ ] Alpha\n  - [x] Bravo\n- [ ] \n- [x] Charlie", 32],
-  ["H-5 a caret right after the outer marker lifts the outer item over indented code", "- A\n  - -\n\n        code\n    - C", 4, "O4", 1, "- A\n- - \n\n      code\n  - C", 6],
+  ["H-5 (plan v251) a caret before the inner marker splits the outer item, which holds the chain and indented code", "- A\n  - -\n\n        code\n    - C", 4, "O3", 2, "- A\n\n  - \n  - -\n\n        code\n    - C", 14],
   ["gap 3: an O1 before a difference-(2) run that is not its own", "- a\n\n  b\n  - - \n  c\n  2. d", 3, "O1", 3, "- a\n\n- \n  b\n\n  - - \n  c\n  2. d", 7],
   ["gap 3: a split before a lazy 2. escapes it", "- a\n\n  b\n  - - \n  c\n  2. d", 21, "O2", 1, "- a\n\n  b\n  - - \n  c\n- 2\\. d", 22],
   ["gap 3: a split after a lazy 2. escapes it", "- a\n\n  b\n  - - \n  c\n  2. d", 25, "O2", 1, "- a\n\n  b\n  - - \n  c\n  2\\. \n- d", 29],
@@ -5612,7 +5630,9 @@ for (const [name, text, caret, operation, form, after, afterCaret] of [
   ["v40 line 54: a joined item's lazy line gives up the shift from its blanks on a move left", "- Zed\n\n    2. Kid\n  lazy\n- Charlie", 5, "O1", 1, "- Zed\n\n- 2. Kid\nlazy\n- Charlie", 9],
   ["v40 line 54: a joined item's lazy line gains the shift as spaces on a move right", "9. Zed\n\n   2. Kid\n lazy\n10. x", 6, "O1", 1, "9. Zed\n\n10. 2. Kid\n  lazy\n10. x", 12],
   ["v40 line 37: a lift counts the holder its item leaves, not the one it enters (audit/256)", "  - 1.\n-\n* a\n    1.\n        -\n      - [ ]\n   - -", 48, "O5", 3, "  - 1.\n-\n* a\n    1.\n        -\n      - [ ]\n\n   -\n   - ", 53],
-  ["v40 line 37: a destination's run holds the lifted item's new place", "- Z\n  - \n    1. A\n       1. \n          1. C", 27, "O4", 3, "- Z\n\n  - \n    1. A\n    1. \n       1. C", 26],
+  ["v40 line 37: a destination's run holds the lifted item's new place", "- Z\n  - \n    1. A\n       1. ", 28, "O5", 3, "- Z\n\n  - \n    1. A\n    1. ", 26],
+  ["v251: the empty 1. that holds C splits as O3, where table v40 line 37 lifted it", "- Z\n  - \n    1. A\n       1. \n          1. C", 27, "O3", 2, "- Z\n  - \n    1. A\n\n       1. \n       2. \n          1. C", 40],
+  ["v251: the chain's empty outer item that holds the chain splits where its holder holds a paragraph after its sublist, where X2 refused its lift", alternatingChains, 70, "O3", 4, "- - a\n  - - \n    - -\n  a\n  a\n      -\n\n  - - \n    - -\n  a\n  a\n      -\n\n  - \n  - - \n    - -\n  a\n  a\n      -\n- end 8ae57144-c018-4a7c-af0e-454ec738a79b", 79],
   ["v41 line 37: no blank line under the empty item the lift leaves markers in", "- A\n   2. \n       - - \n   1. ", 22, "O5", 3, "- A\n\n   2. \n       -\n       - \n   1. ", 30],
   ["v41 line 37: no blank line under an empty item that Dispatch reads as words (audit/219)", "- a\n   1. -\n        - -\n2.\n    b\n   a", 23, "O5", 3, "- a\n\n   1. -\n        -\n        - \n2.\n    b\n   a", 33],
   ["v42 line 37: the line a lift leaves is a run wherever it stands (audit/334)", "      +\n* a\n\t- \n        b\n  - 1.", 31, "O5", 3, "      +\n* a\n\n\t- \n        b\n\n  -\n  1. ", 37],
@@ -5632,7 +5652,7 @@ for (const [name, text, caret, operation, form, after, afterCaret] of [
 for (const [name, text, caret, operation] of [
   ["H-2 removing a lone + item would join the lists around it (X1)", "- Alpha\n+ \n- Charlie", 10, "O7"],
   ["H-3 lifting dash-chain's inner item would change a later block (X2)", "- A\n  - -\n    2. C", 9, "O5"],
-  ["v36 line 12: lifting a chain's outer item whose holder holds a paragraph after its sublist (X2)", alternatingChains, 70, "O4"],
+  ["v251 control: lifting an empty sub-item that holds nothing before its parent's later paragraph (X2)", "- a\n  - \n\n  para", 8, "O5"],
 ] as const) {
   const plan = adHoc(text);
   const spec = enterAt(text, caret);
@@ -5644,6 +5664,48 @@ want("sweep H-6 a marker line that holds a link reference definition takes no ne
   const items = adHoc(definitionLine).items;
   return [newlineIntentAt(definitionLine, parse, items, spec), plainNewlineAt(definitionLine, parse, items, spec), readBackRefusalAt(definitionLine, parse, items, spec)];
 }), [[undefined, undefined, undefined], [undefined, undefined, undefined]]);
+// Plan v251: Tab and Shift-Tab with the caret on that marker line move the item with its
+// definition, as R2 moves an item with its blocks, and at the first item and the first level they
+// change nothing; the editor's own key decides those, as for any item. Control: an item whose
+// definition stands under an empty marker line moves the same way.
+const definitionKeys: (readonly [text: string, spec: KeySpec, plain: string, noOp: string | undefined])[] = [
+  [definitionLine, { from: { item: 0, name: "line-start" }, key: "Tab", scope: "caret" }, definitionLine, "first-item"],
+  [definitionLine, { from: { item: 0, name: "words-start" }, key: "Shift-Tab", scope: "caret" }, definitionLine, "first-level"],
+  [definitionLine, { from: { item: 0, name: "line-start" }, key: "Shift-Tab", scope: "selection", to: { item: 1, name: "words-start" } }, definitionLine, "first-level"],
+  ["- a\n- [r]: /u\n  - b", { from: { item: 1, name: "line-start" }, key: "Tab", scope: "caret" }, "- a\n  - [r]: /u\n    - b", undefined],
+  ["- a\n  - [r]: /u\n    - b", { from: { item: 1, name: "line-start" }, key: "Shift-Tab", scope: "caret" }, "- a\n- [r]: /u\n  - b", undefined],
+  ["- a\n-\n  [r]: /u\n  - b", { from: { item: 1, name: "line-start" }, key: "Tab", scope: "caret" }, "- a\n  - \n    [r]: /u\n    - b", undefined],
+];
+const definitionResults: unknown[] = [];
+for (const [text, spec] of definitionKeys) {
+  const plan = adHoc(text);
+  definitionResults.push([plainMoveAt(text, parse, plan.items, spec), readBackRefusalAt(text, parse, plan.items, spec), await noOpIn(plan, spec)]);
+}
+want("v251 Tab and Shift-Tab on a definition's marker line move its item under R2, first-item and first-level where it cannot move", definitionResults,
+  definitionKeys.map(([, , plain, noOp]) => [plain, undefined, noOp]));
+// The comparison reads no definition as a block, so only its bytes show a box that lost it: the
+// model's moved definition line (`movedLinesAt`, marked `definition`) must keep its bytes after its
+// markers. A box that drops or changes the definition differs; one that moves it with its bytes is
+// the same as the editor, which drops the definition itself. A moved paragraph line keeps the rule
+// for structure only, so a trailing blank there still reads alike.
+const definitionMove = "- a\n- [r]: /u\n  - b";
+const definitionMoveLines = movedLinesAt(definitionMove, parse, adHoc(definitionMove).items, { from: { item: 1, name: "line-start" }, key: "Tab", scope: "caret" });
+const paragraphMove = "- a\n- b\n  c";
+const paragraphMoveLines = movedLinesAt(paragraphMove, parse, adHoc(paragraphMove).items, { from: { item: 1, name: "line-start" }, key: "Tab", scope: "caret" });
+want("v251 a moved definition line keeps its bytes after its markers; a moved paragraph line keeps the structure rule", [
+  definitionMoveLines,
+  paragraphMoveLines,
+  ...["- a\n  - [r]: /u\n    - b", "- a\n  - \n    - b", "- a\n  - [r]: /v\n    - b"].map((box) =>
+    classOf({ beforeKey: definitionMove, box, editor: "* a\n  * * b\n", key: "Tab", movedLines: definitionMoveLines })),
+  classOf({ beforeKey: paragraphMove, box: "- a\n  - b\n    c ", editor: "* a\n  * b\n    c\n", key: "Tab", movedLines: paragraphMoveLines }),
+], [
+  { at: [{ definition: true, line: 1, text: "  - [r]: /u" }, { line: 2, text: "    - b" }], lines: 3 },
+  { at: [{ line: 1, text: "  - b" }, { line: 2, text: "    c" }], lines: 3 },
+  "same",
+  "differs",
+  "differs",
+  "same",
+]);
 const ownLineTyped = "- a b\n  1. Zed\n\n  Zed\n\n   2. c\n     * c\n     [ ] x";
 want("v39 line 54: where the join fails a check and the own-line form fails check 4, the key takes X3", [
   newlineIntentAt(ownLineTyped, parse, adHoc(ownLineTyped).items, enterAt(ownLineTyped, 21))?.operation,
@@ -6671,30 +6733,34 @@ for (const [row, id, text, caret, moved, words] of [
     readBackRefusalAt(plan.spec.text, parse, plan.items, spec),
   ], [text, moved, words, undefined]);
 }
+// Plan v251: the empty item under Alpha's words that holds Bravo splits as O3 says, where plan v163
+// lifted it: a new empty item right before it, and the split item, which keeps Bravo and Charlie,
+// on the next line with the caret at its end, so Zed typed there holds them.
 for (const [row, id, text, caret, moved] of [
   ["H-lift-bullet-marker", "bullet/dimensions/h-chain/plain", "- Alpha\n  - \n    - Bravo\n      - Charlie", 10,
-    { caret: 10, text: "- Alpha\n- \n  - Bravo\n    - Charlie" }],
+    { caret: 18, text: "- Alpha\n\n  - \n  - \n    - Bravo\n      - Charlie" }],
   ["H-lift-bullet-end", "bullet/dimensions/h-chain/plain", "- Alpha\n  - \n    - Bravo\n      - Charlie", 12,
-    { caret: 10, text: "- Alpha\n- \n  - Bravo\n    - Charlie" }],
+    { caret: 18, text: "- Alpha\n\n  - \n  - \n    - Bravo\n      - Charlie" }],
   ["H-lift-num-marker", "mixed/dimensions/h-chain/numbered", "- Alpha\n  - \n    1. Bravo\n       1. Charlie", 10,
-    { caret: 10, text: "- Alpha\n- \n  1. Bravo\n     1. Charlie" }],
+    { caret: 18, text: "- Alpha\n\n  - \n  - \n    1. Bravo\n       1. Charlie" }],
   ["H-lift-num-end", "mixed/dimensions/h-chain/numbered", "- Alpha\n  - \n    1. Bravo\n       1. Charlie", 12,
-    { caret: 10, text: "- Alpha\n- \n  1. Bravo\n     1. Charlie" }],
+    { caret: 18, text: "- Alpha\n\n  - \n  - \n    1. Bravo\n       1. Charlie" }],
   ["H-lift-quote-marker", "bullet/dimensions/h-chain/quoted", "> - Alpha\n>   - \n>     - Bravo\n>       - Charlie", 14,
-    { caret: 14, text: "> - Alpha\n> - \n>   - Bravo\n>     - Charlie" }],
+    { caret: 25, text: "> - Alpha\n>\n>   - \n>   - \n>     - Bravo\n>       - Charlie" }],
   ["H-lift-quote-end", "bullet/dimensions/h-chain/quoted", "> - Alpha\n>   - \n>     - Bravo\n>       - Charlie", 16,
-    { caret: 14, text: "> - Alpha\n> - \n>   - Bravo\n>     - Charlie" }],
+    { caret: 25, text: "> - Alpha\n>\n>   - \n>   - \n>     - Bravo\n>       - Charlie" }],
   ["H-lift-blank-marker", "bullet/dimensions/h-chain/blank", "- Alpha\n  - \n    - Bravo\n\n      - Charlie", 10,
-    { caret: 10, text: "- Alpha\n- \n  - Bravo\n\n    - Charlie" }],
+    { caret: 18, text: "- Alpha\n\n  - \n  - \n    - Bravo\n\n      - Charlie" }],
   ["H-lift-blank-end", "bullet/dimensions/h-chain/blank", "- Alpha\n  - \n    - Bravo\n\n      - Charlie", 12,
-    { caret: 10, text: "- Alpha\n- \n  - Bravo\n\n    - Charlie" }],
+    { caret: 18, text: "- Alpha\n\n  - \n  - \n    - Bravo\n\n      - Charlie" }],
 ] as const) {
   const { plan, spec } = v92Case(id, "Enter", caret);
   const result = plainNewlineAt(plan.spec.text, parse, plan.items, spec);
   const typed = result === undefined ? undefined : `${result.text.slice(0, result.caret)}Zed${result.text.slice(result.caret)}`;
-  want(`v163 ${row}: the empty ancestor lifts whole, with its exact text and caret and its descendants held after Zed`, [
+  want(`v251 ${row}: the empty holder of Bravo splits as O3, with its exact text and caret and its descendants held after Zed`, [
     plan.spec.text,
     offsetOf(plan.items, spec.from),
+    newlineIntentAt(plan.spec.text, parse, plan.items, spec),
     result,
     plainMoveAt(plan.spec.text, parse, plan.items, spec),
     readBackRefusalAt(plan.spec.text, parse, plan.items, spec),
@@ -6703,11 +6769,12 @@ for (const [row, id, text, caret, moved] of [
   ], [
     text,
     caret,
+    { form: 2, operation: "O3" },
     moved,
     moved.text,
     undefined,
-    [["Alpha", null, 1], ["", null, 1], ["Bravo", "", 2], ["Charlie", "Bravo", 3]],
-    [["Alpha", null, 1], ["Zed", null, 1], ["Bravo", "Zed", 2], ["Charlie", "Bravo", 3]],
+    [["Alpha", null, 1], ["", "Alpha", 2], ["", "Alpha", 2], ["Bravo", "", 3], ["Charlie", "Bravo", 4]],
+    [["Alpha", null, 1], ["", "Alpha", 2], ["Zed", "Alpha", 2], ["Bravo", "Zed", 3], ["Charlie", "Bravo", 4]],
   ]);
 }
 for (const [number, text, expected] of [

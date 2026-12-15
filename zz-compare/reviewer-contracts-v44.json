@@ -1857,24 +1857,28 @@
     "key": "nl",
     "text": "- Alpha\n  - \n    - Bravo\n      - Charlie",
     "caret": 10,
-    "expect": "- Alpha\n- \n  - Bravo\n    - Charlie",
-    "expectCaret": 10,
+    "expect": "- Alpha\n\n  - \n  - \n    - Bravo\n      - Charlie",
+    "expectCaret": 18,
     "typedItems": [
       [
         "Alpha",
         1
       ],
       [
-        "Zed",
-        1
-      ],
-      [
-        "Bravo",
+        "",
         2
       ],
       [
-        "Charlie",
+        "Zed",
+        2
+      ],
+      [
+        "Bravo",
         3
+      ],
+      [
+        "Charlie",
+        4
       ]
     ]
   },
@@ -1883,24 +1887,28 @@
     "key": "nl",
     "text": "- Alpha\n  - \n    - Bravo\n      - Charlie",
     "caret": 12,
-    "expect": "- Alpha\n- \n  - Bravo\n    - Charlie",
-    "expectCaret": 10,
+    "expect": "- Alpha\n\n  - \n  - \n    - Bravo\n      - Charlie",
+    "expectCaret": 18,
     "typedItems": [
       [
         "Alpha",
         1
       ],
       [
-        "Zed",
-        1
-      ],
-      [
-        "Bravo",
+        "",
         2
       ],
       [
-        "Charlie",
+        "Zed",
+        2
+      ],
+      [
+        "Bravo",
         3
+      ],
+      [
+        "Charlie",
+        4
       ]
     ]
   },
@@ -1909,24 +1917,28 @@
     "key": "nl",
     "text": "- Alpha\n  - \n    1. Bravo\n       1. Charlie",
     "caret": 10,
-    "expect": "- Alpha\n- \n  1. Bravo\n     1. Charlie",
-    "expectCaret": 10,
+    "expect": "- Alpha\n\n  - \n  - \n    1. Bravo\n       1. Charlie",
+    "expectCaret": 18,
     "typedItems": [
       [
         "Alpha",
         1
       ],
       [
-        "Zed",
-        1
-      ],
-      [
-        "Bravo",
+        "",
         2
       ],
       [
-        "Charlie",
+        "Zed",
+        2
+      ],
+      [
+        "Bravo",
         3
+      ],
+      [
+        "Charlie",
+        4
       ]
     ]
   },
@@ -1935,24 +1947,28 @@
     "key": "nl",
     "text": "- Alpha\n  - \n    1. Bravo\n       1. Charlie",
     "caret": 12,
-    "expect": "- Alpha\n- \n  1. Bravo\n     1. Charlie",
-    "expectCaret": 10,
+    "expect": "- Alpha\n\n  - \n  - \n    1. Bravo\n       1. Charlie",
+    "expectCaret": 18,
     "typedItems": [
       [
         "Alpha",
         1
       ],
       [
-        "Zed",
-        1
-      ],
-      [
-        "Bravo",
+        "",
         2
       ],
       [
-        "Charlie",
+        "Zed",
+        2
+      ],
+      [
+        "Bravo",
         3
+      ],
+      [
+        "Charlie",
+        4
       ]
     ]
   },
@@ -1961,24 +1977,28 @@
     "key": "nl",
     "text": "> - Alpha\n>   - \n>     - Bravo\n>       - Charlie",
     "caret": 14,
-    "expect": "> - Alpha\n> - \n>   - Bravo\n>     - Charlie",
-    "expectCaret": 14,
+    "expect": "> - Alpha\n>\n>   - \n>   - \n>     - Bravo\n>       - Charlie",
+    "expectCaret": 25,
     "typedItems": [
       [
         "Alpha",
         1
       ],
       [
-        "Zed",
-        1
-      ],
-      [
-        "Bravo",
+        "",
         2
       ],
       [
-        "Charlie",
+        "Zed",
+        2
+      ],
+      [
+        "Bravo",
         3
+      ],
+      [
+        "Charlie",
+        4
       ]
     ]
   },
@@ -1987,24 +2007,28 @@
     "key": "nl",
     "text": "> - Alpha\n>   - \n>     - Bravo\n>       - Charlie",
     "caret": 16,
-    "expect": "> - Alpha\n> - \n>   - Bravo\n>     - Charlie",
-    "expectCaret": 14,
+    "expect": "> - Alpha\n>\n>   - \n>   - \n>     - Bravo\n>       - Charlie",
+    "expectCaret": 25,
     "typedItems": [
       [
         "Alpha",
         1
       ],
       [
-        "Zed",
-        1
-      ],
-      [
-        "Bravo",
+        "",
         2
       ],
       [
-        "Charlie",
+        "Zed",
+        2
+      ],
+      [
+        "Bravo",
         3
+      ],
+      [
+        "Charlie",
+        4
       ]
     ]
   },
@@ -2013,24 +2037,28 @@
     "key": "nl",
     "text": "- Alpha\n  - \n    - Bravo\n\n      - Charlie",
     "caret": 10,
-    "expect": "- Alpha\n- \n  - Bravo\n\n    - Charlie",
-    "expectCaret": 10,
+    "expect": "- Alpha\n\n  - \n  - \n    - Bravo\n\n      - Charlie",
+    "expectCaret": 18,
     "typedItems": [
       [
         "Alpha",
         1
       ],
       [
-        "Zed",
-        1
-      ],
-      [
-        "Bravo",
+        "",
         2
       ],
       [
-        "Charlie",
+        "Zed",
+        2
+      ],
+      [
+        "Bravo",
         3
+      ],
+      [
+        "Charlie",
+        4
       ]
     ]
   },
@@ -2039,24 +2067,28 @@
     "key": "nl",
     "text": "- Alpha\n  - \n    - Bravo\n\n      - Charlie",
     "caret": 12,
-    "expect": "- Alpha\n- \n  - Bravo\n\n    - Charlie",
-    "expectCaret": 10,
+    "expect": "- Alpha\n\n  - \n  - \n    - Bravo\n\n      - Charlie",
+    "expectCaret": 18,
     "typedItems": [
       [
         "Alpha",
         1
       ],
       [
-        "Zed",
-        1
-      ],
-      [
-        "Bravo",
+        "",
         2
       ],
       [
-        "Charlie",
+        "Zed",
+        2
+      ],
+      [
+        "Bravo",
         3
+      ],
+      [
+        "Charlie",
+        4
       ]
     ]
   },
