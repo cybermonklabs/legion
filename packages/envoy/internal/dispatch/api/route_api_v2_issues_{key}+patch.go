@@ -72,7 +72,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"makes the issue's own priority 0. Without either, the write is 403 OAUTH_SCOPE_REQUIRED naming p0, under a "+
 			"WWW-Authenticate challenge for p0, before the refusals that read the issue (409 ISSUE_CHANGED and 409 "+
 			"ISSUE_CLOSED among them), and writes no field of the issue and no event of it. An issue with no "+
-			"priority of its own takes the priority of the nearest issue above it that has one (resolved_priority). "+
+			"priority of its own takes the priority of the nearest issue above it that has one (resolved_priority); "+
+			"in the answer, "+hiddenPriorityText+". "+
 			"A move under a parent that changes the issue from non-P0 to inherited P0 needs the p0 scope unless "+
 			"the written project's registered controller uses its own broker credential. A clear of the issue's "+
 			"own priority (priority null) needs the p0 scope when the issue goes from non-P0 to inherited P0, unless "+

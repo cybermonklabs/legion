@@ -53,7 +53,8 @@ var _ = declareRoute(routeDecl{
 		"and issue.closed events all carry priority, resolved_priority, and priority_from. priority is the "+
 		"issue's own priority, from 0 to 3, or null. resolved_priority is its own priority or the nearest "+
 		"ancestor's priority, across projects, within %d parent links. priority_from identifies that ancestor "+
-		"or is null for an own or unset priority. Both resolved fields are always present. If no priority "+
+		"or is null for an own or unset priority. Both resolved fields are always present, and in each of "+
+		"these "+hiddenPriorityText+". If no priority "+
 		"exists within the parent-link limit, resolved_priority is null and the read succeeds. The issue list "+
 		"uses refs.IssuePriorityTerms on the shared walk created by refs.IssueChainTerm. An absent "+
 		"resolved_priority tells the Legion daemon that Dispatch does not resolve priorities. Consumers use "+

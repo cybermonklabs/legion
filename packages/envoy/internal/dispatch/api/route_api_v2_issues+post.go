@@ -46,7 +46,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"holds it only where its maker gave it, a Dispatch sign-in's token only where its person ticked it, and a "+
 			"create that names a priority of 1 to 3 needs no scope; a priority that an issue above the new issue has "+
 			"is none of its own. A new issue with no priority of its own takes its parent's resolved_priority: the "+
-			"parent's own priority if set, or the nearest priority above it in any project otherwise. A new issue with no priority "+
+			"parent's own priority if set, or the nearest priority above it in any project otherwise; in the answer, "+
+			hiddenPriorityText+". A new issue with no priority "+
 			"under a P0 parent needs the p0 scope unless the parent's own architect qualifies or the controller "+
 			"registered for the new issue's project uses its own broker credential. The controller's credential "+
 			"must prove the registered session. The parent's architect must be a session in one of the parent's own "+

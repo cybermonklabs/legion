@@ -7,7 +7,12 @@ import (
 
 // issuePriorityFields says what an issue read's three priority fields are, in the words the issue
 // read and the listing both give them (refs.IssuePriorityTerms resolves the second and the third).
-var issuePriorityFields = fmt.Sprintf("priority, the issue's own, null where it sets none; resolved_priority, the priority it works at: its own, else that of the nearest issue above it on its parent chain that has one, in any project and within %d links, else null; and priority_from, the key of the issue resolved_priority comes from, null where it is the issue's own or there is none. resolved_priority and priority_from are always present, null included", parentDepthCap)
+var issuePriorityFields = fmt.Sprintf("priority, the issue's own, null where it sets none; resolved_priority, the priority it works at: its own, else that of the nearest issue above it on its parent chain that has one, in any project and within %d links, else null; and priority_from, the key of the issue resolved_priority comes from, null where it is the issue's own or there is none. resolved_priority and priority_from are always present, null included, and "+hiddenPriorityText, parentDepthCap)
+
+// hiddenPriorityText is what each description that states resolved_priority and priority_from says
+// of a priority that comes from an issue the caller does not see (keptPriority): one definition,
+// since the emitter writes every description into the committed OpenAPI document.
+const hiddenPriorityText = "a priority from an issue the caller does not see reads as null in resolved_priority and priority_from"
 
 var _ = declareRoute(routeDecl{
 	Method:      http.MethodGet,
