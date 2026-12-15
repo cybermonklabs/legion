@@ -172,7 +172,8 @@ async function keepsTheColumn(browser: Browser, run: QuestionRun): Promise<void>
     const gap = await watchLiveGap(page);
     const text = documentTextRead(page, seed.artifactId);
     // The thread run serves the thread's replies only once the reader has moved the column.
-    const replies = run === "thread" ? await holdThreadReplies(page, seed.artifactId) : undefined;
+    const replies =
+      run === "thread" ? await holdThreadReplies(page, seed.artifactId, threadId) : undefined;
     const pane = inboxPane(page);
 
     await page.goto(inboxAt(seed.item));
