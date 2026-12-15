@@ -2619,9 +2619,12 @@ func TestIdentifierFixtureSessionsRefreshEachCase(t *testing.T) {
 
 // quiesceResult waits for the stack's background writers to settle, the search coverage fold among
 // them, which a write's triggers give work (search_coverage_deltas emptied, its completion), and
-// for a listener_ready report, a document compaction (identifierCompactionOwed) and a suggestion
-// outcome pass (identifierSuggestionPassOwed) due within readyLead; a readyLead of 0 waits for none
-// of these three.
+// the workers a request's writes start whose tables a case compares: the search index
+// (identifierSearchIndexBusy), the keyword fill (identifierKeywordFillBusy) and the term
+// statistics refresh (identifierTermStatsRefreshBusy). It also waits for a listener_ready report,
+// a document compaction (identifierCompactionOwed) and a suggestion outcome pass
+// (identifierSuggestionPassOwed) due within readyLead; a readyLead of 0 waits for none of these
+// three.
 func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, strict bool, readyLead time.Duration) error {
 	if s == nil || s.Pool == nil || s.stopped {
 		return fmt.Errorf("quiesce unavailable stack")
@@ -2657,8 +2660,10 @@ func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, s
 	if err := s.Pool.QueryRow(ctx, `SELECT to_regclass('public.ask_rewrites') IS NOT NULL`).Scan(&hasAskRewrites); err != nil {
 		return fmt.Errorf("%s quiesce (%s) check ask_rewrites table: %w", s.Role, label, err)
 	}
-	var hasCoverageDeltas, hasSuggestionCursor bool
-	if err := s.Pool.QueryRow(ctx, `SELECT to_regclass('public.search_coverage_deltas') IS NOT NULL, to_regclass('public.suggestion_outcome_cursor') IS NOT NULL`).Scan(&hasCoverageDeltas, &hasSuggestionCursor); err != nil {
+	var hasCoverageDeltas, hasSuggestionCursor, hasSearchItemsQueue, hasKeywordFill, hasTermStats bool
+	if err := s.Pool.QueryRow(ctx, `SELECT to_regclass('public.search_coverage_deltas') IS NOT NULL, to_regclass('public.suggestion_outcome_cursor') IS NOT NULL,
+		to_regclass('public.search_items_queue') IS NOT NULL, to_regclass('public.search_text_versions_fill') IS NOT NULL, to_regclass('public.search_term_totals') IS NOT NULL`).
+		Scan(&hasCoverageDeltas, &hasSuggestionCursor, &hasSearchItemsQueue, &hasKeywordFill, &hasTermStats); err != nil {
 		return fmt.Errorf("%s quiesce (%s) check worker tables: %w", s.Role, label, err)
 	}
 	start := time.Now()
@@ -2835,6 +2840,45 @@ func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, s
 				busy = append(busy, fmt.Sprintf("search coverage deltas the fold has not moved: %d", deltas))
 			}
 		}
+		if hasSearchItemsQueue {
+			var queued int
+			if err := s.Pool.QueryRow(ctx, `SELECT count(*) FROM search_items_queue`).Scan(&queued); err != nil {
+				return fmt.Errorf("%s quiesce (%s) check the search index queue: %w", s.Role, label, err)
+			}
+			if reason, owed := identifierSearchIndexBusy(queued); owed {
+				busy = append(busy, reason)
+			}
+		}
+		if hasKeywordFill {
+			var runs bool
+			var position, newest int64
+			if err := s.Pool.QueryRow(ctx, `
+				SELECT EXISTS (SELECT FROM search_text_versions_fill WHERE id = 1),
+				       coalesce((SELECT event_id FROM search_text_versions_fill WHERE id = 1), 0),
+				       coalesce((SELECT max(id) FROM events), 0)`).Scan(&runs, &position, &newest); err != nil {
+				return fmt.Errorf("%s quiesce (%s) check the keyword fill's cursor: %w", s.Role, label, err)
+			}
+			if reason, owed := identifierKeywordFillBusy(runs, position, newest); owed {
+				if fillDeadline := start.Add(identifierKeywordFillBound); fillDeadline.After(deadline) {
+					deadline = fillDeadline
+				}
+				busy = append(busy, reason)
+			}
+		}
+		if hasTermStats {
+			var active int
+			if err := s.Pool.QueryRow(ctx, `
+				SELECT COUNT(*) FROM pg_stat_activity
+				WHERE datname = current_database()
+				  AND pid <> pg_backend_pid()
+				  AND state <> 'idle'
+				  AND (query ILIKE '%search_term_totals%' OR query ILIKE '%search_term_stats%')`).Scan(&active); err != nil {
+				return fmt.Errorf("%s quiesce (%s) check active term statistics queries: %w", s.Role, label, err)
+			}
+			if reason, owed := identifierTermStatsRefreshBusy(active); owed {
+				busy = append(busy, reason)
+			}
+		}
 		if readyLead > 0 && hasSuggestionCursor {
 			age, err := s.suggestionPendingAge(ctx)
 			if err != nil {
@@ -2857,6 +2901,68 @@ func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, s
 		case <-ctx.Done():
 			return fmt.Errorf("%s quiesce (%s): %w", s.Role, label, ctx.Err())
 		case <-time.After(25 * time.Millisecond):
+		}
+	}
+}
+
+// identifierSearchIndexBusy is the settle's reading of the search index (api.RunSearchItemsWorker):
+// busy while search_items_queue holds a row the worker has yet to drain into search_items.
+func identifierSearchIndexBusy(queued int) (string, bool) {
+	if queued == 0 {
+		return "", false
+	}
+	return fmt.Sprintf("search_items_queue rows the search index has not drained: %d", queued), true
+}
+
+// identifierKeywordFillBusy is the settle's reading of the keyword fill (textversions.Run), as
+// r4AwaitCursors reads it: on a stack where it runs (runs, its cursor row exists), busy while its
+// cursor stands before newest, the newest event.
+func identifierKeywordFillBusy(runs bool, position, newest int64) (string, bool) {
+	if !runs || position >= newest {
+		return "", false
+	}
+	return fmt.Sprintf("keyword fill cursor at event %d, before the newest event %d", position, newest), true
+}
+
+// identifierKeywordFillBound is how long a settle waits for the keyword fill's cursor: a hold
+// whose holder stopped is taken within 25 s of its last renewal (textversions' holdOptions.TTL and
+// standbyRetry), a fill paused by a slow answers read waits 10 s past it (sessionanswers.SlowWithin),
+// and its next pass passes every event up to the safe horizon.
+const identifierKeywordFillBound = time.Minute
+
+// identifierTermStatsRefreshBusy is the settle's reading of the term statistics refresh
+// (api.refreshSearchTermStats), which a related-item check starts for a project with no totals row
+// and which no row marks: busy while active, the database's statements naming search_term_totals
+// or search_term_stats, is above zero.
+func identifierTermStatsRefreshBusy(active int) (string, bool) {
+	if active == 0 {
+		return "", false
+	}
+	return fmt.Sprintf("term statistics refresh active queries: %d", active), true
+}
+
+// TestIdentifierQuiesceWaitsForEachWorkerARequestStarts holds the settle to the workers whose
+// tables a case compares: a queued search index row, a keyword fill cursor before the newest
+// event and a running term statistics query are each busy, and an empty queue, a cursor at or past
+// the newest event, a stack with no fill cursor and no running query are not.
+func TestIdentifierQuiesceWaitsForEachWorkerARequestStarts(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		name string
+		busy func() (string, bool)
+		want bool
+	}{
+		{"a queued search index row", func() (string, bool) { return identifierSearchIndexBusy(1) }, true},
+		{"an empty search index queue", func() (string, bool) { return identifierSearchIndexBusy(0) }, false},
+		{"a fill cursor before the newest event", func() (string, bool) { return identifierKeywordFillBusy(true, 41, 42) }, true},
+		{"a fill cursor at the newest event", func() (string, bool) { return identifierKeywordFillBusy(true, 42, 42) }, false},
+		{"a fill cursor past the newest event", func() (string, bool) { return identifierKeywordFillBusy(true, 43, 42) }, false},
+		{"a stack with no fill cursor", func() (string, bool) { return identifierKeywordFillBusy(false, 0, 42) }, false},
+		{"a running term statistics query", func() (string, bool) { return identifierTermStatsRefreshBusy(1) }, true},
+		{"no running term statistics query", func() (string, bool) { return identifierTermStatsRefreshBusy(0) }, false},
+	} {
+		if reason, busy := c.busy(); busy != c.want || (reason != "") != c.want {
+			t.Errorf("%s: busy=%t reason=%q, want busy=%t with a reason exactly when busy", c.name, busy, reason, c.want)
 		}
 	}
 }

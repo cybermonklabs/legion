@@ -404,6 +404,7 @@ func (c *actorRowCase) buildIssueCreate(path string) identifierBuiltRequest {
 			"actor":   c.actorMap(),
 		},
 		sources: actorRowIssueSources,
+		tables:  identifierIssueCreateTables,
 	})
 }
 

@@ -291,8 +291,9 @@ type r4SettleRule struct {
 // r4SettleRules are the request effects a worker carries on after the request answers, by the
 // table of the row that starts it: the outbox's publication of an event (a pending event, or one
 // backing off to a later attempt, is not in flight, as for the core's settle), each cursor worker
-// passing the event (r4CursorWorkers), a delivery attempt's end, the search queue's indexing and
-// the coverage counts' fold.
+// passing the event (r4CursorWorkers), a delivery attempt's end, the search queue's indexing, the
+// coverage counts' fold and a document's settlement while its timer may be armed
+// (r4SettlementArmed).
 var r4SettleRules = map[string][]r4SettleRule{
 	"events": {
 		{worker: "outbox", held: r4HeldPublication, settled: "published_at is not null or (payload->>'pending') = 'true' or next_attempt_at > now()",
@@ -308,10 +309,28 @@ var r4SettleRules = map[string][]r4SettleRule{
 	"comment_deliveries":     {{worker: "delivery", held: r4HeldDeliveries, settled: "state <> 'pending'", unsettled: r4DeliveryPending}},
 	"search_items_queue":     {{worker: "search index", gone: true}},
 	"search_coverage_deltas": {{worker: "coverage counts", gone: true}},
+	"doc_settlements_pending": {{worker: "document settlement", unsettled: r4SettlementArmed,
+		settled: fmt.Sprintf("marked_at <= now() - interval '%d seconds'", int(r4SettlementArmedFor/time.Second))}},
 }
 
 func r4DeliveryPending(row map[string]any, _ identifierEffectSnapshot) bool {
 	return row["state"] == "pending"
+}
+
+// r4SettlementArmedFor is how young a document's pending-settlement row is while a settle timer may
+// still be armed for it, the bound the core's settle gives that row (quiesceResult): the timer
+// fires after the settle delay (docs.DefaultSettle, 2 s) and its settlement deletes the row
+// (docs' clearSettlementPending). A row no timer is armed for, the one a rebuild names its actor
+// on (docs.recordLatestEditSource), stays past it, and the settlement-resumption lease the harness
+// holds keeps any timer from waking for it inside the window.
+const r4SettlementArmedFor = 5 * time.Second
+
+// r4SettlementArmed is whether a pending-settlement row as the window left it is younger than
+// r4SettlementArmedFor at after's time; a marked_at that is no time is waited for.
+func r4SettlementArmed(row map[string]any, after identifierEffectSnapshot) bool {
+	text, _ := identifierLeafText(row["marked_at"])
+	marked, err := time.Parse(time.RFC3339Nano, text)
+	return err != nil || after.At.Sub(marked) < r4SettlementArmedFor
 }
 
 // r4CursorWorker is a worker woken by each event's commit whose cursor, the row of table whose
@@ -1459,6 +1478,42 @@ func TestR4SettleWaitsForEachCursorWorkerToPassTheWindowsEvents(t *testing.T) {
 	for _, wait := range r4UnsettledRows(delta, after("4", "4"), 0) {
 		if !strings.Contains(wait.query, ">= events.id") || len(wait.values) != 1 || wait.values[0] != "5" {
 			t.Fatalf("each wait must read the cursor against the event's own id: %s %v", wait.query, wait.values)
+		}
+	}
+}
+
+// TestR4SettleWaitsForAnArmedDocumentSettlement holds a window's end to the document settlement's
+// rule: a pending-settlement row the window wrote that is younger than r4SettlementArmedFor is
+// waited for until it is gone or that old, and an older row (a rebuild's, which no timer settles),
+// a row the settlement already deleted and no row owe nothing.
+func TestR4SettleWaitsForAnArmedDocumentSettlement(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	after := identifierEffectSnapshot{At: at, Rows: map[string]identifierSnapshotTable{"doc_settlements_pending": {PrimaryKey: []string{"artifact_id"}}}}
+	row := func(operation string, image map[string]any) *identifierRequestEffectDelta {
+		columns := map[string]any{"operation": operation}
+		if image != nil {
+			columns["after"] = image
+		}
+		return &identifierRequestEffectDelta{Tables: map[string][]r4TableRow{"doc_settlements_pending": {{Key: "artifact_id=d1", Columns: columns}}}}
+	}
+	pending := func(age time.Duration) map[string]any {
+		return map[string]any{"artifact_id": "0195d1a0-3242-7000-8000-0000000000d1", "marked_at": at.Add(-age).Format(time.RFC3339Nano)}
+	}
+	waits := r4UnsettledRows(row("added", pending(time.Second)), after, 0)
+	if len(waits) != 1 || !strings.HasSuffix(waits[0].name, "(document settlement)") {
+		t.Fatalf("a pending row younger than %s must be waited for: %+v", r4SettlementArmedFor, waits)
+	}
+	if want := "coalesce((select marked_at <= now() - interval '5 seconds' from"; !strings.Contains(waits[0].query, want) || len(waits[0].values) != 1 {
+		t.Fatalf("the wait must end once the row is gone or %s old, read by its key: %s %v", r4SettlementArmedFor, waits[0].query, waits[0].values)
+	}
+	for name, delta := range map[string]*identifierRequestEffectDelta{
+		"a pending row older than the settle's bound": row("added", pending(10*time.Second)),
+		"a pending row the settlement deleted":        row("deleted", nil),
+		"no pending row":                              {Tables: map[string][]r4TableRow{}},
+	} {
+		if got := r4UnsettledRows(delta, after, 0); len(got) != 0 {
+			t.Errorf("%s owes no settlement: %+v", name, got)
 		}
 	}
 }
