@@ -2441,6 +2441,60 @@ func TestOutboxRoleMessageToARoleAWakeIsBringingBackWaitsForItsSession(t *testin
 	}
 }
 
+// A woken role's session claims its role's topic in a call of its own after its first turn starts,
+// and makes that claim again while the listener answers it 503, so the topic can still be unheld
+// for a while after the first turn is recorded. A role message the listener answers with no
+// holder in that while stays owed: it waits, and it is delivered once the session holds its
+// topic. Once the first turn is older than roleTopicClaimWindow, a publish with no holder ends the
+// row undelivered, as for any role with no wake coming.
+func TestOutboxRoleMessageInTheWokenRolesTopicClaimIsHeldThenDelivered(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
+	noHolder := fmt.Errorf("publish notice to %s: listener returned 409 Conflict: %w", notify.RoleTopicPrefix+string(token), notify.ErrNoHolder)
+	for _, tc := range []struct {
+		name string
+		// turned is how long before the row's run the woken role's first turn was recorded.
+		turned time.Duration
+		held   bool
+	}{
+		{name: "first turn just recorded", turned: 5 * time.Second, held: true},
+		{name: "first turn older than the window", turned: roleTopicClaimWindow + time.Minute},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			publisher := &outboxPublisher{err: noHolder}
+			runner, sup, pool := hookRunner(t, publisher)
+			if _, _, err := sup.Create(ctx, supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
+				Role: claim.RoleImplementer, State: supervise.StateWorking}, ""); err != nil {
+				t.Fatalf("create the working implementer: %v", err)
+			}
+			if _, err := pool.Exec(ctx, `insert into pod_resumes (release_id, project, issue, role, claim, kind, at, first_turn_at)
+				values (0, 'legion', 'LEGION-208', 'implementer', $1, 'checks', now() - interval '10 minutes', $2)`,
+				string(token), time.Now().Add(-tc.turned)); err != nil {
+				t.Fatalf("record the implementer's resume and its first turn: %v", err)
+			}
+			row := mustOutboxRow(t, "LEGION-208", record.RoleMessage{Role: string(token), Body: "CI settled at head"}, time.Now().Add(-time.Minute))
+			row.ID = 64
+			err := runner.execute(ctx, row)
+			if waits := routineWait(err); waits != tc.held || (!tc.held && err != nil) {
+				t.Fatalf("the row's run with no holder = %v (a routine wait: %t), want a routine wait %t", err, waits, tc.held)
+			}
+			if !tc.held {
+				return
+			}
+			// The session's claim lands: the row's next run reaches it, and that ends the row.
+			publisher.err = nil
+			if err := runner.execute(ctx, row); err != nil {
+				t.Fatalf("the row's run once the topic is held = %v, want it delivered", err)
+			}
+			if published := publisher.publishes(); len(published) != 2 {
+				t.Fatalf("publishes = %#v, want the held try and the delivery", published)
+			}
+		})
+	}
+}
+
 func TestOutboxGateSeedAppliesApprovedFactAndReturnsApprovalFailure(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)

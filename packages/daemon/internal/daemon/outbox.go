@@ -373,6 +373,7 @@ type outboxTrees interface {
 	ReopenTreeForRetro(ctx context.Context, project, tree string) (treelifecycle.Lifecycle, bool, error)
 	TakeDeliveryWake(ctx context.Context, project, issue string, token claim.Token, role claim.Role, generation uint64, at time.Time, mark int64) (store.DeliveryWake, error)
 	OpenPodResume(ctx context.Context, project, issue string, token claim.Token) (id, pause int64, found bool, err error)
+	ResumeClaimingTopic(ctx context.Context, project, issue string, token claim.Token, turnedAfter time.Time) (bool, error)
 	CancelPodBackstopsOf(ctx context.Context, project, issue string, token claim.Token) error
 	ReleasedClaimsIn(ctx context.Context, project, issue string) ([]supervise.Claim, error)
 	ClaimStatesIn(ctx context.Context, project, issue string) (store.ClaimStates, error)
@@ -3127,24 +3128,35 @@ func (r *outbox) heldMessageOwed(ctx context.Context, row record.OutboxRow, view
 	return pause, nil
 }
 
+// roleTopicClaimWindow is how long after a woken role's first turn its session can still be
+// claiming its role's topic. The plugin claims the topic in a call of its own once the turn starts,
+// and makes a claim the listener answers 503 again after a wait that starts at 1 s and doubles to
+// its cap of 30 s (pi-shared's ROLE_CLAIM_RETRY_FIRST_DELAY_MS and ROLE_CLAIM_RETRY_MAX_DELAY_MS,
+// src/role-claim-retry-delay.ts and src/legion-claim-core.ts): its tries come at 0, 1, 3, 7, 15, 31
+// and 61 s, the last the first after a wait at the cap. The plugin has no bound of its own on its
+// tries, so the window covers its doubling and one wait at the cap.
+const roleTopicClaimWindow = 61 * time.Second
+
 // wokenMessageOwed is whether a role message row is owed to the role of claim view because a wake
-// is already bringing that role back (roleMessage): the claim has a resume a wake opened that has
-// had no first turn yet (store.Store.OpenPodResume), which the wake's queued start or launch holds.
-// A launched claim's session can have said ready and still not hold its role's topic, which its
-// plugin claims at the first turn, so the resume, which that turn closes, is the one reading. The
-// debt ends undelivered when that resume closes with no first turn, as a later release closes it,
-// when the claim is gone (supervise.Claim.Gone) and not released, and when a released claim's
-// issue can no longer be woken (wakeableIssue). It ends delivered at the role's first turn, after
-// which the row publishes as any row does. A claim this daemon does not supervise has the zero
-// view and is owed nothing.
+// is already bringing that role back (roleMessage). A released claim is owed it while it has a
+// resume a wake opened that has had no first turn yet (store.Store.OpenPodResume), which the
+// wake's queued start holds. A launched claim, read only once the listener answered that no
+// session holds the role's topic, is owed it while its resume's first turn is still to come or is
+// younger than roleTopicClaimWindow (store.Store.ResumeClaimingTopic): the session claims its
+// topic in a call of its own once that turn starts. The debt ends undelivered when that resume
+// closes with no first turn, as a later release closes it, when the window passes, when the claim
+// is gone (supervise.Claim.Gone) and not released, and when a released claim's issue can no longer
+// be woken (wakeableIssue). It ends delivered when a publish reaches the session. A claim this
+// daemon does not supervise has the zero view and is owed nothing.
 func (r *outbox) wokenMessageOwed(ctx context.Context, view supervise.ClaimView) (bool, error) {
 	if view.Issue == "" || (view.Gone() && !view.Released()) {
 		return false, nil
 	}
-	if view.Released() {
-		if _, wakeable, err := r.wakeableIssue(ctx, view.Issue, view.Token); err != nil || !wakeable {
-			return false, err
-		}
+	if !view.Released() {
+		return r.trees.ResumeClaimingTopic(ctx, r.project, view.Issue, view.Token, r.now().UTC().Add(-roleTopicClaimWindow))
+	}
+	if _, wakeable, err := r.wakeableIssue(ctx, view.Issue, view.Token); err != nil || !wakeable {
+		return false, err
 	}
 	_, _, open, err := r.trees.OpenPodResume(ctx, r.project, view.Issue, view.Token)
 	return open, err
