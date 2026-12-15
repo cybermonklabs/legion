@@ -59,6 +59,14 @@ func (w *modeWritePaths) FetchToken(context.Context, string) (string, error) {
 	w.tokens++
 	return "test-read-token", nil
 }
+
+// StagingGranted counts beside the mints: off and print read no grant either.
+func (w *modeWritePaths) StagingGranted(context.Context, string, ...string) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.tokens++
+	return nil
+}
 func (w *modeWritePaths) PostCheck(context.Context, string, githubapp.CheckRunPost) (int64, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()

@@ -31,7 +31,8 @@ func (orderTokens) ContentsWriteToken(context.Context, string) (string, error) {
 func (orderTokens) WorkflowsWriteToken(context.Context, string) (string, error) {
 	return "workflows", nil
 }
-func (orderTokens) FetchToken(context.Context, string) (string, error) { return "read", nil }
+func (orderTokens) FetchToken(context.Context, string) (string, error)      { return "read", nil }
+func (orderTokens) StagingGranted(context.Context, string, ...string) error { return nil }
 
 // The coverage check only fetches, so the worker fetches with the read token (FetchToken), never a
 // write token of the App the bot writes as.

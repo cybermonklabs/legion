@@ -165,6 +165,7 @@ func (w *treeWrites) FetchToken(context.Context, string) (string, error) {
 func (w *treeWrites) WorkflowsWriteToken(context.Context, string) (string, error) {
 	return "workflows-write", nil
 }
+func (w *treeWrites) StagingGranted(context.Context, string, ...string) error { return nil }
 
 type treeHarness struct {
 	t    *testing.T

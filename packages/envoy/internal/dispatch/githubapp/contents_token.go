@@ -72,8 +72,8 @@ func (c *Client) RepositoryQueueWorkflowsToken(ctx context.Context, owner, repo 
 
 // repositoryWritesToken mints a token with write on each of writes for owner/repo alone, on the
 // installation that covers it. A grant without one of them answers that write's error
-// (ErrNoContentsWrite, *PullRequestsGrantError or ErrNoWorkflowsWrite) and mints nothing; each
-// failure after the installation is known is a *ScopedMintError naming it.
+// (missingWriteGrant) and mints nothing; each failure after the installation is known is a
+// *ScopedMintError naming it.
 func (c *Client) repositoryWritesToken(ctx context.Context, owner, repo string, writes ...string) (string, time.Time, error) {
 	id, err := c.RepositoryInstallation(ctx, owner, repo)
 	if err != nil {
@@ -83,20 +83,58 @@ func (c *Client) repositoryWritesToken(ctx context.Context, owner, repo string, 
 	for _, write := range writes {
 		permissions[write] = "write"
 	}
-	token, expires, err := c.installationScopedPermissionsToken(ctx, id, owner, repo, permissions, func(permission string) error {
+	token, expires, err := c.installationScopedPermissionsToken(ctx, id, owner, repo, permissions, missingWriteGrant(id))
+	if err != nil {
+		return "", time.Time{}, &ScopedMintError{InstallationID: id, Err: err}
+	}
+	return token, expires, nil
+}
+
+// RepositoryWritesGranted reports whether the installation that covers owner/repo grants write on
+// each of writes, from its grant alone (the cached installationGrant): it mints no token, so it
+// proves a write set without making a credential. It answers as repositoryWritesToken refuses:
+// the first missing write's error (missingWriteGrant), and each failure after the installation is
+// known as a *ScopedMintError naming it.
+func (c *Client) RepositoryWritesGranted(ctx context.Context, owner, repo string, writes ...string) error {
+	id, err := c.RepositoryInstallation(ctx, owner, repo)
+	if err != nil {
+		return err
+	}
+	jwt, err := c.appJWT()
+	if err == nil {
+		var granted map[string]string
+		if granted, err = c.installationGrant(ctx, id, jwt); err == nil {
+			missing := missingWriteGrant(id)
+			for _, write := range writes {
+				if granted[write] != "write" {
+					err = missing(write)
+					break
+				}
+			}
+		}
+	}
+	if err != nil {
+		return &ScopedMintError{InstallationID: id, Err: err}
+	}
+	return nil
+}
+
+// missingWriteGrant is the error of installation id's grant lacking write on a permission:
+// ErrNoContentsWrite, ErrNoWorkflowsWrite, ErrNoActionsWrite, or *PullRequestsGrantError for any
+// other.
+func missingWriteGrant(id int64) func(string) error {
+	return func(permission string) error {
 		switch permission {
 		case "contents":
 			return ErrNoContentsWrite
 		case "workflows":
 			return ErrNoWorkflowsWrite
+		case "actions":
+			return ErrNoActionsWrite
 		default:
 			return &PullRequestsGrantError{InstallationID: id}
 		}
-	})
-	if err != nil {
-		return "", time.Time{}, &ScopedMintError{InstallationID: id, Err: err}
 	}
-	return token, expires, nil
 }
 
 // ScopedMintError is a repository-scoped token mint that failed once GitHub had named the

@@ -148,6 +148,7 @@ func (stagingRequestTestTokens) WorkflowsWriteToken(context.Context, string) (st
 func (stagingRequestTestTokens) FetchToken(context.Context, string) (string, error) {
 	return "contents-read", nil
 }
+func (stagingRequestTestTokens) StagingGranted(context.Context, string, ...string) error { return nil }
 
 func TestMergeBotStagingRequestRejectsMissingLower(t *testing.T) {
 	t.Parallel()

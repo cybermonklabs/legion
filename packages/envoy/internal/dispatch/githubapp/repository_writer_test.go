@@ -148,6 +148,40 @@ func TestAWorkflowsWriteTokenNeedsBothGrants(t *testing.T) {
 	}
 }
 
+// RepositoryWritesGranted proves a write set from the installation's grant alone: it answers nil
+// for a grant that holds each write and the missing write's error otherwise, and in neither case
+// mints a token. Every call it sends is under the App's JWT.
+func TestRepositoryWritesGrantedMintsNothing(t *testing.T) {
+	t.Parallel()
+	for lacked, want := range map[string]error{"": nil, "workflows": ErrNoWorkflowsWrite, "contents": ErrNoContentsWrite, "actions": ErrNoActionsWrite} {
+		t.Run(lacked, func(t *testing.T) {
+			t.Parallel()
+			fake := startCancelGitHub(t)
+			fake.addWriterApp()
+			if lacked != "" {
+				fake.change(func(f *cancelGitHub) { f.grants[writerTestClientID][lacked] = "read" })
+			}
+			_, pemText := testKeyPEM(t)
+			writer, err := NewRepositoryWriter(&auth.AppConfig{ID: writerTestAppID, ClientID: writerTestClientID, PEM: pemText}, fake.server.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = writer.RepositoryWritesGranted(t.Context(), "acme", "web", "contents", "workflows", "actions")
+			if want == nil && err != nil || want != nil && !errors.Is(err, want) {
+				t.Errorf("a grant without %q write: %v, want %v", lacked, err, want)
+			}
+			if got := fake.mintBodies(); len(got) != 0 {
+				t.Errorf("the grant read sent mints %q, want none", got)
+			}
+			for _, line := range fake.sent() {
+				if !strings.HasSuffix(line, " jwt "+writerTestClientID) {
+					t.Errorf("the grant read sent %q, a call not under the App's JWT", line)
+				}
+			}
+		})
+	}
+}
+
 // A repository writer's mint names its repository, and GitHub's answer to such a mint lists it, so
 // a writer refuses an answer that lists none rather than read the list with the new token: every
 // call of its mints is the App's JWT's. The control is the cancel App's client, which reads such a

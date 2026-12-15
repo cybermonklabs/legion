@@ -234,11 +234,12 @@ func (g *stagingBuilder) DeleteStagingRefs(_ context.Context, req conflicts.Dele
 	return nil
 }
 
-// stagingTokens answers every mint with err, the Actions write mint with actionsErr and the
-// Workflows write mint with workflowsErr where those are set, and counts the Actions write tokens
-// it mints.
+// stagingTokens answers every mint and grant read with err, and the Workflows write mint and the
+// Workflows write of a grant read with workflowsErr where that is set. It counts the Workflows
+// write tokens it mints.
 type stagingTokens struct {
 	err, workflowsErr error
+	workflowsMints    int
 }
 
 func (g *stagingTokens) ContentsWriteToken(context.Context, string) (string, error) {
@@ -248,10 +249,20 @@ func (g *stagingTokens) WorkflowsWriteToken(context.Context, string) (string, er
 	if g.workflowsErr != nil {
 		return "", g.workflowsErr
 	}
+	g.workflowsMints++
 	return "test-workflows-token", g.err
 }
 func (g *stagingTokens) FetchToken(context.Context, string) (string, error) {
 	return "test-read-token", g.err
+}
+
+// StagingGranted answers as the mints of writes would refuse: workflowsErr for Workflows write,
+// else err.
+func (g *stagingTokens) StagingGranted(_ context.Context, _ string, writes ...string) error {
+	if g.workflowsErr != nil && slices.Contains(writes, "workflows") {
+		return g.workflowsErr
+	}
+	return g.err
 }
 
 type stagingTeller struct{ pool *store.Pool }
@@ -507,6 +518,17 @@ func TestMergeBotStagingAnAppWithoutWorkflowsWriteStartsNothing(t *testing.T) {
 	r.step(t)
 	if len(r.all(t)) != 0 || r.builder.calls != 0 || !bytes.Contains(r.logs.Bytes(), []byte("staging needs Workflows: write")) {
 		t.Fatalf("an App without Workflows write started a staging or logged no permission: %s", r.logs.String())
+	}
+}
+
+// The start check proves the grant without minting: a step that starts a staging whose members
+// change no workflow mints no Workflows write token, so no unused one-hour credential is made.
+func TestMergeBotStagingStartMintsNoToken(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	r.step(t)
+	if len(r.all(t)) != 1 || r.tokens.workflowsMints != 0 {
+		t.Fatalf("the start step made %d stagings and minted %d Workflows write tokens; want one staging and none", len(r.all(t)), r.tokens.workflowsMints)
 	}
 }
 func TestMergeBotStagingGraceUsesDatabaseTime(t *testing.T) {

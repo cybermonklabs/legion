@@ -125,7 +125,8 @@ func (boot *bootConfig) mergeBotWriter(gitHub *githubapp.Client, limits githubap
 // contents-write token the conflict worker pushes and deletes the staging refs with, and fetches
 // with beside the push, and its twin with Workflows write for a push of a workflow change;
 // through reader, Dispatch's own App client, the contents-read token of a fetch that writes
-// nothing (the person-order coverage check).
+// nothing (the person-order coverage check). StagingGranted reads the writer installation's grant
+// and mints nothing.
 type mergeBotTokens struct {
 	writer, reader *githubapp.Client
 }
@@ -140,6 +141,14 @@ func (t mergeBotTokens) WorkflowsWriteToken(ctx context.Context, repo string) (s
 
 func (t mergeBotTokens) FetchToken(ctx context.Context, repo string) (string, error) {
 	return repositoryToken(ctx, repo, t.reader.RepositoryContentsToken)
+}
+
+func (t mergeBotTokens) StagingGranted(ctx context.Context, repo string, writes ...string) error {
+	owner, name, err := refs.SplitGitHubRepo(repo)
+	if err != nil {
+		return err
+	}
+	return t.writer.RepositoryWritesGranted(githubrate.WithCaller(ctx, mergebot.GitHubCaller), owner, name, writes...)
 }
 
 // repositoryToken is the token mint gives repo, an "owner/name", under the merge bot's caller kind.
