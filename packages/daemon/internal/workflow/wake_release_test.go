@@ -475,7 +475,7 @@ func TestAWakeDuringAReleaseIsAppliedAgain(t *testing.T) {
 			{name: "a CI settlement", kind: pods.WakeChecks, take: func(t *testing.T, rig wakeRig) string {
 				fact := settlement("head1", "build")
 				rig.apply("settled", fact)
-				return settlementDetail(fact) + buildFailedListed
+				return settlementDetail(fact) + checksListed(recordedPR(t, rig.pool, "LEGION-208"))
 			}},
 			{name: "the backstop", kind: pods.WakeBackstop, take: func(t *testing.T, rig wakeRig) string {
 				id := armBackstop(t, rig.pool, claim.RoleImplementer, wakeAt.Add(-time.Minute))
@@ -684,17 +684,16 @@ func TestAWokenRoleReadsATrueWakeText(t *testing.T) {
 		}
 	})
 
-	t.Run("(i) the CI settlement and backstop texts are unchanged", func(t *testing.T) {
-		for _, tc := range []struct{ kind, detail, want string }{
-			{kind: pods.WakeChecks, detail: "head1 failed build",
-				want: preamble + "The wake is a CI settlement on your pull request's head: head1 failed build."},
-			{kind: pods.WakeBackstop, detail: "the backstop armed for LEGION-208's implementer came due",
-				want: preamble + "The wake is the release's backstop running out: the backstop armed for LEGION-208's implementer came due. " +
-					"Nothing else asked for you, so take up your phase where you left it."},
-		} {
-			if got := WakeTask(tc.kind, tc.detail, StoppedByRelease); got != tc.want {
-				t.Errorf("WakeTask(%s) = %q, want %q", tc.kind, got, tc.want)
-			}
+	t.Run("(i) the CI settlement text ends with its detail, and the backstop text is unchanged", func(t *testing.T) {
+		// A CI settlement's detail ends its task: no sentence of the wake's own follows the list.
+		if got, detail := WakeTask(pods.WakeChecks, "head1 failed build", StoppedByRelease), "head1 failed build"; !strings.HasPrefix(got, preamble) || !strings.HasSuffix(got, detail+".") {
+			t.Errorf("WakeTask(%s) = %q, want the preamble first and the detail last", pods.WakeChecks, got)
+		}
+		const backstop = "the backstop armed for LEGION-208's implementer came due"
+		want := preamble + "The wake is the release's backstop running out: " + backstop + ". " +
+			"Nothing else asked for you, so take up your phase where you left it."
+		if got := WakeTask(pods.WakeBackstop, backstop, StoppedByRelease); got != want {
+			t.Errorf("WakeTask(%s) = %q, want %q", pods.WakeBackstop, got, want)
 		}
 	})
 }

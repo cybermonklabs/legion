@@ -862,6 +862,22 @@ func describeSettlement(fact intake.PullRequestChecks, name func(string) string)
 // bytes, near a megabyte, and the task is read into the woken agent's prompt.
 const wakeChecksBytes = 8 << 10
 
+// The fixed words of the list of a head's CI that checksListed writes, each named so a test builds
+// or reads a list back from them and from its own data rather than from the words: the lead of the
+// check runs, the text for none, the count of entries the bound left out, the parts of a check's
+// parenthesis (its red run, its App, no App), the lead of the commit statuses, and the sentence
+// that ends the list.
+const (
+	listedChecksLead   = ". Check runs, the newest of each name: "
+	listedNoChecks     = ". Check runs: none listed"
+	listedLeftOut      = "; %d more not listed"
+	listedRun          = "run "
+	listedApp          = "App "
+	listedNoApp        = "no App named"
+	listedStatusesLead = ". Commit statuses: "
+	listedStatusesEnd  = ". A commit status not listed here is unread"
+)
+
 // checksListed is what the task of a role a settlement wakes says after what the settlement came
 // to (settlementDetail, acceptanceSettled), so the role reads the head's CI from its task rather
 // than from GitHub: each check of pr's settlement as settledChecks names it, quoted, with the
@@ -913,31 +929,31 @@ func checksListed(pr record.PullRequest) string {
 		run := runs[name]
 		var about []string
 		if run.ID > 0 && red(name) {
-			about = append(about, "run "+strconv.FormatInt(run.ID, 10))
+			about = append(about, listedRun+strconv.FormatInt(run.ID, 10))
 		}
 		if run.AppID > 0 {
-			about = append(about, "App "+strconv.FormatInt(run.AppID, 10))
+			about = append(about, listedApp+strconv.FormatInt(run.AppID, 10))
 		} else {
-			about = append(about, "no App named")
+			about = append(about, listedNoApp)
 		}
 		if entry := strconv.Quote(name) + " " + view.shown[name] + " (" + strings.Join(about, ", ") + ")"; fits(entry) {
 			checks = append(checks, entry)
 		}
 	}
-	text := ". Check runs, the newest of each name: " + strings.Join(checks, ", ")
+	text := listedChecksLead + strings.Join(checks, ", ")
 	if len(checks) == 0 {
-		text = ". Check runs: none listed"
+		text = listedNoChecks
 	}
 	if left := len(names) - len(checks); left > 0 {
-		text += fmt.Sprintf("; %d more not listed", left)
+		text += fmt.Sprintf(listedLeftOut, left)
 	}
 	if len(statuses) > 0 {
-		text += ". Commit statuses: " + strings.Join(statuses, ", ")
+		text += listedStatusesLead + strings.Join(statuses, ", ")
 	}
 	if left := len(kept) - len(statuses); left > 0 {
-		return text + fmt.Sprintf("; %d more not listed", left)
+		return text + fmt.Sprintf(listedLeftOut, left)
 	}
-	return text + ". A commit status not listed here is unread"
+	return text + listedStatusesEnd
 }
 
 // podBackstopDue wakes a released pod on its backstop, which is R5: backstop_minutes after the
