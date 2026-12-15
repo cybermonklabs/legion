@@ -9,7 +9,9 @@ package api
 // and the Inbox's counts counting only the asks their viewer sees.
 
 import (
+	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -18,6 +20,9 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func init() {
@@ -37,6 +42,8 @@ var countReads = []string{"GET /api/v2/me/asks/waiting-count", "GET /api/v2/me/a
 //   - the control viewer's own rows in HIDDEN: an answer to HIDDEN's ask, a comment on HIDDEN's
 //     issue that alice replied to, a pin of that issue, a read of HIDDEN's document and a review of
 //     its issue's spec;
+//   - every session the fixture's events name, placed as production places it
+//     (placeTheFixturesSessions);
 //
 // and the values of HIDDEN's the walk sends the rows that read them, with their ids as markers.
 func seedHiddenConversation(t *testing.T, tour *routeTour, f *sightFixture) {
@@ -93,6 +100,120 @@ func seedHiddenConversation(t *testing.T, tour *routeTour, f *sightFixture) {
 		f.walkValues[name] = value
 	}
 	f.walkMarkers = append(f.walkMarkers, direct, reply, broadcast, file.ID, remark, answer)
+	placeTheFixturesSessions(t, tour)
+}
+
+// placeTheFixturesSessions gives every session the fixture's events name what production gives it,
+// so that a viewer who sees every project reads each one while HIDDEN is private as every viewer
+// does once no project is: a session_projects pair in each project it wrote an event in, which a
+// proved write records, and to every other session, one an event only names and the holder of a
+// role, a listener record that lists the projects of the events that name it. The record is stored
+// as an answer of the listener that stays fresh past the test's end, so no read asks the tour's
+// listener, which lists no session, and replaces it.
+func placeTheFixturesSessions(t *testing.T, tour *routeTour) {
+	t.Helper()
+	awaitBackgroundWrites(t, tour.served)
+	acted, named := fixtureSessions(t, tour.database)
+	for session, projects := range acted {
+		for project := range projects {
+			seedExec(t, tour.database, "place "+session+" in "+project,
+				`insert into session_projects (session_id, project_key) values ($1, $2) on conflict do nothing`, session, project)
+		}
+	}
+	ctx := context.Background()
+	holders, err := tour.database.Pool.Query(ctx, `select distinct to_id from graph_tuples
+		where from_kind = 'role' and kind = 'held_by' and to_kind = 'session' and asserted`)
+	if err != nil {
+		t.Fatalf("read the roles' holders: %v", err)
+	}
+	defer holders.Close()
+	for holders.Next() {
+		var session string
+		if err := holders.Scan(&session); err != nil {
+			t.Fatalf("read a role's holder: %v", err)
+		}
+		if named[session] == nil {
+			named[session] = map[string]bool{}
+		}
+	}
+	if err := holders.Err(); err != nil {
+		t.Fatalf("read the roles' holders: %v", err)
+	}
+	listed := []map[string]any{}
+	for _, session := range slices.Sorted(maps.Keys(named)) {
+		var placed bool
+		if err := tour.database.Pool.QueryRow(ctx, `select exists (select 1 from session_projects where session_id = $1)`, session).Scan(&placed); err != nil {
+			t.Fatalf("read whether %s is placed: %v", session, err)
+		}
+		if !placed {
+			listed = append(listed, map[string]any{
+				"session_id": session, "title": session, "state": "live", "roles": []string{}, "capabilities": []string{},
+				"projects": append([]string{}, slices.Sorted(maps.Keys(named[session]))...),
+			})
+		}
+	}
+	if len(listed) == 0 {
+		return
+	}
+	sessions, err := json.Marshal(listed)
+	if err != nil {
+		t.Fatalf("encode the listener's sessions: %v", err)
+	}
+	seedExec(t, tour.database, "list the sessions the fixture's events only name", `insert into route_roster (answered, sessions, sent_at, expires_at)
+		values (true, $1::jsonb, now(), now() + interval '1 hour')
+		on conflict (id) do update set answered = excluded.answered, sessions = excluded.sessions,
+			sent_at = excluded.sent_at, expires_at = excluded.expires_at`, sessions)
+}
+
+// fixtureSessions is every session the events database holds name, read as leaveOutHiddenNames
+// reads a name (leaveOutActor, leaveOutNames), each with the projects of the events that name it:
+// acted holds the sessions that wrote an event, with the projects they wrote in, and named every
+// session an event names, its writer among them. An event of no project adds its sessions and no
+// project.
+func fixtureSessions(t *testing.T, database *store.Store) (acted, named map[string]map[string]bool) {
+	t.Helper()
+	acted, named = map[string]map[string]bool{}, map[string]map[string]bool{}
+	add := func(sessions map[string]map[string]bool, session, project string) {
+		if sessions[session] == nil {
+			sessions[session] = map[string]bool{}
+		}
+		if project != "" {
+			sessions[session][project] = true
+		}
+	}
+	rows, err := database.Pool.Query(context.Background(), `
+		select e.type, e.actor, e.payload, coalesce(e.project_key, i.project_key, ar.project_key, '')
+		from events e left join issues i on i.key = e.issue_key left join artifacts ar on ar.id = e.artifact_id`)
+	if err != nil {
+		t.Fatalf("read the fixture's events: %v", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var kind, project string
+		var actor model.Actor
+		var payload []byte
+		if err := rows.Scan(&kind, &actor, &payload, &project); err != nil {
+			t.Fatalf("read one of the fixture's events: %v", err)
+		}
+		if actor.Kind == "session" && actor.ID != "" {
+			add(acted, actor.ID, project)
+		}
+		name := func(of namedRow, session string) bool {
+			if of == namedSession && session != "" {
+				add(named, session, project)
+			}
+			return false
+		}
+		leaveOutActor(&actor, name)
+		var decoded map[string]any
+		if json.Unmarshal(payload, &decoded) == nil {
+			leaveOutNames(kind, decoded, name)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the fixture's events: %v", err)
+	}
+	return acted, named
 }
 
 // seededRowID is the id of the row a seeding request wrote, failing t unless it answered status.
