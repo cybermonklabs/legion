@@ -278,8 +278,8 @@ type actorRowReq struct {
 }
 
 // expectStoredRefusal holds W's and B's answer to a lone-CR form whose control the inventory
-// records as that build's refusal after the key claim (Verification v6, qualified delivery
-// acceptance and reply controls): the key stores the refusal, status and code, so a repeat replays
+// records as that build's refusal after the key claim, as the qualified delivery-acceptance and
+// reply controls do: the key stores the refusal, status and code, so a repeat replays
 // it and no accepted write stands for the form. On W it is held only for an entry W's build
 // serves (warningBuild reads): a branch W predates is answered there by W's own rules. The row is
 // found by the request's method and decoded path, as the key layer stores them (request_keys.go

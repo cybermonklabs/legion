@@ -873,7 +873,7 @@ func (c *actorRowCase) verifySubscriberEvent() func(*testing.T, *identifierRoleS
 var actorRowRemovalStates = []string{"cold", "listener-answered", "pending-removal"}
 
 // ownSessionRemoval builds the removal of the session the body names, a row no W or B form is
-// accepted on: W has no admission arm for this credential and Verification v8 grants the row no
+// accepted on: W has no admission arm for this credential and the row has no
 // replacement control, so a warning write reaching its stored check is a defect. For a lone-CR
 // form it logs once the case has run what the stack did, as flags and counts that carry no
 // protected value: the removal's status and refusal code, which for a control form on W and B is
@@ -1063,7 +1063,7 @@ func (a *actorRowAnswerTee) RoundTrip(r *http.Request) (*http.Response, error) {
 	return resp, nil
 }
 
-// Verification v9 ("Qualified own-session subscriber controls") qualifies the own-session arm of the
+// The qualified own-session subscriber controls cover the own-session arm of the
 // four subscriber DELETEs, for a non-browser bearer that proves no session with and without the
 // person scope, on W, B and H stacks of their own. No build accepts and stores a lone-CR form of this
 // arm, so B's later native listener refusal is the failure control: H's field-refusal and no-effect

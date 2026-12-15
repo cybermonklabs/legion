@@ -123,13 +123,13 @@ type identifierTimestampBinding struct {
 	RightExpected   time.Time
 	ImmutableReplay bool
 	Preexisting     bool
-	// Mapped names a value of Verification v11's closed map of generated clock values
+	// Mapped names a value of the closed map of generated clock values
 	// (identifierMappedClockPaths). It binds only through each side's own witness of the
 	// operation that generated it, never through a window, a source column or an exact comparison.
 	Mapped       *identifierMappedClock
 	LeftWitness  *identifierClockWitness
 	RightWitness *identifierClockWitness
-	// Derived binds a value Verification v11 derives by an exact rule from witnessed clock samples
+	// Derived binds a value derived by an exact rule from witnessed clock samples
 	// or from bytes of the same capture (identifier_refusals_clock_derived_test.go), in place of
 	// every other binding of its path; permit is the R4 rule of the same path, nil where none.
 	Derived func(path string, left, right any, permit func(left, right any) error, res *identifierComparisonResult)
@@ -391,7 +391,7 @@ type expectedRecipientAttempt struct {
 	Attempt   int64
 }
 
-// identifierR4Permission authorizes an exact Verification v5 R4 transformation at a JSON path.
+// identifierR4Permission authorizes an exact R4 transformation at a JSON path.
 type identifierR4Permission struct {
 	RuleID string
 	Path   string
@@ -2338,7 +2338,7 @@ type identifierDatabaseInstance struct {
 }
 
 // identifierMappedClockPaths is the closed map of the clock values a request generates that no
-// stored column holds: Verification v11's process-clock samples of the HTTP delivery reads and
+// stored column holds: the process-clock samples of the HTTP delivery reads and
 // database-clock as_of of three reads, by their producers at this head, and the as_of the HEAD
 // form of those three reads generates and sends none of. Any other route, branch or path is not
 // in it, however its value looks.

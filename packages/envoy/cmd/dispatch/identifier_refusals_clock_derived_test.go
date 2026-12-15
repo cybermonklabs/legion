@@ -82,7 +82,7 @@ func identifierLiveFramePartsOf(raw []byte) (identifierLiveFrameParts, error) {
 }
 
 // members is what the frame carries of the view's body: a snapshot's whole body, or the fields a
-// delta's set replaces, with the path prefix Verification v11 gives each.
+// delta's set replaces, with the path prefix of each.
 func (p identifierLiveFrameParts) members() (map[string]json.RawMessage, string) {
 	if p.Type == "snapshot" {
 		return p.Body, "$.body"
@@ -251,7 +251,7 @@ func identifierLiveProducer(kind string, expiry bool) string {
 	return "api/delivery_live_hub_worker.go (*deliveryHub).read: h.clock.Now() handed to readDeliveryView and deliveryLiveCompute"
 }
 
-// identifierLiveMappedClocks is Verification v11's /ws/live rows for one frame of view: each clock
+// identifierLiveMappedClocks is the closed map's /ws/live rows for one frame of view: each clock
 // value a snapshot's body, or a delta's set as it sends it, carries from the generating sample, and
 // what the hub adds to that sample. The hub's sample is in UTC (hubClockOf) and the body is
 // json.Marshal's (encodeDeliveryBody). A custom window's ends stay exact, and so does a pinned at.
@@ -1671,7 +1671,7 @@ func identifierWindowsReplaced(text, from string, tf, ff []identifierWindowFragm
 	return text
 }
 
-// r4PreparedLastErrorLimit is the most bytes of a reconcile failure message spec v9 P10 keeps in
+// r4PreparedLastErrorLimit is the most bytes of a reconcile failure message that P10 keeps in
 // last_error before a cut's marker.
 const r4PreparedLastErrorLimit = 4000
 
@@ -1680,7 +1680,7 @@ func r4PreparedStorable(value string) bool {
 	return utf8.ValidString(value) && strings.IndexByte(value, 0) < 0
 }
 
-// r4PreparedStoredBounds is how spec v9 P10 keeps raw, a reconcile failure message: repaired by
+// r4PreparedStoredBounds is how P10 keeps raw, a reconcile failure message: repaired by
 // text.StorableReplacement where its legacy cut, its first r4PreparedLastErrorLimit bytes, is not
 // storable, and the bytes of raw, or of its repair, that the value holds before a cut's marker:
 // all of them within the budget, otherwise the budget's worth, cut back to whole characters where
