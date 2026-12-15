@@ -179,17 +179,6 @@ describe("an ask block's text is its body, read past its containers", () => {
     ]);
   });
 
-  // The server reads spaces and tabs after an opening line's `}` as nothing (pmdoc's
-  // ParseTypedDirectiveOpen), as the browser's directive tokenizer does, so it opens the ask.
-  test.each([
-    ["two spaces", "  "],
-    ["a tab", "\t"],
-  ])("a block opens on a line that %s end after its attributes", (_, blanks) => {
-    expect(askBlocks(`:::ask{#window}${blanks}\nWhich?\n:::`)).toEqual([
-      { kind: "block", id: "window", text: "Which?", opening: "Which?" },
-    ]);
-  });
-
   // A pattern with two runs of spaces and tabs side by side tries each split of a long run between
   // them, so a line of many tabs and then a character that ends the match took seconds. The
   // second and third lines go on with the paragraph (a table's delimiter row is looked for in
@@ -267,6 +256,15 @@ describe("an opener the server would not read as an ask block opens nothing", ()
 
   test("an opener of another typed block", () => {
     expect(askBlocks(":::callout{}\nA note.\n:::")).toEqual([]);
+  });
+
+  // The server reads a line that spaces or a tab end after its `}` as no opener (pmdoc's
+  // ParseTypedDirectiveOpen) and refuses a write of it as a malformed directive.
+  test.each([
+    ["two spaces", "  "],
+    ["a tab", "\t"],
+  ])("an opener that %s end after its attributes, which the server refuses", (_, blanks) => {
+    expect(askBlocks(`:::ask{#window}${blanks}\nWhich?\n:::`)).toEqual([]);
   });
 
   test("a paragraph's line that only looks like an opener", () => {
