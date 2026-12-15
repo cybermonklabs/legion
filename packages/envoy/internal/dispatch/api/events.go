@@ -613,15 +613,18 @@ var (
 // eventLogJudgment answers which of the events $1, which the cheap pass left undecided, the
 // viewer bound at $2 sees, by the rule eventLogPassClause states. It reads each event's rows once
 // (pending), each by its primary key, since an undecided page is a few hundred events at most and a
-// hash of the whole table would read every row of it, and judges each conversation, broadcast and
-// session those events name once, however many of them name it (judgedConversations), since the
-// session rule functions run once a call and Postgres keeps no answer of theirs from one row to the
-// next.
+// hash of the whole table would read every row of it, with the parties of the conversation each is
+// judged by, and judges each conversation, broadcast and session those events name once, however
+// many of them name it (judgedConversations), since the session rule functions run once a call and
+// Postgres keeps no answer of theirs from one row to the next.
 var eventLogJudgment = `
 	with pending as materialized (
 		select e.id, e.issue_key, e.project_key as event_project, e.artifact_id, e.type, e.payload->>'session_id' as agent_session,
 			i.project_key as issue_project, ar.id as document_id, ar.project_key, ar.session_id,
-			seen_message.id as message_id, seen_message.issue_key as message_issue, seen_message.broadcast_id
+			seen_message.id as message_id, seen_message.issue_key as message_issue, seen_message.broadcast_id,
+			case when ar.id is not null and ar.project_key is null then ` + access.DocumentPartiesSQL("ar") + `
+				when seen_message.id is not null and seen_message.issue_key is null and seen_message.broadcast_id is null then ` +
+	access.MessagePartiesSQL("seen_message.id::text") + ` end as parties
 		from events e
 		left join lateral (select i.project_key from issues i where i.key = e.issue_key offset 0) i on true
 		left join lateral (select ar.id, ar.project_key, ar.session_id from artifacts ar
@@ -632,10 +635,7 @@ var eventLogJudgment = `
 	store.CanonicalUUID("coalesce(e.payload->>'message_id', e.payload->>'id')") + ` end offset 0) seen_message on true
 		where e.id = any($1::bigint[])
 	),
-	` + judgedConversations(`select distinct case when pending.document_id is not null then `+access.DocumentPartiesSQL("pending")+`
-			else `+access.MessagePartiesSQL("pending.message_id::text")+` end as parties
-		from pending where (pending.document_id is not null and pending.project_key is null)
-			or (pending.message_id is not null and pending.message_issue is null and pending.broadcast_id is null)`, "$2") + `,
+	` + judgedConversations(`select distinct pending.parties from pending where pending.parties is not null`, "$2") + `,
 	broadcasts as materialized (
 		select broadcast_id, ` + access.BroadcastClause("broadcast.broadcast_id", "$2") + ` as readable
 		from (select distinct pending.broadcast_id from pending where pending.broadcast_id is not null) broadcast
@@ -649,9 +649,9 @@ var eventLogJudgment = `
 		when pending.issue_key is not null or pending.event_project is not null then ` +
 	access.ProjectClause("coalesce(pending.event_project, pending.issue_project)", "$2") + `
 		when pending.artifact_id is not null or pending.type = 'references.published' then pending.document_id is not null and ` +
-	access.DocumentClauseOver("pending", judgedConversation(access.DocumentPartiesSQL("pending")), "$2") + `
+	access.DocumentClauseOver("pending", judgedConversation("pending.parties"), "$2") + `
 		when pending.type like 'message.%' then pending.message_id is not null and case when pending.broadcast_id is null then ` +
-	access.MessageClauseOver("message", judgedConversation(access.MessagePartiesSQL("pending.message_id::text")), "$2") + `
+	access.MessageClauseOver("message", judgedConversation("pending.parties"), "$2") + `
 			else coalesce((select readable from broadcasts where broadcasts.broadcast_id = pending.broadcast_id), false) end
 		when pending.type = 'user_agent_state.updated' then ` + access.OpenClause("$2") + ` and coalesce((select readable from agent_sessions
 			where agent_sessions.session_id is not distinct from pending.agent_session), false)
