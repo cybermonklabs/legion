@@ -511,9 +511,9 @@ func TestAStuckWakeStrandsTheReleasedClaimItWasForAndNotAnotherClaimOfItsRole(t 
 	putOutboxIssue(t, pool, records, issue)
 	own := mustClaimToken(t, issue.Key, claim.RoleImplementer)
 	second := secondAgentToken(t, issue.Key, claim.RoleImplementer)
-	// The plan rows are written directly, as TestAReleaseArmsABackstopForTheWorkerOfEachRunningStep
-	// writes them, so the record reads both tasks already at their implementer's steps, each step's
-	// open run started under its agent's claim.
+	// The plan rows are written as TestAReleaseArmsABackstopForTheWorkerOfEachRunningStep writes
+	// them: both tasks given waiting and moved to their implementer's steps, each step's open run
+	// started under its agent's claim.
 	v := record.PlanVersion{Issue: issue.Key, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
 		GivenBy: mustClaimToken(t, issue.Key, claim.RoleArchitect), GivenAt: time.Now().UTC()}
 	var tasks []record.PlanTask
@@ -523,7 +523,7 @@ func TestAStuckWakeStrandsTheReleasedClaimItWasForAndNotAnotherClaimOfItsRole(t 
 		agent claim.Agent
 	}{{"a", claim.Agent(claim.RoleImplementer)}, {"b", claim.NumberedAgentName(claim.RoleImplementer, claim.FirstAgentNumber)}} {
 		tasks = append(tasks, record.PlanTask{Issue: issue.Key, Generation: 1, Task: planned.task, PlanVersion: 1, BlockText: "Do " + planned.task + ".",
-			State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}})
+			State: record.TaskWaiting})
 		steps = append(steps,
 			record.PlanStep{Issue: issue.Key, Generation: 1, Task: planned.task, Position: 1, Role: "implementer", Type: "implementation",
 				Agent: planned.agent},
@@ -545,6 +545,12 @@ func TestAStuckWakeStrandsTheReleasedClaimItWasForAndNotAnotherClaimOfItsRole(t 
 		}
 		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
 			return err
+		}
+		for _, task := range []string{"a", "b"} {
+			if err := records.MoveTask(ctx, tx, storedTaskID(t, tx, records, issue.Key, issue.Generation, task),
+				record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
+				return err
+			}
 		}
 		stored, err := records.Plan(ctx, tx, issue.Key, issue.Generation)
 		if err != nil {
