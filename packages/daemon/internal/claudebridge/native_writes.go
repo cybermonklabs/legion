@@ -797,8 +797,8 @@ func (b *bridge) takeByRestoredRow(d delivery) bool {
 	}
 	take := func(w delivery) {
 		b.log.Printf("Envoy delivery %s is taken: it is a card of a message whose words row %s of the restored transcript holds, and no journal links that row to a line, so it is not written", w.id, row.uuid)
-		b.restsOn(JournalAttempt{ID: w.id, UUID: w.uuid}, row.uuid)
-		b.answerTaken(w, JournalEvidenceRow)
+		b.retireHeld(w)
+		w.respond(nil)
 	}
 	take(d)
 	b.settleWaiting(d.uuid, take)
