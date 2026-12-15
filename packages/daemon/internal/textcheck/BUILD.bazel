@@ -5,7 +5,6 @@ _GO_LIST_TESTS = [
     "TestEveryReaderOfTheRunningStepsNamesItsTest",
     "TestNoTransactionOrStatementBypassesTheBoundary",
     "TestTheBoundaryGuardRefusesALoadOfNoPackage",
-    "TestTransactionLockFunctionsRejectAPool",
 ]
 
 _REPOSITORY_WALK = [

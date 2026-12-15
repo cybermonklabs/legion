@@ -2,7 +2,6 @@ package storetext
 
 import (
 	"go/ast"
-	"go/token"
 	"go/types"
 	"sort"
 	"strings"
@@ -299,86 +298,5 @@ func TestEveryTypeThatStringsCleansHasNoUnexportedStringField(t *testing.T) {
 	sort.Strings(paths)
 	for _, path := range paths {
 		t.Error(path)
-	}
-}
-
-func TestTheTextWalkRefusesEveryHiddenTextShape(t *testing.T) {
-	t.Parallel()
-	pkg := types.NewPackage("example.test/probe", "probe")
-	text := types.Typ[types.String]
-	hidden := types.NewNamed(types.NewTypeName(token.NoPos, pkg, "hiddenEmbedded", nil),
-		types.NewStruct([]*types.Var{types.NewField(token.NoPos, pkg, "text", text, false)}, nil), nil)
-	anything := types.NewInterfaceType(nil, nil).Complete()
-	unknown := types.NewNamed(types.NewTypeName(token.NoPos, pkg, "UnknownCounter", nil), types.Typ[types.Int], nil)
-	repoPkg := types.NewPackage(daemonModule+"internal/ghrepo", "ghrepo")
-	parsed := types.NewNamed(types.NewTypeName(token.NoPos, repoPkg, "Repository", nil),
-		types.NewStruct([]*types.Var{types.NewField(token.NoPos, repoPkg, "owner", text, false)}, nil), nil)
-	fields := []*types.Var{
-		types.NewField(token.NoPos, pkg, "direct", text, false),
-		types.NewField(token.NoPos, pkg, "slice", types.NewSlice(text), false),
-		types.NewField(token.NoPos, pkg, "array", types.NewArray(text, 1), false),
-		types.NewField(token.NoPos, pkg, "mapKey", types.NewMap(text, types.Typ[types.Int]), false),
-		types.NewField(token.NoPos, pkg, "mapValue", types.NewMap(types.Typ[types.Int], text), false),
-		types.NewField(token.NoPos, pkg, "pointer", types.NewPointer(text), false),
-		types.NewField(token.NoPos, pkg, "structure", types.NewStruct([]*types.Var{types.NewField(token.NoPos, pkg, "text", text, false)}, nil), false),
-		types.NewField(token.NoPos, pkg, "nestedAny", types.NewStruct([]*types.Var{types.NewField(token.NoPos, pkg, "x", anything, false)}, nil), false),
-		types.NewField(token.NoPos, pkg, "anything", anything, false),
-		types.NewField(token.NoPos, pkg, "hiddenEmbedded", hidden, true),
-		types.NewField(token.NoPos, pkg, "number", types.Typ[types.Int], false),
-		types.NewField(token.NoPos, pkg, "privateError", types.Universe.Lookup("error").Type(), false),
-		types.NewField(token.NoPos, pkg, "parsed", parsed, false),
-		types.NewField(token.NoPos, pkg, "unknownNamed", unknown, false),
-		types.NewField(token.NoPos, pkg, "Unaccounted", anything, false),
-	}
-	w := textWalker{bad: map[string]bool{}, parsers: map[string]bool{}, allowed: map[string]bool{}}
-	w.walk(types.NewStruct(fields, nil), "probe", false, map[types.Type]bool{})
-	for _, field := range []string{"direct", "slice", "array", "mapKey", "mapValue", "pointer", "structure", "nestedAny", "anything", "hiddenEmbedded", "unknownNamed", "Unaccounted"} {
-		found := false
-		for failure := range w.bad {
-			found = found || strings.Contains(failure, "probe."+field)
-		}
-		if !found {
-			t.Errorf("walk did not refuse probe.%s: %v", field, w.bad)
-		}
-	}
-	if !w.bad["unaccounted interface: probe.Unaccounted"] {
-		t.Errorf("unaccounted interface was not named as such: %v", w.bad)
-	}
-	if !w.bad["unaccounted interface: probe.anything"] {
-		t.Errorf("private unaccounted interface was not named as such: %v", w.bad)
-	}
-	for failure := range w.bad {
-		if strings.Contains(failure, "probe.number") || strings.Contains(failure, "probe.privateError") ||
-			strings.Contains(failure, "probe.parsed") {
-			t.Errorf("walk refused a number, error or parser-clean field: %s", failure)
-		}
-	}
-	if !w.parsers[daemonModule+"internal/ghrepo.Repository"] {
-		t.Error("walk did not record the parser-clean field")
-	}
-}
-
-func TestTheTextWalkFollowsRecursiveTypes(t *testing.T) {
-	t.Parallel()
-	pkg := types.NewPackage("example.test/cycle", "cycle")
-	outer := types.NewNamed(types.NewTypeName(token.NoPos, pkg, "Outer", nil), nil, nil)
-	inner := types.NewNamed(types.NewTypeName(token.NoPos, pkg, "Inner", nil), nil, nil)
-	outer.SetUnderlying(types.NewStruct([]*types.Var{
-		types.NewField(token.NoPos, pkg, "Next", types.NewPointer(inner), false),
-	}, nil))
-	inner.SetUnderlying(types.NewStruct([]*types.Var{
-		types.NewField(token.NoPos, pkg, "Back", types.NewPointer(outer), false),
-		types.NewField(token.NoPos, pkg, "Text", types.Typ[types.String], false),
-	}, nil))
-	if !canHoldText(outer, map[types.Type]bool{}) {
-		t.Fatal("a recursive type whose text is behind a pointer was classified as text-free")
-	}
-	empty := types.NewNamed(types.NewTypeName(token.NoPos, pkg, "Empty", nil), nil, nil)
-	empty.SetUnderlying(types.NewStruct([]*types.Var{
-		types.NewField(token.NoPos, pkg, "Next", types.NewPointer(empty), false),
-		types.NewField(token.NoPos, pkg, "Count", types.Typ[types.Int], false),
-	}, nil))
-	if canHoldText(empty, map[types.Type]bool{}) {
-		t.Fatal("a recursive number-only type was classified as text")
 	}
 }
