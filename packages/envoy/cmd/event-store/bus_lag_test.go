@@ -121,7 +121,9 @@ func TestReplicaWhoseBusLagsItsCheckpointLendsNoCoverage(t *testing.T) {
 // 4. The second replica stops fetching events.gaps ("gaps"), or every table ("uniform"). After the
 // move, the second replica must hold a gap over 3..4: spec R2 asks for a gap row where the stream
 // dropped messages before the writer read them. Its own row's last_seen, 2, left the stream with
-// them, so nothing shows that row predates no restore: its coverage is 0 and the gap starts at 1.
+// them. After a failover the row is the one the running writer holds for that replica, so its
+// coverage stands and the gap is exactly 3..4; a new writer holds none, so nothing shows the row
+// predates no restore, its coverage is 0 and the gap starts at 1.
 func TestReplicaWhoseGapsLagItsCheckpointKeepsTheGap(t *testing.T) {
 	for _, v := range []struct{ lag, mode string }{{"gaps", "failover"}, {"gaps", "coldstart"}, {"uniform", "failover"}, {"uniform", "coldstart"}} {
 		t.Run(v.lag+"/"+v.mode, func(t *testing.T) {
@@ -146,11 +148,47 @@ func TestReplicaWhoseGapsLagItsCheckpointKeepsTheGap(t *testing.T) {
 				t.Fatalf("the second replica holds the first's row %+v and gaps %v, the first gaps %v; want the first's row covering %d, no gap, and 3..4: the case judges nothing", peer, c.second.gapList(), gaps, wantFirst)
 			}
 			c.move(v.mode)
-			want := []fakeGap{{Stream: checkpointKey("gaps-lag"), First: 1, Last: 4, Reason: reasonExpired}}
+			want := []fakeGap{{Stream: checkpointKey("gaps-lag"), First: 3, Last: 4, Reason: reasonExpired}}
+			if v.mode == "coldstart" {
+				want[0].First = 1
+			}
 			if gaps := c.second.gapList(); !slices.Equal(gaps, want) {
 				t.Fatalf("gaps on the second replica %v, want %v; its rows %+v, writer coverage %d", gaps, want, c.second.allCoverage(), c.w.covered)
 			}
 		})
+	}
+}
+
+// k-no-loss 03's order on the fakes: the first replica refuses bus inserts, so the batch of x-3 and
+// x-4 fails there and the writer moves to the second replica, whose own row, written by this
+// writer at the last coverage check, still covers and saw 2. The stream then drops everything
+// through 4. The row the second replica holds is the one the writer holds for it, so it still
+// vouches for a-1 and a-2: the gap must be exactly 3..4, not from 1 over the stored messages.
+func TestFailoverOntoTheRowTheWriterHoldsKeepsItsCoverage(t *testing.T) {
+	c := newLagCase(t, "held-row")
+	c.deliver("a-1", "a-2")
+	c.cover()
+	c.first.set(false, true)
+	publishAll(t, c.w.js, "notifications.legion.p.state", "x-3", "x-4")
+	if err := c.w.insertAndAck(c.ctx, fetchOne(t, c.w.js)); err == nil {
+		t.Fatal("the first replica took the refused insert")
+	}
+	if err := c.w.js.PurgeStream(streamName); err != nil {
+		t.Fatal(err)
+	}
+	if own, held := c.second.own(), c.w.keys["second"]; c.w.clickhouse.serving() != "second" || own.Covered != 2 || own.LastSeen != 2 || held.Covered != 2 {
+		t.Fatalf("the writer serves %q, the second replica's own row %+v, the row the writer holds for it %+v; want the second replica, 2/2 and coverage 2: the case judges nothing", c.w.clickhouse.serving(), own, held)
+	}
+	if err := setUp(c.ctx, &c.w); err != nil {
+		t.Fatal(err)
+	}
+	c.cover()
+	want := []fakeGap{{Stream: checkpointKey("held-row"), First: 3, Last: 4, Reason: reasonExpired}}
+	if gaps := c.second.gapList(); !slices.Equal(gaps, want) {
+		t.Fatalf("gaps on the second replica %v, want exactly %v: a-1 and a-2 stay covered; its rows %+v, writer coverage %d", gaps, want, c.second.allCoverage(), c.w.covered)
+	}
+	if raws := c.second.raws(); raws["a-1"] != 1 || raws["a-2"] != 1 {
+		t.Fatalf("the second replica holds %v, want a-1 and a-2", raws)
 	}
 }
 

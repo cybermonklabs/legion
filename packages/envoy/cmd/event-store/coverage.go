@@ -118,6 +118,8 @@ type setupCheckpoint struct {
 	anchor bool
 	// write: the serving replica holds no own row of the stream, or one with another pair.
 	write bool
+	// ownHeld: own is the row the writer already held for the serving key, from before this setup.
+	ownHeld bool
 }
 
 // mergeCheckpoint is setup's merge of the checkpoint the writer holds, the serving replica's own
@@ -186,6 +188,8 @@ func mergeCheckpoint(held heldCheckpoint, current, serving string, own, all []co
 		}
 	}
 	if merged.ownFound {
+		heldOwn, ok := held.keys[serving]
+		merged.ownHeld = held.stream == merged.stream && ok && heldOwn.AtMillis == merged.own.AtMillis
 		merged.keys[serving] = merged.own
 		merged.anchor = merged.own.LastSeen != merged.lastSeen || !merged.own.lastSeenAt().Equal(merged.lastSeenAt)
 	}

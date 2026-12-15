@@ -101,11 +101,14 @@ func (w *writer) setup(ctx context.Context) error {
 		// takes postdates: the message at its own last_seen is then another than the one it saw, and
 		// whatever coverage setup kept, that replica lacks the messages at the reused sequences. Where
 		// that last_seen has left the stream, nothing shows whether it was, so that replica vouches
-		// for nothing and the read-back records the potential gap.
+		// for nothing and the read-back records the potential gap. Unless the row is the very one
+		// the writer holds for that replica: the writer has watched the stream since it read or wrote
+		// that row, and a restore it found since would have lowered the row it holds (reset), so the
+		// two would differ.
 		if err == nil && reason == "" && merged.anchor {
 			if merged.own.LastSeen >= max(info.State.FirstSeq, 1) {
 				reason, err = w.replacedAt(ctx, merged.own.LastSeen, merged.own.lastSeenAt())
-			} else {
+			} else if !merged.ownHeld {
 				w.covered = 0
 			}
 		}

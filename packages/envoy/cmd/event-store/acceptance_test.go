@@ -609,9 +609,9 @@ func TestReplicatedWriterAcceptance(t *testing.T) {
 	}
 	caseLogf("uncaptured expiry: 20 uncaptured messages covered through %d and expired, no gap; duration %s", uncaptured, time.Since(caseStart))
 
-	// ClickHouse refuses inserts while 100 messages expire unread. The first replica's own row last
-	// saw a message that expires with them, so nothing shows the row predates no restore: that
-	// replica vouches for nothing, and the read-back's gap starts at 1. Every stored row stays.
+	// ClickHouse refuses inserts while 100 messages expire unread. The replicas' own rows last saw a
+	// message that expires with them, but each is the row the running writer holds for its replica,
+	// so its coverage stands and the gap is exactly the 100 messages. Every stored row stays.
 	caseStart = beginCase("expiry")
 	storedRows := "SELECT count(), uniqExact(stream_seq), min(stream_seq), max(stream_seq) FROM events.bus FINAL FORMAT TabSeparated"
 	storedBefore := mustQuery(0, storedRows)
@@ -634,7 +634,7 @@ func TestReplicatedWriterAcceptance(t *testing.T) {
 		t.Fatal(err)
 	}
 	onBoth("GRANT INSERT ON events.* TO eventstore_writer")
-	expiryGap := fmt.Sprintf("first_seq=1 AND last_seq=%d AND reason='%s'", beforeExpiry+100, reasonExpired)
+	expiryGap := fmt.Sprintf("first_seq=%d AND last_seq=%d AND reason='%s'", beforeExpiry+1, beforeExpiry+100, reasonExpired)
 	waitFor("expiry gap", 90*time.Second, func() bool {
 		v, e := query(0, "SELECT count() FROM events.gaps FINAL WHERE "+expiryGap)
 		return e == nil && v == "1"
