@@ -1690,7 +1690,16 @@ export async function frozenRegistryTitle(
 }
 
 export const PAINT_FRAME_INTERVAL_MS = 1_000 / 60;
-export const PAINT_BROWSER_FLAGS = ["--run-all-compositor-stages-before-draw"] as const;
+// HeadlessExperimental.beginFrame needs --run-all-compositor-stages-before-draw. Under it Chromium's
+// headless renderer scheduler can hold a frame forever: a background-color or clip-path animation run
+// on the compositor (a native paint worklet) asks for an impl-side invalidation tree each commit, and
+// when that tree activates in the frame a main-frame commit lands in, the new tree waits for the
+// active tree's draw while the draw waits for the new tree. Those animations run on the main thread
+// instead, in both browsers alike, so no invalidation tree is made.
+export const PAINT_BROWSER_FLAGS = [
+  "--run-all-compositor-stages-before-draw",
+  "--disable-blink-features=CompositeBGColorAnimation,CompositeClipPathAnimation",
+] as const;
 
 export async function launchPaintBrowsers(
   stages: PaintStages
