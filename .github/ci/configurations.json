@@ -376,7 +376,8 @@
           "from": "dispatch-browser/embedder",
           "patterns": [
             "//.github/ci/jobs:dispatch-browser_steps",
-            "//packages/dispatch:e2e_embedder"
+            "//packages/dispatch:e2e_embedder",
+            "//packages/dispatch:e2e_restricted_sweep"
           ]
         }
       ]
@@ -544,7 +545,8 @@
           "from": "dispatch-browser-pr/embedder",
           "patterns": [
             "//.github/ci/jobs:dispatch-browser-pr_steps",
-            "//packages/dispatch:e2e_embedder"
+            "//packages/dispatch:e2e_embedder",
+            "//packages/dispatch:e2e_restricted_sweep"
           ]
         }
       ]
