@@ -11,6 +11,7 @@ package api
 // whether the token is still live, never checking the proof the upgrade already spent.
 
 import (
+	"container/list"
 	"context"
 	"errors"
 	"fmt"
@@ -420,18 +421,36 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 // is how a broker token's writer that names no person is told from a person's login.
 const brokerResultsWriterPrefix = "ci-results:"
 
-// sessionRecords is what recordSessionToken has written in this process for each session a
-// broker-issued token proved (serverSessionsState): in tied, the person of the last tie it wrote,
-// and in reached, the projects it passed to access.RecordListedReach since the last
-// forgetSessionReach, a set of its own for each session so a forget drops them all. Maps under an
-// RWMutex, not a sync.Map, so the lookup each broker-token request makes boxes no key; the mutex
-// guards both maps and each set. forgets counts forgetSessionReach calls, so a request whose
-// writes raced with a forget puts no project of before the forget back into reached.
+// sessionRecordsLimit is how many sessions sessionRecords remembers, the least recently seen
+// leaving first. A session it no longer remembers costs its next request one more tie and reach
+// write, each a statement that writes no row a table holds already, so the bound costs a little
+// work and never a wrong record. The sessions that present broker-issued tokens to one process
+// number a few hundred at once (the Legion pods and people's sessions), so 4096 holds every live
+// one several times over; an entry is a session id, a login and a few project keys, so the bound
+// keeps the memory to a few MiB.
+const sessionRecordsLimit = 4096
+
+// sessionRecord is what recordSessionToken has written in this process for one session: the
+// person of the last tie it wrote ("" before any), and the projects it passed to
+// access.RecordListedReach while forgets stood at reachedAt, which count only while it still
+// does (forgetSessionReach).
+type sessionRecord struct {
+	session   string
+	person    string
+	reached   map[string]struct{}
+	reachedAt uint64
+}
+
+// sessionRecords is what recordSessionToken has written in this process, for at most
+// sessionRecordsLimit sessions a broker-issued token proved (serverSessionsState): a map of the
+// sessions to their places in order, the most recently seen first. forgets counts
+// forgetSessionReach calls, so a forget drops every session's reached projects at once, and a
+// request whose writes raced with a forget puts no project of before the forget back.
 type sessionRecords struct {
-	mu      sync.RWMutex
+	mu      sync.Mutex
 	forgets uint64
-	tied    map[string]string
-	reached map[string]map[string]struct{}
+	order   list.List
+	items   map[string]*list.Element
 }
 
 // forgetSessionReach drops every session's reached projects in this process and keeps each
@@ -441,7 +460,6 @@ type sessionRecords struct {
 // that session's next request: RecordListedReach records private projects alone.
 func (s *server) forgetSessionReach() {
 	s.sessionRecords.mu.Lock()
-	s.sessionRecords.reached = nil
 	s.sessionRecords.forgets++
 	s.sessionRecords.mu.Unlock()
 }
@@ -458,12 +476,12 @@ func (s *server) forgetSessionReach() {
 //     approve-only one, whose grant drops the session's list.
 //
 // access.SessionContentClause reads both. What this process wrote is remembered for each session
-// (sessionRecords), so it writes the tie where the token names a person other than the one it
-// last tied the session to, and the reach for each project of the list it has not passed for the
-// session since the last forgetSessionReach. It is remembered only once every write returned, so
-// a write that failed is made again by the session's next request, and two concurrent first
-// requests of one session may both write. A server with no store has no database to record them
-// in.
+// it remembers (sessionRecords), so it writes the tie where the token names a person other than
+// the one it last tied the session to, and the reach for each project of the list it has not
+// passed for the session since the last forgetSessionReach. It is remembered only once every write
+// returned, so a write that failed is made again by the session's next request, and two concurrent
+// first requests of one session may both write. A server with no store has no database to record
+// them in.
 //
 // A write that fails refuses the request, which every layer answers 500 as a caller that did not
 // resolve for a fault of the server's (writeAuthenticationError), sound as the token is: a request
@@ -477,19 +495,28 @@ func (s *server) recordSessionToken(ctx context.Context, caller ciphertoken.Call
 	// login TieSession records.
 	session, person := caller.Session, caller.Person
 	records := &s.sessionRecords
-	records.mu.RLock()
+	records.mu.Lock()
 	forgets := records.forgets
-	tie := person != "" && records.tied[session] != person
+	var tied string
+	var reached map[string]struct{}
+	if element, held := records.items[session]; held {
+		records.order.MoveToFront(element)
+		record := element.Value.(*sessionRecord)
+		tied = record.person
+		if record.reachedAt == forgets {
+			reached = record.reached
+		}
+	}
+	tie := person != "" && tied != person
 	var reach []string
 	if !caller.ApproveOnly {
-		reached := records.reached[session]
 		for _, project := range caller.Projects {
 			if _, ok := reached[project]; !ok {
 				reach = append(reach, project)
 			}
 		}
 	}
-	records.mu.RUnlock()
+	records.mu.Unlock()
 	if !tie && len(reach) == 0 {
 		return nil
 	}
@@ -506,25 +533,39 @@ func (s *server) recordSessionToken(ctx context.Context, caller ciphertoken.Call
 	}
 	records.mu.Lock()
 	defer records.mu.Unlock()
+	record := records.remember(session)
 	if tie {
-		if records.tied == nil {
-			records.tied = map[string]string{}
-		}
-		records.tied[session] = person
+		record.person = person
 	}
 	if len(reach) == 0 || records.forgets != forgets {
 		return nil
 	}
-	if records.reached == nil {
-		records.reached = map[string]map[string]struct{}{}
-	}
-	reached := records.reached[session]
-	if reached == nil {
-		reached = make(map[string]struct{}, len(reach))
-		records.reached[session] = reached
+	if record.reachedAt != forgets || record.reached == nil {
+		record.reached, record.reachedAt = make(map[string]struct{}, len(reach)), forgets
 	}
 	for _, project := range reach {
-		reached[project] = struct{}{}
+		record.reached[project] = struct{}{}
 	}
 	return nil
+}
+
+// remember is session's record, made where records holds none and moved to the front of the
+// order either way; a record made past sessionRecordsLimit drops the least recently seen one.
+// records.mu is held.
+func (records *sessionRecords) remember(session string) *sessionRecord {
+	if element, held := records.items[session]; held {
+		records.order.MoveToFront(element)
+		return element.Value.(*sessionRecord)
+	}
+	if records.items == nil {
+		records.items = make(map[string]*list.Element)
+	}
+	record := &sessionRecord{session: session}
+	records.items[session] = records.order.PushFront(record)
+	if records.order.Len() > sessionRecordsLimit {
+		oldest := records.order.Back()
+		records.order.Remove(oldest)
+		delete(records.items, oldest.Value.(*sessionRecord).session)
+	}
+	return record
 }

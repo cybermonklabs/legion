@@ -6079,6 +6079,23 @@ Should a project still have no owner at boot, the boot refuses to serve while an
 set `DISPATCH_PROJECT_OWNER_FALLBACK` to the lowercase email of a full member who has signed in, and the next boot makes that person the owner of every such project, each grant recorded as the command's is (`project.access_changed`, written by the actor `{"kind": "system", "id": "DISPATCH_PROJECT_OWNER_FALLBACK"}`);
 or give each one an owner with the command above.
 
+### The projects each session acted in, and the person it acts for
+
+The session rule (`access.SessionClause`) places a session in each project it acted in (`session_projects`), and the session content rule (`access.SessionContentClause`) also reads the person a session acts for (`session_owners`) and the private projects its token listed (`session_reached_projects`).
+
+- The append of each event whose actor, or the act of whose actor, names a session a broker-issued token proved records that session in the project of the event's issue, document or project (`events`' `queueSessionProject`).
+
+- Each request under a broker-issued token ties its session to the token's person and records each private project of the token's list, before the request does anything else (`api`'s `recordSessionToken`).
+  A token that names a service and no person ties its session to nobody, and an approve-only token records no project.
+  Each process remembers what it wrote for the 4096 sessions it saw last, so it writes each fact once; a notification of `dispatch_access_changed` drops the projects it remembers, so a project made private since is recorded at the session's next request.
+  A write that fails answers the request 500.
+
+- Each boot fills `session_projects` from the stored events, beside serving and in one transaction under its own lock (`access.FillSessionProjects`).
+  The first fill writes the marker `session_projects_filled`; until it commits, a viewer of a deployment that holds a private project reads no session but its own, which fails closed.
+  It logs `dispatch: filled session_projects from the stored session acts` with the `pairs` it recorded.
+  Each later boot catches up the events above the fill's place in the log (`session_projects_fill_cursor`, the event log's safe horizon at the last fill), which a build without the live write stores while a release rolls out or after a rollback to it, and logs `dispatch: caught session_projects up with the session acts stored since the last fill`.
+  A try that fails is logged at WARN and made again a minute later.
+
 ### Migration guardrails
 
 Dispatch has no pre-deploy migration census.

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -14,20 +15,20 @@ import (
 // before it tries again.
 const sessionProjectsFillRetry = time.Minute
 
-// fillSessionProjects fills session_projects from the stored session acts and writes
-// session_projects_filled's row (access.FillSessionProjects) in one transaction on pool. It logs
-// the pairs it recorded at INFO, or that the row was written already, by an earlier boot or
-// another process. A try that fails is logged at WARN and made again after retry, until one
-// commits or ctx ends.
+// fillSessionProjects places each session of the stored events in the projects it acted in
+// (access.FillSessionProjects) at every boot: the first fill where session_projects_filled holds
+// no row, and otherwise the catch-up of the events a build without the live write stored since
+// the last boot's fill. It logs at INFO the pairs it recorded and which of the two it ran. A try
+// that fails is logged at WARN and made again after retry, until one commits or ctx ends.
 func fillSessionProjects(ctx context.Context, pool *store.Pool, retry time.Duration) {
 	for {
-		pairs, alreadyFilled, err := fillSessionProjectsOnce(ctx, pool)
+		pairs, full, err := fillSessionProjectsOnce(ctx, pool)
 		switch {
-		case err == nil && alreadyFilled:
-			slog.Info("dispatch: session_projects is filled already; the fill wrote nothing")
+		case err == nil && full:
+			slog.Info("dispatch: filled session_projects from the stored session acts", "pairs", pairs)
 			return
 		case err == nil:
-			slog.Info("dispatch: filled session_projects from the stored session acts", "pairs", pairs)
+			slog.Info("dispatch: caught session_projects up with the session acts stored since the last fill", "pairs", pairs)
 			return
 		case ctx.Err() != nil:
 			return
@@ -41,20 +42,25 @@ func fillSessionProjects(ctx context.Context, pool *store.Pool, retry time.Durat
 	}
 }
 
-// fillSessionProjectsOnce is one try of fillSessionProjects: a transaction on pool that the fill
-// runs in and that commits once it has, rolled back where either fails.
+// fillSessionProjectsOnce is one try of fillSessionProjects: it reads the event log's safe
+// horizon (events.Horizon), then runs the fill through it in a transaction on pool that commits
+// once it has, rolled back where either fails.
 func fillSessionProjectsOnce(ctx context.Context, pool *store.Pool) (int64, bool, error) {
+	through, err := events.NewHorizon(pool).SafeOrAwait(ctx)
+	if err != nil {
+		return 0, false, err
+	}
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return 0, false, fmt.Errorf("begin: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	pairs, alreadyFilled, err := access.FillSessionProjects(ctx, tx)
+	pairs, full, err := access.FillSessionProjects(ctx, tx, through)
 	if err != nil {
 		return 0, false, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return 0, false, fmt.Errorf("commit: %w", err)
 	}
-	return pairs, alreadyFilled, nil
+	return pairs, full, nil
 }

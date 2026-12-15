@@ -457,6 +457,8 @@ const kept: Readonly<Record<string, string>> = {
   issue_sessions_fill: keptFillOwed,
   session_titles_backfill: keptFillOwed,
   session_projects_filled: "marks a fill done",
+  session_projects_fill_cursor:
+    "the fill's place in the event log beside its marker; a boot that finds the log restarted below it reads the log from its first event (internal/dispatch/access/session_projects_fill.go)",
   search_coverage_filled:
     "marks a fill done, without which GET /api/v1/search/coverage answers 503",
   parent_status_fix: "records a boot fix",
