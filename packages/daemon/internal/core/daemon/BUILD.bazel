@@ -22,6 +22,7 @@ go_test(
         "generate_test.go",
         "lean_test.go",
         "route_workflow_delivery_collision_test.go",
+        "route_workflow_delivery_stale_end_test.go",
         "route_workflow_delivery_test.go",
         "table_test.go",
         "unified_collision_test.go",
