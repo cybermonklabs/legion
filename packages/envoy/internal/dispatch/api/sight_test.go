@@ -414,9 +414,9 @@ func TestAPrefixOfAHiddenRowMatchesNothing(t *testing.T) {
 
 // TestRegisterRefusesARouteWithNoSightClass: register refuses the table with one route's class
 // taken away, naming that route, and mounts the table as it stands.
-//
-// Not parallel: it replaces the package's route declarations (withRouteRegistry).
 func TestRegisterRefusesARouteWithNoSightClass(t *testing.T) {
+	// Not parallel: it writes the package variable routeRegistry, the declarations every server of
+	// the package reads at Register (plantedRefusal, withRouteRegistry).
 	if refusal := registerRefusal(t); refusal != "" {
 		t.Fatalf("register refused the table as it stands: %s", refusal)
 	}
