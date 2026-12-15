@@ -256,6 +256,223 @@ theorem shown_preserves (l : Limits) (dl : Delivery.Limits) (s : WorkflowDeliver
     exact hi
 end
 
+theorem NoticeFrame.applyBegin (st : Delivery.St) (e : Delivery.Event)
+    (hk : e.kind = Delivery.EventBegin) : NoticeFrame st (st.apply e) := by
+  have h : st.apply e = st.begin e.effect := by
+    unfold Delivery.St.apply
+    simp +decide [hk, Delivery.EventBegin]
+  rw [h]
+  rfl
+
+theorem EffectFrame.applyBegin (st : Delivery.St) (e : Delivery.Event)
+    (hk : e.kind = Delivery.EventBegin) : EffectFrame st (st.apply e) := by
+  have h : st.apply e = st.begin e.effect := by
+    unfold Delivery.St.apply
+    simp +decide [hk, Delivery.EventBegin]
+  rw [h]
+  rfl
+
+theorem begin_preserves (l : Limits) (dl : Delivery.Limits) (s : WorkflowDeliveryState)
+    (e : Delivery.Event) (hk : e.kind = Delivery.EventBegin) (hi : BindInv s) :
+    BindInv (stepWorkflowDelivery l dl s (workflowDeliveryDeliveryEvent e)).1 :=
+  quiet_delivery_preserves l dl s e hi
+    (NoticeFrame.step dl s.delivery e (fun st => NoticeFrame.applyBegin st e hk))
+    (EffectFrame.step dl s.delivery e (fun st => EffectFrame.applyBegin st e hk))
+
+theorem delivery_event_route (l : Limits) (dl : Delivery.Limits) (s : WorkflowDeliveryState)
+    (e : WorkflowDeliveryEvent) (hp : e.part = partDelivery) :
+    stepWorkflowDelivery l dl s e = stepWorkflowDelivery l dl s (workflowDeliveryDeliveryEvent e.delivery) := by
+  have hw : ¬ (partDelivery = partWorkflow ∨ partDelivery = partTable) := by decide
+  simp only [stepWorkflowDelivery, workflowDeliveryDeliveryEvent, hp, hw, ↓reduceIte]
+  rfl
+
+section
+attribute [local irreducible] Delivery.step workflowDeliveryDeliver
+
+/-- Every delivery event keeps `BindInv`. -/
+theorem delivery_preserves (l : Limits) (dl : Delivery.Limits) (s : WorkflowDeliveryState)
+    (e : WorkflowDeliveryEvent) (hp : e.part = partDelivery) (hi : BindInv s) :
+    BindInv (stepWorkflowDelivery l dl s e).1 := by
+  rw [delivery_event_route l dl s e hp]
+  generalize e.delivery = d
+  by_cases ha : allowsWorkflowDelivery s d = true
+  · by_cases k1 : d.kind = Delivery.EventFacts
+    · exact facts_preserves l dl s d k1 hi
+    by_cases k2 : d.kind = Delivery.EventUp
+    · exact up_preserves l dl s d k2 hi
+    by_cases k3 : d.kind = Delivery.EventDown
+    · exact down_preserves l dl s d k3 hi
+    by_cases k4 : d.kind = Delivery.EventTick
+    · exact tick_preserves l dl s d k4 hi
+    by_cases k5 : d.kind = Delivery.EventRestart
+    · exact restart_preserves l dl s d k5 hi
+    by_cases k6 : d.kind = Delivery.EventNoticeShown
+    · exact shown_preserves l dl s d k6 hi
+    by_cases k7 : d.kind = Delivery.EventBegin
+    · exact begin_preserves l dl s d k7 hi
+    by_cases k8 : d.kind = Delivery.EventPublished
+    · exact published_preserves l dl s d k8 hi
+    exfalso
+    simp [allowsWorkflowDelivery, k1, k2, k3, k4, k5, k6, k7, k8] at ha
+  · have hfalse : allowsWorkflowDelivery s d = false := Bool.eq_false_iff.mpr ha
+    have hroute : (stepWorkflowDelivery l dl s (workflowDeliveryDeliveryEvent d)).1 = s := by
+      simp [stepWorkflowDelivery, workflowDeliveryDeliveryEvent, partDelivery, partWorkflow, partTable, hfalse]
+    rw [hroute]
+    exact hi
+end
+
+/-- An event of no part the route knows, and an outside `notice_carried`, change nothing. -/
+theorem unrouted_unchanged (l : Limits) (dl : Delivery.Limits) (s : WorkflowDeliveryState)
+    (e : WorkflowDeliveryEvent)
+    (h : (¬ (e.part = partWorkflow ∨ e.part = partTable) ∧ e.part ≠ partDelivery) ∨
+      ((e.part = partWorkflow ∨ e.part = partTable) ∧
+        (e.workflow.part = partTable ∧ e.workflow.table.kind = "notice_carried"))) :
+    (stepWorkflowDelivery l dl s e).1 = s := by
+  rcases h with ⟨h1, h2⟩ | ⟨h1, h2⟩
+  · simp only [stepWorkflowDelivery, h1, h2, ↓reduceIte]
+  · simp only [stepWorkflowDelivery, h1, h2, ↓reduceIte, and_self]
+
+/-! ## The table's `Inv` across every route event -/
+
+theorem carried_keeps_tableInv (l : Limits) (at_ : Core.Time) (r : WorkflowDeliveryRouting)
+    (f : Delivery.Effect) (h : Inv r.s.workflow.table) :
+    Inv (workflowDeliveryCarried l at_ r f).s.workflow.table := by
+  rw [carried_split]
+  rcases carriedTail_cases l at_ f (appended r f) with ⟨hw, -⟩ | ⟨n, -, -, -, hw, -⟩
+  · rw [hw, (appended_fields r f).1]
+    exact h
+  · rw [hw, (appended_fields r f).1]
+    exact workflow_keeps_inv l _ _ h
+
+theorem fold_keeps_tableInv (l : Limits) (at_ : Core.Time) :
+    ∀ (fs : List Delivery.Effect) (r : WorkflowDeliveryRouting), Inv r.s.workflow.table →
+      Inv (fs.foldl (workflowDeliveryCarried l at_) r).s.workflow.table
+  | [], _, h => h
+  | f :: fs, r, h => by
+    rw [List.foldl_cons]
+    exact fold_keeps_tableInv l at_ fs _ (carried_keeps_tableInv l at_ r f h)
+
+theorem deliver_keeps_tableInv (l : Limits) (dl : Delivery.Limits) (r : WorkflowDeliveryRouting)
+    (e : Delivery.Event) (h : Inv r.s.workflow.table) :
+    Inv (workflowDeliveryDeliver l dl r e).s.workflow.table := by
+  rw [(deliver_parts l dl r e).2]
+  exact fold_keeps_tableInv l e.«at» _ _ h
+
+section
+attribute [local irreducible] workflowDeliveryDeliver
+
+theorem stop_keeps_tableInv (l : Limits) (dl : Delivery.Limits) (at_ : Core.Time)
+    (r : WorkflowDeliveryRouting) (f : WorkflowEffect) (h : Inv r.s.workflow.table) :
+    Inv (workflowDeliveryStop l dl at_ r f).s.workflow.table := by
+  unfold workflowDeliveryStop
+  dsimp only
+  split
+  · exact h
+  · split
+    · exact h
+    · split
+      · exact h
+      · exact deliver_keeps_tableInv l dl _ _ h
+end
+
+theorem stops_keep_tableInv (l : Limits) (dl : Delivery.Limits) (at_ : Core.Time) :
+    ∀ (fs : List WorkflowEffect) (r : WorkflowDeliveryRouting), Inv r.s.workflow.table →
+      Inv (fs.foldl (workflowDeliveryStop l dl at_) r).s.workflow.table
+  | [], _, h => h
+  | f :: fs, r, h => by
+    rw [List.foldl_cons]
+    exact stops_keep_tableInv l dl at_ fs _ (stop_keeps_tableInv l dl at_ r f h)
+
+section
+attribute [local irreducible] stepWorkflow workflowDeliveryDeliver workflowDeliveryStop
+
+/-- Every route step keeps the table's `Inv`. -/
+theorem route_keeps_tableInv (l : Limits) (dl : Delivery.Limits) (s : WorkflowDeliveryState)
+    (e : WorkflowDeliveryEvent) (h : Inv s.workflow.table) :
+    Inv (stepWorkflowDelivery l dl s e).1.workflow.table := by
+  by_cases h1 : e.part = partWorkflow ∨ e.part = partTable
+  · by_cases h2 : e.workflow.part = partTable ∧ e.workflow.table.kind = "notice_carried"
+    · rw [unrouted_unchanged l dl s e (Or.inr ⟨h1, h2⟩)]
+      exact h
+    · simp only [stepWorkflowDelivery, h1, h2, ↓reduceIte]
+      generalize hp : stepWorkflow l s.workflow e.workflow = p
+      rcases p with ⟨w, wfx⟩
+      have hw : Inv w.table := by
+        have := workflow_keeps_inv l s.workflow e.workflow h
+        rw [hp] at this
+        exact this
+      exact stops_keep_tableInv l dl _ wfx _ hw
+  · by_cases h3 : e.part = partDelivery
+    · rw [delivery_event_route l dl s e h3]
+      by_cases ha : allowsWorkflowDelivery s e.delivery = true
+      · have hroute : (stepWorkflowDelivery l dl s (workflowDeliveryDeliveryEvent e.delivery)).1 =
+            (workflowDeliveryDeliver l dl ⟨s, []⟩ e.delivery).s := by
+          simp [stepWorkflowDelivery, workflowDeliveryDeliveryEvent, partDelivery, partWorkflow, partTable, ha]
+        rw [hroute]
+        exact deliver_keeps_tableInv l dl _ _ h
+      · have hfalse : allowsWorkflowDelivery s e.delivery = false := Bool.eq_false_iff.mpr ha
+        have hroute : (stepWorkflowDelivery l dl s (workflowDeliveryDeliveryEvent e.delivery)).1 = s := by
+          simp [stepWorkflowDelivery, workflowDeliveryDeliveryEvent, partDelivery, partWorkflow, partTable, hfalse]
+        rw [hroute]
+        exact h
+    · rw [unrouted_unchanged l dl s e (Or.inl ⟨h1, h3⟩)]
+      exact h
+end
+
+/-! ## Reachability under fresh stops -/
+
+/-- A stop the workflow emits as the route steps `e`. -/
+def isStop (f : WorkflowEffect) : Bool := f.part == partWorkflow && f.workflow.kind == Workflow.EffectStop
+
+/-- The notice obligation the route binds for a stop. -/
+def stopRef (f : WorkflowEffect) : ID :=
+  ⟨Workflow.ObligationNotice, Core.workflowNoticeSubject f.issue f.workflow.notice.task, f.workflow.id⟩
+
+/-- Stop-notice freshness, the input hypothesis the README states with the runner contract behind it:
+each issue's workflow allocator never gives an identity it gave before, so the stops of `e` are
+distinct by issue and identity, and none of their notice obligations or binding ids was used. -/
+def StopsFresh (l : Limits) (s : WorkflowDeliveryState) (e : WorkflowDeliveryEvent) : Prop :=
+  (((stepWorkflow l s.workflow e.workflow).2.filter isStop).map (fun f => (f.issue, f.workflow.id))).Nodup ∧
+  ∀ f ∈ (stepWorkflow l s.workflow e.workflow).2, isStop f = true →
+    find? (stopRef f) s.workflow.table.entries = none ∧
+    ∀ b ∈ s.notices, b.notice ≠ stopNoticeId f.issue f.workflow.id
+
+/-- The workflow-event case of the stop-only invariant: a routed workflow or table event, other than
+an outside `notice_carried`, whose stops are fresh, keeps `BindInv`. -/
+def WorkflowStepKeeps : Prop :=
+  ∀ l dl s e, BindInv s → Inv s.workflow.table → (e.part = partWorkflow ∨ e.part = partTable) →
+    ¬ (e.workflow.part = partTable ∧ e.workflow.table.kind = "notice_carried") →
+    StopsFresh l s e → BindInv (stepWorkflowDelivery l dl s e).1
+
+/-- The states the route reaches from the empty state, every step's stops fresh. -/
+inductive FreshReached (l : Limits) (dl : Delivery.Limits) : WorkflowDeliveryState → Prop
+  | init {s} : s.workflow.table = Table.empty → s.delivery.notices = [] → s.notices = [] →
+      (∀ issue ∈ s.workflow.issues, issue.owed = []) → FreshReached l dl s
+  | step {s} (e : WorkflowDeliveryEvent) : StopsFresh l s e → FreshReached l dl s →
+      FreshReached l dl (stepWorkflowDelivery l dl s e).1
+
+/-- The stop-only invariant and the table's `Inv` hold in every state reached with fresh stops, given
+the workflow-event case. Every delivery event, every outside `notice_carried` and every event of
+no part is proved here; `WorkflowStepKeeps` is the one case this theorem takes. -/
+theorem stop_only_fresh (hw : WorkflowStepKeeps) :
+    ∀ l dl s, FreshReached l dl s → BindInv s ∧ Inv s.workflow.table := by
+  intro l dl s hr
+  induction hr with
+  | init ht hd hb _ =>
+    exact ⟨bindInv_init _ ht hd hb, by rw [ht]; exact inv_empty⟩
+  | step e hfresh _ ih =>
+    obtain ⟨hb, ht⟩ := ih
+    refine ⟨?_, route_keeps_tableInv l dl _ e ht⟩
+    by_cases h1 : e.part = partWorkflow ∨ e.part = partTable
+    · by_cases h2 : e.workflow.part = partTable ∧ e.workflow.table.kind = "notice_carried"
+      · rw [unrouted_unchanged l dl _ e (Or.inr ⟨h1, h2⟩)]
+        exact hb
+      · exact hw l dl _ e hb ht h1 h2 hfresh
+    · by_cases h3 : e.part = partDelivery
+      · exact delivery_preserves l dl _ e h3 hb
+      · rw [unrouted_unchanged l dl _ e (Or.inl ⟨h1, h3⟩)]
+        exact hb
+
 /-- info: 'Daemon.WorkflowDeliveryWitness.eq_of_nodup_map' depends on axioms: [propext, Quot.sound] -/
 #guard_msgs in #print axioms eq_of_nodup_map
 /--
@@ -282,5 +499,57 @@ info: 'Daemon.WorkflowDeliveryWitness.deliver_parts' depends on axioms: [propext
 info: 'Daemon.WorkflowDeliveryWitness.shown_preserves' depends on axioms: [propext, Classical.choice, Quot.sound]
 -/
 #guard_msgs in #print axioms shown_preserves
+/--
+info: 'Daemon.WorkflowDeliveryWitness.NoticeFrame.applyBegin' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms NoticeFrame.applyBegin
+/--
+info: 'Daemon.WorkflowDeliveryWitness.EffectFrame.applyBegin' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms EffectFrame.applyBegin
+/--
+info: 'Daemon.WorkflowDeliveryWitness.begin_preserves' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms begin_preserves
+/--
+info: 'Daemon.WorkflowDeliveryWitness.delivery_event_route' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms delivery_event_route
+/--
+info: 'Daemon.WorkflowDeliveryWitness.delivery_preserves' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms delivery_preserves
+/--
+info: 'Daemon.WorkflowDeliveryWitness.unrouted_unchanged' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms unrouted_unchanged
+/--
+info: 'Daemon.WorkflowDeliveryWitness.carried_keeps_tableInv' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms carried_keeps_tableInv
+/--
+info: 'Daemon.WorkflowDeliveryWitness.fold_keeps_tableInv' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms fold_keeps_tableInv
+/--
+info: 'Daemon.WorkflowDeliveryWitness.deliver_keeps_tableInv' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms deliver_keeps_tableInv
+/--
+info: 'Daemon.WorkflowDeliveryWitness.stop_keeps_tableInv' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms stop_keeps_tableInv
+/--
+info: 'Daemon.WorkflowDeliveryWitness.stops_keep_tableInv' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms stops_keep_tableInv
+/--
+info: 'Daemon.WorkflowDeliveryWitness.route_keeps_tableInv' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms route_keeps_tableInv
+/--
+info: 'Daemon.WorkflowDeliveryWitness.stop_only_fresh' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms stop_only_fresh
 
 end Daemon.WorkflowDeliveryWitness
