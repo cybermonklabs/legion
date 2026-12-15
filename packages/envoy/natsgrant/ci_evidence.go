@@ -18,7 +18,9 @@ const ciEvidenceStream = kvStream + topology.CIEvidenceBucket
 // grants do through ENVOY_NOTIFICATIONS and their buckets' streams, can give that stream this
 // bucket as a source and read the copies until the production cut that takes every stream create
 // and update from the serving grants. Every client is in the account $G, so any grant's JetStream
-// request can name a key of the bucket as its reply subject (operatorReleased's comment).
+// request can name a key of the bucket as its reply subject (operatorReleased's comment): relaying
+// a direct get of its own bucket's key, Host writes a value it chose into any evidence key, or with
+// a roll-up value empties the bucket, as it already writes and purges bus.CIStateBucket directly.
 type ciEvidenceReader struct {
 	inbox   string
 	watches bool
