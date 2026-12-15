@@ -6,6 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -844,6 +847,102 @@ func TestAStopWhoseInterruptHasNoAnswerAndThatWithdrewNothingIsNotTaken(t *testi
 	clock.raise(turnStopTimeout)
 	stop.stopAnswer("stop", "not_taken")
 	r.release("thaw")
+}
+
+// S6-agent (decision 13(a)): Claude Code stops reading right after it reads a frame, so the stop's
+// cancel and interrupt get no answer and the frame's step no result. The stop's bound answers it
+// not_taken, and the intent it recorded for the frame goes with that answer. The restart that
+// replaces the frozen process decides the frame by the ordinary rules, never by that intent: a
+// person's Send F, or an agent's message, with the capture's witness that its turn reached no
+// model (C1) is handed over once more, once, and taken; F with a model response of its capture
+// after its handover stays undecided and owned, never handed over again. Nothing withdraws either.
+// A head whose intent outlives a not_taken answer withdraws F late at the restart.
+func TestARestartAfterAStopOfAFrozenClaudeCodeDecidesTheFrameByItsOwnEvidence(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"ok":true}`)
+	}))
+	defer upstream.Close()
+	for _, row := range []struct {
+		name   string
+		line   map[string]any
+		replay bool
+	}{
+		{name: "a person's Send with the capture's witness", line: marked("frozen", dispatchUUID, frozenScript), replay: true},
+		{name: "a person's Send with a model response after its handover",
+			line: marked("frozen", dispatchUUID, "script model,"+strings.TrimPrefix(frozenScript, "script "))},
+		{name: "an agent's message with the capture's witness", line: map[string]any{"id": "frozen", "uuid": dispatchUUID, "content": frozenScript}, replay: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			files, clock := &journalFiles{}, &stopClock{}
+			files.holdSyncs(t)
+			holding(files, false)
+			r := startRigWith(t, append(slices.Clone(readAhead), "ANTHROPIC_BASE_URL="+upstream.URL), clock,
+				func(cfg *Config) { cfg.journalFile = files.open }, "-p", "--session-id", sessionID)
+			// Registered after the rig, so that it runs before the rig waits for the bridge to end.
+			t.Cleanup(func() {
+				freeHeldSyncs(files)
+				_ = os.WriteFile(filepath.Join(filepath.Dir(r.record), "thaw"), nil, 0o600)
+			})
+			first := r.dialInbox()
+			first.writeLine(marked("first", settledUUID, sendScript))
+			r.stepEnds()
+			if got := first.answer(); got != (InboxAnswer{ID: "first", OK: true}) {
+				t.Fatalf("the first frame got %+v, want taken", got)
+			}
+			w := r.idleWatch()
+			frozen := r.dialInbox()
+			frozen.writeLine(row.line)
+			turn := w.turnState("watch", true)
+			r.waitFor("Claude Code to read the frame", func() bool { return r.writes(dispatchUUID) == 1 })
+			if !row.replay {
+				r.waitFor("the frame's model call", func() bool { return strings.Contains(r.recorded(), "model 200") })
+			}
+			stop := r.requestStop("stop", turn)
+			// The frozen Claude Code records one line past the frame and reads no further: the
+			// cancel of a person's Send, or the interrupt where the frame, an agent's, gets none.
+			r.waitFor("Claude Code to read the stop's cancel or interrupt", func() bool {
+				return strings.Contains(r.recorded(), "cancel_async_message") || r.interruptCount() > 0
+			})
+			r.waitFor("the stop's intent for the frame", func() bool { return r.journalHolds(JournalStopTarget, dispatchUUID) != nil })
+			holding(files, true)
+			clock.raise(turnStopTimeout)
+			stop.stopAnswer("stop", "not_taken")
+			released := heldSyncWithin(t, r, files, JournalReleased, dispatchUUID)
+			holding(files, false)
+			completed := func() int {
+				files.mu.Lock()
+				defer files.mu.Unlock()
+				return files.completed
+			}
+			synced := completed()
+			released.free()
+			r.waitFor("the released record to be durable", func() bool { return completed() > synced })
+			again := r.crashed(files, nil, func(cfg *Config) {
+				// Claude Code wrote the first frame's row before it froze, and none of the frame's.
+				writeRestored(t, filepath.Join(envValue(cfg.Env, "CLAUDE_CONFIG_DIR"), "projects", "project", sessionID+".jsonl"), nativeRow(settledUUID))
+			})
+			t.Cleanup(func() { _ = os.WriteFile(filepath.Join(filepath.Dir(again.record), "thaw"), nil, 0o600) })
+			within(t, again, "the restart to decide the frame", func() bool {
+				return strings.Contains(again.log.String(), "the restart") && strings.Contains(again.log.String(), "attempt "+dispatchUUID)
+			})
+			if again.journalHolds(JournalWithdrawn, dispatchUUID) != nil || strings.Contains(again.log.String(), "the restart withdraws attempt "+dispatchUUID) {
+				t.Fatalf("the restart withdrew the frame of a stop that did not take; it logged:\n%s", again.log)
+			}
+			want := 0
+			if row.replay {
+				want = 1
+				within(t, again, "the frame handed over once more", func() bool { return again.writes(dispatchUUID) == 1 })
+				again.release("thaw")
+				within(t, again, "the frame's take", func() bool { return again.journalHolds(JournalTake, dispatchUUID) != nil })
+			} else {
+				again.logged("the restart leaves attempt " + dispatchUUID + " undecided: the journal holds output, a failed write or a model response of its capture after its handover")
+			}
+			if testwait.Holds(300*time.Millisecond, 5*time.Millisecond, func() bool { return again.writes(dispatchUUID) != want }) {
+				t.Fatalf("after the restart Claude Code read the frame %d times, want %d:\n%s", again.writes(dispatchUUID), want, claudeRead(again.recorded()))
+			}
+		})
+	}
 }
 
 // S5e (review round 7, 1): G and H, Sends saved behind the frame Claude Code reports nothing of,
