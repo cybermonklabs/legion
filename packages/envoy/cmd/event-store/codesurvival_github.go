@@ -33,6 +33,10 @@ type listedPull struct {
 	UpdatedAt time.Time  `json:"updated_at"`
 }
 
+func (l listedPull) pull() *pull {
+	return &pull{number: l.Number, headBranch: l.Head.Ref, login: l.User.Login, title: l.Title, body: l.Body}
+}
+
 // mergedPulls reads the repository's closed pull requests, newest update first, page by page, and
 // stops after the page whose last pull request was updated before stop: one merged after stop was
 // updated then too. It answers the merged ones by merge commit, whatever their base, since a
@@ -52,8 +56,7 @@ func (g githubClient) mergedPulls(ctx context.Context, repository string, stop t
 		}
 		for _, listed := range page {
 			if listed.MergedAt != nil && listed.MergeCommitSHA != "" {
-				pulls[listed.MergeCommitSHA] = &pull{number: listed.Number, headBranch: listed.Head.Ref, login: listed.User.Login,
-					title: listed.Title, body: listed.Body}
+				pulls[listed.MergeCommitSHA] = listed.pull()
 			}
 		}
 		if len(page) == 0 || page[len(page)-1].UpdatedAt.Before(stop) {
@@ -62,6 +65,30 @@ func (g githubClient) mergedPulls(ctx context.Context, repository string, stop t
 		next = link
 	}
 	return pulls, nil
+}
+
+// commitPull answers the merged pull request whose merge commit is sha, nil where none is: GitHub
+// lists each pull request that holds the commit, whatever its state.
+func (g githubClient) commitPull(ctx context.Context, repository, sha string) (*pull, error) {
+	path, err := repositoryPath(repository)
+	if err != nil {
+		return nil, err
+	}
+	next := g.base + path + "/commits/" + url.PathEscape(sha) + "/pulls?per_page=100"
+	for next != "" {
+		var page []listedPull
+		link, err := g.get(ctx, next, &page)
+		if err != nil {
+			return nil, err
+		}
+		for _, listed := range page {
+			if listed.MergedAt != nil && listed.MergeCommitSHA == sha {
+				return listed.pull(), nil
+			}
+		}
+		next = link
+	}
+	return nil, nil
 }
 
 func (g githubClient) pullBody(ctx context.Context, repository string, number uint64) (string, error) {
@@ -78,11 +105,20 @@ func (g githubClient) pullBody(ctx context.Context, repository string, number ui
 	return read.Body, nil
 }
 
-// get answers the page the answer's Link header names next, "" where none.
+// get answers the page the answer's Link header names next, "" where none. It sends nothing to an
+// address off the base's scheme and host, which a Link header can name, so the token goes to the
+// base alone.
 func (g githubClient) get(ctx context.Context, address string, into any) (string, error) {
+	base, err := url.Parse(g.base)
+	if err != nil {
+		return "", err
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
 	if err != nil {
 		return "", err
+	}
+	if req.URL.Scheme != base.Scheme || req.URL.Host != base.Host {
+		return "", fmt.Errorf("GitHub GET %s: refused: the token goes to %s://%s alone", address, base.Scheme, base.Host)
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")

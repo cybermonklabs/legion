@@ -7,6 +7,7 @@ CREATE TABLE IF NOT EXISTS events.code_lines (project LowCardinality(String), re
 ALTER TABLE events.code_lines ADD COLUMN IF NOT EXISTS merge_commit String, ADD COLUMN IF NOT EXISTS head_branch String, ADD COLUMN IF NOT EXISTS login String, ADD COLUMN IF NOT EXISTS issue_keys Array(String), ADD COLUMN IF NOT EXISTS trailer_keys Array(String), ADD COLUMN IF NOT EXISTS gone UInt8;
 CREATE TABLE IF NOT EXISTS events.code_removals (repository String, pull_request UInt64, counted_at DateTime64(3, 'UTC'), remover UInt64, remover_merge_commit String, remover_merged_at DateTime64(3, 'UTC'), remover_head_branch String, remover_login String, remover_issue_keys Array(String), remover_trailer_keys Array(String), lines_removed UInt64) ENGINE = ReplicatedReplacingMergeTree ORDER BY (repository, pull_request, counted_at, remover);
 CREATE TABLE IF NOT EXISTS events.code_tips (repository String, read_at DateTime64(3, 'UTC'), tip String) ENGINE = ReplicatedReplacingMergeTree ORDER BY (repository, read_at, tip);
+CREATE TABLE IF NOT EXISTS events.code_commit_pulls (repository String, commit String, pull_request UInt64, head_branch String, login String, issue_keys Array(String), trailer_keys Array(String), read_at DateTime64(3, 'UTC')) ENGINE = ReplicatedReplacingMergeTree(read_at) ORDER BY (repository, commit);
 CREATE USER IF NOT EXISTS events_code_survival IDENTIFIED BY 'code-survival';
 GRANT SELECT ON events.bus TO events_code_survival;
 GRANT SELECT ON events.gaps TO events_code_survival;
@@ -16,3 +17,4 @@ GRANT SELECT ON events.code_tips TO events_code_survival;
 GRANT INSERT ON events.code_lines TO events_code_survival;
 GRANT INSERT ON events.code_removals TO events_code_survival;
 GRANT INSERT ON events.code_tips TO events_code_survival;
+GRANT SELECT, INSERT ON events.code_commit_pulls TO events_code_survival;

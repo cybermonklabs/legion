@@ -106,6 +106,16 @@ ORDER BY published_at DESC
 LIMIT 1 BY number`+jsonRows)
 }
 
+// commitPulls reads the repository's rows whole, not those of a run's commits: an IN list of every
+// commit a run reads can pass the server's query size.
+func (s *clickhouseCodeStore) commitPulls(ctx context.Context, repository string) ([]commitPullRow, error) {
+	return queryRows[commitPullRow](ctx, s, `SELECT commit, pull_request, head_branch, login, issue_keys, trailer_keys
+FROM events.code_commit_pulls
+WHERE repository = `+quoteString(repository)+`
+ORDER BY commit, read_at DESC
+LIMIT 1 BY commit`+jsonRows)
+}
+
 func queryRows[T any](ctx context.Context, s *clickhouseCodeStore, sql string) ([]T, error) {
 	body, err := s.query(ctx, sql)
 	if err != nil {

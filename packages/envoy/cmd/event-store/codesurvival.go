@@ -60,6 +60,9 @@ type codeStore interface {
 	// githubCoverage answers how far back the store holds the GitHub messages of a repository
 	// named by one of names.
 	githubCoverage(ctx context.Context, names []string) (githubCoverage, error)
+	// commitPulls answers, per commit, the newest of GitHub's answers the store holds for the
+	// repository.
+	commitPulls(ctx context.Context, repository string) ([]commitPullRow, error)
 	insert(ctx context.Context, table string, body []byte) error
 }
 
@@ -260,9 +263,9 @@ func (j *codeSurvivalJob) measureRepository(ctx context.Context, repo codeReposi
 	}
 	changed := historyChanged(chain, index, kept.Tip, stored)
 	due, needed := commitsToRead(chain, index, stored, kept, repo.start, now, changed)
-	facts := map[string]*pull{}
+	facts, asked := map[string]*pull{}, 0
 	if len(needed) > 0 {
-		if facts, err = j.pullFacts(ctx, repo, chain, needed); err != nil {
+		if facts, asked, err = j.pullFacts(ctx, repo, chain, needed, now); err != nil {
 			return err
 		}
 	}
@@ -336,7 +339,7 @@ func (j *codeSurvivalJob) measureRepository(ctx context.Context, repo codeReposi
 			return err
 		}
 	}
-	slog.Info("code survival: repository measured", "repository", repo.name, "tip", tip, "measured", len(track), "gone", gone)
+	slog.Info("code survival: repository measured", "repository", repo.name, "tip", tip, "measured", len(track), "gone", gone, "commits_asked", asked)
 	return nil
 }
 
@@ -452,18 +455,20 @@ func storedFacts(row storedPull) *pull {
 		keys: nonNil(row.IssueKeys), trailers: nonNil(row.TrailerKeys)}
 }
 
-// pullFacts answers the merged pull requests of the needed chain indexes, by merge commit: from the
-// stored messages, and from GitHub's list for the commits the store may have lost the message of.
-// A commit after the time from which the store holds every GitHub message of the repository, and
-// with no merged pr message, merged none.
-func (j *codeSurvivalJob) pullFacts(ctx context.Context, repo codeRepository, chain []codesurvival.Commit, needed []int) (map[string]*pull, error) {
+// pullFacts answers the merged pull requests of the needed chain indexes, by merge commit, and how
+// many commits it asked GitHub about. Each comes from the stored message that names the commit.
+// Else, for a commit at or before the time from which the store holds every GitHub message of the
+// repository, it comes from GitHub's list; for a later commit, from GitHub's answer for that one
+// commit. It asks nothing about a commit younger than dueWait: no measurement reads one yet, and
+// its message can still arrive, where GitHub's answer would stand for good.
+func (j *codeSurvivalJob) pullFacts(ctx context.Context, repo codeRepository, chain []codesurvival.Commit, needed []int, now time.Time) (map[string]*pull, int, error) {
 	coverage, err := j.store.githubCoverage(ctx, repo.names)
 	if err != nil {
-		return nil, fmt.Errorf("read how far back the store holds GitHub's messages: %w", err)
+		return nil, 0, fmt.Errorf("read how far back the store holds GitHub's messages: %w", err)
 	}
 	messages, err := j.store.mergedPulls(ctx, repo.names)
 	if err != nil {
-		return nil, fmt.Errorf("read the stored pull requests' messages: %w", err)
+		return nil, 0, fmt.Errorf("read the stored pull requests' messages: %w", err)
 	}
 	need := make(map[string]bool, len(needed))
 	for _, i := range needed {
@@ -479,20 +484,31 @@ func (j *codeSurvivalJob) pullFacts(ctx context.Context, repo codeRepository, ch
 			title: message.Title, body: message.Body, truncated: message.BodyTruncated == "true"}
 	}
 	trusted, trust := coverage.trustedSince()
+	settled := now.Add(-dueWait)
 	untrusted := map[string]bool{}
+	var unnamed []string
 	var oldest time.Time
 	for _, i := range needed {
 		commit := chain[i]
-		if facts[commit.SHA] != nil || (trust && commit.CommittedAt.After(trusted)) {
-			continue
+		switch {
+		case facts[commit.SHA] != nil:
+		case trust && commit.CommittedAt.After(trusted):
+			if !commit.CommittedAt.After(settled) {
+				unnamed = append(unnamed, commit.SHA)
+			}
+		default:
+			if len(untrusted) == 0 || commit.CommittedAt.Before(oldest) {
+				oldest = commit.CommittedAt
+			}
+			untrusted[commit.SHA] = true
 		}
-		if len(untrusted) == 0 || commit.CommittedAt.Before(oldest) {
-			oldest = commit.CommittedAt
-		}
-		untrusted[commit.SHA] = true
+	}
+	asked, err := j.commitFacts(ctx, repo.name, unnamed, facts, now.Format(millisLayout))
+	if err != nil {
+		return nil, 0, err
 	}
 	if len(untrusted) == 0 {
-		return facts, nil
+		return facts, asked, nil
 	}
 	stop := oldest.Add(-listSlack)
 	if stop.Before(repo.start) {
@@ -500,14 +516,68 @@ func (j *codeSurvivalJob) pullFacts(ctx context.Context, repo codeRepository, ch
 	}
 	listed, err := j.github.mergedPulls(ctx, repo.name, stop)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	for sha, p := range listed {
 		if untrusted[sha] {
 			facts[sha] = p
 		}
 	}
-	return facts, nil
+	return facts, asked, nil
+}
+
+// commitFacts adds to facts the merged pull request of each commit of shas that merged one: from
+// the answers the store holds, and from GitHub for a commit it holds none for. It stores GitHub's
+// answers, "merged none" among them, before the run measures anything and before it returns an
+// error GitHub gave: a run that fails keeps them, and no later run asks GitHub about those commits
+// again. It answers how many commits it asked GitHub about.
+func (j *codeSurvivalJob) commitFacts(ctx context.Context, repository string, shas []string, facts map[string]*pull, readAt string) (int, error) {
+	if len(shas) == 0 {
+		return 0, nil
+	}
+	stored, err := j.store.commitPulls(ctx, repository)
+	if err != nil {
+		return 0, fmt.Errorf("read GitHub's stored answers for commits: %w", err)
+	}
+	answers := make(map[string]commitPullRow, len(stored))
+	for _, row := range stored {
+		answers[row.Commit] = row
+	}
+	var body bytes.Buffer
+	out := json.NewEncoder(&body)
+	asked := 0
+	var failed error
+	for _, sha := range shas {
+		row, ok := answers[sha]
+		if !ok {
+			p, err := j.github.commitPull(ctx, repository, sha)
+			if err == nil && p != nil {
+				err = j.resolveKeys(ctx, repository, p)
+			}
+			if err != nil {
+				failed = err
+				break
+			}
+			row = commitPullRow{Repository: repository, Commit: sha, IssueKeys: []string{}, TrailerKeys: []string{}, ReadAt: readAt}
+			if p != nil {
+				row.PullRequest, row.HeadBranch, row.Login, row.IssueKeys, row.TrailerKeys = p.number, p.headBranch, p.login, p.keys, p.trailers
+			}
+			if err := out.Encode(row); err != nil {
+				return 0, err
+			}
+			asked++
+		}
+		if row.PullRequest != 0 {
+			facts[sha] = &pull{number: row.PullRequest, headBranch: row.HeadBranch, login: row.Login, resolved: true,
+				keys: nonNil(row.IssueKeys), trailers: nonNil(row.TrailerKeys)}
+		}
+	}
+	if body.Len() > 0 {
+		if err := j.store.insert(ctx, "code_commit_pulls", body.Bytes()); err != nil {
+			return 0, errors.Join(failed, err)
+		}
+	}
+	return asked, failed
 }
 
 // resolveKeys takes p's issue keys and trailer keys, reading the whole body from GitHub where
@@ -710,4 +780,17 @@ type codeTipRow struct {
 	Repository string `json:"repository"`
 	ReadAt     string `json:"read_at"`
 	Tip        string `json:"tip"`
+}
+
+// commitPullRow is GitHub's answer for one commit of a repository: the merged pull request whose
+// merge commit it is, or pull request 0, with empty facts, where it merged none.
+type commitPullRow struct {
+	Repository  string   `json:"repository"`
+	Commit      string   `json:"commit"`
+	PullRequest uint64   `json:"pull_request"`
+	HeadBranch  string   `json:"head_branch"`
+	Login       string   `json:"login"`
+	IssueKeys   []string `json:"issue_keys"`
+	TrailerKeys []string `json:"trailer_keys"`
+	ReadAt      string   `json:"read_at"`
 }

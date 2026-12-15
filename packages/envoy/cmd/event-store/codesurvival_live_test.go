@@ -217,4 +217,52 @@ func TestCodeSurvivalLive(t *testing.T) {
 	if left, err := os.ReadDir(temp); err != nil || len(left) > 0 {
 		t.Fatalf("clones left behind: %v %v", left, err)
 	}
+
+	// The second-parent merge is after the gap row and no message names it: the command asked GitHub
+	// about it once and stored that it merged no pull request.
+	answers := func() map[string]commitPullRow {
+		t.Helper()
+		rows, err := store.commitPulls(ctx, survivalRepo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		byCommit := map[string]commitPullRow{}
+		for _, row := range rows {
+			byCommit[row.Commit] = row
+		}
+		return byCommit
+	}
+	merged0 := commitPullRow{Commit: x, IssueKeys: []string{}, TrailerKeys: []string{}}
+	if got := answers(); !slices.Equal(github.commitReads, []string{x}) || fmt.Sprintf("%#v", got) != fmt.Sprintf("%#v", map[string]commitPullRow{x: merged0}) {
+		t.Fatalf("asked GitHub about %v and stored %+v, want the merge %s once, stored as no pull request", github.commitReads, got, x)
+	}
+
+	// #5 lands on the merge, its message lost: the job asks GitHub about it once. A push back to the
+	// merge and #5 again then make the job read both commits once more, from the stored answers.
+	h.remote.git(h.remote.work, nil, "reset", "-q", "--hard", x)
+	m5 := h.remote.commit(at(110), "fifth", map[string]string{"f5.txt": "f5-1\nf5-2\nf5-3\n"})
+	h.remote.push(m5)
+	merged5 := at(110)
+	github.answer(m5, listedPullJSON(5, "EXAMPLE-5: fifth", "Adds f5.\n\nDispatch: EXAMPLE-5\n", "octocat", "feature/five", m5, &merged5, at(111)))
+	five := linesRecord{Repository: survivalRepo, PullRequest: 5, MergedAt: "2026-04-21 00:00:00.000", LinesAdded: 3, LinesSurvived: 3, MergeCommit: m5,
+		HeadBranch: "feature/five", Login: "octocat", IssueKeys: []string{"EXAMPLE-5"}, TrailerKeys: []string{"EXAMPLE-5"}}
+	runJob(t, survivalJobAt(t, store, h.remote, github, time.Now()))
+	if view, _ = read(); fmt.Sprintf("%#v", view.lines[5]) != fmt.Sprintf("%#v", five) {
+		t.Fatalf("#5 = %+v, want %+v", view.lines[5], five)
+	}
+	want := map[string]commitPullRow{x: merged0, m5: {Commit: m5, PullRequest: 5, HeadBranch: "feature/five", Login: "octocat", IssueKeys: []string{"EXAMPLE-5"}, TrailerKeys: []string{"EXAMPLE-5"}}}
+	if got := answers(); !slices.Equal(github.commitReads, []string{x, m5}) || fmt.Sprintf("%#v", got) != fmt.Sprintf("%#v", want) {
+		t.Fatalf("asked GitHub about %v and stored %+v, want %s and %s once each, stored as %+v", github.commitReads, got, x, m5, want)
+	}
+	asked = github.requests
+	h.remote.push(x)
+	runJob(t, survivalJobAt(t, store, h.remote, github, time.Now()))
+	if view, _ = read(); view.lines[5].Gone != 1 {
+		t.Fatalf("#5 after the push back to the merge = %+v, want gone", view.lines[5])
+	}
+	h.remote.push(m5)
+	runJob(t, survivalJobAt(t, store, h.remote, github, time.Now()))
+	if view, _ = read(); github.requests != asked || fmt.Sprintf("%#v", view.lines[5]) != fmt.Sprintf("%#v", five) {
+		t.Fatalf("after #5 came back, sent GitHub %d requests and read #5 as %+v, want none and %+v", github.requests-asked, view.lines[5], five)
+	}
 }
