@@ -3,7 +3,6 @@
     "file": "stored-refusal-T33-s3-label-backslash-r.body",
     "sha256": "93d487f435ca9a00db8fd02e6b607969d35555a5c53621ca7ce45107a673877e"
   },
-  "command": "curl -sS -D stored-refusal-T33-s3-label-backslash-r.headers -o stored-refusal-T33-s3-label-backslash-r.body -H \"Authorization: Bearer $CAPTURE_AUTH\" -H 'Content-Type: application/json' -H \"Idempotency-Key: $CAPTURE_KEY\" --data-binary @requests/stored-refusal-T33-s3-label-backslash-r.request \"$CAPTURE_BASE_URL/api/v1/issues/KADW-1/artifacts/capture-missing-doc/edits\"",
   "content_type": "application/json",
   "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
   "expected_code": "ARTIFACT_NOT_FOUND",

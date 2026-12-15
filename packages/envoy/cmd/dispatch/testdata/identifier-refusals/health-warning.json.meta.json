@@ -3,7 +3,6 @@
     "file": "health-warning.json",
     "sha256": "6d64f36bdf506f3fe02db3fb88ffd7bedd181e9b552e08c4a2fbe21814fb5505"
   },
-  "command": "curl -fsS \"$CAPTURE_BASE_URL/healthz\" -o health-warning.json",
   "content_type": "application/json (curl -o keeps no headers; the route writes JSON)",
   "directory": "packages/envoy/cmd/dispatch/testdata/identifier-refusals",
   "fixture": "health-warning.json",

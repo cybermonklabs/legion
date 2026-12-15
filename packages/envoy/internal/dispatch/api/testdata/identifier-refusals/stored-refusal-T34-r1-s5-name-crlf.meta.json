@@ -3,7 +3,6 @@
     "file": "stored-refusal-T34-r1-s5-name-crlf.body",
     "sha256": "7bc6670ae7e0149e957cf77eefed1193c3404c59a0cb85995237db05fbb04d91"
   },
-  "command": "curl -sS -D stored-refusal-T34-r1-s5-name-crlf.headers -o stored-refusal-T34-r1-s5-name-crlf.body -H \"Authorization: Bearer $CAPTURE_AUTH\" -H 'Content-Type: application/json' -H \"Idempotency-Key: $CAPTURE_KEY\" --data-binary @requests/stored-refusal-T34-r1-s5-name-crlf.request \"$CAPTURE_BASE_URL/api/v1/issues/KADM-1/artifacts/capture-t34%0D%0Atwin.md/edits\"",
   "content_type": "application/json",
   "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
   "expected_code": "ARTIFACT_REFERENCE_AMBIGUOUS",

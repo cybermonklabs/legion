@@ -39,6 +39,8 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/lockwaittest"
+	"github.com/sjawhar/envoy/testexec"
 )
 
 // identifierGuardWindow is the table guard (identifierTableGuard) of one request whose case
@@ -342,7 +344,7 @@ func (p *r4OnePass) inPass() {
 		defer cancel()
 		for ctx.Err() == nil {
 			var waiting bool
-			err := p.stack.Pool.QueryRow(ctx, `select coalesce((select wait_event_type = 'Lock' from pg_stat_activity where pid = $1), false)`, int64(conn.PgConn().PID())).Scan(&waiting)
+			err := p.stack.Pool.QueryRow(ctx, `select exists (select from pg_stat_activity where pid = $1 and `+lockwaittest.WaitingOn("advisory")+`)`, int64(conn.PgConn().PID())).Scan(&waiting)
 			select {
 			case <-p.done:
 				return
@@ -2682,7 +2684,7 @@ func TestIdentifierSourceTreesReadOnlyTheirOwnBuild(t *testing.T) {
 		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(full, []byte(content), mode); err != nil {
+		if err := testexec.WriteFile(full, []byte(content), mode); err != nil {
 			t.Fatal(err)
 		}
 	}

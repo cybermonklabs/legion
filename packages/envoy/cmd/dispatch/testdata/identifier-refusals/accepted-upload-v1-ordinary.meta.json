@@ -3,7 +3,6 @@
     "file": "accepted-upload-v1-ordinary.body",
     "sha256": "59301de245a948a587c13ce88d4bcd88bcaf2102146fd1894c49247fd8126989"
   },
-  "command": "curl -sS -D accepted-upload-v1-ordinary.headers -o accepted-upload-v1-ordinary.body -H \"Authorization: Bearer $CAPTURE_AUTH\" -H 'Content-Type: application/json' --data-binary @requests/accepted-upload-v1-ordinary.request \"$CAPTURE_BASE_URL/api/v1/issues/KAAC-1/artifacts\"",
   "content_type": "application/json",
   "directory": "packages/envoy/cmd/dispatch/testdata/identifier-refusals",
   "fixture": "accepted-upload-v1-ordinary",

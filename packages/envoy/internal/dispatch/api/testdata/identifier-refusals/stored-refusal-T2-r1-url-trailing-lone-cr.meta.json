@@ -3,7 +3,6 @@
     "file": "stored-refusal-T2-r1-url-trailing-lone-cr.body",
     "sha256": "8babd874932b5a1644e0fee4edb885330cfe36b026fa999bb5fb2b02760bb50a"
   },
-  "command": "curl -sS -D stored-refusal-T2-r1-url-trailing-lone-cr.headers -o stored-refusal-T2-r1-url-trailing-lone-cr.body -H \"Authorization: Bearer $CAPTURE_AUTH\" -H 'Content-Type: application/json' -H \"Idempotency-Key: $CAPTURE_KEY\" -X PATCH --data-binary @requests/stored-refusal-T2-r1-url-trailing-lone-cr.request \"$CAPTURE_BASE_URL/api/v1/issues/KAAN-1\"",
   "content_type": "application/json",
   "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
   "expected_code": "EXTERNAL_LINK_TAKEN",

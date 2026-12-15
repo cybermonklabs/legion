@@ -3,7 +3,6 @@
     "file": "replayed-refusal-T9-r1-s3-name-backslash-lone-cr.body",
     "sha256": "79e720aa5ddf0dbbc23d64f40bfca1c31ccde4c8f2e8b4fc7a26966cb5b93f3b"
   },
-  "command": "curl -sS -D replayed-refusal-T9-r1-s3-name-backslash-lone-cr.headers -o replayed-refusal-T9-r1-s3-name-backslash-lone-cr.body -H \"Authorization: Bearer $CAPTURE_AUTH\" -H 'Content-Type: application/json' -H \"Idempotency-Key: $CAPTURE_KEY\" --data-binary @requests/stored-refusal-T9-r1-s3-name-backslash-lone-cr.request \"$CAPTURE_BASE_URL/api/v1/issues/KABH-1/artifacts\"",
   "content_type": "application/json",
   "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
   "expected_code": "ARTIFACT_INPUT",

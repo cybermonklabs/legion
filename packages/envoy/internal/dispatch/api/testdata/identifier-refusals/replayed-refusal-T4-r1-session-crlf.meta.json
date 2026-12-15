@@ -3,7 +3,6 @@
     "file": "replayed-refusal-T4-r1-session-crlf.body",
     "sha256": "b54d3787a0938fec2297cafadb1edef3f612f0e86b4aeb1da6d215bd95771564"
   },
-  "command": "curl -sS -D replayed-refusal-T4-r1-session-crlf.headers -o replayed-refusal-T4-r1-session-crlf.body -H \"Authorization: Bearer $CAPTURE_AUTH\" -H 'Content-Type: application/json' -H \"Idempotency-Key: $CAPTURE_KEY\" --data-binary @requests/stored-refusal-T4-r1-session-crlf.request \"$CAPTURE_BASE_URL/api/v1/broadcasts\"",
   "content_type": "application/json",
   "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
   "expected_code": "BROADCAST_EMPTY",

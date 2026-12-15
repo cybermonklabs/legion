@@ -3,7 +3,6 @@
     "file": "replayed-refusal-T46-r1-claim-backslash-r.body",
     "sha256": "d2024ae88cdae7ad1e4abbfd1b3c87a26feb85e902beddbaa917891785bf54d7"
   },
-  "command": "curl -sS -D replayed-refusal-T46-r1-claim-backslash-r.headers -o replayed-refusal-T46-r1-claim-backslash-r.body -H \"Authorization: Bearer $CAPTURE_AUTH\" -H 'Content-Type: application/json' -H \"Idempotency-Key: $CAPTURE_KEY\" -X PUT --data-binary @requests/stored-refusal-T46-r1-claim-backslash-r.request \"$CAPTURE_BASE_URL/api/v2/issues/KAEM-1/role-holder-session-set\"",
   "content_type": "application/json",
   "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
   "expected_code": "INVALID_ROLE_HOLDER",

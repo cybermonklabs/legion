@@ -3,7 +3,6 @@
     "file": "stored-refusal-T18-s2-group-name-backslash-lone-cr.body",
     "sha256": "2aab883bb2c66d8e1b22ebb39e6c25ac302fe36db0ec60ec691429ec84682d57"
   },
-  "command": "curl -sS -D stored-refusal-T18-s2-group-name-backslash-lone-cr.headers -o stored-refusal-T18-s2-group-name-backslash-lone-cr.body -H \"Authorization: Bearer $CAPTURE_AUTH\" -H 'Content-Type: application/json' -H \"Idempotency-Key: $CAPTURE_KEY\" --data-binary @requests/stored-refusal-T18-s2-group-name-backslash-lone-cr.request \"$CAPTURE_BASE_URL/api/v1/delivery/session-groups\"",
   "content_type": "application/json",
   "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
   "expected_code": "SESSION_IN_GROUP",

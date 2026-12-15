@@ -3,7 +3,6 @@
     "file": "stored-refusal-T45-r1-session-crlf.body",
     "sha256": "a3eb37d41cf7037d3b6f4d942f13a32cd78e1342032faeeebb568d6f16dc473d"
   },
-  "command": "curl -sS -D stored-refusal-T45-r1-session-crlf.headers -o stored-refusal-T45-r1-session-crlf.body -H \"Authorization: Bearer $CAPTURE_AUTH\" -H 'Content-Type: application/json' -H \"Idempotency-Key: $CAPTURE_KEY\" -X PUT --data-binary @requests/stored-refusal-T45-r1-session-crlf.request \"$CAPTURE_BASE_URL/api/v2/issues/KAEF-1/steps/d3751d16-b389-434e-8adb-c2608eb4e79e\"",
   "content_type": "application/json",
   "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
   "expected_code": "STEP_INPUT",

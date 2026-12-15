@@ -3,7 +3,6 @@
     "file": "replayed-refusal-T23-s2-name-crlf.body",
     "sha256": "3fdb8457588d6007a09e5fa34a4bf0085ddd802c7474f76e4611c79868408e10"
   },
-  "command": "curl -sS -D replayed-refusal-T23-s2-name-crlf.headers -o replayed-refusal-T23-s2-name-crlf.body -H \"Authorization: Bearer $CAPTURE_AUTH\" -H 'Content-Type: application/json' -H \"Idempotency-Key: $CAPTURE_KEY\" -X DELETE --data-binary @requests/stored-refusal-T23-s2-name-crlf.request \"$CAPTURE_BASE_URL/api/v2/artifacts/f6806f50-763f-409a-ac72-c9a609651673\"",
   "content_type": "application/json",
   "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
   "expected_code": "ARTIFACT_PROJECT_DOCUMENT",

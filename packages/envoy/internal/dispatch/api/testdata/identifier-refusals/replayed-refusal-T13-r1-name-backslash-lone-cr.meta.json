@@ -3,7 +3,6 @@
     "file": "replayed-refusal-T13-r1-name-backslash-lone-cr.body",
     "sha256": "69e31b21602f416d87a1179203625021b6e4371d37f11ac20554029f4addaadf"
   },
-  "command": "curl -sS -D replayed-refusal-T13-r1-name-backslash-lone-cr.headers -o replayed-refusal-T13-r1-name-backslash-lone-cr.body -H \"Authorization: Bearer $CAPTURE_AUTH\" -H 'Content-Type: application/json' -H \"Idempotency-Key: $CAPTURE_KEY\" -X PATCH --data-binary @requests/stored-refusal-T13-r1-name-backslash-lone-cr.request \"$CAPTURE_BASE_URL/api/v1/artifacts/56f532fa-a2b1-4541-a5eb-6e4856ea4d66\"",
   "content_type": "application/json",
   "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
   "expected_code": "ARTIFACT_ROLE_NAME",

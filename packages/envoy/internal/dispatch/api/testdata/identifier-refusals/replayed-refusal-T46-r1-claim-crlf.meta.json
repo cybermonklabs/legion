@@ -3,7 +3,6 @@
     "file": "replayed-refusal-T46-r1-claim-crlf.body",
     "sha256": "cb30732a0684142ef7161d2377a78ce17f9ed006c49c268da8f045b4af14a14f"
   },
-  "command": "curl -sS -D replayed-refusal-T46-r1-claim-crlf.headers -o replayed-refusal-T46-r1-claim-crlf.body -H \"Authorization: Bearer $CAPTURE_AUTH\" -H 'Content-Type: application/json' -H \"Idempotency-Key: $CAPTURE_KEY\" -X PUT --data-binary @requests/stored-refusal-T46-r1-claim-crlf.request \"$CAPTURE_BASE_URL/api/v2/issues/KAEK-1/role-holder-session-set\"",
   "content_type": "application/json",
   "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
   "expected_code": "INVALID_ROLE_HOLDER",

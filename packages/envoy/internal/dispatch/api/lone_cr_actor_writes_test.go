@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -188,12 +189,12 @@ var loneCRRow1Cases = []loneCRFieldCase{
 		name:       "PUT /api/v1/issues/{key}/plans/{id} actor.id (the daemon's session)",
 		fieldTerms: []string{"actor.id"}, code: "ACTOR_KIND",
 		compat: map[string]loneCRCompatAnswer{
-			loneCRFormInterior: {status: http.StatusForbidden, code: "STEP_WRITER"},
-			loneCRFormLeading:  {status: http.StatusForbidden, code: "STEP_WRITER"},
-			loneCRFormTrailing: {status: http.StatusForbidden, code: "STEP_WRITER"},
+			loneCRFormInterior: {status: http.StatusForbidden, code: contracts.StepWriterCode},
+			loneCRFormLeading:  {status: http.StatusForbidden, code: contracts.StepWriterCode},
+			loneCRFormTrailing: {status: http.StatusForbidden, code: contracts.StepWriterCode},
 			loneCRFormOnly:     {status: http.StatusBadRequest, code: "ACTOR_KIND"},
-			loneCRFormLF:       {status: http.StatusForbidden, code: "STEP_WRITER"},
-			loneCRFormCRLF:     {status: http.StatusForbidden, code: "STEP_WRITER"},
+			loneCRFormLF:       {status: http.StatusForbidden, code: contracts.StepWriterCode},
+			loneCRFormCRLF:     {status: http.StatusForbidden, code: contracts.StepWriterCode},
 		},
 		arrange: func(t *testing.T, rig *loneCRFieldRig, form, _ string) loneCRFieldAttempt {
 			project := rig.project(t, "APN")

@@ -3,7 +3,6 @@
     "file": "replayed-refusal-T8-r1-s3-name-crlf.body",
     "sha256": "f68c1d1ed7ce1e247eb54a4d032a413f4a52dffdf7b4d17610aa8612da29aacb"
   },
-  "command": "curl -sS -D replayed-refusal-T8-r1-s3-name-crlf.headers -o replayed-refusal-T8-r1-s3-name-crlf.body -H \"Authorization: Bearer $CAPTURE_AUTH\" -H 'Content-Type: application/json' -H \"Idempotency-Key: $CAPTURE_KEY\" --data-binary @requests/stored-refusal-T8-r1-s3-name-crlf.request \"$CAPTURE_BASE_URL/api/v1/issues/KAAY-1/artifacts\"",
   "content_type": "application/json",
   "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
   "expected_code": "ARTIFACT_KIND_MISMATCH",

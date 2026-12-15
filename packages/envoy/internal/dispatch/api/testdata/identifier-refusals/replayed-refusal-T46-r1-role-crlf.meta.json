@@ -3,7 +3,6 @@
     "file": "replayed-refusal-T46-r1-role-crlf.body",
     "sha256": "17df9251467ee5e3e0a50f66268cec57370a474415fad44060ac403201220af0"
   },
-  "command": "curl -sS -D replayed-refusal-T46-r1-role-crlf.headers -o replayed-refusal-T46-r1-role-crlf.body -H \"Authorization: Bearer $CAPTURE_AUTH\" -H 'Content-Type: application/json' -H \"Idempotency-Key: $CAPTURE_KEY\" -X PUT --data-binary @requests/stored-refusal-T46-r1-role-crlf.request \"$CAPTURE_BASE_URL/api/v2/issues/KAEJ-1/role-holder-set\"",
   "content_type": "application/json",
   "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
   "expected_code": "INVALID_ROLE_HOLDER",

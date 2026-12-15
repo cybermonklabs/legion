@@ -3,7 +3,6 @@
     "file": "replayed-refusal-T38-s1-unread-name-crlf.body",
     "sha256": "5e5c5a7f254c87cf2f595adb513ffb09f5e930b0a9cb48590494752a82140226"
   },
-  "command": "curl -sS -D replayed-refusal-T38-s1-unread-name-crlf.headers -o replayed-refusal-T38-s1-unread-name-crlf.body -H \"Authorization: Bearer $CAPTURE_AUTH\" -H 'Content-Type: application/json' -H \"Idempotency-Key: $CAPTURE_KEY\" --data-binary @requests/stored-refusal-T38-s1-unread-name-crlf.request \"$CAPTURE_BASE_URL/api/v1/artifacts/533fc873-8413-40de-aebb-58682bce4621/approval-requests\"",
   "content_type": "application/json",
   "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
   "expected_code": "SPEC_FORM",

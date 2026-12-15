@@ -3,7 +3,6 @@
     "file": "replayed-refusal-T29-s1-holder-crlf.body",
     "sha256": "8ceca8fabc66f2698541a4e338f43e61a602933ea15b766bb46c216b3c2704aa"
   },
-  "command": "curl -sS -D replayed-refusal-T29-s1-holder-crlf.headers -o replayed-refusal-T29-s1-holder-crlf.body -H \"Authorization: Bearer $CAPTURE_AUTH\" -H 'Content-Type: application/json' -H \"Idempotency-Key: $CAPTURE_KEY\" --data-binary @requests/stored-refusal-T29-s1-holder-crlf.request \"$CAPTURE_BASE_URL/api/v1/issues/KADG-1/claim\"",
   "content_type": "application/json",
   "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
   "expected_code": "ISSUE_CLAIMED",

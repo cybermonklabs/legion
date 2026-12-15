@@ -3,7 +3,6 @@
     "file": "stored-refusal-T40-r2-session-backslash-r.body",
     "sha256": "b932bdc12c57a54a235d070ec8fa5a78c2c85372ed93ba7d0da3e61fa1ab33cc"
   },
-  "command": "curl -sS -D stored-refusal-T40-r2-session-backslash-r.headers -o stored-refusal-T40-r2-session-backslash-r.body -H \"Authorization: Bearer $CAPTURE_AUTH\" -H 'Content-Type: application/json' -H \"Idempotency-Key: $CAPTURE_KEY\" -X PATCH --data-binary @requests/stored-refusal-T40-r2-session-backslash-r.request \"$CAPTURE_BASE_URL/api/v2/me/marks\"",
   "content_type": "application/json",
   "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
   "expected_code": "INVALID_JSON",

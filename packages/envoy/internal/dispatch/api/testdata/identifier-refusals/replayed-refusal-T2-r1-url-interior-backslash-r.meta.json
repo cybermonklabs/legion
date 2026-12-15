@@ -3,7 +3,6 @@
     "file": "replayed-refusal-T2-r1-url-interior-backslash-r.body",
     "sha256": "d23960b85a68f7127b9a6483c33ba36f47fa2ddb0310baada2df8cb33f7a495d"
   },
-  "command": "curl -sS -D replayed-refusal-T2-r1-url-interior-backslash-r.headers -o replayed-refusal-T2-r1-url-interior-backslash-r.body -H \"Authorization: Bearer $CAPTURE_AUTH\" -H 'Content-Type: application/json' -H \"Idempotency-Key: $CAPTURE_KEY\" -X PATCH --data-binary @requests/stored-refusal-T2-r1-url-interior-backslash-r.request \"$CAPTURE_BASE_URL/api/v1/issues/KAAR-1\"",
   "content_type": "application/json",
   "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
   "expected_code": "EXTERNAL_LINK_TAKEN",

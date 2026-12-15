@@ -1077,8 +1077,9 @@ func TestIdentifierRefusalParsersReadCapturedOutput(t *testing.T) {
 	t.Run("native-listener-and-retry-after-fixtures", func(t *testing.T) {
 		var manifest struct {
 			Fixtures []struct {
-				File   string `json:"file"`
-				SHA256 string `json:"sha256"`
+				File      string `json:"file"`
+				RawSHA256 string `json:"raw_sha256"`
+				RawBytes  *int   `json:"raw_bytes"`
 			} `json:"fixtures"`
 		}
 		if err := json.Unmarshal(readFixture(t, "native-fixtures-manifest.json"), &manifest); err != nil {
@@ -1088,19 +1089,14 @@ func TestIdentifierRefusalParsersReadCapturedOutput(t *testing.T) {
 			t.Fatal("native-fixtures-manifest.json has no fixtures")
 		}
 		for _, entry := range manifest.Fixtures {
-			if entry.File == "" {
-				continue
+			if entry.File == "" || entry.RawSHA256 == "" || entry.RawBytes == nil {
+				t.Fatalf("native-fixtures-manifest.json has an entry %q that names no file or pins no raw_sha256 and raw_bytes", entry.File)
 			}
-			path := filepath.Join(fixtureDir, entry.File)
-			data, err := os.ReadFile(path)
-			if err != nil {
-				continue
-			}
-			if entry.SHA256 != "" {
-				sum := sha256.Sum256(data)
-				if got := hex.EncodeToString(sum[:]); got != entry.SHA256 {
-					t.Fatalf("%s sha256=%s, manifest wants %s", entry.File, got, entry.SHA256)
-				}
+			data := readFixture(t, entry.File)
+			sum := sha256.Sum256(data)
+			if got := hex.EncodeToString(sum[:]); got != entry.RawSHA256 || len(data) != *entry.RawBytes {
+				t.Fatalf("%s holds %d bytes with sha256 %s; native-fixtures-manifest.json pins %d bytes with sha256 %s",
+					entry.File, len(data), got, *entry.RawBytes, entry.RawSHA256)
 			}
 		}
 

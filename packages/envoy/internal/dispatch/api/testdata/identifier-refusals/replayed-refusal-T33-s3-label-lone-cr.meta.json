@@ -3,7 +3,6 @@
     "file": "replayed-refusal-T33-s3-label-lone-cr.body",
     "sha256": "b3f643bb58f84b7d178442a07211b5ba6cd38d70c1e8547817fa6cb84cbaa2f2"
   },
-  "command": "curl -sS -D replayed-refusal-T33-s3-label-lone-cr.headers -o replayed-refusal-T33-s3-label-lone-cr.body -H \"Authorization: Bearer $CAPTURE_AUTH\" -H 'Content-Type: application/json' -H \"Idempotency-Key: $CAPTURE_KEY\" --data-binary @requests/stored-refusal-T33-s3-label-lone-cr.request \"$CAPTURE_BASE_URL/api/v1/issues/KADU-1/artifacts/capture-missing-doc/edits\"",
   "content_type": "application/json",
   "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
   "expected_code": "ARTIFACT_NOT_FOUND",

@@ -3,7 +3,6 @@
     "file": "replayed-refusal-T6-r2-name-lone-cr.body",
     "sha256": "ad2abda44dd14fdc97a569286364539918914b4884b46cdb55ca3d77714af7de"
   },
-  "command": "curl -sS -D replayed-refusal-T6-r2-name-lone-cr.headers -o replayed-refusal-T6-r2-name-lone-cr.body -H \"Authorization: Bearer $CAPTURE_AUTH\" -H 'Content-Type: multipart/form-data; boundary=6edeb11aca4800a50b3d466fb2e64572cdb9c1769d467512e18dcba32e46' -H \"Idempotency-Key: $CAPTURE_KEY\" --data-binary @requests/stored-refusal-T6-r2-name-lone-cr.request \"$CAPTURE_BASE_URL/api/v1/issues/KAAT-1/artifacts\"",
   "content_type": "application/json",
   "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
   "expected_code": "PRECONDITION_FAILED",

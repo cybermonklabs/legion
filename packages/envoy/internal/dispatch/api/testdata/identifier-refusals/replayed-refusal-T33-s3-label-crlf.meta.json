@@ -3,7 +3,6 @@
     "file": "replayed-refusal-T33-s3-label-crlf.body",
     "sha256": "f72b53dfde585b8ee63274cf99c8e7fc55d963440278a92740ce6e930e1f13ec"
   },
-  "command": "curl -sS -D replayed-refusal-T33-s3-label-crlf.headers -o replayed-refusal-T33-s3-label-crlf.body -H \"Authorization: Bearer $CAPTURE_AUTH\" -H 'Content-Type: application/json' -H \"Idempotency-Key: $CAPTURE_KEY\" --data-binary @requests/stored-refusal-T33-s3-label-crlf.request \"$CAPTURE_BASE_URL/api/v1/issues/KADV-1/artifacts/capture-missing-doc/edits\"",
   "content_type": "application/json",
   "directory": "packages/envoy/internal/dispatch/api/testdata/identifier-refusals",
   "expected_code": "ARTIFACT_NOT_FOUND",

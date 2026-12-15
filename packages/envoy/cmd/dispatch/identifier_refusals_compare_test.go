@@ -33,6 +33,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 )
 
@@ -5446,7 +5447,7 @@ func TestIdentifierComparisonsRejectUnexplainedValues(t *testing.T) {
 		wb7WOmit := makeAns(http.StatusOK, `{"id":"step-1","answers":{},"generation":1}`+"\n", leftTime, nil)
 		wb7BOmit := makeAns(http.StatusOK, `{"id":"step-1","answers":{},"profile":null,"generation":1}`+"\n", rightTime, nil)
 		wb7BValid := makeAns(http.StatusOK, `{"id":"step-1","answers":{},"profile":"rebuilt","generation":1}`+"\n", rightTime, nil)
-		wb7BInvalid := makeAns(http.StatusBadRequest, `{"code":"STEP_INPUT","error":"step input: profile \"has space\" is not an agent's text: printable ASCII with no space, from 1 to 128 characters"}`+"\n", rightTime, nil)
+		wb7BInvalid := makeAns(http.StatusBadRequest, `{"code":"`+contracts.StepInputCode+`","error":"step input: profile \"has space\" is not an agent's text: printable ASCII with no space, from 1 to 128 characters"}`+"\n", rightTime, nil)
 
 		wb8W403 := makeAns(http.StatusForbidden, `{"code":"THREAD_FORBIDDEN","error":"session ses-caller is not in this direct conversation: its root targets another session and it has not replied in it"}`+"\n", leftTime, nil)
 		wb8BNoRepl := makeAns(http.StatusForbidden, `{"code":"THREAD_FORBIDDEN","error":"session ses-caller is not in this direct conversation and did not replace its original recipient"}`+"\n", rightTime, nil)
@@ -8882,7 +8883,7 @@ func wb7StepProfileInvalid(badProfile string) identifierCompatibilityRule {
 			if _, hasCode := lObj["code"]; hasCode {
 				return nil, nil, false, fmt.Errorf("WB-7 invalid profile requires W to succeed (step object, not refusal)")
 			}
-			if len(rObj) != 2 || rObj["code"] != "STEP_INPUT" || rObj["error"] != wantErr {
+			if len(rObj) != 2 || rObj["code"] != contracts.StepInputCode || rObj["error"] != wantErr {
 				return nil, nil, false, fmt.Errorf("WB-7 invalid profile B refusal mismatch: got code=%v error=%v", rObj["code"], rObj["error"])
 			}
 			res.Bindings = append(res.Bindings, identifierBindingRecord{Path: "$", Kind: "compat", Source: "WB-7"})
