@@ -42,6 +42,34 @@ func (r *Runner[S, E, F]) Apply(ctx context.Context, subject, key string, e E) (
 	return result, nil
 }
 
+// errApplyInOutsideScope refuses an ApplyIn whose ctx carries no open transaction's commit scope:
+// the commit hooks of its carriers would have no commit to wait on.
+var errApplyInOutsideScope = errors.New("corerun: ApplyIn needs ctx to carry its transaction's commit scope (store.Transact)")
+
+// ApplyIn is Apply in tx, the transaction the caller holds open on ctx, for a caller that holds a
+// transaction but not the pool it was opened on, such as a fact's settle (intake.Settler): it takes
+// the project lock and the subject lock Apply takes, in tx, so two applies of one subject serialize
+// as Apply's do, and it applies e under key as Apply does, or answers the result stored for key. ctx
+// must carry tx's commit scope (store.Transact), so the hooks its carriers register wait on that
+// transaction's commit. A failed apply leaves tx to its caller, whose transaction it fails.
+func (r *Runner[S, E, F]) ApplyIn(ctx context.Context, tx pgx.Tx, subject, key string, e E) (Result[F], error) {
+	if subject == "" || key == "" {
+		return Result[F]{}, fmt.Errorf("apply a %s event: it needs a subject and a key", r.core.Name())
+	}
+	if !store.CommitScoped(ctx) {
+		return Result[F]{}, fmt.Errorf("apply %s event %s of %s: %w", r.core.Name(), key, subject, errApplyInOutsideScope)
+	}
+	held, err := r.lock(ctx, tx, subject)
+	if err != nil {
+		return Result[F]{}, fmt.Errorf("apply %s event %s of %s: %w", r.core.Name(), key, subject, err)
+	}
+	result, err := r.apply(ctx, tx, subject, key, e, held)
+	if err != nil {
+		return Result[F]{}, fmt.Errorf("apply %s event %s of %s: %w", r.core.Name(), key, subject, err)
+	}
+	return result, nil
+}
+
 // factTurn mirrors intake's pool turn for a composed transaction that is not
 // already inside a fact. Releasing at commit prevents a later commit hook from
 // holding the pool's next fact; defer also releases on rollback or unknown outcome.
