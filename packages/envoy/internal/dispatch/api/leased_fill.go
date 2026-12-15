@@ -28,7 +28,8 @@ type fillLoop struct {
 	retry time.Duration
 	// gone is the store's sentinel for the pass's progress row, or a table or function its
 	// statements use, not being there (store's progressRowGone), and table the progress table, which
-	// the line that says so names.
+	// the line that says so names as progress_table: the fill's record, not the object found missing,
+	// which the line's error names.
 	gone  error
 	table string
 	// expectedRetry is an optional sentinel for a pass that already logged why it yielded.
@@ -136,25 +137,19 @@ func (fill fillLoop) waitThenDone(ctx context.Context, c clock.Clock) bool {
 	return done
 }
 
-// progressRowGone answers whether err is one of the absences the store wraps in fill.gone, the
-// store's sentinel for that fill (store.ErrBM25CountsFillGone and
-// store.ErrMeaningVectorsFillProgressGone among them), and writes the line that says so instead
-// of the failure's own line. Both loops call it on a failed pass, and waitThenDone calls it on
-// a failed completion read; the loop stops when it answers true. runBM25CountsFillOn calls it too,
-// on a failure of the reopen and of the read of done it makes before it tries for the lease, and
-// returns when it answers true.
+// progressRowGone answers whether err carries fill.gone, the store's sentinel for that fill, and
+// writes the line that says so (fill.goneLine, with the error and the fill's progress table as
+// progress_table) instead of the failure's own line. Both loops call it on a failed pass, and
+// waitThenDone calls it on a failed completion read; the loop stops when it answers true.
+// runBM25CountsFillOn calls it too, on a failure of the reopen and of the read of done it makes
+// before it tries for the lease, and returns when it answers true.
 // What each absence means is the store's to say, in one sentinel, rather than in a SQLSTATE this
 // package would have to match for itself. The store wraps an error in the sentinel only on the
 // statements it passes through its own progressRowGone, and there it wraps the progress row gone
 // (no row), any table gone (undefined_table) and any function gone (undefined_function), whichever
-// object the error names. For the BM25 counts fill those statements are the read of done, the
-// boot's reopen, which calls search_items_bm25_fingerprint and search_items_bm25_config
-// (20261213152844) and reads search_items_bm25_counts, and the read of the batch's cursor; a missing
-// search_items_bm25_chunks or search_items_bm25_min_bytes, or a function dropped after the boot,
-// fails the batch's scan or write instead, which the loop logs and tries again every
-// searchItemsFillRetry. For the meaning vector fill they are its read of done and its batch,
-// meaning_vectors_fill_batch (20261212052520), whose every missing table or function stops it,
-// meaning_vectors_owner, which the batch calls in its body, included.
+// object the error names. Which statements those are, and which absences a fill instead logs and
+// tries again after, each sentinel's comment says (store.ErrBM25CountsFillGone,
+// store.ErrMeaningVectorsFillProgressGone).
 //
 // It is a reason to stop rather than to try again. Nothing in this release deletes these
 // records, or the tables and functions their fills use: migrations create each table and insert
@@ -184,7 +179,7 @@ func (fill fillLoop) progressRowGone(err error) bool {
 	if !errors.Is(err, fill.gone) {
 		return false
 	}
-	slog.Error(fill.goneLine, "error", err, "table", fill.table)
+	slog.Error(fill.goneLine, "error", err, "progress_table", fill.table)
 	return true
 }
 

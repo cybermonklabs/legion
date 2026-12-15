@@ -725,10 +725,16 @@ func (s *Store) fillSearchItemsBatch(ctx context.Context, limit int) (searchItem
 	return searchItemsFillBatchResult{written: written, finished: finished, newKind: newKind, held: s.clk().Now().Sub(locked)}, nil
 }
 
-// ErrBM25CountsFillGone means a statement the store passes through progressRowGone found the
-// fill's progress row gone, or a table or function it uses missing: the read of done, the boot's
-// reopen (search_items_bm25_fingerprint, search_items_bm25_config, search_items_bm25_counts, from
-// 20261213152844) and the read of the batch's cursor in search_items_bm25_fill.
+// ErrBM25CountsFillGone is the BM25 counts fill's sentinel: the fill's progress row gone, or a
+// table or function a statement uses missing, on the three statements that pass through
+// progressRowGone, and the fill then stops for good (api's progressRowGone). They are the read of
+// done (BM25CountsFillDone), the reopen (ReopenStaleBM25CountsFill), which calls
+// search_items_bm25_fingerprint and search_items_bm25_config and reads search_items_bm25_counts,
+// and the read of the batch's cursor in search_items_bm25_fill (fillBM25CountsBatch), all from
+// migration 20261213152844. The batch's scan and write also call search_items_bm25_min_bytes and
+// search_items_bm25_chunks, and the fingerprint again, and their errors do not pass through it: a
+// missing one of those, or a function dropped after the reopen, fails the batch, which the fill
+// logs and tries again after its retry, five minutes (api's searchItemsFillRetry).
 var ErrBM25CountsFillGone = errors.New("the BM25 counts fill cannot read its progress row, or a table or function it uses is missing")
 
 // The lines the BM25 counts fill writes. A pass already finished writes none of them
