@@ -71,7 +71,7 @@ func (t *githubBudgetTransport) RoundTrip(r *http.Request) (*http.Response, erro
 	}
 	t.result.budgetCount = 1
 	response, err := t.base.RoundTrip(r)
-	if response != nil && response.StatusCode == http.StatusNotModified {
+	if (response == nil && err != nil) || (response != nil && response.StatusCode == http.StatusNotModified) {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
 		defer cancel()
 		if refundErr := t.store.RefundGitHubBudget(ctx, t.grant, t.hour); refundErr == nil {

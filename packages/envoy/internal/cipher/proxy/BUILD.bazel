@@ -74,6 +74,7 @@ go_test(
         "enrollment_test.go",
         "field_cut_test.go",
         "github_budget_test.go",
+        "github_budget_transport_test.go",
         "github_conditional_test.go",
         "grant_read_bound_test.go",
         "h2_test.go",
