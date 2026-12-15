@@ -555,7 +555,7 @@ func TestASecondRowOfTheGenerationChangesNothing(t *testing.T) {
 	t.Run("a row after the first left it", func(t *testing.T) {
 		t.Parallel()
 		r := newNextBranchRig(t, map[string]string{"main": nextBaseHead, nextBranch: nextLater},
-			map[string]string{nextBaseHead + "..." + nextLater: "diverged"})
+			map[string]string{nextBaseHead + "..." + nextLater: "diverged", nextLater + "..." + nextMergedHead: "diverged"})
 		r.run(mergedFrom("main"))
 		r.run(mergedFrom("main"))
 		if creates, moves, tip := r.github.writes(); len(creates) != 0 || len(moves) != 0 || tip != nextLater {
