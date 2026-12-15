@@ -6,10 +6,7 @@
       {
         "type": "required_status_checks",
         "parameters": {
-          "required_status_checks": [
-            { "context": "merge-bot" },
-            { "context": "legion-verdict" }
-          ]
+          "required_status_checks": [{ "context": "merge-bot" }, { "context": "legion-verdict" }]
         }
       }
     ]
