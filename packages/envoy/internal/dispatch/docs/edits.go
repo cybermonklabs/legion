@@ -1396,7 +1396,8 @@ type editBatch struct {
 	// It is set for every batch a route writes (applyBatch), and nil only for a run that judges
 	// nothing (requirePreconditionCoverage), whose batch is never written.
 	backs blockReadBacks
-	// moves keeps the trees on either side of each actual move of a list item (movesAListItem).
+	// moves keeps the trees on either side of each move that keeps a list item a list item
+	// (movesAListItem).
 	// The writer cuts and pastes these separately inside its one transaction; a final-tree diff
 	// can relabel live Yjs types.
 	moves []batchMove
@@ -1407,14 +1408,18 @@ type batchMove struct {
 	block    string
 }
 
-// movesAListItem says whether a move of block in tree takes out a whole list item: a node from the
-// outermost node the move removes (BlockRemoval) down to the block is one. A list item is the one
-// element the API moves that a page carries its typing into when another writer replaces it
-// (proof-editor's structural carry), so only its move is a cut and a paste. A move of any other
-// block keeps the final-tree diff, which rewrites the blocks it passes in place and keeps text a
-// page typed into one in the element it typed in, where a cut would delete it.
-func movesAListItem(tree *batchTree, block string) (bool, error) {
-	valid, err := tree.validated("BlockRemoval")
+// movesAListItem says whether a move of block from tree from to tree to keeps a list item a list
+// item: the innermost list item from the outermost node the move removes (BlockRemoval) down to
+// the block still stands as a list item in to, as it does where the move relocates it into a list
+// (pmdoc's moveListItem). A list item is the one element the API moves that a page carries its
+// typing into when another writer replaces it (proof-editor's structural carry), so only such a
+// move is a cut and a paste. Every other move, a move of an item's only paragraph to a place in no
+// list among them, keeps the final-tree diff, which rewrites the blocks it passes in place and
+// keeps text a page typed into one in the element it typed in, where a cut would delete it. An
+// item this batch made has no block id to find it by yet, and no page has typed into it, so its
+// move stays a cut and a paste, which keeps the live types of the blocks it passes.
+func movesAListItem(from, to *batchTree, block string) (bool, error) {
+	valid, err := from.validated("BlockRemoval")
 	if err != nil {
 		return false, err
 	}
@@ -1422,25 +1427,42 @@ func movesAListItem(tree *batchTree, block string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	node := tree.node
+	node := from.node
 	for _, index := range path {
 		node = node.Children[index]
 	}
-	var holds func(*pmdoc.Node) (found, item bool)
-	holds = func(node *pmdoc.Node) (bool, bool) {
-		item := node.Type == "list_item"
+	var innermost func(*pmdoc.Node) (found bool, item *pmdoc.Node)
+	innermost = func(node *pmdoc.Node) (bool, *pmdoc.Node) {
 		if node.ID() == block {
-			return true, item
+			if node.Type == "list_item" {
+				return true, node
+			}
+			return true, nil
 		}
 		for _, child := range node.Children {
-			if found, below := holds(child); found {
-				return true, item || below
+			if found, item := innermost(child); found {
+				if item == nil && node.Type == "list_item" {
+					item = node
+				}
+				return true, item
 			}
 		}
-		return false, false
+		return false, nil
 	}
-	_, item := holds(node)
-	return item, nil
+	_, item := innermost(node)
+	if item == nil {
+		return false, nil
+	}
+	id := item.ID()
+	if id == "" {
+		return true, nil
+	}
+	stands := false
+	pmdoc.Walk(to.node, func(node *pmdoc.Node) bool {
+		stands = stands || node.Type == "list_item" && node.ID() == id
+		return !stands
+	})
+	return stands, nil
 }
 
 // operationWrite is one operation's W: the blocks whose own inline content it wrote. A block the
@@ -2105,7 +2127,7 @@ func runBatch(start *batchTree, ops []model.EditOp, validate operationValidator,
 		prior := tree
 		tree = tree.next(next, wrote)
 		if op.Op == "move" && !next.EqualWithBlockIDs(prior.node) {
-			item, err := movesAListItem(prior, op.Block)
+			item, err := movesAListItem(prior, tree, op.Block)
 			if err != nil {
 				return editBatch{}, stampOperation(index, err)
 			}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -314,7 +315,7 @@ func TestAPIMoveReplacesOnlyMovedYjsTypes(t *testing.T) {
 				want     string
 				replaced []subtree
 				removed  []subtree
-				// inPlace names the blocks a move of a block that is no list item
+				// inPlace names the blocks a move that keeps no list item a list item
 				// rewrites in place, as main's final-tree diff does: each keeps a live id on one
 				// of the elements the seed held, so text a page typed into one stays in it.
 				inPlace    []subtree
@@ -522,6 +523,52 @@ func TestAPIMoveReplacesOnlyMovedYjsTypes(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+// An API move of an item's only paragraph to a place in no list takes the paragraph out of its
+// item, so no element keeps the item's block id and a page has nothing to carry its typing into.
+// The writer keeps the final-tree diff for that move, as main does, which rewrites the emptied
+// list in place with the next list's item: the keystroke the raw peer held in the paragraph stays
+// in that rewritten item, where a cut of the item would delete it with the item.
+func TestAPIMoveOfAnItemsOnlyParagraphOutOfEveryListKeepsTheFinalTreeDiff(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newTestService(t)
+	service.settle = stagedAhead
+	holdRoomsResident(t, service)
+	seedServiceText(t, service, artifactID, "- PTWO\n\n* QONE\n\nEnd.\n")
+	page := newRoomPeer(t, service, artifactID, 1, reuseAlice, nil)
+	waitForLandedAppends(t, service, artifactID)
+	tree, err := treeOf(page.doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := page.text("PTWO")
+	page.edit(func(txn *crdt.Transaction) { text.Insert(txn, text.Len(), "KEPT", nil) })
+	ops := []model.EditOp{{Op: "move", Block: blockIDOfText(t, tree, "PTWO"), After: "End."}}
+	if _, err := joinedApplyOps(service, artifactID, ops, reuseAgent, nil); err != nil {
+		t.Fatalf("move through the joined API writer: %v", err)
+	}
+	waitForLandedAppends(t, service, artifactID)
+	carryCostRequireDocument(t, page, "- QONE\n\nEnd.\n\nPTWO\n")
+	page.sync()
+	merged, err := treeOf(page.doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rendered, err := pmdoc.Render(merged)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var holders []string
+	for line := range strings.SplitSeq(rendered, "\n") {
+		if strings.Contains(line, "KEPT") {
+			holders = append(holders, line)
+		}
+	}
+	if len(holders) != 1 || strings.Count(rendered, "KEPT") != 1 ||
+		!strings.HasSuffix(strings.Replace(holders[0], "KEPT", "", 1), "QONE") {
+		t.Fatalf("the held keystroke should stand once, in the rewritten item QONE; the page reads %q", rendered)
 	}
 }
 

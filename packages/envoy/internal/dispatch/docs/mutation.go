@@ -2553,12 +2553,13 @@ func (s *Service) finishBatch(ctx context.Context, artifactID string, tree *pmdo
 	return outcome, written, renderedTree{tree: written.Node(), markdown: markdown, offsets: offsets, layout: layout}, nil
 }
 
-// write gives each move of a list item its cut and paste (editBatch.moves) before
-// writing the rest of the batch, whose other moves the final-tree diff writes. A final-tree-only
-// diff pairs same-kind siblings across a move and gives their live text types to different block
-// ids. Cutting the removal root first replaces only the moved subtree, just as the page's
-// dispatchMove does. Every step is on applyLive's private fork in the caller's one Yjs transaction.
-// The batch's final validation and pre-write refusals run first; no observer sees a cut state.
+// write gives each move that keeps a list item a list item its cut and paste (editBatch.moves)
+// before writing the rest of the batch, whose other moves the final-tree diff writes. A
+// final-tree-only diff pairs same-kind siblings across a move and gives their live text types to
+// different block ids. Cutting the removal root first replaces only the moved subtree, just as the
+// page's dispatchMove does. Every step is on applyLive's private fork in the caller's one Yjs
+// transaction. The batch's final validation and pre-write refusals run first; no observer sees a
+// cut state.
 func (b editBatch) write(transaction *crdt.Transaction, fragment *crdt.YXmlFragment, written pmdoc.ValidDocument) error {
 	if len(b.moves) == 0 || b.tree.EqualWithBlockIDs(b.beforeTree) {
 		return pmdoc.UpdateDocument(transaction, fragment, written)
