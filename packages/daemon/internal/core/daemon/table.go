@@ -101,7 +101,7 @@ type ID struct {
 // withdrawing says whether a Moot's By is one of the shared leaf's withdrawals.
 func withdrawing(by core.Withdrawal) bool {
 	switch by {
-	case core.TaskStopped, core.EntrySuperseded, core.TaskWithdrawn, core.NoLongerWanted, core.Backlog,
+	case core.EntrySuperseded, core.TaskWithdrawn, core.NoLongerWanted, core.Backlog,
 		core.ProjectPause, core.RunEnd, core.NothingToTell:
 		return true
 	}
