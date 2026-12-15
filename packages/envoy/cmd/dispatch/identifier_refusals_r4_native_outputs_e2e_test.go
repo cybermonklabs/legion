@@ -795,10 +795,10 @@ func r4NativeCaseNotRemovableAllRoutes(t *testing.T, h *identifierRefusalsHarnes
 		t.Run("stored-replay/from-B", func(t *testing.T) { runStoredReplay(t, "B", h.Inputs.Base) })
 	}
 
-	hIssue := r4NativeCreateIssue(t, head, "D26 fresh H")
-	hDoc := r4NativeCreateProjectDoc(t, head, "d26-h-doc.md", "# D26 H\n")
-	lIssue := r4NativeCreateIssue(t, left, "D26 fresh "+leftRole)
-	lDoc := r4NativeCreateProjectDoc(t, left, "d26-"+strings.ToLower(leftRole)+"-doc.md", "# D26 "+leftRole+"\n")
+	hIssue := r4NativeCreateIssue(t, head, "D26 fresh")
+	hDoc := r4NativeCreateProjectDoc(t, head, "d26-fresh-doc.md", "# D26 fresh\n")
+	lIssue := r4NativeCreateIssue(t, left, "D26 fresh")
+	lDoc := r4NativeCreateProjectDoc(t, left, "d26-fresh-doc.md", "# D26 fresh\n")
 	// compareWithHead compares the head's observation with B's, or in production mode with W's.
 	compareWithHead := func(caseID string, l, hd r4Observation, cfg r4ComparisonConfig) {
 		t.Helper()
@@ -1478,7 +1478,7 @@ func r4NativeCaseOutputsSuccessorLink(t *testing.T, h *identifierRefusalsHarness
 	}
 
 	createAsk := func(s *identifierRoleStack) string {
-		issue := r4NativeCreateIssue(t, s, "D08 successor link "+s.Role)
+		issue := r4NativeCreateIssue(t, s, "D08 successor link")
 		askBody, _ := json.Marshal(map[string]any{"question": "D08 ask?"})
 		askAns, _, _ := s.sendBuilt(t, identifierBuiltRequest{
 			Method: http.MethodPost, Path: "/api/v1/issues/" + issue + "/asks", Body: string(askBody),
@@ -1834,7 +1834,7 @@ func r4NativeCaseOutputsKeyPaths(t *testing.T, h *identifierRefusalsHarness) {
 			Rig:         h.Rig,
 			DatabaseURL: upgradeDB,
 		})
-		issueKey = r4NativeCreateIssue(t, wEph.Stack, "D11 key paths "+role)
+		issueKey = r4NativeCreateIssue(t, wEph.Stack, "D11 key paths")
 		askBody, _ := json.Marshal(map[string]any{"question": "D11 key paths ask?"})
 		askAns, _, _ := wEph.Stack.sendBuilt(t, identifierBuiltRequest{
 			Method: http.MethodPost, Path: "/api/v1/issues/" + issueKey + "/asks", Body: string(askBody),
@@ -2287,7 +2287,7 @@ func r4NativeOutputsDestinationForm(t *testing.T, h *identifierRefusalsHarness, 
 		})
 		defer eph.stop(t)
 
-		issueKey := r4NativeCreateIssue(t, eph.Stack, "D10 destination refusal "+role)
+		issueKey := r4NativeCreateIssue(t, eph.Stack, "D10 destination refusal")
 		askBody, _ := json.Marshal(map[string]any{"question": "D10 destination ask?"})
 		askAns, _, _ := eph.Stack.sendBuilt(t, identifierBuiltRequest{
 			Method: http.MethodPost, Path: "/api/v1/issues/" + issueKey + "/asks", Body: string(askBody),
@@ -2453,7 +2453,7 @@ func r4NativeOutputsFallbackForm(t *testing.T, h *identifierRefusalsHarness, for
 
 	probe := func(t *testing.T, s *identifierRoleStack) fbObs {
 		t.Helper()
-		issueKey := r4NativeCreateIssueForced(t, s, "D30 fallback destination "+s.Role)
+		issueKey := r4NativeCreateIssueForced(t, s, "D30 fallback destination")
 
 		cmtBody, _ := json.Marshal(map[string]any{"body": "D30 fallback refused comment"})
 		cAns, _, _ := s.sendBuilt(t, identifierBuiltRequest{
@@ -2535,7 +2535,7 @@ func r4NativeOutputsFallbackForm(t *testing.T, h *identifierRefusalsHarness, for
 			decideComment.ID, badDest+".decide", decideEventID); err != nil {
 			t.Fatalf("%s seed D30 decide fallback row: %v", s.Role, err)
 		}
-		_ = r4NativeCreateIssueForced(t, s, "D30 wake outbox "+s.Role)
+		_ = r4NativeCreateIssueForced(t, s, "D30 wake outbox")
 
 		var refPublished, wdPublished bool
 		var refAttempts, wdAttempts int
@@ -2729,7 +2729,7 @@ func r4NativeCaseOutputsHeld(t *testing.T, h *identifierRefusalsHarness) {
 		earlierByCtrl := map[string]int64{}
 
 		for _, tc := range controls {
-			ikey := r4NativeCreateIssueForced(t, eph.Stack, "D36 held "+role+" "+tc.name)
+			ikey := r4NativeCreateIssueForced(t, eph.Stack, "D36 held "+tc.name)
 			issueByCtrl[tc.name] = ikey
 			var earlierID int64
 			if err := eph.Stack.Pool.QueryRow(context.Background(),
@@ -2994,7 +2994,7 @@ func r4NativeOutputsOutboxHolderForm(t *testing.T, h *identifierRefusalsHarness,
 
 	probe := func(t *testing.T, s *identifierRoleStack) obxObs {
 		t.Helper()
-		issueKey := r4NativeCreateIssueForced(t, s, "D32 outbox holder "+s.Role)
+		issueKey := r4NativeCreateIssueForced(t, s, "D32 outbox holder")
 		routeBody, _ := json.Marshal(map[string]any{"route": "role:" + roleName})
 		rAns, _, _ := s.sendBuilt(t, identifierBuiltRequest{
 			Method: http.MethodPatch, Path: "/api/v1/issues/" + issueKey, Body: string(routeBody),
@@ -3225,7 +3225,7 @@ func r4NativeOutputsExpiryRoleForm(t *testing.T, h *identifierRefusalsHarness, f
 			t.Fatalf("%s publish D35 expiry notice: %v", s.Role, err)
 		}
 		// Wake the outbox scan so passKeptExpiries runs immediately rather than waiting 30s for keptExpiryReadEvery.
-		_ = r4NativeCreateIssueForced(t, s, "D35 wake outbox "+s.Role)
+		_ = r4NativeCreateIssueForced(t, s, "D35 wake outbox")
 
 		r4NativeWaitUntil(t, 12*time.Second, s.Role+" outbox_kept_expiry_cursor advances past D35 notice", func() bool {
 			var cur int64
