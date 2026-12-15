@@ -306,29 +306,40 @@ func (r *displayTreeReader) readCurrentAnswers() (map[string]model.AskAnswer, er
 // (askAnswerPart), each run parsed as its reading reads it back (answerPartRun.parse) and their
 // documents laid out as one text (nodeLayout), on q. The ask's answer is read as every read of an
 // answer reads it (asks.ReadAnswer). A part of one run is that run's document; a text the ask's
-// answer cannot split is parsed whole as the flat text it is a copy of.
+// answer cannot split is parsed whole as the flat text it is a copy of. The answer and its labels'
+// renderings are read on q apart from its transaction (readApart): a read of them that fails, but
+// for an ended request, is logged and the quote matched in text parsed as main parses it
+// (pmdoc.Parse), so no reply is refused for a read main does not make.
 func answerPartDocument(ctx context.Context, q queryer, askID, text string) (*pmdoc.Node, error) {
-	var state string
-	var answer, nodeAnswer []byte
-	if err := q.QueryRow(ctx, `select a.state, a.answer, `+asks.NodeAnswerColumn("a")+` from asks a where a.id = $1::uuid`, askID).
-		Scan(&state, &answer, &nodeAnswer); err != nil {
-		return nil, fmt.Errorf("read the answer of ask %s: %w", askID, err)
-	}
-	ask, err := asks.ReadAnswer(askID, state, answer, nodeAnswer)
-	if err != nil {
-		return nil, err
-	}
 	var pieces []refs.AskAnswerPiece
+	var labels []chosenLabelSource
 	split := false
-	if ask.Answer != nil {
-		pieces, split = refs.AskAnswerPieces(text, *ask.Answer)
-	}
-	if !split {
-		return pmdoc.FlatTextRead().Parse(text)
-	}
-	labels, err := chosenLabelSourcesOf(ctx, q, askID, *ask.Answer)
-	if err != nil {
+	err := readApart(ctx, q, func(q queryer) error {
+		var state string
+		var answer, nodeAnswer []byte
+		if err := q.QueryRow(ctx, `select a.state, a.answer, `+asks.NodeAnswerColumn("a")+` from asks a where a.id = $1::uuid`, askID).
+			Scan(&state, &answer, &nodeAnswer); err != nil {
+			return fmt.Errorf("read the answer of ask %s: %w", askID, err)
+		}
+		ask, err := asks.ReadAnswer(askID, state, answer, nodeAnswer)
+		if err != nil || ask.Answer == nil {
+			return err
+		}
+		if pieces, split = refs.AskAnswerPieces(text, *ask.Answer); !split {
+			return nil
+		}
+		labels, err = chosenLabelSourcesOf(ctx, q, askID, *ask.Answer)
+		return err
+	})
+	switch {
+	case err != nil && ctx.Err() != nil:
 		return nil, err
+	case err != nil:
+		slog.Warn("dispatch: read the answer of a quoted answer part failed; matching the quote as a request's text",
+			"ask", askID, "error", err)
+		return pmdoc.Parse(text)
+	case !split:
+		return pmdoc.FlatTextRead().Parse(text)
 	}
 	runs := answerPartRuns(pieces, labels)
 	if len(runs) == 1 {

@@ -244,14 +244,16 @@ func TestABlockQuestionsFormulaDrawsFromItsDocument(t *testing.T) {
 // A block ask whose document holds an element only a newer build knows, which a release with two
 // builds writes, reads its row's texts: the ask, the issue's ask list, a reply's event, live or
 // from the log, and the Decisions read answer with its question drawn as its row holds it,
-// whether the document's room is resident or evicted, rather than failing on the document.
+// whether the document's room is resident or evicted, rather than failing on the document. The
+// document is stamped to read math, so each read reads it, and the events page keeps its
+// validator, since the document's state is no failure of its read.
 func TestABlockAskBesideNewerContentReadsItsRowsTexts(t *testing.T) {
 	t.Parallel()
 	const question = "Pay $n$ now?"
 	for _, resident := range []bool{true, false} {
 		t.Run(fmt.Sprint("resident=", resident), func(t *testing.T) {
 			t.Parallel()
-			handler, _, _, served := newRegisteredTestServer(t, testServerOptions{})
+			handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
 			issue, askID := seedBlockAsk(t, handler, "Beside newer content", "cost",
 				":::ask{#cost urgency=\"med\"}\nPay \\$n\\$ now?\n\n- Yes\n- No\n:::\n", question)
 			if replied := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments",
@@ -259,6 +261,8 @@ func TestABlockAskBesideNewerContentReadsItsRowsTexts(t *testing.T) {
 				t.Fatalf("reply to the ask: status=%d body=%s", replied.Code, replied.Body)
 			}
 			answerSearchAsk(t, handler, askID, map[string]any{"selected": []string{"Yes"}})
+			awaitSettled(t, database, issue.PrimaryArtifactID)
+			stampReadsMath(t, database, issue.PrimaryArtifactID)
 			service := served.deps.Docs.(*docs.Service)
 			if err := service.InjectUnknownElementForTest(t.Context(), issue.PrimaryArtifactID); err != nil {
 				t.Fatalf("write an element this build does not know: %v", err)
@@ -268,6 +272,7 @@ func TestABlockAskBesideNewerContentReadsItsRowsTexts(t *testing.T) {
 					t.Fatalf("evict the document: %v", err)
 				}
 			}
+			requireValidated(t, "the events page", treesRequest(t, handler, "/api/v1/issues/"+issue.Key+"/events?limit=100", true))
 			requireRowTree(t, treesRequest(t, handler, "/api/v1/asks/"+askID, true), "ask.question_tree", question)
 			list := treesRequest(t, handler, "/api/v1/issues/"+issue.Key+"/asks?state=all", true)
 			requireRowTree(t, list, listedAt(t, list, askID)+".question_tree", question)

@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -667,58 +669,65 @@ func TestChosenLabelEventsKeepCreatingGrammarOnAnOrdinaryRead(t *testing.T) {
 	}
 }
 
-// A store that cannot answer the read of an answer's stored label renderings fails every read
-// that draws the answer's labels from them - a label holding a `$`, whose snapshot may read math
-// (labelsMayReadMath); a stored rendering that does not match its answer fails none
+// A store that cannot answer the read of an answer's stored label renderings, a read main does not
+// make, fails nothing: every read that would draw the answer's labels from them - a label holding a
+// `$`, whose snapshot may read math (labelsMayReadMath), and a block ask's - draws each label as
+// its own text, as main does, and the events pages that drew so go out with no validator of the
+// feed's own, kept by no one (a route that tags its answers, tagAnswers, tags such a page with the
+// hash of its bytes alone); a write's response and the live relay draw the same; search keeps each
+// block ask hit's one read; and a reply that quotes a block ask's answer part is matched in the
+// part as main matches it. A stored rendering that does not match its answer fails none either
 // (TestAChosenLabelSourceThatDoesNotMatchItsAnswerDrawsTheLabelsFlat).
-func TestChosenLabelSourceFailuresRefuseSourceBackedReads(t *testing.T) {
+func TestAFailedReadOfChosenLabelSourcesDrawsTheLabelsAsTheirOwnText(t *testing.T) {
 	t.Parallel()
-	for _, fault := range []struct{ name, sql string }{
-		{"query", "alter table ask_chosen_label_sources rename to unavailable_chosen_sources"},
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	issue := createInteractionIssue(t, handler, "SRCFAIL", "Unread source", "The spec.")
+	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
+		"question": "Which price?", "options": []map[string]string{{"label": "Pay $x$"}},
+	}, "alice")
+	if created.Code != http.StatusCreated {
+		t.Fatalf("create ask: %d %s", created.Code, created.Body)
+	}
+	askID := decodeBody[model.Ask](t, created).ID
+	answer := answerSearchAsk(t, handler, askID, map[string]any{"selected": []string{"Pay $x$"}})
+	blockIssue, blockAsk := seedBlockAsk(t, handler, "Unread block source", "price",
+		":::ask{#price urgency=\"med\"}\nWhich price now?\n\n- Pick \\$n\\$\n- No\n:::\n", "Which price now?")
+	answerSearchAsk(t, handler, blockAsk, map[string]any{"selected": []string{"Pick $n$"}, "text": "Use it"})
+	answerParts := askPartIDs(t, database, blockAsk)[refs.AskAnswerPart]
+	if len(answerParts) != 1 {
+		t.Fatalf("the answered block ask holds the answer parts %v, want one", answerParts)
+	}
+	var event model.Event
+	if err := database.Pool.QueryRow(t.Context(), `select payload from events where type = 'ask.answered' and payload->>'id' = $1`, askID).Scan(&event.Payload); err != nil {
+		t.Fatal(err)
+	}
+	event.Type = "ask.answered"
+	if _, err := database.Pool.Exec(t.Context(), "alter table ask_chosen_label_sources rename to unavailable_chosen_sources"); err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{
+		"/api/v1/asks/" + askID, "/api/v1/issues/" + issue.Key + "/asks", "/api/v1/asks/" + blockAsk,
+		"/api/v1/me/answers", "/api/v1/search?q=price&limit=50",
+		"/api/v1/issues/" + issue.Key + "/events", "/api/v1/issues/" + blockIssue.Key + "/events",
+		"/api/v2/asks/" + askID, "/api/v2/issues/" + issue.Key + "/events",
 	} {
-		t.Run(fault.name, func(t *testing.T) {
-			t.Parallel()
-			handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
-			issue := createInteractionIssue(t, handler, "SRCFAIL", "Unread source", "The spec.")
-			created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
-				"question": "Which price?", "options": []map[string]string{{"label": "Pay $x$"}},
-			}, "alice")
-			if created.Code != http.StatusCreated {
-				t.Fatalf("create ask: %d %s", created.Code, created.Body)
-			}
-			askID := decodeBody[model.Ask](t, created).ID
-			answer := answerSearchAsk(t, handler, askID, map[string]any{"selected": []string{"Pay $x$"}})
-			var event model.Event
-			if err := database.Pool.QueryRow(t.Context(), `select payload from events where type = 'ask.answered' and payload->>'id' = $1`, askID).Scan(&event.Payload); err != nil {
-				t.Fatal(err)
-			}
-			event.Type = "ask.answered"
-			if _, err := database.Pool.Exec(t.Context(), fault.sql); err != nil {
-				t.Fatal(err)
-			}
-			for _, target := range []string{
-				"/api/v1/asks/" + askID, "/api/v1/issues/" + issue.Key + "/asks",
-				"/api/v1/me/answers", "/api/v1/search?q=price&limit=50",
-				"/api/v1/issues/" + issue.Key + "/events",
-				"/api/v2/asks/" + askID, "/api/v2/issues/" + issue.Key + "/events",
-			} {
-				request := httptest.NewRequest(http.MethodGet, target, nil)
-				request.Header.Set("X-Dispatch-User", "alice")
-				request.Header.Set(displayTreesHeader, "1")
-				response := httptest.NewRecorder()
-				handler.ServeHTTP(response, request)
-				if response.Code != http.StatusInternalServerError || !strings.Contains(response.Body.String(), `"code":"INTERNAL"`) {
-					t.Errorf("%s returned %d %s, want internal failure", target, response.Code, response.Body)
-				}
-			}
-			if _, err := served.newShapedAsk(t.Context(), model.Ask{ID: askID, Answer: &answer}, true); err == nil {
-				t.Error("write shaping concealed an authoritative source failure")
-			}
-			if _, err := encodeLiveEvent(event, served.liveEventTrees(t.Context())); err == nil {
-				t.Error("live encoding concealed an authoritative source failure")
-			}
-			treesRequest(t, handler, "/api/v1/asks/"+askID, false)
-		})
+		response := treesRequest(t, handler, target, true)
+		bytesSum := sha256.Sum256(response.Body.Bytes())
+		if etag := response.Header().Get("ETag"); strings.Contains(target, "/events") && etag != "" && etag != quotedTag(bytesSum[:]) {
+			t.Errorf("%s drew its labels without their stored renderings and carries the feed's ETag %q, want none or its bytes' hash", target, etag)
+		}
+	}
+	if _, err := served.newShapedAsk(t.Context(), model.Ask{ID: askID, Answer: &answer}, true); err != nil {
+		t.Errorf("a write's response failed on a read main does not make: %v", err)
+	}
+	if _, err := encodeLiveEvent(event, served.liveEventTrees(t.Context())); err != nil {
+		t.Errorf("the live relay failed on a read main does not make: %v", err)
+	}
+	quoted := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+blockIssue.Key+"/comments", map[string]any{
+		"body": "On the answer.", "ask_id": blockAsk, "reply_to_block": answerParts[0], "quote": "Use it",
+	}, "alice")
+	if quoted.Code != http.StatusCreated {
+		t.Errorf("a reply quoting the answer part failed on a read main does not make: status=%d body=%s", quoted.Code, quoted.Body.String())
 	}
 }
 

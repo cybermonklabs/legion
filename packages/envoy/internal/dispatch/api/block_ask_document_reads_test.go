@@ -71,12 +71,15 @@ func TestABlockAskWhoseDocumentFoldPanicsReadsItsRowsTexts(t *testing.T) {
 	}
 }
 
-// A block ask read at a cut whose version of its document holds no text, no markdown, no bytes and
-// no hash, reads its row's texts rather than failing on that version.
+// A block ask read at a cut whose version of its document is stamped to read math, so the read
+// reads it, and holds no text, no markdown, no bytes and no hash, reads its row's texts rather than
+// failing on that version.
 func TestABlockAskAtACutWhoseVersionHoldsNoTextReadsItsRowsTexts(t *testing.T) {
 	t.Parallel()
 	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{})
 	issueKey, artifactID, askID := seedUnreadableAsk(t, handler, "A version holding no text")
+	awaitSettled(t, database, artifactID)
+	stampReadsMath(t, database, artifactID)
 	if _, err := database.Pool.Exec(t.Context(),
 		`update artifact_versions set markdown = null, content = null, sha256 = null where artifact_id = $1`, artifactID); err != nil {
 		t.Fatalf("leave the document's versions holding no text: %v", err)

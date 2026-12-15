@@ -91,8 +91,10 @@ type blockAskPieces struct {
 // answer's stored renderings only where the second holds, in one query (readChosenSources). A hit
 // of neither, whose answer's words read alike in either grammar, reads as the one read of its cut,
 // as every hit of main's data does. A hit whose cut cannot be drawn from its pieces, as where the
-// ask changed after the statement read it, keeps the one read, and is logged. Only a read the store
-// fails fails the search.
+// ask changed after the statement read it, keeps the one read, and is logged. So does every hit
+// where the read of the pieces fails, also logged; a failed read of a document or of the label
+// renderings draws those pieces from the row, as every read does (readAskRenderings,
+// readChosenSources). Only a read whose request has ended fails the search.
 func (s *server) drawBlockAskSnippets(ctx context.Context, results []displaymodel.SearchResult, snippets *blockAskSnippets) error {
 	if snippets == nil {
 		return nil
@@ -110,14 +112,19 @@ func (s *server) drawBlockAskSnippets(ctx context.Context, results []displaymode
 	if len(ids) == 0 {
 		return nil
 	}
+	sources := &displayTreeReader{sources: s, ctx: ctx}
 	read, err := s.readBlockAskPieces(ctx, ids)
 	if err != nil {
-		return err
+		if !sources.drawsFromRows(err) {
+			return err
+		}
+		slog.Warn("dispatch: read the pieces of a search's block asks failed; each keeps the one read of its cut",
+			"hits", len(ids), "error", err)
+		return nil
 	}
-	sources := &displayTreeReader{sources: s, ctx: ctx}
 	for _, hit := range read {
 		if hit.mathDocument {
-			sources.nativeAsks = append(sources.nativeAsks, nativeAskRead{artifactID: *hit.ask.BlockArtifactID, blockID: *hit.ask.BlockID})
+			sources.nativeAsks = append(sources.nativeAsks, nativeAskRead{artifactID: *hit.ask.BlockArtifactID, blockID: *hit.ask.BlockID, mathDocument: true})
 		}
 		if hit.mathLabels && hit.ask.Answer != nil && len(hit.ask.Answer.Selected) > 0 {
 			sources.chosen = append(sources.chosen, chosenLabelRead{askID: hit.ask.ID, block: true, answer: *hit.ask.Answer})

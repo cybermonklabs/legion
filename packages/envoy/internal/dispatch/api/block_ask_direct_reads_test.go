@@ -15,6 +15,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // requireCharactersTree states that tree, the tree what names, draws text as the characters it
@@ -27,6 +29,25 @@ func requireCharactersTree(t *testing.T, what string, tree json.RawMessage, text
 	sources := mathCutTreeSources(t, displaymodel.DisplayTree(tree))
 	if drawn := treeText(t, tree); len(sources) != 0 || strings.TrimSpace(drawn) != strings.TrimSpace(text) {
 		t.Fatalf("%s drew the formulas %q and the text %q, want the text %q: %s", what, sources, drawn, text, tree)
+	}
+}
+
+// stampReadsMath stamps every version of the document artifactID to read math, as a creating
+// build writes it, so every read of its block asks reads it.
+func stampReadsMath(t *testing.T, database *store.Store, artifactID string) {
+	t.Helper()
+	if _, err := database.Pool.Exec(context.Background(),
+		`update artifact_versions set renderer_version = $2 where artifact_id = $1`, artifactID, pmdoc.MathRendererVersion); err != nil {
+		t.Fatalf("stamp the document's versions to read math: %v", err)
+	}
+}
+
+// requireValidated states that page, an events page, carries its validator: the read of its block
+// asks' documents did not fail, so the page is kept.
+func requireValidated(t *testing.T, what string, page *httptest.ResponseRecorder) {
+	t.Helper()
+	if page.Header().Get("ETag") == "" {
+		t.Fatalf("%s carries no ETag, want one: a state of the document is no failure of its read", what)
 	}
 }
 
@@ -270,4 +291,68 @@ func TestAnAnswerToABlockAskReadsItsDocumentOnlyWhereItsStampReadsMath(t *testin
 			t.Fatalf("the answer stored the label renderings %s, want its plain label %q with no math grammar", encoded, label)
 		}
 	})
+}
+
+// An edit of a block ask reads the ask's document for the formulas of the wording it replaces only
+// where the document's newest version reads math by its stamp: on the ordinary build, whose
+// document reads none, the edit reads no document. Where the document cannot be read the edit is
+// still made, keeping no previous source, as an edit of wording with no formula does.
+func TestAnEditOfABlockAskReadsItsDocumentOnlyWhereItsStampReadsMath(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
+	eachBuild(t, func(t *testing.T, creating bool) {
+		question := "Ship $x^2$ now?"
+		if creating {
+			question = "Ship x^2 now?"
+		}
+		handler, _, served := blockAskServer(t)
+		_, ask := seedBlockAsk(t, handler, "Edited sources", "ship", ":::ask{#ship urgency=\"med\"}\nShip $x^2$ now?\n\n- Yes\n- No\n:::\n", question)
+		reads := &askBlockReads{API: served.deps.Docs}
+		served.deps.Docs = reads
+		edit := func(question string) {
+			t.Helper()
+			edited := sessionRequest(t, handler, http.MethodPatch, "/api/v1/asks/"+ask, map[string]any{
+				"question": question, "actor": sessionActor(),
+			})
+			if edited.Code != http.StatusOK {
+				t.Fatalf("edit the block ask to %q: status=%d body=%s", question, edited.Code, edited.Body)
+			}
+		}
+		edit("Ship it today?")
+		if count := reads.reads.Load(); (count > 0) != creating {
+			t.Fatalf("the edit read the ask's document %d time(s), want reads: %t", count, creating)
+		}
+		reads.failing.Store(true)
+		edit("Ship it tomorrow?")
+	})
+}
+
+// A read a write makes and main's write does not, run apart from the write's transaction
+// (readApart), leaves that transaction usable where it fails, so the write still commits; on no
+// transaction it runs as it is.
+func TestAFailedReadApartLeavesItsTransactionUsable(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := t.Context()
+	failing := func(q queryer) error {
+		var quotient int
+		return q.QueryRow(ctx, `select 1 / 0`).Scan(&quotient)
+	}
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.Background()) }()
+	if err := readApart(ctx, tx, failing); err == nil {
+		t.Fatal("a division by zero read apart from its transaction answered no error")
+	}
+	var one int
+	if err := tx.QueryRow(ctx, `select 1`).Scan(&one); err != nil {
+		t.Fatalf("the transaction after a failed read apart from it: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the transaction after a failed read apart from it: %v", err)
+	}
+	if err := readApart(ctx, database.Pool, failing); err == nil {
+		t.Fatal("a division by zero read on the pool answered no error")
+	}
 }

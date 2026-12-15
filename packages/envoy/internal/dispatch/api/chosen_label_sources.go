@@ -96,13 +96,14 @@ func (s *server) queueChosenLabelSources(ctx context.Context, q queryer, ledger 
 }
 
 // answeredBlockOptions is the options of block blockID of document artifactID an answer's labels
-// take their renderings from, its stamp read in q, the answer's own transaction: none where the document's newest version does not read math by its
-// stamp, which holds no formula a label can take (documentReadsMathSQL), and none where the stamp
-// or the document cannot be read, so the answer stores its plain labels and is never refused for a
-// read main does not make. Each failure is logged.
+// take their renderings from, its stamp read on q, the answer's own transaction, apart from it
+// (documentReadsMath): none where the document's newest version does not read math by its stamp,
+// which holds no formula a label can take, and none where the stamp or the document cannot be
+// read, so the answer stores its plain labels and is never refused for a read main does not make.
+// Each failure is logged.
 func (s *server) answeredBlockOptions(ctx context.Context, q queryer, artifactID, blockID string) []docs.AskOptionRendering {
-	var readsMath bool
-	if err := q.QueryRow(ctx, `select `+documentReadsMathSQL("$1::uuid"), artifactID).Scan(&readsMath); err != nil {
+	readsMath, err := documentReadsMath(ctx, q, artifactID)
+	if err != nil {
 		slog.Warn("dispatch: read whether an answered block ask's document reads math failed; its labels store their plain text",
 			"artifact_id", artifactID, "error", err)
 		return nil
@@ -134,7 +135,8 @@ func (r *displayTreeReader) chosenLabels(mode pmdoc.DisplayMode, askID string, b
 // rendering - one recorded before the renderings were stored, by a build that stores none, or read
 // with no sources - reads each label's own text: a block ask's label is its option line's flat
 // text, read in the flat-text grammar (pmdoc.DisplayFlatTextGrammar), and any other ask's label
-// is the text its answer sent, read in this build's grammar as the request that sent it was.
+// is the text its answer sent, read in this build's grammar as the request that sent it was. So
+// does every label where the read of the stored renderings fails (readChosenSources).
 func (r *displayTreeReader) resolveLabelSources() error {
 	sources, err := r.readChosenSources()
 	if err != nil {
@@ -207,9 +209,20 @@ func chosenLabelSourcesOf(ctx context.Context, q queryer, askID string, answer m
 }
 
 // readChosenSources is the stored renderings of the chosen labels of the answers chosenLabels took
-// (readChosenSourcesOf).
+// (readChosenSourcesOf), and none where that read fails for any reason but an ended request: main
+// makes no such read, so its failure draws each label as its own text, as main draws it, is
+// logged, and marks the answer degraded (drawsFromRows).
 func (r *displayTreeReader) readChosenSources() (map[chosenAnswerKey][]chosenLabelSource, error) {
-	return r.readChosenSourcesOf(r.chosen)
+	sources, err := r.readChosenSourcesOf(r.chosen)
+	if err != nil {
+		if !r.drawsFromRows(err) {
+			return nil, err
+		}
+		slog.Warn("dispatch: read the stored renderings of a read's chosen labels failed; drawing each label as its own text",
+			"answers", len(r.chosen), "error", err)
+		return nil, nil
+	}
+	return sources, nil
 }
 
 // labelsMayReadMath reports whether the stored rendering of read's chosen labels may read math, so

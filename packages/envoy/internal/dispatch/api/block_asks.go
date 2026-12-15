@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -221,20 +222,15 @@ func (r *displayTreeReader) readAskRenderings() (map[string]map[string]docs.AskB
 }
 
 // readDocumentAsks reads the blocks blockIDs of the document artifactID: at a cut, from the
-// version the cut shows, where a version that holds no text gives none and is logged; else from
-// the document service (docs.Service.AskRenderings), which logs a document it did not read.
+// version the cut shows, where a failure to read it, a version that holds no text among them,
+// draws the rows as every failed read does; else from the document service
+// (docs.Service.AskRenderings), which logs a document it did not read.
 func (r *displayTreeReader) readDocumentAsks(artifactID string, blockIDs []string) (map[string]docs.AskBlockRendering, error) {
 	if _, atCut := asof.CutFrom(r.ctx); !atCut {
 		return r.sources.deps.Docs.AskRenderings(r.ctx, artifactID, blockIDs)
 	}
 	markdown, _, stamp, _, err := r.sources.versionAtTheCut(r.ctx, artifactID, false)
-	var textless *apiError
-	switch {
-	case errors.As(err, &textless):
-		slog.Warn("dispatch: read a document's asks at a cut from their rows: the version holds no text",
-			"artifact", artifactID, "error", err)
-		return nil, nil
-	case err != nil:
+	if err != nil {
 		return nil, fmt.Errorf("read native ask texts: %w", err)
 	}
 	return docs.AskBlockRenderings(markdown, blockIDs, stamp), nil
@@ -375,6 +371,37 @@ type blockAskPlace struct {
 func documentReadsMathSQL(artifact string) string {
 	return fmt.Sprintf(`coalesce((select v.renderer_version >= %d from artifact_versions v
 	           where v.artifact_id = %s order by v.number desc limit 1), false)`, pmdoc.MathRendererVersion, artifact)
+}
+
+// readApart runs read on q, inside a savepoint where q is a transaction, so that a failed read
+// leaves the caller's transaction usable: a write that reads what main's write does not read draws
+// as main does where that read fails, rather than failing at its commit. The savepoint is opened,
+// rolled back and released on a context no cancellation reaches, as claimLegionManagedStatus's is,
+// so an ended request cannot leave it open for the commit to refuse.
+func readApart(ctx context.Context, q queryer, read func(queryer) error) error {
+	tx, inTransaction := q.(pgx.Tx)
+	if !inTransaction {
+		return read(q)
+	}
+	detached := context.WithoutCancel(ctx)
+	savepoint, err := tx.Begin(detached)
+	if err != nil {
+		return err
+	}
+	if err := read(savepoint); err != nil {
+		_ = savepoint.Rollback(detached)
+		return err
+	}
+	return savepoint.Commit(detached)
+}
+
+// documentReadsMath is documentReadsMathSQL of the document artifactID, read on q (readApart).
+func documentReadsMath(ctx context.Context, q queryer, artifactID string) (bool, error) {
+	var readsMath bool
+	err := readApart(ctx, q, func(q queryer) error {
+		return q.QueryRow(ctx, `select `+documentReadsMathSQL("$1::uuid"), artifactID).Scan(&readsMath)
+	})
+	return readsMath, err
 }
 
 // blockDocumentReadsMathSQL is documentReadsMathSQL of the document the block ask of asks row ask

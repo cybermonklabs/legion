@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
 	"sort"
@@ -709,6 +710,36 @@ func (wording askWording) applyTo(ask model.Ask) model.Ask {
 	return ask
 }
 
+// editPreviousSources is what block blockID of document artifactID holds of an edit's previous
+// wording (docs.AskBlockRendering.EditSources), read before the block is written. Only a document
+// whose newest version reads math by its stamp can hold a previous text with a formula, so only
+// such a document is read (documentReadsMath, on tx apart from it); a document that does not, and
+// one whose stamp or reading fails, gives none, each failure logged, so the edit is refused for no
+// read main does not make.
+func (s *server) editPreviousSources(ctx context.Context, tx pgx.Tx, artifactID, blockID string, previous model.AskEditPrevious) *model.AskEditSources {
+	readsMath, err := documentReadsMath(ctx, tx, artifactID)
+	if err != nil {
+		slog.Warn("dispatch: read whether an edited block ask's document reads math failed; the edit keeps no previous source",
+			"artifact_id", artifactID, "error", err)
+		return nil
+	}
+	if !readsMath {
+		return nil
+	}
+	renderings, err := s.deps.Docs.AskRenderings(ctx, artifactID, []string{blockID})
+	if err != nil {
+		if !errors.Is(err, docs.ErrAskBlocksNotRead) {
+			slog.Warn("dispatch: read an edited block ask's document failed; the edit keeps no previous source",
+				"artifact_id", artifactID, "error", err)
+		}
+		return nil
+	}
+	if block, held := renderings[blockID]; held {
+		return block.EditSources(previous)
+	}
+	return nil
+}
+
 // writeAskEdit writes wording into the open ask as actor's edit, in tx, whose document context
 // is ctx and whose writes queue on ledger (docs.API.Join): the edit route's one path (rewordAsk),
 // which a Rewrite takes too (applyAskRewrite, rewriteDecisionBlock). The caller has taken the
@@ -744,15 +775,7 @@ func (s *server) writeAskEdit(ctx context.Context, tx pgx.Tx, ledger *docs.Ledge
 		// reads each carriage return of them back as a line feed (docs' parseAskBlockLeniently).
 		// So the block is written them with line feeds alone (pmdoc.LineFeeds), and the row takes
 		// what the block parses back to.
-		// A document AskRenderings did not read gives the edit no previous source, as one that
-		// holds no block does.
-		renderings, err := s.deps.Docs.AskRenderings(ctx, blockArtifact, []string{*ask.BlockID})
-		if err != nil && !errors.Is(err, docs.ErrAskBlocksNotRead) {
-			return model.Ask{}, previous, nil, err
-		}
-		if block, held := renderings[*ask.BlockID]; held {
-			previousSources = block.EditSources(previous)
-		}
+		previousSources = s.editPreviousSources(ctx, tx, blockArtifact, *ask.BlockID, previous)
 		edit := docs.AskBlockEdit{
 			Question: lineFeedsOf(wording.Question), Options: optionLineFeedsOf(wording.Options),
 			Multiple: wording.Multiple, Urgency: wording.Urgency,

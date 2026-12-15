@@ -437,8 +437,9 @@ func (r *displayTreeReader) slotOf(markdown string, mode pmdoc.DisplayMode, gram
 // a list read again parses nothing.
 //
 // A caller still holding a pooled connection reads no derivable cache rows and stores none:
-// taking a second connection is the deadlock store.ErrNestedAcquire refuses. Such a caller can
-// rebuild a derivable tree from its source, but cannot substitute for a failed label-source read.
+// taking a second connection is the deadlock store.ErrNestedAcquire refuses. Such a caller
+// rebuilds a derivable tree from its source, and draws a chosen label whose stored rendering it
+// cannot read as the label's own text (resolveLabelSources).
 func (r *displayTreeReader) resolve() error {
 	if r == nil {
 		return nil

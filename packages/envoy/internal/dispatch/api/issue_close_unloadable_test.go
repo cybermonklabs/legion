@@ -106,9 +106,12 @@ func TestRebuildingAClosedIssuesUnloadableDocumentShowsItsWithdrawnDecisionBlock
 	}
 	requireWithdrawn(t, f.handler, issue.Key, blockAsk, model.Actor{Kind: "user", ID: "alice", Proven: true})
 	// Until the rebuild, the withdrawn block ask's read and its issue's event log draw the ask's
-	// row texts, where a read of its unloadable document gives no block, rather than failing on it.
+	// row texts, where a read of its unloadable document, stamped to read math so the reads read
+	// it, gives no block, rather than failing on it; that state is no failure of the read, so the
+	// event log keeps its validator.
+	stampReadsMath(t, f.database, notes)
 	requireRowTree(t, treesRequest(t, f.handler, "/api/v1/asks/"+blockAsk, true), "ask.question_tree", "Ship it?")
-	treesRequest(t, f.handler, "/api/v1/issues/"+issue.Key+"/events?limit=100", true)
+	requireValidated(t, "the event log beside the unloadable notes", treesRequest(t, f.handler, "/api/v1/issues/"+issue.Key+"/events?limit=100", true))
 
 	rebuilt := dispatchRequest(t, f.handler, http.MethodPost, "/api/v1/artifacts/"+notes+"/rebuild", map[string]any{}, "alice")
 	if rebuilt.Code != http.StatusOK {

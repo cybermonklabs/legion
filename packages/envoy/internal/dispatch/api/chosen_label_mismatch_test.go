@@ -16,7 +16,8 @@ import (
 // no source a read may draw from, and it fails no read: every read that shows the answer answers,
 // the search among them, and draws each label the answer chose as the flat text it is, in no math
 // grammar, on a build that creates math too; and a warning names the ask. A store that cannot
-// answer the read still fails it (TestChosenLabelSourceFailuresRefuseSourceBackedReads).
+// answer the read fails none either, and marks the answer degraded
+// (TestAFailedReadOfChosenLabelSourcesDrawsTheLabelsAsTheirOwnText).
 func TestAChosenLabelSourceThatDoesNotMatchItsAnswerDrawsTheLabelsFlat(t *testing.T) {
 	// Not parallel: captureDebugLog swaps the default logger, and CreateStagedForTest changes the
 	// process-wide creation policy.

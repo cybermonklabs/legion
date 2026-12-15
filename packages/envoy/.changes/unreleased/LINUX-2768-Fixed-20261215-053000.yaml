@@ -1,26 +1,28 @@
 kind: Fixed
 body: |-
-    A block ask's question, options and chosen labels draw their dollars as text on every build,
-    as on main: the ask's row holds its block's text with the Markdown escapes gone, so a build
-    that creates math no longer draws `\$n\$` as a formula in the ask's trees, its events, My
-    answers, My replies, search snippets, id candidates, decisions, reference names and targets,
-    reply quotes or Define. A block question that holds a formula draws it from its document
-    while the document's question is the ask's, on the ask, its events, a reply's event, My
-    answers, the Decisions read, and every copy of its question in the reference graph: the
-    question part, a pin to it, an edge's excerpt, a reference's name, a reference target and a
-    reply that names the part. A block ask's answer part draws each chosen label as its answer
-    showed it and the answerer's own words as the ask's answer draws them, in the graph, its
-    excerpts, its reference target and a reply that names it, on every build; a stored rendering
-    of a chosen label that does not match its answer draws the plain label, with a warning,
-    instead of failing the read. A block ask's search snippet draws each of its pieces the same
-    way. An edit of a block ask keeps the formulas of the question and options it replaced for
-    the ask's edit history. Every read of a block ask, and an answer's labels, read its document
-    only where the document's newest version is stamped to read math, so data main wrote reads
-    no document; a document read that fails for any reason but an ended request (a store or room
-    error, a history that does not load, an element only a newer build knows, a fold that panics
-    or runs past its time) gives the reads the rows' texts instead of failing them, and an
-    answer drawn so is neither kept nor validated by its basis; a cold read of a stored state it
-    cannot render folds that state once.
+  A block ask's question, options and chosen labels draw their dollars as text on every build,
+  as on main: the ask's row holds its block's text with the Markdown escapes gone, so a build
+  that creates math no longer draws `\$n\$` as a formula in the ask's trees, its events, My
+  answers, My replies, search snippets, id candidates, decisions, reference names and targets,
+  reply quotes or Define. A block question that holds a formula draws it from its document while
+  the document's question is the ask's, on the ask, its events, a reply's event, My answers, the
+  Decisions read, and every copy of its question in the reference graph: the question part, a
+  pin to it, an edge's excerpt, a reference's name, a reference target and a reply that names
+  the part. A block ask's answer part draws each chosen label as its answer showed it and the
+  answerer's own words as the ask's answer draws them, in the graph, its excerpts, its reference
+  target and a reply that names it, on every build; a stored rendering of a chosen label that
+  does not match its answer draws the plain label, with a warning, instead of failing the read.
+  A block ask's search snippet draws each of its pieces the same way. An edit of a block ask
+  keeps the formulas of the question and options it replaced for the ask's edit history. Every
+  read of a block ask, an answer's labels and an edit's previous wording read its document only
+  where the document's newest version is stamped to read math, so data main wrote reads no
+  document; a document read that fails for any reason but an ended request (a store or room
+  error, a history that does not load, an element only a newer build knows, a fold that panics
+  or runs past its time) gives the reads the rows' texts instead of failing them, as does a
+  failed read of an answer's stored label renderings, which draws each label as its own text, or
+  of a quoted answer part's answer, which matches the quote as main does, and an answer drawn so
+  is neither kept nor validated by its basis; a cold read of a stored state it cannot render
+  folds that state once.
 time: 2026-12-15T05:30:00Z
 custom:
     Issue: LINUX-2768
