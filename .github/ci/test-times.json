@@ -1,12 +1,13 @@
 {
   "head": "61b3bdad9f8fbb7a1b7ec275b0651d1fa9c52825",
   "runs": {
-    "pack": ["49384048764", "49384059347", "49384068897", "49422519350"],
+    "pack": ["49384048764", "49384059347", "49384068897", "49422519350", "49493255727"],
     "ordinary": [],
     "pair": ["49384048764", "49384059347", "49384068897"]
   },
   "supplemental_heads": {
-    "49422519350": "9442a79a2f26676e4e068e93942725db4b64e98a"
+    "49422519350": "9442a79a2f26676e4e068e93942725db4b64e98a",
+    "49493255727": "56156dd465e2ff9f73a95eff2d46d50d26e7b6b3"
   },
   "targets": {
     "//.github/actions/architecture-check:check_test": {
@@ -552,6 +553,138 @@
     "//bazel/sh:deadline_test": {
       "uncached_seconds": 4.5,
       "uncached_runs": ["49384048764"]
+    },
+    "//bazel/tools:tool_actionlint_test": {
+      "uncached_seconds": 0.1,
+      "uncached_runs": ["49493255727"]
+    },
+    "//bazel/tools:tool_actionlint_x86_64_test": {
+      "uncached_seconds": 0.3,
+      "uncached_runs": ["49493255727"]
+    },
+    "//bazel/tools:tool_bazel_test": {
+      "uncached_seconds": 0.2,
+      "uncached_runs": ["49493255727"]
+    },
+    "//bazel/tools:tool_bazel_x86_64_test": {
+      "uncached_seconds": 0.3,
+      "uncached_runs": ["49493255727"]
+    },
+    "//bazel/tools:tool_changie_test": {
+      "uncached_seconds": 0.1,
+      "uncached_runs": ["49493255727"]
+    },
+    "//bazel/tools:tool_changie_x86_64_test": {
+      "uncached_seconds": 0.3,
+      "uncached_runs": ["49493255727"]
+    },
+    "//bazel/tools:tool_claude_test": {
+      "uncached_seconds": 0.2,
+      "uncached_runs": ["49493255727"]
+    },
+    "//bazel/tools:tool_claude_x86_64_test": {
+      "uncached_seconds": 0.2,
+      "uncached_runs": ["49493255727"]
+    },
+    "//bazel/tools:tool_codex_test": {
+      "uncached_seconds": 0.1,
+      "uncached_runs": ["49493255727"]
+    },
+    "//bazel/tools:tool_codex_x86_64_test": {
+      "uncached_seconds": 0.1,
+      "uncached_runs": ["49493255727"]
+    },
+    "//bazel/tools:tool_crane_test": {
+      "uncached_seconds": 0.2,
+      "uncached_runs": ["49493255727"]
+    },
+    "//bazel/tools:tool_crane_x86_64_test": {
+      "uncached_seconds": 0.3,
+      "uncached_runs": ["49493255727"]
+    },
+    "//bazel/tools:tool_docker_compose_2_12_2_test": {
+      "uncached_seconds": 0.2,
+      "uncached_runs": ["49493255727"]
+    },
+    "//bazel/tools:tool_docker_compose_2_12_2_x86_64_test": {
+      "uncached_seconds": 0.4,
+      "uncached_runs": ["49493255727"]
+    },
+    "//bazel/tools:tool_go_test": {
+      "uncached_seconds": 11.2,
+      "uncached_runs": ["49493255727"]
+    },
+    "//bazel/tools:tool_go_x86_64_test": {
+      "uncached_seconds": 15.2,
+      "uncached_runs": ["49493255727"]
+    },
+    "//bazel/tools:tool_helm_test": {
+      "uncached_seconds": 0.4,
+      "uncached_runs": ["49493255727"]
+    },
+    "//bazel/tools:tool_helm_x86_64_test": {
+      "uncached_seconds": 0.5,
+      "uncached_runs": ["49493255727"]
+    },
+    "//bazel/tools:tool_jj_test": {
+      "uncached_seconds": 0.2,
+      "uncached_runs": ["49493255727"]
+    },
+    "//bazel/tools:tool_jj_x86_64_test": {
+      "uncached_seconds": 0.4,
+      "uncached_runs": ["49493255727"]
+    },
+    "//bazel/tools:tool_lean_test": {
+      "uncached_seconds": 0.1,
+      "uncached_runs": ["49493255727"]
+    },
+    "//bazel/tools:tool_lean_x86_64_test": {
+      "uncached_seconds": 0.2,
+      "uncached_runs": ["49493255727"]
+    },
+    "//bazel/tools:tool_nats_servers_test": {
+      "uncached_seconds": 0.2,
+      "uncached_runs": ["49493255727"]
+    },
+    "//bazel/tools:tool_nats_servers_x86_64_test": {
+      "uncached_seconds": 0.4,
+      "uncached_runs": ["49493255727"]
+    },
+    "//bazel/tools:tool_omp_test": {
+      "uncached_seconds": 0.3,
+      "uncached_runs": ["49493255727"]
+    },
+    "//bazel/tools:tool_pulumi_test": {
+      "uncached_seconds": 0.3,
+      "uncached_runs": ["49493255727"]
+    },
+    "//bazel/tools:tool_pulumi_x86_64_test": {
+      "uncached_seconds": 1.0,
+      "uncached_runs": ["49493255727"]
+    },
+    "//bazel/tools:tool_quint_test": {
+      "uncached_seconds": 1.5,
+      "uncached_runs": ["49493255727"]
+    },
+    "//bazel/tools:tool_quint_x86_64_test": {
+      "uncached_seconds": 3.8,
+      "uncached_runs": ["49493255727"]
+    },
+    "//bazel/tools:tool_shellcheck_test": {
+      "uncached_seconds": 0.2,
+      "uncached_runs": ["49493255727"]
+    },
+    "//bazel/tools:tool_shellcheck_x86_64_test": {
+      "uncached_seconds": 0.3,
+      "uncached_runs": ["49493255727"]
+    },
+    "//bazel/tools:tool_squawk_test": {
+      "uncached_seconds": 0.1,
+      "uncached_runs": ["49493255727"]
+    },
+    "//bazel/tools:tool_squawk_x86_64_test": {
+      "uncached_seconds": 0.3,
+      "uncached_runs": ["49493255727"]
     },
     "//bazel:cache_fill_test": {
       "uncached_seconds": 0.9,
