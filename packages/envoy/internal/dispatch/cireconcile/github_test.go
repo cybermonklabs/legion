@@ -117,6 +117,9 @@ type fakeGitHub struct {
 	// a suspended installation: each id, as its path names it, and the account it is on
 	// (suspendInstallation). The installation list names each after the stand-in's own one.
 	suspended map[string]string
+	// arrived is what runs when the next request to one path arrives, before it is answered
+	// (onRequest): a test's step taken while a read of GitHub is in flight.
+	arrived map[string]func()
 }
 
 // fakeRepository is what GET /repos/{owner}/{repo} answers: the name GitHub itself gives the
@@ -190,6 +193,7 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 		stalls:          map[string]struct{}{},
 		answerCodes:     map[string]int{},
 		suspended:       map[string]string{},
+		arrived:         map[string]func(){},
 	}
 	f.mux.HandleFunc(installationRoute, func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
@@ -545,8 +549,13 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	status := f.answerCodes[r.URL.Path]
 	countable := f.countable
+	arrived := f.arrived[r.URL.Path]
+	delete(f.arrived, r.URL.Path)
 	beforeAnswer := f.beforeAnswer
 	f.mu.Unlock()
+	if arrived != nil {
+		arrived()
+	}
 	if beforeAnswer != nil {
 		beforeAnswer(r)
 	}
@@ -668,6 +677,9 @@ var appKeyPEM = sync.OnceValues(func() (string, error) {
 // stamped from, so the wait it reads and records is exactly the one the stand-in names. Each call
 // it sends ends at the test's give-up and not at githubapp.RequestTimeout's 20 s of the wall
 // clock, so only the test's own step or its give-up ends a call the stand-in holds (stall).
+// It sends through a transport of its own: httptest.Server.Close, which every test's stand-in runs
+// at its end, closes the idle connections of http.DefaultTransport, and an answer with no body is
+// idle there before its call has it, so a parallel test's end would break the call.
 func (f *fakeGitHub) client(limits githubapp.Limits, options ...githubapp.Option) *githubapp.Client {
 	f.t.Helper()
 	text, err := appKeyPEM()
@@ -675,7 +687,10 @@ func (f *fakeGitHub) client(limits githubapp.Limits, options ...githubapp.Option
 		f.t.Fatalf("generate App key: %v", err)
 	}
 	base := githubtest.Server(f.t, githubtest.Spec{Handle: f.serve})
-	defaults := []githubapp.Option{githubapp.WithLimits(limits), githubapp.WithRateLimitClock(f.clock),
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	f.t.Cleanup(transport.CloseIdleConnections)
+	defaults := []githubapp.Option{githubapp.WithHTTPClient(&http.Client{Transport: transport}),
+		githubapp.WithLimits(limits), githubapp.WithRateLimitClock(f.clock),
 		githubapp.WithRequestDeadline(githubapptest.RequestDeadlineAtTheGiveUp(f.t))}
 	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.cireconcile", PEM: text}, base, append(defaults, options...)...)
 	if err != nil {
@@ -802,6 +817,15 @@ func (f *fakeGitHub) atStall(stalled func()) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.stalled = stalled
+}
+
+// onRequest runs step when the next request to path arrives, on the stand-in's own goroutine and
+// before the request is answered, and for no request after it: a test's step taken while the
+// caller waits on GitHub's answer, as a push GitHub delivers while a read of the head is in flight.
+func (f *fakeGitHub) onRequest(path string, step func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.arrived[path] = step
 }
 
 // atGraphQL makes the stand-in call queried as it is sent each GraphQL query, before it answers

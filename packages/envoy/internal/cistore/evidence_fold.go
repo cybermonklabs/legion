@@ -45,8 +45,15 @@ func foldRuns(observations []contracts.CIObservation) func(*evidenceValue, uint6
 // A run the series holds as a display's lower bound (LowerBounds) is confirmed or
 // replaced as confirmsLowerBound says, at one version, even where its status is the
 // one the bound holds. A run whose whole state a held one replaces keeps that whole
-// state as its last full row, and a state given whole ends it (keepLastFull).
+// state as its last full row, and a state given whole ends it (keepLastFull). A state given
+// whole also ends the run's mark as one no read can make whole (Unmendable), a change even where
+// the run's state stays as it was.
 func (value *evidenceValue) takeRun(incoming cievidence.CheckRun, seq uint64) bool {
+	mended := !runNeedsRead(incoming) && value.mended(incoming.ID)
+	return value.takeRunState(incoming, seq) || mended
+}
+
+func (value *evidenceValue) takeRunState(incoming cievidence.CheckRun, seq uint64) bool {
 	incoming.Output = cievidence.CutOutput(incoming.Output.Title, incoming.Output.Summary)
 	incoming.Held = runNeedsRead(incoming)
 	if suite, ok := value.Suites[strconv.FormatInt(incoming.CheckSuiteID, 10)]; ok && incoming.WorkflowEvent == "" {
@@ -232,10 +239,12 @@ func (value *evidenceValue) askForHeldRuns() {
 
 // heldRead is the read the head owes for what its record holds that only a read answer settles: a
 // held run, an unresolved run, a live guard or a standing whole-read hold while the head is not
-// LegacyGuardUnreadable, or a held commit status; "" where it holds none of them.
+// LegacyGuardUnreadable, or a held commit status; "" where it holds none of them. A held run a read
+// answer marked as one no read can make whole (Unmendable) asks no read of its fields; its
+// unresolved state, its guard and the whole-read hold still ask theirs.
 func (value *evidenceValue) heldRead() string {
 	for _, run := range value.Record.CheckRuns {
-		if run.Held {
+		if run.Held && !value.unmendable(run.ID) {
 			return "check run held for a whole read"
 		}
 		if run.Unresolved {

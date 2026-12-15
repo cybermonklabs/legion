@@ -117,8 +117,8 @@ func testWrittenKeyAtItsCap(t *testing.T) {
 }
 
 // olderWriter is a writer of the build before that writes a pull request's record over a series of
-// this build: main at the merge base (mainFold), which keeps Concluded and drops Ext, or the frozen
-// 843acbaa record shape, which drops Concluded too. Each stores schema 1 and no ext.
+// this build: main's fold (mainFold), which keeps Concluded and drops Ext, or the frozen 843acbaa
+// record shape, which drops Concluded too. Each stores schema 1 and no ext.
 type olderWriter struct {
 	name  string
 	write func(t *testing.T, g *guardRig, runs ...contracts.CIObservation)

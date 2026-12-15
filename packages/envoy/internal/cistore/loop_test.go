@@ -1520,17 +1520,18 @@ func settlementKey(generation uint64) string {
 // replica's takeover, a reclaim racing a mark in either order, a write that re-arms nothing
 // between the publish and a crash, a replica that took the claim over and stops before its
 // answer, a give-up of a marked claim's request, a record re-armed after the publish, a crash
-// after the publish of a marked claim, and a crash before the mark -- and a claim taken over after
-// a bare read answer added a failure to the live evidence; a rerun on one SHA, one SHA on two pull
-// requests, a rollback with observations this build never settled, a write of main's build, a claim
-// of main's build, and a write of this build over a settlement main published whose groups differ
-// (D13). A stale identified verify claim on a record still at its generation and snapshot is taken
-// over with its one request (TakeOverClaim), and any other stale claim is reclaimed at the next
-// generation (ReclaimSettlement). Each row runs this build's listener store and Dispatch's writer
-// on one bucket (bridgeRig) -- each verify-on row two or three verifying listeners of it
-// (verifyOnRow) -- its passes at a debounce of zero unless the row says otherwise; main's build is
-// a store with no evidence bucket (bridgeRig.mainFold), and main's settlement is its loop's mark
-// (settleAsTheBuildBefore).
+// after the publish of a marked claim, a publish that errors after the stream stored it and a
+// write and a claim of main's build after it, and a crash before the mark -- and a claim taken
+// over after a bare read answer added a failure to the live evidence; a rerun on one SHA, one SHA
+// on two pull requests, a rollback with observations this build never settled, a write of main's
+// build, a claim of main's build, and a write of this build over a settlement main published whose
+// groups differ (D13). A stale identified verify claim on a record still at its generation and
+// snapshot is taken over with its one request (TakeOverClaim), and any other stale claim is
+// reclaimed at the next generation (ReclaimSettlement). Each row runs this build's listener store
+// and Dispatch's writer on one bucket (bridgeRig) -- each verify-on row two or three verifying
+// listeners of it (verifyOnRow) -- its passes at a debounce of zero unless the row says otherwise;
+// main's build is a store with no evidence bucket (bridgeRig.mainFold), and main's settlement is
+// its loop's mark (settleAsTheBuildBefore).
 func TestTheSettlementStateTable(t *testing.T) {
 	logger := logging.New("test")
 	t.Run("owed, claimed, published and marked", func(t *testing.T) {
@@ -1539,7 +1540,7 @@ func TestTheSettlementStateTable(t *testing.T) {
 		observeEvidence(t, r.store, o)
 		key := Key(o.Owner, o.Repo, o.Number, o.SHA)
 		owed := getState(t, r.store, o.Owner, o.Repo, o.Number, o.SHA)
-		if owed.SettledEmitted || owed.Claim != nil || !settlementReady(owed) {
+		if owed.SettledEmitted || owed.Claim != nil || !SettlementReady(owed) {
 			t.Fatalf("the record is not owed: %+v", owed)
 		}
 		_, _, revision := storedRaw(t, r.store, key)
@@ -2028,6 +2029,35 @@ func TestTheSettlementStateTable(t *testing.T) {
 				}
 				v.sameIdentity(t, landed.last(), v.pubA.last())
 			})
+		}
+	})
+
+	// A marked claim whose publish errored is released at its generation, its mark kept, and the
+	// build before drops the mark with Ext, so it finds that generation with no claim. Its write of
+	// a new run moves the snapshot and so the generation (sealRecord), and its loop settles the new
+	// snapshot past the generation whose settlement may have left the listener, never at it.
+	t.Run("verify on, a write and a claim of main's build after a marked claim's publish errors", func(t *testing.T) {
+		v := newVerifyOnRow(t, logger)
+		landed := &landedPub{err: errors.New("nats: timeout")}
+		v.za.pass(t.Context(), landed, logger, v.now)
+		if landed.count() != 1 {
+			t.Fatalf("A's publication reached the stream %d times, want once", landed.count())
+		}
+		main := v.r.mainFold(t)
+		if err := main.Record(t.Context(), recordRunsCheck("lint", 2, "completed", "success", "2026-11-22T00:06:00Z")); err != nil {
+			t.Fatal(err)
+		}
+		zm, pubM := testSummarizer(main, 0), &recPub{}
+		for range 2 {
+			_, revision := recordRunsStored(t, main)
+			cachedAt(t, main, verifyRecordKey, revision)
+			zm.pass(t.Context(), pubM, logger, v.r.fake.Now().UnixMilli())
+		}
+		crashed := settlementsOf(t, landed.all())[0]
+		settled := onlySettlement(t, settlementsOf(t, pubM.all()), "main's settlement of the record holding its run")
+		if settled.Generation <= crashed.Generation || settled.Snapshot == crashed.Snapshot || len(settled.CheckRuns) != 2 {
+			t.Fatalf("main settled %+v after A's publish of %+v errored; want the new snapshot, with both runs, past A's generation %d",
+				settled, crashed, crashed.Generation)
 		}
 	})
 

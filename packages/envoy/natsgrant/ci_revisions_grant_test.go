@@ -132,15 +132,18 @@ var revisionsServices = []string{"Dispatch", "Operator", "StepDown", "Topology"}
 // that Job's service account holds. Every set built on listenerGrant (Listener, ListenerHost,
 // WebhookListener, WebhookListenerHost, Host, Dispatch and Edge) holds the account's stream names,
 // which a bucket write and a stored publish read after a stream-not-found answer (natsgrant.go,
-// listenerGrant's comment): a metadata route that names this stream and no revision's text, and no
-// other route. Dispatch holds no other route at this head: the change that gives Dispatch its
-// durable on the stream (cievidence.DispatchDurable) writes that durable's routes in this row.
+// listenerGrant's comment): a metadata route that names this stream and no revision's text. The
+// webhook listener's two also hold the stream's info, which its revision loop reads around each
+// publish (internal/cistore, RevisionLoop.publish) to count a revision only into a stream with a
+// consumer, and which names no revision's text. No set holds another route. Dispatch holds no
+// other route at this head: the change that gives Dispatch its durable on the stream
+// (cievidence.DispatchDurable) writes that durable's routes in this row.
 var revisionsReaders = map[string][]string{
 	"Dispatch":            {"stream names"},
 	"Listener":            {"stream names"},
 	"ListenerHost":        {"stream names"},
-	"WebhookListener":     {"stream names"},
-	"WebhookListenerHost": {"stream names"},
+	"WebhookListener":     {"stream names", "stream info"},
+	"WebhookListenerHost": {"stream names", "stream info"},
 	"Host":                {"stream names"},
 	"Edge":                {"stream names"},
 	"Operator(released)":  nil,

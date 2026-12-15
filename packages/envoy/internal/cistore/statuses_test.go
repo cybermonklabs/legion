@@ -652,11 +652,16 @@ func assertWarning(t *testing.T, logs *logtest.Buffer, msg string, h head, field
 // would take the record past its bound is not recorded, a WARN line naming the head and the
 // context, and the record is not marked Overflowed, so the head's check runs still settle. A check
 // run whose write passes the bound only for the statuses the record holds is recorded and the
-// statuses are dropped, a WARN line naming the head and how many, so the head still settles. Each
-// rule judges the write as the store batches it: a status and a check run written together, past
-// the bound together, record the check run alone. Where the check run is past the bound with no
-// status left to give way, the record is marked Overflowed and the check run's write is refused,
-// while the status that rode the same write is answered no change and no error.
+// statuses are dropped, a WARN line naming the head and how many, so the head still settles. So
+// does a record this build derives from the head's evidence record, whose write gives the record
+// every status the evidence holds: the newest status of each context (all_statuses), which the
+// build before's record never holds, gives way first, the terminal statuses kept, and the terminal
+// statuses only where the record is still past its bound, each with its WARN line; a later status
+// of that head then changes nothing the settlement names. Each rule judges the write as the store
+// batches it: a status and a check run written together, past the bound together, record the
+// check run alone. Where the check run is past the bound with no status left to give way, the
+// record is marked Overflowed and the check run's write is refused, while the status that rode the
+// same write is answered no change and no error.
 func TestAStatusPastTheRecordBoundLeavesTheChecksSettling(t *testing.T) {
 	t.Run("a status past the bound is not recorded", func(t *testing.T) {
 		conn, cleanup := connectNATS(t)
@@ -730,6 +735,101 @@ func TestAStatusPastTheRecordBoundLeavesTheChecksSettling(t *testing.T) {
 		}
 		if sum, _ := lastSettlement(t, pub); len(sum.CheckRuns) != next+1 || sum.Statuses != nil {
 			t.Fatalf("the settlement names %d check runs and statuses %v, want the %d check runs alone", len(sum.CheckRuns), sum.Statuses, next+1)
+		}
+	})
+
+	t.Run("a check run of a derived record past the bound gives its newest statuses way, then its statuses", func(t *testing.T) {
+		r := newBridgeRig(t)
+		var logs logtest.Buffer
+		r.store.logger = logging.NewWithWriter("test", &logs)
+		base := capturedEvidenceRun(t)
+		h := head{base.Owner, base.Repo, base.Number, base.SHA}
+		run := func(i int) contracts.CIObservation {
+			o, check := base, bigCheck(i)
+			o.CheckName, o.CheckRunID, o.URL = check.Name, uint64(check.CheckRunID), check.URL
+			return o
+		}
+		// sizeWith is the size of the record with run i written into it as the derived write
+		// writes it, its newest statuses (Ext's AllStatuses) left out where newest says and its
+		// terminal ones where terminal says.
+		sizeWith := func(i int, newest, terminal bool) int {
+			st := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
+			check := st.Checks[bigCheckName(0)]
+			check.Name, check.CheckRunID, check.URL = bigCheckName(i), bigCheck(i).CheckRunID, bigCheck(i).URL
+			st.Checks[check.Name] = check
+			if newest {
+				st.Ext.AllStatuses = nil
+			}
+			if terminal {
+				st.Statuses = nil
+			}
+			st.Generation++
+			buf, err := encodeRecord(&st)
+			if err != nil {
+				t.Fatalf("encode the record: %v", err)
+			}
+			return len(buf)
+		}
+		status := bigStatus(t, h, 0)
+		observeEvidence(t, r.store, run(0))
+		if _, err := recordStatus(t, r.store, status); err != nil {
+			t.Fatalf("record the status: %v", err)
+		}
+		next := 1
+		for ; sizeWith(next, false, false) <= maxRecordBytes; next++ {
+			observeEvidence(t, r.store, run(next))
+		}
+		if with, without := sizeWith(next, false, false), sizeWith(next, true, false); with <= maxRecordBytes || without > maxRecordBytes {
+			t.Fatalf("the record with check %d is %d bytes with its newest statuses and %d without; the test needs it past the %d-byte bound with them alone", next, with, without, maxRecordBytes)
+		}
+		if err := r.store.Record(t.Context(), run(next)); err != nil {
+			t.Fatalf("a check run past the bound for the derived record's newest statuses: %v, want it recorded", err)
+		}
+		st := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
+		if st.Overflowed || len(st.Statuses) != 1 || st.Ext == nil || len(st.Ext.AllStatuses) != 0 || len(st.Checks) != next+1 {
+			t.Fatalf("the record is overflowed %v with %d statuses, Ext %+v and %d checks, want not overflowed with its one terminal status, no newest status and %d checks",
+				st.Overflowed, len(st.Statuses), st.Ext, len(st.Checks), next+1)
+		}
+		assertWarning(t, &logs, "ci record dropped the newest commit statuses of its contexts to keep a check within its bound", h, map[string]any{"statuses": 1.0})
+		settled := onlySettlement(t, r.settleNow(t, &recPub{}, logging.New("test"), h.key()), "the head whose newest statuses gave way")
+		if len(settled.CheckRuns) != next+1 || len(settled.Statuses) != 1 || settled.Statuses[0].Context != status.Context || settled.AllStatuses != nil {
+			t.Fatalf("the settlement names %d check runs, statuses %v and all_statuses %v, want the %d check runs and the terminal status alone",
+				len(settled.CheckRuns), settled.Statuses, settled.AllStatuses, next+1)
+		}
+
+		for next++; sizeWith(next, true, false) <= maxRecordBytes; next++ {
+			observeEvidence(t, r.store, run(next))
+		}
+		if with, without := sizeWith(next, true, false), sizeWith(next, true, true); with <= maxRecordBytes || without > maxRecordBytes {
+			t.Fatalf("the record with check %d is %d bytes with its terminal statuses and %d without; the test needs it past the %d-byte bound with them alone", next, with, without, maxRecordBytes)
+		}
+		var dropped logtest.Buffer
+		r.store.logger = logging.NewWithWriter("test", &dropped)
+		if err := r.store.Record(t.Context(), run(next)); err != nil {
+			t.Fatalf("a check run past the bound for the derived record's statuses: %v, want it recorded", err)
+		}
+		st = getState(t, r.store, h.owner, h.repo, h.number, h.sha)
+		if st.Overflowed || len(st.Statuses) != 0 || len(st.Ext.AllStatuses) != 0 || len(st.Checks) != next+1 {
+			t.Fatalf("the record is overflowed %v with %d statuses, Ext %+v and %d checks, want not overflowed with no status in either and %d checks",
+				st.Overflowed, len(st.Statuses), st.Ext, len(st.Checks), next+1)
+		}
+		assertWarning(t, &dropped, "ci record dropped its commit statuses to keep a check within its bound", h, map[string]any{"statuses": 1.0})
+		settled = onlySettlement(t, r.settleNow(t, &recPub{}, logging.New("test"), h.key()), "the head whose statuses gave way")
+		if len(settled.CheckRuns) != next+1 || settled.Statuses != nil || settled.AllStatuses != nil {
+			t.Fatalf("the settlement names %d check runs, statuses %v and all_statuses %v, want the %d check runs alone",
+				len(settled.CheckRuns), settled.Statuses, settled.AllStatuses, next+1)
+		}
+
+		if _, err := recordStatus(t, r.store, h.status("ci/late", "success", "2026-11-17T06:00:00Z")); err != nil {
+			t.Fatalf("record a later status of the head: %v", err)
+		}
+		after := getState(t, r.store, h.owner, h.repo, h.number, h.sha)
+		if after.Overflowed || len(after.Statuses) != 0 || len(after.Ext.AllStatuses) != 0 || after.Generation != settled.Generation || !after.SettledEmitted {
+			t.Fatalf("a later status left the record overflowed %v with %d statuses, all statuses %v, generation %d and settled %v; want it settled at %d with none",
+				after.Overflowed, len(after.Statuses), after.Ext.AllStatuses, after.Generation, after.SettledEmitted, settled.Generation)
+		}
+		if again := r.settleNow(t, &recPub{}, logging.New("test"), h.key()); len(again) != 0 {
+			t.Fatalf("a later status settled the head again: %+v", again)
 		}
 	})
 

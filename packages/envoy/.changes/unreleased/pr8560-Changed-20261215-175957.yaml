@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  A read answer of a head, whole or partial, now marks each held check run that no later read
+  can make whole: one the answer returns still lacking a field GitHub never gives for it (such as
+  `app.slug`), and a held `tester`, `architect` or `legion-verdict` run the answer leaves out
+  (Dispatch's App rule leaves out another App's), where the answer's boundary covers the run's
+  state. It logs each run it marks once, at INFO, `ci check run no read can make whole`, with
+  `repo`, `sha`, `run`, `name` and `field`. The mark stops only the read of that run's fields, so
+  its head's later writes no longer renew `ci.ask.` for it; the run stays held, out of revisions,
+  and its record not complete, and an unresolved completion, a guard or the whole-read hold still
+  asks its read. A run of another name the answer leaves out is not marked. A whole state of the
+  run, from an observation or a read, ends its mark.
+time: 2026-12-15T17:59:57Z
+custom:
+    Issue: pr8560

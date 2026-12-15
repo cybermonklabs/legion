@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  A read request the listener writes at `ci.ask.<owner>.<repo>.<sha>` now holds `seq`, the
+  sequence of the head's evidence record whose cause it asks a read for. A renewal never lowers it,
+  and a source write's renewal leaves a reader's request (which holds no `seq`) as the reader wrote
+  it. Dispatch's answer of a request deletes the head's request where the answer's boundary, the
+  evidence sequence read before the read, is at or above its `seq`, so a redelivery during the
+  read no longer costs a second read; a change committed during the read still does. A request
+  with no `seq` goes only at the revision Dispatch listed. `Writer.DoneAsking` takes the listed
+  request and the answer's boundary.
+time: 2026-12-15T17:27:47Z
+custom:
+    Issue: pr8560

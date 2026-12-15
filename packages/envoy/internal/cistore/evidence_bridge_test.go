@@ -139,12 +139,55 @@ func (r *bridgeRig) verifyingStore(t *testing.T) *Store {
 	return openStore(t, r.conn, WithEvidenceBucket(r.handle), WithTTL(time.Hour), WithVerify(true), WithClock(stampsOn(t, r.fake)))
 }
 
-// mainFold is a store of the same CI bucket with no evidence bucket: its writes fold observations
-// by the build before's rules (applyCheckRun, recordSuite and recordStatus, unchanged since the
-// merge base) and drop Ext, as the build before writes a record.
+// mainFold is a listener of the build before on the rig's CI bucket: a store with no evidence
+// bucket whose every write reads the record as main's State reads it, with no ext, and stores it
+// as main's does, with no ext at schema 1. Main's State has no Ext, so main's transitions see
+// neither the publishing mark nor the other runs this build keeps there: stripExt takes ext off the
+// stored record just before each write's compare-and-swap (casHook), which then loses, and the
+// write applies again to the record without it. A write that changes nothing leaves the record as
+// it is, as main's does. Its folds (applyCheckRun, recordSuite and recordStatus) are this build's
+// for a store with no evidence bucket. They store what main's store, and differ in two answers: a
+// commit status in a state that has not ended is no change and no error, where main's recordStatus
+// answers an error, and a workflow run's event alone, which main never maps, is no change.
 func (r *bridgeRig) mainFold(t *testing.T) *Store {
 	t.Helper()
-	return openStore(t, r.conn, WithClock(stampsOn(t, r.fake)))
+	s := openStore(t, r.conn, WithClock(stampsOn(t, r.fake)))
+	s.casHook = func(key string) { stripExt(t, s, key) }
+	return s
+}
+
+// stripExt takes ext off key's record as s's bucket stores it, at schema 1, as main's State reads
+// the record and main's write stores it. A record that holds no ext, or none at all, is left as it
+// is, and a write that lands first leaves the record to the hook's next call, which the write's
+// retry makes.
+func stripExt(t *testing.T, s *Store, key string) {
+	kv := s.watcher.KV().Legacy()
+	entry, err := kv.Get(key)
+	if errors.Is(err, natsgo.ErrKeyNotFound) {
+		return
+	}
+	if err != nil {
+		t.Errorf("read %s to take its ext off: %v", key, err)
+		return
+	}
+	var wire map[string]json.RawMessage
+	if err := json.Unmarshal(entry.Value(), &wire); err != nil {
+		t.Errorf("decode %s to take its ext off: %v", key, err)
+		return
+	}
+	if _, ok := wire["ext"]; !ok {
+		return
+	}
+	delete(wire, "ext")
+	wire["schema"] = json.RawMessage("1")
+	raw, err := json.Marshal(wire)
+	if err != nil {
+		t.Errorf("encode %s without its ext: %v", key, err)
+		return
+	}
+	if _, err := kv.Update(key, raw, entry.Revision()); err != nil && !bus.IsCASConflict(err) {
+		t.Errorf("take the ext off %s: %v", key, err)
+	}
 }
 
 // expireEvidence removes every value of the evidence bucket with no marker left, as the bucket's
@@ -709,7 +752,7 @@ func TestAPullRequestRecordIsTheBuildBeforesFoldOfTheSameRuns(t *testing.T) {
 
 // The only value this build writes into the CI bucket main reads is the contract's read request,
 // ci.ask.<owner>.<repository>.<sha>, which main's readers pass over with no decode error: its key's
-// tokens fail main's state-key check (decodeState), so the copy keeps no row of it and logs no
+// tokens fail main's state-key check (DecodeState), so the copy keeps no row of it and logs no
 // malformed value, and the marks scan, whose filter takes four tokens, never reads it. Every other
 // value of the bucket is a pull request's record at main's key, which main's State decodes whole,
 // dropping Ext alone. The evidence bucket is another bucket: no key of it reaches the CI bucket,
@@ -730,7 +773,7 @@ func TestEveryValueOnlyThisBuildWritesIsPassedOverByTheBuildBefore(t *testing.T)
 		t.Fatalf("this build asked no read: %v", err)
 	}
 	asked := putEntry(entry.Key(), entry.Value())
-	if _, keep, err := decodeState(asked); keep || err != nil {
+	if _, keep, err := DecodeState(asked); keep || err != nil {
 		t.Fatalf("main's state-key check kept the read request (%v) or failed to decode it: %v", keep, err)
 	}
 	if _, keep, err := decodeRecord(asked); keep || err != nil {
@@ -757,7 +800,7 @@ func TestEveryValueOnlyThisBuildWritesIsPassedOverByTheBuildBefore(t *testing.T)
 			continue
 		}
 		raw, wire, _ := storedRaw(t, r.store, key)
-		st, keep, err := decodeState(putEntry(key, raw))
+		st, keep, err := DecodeState(putEntry(key, raw))
 		if err != nil || !keep || st.Ext == nil {
 			t.Fatalf("the CI bucket holds %s, which is no pull request's record of this build (%v)", key, err)
 		}
@@ -838,7 +881,7 @@ func TestEachPullRequestRecordNamesItsOwnHeadAndASchema(t *testing.T) {
 	for _, number := range []string{"2", "3"} {
 		key := Key(o.Owner, o.Repo, number, o.SHA)
 		raw, _, revision := storedRaw(t, r.store, key)
-		st, keep, err := decodeState(putEntry(key, raw))
+		st, keep, err := DecodeState(putEntry(key, raw))
 		if err != nil || !keep {
 			t.Fatalf("main's state-key check passes over %s (%v)", key, err)
 		}
@@ -1372,7 +1415,7 @@ func TestAnExpiredRecordTakesNoLateOldPass(t *testing.T) {
 	}
 	assertEvidenceAsk(t, r.store, o, true)
 	st := getState(t, r.store, o.Owner, o.Repo, o.Number, o.SHA)
-	if check := st.Checks[o.CheckName]; check.Status != "in_progress" || settlementReady(st) || st.Generation <= settled.Generation {
+	if check := st.Checks[o.CheckName]; check.Status != "in_progress" || SettlementReady(st) || st.Generation <= settled.Generation {
 		t.Fatalf("the record passes the late success or its generation went back: %+v", st)
 	}
 	_, _, revision = storedRaw(t, r.store, key)
@@ -1824,10 +1867,11 @@ func TestARecordOutOfStepWithItsHeadRecordIsNotSettledHere(t *testing.T) {
 // Each build claims, publishes and marks only its own claim. A claim main holds is neither
 // published nor written here: this build's passes within its window publish nothing and leave the
 // record main stored while its loop held the claim (testdata/main-build/settled-with-claim.json)
-// byte for byte, and once main marks it, they publish nothing of it either. A claim of this build's
-// whose record main's build writes before this build publishes, with a run the head's evidence
-// record lacks, is published nothing of and not marked here, and this build's next write folds
-// main's run into the evidence record.
+// byte for byte, and once main marks it, they publish nothing of it either. Main's claim of a
+// record this build wrote is stored as main stores every record, with no ext at schema 1, while
+// main's loop publishes it. A claim of this build's whose record main's build writes before this
+// build publishes, with a run the head's evidence record lacks, is published nothing of and not
+// marked here, and this build's next write folds main's run into the evidence record.
 func TestAClaimOfTheOtherBuildIsNeitherPublishedNorMarkedHere(t *testing.T) {
 	t.Run("main's claim", func(t *testing.T) {
 		r := newBridgeRig(t)
@@ -1845,6 +1889,22 @@ func TestAClaimOfTheOtherBuildIsNeitherPublishedNorMarkedHere(t *testing.T) {
 		runSummaryTick(r.store, pub, 5*time.Second, logging.New("test"))
 		if stored, _, _ := storedRaw(t, r.store, key); pub.count() != 0 || !bytes.Equal(stored, marked) {
 			t.Fatalf("this build published %d settlements of the record main marked or wrote it", pub.count())
+		}
+	})
+
+	t.Run("main's claim of a record this build wrote", func(t *testing.T) {
+		r := newBridgeRig(t)
+		o := sharedRun(t, sharedAppA, 100, "success")
+		observeEvidence(t, r.store, o)
+		key := Key(o.Owner, o.Repo, o.Number, o.SHA)
+		main := r.mainFold(t)
+		_, _, revision := storedRaw(t, main, key)
+		cachedAt(t, main, key, revision)
+		runStuck(t, func(pub Publisher) {
+			testSummarizer(main, 0).pass(t.Context(), pub, logging.New("test"), r.fake.Now().UnixMilli())
+		})
+		if _, wire, _ := storedRaw(t, r.store, key); wire["claim"] == nil || wire["ext"] != nil || string(wire["schema"]) != "1" {
+			t.Fatalf("main's claim stored claim %s, ext %s and schema %s; want main's claim with no ext at schema 1", wire["claim"], wire["ext"], wire["schema"])
 		}
 	})
 
@@ -2158,8 +2218,11 @@ func TestAReadAnswerRenewsItsRequestOnlyForACauseNewerThanItsBoundary(t *testing
 				t.Fatalf("the answer left the record holding for a read: %t, want %t", v.holdsForRead(), row.held)
 			}
 			if !row.renews {
-				if after != before || (v.AskReason != "") != row.held {
-					t.Fatalf("the answer left the read request at %d after %d and the record asking %q; want no renewal, a reason only for the held run", after, before, v.AskReason)
+				// A held run the answer returned still lacking a field is one no read can make
+				// whole: the answer marks it and asks nothing for it.
+				if after != before || v.AskReason != "" || v.unmendable(int64(o.CheckRunID)) != row.held {
+					t.Fatalf("the answer left the read request at %d after %d, the record asking %q and the marks %v; want no renewal, no reason, and the held run marked",
+						after, before, v.AskReason, v.Unmendable)
 				}
 				doneAsking(t, r.writer, head, listed)
 				noAsks(t, r.writer)

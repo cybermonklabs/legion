@@ -183,7 +183,9 @@ func heldListing(st State) *Listing {
 //     listing-only suite changes and status metadata changes re-arm nothing. A marked merge-window
 //     run replacing no run or a marked window run re-arms only a settled record, keeping SettledHash:
 //     the snapshot excludes it, so a waiting claim keeps its one request and an already-verified
-//     snapshot needs no new request (resettles).
+//     snapshot needs no new request (resettles). Where the write passes the record's bound, value's
+//     statuses give way as State.giveWay says (atBounds): the newest status of each context
+//     first, which the build before's record never holds, then every status.
 //   - On a record the build before wrote last, which holds no Ext, Ext and schema 2 come back with
 //     no change of an entry: the write re-arms nothing and moves no generation (State.restored),
 //     unless the build before last settled the record (marked, SettledEmitted) and this build's
@@ -215,6 +217,12 @@ func (s *Store) settlementFrom(value evidenceValue, listing *Listing, stale *boo
 		}
 		now := s.clock.Now().UnixMilli()
 		next := value.pullFields(*st, now, s.mergeWindowRun)
+		if st.giveWay >= newestGiveWay {
+			next.ext.AllStatuses = nil
+		}
+		if st.giveWay == statusesGiveWay {
+			next.statuses = nil
+		}
 		if len(next.checks) == 0 && len(next.suites) == 0 && len(next.statuses) == 0 && len(next.ext.AllStatuses) == 0 &&
 			held == nil && len(st.Checks) == 0 && len(st.Suites) == 0 && len(st.Statuses) == 0 {
 			return false

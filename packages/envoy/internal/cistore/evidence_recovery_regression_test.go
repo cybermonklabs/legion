@@ -60,7 +60,7 @@ func TestASettledFailureCannotPassAfterAnUnresolvedIntervalAndExpiry(t *testing.
 			if !run.Unresolved || run.Conclusion != "" {
 				t.Fatalf("the differing observation did not leave the failed run unresolved: %+v", run)
 			}
-			if check := projection.Checks[o.CheckName]; check.Status != "in_progress" || check.Conclusion != "" || settlementReady(projection) {
+			if check := projection.Checks[o.CheckName]; check.Status != "in_progress" || check.Conclusion != "" || SettlementReady(projection) {
 				t.Fatalf("the unresolved PR projection is not running with an empty conclusion: %+v", projection)
 			}
 			if projection.Generation <= published.Generation || projection.Claim != nil || projection.SettledEmitted {

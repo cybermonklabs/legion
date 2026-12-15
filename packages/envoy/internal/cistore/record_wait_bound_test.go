@@ -263,19 +263,19 @@ func TestEachReadAndRequestTheCIStoreBoundsByRecordWaitEndsAtItOnTheStoresClock(
 		}
 	})
 
-	t.Run("holds", func(t *testing.T) {
+	t.Run("leaseHolder", func(t *testing.T) {
 		r := newBoundRig(t)
 		r.withEvidence()
 		loop, _ := r.revisionLoop()
 		held := r.withhold(evidenceRead, evidenceKey(revisionLeaseKey))
-		err := r.boundEnd("holds", held, func() error {
-			if loop.holds(t.Context()) {
-				return errors.New("the loop holds the lease")
+		err := r.boundEnd("leaseHolder", held, func() error {
+			if _, err := loop.leaseHolder(t.Context()); err == nil {
+				return errors.New("the lease read answered")
 			}
 			return nil
 		})
 		if err != nil {
-			t.Fatalf("holds at its RecordWait: %v, want the lease not held", err)
+			t.Fatalf("leaseHolder at its RecordWait: %v, want the lease read failed", err)
 		}
 	})
 

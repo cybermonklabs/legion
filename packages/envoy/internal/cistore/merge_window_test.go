@@ -615,7 +615,7 @@ func aVerifiedSnapshotSurvivesRepeatedNoRequestResettlements(t *testing.T, evide
 }
 
 // On a no-request resettlement of a settled head (resettles, requested == 0), ClaimStillHeld must
-// still require settlementReady: an intervening overflow or an in-progress merge-window run must
+// still require SettlementReady: an intervening overflow or an in-progress merge-window run must
 // refuse publication rather than announcing an incomplete or unconcluded head.
 func TestNoRequestResettlementRefusesUnreadyRecords(t *testing.T) {
 	t.Run("overflowed", func(t *testing.T) {

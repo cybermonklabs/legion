@@ -523,6 +523,13 @@ func TestFrozenMainClassOnlyWriteDropsExtWithoutRearming(t *testing.T) {
 					}
 				}
 			}
+			// The loop's next send writes the head's sending state before it waits in the gate, so
+			// only once it waits does the legacy write alone own the evidence frontier measured below.
+			select {
+			case <-r.gate.calls:
+			case <-time.After(stepWait):
+				t.Fatal("no revision send for the fixture's later observations")
+			}
 			before, _, rev, err := r.rawState(1)
 			if err != nil {
 				t.Fatal(err)

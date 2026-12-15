@@ -6211,10 +6211,13 @@ receives GitHub's webhook, whose `ENVOY_WEBHOOKS` names `github`: `ListenerHostP
 with GitHub's lane, `notifications.github.>`, taken off its publish deny, and with the CI
 revisions' subjects, `envoy.ci.revisions.>`, after its publish list: that listener's revision loop
 publishes each head's CI revision on `envoy.ci.revisions.<owner>.<repo>.<head SHA>` into the stream
-`ENVOY_CI_REVISIONS` (`ENVOY_CI_REVISIONS` in `packages/envoy/deploy/README.md`). No other set
-publishes or subscribes those subjects, and none holds a consumer, a pull, a stored-message get, a
-direct get or a snapshot of that stream. It still denies Dispatch's lane. A `gcp:NatsHub` user
-with `listenerMachineId` and `githubWebhook: true` holds it.
+`ENVOY_CI_REVISIONS` (`ENVOY_CI_REVISIONS` in `packages/envoy/deploy/README.md`). It also holds that
+stream's info, `$JS.API.STREAM.INFO.ENVOY_CI_REVISIONS`, which the loop reads before and after each
+send: the stream keeps a revision only for a consumer, so the loop counts a revision sent only while
+the stream has one. The info names the stream's settings, counts and consumers and no revision's
+text. No other set publishes or subscribes those subjects, and none holds a consumer, a pull, a
+stored-message get, a direct get or a snapshot of that stream. It still denies Dispatch's lane. A
+`gcp:NatsHub` user with `listenerMachineId` and `githubWebhook: true` holds it.
 It ends with the CI evidence bucket's calls and its own reply prefix, which the paragraph after `DispatchPermissions` below describes.
 The auth service answers such a listener, listed as a `webhook-listener` entry of
 `BROKER_NATS_SERVICES`, with the same grant in its `ListenerPermissions` form,

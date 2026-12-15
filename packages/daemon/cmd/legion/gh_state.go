@@ -12,8 +12,9 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// The stores `legion gh` keeps under a legion-gh directory, its call log (appendGhCallLog) and the
-// file its guard's visibility reads hand their counts through (openGuardFile) in the role's state
+// The stores `legion gh` keeps under a legion-gh directory, its call log (appendGhCallLog), the
+// file its guard's visibility reads hand their counts through (openGuardFile) and the journal of
+// its sessions' comments (ghKeyedWrites) in the role's state
 // home, $XDG_STATE_HOME where the pane holds an absolute one and $HOME/.local/state where it does
 // not (xdgstate.StateHome), its copies of gh's help (ghHelpKeep) in the role's own state volume (or
 // the state home where there is none), and its sealed REST answers (ghRelayCache) in the user's

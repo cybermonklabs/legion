@@ -92,8 +92,8 @@ func (g *guardRig) assertHeld(t *testing.T, o contracts.CIObservation, what stri
 	t.Helper()
 	observeEvidence(t, g.store, o)
 	st := g.record(t, o)
-	if check := st.Checks["lint"]; check.Status != "in_progress" || check.Conclusion != "" || settlementReady(st) || SummaryOf(st).ConcludedRuns != nil {
-		t.Fatalf("%s: lint is %+v (ready %t), want it held in progress with no conclusion", what, check, settlementReady(st))
+	if check := st.Checks["lint"]; check.Status != "in_progress" || check.Conclusion != "" || SettlementReady(st) || SummaryOf(st).ConcludedRuns != nil {
+		t.Fatalf("%s: lint is %+v (ready %t), want it held in progress with no conclusion", what, check, SettlementReady(st))
 	}
 	g.settleNothing(t, o, what)
 }
@@ -177,9 +177,9 @@ func TestASkippedPrimaryWaitsForAWholeReadAfterABridge(t *testing.T) {
 			value := evidenceOf(t, g.store, r.skipped)
 			st := g.record(t, r.skipped)
 			if check := st.Checks["lint"]; check.CheckRunID != 300 || check.Status != "in_progress" || check.Conclusion != "" ||
-				settlementReady(st) || SummaryOf(st).ConcludedRuns != nil || st.Generation != before+1 {
+				SettlementReady(st) || SummaryOf(st).ConcludedRuns != nil || st.Generation != before+1 {
 				t.Fatalf("the skipped completion left lint %+v (ready %t) at generation %d, want 300 in progress at %d",
-					check, settlementReady(st), st.Generation, before+1)
+					check, SettlementReady(st), st.Generation, before+1)
 			}
 			g.settleNothing(t, r.skipped, "a skipped primary after a bridge")
 			if value.LegacyGuardAt != g.fake.Now().UnixNano() {
@@ -323,7 +323,7 @@ func TestASkippedPrimaryWaitsForAWholeReadAfterABridge(t *testing.T) {
 			docs := holdRun(t, 600, "docs", "completed", "skipped", "7")
 			observeEvidence(t, g.store, docs)
 			st := g.record(t, docs)
-			if check := st.Checks["docs"]; check.Status != "completed" || check.Conclusion != "skipped" || !settlementReady(st) {
+			if check := st.Checks["docs"]; check.Status != "completed" || check.Conclusion != "skipped" || !SettlementReady(st) {
 				t.Fatalf("another name's skipped completion after the release is %+v, want it settled at once", check)
 			}
 			onlySettlement(t, g.settle(t, docs), "another name's skipped completion after the release")

@@ -126,16 +126,44 @@ func (r *revisionRig) makeStream(t *testing.T, edit func(*jetstream.StreamConfig
 	return stream
 }
 
-// durable is Dispatch's durable on the revisions stream, which holds each revision until it acks it.
+// durableConfig is Dispatch's durable on the revisions stream, which holds each revision until it
+// acks it.
+func durableConfig() jetstream.ConsumerConfig {
+	return jetstream.ConsumerConfig{Durable: cievidence.DispatchDurable, AckPolicy: jetstream.AckExplicitPolicy, FilterSubject: cievidence.RevisionsSubjects}
+}
+
+// durable makes Dispatch's durable on the revisions stream (durableConfig).
 func (r *revisionRig) durable(t *testing.T) jetstream.Consumer {
 	t.Helper()
-	consumer, err := r.js.CreateOrUpdateConsumer(t.Context(), cievidence.RevisionsStream, jetstream.ConsumerConfig{
-		Durable: cievidence.DispatchDurable, AckPolicy: jetstream.AckExplicitPolicy, FilterSubject: cievidence.RevisionsSubjects,
-	})
+	consumer, err := r.js.CreateOrUpdateConsumer(t.Context(), cievidence.RevisionsStream, durableConfig())
 	if err != nil {
 		t.Fatalf("make Dispatch's durable: %v", err)
 	}
 	return consumer
+}
+
+// remakeStream deletes the revisions stream, and Dispatch's durable with it, and makes it again with
+// no consumer and the duplicate window window, as a hub's topology makes it before Dispatch makes
+// its durable. A loop's hook may call it, so it fails t without ending the test.
+func (r *revisionRig) remakeStream(t *testing.T, window time.Duration) {
+	ctx := testwait.Context(t)
+	if err := r.js.DeleteStream(ctx, cievidence.RevisionsStream); err != nil {
+		t.Errorf("delete the revisions stream: %v", err)
+		return
+	}
+	config := revisionStreamConfig()
+	config.Duplicates = window
+	if _, err := r.js.CreateStream(ctx, config); err != nil {
+		t.Errorf("make the revisions stream again: %v", err)
+	}
+}
+
+// makeDurable makes Dispatch's durable as durable does, failing t without ending the test, for a
+// loop's hook.
+func (r *revisionRig) makeDurable(t *testing.T) {
+	if _, err := r.js.CreateOrUpdateConsumer(testwait.Context(t), cievidence.RevisionsStream, durableConfig()); err != nil {
+		t.Errorf("make Dispatch's durable: %v", err)
+	}
 }
 
 // receivedRevision is one revision the durable took: its subject, message id, stream sequence,
@@ -304,15 +332,26 @@ type sentRevision struct {
 // revisionsHandle is the revisions stream's handle as a loop takes it, with the test's hand on each
 // publish: before runs ahead of each, numbered from 1, and an error it returns answers the publish,
 // which then reaches no stream; after runs once the stream acknowledged a publish, and an error it
-// returns stands in for that acknowledgement, which is then lost. Each publish that reached the
-// stream is kept.
+// returns stands in for that acknowledgement, which is then lost. Each publish before lets through
+// is kept as it goes to the stream, since a consumer can deliver it before the stream's
+// acknowledgement returns; its message id, which the stream's handle writes into its header, is
+// kept once the stream answers.
 type revisionsHandle struct {
 	jetstream.JetStream
 	mu     sync.Mutex
 	n      int
+	reads  int
 	sends  []sentRevision
 	before func(ctx context.Context, n int) error
 	after  func(ctx context.Context, n int) error
+}
+
+// Stream reads a stream's info through the handle, counting each read.
+func (h *revisionsHandle) Stream(ctx context.Context, name string) (jetstream.Stream, error) {
+	h.mu.Lock()
+	h.reads++
+	h.mu.Unlock()
+	return h.JetStream.Stream(ctx, name)
 }
 
 func (h *revisionsHandle) PublishMsg(ctx context.Context, msg *natsgo.Msg, opts ...jetstream.PublishOpt) (*jetstream.PubAck, error) {
@@ -325,13 +364,17 @@ func (h *revisionsHandle) PublishMsg(ctx context.Context, msg *natsgo.Msg, opts 
 			return nil, err
 		}
 	}
+	h.mu.Lock()
+	sent := len(h.sends)
+	h.sends = append(h.sends, sentRevision{subject: msg.Subject, data: bytes.Clone(msg.Data)})
+	h.mu.Unlock()
 	ack, err := h.JetStream.PublishMsg(ctx, msg, opts...)
+	h.mu.Lock()
+	h.sends[sent].id = msg.Header.Get(jetstream.MsgIDHeader)
+	h.mu.Unlock()
 	if err != nil {
 		return nil, err
 	}
-	h.mu.Lock()
-	h.sends = append(h.sends, sentRevision{msg.Subject, msg.Header.Get(jetstream.MsgIDHeader), bytes.Clone(msg.Data)})
-	h.mu.Unlock()
 	if after != nil {
 		if err := after(ctx, n); err != nil {
 			return nil, err
@@ -356,6 +399,12 @@ func (h *revisionsHandle) attempts() int {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.n
+}
+
+func (h *revisionsHandle) streamReads() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.reads
 }
 
 // holdPublishes holds each publish of h until the func it answers is called, reporting each held one
@@ -910,8 +959,8 @@ func TestASendAgainKeepsTheSequenceAndTextOfItsFirstSend(t *testing.T) {
 		fake.Advance(revisionRetry.Wait(0))
 		got := r.receive(t, durable, 2)
 		sends := handle.published()
-		if len(sends) != 3 || !bytes.Equal(sends[1].data, first.data) || sends[1].id != first.id || sends[1].subject != first.subject {
-			t.Fatalf("the send again carried another text or id: %d sends", len(sends))
+		if len(sends) != 3 || !bytes.Equal(sends[1].data, first.data) || sends[1].id != first.id || first.id != got[0].MsgID || sends[1].subject != first.subject {
+			t.Fatalf("the send again carried another text or id: %d sends, the first under the id %q, the stream's copy under %q", len(sends), first.id, got[0].MsgID)
 		}
 		if got[0].revision.Seq != failed.source.Seq || !bytes.Equal(got[0].Data, first.data) || got[1].revision.Seq != later.source.Seq || got[1].revision.LowestSeq != later.source.Seq {
 			t.Fatalf("the durable took %d then %d, want the first send's revision %d once, then the later change's %d", got[0].revision.Seq, got[1].revision.Seq, failed.source.Seq, later.source.Seq)

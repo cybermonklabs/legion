@@ -47,29 +47,36 @@ const (
 
 // WebhookListener is the grant of the listener that receives GitHub's webhook (its ENVOY_WEBHOOKS
 // names github), as machine machineID: Listener with GitHub's lane (githubLane) taken off its
-// publish deny, then publish on cievidence.RevisionsSubjects, then the CI evidence reader's calls
-// and reply prefix (webhookCIEvidence). That listener's webhook route and CI summary loop publish
-// every GitHub event, and no other listener may; its revision loop publishes each head's CI
-// evidence revisions, and only WebhookListenerHost besides it may. It gains no revisions read
-// permission and still denies Dispatch's lane. The auth service answers a service of the kind
-// webhook-listener with it (internal/cipher/natscallout).
+// publish deny, then the revisions writer's entries (revisionsWriter), then the CI evidence
+// reader's calls and reply prefix (webhookCIEvidence). That listener's webhook route and CI summary
+// loop publish every GitHub event, and no other listener may; its revision loop publishes each
+// head's CI evidence revisions, and only WebhookListenerHost besides it may. It still denies
+// Dispatch's lane. The auth service answers a service of the kind webhook-listener with it
+// (internal/cipher/natscallout).
 func WebhookListener(machineID string) Permissions {
-	grant := publishing(Listener(machineID), githubLane)
-	grant.Publish = append(grant.Publish, cievidence.RevisionsSubjects)
-	return webhookCIEvidence.grantedTo(grant)
+	return webhookCIEvidence.grantedTo(revisionsWriter(publishing(Listener(machineID), githubLane)))
 }
 
 // WebhookListenerHost is the grant of the user of the listener that receives GitHub's webhook, as
 // machine machineID, when that user is the listener's own static user, one no session shares:
-// ListenerHost with GitHub's lane taken off its publish deny, then publish on
-// cievidence.RevisionsSubjects, then the CI evidence reader's calls and reply prefix
-// (webhookCIEvidence). It gains no revisions read permission and still denies Dispatch's lane.
-// A gcp:NatsHub user with listenerMachineId and githubWebhook holds it
+// ListenerHost with GitHub's lane taken off its publish deny, then the revisions writer's entries
+// (revisionsWriter), then the CI evidence reader's calls and reply prefix (webhookCIEvidence). It
+// still denies Dispatch's lane. A gcp:NatsHub user with listenerMachineId and githubWebhook holds it
 // (packages/envoy/infra/core, WebhookListenerHostPermissions).
 func WebhookListenerHost(machineID string) Permissions {
-	grant := publishing(ListenerHost(machineID), githubLane)
-	grant.Publish = append(grant.Publish, cievidence.RevisionsSubjects)
-	return webhookCIEvidence.grantedTo(grant)
+	return webhookCIEvidence.grantedTo(revisionsWriter(publishing(ListenerHost(machineID), githubLane)))
+}
+
+// revisionsWriter is grant with the revision loop's entries on the CI revisions stream: a publish on
+// every head's subject (cievidence.RevisionsSubjects), and the stream's info. The stream keeps a
+// revision only for a consumer that has interest in it, so the loop reads the info around each
+// publish and counts the revision only where the stream has a consumer (internal/cistore,
+// RevisionLoop.publish). The info names the stream's settings, counts and consumers and no
+// revision's text, and the grant holds no other read of the stream: no consumer, pull, stored-message
+// get, direct get or snapshot.
+func revisionsWriter(grant Permissions) Permissions {
+	grant.Publish = append(grant.Publish, cievidence.RevisionsSubjects, jsAPI+"STREAM.INFO."+cievidence.RevisionsStream)
+	return grant
 }
 
 // publishing is grant with lane taken off its publish deny: the grant of lane's one publisher.

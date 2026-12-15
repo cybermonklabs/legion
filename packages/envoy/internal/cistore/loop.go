@@ -43,7 +43,7 @@ type SummaryObserver interface {
 // StartSummaryLoop runs the summary loop in a background goroutine until ctx is
 // cancelled. Each pass emits one `pr.<n>.checks` envelope, carrying its SHA, for
 // each commit of a pull request that has been quiet, none of whose recorded
-// suites holds it (settlementReady) and all of whose check runs are terminal - the pull
+// suites holds it (SettlementReady) and all of whose check runs are terminal - the pull
 // request's current head or not: a head whose push carried GitHub's skip-checks
 // trailer runs no CI, so the settlement that stands for it is the earlier
 // head's, which can settle after the new head arrives. Consumers decide which
@@ -223,7 +223,7 @@ const (
 	// verdictHeld: the record is unsettled, ready and a head-gated listener's leftover
 	// (legacyBacklog), which only a change makes otherwise.
 	verdictHeld
-	// verdictStuck: the record is unsettled, not ready (settlementReady) and has been quiet for
+	// verdictStuck: the record is unsettled, not ready (SettlementReady) and has been quiet for
 	// heldAfter, which only a change makes otherwise: the pass names what holds it and files it
 	// idle.
 	verdictStuck

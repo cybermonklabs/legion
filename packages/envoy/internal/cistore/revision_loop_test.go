@@ -5,8 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -25,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 // fillStream makes the revisions stream take one message at most, and holds it with a message on
@@ -274,6 +277,146 @@ func TestLosingTheRevisionLeaseClearsPendingEnqueues(t *testing.T) {
 	}
 }
 
+// leaseReads is the evidence bucket's legacy handle with the test's hand on the reads of the
+// revision lease from the stream's leader (bus.LeaderReads): failNext answers the next one with an
+// error. Every other read goes to the stream's leader through leader, the bucket's own handle.
+type leaseReads struct {
+	natsgo.KeyValue
+	leader bus.KeyValue
+	mu     sync.Mutex
+	fail   error
+}
+
+func (kv *leaseReads) failNext(err error) {
+	kv.mu.Lock()
+	defer kv.mu.Unlock()
+	kv.fail = err
+}
+
+func (kv *leaseReads) NewestFromLeader(ctx context.Context, key string) (natsgo.KeyValueEntry, error) {
+	kv.mu.Lock()
+	fail := kv.fail
+	if key == revisionLeaseKey {
+		kv.fail = nil
+	} else {
+		fail = nil
+	}
+	kv.mu.Unlock()
+	if fail != nil {
+		return nil, fail
+	}
+	return kv.leader.NewestFromLeader(ctx, key)
+}
+
+// putLease writes the revision lease as naming holder until until, or as a lease no process holds
+// where holder is "", as a loop that lets it go writes it.
+func (r *revisionRig) putLease(t *testing.T, holder string, until time.Time) {
+	data, err := json.Marshal(revisionLease{Kind: revisionLeaseKind, Holder: holder, Until: until})
+	if err == nil {
+		_, err = r.evidence.Put(testwait.Context(t), revisionLeaseKey, data)
+	}
+	if err != nil {
+		t.Errorf("write the revision lease naming %q: %v", holder, err)
+	}
+}
+
+// A send the stream acknowledged is marked only once a read of the lease from the stream's leader
+// names the send's own loop. A read that fails, or a lease no process holds, leaves the lease's
+// holder unknown: the head waits revisionRetry.Wait(0), as after a mark that failed, and its send
+// again, under the first send's message id, is marked once the lease names the loop again. Only a
+// lease another process holds is a lease that moved: the loop logs it, naming that process, and
+// leaves the revision owed and unmarked for the holder.
+func TestOnlyALeaseAnotherProcessHoldsDropsAnAcknowledgedSend(t *testing.T) {
+	unread := errors.New("the stream's leader did not answer")
+	for _, row := range []struct {
+		name string
+		// plant runs once the stream acknowledged the head's first send, before the loop reads
+		// the lease.
+		plant func(t *testing.T, r *revisionRig, reads *leaseReads)
+		// moved is the process a lease that moved names; reason, for a lease whose holder is
+		// unknown, what the line of the unmarked acknowledgement says.
+		moved, reason string
+		// takeBack has the lease name the loop again before its send again, as its renewal does.
+		takeBack bool
+	}{
+		{name: "a failed read of the lease", reason: unread.Error(),
+			plant: func(_ *testing.T, _ *revisionRig, reads *leaseReads) { reads.failNext(unread) }},
+		{name: "a lease no process holds", reason: "names no holder", takeBack: true,
+			plant: func(t *testing.T, r *revisionRig, _ *leaseReads) { r.putLease(t, "", time.Time{}) }},
+		{name: "a lease another process holds", moved: "another-process",
+			plant: func(t *testing.T, r *revisionRig, _ *leaseReads) {
+				r.putLease(t, "another-process", time.Now().Add(time.Hour))
+			}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			fake := standingFake()
+			r := newRevisionRig(t, evidenceBucketConfig())
+			r.makeStream(t, nil)
+			durable := r.durable(t)
+			reads := &leaseReads{KeyValue: r.handle.Legacy(), leader: r.handle}
+			r.store.evidence = bus.NewKeyValue(reads, r.handle.WatchHandle(), r.handle.Streams())
+			handle := &revisionsHandle{JetStream: r.js}
+			handle.set(nil, func(_ context.Context, n int) error {
+				if n == 1 {
+					row.plant(t, r, reads)
+				}
+				return nil
+			})
+			type outcome struct {
+				owes int
+				wait time.Duration
+			}
+			outcomes := make(chan outcome, 16)
+			loop, _ := r.startLoop(t, r.store, RevisionLoopConfig{Revisions: handle, Send: true, Clock: fake,
+				sendDoneHook: func(_ context.Context, _ cievidence.Head, owes int, wait time.Duration) {
+					outcomes <- outcome{owes, wait}
+				}})
+			o := capturedRunAt(t, "queued")
+			head := evidenceHead(o)
+			observeEvidence(t, r.store, o)
+			got := testwait.Receive(t, "the first send's outcome", outcomes)
+			snap := r.snapshot(t, head)
+			if owed := snap.owed(); len(owed) != 1 || snap.sending() == nil || *snap.sending() != owed[0].owedRange || snap.acked() != 0 {
+				t.Fatalf("the acknowledged send left %+v owing %+v, want its revision owed and unmarked", snap.sent, owed)
+			}
+			moved := loggedLines(r.logs, "ci revision acknowledged after the lease moved")
+			unmarked := loggedLines(r.logs, "ci revision acknowledgement not marked")
+			if row.moved != "" {
+				if got != (outcome{}) {
+					t.Fatalf("the send whose lease moved to %s answered %+v, want the head left to that holder", row.moved, got)
+				}
+				if len(moved) == 0 || slices.ContainsFunc(moved, func(line map[string]any) bool { return line["holder"] != row.moved }) || len(unmarked) != 0 {
+					t.Fatalf("the lease that moved was logged %v as moved and %v as not marked, want it moved to %s alone:\n%s", moved, unmarked, row.moved, r.logs.String())
+				}
+				return
+			}
+			if want := (outcome{1, revisionRetry.Wait(0)}); got != want {
+				t.Fatalf("the send whose lease's holder is unknown answered %+v, want %+v: the head sent again after the first failure's wait", got, want)
+			}
+			if len(moved) != 0 || !slices.ContainsFunc(unmarked, func(line map[string]any) bool {
+				return line["sha"] == head.SHA && line["seq"] == float64(snap.source.Seq) && strings.Contains(fmt.Sprint(line["error"]), row.reason)
+			}) {
+				t.Fatalf("the lease whose holder is unknown was logged %v as moved and %v as not marked, want it not marked for %q alone:\n%s", moved, unmarked, row.reason, r.logs.String())
+			}
+			if row.takeBack {
+				r.putLease(t, loop.holder, fake.Now().Add(revisionLeaseLife))
+			}
+			fake.AwaitArmedAt(t, "the wait before the send again", fake.Now().Add(revisionRetry.Wait(0)))
+			fake.Advance(revisionRetry.Wait(0))
+			r.awaitSnapshot(t, head, "the send again marked", func(marked headSnapshot) bool {
+				return len(marked.owed()) == 0 && marked.acked() == snap.source.Seq
+			})
+			sends := handle.published()
+			if len(sends) != 2 || sends[1].id != sends[0].id || !bytes.Equal(sends[1].data, sends[0].data) {
+				t.Fatalf("the head was sent %d times, want the first send and one send again carrying its id and text", len(sends))
+			}
+			if rev := r.receive(t, durable, 1)[0]; rev.revision.Seq != snap.source.Seq || rev.MsgID != sends[0].id || r.streamLastSeq(t) != 1 {
+				t.Fatalf("the durable took %d under %s, want the revision %d once, the send again inside the window not stored", rev.revision.Seq, rev.MsgID, snap.source.Seq)
+			}
+		})
+	}
+}
+
 // A head whose row the loop's index drops before its failed send's wait is over is still sent at the
 // end of that wait: the wait names the head, and the send reads it from the stream's leader, not from
 // the row.
@@ -473,19 +616,21 @@ func TestAFailedRevisionStaysOwedUntilTheStreamTakesIt(t *testing.T) {
 					defer loop.mu.Unlock()
 					return true, len(loop.queued) == 2
 				})
-				if n := counted.attempts(); n != 1 {
+				// Each send reads the stream before it publishes, and a read that finds no stream
+				// ends the send there, so the reads count the sends.
+				if n := counted.streamReads(); n != 1 {
 					t.Fatalf("%d sends while the stream refused, want the one probe", n)
 				}
 				fake.AwaitArmedAt(t, "the minute's probe", probe)
 				fake.Advance(revisionProbeEvery / 2)
-				testwait.Eventually(t, "the minute's probe", func() bool { return counted.attempts() == 2 })
+				testwait.Eventually(t, "the minute's probe", func() bool { return counted.streamReads() == 2 })
 				testwait.Until(t, "the probe's failure", func() (bool, bool) {
 					loop.mu.Lock()
 					defer loop.mu.Unlock()
 					return true, len(loop.sending) == 0
 				})
-				if n := counted.attempts(); n != 2 {
-					t.Fatalf("%d sends after a minute of refusals, want two probes", n)
+				if n := counted.streamReads(); n != 2 || counted.attempts() != 0 {
+					t.Fatalf("%d sends after a minute of refusals, %d of them published, want two probes, none published", n, counted.attempts())
 				}
 			}
 			durable = recover()
@@ -547,6 +692,85 @@ func TestAFailedRevisionStaysOwedUntilTheStreamTakesIt(t *testing.T) {
 			t.Fatalf("the revision went out as %d, want the failed revision %d with its first text", got.revision.Seq, failed.seq)
 		}
 	})
+}
+
+// The revision loop runs under the webhook listener's grant (natsgrant.WebhookListener) against a
+// revisions stream no consumer reads yet. The grant holds the stream's info, so the loop reads that
+// the stream has no consumer, publishes nothing, and keeps the revision owed, its send failed for no
+// stream and the stream refusing revisions. Once Dispatch's durable is there, the next probe sends
+// the revision, and the durable takes it. A grant without that info read refuses the read, which
+// leaves the revision owed too, its send failed for no grant: a refused read never counts as a
+// stream that keeps the revision.
+func TestUnderTheWebhookListenersGrantARevisionWaitsForAConsumer(t *testing.T) {
+	info := "$JS.API.STREAM.INFO." + cievidence.RevisionsStream
+	for _, row := range []struct {
+		name string
+		// edit changes the grant's publish list.
+		edit func([]string) []string
+		// reason is why the send fails while the stream has no consumer.
+		reason string
+	}{
+		{name: "the grant", edit: func(publish []string) []string { return publish }, reason: failNoStream},
+		{name: "the grant without the stream's info", reason: failNoGrant, edit: func(publish []string) []string {
+			return slices.DeleteFunc(slices.Clone(publish), func(entry string) bool { return entry == info })
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			grant := natsgrant.WebhookListener("revision-grant")
+			seed, public := testnats.User(t)
+			server := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: testnats.Grant{
+				Publish:   testnats.GrantRules{Allow: row.edit(grant.Publish), Deny: grant.PublishDeny},
+				Subscribe: testnats.GrantRules{Allow: grant.Subscribe, Deny: grant.SubscribeDeny},
+			}})
+			admin, err := testnats.ConnectSeed(t, server.AdminURL, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(admin.Close)
+			user, err := testnats.ConnectSeed(t, server.URL(), seed)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(user.Close)
+			userJS, err := jetstream.New(user)
+			if err != nil {
+				t.Fatal(err)
+			}
+			fake := standingFake()
+			r := newRevisionRigOn(t, bustest.Fixture(admin), evidenceBucketConfig())
+			r.makeStream(t, nil)
+			r.startLoop(t, r.store, RevisionLoopConfig{Revisions: userJS, Send: true, Clock: fake})
+			o := capturedRunAt(t, "queued")
+			head := evidenceHead(o)
+			observeEvidence(t, r.store, o)
+			if row.reason == failNoGrant {
+				testwait.Eventually(t, "the server to refuse the stream's info", func() bool { return errors.Is(user.LastError(), natsgo.ErrPermissionViolation) })
+				fake.AwaitArmedAt(t, "the send's wait for the stream's info", fake.Now().Add(RevisionPublishWait))
+				fake.Advance(RevisionPublishWait)
+			}
+			failed := assertOwedAfterAFailure(t, r, head, row.reason)
+			if state := r.publishing(t); state.RefusingSince.IsZero() || !state.EligibleFrom.IsZero() {
+				t.Fatalf("the publishing state is %+v, want it refusing revisions and no eligibility boundary", state)
+			}
+			if seq := r.streamLastSeq(t); seq != 0 {
+				t.Fatalf("the stream stored up to %d, want no revision published while it had no consumer", seq)
+			}
+			if row.reason == failNoGrant {
+				return
+			}
+			probe := fake.Now().Add(revisionProbeEvery)
+			durable := r.durable(t)
+			fake.AwaitArmedAt(t, "the failed send's wait", fake.Now().Add(revisionRetry.Wait(0)))
+			fake.Advance(revisionRetry.Wait(0))
+			fake.AwaitArmedAt(t, "the minute's probe", probe)
+			fake.Set(probe)
+			got := r.receive(t, durable, 1)[0]
+			if got.revision.Seq != failed.seq || !bytes.Equal(got.Data, failed.text) {
+				t.Fatalf("the durable took %d, want the owed revision %d with its first text", got.revision.Seq, failed.seq)
+			}
+			r.awaitSnapshot(t, head, "the revision marked", func(snap headSnapshot) bool { return len(snap.owed()) == 0 && snap.acked() == failed.seq })
+		})
+	}
 }
 
 // failedRevision is the revision a failed send left owed: its sequence and its text.
@@ -853,4 +1077,164 @@ func TestPublicationEligibilitySurvivesRestart(t *testing.T) {
 			}
 		}
 	})
+}
+
+// A bucket deleted and made again under a running loop holds no publishing state, and a head writer
+// that reads none decides as if the setting were off. The loop records its setting in the new bucket
+// once its watch begins to read it, as its start does, in a new epoch with no eligibility boundary:
+// the next change is stamped with the setting on in that epoch, its revision is published and
+// activates the head in it, its acknowledgement sets the boundary, and the hourly line says on, in
+// that epoch, from that boundary.
+func TestABucketMadeAgainUnderARunningLoopHoldsItsSettingAgain(t *testing.T) {
+	r := newRevisionRig(t, evidenceBucketConfig())
+	r.makeStream(t, nil)
+	durable := r.durable(t)
+	a := r.startAccounted(t, r.store, RevisionLoopConfig{Revisions: r.js, Send: true})
+	o := capturedRunAt(t, "queued")
+	head := evidenceHead(o)
+	observeEvidence(t, r.store, o)
+	r.receive(t, durable, 1)
+	r.awaitSnapshot(t, head, "the first revision marked", func(snap headSnapshot) bool { return len(snap.owed()) == 0 })
+	// No send may be in flight when the bucket goes. Its write to the stream being deleted can go
+	// unanswered, and this store's waits end only at the test's give-up (openStore), where a
+	// listener's end at headPublishWait: that send would hold the head until the test ends.
+	testwait.Until(t, "the loop idle", func() (bool, bool) {
+		a.loop.mu.Lock()
+		defer a.loop.mu.Unlock()
+		return true, len(a.loop.sending) == 0 && len(a.loop.retries) == 0 && len(a.loop.queued) == 0
+	})
+	before := r.publishing(t)
+	a.loop.mu.Lock()
+	reads := a.loop.read
+	a.loop.mu.Unlock()
+	if err := r.js.DeleteKeyValue(testwait.Context(t), cievidence.EvidenceBucketName); err != nil {
+		t.Fatalf("delete the evidence bucket: %v", err)
+	}
+	if _, err := r.js.CreateKeyValue(testwait.Context(t), evidenceBucketConfig()); err != nil {
+		t.Fatalf("make the evidence bucket again: %v", err)
+	}
+	testwait.Until(t, "the loop's read of the bucket made again", func() (bool, bool) {
+		recreated := a.loop.watcher.Epoch() > 0
+		a.loop.mu.Lock()
+		defer a.loop.mu.Unlock()
+		return true, recreated && a.loop.read > reads && a.loop.acct.counting
+	})
+	state, err := r.store.readPublishing(testwait.Context(t))
+	if err != nil || state.Setting != settingOn || state.Epoch <= before.Epoch || !state.EligibleFrom.IsZero() {
+		t.Fatalf("the bucket made again holds the publishing state %+v (%v), want the setting on in an epoch above %d, with no eligibility boundary", state, err, before.Epoch)
+	}
+	// The lease went with the old bucket, and the loop marks no acknowledgement until its next
+	// renewal takes the lease again.
+	a.fake.AwaitArmedAt(t, "the lease's renewal", a.fake.Now().Add(revisionLeaseRenew))
+	a.fake.Advance(revisionLeaseRenew)
+	testwait.Until(t, "the lease taken again in the bucket made again", func() (bool, bool) {
+		entry, err := r.evidence.Get(testwait.Context(t), revisionLeaseKey)
+		var lease revisionLease
+		return true, err == nil && json.Unmarshal(entry.Value(), &lease) == nil && lease.Holder == a.loop.holder
+	})
+
+	observeEvidence(t, r.store, capturedRunAt(t, "in_progress"))
+	changed := r.snapshot(t, head)
+	if l := changed.source.Ledger; l.Setting != settingOn || l.Epoch != state.Epoch || l.Changes != 1 {
+		t.Fatalf("the first change in the bucket made again is stamped %+v, want the setting on in epoch %d", l, state.Epoch)
+	}
+	if got := r.receive(t, durable, 1)[0].revision; got.Seq != changed.source.Seq || got.LowestSeq != changed.source.Seq {
+		t.Fatalf("the loop published %d to %d, want the change's own revision %d", got.LowestSeq, got.Seq, changed.source.Seq)
+	}
+	marked := r.awaitSnapshot(t, head, "the revision marked", func(snap headSnapshot) bool { return len(snap.owed()) == 0 })
+	if !marked.activated() || marked.sent.Activated != state.Epoch {
+		t.Fatalf("the marked revision left %+v, want the head activated in epoch %d", marked.sent, state.Epoch)
+	}
+	eligible := testwait.Until(t, "the eligibility boundary in the bucket made again", func() (publishingState, bool) {
+		state := r.publishing(t)
+		return state, !state.EligibleFrom.IsZero()
+	})
+	testwait.Until(t, "the accounting to apply that boundary", func() (bool, bool) {
+		a.loop.mu.Lock()
+		defer a.loop.mu.Unlock()
+		return true, a.loop.acct.publishing.EligibleFrom.Equal(eligible.EligibleFrom)
+	})
+	line := a.endHour(t)[repoOf(o)]
+	if line["setting"] != settingOn || num(line, "epoch") != int64(state.Epoch) || line["eligible_from"] != eligible.EligibleFrom.UTC().Format(time.RFC3339Nano) ||
+		line["complete"] != true || num(line, "changes") != 1 || published(line) != 1 {
+		t.Fatalf("the hour after the bucket was made again is %v, want the setting on in epoch %d, eligible from %s, complete, with the one change published", line, state.Epoch, eligible.EligibleFrom)
+	}
+}
+
+// The revisions stream keeps a message only for a consumer with interest in it, so a stream that no
+// consumer reads acknowledges a revision and drops it. A send counts its acknowledgement only where
+// the one stream it read before the publish, with a consumer, is the stream it reads after it, still
+// with one. A stream made again with no consumer, a consumer made only after the publish, and a
+// stream made again between that first read and the publish each leave the revision owed, its send
+// failed for no stream and the stream refusing revisions. The last send reached the stream, which
+// keeps a dropped message's id for its duplicate window and would take a send again inside it as a
+// duplicate and store nothing, so that send waits the window out. Once Dispatch's durable is
+// there, the next probe sends every revision the head owes, the kept one and the current one, and
+// the durable takes both.
+func TestARevisionCountsOnlyInAStreamWithAConsumer(t *testing.T) {
+	const window = 3 * time.Second
+	for _, row := range []struct {
+		name string
+		// remake has the test make the stream again, with no consumer, before the head's change.
+		remake bool
+		// before and after run around the publish of the head's change, the loop's second.
+		before, after func(r *revisionRig, t *testing.T)
+		// wait is how long the failed send waits on the loop's clock, and, where the send reached
+		// the stream, on the wall clock for the stream to forget its message id.
+		wait time.Duration
+	}{
+		{name: "a stream made again with no consumer", remake: true, wait: revisionRetry.Wait(0)},
+		{name: "a consumer made just after the publish", remake: true, after: (*revisionRig).makeDurable, wait: revisionRetry.Wait(0)},
+		{name: "a stream made again between the read and the publish", wait: window,
+			before: func(r *revisionRig, t *testing.T) { r.remakeStream(t, window) }, after: (*revisionRig).makeDurable},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			fake := standingFake()
+			r := newRevisionRig(t, evidenceBucketConfig())
+			r.makeStream(t, func(c *jetstream.StreamConfig) { c.Duplicates = window })
+			durable := r.durable(t)
+			handle := &revisionsHandle{JetStream: r.js}
+			hook := func(run func(*revisionRig, *testing.T)) func(context.Context, int) error {
+				return func(_ context.Context, n int) error {
+					if n == 2 && run != nil {
+						run(r, t)
+					}
+					return nil
+				}
+			}
+			handle.set(hook(row.before), hook(row.after))
+			r.startLoop(t, r.store, RevisionLoopConfig{Revisions: handle, Send: true, Clock: fake})
+			o := capturedRunAt(t, "queued")
+			head := evidenceHead(o)
+			observeEvidence(t, r.store, o)
+			r.receive(t, durable, 1)
+			r.awaitSnapshot(t, head, "the first revision marked", func(snap headSnapshot) bool { return len(snap.owed()) == 0 })
+			if row.remake {
+				r.remakeStream(t, window)
+			}
+			probe := fake.Now().Add(revisionProbeEvery)
+			observeEvidence(t, r.store, capturedRunAt(t, "in_progress"))
+			sent := r.awaitSnapshot(t, head, "the change's send to end", func(snap headSnapshot) bool { return snap.sent.Failures > 0 || len(snap.owed()) == 0 })
+			if owed := sent.owed(); len(owed) != 1 || sent.sent.Failure != failNoStream || sent.acked() == owed[0].Seq {
+				t.Fatalf("the send left %+v owing %+v, want its revision owed and its send failed for %q: no consumer took it", sent.sent, owed, failNoStream)
+			}
+			if state := r.publishing(t); state.RefusingSince.IsZero() {
+				t.Fatalf("the publishing state is %+v, want it refusing revisions while no consumer reads the stream", state)
+			}
+			fake.AwaitArmedAt(t, "the failed send's wait", fake.Now().Add(row.wait))
+			observeEvidence(t, r.store, capturedRunAt(t, "completed"))
+			owes := r.awaitSnapshot(t, head, "the head owing its kept revision and the current one", func(snap headSnapshot) bool { return len(snap.owed()) == 2 })
+			owing := owes.owed()
+			durable = r.durable(t)
+			testwait.Pause(2 * row.wait)
+			fake.Advance(row.wait)
+			fake.AwaitArmedAt(t, "the minute's probe", probe)
+			fake.Set(probe)
+			got := r.receive(t, durable, 2)
+			if got[0].revision.Seq != owing[0].Seq || got[1].revision.Seq != owing[1].Seq {
+				t.Fatalf("the durable took %d then %d, want the owed %d then %d", got[0].revision.Seq, got[1].revision.Seq, owing[0].Seq, owing[1].Seq)
+			}
+			r.awaitSnapshot(t, head, "every owed revision marked", func(snap headSnapshot) bool { return len(snap.owed()) == 0 })
+		})
+	}
 }

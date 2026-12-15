@@ -832,14 +832,14 @@ func (s *Store) changeEvidence(ctx context.Context, head cievidence.Head, apply 
 	change, err := s.changeSource(ctx, head, func(value *evidenceValue, seq, _ uint64) bool { return apply(value, seq) })
 	if err != nil {
 		if refused := change.value; errors.Is(err, bus.ErrTooLarge) && len(refused.LastFull) > 0 && refused.readToAsk() != "" {
-			if renewal := s.renewAsk(ctx, head, refused.readToAsk()); renewal != nil {
+			if renewal := s.renewAsk(ctx, head, refused.readToAsk(), refused.Seq, false); renewal != nil {
 				err = errors.Join(err, renewal)
 			}
 		}
 		return evidenceValue{}, false, err
 	}
 	if change.owed != "" {
-		if err := s.renewAsk(ctx, head, change.owed); err != nil {
+		if err := s.renewAsk(ctx, head, change.owed, change.value.Seq, false); err != nil {
 			return change.value, change.committed, err
 		}
 	}

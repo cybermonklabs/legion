@@ -5,11 +5,14 @@ body: |-
   record from it. With `github` in `ENVOY_WEBHOOKS` the listener opens that bucket by name, on a
   connection of its own whose replies come under `_INBOX_envoy._listener_ci_evidence`, and never
   creates or updates it: provision it from its row (`cistore.EvidenceBucketConfig`) before the
-  listener starts. A listener that finds it absent, finds its NATS user may not look it up, or finds
-  it set otherwise than its row keeps `/webhook/github` answering `503`, logs `github webhook route
-  closed: the CI evidence bucket is not ready` at ERROR, answers `/healthz` `degraded` naming `CI
-  evidence bucket`, runs no CI summary loop and so publishes no `pr.<n>.checks` settlement, and
-  serves the rest; a restart after the bucket is provisioned opens the route and starts the loop.
+  listener starts. While a listener finds it absent, finds its NATS user may not look it up, or finds
+  it set otherwise than its row, `/webhook/github` answers `503` to `check_run`, `check_suite` and
+  `workflow_run` deliveries and publishes every other event, the listener logs `github webhook route
+  closed: the CI evidence bucket is not ready` at ERROR once for each reason, answers `/healthz`
+  `degraded` naming `CI evidence bucket`, runs no CI summary loop and so publishes no
+  `pr.<n>.checks` settlement, and serves the rest. It looks at the bucket again each minute, and
+  once the bucket is ready it logs `github webhook route open: the CI evidence bucket is ready`,
+  takes those events in and starts the loop, with no restart.
   A run that a listener of the release before recorded on a head with no evidence record is held
   in progress until Dispatch's read answer of the head returns it. Dispatch's CI writer binds the
   same bucket by name, on a connection of its own under `_INBOX_envoy._dispatch_ci_evidence`, logs

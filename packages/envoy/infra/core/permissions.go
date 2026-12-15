@@ -41,10 +41,11 @@ func ListenerHostPermissions(machineID string) Permissions {
 // webhook (its ENVOY_WEBHOOKS names github), as machine machineID (natsgrant.WebhookListenerHost):
 // ListenerHostPermissions with GitHub's lane taken off its publish deny, then the CI revisions'
 // subjects, envoy.ci.revisions.>, on which that listener's revision loop sends each head's revision
-// into the stream ENVOY_CI_REVISIONS, then the CI evidence bucket's calls and its own reply prefix
-// (natsgrant.ListenerCIEvidenceInbox), so a shared Host user subscribing _INBOX.> receives no
-// evidence reply. The set still denies Dispatch's lane. A gcp:NatsHub user with listenerMachineId
-// and githubWebhook holds it.
+// into the stream ENVOY_CI_REVISIONS, and that stream's info, which the loop reads around each send
+// to count a revision only into the stream while a consumer reads it, then the CI evidence bucket's
+// calls and its own reply prefix (natsgrant.ListenerCIEvidenceInbox), so a shared Host user
+// subscribing _INBOX.> receives no evidence reply. The set still denies Dispatch's lane. A
+// gcp:NatsHub user with listenerMachineId and githubWebhook holds it.
 func WebhookListenerHostPermissions(machineID string) Permissions {
 	return rules(natsgrant.WebhookListenerHost(machineID))
 }

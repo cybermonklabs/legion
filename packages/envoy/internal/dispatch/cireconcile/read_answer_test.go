@@ -580,7 +580,10 @@ func TestAReadRequestIsAnsweredByARevisionMarkedComplete(t *testing.T) {
 // state, the sequence its write committed and whether the answer is complete: a head whose row
 // says open, one whose row says closed (a closed unmerged pull request, which GitHub's list names
 // none of), one known only to GitHub's list of the commit's pull requests (merged), and one neither
-// names (none), whose pending commit status the answer carries.
+// names (none), whose pending commit status the answer carries. The state is the line's alone, so a
+// head whose list of pull requests GitHub refuses (403, which no later read mends) or gives up on
+// (502) after its whole read is still answered complete in that pass and its request deleted, and
+// its line names the state unknown and why.
 func TestEachAnsweredReadLogsItsHeadAndState(t *testing.T) {
 	t.Parallel()
 	h := newEvidenceHarness(t, evidenceBucket())
@@ -599,6 +602,15 @@ func TestEachAnsweredReadLogsItsHeadAndState(t *testing.T) {
 	for _, row := range rows {
 		h.askRead(capturedHead(row.sha))
 	}
+	unread := []struct {
+		sha    string
+		status int
+	}{{fmt.Sprintf("%040x", 7102), http.StatusForbidden}, {fmt.Sprintf("%040x", 7103), http.StatusBadGateway}}
+	for i, row := range unread {
+		h.github.setCheckRuns(capturedRepository, row.sha, fullRun(capturedRepository, row.sha, int64(72+i), "build", "completed", "success", "2026-11-05T02:00:00Z"))
+		h.github.answerStatus("/repos/"+capturedRepository+"/commits/"+row.sha+"/pulls", row.status)
+		h.askRead(capturedHead(row.sha))
+	}
 
 	h.verifyPass()
 
@@ -606,13 +618,30 @@ func TestEachAnsweredReadLogsItsHeadAndState(t *testing.T) {
 		head := capturedHead(row.sha)
 		source := h.mustEvidenceOf(head)
 		line := h.answeredLine(head)
-		if line["state"] != row.state || line["complete"] != true || recordSeq(t, line) != source.Seq {
-			t.Fatalf("the line of %s is %v, want state %s, complete, at the record's sequence %d", head, line, row.state, source.Seq)
+		if line["state"] != row.state || line["complete"] != true || recordSeq(t, line) != source.Seq || line["state_error"] != nil {
+			t.Fatalf("the line of %s is %v, want state %s, complete, at the record's sequence %d, with no state_error", head, line, row.state, source.Seq)
 		}
 	}
 	if statuses := h.mustEvidenceOf(capturedHead(unnamedHead)).Record.Statuses; len(statuses) != 1 || statuses[0].State != cievidence.StatePending ||
 		statuses[0].Context != "scratch-proof-gate" || statuses[0].CreatorLogin == "" {
 		t.Fatalf("the unnamed head's record holds statuses %+v, want its pending scratch-proof-gate with its creator", statuses)
+	}
+	for _, row := range unread {
+		head := capturedHead(row.sha)
+		source, recorded := h.evidenceOf(head)
+		lines := h.answeredLines(head)
+		switch {
+		case !recorded || len(lines) != 1:
+			t.Errorf("GitHub answered %d to the pull requests of %s: its answer recorded %v, %d %q lines; want the answer recorded and one line",
+				row.status, head, recorded, len(lines), answeredMessage)
+		case lines[0]["state"] != "unknown" || lines[0]["state_error"] == nil || lines[0]["complete"] != true || recordSeq(t, lines[0]) != source.Seq ||
+			!source.Complete || !source.AnswersRead:
+			t.Errorf("GitHub answered %d to the pull requests of %s: the line is %v, the record complete %v and answering the read %v; want state unknown with its state_error, complete, at the record's sequence %d, and the record complete and answering the read",
+				row.status, head, lines[0], source.Complete, source.AnswersRead, source.Seq)
+		}
+		if h.asked(head) {
+			t.Errorf("GitHub answered %d to the pull requests of %s: its read request is still in the CI bucket, for a later pass to read whole again", row.status, head)
+		}
 	}
 }
 
@@ -846,6 +875,38 @@ func TestAReadOfAHeadTheAppCannotReadIsAnsweredNotComplete(t *testing.T) {
 		if h.asked(head) {
 			t.Fatalf("%s: the answered read request is still in the CI bucket", row.name)
 		}
+	}
+}
+
+// The answer of a head GitHub refuses is written before the head's row is read for its line, so a
+// row that cannot be read leaves that answer written, not complete with GitHub's refusal, and its
+// request deleted, and the line names the state unknown and why.
+func TestAnUnreadableHeadIsAnsweredThoughItsRowIsNotRead(t *testing.T) {
+	t.Parallel()
+	h := newEvidenceHarness(t, evidenceBucket())
+	h.grant("statuses", "actions")
+	h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
+	head := cievidence.Head{Owner: gitHubOwner, Repo: gitHubName, SHA: fmt.Sprintf("%040x", 4201)}
+	h.github.answerStatus("/repos/"+gitHubRepository+"/commits/"+head.SHA+"/check-runs", http.StatusNotFound)
+	h.askRead(head)
+	h.hideProofRows()
+
+	h.verifyPass()
+
+	source, recorded := h.evidenceOf(head)
+	lines := h.answeredLines(head)
+	if !recorded || len(lines) != 1 {
+		t.Fatalf("the answer recorded %v, %d %q lines; want the answer recorded and one line:\n%s", recorded, len(lines), answeredMessage, h.logs.String())
+	}
+	line := lines[0]
+	cause, _ := line["cause"].(string)
+	if line["state"] != "unknown" || line["state_error"] == nil || line["complete"] != false || !strings.Contains(cause, "GitHub answered 404") ||
+		recordSeq(t, line) != source.Seq || source.Complete || source.Unreadable == "" {
+		t.Fatalf("the line is %v and the record complete %v with the cause %q; want state unknown with its state_error, not complete, GitHub's 404 its cause, at the record's sequence %d, and the record not complete with its cause",
+			line, source.Complete, source.Unreadable, source.Seq)
+	}
+	if h.asked(head) {
+		t.Fatal("the answered read request is still in the CI bucket, for a later pass to read whole again")
 	}
 }
 
@@ -1458,9 +1519,11 @@ func TestAHoldTheAnswersOwnWriteBridgesRenewsTheRequestOrFailsTheAnswer(t *testi
 	}
 }
 
-// A source redelivery or claim that renews a covered-but-held head's request while its answer is
-// in flight needs a follow-up whole read. Count both reads and their GitHub requests.
-func TestRenewingACoveredButHeldHeadsRequestCostsAFollowUpWholeRead(t *testing.T) {
+// A source redelivery or claim that renews a covered-but-held head's request while its answer is in
+// flight renews it at the sequence the answer passes, for the cause the answer covers: the answer's
+// delete discharges it, and no follow-up whole read is sent. Count the reads and their GitHub
+// requests.
+func TestRenewingACoveredButHeldHeadsRequestCostsNoFollowUpWholeRead(t *testing.T) {
 	t.Parallel()
 	for _, claim := range []bool{false, true} {
 		t.Run(map[bool]string{false: "unchanged source redelivery", true: "accounted claim path"}[claim], func(t *testing.T) {
@@ -1474,7 +1537,10 @@ func TestRenewingACoveredButHeldHeadsRequestCostsAFollowUpWholeRead(t *testing.T
 			head := cievidence.Head{Owner: gitHubOwner, Repo: gitHubName, SHA: headSHA}
 			h.post("check_run", webhookBody("check_run", run), "first")
 			firstSeq := h.mustEvidenceOf(head).Seq
+			listed := h.askRevision(head)
+			var renewed uint64
 			h.afterBoundary(func() {
+				defer func() { renewed = h.askRevision(head) }()
 				if !claim {
 					h.post("check_run", webhookBody("check_run", run), "redelivery")
 					return
@@ -1490,26 +1556,22 @@ func TestRenewingACoveredButHeldHeadsRequestCostsAFollowUpWholeRead(t *testing.T
 			})
 			advance := h.clockAt(harnessStart)
 			h.verifyPass()
-			if !h.asked(head) {
-				t.Fatal("the in-flight renewal was lost")
+			if renewed <= listed {
+				t.Fatalf("the in-flight renewal left the request at %d, want it past the listed %d", renewed, listed)
+			}
+			if h.asked(head) {
+				t.Fatal("the in-flight renewal outlived the answer that covers its cause")
 			}
 			if source := h.mustEvidenceOf(head); source.Complete || len(source.Record.CheckRuns) != 1 || !source.Record.CheckRuns[0].Held ||
 				source.Seq != firstSeq+1 {
 				t.Fatalf("the covered-but-held answer left %+v, want only the answer's source change and a held run", source)
 			}
-			advance(ReadRequestInterval)
-			h.verifyPass()
 			lines := h.answeredLines(head)
-			if len(lines) != 2 || h.asked(head) {
-				t.Fatalf("the follow-up left %d answered reads, request present %t; want two reads and quiescence", len(lines), h.asked(head))
-			}
-			requests := number(t, lines[0], "requests") + number(t, lines[1], "requests")
-			t.Logf("covered-but-held renewal: %d whole reads, %d GitHub requests (%d follow-up requests)",
-				len(lines), requests, number(t, lines[1], "requests"))
+			t.Logf("covered-but-held renewal: %d whole read, %d GitHub requests", len(lines), number(t, lines[0], "requests"))
 			advance(ReadRequestInterval)
 			h.verifyPass()
-			if len(h.answeredLines(head)) != 2 {
-				t.Fatal("a covered-but-held answer did not quiesce")
+			if len(h.answeredLines(head)) != 1 {
+				t.Fatalf("the in-flight renewal cost %d follow-up whole reads, want none", len(h.answeredLines(head))-1)
 			}
 		})
 	}

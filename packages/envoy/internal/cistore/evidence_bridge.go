@@ -15,6 +15,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
@@ -222,7 +223,7 @@ func (s *Store) writeAnswer(ctx context.Context, head cievidence.Head, boundary 
 
 // headRecords reads each pull request's record of head the bucket holds, in pull request order: one
 // scan of the bucket's keys of the head (Key's owner, repository and SHA, with any pull request),
-// within ctx, each value decoded as the copy decodes a record (decodeState), so a retired head
+// within ctx, each value decoded as the copy decodes a record (DecodeState), so a retired head
 // record, a value stored under a key its identity does not build and one that does not decode are
 // passed over. No request key (five tokens) and no read request of the contract (cievidence.AskKey,
 // five tokens) matches the four-token pattern.
@@ -230,7 +231,7 @@ func (s *Store) headRecords(ctx context.Context, head cievidence.Head) ([]State,
 	keys := cievidence.Segment(head.Owner) + "." + cievidence.Segment(head.Repo) + ".*." + cievidence.Segment(head.SHA)
 	var records []State
 	_, err := kvwatch.ScanExistingKeys(ctx, s.kv(), keys, "head records", RecordWait, s.logger.Slog(), func(entry kvwatch.Entry) error {
-		st, keep, err := decodeState(entry)
+		st, keep, err := DecodeState(entry)
 		if err == nil && keep && st.Owner == head.Owner && st.Repo == head.Repo && st.SHA == head.SHA {
 			records = append(records, st)
 		}
@@ -322,7 +323,7 @@ func (s *Store) bridgeRead(ctx context.Context, st State) (bool, error) {
 	}
 	if value.accountsFor(st) && !value.gatesPublish(st) && !s.restores(value, st) {
 		if reason := value.readToAsk(); reason != "" {
-			return false, s.renewAsk(ctx, head, reason)
+			return false, s.renewAsk(ctx, head, reason, value.Seq, false)
 		}
 		return false, nil
 	}
@@ -335,7 +336,9 @@ func (s *Store) bridgeRead(ctx context.Context, st State) (bool, error) {
 // write from it (settlementFrom) changes st where st is a record the build before wrote last
 // (derivedExt nil), or changes st's readiness, groups, snapshot or marker where this build derived
 // st. A write of a derived record that would change only Ext's EvidenceSeq or Listing, or a
-// check's App, restores nothing. With no active evidence the bridge's own guards hold the record
+// check's App, restores nothing. The write is judged as it is written: where value's statuses take
+// the record past its bound, they give way (atBounds), so a record whose statuses gave way there is
+// not written again for them. With no active evidence the bridge's own guards hold the record
 // (Option X), and this restores nothing.
 func (s *Store) restores(value evidenceValue, st State) bool {
 	if value.Seq == 0 {
@@ -348,7 +351,21 @@ func (s *Store) restores(value evidenceValue, st State) bool {
 	if derivedExt(st.Ext) == nil {
 		return true
 	}
-	return settlementReady(st) != settlementReady(derived) || st.Hash() != derived.Hash() ||
+	for _, way := range []giveWay{newestGiveWay, statusesGiveWay} {
+		if len(derived.Statuses) == 0 && len(derived.Ext.AllStatuses) == 0 {
+			break
+		}
+		probe := derived
+		if _, err := sealRecord(Key(st.Owner, st.Repo, st.Number, st.SHA), &probe, true, st.Hash(), st.Generation); !errors.Is(err, bus.ErrTooLarge) {
+			break
+		}
+		derived, stale = st, false
+		derived.giveWay = way
+		if !s.settlementFrom(value, nil, &stale)(&derived) {
+			return stale
+		}
+	}
+	return SettlementReady(st) != SettlementReady(derived) || st.Hash() != derived.Hash() ||
 		!maps.Equal(groupsOf(st, settledPlacement(st)), groupsOf(derived, settledPlacement(derived))) ||
 		!slices.Equal(st.Ext.UnresolvedRuns, derived.Ext.UnresolvedRuns)
 }
@@ -526,6 +543,7 @@ func (value evidenceValue) clone() evidenceValue {
 	value.LowerBounds = maps.Clone(value.LowerBounds)
 	value.LastFull = maps.Clone(value.LastFull)
 	value.BridgedPulls = slices.Clone(value.BridgedPulls)
+	value.Unmendable = slices.Clone(value.Unmendable)
 	return value
 }
 

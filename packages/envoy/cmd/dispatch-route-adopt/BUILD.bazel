@@ -26,6 +26,7 @@ go_test(
     timeout = "long",  # keep
     srcs = ["adopt_test.go"],
     data = glob(["testdata/**"]),
+    deadline = 900,  # keep
     embed = [":dispatch-route-adopt_lib"],
     deps = ["//packages/envoy/testexec"],
 )

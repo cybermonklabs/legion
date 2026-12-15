@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -284,11 +285,17 @@ func newHarnessOn(t *testing.T, verdict, uri string, options ...bus.ConnectOptio
 // IO timeout contexts use the test's wall-clock give-up without changing that stamp clock or
 // the backoffs. The caller's context and the bus's own limits still apply.
 func (h *harness) openWriter(now func() time.Time, watchOptions ...kvwatch.Option) func() (Writer, error) {
+	return h.openWriterWith(now, nil, watchOptions...)
+}
+
+// openWriterWith is openWriter, each writer it binds given extra beside the harness's own options:
+// a test's handle on a bucket the writer writes through (cistore.WithWriterStateBucket).
+func (h *harness) openWriterWith(now func() time.Time, extra []cistore.WriterOption, watchOptions ...kvwatch.Option) func() (Writer, error) {
 	requests := cistore.NewVerifyWatch(logging.New("writer"), watchOptions...)
 	h.t.Cleanup(func() { requests.End(h.natsGiveUp) })
 	stamps := cistore.WithWriterClock(clocktest.TimeoutsAtGiveUp(h.t, clocktest.WithNow(clock.Real(), now)))
 	return func() (Writer, error) {
-		options := []cistore.WriterOption{stamps}
+		options := append([]cistore.WriterOption{stamps}, extra...)
 		if h.evidence.Opened() {
 			options = append(options, cistore.WithWriterEvidenceBucket(h.evidence))
 		}
@@ -729,8 +736,11 @@ func (h *harness) recordAt(repository string, number int64, sha string) (*cistor
 		h.t.Fatalf("%q is no owner/name", repository)
 	}
 	entry, err := h.ci.Get(cistore.Key(owner, name, strconv.FormatInt(number, 10), sha))
-	if err != nil {
+	if errors.Is(err, nats.ErrKeyNotFound) {
 		return nil, 0
+	}
+	if err != nil {
+		h.t.Fatalf("read the CI record of %s#%d at %s: %v", repository, number, sha, err)
 	}
 	var state cistore.State
 	if err := json.Unmarshal(entry.Value(), &state); err != nil {
