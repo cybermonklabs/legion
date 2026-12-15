@@ -1680,7 +1680,7 @@
         "a document table whose cell names an issue with a long title is no wider than its column": 4.26
       },
       "document-way-back.e2e.ts": {
-        "a document's title is corrected and a document made by mistake is removed, from its row and from its own page": 7.74
+        "a document's title is corrected and a document made by mistake is deleted, from its row and from its own page": 7.74
       },
       "document.e2e.ts": {
         "a document's connection dot stays on the line with its version actions": 2.34,
@@ -4849,7 +4849,7 @@
     }
   },
   "source": {
-    "command": "bun e2e/tools/shard-weights.ts --main 28; the first project-default-assignee.e2e.ts row carries the weight main's reports measured under its old title, a question on an issue nobody holds follows its project's default assignee between two open Inboxes; the layout-rule.stub.e2e.ts rows and file are under stub-layout with the seconds main's reports measured for them under stub, and the stub and stub-layout medians are each read over that project's own rows",
+    "command": "bun e2e/tools/shard-weights.ts --main 28; the first project-default-assignee.e2e.ts row carries the weight main's reports measured under its old title, a question on an issue nobody holds follows its project's default assignee between two open Inboxes; the first document-way-back.e2e.ts row carries the weight main's reports measured under its old title, a document's title is corrected and a document made by mistake is removed, from its row and from its own page; the layout-rule.stub.e2e.ts rows and file are under stub-layout with the seconds main's reports measured for them under stub, and the stub and stub-layout medians are each read over that project's own rows",
     "read": "2026-12-08T15:26:50.907Z",
     "runs": [
       {
