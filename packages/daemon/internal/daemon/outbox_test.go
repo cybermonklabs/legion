@@ -2380,8 +2380,9 @@ func TestOutboxRoleMessageToAClaimNotReleasedIsPublished(t *testing.T) {
 // only the first. While the claim is released the row neither publishes, which would raise a wake
 // the queued start already brings, nor ends. Once the claim is launched, a publish the listener
 // answers with no holder waits for the session to hold its topic, and a publish that reaches it
-// ends the row. A role with no wake coming keeps the rules above: the row ends undelivered, and so
-// does a row whose session said ready, which holds its topic, whatever resume stands open.
+// ends the row: a session that said ready claims its role's topic only at its first turn, so a
+// ready session the listener answers with no holder is still owed the row while its resume stands
+// open. A role with no wake coming keeps the rules above: the row ends undelivered.
 func TestOutboxRoleMessageToARoleAWakeIsBringingBackWaitsForItsSession(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -2390,7 +2391,7 @@ func TestOutboxRoleMessageToARoleAWakeIsBringingBackWaitsForItsSession(t *testin
 	for _, tc := range []struct {
 		name     string
 		released bool
-		// ready is a claim whose session said ready (supervise.SaidReady): working on a turn.
+		// ready is a claim whose session said ready (supervise.SaidReady) before its first turn.
 		ready  bool
 		resume bool
 		answer error
@@ -2403,7 +2404,8 @@ func TestOutboxRoleMessageToARoleAWakeIsBringingBackWaitsForItsSession(t *testin
 		{name: "launched under the wake, its session not holding the topic yet", resume: true, answer: noHolder, wait: true, publishes: 1},
 		{name: "launched under the wake, its session holding the topic", resume: true, publishes: 1},
 		{name: "launched with no wake, no holder", answer: noHolder, publishes: 1},
-		{name: "a session that said ready, no holder, a resume still open", ready: true, resume: true, answer: noHolder, publishes: 1},
+		{name: "a session that said ready, no holder, a resume still open", ready: true, resume: true, answer: noHolder, wait: true, publishes: 1},
+		{name: "a session that said ready, no holder, no open resume", ready: true, answer: noHolder, publishes: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

@@ -3011,7 +3011,10 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 		if stopped, err = r.heldMessageOwed(ctx, row, held); err != nil {
 			return err
 		}
-		if stopped == 0 {
+		// A released claim's debt is read before the publish, which would raise a wake the queued
+		// start already brings; a launched claim's only once the listener answers that no session
+		// holds the role's topic (below), so a row a live holder takes costs no store read.
+		if stopped == 0 && held.Released() {
 			if woken, err = r.wokenMessageOwed(ctx, held); err != nil {
 				return err
 			}
@@ -3033,6 +3036,15 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 		}
 	}
 	err := r.publish(ctx, notify.RoleTopicPrefix+payload.Role, payload.Body, payload.Body, record.OutboxKey(row.ID))
+	if errors.Is(err, notify.ErrNoHolder) && stopped == 0 && !woken && r.supervisor != nil {
+		if held := r.supervisedClaim(claim.Token(payload.Role)); !held.Released() {
+			owed, readErr := r.wokenMessageOwed(ctx, held)
+			if readErr != nil {
+				return readErr
+			}
+			woken = owed
+		}
+	}
 	if errors.Is(err, notify.ErrHolderUnresponsive) {
 		// A wait, not a failure: settle logs a wait.ErrWaiting at INFO, then DEBUG, and at WARN
 		// from attempt waitWarnAttempts on, rather than ERROR on every attempt, as the notice
@@ -3116,17 +3128,17 @@ func (r *outbox) heldMessageOwed(ctx context.Context, row record.OutboxRow, view
 }
 
 // wokenMessageOwed is whether a role message row is owed to the role of claim view because a wake
-// is already bringing that role back (roleMessage): the claim is released, or launched and its
-// session has not said ready yet (supervise.SaidReady), and it has a resume a wake opened that has
+// is already bringing that role back (roleMessage): the claim has a resume a wake opened that has
 // had no first turn yet (store.Store.OpenPodResume), which the wake's queued start or launch holds.
-// A session that said ready holds its role's topic, so a claim whose session did is owed nothing
-// here, and its resume is not read. The debt ends undelivered when that resume closes with no
-// first turn, as a later release closes it, when the claim is gone (supervise.Claim.Gone) and not
-// released, and when a released claim's issue can no longer be woken (wakeableIssue). It ends
-// delivered at the role's first turn, after which the row publishes as any row does. A claim this
-// daemon does not supervise has the zero view and is owed nothing.
+// A launched claim's session can have said ready and still not hold its role's topic, which its
+// plugin claims at the first turn, so the resume, which that turn closes, is the one reading. The
+// debt ends undelivered when that resume closes with no first turn, as a later release closes it,
+// when the claim is gone (supervise.Claim.Gone) and not released, and when a released claim's
+// issue can no longer be woken (wakeableIssue). It ends delivered at the role's first turn, after
+// which the row publishes as any row does. A claim this daemon does not supervise has the zero
+// view and is owed nothing.
 func (r *outbox) wokenMessageOwed(ctx context.Context, view supervise.ClaimView) (bool, error) {
-	if view.Issue == "" || (view.Gone() && !view.Released()) || (!view.Released() && supervise.SaidReady(view.State)) {
+	if view.Issue == "" || (view.Gone() && !view.Released()) {
 		return false, nil
 	}
 	if view.Released() {
