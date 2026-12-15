@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -121,14 +122,15 @@ func r4OutputsCompareAttemptSetsLogged(t *testing.T, caseID string, w, b *r4Nati
 	t.Helper()
 	if b == nil {
 		var wObs *r4Observation
-		var wh r4ComparisonConfig
+		var wInterests, wh r4ComparisonConfig
 		if w != nil {
 			o := r4OutputsWithLogs(w.obs, wLogs)
 			wObs = &o
 			wh = r4NativeAttemptComparison(t, *w, hd, ruleID, slot, kind)
 			r4OutputsSideConfig(t, &wh, wLogs, hLogs, true)
+			r4WindowInterestReads(&wInterests, w.obs)
 		}
-		r4NativeAssertCompareTriple(t, caseID, wObs, nil, r4OutputsWithLogs(hd.obs, hLogs), r4ComparisonConfig{}, wh)
+		r4NativeAssertCompareTriple(t, caseID, wObs, nil, r4OutputsWithLogs(hd.obs, hLogs), wInterests, wh)
 		if w != nil {
 			r4OutputsLogControls(t, caseID, wLogs.logs, hLogs.logs, wh.IDBinder)
 		}
@@ -142,6 +144,7 @@ func r4OutputsCompareAttemptSetsLogged(t *testing.T, caseID string, w, b *r4Nati
 		o := r4OutputsWithLogs(w.obs, wLogs)
 		wObs = &o
 		wb = r4NativeAttemptComparison(t, *w, *b, "", "", "")
+		r4WindowInterestReads(&wb, w.obs)
 		r4OutputsSideConfig(t, &wb, wLogs, bLogs, false)
 	}
 	bObs := r4OutputsWithLogs(b.obs, bLogs)
@@ -177,7 +180,7 @@ func r4NativeClientTargetOutagesForm(t *testing.T, h *identifierRefusalsHarness,
 		})
 		defer eph.stop(t)
 
-		issueKey := r4NativeCreateIssue(t, eph.Stack, "D04 unreachable "+role)
+		issueKey := r4NativeCreateIssue(t, eph.Stack, "D04 unreachable")
 		start := time.Now().UTC()
 		ans, obsAns, logs, reqLog := r4OutputsSendLogged(t, eph.Stack, identifierBuiltRequest{
 			Method:     http.MethodDelete,
@@ -275,10 +278,10 @@ func r4NativeClientTargetOutagesForm(t *testing.T, h *identifierRefusalsHarness,
 		defer eph.stop(t)
 		mark := r4NativeLogMarkOf(eph.Stack)
 
-		issueKey := r4NativeCreateIssue(t, eph.Stack, "D04 outages "+role)
+		issueKey := r4NativeCreateIssue(t, eph.Stack, "D04 outages")
 
 		// Seed stored claim holder and delivery session_id so Interest, readSessionInfo and Successors build their GET targets from stored identifiers.
-		claimIssue := r4NativeCreateIssue(t, eph.Stack, "D04 stored claim "+role)
+		claimIssue := r4NativeCreateIssue(t, eph.Stack, "D04 stored claim")
 		claimActor, _ := json.Marshal(map[string]string{"kind": "session", "id": badID})
 		if _, err := eph.Stack.Pool.Exec(context.Background(),
 			`UPDATE issues SET claimed_by = $1::jsonb, claimed_at = now() WHERE key = $2`,
@@ -665,7 +668,10 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 		long503Err        string
 		prcloseWarnLine   string
 		prcloseWindow     identifierTimeWindow
-		native            r4NativeLogs
+		// prcloseEventAt is the event_at the fixture gave the idle pull request's head inside the
+		// prclose window, ten days before that side's own clock.
+		prcloseEventAt time.Time
+		native         r4NativeLogs
 		// windows holds the R4 window of each request whose outcome the case compares by its
 		// stored text, each through the state the case waits for.
 		windows r4Observation
@@ -684,7 +690,7 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 		defer eph.stop(t)
 		mark := r4NativeLogMarkOf(eph.Stack)
 
-		issueKey := r4NativeCreateIssue(t, eph.Stack, "D27 opaque reasons "+role)
+		issueKey := r4NativeCreateIssue(t, eph.Stack, "D27 opaque reasons")
 		out := d27RoleObs{
 			reasons:     map[string]reasonCaseObs{},
 			long500Errs: map[string]string{},
@@ -1044,7 +1050,7 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 		if ans := r4NativePutDeliverySettings(t, prCloseEph.Stack, "acme/d27-prclose", ".github/workflows/deploy.yml", ".github/workflows/pr-checks.yml"); ans.status != http.StatusOK {
 			t.Fatalf("%s d27 prclose put delivery settings status=%d", role, ans.status)
 		}
-		prIssue := r4NativeCreateIssue(t, prCloseEph.Stack, "D27 prclose idle PR "+role)
+		prIssue := r4NativeCreateIssue(t, prCloseEph.Stack, "D27 prclose idle PR")
 		prioBody, _ := json.Marshal(map[string]any{"id": "d27-prclose-prio", "title": "D27 priority"})
 		prioAns, _, _ := prCloseEph.Stack.sendBuilt(t, identifierBuiltRequest{
 			Method: http.MethodPost, Path: "/api/v1/priorities", Body: string(prioBody),
@@ -1071,10 +1077,11 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 		// warning was logged.
 		prcloseWindow := beginR4Window(t, prCloseEph.Stack.Pool, role+" prclose passes")
 		prcloseStart := time.Now().UTC().Add(-identifierWindowMargin)
-		if _, err := prCloseEph.Stack.Pool.Exec(context.Background(), `
+		if err := prCloseEph.Stack.Pool.QueryRow(context.Background(), `
 			INSERT INTO pull_request_heads (repo, number, head_sha, state, issue_key, url, event_at)
 			VALUES ('acme/d27-prclose', 42, '0123456789abcdef0123456789abcdef01234567', 'open', $1, 'https://github.com/acme/d27-prclose/pull/42', now() - interval '10 days')
-		`, prIssue); err != nil {
+			RETURNING event_at
+		`, prIssue).Scan(&out.prcloseEventAt); err != nil {
 			t.Fatalf("%s seed idle pull_request_heads for prclose: %v", role, err)
 		}
 		// Each pass logs this line again; the first, from the first pass that read the idle head,
@@ -1104,12 +1111,6 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 		bOut, left, leftRole = &b, b, "B"
 	}
 	hOut := probe(t, "H", h.Inputs.Head)
-	var bWindows *r4Observation
-	if bOut != nil {
-		bWindows = &bOut.windows
-	}
-	r4NativeAssertCompareTriple(t, "r4/listener-reason/windows", &wOut.windows, bWindows, hOut.windows, r4ComparisonConfig{}, r4ComparisonConfig{})
-
 	compareWriteEnvoyError := func(tc reasonCase, bh r4ComparisonConfig) {
 		t.Helper()
 		w, l, hd := wOut.reasons[tc.name], left.reasons[tc.name], hOut.reasons[tc.name]
@@ -1119,17 +1120,35 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 			r4ObserveWindow(&obs, "retry", c.retryEffects)
 			return r4OutputsWithLogs(obs, c.writeEnvoyLog)
 		}
+		wObs, hObs := observed("W", w), observed("H", hd)
 		var wb r4ComparisonConfig
 		var bObs *r4Observation
+		lObs := wObs
 		if bOut != nil {
 			r4OutputsSideConfig(t, &wb, w.writeEnvoyLog, l.writeEnvoyLog, false)
 			o := observed("B", l)
-			bObs = &o
+			bObs, lObs = &o, o
+			r4BindWindows(&wb, wObs, o)
+			r4WindowInterestReads(&wb, wObs)
 		}
 		r4OutputsSideConfig(t, &bh, l.writeEnvoyLog, hd.writeEnvoyLog, true)
-		wObs := observed("W", w)
+		r4BindWindows(&bh, lObs, hObs)
+		if tc.hasLoneCR {
+			// The attempt row and receipt each window wrote keep the reason as the answer does.
+			project := func(bVal string) (string, error) {
+				if !strings.Contains(bVal, tc.rawReason) {
+					return "", fmt.Errorf("%s stored reason holds no raw reason", leftRole)
+				}
+				return strings.ReplaceAll(bVal, tc.rawReason, tc.wantProj), nil
+			}
+			for _, c := range r4WindowCopies(lObs, hObs, []string{"message_deliveries", "events"}, "error", "payload.error") {
+				if value, _ := c.value.(string); strings.Contains(value, tc.rawReason) {
+					bh.TablePermissions = append(bh.TablePermissions, r4TablePermission{RuleID: "D27", Location: c.location(), Check: r4NativeExactStringPerm("D27", "", project).Check})
+				}
+			}
+		}
 		caseID := "r4/listener-reason/" + tc.name + "/writeEnvoyError"
-		r4NativeAssertCompareTriple(t, caseID, &wObs, bObs, observed("H", hd), wb, bh)
+		r4NativeAssertCompareTriple(t, caseID, &wObs, bObs, hObs, wb, bh)
 		r4OutputsLogControls(t, caseID, l.writeEnvoyLog.logs, hd.writeEnvoyLog.logs, bh.IDBinder)
 	}
 	for _, tc := range cases {
@@ -1227,6 +1246,27 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 		r4OutputsObserveRequestLogs(&obs, agedLogs(out))
 		return obs
 	}
+	// agedBinds are the created_at the fixture ages the role_not_kept attempts of l and r to.
+	agedBinds := func(l, r d27RoleObs) (pref, bare identifierTimestampBinding) {
+		aged := func(l, r agedRetryObs) identifierTimestampBinding {
+			return identifierTimestampBinding{SourceColumn: "message_deliveries.created_at", LeftExpected: l.agedAt, RightExpected: r.agedAt, Preexisting: true}
+		}
+		return aged(l.rnkPrefAged, r.rnkPrefAged), aged(l.rnkBareAged, r.rnkBareAged)
+	}
+	// roleNotKeptCopies permits, at each copy of a role_not_kept reason in the rows a window of
+	// left changed (an attempt's error and its receipt's), H's copy with the answer's slot written
+	// as the whole-identifier words, as the answer and the attempt rows are; slots names each
+	// answer's slot.
+	roleNotKeptCopies := func(left, right r4Observation, slots map[string]string) []r4PermittedTransform {
+		var out []r4PermittedTransform
+		for _, c := range r4WindowCopies(left, right, []string{"message_deliveries", "events"}, "error", "payload.error") {
+			slot := slots[c.answer]
+			if value, _ := c.value.(string); slot != "" && strings.Contains(value, slot) {
+				out = append(out, r4PermittedTransform{RuleID: "D27", Location: c.location(), Kind: r4TransformWholeIdentifier, Slot: slot})
+			}
+		}
+		return out
+	}
 	// agedConfig binds the aged retries' message ids and aged created_at of l and r.
 	agedConfig := func(t *testing.T, l, r d27RoleObs) r4ComparisonConfig {
 		t.Helper()
@@ -1237,18 +1277,7 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 		if err := binder.BindPair(l.rnkBareAged.msgID, r.rnkBareAged.msgID, "messages.id"); err != nil {
 			t.Fatalf("bind d27 rnk-bare message id: %v", err)
 		}
-		prefBind := identifierTimestampBinding{
-			SourceColumn:  "message_deliveries.created_at",
-			LeftExpected:  l.rnkPrefAged.agedAt,
-			RightExpected: r.rnkPrefAged.agedAt,
-			Preexisting:   true,
-		}
-		bareBind := identifierTimestampBinding{
-			SourceColumn:  "message_deliveries.created_at",
-			LeftExpected:  l.rnkBareAged.agedAt,
-			RightExpected: r.rnkBareAged.agedAt,
-			Preexisting:   true,
-		}
+		prefBind, bareBind := agedBinds(l, r)
 		return r4ComparisonConfig{
 			IDBinder: binder,
 			AnswerConfigs: map[string]identifierComparisonConfig{
@@ -1280,12 +1309,14 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 	bhAged := func(t *testing.T, l, r d27RoleObs) r4ComparisonConfig {
 		t.Helper()
 		cfg := agedConfig(t, l, r)
+		prefSlot, bareSlot := rnkPrefL+"\r"+rnkPrefR, rnkBareL+"\r"+rnkBareR
 		cfg.Permitted = []r4PermittedTransform{
-			{RuleID: "D27", Location: r4JSONLocation("rnk_pref_retry", "$.error"), Kind: r4TransformWholeIdentifier, Slot: rnkPrefL + "\r" + rnkPrefR},
-			{RuleID: "D27", Location: r4JSONLocation("rnk_bare_retry", "$.error"), Kind: r4TransformWholeIdentifier, Slot: rnkBareL + "\r" + rnkBareR},
-			{RuleID: "D27", Location: r4TableLocation("message_deliveries", "route=rnk-pref", "error"), Kind: r4TransformWholeIdentifier, Slot: rnkPrefL + "\r" + rnkPrefR},
-			{RuleID: "D27", Location: r4TableLocation("message_deliveries", "route=rnk-bare", "error"), Kind: r4TransformWholeIdentifier, Slot: rnkBareL + "\r" + rnkBareR},
+			{RuleID: "D27", Location: r4JSONLocation("rnk_pref_retry", "$.error"), Kind: r4TransformWholeIdentifier, Slot: prefSlot},
+			{RuleID: "D27", Location: r4JSONLocation("rnk_bare_retry", "$.error"), Kind: r4TransformWholeIdentifier, Slot: bareSlot},
+			{RuleID: "D27", Location: r4TableLocation("message_deliveries", "route=rnk-pref", "error"), Kind: r4TransformWholeIdentifier, Slot: prefSlot},
+			{RuleID: "D27", Location: r4TableLocation("message_deliveries", "route=rnk-bare", "error"), Kind: r4TransformWholeIdentifier, Slot: bareSlot},
 		}
+		cfg.Permitted = append(cfg.Permitted, roleNotKeptCopies(agedObs("left", l), agedObs("right", r), map[string]string{"rnk_pref_retry": prefSlot, "rnk_bare_retry": bareSlot})...)
 		r4OutputsRequestLogConfig(&cfg, agedLogs(l), agedLogs(r), true)
 		return cfg
 	}
@@ -1304,6 +1335,43 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 	bh := bhAged(t, left, hOut)
 	r4NativeAssertCompareTriple(t, "r4/listener-reason/role-not-kept/aged-retry", &wAged, bAged, agedObs("H", hOut), wb, bh)
 	r4OutputsLogControls(t, "r4/listener-reason/role-not-kept/aged-retry", agedLogs(left), agedLogs(hOut), bh.IDBinder)
+
+	// windowsConfig compares r's windows with l's: what each window needs bound from each side's
+	// own capture (r4BindWindows); the created_at the fixture ages each role_not_kept attempt to and
+	// the event_at it gives the idle head, each inside its window; and from B to H (toHead) each
+	// copy of a role_not_kept reason as the whole-identifier words, from W to B list v1's WB-1.
+	windowsConfig := func(l, r d27RoleObs, toHead bool) r4ComparisonConfig {
+		var cfg r4ComparisonConfig
+		r4BindWindows(&cfg, l.windows, r.windows)
+		pref, bare := agedBinds(l, r)
+		for name, bind := range map[string]identifierTimestampBinding{
+			"window:d27-rnk-pref": pref,
+			"window:d27-rnk-bare": bare,
+			"window:prclose":      {SourceColumn: "pull_request_heads.event_at", LeftExpected: l.prcloseEventAt, RightExpected: r.prcloseEventAt, Preexisting: true},
+		} {
+			answer := cfg.AnswerConfigs[name]
+			answer.TimestampPaths = maps.Clone(answer.TimestampPaths)
+			if answer.TimestampPaths == nil {
+				answer.TimestampPaths = map[string]identifierTimestampBinding{}
+			}
+			answer.TimestampPaths["source:"+bind.SourceColumn] = bind
+			cfg.AnswerConfigs[name] = answer
+		}
+		if !toHead {
+			r4WindowInterestReads(&cfg, l.windows)
+			return cfg
+		}
+		cfg.Permitted = roleNotKeptCopies(l.windows, r.windows, map[string]string{
+			"window:d27-rnk-pref": rnkPrefL + "\r" + rnkPrefR, "window:d27-rnk-bare": rnkBareL + "\r" + rnkBareR,
+		})
+		return cfg
+	}
+	var bWindows *r4Observation
+	var wbWindows r4ComparisonConfig
+	if bOut != nil {
+		bWindows, wbWindows = &bOut.windows, windowsConfig(wOut, *bOut, false)
+	}
+	r4NativeAssertCompareTriple(t, "r4/listener-reason/windows", &wOut.windows, bWindows, hOut.windows, wbWindows, windowsConfig(left, hOut, true))
 
 	var bNative *r4NativeLogs
 	if bOut != nil {
@@ -1399,7 +1467,7 @@ func r4NativeClientRefusalLogConsumersForm(t *testing.T, h *identifierRefusalsHa
 		defer eph.stop(t)
 		mark := r4NativeLogMarkOf(eph.Stack)
 
-		issueKey := r4NativeCreateIssue(t, eph.Stack, "D31 named consumers "+role)
+		issueKey := r4NativeCreateIssue(t, eph.Stack, "D31 named consumers")
 		start := time.Now().UTC()
 		var allLogs []string
 		reqLogs := map[string]r4OutputsRequestLog{}
@@ -1883,13 +1951,13 @@ func r4NativeCaseDeliveryTitleResolveError(t *testing.T, h *identifierRefusalsHa
 		return res
 	}
 
-	hIssue := r4NativeCreateIssue(t, head, "P05 resolve error H")
+	hIssue := r4NativeCreateIssue(t, head, "P05 resolve error")
 	var bIssue, wIssue string
 	if base != nil {
-		bIssue = r4NativeCreateIssue(t, base, "P05 resolve error B")
+		bIssue = r4NativeCreateIssue(t, base, "P05 resolve error")
 	}
 	if warn != nil {
-		wIssue = r4NativeCreateIssue(t, warn, "P05 resolve error W")
+		wIssue = r4NativeCreateIssue(t, warn, "P05 resolve error")
 	}
 
 	for _, tc := range cases {
@@ -1981,7 +2049,7 @@ func r4NativeCaseDeliveryTitleResolveError(t *testing.T, h *identifierRefusalsHa
 			})
 			defer eph.stop(t)
 			mark := r4NativeLogMarkOf(eph.Stack)
-			issueKey := r4NativeCreateIssue(t, eph.Stack, "D28 lone-CR sid "+role)
+			issueKey := r4NativeCreateIssue(t, eph.Stack, "D28 lone-CR sid")
 			cleanSid := "r4-d28-seed-clean"
 			r4NativeRegisterSession(t, eph.Stack, cleanSid, map[string]any{"capabilities": []string{"aside"}})
 			mb, _ := json.Marshal(map[string]any{"body": "D28 seed", "target": "session:" + cleanSid, "delivery": "aside"})
@@ -2104,6 +2172,7 @@ func r4NativeCaseDeliveryTitleResolveError(t *testing.T, h *identifierRefusalsHa
 		var bNative *r4NativeLogs
 		if bOut != nil {
 			wb = r4NativeAttemptComparison(t, wOut.attempts, bOut.attempts, "", "", "")
+			r4WindowInterestReads(&wb, wOut.attempts.obs)
 			r4OutputsSideConfig(t, &wb, wOut.logs, bOut.logs, false)
 			o := r4OutputsWithLogs(bOut.attempts.obs, bOut.logs)
 			bObs, bNative = &o, &bOut.native
@@ -2308,7 +2377,7 @@ func r4NativeCaseDeliveryTitleReceiptProducers(t *testing.T, h *identifierRefusa
 		})
 		defer eph.stop(t)
 		mark := r4NativeLogMarkOf(eph.Stack)
-		issueKey := r4NativeCreateIssue(t, eph.Stack, "P05 answered "+role+" "+tc.name)
+		issueKey := r4NativeCreateIssue(t, eph.Stack, "P05 answered "+tc.name)
 		sid := "r4-p05-ans-" + tc.name
 		if reg := r4NativeRegisterSession(t, eph.Stack, sid, map[string]any{
 			"title":        tc.title,
@@ -2391,13 +2460,13 @@ func r4NativeCaseDeliveryTitleReceiptProducers(t *testing.T, h *identifierRefusa
 		}
 	}
 
-	hIssue := r4NativeCreateIssue(t, head, "P05 receipt H")
+	hIssue := r4NativeCreateIssue(t, head, "P05 receipt")
 	var bIssue, wIssue string
 	if base != nil {
-		bIssue = r4NativeCreateIssue(t, base, "P05 receipt B")
+		bIssue = r4NativeCreateIssue(t, base, "P05 receipt")
 	}
 	if warn != nil {
-		wIssue = r4NativeCreateIssue(t, warn, "P05 receipt W")
+		wIssue = r4NativeCreateIssue(t, warn, "P05 receipt")
 	}
 
 	compareReceiptNonTitle := func(t *testing.T, label, leftRole string, bP, hP receiptPayload) {

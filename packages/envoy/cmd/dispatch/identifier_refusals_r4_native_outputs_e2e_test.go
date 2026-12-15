@@ -299,9 +299,10 @@ func r4OutputsSamePath(left, right string, binder *identifierIDBinder) error {
 // bytes: each line's time to its request's window; the access line's request-scoped fields to each
 // side's own request (checkOwn), its two paths differing only by IDs cfg.IDBinder binds, and the
 // message and envelope IDs a send names (accesslog NoteDirectSend, NoteDirectMessage) through that
-// binder; every other attribute, db_calls among them, exact. From B to H (toHead), an access path
-// whose decoded form holds a lone CR takes D13's mounted route pattern, or '-' for a request no
-// route matched.
+// binder; db_calls exact from B to H (toHead) and any count from W to B, whose releases run
+// different numbers of statements for one request; every other attribute exact. From B to H, an
+// access path whose decoded form holds a lone CR takes D13's mounted route pattern, or '-' for a
+// request no route matched.
 func r4OutputsRequestLogConfig(cfg *r4ComparisonConfig, left, right map[string]r4OutputsRequestLog, toHead bool) {
 	if cfg.IDBinder == nil {
 		cfg.IDBinder = newIdentifierIDBinder()
@@ -340,6 +341,9 @@ func r4OutputsRequestLogConfig(cfg *r4ComparisonConfig, left, right map[string]r
 				}
 				return nil
 			}
+		}
+		if !toHead {
+			cfg.LogRunScopedAttrs[access+".db_calls"] = r4APIHostNonNegativeIntAttr
 		}
 		if toHead && r.loneCR {
 			want, _ := r.access.Attrs["route"].(string)
@@ -836,42 +840,52 @@ func r4NativeCaseNotRemovableAllRoutes(t *testing.T, h *identifierRefusalsHarnes
 			for _, rt := range []struct {
 				name, hPath, lPath string
 				keyed              bool
+				// pattern is the route the keyed write's request_digest covers.
+				pattern string
 			}{
-				{"v1-issue", "/api/v1/issues/" + hIssue + "/subscribers/" + sid, "/api/v1/issues/" + lIssue + "/subscribers/" + sid, false},
-				{"v1-doc", "/api/v1/artifacts/" + hDoc + "/subscribers/" + sid, "/api/v1/artifacts/" + lDoc + "/subscribers/" + sid, false},
-				{"v2-issue", "/api/v2/issues/" + hIssue + "/subscribers/" + sid, "/api/v2/issues/" + lIssue + "/subscribers/" + sid, true},
-				{"v2-doc", "/api/v2/artifacts/" + hDoc + "/subscribers/" + sid, "/api/v2/artifacts/" + lDoc + "/subscribers/" + sid, true},
+				{"v1-issue", "/api/v1/issues/" + hIssue + "/subscribers/" + sid, "/api/v1/issues/" + lIssue + "/subscribers/" + sid, false, ""},
+				{"v1-doc", "/api/v1/artifacts/" + hDoc + "/subscribers/" + sid, "/api/v1/artifacts/" + lDoc + "/subscribers/" + sid, false, ""},
+				{"v2-issue", "/api/v2/issues/" + hIssue + "/subscribers/" + sid, "/api/v2/issues/" + lIssue + "/subscribers/" + sid, true, "/api/v2/issues/{key}/subscribers/{session_id}"},
+				{"v2-doc", "/api/v2/artifacts/" + hDoc + "/subscribers/" + sid, "/api/v2/artifacts/" + lDoc + "/subscribers/" + sid, true, "/api/v2/artifacts/{id}/subscribers/{session_id}"},
 			} {
 				idem := ""
 				if rt.keyed {
 					idem = "r4-d26-fr-" + tc.name + "-" + rt.name
 				}
-				hAns, hObs, hLogs, hLog := r4OutputsSendLogged(t, head, identifierBuiltRequest{
+				hReq := identifierBuiltRequest{
 					Method: http.MethodDelete, Path: rt.hPath, Credential: credPersonalPerson,
 					IdempotencyKey: idem, UserAgent: h.nextUserAgent("d26-fr-h-" + tc.name + "-" + rt.name),
-				})
+				}
+				hAns, hObs, hLogs, hLog := r4OutputsSendLogged(t, head, hReq)
 				hReqLogs[rt.name] = hLog
 				if hAns.status != http.StatusConflict {
 					t.Errorf("H %s/%s status=%d, want 409", tc.name, rt.name, hAns.status)
 					continue
 				}
-				lAns, lObs, _, lLog := r4OutputsSendLogged(t, left, identifierBuiltRequest{
+				lReq := identifierBuiltRequest{
 					Method: http.MethodDelete, Path: rt.lPath, Credential: credPersonalPerson,
 					IdempotencyKey: idem, UserAgent: h.nextUserAgent("d26-fr-" + strings.ToLower(leftRole) + "-" + tc.name + "-" + rt.name),
-				})
+				}
+				lAns, lObs, _, lLog := r4OutputsSendLogged(t, left, lReq)
 				lReqLogs[rt.name] = lLog
 				if lAns.status != http.StatusConflict {
 					t.Fatalf("%s %s/%s status=%d, want 409", leftRole, tc.name, rt.name, lAns.status)
 				}
 				if rt.keyed {
-					var perms []r4PermittedTransform
-					if tc.hasLoneCR {
-						perms = []r4PermittedTransform{{RuleID: "D26", Location: r4JSONLocation("ans", "$.error"), Kind: r4TransformWholeIdentifier, Slot: tc.topic}}
+					hObs.Sent, lObs.Sent = head.sentRequest(hReq, rt.pattern), left.sentRequest(lReq, rt.pattern)
+					l := r4Observation{Role: leftRole, Answers: map[string]identifierObservedAnswer{"ans": lObs}}
+					hd := r4Observation{Role: "H", Answers: map[string]identifierObservedAnswer{"ans": hObs}}
+					// Each side removes the subscriber from a document of its own.
+					cfg := r4ComparisonConfig{IDBinder: newIdentifierIDBinder()}
+					if err := cfg.IDBinder.BindPair(lDoc, hDoc, "artifacts.id"); err != nil {
+						t.Fatalf("bind the D26 documents: %v", err)
 					}
-					compareWithHead("r4/refusal/not-removable/fresh/"+tc.name+"/"+rt.name,
-						r4Observation{Role: leftRole, Answers: map[string]identifierObservedAnswer{"ans": lObs}},
-						r4Observation{Role: "H", Answers: map[string]identifierObservedAnswer{"ans": hObs}},
-						r4ComparisonConfig{Permitted: perms})
+					if tc.hasLoneCR {
+						topic := r4PermittedTransform{RuleID: "D26", Location: r4JSONLocation("ans", "$.error"), Kind: r4TransformWholeIdentifier, Slot: tc.topic}
+						cfg.Permitted = []r4PermittedTransform{topic}
+						r4PermitStoredErrors(&cfg, l, hd, "ans", "D26", r4FixedTransform(topic))
+					}
+					compareWithHead("r4/refusal/not-removable/fresh/"+tc.name+"/"+rt.name, l, hd, cfg)
 				} else {
 					_, lErr := r4NativeJSONErrorField(t, lAns.body)
 					_, hErr := r4NativeJSONErrorField(t, hAns.body)
@@ -1067,7 +1081,7 @@ func r4NativeCaseClaimHolderIDAllRoutes(t *testing.T, h *identifierRefusalsHarne
 		go func() {
 			ans, te, win, logs, clocks := eph.Stack.sendBuiltWitnessed(t, req)
 			obs := r4NativeObservedFromAnswer(req.Method, ans, te, win, eph.Stack.Health.Commit)
-			obs.Clocks = clocks
+			obs.Clocks, obs.Sent = clocks, eph.Stack.sentRequest(req, "/api/v2/issues/{key}/claim")
 			done <- result{ans: ans, obs: obs, logs: logs}
 		}()
 
@@ -1174,11 +1188,20 @@ func r4NativeCaseClaimHolderIDAllRoutes(t *testing.T, h *identifierRefusalsHarne
 		if hErr != strings.ReplaceAll(strings.ReplaceAll(leftErr, holderCR, r4NativeLoneCRWords), originCR, r4NativeLoneCRLineFeeds(originCR)) {
 			t.Errorf("H fresh CLAIM_CONTENDED error differs from %s with only holder replaced", leftRole)
 		}
+		// project is H's diagnostic of a left one: the holder ID as the whole-identifier words and
+		// the origin title with its lone CRs written as LF.
+		project := func(l string) (string, error) {
+			want := strings.ReplaceAll(strings.ReplaceAll(l, holderCR, r4NativeLoneCRWords), originCR, r4NativeLoneCRLineFeeds(originCR))
+			if want == l {
+				return "", fmt.Errorf("fresh contention diagnostic holds neither its holder ID nor its title")
+			}
+			return want, nil
+		}
 		errorView := func(lv, rv any) error {
 			l, lok := lv.(string)
 			r, rok := rv.(string)
-			want := strings.ReplaceAll(strings.ReplaceAll(l, holderCR, r4NativeLoneCRWords), originCR, r4NativeLoneCRLineFeeds(originCR))
-			if !lok || !rok || l == want || r != want {
+			want, err := project(l)
+			if !lok || !rok || err != nil || r != want {
 				return fmt.Errorf("fresh contention diagnostic differs outside its holder-ID and title components")
 			}
 			return nil
@@ -1212,7 +1235,12 @@ func r4NativeCaseClaimHolderIDAllRoutes(t *testing.T, h *identifierRefusalsHarne
 		} else {
 			r4OutputsRequireRequestLog(t, "H refusal/claim-holder-id/fresh", hReqLogs.logs["fresh"])
 		}
+		left := wObs
+		if bObs != nil {
+			left = *bObs
+		}
 		bh := config(true)
+		r4PermitStoredErrors(&bh, left, hObs, "fresh", "D25", project)
 		bh.IDBinder = newIdentifierIDBinder()
 		_ = bh.IDBinder.BindPair(leftLogs.issue, hReqLogs.issue, "issues.key")
 		r4OutputsRequestLogConfig(&bh, leftLogs.logs, hReqLogs.logs, true)
@@ -3413,6 +3441,8 @@ func r4NativeCaseStructuredExceptions(t *testing.T, h *identifierRefusalsHarness
 		wb = r4ComparisonConfig{IDBinder: newIdentifierIDBinder()}
 		_ = wb.IDBinder.BindPair(wOut.issue, bOut.issue, "issues.key")
 		r4OutputsRequestLogConfig(&wb, wOut.reqLogs, bOut.reqLogs, false)
+		r4BindWindows(&wb, wOut.obs, bOut.obs)
+		r4WindowInterestReads(&wb, wOut.obs)
 		bObs = &bOut.obs
 	} else {
 		for name, log := range hOut.reqLogs {
@@ -3422,6 +3452,7 @@ func r4NativeCaseStructuredExceptions(t *testing.T, h *identifierRefusalsHarness
 	bh := r4ComparisonConfig{IDBinder: newIdentifierIDBinder()}
 	_ = bh.IDBinder.BindPair(left.issue, hOut.issue, "issues.key")
 	r4OutputsRequestLogConfig(&bh, left.reqLogs, hOut.reqLogs, true)
+	r4BindWindows(&bh, left.obs, hOut.obs)
 	r4NativeAssertCompareTriple(t, "r4/refusal/structured-exceptions/status-change", &wOut.obs, bObs, hOut.obs, wb, bh)
 	r4OutputsLogControls(t, "r4/refusal/structured-exceptions/status-change", left.reqLogs, hOut.reqLogs, bh.IDBinder)
 	for _, label := range []string{"replay", "in_flight"} {

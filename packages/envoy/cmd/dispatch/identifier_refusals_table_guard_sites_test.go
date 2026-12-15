@@ -244,6 +244,7 @@ func (w *identifierR4Window) end(t *testing.T) *identifierRequestEffectDelta {
 			if w.stack != nil {
 				w.endFronts(t, delta)
 			}
+			delta.SourceTimes = r4WindowSourceTimes(delta, after)
 			return delta
 		}
 		if !time.Now().Before(deadline) {
@@ -263,6 +264,48 @@ func (w *identifierR4Window) end(t *testing.T) *identifierRequestEffectDelta {
 			return strings.Join(unsettled, ", "), len(unsettled) == 0
 		})
 	}
+}
+
+// r4WindowSourceTimes is, by source (identifierRequestEffectDelta.SourceTimes), the time each
+// search item the window wrote copies into written_at (store/search_items.go searchItemSources) as
+// after, the window's last snapshot, holds it: an issue's created_at, and the created_at of a
+// document's search row. An issue is named by its key and a document by its issue or project and
+// its slug, as both sides name them.
+func r4WindowSourceTimes(delta *identifierRequestEffectDelta, after identifierEffectSnapshot) map[string]time.Time {
+	column := func(table string, key map[string]any, name string) json.RawMessage {
+		encoded, err := json.Marshal(key)
+		if err != nil {
+			return nil
+		}
+		return after.Rows[table].Rows[string(encoded)][name]
+	}
+	text := func(raw json.RawMessage) string {
+		var s string
+		_ = json.Unmarshal(raw, &s)
+		return s
+	}
+	out := map[string]time.Time{}
+	keep := func(source string, raw json.RawMessage) {
+		if at, err := time.Parse(time.RFC3339Nano, text(raw)); err == nil {
+			out[source] = at
+		}
+	}
+	for _, row := range delta.Tables["search_items"] {
+		item, _ := row.Columns["after"].(map[string]any)
+		id, _ := item["id"].(string)
+		switch item["kind"] {
+		case "issue":
+			keep("issues.created_at[key="+id+"]", column("issues", map[string]any{"key": id}, "created_at"))
+		case "document":
+			artifact := map[string]any{"id": id}
+			owner := "project=" + text(column("artifacts", artifact, "project_key"))
+			if issue := text(column("artifacts", artifact, "issue_key")); issue != "" {
+				owner = "issue=" + issue
+			}
+			keep("document_search.created_at["+owner+",slug="+text(column("artifacts", artifact, "slug"))+"]", column("document_search", map[string]any{"artifact_id": id}, "created_at"))
+		}
+	}
+	return out
 }
 
 // r4ProcessLogBound is how long a window's end waits for the processes its stack stopped or

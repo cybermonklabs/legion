@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -112,6 +113,14 @@ func r4PreparedNewObservation(role string) *r4Observation {
 
 func r4PreparedObserveAnswer(obs *r4Observation, name, method string, answer httpAnswer, win identifierTimeWindow) {
 	obs.Answers[name] = identifierObservedAnswer{Method: method, Status: answer.status, Header: answer.header, Body: answer.body, Window: win}
+}
+
+// r4PreparedObserveSent keeps on obs's answer name the request s sent for it, under route pattern
+// (identifierRoleStack.sentRequest): a keyed write's stored request_digest is recomputed from it.
+func r4PreparedObserveSent(obs *r4Observation, name string, s *r4PreparedStack, req identifierBuiltRequest, pattern string) {
+	answer := obs.Answers[name]
+	answer.Sent = s.sentRequest(req, pattern)
+	obs.Answers[name] = answer
 }
 
 func r4PreparedObserveRow(obs *r4Observation, table, key string, columns map[string]any) {
@@ -378,6 +387,188 @@ func r4PreparedWindowLocation(answer, table, key, path string) r4Location {
 	location := r4TableLocation(table, key, path)
 	location.Answer = answer
 	return location
+}
+
+// r4WindowCopy is one column of a row that an answer's window changed on a comparison's left side
+// (r4ObserveWindow): value is the row's after image at path, a column or a member of one.
+type r4WindowCopy struct {
+	answer, table, key, path string
+	value                    any
+}
+
+// location is the copy's place in its answer's window rows alone (r4PreparedWindowLocation).
+func (c r4WindowCopy) location() r4Location {
+	return r4PreparedWindowLocation(c.answer, c.table, c.key, "after."+c.path)
+}
+
+// r4WindowCopies is each column at one of paths of each row of tables that a window of left
+// changed, where right's window of the same answer was examined too
+// (identifierRequestEffectsObserved): a permission at a row no comparison reads fails the case as
+// absent on both sides. A case that permits H's change to a value permits each copy of it here.
+func r4WindowCopies(left, right r4Observation, tables []string, paths ...string) []r4WindowCopy {
+	var out []r4WindowCopy
+	for _, name := range sortedMapKeys(left.Answers, nil) {
+		effects := left.Answers[name].RequestEffects
+		if !identifierRequestEffectsObserved(effects) || !identifierRequestEffectsObserved(right.Answers[name].RequestEffects) {
+			continue
+		}
+		for _, table := range tables {
+			for _, row := range effects.Tables[table] {
+				for _, path := range paths {
+					if value, ok := identifierJSONAt(row.Columns["after"], "$."+path); ok {
+						out = append(out, r4WindowCopy{answer: name, table: table, key: row.Key, path: path, value: value})
+					}
+				}
+			}
+		}
+	}
+	return out
+}
+
+// r4PermitStoredErrors permits, in cfg, H's copy of answer's error that a keyed write stored in
+// answer's window (a request_keys row) wherever transform reaches B's copy, as the case permits the
+// answer's own error: the decoded error is transform of B's, and the stored bytes are B's with only
+// the error transformed (r4StoredAnswerBytesCheck).
+func r4PermitStoredErrors(cfg *r4ComparisonConfig, left, right r4Observation, answer, ruleID string, transform func(bVal string) (string, error)) {
+	for _, c := range r4WindowCopies(left, right, []string{"request_keys"}, "response.json.error") {
+		value, _ := c.value.(string)
+		if _, err := transform(value); c.answer != answer || err != nil {
+			continue
+		}
+		raw := c
+		raw.path = "response.raw"
+		cfg.TablePermissions = append(cfg.TablePermissions,
+			r4TablePermission{RuleID: ruleID, Location: c.location(), Check: r4NativeExactStringPerm(ruleID, "", transform).Check},
+			r4TablePermission{RuleID: ruleID, Location: raw.location(), Check: r4StoredAnswerBytesCheck("error", transform)},
+		)
+	}
+}
+
+// r4FixedTransform is the value an approved fixed transform makes of a B value (computeR4Expected).
+func r4FixedTransform(transform r4PermittedTransform) func(bVal string) (string, error) {
+	return func(bVal string) (string, error) { return computeR4Expected(transform, bVal) }
+}
+
+// r4BindWindows adds to cfg, which compares left with right, what each window both sides' answers
+// of one name hold (r4ObserveWindow) needs bound from each side's own capture: the clock rule's
+// binding of each time the window copied from an older row of its side's database
+// (identifierRequestEffectDelta.SourceTimes), found before the window as the row that holds it
+// was, and the ids each side drew on its own (r4BindDraws).
+func r4BindWindows(cfg *r4ComparisonConfig, left, right r4Observation) {
+	if cfg.IDBinder == nil {
+		cfg.IDBinder = newIdentifierIDBinder()
+	}
+	cfg.AnswerConfigs = maps.Clone(cfg.AnswerConfigs)
+	if cfg.AnswerConfigs == nil {
+		cfg.AnswerConfigs = map[string]identifierComparisonConfig{}
+	}
+	for _, name := range sortedMapKeys(left.Answers, nil) {
+		l, r := left.Answers[name].RequestEffects, right.Answers[name].RequestEffects
+		if !identifierRequestEffectsObserved(l) || !identifierRequestEffectsObserved(r) {
+			continue
+		}
+		answer := cfg.AnswerConfigs[name]
+		answer.TimestampPaths = maps.Clone(answer.TimestampPaths)
+		if answer.TimestampPaths == nil {
+			answer.TimestampPaths = map[string]identifierTimestampBinding{}
+		}
+		for source, lt := range l.SourceTimes {
+			if rt, ok := r.SourceTimes[source]; ok {
+				column, _, _ := strings.Cut(source, "[")
+				answer.TimestampPaths["source:"+source] = identifierTimestampBinding{SourceColumn: column, LeftExpected: lt, RightExpected: rt, Preexisting: true}
+			}
+		}
+		cfg.AnswerConfigs[name] = answer
+		binder := answer.IDBinder
+		if binder == nil {
+			binder = cfg.IDBinder
+		}
+		r4BindDraws(binder, l, r)
+	}
+}
+
+// r4BindDraws binds, in binder, the ids each side drew on its own in one window, as each side's
+// own capture holds them: each wake report the listener published, whose dedupe_key (its
+// Nats-Msg-Id) and envelope event_id, source_event_id and trace_id the listener draws for each
+// report (cmd/listener/wake.go), paired with the other side's in their order on one subject; and
+// the envelope_id of a delivery attempt both windows wrote once, which no row pairing binds, after
+// which the comparison binds the draws of the envelope it names (bindEnvelopeDraws). A pair that
+// does not bind leaves its values to the comparison, which records them.
+func r4BindDraws(binder *identifierIDBinder, l, r *identifierRequestEffectDelta) {
+	wakes := func(d *identifierRequestEffectDelta) map[string][]map[string]any {
+		out := map[string][]map[string]any{}
+		for _, call := range d.Calls["nats"] {
+			data, _ := call["data"].(map[string]any)
+			envelope, _ := data["json"].(map[string]any)
+			if key, _ := envelope["dedupe_key"].(string); strings.HasPrefix(key, "legion.wake.") {
+				subject, _ := call["subject"].(string)
+				out[subject] = append(out[subject], envelope)
+			}
+		}
+		return out
+	}
+	rWakes := wakes(r)
+	for subject, ls := range wakes(l) {
+		rs := rWakes[subject]
+		if len(rs) != len(ls) {
+			continue
+		}
+		for i := range ls {
+			for _, member := range []string{"dedupe_key", "event_id", "source_event_id", "trace_id"} {
+				lv, _ := ls[i][member].(string)
+				rv, _ := rs[i][member].(string)
+				if lv != "" && rv != "" && lv != rv {
+					_ = binder.BindPair(lv, rv, "listener wake "+member)
+				}
+			}
+		}
+	}
+	// envelopes is, by attempt, the envelope_id of each delivery row of table the window left
+	// holding one, "" where two rows share the attempt and so name no one envelope.
+	envelopes := func(d *identifierRequestEffectDelta, table string) map[string]string {
+		out := map[string]string{}
+		for _, row := range d.Tables[table] {
+			after, _ := row.Columns["after"].(map[string]any)
+			envelope, _ := after["envelope_id"].(string)
+			if envelope == "" {
+				continue
+			}
+			attempt := fmt.Sprint(after["attempt"])
+			if _, seen := out[attempt]; seen {
+				envelope = ""
+			}
+			out[attempt] = envelope
+		}
+		return out
+	}
+	for _, table := range []string{"comment_deliveries", "message_deliveries"} {
+		rEnvelopes := envelopes(r, table)
+		for attempt, lv := range envelopes(l, table) {
+			if rv := rEnvelopes[attempt]; lv != "" && rv != "" && lv != rv {
+				_ = binder.BindPair(lv, rv, table+".envelope_id")
+			}
+		}
+	}
+}
+
+// r4WindowInterestReads gives each window answer of obs (r4ObserveWindow) list v1's WB-1 in cfg, a
+// W-to-B configuration: B reads the listener's interests in each subject it stores a write's
+// events on, which W does not, and WB-1 takes those reads out of B's listener log
+// (identifierInterestReads). A window answer has no body, so the rule carries no body check, and
+// compareBodies runs no unwrap on two empty bodies of a rule that has none.
+func r4WindowInterestReads(cfg *r4ComparisonConfig, obs r4Observation) {
+	cfg.AnswerConfigs = maps.Clone(cfg.AnswerConfigs)
+	if cfg.AnswerConfigs == nil {
+		cfg.AnswerConfigs = map[string]identifierComparisonConfig{}
+	}
+	for name := range obs.Answers {
+		if !strings.HasPrefix(name, "window:") {
+			continue
+		}
+		answer := cfg.AnswerConfigs[name]
+		answer.CompatRules = append(slices.Clone(answer.CompatRules), identifierCompatibilityRule{ID: "WB-1", Version: wToBCompatibilityListV1Version})
+		cfg.AnswerConfigs[name] = answer
+	}
 }
 
 // r4PreparedObserveRequestKey adds idempotency key key's request_keys row to obs as table under
@@ -659,7 +850,7 @@ func r4PreparedStart(t *testing.T, h *identifierRefusalsHarness, role r4Prepared
 		}
 		brokerFront = startIdentifierBrokerFront(t, h.Rig.broker)
 	}
-	probes := &identifierExternalProbes{ListenerProxy: proxy, Broker: h.Rig.broker, BrokerFront: brokerFront}
+	probes := &identifierExternalProbes{ListenerProxy: proxy, ListenerURL: stack.ListenerURL, Broker: h.Rig.broker, BrokerFront: brokerFront}
 
 	var peerEnv map[string]string
 	stack.background = opts.Background
