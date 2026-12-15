@@ -882,8 +882,8 @@ It writes its own messages to stderr and leaves stdout to the command.
 
 `test-postgres.test.sh` uses a stand-in `docker`; its cases that kill the reaper or the launcher,
 block the launcher's error output or signal it during a held Docker or `setsid` call are in
-`test-postgres-lifecycle.py`, one process a run. CI runs this harness in
-`.github/workflows/ci-job-envoy-go-checks.yaml`.
+`test-postgres-lifecycle.py`, one process a run. CI runs this harness as the Bazel target
+`//packages/envoy/scripts:test_postgres_test`, in the `test-x86_64` job its `x86_64` tag selects.
 
 ## database-skips.sh
 

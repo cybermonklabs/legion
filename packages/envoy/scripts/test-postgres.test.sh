@@ -9,7 +9,7 @@ set -euo pipefail
 project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 readonly script="${project_root}/packages/envoy/scripts/test-postgres.sh"
 readonly settings="${project_root}/.github/scripts/postgres-service-settings.sh"
-readonly workflow="${project_root}/.github/workflows/ci-job-envoy-go.yaml"
+readonly workflow="${project_root}/.github/workflows/ci.yaml"
 temporary_dir="$(mktemp -d)"
 readonly temporary_dir
 trap 'rm -rf "$temporary_dir"' EXIT
@@ -351,14 +351,14 @@ mkdir -p "$tree/packages/envoy/scripts" "$tree/.github/scripts" "$tree/.github/w
 cp "$script" "$tree/packages/envoy/scripts/test-postgres.sh"
 cp "${project_root}/packages/envoy/scripts/test-postgres-reaper.py" "$tree/packages/envoy/scripts/"
 cp "$settings" "$tree/.github/scripts/postgres-service-settings.sh"
-readonly tree_workflow="$tree/.github/workflows/ci-job-envoy-go.yaml"
+readonly tree_workflow="$tree/.github/workflows/ci.yaml"
 fixture_image="example.invalid/fixture@sha256:$(printf '0123456789abcdef%.0s' 1 2 3 4)"
 readonly fixture_image
 sed -i 's/max_connections=[0-9]*/max_connections=400/' "$tree/.github/scripts/postgres-service-settings.sh"
 fixture_command=$(bash "$tree/.github/scripts/postgres-service-settings.sh" --command)
 cat >"$tree_workflow" <<EOF
 jobs:
-  envoy-go-legs:
+  test-arm64:
     services:
       postgres:
         image: $fixture_image
@@ -422,7 +422,7 @@ import yaml
 path = sys.argv[1]
 with open(path, encoding="utf-8") as f:
     workflow = yaml.safe_load(f)
-workflow["jobs"]["envoy-go-legs"]["env"]["DISPATCH_TEST_DATABASE_URL"] += chr(0) + "fixture"
+workflow["jobs"]["test-arm64"]["env"]["DISPATCH_TEST_DATABASE_URL"] += chr(0) + "fixture"
 with open(path, "w", encoding="utf-8") as f:
     yaml.safe_dump(workflow, f)
 PY
@@ -454,7 +454,7 @@ import yaml
 path, drift = sys.argv[1:]
 with open(path, encoding="utf-8") as f:
     workflow = yaml.safe_load(f)
-job = workflow["jobs"]["envoy-go-legs"]
+job = workflow["jobs"]["test-arm64"]
 service = job["services"]["postgres"]
 if drift in ("name", "volume", "privileged", "port"):
     service["options"] += {
@@ -530,7 +530,7 @@ import yaml
 source, path = sys.argv[1:]
 with open(source, encoding="utf-8") as f:
     workflow = yaml.safe_load(f)
-service = workflow["jobs"]["envoy-go-legs"]["services"]["postgres"]
+service = workflow["jobs"]["test-arm64"]["services"]["postgres"]
 service["command"] = "  ".join(service["command"].split())
 with open(path, "w", encoding="utf-8") as f:
     yaml.safe_dump(workflow, f)
@@ -552,7 +552,7 @@ import yaml
 source, path, options = sys.argv[1:]
 with open(source, encoding="utf-8") as f:
     workflow = yaml.safe_load(f)
-service = workflow["jobs"]["envoy-go-legs"]["services"]["postgres"]
+service = workflow["jobs"]["test-arm64"]["services"]["postgres"]
 service["options"] += " --tmpfs /var/lib/postgresql:" + options
 with open(path, "w", encoding="utf-8") as f:
     yaml.safe_dump(workflow, f)
@@ -569,8 +569,10 @@ cp "$workflow" "$tree_workflow"
 # A step whose run: only names the read-back, in a comment, in an echo or after a trailing #, or
 # runs the script with another first argument, is no read-back step, as rule 7 reads it: its env,
 # which the launcher would refuse, is not read, and the run goes on with the read-back step's
-# DATA_TMPFS.
-for extra in comment command echo trailing; do
+# DATA_TMPFS. The commented forms are the ones rule 7's own patterns count in a line of their own,
+# which only the comment check keeps out: the script run through bash, inside an if, and kept in a
+# variable.
+for extra in comment command echo trailing commented_bash commented_if commented_assignment; do
   python3 - "$workflow" "$tree_workflow" "$extra" <<'PY'
 import sys
 import yaml
@@ -583,8 +585,11 @@ run = {
     "command": ".github/scripts/postgres-service-settings.sh --command",
     "echo": "echo " + read_back,
     "trailing": "true # " + read_back,
+    "commented_bash": "# bash " + read_back + "\ntrue",
+    "commented_if": "# if " + read_back + "; then true; fi\ntrue",
+    "commented_assignment": "# settings=" + read_back + "\ntrue",
 }[extra]
-workflow["jobs"]["envoy-go-legs"]["steps"].append({"run": run, "env": {"PGHOST": "/fixture"}})
+workflow["jobs"]["test-arm64"]["steps"].append({"run": run, "env": {"PGHOST": "/fixture"}})
 with open(path, "w", encoding="utf-8") as f:
     yaml.safe_dump(workflow, f)
 PY
@@ -599,8 +604,8 @@ cp "$workflow" "$tree_workflow"
 
 # A POSIX-mode shell, which POSIXLY_CORRECT in the environment makes, ends at a special builtin
 # that fails on a redirection: every exec and : of the launcher that may fail runs through
-# command, which takes that away. A plain run passes, and so does one whose scratch directory is
-# gone when cleanup opens its files, where those redirections fail.
+# command, which takes that away. A plain run passes; so do the lifecycle cases that run again
+# with --posix, among them report-unwritable, where a drain's own redirection fails.
 run_case "$script" POSIXLY_CORRECT=1 -- bash -c "$record"
 if [ "$status" -ne 0 ] || ! removed_after_command; then
   fail "a POSIX-mode shell: the run passes"
@@ -730,6 +735,28 @@ for safe in "${temporary_dir}/sticky" "$(mktemp -d "${temporary_dir}/private.XXX
   fi
 done
 
+# A TMPDIR this script cannot use at all: a name that holds a newline, which the shell's $() would
+# strip, so that the path checked and the path used would differ, and a path that runs through a
+# file. Each stops the run before the reaper starts and names what it found.
+newline_tmp="${temporary_dir}/newline
+tmp"
+mkdir -p "$newline_tmp"
+run_case "$script" TMPDIR="$newline_tmp" -- bash -c "$record"
+if [ "$status" -ne 1 ] || [ -e "$state/run" ] \
+  || ! grep -qF "is no directory this script can use: its name holds a newline" "$err"; then
+  fail "a TMPDIR whose name holds a newline: refused before the reaper starts"
+else
+  pass "a TMPDIR whose name holds a newline: refused before the reaper starts"
+fi
+: >"${temporary_dir}/not-a-directory"
+run_case "$script" TMPDIR="${temporary_dir}/not-a-directory/under" -- bash -c "$record"
+if [ "$status" -ne 1 ] || [ -e "$state/run" ] \
+  || ! grep -qF "${temporary_dir}/not-a-directory is not a directory" "$err"; then
+  fail "a TMPDIR under a file: refused before the reaper starts, naming the file"
+else
+  pass "a TMPDIR under a file: refused before the reaper starts, naming the file"
+fi
+
 # The reaper makes nothing unless its first input line is the launcher's handshake, and says why:
 # an input that ended first, as a launcher that ended before it wrote the handshake leaves, or
 # another first line. Started with its error output closed, it writes nothing to its report. The
@@ -766,7 +793,18 @@ for input in ended other closed; do
   fi
 done
 
-sed -i "s|^\( *image: \).*|\1example.invalid/postgres:18|" "$tree_workflow"
+# Only the service's own image: ci.yaml names images in other jobs, and an anchor on one of those
+# lines holds an alias elsewhere in the file.
+python3 - "$tree_workflow" <<'PY'
+import sys
+import yaml
+path = sys.argv[1]
+with open(path, encoding="utf-8") as f:
+    workflow = yaml.safe_load(f)
+workflow["jobs"]["test-arm64"]["services"]["postgres"]["image"] = "example.invalid/postgres:18"
+with open(path, "w", encoding="utf-8") as f:
+    yaml.safe_dump(workflow, f)
+PY
 run_case "$tree/packages/envoy/scripts/test-postgres.sh" -- bash -c "$record"
 if [ "$status" -ne 1 ] || grep -q '^run ' "$calls" || ! grep -qF "not an image pinned by digest" "$err"; then
   fail "a workflow image named by tag: refused before docker runs"
@@ -857,6 +895,8 @@ removal-retried
 scratch-name-replaced
 scratch-gone-during-cleanup
 reaper-input-ends-after-handshake
+report-unwritable
+report-unwritable --posix
 scratch-gone-during-cleanup --posix
 reaper-input-ends-after-handshake --posix
 child-interrupted-after-report

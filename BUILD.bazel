@@ -388,9 +388,9 @@ exports_files(
 )
 
 # Files the harnesses of .github/scripts read, each named in the data of the harness that reads it;
-# the envoy-go step target (//.github/ci/jobs:envoy-go_steps) and test-postgres.sh's harness
-# (//packages/envoy/scripts:test_postgres_test), which read ci-job-envoy-go.yaml; and
-# //packages/envoy:squawk_migrations, which reads Squawk's image from .github/ci-images.yaml.
+# the envoy-go step target (//.github/ci/jobs:envoy-go_steps), which reads ci-job-envoy-go.yaml;
+# test-postgres.sh's harness (//packages/envoy/scripts:test_postgres_test), which reads ci.yaml;
+# and //packages/envoy:squawk_migrations, which reads Squawk's image from .github/ci-images.yaml.
 # keep
 exports_files(
     [

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # packages/envoy/scripts/test-postgres.sh
 #
-# Runs one command against a private PostgreSQL configured from CI's envoy-go service:
+# Runs one command against a private PostgreSQL configured from the CI service the API's tests use:
 #
 #   packages/envoy/scripts/test-postgres.sh -- <command> [<argument>...]
 #
@@ -49,8 +49,11 @@ done
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 readonly root
-readonly workflow=.github/workflows/ci-job-envoy-go.yaml
-readonly job=envoy-go-legs
+# The job whose Postgres the API's tests use: since #9174 they are Bazel targets, which ci.yaml's
+# test legs run. The arm64 leg runs every test with neither the x86_64 nor the browser tag, the
+# API's among them, and holds the service the x86_64 leg takes by its anchor.
+readonly workflow=.github/workflows/ci.yaml
+readonly job=test-arm64
 readonly settings_script=.github/scripts/postgres-service-settings.sh
 readonly health_seconds=180
 # Each Docker call of cleanup has docker_call_seconds to answer, and timeout kills it
@@ -63,8 +66,8 @@ readonly relist_seconds=10
 # cleanup's Docker calls can hold a file there for docker_call_seconds plus kill_grace_seconds,
 # and the rest is margin.
 readonly scratch_removal_seconds=$((docker_call_seconds + kill_grace_seconds + 3))
-# The envoy-go legs run on a four-vCPU runner (internal/dispatch/api/server_test.go,
-# .github/ci-notes/ci-job-envoy-go-race-api.md).
+# The test legs run on a four-vCPU runner: ci.yaml's test-arm64 runs-on is ubuntu-24.04-arm, and
+# internal/dispatch/api/server_test.go's note on GOMAXPROCS reads four cores on it.
 readonly cpu_limit=4
 # The 7 GiB bound is 2.17 times the higher sampled peak, measured with the data directory on the
 # image's volume; the testing page records both runs. It covers the service's /dev/shm, which
@@ -210,10 +213,10 @@ print(f"tmpfs_bytes={tmpfs_bytes}")
 # comment, that runs postgres-service-settings.sh with the service's id as its first argument.
 # Both patterns are rule 7's own, the first from .github/scripts/postgres_service_steps.py and the
 # second from runs_any's COMMAND_PLACE, SOURCED and ASSIGNED in .github/scripts/
-# check-workflow-files.sh; a line that only names the script, in an echo or after a comment's #,
-# is no read-back step for either. The launcher reads its own checkout's settings list, so the
-# revision the step names is left out. Rule 7 allows several such steps; this script refuses them,
-# since only one DATA_TMPFS can reach its read-back.
+# check-workflow-files.sh; a line that only names the script, in an echo or with the script's name
+# after the # of a whole-line comment, is no read-back step for either. The launcher reads its own
+# checkout's settings list, so the revision the step names is left out. Rule 7 allows several such
+# steps; this script refuses them, since only one DATA_TMPFS can reach its read-back.
 settings_name = "postgres-service-settings.sh"
 reads_back = re.compile(re.escape(settings_name)
                         + r"[\"']?\s+[\"']?\$\{\{\s*job\.services\.postgres\.id\s*\}\}[\"']?(?=\s|$)")
@@ -289,9 +292,10 @@ done
 # here on. A user who may rename this user's entries in a directory of that path could rename
 # another of this user's directories over the scratch directory before the launcher takes it, and
 # cleanup would then write into that directory, read from it the container ids it removes, and
-# remove it. So, as OpenSSH and sudo require of their own paths, each directory of the path must be
-# owned by this user or by root, and sticky wherever its group or others may write it: then only
-# this user and root may rename this user's entries in it. Inside a user namespace, such as Bazel's
+# remove it. So each directory of the path must be owned by this user or by root, and sticky
+# wherever its group or others may write it: then only this user and root may rename this user's
+# entries in it. OpenSSH's safe_path refuses any directory its group or others may write, sticky or
+# not; this rule is the looser one, so that /tmp passes. Inside a user namespace, such as Bazel's
 # linux-sandbox, an owner the namespace does not map shows as the overflow uid, and root is one;
 # the check counts that uid as root there, and so cannot tell root from another unmapped owner.
 temporary_root="$(
@@ -303,6 +307,10 @@ import sys
 given = sys.argv[1]
 
 
+def stop(why):
+    sys.exit(f"test-postgres: TMPDIR {given!r} is no directory this script can use: {why}")
+
+
 def refuse(why):
     sys.exit(f"test-postgres: TMPDIR {given!r} is unsafe for the scratch directory: {why}. Another "
              "user who may rename your entries there could put another of your directories in "
@@ -310,6 +318,10 @@ def refuse(why):
              "TMPDIR to a directory that only you can write, or leave it unset for /tmp")
 
 
+# A path that ends in newlines is checked as one path and used as another, since the shell's $()
+# strips them; a path with any newline is refused instead.
+if "\n" in given:
+    stop("its name holds a newline")
 path = os.path.realpath(given)
 trusted = {os.geteuid(), 0}
 try:
@@ -325,9 +337,9 @@ for depth in range(len(parts) + 1):
     try:
         status = os.lstat(component)
     except OSError as error:
-        refuse(f"{component} cannot be read ({error.strerror})")
+        stop(f"{component} cannot be read ({error.strerror})")
     if not stat.S_ISDIR(status.st_mode):
-        refuse(f"{component} is not a directory")
+        stop(f"{component} is not a directory")
     if status.st_uid not in trusted:
         refuse(f"{component} is owned by uid {status.st_uid}, neither you nor root, and its owner "
                "may rename any entry in it")
@@ -414,18 +426,26 @@ take_scratch() {
   done
   return 1
 }
-# closed <command>...: runs <command>, a program, without those descriptors.
+# closed <command>...: runs <command>, a program, without those descriptors. A descriptor cleanup
+# has already shut closes again for nothing, which Bash reports and this ignores.
 closed() {
   (
-    [ -z "$scratch_fd" ] || command exec {scratch_fd}<&- {report_fd}<&- {out_fd}<&- {err_fd}<&-
+    if [ -n "$scratch_fd" ]; then
+      { command exec {scratch_fd}<&-; } 2>/dev/null || true
+      { command exec {report_fd}<&- {out_fd}<&- {err_fd}<&-; } 2>/dev/null || true
+    fi
     exec "$@"
   )
 }
-# remove_scratch: removes the name, while it still holds the directory the reaper made. An rm that
-# fails, as it can only on a directory whose rights changed, leaves it to the reaper's child.
+# remove_scratch: removes the name, while it still holds the directory the reaper made. It closes
+# cleanup's three files first: an NFS client renames an unlinked open file to a hidden .nfs entry,
+# which would keep the directory and leave its removal to the reaper's child. An rm that fails all
+# the same, as on a directory whose rights changed, leaves it to that child too.
 # shellcheck disable=SC2329 # cleanup, run by the EXIT trap, calls it
 remove_scratch() {
   [ -n "$scratch_fd" ] || return 0
+  { command exec {report_fd}<&- {out_fd}<&- {err_fd}<&-; } 2>/dev/null || true
+  report_file="" out_file="" err_file=""
   [ "$scratch" -ef "/dev/fd/$scratch_fd" ] 2>/dev/null || return 0
   closed rm -rf -- "$scratch" 2>/dev/null || true
 }
@@ -592,9 +612,8 @@ cleanup() {
     fi
     # A reaper that ended before it made the scratch directory started no container.
     if [ "$scratch_made" = made ] && take_scratch; then
-      local drained=0 kept=yes
-      drain_reaper "$report_file" cat || drained=$?
-      if [ "$drained" -eq 126 ] || ! { mapfile -t report <"$report_file"; } 2>/dev/null; then
+      local kept=yes
+      if ! drain_reaper "$report_file" cat || ! { mapfile -t report <"$report_file"; } 2>/dev/null; then
         # The report could not be written or read back, so the rest of it is drained unread, which
         # still waits for the reaper's end; the launcher's own lookup decides.
         kept=no
@@ -616,14 +635,14 @@ cleanup() {
         [ -z "$problem" ] || [ "$result" -ne 0 ] || result=1
       fi
     elif [ "$scratch_made" = made ]; then
-      # When cleanup took the name it held no directory of this user, or the files would not open
-      # in it, and cleanup keeps its files nowhere else: it looks nothing up and removes nothing
+      # When cleanup took the name it held no directory of this user, or cleanup's files would not
+      # open in it, and cleanup keeps them nowhere else: it looks nothing up and removes nothing
       # itself. It still waits for the reaper's report, and tells whether it ends in the removal.
       # shellcheck disable=SC2016 # expanded by the job's own bash
       if drain_reaper /dev/null env -u BASH_ENV "$BASH" -c 'last=""; while IFS= read -r line; do last=$line; done; [ "$last" = "reaped 0" ]'; then
-        say "$scratch was gone, or no directory of this user, when cleanup took it, so cleanup kept no files and looked nothing up; the Docker reaper reported its removal of $name"
+        say "$scratch was gone, was no directory of this user, or cleanup's files would not open in it, so cleanup kept no files and looked nothing up; the Docker reaper reported its removal of $name"
       else
-        say "$scratch was gone, or no directory of this user, when cleanup took it, so cleanup kept no files, looked nothing up and removed nothing, and the Docker reaper reported no removal of $name; inspect with: docker ps -a --filter label=$owner"
+        say "$scratch was gone, was no directory of this user, or cleanup's files would not open in it, so cleanup kept no files, looked nothing up and removed nothing, and the Docker reaper reported no removal of $name; inspect with: docker ps -a --filter label=$owner"
       fi
       [ "$result" -ne 0 ] || result=1
     fi

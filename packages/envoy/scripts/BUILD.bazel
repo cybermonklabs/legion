@@ -101,7 +101,6 @@ harness_test(
     name = "build_dispatch_build_test",
     src = "build-dispatch-build.test.sh",
     data = [":files"],
-    tags = ["x86_64"],
 )
 
 # Job test-x86_64: the verdict test for callout-check.sh (fakes natsprobe and curl; no stack).
@@ -293,18 +292,18 @@ harness_test(
     tags = ["x86_64"],
 )
 
-# Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): the launch and cleanup test for
-# test-postgres.sh (a fake docker; no Postgres). It reads the workflow file and the settings list
-# the script reads: the envoy-go job's and CI's own.
+# The launch and cleanup test for test-postgres.sh (a fake docker; no Postgres). Its data holds the
+# files the script reads: ci.yaml, whose arm64 test leg's service it takes, and CI's settings list.
+# The x86_64 tag puts it in job test-x86_64 (.github/scripts/ci-targets/targets.py's classes).
 harness_test(
     name = "test_postgres_test",
-    # The harness takes about 150 s on an idle box, and more than Bazel's 300 s default on a
-    # loaded one; "long" gives it the 900 s that the unit's own --test_timeout gives it on CI.
+    # The harness takes about 180 s on an idle box, and more than Bazel's 300 s default on a loaded
+    # one; "long" gives it the 900 s of .bazelrc's long timeout.
     timeout = "long",
     src = "test-postgres.test.sh",
     data = [
         ":files",
-        "//:.github/workflows/ci-job-envoy-go.yaml",
+        "//:.github/workflows/ci.yaml",
         "//.github/scripts:postgres-service-settings.sh",
     ],
     tags = ["x86_64"],

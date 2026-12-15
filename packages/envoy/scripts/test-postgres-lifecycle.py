@@ -384,6 +384,22 @@ try:
         shutil.rmtree(made[0])
         no_scratch_left()
         foreign_kept()
+    elif args.case == "report-unwritable":
+        # The reaper's report cannot be written: cleanup reopens the file through its descriptor,
+        # and its mode is read-only by then. The drain fails, so cleanup drains the rest unread,
+        # which still waits for the reaper's end, makes its own lookup, says it could keep no
+        # report and exits 1. A POSIX-mode shell must reach the same place, where the job's
+        # redirection fails inside a special builtin.
+        proc = start(gated_command)
+        until("the command", lambda: (where / "command-started").exists(), proc)
+        made = [path for path in tmp.iterdir() if path.is_dir()]
+        if len(made) != 1:
+            raise RuntimeError(f"{case}: the launcher's TMPDIR holds {[p.name for p in made]}, not one directory")
+        (made[0] / "report").chmod(0o400)
+        command_gate.touch()
+        stderr = finish(proc, 1)
+        require(stderr, "cleanup could not keep the Docker reaper's report",
+                absent=["did not complete its cleanup", "test-postgres.sh: line "])
     elif args.case == "scratch-gone-during-cleanup":
         # The scratch directory is removed while cleanup's own lookup, held, has its output open
         # there: cleanup reads that output and its error output through its descriptors all the
