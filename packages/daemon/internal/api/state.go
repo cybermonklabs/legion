@@ -833,7 +833,8 @@ type Issue struct {
 	Generation uint64      `json:"generation"`
 	Phase      phase.Phase `json:"phase"`
 	// StepRole is the role that works the issue's running step where the issue stands at step or
-	// its hold took it out of step (record.Issue.ObservedStepRole): a role of the deployment, which no
+	// its hold took it out of step (record.Issue.ObservedStepRole): a role of the deployment or of
+	// the issue's plan, which no
 	// phase names, so the phase alone does not say who works the issue. Absent at every other
 	// phase, whose role the phase names (phase.RoleFor).
 	StepRole string `json:"stepRole,omitempty"`
@@ -1749,8 +1750,9 @@ func (v *StartWaitView) UnmarshalJSON(data []byte) error {
 // PhaseView is one phase worker's claim, the handoff of its current phase — the commit its
 // completion reported, the Dispatch handoff record it named — and the three counts the phase
 // carries: the passes it has made through its stretch of the workflow, which every backward move
-// counts one of, the review rounds, which only a review that requested changes counts, and the
-// counts of the moves back, by kind, that made those passes.
+// counts one of, the review rounds, which a review that requested changes counts, and so does
+// the fail of a step of the type review whose agent is not the owner, and the counts of the moves
+// back, by kind, that made those passes.
 type PhaseView struct {
 	Claim         ClaimView          `json:"claim"`
 	HandoffCommit string             `json:"handoffCommit,omitempty"`

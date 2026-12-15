@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 )
 
 type editableAsk struct {
@@ -182,6 +183,39 @@ func TestEditAskRejectsOtherAgentSession(t *testing.T) {
 	})
 	if edited.Code != http.StatusForbidden || !strings.Contains(edited.Body.String(), `"code":"NOT_AUTHOR"`) {
 		t.Fatalf("edit by another session: status=%d body=%s", edited.Code, edited.Body.String())
+	}
+}
+
+// TestAnAskEditByAnotherWriterIsNotAuthorBeforeAnythingElse: a session's reword of a block ask that
+// another session wrote is 403 NOT_AUTHOR, decided before the reword writes the ask's `:::ask`
+// block. The ask keeps its question, its document gains no version and its issue gains no event.
+func TestAnAskEditByAnotherWriterIsNotAuthorBeforeAnythingElse(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{settle: 20 * time.Millisecond})
+	issue, askID := seedBlockAsk(t, handler, "Another writer's block ask", "decision", transportAsk, "Which transport?")
+	if author := readBlockAsk(t, handler, askID).Author; author.ID != sessionActor()["id"] {
+		t.Fatalf("the block ask %s is credited to %#v, want the session that wrote it", askID, author)
+	}
+	awaitNoSettlementOwed(t, database)
+	versions := uploadedVersionCount(t, database, issue.PrimaryArtifactID)
+	events := eventCount(t, database, issue.Key)
+
+	edited := sessionRequest(t, handler, http.MethodPatch, "/api/v1/asks/"+askID, map[string]any{
+		"question": "Which transport does another session want?",
+		"actor":    map[string]any{"kind": "session", "id": "session-other"},
+	})
+	if code, _ := refusalOf(t, edited); edited.Code != http.StatusForbidden || code != "NOT_AUTHOR" {
+		t.Fatalf("another session's reword of the block ask %s: status=%d body=%s, want 403 NOT_AUTHOR", askID, edited.Code, edited.Body.String())
+	}
+	awaitNoSettlementOwed(t, database)
+	if question := readBlockAsk(t, handler, askID).Question; question != "Which transport?" {
+		t.Errorf("the refused reword left the question %q, want %q", question, "Which transport?")
+	}
+	if got := uploadedVersionCount(t, database, issue.PrimaryArtifactID); got != versions {
+		t.Errorf("the refused reword left %s's spec with %d versions, want the %d it held", issue.Key, got, versions)
+	}
+	if got := eventCount(t, database, issue.Key); got != events {
+		t.Errorf("the refused reword left %s with %d events, want the %d it held", issue.Key, got, events)
 	}
 }
 

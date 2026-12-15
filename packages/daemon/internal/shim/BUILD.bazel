@@ -55,6 +55,7 @@ go_test(
     tags = [
         "no-sandbox",
         "requires-network",
+        "x86_64",
     ],  # keep
     deps = [
         "//packages/daemon/internal/clock/clocktest",
@@ -66,6 +67,7 @@ go_test(
         "//packages/daemon/internal/leakguard/leakguardtest",
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/redact",
+        "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/startwalk",
         "//packages/daemon/internal/testbin",

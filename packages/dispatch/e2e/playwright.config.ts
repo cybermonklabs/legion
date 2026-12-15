@@ -7,7 +7,6 @@ import {
   askCardPicturesProject,
   askCardPicturesVariable,
   busSpecPattern,
-  clockFileOnCommandLine,
   clockProjectNames,
   clockSpecPattern,
   multiprocessSpecs,
@@ -15,6 +14,8 @@ import {
   stubProjectNames,
   stubSpecs,
   tagged,
+  timingFileWithoutProject,
+  viewAckTimingSpecPattern,
 } from "./configurations";
 import { expectTimeout } from "./expect-timeout";
 import { binaryB, harnessProcessCount } from "./harness-processes";
@@ -79,13 +80,22 @@ const stub = stubSelection({
   projects: stubProjectNames,
 });
 
-// Fails at load when a wall-clock spec is filtered with no project, printing the `--workers=1`
-// command because `-alone` projects are non-default (e2e/README.md, "The Playwright configuration").
-const clockFile = clockFileOnCommandLine(process.argv);
-if (clockFile !== undefined) {
+// Fails at load when a timing file lacks its project, printing the explicit one-worker command
+// for that non-default project, the one its kind names (e2e/README.md, "The Playwright
+// configuration").
+const timingFile = timingFileWithoutProject(process.argv);
+if (timingFile !== undefined) {
+  const { file, kind } = timingFile;
+  if (kind === "view-switch") {
+    throw new Error(
+      `bun run e2e -- --project=chromium-view-ack-timing ${file} --workers=1\n` +
+        "\nView-switch timings run only in chromium-view-ack-timing, a non-default project " +
+        "outside CI and bun run e2e:clock. Select it explicitly with --project=<name>."
+    );
+  }
   throw new Error(
-    `bun run e2e -- --project=chromium-alone ${clockFile} --workers=1\n` +
-      `\nThat is how ${clockFile} is run, and this command named no project. The wall-clock ` +
+    `bun run e2e -- --project=chromium-alone ${file} --workers=1\n` +
+      `\nThat is how ${file} is run, and this command named no project. The wall-clock ` +
       `projects - ${clockProjectNames.join(", ")} - are out of the default selection, because ` +
       "their rows are read from the wall clock and need the machine to themselves, so no run " +
       "that names no project holds a row of that file, whatever Playwright then does with the " +
@@ -159,6 +169,7 @@ const parallelProjects = [
       plainHttpSpecs,
       multiprocessSpecs,
       clockSpecPattern,
+      viewAckTimingSpecPattern,
       busSpecPattern,
       visualSpecs,
       picturesSpecs,
@@ -173,6 +184,7 @@ const parallelProjects = [
       plainHttpSpecs,
       multiprocessSpecs,
       clockSpecPattern,
+      viewAckTimingSpecPattern,
       busSpecPattern,
       visualSpecs,
       picturesSpecs,
@@ -189,6 +201,7 @@ const parallelProjects = [
       plainHttpSpecs,
       multiprocessSpecs,
       clockSpecPattern,
+      viewAckTimingSpecPattern,
       busSpecPattern,
       visualSpecs,
       picturesSpecs,
@@ -235,6 +248,7 @@ const parallelProjects = [
       plainHttpSpecs,
       multiprocessSpecs,
       clockSpecPattern,
+      viewAckTimingSpecPattern,
       busSpecPattern,
       visualSpecs,
       picturesSpecs,
@@ -304,6 +318,20 @@ const aloneProjects = [
   },
 ] satisfies Project[];
 
+/** Non-default view-switch timing project, outside CI and `bun run e2e:clock`, one row at a
+ * time with no retry (e2e/README.md, "The Playwright configuration"). */
+const viewAckTimingProjects = [
+  {
+    name: "chromium-view-ack-timing",
+    default: false,
+    testMatch: viewAckTimingSpecPattern,
+    // Trace snapshots serialize the DOM on the page's main thread around actions and expects.
+    use: { ...devices["Desktop Chrome"], trace: "off" },
+    workers: 1,
+    retries: 0,
+  },
+] satisfies Project[];
+
 /** Non-default NATS outbox project with `workers: 1` and `retries: 0` so each row reads its own
  * bus frames and lost deliveries fail red (e2e/README.md, "The Playwright configuration"). */
 const busProjects = [
@@ -334,6 +362,10 @@ const visualProjects = [
     use: {
       ...devices["Desktop Chrome"],
       launchOptions: VISUAL_CAPTURE,
+      // UTC: the zone the pinned image's Chromium drew every baseline in, named so that the day
+      // the page heads its events with is the day `e2e/visual-seed.ts` keeps the corpus on
+      // (e2e/visual-day.ts). Every context a row makes takes it, as it takes the viewport.
+      timezoneId: "UTC",
       viewport: { height: 800, width: 1280 },
     },
     workers: 1,
@@ -348,6 +380,7 @@ const visualProjects = [
       ...devices["iPhone 13"],
       browserName: "chromium" as const,
       launchOptions: VISUAL_CAPTURE,
+      timezoneId: "UTC",
     },
     workers: 1,
     retries: 0,
@@ -467,9 +500,18 @@ export default defineConfig({
     actionTimeout,
     baseURL: baseUrl,
     headless: true,
-    // Retains the first failed attempt's trace so flaky CI rows keep failure evidence instead of
-    // a passing retry's trace (e2e/README.md, "The Playwright configuration").
-    trace: "retain-on-first-failure",
+    // Retains the first failed attempt's trace, without the screencast or DOM snapshots that every
+    // row would pay to record, so flaky CI rows keep failure evidence instead of a passing retry's
+    // trace (e2e/README.md, "The Playwright configuration").
+    trace: {
+      mode: "retain-on-first-failure",
+      screenshots: false,
+      snapshots: false,
+      sources: true,
+    },
+    // Keeps a picture of each page open when a failed row's context closes, the view of the page
+    // the trace leaves out (e2e/README.md, "The Playwright configuration").
+    screenshot: "only-on-failure",
   },
   // Declares setup and teardown hooks on every run so the hooks themselves decide when to start
   // or skip stacks (e2e/README.md, "The Playwright configuration").
@@ -498,6 +540,7 @@ export default defineConfig({
       : [
           ...parallelProjects,
           ...aloneProjects,
+          ...viewAckTimingProjects,
           ...busProjects,
           // Declares both visual projects on every run so `row-configurations.test.ts` checks
           // them for duplicate keys (e2e/README.md, "The Playwright configuration").

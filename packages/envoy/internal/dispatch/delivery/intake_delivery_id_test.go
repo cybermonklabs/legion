@@ -126,7 +126,7 @@ func TestADeliverySeenAgainWritesNoSecondEffect(t *testing.T) {
 
 	fake := deliveryGitHub(t, issue, base.Add(7*time.Hour))
 	natsClient := intakeTestClient(t)
-	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), unrenamed())
+	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
 	startIntake(t, intake)
 	awaitBoundDurable(t, natsClient)
 
@@ -207,7 +207,7 @@ func TestAFailedApplyLeavesNoMarkerAndIsAppliedAgain(t *testing.T) {
 	seedDeliverySettings(t, ctx, pool)
 	issue := seedHeadIssue(t, ctx, pool, 951)
 	fake := deliveryGitHub(t, issue, time.Date(2024, 1, 1, 7, 0, 0, 0, time.UTC))
-	intake := newIntake(tuningFor(t), intakeTestClient(t), pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), unrenamed())
+	intake := newIntake(tuningFor(t), intakeTestClient(t), pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
 	payload, err := json.Marshal(map[string]string{
 		"kind": "pr", "action": "closed", "merged": "true", "repo": "acme/widgets", "number": "42",
 		"title": issue + ": a widget", "author": "octocat", "url": "https://github.com/acme/widgets/pull/42",

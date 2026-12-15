@@ -104,13 +104,14 @@ REPO.bazel     quality-class=config
 
 # Single files that their kind does not name.
 tests/models/**/faults/*.patch                     quality-class=test-data
-.github/scripts/*.go                               quality-class=go-script
 packages/pi-legion/scripts/**/*.go                 quality-class=go-script
 scripts/e2e/lib/*.go                               quality-class=go-script
+.github/actions/setup-bazel/sandbox.bazelrc         quality-class=config
 .github/changelog-packages                         quality-class=config
 docs/site/media/broker/agent/bashrc                quality-class=shell
 packages/envoy/scripts/airlock/credential-helper   quality-class=shell
 packages/envoy/scripts/with-envoy-secrets          quality-class=shell
+packages/envoy/scripts/scrub-github-fixture        quality-class=shell
 packages/claude-envoy/skills/*                     quality-class=link
 packages/envoy/loadtest/cluster/manifests/nats.yaml quality-class=generated
 **/CHANGELOG.md                                    quality-class=generated

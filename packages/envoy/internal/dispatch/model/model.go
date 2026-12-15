@@ -35,17 +35,21 @@ const (
 	// gave it, and a Dispatch sign-in's broker token only where its person ticked it.
 	ScopeP0 = "p0"
 	// ScopeIssueCreate permits issue creation where DISPATCH_ISSUE_CREATE_SCOPE is on.
-	// ScopePerson also permits it; neither scope bypasses access, P0 or parent rules.
-	// Readers retain this scope before sign-in and token APIs can grant it.
+	// ScopePerson also permits it; neither scope bypasses access, P0 or parent rules. A
+	// credential that holds it and not ScopePerson and names one project creates in that project
+	// alone (api's refuseIssueCreateWithoutScope). A Dispatch sign-in holds it where its person
+	// approved it, and the personal token APIs mint or edit a token to hold it only where the
+	// request names it. Of the secrets broker's other tokens, it grants it to a project
+	// controller's own token alone (BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS), and Dispatch reads it
+	// from the broker's answer (brokerTokenActor).
 	ScopeIssueCreate = oauthwire.ScopeIssueCreate
 )
 
-// ScopeLegionStatus is the OAuth scope of a Legion daemon's own broker token. Where
-// DISPATCH_LEGION_STATUS_SCOPE is on, a credential needs it or ScopePerson to write a Legion
-// issue's status, to take the legion label off an issue, or to move a Legion issue out from
-// under every labelled issue, but for the status write of the architect of an issue above
-// (api's legion_status_scope.go). The secrets broker grants it to the daemon's token alone, and
-// Dispatch reads it from the broker's answer (brokerTokenActor).
+// ScopeLegionStatus is the OAuth scope of a Legion daemon's own broker token. It proves that token
+// for the records a daemon writes of an issue, its step records, its plans and its role holders (api's
+// isIssueDaemon): a broker token that proves a daemon's session writes them only while it holds
+// this scope. The secrets broker grants it to the daemon's token alone, and Dispatch reads it from
+// the broker's answer (brokerTokenActor).
 //
 // It is not in Scopes, and it must stay out. The browser's credential and the words a personal
 // token's scopes may hold both read Scopes, and neither may hold this scope: it is the daemon's
@@ -62,7 +66,6 @@ const ScopeLegionStatus = oauthwire.ScopeLegionStatus
 // Scopes is every OAuth scope a person's own credential can hold (ScopeLegionStatus is not one),
 // in the order a credential holding all of them carries them: the whole set a person's browser
 // sign-in holds. A personal token holds the set its row names, which may leave any of them out.
-// The token APIs accept only their own tokenWords; reading a new scope does not enable minting it.
 // Read it, never write it — every such credential shares this one slice, as every surface shares
 // DISPATCH_SCOPES in @legion/contracts.
 var Scopes = []string{ScopePerson, ScopeApprove, ScopeP0, ScopeIssueCreate}
@@ -481,10 +484,15 @@ func DecodeAnchor(data []byte, anchor *Anchor) error {
 // graph's comment and message nodes and their blocks' nodes (refs/graph.go,
 // refs/item_block_nodes.go), the block a reply quotes (refs.ReplyBlocks), an id prefix's
 // candidates (refs/prefix.go) and a search hit (api.stampSearchPostMarks) - so that one decode
-// stands behind all of them and no read of a deleted post can answer a mark of another shape.
-// Both are nil for a post that stands, the time is answered in UTC as every other time a read
-// answers is, and an author that deleted the post is read as the actor it was stored as. A mark
-// with no actor stored (deleted_by null, which no delete of this build writes) is the time alone.
+// stands behind all of them and no read of a deleted post can answer a mark of another shape. A
+// deleted document's mark, the same two columns of its artifacts row, is read through it too: the
+// row itself (docs.ScanArtifact), the document an ask's write would write
+// (api.askDocument.deletedError), a reference's document (api.loadArtifactsByRefKey), an issue
+// summary's document (api/issue_summary.go), a question map's document (refs.QuestionMap) and
+// the reference graph's document nodes (refs/graph.go). Both are nil for a post that stands, the
+// time is answered in UTC as every other time a read answers is, and an author that deleted the
+// post is read as the actor it was stored as. A mark with no actor stored (deleted_by null, which
+// no delete of this build writes) is the time alone.
 func DeletedPostMark(at *time.Time, by []byte) (*time.Time, *Actor, error) {
 	if at == nil {
 		return nil, nil, nil
@@ -529,10 +537,11 @@ type Project struct {
 	// carries no member, so a client that does not know the member reads the same project.
 	DefaultRepo *string `json:"default_repo,omitempty"`
 	// ProvenSessions is the project's setting that a session's credential must prove the
-	// session: when it is on, an architect's write of an issue's spec or Verification document
-	// passes only on a credential that proves the architect's session, and a role-holder
-	// publication only on one that proves legion-daemon:<project>, or legion-daemon:<P> of
-	// another project's daemon on a broker token that names P
+	// session: when it is on, a role-holder publication passes only on a credential that proves
+	// legion-daemon:<project>, or legion-daemon:<P> of another project's daemon on a broker token
+	// that names P, a recorded result stores its session's role only on a credential that proves
+	// that session, and a parent's architect files a child with no priority under a P0 issue
+	// without the p0 scope only on a credential that proves its session
 	// (PUT and DELETE /api/v1/projects/{key}/proven-sessions). Off by default, and always
 	// present, so a reader never has to tell an absent setting from one that is off.
 	ProvenSessions bool `json:"proven_sessions"`
@@ -937,6 +946,7 @@ type Issue struct {
 	Labels           []string `json:"labels"`
 	Parent           *string  `json:"parent"`
 	BlockedBy        []string `json:"blocked_by"`
+	Needs            []string `json:"needs"`
 	// Advances is the priorities this issue advances, its own relations and the ones it
 	// inherits, and AdvancesRevision the seq of the newest tuple the store holds for its own
 	// `advances` relations, 0 when it holds none. A whole-set write carries the revision the
@@ -1054,6 +1064,7 @@ type IssueSummary struct {
 	Labels           []string `json:"labels"`
 	Parent           *string  `json:"parent"`
 	BlockedBy        []string `json:"blocked_by"`
+	Needs            []string `json:"needs"`
 	// Advances and AdvancesRevision are Issue's: every listing row answers the same entries and
 	// the same revision the issue's own read answers.
 	Advances         []IssueAdvance `json:"advances"`
@@ -1554,6 +1565,12 @@ type Artifact struct {
 	Role      string    `json:"role,omitempty"`
 	CreatedBy Actor     `json:"created_by"`
 	CreatedAt time.Time `json:"created_at"`
+	// DeletedAt and DeletedBy mark a document its delete marked (DELETE /api/v1/artifacts/{id}):
+	// when, and the actor that deleted it. Both are set together and cleared together by its
+	// restore (artifact_deletions_deleted_together), and a live document carries neither, so its JSON is
+	// what it was before documents were deleted.
+	DeletedAt *time.Time `json:"deleted_at,omitempty"`
+	DeletedBy *Actor     `json:"deleted_by,omitempty"`
 	// Retired is whether the document was retired (artifact_retirements, docs.RetireDocument): it
 	// is in no list of its issue's or its project's documents, plays no role, and its approval no
 	// longer stands, while its row, its versions and its address stay readable. No JSON body
@@ -1796,6 +1813,10 @@ const (
 	ReasonRepositoryUnreadable  = "repository_unreadable"
 	ReasonReadFailed            = "read_failed"
 	ReasonNotMerged             = "not_merged"
+	// ReasonNoPullRequestOnBranches means no open or merged pull request matches the check's branches.
+	ReasonNoPullRequestOnBranches = "no_pull_request_on_branches"
+	// ReasonNotYetDue means a whole-issue check is waiting for an open part to merge.
+	ReasonNotYetDue = "not_yet_due"
 )
 
 // CommitAtBasis, CommitOtherCommit and CommitUnknown are where one result's commit stands: at
@@ -1915,6 +1936,7 @@ const (
 // resolve to, which decided the answer, so a reader names that repository and not the issue's
 // own. It is empty for every answer about the issue's own repository, and for at_basis, whose
 // basis names a linked repository itself (CheckBasis.Repo).
+// It is also empty for a linked result left unknown by another repository's failed discovery.
 type ResultCommitStands struct {
 	Answer string      `json:"answer" enum:"at_basis,other_commit,unknown"`
 	Basis  *CheckBasis `json:"basis,omitempty"`
@@ -2061,6 +2083,27 @@ type CheckResultRetraction struct {
 	EventSeq  *int64    `json:"event_seq,omitempty"`
 }
 
+// CheckBranch names an exact head ref, in any repository or in one lowercased owner/name.
+type CheckBranch struct {
+	Repo string
+	Ref  string
+}
+
+// CheckBranchSet is the parsed branch entries a results comparison matches heads against.
+type CheckBranchSet map[CheckBranch]struct{}
+
+// Matches reports whether a branch-only or repository-qualified entry matches the head.
+func (branches CheckBranchSet) Matches(repo, ref string) bool {
+	if len(branches) == 0 {
+		return false
+	}
+	if _, ok := branches[CheckBranch{Ref: ref}]; ok {
+		return true
+	}
+	_, ok := branches[CheckBranch{Repo: strings.ToLower(repo), Ref: ref}]
+	return ok
+}
+
 // CIStatePass, CIStateFail, CIStateNoResult and CIStateUnread are what the read of a check CI
 // proves answered (CheckCI.State): the named run passed, it failed, nothing the read found proves
 // the check either way, or a read that decides it did not answer: GitHub's, or Dispatch's own read
@@ -2077,14 +2120,17 @@ const (
 // the check's issue, in the repository of that head's pull request: the run's name, the state of
 // the check, the case that decided it (a conclusion GitHub wrote, or one of the cases of no
 // conclusion), one sentence naming that case, and the line the pull-request body carries for the
-// check. Dispatch reads it at the head of each open pull request of the issue, or, where none is
-// open, at the final head of the newest merged one, and in a read at a commit (?at=) at that
-// commit too, in each repository where it heads an open or a merged pull request of the issue;
-// for a check that carries `ci_repo`, at those heads of the issue's pull requests in that
-// repository alone. A check's own `ci` is the read of the open pull request of the highest number
-// among them, or in a read at a commit the read at the first head that commit is, and the check's
-// pass_stands, not its `ci`, is the verdict there; each subject of the check carries the read at
-// its head.
+// check. With no named commit, Dispatch reads it at each subject, and each subject carries its
+// own read. The check's own `ci` comes from the highest-numbered open pull request in scope or
+// the sole merged subject. A check that is not yet due has no `ci` or pull-request line. A check
+// that carries `ci_repo` is read at the heads of the issue's pull requests in that repository
+// alone.
+//
+// With `?at=`, Dispatch reads the issue-wide heads: every open head, or if none is open, the
+// final head of the latest merge, of the check's `ci_repo` alone where it carries one. It also
+// reads the named commit in each repository among those where it heads an open or merged pull
+// request of the issue. The first matching head supplies `ci`. The check's pass_stands, not its
+// `ci`, is the verdict for that commit.
 //
 // Commit and Repo name the head the read is of: its commit, and the repository of the pull
 // request whose head it is, where the check runs were read. Two repositories may hold one commit,
@@ -2435,7 +2481,7 @@ type Ask struct {
 	ReferencedByCount *int `json:"referenced_by_count,omitempty"`
 	// Revision is the current revision of the ask's parts, the number a reference to one of them
 	// pins (`dispatch://<key>/ask/<id>#b-<part>@v<N>`). Batched with the part ids of the options
-	// and the answer (api.attachAskPartIDs), so it is absent from /api/v1's ask write answers,
+	// and the answer (api.applyAskPartIDs), so it is absent from /api/v1's ask write answers,
 	// present in /api/v2's (api.writtenAskV2's readBack), and zero while the ask's parts are not
 	// indexed yet, where no revision can be pinned.
 	Revision int     `json:"revision,omitempty"`
@@ -2627,6 +2673,16 @@ type AskEventPayload struct {
 	Ask
 	ReferenceChangesPayload
 	Restored bool `json:"restored,omitempty"`
+	// Quiet marks an `ask.resolved` that records a change of an already closed ask's resolution
+	// that no one is told of: on a closed issue, the delete of a document rewrites each ask the
+	// close withdrew to document_deleted, and the restore rewrites each such ask back to
+	// withdrawn (api's withdrawDocumentAsks and restoreDocumentAsks). The ask was closed before
+	// the event and stays closed after it; the event is appended so that the read at a past time
+	// (asof's ask shadow) reads the resolution the live read does. Such an event wakes no route,
+	// claimant or author (events.Quiet, events.Broker.Notify), reaches no follower (the outbox's
+	// follower routes), and the Legion daemon reads no close from it, while the event log and the
+	// event feed carry it as they carry every event. No other event sets it.
+	Quiet bool `json:"quiet,omitempty"`
 	// ThreadLogins is carried by ask.opened, ask.answered and ask.resolved: every login with a
 	// Replies row (user_threads) on the ask's thread once the write is in, read in its own
 	// transaction (events.ThreadLogins), so a viewer knows whether their Inbox can have moved;
@@ -2671,7 +2727,9 @@ func NewAskEventPayload(ask Ask, changes ReferenceChanges, scopeArtifactID strin
 // answer's text names, each once and in the order the text names them, read by the rules of a
 // comment's body (api.answerPartiesOf): a reference inside code names nobody, a person is not
 // told, and a reference no route reads names nobody. The outbox sends the event to each of them
-// as it sends it to a follower (outbox.addAnswerParties). Only a person's answer records them
+// as it sends it to a follower (outbox.addAnswerParties), and every copy carries the list, the
+// outbox's stand-in for an event the bus refused among them (it keeps this list whole, whatever
+// its size: outbox's standInWholeFields). Only a person's answer records them
 // (api.recordAnswer, behind POST /api/v1/asks/{id}/answer and PUT /api/v2/asks/{id}/state), and
 // not one an approve-only token makes, so the review route's answer of an approval request, a
 // settlement's restored answer and a carried approval tell no party their text names. Absent when
@@ -2731,9 +2789,19 @@ type ForcedCreate struct {
 	Past []string `json:"past"`
 }
 
+// NormalizeIssueDependencies derives both response spellings from the stored blocked_by list.
+// An issue with no stored dependencies answers two empty arrays, never null.
+func NormalizeIssueDependencies(blockedBy, needs *[]string) {
+	if *blockedBy == nil {
+		*blockedBy = []string{}
+	}
+	*needs = *blockedBy
+}
+
 // NewIssueEventPayload builds the payload of an `issue.*` event. A write that indexes no text
 // (a patch, a close) passes an empty ReferenceChanges.
 func NewIssueEventPayload(issue Issue, changes ReferenceChanges) IssueEventPayload {
+	NormalizeIssueDependencies(&issue.BlockedBy, &issue.Needs)
 	return IssueEventPayload{
 		Issue:                   issue,
 		ReferenceChangesPayload: NewReferenceChangesPayload(changes),
@@ -2896,7 +2964,7 @@ type BlockInvalidEventPayload struct {
 
 // AskOption is an answer choice. ID is the id of the block this option is stored as - the part
 // `dispatch://<key>/ask/<ask id>#b-<id>` names (refs.PlanAskParts) - which every read that shows
-// an ask's options carries (api.attachAskPartIDs) and no write accepts: a caller that sends an
+// an ask's options carries (api.applyAskPartIDs) and no write accepts: a caller that sends an
 // option back as it read it has its id emptied (api.validateAskOptions). Absent on a write's own
 // response and while the ask's parts are not indexed yet.
 type AskOption struct {
@@ -3165,6 +3233,17 @@ const AskResolutionDeclined = "declined"
 // it. It is a constant of this package because the close and the reopen (api) and that settlement
 // (docs) read it, and api imports docs, so docs cannot import api.
 const AskResolutionWithdrawn = "withdrawn"
+
+// AskResolutionDocumentDeleted is the AskResolution kind the delete of a document records on each
+// ask it withdraws: the document's open block asks and its open approval requests, and on a closed
+// issue the asks of the document its close withdrew (AskResolutionWithdrawn). Only the server
+// writes it, so the kind alone tells which asks the delete withdrew, apart from the close's: the
+// document's restore opens every ask resolved so (on a closed issue it makes each withdrawn,
+// for the reopen), the issue's reopen and the ask repair, which read AskResolutionWithdrawn alone,
+// leave them closed, and a settlement takes none as the source of a copy. It is a constant of this
+// package for the reason AskResolutionWithdrawn is: the delete and the restore (api) and the
+// settlement and the approval carry (docs) read it.
+const AskResolutionDocumentDeleted = "document_deleted"
 
 // DeclineDispatchWords is what Dispatch writes beside a person's note when they decline to
 // answer: the four sentences the asking agent reads to decide what to do next.
@@ -4556,11 +4635,14 @@ type ArtifactReferences struct {
 //
 // DeletedAt and DeletedBy mark a comment or a message its author deleted, as the reads of the
 // post itself carry them (Comment, Message): the body is cleared, so the node carries no text and
-// the edge naming it no excerpt at all, and the mark is what tells a reader why. Nil on a post
-// that stands and on every node of another kind, none of which a delete marks. EditedAt is the
-// time the author of a comment or a message last edited it, nil on a post never edited and on
-// every node of another kind. A block of a comment or a message carries its post's EditedAt and
-// mark too, so a block quoted from a corrected post says so.
+// the edge naming it no excerpt at all, and the mark is what tells a reader why. They mark an
+// artifact node too, a document its delete marked (Artifact's DeletedAt and DeletedBy): the node
+// keeps its name and its references, no block of it resolves until its restore, and the mark is
+// what tells a reader why. Nil on a post that stands, on a live document and on every node of
+// another kind, none of which a delete marks. EditedAt is the time the author of a comment or a
+// message last edited it, nil on a post never edited and on every node of another kind. A block of
+// a comment or a message carries its post's EditedAt and mark too, so a block quoted from a
+// corrected post says so.
 type GraphNode struct {
 	Kind           string      `json:"kind" enum:"artifact,ask,ask_block,block,comment,comment_block,component,constraint,interaction,issue,lens,lens_block,lens_kind,message,message_block,page,person,result,risk,role,session"`
 	ID             string      `json:"id"`
@@ -4830,18 +4912,6 @@ var (
 	IssueStatusesInFlight = []string{"in_progress", "testing", "needs_review", "retro"}
 	IssueStatusesParked   = []string{"icebox", "backlog"}
 )
-
-// IssueStatusesOutOfWorkflow is every status of that lifecycle a Legion deployment runs nothing
-// in: an issue holding one is parked, closed, or not yet decided on, and the deployment's
-// workflow neither starts a phase for it nor refuses a READY on its behalf. Only `todo`, which
-// admits, and the four the workflow itself writes are left out.
-//
-// The daemon holds its own copy of this rule (packages/daemon/internal/record/project.go,
-// OutOfWorkflow): the two are separate values in separate Go modules that have to be changed
-// together, not one shared list, as the `legion` label already is (api/issue_parent.go). It is
-// named here because an issue's status write reads it, to say which statuses the owning
-// architect may write (api.statusChangeOptions.architectWrites).
-var IssueStatusesOutOfWorkflow = []string{IssueStatusTriage, "icebox", "backlog", "done"}
 
 var issueStatusSet = func() map[string]struct{} {
 	statuses := make(map[string]struct{}, len(IssueStatuses))

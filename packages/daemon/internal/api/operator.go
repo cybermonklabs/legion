@@ -19,6 +19,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/experiment"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -103,8 +105,14 @@ func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if !claim.IsBuiltin(req.Role) {
+	if !claim.IsRole(req.Role) {
 		s.refuse(w, r, http.StatusBadRequest, fmt.Sprintf("role %q is not one of %s", req.Role, roleList()))
+		return
+	}
+	role := string(req.Role)
+	if !claim.IsBuiltin(req.Role) && !s.spawnableDeploymentRole(role) {
+		s.refuse(w, r, http.StatusBadRequest, fmt.Sprintf("role %q is not a spawnable role; deployment-defined roles: %s",
+			req.Role, s.deploymentRoleNames()))
 		return
 	}
 	token, err := s.workerToken(r.Context(), req.Issue, req.Role)
@@ -185,6 +193,28 @@ func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 func waitsForPodRound(m *supervise.Machine, err error) bool {
 	pod, _ := m.AwaitsPod()
 	return pod != nil && errors.Is(err, runtime.ErrAwaitingPodRound)
+}
+
+// spawnableDeploymentRole says whether role is a role of the deployment the operator may start: one
+// the deployment's settings define that runs as the phase step and is none of Legion's six. The
+// plan's built-in steps, including owner acceptance, are not deployment roles.
+func (s *server) spawnableDeploymentRole(role string) bool {
+	return plan.RunsAs(role) == phase.Step && !claim.IsBuiltin(claim.Role(role)) && s.deployment.Defines(role)
+}
+
+// deploymentRoleNames lists the spawnable roles configured in addition to Legion's six.
+func (s *server) deploymentRoleNames() string {
+	var names []string
+	for role := range s.deployment.Roles {
+		if s.spawnableDeploymentRole(role) {
+			names = append(names, role)
+		}
+	}
+	if len(names) == 0 {
+		return "none"
+	}
+	sort.Strings(names)
+	return strings.Join(names, ", ")
 }
 
 // drawExperiments draws the tree-unit experiments the project declares for tree, for the open

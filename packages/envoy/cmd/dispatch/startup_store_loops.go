@@ -1,11 +1,17 @@
 package main
 
 import (
+	"log/slog"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
 )
+
+// textTreeFillDeferredLine is the line a process logs once at boot when DISPATCH_TEXT_TREE_FILL=off
+// keeps it from starting the display tree fill.
+const textTreeFillDeferredLine = "dispatch: the display tree fill is deferred; this process fills and drops no display tree"
 
 func (startup *startupState) startStoreLoops() {
 	ctx, database, documentService := startup.ctx, startup.database, startup.documentService
@@ -66,9 +72,10 @@ func (startup *startupState) startStoreLoops() {
 	go api.RunEmbeddingProjectKeyFill(ctx, database, embeddingProjectKeyFillLeases)
 	// search_items (migrations 20261201082431 and 20261201082432) holds one row for every item
 	// the five keyword arms search, and a search of the present reads it through its bm25 and
-	// GIN indexes (api/search_bm25.go) once the fill below has finished (api's searchItemsReady)
-	// and the indexes are built (api's searchIndexesReady, below). Two writers keep it, both
-	// started here, among the loops, and stopping with ctx as they do.
+	// GIN indexes (api/search_bm25.go) once the fill below has finished (api's searchItemsReady),
+	// reading around any of those indexes still being built (api's searchIndexesMissing, and the
+	// build below). Two writers keep it, both started here, among the loops, and stopping with ctx
+	// as they do.
 	//
 	// The worker runs in every process with no lease: every second it drains the queue the
 	// triggers fill inside each person's write, at once again while a batch is full, and each of
@@ -147,11 +154,17 @@ func (startup *startupState) startStoreLoops() {
 	// dropped from one - fold within an hour of coming due, whether or not NATS is configured
 	// (INFRA-593).
 	go documentService.RunCompactionSweep(ctx, documentCompactionLeases)
-	// Every stored text written before INFRA-635 stored display trees, and every stored text at
-	// all after a deploy raises pmdoc.DisplayTreeVersion, gets its tree without waiting for a
-	// reader to open it; the same pass drops the trees of every version before the two newest,
-	// which is what lets a rolling deploy and a rollback read each other's rows.
-	go texttreefill.Run(ctx, database.Pool, textTreeFillLeases)
+	// Every stored text written before display trees were stored, and every stored text at all
+	// after a deploy raises pmdoc.DisplayTreeVersion, gets its tree without waiting for a reader to
+	// open it.
+	// DISPATCH_TEXT_TREE_FILL=off starts neither the fill nor its retention: the lease it would take
+	// stays reserved, the cursor stays where the last pass left it, and a read of a text with no tree
+	// still reads the markdown and stores the tree, as it does with the fill on.
+	if boot.TextTreeFillOff {
+		slog.Info(textTreeFillDeferredLine, "setting", "DISPATCH_TEXT_TREE_FILL", "value", "off")
+	} else {
+		go texttreefill.Run(ctx, database.Pool, textTreeFillLeases, buildCommit)
+	}
 	// Each document's edit notice goes once its quiet window after a person's last
 	// settled version ends, as one artifact.human_edited event; the window is a row, so a notice
 	// still pending when this process stops is sent by the next sweep of either process. The sweep

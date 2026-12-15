@@ -504,8 +504,8 @@ func (c *parityClock) set(at time.Time) {
 // with it (200 and diverged until the test sets them), the pull requests of it whose commits GitHub
 // refuses to list for a rate limit (limitsCommitsOf), the check runs it lists at each of its commits
 // (listsRuns), and parityLinkedRepo, which the stand-in holds only once the test gives it one
-// (linksTo). A row changes it through parityScript, which makes each change on the script of every
-// stack.
+// (linksTo). A row changes the script through parityScript, which makes each change on the script
+// of every stack.
 type parityGitHub struct {
 	mu      sync.Mutex
 	pulls   func(sha string) string
@@ -913,6 +913,17 @@ type parityStep struct {
 // is appKey (stack).
 func newParityPair(t *testing.T, appKey string) *parityPair {
 	t.Helper()
+	pair := newParityIdentity(t, appKey)
+	pair.writer = pair.stack(t, "the writer's read", parityWriterToken)
+	pair.readOnly = pair.stack(t, "the read-only read", parityReadOnlyToken)
+	return pair
+}
+
+// newParityIdentity is a pair with no stack yet: its clock, its caller, and what every stack's
+// stub broker says of parityWriterToken and of parityReadOnlyToken. A test that reads one stack
+// with both tokens builds that one stack alone from it (stack).
+func newParityIdentity(t *testing.T, appKey string) *parityPair {
+	t.Helper()
 	pair := &parityPair{
 		clock:  &parityClock{at: time.Now().UTC().Truncate(time.Second)},
 		caller: newBrokerCaller(t),
@@ -922,8 +933,6 @@ func newParityPair(t *testing.T, appKey string) *parityPair {
 	pair.narrowed = ciphertokentest.NarrowedAnswers(t, pair.caller.jkt, parityTestSession, time.Now().Add(pastTheRun).Unix())["machine-login"]
 	pair.writing = pair.narrowed
 	pair.writing.ProjectScope, pair.writing.Scope = ciphertoken.ProjectScopePerson, ""
-	pair.writer = pair.stack(t, "the writer's read", parityWriterToken)
-	pair.readOnly = pair.stack(t, "the read-only read", parityReadOnlyToken)
 	return pair
 }
 
@@ -1297,6 +1306,32 @@ func storeParityHead(t *testing.T, database *store.Store, number int, sha, issue
 	`, parityRepo, number, sha, issueKey, learned); err != nil {
 		t.Fatalf("store the head of %s#%d: %v", parityRepo, number, err)
 	}
+}
+
+// storeUnattributedHead stores the open pull request number of parityRepo with its head at sha,
+// credited to nobody by a write that could not read every source of its attribution
+// (attribution_complete false), with no event time and no read time, as an incomplete write of a
+// pull request no event has told Dispatch of leaves it.
+func storeUnattributedHead(t *testing.T, database *store.Store, number int, sha string) {
+	t.Helper()
+	if _, err := database.Pool.Exec(context.Background(), `
+		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, attribution_complete)
+		values ($1, $2, $3, 'legion/x', 'main', 'open', false)
+	`, parityRepo, number, sha); err != nil {
+		t.Fatalf("store the head of %s#%d: %v", parityRepo, number, err)
+	}
+}
+
+// parityAttributionComplete is whether database stores the attribution of parityRepo's pull
+// request number as read from every source (pull_request_heads.attribution_complete).
+func parityAttributionComplete(t *testing.T, database *store.Store, number int) bool {
+	t.Helper()
+	var complete bool
+	if err := database.Pool.QueryRow(context.Background(),
+		`select attribution_complete from pull_request_heads where repo = $1 and number = $2`, parityRepo, number).Scan(&complete); err != nil {
+		t.Fatalf("read the attribution of %s#%d: %v", parityRepo, number, err)
+	}
+	return complete
 }
 
 // parityRows is every pull_request_heads and branch_commits row database holds, each named by its

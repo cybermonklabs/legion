@@ -1,6 +1,6 @@
 /** Each stack's Postgres server, from one of the two providers a caller names.
  *
- *  A stack is a whole harness of its own (`e2e/harness-pool.ts`), and `e2e/seed.ts` truncates its
+ *  A stack is a whole harness of its own (`e2e/harness-pool.ts`), and `e2e/reset.ts` truncates its
  *  database before every row, so two stacks cannot share one: the pool starts a server per stack
  *  and hands it to that stack's Dispatch servers and psql as `DATABASE_URL`.
  *
@@ -73,13 +73,13 @@ const superuserReserved = 3;
  *  first stack that starts reads it, once per run.
  *
  *  `DISPATCH_E2E_PG_CONNECTIONS`, when set, is that number. Every CI job that starts stacks here
- *  sets it from a step that runs `connectionsArgs` before its browser step: the `shard` and
- *  `alone` jobs of `.github/workflows/dispatch-browser.yaml` run in a container with no Go, so
- *  their `binaries` job runs it, and the `visual`, `multiprocess`, `embedder` and `ask-card` jobs
- *  of that file and the `dispatch-two-builds` job of
- *  `.github/workflows/ci-job-dispatch-two-builds.yaml` each run it in a step of their own,
- *  outside their browser steps' budgets. Unset, which is a developer's or an issue pod's run,
- *  where Go is installed, the harness runs `go` with `connectionsArgs` itself. */
+ *  sets it before its browser run: each Bazel browser target starts with
+ *  `.github/scripts/dispatch-browser-built-inputs.sh`, which runs the `connections` program of
+ *  `//packages/envoy:dispatch_e2e_binaries` (the command `connectionsArgs` runs), since the
+ *  containers some of them run in carry no Go, and the `ask-card` job of
+ *  `.github/workflows/dispatch-browser.yaml` runs `connectionsArgs` in a step of its own, outside
+ *  its browser step's budget. Unset, which is a developer's or an issue pod's run, where Go is
+ *  installed, the harness runs `go` with `connectionsArgs` itself. */
 let maxConnections: Promise<number> | undefined;
 async function readMaxConnections(env: NodeJS.ProcessEnv): Promise<number> {
   const given = env[pgConnectionsVariable];

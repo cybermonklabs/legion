@@ -95,7 +95,7 @@ func (r *owedReadsRig) count(path string) int {
 
 // reconcile is the delivery reconcile of the rig's database and stand-in GitHub.
 func (r *owedReadsRig) reconcile() *Reconcile {
-	return NewReconcile(r.pool, r.client, events.NewBroker(), unrenamed())
+	return NewReconcile(r.pool, r.client, events.NewBroker(), NewAttributor())
 }
 
 // owe is one results read's owe of owes.
@@ -1107,7 +1107,7 @@ func TestTheSettlementLocksTheOwingIssuesBeforeItWritesTheAnswer(t *testing.T) {
 	drainPool, drainPID := oneConnectionPool(t, rig.pool)
 	drained := make(chan error, 1)
 	go func() {
-		drained <- NewReconcile(drainPool, rig.client, events.NewBroker(), unrenamed()).readOwedComparisonReads(rig.ctx, time.Now())
+		drained <- NewReconcile(drainPool, rig.client, events.NewBroker(), NewAttributor()).readOwedComparisonReads(rig.ctx, time.Now())
 	}()
 	if early, answered := storetest.WaitForQueuedBehind(t, holder, drainPID, drained); answered {
 		t.Fatalf("the drain answered (%v) while this test held %s's owner lock", early, issue)

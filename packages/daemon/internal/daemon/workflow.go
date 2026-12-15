@@ -47,6 +47,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/stream"
@@ -110,9 +111,10 @@ type workflowRuntime struct {
 	// so its own code and its tests hold the narrower type.
 	tokens appauth.Tokens
 	apps   appauth.Source
-	// deployed is plan.deploymentApps, set once openWorkflow returns, which identity and
-	// knownIdentity read each role's App over (appauth.AppRoleFor).
-	deployed appauth.DeploymentApps
+	// roleApps is the App of each role for a claim of an issue, the boot's one value (run's
+	// claimApps: plan.deploymentApps, and run's reader of a role of an issue's plan), set once
+	// openWorkflow returns, which identity reads through appauth.RoleApps.Of.
+	roleApps appauth.RoleApps
 	// forget drops the token source's cached leases for an App and owner, a token GitHub refused
 	// (tokenRefused).
 	forget          appauth.Forgetter
@@ -121,6 +123,11 @@ type workflowRuntime struct {
 	dispatchProject string
 	stateDir        string
 	log             *slog.Logger
+	// acts is the acts boot chose (newPaneActs): the outbox makes its workspace acts through them
+	// (newOutbox), and the backfill reads the repositories' spellings through their reader of the
+	// shared clones (paneActs.SharedClones): under a pane user that user's helper owns every shared
+	// clone and may have left an entry of its own among them.
+	acts paneActs
 	// conn is the Envoy NATS connection. It is written only on run's own goroutine while the
 	// daemon boots, once per connect attempt: connect runs there, inside bootprobe.Run, which
 	// retries it, and a failed attempt stores nil (daemon.go). Every one of those writes is
@@ -152,13 +159,16 @@ type workflowRuntime struct {
 	// step's agent reaches the supervisor through it too (stepAgent), and reads nothing before.
 	outboxWake atomic.Pointer[outbox]
 	catchUps   *catchUpPacing
-	// totalsClock is the clock of each read of an agent's totals before a fact (readTotals):
-	// plan.totalsClock, which run sets before any fact applies. nil, in a runtime a test builds by
-	// hand, is the wall clock.
+	// totalsClock is the clock of each fact's reads of its agents' totals and its waits for their
+	// final totals (readTotals, awaitFinals): plan.totalsClock, which run sets before any fact
+	// applies. nil, in a runtime a test builds by hand, is the wall clock.
 	totalsClock supervise.Clock
 	// totalsRead is overrides.totalsRead, a test's seam after each fact's reads (readTotals). nil
 	// runs nothing.
 	totalsRead func(agents []claim.Token, reads workflow.FactReads)
+	// finalsWaitBegan is overrides.finalsWaitBegan, a test's seam once a fact begins to wait for
+	// writes of final totals (awaitKept). nil runs nothing.
+	finalsWaitBegan func(agents []claim.Token)
 	// taskConfirmedApplied is overrides.taskConfirmedApplied, a test's seam after each
 	// confirmation of a task has been applied (taskConfirmed). nil runs nothing.
 	taskConfirmedApplied func(token claim.Token, delivery string, err error)
@@ -846,7 +856,10 @@ func proveAppKeys(ctx context.Context, apps appauth.OwnerInstallations, installe
 //
 // appCalls are the start's App-call bounds (overrides.appCalls): nil, in production, is
 // productionAppCalls.
-func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, projectID string, dispatchTransport http.RoundTripper, hookPrompts map[string]string, repos *repositories, installed *appauth.Installed, log *slog.Logger, suppliedTokens appauth.Source, githubAPI string, pacer *wakepace.Pacer, release string, clock func() time.Time, source func(uint64) (uint64, error), appCalls *appCallBounds) (opened *workflowRuntime, _ error) {
+//
+// acts is the acts boot chose for this host's workspaces (plan.paneActs), which the outbox makes
+// its workspace acts through and through which the backfill reads the shared clones.
+func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, projectID string, dispatchTransport http.RoundTripper, hookPrompts map[string]string, repos *repositories, installed *appauth.Installed, log *slog.Logger, suppliedTokens appauth.Source, githubAPI string, pacer *wakepace.Pacer, release string, clock func() time.Time, source func(uint64) (uint64, error), appCalls *appCallBounds, acts paneActs) (opened *workflowRuntime, _ error) {
 	if cfg.DispatchURL == "" {
 		return nil, nil
 	}
@@ -904,7 +917,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	client := daemonDispatchClient(cfg, dispatchTransport, release, log)
 	w := &workflowRuntime{
 		tokens: tokens, apps: tokens, forget: forget, installs: installs, dispatch: client, repositories: repos,
-		grants: credential.New(nil), projectID: projectID, dispatchProject: cfg.Project, stateDir: cfg.StateDir, log: log,
+		grants: credential.New(nil), projectID: projectID, dispatchProject: cfg.Project, stateDir: cfg.StateDir, acts: acts, log: log,
 		failed:     make(chan error, 1),
 		rereadWake: make(chan struct{}, 1), recoverWake: make(chan struct{}, 1), heardWake: make(chan struct{}, 1),
 		heldWake: make(chan struct{}, 1), liveWake: make(chan struct{}, 1), followWake: make(chan struct{}, 1),
@@ -1021,7 +1034,10 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	}()
 	// The boot writes through the bare records, so it asks for no follow of a record it fills:
 	// backfillRepositories says why.
-	left, err := backfillRepositories(ctx, w.pool, w.records, w.dispatch, cfg.Project, cfg.StateDir, w.defaultBranches, cfg.RepositoryRenames, w.reads(), log)
+	left, err := backfillRepositories(ctx, repositoryBackfill{
+		pool: w.pool, records: w.records, client: w.dispatch, project: cfg.Project, stateDir: cfg.StateDir,
+		acts: w.acts, named: w.defaultBranches, renames: cfg.RepositoryRenames, reads: w.reads(), log: log,
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -1515,27 +1531,33 @@ var errTotalsBound = errors.New("the read of an agent's calls ran out its bound"
 const noTotalsLine = "workflow: a read of an agent's calls gave no totals"
 
 // readTotals is the engine's read, before a fact's transaction, of the totals of each live launch
-// of agents (workflow.Config.ReadTotals). It reaches the supervisor through the outbox attach
-// stored, so a fact the boot applies before attach reads nothing.
+// of agents (workflow.Config.ReadTotals), and its wait for the writes of their final totals a
+// step's end reads (supervisor.finals). It reaches the supervisor through the outbox attach stored,
+// so a fact the boot applies before attach reads nothing.
 //
 // A claim the daemon does not supervise, or whose machine records no process, is skipped. A launch
 // with no connection fails at once. Every other launch is read on a goroutine of its own, and all
-// of them share one context. The read's clock (totalsClock) ends that context at streamDrainBound,
-// and the timer is stopped once every read has returned. So the whole fact waits at most that
-// bound, however many agents it reads.
+// of them share one context, while the fact waits for each write of its agents' final totals
+// already under way: a launch that ended before the fact. After the reads it waits for the write of
+// each launch whose read the shim refused because its harness exited, which the shim sends next
+// (shimwire.ModelTotalsExited), and, once the pump has taken every frame the stream read
+// (stream.Listener.Pass), for each write of a launch whose connection was gone or closed under the
+// read. Only the pump answers that mark, so before it runs (supervisor.pumping), as in the boot's
+// replay of terminal facts, the fact asks for none. The read's clock (totalsClock) ends that one
+// context at streamDrainBound, which bounds the reads and every wait, and the timer is stopped
+// once the fact goes on. So the whole fact waits at most that bound, however many agents it reads.
 //
 // A read answered by a launch other than the one the machine records is dropped. Each read that
 // gives no totals writes one line at once, with its reason and how long it waited on the read's
-// clock. Each answer is stamped with that clock's time. It answers the reads that gave totals.
+// clock, and so does each write of final totals the bound left under way (awaitKept). Each answer
+// is stamped with that clock's time. It answers the reads that gave totals.
 func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token) workflow.FactReads {
 	r := w.outboxWake.Load()
 	if r == nil || r.supervisor == nil {
 		return nil
 	}
-	clock := w.totalsClock
-	if clock == nil {
-		clock = supervise.RealClock{}
-	}
+	sup := r.supervisor
+	clock := w.readClock()
 	started := clock.Now()
 	type launchRead struct {
 		token      claim.Token
@@ -1546,8 +1568,9 @@ func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token) 
 		at         time.Time
 	}
 	var launches []*launchRead
+	var gone []claim.Token
 	for _, agent := range agents {
-		machine, ok := r.supervisor.supervisedMachine(agent)
+		machine, ok := sup.supervisedMachine(agent)
 		if !ok {
 			continue
 		}
@@ -1555,18 +1578,21 @@ func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token) 
 		if view.Locator == nil {
 			continue
 		}
-		conn, ok := r.supervisor.deps.Conns.Conn(agent)
+		conn, ok := sup.deps.Conns.Conn(agent)
 		if !ok {
 			w.logNoTotals(agent, view.Generation, "no connection", clock.Now().Sub(started))
+			gone = append(gone, agent)
 			continue
 		}
 		launches = append(launches, &launchRead{token: agent, generation: view.Generation, conn: conn})
 	}
+	under := sup.finals.underWay(agents)
 	reads := workflow.FactReads{}
-	if len(launches) > 0 {
+	if len(launches) > 0 || len(gone) > 0 || len(under) > 0 {
 		bounded, cancel := context.WithCancelCause(ctx)
 		defer cancel(nil)
 		bound := clock.AfterFunc(streamDrainBound, func() { cancel(errTotalsBound) })
+		defer bound.Stop()
 		var read sync.WaitGroup
 		for _, launch := range launches {
 			read.Go(func() {
@@ -1574,23 +1600,112 @@ func (w *workflowRuntime) readTotals(ctx context.Context, agents []claim.Token) 
 				launch.at = clock.Now()
 			})
 		}
+		w.awaitKept(bounded, under, clock, started)
 		read.Wait()
-		bound.Stop()
+		var follow []keptWrite
 		for _, launch := range launches {
+			key := record.LaunchKey{Claim: launch.token, Generation: launch.generation}
 			switch {
 			case launch.err != nil:
-				w.logNoTotals(launch.token, launch.generation, totalsFailure(launch.err), launch.at.Sub(started))
+				reason := totalsFailure(launch.err)
+				w.logNoTotals(launch.token, launch.generation, reason, launch.at.Sub(started))
+				if finalsFollow(launch.err) {
+					follow = append(follow, sup.finals.expect(key))
+				} else if reason == "no connection" {
+					gone = append(gone, launch.token)
+				}
 			case launch.totals.Generation != launch.generation:
 				w.logNoTotals(launch.token, launch.generation, "another launch answered", launch.at.Sub(started))
 			default:
-				reads[record.LaunchKey{Claim: launch.token, Generation: launch.generation}] = record.LaunchRead{Totals: launch.totals.Totals, At: launch.at}
+				reads[key] = record.LaunchRead{Totals: launch.totals.Totals, At: launch.at}
 			}
 		}
+		if len(gone) > 0 && sup.streamPassed != nil && sup.pumping.Load() {
+			select {
+			case <-sup.streamPassed():
+				follow = append(follow, sup.finals.underWay(gone)...)
+			case <-bounded.Done():
+			}
+		}
+		w.awaitKept(bounded, follow, clock, started)
 	}
 	if w.totalsRead != nil {
 		w.totalsRead(agents, reads)
 	}
 	return reads
+}
+
+// readClock is the clock of each read of an agent's totals and each wait for final totals:
+// totalsClock, or the wall clock in a runtime a test builds by hand.
+func (w *workflowRuntime) readClock() supervise.Clock {
+	if w.totalsClock == nil {
+		return supervise.RealClock{}
+	}
+	return w.totalsClock
+}
+
+// finalsFollow is whether err is a shim's refusal of a read because its harness exited, which the
+// shim follows with the launch's final totals (shimwire.ModelTotalsExited).
+func finalsFollow(err error) bool {
+	var refused *stream.RefusedError
+	return errors.As(err, &refused) && refused.Command == shimwire.TypeModelTotals && refused.Reason == shimwire.ModelTotalsExited
+}
+
+// finalsWaitLine is the message of the log line of a write of a launch's final totals that was
+// still under way, or not yet begun, when a fact's bound ended its wait for it.
+const finalsWaitLine = "workflow: a fact goes on before a launch's final totals were kept, so a step it ends does not know that launch's calls"
+
+// awaitKept waits for each of writes to end, or for ctx: a fact's one bound (readTotals,
+// awaitFinals). Where ctx ends first it writes one line for each write still not ended, naming its
+// claim and generation and how long the fact had waited on clock since started. With writes to
+// wait for, it first runs the test's seam (finalsWaitBegan) with their claims.
+func (w *workflowRuntime) awaitKept(ctx context.Context, writes []keptWrite, clock supervise.Clock, started time.Time) {
+	if len(writes) == 0 {
+		return
+	}
+	if w.finalsWaitBegan != nil {
+		claims := make([]claim.Token, 0, len(writes))
+		for _, write := range writes {
+			claims = append(claims, write.key.Claim)
+		}
+		w.finalsWaitBegan(claims)
+	}
+	for i, write := range writes {
+		select {
+		case <-write.done:
+		case <-ctx.Done():
+			for _, left := range writes[i:] {
+				select {
+				case <-left.done:
+				default:
+					w.log.Warn(finalsWaitLine, "claim", string(left.key.Claim), "generation", left.key.Generation, "waited", clock.Now().Sub(started))
+				}
+			}
+			return
+		}
+	}
+}
+
+// awaitFinals is the wait of an actual launch's fact (applyLaunch), before its transaction, for
+// each write of its claim's final totals already under way, at most streamDrainBound on the read's
+// clock: the fact can end the step its claim's last launch ran in (workflow's splitAtProfile),
+// which reads that launch's final totals. A fact with no such write under way arms no bound.
+func (w *workflowRuntime) awaitFinals(ctx context.Context, token claim.Token) {
+	r := w.outboxWake.Load()
+	if r == nil || r.supervisor == nil {
+		return
+	}
+	under := r.supervisor.finals.underWay([]claim.Token{token})
+	if len(under) == 0 {
+		return
+	}
+	clock := w.readClock()
+	started := clock.Now()
+	bounded, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	bound := clock.AfterFunc(streamDrainBound, func() { cancel(errTotalsBound) })
+	defer bound.Stop()
+	w.awaitKept(bounded, under, clock, started)
 }
 
 // totalsFailure is the reason a read of a launch's totals that failed with err gave none. A shim
@@ -1651,9 +1766,13 @@ func (w *workflowRuntime) agentText(token claim.Token, field, text string) strin
 // engineConfig is the workflow engine's configuration from the daemon's and the review App's bot
 // login from its boot lease: its own project's production_check is the role that works the checks
 // a merge opens (empty, it opens none), its own project's default steps are what an issue whose
-// owner gives no plan runs, and its own project's declared experiments are what each issue the
-// engine records is drawn for. hookPrompts are the words boot read for the hooks that name a file
-// (readBoot), which engineHooks puts in the place of each such hook's path.
+// owner gives no plan runs, the file's deployment (config.Config.Deployment: Legion's own roles of
+// a step and each role of `roles`, each with its type, its model and its harness, and the listed
+// models) is the engine's, which a stored step takes the type of its role from, through
+// plan.RolesOf (the type the plan's own role gives, else the deployment's), and its own project's
+// declared experiments are what each issue the engine records is drawn for. hookPrompts are the
+// words boot read for the hooks that name a file (readBoot), which engineHooks puts in the place of
+// each such hook's path.
 func engineConfig(cfg config.Config, reviewAppLogin string, hookPrompts map[string]string) workflow.Config {
 	project := cfg.Projects[cfg.Project]
 	return workflow.Config{
@@ -1661,6 +1780,7 @@ func engineConfig(cfg config.Config, reviewAppLogin string, hookPrompts map[stri
 		Linger: cfg.Linger, ProductionCheckBound: cfg.ProductionCheckBound, WorkerSilence: cfg.WorkerSilence,
 		ProductionCheckRole: project.ProductionCheck,
 		DefaultSteps:        project.RunsByDefault(),
+		Deployment:          cfg.Deployment(),
 		ReviewAppLogin:      reviewAppLogin,
 		RepositoryRenames:   cfg.RepositoryRenames, Hooks: engineHooks(cfg.Hooks, hookPrompts),
 		Experiments:  cfg.ExperimentsDeclared(),
@@ -1850,13 +1970,16 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 // phase is compared, not the role that works it: one role runs several phases — the implementer
 // runs implementing and retro, and the role the project's `production_check` named at the open
 // (record.ProductionCheck.Role) runs each look of the check — and a task written for the first is
-// not the work of the third. The run is compared because a re-admission can restart the issue in the phase
-// it stood in: an operator suspension keeps a claim's queued task (supervise's settle), so without
-// it the operator's resume would send the run that is over's task into the new run, ahead of the
-// new run's own. A task of no run (generation 0) is held to its phase alone. A task that carries a
-// phase entry (Delivery.Entry) is held to it as well: one of an entry below the one its role's
-// phases row stands at now is work a later entry has superseded, so it is dropped, which closes the
-// window between the outbox's start fence and the delivery.
+// not the work of the third. At the phase step the role is compared too: every role a deployment
+// defines runs as step, so a task written for the step of one role is not the work of the step of
+// another, whose phase reads the same (record.Issue.HoldsQueued). The run is compared because a
+// re-admission can restart the issue in the phase it stood in: an operator suspension keeps a
+// claim's queued task (supervise's settle), so without it the operator's resume would send the run
+// that is over's task into the new run, ahead of the new run's own. A task of no run (generation
+// 0) is held to its phase alone. A task that carries a phase entry (Delivery.Entry) is held to it
+// as well: one of an entry below the one its role's phases row stands at now is work a later entry
+// has superseded, so it is dropped, which closes the window between the outbox's start fence and
+// the delivery.
 //
 // A delivery of no phase holds here. Only the workflow names one, so an operator's delivery made
 // by hand through the API is not dropped for the phase its issue is in: the operator asked for
@@ -1871,8 +1994,10 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 //
 // A claim on an issue the daemon does not record holds too. The workflow never deletes an issue,
 // so there is no record only for a claim the workflow never made — the operator's own spawn, whose
-// issue key need not be an issue key at all. The comparison itself is record.PhaseHolds, which a
-// test that wires this answer without a daemon calls too.
+// issue key need not be an issue key at all. The comparison itself, and the choice of it for a
+// start that brings a role back and hands it nothing (supervise.Delivery.BringsBack), which is
+// held to its phase and run alone as the outbox's own read holds it (record.Issue.HoldsStart), is
+// record.DeliveryHolds, which a test that wires this answer without a daemon calls too.
 //
 // One task holds although its issue has left its phase: a task of the retro phase of run g while
 // the retro after the close of run g that was running at the close is open (record.RunRetro, its
@@ -1900,7 +2025,7 @@ func (w *workflowRuntime) phaseHolds(ctx context.Context, c supervise.Claim, d s
 		if issue, err = w.records.Issue(ctx, tx, c.Issue); err != nil || issue == nil {
 			return err
 		}
-		if d.Phase == phase.Retro && d.Generation > 0 && !record.PhaseHolds(issue, d.Phase, d.Generation) {
+		if d.Phase == phase.Retro && d.Generation > 0 && !record.DeliveryHolds(issue, c.Role, d) {
 			if retro, err = w.records.RunRetro(ctx, tx, c.Issue, d.Generation); err != nil {
 				return err
 			}
@@ -1918,7 +2043,7 @@ func (w *workflowRuntime) phaseHolds(ctx context.Context, c supervise.Claim, d s
 	if retro != nil && retro.Open() && retro.Entry > 0 {
 		return true, nil
 	}
-	if !record.PhaseHolds(issue, d.Phase, d.Generation) || !signOffHolds {
+	if !record.DeliveryHolds(issue, c.Role, d) || !signOffHolds {
 		return false, nil
 	}
 	// A task of an entry its role has left is dropped rather than sent, the rule the outbox's start
@@ -2540,14 +2665,14 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 			fact.Ancestry, fact.RepositoryRead = prepared.Ancestry, prepared.RepositoryRead
 			fact.RepositoryRefusal, fact.RepositoryRefusalKind = prepared.RepositoryRefusal, prepared.RepositoryRefusalKind
 			fact.PreparedAgainst = prepared.PreparedAgainst
-			// The listing carries no write id, so a recorded issue's fact is given the one of the
-			// status it shows, with the sequence of that status change, where that status is a next
-			// change's own todo write the daemon keeps an open identity of (listedWrite), read from
-			// the issue's event log up to the listing's sequence, so the engine records it with no
-			// move as it does the write's event (workflow's ownNextChangeWrite). A read that failed
-			// on Dispatch's side leaves the issue out of admission's decision, its record and its
-			// identity as they stand, and owes it to the retry after the boot; every other failed
-			// read fails the listing (listedWriteLeftOut says which is which).
+			// The listing carries no write id and no author, so a recorded issue's fact takes them
+			// from the status change it shows, where listedWrite reads one. A person's proven move
+			// carries that change's sequence (intake.DispatchIssue.StatusMoveSeq), so it bypasses the
+			// edit test when it returns to the last observed Dispatch status only while the record
+			// has not applied that change when the fact applies (workflow's statusMoved).
+			// A read that failed on Dispatch's side leaves the issue out of admission's decision,
+			// its record and identity as they stand, and owes it to the retry after the boot;
+			// every other failed read fails the listing (listedWriteLeftOut says which is which).
 			if recorded := records[summary.Key]; recorded != nil {
 				change, err := w.listedWrite(ctx, *recorded, fact)
 				if w.listedWriteLeftOut(summary.Key, err) {
@@ -2557,8 +2682,14 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 				if err != nil {
 					return nil, nil, fmt.Errorf("prepare the write of the status the listing shows of %s for admission: %w", summary.Key, err)
 				}
-				if change != nil && change.WriteID != "" {
-					fact.WriteID, fact.WriteSeq = change.WriteID, change.Seq
+				if change != nil {
+					fact.DaemonActor = change.DaemonActor
+					if change.Actor.Person() {
+						fact.StatusMoveSeq = change.Seq
+					}
+					if change.WriteID != "" {
+						fact.WriteID, fact.WriteSeq = change.WriteID, change.Seq
+					}
 				}
 			}
 		case labelledTriageRoot:
@@ -2720,25 +2851,33 @@ func deploymentApps(roles []config.Role) appauth.DeploymentApps {
 	return apps
 }
 
-// identity is the bot a role's commits are authored by: its App's (appauth.AppRoleFor, over the
-// deployment's roles), from the lease the token source mints for the owner whose installation
-// holds the repository the role works (the identity is fetched once per App and cached). A role
-// that neither Legion nor the deployment defines is given no App by AppRoleFor, and its identity
-// is that error.
+// identity is the bot a role's commits are authored by on issue: its App's (appauth.RoleApps.Of:
+// Legion's roles, the deployment's, and a role of the issue's plan by its type), as identityAs
+// mints it. A role that none of Legion, the deployment and the issue's plan defines is given no
+// App, and its identity is that error. It is the identity of a working copy's adoption
+// (adoptIdentity), which holds no resolution of the claim's role; a launch resolved its role's App
+// already and asks identityAs.
+func (w *workflowRuntime) identity(ctx context.Context, issue string, role claim.Role, recorded ghrepo.Repository) (runtime.GitIdentity, error) {
+	app, err := w.roleApps.Of(ctx, issue, role)
+	if err != nil {
+		return runtime.GitIdentity{}, err
+	}
+	return w.identityAs(ctx, app, role, recorded)
+}
+
+// identityAs is the bot of app, the App role acts as, from the lease the token source mints for
+// the owner whose installation holds the repository the role works (the identity is fetched once
+// per App and cached).
 //
 // recorded is the repository the issue's record names, and the mint is made for the owner GitHub
 // serves it under now (repositories.serving): the record keeps the name it was written under
 // until the one-time rename pass writes the pair's `to` over it (renamePass), while after a
 // transfer the installation that covers the repository is the owner it moved to's. Taking the
-// repository rather than an owner is what keeps that rule here, in
-// the one place both callers reach — a launch's spec (specs.SpawnSpec) and a working copy's
-// adoption (adoptIdentity) — so neither can mint on an owner the repository has left and fail
-// every launch of a tree open at the transfer.
-func (w *workflowRuntime) identity(ctx context.Context, role claim.Role, recorded ghrepo.Repository) (runtime.GitIdentity, error) {
-	app, err := appauth.AppRoleFor(role, w.deployed)
-	if err != nil {
-		return runtime.GitIdentity{}, err
-	}
+// repository rather than an owner is what keeps that rule here, in the one place both callers
+// reach — a launch's spec (specs.SpawnSpec) and a working copy's adoption (identity,
+// adoptIdentity) — so neither can mint on an owner the repository has left and fail every launch
+// of a tree open at the transfer.
+func (w *workflowRuntime) identityAs(ctx context.Context, app appauth.AppRole, role claim.Role, recorded ghrepo.Repository) (runtime.GitIdentity, error) {
 	served := w.repositories.serving(recorded)
 	lease, err := w.tokens.Token(ctx, app, served.Owner())
 	if err != nil {
@@ -2747,20 +2886,17 @@ func (w *workflowRuntime) identity(ctx context.Context, role claim.Role, recorde
 	return lease.Identity, nil
 }
 
-// knownIdentity is the bot identity role's App commits as where the token source already holds
-// it (appauth.KnownIdentities: the identity a lease of that App fetched), read with no mint and
-// no call to GitHub; false before that App's first lease, and for a token source that answers no
+// knownIdentity is the bot identity app commits as where the token source already holds it
+// (appauth.KnownIdentities: the identity a lease of that App fetched), read with no mint and no
+// call to GitHub; false before that App's first lease, and for a token source that answers no
 // such read, a test's fake among them. A bot identity is the App's own and no owner's, so it
-// needs no repository. A launch's table of every role's identity reads it for the roles of the
-// other App than the claim's own (specs.knownIdentity), so it costs that App no mint while the
-// daemon knows its identity. A role that acts as no App (appauth.ErrRoleNotDefined) has none.
-func (w *workflowRuntime) knownIdentity(role claim.Role) (runtime.GitIdentity, bool) {
+// needs no repository. A launch's table of every role's identity reads it for the other App than
+// the one the claim's role acts as on its issue (specs.knownIdentity), so it costs that App no
+// mint while the daemon knows its identity. The caller names the App, since the App of a role of
+// an issue's plan is that issue's (appauth.RoleApps.Of).
+func (w *workflowRuntime) knownIdentity(app appauth.AppRole) (runtime.GitIdentity, bool) {
 	known, ok := w.tokens.(appauth.KnownIdentities)
 	if !ok {
-		return runtime.GitIdentity{}, false
-	}
-	app, err := appauth.AppRoleFor(role, w.deployed)
-	if err != nil {
 		return runtime.GitIdentity{}, false
 	}
 	return known.KnownIdentity(app)
@@ -2900,9 +3036,9 @@ func (w *workflowRuntime) applySweepFacts(ctx context.Context, facts []sweptFact
 	return first
 }
 
-func (w *workflowRuntime) newOutbox(publisher outboxNotices, sup *supervisor, trees outboxTrees, steps []record.DesignStep, tools map[string]string, controllerLaunched bool) *outbox {
+func (w *workflowRuntime) newOutbox(publisher outboxNotices, sup *supervisor, trees outboxTrees, steps []record.DesignStep, controllerLaunched bool) *outbox {
 	runner := newOutbox(w.pool, w.records, w.dispatch, publisher, sup, trees, w.tokens, w.handlers,
-		steps, w.projectID, w.dispatchProject, w.stateDir, w.githubAPI, w.repositories, tools, controllerLaunched, w.log)
+		steps, w.projectID, w.dispatchProject, w.stateDir, w.githubAPI, w.repositories, w.acts, controllerLaunched, w.log)
 	runner.putProjectController, runner.controllerP0 = w.putProjectController, w.controllerP0
 	return runner
 }
@@ -2932,8 +3068,9 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	w.log.Info("legion workflow boot stage", "stage", "outbox")
 	w.outbox = w.newOutbox(supervision.plan.listener.publisher(supervision.cfg.EnvoyURL),
 		supervision.supervisor, supervision.supervisor.store, supervision.cfg.Gates.Steps(),
-		supervision.plan.tools, supervision.cfg.ControllerLaunch == config.ControllerLaunchDaemon)
+		supervision.cfg.ControllerLaunch == config.ControllerLaunchDaemon)
 	w.outbox.hold, w.outbox.beforeStartTask = supervision.plan.holdOutbox, supervision.plan.beforeStartTask
+	w.outbox.laneCount = supervision.plan.outboxLaneCount
 	w.outbox.beforeStatusWrite, w.outbox.failFinish = supervision.plan.beforeOutboxStatusWrite, supervision.plan.failOutboxFinish
 	w.outbox.issueLocks = w.issueLocks
 	w.dropConsumedEvent = supervision.plan.dropConsumedEvent
@@ -3062,7 +3199,8 @@ func idleRelease(cfg config.Config) (config.IdleReleaseConfig, bool) {
 // The idle view's record half — what the record holds of each claim's role, which the reminder
 // hold asks of a claim that works the open phase (record.PhaseOwed) — is the workflow's record
 // read in the view's own transaction (record.FillIdleClaims), handed to the store here since the
-// store cannot import record (store.IdleRecords).
+// store cannot import record (store.IdleRecords). The issue it reads is the one the view read,
+// with its running steps (record.IssueStanding of its pods.StepStanding), so no read is added.
 func (w *workflowRuntime) attachIdleRelease(supervision *supervision) {
 	release, ok := idleRelease(supervision.cfg)
 	if !ok {
@@ -3704,7 +3842,7 @@ func (w *workflowRuntime) pollHoldReleaseWith(ctx context.Context, reader positi
 		}
 		hold, target := w.admission.Holds(), w.admission.Target()
 		// A position short of the target releases nothing, yet admission's release runs a whole pass
-		// on it (Admission.release). The ack floor moves at almost every tick while a backlog drains,
+		// on it (admit.operation.release). The ack floor moves at almost every tick while a backlog drains,
 		// so applying each such reading would run one pass after another for the whole hold and
 		// starve the consumer the hold waits for. Only a reached position is applied; the passes the
 		// line owes meanwhile run as every other fact's do.
@@ -3965,11 +4103,11 @@ func (w *workflowRuntime) claimReady(c supervise.Claim) {
 }
 
 // taskConfirmed applies the fact that a role's agent took the work the daemon gave it
-// (supervise's Deps.TaskConfirmed): admission decides on it whether a root whose architect owed
-// that task now waits on a person (workflow's ReconcileAwaiting), which otherwise waits for the
-// next tick. The machine calls it inside its own decision, so the fact is applied on a goroutine
-// of its own, bounded by readyReleaseTimeout; a failure is logged and not the daemon's end, since
-// the tick decides the same thing again.
+// (supervise's Deps.TaskConfirmed): admission owes a pass on it, and that owed pass, within one
+// rest, decides whether a root whose architect owed that task now waits on a person (workflow's
+// ReconcileAwaiting), which otherwise waits for the next tick. The machine calls it inside its
+// own decision, so the fact is applied on a goroutine of its own, bounded by readyReleaseTimeout;
+// a failure is logged and not the daemon's end, since the tick decides the same thing again.
 func (w *workflowRuntime) taskConfirmed(c supervise.Claim) {
 	if c.Issue == "" || c.Role == claim.RoleController {
 		return

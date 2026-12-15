@@ -213,10 +213,14 @@ resources:
     options:
       provider: ${aws}
 
-  # The ac/, cas/ and scratch/ rules delete an object by its prefix alone, whatever its tags, since
-  # the objects bazel-remote writes carry none. The index/ rule deletes only a row the upload job
-  # tagged legion-expire=yes, so no rule deletes the index row of a failure outside scratch/. Days
-  # count from an object's creation.
+  # The ac/, cas/, cas.v2/ and scratch/ rules delete an object by its prefix alone, whatever its
+  # tags, since the objects bazel-remote writes carry none. bazel-remote writes CAS blobs under cas/
+  # in its uncompressed storage mode and under cas.v2/ in its zstd mode. The index/ rule deletes
+  # only a row the upload job tagged legion-expire=yes, so no rule deletes the index row of a
+  # failure outside scratch/. Days count from an object's creation. Bazel uploads only the blobs
+  # that bazel-remote, asking the bucket, reports missing, so a blob the bucket holds keeps its
+  # first creation date, and an ac/ entry can name a blob older than itself that expires first;
+  # bazel-remote then answers that entry as a miss, and Bazel runs its action again.
   cache-lifecycle:
     type: aws:s3:BucketLifecycleConfiguration
     properties:
@@ -255,6 +259,12 @@ resources:
             prefix: ""
           abortIncompleteMultipartUpload:
             daysAfterInitiation: 1
+        - id: expire-cas-v2
+          status: Enabled
+          filter:
+            prefix: cas.v2/
+          expiration:
+            days: 31
     options:
       provider: ${aws}
 
@@ -273,7 +283,7 @@ resources:
   # .github/actions/setup-bazel starts sends the bucket what each job's Bazel builds. A job inside a
   # called workflow carries the called file's job_workflow_ref, and ci.yaml keeps its shards in
   # called files to stay under GitHub's size limit for a workflow file. A fork's run gets no secret
-  # and no OIDC token. cache-upload.yaml at main keeps its place until that uploader is removed.
+  # and no OIDC token. The retired cache-upload.yaml at main remains in the unchanged trust policy.
   writer:
     type: aws:iam:Role
     properties:
@@ -478,8 +488,8 @@ resources:
     options:
       provider: ${aws}
 
-  # The Actions secrets that ci.yaml's jobs and cache-upload.yaml read, all but
-  # LEGION_CACHE_READER_ROLE (the reader role above). They are secrets, not variables:
+  # The Actions secrets that ci.yaml's jobs read, all but LEGION_CACHE_READER_ROLE
+  # (the reader role above). They are secrets, not variables:
   # GitHub masks a secret's value in this public repository's run logs and prints a variable's in
   # plain text, and these values name the account, the bucket and the roles.
   secret-bucket:

@@ -2,6 +2,7 @@ package gcp
 
 import (
 	"maps"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -80,6 +81,67 @@ func dispatchMergeWindowQueueCaps(caps map[string]int) string {
 		entries = append(entries, repo+"="+strconv.Itoa(caps[repo]))
 	}
 	return strings.Join(entries, ",")
+}
+
+// refuseDispatchMergeBotModes refuses a mergeBotModes the app would refuse at startup: a
+// repository that is not one of repos, compared without case as the app compares them, a mode
+// other than off or print, or one repository named twice in two cases.
+func refuseDispatchMergeBotModes(modes map[string]string, repos []string) error {
+	named := map[string]bool{}
+	for _, repo := range slices.Sorted(maps.Keys(modes)) {
+		lower := strings.ToLower(repo)
+		switch {
+		case !slices.ContainsFunc(repos, func(r string) bool { return strings.ToLower(r) == lower }):
+			return core.InputErrorf("mergeBotModes", "mergeBotModes[%q]: %s is not a repository mergeWindowRepos names", repo, repo)
+		case modes[repo] != "off" && modes[repo] != "print":
+			return core.InputErrorf("mergeBotModes", "mergeBotModes[%q] must be off or print", repo)
+		case named[lower]:
+			return core.InputErrorf("mergeBotModes", "mergeBotModes names %s twice", lower)
+		}
+		named[lower] = true
+	}
+	return nil
+}
+
+// dispatchMergeBotModes is modes as the app's DISPATCH_MERGE_BOT_MODES: each repository's
+// `owner/name=<mode>`, in the order of the names, joined by commas.
+func dispatchMergeBotModes(modes map[string]string) string {
+	entries := make([]string, 0, len(modes))
+	for _, repo := range slices.Sorted(maps.Keys(modes)) {
+		entries = append(entries, repo+"="+modes[repo])
+	}
+	return strings.Join(entries, ",")
+}
+
+// refuseDispatchMergeBotGroupSizes holds sizes to the app's repository and
+// positive PostgreSQL integer range, with a size for every repository in print mode.
+func refuseDispatchMergeBotGroupSizes(sizes map[string]int, modes map[string]string, repos []string) error {
+	named := map[string]bool{}
+	for _, repo := range slices.Sorted(maps.Keys(sizes)) {
+		lower := strings.ToLower(repo)
+		switch {
+		case !slices.ContainsFunc(repos, func(r string) bool { return strings.ToLower(r) == lower }):
+			return core.InputErrorf("mergeBotGroupSizes", "mergeBotGroupSizes[%q]: %s is not a repository mergeWindowRepos names", repo, repo)
+		case sizes[repo] < 1:
+			return core.InputErrorf("mergeBotGroupSizes", "mergeBotGroupSizes[%q] %d must be at least 1", repo, sizes[repo])
+		case sizes[repo] > math.MaxInt32:
+			return core.InputErrorf("mergeBotGroupSizes", "mergeBotGroupSizes[%q] must be at most %d", repo, math.MaxInt32)
+		case named[lower]:
+			return core.InputErrorf("mergeBotGroupSizes", "mergeBotGroupSizes names %s twice", lower)
+		}
+		named[lower] = true
+	}
+	for _, repo := range slices.Sorted(maps.Keys(modes)) {
+		if modes[repo] == "print" && !named[strings.ToLower(repo)] {
+			return core.InputErrorf("mergeBotGroupSizes", "%s is in print mode but has no group size N", repo)
+		}
+	}
+	return nil
+}
+
+// dispatchMergeBotGroupSizes renders fixed sizes in the same form as queue caps.
+func dispatchMergeBotGroupSizes(sizes map[string]int) string {
+	return dispatchMergeWindowQueueCaps(sizes)
 }
 
 // dispatchMergeWindowPod is the worker's pod: the image's own non-root user, no account token,

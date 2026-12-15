@@ -97,7 +97,7 @@ func TestAStoppedTasksReplacingVersionReplacesItsDeliveredStartAtRelaunch(t *tes
 				return err
 			}
 			rows, err := engine.store.Phases(ctx, tx, root.Key)
-			holds = record.PhaseHolds(issue, d.Phase, d.Generation) &&
+			holds = record.PhaseHolds(issue, claim.RoleImplementer, d.Phase, d.Generation) &&
 				(d.Entry == 0 || d.Entry >= record.PhaseRowOf(rows, claim.RoleImplementer).Entry)
 			return err
 		})

@@ -340,8 +340,15 @@ export function usePlainHeadline(
   // text bound to it draws from (`useQuestionMap`).
   const questionMap = useQuestionMap(source, asksQuestions);
   const questions = useMemo(() => questionReferences(questionMap), [questionMap]);
+  // The markdown is read as a whole text (`TextExtent.wholeText`): the parse of `markdown`, and
+  // the server's reading of a whole stored text, drop the one byte order mark it starts with, so
+  // a reference right after the mark starts the line and is cited. A piece's tree keeps the mark,
+  // and the line's reader finds no reference right after it there, so citing one names nothing.
   const cited = useMemo(
-    () => (markdown === undefined ? undefined : citedReferences(markdown, questions)),
+    () =>
+      markdown === undefined
+        ? undefined
+        : citedReferences(markdown, questions, { wholeText: true }),
     [markdown, questions]
   );
   const projects = useProjectKeys();

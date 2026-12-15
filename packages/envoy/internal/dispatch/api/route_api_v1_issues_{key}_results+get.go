@@ -17,8 +17,72 @@ var _ = declareRoute(routeDecl{
 	Method:  http.MethodGet,
 	Pattern: "/api/v1/issues/{key}/results",
 	Auth:    authAny,
-	Description: "The checks of the issue's Verification document in document order, each with its attributes (when, surface, run, negative_control, ci_check, ci_repo, subject, program; ci_repo, the repository, owner/repo, whose CI runs the check's ci_check, served as written and absent where the block names none), serves (the references of the statements its block's serves attribute names, each as the block writes it, in the block's order; absent where the block names none), the version its words last changed in and their digest, and every result recorded against it from any issue, newest first: {issue, verification_artifact_id, checks}. A check's text is its words with every word that writes a URL with a scheme dropped wherever it stands (a bare URL, an autolink to one), each dispatch:// address kept as written, and any other Markdown link keeping its text and losing its target; a caller that sent Dispatch-Trees: 1 is also given text_tree, the check's whole content as the tree a reader is shown, links and references kept, and each result's observed_tree, the tree its observed text is shown as. A check's results come newest first by created_at, the time the recording transaction began, with id descending breaking a tie, and a client reading one result per check reads the first. Two results recorded in transactions that overlapped can come back in either order. Each check carries compared_with, the commits and branches its results are compared with, in the order they are asked about. For a before_merge check that is every pull request head Dispatch holds for the check's issue, each {kind: pull_request, commit, pull_request, merged, learned_at: {at, kind}}, merged true for a merged pull request's final head, the kind of time being read_at when Dispatch last read that pull request from GitHub (checked_at) and updated_at when the pull request's own update time, as its newest webhook event carried it (event_at), is the later of the two. Those are the open and merged pull requests attributed to the check's issue, and the open and merged pull requests its external links name (https://github.com/<owner>/<repo>/pull/<n>) in a repository it does not resolve to, each at the head its stored row holds now; the head of a linked one also carries that repository as repo (owner/name), so a reader can tell it from a pull request of the same number in the issue's own repository. For an after_merge check, its branch bases and merge requirements are described below. Without an attributed or linked merge it compares with nothing (not_merged). For a default_branch check it is the repository's default branch alone. Where that list is empty the check carries compared_nothing with its reason: no_pull_request_or_branch (the issue resolves to no repository, or a before_merge check's issue holds no pull request), repository_unreadable (Dispatch's GitHub App cannot read the repository), read_failed (a stored comparison answer is missing or a Dispatch read did not answer), or not_merged (an after_merge check with no attributed or linked merge). Each check also carries pass_stands {answer, roles, no_role, reason, subjects}: yes with the roles whose passes stand, and no_role true where a pass of a session that held no role of its recording issue stands, which roles never names as an empty role; no; or unknown where the repository could not be read, and, with reason read_failed, for a check CI proves with no subject whose check runs GitHub could not be read (ci state unread). A pass stands when its commit is at one of the compared commits, the check's words have not moved since it was recorded, and no retraction stands against it. A before_merge check compared with pull request heads names its subjects, the heads a pass must stand at: the head of each open pull request of the issue, or with none open the final head of the newest merged one, the one that merged last; each {basis, answer, reason, roles, no_role, results, ci}, its state from the results at its own commit alone: yes, no for fail or no_result, or unknown for pass_and_fail (a pass and a fail at that commit) or read_failed (a check CI proves whose check runs at that head could not be read), results the results that decide it. A pass of the check stands only where one stands at each subject, and its roles are the roles that passed at each, and its no_role is true only where each subject holds a pass of a session with no role; unknown takes the reason pass_and_fail where a subject holds a pass and a fail. Where Dispatch cannot tell which merged pull request merged last, since one holds no time of its merge, it names no subject and answers unknown for read_failed. Each result states two facts apart from each other. commit_stands {answer, basis, reason, repo} is where its commit stands: at_basis with the basis it matched (for a check compared with branches, the branch that carries the commit; a basis in a repository the issue links a pull request in, rather than its own, carries that repository as repo, owner/name, whether it is the head of a pull request linked there, as in compared_with, or a branch of that repository, which a result whose commit is taken to be of it is compared with), other_commit, or unknown with the reason (repository_unreadable, read_failed). An other_commit or unknown answer that a repository the issue links a pull request in decided, the one the result's commit is taken to be of, carries that repository as repo (owner/name), so a reader can tell it from an answer about the issue's own repository, which carries none. check_words_moved is whether the check's words moved after the result was recorded: true where the result's check_sha256 is not the check's digest and its check_version is not the check's version, since a check whose stored text another renderer version spelled keeps its version under a new digest. The result's own check_version stands beside the check's version. A result a retraction stands against carries retracted {reason, actor, created_at} and counts as no evidence. With no ?at=, each result also answers currency (current or older) where either word applies, for dispatch clients older than pi-envoy " + resultsCurrencyClientVersion + "; read commit_stands, check_words_moved and retracted instead. A check CI proves is one whose ci_check names a GitHub check run, with when before_merge, no run, a negative_control, and no result recorded against it. It is read from that run at the head of each open pull request of the issue, each in that pull request's own repository, or with none open at the final head of the newest merged one. One that carries ci_repo is read at the heads of the issue's pull requests in that repository alone, compared without case: the head of each open one there, or with none open there the final head of the one that merged last there; those heads alone are what it is compared with and its subjects, and Dispatch reads no check run of another repository for it. Its ci {run, state, case, detail, line, commit, repo, result} is the read of the open pull request of the highest number among its heads, or with ?at= the read at the first head the named commit is (pass_stands, not ci, is the verdict at that commit), and each subject carries the read at its own head: state pass, fail, no_result or unread; case the conclusion that decided it (success, failure, timed_out, action_required, startup_failure, stale, or another conclusion as GitHub wrote it), or neutral, skipped, cancelled, not_completed, absent (no run of that name at the head), no_head (Dispatch holds no open or merged pull request head of the issue, or none in the check's ci_repo where it carries one; no commit, and repo the check's ci_repo where it carries one, else none), not_derived_at (with ?at=, the named commit heads no open or merged pull request of the issue, or none in the check's ci_repo where it carries one, and Dispatch read no run there; commit that commit, no repo, and a detail that names the check's heads alone), read_failed (Dispatch cannot tell which merged pull request merged last, in the check's ci_repo where it carries one, and read no head; state unread) or github_unreadable (state unread); detail one sentence naming the case, with GitHub's own answer where GitHub could not be read; line the pull-request body line for the check, with one … in place of each run of consecutive dropped words; commit and repo the head read, and result the id of the result the read derived, for a pass or a fail. A result is derived from that run at each head read, for a pass or a fail alone, and is stored nowhere: id ci-run:<check run id>, role ci, actor {kind: github_app, id: the slug of the App that made the run}, session \"\", verdict pass or fail, commit_sha the head read, created_at the run's completed_at, observed the conclusion, the run's output title and summary cut to " +
-		ciObservedOutputRunesText + " runes, and its URL, one a line, check_sha256 the check's own, and no event_seq. It is compared as a recorded result is, and stands at the head its run was read at. ?at=<commit> replaces compared_with for every check of the issue by that one commit, {kind: named, commit}. The only read of GitHub it leaves is the check runs of a check CI proves, read at its heads as on every read, and at the named commit too, in each repository where it heads an open or a merged pull request of the issue (in the check's ci_repo alone where it carries one), so a derived result stands at the named commit only where that commit is the head it was read at. A value that is not 40 lowercase hex characters is 400 INVALID_QUERY. An issue with no Verification document answers no checks." +
+	Description: "The checks of the issue's Verification document in document order, as {issue, verification_artifact_id, checks}. " +
+		"Each check carries its attributes (when, surface, run, negative_control, ci_check, ci_repo, subject, program) and its branches as a list if named. " +
+		"ci_repo, repository applicability for ordinary and CI-derived checks (owner/repo), is served as written and absent where the block names none. " +
+		"Each serves reference appears as the block writes it, in the block's order. The field is absent where the block names none. " +
+		"The check carries the version its words last changed in, their digest, and every result recorded against it from any issue. " +
+		"The check's text drops every word that writes a URL with a scheme, including bare URLs and autolinks. It keeps dispatch:// addresses as written. " +
+		"Other Markdown links keep their text and lose their targets. Dispatch-Trees: 1 also returns text_tree for the check and observed_tree for each result, with links and references kept. " +
+		"Results come newest first by created_at (when the recording transaction began), then by id descending. A client reading one result per check reads the first. " +
+		"Results recorded in overlapping transactions can appear in either order. " +
+		"Each check carries compared_with, the commits and branches it compares with, in the order Dispatch asks about them. " +
+		"For before_merge, the available bases are stored open and merged pull request heads attributed to the issue or named in its external links (https://github.com/<owner>/<repo>/pull/<n>). " +
+		"Each basis carries {kind: pull_request, commit, pull_request, merged, learned_at: {at, kind}}. " +
+		"A merged basis contains the final head. learned_at uses the later of checked_at (read_at) and the update time from the latest pull request webhook (updated_at). " +
+		"A pull request linked in another repository also names that repository as repo (owner/name), to distinguish pull requests with the same number. " +
+		"Without ?at=, a before_merge check with branches compares only with matching heads. A branch name matches in every repository of the issue; `<owner>/<repo>:<branch>` matches only in that repository. Repository names ignore case. Branch names match exactly. " +
+		"If branch filtering leaves no heads, compared_nothing and pass_stands.reason are no_pull_request_on_branches. Repository scope is applied first: an empty ci_repo scope keeps no_pull_request_or_branch, repository_unreadable or read_failed instead. " +
+		"A part is a pull request that matches any check's branches in the Verification document, in that check's ci_repo repository where it names one. A before_merge check without branches compares with nothing while any part is open; one that carries ci_repo is a check of that repository alone, and compares with nothing only while a part of that repository is open. " +
+		"It returns compared_nothing and pass_stands.reason of not_yet_due, pass_stands.answer of no, no subjects, and no derived CI result. " +
+		"Once it is due, a before_merge check without branches uses all the issue's heads, or that repository's heads alone where it carries ci_repo. " +
+		"An after_merge check compares with branches only once the issue has an attributed or linked merge; the branch and merge rules are below. " +
+		"A default_branch check compares with the default branch alone. " +
+		"Other compared_nothing reasons are no_pull_request_or_branch (no repository or no pull request), repository_unreadable (the App cannot read the repository), read_failed and not_merged. " +
+		"Each check carries pass_stands {answer, roles, no_role, reason, subjects}. The answer is yes, no or unknown. " +
+		"A pass stands when its result matches a basis, keeps the check's words, and has no retraction. " +
+		"The answer is unknown if Dispatch cannot read the repository and has no comparison basis. A check CI proves with no subjects answers unknown (read_failed) if its CI is unread. " +
+		"A before_merge check whose heads a failed discovery of a result commit's pull requests in this read could add to (no answered lookup of them is stored, Dispatch's own read of the heads stored at the commit, of its answered lookups or of the repository's stored default branch did not answer, or an open or merged pull request stored at the commit lacks a source of its attribution and credits another issue or none, which a deleted fork's pull request, whose full read names no head repository, never does) also answers unknown for read_failed, whatever its subjects answer, except where a subject holds a pass and a fail at its commit, which stays unknown for pass_and_fail, each subject keeping its own state, and each of its results at a commit no basis names stands unknown for read_failed, except a result of a repository the issue links a pull request in that Dispatch's GitHub App cannot see, which stands unknown for repository_unreadable. " +
+		"For a check that names branches, such a failed discovery answers read_failed in place of no_pull_request_on_branches, since the head it missed could be on those branches; a check not yet due on the heads Dispatch did read stays not_yet_due. " +
+		"For an after_merge or default_branch check with no known merge in any repository, a failed discovery in any repository leaves every result and pass_stands unknown for read_failed, also where the check holds no result, except a result of an unreadable linked repository keeps repository_unreadable; the check keeps every basis it would name, and an after_merge check, which names none then, carries compared_nothing read_failed in place of not_merged. " +
+		"With a known merge, only results of a repository whose discovery failed become unknown for read_failed, while other repositories' results and checks with none in the failed repository keep their answers, and pass_stands follows the newest deciding result unless a newer unknown precedes it (not_placed). " +
+		"A result left unknown for read_failed by a failed discovery names a linked repository in repo only where the result is of that repository and its discovery failed, and names none for the issue's own repository. " +
+		"For a due before_merge check, all open heads in scope are subjects. If none are open, the only subject is the final head of the last pull request in scope to merge. " +
+		"If Dispatch cannot order the merges, the check has no subject and reads unknown (read_failed). " +
+		"Each subject carries {basis, answer, reason, roles, no_role, results, ci}. Its state comes only from results at its commit. " +
+		"A subject reads yes for a pass, no for fail or no_result, or unknown for pass_and_fail or read_failed. Its results are the IDs that decide that state. " +
+		"A pass stands only when one stands at every subject. roles lists the roles whose passes stand at each subject. no_role is true only if each subject has a standing pass from a session with no role. " +
+		"roles never includes an empty role. An unknown answer takes the reason pass_and_fail when a subject holds a pass and a fail. " +
+		"Each result's commit_stands is at_basis with the matched basis, other_commit, or unknown with a reason (repository_unreadable or read_failed). " +
+		"For a branch basis, the branch must carry the commit. An at_basis decision names the linked repository on the basis if it matches there, whether that basis is a pull request head or a branch. " +
+		"An other_commit or unknown decision by a linked repository names that repository in commit_stands.repo. " +
+		"check_words_moved is true when both the result's check_sha256 and check_version differ from the check's current digest and version. " +
+		"A change in how Dispatch renders the text can change its digest without changing the version. The result carries its own check_version. " +
+		"A retracted result carries retracted {reason, actor, created_at} and does not count. " +
+		"With no ?at=, results also carry legacy currency (current or older) where applicable, for clients older than pi-envoy " + resultsCurrencyClientVersion + ". Use commit_stands, check_words_moved and retracted instead. " +
+		"A check CI proves is a before_merge check whose ci_check names a GitHub check run, with no run, a negative_control, and no recorded result. " +
+		"Without ?at=, Dispatch reads that run at each subject in the pull request's own repository. A not-yet-due check on that read has no CI or pull-request line. " +
+		"A check that carries ci_repo is read at the heads of the issue's pull requests in that repository alone, compared without case, narrowed by branches without ?at=: the head of each open one in scope, or with none open in scope the final head of the one that merged last in scope. " +
+		"Those heads alone are what it is compared with and its subjects, and Dispatch reads no check run of another repository for it. " +
+		"So a part open in another repository does not hold it back. " +
+		"The check's ci {run, state, case, detail, line, commit, repo, result} then describes the highest-numbered open subject or the sole merged subject. " +
+		"Each subject carries its own CI read. state is pass, fail, no_result or unread. " +
+		"case is a GitHub conclusion (including success, failure, timed_out, action_required, startup_failure, stale, neutral, skipped and cancelled) or not_completed, absent, no_head, not_derived_at, read_failed or github_unreadable. " +
+		"absent means the head has no run of that name. read_failed means that Dispatch could not order the merges, in the check's ci_repo where it carries one, and read no head. Both read_failed and github_unreadable have state unread. " +
+		"no_head means Dispatch holds no open or merged pull request head of the issue, or none in the check's ci_repo where it carries one; ci then names no commit, and names that ci_repo as repo where the check carries one. " +
+		"detail names the case and includes GitHub's answer if GitHub could not be read. line is the pull-request body line for the check, with one … in place of each run of consecutive dropped words. " +
+		"commit and repo identify the head, and result names the derived result for a pass or fail. " +
+		"A derived result is stored nowhere. It carries id ci-run:<check run id>, role ci, actor {kind: github_app, id: the App slug}, session \"\", verdict pass or fail, " +
+		"commit_sha of the head, created_at of the run's completion, the check's check_sha256, and no event_seq. Its observed text gives the conclusion, output title and summary (limited to " + ciObservedOutputRunesText + " runes), and URL, one per line. " +
+		"Dispatch compares it like a recorded result. It stands at the head where Dispatch read the run. " +
+		"?at=<commit> replaces compared_with for every check with {kind: named, commit}. It ignores branches and whether a part is open. " +
+		"A before_merge check has no subjects on that read. It answers as a subject at the named commit would: no for fail or no_result, or unknown for pass_and_fail or read_failed. " +
+		"Dispatch makes GitHub reads only for checks CI proves. It reads every open head of the issue, or the final head of the last pull request to merge if none is open, of the check's ci_repo alone where it carries one. " +
+		"It also reads the named commit in each repository where it heads an open or merged pull request of the issue, in the check's ci_repo alone where it carries one. Only derived results at the named commit count there. " +
+		"ci gives the first matching head's read. Use pass_stands for the verdict: a fail or a failed read at the named commit in any of those repositories prevents yes. " +
+		"If Dispatch reads heads but none match, ci answers no_result for not_derived_at, with the named commit, no repo and a detail that lists the heads read and no other. " +
+		"If the check's pull requests hold no head to read at all, ci answers no_result for no_head. Neither case reads a run at the named commit. " +
+		"A value that is not 40 lowercase hex characters is 400 INVALID_QUERY. An issue with no Verification document answers no checks." +
 		"\n\n" +
 		"dispatch results prints every result, including its observation. The --brief option can shorten " +
 		"readings that do not stand at a compared commit.\n\n" +
@@ -28,10 +92,16 @@ var _ = declareRoute(routeDecl{
 		"are none, compared_nothing explains why. Each basis is named, pull_request or branch and can include " +
 		"repo, commit, branch, merge_commit, pull_request and learned_at. Only a linked basis carries repo. A " +
 		"branch's merge_commit is the merge a result must hold on that branch.\n\n" +
-		"A result can stand only at a head in the repository that holds the result. Dispatch selects required " +
-		"heads across repositories, except for a check CI proves that carries ci_repo (below). If any pull " +
-		"request is open, every open head is required and merged heads " +
-		"are only comparison bases. Otherwise, only the last merged pull request's final head is required.\n\n" +
+		"An ordinary or CI-derived check carrying ci_repo applies only to that repository's actual heads " +
+		"and branches, including the merge required on each branch. Invalid nonempty scope or missing " +
+		"applicable heads never falls back to the issue's repository. A result of another repository never " +
+		"counts, even at the same SHA. Blank scope preserves every unscoped required-head obligation. " +
+		"A branch check whose ci_repo names the issue's own repository counts only that repository's " +
+		"merges and failed discoveries. Ordinary checks derive no CI result.\n\n" +
+		"A result can stand only at a head in the repository that holds the result. For a due before_merge " +
+		"check, Dispatch selects required heads across the repositories and branches in scope as above. " +
+		"If any pull request in scope is open, every open head in scope is required and merged heads " +
+		"are only comparison bases. Otherwise, only the last merged pull request's final head in scope is required.\n\n" +
 		"Dispatch uses merge time and then pull request number to select the last merge. It owes each " +
 		"missing merge time of a row an older attribution rule judged to the delivery reconcile and asks " +
 		"GitHub nothing for it. If the needed times remain unknown, the merged set has no known order and " +
@@ -45,7 +115,7 @@ var _ = declareRoute(routeDecl{
 		"periods, hyphens and underscores, but cannot be . or ... Links in the issue's own repository do not " +
 		"add a basis. Attribution alone selects pull requests in that repository.\n\n" +
 		"An after_merge check compares with nothing (not_merged) until the issue has an attributed or linked " +
-		"merge. In each repository it names the base branch of the last merge. It names the default branch " +
+		"merge, unless a failed discovery leaves it read_failed (below). In each repository it names the base branch of the last merge. It names the default branch " +
 		"with a merge only if work reached that branch directly or via an integration branch. Dispatch " +
 		"selects the newest recorded integration landing whose final head contains the work's merge. Each " +
 		"branch names the merge required there when known. If only linked work merged, Dispatch names the " +
@@ -53,7 +123,7 @@ var _ = declareRoute(routeDecl{
 		"If Dispatch cannot order the merges, it lists possible branches without guessing their merges. A " +
 		"result on one of those branches reads unknown.\n\n" +
 		"A default_branch check names only the default branch of each applicable repository. When the work " +
-		"has no merge, any commit on that branch can count. Once any attributed or linked work merged, a " +
+		"has no merge, any commit on that branch can count unless a discovery failed (below). Once any attributed or linked work merged, a " +
 		"result must contain the work's merge on its repository's default branch. A known absent merge cannot " +
 		"count. If Dispatch cannot determine the required merge, it cannot place a result on that branch.\n\n" +
 		"If the branch carries the commit but the required merge is unknown, commit_stands.answer is " +
@@ -105,7 +175,8 @@ var _ = declareRoute(routeDecl{
 		"unknown with reason not_placed. Dispatch skips results known to be at another commit. If none " +
 		"remains, it gives no with reason no_result.\n\n" +
 		"A production or graph check with when set to after_merge or default_branch reads its program's " +
-		"current deploy. Only results for that build recorded at or after its deploy time count. A named " +
+		"current deploy in its declared repository, or the issue's repository when unscoped. Only results " +
+		"for that build recorded at or after its deploy time count. A named " +
 		"program selects that program alone. An unnamed check selects the only deployed program if there is " +
 		"one. Several deployed programs without a selection give unknown with reason program_not_named. No " +
 		"current deploy gives unknown with reason no_deploy. A deploy that does not hold the required merge " +
@@ -130,12 +201,25 @@ var _ = declareRoute(routeDecl{
 		"/repos/{owner}/{repo}/commits/{sha}/pulls of the stored result repository, or of the check issue's " +
 		"repository if none is stored, storing the heads GitHub returns. The result write itself also tries " +
 		"this lookup once.\n\n" +
-		"A stored open or merged pull request at the commit, whatever its issue, needs no lookup. An " +
+		"A stored open or merged pull request at the commit, whatever its issue, needs no lookup, unless that " +
+		"row's attribution was stored from a read missing a source (pull_request_heads.attribution_complete " +
+		"false) and names another issue or none, since the source it missed may name this issue. An " +
 		"answered lookup that names no pull request stands for " +
 		countWord(wholeDurationUnits(delivery.CommitPullReadStaleAfter, time.Minute)) + " minutes, and one " +
 		"that names pull requests whose heads are elsewhere stands for " +
 		countInWords(wholeDurationUnits(delivery.CommitPullSettledFor, time.Hour), "hour") + ". " +
 		"commit_pull_reads shares those answers across processes.\n\n" +
+		"A discovery this read cannot make leaves every check it could change not known, never a commit no " +
+		"pull request heads: no answered lookup of the commit's pull requests is stored, a read of the " +
+		"stored heads at the commit, of its answered lookups or of the repository's stored default branch " +
+		"fails, or an open or merged row at the commit holds an attribution an incomplete write left and " +
+		"credits another issue or none. A pull request whose full read names no head repository, as a " +
+		"deleted fork's does, has no commit messages to read, so that read's attribution is complete; a " +
+		"pull_request envelope that names no head repository is not. Nor is an envelope whose body the " +
+		"listener cut from a pull request whose head is in its own repository, while one cut from a fork's " +
+		"pull request is complete: a fork's head is attributed to nobody whatever its title, body or branch " +
+		"say, so the cut hides no source from it. How each check then reads is in the first paragraph " +
+		"above.\n\n" +
 		"Default branches, branch membership, merge containment and merged pull requests with no stored " +
 		"merge time or merge commit are answered from their stored rows too. A stale answer stays usable " +
 		"while its read is owed, and a stored unreadable repository owes no other comparison read. A read, " +
@@ -150,14 +234,15 @@ var _ = declareRoute(routeDecl{
 		countWord(wholeDurationUnits(ciReadDeadline, time.Second)) + "-second " +
 		"deadline. For each exact check run name, the highest run ID decides. Dispatch reads no check runs if " +
 		"the issue has no check that CI proves.\n\n" +
-		"A check that carries ci_repo is read at the heads of the issue's pull requests in that repository " +
-		"alone. Dispatch compares the names without case, trims one trailing .git as GitHub does, and reads " +
-		"an old name of a renamed repository as its new name, under which every row is stored. Each choice " +
-		"above is made among those pull requests alone: the open heads there or, with none open there, the " +
-		"final head of the one that merged last there. If Dispatch cannot order those merges, the check " +
-		"reads read_failed. Those heads alone are the check's bases and required heads, and Dispatch reads " +
-		"no check run of another repository for it. A check that carries no ci_repo reads the heads of every " +
-		"repository.\n\n" +
+		"A before_merge check that carries ci_repo is read at the heads of the issue's pull requests in that repository " +
+		"alone. Dispatch compares the names without case and trims one trailing .git as GitHub does. On a " +
+		"read without ?at=, branch filtering and part deferral apply as above; a part open in another repository " +
+		"does not hold this check back. Each choice is made among the pull requests in scope alone: the " +
+		"open heads there or, with none open there, the final head of the one that merged last there. If " +
+		"Dispatch cannot order those merges, the check reads read_failed. Those heads alone are the check's " +
+		"bases and required heads, and Dispatch reads no check run of another repository for it. A check " +
+		"that carries no ci_repo reads across repositories, with the same branch filtering and part " +
+		"deferral on a read without ?at=.\n\n" +
 		"ci includes run, state, case, detail and line. Each required head has its own CI answer in the " +
 		"check's subjects. The top-level ci describes the first selected head. With ?at= it describes the " +
 		"first eligible head at that commit, in the repository the check's ci_repo names alone where it " +

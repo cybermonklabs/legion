@@ -34,7 +34,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -83,14 +82,14 @@ type excerptSide struct {
 	database    *store.Store
 	databaseURL string
 	nats        string
-	binary      string
+	binary      twoBuildExecutable
 	webDist     string
 	process     *dispatchProcess
 }
 
 // newExcerptSide prepares a database migrated by binary alone and a dedicated NATS server,
 // starting nothing yet.
-func newExcerptSide(t *testing.T, name, templateKey, binary, webDist string) *excerptSide {
+func newExcerptSide(t *testing.T, name, templateKey string, binary twoBuildExecutable, webDist string) *excerptSide {
 	t.Helper()
 	database := soloDatabase(t, templateKey, binary)
 	_, natsURL := multiprocessNATS(t)
@@ -106,7 +105,7 @@ func newExcerptSide(t *testing.T, name, templateKey, binary, webDist string) *ex
 
 // soloDatabase returns a clone of a template database migrated by binary alone, with any
 // owner_lock_legacy_mark cleared if the schema binary migrated holds that table.
-func soloDatabase(t *testing.T, key, binary string) *store.Store {
+func soloDatabase(t *testing.T, key string, binary twoBuildExecutable) *store.Store {
 	t.Helper()
 	return storetest.OpenFrom(t, key, func(rawURL string) error {
 		migrateInOrder(t, rawURL, binary)
@@ -138,12 +137,11 @@ func (s *excerptSide) start(t *testing.T) {
 	options := dispatchOptions{
 		NATSURL:    s.nats,
 		SigningKey: multiprocessSigningKey,
-		Binary:     s.binary,
 		WebDist:    s.webDist,
 		Env:        referenceEnv(),
 	}
-	s.process = startDispatchProcessWith(t, s.databaseURL, options)
-	s.process.waitHealthy(t)
+	s.process = s.binary.start(t, s.databaseURL, options)
+	waitTwoBuildHealthy(t, s.process)
 }
 
 func (s *excerptSide) stop(t *testing.T) {
@@ -159,13 +157,13 @@ func (s *excerptSide) stop(t *testing.T) {
 func (s *excerptSide) rebuildRefs(t *testing.T) string {
 	t.Helper()
 	home := t.TempDir()
-	cmd := exec.CommandContext(testwait.Context(t), s.binary, "rebuild-refs")
+	cmd := exec.CommandContext(testwait.Context(t), s.binary.path, "rebuild-refs")
 	cmd.Dir = home
 	cmd.Env = []string{
 		"HOME=" + home, "XDG_CONFIG_HOME=" + home, "XDG_DATA_HOME=" + home,
 		"DATABASE_URL=" + s.databaseURL, "DISPATCH_SERVER_URL=" + referenceServerURL,
 	}
-	output, err := cmd.CombinedOutput()
+	output, err := runTwoBuildCommand(t, s.binary, cmd)
 	if err != nil {
 		t.Fatalf("%s: rebuild-refs: %v\n%s", s.name, err, output)
 	}
@@ -961,13 +959,17 @@ func largeListTail(items int) string {
 // row unmarked), the current build's answer diverges from the previous build's on the changed
 // excerpt or the behind state's post-restart read.
 func TestEachBuildAloneAnswersTheReferencesRoutesAlike(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	prevBuild := openPreviousBuild(t)
-	currBinary := cmdtest.Build(t, "envoy-dispatch")
+	currBinary := currentTwoBuildExecutable(t)
 
 	prev := newExcerptSide(t, "previous build ("+shortCommit(prevBuild.commit)+")",
-		"solo previous "+prevBuild.dir, prevBuild.path("envoy-dispatch"), prevBuild.path("web"))
+		"solo previous "+prevBuild.dir, prevBuild.executable(), prevBuild.path("web"))
 	curr := newExcerptSide(t, "current build", "solo current", currBinary, "")
+	// Resolve both shared templates before reserving slots, so their migrations can start a
+	// process without a reservation held by another test waiting for the same template.
+	dispatchSlots.reserve(t, 2)
 	prev.start(t)
 	curr.start(t)
 
@@ -1707,6 +1709,7 @@ func compareBothBuildsOnShared(
 // (breaking invariant I) or if a rollback left residual owed rows or differing excerpts relative
 // to the previous-only twin, either the shared-database reads or the rollback comparison fails.
 func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	builds := newTwoBuilds(t)
 
@@ -1715,9 +1718,12 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 	// reference_excerpt_freshness (distinguishing a previous release from the merge group's
 	// same-build pairing in any test order).
 	twin := newExcerptSide(t, "rollback twin ("+shortCommit(builds.build.commit)+")",
-		"solo previous "+builds.build.dir, builds.build.path("envoy-dispatch"), builds.build.path("web"))
+		"solo previous "+builds.build.dir, builds.build.executable(), builds.build.path("web"))
 	prevHasFreshness := hasTable(t, twin.database, "reference_excerpt_freshness")
 	t.Logf("previous build (%s) migrated reference_excerpt_freshness = %t", shortCommit(builds.build.commit), prevHasFreshness)
+	// The lane and twin templates are ready; neither can hold a slot while another test waits
+	// for its migration. The shared pair and rollback twin run three processes at once.
+	dispatchSlots.reserve(t, 3)
 
 	prev := builds.startPrevious(t, referenceEnv())
 	curr := builds.startCurrent(t, referenceEnv())
@@ -2007,7 +2013,7 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 		database:    builds.database,
 		databaseURL: builds.databaseURL(t),
 		nats:        builds.nats,
-		binary:      builds.build.path("envoy-dispatch"),
+		binary:      builds.build.executable(),
 		webDist:     builds.build.path("web"),
 		process:     prev,
 	}
@@ -2111,6 +2117,7 @@ func TestTwoBuildsAnswerAlikeAfterEachCommitOfTheRoll(t *testing.T) {
 // the comparison with the twin both fail. Were this build to set the rows null with the gate off,
 // the stamps read before the rollback would be null, and that check fails.
 func TestTheRolledBackBuildAnswersAlikeForADocumentThisBuildAloneOwedWhole(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	builds := newTwoBuilds(t)
 
@@ -2118,9 +2125,10 @@ func TestTheRolledBackBuildAnswersAlikeForADocumentThisBuildAloneOwedWhole(t *te
 	// build reads the owed row: a release before migration 20261205112557 holds no
 	// reference_excerpt_owed, and the same-build pairing does.
 	twin := newExcerptSide(t, "rollback twin ("+shortCommit(builds.build.commit)+")",
-		"solo previous "+builds.build.dir, builds.build.path("envoy-dispatch"), builds.build.path("web"))
+		"solo previous "+builds.build.dir, builds.build.executable(), builds.build.path("web"))
 	prevReadsOwed := hasTable(t, twin.database, "reference_excerpt_owed")
 	t.Logf("previous build (%s) migrated reference_excerpt_owed = %t", shortCommit(builds.build.commit), prevReadsOwed)
+	dispatchSlots.reserve(t, 2)
 
 	curr := builds.startCurrent(t, referenceEnv())
 	twin.start(t)
@@ -2129,7 +2137,7 @@ func TestTheRolledBackBuildAnswersAlikeForADocumentThisBuildAloneOwedWhole(t *te
 		database:    builds.database,
 		databaseURL: builds.databaseURL(t),
 		nats:        builds.nats,
-		binary:      builds.binary,
+		binary:      builds.executable,
 		process:     curr,
 	}
 
@@ -2307,7 +2315,7 @@ func TestTheRolledBackBuildAnswersAlikeForADocumentThisBuildAloneOwedWhole(t *te
 		database:    builds.database,
 		databaseURL: builds.databaseURL(t),
 		nats:        builds.nats,
-		binary:      builds.build.path("envoy-dispatch"),
+		binary:      builds.build.executable(),
 		webDist:     builds.build.path("web"),
 		process:     prev,
 	}

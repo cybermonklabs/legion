@@ -15,7 +15,7 @@ unset NATS_NKEY_SEED NATS_NKEY_SEED_FILE
 # send before it calls the listener.
 #
 # DATABASE_URL is the one required caller input. The harness has no fake
-# Postgres and e2e/seed.ts truncates the named database before every scenario,
+# Postgres and e2e/reset.ts truncates the named database before every scenario,
 # so silently selecting a shared default would make the destructive write
 # target ambiguous. FAKE_ENVOY_PORT and FAKE_GITHUB_PORT (and FAKE_BROKER_PORT
 # for the default broker switch below) name the fakes the caller started, whose
@@ -107,8 +107,8 @@ else
   port_env=()
 fi
 
-# This process's own web dist, sign-in and embedder, read before the sweep below: web/dist and
-# dev sign-in with a cookie key of its own unless two-process mode or DISPATCH_E2E_SIGNIN gave
+# This process's own web dist, sign-in and embedder, read before the sweep below: this tree's dist
+# and dev sign-in with a cookie key of its own unless two-process mode or DISPATCH_E2E_SIGNIN gave
 # it others (above). The dev embedder is the development embedder of the server, which hashes a
 # text's words into a vector in the process, so meaning search answers with no AWS or Azure
 # account. It is off unless DISPATCH_E2E_EMBEDDER=1 asks for it, and it goes only with dev
@@ -116,14 +116,15 @@ fi
 # counts the keyword answers Dispatch gives a deployment with no embedder, which is what every
 # spec but the ones that drive meaning search is written against. The acceptance driver and the
 # two-process run ask for it (packages/dispatch/e2e/acceptance/README.md, "Acceptance drivers", and
-# the package script e2e:multiprocess:run). No row of the two-process run reads a vector since
-# INFRA-1554 moved its rollout row to a Go test, so that run's request is for the work ahead of it
-# rather than for a row it has: dispatch://INFRA-558's plan builds on an embedder there, and the
-# dev embedder calls no model service, so leaving it on costs that run nothing.
+# the package script e2e:multiprocess:run). No row of the two-process run reads a vector, so that
+# run asks for it for the work ahead of it rather than for a row it has, and the dev embedder
+# calls no model service, so leaving it on costs that run nothing.
 # DISPATCH_E2E_EMBEDDER=fake is the other embedder a harness can have, the fake below, which this
 # block leaves alone: the server reads it as Bedrock, not as a dev-only setting, so it goes with
 # either sign-in.
-web_dist="${DISPATCH_E2E_SERVER_WEB_DIST:-../dispatch/web/dist}"
+# This tree's web dist is DISPATCH_E2E_WEB_DIST where a Bazel browser target names the dist it
+# built, and the web/dist a local run builds otherwise.
+web_dist="${DISPATCH_E2E_SERVER_WEB_DIST:-${DISPATCH_E2E_WEB_DIST:-../dispatch/web/dist}}"
 dev_embedder=0
 # signin_secret_env holds the sign-in settings that are secrets (the shared cookie key, the
 # client's secret, the signing key); the exec below exports them rather than naming them to env.
@@ -264,6 +265,21 @@ fi
 # script the stand-in by (e2e/ask-card.ts), and nothing calls it unless a row presses Rewrite or
 # Define. A caller that sets neither (an acceptance script, the skill-scenarios rig) gives its
 # server no group, so it calls no model.
+#
+# With the stand-in, the server also ends a Define at 30s (DISPATCH_TEST_DEFINE_BOUND, under the
+# same DISPATCH_TEST_HOOKS=1) in place of its own 150 s (api.DefineBound,
+# internal/dispatch/api/definitions.go), and with a model of the caller's it keeps its own, since a
+# real model can take longer. The rows of e2e/ask-card-define-ends.e2e.ts hold a Define in the
+# database until Dispatch ends it, and move the page's clock (page.clock) through the page's own
+# 145-second bound, which a deployment sets 5 s under the server's so the page's reason comes
+# first; the server's bound is the one wait of theirs no page clock moves, so they wait it out.
+# Their page must answer before that bound ends the Define, two real-time events no order of
+# events can fix, so the bound is at least five times the slowest real time from the first press
+# to the answer of rows (e) and (h): 5,979 ms, (h) in a Legion pod under load. Every row reports
+# its own as the annotation define-answer-after-real-ms, and the slowest of rows (e) and (h) in a
+# CI run sets the margin from then on. No other row's Define comes near the bound: the stand-in
+# answers every Define at once unless a row holds it. A caller that set the variable itself keeps
+# its own value, as it does for the settle delay below.
 model_env=()
 if [ -n "${DISPATCH_REWRITE_DEFINE_MODEL_KIND:-}" ]; then
   mapfile -t model_names < <(compgen -e DISPATCH_REWRITE_DEFINE_MODEL_)
@@ -280,6 +296,7 @@ elif [ -n "${FAKE_MODEL_PORT:-}" ]; then
     DISPATCH_REWRITE_DEFINE_MODEL_KIND=anthropic
     DISPATCH_REWRITE_DEFINE_MODEL_DEPLOYMENT=stand-in-rewrite-define
     DISPATCH_REWRITE_DEFINE_MODEL_TOKENS_PER_MINUTE=1000000
+    DISPATCH_TEST_DEFINE_BOUND="${DISPATCH_TEST_DEFINE_BOUND:-30s}"
   )
 fi
 
@@ -451,7 +468,10 @@ fi
 # the only sender of what it publishes to each session's subject, so a run that proves those
 # starts a NATS and names it in DISPATCH_E2E_NATS_URLS, which this script hands the server as its
 # NATS_URLS and which turns the publisher on: the `chromium-bus` project's stacks each run a natsd
-# of their own for it (e2e/harness-bus.ts), and a driver of its own may name a `nats-server -js`.
+# of their own for it (e2e/harness-bus.ts), and a driver of its own names a bus that already holds
+# ENVOY_NOTIFICATIONS, since the server exits 1 on a bus that answers without it: natsd with
+# -envoy-stream once it logs `natsd: provisioned ENVOY_NOTIFICATIONS`, or the bus of a shared Envoy
+# listener once that listener's /readyz answers 200.
 # It is a variable of this rig's own rather than NATS_URLS itself because a developer's shell
 # exports NATS_URLS for the Envoy listener, and a server that took it would publish test
 # notifications to the bus that listener delivers to real sessions. Every NATS_* variable a shell

@@ -138,7 +138,7 @@ export function devSignInError(login: string, status: number, responseText: stri
 }
 
 /** The people the reset re-creates, each with a `user_sessions` row at generation 0
- *  (`resetDatabaseOnce`, e2e/seed.ts): the only logins whose session cookie outlives a reset. */
+ *  (`resetDatabaseOnce`, e2e/reset.ts): the only logins whose session cookie outlives a reset. */
 export const resetLogins: readonly string[] = ["alice", "bob"];
 
 /** One cached session cookie, of one login signed in at one process. */
@@ -148,7 +148,7 @@ interface CachedSession {
    *  is not a login. */
   login: string;
   /** Whether the cookie names generation 0, which is where the reset puts `user_sessions` back
-   *  (e2e/seed.ts). A cookie minted after a sign-out names a later generation, and the server
+   *  (e2e/reset.ts). A cookie minted after a sign-out names a later generation, and the server
    *  admits only the login's current one (identity.CookieIdentity.Login), so the reset would
    *  leave such a cookie refused rather than usable. */
   atGenerationZero: boolean;
@@ -221,7 +221,7 @@ export function reusableSessionCookie(login: string): Promise<Cookie> | undefine
  *  `resetDatabase` calls it after emptying the tables.
  *
  *  The cookies of `resetLogins`, alice and bob, are kept: the reset re-inserts their people rows
- *  and their `user_sessions` rows at generation 0 (e2e/seed.ts), the generation a cookie minted
+ *  and their `user_sessions` rows at generation 0 (e2e/reset.ts), the generation a cookie minted
  *  after the previous reset names, so those two cookies authenticate again and the next row pays
  *  no sign-in for them. Every other login's cookie is forgotten, since the reset re-creates no
  *  other person, and so is a kept login's cookie minted at a later generation, which a sign-out
@@ -1385,12 +1385,12 @@ export function putStep(
 
 /** `PUT /api/v1/issues/{key}/role-holders`: the session that holds each Legion role of `key`, the
  *  issue's whole set, published as the Legion daemon of its project publishes it - over the agent
- *  bearer, naming the session `legion-daemon:<PROJECT>`. The harness runs the server without
- *  `DISPATCH_LEGION_STATUS_SCOPE`, so the shared bearer may name that session in the body, and a
- *  project of the harness has `proven_sessions` off, so the session it names is taken at its word
- *  (the route's comment in `issue_role_holders.go`). The server reads the set where a role decides
- *  a write, such as the architect of a P0 issue filing a child under it with no p0, and for the role
- *  a recorded result stores: the role its recording session holds on the issue. */
+ *  bearer, naming the session `legion-daemon:<PROJECT>`. The shared bearer may name that session
+ *  in the body, and a project of the harness has `proven_sessions` off, so the session it names is
+ *  taken at its word (the route's comment in `issue_role_holders.go`). The server reads the set
+ *  where a role decides a write, such as the architect of a P0 issue filing a child under it with
+ *  no p0, and for the role a recorded result stores: the role its recording session holds on the
+ *  issue. */
 export function putIssueRoleHolders(
   key: string,
   holders: NonNullable<Body<"/api/v1/issues/{key}/role-holders", "put">["holders"]>
@@ -1474,13 +1474,12 @@ export function injectEmptiedTask(id: string, options: ApiOptions = {}) {
 }
 
 /**
- * Makes every keyed `method` request to `path` (the exact request path) take `delayMs` longer on
- * the server: once Dispatch has claimed its key, the run waits that long on the handler's own
- * context before the handler runs, so a write Dispatch is slow to finish is slow server-side
- * rather than held in the browser; a context that ends during the wait answers
- * `503 SLOW_WRITE_CUT_OFF` and the handler never runs. Each call replaces the delay for that
- * method and path, and `delayMs` 0 removes it. Test-only endpoint (mounted when
- * DISPATCH_TEST_HOOKS=1, see run-server.sh), called as a person: its body takes no `actor`.
+ * Holds every keyed `method` request to the exact `path` on the server after Dispatch claims its
+ * key. The handler runs when `delayMs` expires or the route is disarmed. If the handler's context
+ * ends while it waits, it answers `503 SLOW_WRITE_CUT_OFF` without running the handler.
+ * Each call replaces the route's delay. Setting `delayMs` to 0 disarms the route and releases
+ * every run still waiting on it. This test-only endpoint is mounted when DISPATCH_TEST_HOOKS=1
+ * (see run-server.sh) and is called as a person: its body takes no `actor`.
  */
 export function slowWrites(
   method: "PATCH" | "POST",

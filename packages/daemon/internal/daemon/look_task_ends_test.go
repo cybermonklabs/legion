@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -118,10 +117,11 @@ func newLookEndsRig(t *testing.T, base time.Time) *lookEndsRig {
 		notices:         &outboxPublisher{},
 		handlers:        r.handlers,
 		now:             r.clock.now,
-		provision: func(_ context.Context, req workspace.Request) (workspace.Workspace, error) {
-			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + req.Issue}, nil
+		acts: outboxActs{
+			provision: func(_ context.Context, req workspace.Request) (workspace.Workspace, error) {
+				return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + req.Issue}, nil
+			},
 		},
-		remove: func(context.Context, workspace.Workspace, sync.Locker) error { return nil },
 	}
 	return r
 }
@@ -407,25 +407,28 @@ func TestALooksTaskEndsAtEveryPlace(t *testing.T) {
 		assertOldTaskGone(t, "the resume after an operator's suspension", machine, lookEndsOldTask, conn2.Prompts())
 	})
 
-	t.Run("the daemon's suspension after a look ended by its bound", func(t *testing.T) {
+	t.Run("the live checker after a look ended by its bound", func(t *testing.T) {
 		t.Parallel()
 		r := newLookEndsRig(t, base)
 		opened := base.Add(-time.Hour)
 		token, machine, conn, _ := r.seedChildCheck(opened)
 		r.deliverUnconfirmedLook(machine, token, opened)
 		before := len(conn.Prompts())
+		kept := machine.Claim()
 
-		// Look 1's bound comes due: the workflow ends the look and queues its retire_look row and
-		// the daemon's suspension.
+		// Look 1's bound comes due: the workflow ends the look and queues its retire_look row, and
+		// the outbox retires the look's task on the tester's claim, which stays live in its saved
+		// session between looks.
 		r.clock.set(opened.Add(workflow.CheckLookBound))
 		r.apply("look-bound", intake.CheckLookEnded{
 			Issue: lookEndsChild, Look: 1, OpenedAt: opened, Cause: "look bound",
 		})
 		r.drain()
-		if got := machine.Claim().State; got != supervise.StateSuspended {
-			t.Fatalf("state after daemon suspension = %s, want suspended", got)
+		if got := machine.Claim(); got.State != supervise.StateReady || got.Generation != kept.Generation || got.Session != kept.Session || got.SessionFile != kept.SessionFile {
+			t.Fatalf("tester after the look's bound = %s at generation %d in session %q (%q), want it still %s at generation %d in its saved session %q (%q)",
+				got.State, got.Generation, got.Session, got.SessionFile, supervise.StateReady, kept.Generation, kept.Session, kept.SessionFile)
 		}
-		assertOldTaskGone(t, "the daemon's suspension after a look ended by its bound", machine, lookEndsOldTask, conn.Prompts()[before:])
+		assertOldTaskGone(t, "the live checker after a look ended by its bound", machine, lookEndsOldTask, conn.Prompts()[before:])
 	})
 
 	t.Run("a failed claim and the next look's retry", func(t *testing.T) {

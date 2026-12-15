@@ -59,8 +59,8 @@ const linkedPullRequestReads = 10
 // names the repositories proved not to hold the commit, invalid links, and links left unread.
 // Refusals leave neither a result row nor a result.recorded event.
 //
-// A non-nil answer is the other repository's canonical name, stored in CheckResult.CommitRepo
-// by recordResultUnderOwnerLocks. A nil answer leaves the result in the issue's repository.
+// A non-nil answer is the other repository, stored in CheckResult.CommitRepo by
+// recordResultUnderOwnerLocks. A nil answer leaves the result in the issue's repository.
 // The results read and the background read it owes use that stored choice (commitRepositoryOf).
 func (s *server) refuseUnknownCommit(ctx context.Context, q store.Queryer, issueKey string, repo *string, sha string) (*string, error) {
 	if repo == nil {
@@ -138,9 +138,8 @@ func (s *server) refuseUnknownCommit(ctx context.Context, q store.Queryer, issue
 }
 
 // headRepositoryOther is the repository head is of where it is not repo, the repository the
-// check's issue resolves to, and nil where it is: a linked pull request's under the canonical
-// name its link is read by (delivery.AttributedHead.LinkedRepo), and else the row's own, compared
-// without case.
+// check's issue resolves to, and nil where it is: a linked pull request's as its link names it,
+// lowercased (delivery.AttributedHead.LinkedRepo), and else the row's own, compared without case.
 func headRepositoryOther(head delivery.AttributedHead, repo string) *string {
 	switch {
 	case head.LinkedRepo != "":
@@ -256,7 +255,7 @@ func (r *linkedReads) cannotReadCommit(link linkedRepository, number int) {
 // misnamedRepository keeps link, a repository whose name GitHub's naming rule refuses
 // (refs.SplitGitHubRepo), which a read answers before it asks GitHub anything: the answer is
 // about the name, and so about every pull request the issue links under it, until someone mends
-// the link or the rename that makes the name.
+// the link.
 func (r *linkedReads) misnamedRepository(link linkedRepository) {
 	r.misnamed = append(r.misnamed, link.repo)
 }
@@ -328,9 +327,8 @@ func (r linkedReads) setAside() string {
 		joinAnd(r.misnamed))
 }
 
-// linkedRepository is one repository an issue's external links name GitHub pull requests in,
-// under the canonical name the repository is called today, with the numbers of those pull
-// requests in the order the issue lists its links.
+// linkedRepository is one repository an issue's external links name GitHub pull requests in, with
+// the numbers of those pull requests in the order the issue lists its links.
 type linkedRepository struct {
 	repo    string
 	numbers []int
@@ -340,9 +338,9 @@ type linkedRepository struct {
 // external links of issueKey name a GitHub pull request, each once with the numbers of its
 // linked pull requests, in the order the issue lists its links. It groups
 // delivery.Attributor.LinkedPullRequests, the list whose heads the results read compares a
-// `before_merge` check with, so the route and the read take one list, under the rename pairs
-// the boot read. A link to a pull request of the issue's own repository names nothing here:
-// that repository is asked about the commit before any link is read.
+// `before_merge` check with, so the route and the read take one list. A link to a pull request of
+// the issue's own repository names nothing here: that repository is asked about the commit before
+// any link is read.
 func (s *server) linkedRepositories(ctx context.Context, q store.Queryer, issueKey string) ([]linkedRepository, error) {
 	pulls, err := s.deps.Attributor.LinkedPullRequests(ctx, q, issueKey)
 	if err != nil {
@@ -371,7 +369,7 @@ func (s *server) linkedRepositories(ctx context.Context, q store.Queryer, issueK
 // repository can work: either read, where the App is not installed on it or its token is refused
 // it (delivery.RepositoryUnreadable: githubapp.ErrNoInstallation, and
 // githubapp.ErrRepositoryUnreadable, the 403 that is no rate limit), and the first read of a pull
-// request's state, where the name a link and a stored rename make of it is none GitHub could hold
+// request's state, where the name a link makes of it is none GitHub could hold
 // (refs.ErrNotGitHubRepo, which refs.SplitGitHubRepo answers before any GitHub call). The commit
 // read never answers that name refusal: it splits the same name the same way, and is made only
 // after a state read took the name. That 404 or 410
@@ -427,10 +425,16 @@ func (s *server) linkedRepositoryHolds(ctx context.Context, link linkedRepositor
 // the repository the check's issue resolves to, where linked is "", or the linked repository
 // linked names.
 type commitRepository struct {
-	// linked is the linked repository the commit is of, under the name it is called today, and ""
-	// where the commit is of the repository the check's issue resolves to, which no answer about
-	// it names.
+	// linked is the linked repository the commit is of, under the one spelling this read walks it
+	// by (spelledOnce), and "" where the commit is of the repository the check's issue resolves to,
+	// which no answer about it names. Every walk and memo about the result names the repository by
+	// it.
 	linked string
+	// named is the linked repository as the result's own row spells it, and "" where linked is "".
+	// An answer about the result names the repository by it, as a read of that row alone does,
+	// whichever spelling the read walks the repository by; a branch the check names keeps the
+	// check's name for it (onNamedBranch).
+	named string
 	// repository is the linked repository's stored default branch, which keeps its three states
 	// apart: readable, unreadable and missing (defaultBranchAnswer.known). A missing row leaves a
 	// before-merge result unknown for read_failed. It is the zero answer where linked is "".
@@ -444,22 +448,24 @@ type commitRepository struct {
 // A row that names no repository, which is every result at a commit of the issue's own
 // repository and every row recorded before the column existed, is the issue's own repository's,
 // and reads nothing, so the ordinary result costs what it always did. A row that names one names
-// a repository GitHub said holds the commit when the result was recorded (refuseUnknownCommit),
-// under the name it was called then, which is read again under the name it is called today
-// (refs.Renames.Canonical over Deps.Renames, the pairs the boot read, so it costs no read): the
-// repository can be renamed since, and GitHub answers 404 for the old name's installation, so
-// every result of it would read unknown — the reason the repository of the check's issue is read
-// under its canonical name (checkIssueRepository).
+// a repository GitHub said holds the commit when the result was recorded (refuseUnknownCommit).
 //
 // A name that is the repository the check's issue resolves to now, compared without case, is the
 // issue's own repository: a row stored while the issue resolved elsewhere names that repository,
 // and once the issue has come to resolve to it, the result is read as every other result of the
 // issue is, and no answer about it names a repository.
 //
+// A linked repository is named twice: as the result's own row spells it (named), which an answer
+// about the result names it by, as a read of that row alone does, and under the one spelling this
+// read walks the repository by (linked), which every walk and memo takes. Two rows can spell one
+// repository in two cases (the record route keeps a head's repository as GitHub spells it, and a
+// link's lowercased), and GitHub reads both as one repository.
+//
 // For a linked repository it also reads the stored default branch's readability and whether
 // that answer exists (defaultBranchIn). Missing is not unreadable.
 func (c *comparisonReader) commitRepositoryOf(ctx context.Context, issueKey string, commitRepo *string) commitRepository {
-	owner := commitRepository{linked: c.commitRepositoryName(ctx, issueKey, commitRepo)}
+	named := c.rowRepository(ctx, issueKey, commitRepo)
+	owner := commitRepository{linked: c.spelledOnce(named), named: named}
 	if owner.linked != "" {
 		owner.repository = c.defaultBranchIn(ctx, owner.linked)
 	}
@@ -467,22 +473,52 @@ func (c *comparisonReader) commitRepositoryOf(ctx context.Context, issueKey stri
 }
 
 // commitRepositoryName is commitRepositoryOf's linked alone, which reads no GitHub: the linked
-// repository commitRepo names, under its canonical name, and "" where it names none or names the
-// repository the check's issue resolves to now. resultBasisAt reads it to tell the heads of the
-// repository a result's commit is taken to be of from the others.
+// repository commitRepo names, under the one spelling this read walks it by (spelledOnce), and ""
+// where it names none or names the repository the check's issue resolves to now. resultBasisAt
+// reads it to tell the heads of the repository a result's commit is taken to be of from the
+// others.
 func (c *comparisonReader) commitRepositoryName(ctx context.Context, issueKey string, commitRepo *string) string {
+	return c.spelledOnce(c.rowRepository(ctx, issueKey, commitRepo))
+}
+
+// rowRepository is the linked repository commitRepo names as the result's row spells it, and ""
+// where it names none or names the repository the check's issue resolves to now.
+func (c *comparisonReader) rowRepository(ctx context.Context, issueKey string, commitRepo *string) string {
 	if commitRepo == nil {
 		return ""
 	}
-	linked := c.server.deps.Renames.Canonical(*commitRepo)
+	linked := *commitRepo
 	if own, answered := c.repositoryOf(ctx, issueKey); answered && own != nil && strings.EqualFold(linked, *own) {
 		return ""
 	}
 	return linked
 }
 
+// spelledOnce is repo under the one spelling this read walks a linked repository by
+// (comparisonReader.spellings): the first spelling of it, compared without case, the read met
+// here, which is repo itself where the read met none before. "" stays "".
+func (c *comparisonReader) spelledOnce(repo string) string {
+	if repo == "" {
+		return ""
+	}
+	key := strings.ToLower(repo)
+	if spelled, met := c.spellings[key]; met {
+		return spelled
+	}
+	c.spellings[key] = repo
+	return repo
+}
+
 // linkedBranchBases chooses the branches of one linked repository, each naming its repository
 // and the merge a result there must hold. The memo is per issue, when and repository.
+// With a known merge, only this repository's discovery can leave its requirements unread
+// (branchesIn). With none, a failed discovery in any repository marks mergeUnread, as the outer
+// comparison does (branchBases), because a check scoped to this repository uses this comparison
+// directly. An `after_merge` check then reads read_failed in place of not_merged. Where it names
+// no branch and branchesIn gives no reason, as for a linked repository with no stored default
+// branch, the reason is that repository's stored default branch (defaultBranchIn):
+// model.ReasonRepositoryUnreadable where it says the App cannot read the repository, and
+// model.ReasonReadFailed otherwise, a missing one among them.
 func (c *comparisonReader) linkedBranchBases(ctx context.Context, check displaymodel.CheckBlock, repo string) comparison {
 	key := [3]string{check.IssueKey, check.When, strings.ToLower(repo)}
 	if compared, held := c.linkedBases[key]; held {
@@ -497,13 +533,30 @@ func (c *comparisonReader) linkedBranchBases(ctx context.Context, check displaym
 	if !own.read || len(own.pulls) == 0 && !linked.read {
 		return noBases(model.ReasonReadFailed)
 	}
-	compared := c.branchesIn(ctx, check, repo, true, len(own.pulls) > 0 || len(linked.repos) > 0)
+	merged := len(own.pulls) > 0 || len(linked.repos) > 0
+	missed := !merged && c.discoveryFailedFor(check.IssueKey, "")
+	walked := c.spelledOnce(repo)
+	var compared comparison
+	switch {
+	case !merged && check.When == checkWhenAfterMerge && missed:
+		compared = noBases(model.ReasonReadFailed)
+	case !merged && check.When == checkWhenAfterMerge:
+		compared = noBases(model.ReasonNotMerged)
+	default:
+		compared = c.branchesIn(ctx, check, walked, true, merged)
+	}
+	for index := range compared.bases {
+		compared.bases[index].Repo = repo
+	}
 	if len(compared.bases) == 0 && compared.reason == "" {
 		reason := model.ReasonReadFailed
-		if c.defaultBranchIn(ctx, repo).unreadable() {
+		if c.defaultBranchIn(ctx, walked).unreadable() {
 			reason = model.ReasonRepositoryUnreadable
 		}
 		compared = noBases(reason)
+	}
+	if missed {
+		compared.mergeUnread = model.ReasonReadFailed
 	}
 	c.linkedBases[key] = compared
 	return compared

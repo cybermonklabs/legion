@@ -12,8 +12,7 @@
 --               branch of a repository (default_branch), whether a branch carries a commit
 --               (commit_on_branch), whether a commit's history holds a merge commit
 --               (commit_holds), or a merged pull request (merged_pull_request).
---   repo        the repository, under its canonical name in lower case (refs.Renames), as
---               branch_commits keys its rows.
+--   repo        the repository in lower case, as branch_commits keys its rows.
 --   ref         the branch (commit_on_branch) or the merge commit (commit_holds), else ''.
 --   sha         the commit (commit_pulls, commit_on_branch, commit_holds), else ''.
 --   number      the pull request (merged_pull_request), else 0.
@@ -33,12 +32,6 @@
 --
 --   comparison_reads_owed_order  the reconcile's order: the default-branch rows first, then the
 --                                rows read the fewest times, then the rows owed longest.
---
--- The boot's repository-rename pass (store.RewriteRenamedRepositories, its line
--- comparison_reads_owed.repo) names the table: in one transaction it deletes each row under a
--- repository's old name whose kind, ref, sha and number a row under the new name, or under an old
--- name that sorts first, already holds (collisions), and writes the new name in repo of the rows
--- left (nameWrite); its count of the rows that still name an old name reads the table too.
 --
 -- A new table the release before this migration neither reads nor writes, so the two roll side by
 -- side (cmd/dispatch/README.md, "Database migrations"). Rolling back past this migration is an

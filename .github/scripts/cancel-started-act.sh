@@ -32,8 +32,7 @@ remote_url() { echo "${GITHUB_SERVER_URL:-https://github.com}/$GITHUB_REPOSITORY
 #
 # It takes no argument and reads three variables its step's own `env:` map sets: GH_TOKEN, the
 # run's own token, for `gh`; and HEAD_BRANCH and RUN_ID, this run's queue branch and id, which
-# merge-group-cancels.sh reads beside the RUNS this act exports. The cancel-started job's `# why:`
-# line names the notes section that says what this act is for and the rules the job follows. The
+# merge-group-cancels.sh reads beside the RUNS this act exports. The
 # list goes through gh-read.sh's gh_read, with up to three attempts for transient failures.
 # A known permanent answer ends the read at once. A list still refused when the helper stops
 # fails the step. Each

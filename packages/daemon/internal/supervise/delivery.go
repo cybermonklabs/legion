@@ -194,8 +194,12 @@ type Delivery struct {
 	// phase worker's untaken task gives way to the start of a step of another plan task of its run
 	// by it (SupersededByPlanTask). A task of a run with no plan rows, a retro after a close, an
 	// operator's own, the daemon's own and one an earlier release queued carry none.
-	PlanTask    string
-	Phase       phase.Phase
+	PlanTask string
+	Phase    phase.Phase
+	// BringsBack is set only on the delivery a start's judge asks about (startHolds), for a start
+	// that brings a role back and hands it nothing (StartWork.BringsBack): it is judged by its phase
+	// and run alone. No queued task carries it, and it is never stored.
+	BringsBack  bool `json:"-"`
 	QueuedAt    time.Time
 	DeliveredAt time.Time
 	// MarkedBy is the delivery id the marking prompt carried: the prompt whose acknowledgement set
@@ -1257,9 +1261,10 @@ func (m *Machine) sendPending(ctx context.Context) error {
 	// Nor is a claim whose every `legion` call this daemon refuses for a stale plugin handed its
 	// task: it waits for the process the refresh lane's relaunch starts (staleRefusesClaim). It is
 	// asked below the three above and below the question of whether there is a task at all,
-	// because it is the costliest of the four — Deps.NoPluginInstall reads the daemon's
-	// configuration — and every send of a claim holding nothing would otherwise pay for it.
-	if m.staleRefusesClaim() {
+	// because it is the costliest of the four: under Kubernetes, for a claim its cheap terms find
+	// stale, Deps.NoPluginInstall reads the plan of the claim's issue from the daemon's store, and
+	// every send of a claim holding nothing would otherwise pay for it.
+	if m.staleRefusesClaim(ctx) {
 		return nil
 	}
 	// Nor is a reviewer handed anything by a process launched for a head other than the one its
@@ -2160,11 +2165,14 @@ func (m *Machine) relaunchAfterDrop(ctx context.Context) error {
 	return m.sendPending(ctx)
 }
 
-// phaseHolds asks whether the issue is still in the phase and run this task was queued for. A delivery
-// that names no phase is nobody's to drop — an operator's own, an architect's — and is never put
-// to the answer at all, so the exemption this package documents is this package's own rather
-// than a promise every implementation has to keep. A daemon with no workflow configured supplies
-// no answer, and every delivery holds.
+// phaseHolds asks whether the issue is still in the phase and run this task was queued for, and,
+// at the phase step, at the step of this claim's role, but for a start that brings the role back
+// and hands it nothing (Delivery.BringsBack), which is held to its phase and run alone: the daemon's
+// answer makes that choice (record.DeliveryHolds). A delivery that names no phase is nobody's
+// to drop — an operator's own, an architect's — and is never put to the answer at all, so the
+// exemption this package documents is this package's own rather than a promise every
+// implementation has to keep. A daemon with no workflow configured supplies no answer, and every
+// delivery holds.
 func (m *Machine) phaseHolds(ctx context.Context, d Delivery) (bool, error) {
 	if m.deps.PhaseHolds == nil || d.Phase == "" {
 		return true, nil
@@ -2468,6 +2476,15 @@ func (m *Machine) streaming(ctx context.Context, conn runtime.Conn) (streaming, 
 // outcome is that failure (runtime.OutcomeBranchStartMarkUnavailable), which keeps a start this
 // send ran, and the next send reads or writes again.
 //
+// The send's start, its adoption and its prompt run in that order outside the lock, after
+// sendPending's holds were read, and the adoption alone can take hundreds of milliseconds. An
+// answer of an earlier prompt of the task can make the send moot in that time (sending.resulted):
+// a result reporting the turn that prompt ran — one whose wait ran out, or whose turn the daemon
+// matched to no prompt — confirms the task and, in an idle claim, retires it. So the send asks
+// once more just before its prompt is written (answeredBeforePrompt), and one an answer reached
+// writes none; its outcome (errSendAnswered) is moot at the fence (fenceOutcome), whether or not
+// the machine still holds the send.
+//
 // The news of the approved design this prompt carries is the pending delivery's own (d.News, as
 // sendPending's render and currentWorkingCopy left it), and nothing keeps a second copy of it:
 // every rendering takes a new id (currentNews, currentRootTask, currentWorkingCopy) and the fence
@@ -2523,6 +2540,9 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 		if err == nil && adopting {
 			err = m.adopt(working, role, loc, &d)
 		}
+		if err == nil && m.answeredBeforePrompt(send) {
+			err = errSendAnswered
+		}
 		if err == nil {
 			sending, cancel := context.WithTimeout(working, m.deps.Timeouts.RPC)
 			err = conn.Prompt(sending, d.ID, prompt)
@@ -2541,6 +2561,24 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 		m.mu.Unlock()
 	}()
 	return nil
+}
+
+// errSendAnswered is the outcome of a send whose prompt was not written because an answer of the
+// task reached the send first (answeredBeforePrompt).
+var errSendAnswered = errors.New("an answer of the task reached the send before its prompt was written, so the prompt was not sent")
+
+// answeredBeforePrompt is whether an answer of the task has made send moot (sending.resulted),
+// read under the machine's lock, which every answer is decided under, just before the send's
+// prompt is written (startSend). An answer decided after this read does not stop the prompt.
+func (m *Machine) answeredBeforePrompt(send *sending) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !send.resulted {
+		return false
+	}
+	m.log.Info("supervise: an answer of the task reached its send before the prompt was written; the prompt is not sent",
+		"delivery", send.id)
+	return true
 }
 
 // currentWorkingCopy writes a phase worker's held task back to the working copy the process it
@@ -2747,10 +2785,10 @@ func (m *Machine) tellStartRefused(ctx context.Context, p *Delivery, err error) 
 // delivery is unconfirmed is re-sent under the same id and answered by the shim without a second
 // turn, so its worker is never prompted again, and an idle claim holding a confirmed delivery holds
 // one nothing retires. Once the write holds, the workflow is told the agent took its work
-// (Deps.TaskConfirmed): a root whose wait that untaken task held is decided on this fact rather
-// than at the next tick. A write that failed tells no one, and one the rule owes is owed: the
-// claim it carries is the claim memory holds from here on — the turn started whether or not the
-// row says so — so the write is marked and made again at the claim's next decision
+// (Deps.TaskConfirmed): a root whose wait that untaken task held is decided at the pass this fact
+// owes rather than at the next tick. A write that failed tells no one, and one the rule owes is
+// owed: the claim it carries is the claim memory holds from here on — the turn started whether or
+// not the row says so — so the write is marked and made again at the claim's next decision
 // (claimWriteFailed). The mark is taken beside saved rather than instead of it, and saved still
 // sees the same error, because the two say different things: saved is the delivery's own, and
 // settle writes it again before the next decision, where the mark is the claim's.
@@ -3058,7 +3096,9 @@ func (m *Machine) sendUnproven() bool {
 // stays outstanding, since its turn at the pin is still the session's next. Whatever stays
 // outstanding is what the take-back reads (takeBackPending).
 func (m *Machine) promptFailed(ctx context.Context, o runtime.Outcome, read bool) error {
-	if err := m.takeBackPending(ctx, read); err != nil {
+	err := m.takeBackPending(ctx, read)
+	m.disownTurn()
+	if err != nil {
 		return err
 	}
 	return m.chargePrompt(ctx, o)

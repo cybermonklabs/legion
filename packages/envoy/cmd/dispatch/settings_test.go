@@ -68,8 +68,18 @@ func TestSettingsTableNamesEachVariableOnce(t *testing.T) {
 		if seen[removed.Name] {
 			t.Errorf("%s is both a settings row and a removed setting", removed.Name)
 		}
+		seen[removed.Name] = true
 		if !name.MatchString(removed.Name) || removed.Replacement == "" {
 			t.Errorf("removed setting %+v, want a variable name and what replaced it", removed)
+		}
+	}
+	for _, retired := range retiredSettings {
+		if seen[retired.Name] {
+			t.Errorf("%s is retired and already listed in the settings table or removed settings", retired.Name)
+		}
+		seen[retired.Name] = true
+		if !name.MatchString(retired.Name) || retired.Replacement == "" {
+			t.Errorf("retired setting %+v, want a variable name and what replaced it", retired)
 		}
 	}
 }
@@ -679,14 +689,20 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 	// Not parallel: its cases replace the process's default logger (logtest.SetDefault) and set
 	// environment variables for the whole process (t.Setenv).
 	cases := maps.Clone(settingReaderCases)
-	for _, row := range settings() {
-		test, ok := cases[row.Name]
+	runCase := func(name string) {
+		test, ok := cases[name]
 		if !ok {
-			t.Errorf("%s has no reader case: add one through declareSettingReaderCases in its feature's settings_<feature>_test.go that hands it to its reader through the table", row.Name)
-			continue
+			t.Errorf("%s has no reader case: add one through declareSettingReaderCases in its feature's settings_<feature>_test.go that hands it to its reader through the table", name)
+			return
 		}
-		t.Run(row.Name, test)
-		delete(cases, row.Name)
+		t.Run(name, test)
+		delete(cases, name)
+	}
+	for _, row := range settings() {
+		runCase(row.Name)
+	}
+	for _, retired := range retiredSettings {
+		runCase(retired.Name)
 	}
 	for name := range cases {
 		t.Errorf("a case for %s, which the settings table does not list", name)
@@ -720,17 +736,17 @@ func TestTheNATSSOCKS5ProxyCarriesTheConnect(t *testing.T) {
 }
 
 // TestAProcessCreatesAStagedElementOnlyWhenTold checks that Dispatch refuses a plan that puts
-// plan_role and a document that puts a check block carrying ci_repo, each of which its manifest
-// stages for the next version, into a document that holds none, unless
-// DISPATCH_TEST_CREATE_STAGED=1: without it, each is refused as an element the build reads but
-// cannot write yet. It is the half of TestEverySettingReachesItsReader's case for that setting that
-// starts Dispatch processes, apart so that it runs beside the other tests: it reads no process
+// plan_role, a document that puts a check block carrying ci_repo and a check block that names
+// branches, each of which its manifest stages for the next version, into a document that holds
+// none, unless DISPATCH_TEST_CREATE_STAGED=1: without it, each is refused. It is the half of
+// TestEverySettingReachesItsReader's case for that setting that starts Dispatch processes, apart
+// so that it runs beside the other tests: it reads no process
 // environment and no log.
 //
-// A subprocess runs the shipped manifest alone, so this test writes the elements the shipped
-// manifest stages now that stand in a document by themselves: plan_role and check's ci_repo, the
-// two elements it stages. The check keeps the rules of a check CI proves (ci_check set, no run, no
-// when but the default before_merge, and a negative control), so the setting alone decides the
+// A subprocess runs the shipped manifest alone, so this test writes three elements the shipped
+// manifest stages that stand in a document by themselves: plan_role, check's ci_repo and a check's
+// branches. The check carrying ci_repo keeps the rules of a check CI proves (ci_check set, no run,
+// no when but the default before_merge, and a negative control), so the setting alone decides the
 // answer. It moves to the next staged element at the version that makes them creatable. The hook
 // on a made-up element is pmdoc's TestATestProcessCreatesAStagedElementOnlyWhenTold. This manifest
 // creates the decision block and plan_task's merges, so each process, with the setting or without
@@ -746,6 +762,13 @@ func TestAProcessCreatesAStagedElementOnlyWhenTold(t *testing.T) {
 	created := []struct{ element, name, content string }{
 		{"a decision block", "decision.md", "The day it ships.\n\n:::decision{#decide}\nWe chose Friday.\n:::\n"},
 		{"merges", "merges.md", ":::plan_task{#default merges=\"true\"}\nShip it.\n:::\n"},
+	}
+	verification, err := json.Marshal(map[string]string{
+		"name":    "verification.md",
+		"content": ":::check{#part branches=\"legion/ACME-1-p1\"}\nCheck the part.\n:::\n",
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 	for _, run := range []struct {
 		env     map[string]string
@@ -777,6 +800,7 @@ func TestAProcessCreatesAStagedElementOnlyWhenTold(t *testing.T) {
 				t.Errorf("%v: the post of a document holding %s answered %s, want %d %q", run.env, document.element, answer, run.status, refusal)
 			}
 		}
+		process.call(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", string(verification), run.status)
 		for _, document := range created {
 			body, err := json.Marshal(map[string]string{"name": document.name, "content": document.content})
 			if err != nil {

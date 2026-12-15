@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
@@ -9,7 +10,7 @@ import (
 
 // serverResultsState holds what the check and results routes keep across requests: their
 // process-scoped GitHub cache, the counter of result writes that named a role, and the clock and
-// live-window overrides a test sets.
+// live-window overrides and the hooks a test sets.
 type serverResultsState struct {
 	// specReads keeps the check runs, the spec files and the jobs of the workflow files the
 	// results route (spec_results.go) reads of GitHub for the life of the process
@@ -31,4 +32,10 @@ type serverResultsState struct {
 	// an answer is believed for is the test's choice rather than a wait of that span on the wall
 	// clock.
 	resultsClock func() time.Time
+	// ciReadHold replaces the bound of each read of GitHub a results read makes (ciReadBound);
+	// nil, which every server the deployment builds leaves it, bounds each read by ciReadDeadline
+	// on the server's clock. Only a test sets it (holdCIReadBounds), to end a read's bound on an
+	// event of its own once the reads it waits for have ended, never on a clock a stopped
+	// scheduler runs past, on that test's server alone.
+	ciReadHold func(ctx context.Context) (context.Context, context.CancelFunc)
 }

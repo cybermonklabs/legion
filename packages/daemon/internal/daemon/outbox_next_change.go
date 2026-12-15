@@ -171,7 +171,7 @@ func (w *nextChangeWrite) first(ctx context.Context, row record.OutboxRow, paylo
 //     UUID is its write, done; with none, Dispatch's refusal, which the next case takes;
 //   - refused in a way dispatch.PermanentRefusal takes as permanent: Dispatch's refusal, which the
 //     row is finished refused on (finishRefused, nextChangeRule.refused);
-//   - refused in a way it does not (a credential's 403 such as LEGION_STATUS_SCOPE_REQUIRED, which
+//   - refused in a way it does not (a credential's 403 such as ACTOR_SESSION_MISMATCH, which
 //     the keyed layer stores, or PARENT_CONTENDED): the request wrote nothing, so the row's key moves
 //     to its next round (record.Store.BumpStatusWriteKey), and an error that carries no code. Its
 //     retry goes under the new key, and is not answered with the refusal stored under the old one

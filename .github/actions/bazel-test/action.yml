@@ -13,15 +13,15 @@ inputs:
   workflow:
     description: >-
       The caller's `job.workflow_file_path`: the workflow file that defines the calling job, which
-      the action hashes into the job's test runtime identity. GitHub sets it, so a step copied into
-      another workflow names that workflow.
+      bazel-shards holds to the workflow of the planned entry. GitHub sets it, so a step
+      copied into another workflow names that workflow.
     required: true
   changes:
     description: The producing plan job's result, passed as toJSON(needs.changes).
     required: false
     default: ""
   unit:
-    description: The configured unit name (after `<caller>/` in .github/ci/configurations.json).
+    description: The configured unit name, which follows the caller and a slash in the from value of a pattern set in .github/ci/configurations.json.
     required: true
   leg:
     description: Which leg of the unit this runner takes, from 1.
@@ -74,7 +74,14 @@ runs:
             *) echo "::error::bazel-test: planning did not finish with a usable manifest" >&2; exit 1 ;;
           esac
         fi
-        LEGION_TEST_RUNTIME_ID=$(sha256sum -- "$WORKFLOW_FILE" .github/ci-images.yaml .github/ci-tools.yaml | sha256sum)
+        # The identity holds the pins of the service images and runtime tools a test can run, and
+        # the option lines of .bazelrc, not its comments or blank lines: an option that changes only
+        # how Bazel runs a test (its spawn strategy, its sandbox) is in no other part of the key.
+        # The base-worktree planner test reads .bazelrc directly. The identity holds no workflow:
+        # a workflow edit changes a test's key only
+        # through an input of that test (the file in its data, a --test_env value, a pin of these
+        # files).
+        LEGION_TEST_RUNTIME_ID=$({ sha256sum -- .github/ci-images.yaml .github/ci-tools.yaml; grep -Ev '^[[:space:]]*(#|$)' .bazelrc; } | sha256sum)
         export LEGION_TEST_RUNTIME_ID=${LEGION_TEST_RUNTIME_ID%% *}
         out="$RUNNER_TEMP/bazel-test/$JOB-$UNIT-$LEG"
         mkdir -p "$out"

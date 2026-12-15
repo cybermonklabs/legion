@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -153,7 +154,7 @@ func TestTheNewestMergeIsTheLastToMergeNotTheLastEdited(t *testing.T) {
 	first, second, edited := "2026-03-01T10:00:00Z", "2026-03-02T10:00:00Z", "2026-03-03T10:00:00Z"
 	check := func(t *testing.T, ctx context.Context, pool *store.Pool, issue string) {
 		t.Helper()
-		merged, err := unrenamed().MergeOfIssue(ctx, pool, issue)
+		merged, err := NewAttributor().MergeOfIssue(ctx, pool, issue)
 		if err != nil {
 			t.Fatalf("MergeOfIssue(%s): %v", issue, err)
 		}
@@ -191,7 +192,7 @@ func TestTheNewestMergeIsTheLastToMergeNotTheLastEdited(t *testing.T) {
 		t.Parallel()
 		pool, ctx := deliveryTestPool(t)
 		issue := seedHeadIssue(t, ctx, pool, 51)
-		intake := newIntake(tuningFor(t), nil, pool, nil, newFakeGitHub(t).newTestClient(), nil, nil, unrenamed())
+		intake := newIntake(tuningFor(t), nil, pool, nil, newFakeGitHub(t).newTestClient(), nil, nil, NewAttributor())
 		deliver := func(number int, body map[string]any) {
 			t.Helper()
 			payload := envelopePayload(t, body)
@@ -271,7 +272,7 @@ func TestTheReconcileOffersEachMergedRowOnceForItsTime(t *testing.T) {
 	client := fake.newTestClient()
 	now := time.Now()
 	for _, number := range []int{31, 32} {
-		if err := unrenamed().refreshHeadOnRealClock(ctx, pool, client, nil, "acme/widgets", number, now); err != nil {
+		if err := NewAttributor().refreshHeadOnRealClock(ctx, pool, client, nil, "acme/widgets", number, now); err != nil {
 			t.Fatalf("refresh #%d: %v", number, err)
 		}
 	}
@@ -365,7 +366,7 @@ func TestTheLinkedMergeIsTheNewestLinkedPullRequestsMerge(t *testing.T) {
 	write(10, headOfSix, "release", mergeOfSix, "2026-03-01T10:00:00Z", "2026-03-03T10:00:00Z")
 	write(9, headOfFive, "main", mergeOfFive, "2026-03-02T10:00:00Z", "2026-03-02T10:00:00Z")
 
-	linked, err := unrenamed().MergeIn(ctx, pool, issue, "acme/tools")
+	linked, err := NewAttributor().MergeIn(ctx, pool, issue, "acme/tools")
 	if err != nil {
 		t.Fatalf("MergeIn(%s, acme/tools): %v", issue, err)
 	}
@@ -375,21 +376,21 @@ func TestTheLinkedMergeIsTheNewestLinkedPullRequestsMerge(t *testing.T) {
 	if linked[0].MergeCommitSHA != mergeOfFive || linked[0].BaseRef != "main" || linked[0].HeadSHA != headOfFive {
 		t.Fatalf("MergeIn(%s, acme/tools)[0] = %+v, want #9's merge commit, base and final head", issue, linked[0])
 	}
-	own, err := unrenamed().MergeIn(ctx, pool, issue, "acme/widgets")
+	own, err := NewAttributor().MergeIn(ctx, pool, issue, "acme/widgets")
 	if err != nil || len(own) != 0 {
 		t.Fatalf("MergeIn(%s, acme/widgets) = %v, %v; want none: it is the issue's own repository", issue, numbersOf(own), err)
 	}
 }
 
-// The merged pull request that merged last is marked twice among an issue's heads
-// (HeadsAttributedTo), each by newestMergeFirst: NewestMerged across every repository, and
-// NewestMergedInRepo within each repository, its name compared without case. The issue holds
-// acme/widgets#5, which merged last there; acme/widgets#6, which merged before it, with the higher
-// number; Acme/Widgets#7, the same repository spelled with capitals, which merged between them;
-// acme/tools#9, which merged after all three; and acme/tools#10, which is open. NewestMerged marks
-// #9 alone, and NewestMergedInRepo #5 and #9 alone: never the open #10, and never #6 or #7, which
-// an order by number or a repository compared with its case would mark.
-func TestTheNewestMergeIsMarkedInTheIssueAndInEachRepository(t *testing.T) {
+// The merged pull request that merged last holds the lowest MergeRank among an issue's heads
+// (HeadsAttributedTo), by newestMergeFirst, across every repository, and so within each
+// repository too, its name compared without case. The issue holds acme/widgets#5, which merged
+// last there; acme/widgets#6, which merged before it, with the higher number; Acme/Widgets#7, the
+// same repository spelled with capitals, which merged between them; acme/tools#9, which merged
+// after all three; and acme/tools#10, which is open. The lowest rank of the merged heads names #9
+// in the issue, and #5 and #9 in their repositories: never #6 or #7, which an order by number or
+// a repository compared with its case would name.
+func TestTheMergeRankNamesTheNewestMergeInTheIssueAndInEachRepository(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	issue := seedHeadIssue(t, ctx, pool, 54)
@@ -413,28 +414,32 @@ func TestTheNewestMergeIsMarkedInTheIssueAndInEachRepository(t *testing.T) {
 	write("acme/tools", 9, headOfNine, "merged", "2026-03-04T10:00:00Z")
 	write("acme/tools", 10, headOfTen, "open", "")
 
-	heads, err := unrenamed().HeadsAttributedTo(ctx, pool, issue)
+	heads, err := NewAttributor().HeadsAttributedTo(ctx, pool, issue)
 	if err != nil {
 		t.Fatalf("HeadsAttributedTo(%s): %v", issue, err)
 	}
 	if len(heads) != 5 {
 		t.Fatalf("HeadsAttributedTo(%s) = %+v, want the five pull requests stored for it", issue, heads)
 	}
-	newest, inRepo := map[string]bool{}, map[string]bool{}
+	// newest names the merged head of the lowest MergeRank of each group: "" for the whole issue,
+	// and each repository under its lower-cased name.
+	newest, rank := map[string]string{}, map[string]int{}
 	for _, head := range heads {
+		if head.Open {
+			continue
+		}
 		name := head.Repo + "#" + strconv.Itoa(head.Number)
-		if head.NewestMerged {
-			newest[name] = true
-		}
-		if head.NewestMergedInRepo {
-			inRepo[name] = true
+		for _, group := range []string{"", strings.ToLower(head.Repo)} {
+			if held, ranked := rank[group]; !ranked || head.MergeRank < held {
+				rank[group], newest[group] = head.MergeRank, name
+			}
 		}
 	}
-	if len(newest) != 1 || !newest["acme/tools#9"] {
-		t.Errorf("NewestMerged marks %v, want acme/tools#9 alone: it merged last of the issue's pull requests", newest)
+	if newest[""] != "acme/tools#9" {
+		t.Errorf("the lowest MergeRank of the issue's merged heads names %s, want acme/tools#9: it merged last of the issue's pull requests", newest[""])
 	}
-	if len(inRepo) != 2 || !inRepo["acme/widgets#5"] || !inRepo["acme/tools#9"] {
-		t.Errorf("NewestMergedInRepo marks %v, want acme/widgets#5 and acme/tools#9 alone: each merged last in its repository", inRepo)
+	if len(newest) != 3 || newest["acme/widgets"] != "acme/widgets#5" || newest["acme/tools"] != "acme/tools#9" {
+		t.Errorf("the lowest MergeRank in each repository names %v, want acme/widgets#5 and acme/tools#9: each merged last in its repository", newest)
 	}
 }
 

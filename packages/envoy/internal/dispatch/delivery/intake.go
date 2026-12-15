@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/distinct"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
@@ -78,13 +79,12 @@ type Intake struct {
 	// settings is the delivery settings every message is routed by, shared with the job intake
 	// (StartIntakes).
 	settings *SettingsCache
-	// attributor attributes each pull request an envelope reports and keys its head row, by the
-	// rename pairs the process read at boot.
+	// attributor attributes each pull request an envelope reports and keys its head row.
 	attributor *Attributor
 	// ciResults is the reader of CI-results runs a completed run of either CI-results workflow is
-	// handed to (readCIResultsRun): newIntake builds it on the intake's pool, its App client and
-	// the attributor's rename pairs, and its page reads wait between their tries on the intake's
-	// clock (the tuning's), as every reader below an intake does.
+	// handed to (readCIResultsRun): newIntake builds it on the intake's pool and its App client,
+	// and its page reads wait between their tries on the intake's clock (the tuning's), as every
+	// reader below an intake does.
 	ciResults *CIResults
 	// heldDurable is this intake's delivery from bus.DispatchDeliveryDurable under the durable's
 	// hold: the subscription, StopDelivering and the take-over.
@@ -96,7 +96,7 @@ type Intake struct {
 // settings, and attributing each pull request by attributor, timed by tuning (intakeTuning):
 // production's values, which StartIntakes passes, or a test's.
 func newIntake(tuning *intakeTuning, natsClient *bus.Client, pool *store.Pool, leases DurableLeases, github *githubapp.Client, broker *events.Broker, settings *SettingsCache, attributor *Attributor) *Intake {
-	in := &Intake{pool: pool, github: github, events: broker, settings: settings, attributor: attributor, ciResults: NewCIResults(pool, github, attributor.renames)}
+	in := &Intake{pool: pool, github: github, events: broker, settings: settings, attributor: attributor, ciResults: NewCIResults(pool, github)}
 	in.ciResults.clock = tuning.clock
 	// The key reads the window's repositories and the cancel's entries when each message arrives:
 	// StartIntakes sets them once the intake is built, before any message can arrive.
@@ -368,7 +368,7 @@ func (in *Intake) readCIResultsRun(ctx context.Context, payload map[string]strin
 		return false, nil
 	}
 	repository := payload["repo"]
-	projects, err := specresults.DefaultRepositoryProjects(ctx, in.pool, in.attributor.renames, repository)
+	projects, err := specresults.DefaultRepositoryProjects(ctx, in.pool, repository)
 	if err != nil {
 		return true, fmt.Errorf("CI-results run %s of %s: %w", payload["run_id"], repository, err)
 	}
@@ -754,7 +754,7 @@ func headWriteDeliveriesSpent(logger *slog.Logger, msg *natsgo.Msg, allowed uint
 // repairs a head row that write did not reach, since the reconcile's passes read only the rows a
 // write left unread, and both statements behind that write are `on conflict … do update`, so the
 // redelivery writes the same pair. That covers the write itself and the read of Postgres before
-// it, the attribution; the repository's canonical name is no read.
+// it, the attribution.
 // One other failure of it is logged here and the merge handling goes on from it: a repository
 // name that is not `owner/repo` is malformed in the envelope itself, so the same envelope
 // delivered again fails on the same name. A read of GitHub the App refused, a rate limit
@@ -772,17 +772,13 @@ func headWriteDeliveriesSpent(logger *slog.Logger, msg *natsgo.Msg, allowed uint
 // delivery row: a head write is not one, and neither is a row it deleted or a pull request
 // outside the population, so neither ships with anything.
 //
-// The forget and the merge key the delivery row by the repository's canonical name
-// (refs.Renames.Canonical), as the head write keys the head row: an envelope a publisher keyed by
-// a name the repository was renamed away from would otherwise forget nothing, since the boot's
-// rename pass moved the stored row to the new name, and the merge would write a row under the
-// old one. The rename pass moves the excluded repositories and the deploy repository of the
-// settings to the new name as well, so the population checks compare like with like.
+// The forget and the merge key the delivery row by the envelope's own `repo`, as the head write
+// keys the head row.
 func (in *Intake) handlePullRequestEnvelope(ctx context.Context, settings *DeliverySettings, payload map[string]string) (wrote bool, err error) {
 	if payload["kind"] != "pr" {
 		return false, nil
 	}
-	repoFull := in.attributor.canonical(payload["repo"])
+	repoFull := payload["repo"]
 	number, err := strconv.Atoi(payload["number"])
 	if err != nil {
 		return false, fmt.Errorf("pull-request envelope: malformed number %q: %w", payload["number"], err)
@@ -862,10 +858,9 @@ func (in *Intake) handlePullRequestEnvelope(ctx context.Context, settings *Deliv
 // *githubapp.RateLimitError, which stops reconcile's batch.
 //
 // read is the pull request's commit messages when the caller has already paged them — intake's
-// head write does, for a pull request its title, body and branch left unattributed — and nil
-// when it has not, which is reconcile's case and intake's commoner one; a non-nil read spares
-// this the same paginated call a second time. Its commit pages wait between their tries on waits,
-// the caller's clock (readGitHubPage).
+// head write does where no source above commit trailers names an issue — and nil when it has
+// not. A non-nil read spares this the same paginated call a second time. Its commit pages wait
+// between their tries on waits, the caller's clock (readGitHubPage).
 func (a *Attributor) completePullRequest(ctx context.Context, waits pageClock, pool *store.Pool, github *githubapp.Client, owner, repo, repoFull string, number int, fetched FetchedPullRequest, read []string) error {
 	messages := read
 	if messages == nil {
@@ -968,6 +963,13 @@ const maxCommitPages = 5
 // A page is read whole and only its messages are decoded (commitMessagePayload).
 const commitPageLimit = 16 << 20
 
+// errCommitPageUndecodable marks a page of a pull request's commits whose body does not decode as
+// GitHub's commit list: fetchCommitMessagesWithToken wraps it beside the decoder's error, and its
+// words open that error's text ("decode commits of PR #<n> page <p>: <the decoder's error>"). The
+// same read meets the same body again, so attributeHead counts it among the commit reads GitHub
+// refuses for good (commitReadRefusedForGood).
+var errCommitPageUndecodable = errors.New("decode commits")
+
 // fetchCommitMessages reads a pull request's commit messages, in commit order: what its session
 // trailers (sessionTrailers) and its commit-message issue keys (AttributionInputs.CommitKeys) are
 // read from. Shared by Intake and Reconcile (both complete a PR the same way; reconcile must read
@@ -1002,7 +1004,7 @@ func fetchCommitMessagesWithToken(ctx context.Context, waits pageClock, client *
 		}
 		var commits []commitMessagePayload
 		if err := json.Unmarshal(body, &commits); err != nil {
-			return messages, page, fmt.Errorf("decode commits of PR #%d page %d: %w", number, page, err)
+			return messages, page, fmt.Errorf("%w of PR #%d page %d: %w", errCommitPageUndecodable, number, page, err)
 		}
 		for _, c := range commits {
 			messages = append(messages, c.Commit.Message)
@@ -1017,13 +1019,13 @@ func fetchCommitMessagesWithToken(ctx context.Context, waits pageClock, client *
 // sessionTrailers is every `Omp-Session:` commit trailer across messages (LEGION-294's rule,
 // ported from the prototype's `session_ids`), first-seen order, no repeats.
 func sessionTrailers(messages []string) []string {
-	sessions := []string{}
+	sessions := distinct.New()
 	for _, message := range messages {
 		for _, match := range ompSessionTrailer.FindAllStringSubmatch(message, -1) {
-			sessions = appendUnique(sessions, match[1])
+			sessions.Add(match[1])
 		}
 	}
-	return sessions
+	return sessions.List()
 }
 
 // mapRunConclusion is the conclusion a run stores for GitHub's raw one: nil for every conclusion

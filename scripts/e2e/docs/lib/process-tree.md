@@ -14,7 +14,7 @@ The kernel shows those links only to a process that may inspect that init (`ptra
 So a rootful container's `docker-init`, whose links this user cannot read, adopts only what the container runtime starts there (`docker exec`), with the environment the runtime gives it, which holds the run's mark only where a caller copies it in by name (`docker exec -e LEGION_E2E_RUN`; no script here does), and a not-dumpable process another session leaves under it does not fail the walk.
 A container whose init runs with this user's uid and gid both (`docker run -u <uid>:<gid>`) still counts, and such a process there still fails the walk with 2; `-u <uid>` alone gives the init gid 0 where the image's `/etc/passwd` has no entry for that uid, and that init's links stay hidden.
 The walk judges only from a shell in the pid namespace `/proc` shows: from a shell below it (its own NSpid names more than one pid, as after `nsenter --pid` without its `/proc`), where `$$` is another process's number in `/proc`, `procs_naming` says so and fails with 2.
-The stage proofs that walk (`claude-backend-tmux.sh`, `clean-session-stop-tmux.sh`, `envoy-session-states.sh` and `live-rig-smoke.sh`), the cast recorder, and `packages/pi-legion/scripts/skill-scenarios/rig.sh`'s `run`, `batch`, `batch-scored` and `live-read` commands source [`lib/subreaper.sh`](./subreaper.md#libsubreapersh-and-libsubreaperpy), which runs each again in its own process under `lib/subreaper.py`: its shell is then a child subreaper, named in `LEGION_E2E_SUBREAPER`, and every process the run starts stays below it for its whole life, its orphans included.
+The stage proofs that walk (`claude-backend-tmux.sh`, `clean-session-stop-tmux.sh`, `envoy-session-states.sh`, `live-rig-smoke.sh` and `live-rig-cleanup-order.sh`), the cast recorder, and `packages/pi-legion/scripts/skill-scenarios/rig.sh`'s `run`, `batch`, `batch-scored` and `live-read` commands source [`lib/subreaper.sh`](./subreaper.md#libsubreapersh-and-libsubreaperpy), which runs each again in its own process under `lib/subreaper.py`: its shell is then a child subreaper, named in `LEGION_E2E_SUBREAPER`, and every process the run starts stays below it for its whole life, its orphans included.
 From such a shell `procs_naming` judges this user's unreadable environments by `run_descendant PID SHELL_START` in place of `unread_may_carry`: one may carry the run's mark only when its line of parents reaches the shell itself, or the init of another pid namespace (which adopts the orphans of a process the run started there, however far above it the subreaper is), before a process older than the shell, so a process another session leaves under pid 1 or a reaper above the shell during the run, which `unread_may_carry` cannot tell from one of the run's, does not fail the walk.
 A box whose `python3` does not answer runs the proof as it is, and the walk judges by `unread_may_carry`.
 A process `grep` matched, and one whose read by `grep` may have fallen inside an exec (the bound where its environment starts, `env_start` of `/proc/<pid>/stat`, read 0, moved, or read while `start_code` still read 0, between a read before and one after `grep`), is read whole between two reads of its bounds (`exec_state`), and the read decides only when both show the same bounds, set, and the exec done: a read of `/proc/<pid>/environ` reads the memory the process had at the open, and one across an exec comes back empty or cut short; and an exec sets the bounds equal for a moment, before it counts the variables, and sets `start_code` only after that.
@@ -31,7 +31,7 @@ One it meets before it reads (an empty DIR, a shell in a pid namespace below the
 Each walk's substitution exits with its reader's own status by name (`|| exit "$?"`): in bash 5.2 a bare `exit` in a process or command substitution that a trap runs exits with the status from before the trap (a `( … )` subshell keeps its own), so inside a teardown's `EXIT` trap a reader that failed read 0 after a run that passed, and one that met only an ended entry read 1 after a run that failed.
 `procs_naming` captures its reader through a command substitution, whose assignment returns that status, rather than a process substitution followed by `wait "$!"`, which bash 5.2 can answer with -1.
 A teardown takes its sweep's 2 as a failed teardown: the `EXIT` traps of `claude-backend-tmux.sh`, `clean-session-stop-tmux.sh`, `envoy-session-states.sh` and the cast recorder, which run `stop_marked_processes`, and the skill-scenario rig's `stop_run` and `stop_batch`, which run `stop_env_processes` (which fails with 2 where its walk or `kill_held` did), say so, go on with the rest of the teardown, and then exit non-zero, 1 where the run had passed and the run's own status otherwise; a proof whose run had passed ends on its FAIL line naming the check `process-sweep`, not on its PASS line.
-`live-rig-smoke.sh`'s `EXIT` trap (`live_rig_cleanup`) follows the same rule for its final `stop_marked_processes`: a failed sweep is diagnosed, the remaining cleanup runs, and an otherwise successful run fails at `process-sweep`, while an existing non-zero status is kept.
+The `EXIT` trap of `live-rig-smoke.sh` and of `live-rig-cleanup-order.sh` (`live_rig_cleanup`) follows the same rule for its final `stop_marked_processes`: a failed sweep is diagnosed, the remaining cleanup runs, and an otherwise successful run fails at `process-sweep`, while an existing non-zero status is kept.
 Its earlier `teardown` check also fails when its walk returns 2 (`live_rig_leftovers`, [`lib/live-rig.sh`](./live-rig.md#liblive-rigsh)).
 
 ```sh
@@ -99,6 +99,14 @@ Its earlier `teardown` check also fails when its walk returns 2 (`live_rig_lefto
   reads PID's command line whole into ARRAY, in the calling shell, with no pipe between the read and the check.
   It fails when the command line cannot be read or holds no argument
 
+- `process_environ PID ARRAY`, `env_of PID NAME`, `env_has PID NAME`, `environ_laid_out PID`
+
+  `process_environ` reads PID's environment whole into ARRAY, as `process_args` reads its command line, and fails when it cannot be read or is empty.
+  `env_of` prints every value the environment gives NAME, one a line, and `env_has` is whether it names NAME, an empty value (`NAME=`) included; each fails with 1 when the environment holds no NAME and with 2 when it cannot be read or is empty, so a check that a variable is absent holds only on 1.
+  `environ_laid_out` is whether PID's environment holds a variable yet, which a caller that found PID by its program waits on: `/proc/PID/exe` names the program an exec starts before the kernel lays out its environment.
+  Each turns xtrace off for itself, so a run under `bash -x` writes no value of the environment into its transcript.
+  [`pane-environment-tmux.sh`](../pane-environment-tmux.md#pane-environment-tmuxsh) reads a pane's environment with them
+
 - `names_dir DIR NAME… PID`, `procs_naming DIR NAME…`
 
   are whether PID's environment gives one of the NAMEs the value DIR or a path under it, and `PID START` for every process whose environment does, read from every process of the machine (one `grep` per `xargs` batch over the environments this user may read, then each match read whole).
@@ -109,7 +117,7 @@ Its earlier `teardown` check also fails when its walk returns 2 (`live_rig_lefto
 
 - `marked_processes DIR`, `stop_marked_processes DIR`
 
-  are a stage proof's run's own processes and its sweep: each process that carries `LEGION_E2E_RUN=DIR`, which the run exports after its transcript starts, or the `XDG_CONFIG_HOME` under DIR that a daemon pane carries, its environment built from the daemon's allow-list (`paneEnvAllowList`, `packages/daemon/internal/runtime/tmux/environment.go`).
+  are a stage proof's run's own processes and its sweep: each process that carries `LEGION_E2E_RUN=DIR`, which the run exports after its transcript starts and which each proof that starts a tmux daemon names in its `runtime.tmux.pane_env`, since a pane inherits the daemon's environment less every `LEGION_*` name (`PaneEnvironment`, `packages/daemon/internal/runtime/tmux/environment.go`).
   `marked_processes` refuses an empty DIR and a run that has not marked itself.
   `stop_marked_processes` stops each through `freeze_if`, so a pid that passed to another process since gets no signal, and then ends it with everything under it (`kill_frozen`), so a child that cleared its environment goes with it.
   A walk that could not read every process still prints every process of the run it named, and `stop_marked_processes`, one call of `stop_walked`, ends each of them before it says so and fails with 2, so a process the walk could not read leaves no other running; the skill-scenario rig's `stop_env_processes`, the same call over its own walk, does the same.
@@ -128,7 +136,7 @@ Its earlier `teardown` check also fails when its walk returns 2 (`live_rig_lefto
 
 - `launched PID EXE…`
 
-  prints the one process below PID that runs one of the EXEs, going below no process that does: below a pane, the agent past its `sh -c`, its `legion worker-shim` and the `mise x` that execs, whatever helper the shim runs beside it (agent-secrets' keygen and renew).
+  prints the one process below PID that runs one of the EXEs, going below no process that does: below a pane whose shell exec'd `legion worker-shim`, the agent past that shim and any `mise x` that execs, whatever helper the shim runs beside it (agent-secrets' keygen and renew).
   It refuses none and more than one, naming them, and on none it names each process it passed and the program it runs.
   The Claude Code backend and the clean-session-stop proofs find their agents with it
 
@@ -139,7 +147,7 @@ Its earlier `teardown` check also fails when its walk returns 2 (`live_rig_lefto
 - `child_running PID EXE`
 
   prints the one child of PID itself that runs EXE, refusing none and more than one:
-  a pane's `legion worker-shim` is its process's child that runs the run's legion, and a Claude Code pane's `legion claude-bridge` is that shim's.
+  a Claude Code pane's `legion claude-bridge` is the child of the worker-shim the pane's shell exec'd, not a grandchild below a surviving shell.
   The Claude Code backend proof reads a pane's backend this way before it looks for the agent, so an Oh My Pi that Claude Code runs as a tool is never taken for the agent.
   It takes Claude Code as the bridge's one child once that child runs the program the run's `claude` ends in (its own path when it is the program itself, else the first `claude` on PATH that is, which a devbox's dotfiles wrapper hands the call to), never while it is the bridge's own fork or the interpreter of any wrapper on the way
 

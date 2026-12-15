@@ -71,11 +71,17 @@ type DispatchIssue struct {
 	// of Dispatch's issues writes them with the rest of the observation (blockers.Mirror), and
 	// nothing else reads them: a decision reads HandedOver.
 	Labels []string
-	// ActorSession is the id of a non-daemon session that wrote the event. DaemonActor tells its
-	// own status write from a user or an untyped actor: a pending hand-over fence is consumed only
-	// by its daemon-authored todo event.
+	// ActorSession is the id of a non-daemon session that wrote a delivered event.
+	// A listing recovers no ActorSession.
 	ActorSession string
-	DaemonActor  bool
+	// DaemonActor classifies the status source: a decoded event's delivered actor at its own Seq,
+	// or a listing's recovered status-change actor. The status change's sequence is at or below
+	// the listing's Seq; a later title edit by another author can advance that Seq without changing
+	// the status source. True means the source is the issue's daemon session, which tells the
+	// daemon's own status write from a user's or an untyped actor's: a pending hand-over fence is
+	// consumed only by its daemon-authored todo event. It supplies neither PersonActor nor
+	// authority to confirm never-merged work.
+	DaemonActor bool
 	// PersonActor is the id of the person whose event wrote the state: a Dispatch user actor's
 	// nonempty id as decoded, or the operator's own write through its grant (api's
 	// recordOwnStatusWrite). It is empty for a session, for Dispatch's own system actor, for an
@@ -198,14 +204,22 @@ type DispatchIssue struct {
 	// event a route's own status write made (api's recordOwnStatusWrite); nil for a view prepared in
 	// place of no event (release_children's view of a child Dispatch already showed todo).
 	Delivered *DispatchIssue
-	// StatusMove is a status Dispatch confirmed the daemon wrote: the fact an API route applies for
-	// its own write (OwnStatusWrite), at the sequence Dispatch answered it with. The workflow takes
-	// its status as a move even when the record already shows Dispatch at that status: the record
-	// can be behind events the consumer has not delivered (a session's status and the daemon's
-	// re-assert of its own), so Dispatch's status at the event before this one is not known, and the
-	// edit test (a status equal to the one Dispatch showed before) does not hold for it. Never set by
-	// a decoded event.
-	StatusMove bool
+	// StatusMoveSeq is the sequence of the actual status change that proves the fact a move of the
+	// issue's status, 0 for none. A route's own write (OwnStatusWrite) is its own status event, so
+	// it carries its Seq, the sequence Dispatch answered the write with. A listing's preparation
+	// (the daemon's listedWrite) sets the sequence of a person's actual status change it read from
+	// the issue's event log, strictly after the record's applied Dispatch sequence and at or below
+	// the listing's sequence (Seq), which a later comment or edit moves past it. The workflow takes
+	// such a fact as a move even when the record already shows Dispatch at that status, since
+	// undelivered intervening moves may return to the same status, but only while the proof is
+	// no later than the observation (0 < StatusMoveSeq <= Seq) and the record, read in the
+	// transaction that decides, has not applied the event at StatusMoveSeq (workflow's
+	// statusMoved): the consumer can apply that change while a preparation reads the log, and a
+	// proof at or below the record's sequence is spent however new the observation that carries
+	// it. History grants this proof only to a change dispatch.Actor.Person() made, never to
+	// another session or a historical daemon echo, and comments, edits and same-status writes
+	// prove no move. Never set by a decoded event.
+	StatusMoveSeq int64
 	// StatusChanged says the event changed the issue's status, by the rule StatusChangeOf reads the
 	// same event by (statusChanged): an issue.closed, or an issue.updated whose changed list holds
 	// status. Only the decoder sets it. A listing or a detail read (ObservedIssue) and a route's own
@@ -221,18 +235,27 @@ type DispatchIssue struct {
 	// the newest issue.created or issue.updated event in the issue's Dispatch event log whose
 	// labels carry the label while the previous such event's did not. The triggering event's own
 	// actor decides nothing. It is read from the log when the fact is prepared, outside the fact
-	// lock, only for an unrecorded root in `triage` that carries the label: by the prepare stage
-	// (the daemon's workflowRuntime.prepareIssue) and by the boot listing (reconcileListing). It is
-	// "" for every other fact, when the log shows no such transition, and when nothing read it.
-	// Only "user" has admission queue a person's handover (a todo through the outbox); every other
-	// value, "" included, keeps today's `triage` wake of the controller.
+	// lock, only for an unrecorded root in `triage` that carries the label, whether an event shows
+	// it or the view an admission event is prepared from: by the prepare stage (the daemon's
+	// workflowRuntime.prepareIssue) and by the boot listing (reconcileListing). It is "" for every
+	// other fact, when the log shows no such transition, and when nothing read it. Only "user" has
+	// admission queue a person's handover (a todo through the outbox); every other value, ""
+	// included, keeps today's `triage` wake of the controller.
 	LabelSetter string
+	// OutdatedBy is, for an event of an issue the workflow records nothing of at or below that
+	// issue's applied sequence, that sequence, which ApplyFact sets before any handler runs
+	// (settleObserved); 0 for every other fact, a view included. A handler that would change the
+	// issue's state from such an event changes nothing: the workflow records no child under a live
+	// tree, and admission records no root, queues no handover and wakes nobody. Every other part
+	// of a handler runs as for any event: the copy's own fences refuse the older reading, and the
+	// workflow's set-back retirement and pending-basis cue and admission's rank observation run.
+	OutdatedBy int64
 }
 
 // PullRequestLink is one pull request an issue links in Dispatch by its URL: its repository, as
-// the URL names it, lowercased, owner/name, and its number. Dispatch writes a link under the name
-// its own renames give the repository now (refs.Renames.CanonicalURL); the decoder's index of the
-// links reads one under either name of a rename the daemon is configured with (linkIndex).
+// the URL names it, lowercased, owner/name, and its number. Dispatch holds a link under the same
+// name and maps no old name of a repository to a new one; the decoder's index of the links reads
+// one under either name of a rename the daemon is configured with (linkIndex).
 type PullRequestLink struct {
 	Repo   string
 	Number int
@@ -353,7 +376,7 @@ func DetailLinks(issue dispatch.Issue) ([]PullRequestLink, bool) {
 // daemon's, so only the route can say who asked.
 func OwnStatusWrite(written dispatch.Issue, requester claim.Role, personActor string) DispatchIssue {
 	event := ObservedIssue(written)
-	event.Observed, event.DaemonActor, event.StatusMove, event.Type = false, true, true, "issue.updated"
+	event.Observed, event.DaemonActor, event.StatusMoveSeq, event.Type = false, true, event.Seq, "issue.updated"
 	event.Requester, event.PersonActor = requester, personActor
 	if written.Status == "done" {
 		event.Type = "issue.closed"
@@ -363,7 +386,10 @@ func OwnStatusWrite(written dispatch.Issue, requester claim.Role, personActor st
 
 // ListedIssue is issue as Dispatch's issue listing shows it, as a fact at the issue's sequence, with
 // no event's type or actor: what a boot's reconcile records or prepares from. The listing serves no
-// links, so it says nothing of them (DispatchIssue.LinksKnown).
+// links, so it says nothing of them (DispatchIssue.LinksKnown). A recorded issue's preparation
+// gives the fact the write and the author of the status change it shows, read from the issue's
+// event log, where it reads one (the daemon's listedWrite), and sets StatusMoveSeq only to the
+// sequence of a person's actual status change within that read's bounds.
 func ListedIssue(issue dispatch.IssueSummary) DispatchIssue {
 	parent := ""
 	if issue.Parent != nil {
@@ -1091,14 +1117,43 @@ type IssueStatus struct {
 	// showed them. The copy of Dispatch's issues is their one reader.
 	Labels []string
 	Rank   string
+	// Source is what the turn read of the issue's Dispatch event log behind a todo this reading
+	// shows of a recorded member whose committed status is done, at a sequence past that record's
+	// (record.ClosedMemberTodo; the daemon's workflowRuntime.sourceTodoReadings). It is nil for
+	// every other reading and for one whose read failed. It lives in memory with the tick and is
+	// never stored or sent: the mirror writes none of it, and only the workflow reads it, judging
+	// it again in the tick's own transaction (workflow's keepStaleTodo), where it can grant nothing
+	// but the record of this reading with the committed done kept.
+	Source *TodoSource
+}
+
+// TodoSource is the event-log read behind one todo reading of a controller turn
+// (IssueStatus.Source). The reading's own sequence (Reading.Seq) is the observation's; the
+// sequence of the status change (Change.Seq) is the source's, which a later comment or edit leaves
+// below the reading's, so the workflow never takes the one for the other.
+type TodoSource struct {
+	// Reading is the whole reading the status was taken from, as a fact at the reading's sequence:
+	// a listing's summary (ListedIssue) or a single read of the issue (ObservedIssue). It holds
+	// only values Dispatch showed.
+	Reading DispatchIssue
+	// LinksAfter is the record sequence the preparation read. For a listing, Reading carries the
+	// newest known links in the fetched events in (LinksAfter, Reading.Seq], so recording the
+	// reading cannot fence out an unseen links-only edit. A single read keeps its own links.
+	LinksAfter int64
+	// Change is the newest status change of the issue's whole event log at or below Reading.Seq
+	// (NewestStatusChange over dispatch.Client.EventsAfter from sequence 0), nil where the log
+	// holds none there. It can stand at or below the record's applied sequence, which a read after
+	// that sequence would never see.
+	Change *StatusChange
 }
 
 // ControllerTick is the daemon's periodic wake for the project's controller, applied as a
 // synthetic fact every `controller_wake_interval_seconds` and never decoded from an event. Three
 // handlers act on it, in the order the daemon wires them (the workflow runtime's openWorkflow):
-// blockers.Mirror writes what the tick's own Dispatch read saw, the workflow engine runs its
-// status repair (workflow.Engine.correctStatuses), and admission decides whether to wake the
-// controller (admit.Admission.wakeController and its callers).
+// blockers.Mirror writes what the tick's own Dispatch read saw, the workflow engine records each
+// todo reading whose source proves it a closed member's stale todo (workflow.Engine.keepStaleTodo)
+// and runs its status repair (workflow.Engine.correctStatuses), and admission decides whether to
+// wake the controller (admit.Admission.wakeController and its callers).
 type ControllerTick struct {
 	// Observed is what the turn's own re-read of Dispatch saw: the issues anything is currently
 	// waiting on, as Dispatch answers for them now (workflowRuntime.tickController reads them
@@ -1116,7 +1171,7 @@ func (ControllerTick) namedIssue() (string, bool) { return "", false }
 // EntrySweep is the daemon's periodic convergence of the phase entries, applied as a synthetic
 // fact every entrySweepInterval by the workflow runtime's own ticker (internal/daemon's
 // tickEntrySweep) and never decoded from an event. Admission sends each role that is behind
-// the entry its phases row names that entry's work (admit.Admission.convergeEntries).
+// the entry its phases row names that entry's work (admit.operation.convergeEntries).
 // Workflow also ends a deferred technical review's wait after its deadline.
 //
 // It carries nothing, because the difference it closes is one the record already holds and the
@@ -1201,7 +1256,7 @@ func (SignalDeadline) namedIssue() (string, bool) { return "", false }
 // made it, in a pause's actor shape, why and when. The routes leave Change.Project empty: admission
 // writes its own project there. Admission is its one handler: it appends the change
 // (store.RecordP0BoundChangeTx) and then runs the admission pass whatever it wrote, in the same
-// transaction, so the bound is in force from that pass on (admit.Admission.applyFact). The workflow
+// transaction, so the bound is in force from that pass on (admit.operation.applyFact). The workflow
 // engine and the blockers mirror do nothing for it.
 type P0BoundChanged struct {
 	Change store.P0BoundChange
@@ -1473,6 +1528,12 @@ type CheckRun = record.AttemptRun
 // the merge keeps a context a settlement leaves out (classify.ApplySettlement). The flag's one
 // reader is the task of a role the settlement wakes, which names the failed ones of those kept
 // statuses (workflow's wakeOnSettlement).
+//
+// Concluded is the settlement's concluded_runs: for a check whose latest run GitHub concluded
+// skipped, the newest run of that name the listener's record holds that concluded otherwise, each
+// with its id, GitHub's word and the conclusion of the group the listener put it in
+// (classify.SettlementCandidate.Concluded says what it decides and what it does not). A settlement
+// that names none, a listener's of an earlier release among them, carries none.
 type PullRequestChecks struct {
 	Repo           string
 	Number         int
@@ -1482,6 +1543,7 @@ type PullRequestChecks struct {
 	Snapshot       string
 	Failing        []string
 	Cancelled      []string
+	Concluded      []record.AttemptRun
 	Statuses       []record.CommitStatus
 	StatusesUnread bool
 }
@@ -1604,12 +1666,14 @@ type PullRequestMerged struct {
 func (PullRequestMerged) namedIssue() (string, bool) { return "", false }
 
 // PullRequestClosed records GitHub's unmerged close observation: the head the pull request closed
-// at, and its updated_at, which orders the close against a reopen and the synchronizes before it.
+// at, its updated_at, which orders the close against a reopen and the synchronizes before it, and
+// its closed_at (ClosedAt), which is when GitHub closed the pull request.
 type PullRequestClosed struct {
 	Repo      string
 	Number    int
 	HeadSHA   string
 	UpdatedAt time.Time
+	ClosedAt  time.Time
 }
 
 func (PullRequestClosed) namedIssue() (string, bool) { return "", false }
@@ -1988,8 +2052,10 @@ type HandoffComplete struct {
 	// Entry is the entry of the role's phase the completing claim serves (the claim's
 	// ServingEntry, or the held task's on the route's fallback): the one value the route's entry
 	// fence reads. The workflow judges it again on the role's phases row under the fact's lock,
-	// with the same rule (EntryFence). 0 where the claim serves no entry, which is judged by
-	// neither.
+	// with the same rule (EntryFence), and holds a review step's commit to it: only a
+	// completion of the entry that stands, on a row that holds that entry's task, moves the step's
+	// reviewed commit. 0 where the claim serves no entry, which is judged by neither and moves no
+	// commit.
 	Entry int64
 }
 
@@ -2011,6 +2077,12 @@ type BackwardMove struct {
 	By         claim.Token
 	Generation uint64
 	Entry      record.StepEntry
+	// ReturnTo is the step of the issue's running task the move names as the one it returns to:
+	// its place in the task, 1 for its first. A move that names one goes to that place, judged as
+	// a failed step's returnTo is (workflow's returnStep), and its To must be the phase that step
+	// runs as. 0 names none, and the move goes to the one earlier place of its task that runs as
+	// To.
+	ReturnTo int
 	// Task is the task of the issue's plan the move is of: for the owner's move, the task it names
 	// or the one task at accepting where it names none (workflow's actScope); for a phase worker's
 	// move, the task of the step its claim's agent runs (api's taskOfAgent). "" for an issue with
@@ -2500,7 +2572,7 @@ type SessionStoreFault struct {
 func (f SessionStoreFault) namedIssue() (string, bool) { return f.Issue, true }
 
 // ClaimWriteRefused is a claim write the store refused for good (supervise's refusedWrite and
-// SortClaimWriteFailure): the store, the server or the driver judged the row the daemon's memory
+// fault.ClaimWrite): the store, the server or the driver judged the row the daemon's memory
 // held, so the daemon put the claim back to the row the store holds and asks the agent for its
 // state. It is told to the issue's architect and to the controller once for each claim, generation,
 // SQLSTATE and constraint, which the event id names (the daemon's
@@ -2644,11 +2716,11 @@ type ClaimReady struct {
 func (f ClaimReady) namedIssue() (string, bool) { return f.Issue, true }
 
 // TaskConfirmed is a role's agent taking the work the daemon gave it: a turn of its pending
-// delivery started (supervise's confirmCarrying). The workflow changes nothing on it; admission's
-// pass rule (admit.Admission.Apply) runs the pass on it whatever it wrote, since it stands for the
-// confirmation the supervisor wrote outside the fact, so a root whose wait was held because its
-// architect had not yet taken its task is decided here rather than at the next tick (workflow's
-// ReconcileAwaiting).
+// delivery started (supervise's confirmCarrying). The workflow changes nothing on it; admission
+// owes a pass on it whatever it wrote (admit.Admission.applyFact), since it stands for the
+// confirmation the supervisor wrote outside the fact. So a root whose wait was held because its
+// architect had not yet taken its task is decided at the owed pass (OwedPass, within one rest)
+// rather than at the next tick (workflow's ReconcileAwaiting).
 type TaskConfirmed struct {
 	Issue      string
 	Role       claim.Role
@@ -2975,12 +3047,17 @@ type Handler interface {
 // Started names the next step's worker whose start this completion queued in its transaction.
 // It is empty for any other start, including a child's architect revival, and while that step
 // waits for its agent rather than queuing a start.
+//
+// OutdatedBy is, for an issue fact of an issue the workflow records nothing of at or below that
+// issue's applied sequence (settleObserved), that sequence; 0 for every other fact. Such an event
+// reached the handlers with the same mark (DispatchIssue.OutdatedBy); such a view reached none.
 type Result struct {
-	Refusal   *Refusal
-	Duplicate bool
-	Unspent   bool
-	Defect    *DefectAnswer
-	Started   claim.Role
+	Refusal    *Refusal
+	Duplicate  bool
+	Unspent    bool
+	Defect     *DefectAnswer
+	Started    claim.Role
+	OutdatedBy int64
 }
 
 // Refusal is a committed API response or JetStream log record, never a transaction failure.
@@ -3477,9 +3554,9 @@ const StaleEntryInstruction = "End this turn without completing. The task of the
 // record names the phase it is of, and the refusals below the fence hold the completion to it —
 // the record is this issue's, of the phase's word, at the version reported (api's handoffRecord,
 // HANDOFF_RECORD_MISMATCH), and is not the one the role named for its previous phase (the
-// workflow's HANDOFF_NOT_NEW). Retro and merging end with no record at all, so a completion of
-// theirs carries nothing that says which entry's work it is, whatever its commit reads, and it is
-// refused. Its clause says that and names no head, because no head such a completion reported
+// workflow's HANDOFF_NOT_NEW). Retro, merging and step end with no record at all, so a completion
+// of theirs carries nothing that says which entry's work it is, whatever its commit reads, and it
+// is refused. Its clause says that and names no head, because no head such a completion reported
 // on could have taken it — a clause naming the two heads would answer a worker refused at the very
 // head the record holds with the one reading under which a completion is taken. The move that
 // raised the entry is left unsaid there too: the missing record refuses that completion whatever
@@ -3635,11 +3712,13 @@ func LookIDLine(id string) string {
 // ApplyFact is the only transaction path for facts, whether they arrived through JetStream, the
 // API, or supervision. It records the event before running handlers, skips duplicates before any
 // handler runs, remembers the first refusal while completing every handler, and rolls all writes
-// back when any handler returns an error. An Observed issue fact is settled first, under the lock
-// (settleObserved): the handlers see its view only while the workflow records no such issue. A
-// fact a durable consumer delivered (withStreamPosition) records that consumer's stream position
-// in the same transaction (recordStreamPosition), so a consumer found missing is created at the
-// last message it applied (openConsumer). A fact a replay applies (withReplayClose) closes the
+// back when any handler returns an error. An issue fact is settled first, under the lock
+// (settleObserved): the handlers see an Observed fact's view only while the workflow records no
+// such issue and no newer issue fact of it applied, and see an older event of an unrecorded issue
+// marked outdated (DispatchIssue.OutdatedBy), which the answer counts (Result.OutdatedBy). A fact a
+// durable consumer delivered (withStreamPosition) records that consumer's stream position in the
+// same transaction (recordStreamPosition), so a consumer found missing is created at the last
+// message it applied (openConsumer). A fact a replay applies (withReplayClose) closes the
 // give-up it was stored in, in the same transaction too, as applied or, for a duplicate, as
 // already applied (closeReplayed). A fact the boot's catch-up applies with a Dispatch mark
 // (WithDispatchMark) marks that event's Dispatch id in the same transaction, after its own. The
@@ -3737,7 +3816,7 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 			return closeReplayed(ctx, tx, record.IntakeAlreadyApplied)
 		}
 
-		fact, apply, err := settleObserved(ctx, tx, fact)
+		fact, apply, outdatedBy, err := settleObserved(ctx, tx, fact)
 		if err != nil {
 			return err
 		}
@@ -3750,6 +3829,7 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 			return err
 		}
 		result = applied
+		result.OutdatedBy = outdatedBy
 		if err := settle(ctx, tx); err != nil {
 			return err
 		}
@@ -3968,45 +4048,96 @@ func recordDuplicate(ctx context.Context, pool store.TxPool, source, eventID str
 // event applies nothing. Every other fact applies as it is, so no handler sees Observed or
 // Delivered.
 //
-// A view older than an issue fact of the issue the daemon has already applied (the copy's applied
-// sequence, record.Store.DispatchIssueApplied, which blockers.Mirror raises for every applied issue
-// fact) applies nothing while the issue is unrecorded: Dispatch has said something since, which the
-// view does not show — a person's withdrawal after the release's write, say — and that later fact,
-// applied, recorded no issue. A reading that decides nothing does not count: the periodic turn's
-// re-read and a listing take Dispatch's last sequence of the issue, which a comment, a document
-// edit, an ask or a claim raises too, and none of those reaches the handlers as an issue fact.
-func settleObserved(ctx context.Context, tx pgx.Tx, fact Fact) (Fact, bool, error) {
+// An issue fact of an issue the workflow records nothing of is outdated at or below the issue's
+// applied sequence (record.Store.DispatchIssueApplied, which blockers.Mirror raises for every
+// applied issue fact), and the third answer is that sequence (Result.OutdatedBy). It is read here,
+// before the copy raises it for this very fact, so an event's own sequence compares with the facts
+// applied before it, by the rule a record holds its own sequence to (record.Outdated): an event at
+// it or below is outdated, as the echo of the daemon's own status write is, whose view applied at
+// that sequence first. A fact applies its event's own payload (the consumer's read-back), so such
+// an event, the echo, a nak's redelivery or a replay of a give-up, would otherwise set the issue
+// back to what Dispatch said before. It still reaches every handler, carrying the sequence that
+// outdates it (DispatchIssue.OutdatedBy): the copy's own fences already refuse an older reading,
+// the workflow takes its cue for the steps that wait on the issue (the pending-basis seed) as it
+// does from a recorded issue's older event, and the handlers that change the issue's state hold
+// back, as a recorded issue's record fences them inside each handler (record.Issue.Outdates). A
+// view of an unrecorded issue is outdated below the sequence, or with no sequence once any issue
+// fact applied, and applies nothing; it would miss what Dispatch has said since, a person's
+// withdrawal after the release's write, say. A view of a recorded issue reads no applied sequence:
+// it stands for its delivered event, which the record fences. The mark is settleObserved's alone:
+// one the fact arrives with is cleared first, so no handler trusts a mark intake did not set.
+//
+// Only issue facts count, on either side: the applied sequence rises for an issue event or a view
+// alone, and any other fact of the issue, an answer, a comment, an ask, a claim or a review,
+// whose sequence stands in the same log of the issue, is no DispatchIssue and applies as it is.
+// A reading that decides nothing does not count either: the periodic turn's re-read and a listing
+// take Dispatch's last sequence of the issue, which any of those raises too.
+func settleObserved(ctx context.Context, tx pgx.Tx, fact Fact) (Fact, bool, int64, error) {
 	issue, ok := fact.(DispatchIssue)
-	if !ok || !issue.Observed {
-		return fact, true, nil
+	if !ok {
+		return fact, true, 0, nil
+	}
+	issue.OutdatedBy = 0
+	fact = issue
+	if !issue.Observed && issue.Seq == 0 {
+		return fact, true, 0, nil
 	}
 	store := record.NewStore()
-	recorded, err := store.Issue(ctx, tx, issue.Key)
+	if issue.Observed {
+		recorded, err := store.Issue(ctx, tx, issue.Key)
+		if err != nil {
+			return nil, false, 0, fmt.Errorf("read the record of %s before applying Dispatch's view of it: %w", issue.Key, err)
+		}
+		if recorded != nil {
+			return deliveredInPlace(issue)
+		}
+	}
+	applied, err := store.DispatchIssueApplied(ctx, tx, issue.Key)
 	if err != nil {
-		return nil, false, fmt.Errorf("read the record of %s before applying Dispatch's view of it: %w", issue.Key, err)
+		return nil, false, 0, err
+	}
+	// A view is older below the sequence, or with none once any issue fact applied: a read at 0
+	// cannot be ordered against that fact, so it applies nothing (main's rule, unlike
+	// record.Outdated's zero clause, which an event and admission's listing keep).
+	outdated := applied > issue.Seq
+	if !issue.Observed {
+		outdated = record.Outdated(record.EventSeq, applied, issue.Seq)
 	}
 	switch {
-	case recorded == nil:
-		applied, err := store.DispatchIssueApplied(ctx, tx, issue.Key)
-		if err != nil {
-			return nil, false, err
-		}
-		if applied > issue.Seq {
-			return nil, false, nil
-		}
+	case issue.Observed && outdated:
+		return nil, false, applied, nil
+	case issue.Observed:
 		issue.Observed, issue.Delivered = false, nil
-		return issue, true, nil
-	case issue.Delivered == nil:
-		return nil, false, nil
-	default:
-		delivered := *issue.Delivered
-		delivered.Ancestry, delivered.Reread, delivered.PreparedAgainst = issue.Ancestry, issue.Reread, issue.PreparedAgainst
-		if strings.EqualFold(delivered.ResolvedRepo, issue.ResolvedRepo) {
-			delivered.RepositoryRead, delivered.RepositoryRefusal, delivered.RepositoryRefusalKind =
-				issue.RepositoryRead, issue.RepositoryRefusal, issue.RepositoryRefusalKind
-		}
-		return delivered, true, nil
+		return issue, true, 0, nil
+	case !outdated:
+		return fact, true, 0, nil
 	}
+	recorded, err := store.Issue(ctx, tx, issue.Key)
+	if err != nil {
+		return nil, false, 0, fmt.Errorf("read the record of %s before applying its event at %d: %w", issue.Key, issue.Seq, err)
+	}
+	if recorded != nil {
+		return fact, true, 0, nil
+	}
+	issue.OutdatedBy = applied
+	return issue, true, applied, nil
+}
+
+// deliveredInPlace is what settleObserved applies for view, an Observed fact of an issue the
+// workflow records: the event the view was prepared in place of (Delivered), carrying the view's
+// Ancestry, Reread and PreparedAgainst, and its repository read where the event resolves the
+// issue to the same repository; nothing for a view prepared in place of no event.
+func deliveredInPlace(view DispatchIssue) (Fact, bool, int64, error) {
+	if view.Delivered == nil {
+		return nil, false, 0, nil
+	}
+	delivered := *view.Delivered
+	delivered.Ancestry, delivered.Reread, delivered.PreparedAgainst = view.Ancestry, view.Reread, view.PreparedAgainst
+	if strings.EqualFold(delivered.ResolvedRepo, view.ResolvedRepo) {
+		delivered.RepositoryRead, delivered.RepositoryRefusal, delivered.RepositoryRefusalKind =
+			view.RepositoryRead, view.RepositoryRefusal, view.RepositoryRefusalKind
+	}
+	return delivered, true, 0, nil
 }
 
 // SerializeFacts takes, for tx's life, the lock every fact applies under (ApplyFact): until tx

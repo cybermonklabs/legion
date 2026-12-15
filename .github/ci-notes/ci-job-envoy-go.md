@@ -2,9 +2,7 @@
 
 Derivations of `.github/workflows/ci-job-envoy-go.yaml`.
 The `# why:` lines that point here name the sections below that hold the derivations of those steps.
-The workflow's other `# why:` lines name `.github/ci-notes/ci.md`.
 A value's own arithmetic stays beside the value.
-The legs themselves, and the rows that run alone, are .github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs.
 
 ## What the unit step counts and skips
 
@@ -142,7 +140,8 @@ Each package runs only the tests its tag adds: `-tags natslive ./pkg` would re-r
 the package's untagged tests, which already run elsewhere - natsgrant in a unit leg,
 internal/bus and cmd/listener in envoy-go-race, and internal/cipher/natscallout and
 internal/testnats in both -
-so the -run comes from .github/scripts/go-tagged-tests.sh, which reads the names off the
-source at run time, and no test name is spelled here.
-Each assignment is a line of its own: under bash -e it carries the script's exit status, so an
-empty or refused list fails the step instead of running -run "", which matches every test.
+so the configured plan gives the unit a `--test_filter` that `bazel-shards plan` reads off the
+source when it plans (`tools/bazelci/configurations/tagged.go#TaggedFilter`), and no test name
+is spelled here.
+A package of the unit with no test of the bare tag, or a file whose constraint names the tag in
+any other shape, fails planning, so the step never runs a filter that matches every test.

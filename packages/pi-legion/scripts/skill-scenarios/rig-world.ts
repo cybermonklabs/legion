@@ -1,8 +1,8 @@
 /**
- * rig-world.json is the one place that names the Dispatch project every world but brainstorm's
- * seeds (seed.ts), and the repository and default branch of every phase worker's world. The
- * pane's addressing, the stand-in daemon's state and rig.sh's git fixture and gh routes use the
- * same repository and branch, so the text an agent gets names the world it reads.
+ * rig-world.json names the shared Dispatch project seeded by seed.ts, except in brainstorm.
+ * It also names each phase worker's repository, default branch and bot login.
+ * The pane's addressing, daemon stand-in, git fixture and gh routes use these values, so prompts
+ * match the world.
  */
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -13,12 +13,13 @@ const World = z.strictObject({
   repository: z.string().regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/),
   defaultBranch: z.string().min(1),
   project: z.strictObject({ key: z.string().regex(PROJECT_KEY_PATTERN), name: z.string().min(1) }),
+  botLogin: z.string().regex(/^[A-Za-z0-9-]+\[bot\]$/),
 });
 
 /** rig-world.json, beside this file. */
 export const RIG_WORLD_FILE = path.join(import.meta.dir, "rig-world.json");
 
-/** The world's repository (`owner/name`), default branch and Dispatch project. */
+/** The world's repository (`owner/name`), default branch, Dispatch project and bot login. */
 export const RIG_WORLD = World.parse(JSON.parse(readFileSync(RIG_WORLD_FILE, "utf8")));
 
 /** The Dispatch project that every world but brainstorm's seeds. */

@@ -34,6 +34,9 @@ import { staleGitLockNote } from "./git-lock";
  * goes; the daemon refuses it `HANDOFF_STALE_ENTRY` when it is of an earlier phase entry, and
  * `HANDOFF_HEAD_MERGED_FORWARD` when it is of planning, testing or reviewing once a merge forward of the
  * issue's pull request has landed, since a completion naming no commit says nothing about a head.
+ * A role of the deployment or of the issue's plan writes no record and always reports `@-`
+ * (`completedPhase`), which the daemon refuses `HANDOFF_HEAD_MERGED_FORWARD` when it is a head a
+ * merge forward replaced.
  *
  * While the issue stands in implementing, the phase the implementer works, its round is the
  * commit its workspace stands on, `@-`, so its record and its branch are held to that commit:
@@ -119,7 +122,7 @@ export interface HandoffReport {
 export interface HandoffReportInput {
   /** The issue's phase, from its record (`read_record`'s `phase`). */
   readonly phase: LegionPhase;
-  /** The session's claim role: one of Legion's six, or a role of the deployment. */
+  /** The session's claim role: one of Legion's six, a role of the deployment or a role of the issue's plan. */
   readonly role: LegionStepRole;
   /** The issue's pull request as the daemon's record of the issue holds it (`read_record`'s
    * `pullRequest`), absent where the record holds none. */
@@ -318,9 +321,9 @@ export async function findPushedBranchHead(input: {
  * (`phase.MovesBack(at, retro)`) and in verifying, where a merged issue's close waits, which
  * `phase.LeftBy` names beside it since verifying is outside `phase.Order`; and implementing
  * anywhere else; the architect leaves no phase, so its answer is the issue's; and every other
- * role, a role the deployment defines, works step alone, so step is its answer wherever the issue
- * stands (`phase.LeftBy`). Step ends with no handoff (`FILE_BACKED` holds none), so such a role's
- * completion goes with the commit the workspace stands on.
+ * role, a role the deployment or the issue's plan defines, works step alone, so step is its answer
+ * wherever the issue stands (`phase.LeftBy`). Step ends with no handoff (`FILE_BACKED` holds none),
+ * so such a role's completion goes with the commit the workspace stands on.
  */
 function completedPhase(role: LegionStepRole, at: LegionPhase): LegionPhase {
   switch (role) {
