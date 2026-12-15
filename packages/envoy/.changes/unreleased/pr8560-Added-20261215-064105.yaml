@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  Each pull request's CI record written from the evidence record keeps a check's concluded run
+  (`concluded`) and each settlement its `concluded_runs` as the CI writer before the evidence record
+  does: under every primary run that has not concluded, also one the record shows in progress while
+  the evidence holds it unresolved. While listeners or Dispatch of an earlier release still run, a
+  record one of them writes again under this listener's settlement claim, dropping the fields it
+  does not know (`concluded`, `schema` 2 and `ext`), keeps that claim and settles at its generation
+  where the evidence restores exactly those fields; any other change re-arms the record as before.
+time: 2026-12-15T06:41:05Z
+custom:
+    Issue: pr8560
