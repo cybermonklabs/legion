@@ -29,8 +29,8 @@ import (
 // guardsOutsideTheSweep are the functions that hold treelock.ProjectRead's guard whose read no call
 // of this test can show the trace, each with the reason and what checks it instead.
 var guardsOutsideTheSweep = map[string]string{
-	"internal/record (*Postgres).TreeTold": "reads through design_news_told_in, a SQL function whose body no parse tree shows; " +
-		"fencedByName holds it to ErrNeedsExclusive under ForTrees(A)",
+	"internal/admit (*operation).beginPass": "of internal/admit, which imports this package; it guards the pass its caller " +
+		"promoteHolds runs, and admit's TestThePassBehindBeginPassReadsTheProject shows the trace that pass's read",
 	"internal/daemon (*workflowRuntime).replayLaunches": "of internal/daemon, which imports this package; " +
 		"daemon's TestReplayLaunchesSendsItsReadOfTheProjectsLaunches shows the trace its read",
 }
@@ -38,11 +38,16 @@ var guardsOutsideTheSweep = map[string]string{
 // readCall calls one function of the daemon in tx, under ctx, and answers its error.
 type readCall func(ctx context.Context, tx pgx.Tx) error
 
-// fencedByName are the reads of tree state across the project that the trace cannot see, with the
-// reason: each must answer ErrNeedsExclusive under a tree scope.
-var fencedByName = map[string]string{
-	"record Postgres.TreeTold": "reads design_news_told_in, a SQL function whose body reads every confirmed delivery's " +
-		"carried news in the database (design_news_standing) to answer for one tree; a parse tree does not show a function's body",
+// scopeGuarded are the reads of tree state across the project whose guard admits them under a tree
+// scope that holds what they read (sqlcheck's allowed table), so the trace does not judge them,
+// with that guard: each must answer ErrNeedsExclusive under ForTrees("A"), which holds none of it.
+var scopeGuarded = map[string]string{
+	"record Postgres.TreeTold":               "treelock.ProjectReadOfNews",
+	"record Postgres.OpenPullRequestsOnBase": "treelock.ProjectReadOfBase",
+	"record Postgres.StackedCheckWaits":      "treelock.ProjectReadOfBase",
+	"record Postgres.GatesRestingOn":         "treelock.ProjectReadOfAncestors",
+	"record Postgres.GatesByPendingAsk":      "treelock.ProjectReadOfAncestors",
+	"record Postgres.GatesForBasisArtifact":  "treelock.ProjectReadOfAncestors",
 }
 
 // listedFencedReads are the functions the plan names as reads of tree state across the project:
@@ -50,7 +55,7 @@ var fencedByName = map[string]string{
 var listedFencedReads = []string{
 	"record Postgres.ControllerNoticePending",
 	"record Postgres.Issues", "record Postgres.LiveIssues", "record Postgres.QueuedRootsUnder",
-	"record Postgres.SlottedIssues", "record Postgres.OpenPullRequestsOnBase", "record Postgres.Slots",
+	"record Postgres.SlottedIssues", "record Postgres.Slots",
 	"record HeldTodoWake", "record Postgres.OpenPullRequests", "record Postgres.HolderClaims",
 	"record Postgres.AllPhases", "record Postgres.GatedIssues", "record Postgres.UnfinishedLanes",
 	"record Postgres.PendingStatusWrites", "record Postgres.Assignments",
@@ -352,8 +357,8 @@ func methodCalls(pkg string, receiver any) map[string]readCall {
 // ForTrees("A"), where it must send no such read where treelock.ProjectRead refuses and, where it
 // sent one under Exclusive(), answer ErrNeedsExclusive; and with nothing taken, where it must not
 // answer ErrNeedsExclusive. A read in a transaction the function opens for itself takes no scope,
-// so the fence does not govern it (sqlcheck.Read.Taken). The reads fencedByName names, which
-// the trace cannot see, answer ErrNeedsExclusive under ForTrees("A").
+// so the fence does not govern it (sqlcheck.Read.Taken). The reads scopeGuarded names answer
+// ErrNeedsExclusive under ForTrees("A").
 //
 // A silent call fails: a call that sends no statement under Exclusive() is one whose reads the test
 // cannot see, a function that returns before its SQL when its arguments are zero among them. Such
@@ -436,7 +441,7 @@ func TestEveryProjectReadOfTreeStateRefusesUnderATreeScope(t *testing.T) {
 					"Its first statement must be `if err := treelock.ProjectRead(ctx); err != nil { return …, err }`", name, read)
 			}
 		}
-		if _, byName := fencedByName[name]; (reading[name] || byName) && !errors.Is(err, treelock.ErrNeedsExclusive) {
+		if _, byScope := scopeGuarded[name]; (reading[name] || byScope) && !errors.Is(err, treelock.ErrNeedsExclusive) {
 			t.Errorf("%s reads tree state across the project, and under ForTrees(A) answers %v, want %v", name, err, treelock.ErrNeedsExclusive)
 		}
 		if sent == 0 && errors.Is(err, treelock.ErrNeedsExclusive) {
@@ -458,12 +463,18 @@ func TestEveryProjectReadOfTreeStateRefusesUnderATreeScope(t *testing.T) {
 			t.Errorf("the trace saw %s read no tree state across the project under Exclusive(), and the plan names it as such a read: the check cannot see it", name)
 		}
 	}
-	for name := range fencedByName {
+	for name, guard := range scopeGuarded {
 		if _, ok := calls[name]; !ok {
-			t.Errorf("%s is fenced by name, and the test has no call of it", name)
+			t.Errorf("%s reads under %s, and the test has no call of it", name, guard)
 		}
 	}
-	for _, guard := range treelockReferences(t)["ProjectRead"] {
+	guards := treelockReferences(t)["ProjectRead"]
+	for guard, reason := range guardsOutsideTheSweep {
+		if !slices.Contains(guards, guard) {
+			t.Errorf("guardsOutsideTheSweep names %s (%s), which no longer names treelock.ProjectRead: remove its row", guard, reason)
+		}
+	}
+	for _, guard := range guards {
 		if _, ok := guardsOutsideTheSweep[guard]; ok {
 			continue
 		}
