@@ -560,7 +560,9 @@ func TestChosenLabelEventsKeepNativeCurrentAndPreviousAnswerSources(t *testing.T
 	}
 	canonical := second
 	canonical.User = "ALICE"
-	canonicalRead, err := served.newShapedAsk(t.Context(), model.Ask{ID: askID, Answer: &canonical}, true)
+	canonicalRead, err := served.newShapedAsk(t.Context(), model.Ask{
+		ID: askID, Answer: &canonical, BlockID: secondAsk.BlockID, BlockArtifactID: secondAsk.BlockArtifactID,
+	}, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -666,7 +668,8 @@ func TestChosenLabelEventsKeepCreatingGrammarOnAnOrdinaryRead(t *testing.T) {
 }
 
 // A store that cannot answer the read of an answer's stored label renderings fails every read
-// that draws the answer's labels; a stored rendering that does not match its answer fails none
+// that draws the answer's labels from them - a label holding a `$`, whose snapshot may read math
+// (labelsMayReadMath); a stored rendering that does not match its answer fails none
 // (TestAChosenLabelSourceThatDoesNotMatchItsAnswerDrawsTheLabelsFlat).
 func TestChosenLabelSourceFailuresRefuseSourceBackedReads(t *testing.T) {
 	t.Parallel()
@@ -678,13 +681,13 @@ func TestChosenLabelSourceFailuresRefuseSourceBackedReads(t *testing.T) {
 			handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
 			issue := createInteractionIssue(t, handler, "SRCFAIL", "Unread source", "The spec.")
 			created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
-				"question": "Which price?", "options": []map[string]string{{"label": "Pay"}},
+				"question": "Which price?", "options": []map[string]string{{"label": "Pay $x$"}},
 			}, "alice")
 			if created.Code != http.StatusCreated {
 				t.Fatalf("create ask: %d %s", created.Code, created.Body)
 			}
 			askID := decodeBody[model.Ask](t, created).ID
-			answer := answerSearchAsk(t, handler, askID, map[string]any{"selected": []string{"Pay"}})
+			answer := answerSearchAsk(t, handler, askID, map[string]any{"selected": []string{"Pay $x$"}})
 			var event model.Event
 			if err := database.Pool.QueryRow(t.Context(), `select payload from events where type = 'ask.answered' and payload->>'id' = $1`, askID).Scan(&event.Payload); err != nil {
 				t.Fatal(err)
@@ -727,25 +730,24 @@ func (f failingNativeLabelDocs) AskRenderings(context.Context, string, []string)
 	return nil, fmt.Errorf("extract native labels: %w", pmdoc.ErrPanic)
 }
 
-func TestNativeLabelExtractionFailureKeepsTheInternalErrorMapping(t *testing.T) {
-	// Not parallel: captureDebugLog swaps the default logger.
+// A read of a block ask whose document's extraction fails - here a panic of the native read, of a
+// document whose stamp reads math, so every build reads it - draws the ask's texts from its row
+// rather than failing the read, as a server that reads no document for them does, and the failure
+// is logged with the document's id (drawsFromRows).
+func TestANativeExtractionFailureDrawsTheAsksRowTexts(t *testing.T) {
+	// Not parallel: captureDebugLog swaps the default logger, and seedMathBlockAsk changes the
+	// process-wide creation policy.
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{})
-	_, askID := seedBlockAsk(t, handler, "Unread native source", "price",
+	issue, askID := seedMathBlockAsk(t, handler, "Unread native source", "price",
 		":::ask{#price urgency=\"med\"}\nWhich price?\n\n- **Pay**\n:::\n", "Which price?")
 	logged := captureDebugLog(t)
 	served.deps.Docs = failingNativeLabelDocs{API: served.deps.Docs}
-	request := httptest.NewRequest(http.MethodGet, "/api/v1/asks/"+askID, nil)
-	request.Header.Set("X-Dispatch-User", "alice")
-	request.Header.Set(displayTreesHeader, "1")
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, request)
-	if response.Code != http.StatusInternalServerError || !strings.Contains(response.Body.String(), `"code":"INTERNAL"`) {
-		t.Fatalf("native extraction returned %d %s, want internal failure", response.Code, response.Body)
+	read := treesRequest(t, handler, "/api/v1/asks/"+askID, true)
+	requireRowTree(t, read, "ask.question_tree", "Which price?")
+	requireRowTree(t, read, "ask.options.0.label_tree", "Pay")
+	if line := logged.Lines("read a document's block asks failed"); !strings.Contains(line, "artifact="+issue.PrimaryArtifactID) {
+		t.Fatalf("logged %q for the failed native read, want a line naming artifact %s; the log:\n%s", line, issue.PrimaryArtifactID, logged.String())
 	}
-	if _, failures := handlerErrorLines(logged); len(failures) == 0 {
-		t.Fatalf("native extraction lost its ERROR mapping: %s", logged.String())
-	}
-	treesRequest(t, handler, "/api/v1/asks/"+askID, false)
 }
 
 // mathOptionAsk is transportAsk with a formula in its first option, so a read that drew that

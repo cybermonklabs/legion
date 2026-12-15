@@ -12,11 +12,15 @@ body: |-
     showed it and the answerer's own words as the ask's answer draws them, in the graph, its
     excerpts, its reference target and a reply that names it, on every build; a stored rendering
     of a chosen label that does not match its answer draws the plain label, with a warning,
-    instead of failing the read. An edit of a block ask keeps the formulas of the question and options it replaced for the
-    ask's edit history. A document read that fails for any reason but the database or the
-    document's room (a history that does not load, an element only a newer build knows, a fold
-    that panics or runs past its time) gives its asks' reads and events the rows' texts instead
-    of failing them, and a cold read of a stored state it cannot render folds that state once.
+    instead of failing the read. A block ask's search snippet draws each of its pieces the same
+    way. An edit of a block ask keeps the formulas of the question and options it replaced for
+    the ask's edit history. Every read of a block ask, and an answer's labels, read its document
+    only where the document's newest version is stamped to read math, so data main wrote reads
+    no document; a document read that fails for any reason but an ended request (a store or room
+    error, a history that does not load, an element only a newer build knows, a fold that panics
+    or runs past its time) gives the reads the rows' texts instead of failing them, and an
+    answer drawn so is neither kept nor validated by its basis; a cold read of a stored state it
+    cannot render folds that state once.
 time: 2026-12-15T05:30:00Z
 custom:
     Issue: LINUX-2768

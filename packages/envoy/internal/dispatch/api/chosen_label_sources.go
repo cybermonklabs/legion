@@ -52,21 +52,17 @@ func chosenKey(askID string, answer model.AskAnswer) chosenAnswerKey {
 // answer chose. A block ask's label takes the first option of its document that carries it, and
 // keeps that option's native Markdown only where the label holds a formula; every other block ask
 // label - one that holds no formula, or that the document no longer carries, or whose block is
-// missing or cannot be read - stores the plain label with no math grammar. The answer is
-// validated against the ask row before this runs, so no state of the document refuses it. Any
-// other ask's label stores its own text.
-func (s *server) queueChosenLabelSources(ctx context.Context, ledger *docs.Ledger, ask model.Ask) error {
+// missing or cannot be read, or whose document does not read math or was not read
+// (answeredBlockOptions) - stores the plain label with no math grammar. The answer is validated against the ask row before this runs, so no state
+// of the document refuses it. Any other ask's label stores its own text.
+func (s *server) queueChosenLabelSources(ctx context.Context, q queryer, ledger *docs.Ledger, ask model.Ask) error {
 	if ask.Answer == nil || len(ask.Answer.Selected) == 0 {
 		return nil
 	}
 	native := ask.BlockArtifactID != nil && ask.BlockID != nil
 	var options []docs.AskOptionRendering
 	if native {
-		renderings, err := s.deps.Docs.AskRenderings(ctx, *ask.BlockArtifactID, []string{*ask.BlockID})
-		if err != nil {
-			return err
-		}
-		options = renderings[*ask.BlockID].Options
+		options = s.answeredBlockOptions(ctx, q, *ask.BlockArtifactID, *ask.BlockID)
 	}
 	sources := make([]chosenLabelSource, len(ask.Answer.Selected))
 	for index, label := range ask.Answer.Selected {
@@ -97,6 +93,30 @@ func (s *server) queueChosenLabelSources(ctx context.Context, ledger *docs.Ledge
 			id, at, user, encoded)
 		return nil
 	})
+}
+
+// answeredBlockOptions is the options of block blockID of document artifactID an answer's labels
+// take their renderings from, its stamp read in q, the answer's own transaction: none where the document's newest version does not read math by its
+// stamp, which holds no formula a label can take (documentReadsMathSQL), and none where the stamp
+// or the document cannot be read, so the answer stores its plain labels and is never refused for a
+// read main does not make. Each failure is logged.
+func (s *server) answeredBlockOptions(ctx context.Context, q queryer, artifactID, blockID string) []docs.AskOptionRendering {
+	var readsMath bool
+	if err := q.QueryRow(ctx, `select `+documentReadsMathSQL("$1::uuid"), artifactID).Scan(&readsMath); err != nil {
+		slog.Warn("dispatch: read whether an answered block ask's document reads math failed; its labels store their plain text",
+			"artifact_id", artifactID, "error", err)
+		return nil
+	}
+	if !readsMath {
+		return nil
+	}
+	renderings, err := s.deps.Docs.AskRenderings(ctx, artifactID, []string{blockID})
+	if err != nil && !errors.Is(err, docs.ErrAskBlocksNotRead) {
+		slog.Warn("dispatch: read an answered block ask's document failed; its labels store their plain text",
+			"artifact_id", artifactID, "error", err)
+		return nil
+	}
+	return renderings[blockID].Options
 }
 
 // chosenLabels registers assign to be given the tree of each label answer chose, read in mode:
@@ -192,17 +212,41 @@ func (r *displayTreeReader) readChosenSources() (map[chosenAnswerKey][]chosenLab
 	return r.readChosenSourcesOf(r.chosen)
 }
 
+// labelsMayReadMath reports whether the stored rendering of read's chosen labels may read math, so
+// that a read draws them from it otherwise than from their own text: always for a block ask, whose
+// labels' snapshot takes its options' formulas from its document, and for any other ask only where
+// a label holds a `$` or the word math. A build writes math into such a label's snapshot only where
+// its parse of the label reads a formula, and a formula opens on a `$` or is a fence whose info
+// string names math; the snapshot of any other label reads no math and draws as the label's own
+// text does, so it is not read.
+func labelsMayReadMath(read chosenLabelRead) bool {
+	return read.block || slices.ContainsFunc(read.answer.Selected, func(label string) bool {
+		return !pmdoc.ReadsAlikeInEitherGrammar(label) || strings.Contains(label, "math")
+	})
+}
+
 // readChosenSourcesOf is the stored renderings of the chosen labels of each of reads' answers, by
 // answer (chosenKey), read in one query (storedLabels); an answer that stored none has no entry,
-// and neither has any for a reader with no sources. Only the store's failure fails it.
+// and neither has one whose snapshot cannot read math (labelsMayReadMath) nor any for a reader with
+// no sources. A read none of whose answers' snapshots can read math makes no query. Only the
+// store's failure fails it.
 func (r *displayTreeReader) readChosenSourcesOf(reads []chosenLabelRead) (map[chosenAnswerKey][]chosenLabelSource, error) {
-	if r.sources == nil || len(reads) == 0 {
+	if r.sources == nil {
 		return nil, nil
 	}
-	ids, times := make([]string, len(reads)), make([]time.Time, len(reads))
-	users := make([]string, len(reads))
-	selected := make(map[chosenAnswerKey][]string, len(reads))
-	for index, read := range reads {
+	var wanted []chosenLabelRead
+	for _, read := range reads {
+		if labelsMayReadMath(read) {
+			wanted = append(wanted, read)
+		}
+	}
+	if len(wanted) == 0 {
+		return nil, nil
+	}
+	ids, times := make([]string, len(wanted)), make([]time.Time, len(wanted))
+	users := make([]string, len(wanted))
+	selected := make(map[chosenAnswerKey][]string, len(wanted))
+	for index, read := range wanted {
 		ids[index], times[index] = read.askID, read.answer.At
 		users[index] = model.CanonicalLogin(read.answer.User)
 		selected[chosenKey(read.askID, read.answer)] = read.answer.Selected

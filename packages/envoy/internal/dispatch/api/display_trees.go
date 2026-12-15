@@ -141,11 +141,11 @@ func buildDisplayTrees(count int, build func(index int)) {
 
 // shapeBuilt shapes one row of a response that reads its texts where they stand rather than
 // from the table: a write's own answer, which carries the text the request has just written and
-// stores the tree of, and a cut or a piece of a stored text a read answers - an Inbox row's
-// subject, an ambiguous id's candidate first line, a string inside a handoff's body - which no
-// writer stores a tree of. The shaping is the shaping every read uses, over a reader of its own
-// that is resolved before the row is handed back (builtDisplayTrees). A row that may hold a copy
-// of a block ask's question or answer part, as an edge's excerpt may, is shaped by shapeSourced.
+// stores the tree of, and a cut or a piece of a stored text a read answers - an ambiguous id's
+// candidate first line, a string inside a handoff's body - which no writer stores a tree of. The
+// shaping is the shaping every read uses, over a reader of its own that is resolved before the row
+// is handed back (builtDisplayTrees). A row that may hold a copy of a block ask's question or
+// answer part, as an edge's excerpt and an Inbox row's subject may, is shaped by shapeSourced.
 func shapeBuilt(trees bool, shape func(reader *displayTreeReader)) {
 	reader := builtDisplayTrees(trees)
 	shape(reader)
@@ -158,7 +158,7 @@ func shapeBuilt(trees bool, shape func(reader *displayTreeReader)) {
 // its answer stored (askQuestionHead, askAnswerPart): a reader of those sources that reads no
 // table and stores none, nil where trees is false. A failed read of those sources is logged and
 // draws each copy as the flat text it is, but where the request has ended, which fails the read
-// (copiesDrawFlat).
+// (drawsFromRows).
 func (s *server) sourcedDisplayTrees(ctx context.Context, trees bool) *displayTreeReader {
 	if !trees {
 		return nil

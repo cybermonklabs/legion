@@ -37,12 +37,14 @@ func blockAskServer(t *testing.T) (http.Handler, *store.Store, *server) {
 }
 
 // askBlockReads is a document service that counts its reads of the blocks of asks (AskRenderings)
-// and fails each once failing is set, as a document whose store or room cannot answer does, or once
-// canceling is set, as a read whose request has ended does.
+// and fails each once failing is set, as a document whose store or room cannot answer does, once
+// notRead is set, as a document the service logged and did not read does
+// (docs.ErrAskBlocksNotRead), or once canceling is set, as a read whose request has ended does.
 type askBlockReads struct {
 	docs.API
 	reads     atomic.Int64
 	failing   atomic.Bool
+	notRead   atomic.Bool
 	canceling atomic.Bool
 }
 
@@ -53,6 +55,8 @@ func (d *askBlockReads) AskRenderings(ctx context.Context, artifactID string, bl
 		return nil, fmt.Errorf("read the blocks of asks: %w", context.Canceled)
 	case d.failing.Load():
 		return nil, fmt.Errorf("read the blocks of asks: %w", docs.ErrServiceUnavailable)
+	case d.notRead.Load():
+		return nil, fmt.Errorf("%w: the fold panicked", docs.ErrAskBlocksNotRead)
 	}
 	return d.API.AskRenderings(ctx, artifactID, blockIDs)
 }
@@ -266,7 +270,7 @@ func TestACopyOfABlockAsksTextDrawsAsItsFlatTextWhereItsSourcesFail(t *testing.T
 		if !warned("read the answers of the block asks whose answer part a read copies failed") {
 			t.Errorf("no warning says the answers' sources failed: %s", logged.String())
 		}
-		if documents := warned("read the documents of the block asks a read copies failed"); documents != creating {
+		if documents := warned("read a document's block asks failed"); documents != creating {
 			t.Errorf("a warning says the documents failed: %t, want %t: %s", documents, creating, logged.String())
 		}
 
@@ -290,7 +294,7 @@ func TestACopyOfABlockAsksTextDrawsAsItsFlatTextWhereItsSourcesFail(t *testing.T
 			what := "the comment list's reply_block.text_tree of block " + block + " once its sources answer"
 			switch {
 			case block == fixture.answer:
-				requireAnswerPartTree(t, what, trees[id], creating, answeredPartWhole)
+				requireAnswerPartTree(t, what, trees[id], creating)
 			case creating:
 				requireFormula(t, what, trees[id], "x^2")
 			default:

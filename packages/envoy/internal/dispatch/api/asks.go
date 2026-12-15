@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -743,8 +744,10 @@ func (s *server) writeAskEdit(ctx context.Context, tx pgx.Tx, ledger *docs.Ledge
 		// reads each carriage return of them back as a line feed (docs' parseAskBlockLeniently).
 		// So the block is written them with line feeds alone (pmdoc.LineFeeds), and the row takes
 		// what the block parses back to.
+		// A document AskRenderings did not read gives the edit no previous source, as one that
+		// holds no block does.
 		renderings, err := s.deps.Docs.AskRenderings(ctx, blockArtifact, []string{*ask.BlockID})
-		if err != nil {
+		if err != nil && !errors.Is(err, docs.ErrAskBlocksNotRead) {
 			return model.Ask{}, previous, nil, err
 		}
 		if block, held := renderings[*ask.BlockID]; held {

@@ -1,0 +1,273 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+)
+
+// requireCharactersTree states that tree, the tree what names, draws text as the characters it
+// holds: no formula, and the text of its nodes is text's.
+func requireCharactersTree(t *testing.T, what string, tree json.RawMessage, text string) {
+	t.Helper()
+	if tree == nil {
+		t.Fatalf("%s drew no tree, want the text %q", what, text)
+	}
+	sources := mathCutTreeSources(t, displaymodel.DisplayTree(tree))
+	if drawn := treeText(t, tree); len(sources) != 0 || strings.TrimSpace(drawn) != strings.TrimSpace(text) {
+		t.Fatalf("%s drew the formulas %q and the text %q, want the text %q: %s", what, sources, drawn, text, tree)
+	}
+}
+
+// On a build that creates math, every copy of a block question whose document escapes its dollars,
+// `Cost \$n\$ now?`, draws `$n$` as the characters it holds, whether the document reads math by its
+// stamp or not: a head of the question - the excerpt an edge shows at the ask and the name an
+// issue's references give it, the question's first 240 runes - as the flat text it is cut from
+// (flatHeadInto), and the whole question - the excerpt an edge shows at its question part and a
+// reply's excerpt of that part - as its row's flat text where the document gives it no formula.
+func TestAHeadOfABlockQuestionDrawsItsEscapedDollarsAsTextOnABuildThatCreatesMath(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
+	const more = " Say more."
+	question := "Cost $n$ now?" + strings.Repeat(more, 30)
+	head := question[:240]
+	markdown := ":::ask{#cost urgency=\"med\"}\nCost \\$n\\$ now?" + strings.Repeat(more, 30) + "\n\n- Yes\n- No\n:::\n"
+	for _, stamped := range []bool{false, true} {
+		t.Run(fmt.Sprint("math-stamped=", stamped), func(t *testing.T) {
+			handler, _ := blockAskHandler(t)
+			var issue, ask string
+			func() {
+				if stamped {
+					defer pmdoc.CreateStagedForTest()()
+				}
+				seeded, id := seedBlockAsk(t, handler, "Escaped head", "cost", markdown, question)
+				issue, ask = seeded.Key, id
+			}()
+			defer pmdoc.CreateStagedForTest()()
+			askRef := "dispatch://" + issue + "/ask/" + ask
+			citing := createReferenceAPIIssue(t, handler, "TEST").Key
+			comment := createReferenceAPIComment(t, handler, citing, "See "+askRef+" and "+refs.BlockRef(askRef, "b1")+".").ID
+			edges := "/api/v1/references?" + url.Values{"from": {"dispatch://" + citing + "/comment/" + comment}}.Encode()
+			requireCharactersTree(t, "the edge's excerpt at the ask", referenceEdgeExcerptTree(t, handler, edges, edgeAt("ask", ask)), head)
+			requireCharactersTree(t, "the edge's excerpt at the question part", referenceEdgeExcerptTree(t, handler, edges, edgeAt("block", "ask/"+ask+"#b1")), question)
+			for _, target := range []string{
+				"/api/v1/issues/" + citing + "/references",
+				"/api/v2/issues/" + citing + "/references?relation=links",
+			} {
+				requireCharactersTree(t, "GET "+target+": the block ask's name_tree", referenceNameTree(t, handler, target, "ask", ask), head)
+			}
+			request := newDispatchRequest(t, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{
+				"body": "On the question.", "ask_id": ask, "reply_to_block": "b1",
+			}, "alice")
+			request.Header.Set(displayTreesHeader, "1")
+			written := httptest.NewRecorder()
+			handler.ServeHTTP(written, request)
+			if written.Code != http.StatusCreated {
+				t.Fatalf("reply to the block ask's question part: status=%d body=%s", written.Code, written.Body.String())
+			}
+			tree, _ := valueAt(t, written, "reply_block.text_tree")
+			requireCharactersTree(t, "the write's reply_block.text_tree", tree, question)
+			reply := decodeBody[model.Comment](t, written)
+			requireCharactersTree(t, "GET the reply's reply_block.text_tree", treeAt(t, handler, "/api/v1/comments/"+reply.ID, "comment.reply_block.text_tree"), question)
+		})
+	}
+}
+
+// An answer part splits by the answer its ask holds as the ask's node holds it, the one read of an
+// answer (asks.ReadAnswer), never by the copy the ask's row keeps: where the row's copy holds other
+// words, the part still draws by the node's answer - on a build that creates math, the label's
+// `$n$` as text beside the words' formula - as every other read of the answer shows it.
+func TestAnAnswerPartSplitsByTheAnswerItsNodeHolds(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
+	eachBuild(t, func(t *testing.T, creating bool) {
+		handler, database := blockAskHandler(t)
+		issue, ask := seedBlockAsk(t, handler, "Node answer", "which", ":::ask{#which urgency=\"med\"}\nWhich one?\n\n- Pick \\$n\\$\n- No\n:::\n", "Which one?")
+		answerSearchAsk(t, handler, ask, map[string]any{"selected": []string{"Pick $n$"}, "text": "Use $x$"})
+		answers := askPartIDs(t, database, ask)[refs.AskAnswerPart]
+		if len(answers) != 1 {
+			t.Fatalf("the answered block ask holds the answer parts %v, want one", answers)
+		}
+		changed, err := database.Pool.Exec(context.Background(),
+			`update asks set answer = jsonb_set(answer, '{text}', '"Other words"') where id = $1::uuid and node_kind is not null`, ask)
+		if err != nil || changed.RowsAffected() != 1 {
+			t.Fatalf("give the row's copy of the answer other words: %v, %d rows", err, changed.RowsAffected())
+		}
+		part := refs.BlockRef("dispatch://"+issue.Key+"/ask/"+ask, answers[0])
+		requireAnswerPartTree(t, "the part's text", treeAt(t, handler, "/api/v1/references?"+url.Values{"to": {part}}.Encode(), "node.text_tree"), creating)
+	})
+}
+
+// A read of a block ask itself - the ask's own read, its issue's ask list and its issue's events
+// page, whose ask events draw its question - reads the ask's document only where the document's
+// newest version reads math by its stamp, the only version that can give a row's text a formula.
+// On the ordinary build no such read reads the document, and each draws the row's flat text; on a
+// build that creates math they read it, and the question draws its formula. A failed read of the
+// document - its store or room failing, or the document service not reading it - draws the row's
+// text, and the events page drawn so goes out with no validator and is kept by no one, so the read
+// after it reads the document again; a read whose request ended fails.
+func TestADirectReadOfABlockAskReadsItsDocumentOnlyWhereItsStampReadsMath(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
+	eachBuild(t, func(t *testing.T, creating bool) {
+		fixture := newCopiedAsk(t, creating)
+		fixture.reads.reads.Store(0)
+		draws := func(what string, tree json.RawMessage) {
+			t.Helper()
+			if creating {
+				requireFormula(t, what, tree, "x^2")
+				return
+			}
+			requireFlatTree(t, what, tree, fixture.question)
+		}
+		ask := "/api/v1/asks/" + fixture.ask
+		events := "/api/v1/issues/" + fixture.issue + "/events"
+		draws("the ask's question", treeAt(t, fixture.handler, ask, "ask.question_tree"))
+		treesRequest(t, fixture.handler, "/api/v1/issues/"+fixture.issue+"/asks?state=all", true)
+		if reads := fixture.reads.reads.Load(); (reads > 0) != creating {
+			t.Fatalf("the reads of the block ask read its document %d time(s), want reads: %t", reads, creating)
+		}
+
+		for index, fault := range []struct {
+			name string
+			flag *atomic.Bool
+		}{
+			{"the document's store fails", &fixture.reads.failing},
+			{"the document service does not read the document", &fixture.reads.notRead},
+		} {
+			if index > 0 {
+				// A new event moves the page's validator, so the page is built again under this fault.
+				sessionComment(t, fixture.handler, "/api/v1/issues/"+fixture.issue+"/comments", map[string]any{"body": "Noted."})
+			}
+			fault.flag.Store(true)
+			requireFlatTree(t, "the ask's question where "+fault.name, treeAt(t, fixture.handler, ask, "ask.question_tree"), fixture.question)
+			page := treesRequest(t, fixture.handler, events, true)
+			if etag := page.Header().Get("ETag"); (etag == "") != creating {
+				t.Fatalf("the events page where %s carries the ETag %q, want one: %t", fault.name, etag, !creating)
+			}
+			fault.flag.Store(false)
+		}
+		if creating {
+			fixture.reads.canceling.Store(true)
+			request := httptest.NewRequest(http.MethodGet, ask, nil)
+			request.Header.Set("X-Dispatch-User", "alice")
+			request.Header.Set(displayTreesHeader, "1")
+			ended := httptest.NewRecorder()
+			fixture.handler.ServeHTTP(ended, request)
+			if ended.Code == http.StatusOK {
+				t.Fatalf("GET %s whose document read ended with its request: status=200, want a failure: %s", ask, ended.Body.String())
+			}
+			fixture.reads.canceling.Store(false)
+		}
+		if page := treesRequest(t, fixture.handler, events, true); page.Header().Get("ETag") == "" {
+			t.Fatal("the events page read from its documents carries no ETag")
+		}
+		if !creating && fixture.reads.reads.Load() != 0 {
+			t.Fatalf("the ordinary build read the document of a block ask whose stamp reads no math %d time(s)", fixture.reads.reads.Load())
+		}
+	})
+}
+
+// The Inbox's subject of a block ask's thread is a head of the ask's question, so it draws as every
+// copy of the question does (askQuestionHead): on a build that creates math, a question written
+// `Ship $x^2$ now?` draws its formula from its document; on the ordinary build, the row's flat text.
+func TestTheInboxSubjectOfABlockAsksThreadDrawsAsEveryCopyOfItsQuestion(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
+	eachBuild(t, func(t *testing.T, creating bool) {
+		fixture := newCopiedAsk(t, creating)
+		sessionComment(t, fixture.handler, "/api/v1/issues/"+fixture.issue+"/comments", map[string]any{"body": "Noted.", "ask_id": fixture.ask})
+		page := decodeBody[displaymodel.MyRepliesResponse](t, treesRequest(t, fixture.handler, "/api/v1/me/replies", true))
+		row := replyRow(t, page, fixture.ask)
+		if row.Subject != fixture.question {
+			t.Fatalf("the block ask's subject is %q, want %q", row.Subject, fixture.question)
+		}
+		if creating {
+			requireFormula(t, "the block ask's subject tree", json.RawMessage(row.SubjectTree), "x^2")
+			return
+		}
+		requireFlatTree(t, "the block ask's subject tree", json.RawMessage(row.SubjectTree), fixture.question)
+	})
+}
+
+// The answerer's words stand on the answer part's line after its chosen labels, so words that
+// would open a list where they started a line, `1. Use $x$`, draw as the line's text on every build,
+// as the part read whole draws them: on the ordinary build the one paragraph of the part, and on a
+// build that creates math the label's `$n$` as the characters it holds beside the words' formula, in
+// one paragraph. A reply quotes those words as they draw.
+func TestAnAnswerPartsWordsContinueItsLine(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
+	eachBuild(t, func(t *testing.T, creating bool) {
+		handler, database := blockAskHandler(t)
+		issue, ask := seedBlockAsk(t, handler, "Answer line", "which", ":::ask{#which urgency=\"med\"}\nWhich one?\n\n- Pick \\$n\\$\n- No\n:::\n", "Which one?")
+		answerSearchAsk(t, handler, ask, map[string]any{"selected": []string{"Pick $n$"}, "text": "1. Use $x$"})
+		answers := askPartIDs(t, database, ask)[refs.AskAnswerPart]
+		if len(answers) != 1 {
+			t.Fatalf("the answered block ask holds the answer parts %v, want one", answers)
+		}
+		part := refs.BlockRef("dispatch://"+issue.Key+"/ask/"+ask, answers[0])
+		want := map[bool]string{
+			false: `{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Pick $n$ - 1. Use $x$"}]}]}`,
+			true: `{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Pick $n$"},{"type":"text","text":" - "},` +
+				`{"type":"text","text":"1. Use "},{"type":"math_inline","content":[{"type":"text","text":"x"}]}]}]}`,
+		}[creating]
+		tree := treeAt(t, handler, "/api/v1/references?"+url.Values{"to": {part}}.Encode(), "node.text_tree")
+		if !jsonEqual(t, tree, want) {
+			t.Fatalf("the answer part drew %s, want %s", tree, want)
+		}
+		quoted := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
+			"body": "On the answer.", "ask_id": ask, "reply_to_block": answers[0], "quote": "1. Use",
+		}, "alice")
+		if quoted.Code != http.StatusCreated {
+			t.Fatalf("reply quoting the words as they draw: status=%d body=%s", quoted.Code, quoted.Body.String())
+		}
+		if reply := decodeBody[model.Comment](t, quoted); reply.ReplyBlock == nil || reply.ReplyBlock.Quote == nil || *reply.ReplyBlock.Quote != "1. Use" {
+			t.Fatalf("the reply names %+v, want the answer part quoting %q", reply.ReplyBlock, "1. Use")
+		}
+	})
+}
+
+// An answer to a block ask takes its chosen labels' renderings from the ask's document only where
+// the document's newest version reads math by its stamp: on the ordinary build, whose document
+// reads none, the answer reads no document. Where the document cannot be read the answer is still
+// taken, and its label stores its plain text with no math grammar, as a label with no formula does.
+func TestAnAnswerToABlockAskReadsItsDocumentOnlyWhereItsStampReadsMath(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
+	eachBuild(t, func(t *testing.T, creating bool) {
+		handler, database, served := blockAskServer(t)
+		question, label := "Ship $x^2$ now?", "Pick $y$"
+		if creating {
+			question, label = "Ship x^2 now?", "Pick y"
+		}
+		_, ask := seedBlockAsk(t, handler, "Answer reads", "ship", ":::ask{#ship urgency=\"med\"}\nShip $x^2$ now?\n\n- Pick $y$\n- No\n:::\n", question)
+		reads := &askBlockReads{API: served.deps.Docs}
+		served.deps.Docs = reads
+		reads.failing.Store(true)
+		answered := dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+ask+"/answer", map[string]any{"selected": []string{label}}, "alice")
+		if answered.Code != http.StatusOK {
+			t.Fatalf("answer the block ask whose document cannot be read: status=%d body=%s", answered.Code, answered.Body.String())
+		}
+		if got := reads.reads.Load(); (got > 0) != creating {
+			t.Fatalf("the answer read the ask's document %d time(s), want reads: %t", got, creating)
+		}
+		var stored []chosenLabelSource
+		var encoded []byte
+		if err := database.Pool.QueryRow(context.Background(),
+			`select sources from ask_chosen_label_sources where ask_id = $1::uuid`, ask).Scan(&encoded); err != nil {
+			t.Fatalf("read the answer's stored label renderings: %v", err)
+		}
+		if err := json.Unmarshal(encoded, &stored); err != nil {
+			t.Fatalf("decode the answer's stored label renderings %s: %v", encoded, err)
+		}
+		if len(stored) != 1 || stored[0].Markdown != label || stored[0].Math == nil || *stored[0].Math {
+			t.Fatalf("the answer stored the label renderings %s, want its plain label %q with no math grammar", encoded, label)
+		}
+	})
+}

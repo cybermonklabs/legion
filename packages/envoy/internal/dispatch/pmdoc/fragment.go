@@ -204,15 +204,17 @@ func (cut SearchCut) sourcePieces() []sourcePiece {
 //
 // A hit is read three times at most, each read one display parse of a text no longer than the
 // source with the headline set back: the source so, before the answer where a cut inside a code
-// block starts below the block's first line, and else where the answer draws some code or its tree
-// marks fewer matches than the headline holds start sentinels; the answer; and the run, where the
-// answer draws code where the source draws none or marks fewer matches than the source. A source
-// of no more than SearchSnippetWords words, a cut widened to the whole source and the whole source
-// answered for a run that fails are read for nothing. A headline found nowhere in its source is
-// read alone, whole when it is shorter than the window, and balanced when it is the window wide,
-// with the same rule and the headline as its own source: where the balanced headline marks fewer
-// matches, or draws code where the headline draws none, or its tree marks fewer matches than the
-// headline's, the answer is the headline as it stands, so it is read twice at most.
+// block starts below the block's first line or where the balancer took bytes out of a cut whose
+// grammar draws formulas and whose source may hold one, and else where the answer draws some code
+// or its tree marks fewer matches than the headline holds start sentinels; the answer; and the
+// run, where the answer draws code where the source draws none or marks fewer matches than the
+// source. A source of no more than SearchSnippetWords words, a cut widened to the whole source and
+// the whole source answered for a run that fails are read for nothing. A headline found nowhere in
+// its source is read alone, whole when it is shorter than the window, and balanced when it is the
+// window wide, with the same rule and the headline as its own source: where the balanced headline
+// marks fewer matches, or draws code where the headline draws none, or its tree marks fewer
+// matches than the headline's, the answer is the headline as it stands, so it is read twice at
+// most.
 //
 // The headline is found by the text ts_headline writes for the source: the source's own, but for
 // each tag its parser reads, which it writes as one space (placeTaggedHeadline), so
@@ -222,13 +224,15 @@ func (cut SearchCut) sourcePieces() []sourcePiece {
 // place ts_headline read it at, and the headline is found in the text ts_headline writes then too.
 func SearchSnippet(headline, source, start, stop string, mode DisplayMode, grammar DisplayGrammar) SearchCut {
 	grammar = grammar.Cut()
-	return searchSnippet(headline, source, start, stop, func(markdown string) displayPlaces {
+	return searchSnippet(headline, source, start, stop, grammar.cut, func(markdown string) displayPlaces {
 		return readDisplayPlaces(markdown, mode, grammar, start, stop)
 	})
 }
 
-// searchSnippet is SearchSnippet with read for its display reads, which a test counts.
-func searchSnippet(headline, source, start, stop string, read func(markdown string) displayPlaces) SearchCut {
+// searchSnippet is SearchSnippet with read for its display reads, which a test counts. formulas is
+// whether read's grammar draws a formula (DisplayGrammar.Cut), and so whether a removal the
+// balancer makes can take a byte out of one.
+func searchSnippet(headline, source, start, stop string, formulas bool, read func(markdown string) displayPlaces) SearchCut {
 	plain := strings.NewReplacer(start, "", stop, "").Replace(headline)
 	// tags is every tag the text-search parser reads in source, read once and only where the source
 	// holds a `<`, which opens every tag: for the place of the headline and the widening of its cut.
@@ -331,7 +335,7 @@ func searchSnippet(headline, source, start, stop string, read func(markdown stri
 			pieces = composedPieces(kept, pieces)
 		}
 	}
-	if len(taken) > 0 && (strings.Contains(source, "$") || mayHoldMathFence(source)) {
+	if len(taken) > 0 && formulas && (strings.Contains(source, "$") || mayHoldMathFence(source)) {
 		readWhole()
 		if held.cutsMath(taken) {
 			answer, pieces = source[from:at]+headline+source[end:to], setBack.pieces(nil, 0, from, to)

@@ -166,24 +166,22 @@ func TestAReplyToABlockAsksPartQuotesItAndDrawsItsDollarsAsText(t *testing.T) {
 // its chosen option's label, whose dollars its document escapes, then the answer's own words.
 const answeredPartWhole = "Pick $n$ - Use $x$"
 
-// requireAnswerPartTree states that tree, the tree what names of the text whole of a block ask's
-// answer part, draws on a build that creates math the chosen label's `$n$` as the characters it
-// holds and the answer's own `$x$` as one formula, and on the ordinary build is the one reading
-// of whole that build gives a request's text.
-func requireAnswerPartTree(t *testing.T, what string, tree json.RawMessage, creating bool, whole string) {
+// answeredPartTrees are the trees of answeredPartWhole, fixed, by whether the build creates math:
+// the ordinary build's one paragraph of the whole part's characters, and a creating build's line of
+// the chosen label's `$n$` as the characters it holds, the join, and the answer's words with `$x$`
+// as one formula.
+var answeredPartTrees = map[bool]string{
+	false: `{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Pick $n$ - Use $x$"}]}]}`,
+	true: `{"type":"doc","content":[{"type":"paragraph","content":[{"type":"text","text":"Pick $n$"},{"type":"text","text":" - "},` +
+		`{"type":"text","text":"Use "},{"type":"math_inline","content":[{"type":"text","text":"x"}]}]}]}`,
+}
+
+// requireAnswerPartTree states that tree, the tree what names of answeredPartWhole, is the tree
+// answeredPartTrees fixes for the build.
+func requireAnswerPartTree(t *testing.T, what string, tree json.RawMessage, creating bool) {
 	t.Helper()
-	if tree == nil {
-		t.Fatalf("%s drew no tree", what)
-	}
-	if !creating {
-		if want := builtDisplayTree(pmdoc.TextSum(whole), whole, pmdoc.DisplayLatest, pmdoc.DisplayGrammarNow()); !jsonEqual(t, tree, string(want)) {
-			t.Fatalf("%s drew %s, want the one reading of %q: %s", what, tree, whole, want)
-		}
-		return
-	}
-	sources := mathCutTreeSources(t, displaymodel.DisplayTree(tree))
-	if text := treeText(t, tree); len(sources) != 1 || sources[0] != "x" || text != "Pick $n$ - Use x" {
-		t.Fatalf("%s drew the formulas %q and the text %q, want the label's $n$ as text and the formula x: %s", what, sources, text, tree)
+	if want := answeredPartTrees[creating]; tree == nil || !jsonEqual(t, tree, want) {
+		t.Fatalf("%s drew %s, want %s", what, tree, want)
 	}
 }
 
@@ -216,16 +214,16 @@ func TestABlockAsksAnswerPartDrawsTheAnswerersWordsInTheInputGrammar(t *testing.
 			t.Fatalf("read the revision the answer made: %v", err)
 		}
 		graph := func(ref string) string { return "/api/v1/references?" + url.Values{"to": {ref}}.Encode() }
-		requireAnswerPartTree(t, "the part's text", treeAt(t, handler, graph(part), "node.text_tree"), creating, answeredPartWhole)
-		requireAnswerPartTree(t, "the part's pinned text", treeAt(t, handler, graph(fmt.Sprintf("%s@v%d", part, revision)), "node.pin.text_tree"), creating, answeredPartWhole)
+		requireAnswerPartTree(t, "the part's text", treeAt(t, handler, graph(part), "node.text_tree"), creating)
+		requireAnswerPartTree(t, "the part's pinned text", treeAt(t, handler, graph(fmt.Sprintf("%s@v%d", part, revision)), "node.pin.text_tree"), creating)
 		citing := createReferenceAPIIssue(t, handler, "TEST").Key
 		comment := createReferenceAPIComment(t, handler, citing, "See "+part+".").ID
 		edges := "/api/v1/references?" + url.Values{"from": {"dispatch://" + citing + "/comment/" + comment}}.Encode()
 		requireAnswerPartTree(t, "the edge's excerpt at the part", referenceEdgeExcerptTree(t, handler, edges, func(node model.GraphNode) bool {
 			return node.Kind == "block" && node.ID == "ask/"+ask+"#"+answers[0]
-		}), creating, answeredPartWhole)
+		}), creating)
 		target := "/api/v1/reference-targets?" + url.Values{"ref": {part}}.Encode()
-		requireAnswerPartTree(t, "the part's reference target", treeAt(t, handler, target, "targets.0.text_tree"), creating, answeredPartWhole)
+		requireAnswerPartTree(t, "the part's reference target", treeAt(t, handler, target, "targets.0.text_tree"), creating)
 
 		for _, quote := range []string{"Use", "Pick $n$"} {
 			request := newDispatchRequest(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
@@ -242,8 +240,8 @@ func TestABlockAsksAnswerPartDrawsTheAnswerersWordsInTheInputGrammar(t *testing.
 				t.Fatalf("the reply names %+v, want the answer part quoting %q", reply.ReplyBlock, quote)
 			}
 			answered, _ := valueAt(t, written, "reply_block.text_tree")
-			requireAnswerPartTree(t, "the write's reply_block.text_tree", answered, creating, answeredPartWhole)
-			requireAnswerPartTree(t, "GET the reply's reply_block.text_tree", treeAt(t, handler, "/api/v1/comments/"+reply.ID, "comment.reply_block.text_tree"), creating, answeredPartWhole)
+			requireAnswerPartTree(t, "the write's reply_block.text_tree", answered, creating)
+			requireAnswerPartTree(t, "GET the reply's reply_block.text_tree", treeAt(t, handler, "/api/v1/comments/"+reply.ID, "comment.reply_block.text_tree"), creating)
 		}
 		refused := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
 			"body": "On the answer.", "ask_id": ask, "reply_to_block": answers[0], "quote": "Use $y$",

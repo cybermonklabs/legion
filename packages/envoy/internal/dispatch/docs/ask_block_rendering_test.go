@@ -37,7 +37,8 @@ func newAskRenderingService(t *testing.T, database *store.Store, persistence Ver
 }
 
 // A fold of the stored history that panics is a fault of that history, not of the store: the
-// document's asks get no block, so their readers draw the rows' texts, and the line names the
+// document's asks get no block, so their readers draw the rows' texts, the answer says the document
+// was not read (ErrAskBlocksNotRead) rather than that it holds no block, and the line names the
 // document. Once the fold reads the history again, the block is read.
 func TestAnAskBlocksDocumentWhoseFoldPanicsGivesNoBlockAndIsLogged(t *testing.T) {
 	t.Parallel()
@@ -49,8 +50,8 @@ func TestAnAskBlocksDocumentWhoseFoldPanicsGivesNoBlockAndIsLogged(t *testing.T)
 	persistence.panics.Store(true)
 
 	renderings, err := service.AskRenderings(context.Background(), artifactID, []string{"q"})
-	if err != nil || len(renderings) != 0 {
-		t.Fatalf("the asks of a document whose fold panics = %v, %v; want no block and no error", renderings, err)
+	if !errors.Is(err, ErrAskBlocksNotRead) || len(renderings) != 0 {
+		t.Fatalf("the asks of a document whose fold panics = %v, %v; want no block and ErrAskBlocksNotRead", renderings, err)
 	}
 	if line := logs.Lines(askRenderingFailedRead); !strings.Contains(line, "artifact="+artifactID) {
 		t.Fatalf("logged %q for the failed read, want a line naming artifact %s; the log:\n%s", line, artifactID, logs.String())
@@ -82,7 +83,7 @@ func TestAnAskBlocksDocumentTheStoreCannotReadFailsTheRead(t *testing.T) {
 }
 
 // A fold of the stored history that runs past its own bound gives no block either, as a fold that
-// panics does, and the line names the document.
+// panics does, says the document was not read, and the line names the document.
 func TestAnAskBlocksDocumentWhoseFoldTimesOutGivesNoBlockAndIsLogged(t *testing.T) {
 	// Not parallel: it writes the package variable coldReadTimeout, 20 ms here, which bounds every
 	// cold read in the process.
@@ -96,8 +97,8 @@ func TestAnAskBlocksDocumentWhoseFoldTimesOutGivesNoBlockAndIsLogged(t *testing.
 	testcleanup.Add(t, func() { coldReadTimeout = oldTimeout })
 
 	renderings, err := service.AskRenderings(context.Background(), artifactID, []string{"q"})
-	if err != nil || len(renderings) != 0 {
-		t.Fatalf("the asks of a document whose fold timed out = %v, %v; want no block and no error", renderings, err)
+	if !errors.Is(err, ErrAskBlocksNotRead) || len(renderings) != 0 {
+		t.Fatalf("the asks of a document whose fold timed out = %v, %v; want no block and ErrAskBlocksNotRead", renderings, err)
 	}
 	select {
 	case <-persistence.started:

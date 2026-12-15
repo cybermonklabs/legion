@@ -3,6 +3,7 @@ package docs
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 
@@ -46,15 +47,21 @@ func AskBlockRenderings(markdown string, blockIDs []string, stamp *int) map[stri
 	return askBlockRenderings(tree, blockIDs)
 }
 
+// ErrAskBlocksNotRead is AskRenderings' answer where it did not read the document for a reason
+// that is no state of the document and no failure of its store or room: a fold of the stored
+// history that failed on its own (errFoldFault), among others. It names no block, as a state of the
+// document does, but a reader that draws the asks' rows for it has drawn them where the document
+// might have answered, so its answer stands for this read alone.
+var ErrAskBlocksNotRead = errors.New("the document's ask blocks were not read")
+
 // AskRenderings is AskBlockRenderings over the document's current reading, read once for every
 // block. A reading keeps its tree only where the document holds an ask. A failure to read the
-// document fails it only where a store or a room could not serve the document
-// (ErrServiceUnavailable) or the request has gone away; every other failure gives no block, and
-// the asks' readers keep the rows' texts. A stored history that does not load, a tree this build's
-// schema refuses and an element only a newer build knows are states of the document, as a block
-// settlement cannot read is, and give no block even where a failed room carries them. Any other
-// failure, a fold of the stored history that failed on its own (errFoldFault) among them, is
-// logged with the document's id.
+// document fails it where a store or a room could not serve the document
+// (ErrServiceUnavailable) or the request has gone away. A stored history that does not load, a
+// tree this build's schema refuses and an element only a newer build knows are states of the
+// document, as a block settlement cannot read is, and give no block and no error even where a
+// failed room carries them. Any other failure, a fold of the stored history that failed on its own
+// (errFoldFault) among them, is logged with the document's id and answered ErrAskBlocksNotRead.
 func (s *Service) AskRenderings(ctx context.Context, artifactID string, blockIDs []string) (map[string]AskBlockRendering, error) {
 	read, tree, err := s.readDocumentForAsks(ctx, artifactID)
 	switch {
@@ -66,7 +73,7 @@ func (s *Service) AskRenderings(ctx context.Context, artifactID string, blockIDs
 	default:
 		s.log().Warn("dispatch: read a document's asks from their rows: the document read failed",
 			"artifact", artifactID, "error", LoggedError(err))
-		return map[string]AskBlockRendering{}, nil
+		return nil, fmt.Errorf("%w: %w", ErrAskBlocksNotRead, err)
 	}
 	if tree == nil && read != nil {
 		tree = read.tree

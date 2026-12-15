@@ -1071,9 +1071,10 @@ func TestASearchSnippetReadsAHitThreeTimesAtMost(t *testing.T) {
 	for _, test := range hits {
 		t.Run(test.name, func(t *testing.T) {
 			reads := 0
-			got := searchSnippet(test.headline, test.source, snippetStart, snippetStop, func(markdown string) displayPlaces {
+			grammar := DisplayGrammarNow().Cut()
+			got := searchSnippet(test.headline, test.source, snippetStart, snippetStop, grammar.cut, func(markdown string) displayPlaces {
 				reads++
-				return readDisplayPlaces(markdown, test.mode, DisplayGrammarNow(), snippetStart, snippetStop)
+				return readDisplayPlaces(markdown, test.mode, grammar, snippetStart, snippetStop)
 			})
 			if want := SearchSnippet(test.headline, test.source, snippetStart, snippetStop, test.mode, DisplayGrammarNow()).Markdown; got.Markdown != want {
 				t.Fatalf("searchSnippet answered %q where SearchSnippet answers %q", got.Markdown, want)
@@ -1081,6 +1082,54 @@ func TestASearchSnippetReadsAHitThreeTimesAtMost(t *testing.T) {
 			requireSearchCutPieces(t, got, test.source)
 			if reads != test.reads {
 				t.Errorf("SearchSnippet(%q, %q) read %d texts, want %d", test.headline, test.source, reads, test.reads)
+			}
+		})
+	}
+}
+
+// A cut the balancer took bytes out of is checked against the whole hit's formulas, so that the
+// balancer never takes a delimiter out of a formula, only where its grammar draws formulas: in the
+// base grammar of an ordinary build, which draws none, a source holding a dollar is read once, as
+// a source holding none is, and in a grammar that reads math, a math-stamped version's on any build
+// or this build's input grammar where it creates math, the whole hit is read too.
+func TestASearchSnippetReadsTheWholeHitForItsFormulasOnlyWhereItsGrammarReadsMath(t *testing.T) {
+	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
+	const window = "one two three four five six seven eight nine ten eleven twelve thirteen fourteen " +
+		"fifteen sixteen seventeen eighteen nineteen twenty"
+	source := "Lead **open " + window + " and the rest of the line close** at $5 later."
+	headline := snippetStart + "open" + snippetStop + " " + window
+	reads := func(t *testing.T, grammar DisplayGrammar) int {
+		t.Helper()
+		grammar = grammar.Cut()
+		read := 0
+		got := searchSnippet(headline, source, snippetStart, snippetStop, grammar.cut, func(markdown string) displayPlaces {
+			read++
+			return readDisplayPlaces(markdown, DisplayLatest, grammar, snippetStart, snippetStop)
+		})
+		if want := SearchSnippet(headline, source, snippetStart, snippetStop, DisplayLatest, grammar).Markdown; got.Markdown != want {
+			t.Fatalf("searchSnippet answered %q where SearchSnippet answers %q", got.Markdown, want)
+		}
+		if strings.Contains(got.Markdown, "**") {
+			t.Fatalf("the cut %q kept the delimiter the balancer takes out", got.Markdown)
+		}
+		return read
+	}
+	for _, row := range []struct {
+		name     string
+		creating bool
+		grammar  func() DisplayGrammar
+		want     int
+	}{
+		{"an ordinary build's input grammar", false, DisplayGrammarNow, 1},
+		{"an ordinary build's read of a math-stamped version", false, func() DisplayGrammar { return DisplayRenderingGrammar(true) }, 2},
+		{"the input grammar of a build that creates math", true, DisplayGrammarNow, 2},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if row.creating {
+				defer CreateStagedForTest()()
+			}
+			if got := reads(t, row.grammar()); got != row.want {
+				t.Errorf("the hit was read %d times, want %d", got, row.want)
 			}
 		})
 	}

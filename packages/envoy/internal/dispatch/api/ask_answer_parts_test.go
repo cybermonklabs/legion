@@ -3,6 +3,7 @@ package api
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -12,9 +13,10 @@ import (
 
 // On the ordinary build an answer part's labels and words read alike, so the part is one run, its
 // own text, joins and all; only a label whose stored rendering reads math is read alone, with the
-// join beside it drawn as text, and the pieces after it read together again. A run the part's text
-// stops inside is read as a cut, and a join the text stops in or after is read with the run before
-// it, as a cut, so a head that ends at a join is still one run where its pieces read alike.
+// join beside it drawn as text, and the pieces after it read together again, continuing the part's
+// line. A run the part's text stops inside is read as a cut, and a join the text stops in or after
+// is read with the run before it, as a cut, so a head that ends at a join is still one run where
+// its pieces read alike.
 func TestAnAnswerPartReadsAsOneRunWhereItsPiecesReadAlike(t *testing.T) {
 	t.Parallel()
 	words := "Use $y$"
@@ -24,7 +26,7 @@ func TestAnAnswerPartReadsAsOneRunWhereItsPiecesReadAlike(t *testing.T) {
 	show := func(runs []answerPartRun) []string {
 		shown := make([]string, len(runs))
 		for index, run := range runs {
-			shown[index] = fmt.Sprintf("%q %q %t %t", run.join, run.markdown, run.read.Grammar() == pmdoc.DisplayRenderingGrammar(true), run.cut)
+			shown[index] = fmt.Sprintf("%q %q %t %t %t", run.join, run.markdown, run.read.Grammar() == pmdoc.DisplayRenderingGrammar(true), run.cut, run.continues)
 		}
 		return shown
 	}
@@ -36,10 +38,10 @@ func TestAnAnswerPartReadsAsOneRunWhereItsPiecesReadAlike(t *testing.T) {
 	}{
 		{"no stored rendering", "Pick x^2 now, No - Use $y$", nil, []answerPartRun{{markdown: "Pick x^2 now, No - Use $y$"}}},
 		{"a stored formula", "Pick x^2 now, No - Use $y$", stored, []answerPartRun{
-			{markdown: "Pick $x^2$ now", read: pmdoc.RenderingRead{Rendered: true, Math: true}}, {join: ", "}, {markdown: "No - Use $y$"},
+			{markdown: "Pick $x^2$ now", read: pmdoc.RenderingRead{Rendered: true, Math: true}}, {join: ", "}, {markdown: "No - Use $y$", continues: true},
 		}},
 		{"a head inside the words", "Pick x^2 now, No - Us", stored, []answerPartRun{
-			{markdown: "Pick $x^2$ now", read: pmdoc.RenderingRead{Rendered: true, Math: true}}, {join: ", "}, {markdown: "No - Us", cut: true},
+			{markdown: "Pick $x^2$ now", read: pmdoc.RenderingRead{Rendered: true, Math: true}}, {join: ", "}, {markdown: "No - Us", cut: true, continues: true},
 		}},
 		{"a head inside a join after a formula", "Pick x^2 now,", stored, []answerPartRun{
 			{markdown: "Pick $x^2$ now,", read: pmdoc.RenderingRead{Rendered: true, Math: true}, cut: true},
@@ -48,7 +50,7 @@ func TestAnAnswerPartReadsAsOneRunWhereItsPiecesReadAlike(t *testing.T) {
 		{"a head just after a join", "Pick x^2 now, ", nil, []answerPartRun{{markdown: "Pick x^2 now, ", cut: true}}},
 		{"a head just after the words' join", "Pick x^2 now, No - ", nil, []answerPartRun{{markdown: "Pick x^2 now, No - ", cut: true}}},
 		{"a head after a formula's join", "Pick x^2 now, No - ", stored, []answerPartRun{
-			{markdown: "Pick $x^2$ now", read: pmdoc.RenderingRead{Rendered: true, Math: true}}, {join: ", "}, {markdown: "No - ", cut: true},
+			{markdown: "Pick $x^2$ now", read: pmdoc.RenderingRead{Rendered: true, Math: true}}, {join: ", "}, {markdown: "No - ", cut: true, continues: true},
 		}},
 	} {
 		pieces, split := refs.AskAnswerPieces(read.text, answer)
@@ -57,6 +59,39 @@ func TestAnAnswerPartReadsAsOneRunWhereItsPiecesReadAlike(t *testing.T) {
 		}
 		if runs := answerPartRuns(pieces, read.labels); !slices.Equal(show(runs), show(read.want)) {
 			t.Errorf("%s: answerPartRuns = %q, want %q", read.name, show(runs), show(read.want))
+		}
+	}
+}
+
+// A task-form comment the answerer's words hold is left out at its place in whichever run holds
+// the words, counted from the start of that run's markdown: where the words read alone, and where a
+// run draws a label from its stored rendering ahead of them, whose bytes are not the part's.
+func TestAnAnswerPartsHiddenCommentStandsWhereItsRunHoldsTheWords(t *testing.T) {
+	t.Parallel()
+	words := "Use $y$\n\n- [x] <!-- -->\n  # KEEP"
+	text := "Pick x^2 now - " + words
+	read := askAnswerPartRead{text: text, hidden: []int{strings.Index(text, pmdoc.TaskFormComment)}}
+	native := true
+	stored := []chosenLabelSource{{Label: "Pick x^2 now", Markdown: "Pick $x^2$ now", Math: &native}}
+	pieces, split := refs.AskAnswerPieces(text, model.AskAnswer{User: "bob", Selected: []string{"Pick x^2 now"}, Text: &words})
+	if !split {
+		t.Fatalf("%q does not split by its answer", text)
+	}
+	runs := answerPartRuns(pieces, stored)
+	shared := answerPartRun{
+		markdown: "Pick $x^2$ now - " + words,
+		spans:    []answerSpan{{at: len("Pick x^2 now"), from: len("Pick $x^2$ now"), size: len(" - " + words)}},
+	}
+	for _, run := range []struct {
+		name string
+		run  answerPartRun
+	}{
+		{"the words' own run", runs[len(runs)-1]},
+		{"a run that draws the label's rendering ahead of the words", shared},
+	} {
+		want := []int{strings.Index(run.run.markdown, pmdoc.TaskFormComment)}
+		if got := read.hiddenIn(run.run); !slices.Equal(got, want) {
+			t.Errorf("%s: hiddenIn(%q) = %v, want %v", run.name, run.run.markdown, got, want)
 		}
 	}
 }

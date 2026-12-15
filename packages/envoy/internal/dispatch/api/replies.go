@@ -838,20 +838,32 @@ func (s *server) readMyReplies(ctx context.Context, caller model.Actor, read myR
 	// parses it. A subject is read in the mode of the text it was cut from (texttrees.ModeOfKind),
 	// an Agent row's being an agent's comment, and by the rule it was cut by (SubjectPiece): as the
 	// whole text it starts where it starts the root's text, and as a piece of it otherwise
-	// (firstLineIn), in its root's unstamped read (pmdoc.UnstampedRead of SubjectFlat). A subject is
-	// thread root's first line cut by refs.FirstLine, which no writer stores a tree of, so each is
-	// read where it stands (shapeBuilt), neither asked of the table nor stored in it.
-	shapeBuilt(read.trees, func(reader *displayTreeReader) {
+	// (firstLineIn). A block ask's subject is a head of its question, a copy of its block's flat
+	// text (SubjectFlat), which draws as every such copy does (askQuestionHead); any other is read in
+	// this build's input grammar. A subject is a thread root's first line cut by refs.FirstLine,
+	// which no writer stores a tree of, so each is read where it stands (shapeSourced), neither
+	// asked of the table nor stored in it.
+	err = s.shapeSourced(ctx, read.trees, func(reader *displayTreeReader) {
 		for index := range response.Rows {
 			row := &response.Rows[index]
 			kind := row.Kind
 			if kind == myReplyKindAgent {
 				kind = "comment"
 			}
-			reader.firstLineInGrammar(texttrees.ModeOfKind(kind), &row.SubjectTree, row.Subject, row.SubjectPiece,
-				pmdoc.UnstampedRead(row.SubjectFlat).Grammar())
+			if !row.SubjectFlat {
+				reader.firstLineIn(texttrees.ModeOfKind(kind), &row.SubjectTree, row.Subject, row.SubjectPiece)
+				continue
+			}
+			line := row.Subject
+			if row.SubjectPiece {
+				line = pmdoc.PieceMarkdown(line)
+			}
+			reader.askQuestionHead(texttrees.ModeOfKind(kind), row.ThreadID, line, fieldText(&row.SubjectTree, line).assign)
 		}
 	})
+	if err != nil {
+		return displaymodel.MyRepliesResponse{}, err
+	}
 	return response, nil
 }
 

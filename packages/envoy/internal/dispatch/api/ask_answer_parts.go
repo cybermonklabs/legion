@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -23,20 +24,19 @@ type askAnswerPartRead struct {
 	into   func(json.RawMessage)
 }
 
-// hiddenIn is the Starts of read's hidden comments that markdown holds, counted from its own
-// start, where markdown is the tail of read's text, the bytes the Starts count: the answerer's
-// words, or the whole part, as one run or as the flat text it is a copy of. Any other stretch holds
-// none. The Starts were found in this build's input grammar; a stretch read in another leaves out
-// the same comments, which only a block that math alone opens or closes could have moved.
-func (read askAnswerPartRead) hiddenIn(markdown string) []int {
-	if len(read.hidden) == 0 || !strings.HasSuffix(read.text, markdown) {
-		return nil
-	}
-	offset := len(read.text) - len(markdown)
+// hiddenIn is the Starts of read's hidden comments that run's markdown holds, counted from its own
+// start: each that falls in a stretch run copies byte for byte from read's text (answerSpan) - the
+// answerer's words, a label it draws as its own text, a join - wherever that stretch stands in run.
+// A comment in a label run draws from its stored rendering holds none. The Starts were found in
+// this build's input grammar; a stretch read in another leaves out the same comments, which only a
+// block that math alone opens or closes could have moved.
+func (read askAnswerPartRead) hiddenIn(run answerPartRun) []int {
 	var hidden []int
 	for _, start := range read.hidden {
-		if start >= offset {
-			hidden = append(hidden, start-offset)
+		for _, span := range run.spans {
+			if start >= span.at && start < span.at+span.size {
+				hidden = append(hidden, span.from+start-span.at)
+			}
 		}
 	}
 	return hidden
@@ -73,7 +73,7 @@ func (r *displayTreeReader) askAnswerPartWithout(mode pmdoc.DisplayMode, askID, 
 // split - a pin to a revision an earlier answer made, the part of an answer since replaced, any
 // text a reader with no sources cannot read the answer of - draws whole as the flat text it is a
 // copy of, as the cut it may be; and so does every part where the read of the answers or of their
-// stored renderings fails, which is logged (copiesDrawFlat), but where the request's context has
+// stored renderings fails, which is logged (drawsFromRows), but where the request's context has
 // ended, which fails the read.
 func (r *displayTreeReader) resolveAnswerParts() error {
 	if len(r.answerParts) == 0 {
@@ -81,7 +81,7 @@ func (r *displayTreeReader) resolveAnswerParts() error {
 	}
 	answers, sources, err := r.readAnswerPartSources()
 	if err != nil {
-		if !r.copiesDrawFlat(err) {
+		if !r.drawsFromRows(err) {
 			return err
 		}
 		slog.Warn("dispatch: read the answers of the block asks whose answer part a read copies failed; drawing each copy from its row",
@@ -91,7 +91,8 @@ func (r *displayTreeReader) resolveAnswerParts() error {
 		answer, answered := answers[read.askID]
 		pieces, split := refs.AskAnswerPieces(read.text, answer)
 		if !answered || !split {
-			r.answerText(read, read.text, pmdoc.FlatTextRead(), true, read.into)
+			whole := answerPartRun{markdown: read.text, read: pmdoc.FlatTextRead(), cut: true, spans: []answerSpan{{size: len(read.text)}}}
+			r.answerText(read, whole, read.into)
 			continue
 		}
 		r.answerRuns(read, answerPartRuns(pieces, sources[chosenKey(read.askID, answer)]))
@@ -110,7 +111,7 @@ func (r *displayTreeReader) readAnswerPartSources() (map[string]model.AskAnswer,
 	var labeled []chosenLabelRead
 	for _, read := range r.answerParts {
 		if answer := answers[read.askID]; len(answer.Selected) > 0 {
-			labeled = append(labeled, chosenLabelRead{askID: read.askID, answer: answer})
+			labeled = append(labeled, chosenLabelRead{askID: read.askID, block: true, answer: answer})
 		}
 	}
 	sources, err := r.readChosenSourcesOf(labeled)
@@ -120,19 +121,25 @@ func (r *displayTreeReader) readAnswerPartSources() (map[string]model.AskAnswer,
 	return answers, sources, nil
 }
 
-// answerText registers into the tree of markdown, read's whole text or a stretch of it, read back
-// as rendering says and as a cut where cut says so, with the task-form comments of read it holds
-// left out (hiddenIn), read as the cut an edge's excerpt is (excerptTreeWithout).
-func (r *displayTreeReader) answerText(read askAnswerPartRead, markdown string, rendering pmdoc.RenderingRead, cut bool, into func(json.RawMessage)) {
-	if hidden := read.hiddenIn(markdown); len(hidden) > 0 {
-		into(json.RawMessage(excerptTreeWithout(read.mode, markdown, blockTreeSource{read: rendering}, hidden)))
-		return
-	}
-	grammar := rendering.Grammar()
-	if cut {
+// answerText registers into the tree of run, read's whole text or a stretch of it, read back as
+// its reading says and as a cut where it says so, with the task-form comments of read it holds left
+// out (hiddenIn) and read as a cut then, as an edge's excerpt is (excerptTreeWithout). A run that
+// continues the line a run before it opened is read as that line's text
+// (pmdoc.DisplayGrammar.ContinuedDisplayJSON).
+func (r *displayTreeReader) answerText(read askAnswerPartRead, run answerPartRun, into func(json.RawMessage)) {
+	hidden := read.hiddenIn(run)
+	grammar := run.read.Grammar()
+	if run.cut || len(hidden) > 0 {
 		grammar = grammar.Cut()
 	}
-	r.intoGrammar(read.mode, into, markdown, grammar)
+	switch {
+	case run.continues:
+		into(grammar.ContinuedDisplayJSON(run.markdown, read.mode, hidden))
+	case len(hidden) > 0:
+		into(grammar.DisplayJSONWithout(run.markdown, read.mode, hidden))
+	default:
+		r.intoGrammar(read.mode, into, run.markdown, grammar)
+	}
 }
 
 // answerRuns registers runs, read's text split into the stretches that read alike: one run as
@@ -140,13 +147,13 @@ func (r *displayTreeReader) answerText(read askAnswerPartRead, markdown string, 
 // resolve has them.
 func (r *displayTreeReader) answerRuns(read askAnswerPartRead, runs []answerPartRun) {
 	if len(runs) == 1 {
-		r.answerText(read, runs[0].markdown, runs[0].read, runs[0].cut, read.into)
+		r.answerText(read, runs[0], read.into)
 		return
 	}
 	trees := make([]json.RawMessage, len(runs))
 	for index, run := range runs {
 		if run.join == "" {
-			r.answerText(read, run.markdown, run.read, run.cut, func(tree json.RawMessage) { trees[index] = tree })
+			r.answerText(read, run, func(tree json.RawMessage) { trees[index] = tree })
 		}
 	}
 	r.composed = append(r.composed, func() {
@@ -159,22 +166,37 @@ func (r *displayTreeReader) answerRuns(read askAnswerPartRead, runs []answerPart
 // answerPartRun is a stretch of an answer part's pieces that reads as one text: markdown, the
 // pieces' readings one after another with the joins between them, read back as read says and as
 // a cut where cut says the part's text stops inside it or in a join after it; or join, a join
-// between two stretches that read apart, which is drawn as the text it is.
+// between two stretches that read apart, which is drawn as the text it is. continues says the run
+// stands after another on the part's one line, so it is read as that line's text whatever it
+// starts with, as the part read whole reads it; spans are the stretches of markdown that copy the
+// part's text byte for byte.
 type answerPartRun struct {
-	markdown string
-	read     pmdoc.RenderingRead
-	cut      bool
-	join     string
+	markdown  string
+	read      pmdoc.RenderingRead
+	cut       bool
+	join      string
+	continues bool
+	spans     []answerSpan
+}
+
+// answerSpan is size bytes of an answer part's text, from at, that a run's markdown holds byte for
+// byte from from: a join, the answerer's words, a label drawn as its own text.
+type answerSpan struct {
+	at, from, size int
 }
 
 // parse is run parsed as its reading reads it back: as Parse reads a request's text where it
 // reads in this build's input grammar, the grammar the part was read whole in before its pieces
-// were read apart.
+// were read apart, and as the line's text where it continues one (pmdoc.ParseContinuing).
 func (run answerPartRun) parse() (*pmdoc.Node, error) {
+	parse := run.read.Parse
 	if run.read.Grammar() == pmdoc.DisplayGrammarNow() {
-		return pmdoc.Parse(run.markdown)
+		parse = pmdoc.Parse
 	}
-	return run.read.Parse(run.markdown)
+	if run.continues {
+		return pmdoc.ParseContinuing(parse, run.markdown)
+	}
+	return parse(run.markdown)
 }
 
 // answerPartRuns is pieces, an answer part's text split by its answer, as the stretches that read
@@ -183,16 +205,22 @@ func (run answerPartRun) parse() (*pmdoc.Node, error) {
 // since no source renders a head of it; the answerer's words in this build's input grammar; and
 // a join as the pieces on either side of it read. Each piece after the first that reads in its
 // neighbour's grammar is read with it, joins and all, so the part whose pieces all read alike is
-// one run, its own text; a join between two pieces that read apart stands as the text it is. A
-// whole part ends in a piece, never a join, so a text that ends in one is a head cut in or after
-// it, read with the piece before it as the cut it is.
+// one run, its own text; a join between two pieces that read apart stands as the text it is, and
+// every run after the first continues the line. A whole part ends in a piece, never a join, so a
+// text that ends in one is a head cut in or after it, read with the piece before it as the cut it
+// is.
 func answerPartRuns(pieces []refs.AskAnswerPiece, labels []chosenLabelSource) []answerPartRun {
 	var runs []answerPartRun
 	var markdown strings.Builder
 	var joins string
+	joinsAt, at := 0, 0
 	for _, piece := range pieces {
 		if piece.Kind == refs.AskAnswerJoin {
+			if joins == "" {
+				joinsAt = at
+			}
 			joins += piece.Text
+			at += len(piece.Text)
 			continue
 		}
 		text, read := piece.Text, pmdoc.RenderingRead{}
@@ -203,6 +231,9 @@ func answerPartRuns(pieces []refs.AskAnswerPiece, labels []chosenLabelSource) []
 			}
 		}
 		if last := len(runs) - 1; last >= 0 && runs[last].read.Grammar() == read.Grammar() {
+			if joins != "" {
+				runs[last].spans = append(runs[last].spans, answerSpan{at: joinsAt, from: markdown.Len(), size: len(joins)})
+			}
 			markdown.WriteString(joins)
 		} else {
 			if last >= 0 {
@@ -212,22 +243,29 @@ func answerPartRuns(pieces []refs.AskAnswerPiece, labels []chosenLabelSource) []
 				runs = append(runs, answerPartRun{join: joins})
 			}
 			markdown.Reset()
-			runs = append(runs, answerPartRun{read: read})
+			runs = append(runs, answerPartRun{read: read, continues: last >= 0})
 		}
 		joins = ""
+		run := &runs[len(runs)-1]
+		if text == piece.Text {
+			run.spans = append(run.spans, answerSpan{at: at, from: markdown.Len(), size: len(text)})
+		}
 		markdown.WriteString(text)
-		runs[len(runs)-1].cut = piece.Cut
+		run.cut = piece.Cut
+		at += len(piece.Text)
 	}
-	last := len(runs) - 1
-	runs[last].markdown = markdown.String() + joins
+	run := &runs[len(runs)-1]
 	if joins != "" {
-		runs[last].cut = true
+		run.spans = append(run.spans, answerSpan{at: joinsAt, from: markdown.Len(), size: len(joins)})
+		run.cut = true
 	}
+	run.markdown = markdown.String() + joins
 	return runs
 }
 
-// readCurrentAnswers is the answer each ask askAnswerPart took holds now, read in one query; an
-// ask that holds none has no entry, and neither has any ask for a reader with no sources.
+// readCurrentAnswers is the answer each ask askAnswerPart took holds now, as every read of an
+// answer reads it (asks.ReadAnswer), in one query; an ask that holds none has no entry, and
+// neither has any ask for a reader with no sources.
 func (r *displayTreeReader) readCurrentAnswers() (map[string]model.AskAnswer, error) {
 	if r.sources == nil {
 		return nil, nil
@@ -237,19 +275,25 @@ func (r *displayTreeReader) readCurrentAnswers() (map[string]model.AskAnswer, er
 		ids[index] = read.askID
 	}
 	rows, err := r.sources.deps.Store.Pool.Query(r.ctx,
-		`select id::text, answer from asks where id = any($1::uuid[]) and answer is not null`, ids)
+		`select a.id::text, a.state, a.answer, `+asks.NodeAnswerColumn("a")+` from asks a where a.id = any($1::uuid[])`, ids)
 	if err != nil {
 		return nil, fmt.Errorf("read the answers of block asks: %w", err)
 	}
 	defer rows.Close()
 	answers := map[string]model.AskAnswer{}
 	for rows.Next() {
-		var id string
-		var answer model.AskAnswer
-		if err := rows.Scan(&id, &answer); err != nil {
+		var id, state string
+		var answer, nodeAnswer []byte
+		if err := rows.Scan(&id, &state, &answer, &nodeAnswer); err != nil {
 			return nil, fmt.Errorf("read the answers of block asks: %w", err)
 		}
-		answers[id] = answer
+		ask, err := asks.ReadAnswer(id, state, answer, nodeAnswer)
+		if err != nil {
+			return nil, err
+		}
+		if ask.Answer != nil {
+			answers[id] = *ask.Answer
+		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read the answers of block asks: %w", err)
@@ -260,22 +304,29 @@ func (r *displayTreeReader) readCurrentAnswers() (map[string]model.AskAnswer, er
 // answerPartDocument is the document a reply's quote of the answer part of the block ask askID is
 // matched in (namedBlock.setQuote): text, the part's whole text, read as a read draws it
 // (askAnswerPart), each run parsed as its reading reads it back (answerPartRun.parse) and their
-// documents laid out as one text (nodeLayout), on q. A part of one run is that run's document; a
-// text the ask's answer cannot split is parsed whole as the flat text it is a copy of.
+// documents laid out as one text (nodeLayout), on q. The ask's answer is read as every read of an
+// answer reads it (asks.ReadAnswer). A part of one run is that run's document; a text the ask's
+// answer cannot split is parsed whole as the flat text it is a copy of.
 func answerPartDocument(ctx context.Context, q queryer, askID, text string) (*pmdoc.Node, error) {
-	var answer *model.AskAnswer
-	if err := q.QueryRow(ctx, `select answer from asks where id = $1::uuid`, askID).Scan(&answer); err != nil {
+	var state string
+	var answer, nodeAnswer []byte
+	if err := q.QueryRow(ctx, `select a.state, a.answer, `+asks.NodeAnswerColumn("a")+` from asks a where a.id = $1::uuid`, askID).
+		Scan(&state, &answer, &nodeAnswer); err != nil {
 		return nil, fmt.Errorf("read the answer of ask %s: %w", askID, err)
+	}
+	ask, err := asks.ReadAnswer(askID, state, answer, nodeAnswer)
+	if err != nil {
+		return nil, err
 	}
 	var pieces []refs.AskAnswerPiece
 	split := false
-	if answer != nil {
-		pieces, split = refs.AskAnswerPieces(text, *answer)
+	if ask.Answer != nil {
+		pieces, split = refs.AskAnswerPieces(text, *ask.Answer)
 	}
 	if !split {
 		return pmdoc.FlatTextRead().Parse(text)
 	}
-	labels, err := chosenLabelSourcesOf(ctx, q, askID, *answer)
+	labels, err := chosenLabelSourcesOf(ctx, q, askID, *ask.Answer)
 	if err != nil {
 		return nil, err
 	}

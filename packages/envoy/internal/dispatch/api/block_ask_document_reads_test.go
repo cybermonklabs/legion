@@ -4,11 +4,10 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"net/http/httptest"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 // unreadableAskQuestion is the question of the block ask these tests read, as its row holds it.
@@ -44,29 +43,31 @@ func (s faultyDocumentLoads) DocumentStamp(ctx context.Context, room string) (do
 	return s.VersionedStore.DocumentStamp(ctx, room)
 }
 
-// A block ask whose document's fold panics, a fault of the document's history and neither the
-// store's nor a room's, reads its row's texts on the ask and the issue's ask list rather than
-// failing them, as a server that reads no document for them does. A store that does not answer the
-// document's read still fails the ask's read, 503 DOC_SERVICE_UNAVAILABLE.
+// On a build that creates math, whose documents read math by their stamp so a read of a block ask
+// reads its document, a block ask whose document's fold panics, a fault of the document's history
+// and neither the store's nor a room's, reads its row's texts on the ask and the issue's ask list
+// rather than failing them, as a server that reads no document for them does; and so does a block
+// ask whose document's store does not answer, since a failed read of a block ask's sources draws
+// its rows' texts and fails no read whose request still stands (drawsFromRows).
 func TestABlockAskWhoseDocumentFoldPanicsReadsItsRowsTexts(t *testing.T) {
-	t.Parallel()
+	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
+	defer pmdoc.CreateStagedForTest()()
 	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{})
 	issueKey, _, askID := seedUnreadableAsk(t, handler, "A fold that panics")
 
-	panicking := readingServer(t, database, faultyDocumentLoads{VersionedStore: docs.NewPgVersioned(database), foldPanics: true}, nil)
-	requireRowTree(t, treesRequest(t, panicking, "/api/v1/asks/"+askID, true), "ask.question_tree", unreadableAskQuestion)
-	list := treesRequest(t, panicking, "/api/v1/issues/"+issueKey+"/asks?state=all", true)
-	requireRowTree(t, list, listedAt(t, list, askID)+".question_tree", unreadableAskQuestion)
-
-	refusing := readingServer(t, database, faultyDocumentLoads{VersionedStore: docs.NewPgVersioned(database), stampFails: true}, nil)
-	request := httptest.NewRequest(http.MethodGet, "/api/v1/asks/"+askID, nil)
-	request.Header.Set("X-Dispatch-User", "alice")
-	request.Header.Set(displayTreesHeader, "1")
-	response := httptest.NewRecorder()
-	refusing.ServeHTTP(response, request)
-	if response.Code != http.StatusServiceUnavailable || !strings.Contains(response.Body.String(), `"code":"DOC_SERVICE_UNAVAILABLE"`) {
-		t.Fatalf("the ask read over a store that refuses the document answered %d %s, want 503 DOC_SERVICE_UNAVAILABLE",
-			response.Code, response.Body.String())
+	for _, fault := range []struct {
+		name  string
+		loads faultyDocumentLoads
+	}{
+		{"a fold that panics", faultyDocumentLoads{VersionedStore: docs.NewPgVersioned(database), foldPanics: true}},
+		{"a store that refuses the document", faultyDocumentLoads{VersionedStore: docs.NewPgVersioned(database), stampFails: true}},
+	} {
+		t.Run(fault.name, func(t *testing.T) {
+			reading := readingServer(t, database, fault.loads, nil)
+			requireRowTree(t, treesRequest(t, reading, "/api/v1/asks/"+askID, true), "ask.question_tree", unreadableAskQuestion)
+			list := treesRequest(t, reading, "/api/v1/issues/"+issueKey+"/asks?state=all", true)
+			requireRowTree(t, list, listedAt(t, list, askID)+".question_tree", unreadableAskQuestion)
+		})
 	}
 }
 

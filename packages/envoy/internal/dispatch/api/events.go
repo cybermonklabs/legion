@@ -88,7 +88,9 @@ const eventSelect = `select e.id, e.issue_key, e.artifact_id::text, coalesce(e.p
 //     reply's event carries, under `Dispatch-Trees: 1`, which draw a formula from the ask's
 //     document (displayTreeReader.blockAsk, askQuestion). A person's edit of the document in its
 //     room moves no sequence of this issue until settlement writes the ask's row and appends its
-//     event, so until then a kept page can draw the question the document held before.
+//     event, so until then a kept page can draw the question the document held before. A page
+//     that drew such a text from its row because a read of its document failed is kept by no one
+//     and goes out with no ETag (withoutValidator), so the next read draws from the document.
 //
 // Each of those lasts exactly as long as the validator does, for the 304 and the kept bytes
 // alike: the next event of this issue moves last_seq, which is a new ETag and so a new kept
@@ -158,7 +160,7 @@ func (s *server) listIssueEvents(w http.ResponseWriter, r *http.Request) {
 		s.writePastListAnswer(w, r, cut, encoded, trees)
 		return
 	}
-	s.writeListAnswer(w, key, encoded, issueHeld)
+	s.writeListAnswer(w, key, encoded, withoutValidator(w, issueHeld, reader.degradedAnswer()))
 }
 
 // eventFeedETag hashes what one page of an issue's activity feed is made of: the issue whose feed
