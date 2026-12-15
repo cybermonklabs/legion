@@ -2113,11 +2113,11 @@ func notTakenOrRefused(t *testing.T, r *rig, inbox, receipts *inboxClient, id st
 	}
 }
 
-// agentRow is the row id the bridge hands the agent's message id over again under, which it tells
-// no client of and so logs alone.
-func agentRow(t *testing.T, r *rig, id string) string {
+// unannouncedRow is the row id the bridge hands the line id, which is no person's Send, over
+// again under, which it tells no client of and so logs alone.
+func unannouncedRow(t *testing.T, r *rig, id string) string {
 	t.Helper()
-	prefix := "Envoy delivery " + id + ", an agent's message a line of whose uuid Claude Code dropped for good, goes to Claude Code again under row "
+	prefix := "Envoy delivery " + id + ", which is no person's Send and a line of whose uuid Claude Code dropped for good, goes to Claude Code again under row "
 	var row string
 	within(t, r, "the row "+id+" goes under again", func() bool {
 		_, rest, ok := strings.Cut(r.log.String(), prefix)
@@ -2125,7 +2125,7 @@ func agentRow(t *testing.T, r *rig, id string) string {
 		return ok
 	})
 	if strings.Contains(r.log.String(), "Envoy delivery "+id+", a line of whose uuid Claude Code has read, goes to Claude Code again under row") {
-		t.Fatalf("the bridge announced a row of the agent's message %s:\n%s", id, r.log)
+		t.Fatalf("the bridge announced a row of %s, which is no person's Send:\n%s", id, r.log)
 	}
 	return row
 }
@@ -2152,7 +2152,7 @@ func TestAnAgentsMessageWhosePromptCheckAStopCutRunsUnderARowNoClientIsToldOf(t 
 	}
 	notTakenOrRefused(t, r, fc, receipts, "f")
 	fc.writeLine(agentsMessage("f", cancelF, "say F runs"))
-	fRow := agentRow(t, r, "f")
+	fRow := unannouncedRow(t, r, "f")
 	g := r.dialInbox()
 	g.writeLine(rehanded("g", cancelG, "say G ran"))
 	takenUnder(t, r, fc, receipts, "f", "")
@@ -2173,7 +2173,7 @@ func TestAnAgentsMessageAHookDroppedRunsUnderARowNoClientIsToldOf(t *testing.T) 
 	inbox.writeLine(agentsMessage("agent", dispatchUUID, "script queued,started,init,removed:dropped_by_hook,completed,assistant,result:other:1"))
 	notTakenOrRefused(t, r, inbox, receipts, "agent")
 	inbox.writeLine(agentsMessage("agent", dispatchUUID, "say the agent's message runs"))
-	row := agentRow(t, r, "agent")
+	row := unannouncedRow(t, r, "agent")
 	n := r.dialInbox()
 	n.writeLine(rehanded("n", cancelN, sendScript))
 	takenUnder(t, r, inbox, receipts, "agent", "")
@@ -2197,7 +2197,7 @@ func TestARestartTakesAnAgentsMessageByTheRowItWentUnder(t *testing.T) {
 	inbox.writeLine(agentsMessage("agent", dispatchUUID, "script queued,started,init,removed:dropped_by_hook,completed,assistant,result:other:1"))
 	notTakenOrRefused(t, r, inbox, receipts, "agent")
 	inbox.writeLine(agentsMessage("agent", dispatchUUID, "script queued,started,init:self,row,gate:agent-again"))
-	row := agentRow(t, r, "agent")
+	row := unannouncedRow(t, r, "agent")
 	within(t, r, "Claude Code to write the message's row under its row id", func() bool { return ownRows(t, rigTranscript(r), row) == 1 })
 	if r.journalHolds(JournalTake, dispatchUUID) != nil {
 		t.Fatalf("the journal holds a take of the message before the crash:\n%+v", r.journal())
@@ -2211,6 +2211,62 @@ func TestARestartTakesAnAgentsMessageByTheRowItWentUnder(t *testing.T) {
 	takenUnder(t, again, offered, again.rehandReceipts("receipts"), "agent", "")
 	if testwait.Holds(300*time.Millisecond, 5*time.Millisecond, func() bool { return userWritesIn(again.recorded()) != 0 }) {
 		t.Fatalf("the restart handed a frame over again, though the message ran under its row:\n%s", claudeRead(again.recorded()))
+	}
+}
+
+// A claude-envoy 7.3.0 line that names no message, a hook dropped from Claude Code's queue for
+// good, comes again from its relay. Whether it goes to Claude Code again under a row id no client
+// is told of turns on whether it is a person's Send:
+//   - a card whose envelope names a person's Send (a Dispatch message) is held, its client knowing
+//     no row id of the bridge's own, and the 7.3.0 Send G behind it waits;
+//   - a card whose envelope cannot be read is held the same way, since it may be one;
+//   - a relay's notice, and a card whose envelope carries no Dispatch event, an agent's message,
+//     run once under the new row id, answered taken, and then G runs.
+//
+// A bridge that hands every line naming no message over again re-hands the person's card; one
+// that holds every card holds the notice and the agent's card.
+func TestALegacyLineIsHandedOverAgainOnlyWhereItIsNoPersonsSend(t *testing.T) {
+	const body = "cancelscript once,queued,started,init,removed:dropped_by_hook,completed,assistant,result:other:1"
+	const agentEvent = "7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a7a"
+	for _, row := range []struct {
+		name, id, content string
+		rehands           bool
+	}{
+		{name: "a card of a person's Send", id: releasedCardEvent, content: releasedCard(releasedCardEvent, releasedCardMessage, body)},
+		{name: "a card whose envelope cannot be read", id: "unreadable", content: "envoy:\n  this header cannot be read\n      body: " + body},
+		{name: "a relay's notice", id: "notice", content: noticeHeader + "e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0e0\n  summary: a frame\n      body: " + body, rehands: true},
+		{name: "a card of an agent's message", id: agentEvent, rehands: true,
+			content: "envoy:\n  to: you (1d6eaf7b-09d2-4233-9e1b-a37d723b6995)\n  from: peer (8c8c8c8c-8c8c-4c8c-8c8c-8c8c8c8c8c8c)\n  at: \"2026-12-14T07:47:17Z\"\n  id: " + agentEvent + "\n  expects_reply: optional\n  message:\n      body: " + body},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			held := &fakeHeld{withdrawal: func(string, string) WithdrawalRead { return WithdrawalRead{} }}
+			r := cancelRig(t, &stopClock{}, func(cfg *Config) { cfg.Held = held })
+			inbox := r.dialInbox()
+			inbox.writeLine(releasedCardLine(row.id, row.content))
+			if got := inbox.lineFor("the answer of " + row.id); got.ID != row.id || got.OK {
+				t.Fatalf("%s got %+v, want not taken; the bridge logged:\n%s", row.id, got, r.log)
+			}
+			inbox.writeLine(releasedCardLine(row.id, row.content))
+			g := r.dialInbox()
+			if !row.rehands {
+				r.logged("Envoy delivery " + row.id + " is held undecided: Claude Code dropped a line of its uuid")
+				g.writeLine(releasedSendLine("dispatch-g", "say G must wait"))
+				if testwait.Holds(300*time.Millisecond, 5*time.Millisecond, func() bool { return userWritesIn(r.recorded()) > 1 }) {
+					t.Fatalf("the bridge wrote Claude Code more than the first line of %s:\n%s", row.id, claudeRead(r.recorded()))
+				}
+				return
+			}
+			again := unannouncedRow(t, r, row.id)
+			g.writeLine(releasedSendLine("dispatch-g", "say G ran"))
+			if got := inbox.lineFor("the answer of " + row.id); got.ID != row.id || !got.OK {
+				t.Fatalf("%s got %+v, want taken once it ran under row %s; the bridge logged:\n%s", row.id, got, again, r.log)
+			}
+			if got := g.lineFor("G's answer"); got.ID != "dispatch-g" || !got.OK {
+				t.Fatalf("G got %+v, want taken after %s; the bridge logged:\n%s", got, row.id, r.log)
+			}
+			writtenInOrder(t, r, heldTag(row.id), again, heldTag("dispatch-g"))
+			ranOnceUnder(t, r, heldTag(row.id), again)
+		})
 	}
 }
 
