@@ -10,8 +10,9 @@
 # full-lane shard, --legacy-web-build //packages/dispatch:legacy_web_dist, the historical web
 # app's `web/` with its `COMMIT` beside it; and, for a target that starts its stacks' Postgres
 # from the tree Bazel pins, --postgres //bazel/postgres:bin_postgres, whose directory holds that
-# tree's initdb and pg_ctl. The script exports what the harness reads in their place, each an
-# absolute path:
+# tree's initdb, pg_ctl and psql. The script exports what the harness reads in their place, each
+# an absolute path, and with --postgres puts that directory first on PATH, so every psql the
+# harness runs (e2e/psql.ts) is the tree's too:
 #   DISPATCH_E2E_WEB_DIST         the web dist (packages/dispatch/e2e/harness-processes.ts)
 #   DISPATCH_E2E_SERVER_BIN       the server (e2e/run-server.sh)
 #   DISPATCH_E2E_ISSUER_BIN       the sign-in issuer (e2e/run-signin-issuer.sh)
@@ -61,5 +62,8 @@ export DISPATCH_E2E_ISSUER_BIN=$binaries/dev-oidc-issuer
 export DISPATCH_E2E_BROKER_BIN_DIR=$binaries
 export DISPATCH_E2E_PG_CONNECTIONS=$connections
 [ -z "$legacy" ] || export DISPATCH_E2E_LEGACY_WEB_DIST=$legacy/web
-[ -z "$postgres" ] || export DISPATCH_E2E_PG_BIN=${postgres%/*}
+if [ -n "$postgres" ]; then
+  export DISPATCH_E2E_PG_BIN=${postgres%/*}
+  export PATH="$DISPATCH_E2E_PG_BIN:$PATH"
+fi
 exec "$@"
