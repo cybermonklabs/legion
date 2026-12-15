@@ -2,6 +2,7 @@ kind: Changed
 body: |-
     An owed start can carry its original obligation identity and issue generation through its
     outbox request, including when resent; a mismatched episode or missing generation is rejected.
+    Claim storage can retain that identity with a parked start across a daemon restart.
 time: 2026-12-15T01:28:11Z
 custom:
     Issue: INFRA-3570
