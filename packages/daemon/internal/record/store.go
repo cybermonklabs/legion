@@ -6026,7 +6026,7 @@ func (s *Postgres) OwedStarts(ctx context.Context, tx pgx.Tx, project string) ([
 // outboxUnleasedDue is a row due at $1 that no live lease holds.
 const outboxUnleasedDue = `outbox.next_at <= $1 and (outbox.lease_until is null or outbox.lease_until <= $1)`
 
-// outboxInOrder is the five rules that hold a due row back behind something else of its issue. An
+// outboxInOrder is the six rules that hold a due row back behind something else of its issue. An
 // issue's Dispatch status writes run one at a time in the order they were made: a status row waits
 // while an older one for the same issue is unfinished, because each carries the status its
 // predecessor leaves, and a newer write run first would find the board short of it and finish
@@ -6055,7 +6055,10 @@ const outboxUnleasedDue = `outbox.next_at <= $1 and (outbox.lease_until is null 
 // row of its project has a lower sequence: every state row carries the bare project key as its
 // issue, and takes its sequence when its transaction commits (OutboxRow.StateSeq), so the
 // project's one state lane publishes its rows strictly in sequence order (OutboxLane's comment on
-// LaneState says what a failed row holds).
+// LaneState says what a failed row holds). And a worker event row waits while an older worker
+// event row of its project is in the outbox: every worker event row carries the bare project key
+// as its issue (internal/daemon's queueWorkerEvent), so the project's worker lane runs its rows one
+// at a time, in the order they were queued.
 //
 // The teardown rule has two halves. Before the release commits, a start waits only for an older
 // teardown row. That is what makes a wake taken after a release recorded its role's claim as
@@ -6089,7 +6092,7 @@ const outboxUnleasedDue = `outbox.next_at <= $1 and (outbox.lease_until is null 
 // finishes, the teardown of a release that is over finishes at once (store.ReleaseOver), and a
 // committed release is never cancelled (store.CancelIssueRelease refuses it).
 //
-// None of the five holds back any row but the ones it names. A row that is merely unclaimable
+// None of the six holds back any row but the ones it names. A row that is merely unclaimable
 // takes no lease, and the lane rule (outboxLaneFree) blocks only on a live lease, so an issue whose
 // worker start waits for a slot still runs its close's suspend, its Dispatch status writes and its
 // notices as they come due. That is what lets a transition apply at once and hold only the start.

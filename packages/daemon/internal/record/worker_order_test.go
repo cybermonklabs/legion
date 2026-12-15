@@ -159,7 +159,7 @@ func TestWorkerEventOrderingIsIsolatedByProject(t *testing.T) {
 		due, err := records.DueRows(ctx, tx, "LEGION", "", []OutboxKind{OutboxKindWorkerEvent}, now)
 		must(t, err)
 		if len(due) != 0 {
-			t.Fatalf("LEGION list includes another project's event: %+v", due)
+			t.Fatalf("LEGION list = %+v, want none: LEGION's one event waits for its retry, and OTHER's are another project's", due)
 		}
 		due, err = records.DueRows(ctx, tx, "OTHER", "", []OutboxKind{OutboxKindWorkerEvent}, now)
 		must(t, err)
@@ -174,7 +174,7 @@ func TestWorkerEventOrderingIsIsolatedByProject(t *testing.T) {
 		_, ok, err = records.ClaimRow(ctx, tx, otherFirst, now, time.Minute)
 		must(t, err)
 		if !ok {
-			t.Fatal("OTHER predecessor blocked by LEGION retry")
+			t.Fatal("OTHER's first event was not claimed while LEGION's event waits for its retry")
 		}
 	})
 }

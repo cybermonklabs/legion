@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import * as api from "./legion-api";
 import * as subjects from "./subject";
 
-test("worker events use their own subject and carry each lifecycle kind", () => {
+test("worker events use their own subject and carry every kind but prompt_confirmed", () => {
   expect(subjects.legionWorkerSubject("legion")).toBe("notifications.legion.legion.worker");
   const message: api.LegionWorkerMessage = {
     project: "LEGION",

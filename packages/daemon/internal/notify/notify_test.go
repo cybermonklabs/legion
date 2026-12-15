@@ -41,14 +41,14 @@ func TestLegionTopicsMatchTheirContractSubjects(t *testing.T) {
 		}
 		seen[row.Fn] = true
 		if len(row.Args) != 1 {
-			t.Fatalf("%s takes %d arguments, want one", row.Fn, len(row.Args))
+			t.Fatalf("the fixture's %s row takes %d arguments, want one", row.Fn, len(row.Args))
 		}
 		if got := build(row.Args[0]); got != row.Want {
 			t.Errorf("%s(%q) = %q, want %q", row.Fn, row.Args[0], got, row.Want)
 		}
 	}
 	if len(seen) != len(builders) {
-		t.Fatalf("subject fixture covers %d of %d Legion builders", len(seen), len(builders))
+		t.Fatalf("the subject fixture has rows for %d of the %d builders this test holds", len(seen), len(builders))
 	}
 }
 

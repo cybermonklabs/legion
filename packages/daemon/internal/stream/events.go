@@ -85,10 +85,11 @@ type ToolStep struct {
 //
 // DeliveryID is the delivery the prompt's request id names (runtime.SendDelivery), so a result read on
 // a connection that did not send the prompt still names its delivery, and SendID is that request id
-// itself, the send whose frame the agent ran (runtime.Send): the shim forwards one send of a delivery
-// and holds the others, so only this id names the one that ran. AgentInvoked is false for a
-// prompt that ran no turn at all. Error is OMP's reason when the work ended in one: the message
-// of the frame's error object (shimwire.PromptError), which is what the daemon's own log records.
+// itself, the send whose frame the agent ran (runtime.Send): the shim forwards only the first send
+// of the delivery it carries and holds or answers each later one itself (shimwire.Dedupe), so only
+// this id names the one that ran. AgentInvoked is false for a prompt that ran no turn at all. Error
+// is OMP's reason when the work ended in one: the message of the frame's error object
+// (shimwire.PromptError), which is what the daemon's own log records.
 //
 // The other members of that error object come with it. Retryable is Oh My Pi's own word for a
 // failure that may succeed on a later try, HTTPStatus the status of the provider request that

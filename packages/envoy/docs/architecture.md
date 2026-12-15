@@ -1470,11 +1470,12 @@ did not acknowledge stays pending in the outbox and is retried.
 The listener's role lane names its own forward (`roleForward.msgID`) by that rule when the
 original envelope's dedupe key, before the forward's `envoy.role.forward.` prefix is added, names
 its event. When the key begins with `legion-outbox:`, the Legion daemon's outbox key space, the
-forward is named by that key together with a hash of the envelope's `payload_summary` and
-`payload` (`bus.MsgIDKey`) and the agent subject: the daemon republishes a row's same bytes after
-a crash, which this names as one message, while outbox ids restart with a new daemon store and a
-caller can choose such a key, which this keeps apart. Any other forward is named by the envelope's
-`event_id` and the agent subject, since two distinct envelopes can share a key their sender chose.
+forward is named by the forward's dedupe key together with a hash of the envelope's
+`payload_summary` and `payload` (`bus.MsgIDKey`) and the agent subject: the daemon republishes a
+row's same bytes after a crash, which this names as one message, while outbox ids restart with a
+new daemon store and a caller can choose such a key, which this keeps apart. Any other forward is
+named by the envelope's `event_id` and the agent subject, since two distinct envelopes can share a
+key their sender chose.
 So the stream stores one copy of a message per recipient however often it is forwarded, and
 two messages under one key as two.
 

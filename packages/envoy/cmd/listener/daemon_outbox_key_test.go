@@ -1,7 +1,7 @@
-// How the listener names a stored copy of a Legion daemon outbox publish, in the stream's message
-// id and in its own records of a forward: by its outbox key (legion-outbox:<row id>), the subject,
-// and its content (bus.MsgIDKey). A republish of one row, which carries the same bytes, is stored
-// once; a distinct message under the same key is stored as its own.
+// How the listener names a stored copy of a Legion daemon outbox publish, by its outbox key
+// (legion-outbox:<row id>) and a hash of its content (bus.MsgIDKey): in the stream's message id,
+// with the subject, and in its own records of a forward. A republish of one row, which carries the
+// same bytes, is stored once; a distinct message under the same key is stored as its own.
 
 package main
 
@@ -20,8 +20,9 @@ import (
 )
 
 // daemonNotice is the body the Legion daemon's outbox publishes a row with (notify.HTTPPublisher):
-// a topic, a summary, a JSON payload in a string, the row's outbox key, and no hand-off. fields
-// override or add to those, a nil value removing one.
+// a topic, a summary, a JSON payload in a string, the row's outbox key, and no hand-off, with keep
+// left to the listener's default, true, which PublishKept sends. fields override or add to those, a
+// nil value removing one.
 func daemonNotice(t *testing.T, topic, key, message, payload string, fields map[string]any) string {
 	t.Helper()
 	return messageJSON(t, map[string]any{"topic": topic, "message": message, "payload": payload, "dedupe_key": key, "handoff": false}, fields)
@@ -82,7 +83,7 @@ const (
 // The daemon publishes a row again when it stopped between the listener storing the row's message
 // and its own delete of the row, with the same bytes under the same outbox key. The stream stores
 // the worker lane's message once, and the republish is answered 200 with duplicate, as the route
-// answers every repeat the stream recognises (publishHeld).
+// answers every repeat of a topic publish the stream recognises (publishHeld).
 func TestADaemonOutboxRowPublishedAgainIsStoredOnce(t *testing.T) {
 	t.Parallel()
 	rig := newSenderLimitRig(t)

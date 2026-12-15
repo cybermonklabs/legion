@@ -91,8 +91,8 @@ func (f roleForward) forwarded() contracts.Envelope {
 // (contracts.DedupeKeyNamesTheUpstreamEvent, asked of the message as it arrived: the forward's
 // prefix hides a webhook key's shape) or is a Legion daemon outbox key
 // (contracts.IsLegionOutboxKey) is named by the forward's dedupe key and the subject, as the
-// publish route's forwards are (bus.ForwardMsgID of bus.MsgIDKey, which adds an outbox key's
-// content), so a kept daemon notice the walk hands its holder and the route's forward of its
+// publish route's forwards are (bus.ForwardMsgID of bus.MsgIDKey, which adds a hash of an outbox
+// key's content), so a kept daemon notice the walk hands its holder and the route's forward of its
 // republish are one copy; a takeover's copy carries a key that names its event
 // (takenFrameDedupeKey). Any other key is its sender's choice and two distinct envelopes can share
 // one, so such a forward is named by its event id and the subject instead: a repeat of one message

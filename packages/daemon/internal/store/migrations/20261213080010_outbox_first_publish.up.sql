@@ -1,5 +1,7 @@
 -- 20261213080010_outbox_first_publish.up.sql — an outbox row keeps the message its first publish
--- to Envoy sent, so every later attempt of the row sends those bytes again.
+-- to Envoy sent, so every later attempt of the row sends those bytes again. A row of the state lane
+-- or the worker lane keeps none, since its executor publishes without internal/daemon's
+-- outbox.firstPublish.
 --
 -- outbox.first_publish is the payload_summary, the payload as the listener's envelope carries it
 -- and the dedupe key of the row's first publish attempt (record.FirstPublish), written under the
@@ -19,11 +21,11 @@
 -- .down.sql file exists — so the way back is the one transaction that closes this header, its last
 -- paragraph (migrations.WayBack), run with every daemon of the database stopped and before the
 -- release before starts, through PGPASSFILE=<pgpass file> psql '<postgres_url>' -X -v
--- ON_ERROR_STOP=1. It deletes no row: the drop takes each kept message with it, so a row that
--- published before the rollback composes its message again at its next attempt, as the release
--- before does. The drop and the delete of this migration's row go together: the delete is what
--- makes the version the store reports, its highest recorded row (store.SchemaVersionTx), that
--- release's own again, and with the row deleted store.apply runs this file again at the
+-- ON_ERROR_STOP=1. It deletes no outbox row: the drop takes each kept message with it, so a row
+-- that published before the rollback composes its message again at its next attempt, as the
+-- release before does. The drop and the delete of this migration's row go together: the delete
+-- is what makes the version the store reports, its highest recorded row (store.SchemaVersionTx),
+-- that release's own again, and with the row deleted store.apply runs this file again at the
 -- roll-forward, which adds the column again, null on every row.
 --
 -- begin;

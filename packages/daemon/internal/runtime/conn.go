@@ -20,8 +20,9 @@ type Send struct {
 	ID       string
 }
 
-// SendSeparator ends the delivery id a send's id begins with. Neither kind of delivery id the daemon
-// makes holds it: random text, or an outbox row's `outbox:<row>`.
+// SendSeparator ends the delivery id a send's id begins with. No delivery id the daemon makes holds
+// it: each is random text or an outbox row's `outbox:<row>`, alone or behind one of supervise's
+// prefixes that end in a colon (relaunchTaskID, RetroWakeTaskID, updateTaskID).
 const SendSeparator = "."
 
 // NewSend is a send of delivery under a fresh id.
@@ -29,8 +30,9 @@ func NewSend(delivery string) Send {
 	return Send{Delivery: delivery, ID: delivery + SendSeparator + rand.Text()}
 }
 
-// SendDelivery is the delivery a send's id names, or "" for an id no send carried. It splits at
-// the last separator, the one NewSend put before its own suffix.
+// SendDelivery is the delivery a send's id names, or "" for an id that holds no separator: the id of
+// every other request the stream sends is random text, which holds none. It splits at the last
+// separator, the one NewSend put before its own suffix.
 func SendDelivery(id string) string {
 	at := strings.LastIndex(id, SendSeparator)
 	if at < 0 {
@@ -182,9 +184,11 @@ type Conn interface {
 	// passes after the prompt frame was written wraps ErrPromptUnanswered beside its own cause
 	// (ErrNoAnswer or the context's deadline), and a connection that closes after that write wraps
 	// ErrPromptWritten beside its own cause: the frame was written, not known to be received, and
-	// the agent may still run it. Every other error is transport and wraps neither, a deadline or a
-	// close before the prompt frame is written among them, such as a protocol negotiation's: an
-	// implementation wraps ErrPromptUnanswered or ErrPromptWritten only once the frame is written.
+	// the agent may still run it. supervise's refused takes an ErrPromptWritten as a transport loss,
+	// and only the worker lane records it apart, as `closed` (supervise's recordPromptResult). Every
+	// other error is transport and wraps neither, a deadline or a close before the prompt frame is
+	// written among them, such as a protocol negotiation's: an implementation wraps
+	// ErrPromptUnanswered or ErrPromptWritten only once the frame is written.
 	// The turn it may start is observed on the stream. The send's delivery id is the daemon's: an
 	// agent that receives the same delivery twice answers it without starting a second turn. The
 	// send's own id is the stream request id of this send, which the agent's answer to it names,

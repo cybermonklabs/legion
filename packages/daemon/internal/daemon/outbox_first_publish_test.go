@@ -28,7 +28,7 @@ import (
 // daemon's stored message by: the topic, and the dedupe key with a digest of the payload_summary
 // and the payload (packages/envoy/internal/bus, MsgIDKey). It answers its first maybeStored
 // publishes 503 maybe_stored, the route's answer to a forward whose acknowledgement it did not
-// read, and every later one 200.
+// read, a later one at receiptTimeoutAt 504 receipt_timeout, and every other one 200.
 type wireListener struct {
 	mu          sync.Mutex
 	maybeStored int
@@ -207,7 +207,6 @@ func TestAnOwnerStepRunAgainAfterItsFinishWasLostSendsItsFirstBytesAgain(t *test
 // A catch-up whose retry the listener answers receipt_timeout is queued again as a copy, and the
 // copy carries the catch-up the row's publishes sent, the first attempt's, version 7: not the one
 // the row was queued with, version 6, nor one a read of the tree at the retry would make, version 8.
-// The copy is the same message again, under its own key.
 func TestACatchUpRetriedAndNotConfirmedIsCopiedWithItsFirstBytes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -264,8 +263,10 @@ func TestACatchUpRetriedAndNotConfirmedIsCopiedWithItsFirstBytes(t *testing.T) {
 
 // A copy queued from a retry is the notice the row's first publish sent, read into a value of its
 // own: a field the kept bytes do not name is empty in the copy, whatever the row's queued payload
-// holds for it. Here the queued payload names a reason, a decision and a kept approval that the
-// kept bytes do not, and the copy carries none of them.
+// holds for it, but the account of the wake pacing, which the copy takes from that payload
+// (record.Notice.WithPacingOf), and the Resends and ResendOf the re-hold writes (reholdNotice).
+// Here the queued payload names a reason, a decision and a kept approval that the kept bytes do
+// not, and the copy carries none of them.
 func TestACopyTakesNoFieldTheKeptBytesDoNotNameFromItsQueuedPayload(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

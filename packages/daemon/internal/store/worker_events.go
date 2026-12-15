@@ -17,8 +17,10 @@ type workerPublication struct {
 }
 
 // PublishWorkerEvents turns the worker events of claim writes and release records on. Every
-// claim this daemon runs is queued, one of another project's issue that the operator spawned
-// among them: a worker row is keyed by the daemon's own project, which no other daemon runs.
+// claim of an issue this daemon runs queues them, one of another project's issue that the operator
+// spawned among them: a worker row is keyed by the daemon's own project, which no other daemon
+// runs. A claim of no issue, as the project controller's is (claim.IsController), queues none
+// (queuesWorker).
 func (s *Store) PublishWorkerEvents(queue func(context.Context, pgx.Tx, supervise.WorkerEvent) error) {
 	s.workerEvents.Store(&workerPublication{queue: queue})
 }

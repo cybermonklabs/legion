@@ -509,10 +509,11 @@ func TestACatchUpDeliveredInAFillWindowKeepsTheKeptApprovalItWithholds(t *testin
 
 // forwardStore is the listener as a repeat of a dedupe key meets it: the first publish under a key
 // is the forward it stores for the architect's session, and every later publish under that key is
-// answered from that stored forward, with nothing new sent (forwardRepeat,
-// packages/envoy/cmd/listener/confirmed.go). answers is what each publish is answered, in turn,
-// and nil once they run out, so an answer can be an error for a publish whose forward was stored,
-// as a client timeout or a reset loses the listener's 200. Its role read is fakeRoleListener's.
+// answered from that stored forward, with nothing new sent, as the listener answers one with the
+// first one's bytes (forwardRepeat, packages/envoy/cmd/listener/confirmed.go). answers is what
+// each publish is answered, in turn, and nil once they run out, so an answer can be an error for a
+// publish whose forward was stored, as a client timeout or a reset loses the listener's 200. Its
+// role read is fakeRoleListener's.
 type forwardStore struct {
 	fakeRoleListener
 	mu        sync.Mutex
@@ -566,13 +567,14 @@ func (l *forwardStore) sent() []record.Notice {
 // delivered in a fill window (fillWindow), so its text withholds the approval, and the listener
 // answers that publish with an error after it stored the forward: the row retries, and nothing is
 // told. Before the retry, the digest of version 9 reports the approval not current and the step is
-// told closed, which a text composed again would name. The retry composes nothing: it sends the
-// bytes of the row's first publish (firstPublish), so the listener names it the message it stored
-// and the architect is not woken a second time. The delivery marked the key withheld before that
-// first publish (withheldKept), so the settle after the telling forgets the decision and leaves the
-// approval's row standing, claimed and held by nothing, for the next start or ready to name
-// (settleTold). A mark written with the telling, by the attempt the daemon saw answered, which
-// composed no text, would mark nothing, and the settle would forget its row untold.
+// told closed, which a text composed again would name. The retry does not compose the text again:
+// it sends the bytes of the row's first publish (firstPublish), so the listener names it the
+// message it stored and the architect is not woken a second time. The delivery marked the key
+// withheld before that first publish (withheldKept), so the settle after the telling forgets the
+// decision and leaves the approval's row standing, claimed and held by nothing, for the next start
+// or ready to name (settleTold). A mark written with the telling, by the attempt the daemon saw
+// answered, which did not compose the text again, would mark nothing, and the settle would forget
+// its row untold.
 func TestACatchUpWhoseFirstAnswerIsLostKeepsTheKeptApprovalItsStoredForwardWithheld(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

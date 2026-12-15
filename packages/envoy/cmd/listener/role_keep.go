@@ -694,10 +694,10 @@ func keepRoleMessage(cfg listenerDeliveryHandlerConfig, role string, item contra
 // keeps this message writes it under: each takes the same raw role publish on its own role-lane
 // subscription, so several may find the role undeliverable and keep it, and the stream's duplicate
 // window collapses their copies into the single stored one; Dispatch's outbox keeps under that id
-// too. A Legion daemon outbox key's id carries the message's content as well, so a distinct message
-// under the same key is kept beside the first rather than taken for it. The envelope is
-// stored as it is, so its topic stays the role topic it was published on and the next holder is
-// handed the message as its sender sent it.
+// too. A Legion daemon outbox key's id carries a hash of the message's content as well, so a
+// distinct message under the same key is kept beside the first rather than taken for it. The
+// envelope is stored as it is, so its topic stays the role topic it was published on and the next
+// holder is handed the message as its sender sent it.
 //
 // The stream remembers a message id for 72 hours, longer than any copy's keep window, so a
 // duplicate is read before it is answered (heldKeptRoleCopy). A copy still on one of the role's

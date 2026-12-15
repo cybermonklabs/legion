@@ -416,7 +416,8 @@ func (s *Store) putClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) erro
 }
 
 // storedClaim is what the row of a claim holds before a write replaces it (lockedClaim): its state,
-// the source of its suspension and its session, all empty for a claim the store does not hold yet.
+// the source of its suspension, its session and whether its locator is set (hasProcess), all empty
+// for a claim the store does not hold yet.
 // unlisted is whether the write is the first to list the claim's issue in the state route at all:
 // the issue has no issues row of the daemon's Dispatch project, so the route serves it for its
 // claims alone, at phase unrecorded (internal/projection's Project, over the issues

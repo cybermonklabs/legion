@@ -169,7 +169,7 @@ func TestAReleaseThatCouldNotFinishRecordsItsHold(t *testing.T) {
 }
 
 // An idle release publishes the worker lane's release event of the session it suspended, with the
-// pod it took, and the drain leaves no worker event queued.
+// pod it took, and the drain leaves no release event queued.
 func TestAnIdleReleasePublishesTheReleasedPodAndSession(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRig(t)

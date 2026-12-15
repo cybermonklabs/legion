@@ -3598,12 +3598,12 @@ type OutboxRow struct {
 	StateSeq int64
 	StateAt  time.Time
 	StateTx  int64
-	// FirstPublish is the message the row's first publish attempt to Envoy sent, and nil for a row
-	// no publish has been attempted for (Store.KeepFirstPublish).
+	// FirstPublish is the message the row's first publish attempt kept to send to Envoy, and nil for
+	// a row no publish has been attempted for (Store.KeepFirstPublish).
 	FirstPublish *FirstPublish
 }
 
-// FirstPublish is the message an outbox row's first publish attempt sent to Envoy: its
+// FirstPublish is the message an outbox row's first publish attempt keeps to send to Envoy: its
 // payload_summary, its payload as the listener's envelope carries it, a JSON document in a string,
 // and its dedupe key. The listener names a daemon's stored message by the key and a digest of the
 // summary and the payload, so every later attempt of the row sends these again, whatever the row

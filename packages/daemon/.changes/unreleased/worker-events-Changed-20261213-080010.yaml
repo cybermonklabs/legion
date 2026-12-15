@@ -1,14 +1,14 @@
 kind: Changed
 body: >-
-  An outbox row's message is composed once, at its first publish attempt, and kept on the row
-  (`outbox.first_publish`) before it is sent; every later attempt sends those same bytes. The
-  Envoy listener names a daemon's message by its key and its bytes, so a retry after a lost
-  answer, a 503 or a crash is the message it may already have stored, and the recipient is not
-  woken twice. A catch-up, an owner-step, a merge-queue removal, a merge-forward message and a
-  conflict notice no longer compose their text again on a retry. A notice queued again as a copy
-  after a retry its architect's session did not confirm is queued with the text that retry sent,
-  and composes its own text at its own first publish, as every row does. The write that keeps the
-  first publish is bounded as a claim write is.
+  An outbox row's message to Envoy, other than a state or worker event's, is composed once, at its
+  first publish attempt, and kept on the row (`outbox.first_publish`) before it is sent; every later
+  attempt sends those same bytes. The Envoy listener names a daemon's message by its key and its
+  bytes, so a retry after a lost answer, a 503 or a crash is the message it may already have stored,
+  and the recipient is not woken twice. A retry of a catch-up, an owner-step, a merge-queue removal,
+  a merge-forward message or a conflict notice no longer sends a text composed again. A notice
+  queued again as a copy after a retry its architect's session did not confirm is queued with the
+  text that retry sent, and composes its own text at its own first publish, as every such row does.
+  The write that keeps the first publish is bounded as a claim write is.
 time: 2026-12-13T08:00:10Z
 custom:
     Issue: worker-events

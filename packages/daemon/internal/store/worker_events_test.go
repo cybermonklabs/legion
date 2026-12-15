@@ -563,7 +563,7 @@ func TestConcurrentForgetKeepsTheSuspendedReleaseSession(t *testing.T) {
 // wait for a lock that a write of a released claim holds: a stop waits for the issue's pause lock
 // that another stop holds while that other stop writes its claim. So the write keeps the session
 // it suspended for the release's record under no lock a share lock of the mark refuses, and lands
-// while the mark is held; the release's record then names that session.
+// while the mark is held; the release's record then queues a release event that names that session.
 func TestKeepingAReleasedSessionDoesNotWaitForAShareLockOnTheMark(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

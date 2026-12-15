@@ -627,8 +627,8 @@ type deliveryOutcome struct {
 // applyDeliveryOutcome performs the bookkeeping every delivery attempt
 // shares — metrics, duration, logging, exception publication, and
 // attempt/dedupe cache updates — and reports whether the attempt should be
-// retried (NAKed). The caches hold the message under the key the stream names
-// a stored copy by (bus.MsgIDKey), as every reader of them asks.
+// retried (NAKed). The caches hold the message under its bus.MsgIDKey, as
+// every reader of them asks.
 func applyDeliveryOutcome(cfg listenerDeliveryHandlerConfig, item contracts.Envelope, outcome deliveryOutcome) bool {
 	key := bus.MsgIDKey(item)
 	if outcome.recordAttempt {

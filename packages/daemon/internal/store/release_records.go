@@ -301,7 +301,8 @@ func (s *Store) RecordPodRelease(ctx context.Context, rel PodRelease) (id int64,
 // The release events are queued by a Transact that joins this transaction under a savepoint
 // (TransactWith): the record may have failed for want of them, and the give-up exists so that the
 // teardown ends. A queue that fails is rolled back to that savepoint, with the after-commit hooks
-// it registered, and answered as unqueued, and the rest of the settle commits.
+// it registered, and answered as unqueued, and the rest of the settle commits. Only a rollback to
+// that savepoint that fails itself fails the settle, which then commits nothing (TransactWith).
 //
 // The settle, the retell, the give-up's row and the delete of the mark are one transaction, under
 // the mark's lock, so each wake of the issue is taken either before it or after it. A take locks

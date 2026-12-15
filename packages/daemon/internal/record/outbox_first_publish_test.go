@@ -9,11 +9,12 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// A row keeps the first publish its first attempt keeps, byte for byte, until the row is gone: a
-// later keep under the same lease is answered that first publish and changes nothing, the next
-// claim of the row after a retry reads it back, and a lease that does not hold the row keeps
-// nothing and is ErrOutboxLeaseLost, as a row that is gone is. A row an enqueue queued again while
-// a run held it is freed with no first publish, as the fresh row that enqueue stands for has none.
+// A row keeps the first publish its first attempt keeps, byte for byte, until the row is gone or
+// is freed as queued again (below): a later keep under the same lease is answered that first
+// publish and changes nothing, the next claim of the row after a retry reads it back, and a lease
+// that does not hold the row keeps nothing and is ErrOutboxLeaseLost, as a row that is gone is. A
+// row an enqueue queued again while a run held it is freed with no first publish, as the fresh row
+// that enqueue stands for has none.
 // The summary and the payload hold what a JSON column could rewrite if it kept them as a document
 // of its own: an escape json.Marshal writes, a character it writes raw, and a raw `<`.
 func TestARowKeepsItsFirstPublishUntilItIsGone(t *testing.T) {

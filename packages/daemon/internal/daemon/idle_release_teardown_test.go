@@ -343,7 +343,7 @@ func TestATeardownWhoseRecordFailsEveryTimeGivesUpAtTheBound(t *testing.T) {
 		// holdEndFails is whether that attempt's end of the pod's hold fails once, so the attempt
 		// a minute after it is the one that finishes.
 		holdEndFails bool
-		// eventsRefused is whether the outbox refuses the worker lane's events from that attempt on.
+		// eventsRefused is whether the outbox refuses the worker lane's events at that attempt.
 		eventsRefused bool
 	}{
 		{name: "(a) the test: the attempt at the bound gives up on the record", next: workflow.WakeHeldForRelease, givesUp: true},

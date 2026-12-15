@@ -18,11 +18,12 @@ import (
 // Two stops of one pod's roles that meet while the issue's release mark stands each lock the mark
 // for share before the issue's lock lets one of them on (projectPause.stopTx). A third holder of
 // the issue's lock keeps both waiting there with the mark held, as a hold's end or a third stop
-// does. The stop let on first writes its claim released with a session, which the release's
-// record names (store's queueClaimWorker). Were that a write of the mark's own row, it would wait
-// for the other stop's share lock while the other waits for the issue's lock the first holds, and
-// PostgreSQL would end one stop as a deadlock (SQLSTATE 40P01). Both stops land, and the release's
-// record names both sessions.
+// does. The stop let on first writes its claim released with a session, which it keeps for the
+// release's record to name in a release event (store's queueClaimWorker, queuePodReleased). Were
+// that a write of the mark's own row, it would wait for the other stop's share lock while the other
+// waits for the issue's lock the first holds, and PostgreSQL would end one stop as a deadlock
+// (SQLSTATE 40P01). Both stops land, and the release's record queues the release event of both
+// sessions.
 func TestTwoStopsOfOnePodWhileItsReleaseMarkStandsBothLand(t *testing.T) {
 	t.Parallel()
 	roles := []claim.Role{claim.RoleImplementer, claim.RoleTester}

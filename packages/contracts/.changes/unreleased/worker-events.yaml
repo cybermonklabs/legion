@@ -1,8 +1,8 @@
 kind: Added
 body: |-
   Define the Legion worker-event subject and payload for launches, prompts, prompt results,
-  prompts confirmed after their wait ran out, prompts refused after their acceptance, releases and
-  ends. A prompt's kinds name its delivery and its send, the stream request id of that send, by
-  which a reader pairs them.
+  prompts a worker's result confirmed as run, prompts the worker refused late, releases and ends.
+  A prompt's kinds name its delivery and its send, the stream request id of that send, by which a
+  reader pairs them.
 custom:
   Issue: worker-events
