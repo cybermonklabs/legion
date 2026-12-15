@@ -423,7 +423,8 @@ type Options struct {
 	// wait for a process to end itself after its shutdown frame (worker_stop_timeout_seconds).
 	TerminationGrace time.Duration
 	// ProbeInterval is how often every watched claim is evaluated again, beyond the evaluation
-	// each change to its Sandbox or pod triggers (probe_interval_seconds).
+	// each change to its Sandbox or pod, and each state frame its launcher sends, triggers
+	// (probe_interval_seconds).
 	ProbeInterval time.Duration
 	// SlowCommandTimeout bounds each request a role's shim or a pod's launcher answers by running jj
 	// over the issue's working copy (slow_command_timeout_seconds): the adoption of a working copy,
