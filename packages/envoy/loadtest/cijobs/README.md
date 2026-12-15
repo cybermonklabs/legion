@@ -245,7 +245,7 @@ The records directory holds three kinds of file under each repository's bare nam
 
 Each record is the bytes GitHub sent, or those bytes with space added outside strings.
 A record the directory does not hold sends its read to GitHub.
-A record that is not JSON and a job record whose `run_url` names another repository or run stop the collection with exit 1.
+A record file larger than 64 MiB, a record that is not JSON, and a job record whose `run_url` names another repository or run stop the collection with exit 1.
 A job record that names another attempt is no refusal: a jobs read of its run goes to GitHub, and the attempt's own jobs read answers it as GitHub sent it.
 A list read of many pages builds its list once, at its first page, and takes each later page from it.
 

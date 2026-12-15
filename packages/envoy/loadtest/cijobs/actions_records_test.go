@@ -582,6 +582,23 @@ func TestActionsRecordsLeaveAnEarlierAttemptReadToGitHub(t *testing.T) {
 	assertReachGitHub(t, world, state, records, attemptOf(201, 1))
 }
 
+// A record file is read whole, so one larger than any attempt's jobs could make is refused by name
+// before it is read: here run 202's one job, repeated past the bound.
+func TestActionsRecordsRefuseARecordFileLargerThanTheBound(t *testing.T) {
+	t.Parallel()
+	state, records := writeActionsHistory(t, missingWorld(), "owner-a")
+	path := filepath.Join(records, "repo-0001", "2026-12-03", "jobs", "202", "1.jsonl")
+	line, err := os.ReadFile(path)
+	if err != nil || len(line) == 0 {
+		t.Fatalf("run 202's jobs object: %v %q", err, line)
+	}
+	writeTestFile(t, path, bytes.Repeat(line, maxRecordFile/len(line)+1))
+	_, _, err = openActionsHistory(t, state, records).answer("owner-a/repo-0001", Request{Purpose: "jobs", RunID: 202, Page: 1}, 1)
+	if err == nil || !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), strconv.Itoa(maxRecordFile)) {
+		t.Fatalf("answer = %v, want a refusal naming %s and the bound", err, path)
+	}
+}
+
 func TestActionsRecordsBuildAListOnceForAllItsPages(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

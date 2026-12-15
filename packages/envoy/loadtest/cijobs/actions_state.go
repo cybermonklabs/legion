@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"os"
@@ -19,6 +20,10 @@ import (
 // ActionsStateSource is the source a saved answer names when an Actions-history directory, not
 // GitHub, answered it.
 const ActionsStateSource = "actions-state"
+
+// maxRecordFile bounds the bytes read from one record file. GitHub runs at most 256 jobs of one
+// matrix in a run, a job record is some kilobytes, so an attempt's jobs object stays far below it.
+const maxRecordFile = 64 << 20
 
 // ActionsState is a directory in the Actions-history cache format (owner, listed.tsv, runs.tsv
 // and jobs/DAY.tsv) and, once UseRecords names it, the records directory of the same owner. The
@@ -298,16 +303,27 @@ func (h *ActionsState) recordPath(run heldRun, kind string, id int64, file strin
 	return filepath.Join(h.records, run.name, run.day, kind, strconv.FormatInt(id, 10), file)
 }
 
-// readRecord is the object at path; found is false when the records directory holds none.
+// readRecord is the object at path; found is false when the records directory holds none. A file
+// larger than maxRecordFile is refused before it is read whole.
 func (h *ActionsState) readRecord(path string) (raw []byte, found bool, err error) {
 	if h.records == "" {
 		return nil, false, nil
 	}
-	raw, err = os.ReadFile(path)
+	f, err := os.Open(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, false, nil
 	}
-	return raw, err == nil, err
+	if err != nil {
+		return nil, false, err
+	}
+	defer f.Close()
+	if raw, err = io.ReadAll(io.LimitReader(f, maxRecordFile+1)); err != nil {
+		return nil, false, err
+	}
+	if len(raw) > maxRecordFile {
+		return nil, false, fmt.Errorf("%s holds more than %d bytes, more than a record file of the format holds", path, maxRecordFile)
+	}
+	return raw, true, nil
 }
 
 // recordList holds records compacted, a comma between each two, so that a page of them is one
