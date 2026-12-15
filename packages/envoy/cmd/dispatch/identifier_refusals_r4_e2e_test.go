@@ -214,18 +214,18 @@ func r4NativeRunMainControlFamily(t *testing.T, h *identifierRefusalsHarness) {
 					if req.UserAgent == "" {
 						req.UserAgent = h.nextUserAgent("b-ctrl-" + id + "-" + form)
 					}
-					// Every table is snapshotted around B's request, which has no other side here:
-					// each changed row is judged on its own against the request and B's answer.
+					// Every table is snapshotted around B's request, which has no other side here: each
+					// changed row is judged on its own for its table and for being the request's own
+					// (identifierOwnRowProblems); refusal-build compares its values with W's.
 					stack.quiesce(t, "B before "+id+"/"+form)
 					var before identifierEffectSnapshot
 					if spec.Class == formClassCompat {
 						before = captureEffectSnapshot(t, context.Background(), stack.Pool, stack.Probes, req.ExtraTables)
 					}
-					defaulted := identifierDefaulted(t, stack.Pool, stack.Input.SourceTree)
 					window := beginR4Window(t, stack.Pool, "B main-control "+id+"/"+form)
 					ans, _, logLines := stack.sendBuilt(t, req)
 					delta := window.end(t)
-					for _, problem := range identifierOwnWriteProblems(req, r4CredentialIdentities(req.Credential), ans, delta, r4MainControlMayChange(req, entry, spec, ans), defaulted) {
+					for _, problem := range identifierOwnRowProblems(req, ans, delta, r4MainControlMayChange(req, entry, spec, ans)) {
 						t.Errorf("B main-control %s/%s: %s", id, form, problem)
 					}
 					logs, err := parseDispatchLogOutput([]byte(strings.Join(logLines, "\n")))

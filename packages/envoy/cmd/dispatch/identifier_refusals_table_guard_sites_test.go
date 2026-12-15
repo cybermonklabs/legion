@@ -843,11 +843,11 @@ func identifierMatchContexts(lines []string, re *regexp.Regexp, after int) []str
 var identifierKeyedLayerTables = []string{"request_keys", "request_key_steps", "message_send_request_keys"}
 
 // identifierMayChange is the one decision of which tables one request's window may change, for a
-// window judged on its own (identifierOwnWriteProblems): an accepted request the tables the core
-// declares for it (identifierDeclaredTables); a refused one nothing, save the keyed layer's record
-// of its own Idempotency-Key where storesRefusal, the existing rule that a form refused before this
-// release has its 4xx stored. A newly refused lone-CR form stores nothing: its no-row requirement
-// takes in request_keys and its recovery rows.
+// window judged on its own (identifierOwnRowProblems, identifierOwnWriteProblems): an accepted
+// request the tables the core declares for it (identifierDeclaredTables); a refused one nothing,
+// save the keyed layer's record of its own Idempotency-Key where storesRefusal, the existing rule
+// that a form refused before this release has its 4xx stored. A newly refused lone-CR form stores
+// nothing: its no-row requirement takes in request_keys and its recovery rows.
 func identifierMayChange(req identifierBuiltRequest, ans httpAnswer, storesRefusal bool) []string {
 	switch {
 	case ans.status >= 200 && ans.status <= 299:
@@ -858,100 +858,73 @@ func identifierMayChange(req identifierBuiltRequest, ans httpAnswer, storesRefus
 	return nil
 }
 
-// identifierOwnWriteProblems judges the rows one request changed in its window (delta) on a stack no
-// other build's window is compared with. Rows change only in may, the tables its caller lets this
-// request change (identifierMayChange), and each changed row is the request's own: it holds, at any
-// depth, an identifier of the request (a value of its answer, a resource segment of its path or its
-// Idempotency-Key). Each value the request wrote, every column of an added row and each changed
-// column of an updated one, at any depth of a JSON column, is a value of the request's input (its
-// body, query, path, headers and the identities its credential carries) or of its answer (status,
-// body and headers), the request's or the answer's exact bytes, a time or UTC day inside the window
-// (the clock rule), or, in a row the request added, exactly the column's constant default where
-// defaulted answers one (identifierDefaulted): a column the build itself writes, even with a
-// constant, is the handler's and not the default. A problem names its table and column and the row
-// by a digest of its key, never a value. What the request's own credential wrote, whatever its
-// answer (identifierOwnRequestTables: the proof it spent, its token's last use), is held to that
-// credential at the window's end (identifierJudgeR4Window) and not judged again here.
-func identifierOwnWriteProblems(req identifierBuiltRequest, credential []string, ans httpAnswer, delta *identifierRequestEffectDelta, may []string, defaulted func(table, column string) (string, bool)) []string {
-	var problems []string
+// identifierRequestFacts is what one request and its answer name, which a window judged on its own
+// reads its rows against: identifiers, each resource segment of the request's path, its
+// Idempotency-Key and each answer value that names a resource (identifierNamesResource); input,
+// each value of the request's body, query, path and headers and each identity its credential
+// carries; and answered, each value of the answer's status, body and headers.
+type identifierRequestFacts struct {
+	identifiers, input, answered map[string]bool
+}
+
+func identifierRequestFactsOf(req identifierBuiltRequest, credential []string, ans httpAnswer) (identifierRequestFacts, error) {
+	facts := identifierRequestFacts{identifiers: map[string]bool{}, input: map[string]bool{}, answered: map[string]bool{}}
 	target, err := url.Parse(req.Path)
 	if err != nil {
-		return []string{fmt.Sprintf("parse the request's path: %v", err)}
+		return facts, fmt.Errorf("parse the request's path: %w", err)
 	}
-	input, answered, identifiers := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	for _, segment := range strings.Split(target.EscapedPath(), "/") {
 		if unescaped, err := url.PathUnescape(segment); err == nil && unescaped != "" {
-			input[unescaped] = true
+			facts.input[unescaped] = true
 			if !identifierRouteWordRe.MatchString(unescaped) {
-				identifiers[unescaped] = true
+				facts.identifiers[unescaped] = true
 			}
 		}
 	}
 	for _, value := range credential {
-		input[value] = true
+		facts.input[value] = true
 	}
 	for _, values := range target.Query() {
 		for _, value := range values {
-			input[value] = true
+			facts.input[value] = true
 		}
 	}
 	for _, values := range req.Headers {
 		for _, value := range values {
-			input[value] = true
+			facts.input[value] = true
 		}
 	}
 	if req.IdempotencyKey != "" {
-		input[req.IdempotencyKey], identifiers[req.IdempotencyKey] = true, true
+		facts.input[req.IdempotencyKey], facts.identifiers[req.IdempotencyKey] = true, true
 	}
 	if body, err := decodeStrictJSON([]byte(req.Body)); err == nil {
-		identifierLeaves("", body, func(_, leaf string) { input[leaf] = true })
+		identifierLeaves("", body, func(_, leaf string) { facts.input[leaf] = true })
 	}
-	answered[strconv.Itoa(ans.status)] = true
+	facts.answered[strconv.Itoa(ans.status)] = true
 	for _, values := range ans.header {
 		for _, value := range values {
-			answered[value] = true
+			facts.answered[value] = true
 		}
 	}
 	if body, err := decodeStrictJSON(ans.body); err == nil {
 		identifierLeaves("", body, func(member, leaf string) {
-			answered[leaf] = true
+			facts.answered[leaf] = true
 			if identifierNamesResource(member, leaf) {
-				identifiers[leaf] = true
+				facts.identifiers[leaf] = true
 			}
 		})
 	}
-	exactBytes := func(b []byte) bool {
-		return bytes.Equal(b, ans.body) || bytes.Equal(b, []byte(req.Body))
-	}
-	explained := func(def string, hasDef bool, leaf any) bool {
-		if raw, ok := leaf.(identifierRawJSONBytes); ok {
-			// A stored answer's bytes: equal to the answer's, or JSON whose every value the
-			// payload's decoded sibling (identifierEffectPayload) has judged one by one.
-			return exactBytes(raw) || json.Valid(raw)
-		}
-		text, ok := identifierLeafText(leaf)
-		if !ok {
-			return false
-		}
-		if input[text] || answered[text] || (hasDef && text == def) {
-			return true
-		}
-		s, isString := leaf.(string)
-		if !isString {
-			return false
-		}
-		if s == req.Body || s == string(ans.body) {
-			return true
-		}
-		if b, ok := identifierByteaHex(s); ok {
-			return exactBytes(b)
-		}
-		if identifierUTCDay(s) {
-			return s >= delta.Window.Start.UTC().Format(time.DateOnly) && s <= delta.Window.End.UTC().Format(time.DateOnly)
-		}
-		at, err := time.Parse(time.RFC3339Nano, s)
-		return err == nil && delta.Window.contains(at)
-	}
+	return facts, nil
+}
+
+// identifierJudgeOwnRows applies the table rule and the own-row rule to the rows of delta: a table
+// outside may changes no row, and each changed row holds, at any depth, an identifier of the
+// request or its answer (an extra row, or a row on another resource, holds none). It calls each,
+// where given, with every changed row of a table in may. What the request's own credential wrote,
+// whatever its answer (identifierOwnRequestTables: the proof it spent, its token's last use), is
+// held to that credential at the window's end (identifierJudgeR4Window) and not judged again here.
+func identifierJudgeOwnRows(facts identifierRequestFacts, ans httpAnswer, delta *identifierRequestEffectDelta, may []string, each func(table, rowName string, before, after map[string]any)) []string {
+	var problems []string
 	allowed := map[string]bool{}
 	for _, table := range may {
 		allowed[table] = true
@@ -970,29 +943,101 @@ func identifierOwnWriteProblems(req identifierBuiltRequest, credential []string,
 			after, _ := row.Columns["after"].(map[string]any)
 			own := false
 			for _, image := range []map[string]any{before, after} {
-				identifierLeaves("", image, func(_, leaf string) { own = own || identifiers[leaf] })
+				identifierLeaves("", image, func(_, leaf string) { own = own || facts.identifiers[leaf] })
 			}
 			if !own {
 				problems = append(problems, rowName+": holds no identifier of the request or its answer (an extra row, or a row on another resource)")
 			}
-			for _, column := range slices.Sorted(maps.Keys(after)) {
-				if before != nil && jsonEqualExact(before[column], after[column]) {
-					continue
-				}
-				var def string
-				hasDef := false
-				if before == nil && defaulted != nil {
-					def, hasDef = defaulted(table, column)
-				}
-				identifierWrittenValues(column, after[column], func(path string, leaf any) {
-					if !explained(def, hasDef && path == column, leaf) {
-						problems = append(problems, fmt.Sprintf("%s column %s: a value (%T) the request did not set", rowName, path, leaf))
-					}
-				})
+			if each != nil {
+				each(table, rowName, before, after)
 			}
 		}
 	}
 	return problems
+}
+
+// identifierOwnRowProblems is main-control's judgment of the rows one request changed in its
+// window (delta), a whole-schema window of B no other build's window is compared with: rows change
+// only in may, the tables its caller lets this request change (identifierMayChange), so a refused
+// form changes nothing beyond the keyed layer's stored refusal and a change in any other table,
+// one no snapshot of the case names among them, fails; and each changed row is the request's own
+// (identifierJudgeOwnRows). The values a changed row holds are not judged here: refusal-build sends
+// every form main-control runs to B and compares B's rows with W's column by column under the
+// comparator's bindings (identifierRefusalBuildComparesWToB), which a one-sided rule could only
+// repeat without them.
+func identifierOwnRowProblems(req identifierBuiltRequest, ans httpAnswer, delta *identifierRequestEffectDelta, may []string) []string {
+	facts, err := identifierRequestFactsOf(req, nil, ans)
+	if err != nil {
+		return []string{err.Error()}
+	}
+	return identifierJudgeOwnRows(facts, ans, delta, may, nil)
+}
+
+// identifierOwnWriteProblems judges an H-only request's window (r4RequireOwnWrites), which no other
+// build's window is compared with: the table and own-row rules (identifierJudgeOwnRows), and each
+// value the request wrote, every column of an added row and each changed column of an updated
+// one, at any depth of a JSON column, is a value of the request's input or of its answer
+// (identifierRequestFacts), the request's or the answer's exact bytes, a time or UTC day inside
+// the window (the clock rule), or, in a row the request added, exactly the column's constant
+// default where defaulted answers one (identifierDefaulted): a column the build itself writes, even
+// with a constant, is the handler's and not the default. A problem names its table and column and
+// the row by a digest of its key, never a value.
+func identifierOwnWriteProblems(req identifierBuiltRequest, credential []string, ans httpAnswer, delta *identifierRequestEffectDelta, may []string, defaulted func(table, column string) (string, bool)) []string {
+	facts, err := identifierRequestFactsOf(req, credential, ans)
+	if err != nil {
+		return []string{err.Error()}
+	}
+	exactBytes := func(b []byte) bool {
+		return bytes.Equal(b, ans.body) || bytes.Equal(b, []byte(req.Body))
+	}
+	explained := func(def string, hasDef bool, leaf any) bool {
+		if raw, ok := leaf.(identifierRawJSONBytes); ok {
+			// A stored answer's bytes: equal to the answer's, or JSON whose every value the
+			// payload's decoded sibling (identifierEffectPayload) has judged one by one.
+			return exactBytes(raw) || json.Valid(raw)
+		}
+		text, ok := identifierLeafText(leaf)
+		if !ok {
+			return false
+		}
+		if facts.input[text] || facts.answered[text] || (hasDef && text == def) {
+			return true
+		}
+		s, isString := leaf.(string)
+		if !isString {
+			return false
+		}
+		if s == req.Body || s == string(ans.body) {
+			return true
+		}
+		if b, ok := identifierByteaHex(s); ok {
+			return exactBytes(b)
+		}
+		if identifierUTCDay(s) {
+			return s >= delta.Window.Start.UTC().Format(time.DateOnly) && s <= delta.Window.End.UTC().Format(time.DateOnly)
+		}
+		at, err := time.Parse(time.RFC3339Nano, s)
+		return err == nil && delta.Window.contains(at)
+	}
+	var valueProblems []string
+	problems := identifierJudgeOwnRows(facts, ans, delta, may, func(table, rowName string, before, after map[string]any) {
+		for _, column := range slices.Sorted(maps.Keys(after)) {
+			if before != nil && jsonEqualExact(before[column], after[column]) {
+				continue
+			}
+			var def string
+			hasDef := false
+			if before == nil && defaulted != nil {
+				def, hasDef = defaulted(table, column)
+			}
+			identifierWrittenValues(column, after[column], func(path string, leaf any) {
+				if !explained(def, hasDef && path == column, leaf) {
+					valueProblems = append(valueProblems, fmt.Sprintf("%s column %s: a value (%T) the request did not set", rowName, path, leaf))
+				}
+			})
+		}
+	})
+	return append(problems, valueProblems...)
 }
 
 // identifierNamesResource reports whether an answer's value names a resource the request may have
@@ -1066,12 +1111,12 @@ func identifierWrittenValues(path string, v any, written func(path string, leaf 
 	}
 }
 
-// TestIdentifierOwnWriteDefaultsHoldOnlyUnwrittenColumns holds main-control's oracle to its rule
-// for a column's default, under which a stored value is the schema's and not the handler's only
-// where the handler never sets that column: a row the request added may hold, in a column the build
-// never writes, exactly that column's constant default; the same constant in a column the build
-// writes is the handler's and fails, a different constant in the defaulted column fails, and an
-// updated row takes no default.
+// TestIdentifierOwnWriteDefaultsHoldOnlyUnwrittenColumns holds the H-only oracle
+// (identifierOwnWriteProblems) to its rule for a column's default, under which a stored value is
+// the schema's and not the handler's only where the handler never sets that column: a row the
+// request added may hold, in a column the build never writes, exactly that column's constant
+// default; the same constant in a column the build writes is the handler's and fails, a different
+// constant in the defaulted column fails, and an updated row takes no default.
 func TestIdentifierOwnWriteDefaultsHoldOnlyUnwrittenColumns(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
@@ -1110,10 +1155,136 @@ func TestIdentifierOwnWriteDefaultsHoldOnlyUnwrittenColumns(t *testing.T) {
 	}
 }
 
+// TestIdentifierMainControlJudgesTablesAndOwnRowsAlone holds main-control's oracle
+// (identifierOwnRowProblems) to its four rules and to no rule of the values a row holds: a row whose
+// server-derived columns hold values the request never sent passes, where the H-only oracle
+// (identifierOwnWriteProblems) fails it; and it fails a change in a table outside the request's
+// set, a row with no identifier of the request, a refused form that wrote a row, and a change in a
+// table no snapshot of the case names.
+func TestIdentifierMainControlJudgesTablesAndOwnRowsAlone(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	req := identifierBuiltRequest{Method: http.MethodPost, Path: "/api/v1/issues/IDRF-9/comments", Body: `{"body":"hi"}`,
+		IdempotencyKey: "k-1", ExtraTables: []string{"comments"}}
+	accepted := httpAnswer{status: http.StatusCreated, header: http.Header{}, body: []byte(`{"id":"c-1"}`)}
+	refused := httpAnswer{status: http.StatusBadRequest, header: http.Header{}, body: []byte(`{"code":"BAD_INPUT","error":"no"}`)}
+	window := func(tables map[string][]r4TableRow) *identifierRequestEffectDelta {
+		return &identifierRequestEffectDelta{Tables: tables, Window: identifierTimeWindow{Start: at, End: at.Add(time.Second)}}
+	}
+	added := func(after map[string]any) []r4TableRow {
+		return []r4TableRow{{Key: fmt.Sprint(after["id"]), Columns: map[string]any{"operation": "added", "after": after}}}
+	}
+	derived := window(map[string][]r4TableRow{
+		"comments":    added(map[string]any{"id": "c-1", "body": "hi", "kind": "server-derived", "seq": json.Number("41")}),
+		"events":      added(map[string]any{"id": json.Number("7"), "type": "comment.created", "payload": map[string]any{"comment_id": "c-1", "changed": []any{"body"}}}),
+		"graph_nodes": added(map[string]any{"id": "c-1", "kind": "comment"}),
+	})
+	may := identifierMayChange(req, accepted, false)
+	if problems := identifierOwnRowProblems(req, accepted, derived, may); len(problems) != 0 {
+		t.Fatalf("rows of the request's own whose columns hold server-derived values must pass: %v", problems)
+	}
+	if problems := identifierOwnWriteProblems(req, nil, accepted, derived, may, nil); len(problems) == 0 {
+		t.Fatal("the H-only oracle must still judge each value the request wrote")
+	}
+
+	for _, c := range []struct {
+		name  string
+		ans   httpAnswer
+		may   []string
+		delta *identifierRequestEffectDelta
+		want  string
+	}{
+		{"a table outside the request's set", refused, identifierMayChange(req, refused, true),
+			window(map[string][]r4TableRow{"comments": added(map[string]any{"id": "c-1", "body": "hi"})}), "table comments"},
+		{"a row with no identifier of the request", accepted, may,
+			window(map[string][]r4TableRow{"comments": added(map[string]any{"id": "c-2", "body": "other"})}), "holds no identifier"},
+		{"a refused form that wrote a row", refused, identifierMayChange(req, refused, false),
+			window(map[string][]r4TableRow{"request_keys": added(map[string]any{"id": "k-1", "status": json.Number("400")})}), "table request_keys"},
+		{"a change in a table no snapshot names", accepted, may,
+			window(map[string][]r4TableRow{"artifact_versions": added(map[string]any{"id": "c-1"})}), "table artifact_versions"},
+	} {
+		problems := identifierOwnRowProblems(req, c.ans, c.delta, c.may)
+		if len(problems) != 1 || !strings.Contains(problems[0], c.want) {
+			t.Errorf("%s must fail main-control, naming %q: %v", c.name, c.want, problems)
+		}
+	}
+	stored := window(map[string][]r4TableRow{"request_keys": added(map[string]any{"id": "k-1", "status": json.Number("400")})})
+	if problems := identifierOwnRowProblems(req, refused, stored, identifierMayChange(req, refused, true)); len(problems) != 0 {
+		t.Fatalf("a refusal the keyed layer stores under the request's own key must pass where the existing rule stores it: %v", problems)
+	}
+}
+
+// identifierRefusalBuildComparesWToB reports whether refusal-build sends a form of class to B and
+// compares B's answer and request effects with the ones warning-build stored for W, column by column
+// under the comparator's bindings (compareWarningAnswer): in complete mode, the one mode that runs
+// W, B and H, warning-build stores W's answer and effects for every form it runs, applicable or not,
+// and each class's refusal-build case sends the form to B and compares B's with W's; outside collect
+// mode a difference, or a W answer warning-build did not store, fails the case.
+func identifierRefusalBuildComparesWToB(mode string, class identifierFormClass) bool {
+	if mode != idRefModeComplete {
+		return false
+	}
+	switch class {
+	case formClassControl, formClassAnsweredBy, formClassCompat, formClassOrdinary, formClassLineEndings:
+		return true
+	}
+	return false
+}
+
+// TestIdentifierMainControlFormsAreComparedInRefusalBuild holds main-control's oracle, which judges
+// no value a changed row holds (identifierOwnRowProblems), to the comparison that does: every form
+// main-control runs, each form of each registered entry builder whose entry the inventory holds, is
+// one refusal-build compares with W's (identifierRefusalBuildComparesWToB). It names each form that
+// is not, with the reason.
+func TestIdentifierMainControlFormsAreComparedInRefusalBuild(t *testing.T) {
+	t.Parallel()
+	inv := loadIdentifierInventory(t)
+	byID := make(map[string]identifierInventoryEntry, len(inv.Entries))
+	for _, entry := range inv.Entries {
+		byID[entry.ID] = entry
+	}
+	idRefRegistryMu.Lock()
+	builders := maps.Clone(idRefEntryBuilders)
+	idRefRegistryMu.Unlock()
+	var forms int
+	var uncompared []string
+	for _, id := range slices.Sorted(maps.Keys(builders)) {
+		entry, ok := byID[id]
+		if !ok {
+			continue
+		}
+		for _, form := range builders[id].Forms {
+			forms++
+			spec, err := classifyIdentifierForm(entry, byID, form)
+			switch {
+			case err != nil:
+				uncompared = append(uncompared, fmt.Sprintf("%s/%s: refusal-build refuses the form's registration (%v)", id, form, err))
+			case !identifierRefusalBuildComparesWToB(idRefModeComplete, spec.Class):
+				uncompared = append(uncompared, fmt.Sprintf("%s/%s: refusal-build has no W-to-B comparison for class %q", id, form, spec.Class))
+			}
+		}
+	}
+	if forms == 0 {
+		t.Fatal("no form of a registered entry builder is in the inventory, so the check holds of nothing")
+	}
+	if len(uncompared) > 0 {
+		t.Errorf("%d of %d main-control forms are not compared with W's in refusal-build:\n  %s", len(uncompared), forms, strings.Join(uncompared, "\n  "))
+	}
+	t.Logf("%d main-control forms checked", forms)
+	for _, c := range []struct {
+		mode  string
+		class identifierFormClass
+	}{{idRefModeWarningOnly, formClassOrdinary}, {idRefModeProduction, formClassControl}, {idRefModeComplete, identifierFormClass("unclassified")}} {
+		if identifierRefusalBuildComparesWToB(c.mode, c.class) {
+			t.Errorf("refusal-build makes no W-to-B comparison in mode %s for class %q", c.mode, c.class)
+		}
+	}
+}
+
 // r4RequireOwnWrites holds an H-only request's window, which no other build's window is compared
-// with, to the oracle main-control's forms take: only identifierMayChange's tables change, each
-// changed row is the request's own and each value it wrote its own (identifierOwnWriteProblems),
-// with the defaults of s's own build (identifierDefaulted).
+// with, to the H-only oracle: only identifierMayChange's tables change, each changed row is the
+// request's own and each value it wrote its own (identifierOwnWriteProblems), with the defaults of
+// s's own build (identifierDefaulted).
 func r4RequireOwnWrites(t *testing.T, label string, s *identifierRoleStack, req identifierBuiltRequest, ans httpAnswer, delta *identifierRequestEffectDelta, storesRefusal bool) {
 	t.Helper()
 	defaulted := identifierDefaulted(t, s.Pool, s.Input.SourceTree)
@@ -1123,10 +1294,10 @@ func r4RequireOwnWrites(t *testing.T, label string, s *identifierRoleStack, req 
 }
 
 // TestIdentifierSourceTreesReadOnlyTheirOwnBuild holds the readers of a build's own source, the
-// write scan behind main-control's defaults and the comment-list ETag derivation, to the tree the
-// wrapper resolved for that build: the tree id computed from a directory's files is the one git
-// writes for them, each reader reads its own build's tree, and a reader handed another build's tree
-// under its own build's tree id refuses it rather than read another build's source.
+// write scan behind the H-only oracle's defaults and the comment-list ETag derivation, to the tree
+// the wrapper resolved for that build: the tree id computed from a directory's files is the one git
+// writes for them, each reader reads its own build's tree, and a reader handed another build's
+// tree under its own build's tree id refuses it rather than read another build's source.
 func TestIdentifierSourceTreesReadOnlyTheirOwnBuild(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
