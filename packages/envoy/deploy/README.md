@@ -331,7 +331,7 @@ After a newer replica writes a marked run, that holder can wait up to `verifyCla
 ### Subscribing the App to `status`
 
 The listener records commit statuses from webhooks only once the operator adds `status` to the webhook events of the GitHub App whose webhook it serves.
-Every commit any CI posts a status on then gets a record in the `envoy_ci_evidence` bucket, and, with `ENVOY_CI_REVISIONS=on`, a revision for each change: default-branch, merge-queue and tag commits too, not only pull request heads.
+Every commit any CI posts a status on then gets a record in the `envoy_ci_evidence` bucket, and, with `ENVOY_CI_REVISIONS=on`, revisions of its changes: default-branch, merge-queue and tag commits too, not only pull request heads.
 Before the subscription:
 
 1. Make sure a consumer acknowledges `ENVOY_CI_REVISIONS`. A revision stays until it is acknowledged, with no age limit, and a full stream refuses new revisions.

@@ -468,9 +468,10 @@ type StatusObservation struct {
 	// creator is the delivery's sender; otherwise GitHub's read of the head gave it.
 	Webhook bool
 	// NoBranchHead says the delivery lists every branch of the repository that contains the
-	// commit, each with its head, and the commit is none of their heads: no pull request from a
-	// branch of the repository is at the commit. GitHub lists at most githubStatusBranchesMax
-	// branches, so a list that long may leave a branch out, and says nothing.
+	// commit, each with its head as GitHub saw it when it made the status, and the commit is none
+	// of their heads: no pull request from a branch of the repository was at the commit then.
+	// GitHub lists at most githubStatusBranchesMax branches, so a list that long may leave a branch
+	// out, and says nothing.
 	NoBranchHead bool
 }
 
