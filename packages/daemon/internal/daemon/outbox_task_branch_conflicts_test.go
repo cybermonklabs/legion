@@ -9,11 +9,8 @@ package daemon
 // the state the start of tasks reaches once such plans run.
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"slices"
 	"sync"
@@ -23,7 +20,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/lockwaittest"
-	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -38,27 +34,12 @@ func newWindowRig(t *testing.T, during func(rig *taskBranchRig), tasks ...planne
 	rig := newTaskBranchRig(t, tasks...)
 	c := rig.branch(t, "c")
 	var once sync.Once
-	rig.runner.githubAPI = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost && r.URL.Path == "/repos/acme/widgets/merges" && during != nil {
-			body, err := io.ReadAll(r.Body)
-			if err != nil {
-				t.Errorf("read the merge request: %v", err)
-			}
-			r.Body = io.NopCloser(bytes.NewReader(body))
-			var merge struct {
-				Head string `json:"head"`
-			}
-			if err := json.Unmarshal(body, &merge); err != nil {
-				t.Errorf("decode the merge request: %v", err)
-			}
-			if merge.Head == rig.github.Head(t, c) {
-				once.Do(func() { during(rig) })
-			}
+	rig.serve(t, func(w http.ResponseWriter, r *http.Request) bool {
+		if during != nil && r.Method == http.MethodPost && r.URL.Path == "/repos/acme/widgets/merges" && requestFields(t, r)["head"] == rig.github.Head(t, c) {
+			once.Do(func() { during(rig) })
 		}
-		if !rig.github.Handler(w, r) {
-			githubtest.Unexpected(t, w, r)
-		}
-	}})
+		return false
+	})
 	return rig
 }
 
@@ -155,14 +136,20 @@ func TestTheJoinsConflictsNameOnlyNeedsTheTaskHolds(t *testing.T) {
 			})
 		}, twoNeeds...)
 		a := conflictingNeeds(t, rig)
+		row, err := rig.queue("d")
+		if err != nil {
+			t.Fatalf("queue task d's row: %v", err)
+		}
 
-		err := rig.attempt("d")
+		err = rig.execute(row)
 
 		holdsOnlyItsNeeds(t, rig)
 		if !errors.Is(err, wait.ErrWaiting) {
 			t.Errorf("the row whose task changed while it joined answered %v, want a wait: its next run joins the needs d holds now", err)
 		}
-		rig.run(t, "d")
+		if err := rig.execute(row); err != nil {
+			t.Fatalf("the row's next run: %v", err)
+		}
 		d := rig.task(t, "d")
 		if d.PlanVersion != 2 || !slices.Equal(d.Needs, []string{"a"}) || len(d.JoinConflicts) != 0 {
 			t.Fatalf("task d after the row's next run = version %d, needs %v, join conflicts %v; want version 2, needs [a], none", d.PlanVersion, d.Needs, d.JoinConflicts)
@@ -222,9 +209,9 @@ func TestTheJoinsConflictsReachTheGenerationTheRunGoesOnAt(t *testing.T) {
 
 // The row judges the task under the lock every fact applies under, not merely again: a later
 // version whose fact holds that lock when the row comes to write is the version the row judges, so
-// the row waits for the fact's commit, writes nothing, and waits for its next run. A judgement read
-// beside the lock would read the version the fact has not committed yet, and write c's conflict
-// onto a task that no longer needs c.
+// the row waits for the fact's commit, writes nothing, and waits for its next run, which joins the
+// needs the task holds then. A judgement read beside the lock would read the version the fact has
+// not committed yet, and write c's conflict onto a task that no longer needs c.
 func TestTheJoinsConflictsAreJudgedUnderTheFactLock(t *testing.T) {
 	t.Parallel()
 	held := make(chan pgx.Tx, 1)
@@ -243,9 +230,13 @@ func TestTheJoinsConflictsAreJudgedUnderTheFactLock(t *testing.T) {
 		}
 		held <- tx
 	}, twoNeeds...)
-	conflictingNeeds(t, rig)
+	a := conflictingNeeds(t, rig)
+	row, err := rig.queue("d")
+	if err != nil {
+		t.Fatalf("queue task d's row: %v", err)
+	}
 	done := make(chan error, 1)
-	go func() { done <- rig.attempt("d") }()
+	go func() { done <- rig.execute(row) }()
 	var fact pgx.Tx
 	select {
 	case fact = <-held:
@@ -264,10 +255,20 @@ func TestTheJoinsConflictsAreJudgedUnderTheFactLock(t *testing.T) {
 		t.Fatalf("commit the later version's fact: %v", err)
 	}
 
-	err := <-done
+	err = <-done
 
 	holdsOnlyItsNeeds(t, rig)
 	if !errors.Is(err, wait.ErrWaiting) {
 		t.Errorf("the row whose task a fact changed while it waited to write answered %v, want a wait", err)
+	}
+	if err := rig.execute(row); err != nil {
+		t.Fatalf("the row's next run: %v", err)
+	}
+	d := rig.task(t, "d")
+	if d.PlanVersion != 2 || !slices.Equal(d.Needs, []string{"a"}) || len(d.JoinConflicts) != 0 {
+		t.Fatalf("task d after the row's next run = version %d, needs %v, join conflicts %v; want version 2, needs [a], none", d.PlanVersion, d.Needs, d.JoinConflicts)
+	}
+	if head := rig.github.Head(t, d.BranchOf(taskBranchIssue.Key)); head != a {
+		t.Fatalf("task d's branch stands at %q, want task a's head %s", head, a)
 	}
 }

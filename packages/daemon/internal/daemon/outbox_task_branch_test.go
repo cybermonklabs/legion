@@ -131,28 +131,18 @@ func (rig *taskBranchRig) branch(t *testing.T, id string) string {
 	return rig.task(t, id).BranchOf(taskBranchIssue.Key)
 }
 
-// run executes the task_branch row of task id, at the issue's first generation, and fails the
-// test where the executor answers an error.
+// run executes a new task_branch row of task id at the issue's first generation once, as a lane
+// does, as a later start of the task queues one, and fails the test where the executor answers an
+// error. The row it finishes is gone, so the next run is a row of its own.
 func (rig *taskBranchRig) run(t *testing.T, id string) {
 	t.Helper()
-	if err := rig.attempt(id); err != nil {
+	row, err := rig.queue(id)
+	if err != nil {
+		t.Fatalf("queue the branch row of task %s: %v", id, err)
+	}
+	if err := rig.execute(row); err != nil {
 		t.Fatalf("execute the branch row of task %s: %v", id, err)
 	}
-}
-
-// attempt executes a new task_branch row of task id at the issue's first generation once, as a
-// lane does, and answers what the executor answered. The row is then removed, so the next attempt
-// is a row of its own, as a later start of the task queues one.
-func (rig *taskBranchRig) attempt(id string) error {
-	rowID, err := rig.queue(id)
-	if err != nil {
-		return err
-	}
-	ran := rig.execute(rowID)
-	if _, err := rig.pool.Exec(context.Background(), `delete from outbox where id = $1`, rowID); err != nil {
-		return err
-	}
-	return ran
 }
 
 // queue writes a task_branch row of task id at the issue's first generation into the outbox, as
@@ -164,40 +154,57 @@ func (rig *taskBranchRig) queue(id string) (int64, error) {
 	}
 	var rowID int64
 	err = store.Transact(context.Background(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := rig.records.Enqueue(ctx, tx, row); err != nil {
-			return err
-		}
-		return tx.QueryRow(ctx, `select max(id) from outbox where issue = $1 and kind = $2`, row.Issue, string(row.Kind)).Scan(&rowID)
+		rowID, err = rig.records.EnqueueID(ctx, tx, row)
+		return err
 	})
 	return rowID, err
 }
 
-// execute claims outbox row id, as a lane does, executes it once and settles it as a lane does: a
-// row the executor finished is removed, and any other gives its lease back, due again at once,
-// keeping what it wrote on itself. It answers what the executor answered.
+// rowLease is the lease each claim the rig makes takes on its row.
+const rowLease = time.Minute
+
+// execute claims outbox row id now, as a lane does, executes it once and settles it as a lane
+// does: a row the executor finished is removed, and any other gives its lease back, due again at
+// once, keeping what it wrote on itself. It answers what the executor answered.
 func (rig *taskBranchRig) execute(id int64) error {
+	return rig.executeAt(id, time.Now())
+}
+
+// executeAt is execute by a lane whose clock reads now: a now past the lease of a run that never
+// settled claims the row again.
+func (rig *taskBranchRig) executeAt(id int64, now time.Time) error {
+	row, ran, err := rig.runUnsettled(id, now)
+	if err != nil {
+		return err
+	}
+	if err := store.Transact(context.Background(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if ran == nil {
+			return rig.records.FinishOutbox(ctx, tx, row.ID, row.LeaseToken)
+		}
+		return rig.records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, now, ran.Error(), nil)
+	}); err != nil {
+		return err
+	}
+	return ran
+}
+
+// runUnsettled claims outbox row id at now, as a lane does, and executes it once, settling
+// nothing: the row keeps the claim's lease (rowLease), as a lane whose settle never committed
+// leaves it, so only a claim once that lease lapsed runs it again. It answers the row as claimed
+// and what the executor answered; err is a claim that failed.
+func (rig *taskBranchRig) runUnsettled(id int64, now time.Time) (row record.OutboxRow, ran, err error) {
 	ctx := context.Background()
-	var row record.OutboxRow
 	if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
-		claimed, ok, err := rig.records.ClaimRow(ctx, tx, id, time.Now(), time.Minute)
+		claimed, ok, err := rig.records.ClaimRow(ctx, tx, id, now, rowLease)
 		if err == nil && !ok {
 			err = fmt.Errorf("outbox row %d could not be claimed", id)
 		}
 		row = claimed
 		return err
 	}); err != nil {
-		return err
+		return record.OutboxRow{}, nil, err
 	}
-	ran := rig.runner.execute(ctx, row)
-	if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if ran == nil {
-			return rig.records.FinishOutbox(ctx, tx, row.ID, row.LeaseToken)
-		}
-		return rig.records.RetryOutbox(ctx, tx, row.ID, row.LeaseToken, time.Now(), ran.Error(), nil)
-	}); err != nil {
-		return err
-	}
-	return ran
+	return row, rig.runner.execute(ctx, row), nil
 }
 
 // serve points the executor at a fake GitHub that hands each request to intercept first: intercept
@@ -319,17 +326,26 @@ func TestAJoinThatConflictsIsRecordedAndTheBranchStandsOnTheFirstNeed(t *testing
 	}
 }
 
-// A row that runs again, as an outbox row can, finds each need joined already: GitHub answers each
-// merge with 204, and no ref of the repository moves.
+// A row that runs again, as an outbox row does when a lane's settle of a run that succeeded never
+// commits, joins the heads its first run kept and finds each need joined already: GitHub answers
+// each merge with 204, and no ref of the repository moves.
 func TestARowThatRunsAgainMovesNoRef(t *testing.T) {
 	t.Parallel()
 	rig := newTaskBranchRig(t, twoNeeds...)
 	rig.github.Commit(t, rig.branch(t, "a"), map[string]string{"a.txt": "a\n"}, "a")
 	rig.github.Commit(t, rig.branch(t, "c"), map[string]string{"c.txt": "c\n"}, "c")
-	rig.run(t, "d")
+	row, err := rig.queue("d")
+	if err != nil {
+		t.Fatalf("queue task d's row: %v", err)
+	}
+	if _, ran, err := rig.runUnsettled(row, time.Now()); err != nil || ran != nil {
+		t.Fatalf("the row's first run = %v (claim: %v), want it to succeed", ran, err)
+	}
 	before := rig.refs(t)
 
-	rig.run(t, "d")
+	if err := rig.executeAt(row, time.Now().Add(rowLease)); err != nil {
+		t.Fatalf("the row's run again, once its unsettled first run's lease lapsed: %v", err)
+	}
 
 	if after := rig.refs(t); after != before {
 		t.Fatalf("the refs after the row ran again:\n%s\nwant them as they were:\n%s", after, before)
