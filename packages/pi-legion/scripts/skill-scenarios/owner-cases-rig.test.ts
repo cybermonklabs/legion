@@ -60,7 +60,6 @@ import {
 } from "./scored-runs-contracts";
 import { RIG_STEP, SCRIPT_RUN, VCS_COMMAND } from "./test-limit";
 
-// These rows run several subprocesses; a bare bun test otherwise gives them only 5 seconds.
 const SCENARIO_ROW_GUARD_MS = 300_000;
 
 // A row that runs multiple subprocesses can outlast Bun's default when the file runs alone.
@@ -455,10 +454,9 @@ describe("roles-line-tree.sh", () => {
 
   // Catches: a ctl-r tree that takes out more than the one line, another line than the call (its
   // declaration, a comment or a string that names it, a test's call), or none.
-  test(
+  guardedScenario(
     "the ctl-r tree is its commit with the one line of non-test Go that calls DeploymentRolesFragment( taken out",
     () => {
-      useRowGuard(SCENARIO_ROW_GUARD_MS);
       const repo = label(CALL);
       const made = rolesLineTree(repo);
       expect({ code: made.code, stderr: made.stderr }).toEqual({ code: 0, stderr: "" });
@@ -477,8 +475,7 @@ describe("roles-line-tree.sh", () => {
       expect(readFileSync(path.join(tree, "tree", SPECS), "utf8")).toBe(
         readFileSync(path.join(repo.dir, SPECS), "utf8").replace(CALL, "")
       );
-    },
-    SCENARIO_ROW_GUARD_MS
+    }
   );
 
   // Catches: arm r made from a label that holds no such call, so its control would be head itself,
@@ -1224,10 +1221,9 @@ describe("owner_cases_session", () => {
   // bytes differ between the arms' sessions of one record, or a planning part that ends at nothing.
   // The control for the generation: in owner_cases_session, `--generation` taken off the owner's
   // claim, which the stand-in records at 1.
-  test(
+  guardedScenario(
     "the owner's session launches the case's claim on the replay's Dispatch and gh, from its catch-up record, with the guidance for arms h and d alone",
     () => {
-      useRowGuard(SCENARIO_ROW_GUARD_MS);
       const guidance = path.join(fresh("guidance"), "guidance.md");
       writeFileSync(guidance, "# Plan guidance\n");
       for (const arm of ["h", "n", "d", "e"]) {
@@ -1334,8 +1330,7 @@ describe("owner_cases_session", () => {
           sha256(path.join(root, "packages/daemon/internal/prompts/roles/architect.md"))
         );
       }
-    },
-    SCENARIO_ROW_GUARD_MS
+    }
   );
 
   // Catches: the owner's planning part ended at an act read from the run label's feature record,
@@ -1675,10 +1670,9 @@ describe("owner_cases_session", () => {
   // Catches: a case of B3 whose roles the owner's launch does not take in one of its arms, or
   // takes in a shape the label's launch could not read as `roles`; or a run of another case that
   // gives its launch a `roles` field.
-  test(
+  guardedScenario(
     "the owner's launch of a case of B3 takes the roles of its roles file in arms h and r, and a launch with no roles file names none",
     () => {
-      useRowGuard(SCENARIO_ROW_GUARD_MS);
       const guidance = path.join(fresh("guidance"), "guidance.md");
       writeFileSync(guidance, "# Plan guidance\n");
       const roles: LaunchRole[] = [
@@ -1709,8 +1703,7 @@ describe("owner_cases_session", () => {
       const none = session("h", guidance);
       expect(none.result.code).toBe(0);
       expect(JSON.parse(none.read("texts/launch-request.json"))).not.toHaveProperty("roles");
-    },
-    SCENARIO_ROW_GUARD_MS
+    }
   );
 
   // Catches: an owner whose checkout of the case's commit still holds a text its arm leaves out,
@@ -3198,10 +3191,9 @@ esac
   // started with no guidance, and a Job, of every label or of controls alone, that reads the
   // original source head's features after a control's tree is made, or never, or hands a batch
   // another record or another texts directory than the ones it read them into.
-  test(
+  guardedScenario(
     "scored-job.sh owner-cases selects each arm of the group that the case's set takes, and builds each label from the label checkout",
     () => {
-      useRowGuard(SCENARIO_ROW_GUARD_MS);
       const { repo, label, job } = plantedJob();
       const files = path.join(label.dir, "packages/pi-legion/scripts/skill-scenarios");
       /** Whether a Job's recorded rig calls hold head's tree, the read of its features in that tree
@@ -3319,8 +3311,7 @@ esac
       });
       expect(unbundled.code).toBe(2);
       expect(unbundled.stderr).toContain("SKILL_SCENARIOS_OWNER_CASES_BUNDLES '' is no directory");
-    },
-    SCENARIO_ROW_GUARD_MS
+    }
   );
 
   // Catches: a Job at a head whose record says B3 does not run that makes the ctl-r tree or
@@ -3465,40 +3456,43 @@ esac
   // cases it was given. The controls: the first test of this describe, whose head holds no
   // sub-owners, and the same Job of a head whose launch composes a sub-owner's: each run case's
   // batch starts.
-  test("scored-job.sh owner-cases leaves out each run case of a source head that holds sub-owners and launches none before it starts, and prints their cells before it stops", () => {
-    const source = featuresFile(SUB_OWNERS_FEATURES_FIXTURE);
-    const { repo, label, job } = plantedJob();
-    const all = job(["owner-cases", "all", "--case", "infra6161-claude"], {
-      PLANTED_SOURCE_FEATURES: source,
-    });
-    expect({ code: all.code, cases: all.cases }).toEqual({ code: 2, cases: "" });
-    expect(all.stderr).toContain(
-      "scored-job: the original source head runs the set of none of the Job's run cases (infra6161-h-claude infra6161-n-claude infra6161-e-claude), so the Job runs nothing"
-    );
-    expect(
-      all.calls
-        .split("\n")
-        .filter((call) => /^(label-tree|install|profile|batch-scored) /.test(call))
-    ).toEqual([`install ${repo}`, `label-tree head ${label.commit} -`]);
-    const reason = `b2: sub-owners present, but the label's launch composes no sub-owner's launch, and a sub-owner the owner's plan names must plan in the same run: ${SUB_OWNERS_FEATURES_FIXTURE.features.subOwners.launch.evidence}`;
-    expect(all.stdout.split("\n").filter((line) => line.includes("is left out"))).toEqual(
-      ["h", "n", "e"].map(
-        (arm) => `scored-job: run case infra6161-${arm}-claude is left out: set ${reason}`
-      )
-    );
-    expect(all.stdout).toContain("the cells\nthe arms\n");
-    const ran = {
-      "head\tinfra6161-h-claude": 2,
-      "head\tinfra6161-n-claude": 2,
-      "ctl-e\tinfra6161-e-claude": 2,
-    };
-    expect(
-      all.counts
-        .trim()
-        .split("\n")
-        .map((line) => JSON.parse(line))
-    ).toEqual([ran, ran]);
-  });
+  guardedScenario(
+    "scored-job.sh owner-cases leaves out each run case of a source head that holds sub-owners and launches none before it starts, and prints their cells before it stops",
+    () => {
+      const source = featuresFile(SUB_OWNERS_FEATURES_FIXTURE);
+      const { repo, label, job } = plantedJob();
+      const all = job(["owner-cases", "all", "--case", "infra6161-claude"], {
+        PLANTED_SOURCE_FEATURES: source,
+      });
+      expect({ code: all.code, cases: all.cases }).toEqual({ code: 2, cases: "" });
+      expect(all.stderr).toContain(
+        "scored-job: the original source head runs the set of none of the Job's run cases (infra6161-h-claude infra6161-n-claude infra6161-e-claude), so the Job runs nothing"
+      );
+      expect(
+        all.calls
+          .split("\n")
+          .filter((call) => /^(label-tree|install|profile|batch-scored) /.test(call))
+      ).toEqual([`install ${repo}`, `label-tree head ${label.commit} -`]);
+      const reason = `b2: sub-owners present, but the label's launch composes no sub-owner's launch, and a sub-owner the owner's plan names must plan in the same run: ${SUB_OWNERS_FEATURES_FIXTURE.features.subOwners.launch.evidence}`;
+      expect(all.stdout.split("\n").filter((line) => line.includes("is left out"))).toEqual(
+        ["h", "n", "e"].map(
+          (arm) => `scored-job: run case infra6161-${arm}-claude is left out: set ${reason}`
+        )
+      );
+      expect(all.stdout).toContain("the cells\nthe arms\n");
+      const ran = {
+        "head\tinfra6161-h-claude": 2,
+        "head\tinfra6161-n-claude": 2,
+        "ctl-e\tinfra6161-e-claude": 2,
+      };
+      expect(
+        all.counts
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line))
+      ).toEqual([ran, ran]);
+    }
+  );
 
   guardedScenario(
     "scored-job.sh owner-cases runs each run case of a source head whose launch composes a sub-owner's",
@@ -4254,10 +4248,9 @@ exit "$status"
   // head that holds no sub-owners starts none, and one whose owner's plan the label's
   // register_plan refused (409) starts none, each counted as a run as before; and, for the record,
   // in owner-cases-run.ts runSession, the catch-up record handed to the owner's session alone.
-  test(
+  guardedScenario(
     "where the source head holds sub-owners, each sub-owner the taken plans name starts after its owner in the same replay, and its plan joins the run's",
     () => {
-      useRowGuard(SCENARIO_ROW_GUARD_MS);
       const launched = subOwnerRun(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE);
       expect({ code: launched.replayed.code, stderr: launched.replayed.stderr }).toEqual({
         code: 0,
@@ -4358,8 +4351,7 @@ exit "$status"
       );
       expect(failed.sessions.map(([who]) => who)).toEqual(["owner", "build"]);
       expect(failed.caseJson).toBeUndefined();
-    },
-    SCENARIO_ROW_GUARD_MS
+    }
   );
 
   // Catches: a run that starts sub-owners asking the question in the owner's session, before the
@@ -4370,10 +4362,9 @@ exit "$status"
   // ended; or a question turn that fails scored as a run. The control: in owner-cases-run.ts
   // runCase, the question turn started before subOwnerSessions, which asks it before the
   // sub-owners. The same run of a head that holds no sub-owners asks it in the owner's session.
-  test(
+  guardedScenario(
     "where the run starts sub-owners, the owner is asked the question after the last of them, its session resumed in question/; where it starts none, the owner's session asks it",
     () => {
-      useRowGuard(SCENARIO_ROW_GUARD_MS);
       const launched = subOwnerRun(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE);
       expect({ code: launched.replayed.code, stderr: launched.replayed.stderr }).toEqual({
         code: 0,
@@ -4422,8 +4413,7 @@ exit "$status"
         "owner-cases-run.ts: the owner's question turn exited 1"
       );
       expect(failed.caseJson).toBeUndefined();
-    },
-    SCENARIO_ROW_GUARD_MS
+    }
   );
 
   // Catches: an owner's revision of its plan after the end of its planning part scored through a
@@ -4432,10 +4422,9 @@ exit "$status"
   // control: in owner-cases.ts planned, the throw at a sub-owner's state of a document the owner
   // wrote after its part ended taken out, which scores the run. The same edit with no revision
   // before it is scored.
-  test(
+  guardedScenario(
     "a sub-owner's edit of the owner's document, after the owner revised it past the end of its planning part, makes the run a rig error, and the same edit with no revision is scored",
     () => {
-      useRowGuard(SCENARIO_ROW_GUARD_MS);
       const features = featuresFile(LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE);
       const env = {
         SKILL_SCENARIOS_LABEL_FEATURES: features,
@@ -4499,8 +4488,7 @@ exit "$status"
         pass: true,
         evidence: expect.stringContaining(`${PLANNED}'s plan.md (line 3)`),
       });
-    },
-    SCENARIO_ROW_GUARD_MS
+    }
   );
 
   // Catches: a question turn whose command exits 0 and whose out.txt holds no exit line, which Oh
@@ -4534,10 +4522,9 @@ exit "$status"
   // counts as one that wrote no accepted plan. The control: the same run whose owner's own plan
   // holds that keyed join and whose question turn writes nothing is refused, so a check that never
   // reached the label would fail it.
-  test(
+  guardedScenario(
     "a selected stored joined plan is checked at the version its own write stored, not at the owner's question-turn revision of that document",
     () => {
-      useRowGuard(SCENARIO_ROW_GUARD_MS);
       const joinedRun = (files: Record<string, string>) => {
         const seen = path.join(fresh("seen"), "requests.jsonl");
         // The label's own entry: its plan-check refuses a plan whose joined step names a key, as a
@@ -4632,7 +4619,6 @@ exit "$status"
       expect(
         refusedPlan.row.outcome === "scored" ? refusedPlan.row.refused : refusedPlan.row
       ).toEqual([{ issue: PLANNED, cause: "label-plan-check" }]);
-    },
-    SCENARIO_ROW_GUARD_MS
+    }
   );
 });
