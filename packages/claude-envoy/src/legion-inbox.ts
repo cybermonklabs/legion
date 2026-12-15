@@ -530,22 +530,21 @@ export function createInboxNotifier(
     if (hold.code === undefined) host?.settled(id)
   }
 
-  /** Saves what the bridge's `transcript_unread` line of `hold` changes: the host's cannot-tell
-   *  reply and its watch of the Send (`InboxReceiptsHost.unread`). The hold then stays as that
-   *  watch, for the `settled` line a sync of the row sends later; a frame's hold rejects its
-   *  frame as that answer of its line would have, which counts toward no give-up and hands the
-   *  frame over no more. */
+  /** Saves what the bridge's `transcript_unread` line of `hold` changes. A frame's hold first
+   *  rejects its frame, as that answer of its line would have, which counts toward no give-up and
+   *  hands the frame over no more, and so ends the frame's step before the host's cannot-tell
+   *  reply (`InboxReceiptsHost.unread`), which waits for that step. The hold then stays as the
+   *  host's watch of the Send, for the `settled` line a sync of the row sends later. */
   const unread = async (
     hold: Hold,
     line: Extract<ReceiptLine, { kind: "transcript_unread" }>,
   ): Promise<void> => {
     const reason = line.error ?? "the bridge gave no reason"
-    await host?.unread([hold.id, hold.uuid], reason)
-    if (holds.get(holdKey(hold.id, hold.uuid)) !== hold) return
     const error = new InboxLegacyConflictError(hold.id, "transcript_unread", reason)
     for (const decision of hold.decisions.splice(0)) decision.reject(error)
     hold.code = undefined
     hold.line = undefined
+    await host?.unread([hold.id, hold.uuid], reason)
   }
 
   /** Saves what the bridge's `refused` line of `hold` changes. A hold no frame holds ends once its

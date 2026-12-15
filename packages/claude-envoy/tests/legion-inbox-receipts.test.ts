@@ -42,6 +42,7 @@ interface Line {
   readonly take_receipts?: boolean
   readonly of?: string
   readonly count?: number
+  readonly reads?: readonly string[]
 }
 
 /** A stand-in for the bridge's inbox (`claudebridge/inbox.go`): it records each line, keeps each

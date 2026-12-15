@@ -1346,6 +1346,12 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
               return "taken" as const
             },
             (error: unknown) => {
+              // The bridge's transcript_unread line ended the hold: as that answer of the line
+              // does, it leaves the Send unknown before any frame of it can come back.
+              if (error instanceof InboxLegacyConflictError) {
+                state.legacyConflict(key)
+                rememberBounded(cannotTell, key, ANSWERED_DELIVERIES_MAX)
+              }
               forgetRow(started.expected)
               throw error
             },
