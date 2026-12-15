@@ -373,14 +373,42 @@ func TestARestartedTaskDisclosesCarriedDefectsAfterItsNeedsAreDone(t *testing.T)
 									t.Fatalf("multi-task plan with an unbound child holds start %+v, want no child hold", issue.ChildrenWait)
 								}
 							}
+							// Each task's open run binds the pull request of its own branch. A
+							// task cannot finish implementation before that request exists.
+							taskPull := func(id string) record.PullRequest {
+								t.Helper()
+								read := func() *record.PullRequest {
+									var pr *record.PullRequest
+									onTask(t, pool, engine, root.Key, id, func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+										var err error
+										pr, err = engine.scopePullRequest(ctx, tx, s)
+										return err
+									})
+									return pr
+								}
+								pr := read()
+								if pr == nil {
+									numbers := map[string]int{"need": 50, "sibling": 51, "a": 52, "b": 53, "c": 54, "d": 55, "e": 56}
+									task := tasksOf(t, pool, engine, root.Key)[id]
+									seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: root.Repo,
+										Number: numbers[id], Branch: task.BranchOf(root.Key), Base: "main", HeadSHA: "head-" + id, Failing: []string{}})
+									pr = read()
+								}
+								if pr == nil || pr.State != record.PullRequestOpen {
+									t.Fatalf("task %s's run reads pull request %+v, want its own open pull request", id, pr)
+								}
+								return *pr
+							}
 							merges := func(task string) {
 								t.Helper()
+								pr := taskPull(task)
 								taskMoves(t, pool, engine, root.Key, task, TriggerImplementationReady, "")
 								merging := tasksOf(t, pool, engine, root.Key)
+								if merging[task].Place.Kind == record.PlaceRetro {
+									taskMoves(t, pool, engine, root.Key, task, TriggerRetroCompleted, "")
+									merging = tasksOf(t, pool, engine, root.Key)
+								}
 								assertTask(t, merging, task, record.TaskRunning, record.TaskPlace{Kind: record.PlaceMerge})
-								pr := record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: 44,
-									Branch: merging[task].BranchOf(root.Key), Base: "main", HeadSHA: "head-" + task, Failing: []string{}}
-								seedPR(t, pool, pr)
 								mustSpend(t, "the merge of task "+task+"'s pull request", apply("merged-"+task,
 									intake.PullRequestMerged{Repo: pr.Repo, Number: pr.Number, MergeSHA: "merge-" + task, HeadSHA: pr.HeadSHA}))
 								if got := issueAt(t, pool, root.Key); got != phase.Verifying {
@@ -409,11 +437,13 @@ func TestARestartedTaskDisclosesCarriedDefectsAfterItsNeedsAreDone(t *testing.T)
 								if held {
 									mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
 								}
+								taskPull("need")
 								taskMoves(t, pool, engine, root.Key, "need", TriggerImplementationReady, "")
 								if held {
 									noChildHold()
 								}
 								lacks(t, "sibling implementer", onlyStart("sibling").Task, text, earlier, request)
+								taskPull("sibling")
 								taskMoves(t, pool, engine, root.Key, "sibling", TriggerImplementationReady, "")
 								lacks(t, "added task's implementer", onlyStart("c").Task, text, earlier, request)
 								defectStands("before the merge", 0, false)
@@ -444,6 +474,7 @@ func TestARestartedTaskDisclosesCarriedDefectsAfterItsNeedsAreDone(t *testing.T)
 									noChildHold()
 								}
 								discloses("first new task's implementer", onlyStart("d").Task, replacing.Plan.Tasks[0].Text)
+								taskPull("d")
 								taskMoves(t, pool, engine, root.Key, "d", TriggerImplementationReady, "")
 								lacks(t, "second new task's implementer", onlyStart("e").Task, text, earlier, request)
 								merges("e")
@@ -463,6 +494,7 @@ func TestARestartedTaskDisclosesCarriedDefectsAfterItsNeedsAreDone(t *testing.T)
 								mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
 							}
 
+							taskPull("need")
 							taskMoves(t, pool, engine, root.Key, "need", TriggerImplementationReady, "")
 
 							tasks = identity(selection.task, "need", "sibling")
@@ -483,6 +515,7 @@ func TestARestartedTaskDisclosesCarriedDefectsAfterItsNeedsAreDone(t *testing.T)
 							discloses("fixing implementer", onlyStart(selection.task).Task, fixText)
 							lacks(t, "later-ready sibling implementer", onlyStart("sibling").Task, text, earlier, request)
 
+							taskPull(selection.task)
 							taskMoves(t, pool, engine, root.Key, selection.task, TriggerImplementationReady, "")
 							testers := startsOfTask(t, pool, root.Key, claim.RoleTester, selection.task)
 							if len(testers) != 1 {
@@ -582,8 +615,15 @@ func TestAChildHeldRestartDisclosesItsCarriedDefect(t *testing.T) {
 	discloses("released implementer", starts[0].Task)
 	taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
 	taskMoves(t, pool, engine, root.Key, "a", TriggerTesterPassed, "")
+	if task := tasksOf(t, pool, engine, root.Key)["a"]; task.Place.Kind == record.PlaceRetro {
+		taskMoves(t, pool, engine, root.Key, "a", TriggerRetroCompleted, "")
+	}
+	assertTask(t, tasksOf(t, pool, engine, root.Key), "a", record.TaskRunning, record.TaskPlace{Kind: record.PlaceMerge})
 	mustSpend(t, "the merge of a's pull request", apply("merged-a",
 		intake.PullRequestMerged{Repo: root.Repo, Number: 42, MergeSHA: "merge-a", HeadSHA: "head"}))
+	if got := issueAt(t, pool, root.Key); got != phase.Verifying {
+		t.Fatalf("%s after the merge stands in %s, want verifying", root.Key, got)
+	}
 	assertDefects(true)
 }
 

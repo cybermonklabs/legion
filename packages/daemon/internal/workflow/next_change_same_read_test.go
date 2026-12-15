@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -738,29 +739,38 @@ func sameReadLifecycle(t *testing.T) {
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			rig := sameReadRig(t, false)
-			if row.at != phase.AwaitingPerson && row.at != phase.AwaitingChildren {
-				rig.standIn(waitRoot, row.at, row.status)
+			if row.at == phase.Step || row.from == phase.Step {
+				seedStepsPlanDefining(t, rig.pool, waitRoot, changeGeneration, map[string]plan.Type{"checker": plan.TypeTesting},
+					"implementer", "checker")
+				withDeployment(rig.engine)
 			}
 			issue := rig.issue(waitRoot)
 			issue.Phase, issue.Status = row.at, row.status
-			if row.at == phase.AwaitingPerson {
+			switch {
+			case row.at == phase.AwaitingPerson:
 				issue.Awaiting = &record.Awaiting{Ask: "waiting-person", Since: record.EventMark{Seq: 1, At: rig.now}}
-			}
-			if row.at == phase.Held && row.from != "" {
-				issue.Hold = &record.Hold{From: row.from, Reason: row.reason}
-			}
-			if row.at == phase.AwaitingChildren {
-				// This is the SQL shape of TestAChangeHeldForItsChildrenEndsWithNoPullRequest.
-				if _, err := rig.pool.Exec(t.Context(), `update issues set phase = 'awaiting_children', status = 'in_progress', children_wait_start = 'planning',
-					children_wait_task = 'T1', children_wait_reason = 'children', children_wait_since = now(),
-					children_wait_children = array['LEGION-999'] where key = $1`, waitRoot); err != nil {
+				seedAt(t, rig.pool, issue, row.at)
+			case row.at == phase.AwaitingChildren:
+				issue.SetChildrenWait(&record.ChildrenWait{Start: phase.Planning, Task: "T1", Reason: "children",
+					Since: rig.now, Children: []string{"LEGION-999"}})
+				seedAt(t, rig.pool, issue, row.at)
+			case row.at == phase.Held && (row.from == "" || row.from == phase.Admitted):
+				// Legacy holds at no act retain either an unknown origin or admitted.
+				// Put the task at no act first, then hold it as the step-run upgrade does.
+				seedAt(t, rig.pool, issue, phase.Planning)
+				issue = rig.issue(waitRoot)
+				issue.Status = row.status
+				seedAt(t, rig.pool, issue, phase.Admitted)
+				if _, err := rig.pool.Exec(t.Context(), `update plan_tasks set state = 'held', hold_origin_unknown = $3
+					where issue = $1 and generation = $2`, waitRoot, int64(changeGeneration), row.from == ""); err != nil {
 					t.Fatal(err)
 				}
-			} else {
-				// A held row with no From has a nil Hold, hence SQL NULL, never an empty held_from.
-				seedRecord(t, rig.pool, func(tx pgx.Tx) error {
-					return record.NewStore().PutStanding(t.Context(), tx, issue, record.PhaseCopy{Phase: issue.Phase, Hold: issue.Hold})
-				})
+				standAsRows(t, rig.pool, waitRoot)
+			default:
+				if row.at == phase.Held {
+					issue.Hold = &record.Hold{From: row.from, Reason: row.reason}
+				}
+				seedAt(t, rig.pool, issue, row.at)
 			}
 			before, original := rig.issue(waitRoot), rig.defectRows(waitRoot)[0]
 			notices := len(noticesOfKind(t, rig.pool, waitRoot, "next-change"))

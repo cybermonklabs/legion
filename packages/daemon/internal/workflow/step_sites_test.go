@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -485,7 +486,16 @@ func TestThePromotionRecordsEachJoinedStepsOwnNumberedAgent(t *testing.T) {
 			pool := migratedPool(t)
 			engine := stepEngine(nil)
 			root := stepRoot(t, pool, joined.at)
-			seedRunningPlan(t, pool, root.Key, root.Generation, 2, "implementer", joined.words)
+			parsed, err := plan.ParseSteps("implementer " + joined.words)
+			if err != nil {
+				t.Fatalf("parse joined steps: %v", err)
+			}
+			seedPlanSteps(t, pool, root.Key, root.Generation, planSteps(plan.BuiltinRoles(), root.Key, root.Generation, "a", parsed))
+			seedRecord(t, pool, func(tx pgx.Tx) error {
+				records := record.NewStore()
+				return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, root.Key, root.Generation, "a"), stepPlace(2), record.TaskRunning)
+			})
+			standAsRows(t, pool, root.Key)
 			if _, err := pool.Exec(t.Context(), `update plan_steps set agent = role || '-2'
 				where issue = $1 and generation = $2 and position in (2, 3)`, root.Key, int64(root.Generation)); err != nil {
 				t.Fatalf("name the joined agents: %v", err)

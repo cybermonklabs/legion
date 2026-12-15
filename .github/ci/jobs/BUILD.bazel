@@ -991,7 +991,6 @@ job_steps_test(
         ":action_ci_ok_report",
         ":action_ci_unit_result",
         ":action_dispatch_results",
-        ":action_go_test_events_upload",
         ":action_setup_bazel",
         "//:.github/workflows/ci-job-envoy-infra-go.yaml",
         "//packages/daemon:go.mod",

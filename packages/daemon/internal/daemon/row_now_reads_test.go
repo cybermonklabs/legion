@@ -159,13 +159,12 @@ func TestAConflictingHeadIsWeighedAgainstTheReviewersRowNow(t *testing.T) {
 	} {
 		t.Run(standing.name, func(t *testing.T) {
 			pool := isolatedOutboxPool(t)
-			seedCapture(t, pool, standing.from, standing.status)
 			task, place := own.Task, own.Position
 			if standing.joined {
 				task, place = "a", 2
 				if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
 					return record.NewStore().PutPlan(ctx, tx, record.PlanVersion{Issue: "CAPTURE-1", Generation: 1, Source: record.PlanSourceDefault},
-						[]record.PlanTask{{Issue: "CAPTURE-1", Generation: 1, Task: "a", State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}}},
+						[]record.PlanTask{{Issue: "CAPTURE-1", Generation: 1, Task: "a", State: record.TaskWaiting}},
 						[]record.PlanStep{
 							{Issue: "CAPTURE-1", Generation: 1, Task: "a", Position: 1, Role: "tester"},
 							{Issue: "CAPTURE-1", Generation: 1, Task: "a", Position: 2, Role: "reviewer", Together: true},
@@ -174,6 +173,7 @@ func TestAConflictingHeadIsWeighedAgainstTheReviewersRowNow(t *testing.T) {
 					t.Fatalf("seed the joined review: %v", err)
 				}
 			}
+			seedCapture(t, pool, standing.from, standing.status)
 			rowNowReviewed, anotherReviewed := reviewedRows(task, place)
 			for _, tc := range []struct {
 				name     string

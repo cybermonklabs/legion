@@ -281,9 +281,14 @@ func TestAStoredTesterFirstJoinServesItsGitHubWaitInTheState(t *testing.T) {
 	if roles := runningRoles(t, pool, engine, root.Key, phase.Testing); len(roles) != 0 {
 		t.Fatalf("the reported join runs %v, want no step: both steps reported and no worker owes one", roles)
 	}
-	wait := projectedIssue(t, pool, root.Key).MergeWait
+	projected := projectedIssue(t, pool, root.Key)
+	wait := projected.MergeWait
 	if wait == nil || wait.WaitsOn != headOne || wait.MergeState != string(record.MergeStateUnknown) {
 		t.Fatalf("the state's mergeWait of the reported join = %+v, want its wait on %s in %s", wait, headOne, record.MergeStateUnknown)
+	}
+	if len(projected.Tasks) != 1 || projected.Tasks[0].Phase != string(phase.Testing) ||
+		projected.Tasks[0].MergeWait == nil || projected.Tasks[0].MergeWait.WaitsOn != headOne {
+		t.Fatalf("the reported join's task state = %+v, want testing and the same wait on %s", projected.Tasks, headOne)
 	}
 }
 

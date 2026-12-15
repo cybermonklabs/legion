@@ -355,6 +355,21 @@ func TestAStoredJoinedTechnicalReviewWaitExpiresWithoutGitHub(t *testing.T) {
 	}
 }
 
+// standSerialReviewFixture moves the task, not the issue's derived phase copy, while preserving
+// the reviewer's deferred decision and its run.
+func standSerialReviewFixture(t *testing.T, pool *pgxpool.Pool, issue record.Issue, at phase.Phase) {
+	t.Helper()
+	place, ok := record.PlaceOn(phase.Order, at)
+	if !ok {
+		t.Fatalf("default plan has no %s step", at)
+	}
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		records := record.NewStore()
+		return records.MoveTask(t.Context(), tx, storedTaskID(t, tx, records, issue.Key, issue.Generation, "default"), place, record.TaskRunning)
+	})
+	standAsRows(t, pool, issue.Key)
+}
+
 // The SQL's testing prefilter also sees serial testing. That is not an open review, and must
 // neither send the review notice nor consume its wait before the serial review resumes.
 func TestADeferredTechnicalReviewDoesNotExpireInUnrelatedTesting(t *testing.T) {
@@ -368,8 +383,7 @@ func TestADeferredTechnicalReviewDoesNotExpireInUnrelatedTesting(t *testing.T) {
 		HandoffRecord: "review-1", HandoffVersion: 1})
 	before := reviewerDecision(t, pool)
 	issue := issueOf(t, pool, engine, key)
-	issue.Phase = phase.Testing
-	seedIssue(t, pool, issue)
+	standSerialReviewFixture(t, pool, issue, phase.Testing)
 	bound := time.Minute + classify.NullMergeableTellAfter
 	if deferredReviewDue(t, pool, engine.store, issue.Project, firstConflictRead.Add(bound)) {
 		t.Fatal("unrelated serial testing opened the deferred-review sweep gate")
@@ -381,8 +395,7 @@ func TestADeferredTechnicalReviewDoesNotExpireInUnrelatedTesting(t *testing.T) {
 	if got := reviewerDecision(t, pool); before == nil || before.DeferredStuck == nil || !reflect.DeepEqual(got, before) {
 		t.Fatalf("unrelated testing changed the review's wait from %+v to %+v", before, got)
 	}
-	issue.Phase = phase.Reviewing
-	seedIssue(t, pool, issue)
+	standSerialReviewFixture(t, pool, issue, phase.Reviewing)
 	if !deferredReviewDue(t, pool, engine.store, issue.Project, firstConflictRead.Add(bound)) {
 		t.Fatal("the resumed serial review did not open its deferred-review sweep gate")
 	}
@@ -436,8 +449,7 @@ func TestTheDeferredReviewGateReadsAPullRequestOnlyWhereTheSweepCouldLeaveTheWai
 	}
 	gate("a due wait in the open review", true, 0)
 
-	issue.Phase = phase.Testing
-	seedIssue(t, pool, issue)
+	standSerialReviewFixture(t, pool, issue, phase.Testing)
 	gate("a wait that still holds in serial testing", false, 1)
 
 	moved := recordedPR(t, pool, key)

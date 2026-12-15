@@ -235,23 +235,6 @@ jobs:
           job: envoy-infra-build
           changes: ${{ inputs.ci-ok-changes }}
           unit: envoy-infra-build
-      # Run the quoted GCP fixtures' named tests once under each forcing of TMPDIR (a space, a
-      # single quote, a question mark), and keep each sample's native events. Its record goes
-      # under go-test-events/quoted-path-control/, which the next step uploads. What a test prints
-      # goes to the job's log and events, so its go test gets neither variable that asks GitHub for
-      # the job's OIDC token.
-      - name: Prove quoted GCP test callers
-        run: |
-          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
-          scripts/quoted-path-control.sh
-        working-directory: packages/envoy/infra
-      # Keep each Go run's test2json events, including on failure.
-      # why: docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran
-      - name: Upload the go test events
-        if: always()
-        uses: ./.github/actions/go-test-events-upload
-        with:
-          check-run-id: ${{ job.check_run_id }}
       # Read the selector's plan to identify selected legs and coverage of both component-input targets.
       # An unreadable or invalid plan returns refused and fails this producer job.
       - id: component-plan

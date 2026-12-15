@@ -1164,6 +1164,11 @@ func TestAReturnCarriesTheDefectsOfItsGeneration(t *testing.T) {
 	// planOfAB is the plan of task a, standing at at, which needs task b, done.
 	planOfAB := func(t *testing.T, rig *waitRig, at record.TaskPlace) {
 		t.Helper()
+		// seedRoot now writes today's default plan. Replace it rather than leaving a
+		// second sink beside a, which would give neither task the merge or retro.
+		seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+			return record.NewStore().DeletePlan(t.Context(), tx, waitRoot, waitGeneration)
+		})
 		seedTasks(t, rig.pool, waitRoot, waitGeneration,
 			planTask{id: "b", steps: []string{"implementer:b"}, agents: []claim.Agent{"impl-b"}, state: record.TaskDone, place: stepPlace(1)},
 			planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, needs: []string{"b"}, state: record.TaskRunning, place: at})

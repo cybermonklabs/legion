@@ -1618,13 +1618,13 @@ func (e *Engine) closed(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 // closingMerge is the own pull request of the task that merges of closed's issue, merged, whose
 // merge queued the close of closed, the pull request of another task of the plan
 // (closeOtherTaskPullRequests reads the same row, record.Store.MergeRunPullRequestRow): nil where
-// closed is no task's, is that pull request itself, or that pull request has not merged.
+// closed is no task's, belongs to the merging task itself, or that pull request has not merged.
 func (e *Engine) closingMerge(ctx context.Context, tx pgx.Tx, closed record.PullRequest) (*record.PullRequest, error) {
 	if closed.Task == "" {
 		return nil, nil
 	}
 	own, err := e.store.MergeRunPullRequestRow(ctx, tx, closed.Issue)
-	if err != nil || own == nil || own.State != record.PullRequestMerged || e.samePullRequest(*own, closed) {
+	if err != nil || own == nil || own.State != record.PullRequestMerged || own.Task == closed.Task || e.samePullRequest(*own, closed) {
 		return nil, err
 	}
 	return own, nil

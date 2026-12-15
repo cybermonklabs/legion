@@ -156,7 +156,7 @@ func (r *retroLineRig) walkBesideTheMerge(issue string, rating record.PlanRating
 func newRetroLineRig(t *testing.T) *retroLineRig {
 	t.Helper()
 	proof := newLiveProofOn(t, workflowNATS(t))
-	st, dsn := storeBefore(t, retroLineLacks...)
+	st, dsn := storeBefore(t, append(slices.Clone(retroLineLacks), migrationsFrom(t, "_step_runs.up.sql")...)...)
 	proof.st, proof.cfg.PostgresDSN = st, dsn
 	proof.cfg.Project = "RL" + randomSuffix(t)[:6]
 	proof.cfg.Projects = map[string]config.Project{proof.cfg.Project: {}}

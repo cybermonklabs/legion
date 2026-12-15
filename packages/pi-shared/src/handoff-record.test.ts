@@ -382,7 +382,14 @@ test("a reviewer whose step runs beside the tester's, while its issue stands in 
   const { jj, calls } = fakeJj();
   const { latestHandoff, reads } = recordingDispatch();
   await expect(
-    findHandoffReport({ phase: "testing", role: "reviewer", env, jj, latestHandoff })
+    findHandoffReport({
+      phase: "testing",
+      completionPhase: "reviewing",
+      role: "reviewer",
+      env,
+      jj,
+      latestHandoff,
+    })
   ).resolves.toEqual({ commit: HEAD, handoffId: RECORD.id, handoffVersion: RECORD.version });
   expect(reads).toEqual(["LEGION-208 review"]);
   expect(calls).toEqual([]);

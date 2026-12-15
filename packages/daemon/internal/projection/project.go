@@ -1504,6 +1504,20 @@ func taskEntry(issue *record.Issue, task string, rows []record.PhaseRow, open []
 }
 
 func taskView(issue *record.Issue, task *record.PlanTask, act record.RunningStep, pr *record.PullRequest, rows []record.PhaseRow, runs, open []record.Run, project string) api.TaskView {
+	// The task-act read omits every reported member of a join. Recover the lead step's phase
+	// from its run when all members reported but the round still waits on GitHub.
+	joinedReview := slices.Contains(issue.JoinedReviewTasks, task.Task)
+	if act.Phase == "" && joinedReview {
+		latest := int64(-1)
+		for _, run := range runs {
+			if run.Ref.Issue() == issue.Key && run.Ref.Generation() == issue.Generation &&
+				run.Ref.Place() == task.Place.StepPlace(task.Task) && run.Ref.Starts() > latest {
+				if at, ok := run.Phase(); ok {
+					act.Phase, latest = at, run.Ref.Starts()
+				}
+			}
+		}
+	}
 	view := api.TaskView{
 		ID: task.Task, State: string(task.State), Needs: task.Needs,
 		Kind: task.Place.Kind, Position: task.Place.Position, StoppedReason: task.StoppedReason,
@@ -1542,9 +1556,12 @@ func taskView(issue *record.Issue, task *record.PlanTask, act record.RunningStep
 	if pr != nil {
 		reviewer := reviewerOfTask(rows, runs, issue.Key, task.Task)
 		view.PullRequest = pullRequestView(pr, reviewer)
-		joinedReview := slices.Contains(issue.JoinedReviewTasks, task.Task)
 		if task.State == record.TaskRunning && task.StepWait == record.StepWaitNone && (act.Phase == phase.Reviewing || joinedReview) {
-			view.MergeWait = mergeWaitView(record.Issue{Phase: act.Phase, JoinedReviewTasks: issue.JoinedReviewTasks}, reviewer, pr)
+			round := record.Issue{Phase: act.Phase}
+			if joinedReview {
+				round.JoinedReviewTasks = []string{task.Task}
+			}
+			view.MergeWait = mergeWaitView(round, reviewer, pr)
 		}
 	}
 	return view

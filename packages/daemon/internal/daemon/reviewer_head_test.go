@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -19,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -385,7 +388,30 @@ func newHeldLanding(t *testing.T, role claim.Role, commits stepplan.RoleCommits)
 		at = phase.Step
 	}
 	publisher := &holderPublisher{}
-	runner, sup, _ := runnerIn(t, at, "in_progress", publisher, quietLogger())
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	if at == phase.Step {
+		typ := stepplan.TypeReview
+		if commits != nil {
+			reviews, err := commits.ReviewsRecordedHead(t.Context(), "LEGION-208", role)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reviews {
+				typ = stepplan.TypeTesting
+			}
+		}
+		if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+			version := record.PlanVersion{Issue: "LEGION-208", Generation: 1, Version: 1, Source: record.PlanSourceOwner,
+				ArtifactID: "plan-artifact", GivenBy: mustClaimToken(t, "LEGION-208", claim.RoleArchitect), GivenAt: time.Now().UTC()}
+			task := record.PlanTask{Issue: "LEGION-208", Generation: 1, Task: "a", PlanVersion: 1, State: record.TaskWaiting}
+			steps := []record.PlanStep{{Issue: "LEGION-208", Generation: 1, Task: "a", Position: 1, Role: string(role), Type: typ}}
+			return records.PutPlan(ctx, tx, version, []record.PlanTask{task}, record.NameAgents(nil, nil, nil, steps))
+		}); err != nil {
+			t.Fatalf("seed the %s's plan: %v", role, err)
+		}
+	}
+	runner, sup := runnerOn(t, pool, records, at, "in_progress", publisher, quietLogger())
 	recorded := &pullRequestHead{head: "sha-2"}
 	if commits != nil {
 		sup.deps.RoleCommits = commits

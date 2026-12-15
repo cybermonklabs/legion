@@ -85,9 +85,8 @@ func TestAnOwedEntryStartCarriesItsStepsAgentToTheClaim(t *testing.T) {
 				version := record.PlanVersion{Issue: key, Generation: 1, Version: 2, ArtifactID: "plan-artifact",
 					Source: record.PlanSourceOwner, GivenBy: owner, GivenAt: time.Date(2026, 11, 22, 0, 0, 0, 0, time.UTC)}
 				task := record.PlanTask{Issue: key, Generation: 1, Task: "p", PlanVersion: 2, BlockText: "Build the widget.",
-					State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: line.place}}
-				// The plan is written first, so the issue's seed finds its task at its step and opens
-				// that step's run (putOutboxIssue).
+					State: record.TaskWaiting}
+				// SeedAt moves the waiting task to its step and opens the leading run.
 				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 					if err := records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps); err != nil {
 						return err
@@ -105,11 +104,45 @@ func TestAnOwedEntryStartCarriesItsStepsAgentToTheClaim(t *testing.T) {
 				}
 				putOutboxIssue(t, pool, records, issue)
 				token := mustClaimToken(t, key, role)
-				// The run of the role's step holds the entry whose work the owed start sends, as a
-				// transition of the run before raised it: a phase worker's entry is its run's, never its
-				// phases row's (seedEntryRun).
-				seedEntryRun(t, pool, key, role,
-					record.RunEntry{Entry: 3, Task: fmt.Sprintf("Continue the widget. Issue: %s. Phase: %s.", key, line.at)}, time.Time{})
+				// The later member of a join needs its own open run as well as the leading
+				// member's. Give the selected run the entry that SendOwedEntry must carry.
+				if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+					plan, err := records.Plan(ctx, tx, key, issue.Generation)
+					if err != nil {
+						return err
+					}
+					if plan == nil || len(plan.Tasks) != 1 {
+						return fmt.Errorf("the issue has no single-task plan")
+					}
+					if plan.Tasks[0].State != record.TaskRunning || plan.Tasks[0].Place != (record.TaskPlace{Kind: record.PlaceStep, Position: line.place}) {
+						return fmt.Errorf("the task stands at %+v, want running at step %d", plan.Tasks[0], line.place)
+					}
+					runs, err := records.OpenRuns(ctx, tx, []string{key})
+					if err != nil {
+						return err
+					}
+					for _, run := range runs {
+						if run.Ref.Task() == plan.Tasks[0].ID && run.Ref.Position() == line.start && run.Ref.Kind() == record.PlaceStep {
+							if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
+								return err
+							}
+						}
+					}
+					at := time.Now().UTC()
+					place := record.TaskPlace{Kind: record.PlaceStep, Position: line.start}
+					_, err = records.StartRun(ctx, tx, plan.Tasks[0].ID, place, record.RunStart{Claim: token, StartedAt: at,
+						Entry: record.RunEntry{Entry: 3, Task: fmt.Sprintf("Continue the widget. Issue: %s. Phase: %s.", key, line.at)},
+						Record: func(ref record.StepRef) record.StepRecord {
+							return record.StepRecord{ID: workflow.StepID(key, issue.Generation, ref.Place(), ref.Starts()), Task: "p",
+								Step: line.start, Kind: record.PlaceStep, Role: string(role), Agent: string(token), Generation: issue.Generation, StartedAt: &at}
+						}})
+					if err != nil {
+						return err
+					}
+					return records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: role, Claim: token, StepTask: "p", StepPlace: line.start})
+				}); err != nil {
+					t.Fatalf("seed the %s's open run: %v", role, err)
+				}
 
 				// A claim the daemon suspended, recording held as the agent of its session ses-held.
 				sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())

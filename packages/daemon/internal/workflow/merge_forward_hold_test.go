@@ -542,12 +542,12 @@ func TestAMergedForwardRefusalUsesTheDeploymentsReviewPolicy(t *testing.T) {
 	} {
 		t.Run(string(tc.role), func(t *testing.T) {
 			t.Parallel()
-			pool := seedConflictIssue(t, phase.Step, "in_progress", record.PullRequest{MergeForward: &record.MergeForward{
+			pool := seedConflictIssueOn(t, phase.Step, "in_progress", record.PullRequest{MergeForward: &record.MergeForward{
 				Head: conflictHead, Base: "main", Phase: phase.Step, Landed: forwardHead,
-			}})
+			}}, func(pool *pgxpool.Pool) {
+				seedStepsAt(t, pool, "LEGION-208", 1, 2, map[string]string{string(tc.role): tc.typ}, "implementer", string(tc.role))
+			})
 			issue := storedIssue(t, pool, "LEGION-208")
-			seedStepsAt(t, pool, issue.Key, issue.Generation, 2, map[string]string{string(tc.role): tc.typ}, "implementer", string(tc.role))
-			issue = storedIssue(t, pool, issue.Key)
 			pr := recordedPR(t, pool, issue.Key)
 			pr.HeadSHA = forwardHead
 			engine := withDeployment(readsAfter(7 * time.Minute))

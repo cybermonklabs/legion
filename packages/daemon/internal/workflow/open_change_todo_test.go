@@ -29,7 +29,7 @@ func runningChange(t *testing.T, at phase.Phase, status string, hold *record.Hol
 	}
 	child := rig.issue(waitChild)
 	child.Phase, child.Hold, child.Status, child.DispatchStatus = at, hold, status, status
-	seedIssue(t, rig.pool, child)
+	seedAt(t, rig.pool, child, at)
 	return rig, requests[0], gatesOf(t, rig.pool, waitChild)
 }
 
@@ -158,12 +158,12 @@ func TestATodoOnARunningNextChangeOfATreeThatIsNotLiveIsLeftToAdmission(t *testi
 		{name: "its root closed and lingers", apart: func(t *testing.T, rig *waitRig) {
 			root, until := rig.issue(waitRoot), rig.now.Add(time.Hour)
 			root.Phase, root.Status, root.DispatchStatus, root.LingerUntil = phase.Done, "done", "done", &until
-			seedIssue(t, rig.pool, root)
+			seedAt(t, rig.pool, root, phase.Done)
 		}},
 		{name: "its root parked and lingers", apart: func(t *testing.T, rig *waitRig) {
 			root, until := rig.issue(waitRoot), rig.now.Add(time.Hour)
 			root.Phase, root.Status, root.DispatchStatus, root.LingerUntil = phase.Done, "icebox", "icebox", &until
-			seedIssue(t, rig.pool, root)
+			seedAt(t, rig.pool, root, phase.Done)
 		}},
 		{name: "the record holds no root of its tree", apart: func(t *testing.T, rig *waitRig) {
 			child := rig.issue(waitChild)

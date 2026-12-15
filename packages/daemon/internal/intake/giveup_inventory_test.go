@@ -48,14 +48,13 @@ func githubEventEnvelope(t *testing.T, id string, fields map[string]any) []byte 
 	return envelopeJSON(t, "github-inventory-"+id, "github", string(payload))
 }
 
-// No fact type keeps redelivery without a bound: one message of each of the 21 fact types
-// decodeMessage returns, on the Dispatch, GitHub and wake subjects, and one message that does not
-// decode, each failing where its handling can fail, is terminated at the bound once a given-up
-// record of it has committed. Each fails in the handler; a review and a checks settlement name a
-// pull request the daemon records, since one of any other is acknowledged with no transaction.
-// The count at the end holds the table to the 21 distinct fact types decode.go returns today; it
-// counts the table, not decode.go, so a fact type decode.go returns later is added to the table,
-// and to the count, by hand.
+// Each of the 22 distinct fact types in this inventory, from this project's issue events, GitHub
+// events and listener wakes, and one undecodable message, is terminated at the bound once its
+// given-up record has committed. Each fact fails in the handler; a review and a checks settlement
+// name a recorded pull request, since one of any other is acknowledged with no transaction.
+// The count checks this table, not decode.go; new fact types need an entry and an updated count.
+// Project and watched foreign-issue rank events have separate read-back tests (rank_readback_test.go)
+// and are not part of this inventory.
 func TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -172,7 +171,7 @@ func TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound(t *testing.T) {
 			}
 		})
 	}
-	if len(types) != 21 {
-		t.Fatalf("the inventory holds %d fact types, want the 21 decodeMessage returns", len(types))
+	if len(types) != 22 {
+		t.Fatalf("the inventory holds %d fact types, want 22", len(types))
 	}
 }
