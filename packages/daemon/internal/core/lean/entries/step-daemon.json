@@ -7,9 +7,7 @@
     "packages/daemon/internal/core/daemon/",
     "packages/daemon/internal/core/core.go",
     "packages/daemon/internal/core/workflow/",
-    "packages/daemon/internal/core/delivery/",
     "packages/daemon/internal/core/lean/Cores/Workflow/",
-    "packages/daemon/internal/core/lean/Cores/Delivery/",
     "packages/daemon/internal/core/lean/Cores/Daemon/",
     "packages/daemon/internal/core/lean/Cores/Core.lean",
     "packages/daemon/internal/core/lean/Cores/Codec.lean",
@@ -59,7 +57,6 @@
       "Cores.Daemon.TableRules",
       "Cores.Daemon.TableWire",
       "Cores.Daemon.TableWitnesses",
-      "Cores.Daemon.WorkflowDeliveryLink",
       "Cores.Daemon.WorkflowProofs",
       "Cores.Daemon.WorkflowRun",
       "Cores.Acceptance.Daemon.TableOutageEndEarly",
@@ -71,7 +68,7 @@
       "Cores.Acceptance.Daemon.RouteStartFaultAccepted",
       "Cores.Acceptance.Daemon.PriorItemsPort"
     ],
-    "archive": "Cores.Daemon.WorkflowDeliveryLink"
+    "archive": "Cores.Daemon.WorkflowLink"
   },
   "go": {
     "packages": [
@@ -81,7 +78,7 @@
     ],
     "fuzz": {
       "package": "./internal/core/daemon",
-      "target": "FuzzWorkflowDeliveryStepAgreesWithLean"
+      "target": "FuzzWorkflowStepAgreesWithLean"
     }
   },
   "theorems": [
