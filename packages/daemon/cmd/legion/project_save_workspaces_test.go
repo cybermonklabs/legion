@@ -52,10 +52,7 @@ type saveFixture struct {
 	remote       func(ghrepo.Repository) string
 	gitEnv       []string
 	aroundBundle func(dir string, bundle func() ([]byte, error)) ([]byte, error)
-	// check is the stand-in shared leak check the operator's environment names (CheckVar), and
-	// checker its manifest digest, which the fixture's pods carry: the save holds a push's guard to
-	// it, so a push runs the very check the pod runs. A test that drives a deployment running no
-	// shared check clears the pod's checker and names no check in gitEnv.
+	// checker is the stand-in check's digest, recorded by the fixture's pods by default.
 	check   string
 	checker string
 }
@@ -251,13 +248,12 @@ func operatorPause(id int64, waitsOn ...api.PauseStopView) *api.PausedView {
 		By: api.PauseActorView{Kind: "operator"}, Reason: "the cutover", WaitsOn: append([]api.PauseStopView{}, waitsOn...), Held: []api.PauseHeldView{}}
 }
 
-// fakePod is an issue pod whose filesystem is the directory root: its disk is root/legion. claims
-// are the claims it mounts, and checker is the manifest digest of the shared leak check it runs
-// ("" for a pod that runs none), which the run holds a push of its work to.
+// fakePod is an issue pod whose filesystem is the directory root: its disk is root/legion.
 type fakePod struct {
 	name, issue, phase, root string
 	claims                   []string
 	checker                  string
+	checkerErr               string
 }
 
 func (p *fakePod) clone() string {
@@ -324,7 +320,7 @@ func (f *fakeProjectPods) list(context.Context) ([]projectPod, error) {
 	defer f.mu.Unlock()
 	listed := make([]projectPod, 0, len(f.pods))
 	for _, p := range f.pods {
-		listed = append(listed, projectPod{name: p.name, issue: p.issue, phase: p.phase, claims: p.claims, checker: p.checker})
+		listed = append(listed, projectPod{name: p.name, issue: p.issue, phase: p.phase, claims: p.claims, checker: p.checker, checkerErr: p.checkerErr})
 	}
 	return listed, nil
 }

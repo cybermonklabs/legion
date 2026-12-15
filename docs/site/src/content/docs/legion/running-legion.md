@@ -2550,9 +2550,11 @@ That name can also be a task's branch, so the run creates such a branch, or take
 run in the same `--work-dir` pushed its tip, and then moves it only by a fast-forward; any other
 branch of that name refuses the copy, even one that holds its commits.
 A push goes only to the repository the daemon's record of the pod's issue names, never to one a directory of the pod's disk names, and it names its commit by id once the leak guard has cleared it.
-The guard runs the shared leak check the pod runs, held to the digest the pod carries.
-If that check cannot be resolved on the operator's machine, the run withholds that pod's pushes.
-If the pod runs no shared check, the push runs none and the report says so.
+Where the pod records a checker digest, the guard holds the shared check to that digest and
+withholds the push if it cannot resolve a matching check on the operator's machine.
+Where the pod records no checker digest, the guard runs any shared check the operator's machine
+resolves, without a digest comparison, and the report says the digest was not recorded.
+The run withholds a pod's pushes if its Sandbox's push record names another pod.
 The guard also reads the private-name rules of `LEGION_PRIVATE_NAME_RULES_FILE`, or of the daemon's `private_name_rules_file` where you name none.
 
 The run saves commits alone.

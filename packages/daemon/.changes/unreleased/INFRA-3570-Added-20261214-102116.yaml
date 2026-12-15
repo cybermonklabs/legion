@@ -8,10 +8,12 @@ body: >-
   workspace whose snapshot holds an edit. It creates that branch, or takes one only where a run in
   the same work directory pushed its tip and moves it only by a fast-forward, since the name can
   also be a task's branch. It pushes only to the repository the daemon's record of the issue names,
-  by commit id, once the leak guard clears them. It runs the pod's shared leak check, held to its
-  digest; if the check cannot be resolved here, the push is withheld. If the pod has no checker,
-  no shared check runs and the report says so. It saves commits alone: it lists each edited tracked
-  file without saving it, and a new file jj has not snapshotted is neither saved nor listed. It
+  by commit id, once the leak guard clears them. When the pod records a checker digest, the guard
+  holds the shared check to it and withholds the push if the matching check cannot be resolved.
+  When the pod records no checker digest, the guard runs any check the operator's machine resolves
+  and reports that no digest was recorded. It withholds a pod's pushes if its Sandbox's push
+  record names another pod. It saves commits alone: it lists each edited tracked file without
+  saving it, and a new file jj has not snapshotted is neither saved nor listed. It
   lists commits held by a clone's HEAD, refs except remote-tracking refs (`refs/remotes/*`) and jj's
   refs (`refs/jj/*`), older stashes, a git worktree's own ref or HEAD, or a head jj shows, where
   origin lacks them, no saved copy holds them, and one of them has a change or a description.

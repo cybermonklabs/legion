@@ -7247,10 +7247,11 @@ a role writes the directories of its pod's disk, and could plant a clone of any 
 A clone of any other repository is neither fetched nor pushed.
 The run reports it as not read, and lists each working copy's HEAD and each ref and jj head of it that no remote-tracking ref of that clone names, for you to read and push by hand.
 Each push names its commit by id, after the leak guard (`internal/leakguard`) has cleared it, so what goes is what the guard read.
-The shared check is the one whose manifest digest the issue pod was given: the run reads that digest from the pod's annotation or, for a kept pod served a check later, its owning Sandbox's record.
-It resolves the check on the operator's machine (`PUBLIC_LEAK_CHECK`, a `public-leak-check.sh` on `PATH`, or its pointer file).
-If the pod was given a checker and the operator's machine cannot resolve that same checker, the guard refuses the push with the reason.
-If the pod was given no shared checker, the run uses no shared check and says so in the report.
+The run reads the issue pod's recorded checker manifest digest from the pod's annotation or, for a kept pod served a check later, its owning Sandbox's record.
+It resolves a shared check on the operator's machine (`PUBLIC_LEAK_CHECK`, a `public-leak-check.sh` on `PATH`, or its pointer file), and holds it to that digest when one is recorded.
+If the named checker cannot be resolved or its digest differs, the guard refuses the push with the reason.
+If the pod records no checker digest, the report says so; the guard runs any shared check the operator's machine resolves without a digest comparison.
+If the Sandbox's push record names another pod, the run withholds that pod's pushes because it cannot determine the pod's checker.
 The guard also reads the private-name rules of the file `LEGION_PRIVATE_NAME_RULES_FILE` names or, where your environment names none, of the file the daemon's settings name (`private_name_rules_file`).
 A rule file this machine cannot read refuses every push.
 A copy whose commits the guard refuses is listed with the guard's report and not pushed.

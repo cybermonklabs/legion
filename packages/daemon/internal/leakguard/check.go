@@ -244,9 +244,6 @@ func (r sharedRun) remove() {
 func (g *Guard) sharedCheck(what string) (sharedRun, error) {
 	base := g.base()
 	checker := value(base, CheckerVar)
-	if g.opts.DeploymentCheckOnly && checker == "" {
-		return sharedRun{}, nil
-	}
 	check, err := g.Resolve()
 	if err != nil {
 		if NoneNamed(err) && checker == "" {

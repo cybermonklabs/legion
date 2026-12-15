@@ -395,8 +395,8 @@ func TestProjectSaveWorkspacesRefusesWhenThePodsCheckerIsNotTheResolvedCheck(t *
 	}
 }
 
-// A pod with no checker skips the operator's check but still runs private-name rules.
-func TestProjectSaveWorkspacesPushesWithNoSharedCheckWhenThePodRunsNone(t *testing.T) {
+// A pod with no recorded checker uses the operator's check when one resolves.
+func TestProjectSaveWorkspacesUsesTheOperatorCheckWhenThePodRecordsNoDigest(t *testing.T) {
 	t.Parallel()
 	for _, named := range []bool{false, true} {
 		t.Run(fmt.Sprintf("operator_check_named_%t", named), func(t *testing.T) {
@@ -411,7 +411,13 @@ func TestProjectSaveWorkspacesPushesWithNoSharedCheckWhenThePodRunsNone(t *testi
 			}
 			f.gitEnv = append(slices.Clone(f.env), leakguard.CheckVar+"="+check, "XDG_CONFIG_HOME="+t.TempDir())
 			code, stdout, stderr := f.run(f.daemon(true))
-			line := "  acme/widgets wid-1 at " + clean + ": 1 commit origin lacks, pushed to legion/WID-1.cutover-" + saveDate + " (new branch), under no shared leak check (its pod runs none); no uncommitted change to a tracked file"
+			if named {
+				if code != 1 || !strings.Contains(stdout, "the leak guard refused the push") || f.originHas(clean) {
+					t.Fatalf("exit %d; stdout:\n%s\nstderr:\n%s\nwant the operator's rejecting check to refuse the push", code, stdout, stderr)
+				}
+				return
+			}
+			line := "  acme/widgets wid-1 at " + clean + ": 1 commit origin lacks, pushed to legion/WID-1.cutover-" + saveDate + " (new branch), pod records no shared checker digest; no uncommitted change to a tracked file"
 			wantLines(t, code, stdout, stderr, 0, line)
 			if !f.originHas(clean) {
 				t.Fatalf("origin lacks clean commit %s", clean)

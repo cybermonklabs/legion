@@ -21,6 +21,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 )
@@ -803,10 +804,7 @@ func TestSavePodListingReadsLooseRefsBeforePackedRefs(t *testing.T) {
 	}
 }
 
-// podLeakChecker reads the digest a pod runs its shared leak check under: its template's own
-// annotation where it records one, else, for a kept pod served a check later, the digest its
-// owning Sandbox recorded for that very pod's uid, and nothing where the Sandbox's record names
-// another pod, cannot be read, or is absent.
+// podLeakChecker reads a template digest or the Sandbox's record for the current pod's uid.
 func TestPodLeakCheckerReadsTheTemplateThenTheSandboxRecord(t *testing.T) {
 	t.Parallel()
 	const template, served = "aa11", "bb22"
@@ -843,10 +841,13 @@ func TestKubectlPodsListReadsPushedCheckerFromOwningSandbox(t *testing.T) {
 	kubectl := filepath.Join(bin, "kubectl")
 	podJSON := `{"items":[{"metadata":{"name":"issue","uid":"pod-uid","labels":{"legion.dev/issue":"WID-1"},"ownerReferences":[{"kind":"Sandbox","name":"box","uid":"box-uid","controller":true}]},"status":{"phase":"Running"}}]}`
 	boxJSON := `{"items":[{"metadata":{"name":"box","uid":"box-uid","annotations":{"legion.dev/leak-check-pushed-manifest-sha256":"{\"pod\":\"pod-uid\",\"manifestSHA256\":\"digest\"}"}}}]}`
-	for path, body := range map[string]string{pods: podJSON, boxes: boxJSON, kubectl: "#!/bin/sh\nif [ \"$4\" = pods ]; then /bin/cat \"$PODS_JSON\"; else /bin/cat \"$BOXES_JSON\"; fi\n"} {
-		if err := os.WriteFile(path, []byte(body), 0o700); err != nil {
+	for path, body := range map[string]string{pods: podJSON, boxes: boxJSON} {
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if err := testexec.WriteFile(kubectl, []byte("#!/bin/sh\nif [ \"$4\" = pods ]; then /bin/cat \"$PODS_JSON\"; else /bin/cat \"$BOXES_JSON\"; fi\n"), 0o700); err != nil {
+		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("PODS_JSON", pods)
@@ -864,6 +865,35 @@ func TestKubectlPodsListReadsPushedCheckerFromOwningSandbox(t *testing.T) {
 	code, stdout, stderr := f.run(f.daemon(true))
 	if code != 1 || !strings.Contains(stdout, "is not the one the deployment names") || f.originHas(head) {
 		t.Fatalf("exit %d; stdout:\n%s\nstderr:\n%s\nwant refusal under the pushed digest", code, stdout, stderr)
+	}
+	// A record for the predecessor does not say what the current pod was given.
+	stale := `{"items":[{"metadata":{"name":"box","uid":"box-uid","annotations":{"legion.dev/leak-check-pushed-manifest-sha256":"{\"pod\":\"previous-pod\",\"manifestSHA256\":\"digest\"}"}}}]}`
+	if err := os.WriteFile(boxes, []byte(stale), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stalePods, err := k.list(context.Background())
+	if err != nil || len(stalePods) != 1 {
+		t.Fatalf("list stale record = %+v, %v; want one pod", stalePods, err)
+	}
+	f2 := newSaveFixture(t)
+	p2 := f2.pod("legion-widgets-wid-1", "WID-1")
+	p2.checker, p2.checkerErr = stalePods[0].checker, stalePods[0].checkerErr
+	head2 := f2.commit(f2.copyOf(p2, "wid-1", "legion/WID-1"), "work.txt", "work\n")
+	p2.asMounted(t)
+	code, stdout, stderr = f2.run(f2.daemon(true))
+	if code != 1 || !strings.Contains(stdout, "another pod") || f2.originHas(head2) {
+		t.Fatalf("exit %d; stdout:\n%s\nstderr:\n%s\nwant a stale-record refusal and no push", code, stdout, stderr)
+	}
+	annotated := strings.Replace(podJSON, `"labels":`, `"annotations":{"legion.dev/leak-checker-manifest-sha256":"digest"},"labels":`, 1)
+	if err := os.WriteFile(pods, []byte(annotated), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stalePods, err = k.list(context.Background())
+	if err != nil || len(stalePods) != 1 || !strings.Contains(stalePods[0].checkerErr, "another pod") {
+		t.Fatalf("list annotated pod with stale record = %+v, %v; want a stale-record refusal", stalePods, err)
+	}
+	if err := os.WriteFile(pods, []byte(podJSON), 0o600); err != nil {
+		t.Fatal(err)
 	}
 	if err := os.WriteFile(boxes, []byte(`{"items":[]}`), 0o600); err != nil {
 		t.Fatal(err)
