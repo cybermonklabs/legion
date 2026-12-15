@@ -6392,11 +6392,11 @@ boot and the merge window's boots. The measured server is none of them: it boots
 `BASELINE_NATS_URL` empty, a run that inherits one is refused, and the lock-wait phase admits no
 site unless the server's own `/healthz` reports `nats` null and `outbox_publisher` false, which
 `lock-waits.json` records. Each copy-rule boot's pool takes an `application_name` of its own
-from `PGAPPNAME` (`short-transactions-aux`, `-intake`, `-abandoned`, `-window`); the phase refuses
-a boot database URL whose parameters, or whose `options` assignments, set `application_name`,
-which would win over it (the name in a value, such as a database's or a password, sets nothing),
-and each such boot fails unless its outbox's LISTEN connection, which every process with NATS
-holds for its life outside any pool, shows its name once it listens. Before the probe, setup stops the
+from `PGAPPNAME` (`short-transactions-aux`, `-intake`, `-abandoned`, `-window`). A boot database
+URL that sets `application_name` wins over it, as libpq and pgx read the URL, so each such boot
+fails, and is stopped, unless its outbox's LISTEN connection, which every process with NATS holds
+for its life outside any pool, shows its own name once it listens; the recipe reads no DSN
+grammar of its own for this. Before the probe, setup stops the
 intake and the auxiliary server and waits up to 10 s for every one of those names' stopped
 backends to end, since a backend outlives its client until its statement ends and
 `pg_stat_statements` counts a copy-rule read only then; it terminates those left and waits 5 s

@@ -12736,81 +12736,6 @@ export function siteBounds(plan: LockPlan): Record<string, number> {
 }
 
 /**
- * bootDatabaseNamesApplication is whether a boot's database URL or conninfo sets application_name,
- * pgx taking the DSN's over PGAPPNAME, so a boot on it would hide its backends from the name a
- * parked lane drains them by. It reads the DSN's parameters by name - a URL's query parameters,
- * or a conninfo's keyword=value pairs, quoted or not - and the assignments in their options value
- * (optionsSet); application_name in any value alone (a database's name, a password) sets nothing.
- */
-export function bootDatabaseNamesApplication(dsn: string): boolean {
-  const sets = (name: string, value: string): boolean =>
-    name.toLowerCase() === "application_name" ||
-    (name.toLowerCase() === "options" && optionsSet(value, "application_name"));
-  if (/^postgres(?:ql)?:\/\//i.test(dsn)) {
-    let url: URL;
-    try {
-      url = new URL(dsn);
-    } catch {
-      throw new InputError("the boot database URL cannot be read");
-    }
-    return [...url.searchParams].some(([name, value]) => sets(name, value));
-  }
-  const pairs = /\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:'((?:[^'\\]|\\.)*)'|((?:[^\s'\\]|\\.)*))/gy;
-  let end = 0;
-  let named = false;
-  for (const match of dsn.matchAll(pairs)) {
-    const value = (match[2] ?? match[3] ?? "").replace(/\\(.)/g, "$1");
-    named ||= sets(match[1] ?? "", value);
-    end = (match.index ?? 0) + match[0].length;
-  }
-  if (dsn.slice(end).trim() !== "")
-    throw new InputError("the boot database conninfo cannot be read");
-  return named;
-}
-
-/**
- * optionsSet is whether a libpq options value, a server command line, sets the setting name: its
- * words split on unescaped whitespace, a backslash escaping the next character (pg_split_opts),
- * each -c name=value, -cname=value or --name=value an assignment, its name read as PostgreSQL
- * reads one, case-folded with dashes as underscores.
- */
-function optionsSet(options: string, name: string): boolean {
-  const words: string[] = [];
-  let word = "";
-  let open = false;
-  for (let index = 0; index < options.length; index++) {
-    const char = options[index] ?? "";
-    if (char === "\\" && index + 1 < options.length) {
-      word += options[++index];
-      open = true;
-    } else if (/\s/.test(char)) {
-      if (open) words.push(word);
-      word = "";
-      open = false;
-    } else {
-      word += char;
-      open = true;
-    }
-  }
-  if (open) words.push(word);
-  const assigns = (setting: string): boolean =>
-    setting.includes("=") &&
-    setting.slice(0, setting.indexOf("=")).trim().toLowerCase().replaceAll("-", "_") === name;
-  for (let index = 0; index < words.length; index++) {
-    const one = words[index] ?? "";
-    if (one === "-c") {
-      if (assigns(words[index + 1] ?? "")) return true;
-      index++;
-    } else if (one.startsWith("--")) {
-      if (assigns(one.slice(2))) return true;
-    } else if (one.startsWith("-c")) {
-      if (assigns(one.slice(2))) return true;
-    }
-  }
-  return false;
-}
-
-/**
  * MeasuredNats is the measured server's own report of NATS and its outbox, from its /healthz at
  * the base and the head: nats is null where the process runs with NATS disabled (no NATS client),
  * and outbox_publisher false where its outbox does not publish; the outbox runs only with NATS
@@ -12901,13 +12826,6 @@ async function runLockWaits(flags: Flags): Promise<number> {
   const fixture = readJSON<Fixture>(required(flags, "--fixture"));
   const out = required(flags, "--out");
   const bootScript = optional(flags, "--boot-script");
-  if (
-    bootScript !== undefined &&
-    bootDatabaseNamesApplication(process.env.ST_BOOT_DATABASE_URL ?? "")
-  )
-    throw new InputError(
-      "the boot database URL (ST_BOOT_DATABASE_URL) sets application_name, which wins over each boot's PGAPPNAME, so a parked lane could not see a copy-rule boot's backends to drain them"
-    );
   const listenerUrl = optional(flags, "--listener-url")?.replace(/\/+$/, "");
   const natsUrl = optional(flags, "--nats-url");
   const listenerIdentity = optional(flags, "--listener-token-file");
