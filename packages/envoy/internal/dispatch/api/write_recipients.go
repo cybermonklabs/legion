@@ -197,7 +197,7 @@ func (w *writeRecipientWriter) writeJSON(status int, body any) {
 	if !w.capture.complete {
 		recipients.Known = false
 	}
-	recipients = w.server.recipientsSeen(w.request, recipients)
+	// scratch control R9-1: the audience of the first answer is not held
 	if object {
 		WriteJSON(w.ResponseWriter, status, recipientJSON{body: encoded, recipients: recipients})
 		return

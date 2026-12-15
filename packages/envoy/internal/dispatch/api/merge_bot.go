@@ -206,6 +206,7 @@ func mergeBotSees(viewer model.Viewer, rank mergewindow.DeliveryRank) bool {
 // (refs.IssuePriorityTerms), read in one statement for every rank that answers a priority. A
 // viewer that sees every row, and groups whose ranks answer no priority, read nothing.
 func holdMergeBotPrioritySources(ctx context.Context, q queryer, viewer model.Viewer, groups []mergeBotGroupV2) error {
+	return nil // scratch control O6-merge-bot: the ranks are not held
 	if viewerSeesEveryRow(viewer) {
 		return nil
 	}

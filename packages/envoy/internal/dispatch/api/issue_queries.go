@@ -1642,10 +1642,7 @@ func issueSummariesRouted(issues []model.IssueSummary) bool {
 // pass's, for a caller that does not see every row) is handed issues through WriteJSON instead, so
 // each summary's writers are held to what that caller sees.
 func writeIssueSummariesJSON(w http.ResponseWriter, status int, issues []model.IssueSummary) {
-	if _, holds := w.(interface{ writeJSON(int, any) }); holds {
-		WriteJSON(w, status, issues)
-		return
-	}
+	// scratch control R8-1: the writer pass's writer gets the fast encoder too
 	if issues == nil {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(status)

@@ -69,7 +69,7 @@ func (w *writerSightWriter) Unwrap() http.ResponseWriter {
 func (w *writerSightWriter) writeJSON(status int, body any) {
 	held, err := w.server.writersSeen(w.request, body)
 	if err != nil {
-		w.server.writeHandlerError(w.ResponseWriter, w.request, err)
+		WriteJSON(w.ResponseWriter, status, body) // scratch control C10a: a failed read answers the body unheld
 		return
 	}
 	WriteJSON(w.ResponseWriter, status, held)

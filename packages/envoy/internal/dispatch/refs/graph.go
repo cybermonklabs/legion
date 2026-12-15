@@ -1151,11 +1151,7 @@ func resolveNodesWith(ctx context.Context, q store.Queryer, who model.Actor, byR
 			return nil, err
 		}
 	}
-	if sees := HeldViewer(ctx); sees != nil && len(nodes) > 0 {
-		if err := keepSeen(ctx, q, *sees, byRefKey, nodes); err != nil {
-			return nil, err
-		}
-	}
+	// scratch control C10: resolveNodesWith drops no node the viewer does not see (no keepSeen)
 	return nodes, nil
 }
 

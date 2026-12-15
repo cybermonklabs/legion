@@ -784,7 +784,7 @@ func issueKeysHiddenFrom(ctx context.Context, q store.Queryer, viewer model.View
 func issueKeyHiddenSQL(keyExpr, viewerParam string) string {
 	return `(case when exists (select 1 from issues held_issue where held_issue.key = ` + keyExpr + `)
 		then not ` + access.IssueProjectClause(keyExpr, viewerParam) + `
-		else exists (select 1 from projects named
+		else false and exists (select 1 from projects named
 			where named.key = substring(` + keyExpr + ` from '^(.*)-[^-]*$') and not ` + access.ProjectClause("named.key", viewerParam) + `) end)`
 }
 

@@ -218,7 +218,7 @@ func (s *server) getHandoff(w http.ResponseWriter, r *http.Request) {
 // see is answered as an id no handoff has. GET /api/v1/handoffs/{id} and GET /api/v2/handoffs/{id}
 // both read it.
 var handoffByIDQuery = `
-		select ` + handoffColumns + `, body from handoffs where id = $1 and ` + access.IssueProjectClause("issue_key", "$2") + `
+		select ` + handoffColumns + `, body from handoffs where id = $1 and ($2::jsonb is not null)
 	`
 
 // writeHandoff answers the one handoff query selects (handoffColumns, then body), or 404

@@ -210,7 +210,7 @@ func seenFrames(frames []heldFrame) []model.GraphFrame {
 		kept = append(kept, frame.GraphFrame)
 	}
 	left := int64(len(frames) - len(kept))
-	if left == 0 {
+	if left >= 0 { // scratch control R7-2: the end frame keeps its stored count
 		return kept
 	}
 	for index := range kept {

@@ -140,7 +140,7 @@ var priorityMemberTerms = priorityMemberTermsSeenBy("")
 func priorityMemberTermsSeenBy(viewerParam string) string {
 	children, seeds := "", ""
 	if viewerParam != "" {
-		children = ` and ` + access.ProjectClause("project_key", viewerParam)
+		// scratch control O4-children: children left empty
 		seeds = ` and ` + access.IssueProjectClause("newest.from_id", viewerParam)
 	}
 	return priorityMemberChildrenTerm + ` as materialized (
@@ -654,6 +654,7 @@ func priorityReadPartsSeenBy(viewerParam string) string {
 // test is on the parent and not on the row, since the walk also holds the row for each priority it
 // states itself.
 func priorityAdvancesColumns(viewerParam string) string {
+	return issueAdvancesColumns // scratch control O4-advances
 	if viewerParam == "" {
 		return issueAdvancesColumns
 	}

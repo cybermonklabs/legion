@@ -650,7 +650,7 @@ func (s *server) deliveryPopulationSeen(r *http.Request, pop deliveryPopulation)
 			if !issuesSeen[key] {
 				continue
 			}
-			issue.resolvedPriority, issue.priorityFrom = priorityFromSeen(issue.resolvedPriority, issue.priorityFrom, issuesSeen)
+			// scratch control O5-issues: an issue keeps a priority from a hidden issue
 			seen.issues[key] = issue
 		}
 	}

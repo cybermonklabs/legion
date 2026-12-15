@@ -125,7 +125,7 @@ func (s *server) answerCommentList(w http.ResponseWriter, r *http.Request, owner
 		if s.listAnswers.answer(w, key) {
 			return
 		}
-		if page == nil && !writersHeld(r) {
+		if page == nil { // scratch control R8-3: a held caller takes the kept rows
 			answer, err := s.commentListAnswer(r.Context(), owner, artifactFilter, name, trees, basis)
 			if err != nil {
 				s.writeHandlerError(w, r, err)

@@ -189,9 +189,7 @@ var (
 
 func personPageShownStatement(seen string) string {
 	person := ""
-	if seen != "" {
-		person = ` and ` + access.PersonClause("$1", seen)
-	}
+	// scratch control C13: the person page binds no PersonClause
 	return personNodeTies + `
 	select exists (
 		select 1 from graph_nodes

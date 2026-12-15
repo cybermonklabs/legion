@@ -54,9 +54,7 @@ func (s *server) getArchitectureTree(w http.ResponseWriter, r *http.Request) {
 	// holds them, and the read stores what it did not.
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
 	issues, err := loadTreeIssues(r.Context(), pool, project)
-	if err == nil {
-		err = s.treeIssuesSeen(r, issues)
-	}
+	// scratch control O6-tree: the tree's issues are not held (no treeIssuesSeen)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
