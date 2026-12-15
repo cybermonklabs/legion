@@ -146,8 +146,8 @@ func TestTheStateServesEachTaskOfAnIssue(t *testing.T) {
 		wantJSON, _ := json.Marshal(want)
 		t.Fatalf("%s serves tasks\n%s\nwant\n%s", key, gotJSON, wantJSON)
 	}
-	if !reflect.DeepEqual(view.PullRequest, merge) || view.MergeWait != nil {
-		t.Fatalf("%s serves pull request %+v and merge wait %+v, want %+v and no wait", key, view.PullRequest, view.MergeWait, merge)
+	if !reflect.DeepEqual(view.PullRequest, merge) || !reflect.DeepEqual(view.MergeWait, want[1].MergeWait) {
+		t.Fatalf("%s serves pull request %+v and merge wait %+v, want %+v and task b's wait %+v", key, view.PullRequest, view.MergeWait, merge, want[1].MergeWait)
 	}
 }
 
