@@ -1095,6 +1095,9 @@ It resolves the reasons for the change through independent results, not through 
    The checks keep their existing `before_merge` and `after_merge` counting and freshness rules.
    Each result must name a commit that counts under those rules.
    A comment alone never counts.
+   Where the changed record is a version of the issue's Verification document that removes a carried check, there is no check to run for that reason.
+   That version asks for a read of the checks, and a carried check the read no longer lists resolves at that read, with no result recorded.
+   Where a person approved an earlier version that holds the removed check, the close then waits in `verifying` until a person approves the version that removes it.
 4. The checker inspects conflicting results at that counting commit.
    If the run disproves an earlier result for the changed record, it sends evidence to an authorized retractor.
    This is the original recording session, the current Dispatch claimant of the issue where that result was recorded, or a person.
@@ -1104,8 +1107,8 @@ It resolves the reasons for the change through independent results, not through 
    Any failure that still applies stays recorded.
    If no authorized session can act, the architect asks a person for the authorized retraction.
 5. The checker sends the evidence back, without a `test` handoff or `handoff_complete` outside its assigned phase.
-   The architect reads `dispatch results --issue <issue>` and confirms a standing pass for each carried check.
-   The change stays open if a carried check has no result, or its answer is unread or unknown.
+   The architect reads `dispatch results --issue <issue>` and confirms a standing pass for each carried check the document still holds.
+   The change stays open if such a check has no result, or its answer is unread or unknown.
    An invalidated sole pass, an unresolved conflict or a failing carried check also keeps the change open.
    Defects and requests keep their existing withdrawal requirements.
    A production check's reason resolves only where a fresh read of the change's own generation passes every `after_merge` and `default_branch` check that names no `ci_check`.

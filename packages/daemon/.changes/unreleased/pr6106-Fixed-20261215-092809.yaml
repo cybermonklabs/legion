@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A new version of an issue's Verification document reads the issue's checks while its next change is open, as it does in verifying, so a version that removes a check whose fail the change carries resolves that reason at the read it asks for, with no result recorded and no other event. The no-pull-request route's refusal and its documentation say that such a check needs no result.
+time: 2026-12-15T09:28:09Z
+custom:
+  Issue: pr6106

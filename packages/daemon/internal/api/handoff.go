@@ -1099,6 +1099,7 @@ func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Reques
 				"A comment that only repeats this refusal is not the report. "+
 				"A comment that only points to a handoff or another record for the evidence is not the report. "+
 				"In that comment, ask your architect to have a checker that did not make the change, the issue's tester unless it made it, run each carried failed check on that record version and record each with `dispatch result` (the record version, surface, command, observation and negative control), with no `test` handoff and no completion, and then to confirm a standing pass for each in `dispatch results`. "+
+				"A carried check that this record version removes from the issue's Verification document needs no result: the read of the checks that version asks for resolves it. "+
 				"Send your architect the comment's link. "+
 				"cybermonklabs/legion's docs/site/src/content/docs/legion/concepts.md, section \"A next change without a pull request\", gives the whole route. "+
 				"Stop without an empty pull request or a completion claim. The previous merge does not authorize this completion.",
