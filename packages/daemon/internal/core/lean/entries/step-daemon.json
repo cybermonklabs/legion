@@ -1,14 +1,15 @@
 {
   "id": "step-daemon",
-  "protocol": "the composed step: its obligation table, StepTable, and the workflow core's place in it, StepWorkflow (internal/core/daemon)",
+  "protocol": "the composed step's obligation table, workflow core, and workflow stop-notice delivery route (internal/core/daemon)",
   "owner": "INFRA-6532",
   "limit": "5m",
   "code": [
     "packages/daemon/internal/core/daemon/",
-    "packages/daemon/internal/core/daemon/workflow.go",
-    "packages/daemon/internal/core/workflow/",
-    "packages/daemon/internal/core/lean/Cores/Workflow/",
     "packages/daemon/internal/core/core.go",
+    "packages/daemon/internal/core/workflow/",
+    "packages/daemon/internal/core/delivery/",
+    "packages/daemon/internal/core/lean/Cores/Workflow/",
+    "packages/daemon/internal/core/lean/Cores/Delivery/",
     "packages/daemon/internal/core/lean/Cores/Daemon/",
     "packages/daemon/internal/core/lean/Cores/Core.lean",
     "packages/daemon/internal/core/lean/Cores/Codec.lean",
@@ -38,23 +39,124 @@
       "Cores.Daemon.Faults.DropControllerNotice",
       "Cores.Daemon.Faults.DropOutageJoin",
       "Cores.Daemon.Faults.IgnoreBadMoot",
+      "Cores.Daemon.Faults.NoticeDischarge",
+      "Cores.Daemon.Faults.AcceptInvalidOutcome",
       "Cores.Daemon.WorkflowProofs",
       "Cores.Daemon.Faults.WorkflowStartBound",
       "Cores.Daemon.Faults.WorkflowDropsOpen",
       "Cores.Daemon.Faults.WorkflowMootPassed",
       "Cores.Daemon.Faults.WorkflowNoOwnerCheck",
-      "Cores.Daemon.Faults.WorkflowSkipsOutage"
+      "Cores.Daemon.Faults.WorkflowSkipsOutage",
+      "Cores.Daemon.Faults.WorkflowNoticePublish",
+      "Cores.Daemon.WorkflowDeliveryLink",
+      "Cores.Daemon.WorkflowDeliveryProofs",
+      "Cores.Daemon.Faults.WorkflowDeliveryNotice",
+      "Cores.Daemon.WorkflowDeliveryInvariant",
+      "Cores.Daemon.WorkflowDeliveryReach",
+      "Cores.Daemon.WorkflowDeliveryStopRoute",
+      "Cores.Daemon.WorkflowDeliveryStop",
+      "Cores.Daemon.Faults.WorkflowDeliveryBinding",
+      "Cores.Daemon.Faults.WorkflowStart",
+      "Cores.Daemon.TableRules",
+      "Cores.Daemon.Faults.OutageEndWhileOpen",
+      "Cores.Daemon.Faults.OutageForgotOnRestart",
+      "Cores.Daemon.Faults.OutageDoNothing",
+      "Cores.Acceptance.Daemon.ComposedNoReady"
     ],
-    "archive": "Cores.Daemon.WorkflowLink"
+    "archive": "Cores.Daemon.WorkflowDeliveryLink"
   },
   "go": {
-    "packages": ["./internal/core/daemon/..."],
+    "packages": [
+      "./internal/core/daemon/...",
+      "./internal/core/leancodec/...",
+      "./internal/core/leancopy/..."
+    ],
     "fuzz": {
       "package": "./internal/core/daemon",
-      "target": "FuzzWorkflowStepAgreesWithLean"
+      "target": "FuzzWorkflowDeliveryStepAgreesWithLean"
     }
   },
   "theorems": [
+    {
+      "name": "Codec.decode_encode",
+      "module": "Cores.Codec",
+      "test": "TestLean_decode_encode"
+    },
+    {
+      "name": "Codec.getCount_putCount",
+      "module": "Cores.Codec",
+      "test": "TestLean_getCount_putCount"
+    },
+    {
+      "name": "Codec.getU64_putU64",
+      "module": "Cores.Codec",
+      "test": "TestLean_getU64_putU64"
+    },
+    {
+      "name": "Codec.getList_put",
+      "module": "Cores.Codec",
+      "test": "TestLean_getList_put"
+    },
+    {
+      "name": "Codec.int64_get_put",
+      "module": "Cores.Codec",
+      "test": "TestLean_int64_get_put"
+    },
+    {
+      "name": "Codec.bool_get_put",
+      "module": "Cores.Codec",
+      "test": "TestLean_bool_get_put"
+    },
+    {
+      "name": "Codec.string_get_put",
+      "module": "Cores.Codec",
+      "test": "TestLean_string_get_put"
+    },
+    {
+      "name": "Codec.list_get_put",
+      "module": "Cores.Codec",
+      "test": "TestLean_list_get_put"
+    },
+    {
+      "name": "Codec.open_get_put",
+      "module": "Cores.Codec",
+      "test": "TestLean_open_get_put"
+    },
+    {
+      "name": "Codec.close_get_put",
+      "module": "Cores.Codec",
+      "test": "TestLean_close_get_put"
+    },
+    {
+      "name": "Codec.moot_get_put",
+      "module": "Cores.Codec",
+      "test": "TestLean_moot_get_put"
+    },
+    {
+      "name": "Core.workflowNoticeSubject_slash_collision",
+      "module": "Cores.Core",
+      "test": "TestLean_workflowNoticeSubject_slash_collision"
+    },
+    {
+      "name": "Daemon.workflowDeliveryState_get_put",
+      "module": "Cores.Daemon.WorkflowDeliveryLink",
+      "test": "TestLean_workflowDeliveryState_get_put"
+    },
+    {
+      "name": "Daemon.workflowDeliveryEvent_get_put",
+      "module": "Cores.Daemon.WorkflowDeliveryLink",
+      "test": "TestLean_workflowDeliveryEvent_get_put"
+    },
+    {
+      "name": "Daemon.workflowDeliveryEffect_get_put",
+      "module": "Cores.Daemon.WorkflowDeliveryLink",
+      "test": "TestLean_workflowDeliveryEffect_get_put"
+    },
+    {
+      "name": "Daemon.workflowDeliveryRun_get_put",
+      "module": "Cores.Daemon.WorkflowDeliveryLink",
+      "test": "TestLean_workflowDeliveryRun_get_put"
+    },
     {
       "name": "Daemon.obligation_created",
       "module": "Cores.Daemon.TableProofs",
@@ -111,6 +213,16 @@
       "test": "TestLean_outageWrap_reached"
     },
     {
+      "name": "Daemon.notice_discharge",
+      "module": "Cores.Daemon.TableProofs",
+      "test": "TestLean_notice_discharge"
+    },
+    {
+      "name": "Daemon.notice_carried_ends",
+      "module": "Cores.Daemon.TableProofs",
+      "test": "TestLean_notice_carried_ends"
+    },
+    {
       "name": "Daemon.workflow_obligation_created",
       "module": "Cores.Daemon.WorkflowProofs",
       "test": "TestLean_workflow_obligation_created"
@@ -131,32 +243,669 @@
       "test": "TestLean_workflow_outage_item_holds"
     },
     {
-      "name": "Daemon.workflow_keeps_inv",
+      "name": "Daemon.workflow_notice_kept",
       "module": "Cores.Daemon.WorkflowProofs",
-      "test": "TestLean_workflow_keeps_inv"
+      "test": "TestLean_workflow_notice_kept"
     },
     {
-      "name": "Daemon.workflow_obligation_created_coverage",
+      "name": "Daemon.workflow_notice_carried",
       "module": "Cores.Daemon.WorkflowProofs",
-      "test": "TestLean_workflow_obligation_created_coverage"
+      "test": "TestLean_workflow_notice_carried"
     },
     {
-      "name": "Daemon.workflow_obligation_kept_coverage",
-      "module": "Cores.Daemon.WorkflowProofs",
-      "test": "TestLean_workflow_obligation_kept_coverage"
+      "name": "Daemon.WorkflowDeliveryWitness.notice_carry_required",
+      "module": "Cores.Daemon.WorkflowDeliveryProofs",
+      "test": "TestLean_notice_carry_required"
     },
     {
-      "name": "Daemon.workflow_owner_told_at_check_coverage",
-      "module": "Cores.Daemon.WorkflowProofs",
-      "test": "TestLean_workflow_owner_told_at_check_coverage"
+      "name": "Daemon.WorkflowDeliveryWitness.stop_publish_wrong_attempt_and_matching_carry",
+      "module": "Cores.Daemon.WorkflowDeliveryProofs",
+      "test": "TestLean_stop_publish_wrong_attempt_and_matching_carry"
     },
     {
-      "name": "Daemon.workflow_outage_item_holds_coverage",
-      "module": "Cores.Daemon.WorkflowProofs",
-      "test": "TestLean_workflow_outage_item_holds_coverage"
+      "name": "Daemon.WorkflowDeliveryWitness.another_notice_carry_keeps_stop",
+      "module": "Cores.Daemon.WorkflowDeliveryProofs",
+      "test": "TestLean_another_notice_carry_keeps_stop"
+    },
+    {
+      "name": "Daemon.Faults.WorkflowDeliveryNotice.raw_table_carry_witness",
+      "module": "Cores.Daemon.Faults.WorkflowDeliveryNotice",
+      "test": "TestLean_raw_table_carry_witness"
+    },
+    {
+      "name": "Daemon.Faults.WorkflowDeliveryNotice.raw_table_carry_refutes_contract",
+      "module": "Cores.Daemon.Faults.WorkflowDeliveryNotice",
+      "test": "TestLean_raw_table_carry_refutes_contract"
+    },
+    {
+      "name": "Daemon.Faults.WorkflowDeliveryNotice.publish_fault_distinguished",
+      "module": "Cores.Daemon.Faults.WorkflowDeliveryNotice",
+      "test": "TestLean_publish_fault_distinguished"
+    },
+    {
+      "name": "Daemon.Faults.WorkflowDeliveryNotice.wrong_attempt_fault_distinguished",
+      "module": "Cores.Daemon.Faults.WorkflowDeliveryNotice",
+      "test": "TestLean_wrong_attempt_fault_distinguished"
+    },
+    {
+      "name": "Daemon.Faults.WorkflowDeliveryNotice.other_notice_fault_distinguished",
+      "module": "Cores.Daemon.Faults.WorkflowDeliveryNotice",
+      "test": "TestLean_other_notice_fault_distinguished"
+    },
+    {
+      "name": "Daemon.WorkflowDeliveryWitness.stop_only",
+      "module": "Cores.Daemon.WorkflowDeliveryStop",
+      "test": "TestLean_stop_only"
+    },
+    {
+      "name": "Daemon.WorkflowDeliveryWitness.workflow_step_keeps",
+      "module": "Cores.Daemon.WorkflowDeliveryStop",
+      "test": "TestLean_workflow_step_keeps"
+    },
+    {
+      "name": "Daemon.WorkflowDeliveryWitness.stop_fold_step",
+      "module": "Cores.Daemon.WorkflowDeliveryStop",
+      "test": "TestLean_stop_fold_step"
+    },
+    {
+      "name": "Daemon.WorkflowDeliveryWitness.stopFold_init",
+      "module": "Cores.Daemon.WorkflowDeliveryStop",
+      "test": "TestLean_stopFold_init"
+    },
+    {
+      "name": "Daemon.WorkflowDeliveryWitness.stop_cases",
+      "module": "Cores.Daemon.WorkflowDeliveryStop",
+      "test": "TestLean_stop_cases"
+    },
+    {
+      "name": "Daemon.WorkflowDeliveryWitness.ready_step",
+      "module": "Cores.Daemon.WorkflowDeliveryStop",
+      "test": "TestLean_ready_step"
+    },
+    {
+      "name": "Daemon.WorkflowDeliveryWitness.notice_kept",
+      "module": "Cores.Daemon.WorkflowDeliveryStop",
+      "test": "TestLean_notice_kept"
+    },
+    {
+      "name": "Daemon.WorkflowDeliveryWitness.new_notice_stop",
+      "module": "Cores.Daemon.WorkflowDeliveryStopRoute",
+      "test": "TestLean_new_notice_stop"
+    },
+    {
+      "name": "Daemon.WorkflowDeliveryWitness.stop_routed",
+      "module": "Cores.Daemon.WorkflowDeliveryStopRoute",
+      "test": "TestLean_stop_routed"
+    },
+    {
+      "name": "Daemon.WorkflowDeliveryWitness.issue_found",
+      "module": "Cores.Daemon.WorkflowDeliveryStopRoute",
+      "test": "TestLean_issue_found"
+    },
+    {
+      "name": "Daemon.WorkflowDeliveryWitness.paired_open_prev",
+      "module": "Cores.Daemon.WorkflowDeliveryStopRoute",
+      "test": "TestLean_paired_open_prev"
+    },
+    {
+      "name": "Daemon.WorkflowDeliveryWitness.expects_notice",
+      "module": "Cores.Daemon.WorkflowDeliveryStopRoute",
+      "test": "TestLean_expects_notice"
+    },
+    {
+      "name": "Daemon.WorkflowDeliveryWitness.stop_only_fresh",
+      "module": "Cores.Daemon.WorkflowDeliveryReach",
+      "test": "TestLean_stop_only_fresh"
+    },
+    {
+      "name": "Daemon.WorkflowDeliveryWitness.delivery_preserves",
+      "module": "Cores.Daemon.WorkflowDeliveryReach",
+      "test": "TestLean_delivery_preserves"
+    },
+    {
+      "name": "Daemon.WorkflowDeliveryWitness.shown_preserves",
+      "module": "Cores.Daemon.WorkflowDeliveryReach",
+      "test": "TestLean_shown_preserves"
+    },
+    {
+      "name": "Daemon.WorkflowDeliveryWitness.begin_preserves",
+      "module": "Cores.Daemon.WorkflowDeliveryReach",
+      "test": "TestLean_begin_preserves"
+    },
+    {
+      "name": "Daemon.WorkflowDeliveryWitness.route_keeps_tableInv",
+      "module": "Cores.Daemon.WorkflowDeliveryReach",
+      "test": "TestLean_route_keeps_tableInv"
+    },
+    {
+      "name": "Daemon.WorkflowDeliveryWitness.unrouted_unchanged",
+      "module": "Cores.Daemon.WorkflowDeliveryReach",
+      "test": "TestLean_unrouted_unchanged"
+    },
+    {
+      "name": "Daemon.WorkflowDeliveryWitness.fold_route_inv",
+      "module": "Cores.Daemon.WorkflowDeliveryReach",
+      "test": "TestLean_fold_route_inv"
+    },
+    {
+      "name": "Daemon.WorkflowDeliveryWitness.carried_route_inv",
+      "module": "Cores.Daemon.WorkflowDeliveryReach",
+      "test": "TestLean_carried_route_inv"
+    },
+    {
+      "name": "Daemon.bindInv_init",
+      "module": "Cores.Daemon.WorkflowDeliveryInvariant",
+      "test": "TestLean_bindInv_init"
+    },
+    {
+      "name": "Daemon.facts_preserves",
+      "module": "Cores.Daemon.WorkflowDeliveryInvariant",
+      "test": "TestLean_facts_preserves"
+    },
+    {
+      "name": "Daemon.up_preserves",
+      "module": "Cores.Daemon.WorkflowDeliveryInvariant",
+      "test": "TestLean_up_preserves"
+    },
+    {
+      "name": "Daemon.down_preserves",
+      "module": "Cores.Daemon.WorkflowDeliveryInvariant",
+      "test": "TestLean_down_preserves"
+    },
+    {
+      "name": "Daemon.tick_preserves",
+      "module": "Cores.Daemon.WorkflowDeliveryInvariant",
+      "test": "TestLean_tick_preserves"
+    },
+    {
+      "name": "Daemon.restart_preserves",
+      "module": "Cores.Daemon.WorkflowDeliveryInvariant",
+      "test": "TestLean_restart_preserves"
+    },
+    {
+      "name": "Daemon.published_preserves",
+      "module": "Cores.Daemon.WorkflowDeliveryInvariant",
+      "test": "TestLean_published_preserves"
+    },
+    {
+      "name": "Daemon.external_notice_ready_preserves",
+      "module": "Cores.Daemon.WorkflowDeliveryInvariant",
+      "test": "TestLean_external_notice_ready_preserves"
+    },
+    {
+      "name": "Daemon.shown_step",
+      "module": "Cores.Daemon.WorkflowDeliveryInvariant",
+      "test": "TestLean_shown_step"
+    },
+    {
+      "name": "Daemon.WorkflowDeliveryWitness.notice_carry_required_of_inv",
+      "module": "Cores.Daemon.WorkflowDeliveryProofs",
+      "test": "TestLean_notice_carry_required_of_inv"
+    },
+    {
+      "name": "Daemon.WorkflowDeliveryWitness.notice_carry_sufficient",
+      "module": "Cores.Daemon.WorkflowDeliveryProofs",
+      "test": "TestLean_notice_carry_sufficient"
+    },
+    {
+      "name": "Daemon.Faults.WorkflowDeliveryBinding.skip_binding_refutes",
+      "module": "Cores.Daemon.Faults.WorkflowDeliveryBinding",
+      "test": "TestLean_skip_binding_refutes"
+    },
+    {
+      "name": "Daemon.Faults.WorkflowDeliveryBinding.outside_ready_refutes",
+      "module": "Cores.Daemon.Faults.WorkflowDeliveryBinding",
+      "test": "TestLean_outside_ready_refutes"
+    },
+    {
+      "name": "Daemon.Faults.WorkflowDeliveryBinding.skip_binding_case",
+      "module": "Cores.Daemon.Faults.WorkflowDeliveryBinding",
+      "test": "TestLean_skip_binding_case"
+    },
+    {
+      "name": "Daemon.Faults.WorkflowDeliveryBinding.outside_ready_case",
+      "module": "Cores.Daemon.Faults.WorkflowDeliveryBinding",
+      "test": "TestLean_outside_ready_case"
+    },
+    {
+      "name": "Daemon.Faults.WorkflowDeliveryBinding.shown_without_entry_leaves_binding",
+      "module": "Cores.Daemon.Faults.WorkflowDeliveryBinding",
+      "test": "TestLean_shown_without_entry_leaves_binding"
+    },
+    {
+      "name": "Daemon.Faults.WorkflowDeliveryNotice.publish_fault_case",
+      "module": "Cores.Daemon.Faults.WorkflowDeliveryNotice",
+      "test": "TestLean_publish_fault_case"
+    },
+    {
+      "name": "Daemon.Faults.WorkflowDeliveryNotice.wrong_attempt_fault_case",
+      "module": "Cores.Daemon.Faults.WorkflowDeliveryNotice",
+      "test": "TestLean_wrong_attempt_fault_case"
+    },
+    {
+      "name": "Daemon.Faults.WorkflowDeliveryNotice.other_notice_fault_case",
+      "module": "Cores.Daemon.Faults.WorkflowDeliveryNotice",
+      "test": "TestLean_other_notice_fault_case"
+    },
+    {
+      "name": "Daemon.Faults.WorkflowDeliveryNotice.dropped_carry_case",
+      "module": "Cores.Daemon.Faults.WorkflowDeliveryNotice",
+      "test": "TestLean_dropped_carry_case"
+    },
+    {
+      "name": "Daemon.Faults.WorkflowDeliveryNotice.dropped_carry_refutes_sufficient",
+      "module": "Cores.Daemon.Faults.WorkflowDeliveryNotice",
+      "test": "TestLean_dropped_carry_refutes_sufficient"
+    },
+    {
+      "name": "Daemon.workPoint_start_order",
+      "module": "Cores.Daemon.Workflow",
+      "test": "TestLean_workPoint_start_order"
+    },
+    {
+      "name": "Daemon.Faults.WorkflowStart.start_cases",
+      "module": "Cores.Daemon.Faults.WorkflowStart",
+      "test": "TestLean_start_cases"
+    },
+    {
+      "name": "Daemon.Faults.WorkflowStart.free_core_closes_started_then_owes_and_opens",
+      "module": "Cores.Daemon.Faults.WorkflowStart",
+      "test": "TestLean_free_core_closes_started_then_owes_and_opens"
+    },
+    {
+      "name": "Daemon.Faults.WorkflowStart.owner_first_refuted",
+      "module": "Cores.Daemon.Faults.WorkflowStart",
+      "test": "TestLean_owner_first_refuted"
+    },
+    {
+      "name": "Daemon.Faults.WorkflowStart.close_without_owe_refuted",
+      "module": "Cores.Daemon.Faults.WorkflowStart",
+      "test": "TestLean_close_without_owe_refuted"
+    },
+    {
+      "name": "Daemon.validOutcome_iff_r7",
+      "module": "Cores.Daemon.TableRules",
+      "test": "TestLean_validOutcome_iff_r7"
+    },
+    {
+      "name": "Daemon.withdrawing_iff_leaf",
+      "module": "Cores.Daemon.TableRules",
+      "test": "TestLean_withdrawing_iff_leaf"
+    },
+    {
+      "name": "Daemon.workflowWithdrawal_leaf",
+      "module": "Cores.Daemon.TableRules",
+      "test": "TestLean_workflowWithdrawal_leaf"
+    },
+    {
+      "name": "Daemon.save_has_no_opener",
+      "module": "Cores.Daemon.TableRules",
+      "test": "TestLean_save_has_no_opener"
+    },
+    {
+      "name": "Daemon.deadline_met_int64",
+      "module": "Cores.Daemon.TableProofs",
+      "test": "TestLean_deadline_met_int64"
+    },
+    {
+      "name": "Daemon.Witness.itemThenNew_reached",
+      "module": "Cores.Daemon.TableWitnesses",
+      "test": "TestLean_itemThenNew_reached"
+    },
+    {
+      "name": "Daemon.Witness.restartInItem_kept",
+      "module": "Cores.Daemon.TableWitnesses",
+      "test": "TestLean_restartInItem_kept"
+    },
+    {
+      "name": "Daemon.Witness.eachKind_closed",
+      "module": "Cores.Daemon.TableWitnesses",
+      "test": "TestLean_eachKind_closed"
+    },
+    {
+      "name": "Daemon.Witness.wrapped_ask_outside_bound",
+      "module": "Cores.Daemon.TableWitnesses",
+      "test": "TestLean_wrapped_ask_outside_bound"
+    },
+    {
+      "name": "Daemon.WorkflowDeliveryWitness.route_step_readies",
+      "module": "Cores.Daemon.WorkflowDeliveryStop",
+      "test": "TestLean_route_step_readies"
+    },
+    {
+      "name": "Daemon.WorkflowDeliveryWitness.workflow_step_readies",
+      "module": "Cores.Daemon.WorkflowDeliveryStop",
+      "test": "TestLean_workflow_step_readies"
+    },
+    {
+      "name": "Daemon.WorkflowDeliveryWitness.ready_new",
+      "module": "Cores.Daemon.WorkflowDeliveryStop",
+      "test": "TestLean_ready_new"
+    },
+    {
+      "name": "Daemon.WorkflowDeliveryWitness.delivery_keeps",
+      "module": "Cores.Daemon.WorkflowDeliveryReach",
+      "test": "TestLean_delivery_keeps"
+    },
+    {
+      "name": "Daemon.WorkflowDeliveryWitness.shown_keeps",
+      "module": "Cores.Daemon.WorkflowDeliveryReach",
+      "test": "TestLean_shown_keeps"
+    },
+    {
+      "name": "Daemon.shown_step_carry",
+      "module": "Cores.Daemon.WorkflowDeliveryInvariant",
+      "test": "TestLean_shown_step_carry"
+    },
+    {
+      "name": "AcceptDaemon.NoReady.noReady_rejected",
+      "module": "Cores.Acceptance.Daemon.ComposedNoReady",
+      "test": "TestLean_noReady_rejected"
+    },
+    {
+      "name": "AcceptDaemon.NoReady.noReady_step_rejected",
+      "module": "Cores.Acceptance.Daemon.ComposedNoReady",
+      "test": "TestLean_noReady_step_rejected"
+    },
+    {
+      "name": "AcceptDaemon.NoReady.copy_readies_stop",
+      "module": "Cores.Acceptance.Daemon.ComposedNoReady",
+      "test": "TestLean_copy_readies_stop"
+    },
+    {
+      "name": "Daemon.Faults.WorkflowDeliveryBinding.first_stop_case",
+      "module": "Cores.Daemon.Faults.WorkflowDeliveryBinding",
+      "test": "TestLean_first_stop_case"
+    },
+    {
+      "name": "Daemon.Faults.WorkflowDeliveryBinding.stopless_case",
+      "module": "Cores.Daemon.Faults.WorkflowDeliveryBinding",
+      "test": "TestLean_stopless_case"
     }
   ],
   "faults": [
+    {
+      "id": "outage-end-while-open",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.OutageEndWhileOpen",
+      "refutes": "Daemon.outage_item_holds",
+      "witness": "Daemon.Faults.outage_end_while_open_breaks_outage_item_holds",
+      "test": "TestLean_outage_end_while_open_breaks_outage_item_holds",
+      "valid": "Daemon.Faults.outage_end_while_open_valid",
+      "valid_test": "TestLean_outage_end_while_open_valid"
+    },
+    {
+      "id": "outage-forgot-on-restart",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.OutageForgotOnRestart",
+      "refutes": "Daemon.outage_item_holds",
+      "witness": "Daemon.Faults.forgot_on_restart_breaks_outage_item_holds",
+      "test": "TestLean_forgot_on_restart_breaks_outage_item_holds",
+      "valid": "Daemon.Faults.forgot_on_restart_valid",
+      "valid_test": "TestLean_forgot_on_restart_valid"
+    },
+    {
+      "id": "outage-forgot-on-restart-kept",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.OutageForgotOnRestart",
+      "refutes": "Daemon.obligation_kept",
+      "witness": "Daemon.Faults.forgot_on_restart_breaks_obligation_kept",
+      "test": "TestLean_forgot_on_restart_breaks_obligation_kept",
+      "valid": "Daemon.Faults.forgot_on_restart_valid",
+      "valid_test": "TestLean_forgot_on_restart_valid"
+    },
+    {
+      "id": "outage-do-nothing",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.OutageDoNothing",
+      "refutes": "Daemon.outage_item_holds",
+      "witness": "Daemon.Faults.do_nothing_breaks_outage_item_holds",
+      "test": "TestLean_do_nothing_breaks_outage_item_holds",
+      "valid": "Daemon.Faults.do_nothing_valid",
+      "valid_test": "TestLean_do_nothing_valid"
+    },
+    {
+      "id": "notice-close-kept",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.NoticeDischarge",
+      "refutes": "Daemon.obligation_kept",
+      "witness": "Daemon.Faults.close_breaks_obligation_kept",
+      "test": "TestLean_close_breaks_obligation_kept",
+      "valid": "Daemon.Faults.notice_faults_valid",
+      "valid_test": "TestLean_notice_faults_valid"
+    },
+    {
+      "id": "notice-publish-kept",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.NoticeDischarge",
+      "refutes": "Daemon.obligation_kept",
+      "witness": "Daemon.Faults.publish_breaks_obligation_kept",
+      "test": "TestLean_publish_breaks_obligation_kept",
+      "valid": "Daemon.Faults.notice_faults_valid",
+      "valid_test": "TestLean_notice_faults_valid"
+    },
+    {
+      "id": "workflow-delivery-no-ready",
+      "kind": "lean",
+      "module": "Cores.Acceptance.Daemon.ComposedNoReady",
+      "refutes": "Daemon.WorkflowDeliveryWitness.stop_only",
+      "witness": "AcceptDaemon.NoReady.noReady_rejected",
+      "test": "TestLean_noReady_rejected"
+    },
+    {
+      "id": "workflow-delivery-no-first-stop",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.WorkflowDeliveryBinding",
+      "refutes": "Daemon.WorkflowDeliveryWitness.stop_only",
+      "witness": "Daemon.Faults.WorkflowDeliveryBinding.no_first_stop_refutes",
+      "test": "TestLean_no_first_stop_refutes"
+    },
+    {
+      "id": "workflow-delivery-drop-stopless-step",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.WorkflowDeliveryBinding",
+      "refutes": "Daemon.WorkflowDeliveryWitness.stop_only",
+      "witness": "Daemon.Faults.WorkflowDeliveryBinding.drop_stopless_refutes",
+      "test": "TestLean_drop_stopless_refutes"
+    },
+    {
+      "id": "go-codec-swapped-fields",
+      "kind": "go",
+      "test": "TestCodecAgreesWithLean_PlantedFault/swapped_fields",
+      "refutes": "TestCodecAgreesWithLean"
+    },
+    {
+      "id": "go-codec-reversed-list",
+      "kind": "go",
+      "test": "TestCodecAgreesWithLean_PlantedFault/reversed_list",
+      "refutes": "TestCodecAgreesWithLean"
+    },
+    {
+      "id": "go-codec-big-endian-int64",
+      "kind": "go",
+      "test": "TestCodecAgreesWithLean_PlantedFault/big_endian_int64",
+      "refutes": "TestCodecAgreesWithLean"
+    },
+    {
+      "id": "go-route-codec-swapped-id-fields",
+      "kind": "go",
+      "test": "TestWorkflowDeliveryCodecRoundTrip/swapped_ID_fields",
+      "refutes": "TestWorkflowDeliveryCodecRoundTrip"
+    },
+    {
+      "id": "go-dropped-external-carry-refusal",
+      "kind": "go",
+      "test": "TestWorkflowDeliveryComparisonRejectsDroppedRefusal",
+      "refutes": "TestWorkflowDeliveryStepAgreesWithLean"
+    },
+    {
+      "id": "go-start-owner-before-core",
+      "kind": "go",
+      "test": "TestWorkflowStartWorkPointFaultControls/owner_before_core",
+      "refutes": "TestWorkflowStartWorkPoint"
+    },
+    {
+      "id": "go-start-close-without-owe",
+      "kind": "go",
+      "test": "TestWorkflowStartWorkPointFaultControls/close_without_owe",
+      "refutes": "TestWorkflowStartWorkPoint"
+    },
+    {
+      "id": "go-composed-start-owner-before-core",
+      "kind": "go",
+      "test": "TestWorkflowStepAgreesWithLean_PlantedFault/start_work_point_faults/owner_before_core",
+      "refutes": "TestWorkflowStepAgreesWithLean"
+    },
+    {
+      "id": "go-composed-start-close-without-owe",
+      "kind": "go",
+      "test": "TestWorkflowStepAgreesWithLean_PlantedFault/start_work_point_faults/close_without_owe",
+      "refutes": "TestWorkflowStepAgreesWithLean"
+    },
+    {
+      "id": "workflow-start-owner-first",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.WorkflowStart",
+      "refutes": "Daemon.Faults.WorkflowStart.start_cases",
+      "witness": "Daemon.Faults.WorkflowStart.owner_first_refuted",
+      "test": "TestLean_owner_first_refuted"
+    },
+    {
+      "id": "workflow-start-close-without-owe",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.WorkflowStart",
+      "refutes": "Daemon.Faults.WorkflowStart.start_cases",
+      "witness": "Daemon.Faults.WorkflowStart.close_without_owe_refuted",
+      "test": "TestLean_close_without_owe_refuted"
+    },
+    {
+      "id": "workflow-delivery-publish",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.WorkflowDeliveryNotice",
+      "refutes": "Daemon.WorkflowDeliveryWitness.NoticeCarryRequired",
+      "witness": "Daemon.Faults.WorkflowDeliveryNotice.publish_fault_distinguished",
+      "test": "TestLean_publish_fault_distinguished"
+    },
+    {
+      "id": "workflow-delivery-wrong-attempt",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.WorkflowDeliveryNotice",
+      "refutes": "Daemon.WorkflowDeliveryWitness.NoticeCarryRequired",
+      "witness": "Daemon.Faults.WorkflowDeliveryNotice.wrong_attempt_fault_distinguished",
+      "test": "TestLean_wrong_attempt_fault_distinguished"
+    },
+    {
+      "id": "workflow-delivery-other-notice",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.WorkflowDeliveryNotice",
+      "refutes": "Daemon.WorkflowDeliveryWitness.NoticeCarryRequired",
+      "witness": "Daemon.Faults.WorkflowDeliveryNotice.other_notice_fault_distinguished",
+      "test": "TestLean_other_notice_fault_distinguished"
+    },
+    {
+      "id": "workflow-delivery-raw-table-carry",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.WorkflowDeliveryNotice",
+      "refutes": "Daemon.WorkflowDeliveryWitness.NoticeCarryRequired",
+      "witness": "Daemon.Faults.WorkflowDeliveryNotice.raw_table_carry_refutes_contract",
+      "test": "TestLean_raw_table_carry_refutes_contract"
+    },
+    {
+      "id": "workflow-delivery-dropped-carry",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.WorkflowDeliveryNotice",
+      "refutes": "Daemon.WorkflowDeliveryWitness.NoticeCarrySufficient",
+      "witness": "Daemon.Faults.WorkflowDeliveryNotice.dropped_carry_refutes_sufficient",
+      "test": "TestLean_dropped_carry_refutes_sufficient"
+    },
+    {
+      "id": "workflow-delivery-skip-binding",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.WorkflowDeliveryBinding",
+      "refutes": "Daemon.WorkflowDeliveryWitness.stop_only",
+      "witness": "Daemon.Faults.WorkflowDeliveryBinding.skip_binding_refutes",
+      "test": "TestLean_skip_binding_refutes"
+    },
+    {
+      "id": "workflow-delivery-outside-ready",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.WorkflowDeliveryBinding",
+      "refutes": "Daemon.WorkflowDeliveryWitness.stop_only",
+      "witness": "Daemon.Faults.WorkflowDeliveryBinding.outside_ready_refutes",
+      "test": "TestLean_outside_ready_refutes"
+    },
+    {
+      "id": "close-discharges-notice",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.NoticeDischarge",
+      "refutes": "Daemon.notice_discharge",
+      "witness": "Daemon.Faults.close_breaks_notice_discharge",
+      "test": "TestLean_close_breaks_notice_discharge"
+    },
+    {
+      "id": "publish-discharges-notice",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.NoticeDischarge",
+      "refutes": "Daemon.notice_discharge",
+      "witness": "Daemon.Faults.publish_breaks_notice_discharge",
+      "test": "TestLean_publish_breaks_notice_discharge"
+    },
+    {
+      "id": "accept-invalid-outcome",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.AcceptInvalidOutcome",
+      "refutes": "Daemon.obligation_kept",
+      "witness": "Daemon.Faults.accept_invalid_outcome_breaks_kept",
+      "test": "TestLean_accept_invalid_outcome_breaks_kept"
+    },
+    {
+      "id": "workflow-start-bound",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.WorkflowStartBound",
+      "refutes": "Daemon.workflow_obligation_created",
+      "witness": "Daemon.Faults.start_bound_breaks_workflow_obligation_created",
+      "test": "TestLean_start_bound_breaks_workflow_obligation_created"
+    },
+    {
+      "id": "workflow-drops-open",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.WorkflowDropsOpen",
+      "refutes": "Daemon.workflow_obligation_created",
+      "witness": "Daemon.Faults.drops_open_breaks_workflow_obligation_created",
+      "test": "TestLean_drops_open_breaks_workflow_obligation_created"
+    },
+    {
+      "id": "workflow-moot-passed",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.WorkflowMootPassed",
+      "refutes": "Daemon.workflow_obligation_kept",
+      "witness": "Daemon.Faults.moot_passed_breaks_workflow_obligation_kept",
+      "test": "TestLean_moot_passed_breaks_workflow_obligation_kept"
+    },
+    {
+      "id": "workflow-no-owner-check",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.WorkflowNoOwnerCheck",
+      "refutes": "Daemon.workflow_owner_told_at_check",
+      "witness": "Daemon.Faults.no_owner_check_breaks_workflow_owner_told_at_check",
+      "test": "TestLean_no_owner_check_breaks_workflow_owner_told_at_check"
+    },
+    {
+      "id": "workflow-skips-outage",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.WorkflowSkipsOutage",
+      "refutes": "Daemon.workflow_outage_item_holds",
+      "witness": "Daemon.Faults.skips_outage_breaks_workflow_outage_item_holds",
+      "test": "TestLean_skips_outage_breaks_workflow_outage_item_holds"
+    },
+    {
+      "id": "workflow-notice-publish",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.WorkflowNoticePublish",
+      "refutes": "Daemon.workflow_notice_kept",
+      "witness": "Daemon.Faults.notice_publish_breaks_workflow_notice_kept",
+      "test": "TestLean_notice_publish_breaks_workflow_notice_kept"
+    },
     {
       "id": "drop-on-restart",
       "kind": "lean",
@@ -360,58 +1109,6 @@
       "kind": "go",
       "test": "TestStepAgreesWithLean/a_moot_by_no_withdrawing_event_is_ignored_in_silence",
       "refutes": "TestStepAgreesWithLean"
-    },
-    {
-      "id": "workflow-start-bound",
-      "kind": "lean",
-      "module": "Cores.Daemon.Faults.WorkflowStartBound",
-      "refutes": "Daemon.workflow_obligation_created",
-      "witness": "Daemon.Faults.start_bound_breaks_workflow_obligation_created",
-      "test": "TestLean_start_bound_breaks_workflow_obligation_created"
-    },
-    {
-      "id": "workflow-drops-open",
-      "kind": "lean",
-      "module": "Cores.Daemon.Faults.WorkflowDropsOpen",
-      "refutes": "Daemon.workflow_obligation_created",
-      "witness": "Daemon.Faults.drops_open_breaks_workflow_obligation_created",
-      "test": "TestLean_drops_open_breaks_workflow_obligation_created"
-    },
-    {
-      "id": "workflow-moot-passed",
-      "kind": "lean",
-      "module": "Cores.Daemon.Faults.WorkflowMootPassed",
-      "refutes": "Daemon.workflow_obligation_kept",
-      "witness": "Daemon.Faults.moot_passed_breaks_workflow_obligation_kept",
-      "test": "TestLean_moot_passed_breaks_workflow_obligation_kept"
-    },
-    {
-      "id": "workflow-no-owner-check",
-      "kind": "lean",
-      "module": "Cores.Daemon.Faults.WorkflowNoOwnerCheck",
-      "refutes": "Daemon.workflow_owner_told_at_check",
-      "witness": "Daemon.Faults.no_owner_check_breaks_workflow_owner_told_at_check",
-      "test": "TestLean_no_owner_check_breaks_workflow_owner_told_at_check"
-    },
-    {
-      "id": "workflow-skips-outage",
-      "kind": "lean",
-      "module": "Cores.Daemon.Faults.WorkflowSkipsOutage",
-      "refutes": "Daemon.workflow_outage_item_holds",
-      "witness": "Daemon.Faults.skips_outage_breaks_workflow_outage_item_holds",
-      "test": "TestLean_skips_outage_breaks_workflow_outage_item_holds"
-    },
-    {
-      "id": "lean-route-no-owner-check",
-      "kind": "go",
-      "test": "TestWorkflowStepAgreesWithLean_PlantedFault/lean_no_owner_check",
-      "refutes": "TestWorkflowStepAgreesWithLean"
-    },
-    {
-      "id": "go-delivery-keeps-entry",
-      "kind": "go",
-      "test": "TestWorkflowStepAgreesWithLean_PlantedFault/go_delivery_keeps_entry",
-      "refutes": "TestWorkflowStepAgreesWithLean"
     }
   ]
 }

@@ -18,13 +18,12 @@ theorem moot_any_by_breaks_obligation_kept : ¬ Kept stepMootAnyBy := by
   rintro ⟨hkept, -⟩
   have hx : find? task (stateAt stepMootAnyBy defaultLimits mootAnyByRun 1).entries =
       some (newEntry defaultLimits 1000 121000 (deliver task)) := by decide
-  rcases (hkept defaultLimits _ notWithdrawing task _ hx).1 with ⟨x', hx', -⟩ | ⟨-, hperm⟩
+  rcases (hkept defaultLimits _ notWithdrawing task _ hx).1 with ⟨x', hx', -⟩ | ⟨-, hend⟩
   · have hgone : find? task (stepMootAnyBy defaultLimits (stateAt stepMootAnyBy defaultLimits
         mootAnyByRun 1) notWithdrawing).1.entries = none := by decide
     rw [hgone] at hx'
     cases hx'
-  · simp only [PermittedEnd] at hperm
-    revert hperm
+  · revert hend
     decide
 
 /-- info: 'Daemon.Faults.moot_any_by_breaks_obligation_kept' depends on axioms: [propext] -/

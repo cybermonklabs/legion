@@ -4,7 +4,7 @@ import Cores.Workflow.C5
 # CloseEarly: a report closes its run's owed task before rule 7 judges its author
 
 `report` here is the copy's `report` with one change: the close of the owed task of the report's
-run (rule 17's `closeOwed ... OutcomeAdvanced`) moves up to before rule 7, so a report refused there
+run (rule 17's `closeOwed ... Core.Advanced`) moves up to before rule 7, so a report refused there
 or later still closes it. `step` is the copy's, calling it. `refutes` shows that
 `CloseOnlyAtOutcome` does not hold of this `step`, by another author's report on the planner's
 step while the planner's task is owed.
@@ -47,12 +47,14 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   let mut row := rowAt s.rows t.id place r.role
   let (entry, ran) := entryRun s.runs t.id place r.role
   let (entry, ran) := if place == 0 then roleEntryRun s.runs r.role else (entry, ran)
+  if place == 0 && ran then
+    row := rowAt s.rows entry.task entry.place r.role
   let mut worker := entry.claim
   let (_, ok) := stepAt t place
   if ok && !ran then
     worker := claimOf s t place
   st := closeOwed st (fun o => o.task == entry.task && o.place == entry.place && o.role == r.role &&
-    o.entry == entry.entry) OutcomeAdvanced
+    o.entry == entry.entry) Core.Advanced
   if t.id != "" && worker != "" && r.claim != "" && r.claim != worker then
     return refuse st 409 "HANDOFF_NOT_THE_STEPS_WORKER" (notTheStepsWorkerWords r.claim r.role s.issue worker)
   if r.entry != 0 && entry.entry != 0 && r.entry != entry.entry then
@@ -63,11 +65,14 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
     let (word, _) := handoffOf stands
     let clause := behindClause (word != "") r.commit s.pullRequest.head entry.movedBack
     if clause != "" then
-      if !owes s.owed r.claim entry then
-        let (step, _) := stepAt t entry.place
-        st := owe st EffectOweEntry { (default : Owe) with
-          claim := r.claim, role := entry.role, task := entry.task, place := entry.place, phase := step.phase,
-          entry := entry.entry, movedBack := entry.movedBack }
+      let (step, _) := stepAt t entry.place
+      let owed : Owe := { (default : Owe) with
+        claim := r.claim, role := entry.role, task := entry.task, place := entry.place, phase := step.phase,
+        entry := entry.entry, movedBack := entry.movedBack }
+      if owes s.owed r.claim entry then
+        st := (emit st { (default : Effect) with kind := EffectOweEntry, owe := { owed with resent := true } }).2
+      else
+        st := owe st EffectOweEntry owed
       return refuse st 409 "HANDOFF_STALE_ENTRY" (staleEntryWords s.issue r.role stands entry.entry r.entry clause)
   let reported := reportedPhase s r stands
   let current := reported == stands && (stands != StepPhase || runsAt s.tasks StepPhase r.role)
@@ -81,11 +86,6 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   if s.lingers then
     return refuseSpent st r "TREE_LINGERING" (lingeringWords s.tree r.role reported s.issue)
   if late then
-    st := (emit st { (default : Effect) with
-      kind := EffectStop
-      notice := { (default : Notice) with
-        to := s.owner, kind := NoticeLateReport, task := t.id, place := t.«at»,
-        why := lateReportNoticeWords s.issue t.id t.stoppedReason t.«at» r.role r.record r.version } }).2
     return refuseSpent st r "TASK_STOPPED"
       (lateReportWords s.issue t.id t.stoppedReason t.«at» (stepAt t t.«at»).1.role)
   if r.returnTo > 0 then
@@ -148,6 +148,12 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   if lateReview then
     let (run, _) := reportedRun s r
     st := tellLateReview st ti run.entry carried row
+    if row.record != "" then
+      st := (emit st { (default : Effect) with
+        kind := EffectReportStep
+        step := { (default : StepRecord) with
+          task := entry.task, place := entry.place, role := r.role,
+          claim := row.claim, entry := entry.entry, record := row.record } }).2
     return settleStep st
   let (ended, worked) := endingOf s t stands row entry
   let pr := s.pullRequest
@@ -185,7 +191,7 @@ where
 def step (s : State) (e : Event) : State × List Effect :=
   if e.kind == EventReport then report s e.«at» e.report
   else if e.kind == EventDelivered then
-    let st := closeOwed { s, effects := [], «at» := 0 } (fun o => o.effect == e.effect) OutcomeDelivered
+    let st := closeOwed { s, effects := [], «at» := 0 } (fun o => o.effect == e.effect) Core.Delivered
     (st.s, st.effects)
   else if e.kind == EventPullRequest then pullRequestEvent s e.«at» e.pullRequest
   else (s, [])
@@ -194,12 +200,13 @@ open C5Witness in
 /-- Another claim reports the planner's step; the planner's owed task closes `advanced` anyway. -/
 theorem refutes : ¬ CloseOnlyAtOutcome step := by
   intro h
-  obtain ⟨o, -, -, ⟨-, hk, -⟩ | ⟨-, -, hT, -⟩⟩ :=
+  obtain ⟨o, -, -, ⟨-, hk, -⟩ | ⟨-, -, hT, -⟩⟩ | ⟨hs, -⟩ :=
     h (owing (at_ 1) (owedAt 1 Planner "p")) (NewReport 200 { planner with claim := "q" })
       ((step (owing (at_ 1) (owedAt 1 Planner "p")) (NewReport 200 { planner with claim := "q" })).2.getD 0
         default) (by decide) (by decide)
   · exact absurd hk (by decide)
   · exact absurd hT (by decide)
+  · exact absurd hs (by decide)
 
 /-- info: 'Workflow.Faults.CloseEarly.refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms refutes

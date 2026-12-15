@@ -118,6 +118,10 @@ def highestEntry (runs : List Run) (role : String) : Int64 := Id.run do
       high := run.entry
   return high
 
+def roleEntry (entries : List RoleEntry) (role : String) : Int64 :=
+  let (i, found) := binarySearchFunc entries role fun e r => compare e.role r
+  if found then (entries.getD i default).entry else 0
+
 def owes (owed : List Owed) (claim : String) (run : Run) : Bool := Id.run do
   for o in owed do
     if o.claim == claim && o.task == run.task && o.place == run.place && o.entry == run.entry then
@@ -145,7 +149,7 @@ def standing (t : Task) : Phase :=
   if t.state == TaskRunning || t.state == TaskPassed then
     let (step, ok) := stepAt t t.«at»
     if ok then step.phase else Admitted
-  else if t.state == TaskStopped || t.state == TaskHeldForChildren then Held
+  else if t.state == TaskStopped || t.state == TaskHeldForChildren || t.state == TaskHeld then Held
   else if t.state == TaskAwaitingChildren then AwaitingChildren
   else if t.state == TaskVerifying then Verifying
   else Done
@@ -211,6 +215,8 @@ def returnTarget (t : Task) : Int64 := Id.run do
   return 0
 
 def returnRefusal (issue : String) (t : Task) (site : Int64) (reported : Phase) (n : Int64) : String := Id.run do
+  if t.id == "" then
+    return returnNoPlanWords n issue
   if site == 0 then
     let mut roles : List String := []
     let mut p : Int64 := 1
@@ -295,7 +301,7 @@ def scopeTask (s : State) (r : Report) : String := Id.run do
     return run.task
   for t in s.tasks do
     let (step, ok) := stepAt t t.«at»
-    if ok && t.state == TaskStopped && step.role == r.role then
+    if ok && (t.state == TaskStopped || t.state == TaskHeld || t.state == TaskHeldForChildren) && step.role == r.role then
       return t.id
   if r.ownClaim then
     for t in s.tasks do
@@ -320,6 +326,13 @@ def emit (st : Stepping) (e : Effect) : Core.EffectID × Stepping :=
   let e := { e with id := st.s.lastEffect }
   (e.id, { st with effects := st.effects ++ [e] })
 
+def forgetRunningAgent (st : Stepping) (task : String) : Stepping :=
+  if !st.s.runningAgentsKnown then st
+  else
+    let (i, found) := taskIndex (st.s.runningAgents.map fun a => { (default : Task) with id := a.task }) task
+    if found then { st with s.runningAgents := st.s.runningAgents.take i ++ st.s.runningAgents.drop (i + 1) }
+    else st
+
 def refuse (st : Stepping) (status : Int64) (code words : String) : State × List Effect :=
   let (_, st) := emit st { (default : Effect) with kind := EffectRefuse, refuse := { status, code, words } }
   (st.s, st.effects)
@@ -339,7 +352,7 @@ def owe (st : Stepping) (kind : EffectKind) (o : Owe) : Stepping :=
   { st with s.owed := st.s.owed ++ [{ effect := id, claim := o.claim, task := o.task, place := o.place,
                                       role := o.role, entry := o.entry }] }
 
-def closeOwed (st : Stepping) («match» : Owed → Bool) (outcome : String) : Stepping := Id.run do
+def closeOwed (st : Stepping) («match» : Owed → Bool) (outcome : Core.Outcome) : Stepping := Id.run do
   let mut st := st
   let mut kept : List Owed := []
   for o in st.s.owed do

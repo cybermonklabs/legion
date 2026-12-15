@@ -88,6 +88,9 @@ def roundtrip (kind : UInt32) (b : ByteArray) : Option ByteArray :=
   | 37 => marked Join b
   | 38 => marked Message b
   | 39 => marked FailedInput b
+  | 40 => marked AgentOccupant b
+  | 41 => marked AgentWaiter b
+  | 42 => marked AgentWaitIdentity b
   | _ => none
 
 end Workflow.Link

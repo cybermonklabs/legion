@@ -2,15 +2,16 @@ import Cores.Workflow.ProofsBase
 import Cores.Workflow.ProofsAttest
 
 /-!
-# What the settle of the attestations moves: `settle_moves`
+# What the settle of the attestations may move: `settle_moves_frame`
 
-`Proofs.lean` reads `settleAttestations`, the last act of every taken report, through `settle_moves`
+`Proofs.lean` reads `settleAttestations`, the last act of every taken report, through `settle_moves_frame`
 (INFRA-6532 R4): the settle keeps the keys, `movedAt` and every task's id, only adds effects, and
 leaves each task as it was, made done, or, where it waited for its attestation or implements
-nothing, held waiting for attestation or moved with an `end_step` or a `join` of its id.
+nothing, held waiting for attestation or moved with an `end_step` or a `join` of its id. What the rule makes the
+settle do, `settle_moves`, is in `SettleAttest.lean`.
 
 The settle finds a task by its id (`taskIndex` answers the first task of that id), so where two
-tasks share an id, one task's pass of the loop moves the other. `settle_moves` takes distinct ids;
+tasks share an id, one task's pass of the loop moves the other. `settle_moves_frame` takes distinct ids;
 `settle_moves_false_dup` is a plan with a shared id where the statement fails.
 -/
 
@@ -127,6 +128,14 @@ theorem taskIndex_found {l : List Task} {id : String} (h : (taskIndex l id).2 = 
     simp only [hf]
     simpa [List.getD_eq_getElem?_getD, hj] using hp
 
+theorem taskIndex_bound {l : List Task} {id : String} (h : (taskIndex l id).2 = true) :
+    (taskIndex l id).1 < l.length := by
+  rw [taskIndex_eq] at h ⊢
+  rcases hf : l.findIdx? (fun t => t.id == id) with _ | j
+  · simp [hf] at h
+  · obtain ⟨hj, _, _⟩ := List.findIdx?_eq_some_iff_getElem.mp hf
+    simpa [hf] using hj
+
 /-- With distinct ids, the task of an id is the one at its own place. -/
 theorem taskIndex_nodup {l : List Task} (hN : (l.map (·.id)).Nodup) {n : Nat} (hn : n < l.length) :
     taskIndex l (l.getD n default).id = (n, true) := by
@@ -226,6 +235,11 @@ theorem frame_set (a : Stepping) (j : Nat) (x : Task) (hx : (a.s.tasks.getD j de
     Frame j a { a with s.tasks := putTask a.s.tasks j x } :=
   ⟨⟨rfl, rfl, map_id_set hx, [], by simp⟩, fun _ hi => Or.inl (getD_set_ne hi)⟩
 
+theorem frame_of_set {j : Nat} {a c : Stepping} (x : Task) (ht : c.s.tasks = a.s.tasks.set j x)
+    (hx : (a.s.tasks.getD j default).id = x.id) (ha : c.s.applied = a.s.applied) (hm : c.s.movedAt = a.s.movedAt)
+    (he : ∃ l, c.effects = a.effects ++ l) : Frame j a c :=
+  ⟨⟨ha, hm, by rw [ht]; exact map_id_set hx, he⟩, fun _ hi => Or.inl (by rw [ht]; exact getD_set_ne hi)⟩
+
 /-! ### The parts that move no task -/
 
 theorem same_emit (a : Stepping) (e : Effect) : Same a (emit a e).2 := ⟨rfl, rfl, rfl, [_], rfl⟩
@@ -240,9 +254,75 @@ theorem same_mootOwed (a : Stepping) (m : Owed → Bool) (by_ : Core.Withdrawal)
   rw [mootOwed_eq]
   exact ⟨rfl, rfl, rfl, _, rfl⟩
 
+theorem mootOwed_tasks (a : Stepping) (m : Owed → Bool) (by_ : Core.Withdrawal) :
+    (mootOwed a m by_).s.tasks = a.s.tasks := (same_mootOwed a m by_).1
+
 theorem same_owe (a : Stepping) (k : EffectKind) (o : Owe) : Same a (owe a k o) := by
   rw [owe_eq]
   exact ⟨rfl, rfl, rfl, _, rfl⟩
+
+theorem same_forgetRunningAgent (a : Stepping) (task : String) : Same a (forgetRunningAgent a task) := by
+  obtain ⟨ra, h⟩ := forgetRunningAgent_eq a task
+  rw [h]
+  exact ⟨rfl, rfl, rfl, [], by simp⟩
+
+theorem forgetRunningAgent_tasks (a : Stepping) (task : String) : (forgetRunningAgent a task).s.tasks = a.s.tasks :=
+  (same_forgetRunningAgent a task).1
+
+theorem same_rememberRunningAgent (a : Stepping) (t : Task) (step : LineStep) (claim : String) :
+    Same a (rememberRunningAgent a t step claim) := by
+  obtain ⟨ra, h⟩ := rememberRunningAgent_eq a t step claim
+  rw [h]
+  exact ⟨rfl, rfl, rfl, [], by simp⟩
+
+theorem same_rememberHeldRetroAgent (a : Stepping) (task : String) : Same a (rememberHeldRetroAgent a task) := by
+  obtain ⟨ra, h⟩ := rememberHeldRetroAgent_eq a task
+  rw [h]
+  exact ⟨rfl, rfl, rfl, [], by simp⟩
+
+theorem same_mootAgentTask (a : Stepping) (task : String) (by_ : Core.Withdrawal) :
+    Same a (mootAgentTask a task by_) := by
+  obtain ⟨ws, L, m, h⟩ := mootAgentTask_eq a task by_
+  rw [h]
+  exact ⟨rfl, rfl, rfl, m, rfl⟩
+
+theorem mootAgentTask_tasks (a : Stepping) (task : String) (by_ : Core.Withdrawal) :
+    (mootAgentTask a task by_).s.tasks = a.s.tasks := (same_mootAgentTask a task by_).1
+
+theorem frame_takeMerge (st : Stepping) (t : Task) (line : LineStep) (claim : String) (n : Notice)
+    (j : Nat) (hti : taskIndex st.s.tasks t.id = (j, true)) :
+    Frame j st (takeMerge st t line claim n) := by
+  have hid : (st.s.tasks.getD j default).id = t.id := by
+    have h := taskIndex_found (show (taskIndex st.s.tasks t.id).2 = true by rw [hti])
+    rw [hti] at h
+    exact h
+  unfold takeMerge
+  dsimp only [Id.run, pure, bind]
+  rw [hti]
+  generalize entryRun st.s.runs t.id t.«at» line.role = er
+  obtain ⟨entry, ran⟩ := er
+  dsimp only
+  refine Frame.same (Frame.same ?_ (same_tellEnded _ _)) (same_emit _ _)
+  exact frame_of_set { t with state := TaskVerifying } rfl hid rfl rfl ⟨[], by simp⟩
+
+theorem frame_waitAgent (st : Stepping) (t : Task) (step : LineStep) (start : Owe) (since : Core.Time)
+    (j : Nat) (hti : taskIndex st.s.tasks t.id = (j, true)) :
+    Frame j st (waitAgent st t step start since) := by
+  have hid : (st.s.tasks.getD j default).id = t.id := by
+    have h := taskIndex_found (show (taskIndex st.s.tasks t.id).2 = true by rw [hti])
+    rw [hti] at h
+    exact h
+  have hM := same_mootAgentTask st t.id Core.EntrySuperseded
+  unfold waitAgent
+  dsimp only [Id.run, pure, bind]
+  refine Frame.same ?_ (same_emit _ _)
+  refine frame_of_set { t with wait := WaitAgent } ?_ hid ?_ ?_ ?_
+  · dsimp only [emit]
+    rw [hM.1, hti]
+    rfl
+  · exact hM.2.1
+  · exact hM.2.2.1
+  · exact (hM.trans (same_emit _ _)).2.2.2
 
 theorem same_queue (st : Stepping) (s : State) (T : Task) : Same st (queueAttestationRead st s T) := by
   unfold queueAttestationRead
@@ -263,23 +343,78 @@ theorem same_tellInputHead (st : Stepping) (input source verdict head : String) 
     | exact h
     | exact h.trans (Same.trans ⟨rfl, rfl, rfl, [], by simp⟩ (same_emit _ _))
 
+open Lean in
+/-- The stepping a record `Stepping.mk` was updated from: an update copies its source's effects unchanged. -/
+def recordBase? (x : Expr) : Option Expr :=
+  match x.getArg! 1 with
+  | .proj ``Workflow.Stepping 1 b => some b
+  | e => if e.isAppOfArity ``Workflow.Stepping.effects 1 then some e.appArg! else none
+
 open Lean Elab Tactic Meta in
-/-- One step of `Same a b` by the head of `b`: a part that moves no task, or record updates of `a` that keep its
-tasks, keys, `movedAt` and effects. Choosing by the head keeps the unifier from unfolding the parts. -/
+/-- One step of `Same a b` by the head of `b`: `a` itself, a part that moves no task, or a record update of a base
+that keeps its tasks, keys, `movedAt` and effects. Choosing by the head keeps the unifier from unfolding the parts. -/
 elab "same_step" : tactic => do
-  let tgt ← instantiateMVars (← getMainTarget)
-  let x := tgt.appArg!
+  let tgt ← withTransparency .none <| whnf (← instantiateMVars (← getMainTarget))
+  unless tgt.isAppOfArity ``Same 2 do
+    throwError "same_step: the goal is not `Same a b`"
+  let a := tgt.getArg! 0
+  let x ← withTransparency .none <| whnf (tgt.getArg! 1)
+  if x == a then
+    evalTactic (← `(tactic| exact Same.refl _))
+    return
   let n := match x with
     | .proj ``Prod 1 _ => some ``Prod.snd
     | _ => x.getAppFn.constName?
+  if n == some ``Workflow.Stepping.mk then
+    let some base := recordBase? x | throwError "same_step: record effects have no base"
+    withMainContext do
+      let h1 ← mkFreshExprSyntheticOpaqueMVar (← mkAppM ``Same #[a, base])
+      let h2 ← mkFreshExprSyntheticOpaqueMVar (← mkAppM ``Same #[base, x])
+      let proof ← mkAppM ``Same.trans #[h1, h2]
+      (← getMainGoal).assign proof
+      replaceMainGoal [h2.mvarId!, h1.mvarId!]
+      evalTactic (← `(tactic| exact ⟨rfl, rfl, rfl, [], by simp⟩))
+    return
   let tac ← (match n with
     | some ``Workflow.tellEnded => `(tactic| refine Same.trans ?_ (same_tellEnded _ _))
     | some ``Workflow.owe => `(tactic| refine Same.trans ?_ (same_owe _ _ _))
     | some ``Workflow.mootOwed => `(tactic| refine Same.trans ?_ (same_mootOwed _ _ _))
+    | some ``Workflow.mootAgentTask => `(tactic| refine Same.trans ?_ (same_mootAgentTask _ _ _))
+    | some ``Workflow.forgetRunningAgent => `(tactic| refine Same.trans ?_ (same_forgetRunningAgent _ _))
+    | some ``Workflow.rememberRunningAgent => `(tactic| refine Same.trans ?_ (same_rememberRunningAgent _ _ _ _))
+    | some ``Workflow.rememberHeldRetroAgent => `(tactic| refine Same.trans ?_ (same_rememberHeldRetroAgent _ _))
     | some ``Prod.snd => `(tactic| refine Same.trans ?_ (same_emit _ _))
-    | some ``Workflow.Stepping.mk => `(tactic| exact ⟨rfl, rfl, rfl, [], by simp⟩)
+    | some ``Workflow.Stepping.mk => throwError "same_step: unreachable record branch"
     | _ => throwError "same_step: no rule for {x.getAppFn}" : TacticM (TSyntax `tactic))
   evalTactic tac
+
+theorem frame_ite {j : Nat} {a A B : Stepping} {c : Prop} {d : Decidable c}
+    (hA : c → Frame j a A) (hB : ¬c → Frame j a B) : Frame j a (@ite _ c d A B) := by
+  cases d with
+  | isTrue h => exact hA h
+  | isFalse h => exact hB h
+
+open Lean Elab Tactic Meta in
+/-- Splits `Frame j a (if c then A else B)` on `c`. `split` also runs simp over the whole target, which on `enter`
+runs out of steps. -/
+elab "frame_split" : tactic => do
+  let tgt ← withTransparency .none <| whnf (← instantiateMVars (← getMainTarget))
+  unless tgt.isAppOfArity ``Frame 3 do
+    throwError "frame_split: expected Frame"
+  let body ← withTransparency .none <| whnf (tgt.getArg! 2)
+  unless body.isAppOfArity ``ite 5 do
+    throwError "frame_split: expected if, head {body.getAppFn}, arity {body.getAppNumArgs}"
+  evalTactic (← `(tactic| refine frame_ite (fun _ => ?_) (fun _ => ?_)))
+
+open Lean Elab Tactic Meta in
+elab "frame_take" : tactic => do
+  let tgt ← withTransparency .none <| whnf (← instantiateMVars (← getMainTarget))
+  unless tgt.isAppOfArity ``Frame 3 do
+    throwError "frame_take: expected Frame"
+  let body ← withTransparency .none <| whnf (tgt.getArg! 2)
+  unless body.isAppOfArity ``Workflow.takeMerge 5 do
+    throwError "frame_take: expected takeMerge"
+  evalTactic (← `(tactic| refine Frame.trans ?_ (frame_takeMerge _ _ _ _ _ _ ?_)))
 
 /-! ### `finishAttested` makes passed tasks done -/
 
@@ -478,7 +613,8 @@ theorem frame_waitAttestation (st : Stepping) (j : Nat) : Frame j st (waitAttest
   unfold waitAttestation
   dsimp only
   split
-  · exact frame_set _ _ _ rfl
+  · exact ((same_forgetRunningAgent st (st.s.tasks.getD j default).id).whole.frame j).trans
+      (frame_set _ _ _ (by rw [forgetRunningAgent_tasks]))
   · exact Frame.refl _ _
 
 theorem passGate_frame (st : Stepping) (j : Nat) (ls : Bool) (t : Task) (ch : Bool)
@@ -486,6 +622,8 @@ theorem passGate_frame (st : Stepping) (j : Nat) (ls : Bool) (t : Task) (ch : Bo
   have hM : Frame j st (mergeAttested { st with s.tasks := putTask st.s.tasks j t } j).2 :=
     (frame_set _ _ _ ht).trans ((whole_mergeAttested _ j).frame j)
   rw [passGate_eq]
+  -- Named, the merge's result cannot be unfolded by the unifier in the `exact`s below.
+  generalize mergeAttested { st with s.tasks := putTask st.s.tasks j t } j = R at hM ⊢
   split
   · split
     · exact hM.trans (frame_waitAttestation _ j)
@@ -514,7 +652,7 @@ theorem passGate_held {st : Stepping} {j : Nat} {ls : Bool} {t : Task} {ch : Boo
       unfold waitAttestation
       dsimp only
       split
-      · simp only [putTask, getD_set_self hl]
+      · simp only [putTask, forgetRunningAgent_tasks, getD_set_self hl]
         refine ⟨?_, fun hs => ?_⟩
         · first | trivial | rfl
         · rw [hMj.of_ne hs]; exact hs
@@ -536,22 +674,16 @@ theorem passAttested_frame (st : Stepping) (j : Nat) :
 
 /-! ### `enter` moves the task of its id only -/
 
-theorem frame_of_set {j : Nat} {a c : Stepping} (x : Task) (ht : c.s.tasks = a.s.tasks.set j x)
-    (hx : (a.s.tasks.getD j default).id = x.id) (ha : c.s.applied = a.s.applied) (hm : c.s.movedAt = a.s.movedAt)
-    (he : ∃ l, c.effects = a.effects ++ l) : Frame j a c :=
-  ⟨⟨ha, hm, by rw [ht]; exact map_id_set hx, he⟩, fun _ hi => Or.inl (by rw [ht]; exact getD_set_ne hi)⟩
-
 theorem frame_holdRetro (st : Stepping) (ti : Nat) (t : Task) (hold : RetroHold) (n : Notice)
     (hid : (st.s.tasks.getD ti default).id = t.id) : Frame ti st (holdRetro st ti t hold n) := by
   unfold holdRetro
   dsimp only [Id.run, pure, bind]
-  repeat' split
-  all_goals first
-    | (refine Frame.same ?_ (same_emit _ _)
-       refine Frame.same ?_ (same_tellEnded _ _)
-       exact frame_set _ _ _ hid)
-    | (refine Frame.same ?_ (same_tellEnded _ _)
-       exact frame_set _ _ _ hid)
+  -- One branch per shape: trying the emit's step on the branch without it unfolds `tellEnded` and `emit`.
+  split
+  · refine Frame.same (Frame.same ?_ (same_tellEnded _ _)) (same_emit _ _)
+    exact frame_set _ _ _ hid
+  · refine Frame.same ?_ (same_tellEnded _ _)
+    exact frame_set _ _ _ hid
 
 theorem frame_awaitChildren (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : Handoff) (n : Notice)
     (hid : (st.s.tasks.getD ti default).id = t.id) : Frame ti st (awaitChildren st ti t mb c n) := by
@@ -582,21 +714,64 @@ theorem frame_holdsStart (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (n
     | exact frame_set _ _ _ hid
     | exact Frame.refl _ _
 
+theorem frame_enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool) (c : Handoff)
+    (reason : String) (n : Notice) (fromAgent : Bool) (failed : FailedInput) (j : Nat)
+    (hti : taskIndex st.s.tasks t.id = (j, true)) :
+    Frame j st (enterReady st t step claim mb c reason n fromAgent failed) := by
+  unfold enterReady
+  dsimp only [Id.run, pure, bind]
+  repeat' frame_split
+  -- `Same.refl` only at reducible transparency: where it fails, default transparency unfolds the step functions first.
+  all_goals first
+    | (frame_take
+       · refine Frame.same (Frame.refl j st) ?_; repeat' same_step; try with_reducible exact Same.refl _
+       · simpa only [mootOwed_tasks, mootAgentTask_tasks] using hti)
+    | (refine Frame.same (Frame.refl j st) ?_; repeat' same_step; try with_reducible exact Same.refl _; done)
+
+set_option maxHeartbeats 1000000 in
 theorem frame_enter (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice)
-    (hf : (taskIndex st.s.tasks t.id).2 = true) :
+    (hf : (taskIndex st.s.tasks t.id).2 = true) (hN : (st.s.tasks.map (·.id)).Nodup) :
     Frame (taskIndex st.s.tasks t.id).1 st (enter st t mb c reason n) := by
-  have hH := frame_holdsStart st t mb c n hf
+  have hid := taskIndex_found hf
+  have hH : Frame (taskIndex st.s.tasks t.id).1 st (holdsStart (forgetRunningAgent st t.id) t mb c n).2 := by
+    have h := frame_holdsStart (forgetRunningAgent st t.id) t mb c n (by rw [forgetRunningAgent_tasks]; exact hf)
+    rw [forgetRunningAgent_tasks] at h
+    exact ((same_forgetRunningAgent st t.id).whole.frame _).trans h
   unfold enter
   dsimp only [Id.run, pure, bind]
-  generalize holdsStart st t mb c n = p at hH ⊢
+  generalize holdsStart (forgetRunningAgent st t.id) t mb c n = p at hH ⊢
   obtain ⟨b, st'⟩ := p
   cases b
   · dsimp only at hH ⊢
     simp only [Bool.false_eq_true, ↓reduceIte]
-    refine Frame.same hH ?_
-    repeat' split
-    all_goals repeat' same_step
-  · exact hH
+    have hj : (st'.s.tasks.getD (taskIndex st.s.tasks t.id).1 default).id = t.id := by
+      rw [getD_id hH.1.2.2.1]
+      exact hid
+    have hl : (taskIndex st.s.tasks t.id).1 < st'.s.tasks.length := by
+      rw [hH.1.length]
+      exact taskIndex_bound hf
+    have hn : (st'.s.tasks.map (·.id)).Nodup := by rw [hH.1.2.2.1]; exact hN
+    have hti : taskIndex st'.s.tasks t.id = ((taskIndex st.s.tasks t.id).1, true) := by
+      simpa only [hj] using taskIndex_nodup hn hl
+    have hti' : taskIndex st'.s.tasks (st'.s.tasks.getD (taskIndex st'.s.tasks t.id).1 default).id =
+        ((taskIndex st.s.tasks t.id).1, true) := by
+      rw [hti]
+      dsimp only
+      rw [hj]
+      exact hti
+    frame_split
+    · refine Frame.same hH ?_
+      repeat' same_step
+      try exact Same.refl _
+    frame_split
+    · frame_split
+      all_goals
+        refine Frame.same ?_ (same_tellEnded _ _)
+        refine Frame.trans ?_ (frame_waitAgent _ _ _ _ _ _ ?_)
+        · refine Frame.same hH ?_; repeat' same_step; try exact Same.refl _
+        · simpa only [mootOwed_tasks] using hti'
+    · exact hH.trans (frame_enterReady _ _ _ _ _ _ _ _ _ _ _ hti')
+  · exact hH.same (same_rememberHeldRetroAgent _ _)
 
 /-! ### `moveOn` and `rejoinAttester` move the task at their index only -/
 
@@ -632,25 +807,40 @@ theorem moveOn_frame (st : Stepping) (j : Nat) (c : Handoff) (n : Notice) (w : S
     have hN1 : (st1.s.tasks.map (·.id)).Nodup := by rw [hF.1.2.2.1]; exact hN
     generalize hT : st1.s.tasks.getD j default = T
     split
-    · have hX := hF.trans ((frame_set st1 j { T with state := doneState st1.s T } (by rw [hT])).same
-        (same_tellEnded _ n))
+    · have hX := (hF.trans ((same_forgetRunningAgent st1 T.id).whole.frame j)).trans
+        ((frame_set _ j { T with state := doneState st1.s T } (by rw [forgetRunningAgent_tasks, hT])).same
+          (same_tellEnded _ n))
       exact ⟨(end_frame hX w).1, Or.inr (end_frame hX w).2⟩
-    · have hY := hF.trans (frame_set st1 j { T with «at» := T.«at» + 1 } (by rw [hT]))
-      have hti : taskIndex ({ st1 with s.tasks := putTask st1.s.tasks j { T with «at» := T.«at» + 1 } } :
-          Stepping).s.tasks ({ T with «at» := T.«at» + 1 } : Task).id = (j, true) := by
+    · split
+      · have hY := (hF.trans ((same_forgetRunningAgent st1 T.id).whole.frame j)).trans (frame_set _ j { T with
+            state := TaskStopped
+            stoppedReason := (stepAt T (T.«at» + 1)).1.lost } (by rw [forgetRunningAgent_tasks, hT]))
+        have hX := (hY.same (same_mootAgentTask _ T.id Core.TaskStopped)).same
+          (same_mootOwed _ (fun o => o.task == T.id) Core.TaskStopped)
+        unfold stopLost
+        dsimp only [Id.run, pure, bind]
+        rw [hT]
+        exact ⟨(end_frame ((hX.same (same_emit _ _)).same (same_emit _ _)) w).1,
+          Or.inr (end_frame ((hX.same (same_emit _ _)).same (same_emit _ _)) w).2⟩
+      · have hY := hF.trans (frame_set st1 j { T with «at» := T.«at» + 1 } (by rw [hT]))
         have hN2 : ((putTask st1.s.tasks j { T with «at» := T.«at» + 1 }).map (·.id)).Nodup := by
           rw [putTask, map_id_set (by rw [hT])]; exact hN1
-        have hl2 : j < (putTask st1.s.tasks j { T with «at» := T.«at» + 1 }).length := by
-          simpa [putTask] using hl1
-        have := taskIndex_nodup hN2 hl2
-        simp only [putTask, getD_set_self hl1] at this ⊢
-        exact this
-      have hE := frame_enter { st1 with s.tasks := putTask st1.s.tasks j { T with «at» := T.«at» + 1 } }
-        { T with «at» := T.«at» + 1 } false c "" n (by rw [hti])
-      rw [hti] at hE
-      have hX := hY.trans hE
-      exact ⟨(end_frame hX w).1, Or.inr (end_frame hX w).2⟩
-  · exact ⟨hF, Or.inl (hH rfl hj)⟩
+        have hti : taskIndex ({ st1 with s.tasks := putTask st1.s.tasks j { T with «at» := T.«at» + 1 } } :
+            Stepping).s.tasks ({ T with «at» := T.«at» + 1 } : Task).id = (j, true) := by
+          have hl2 : j < (putTask st1.s.tasks j { T with «at» := T.«at» + 1 }).length := by
+            simpa [putTask] using hl1
+          have := taskIndex_nodup hN2 hl2
+          simp only [putTask, getD_set_self hl1] at this ⊢
+          exact this
+        have hE := frame_enter { st1 with s.tasks := putTask st1.s.tasks j { T with «at» := T.«at» + 1 } }
+          { T with «at» := T.«at» + 1 } false c "" n (by rw [hti]) hN2
+        rw [hti] at hE
+        have hX := hY.trans hE
+        exact ⟨(end_frame hX w).1, Or.inr (end_frame hX w).2⟩
+  · simp only [↓reduceIte]
+    split
+    · exact ⟨hF.same (same_emit _ _), Or.inr (end_frame hF w).2⟩
+    · exact ⟨hF, Or.inl (hH rfl hj)⟩
 
 /-- A rejoin's leaf: owed tasks mooted, task `j` put back, and the `join` of its id emitted. -/
 theorem rejoin_leaf (st : Stepping) (j : Nat) (m : Owed → Bool) (by_ : Core.Withdrawal) (x : Task) (e : Effect)
@@ -855,9 +1045,12 @@ def dupStep : LineStep := { (default : LineStep) with phase := Implementing, rol
 
 def dupTask : Task := { (default : Task) with id := "x", line := [dupStep], «at» := 1, state := TaskRunning }
 
-/-- Two running tasks of id `x` on an attesting plan: the first waits for nothing, the second for its attestation. -/
+/-- Two running tasks of id `x` on an attesting plan: the first waits for nothing, the second for its attestation,
+its implementer row at place 1 completed, so its work stands (doc.go:653). -/
 def dupCase : Stepping :=
-  { s := { (default : State) with attests := true, tasks := [dupTask, { dupTask with wait := WaitAttestation }] },
+  { s := { (default : State) with
+      attests := true, tasks := [dupTask, { dupTask with wait := WaitAttestation }],
+      rows := [{ (default : Row) with task := "x", place := 1, role := Implementer, completed := 1 }] },
     effects := [], «at» := 0 }
 
 /-- `dupCase`'s second task alone. -/
@@ -868,13 +1061,23 @@ end SettleFrame
 
 open SettleFrame in
 /--
-INFRA-6532 R4, what the settle of the attestations moves. On a plan that does not attest, or a tree that lingers,
+INFRA-6532 R4, what the settle of the attestations may move. On a plan that does not attest, or a tree that lingers,
 it is nothing. Else it keeps the keys, `movedAt` and every task's id, only adds effects `m`, and leaves each task
 as it was, or made done with its wait cleared (Go's `finishAttested`, which reads no wait), or, only where the task
 waited for its attestation or implements nothing, waiting for its attestation, or ended (`end_step`) or asked to
-rejoin (`join`) by an effect of `m` that names it. The tasks' ids are distinct: `settle_moves_false_dup`.
+rejoin (`join`) by an effect of `m` that names it. `settle_moves` in `SettleAttest.lean` adds what the rule makes it
+do.
+`hN` is the input State's distinct-task-ids contract. The runner loads `State.tasks` from the
+`plan_tasks` rows of `State.generation` only (`TestLoadOnlyIncludesTasksOfTheCurrentGeneration`,
+`infra-3570/co-composed` at `c693bf2499b7`); the State type alone does not enforce that.
+`register_plan` reads plans through
+`plan.FromBlocks` (`packages/daemon/internal/api/plan.go:417`), which refuses a repeated id across
+task or role blocks (`packages/daemon/internal/plan/blocks.go:46-53,66-69`; tested in
+`packages/daemon/internal/plan/plan_test.go:294-302`). The store also keys `plan_tasks` by
+`(issue, generation, task)` (`packages/daemon/internal/store/migrations/20261117034837_issue_plans.up.sql:75-95`).
+The hypothesis is not implied by the Lean State type: `settle_moves_false_dup` shows why it is needed.
 -/
-theorem settle_moves (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
+theorem settle_moves_frame (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
     let out := settleAttestations st
     ((st.s.attests = false ∨ st.s.lingers = true) → out = st) ∧
     out.s.applied = st.s.applied ∧ out.s.movedAt = st.s.movedAt ∧ out.s.tasks.map (·.id) = st.s.tasks.map (·.id) ∧
@@ -890,8 +1093,8 @@ theorem settle_moves (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
   exact ⟨settle_idle st, ha, hm, hid, m, he, fun j => (hM j).stated⟩
 
 /--
-Without distinct ids the statement fails: in `dupCase` the second task's pass of the settle finds the first task by
-their shared id and moves it on. The first task implements and waited for nothing, and ends passed.
+Without distinct ids `settle_moves_frame`'s statement fails: in `dupCase` the second task's pass of the settle finds
+the first task by their shared id and moves it on. The first task implements and waited for nothing, and ends passed.
 -/
 theorem settle_moves_false_dup :
     ¬ ∀ st : Stepping,
@@ -928,8 +1131,8 @@ theorem settle_moves_coverage :
       (fun f => f.kind == EffectEndStep && f.step.task == "x") = true := by
   decide
 
-/-- info: 'Workflow.settle_moves' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms settle_moves
+/-- info: 'Workflow.settle_moves_frame' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms settle_moves_frame
 
 /--
 info: 'Workflow.settle_moves_false_dup' depends on axioms: [propext, Classical.choice, Quot.sound]

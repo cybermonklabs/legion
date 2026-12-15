@@ -32,7 +32,6 @@ abbrev index (s : State) (r : Report) : Nat := (taskIndex s.tasks (scopeTask s r
 abbrev task (s : State) (r : Report) : Task := s.tasks.getD (index s r) default
 abbrev stands (s : State) (r : Report) : Phase := standing (task s r)
 abbrev place (s : State) (r : Report) : Int64 := rolePlace (task s r) r.role
-abbrev row (s : State) (r : Report) : Row := rowAt s.rows (task s r).id (place s r) r.role
 /-- `entry`: the role's run at the task's place, or where the role runs no place of the task
 (`place` is 0), its run of the highest entry on the issue. -/
 abbrev entryAt (s : State) (r : Report) : Run × Bool := entryRun s.runs (task s r).id (place s r) r.role
@@ -41,6 +40,11 @@ abbrev entryOf (s : State) (r : Report) : Run × Bool :=
   if (place s r == 0) = true then roleEntryRun s.runs r.role else ((entryAt s r).1, (entryAt s r).2)
 
 abbrev entry (s : State) (r : Report) : Run := (entryOf s r).1
+
+abbrev row (s : State) (r : Report) : Row :=
+  if place s r == 0 && (entryOf s r).2 then
+    rowAt s.rows (entry s r).task (entry s r).place r.role
+  else rowAt s.rows (task s r).id (place s r) r.role
 
 def worker (s : State) (r : Report) : String :=
   if (stepAt (task s r) (place s r)).2 && !(entryOf s r).2 then claimOf s (task s r) (place s r)
@@ -637,12 +641,12 @@ the time, and the wait of the run's owed task closed as advanced. -/
 def takenWith (s : State) (t : Core.Time) (r : Report) (row : Row) : Stepping :=
   closeOwed { s := { s with applied := putApplied s.applied { key := r.key, report := r.body },
                             rows := putRow s.rows row, movedAt := t }, effects := [], «at» := t }
-    (runMatch s r) OutcomeAdvanced
+    (runMatch s r) Core.Advanced
 
 /-- An effect that is no trigger, no `Open`, no `Close` and no `Moot`. -/
 def Quiet (f : Effect) : Prop :=
   f.kind ≠ EffectOpen ∧ f.kind ≠ EffectClose ∧ f.kind ≠ EffectMoot ∧ f.kind ≠ EffectOweTask ∧
-    f.kind ≠ EffectOweEntry ∧ (f.kind = EffectStop → f.notice.kind ≠ NoticeTaskStopped)
+    f.kind ≠ EffectOweEntry ∧ (f.kind = EffectStop → f.notice.kind ≠ NoticeTaskStopped) ∧ f.kind ≠ EffectAwaitAgent
 
 /-- What rule 17 does with a taken report, before the attestations settle. -/
 inductive Reach (s : State) (t : Core.Time) (r : Report) : Stepping → Prop
@@ -696,25 +700,27 @@ theorem finishes_settle {s : State} {t : Core.Time} {r : Report} {st : Stepping}
 
 /-- The kinds of a quiet effect other than a stop. -/
 def quietKind (k : EffectKind) : Bool :=
-  k != EffectOpen && k != EffectClose && k != EffectMoot && k != EffectOweTask && k != EffectOweEntry && k != EffectStop
+  k != EffectOpen && k != EffectClose && k != EffectMoot && k != EffectOweTask && k != EffectOweEntry && k != EffectStop &&
+    k != EffectAwaitAgent
 
 theorem quiet_of {f : Effect} (h : quietKind f.kind = true) : Quiet f := by
   simp only [quietKind, Bool.and_eq_true, bne_iff_ne] at h
-  exact ⟨h.1.1.1.1.1, h.1.1.1.1.2, h.1.1.1.2, h.1.1.2, h.1.2, fun hs => absurd hs h.2⟩
+  exact ⟨h.1.1.1.1.1.1, h.1.1.1.1.1.2, h.1.1.1.1.2, h.1.1.1.2, h.1.1.2, fun hs => absurd hs h.1.2, h.2⟩
 
 /-- `Quiet` of an effect whose kind is a literal, by the kinds' spellings. -/
 theorem quiet_iff (f : Effect) :
     Quiet f ↔ f.kind ≠ EffectOpen ∧ f.kind ≠ EffectClose ∧ f.kind ≠ EffectMoot ∧ f.kind ≠ EffectOweTask ∧
-      f.kind ≠ EffectOweEntry ∧ (f.kind = EffectStop → f.notice.kind ≠ NoticeTaskStopped) := Iff.rfl
+      f.kind ≠ EffectOweEntry ∧ (f.kind = EffectStop → f.notice.kind ≠ NoticeTaskStopped) ∧
+      f.kind ≠ EffectAwaitAgent := Iff.rfl
 
 theorem finishes_settle' {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : Reach s t r st) :
     Finishes s t r (report.settleStep st) := ⟨st, h, rfl⟩
 
 theorem quiet_kind {f : Effect} {k : EffectKind} (h : f.kind = k)
     (hk : k ≠ EffectOpen ∧ k ≠ EffectClose ∧ k ≠ EffectMoot ∧ k ≠ EffectOweTask ∧ k ≠ EffectOweEntry ∧
-      k ≠ EffectStop) : Quiet f := by
+      k ≠ EffectStop ∧ k ≠ EffectAwaitAgent) : Quiet f := by
   subst h
-  exact ⟨hk.1, hk.2.1, hk.2.2.1, hk.2.2.2.1, hk.2.2.2.2.1, fun h => absurd h hk.2.2.2.2.2⟩
+  exact ⟨hk.1, hk.2.1, hk.2.2.1, hk.2.2.2.1, hk.2.2.2.2.1, fun h => absurd h hk.2.2.2.2.2.1, hk.2.2.2.2.2.2⟩
 
 theorem Reach.base' {s : State} {t : Core.Time} {r : Report} {st : Stepping} (row : Row)
     (h : st = takenWith s t r row) : Reach s t r st := Reach.base row h
@@ -805,14 +811,9 @@ macro "navigate" "[" ls:Lean.Parser.Tactic.simpLemma,* "]" : tactic => `(tactic|
 
 /-! ## The refusals -/
 
-/-- The stop notice a late report of a stopped task gets. -/
-def LateStop (s : State) (f : Effect) : Prop :=
-  f.kind = EffectStop ∧ f.notice.kind = NoticeLateReport ∧ f.notice.to = s.owner
-
-/-- What a refused report emits and leaves: a refusal, spent or not, after the stop of a late report. -/
+/-- A refused report leaves a refusal, spent or not. -/
 def RefShape (s : State) (t : Core.Time) (r : Report) (out : State × List Effect) : Prop :=
   (∃ code w, out = refuseSpent { s, effects := [], «at» := t } r code w) ∨
-  (∃ g code w, LateStop s g ∧ out = refuseSpent (emit { s, effects := [], «at» := t } g).2 r code w) ∨
   (∃ status code w, out = refuse { s, effects := [], «at» := t } status code w)
 
 theorem report_invalidReturnTo {s : State} {t : Core.Time} {r : Report} (h : InvalidReturnTo r) :
@@ -923,9 +924,10 @@ def staleOwe (s : State) (r : Report) : Owe :=
 
 theorem report_behind {s : State} {t : Core.Time} {r : Report} (h : StaleEntryBehind s r) :
     ∃ w, report s t r =
-      refuse (if (!owes s.owed r.claim (Case.entry s r)) = true then
-          owe { s, effects := [], «at» := t } EffectOweEntry (staleOwe s r)
-        else { s, effects := [], «at» := t }) 409 "HANDOFF_STALE_ENTRY" w := by
+      refuse (if owes s.owed r.claim (Case.entry s r) then
+          (emit { s, effects := [], «at» := t } { (default : Effect) with
+            kind := EffectOweEntry, owe := { staleOwe s r with resent := true } }).2
+        else owe { s, effects := [], «at» := t } EffectOweEntry (staleOwe s r)) 409 "HANDOFF_STALE_ENTRY" w := by
   obtain ⟨hd, hra, hgt, hans⟩ := h
   obtain ⟨f0, f1, f2, f3⟩ := Fresh.bools hd.1.1.1.1
   obtain ⟨g1, g2, g3⟩ := OfTask.bools hd.1.1
@@ -985,7 +987,7 @@ theorem returnBool {s : State} {r : Report} (h : ReturnRefused s r) :
     r.returnTo > 0 ∧ (returnRefusal s.issue (Case.task s r) (site s r) (Case.reported s r) r.returnTo != "") = true :=
   ⟨h.1, by simpa only [bne_iff_ne] using h.2⟩
 
-/-- Past rule 8, rules 10 to 16 refuse the report: a refusal, spent or not, after a late report's stop. -/
+/-- Past rule 8, rules 10 to 16 refuse the report, spent or not. -/
 theorem report_later {s : State} {t : Core.Time} {r : Report} (hJ : Judged s r) (hRL : RefusedLater s r) :
     RefShape s t r (report s t r) := by
   obtain ⟨f0, f1, f2, f3⟩ := Fresh.bools hJ.1.1.1.1
@@ -1017,7 +1019,7 @@ theorem report_later {s : State} {t : Core.Time} {r : Report} (hJ : Judged s r) 
       exact Or.inl ⟨_, _, rfl⟩
     · navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, f0, f1, f2, f3, g1, g2, g3, fwk, fc, hl', hrest,
         Bool.eq_false_iff.mpr hl]
-      exact Or.inr (Or.inl ⟨_, _, _, ⟨rfl, rfl, rfl⟩, rfl⟩)
+      exact Or.inl ⟨_, _, rfl⟩
   · -- A current report.
     have fc : Case.current s r = true := hc
     have hlt : ¬ Late s r := fun h => h.1 hc
@@ -1045,7 +1047,7 @@ theorem report_later {s : State} {t : Core.Time} {r : Report} (hJ : Judged s r) 
         simpa only [AttestationRefused, Case.late, fc, Bool.true_and, Bool.false_and, bne_iff_ne] using hAt
       navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, f1, f2, f3, g1, g2, g3, fwk, fc, hl', hF',
         hAt']
-      exact Or.inr (Or.inr ⟨_, _, _, rfl⟩)
+      exact Or.inr ⟨_, _, _, rfl⟩
     have hAt' : ((attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r true (lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r)).2.1 != "") = false := by
       simpa only [AttestationRefused, Case.late, fc, Bool.true_and, Bool.false_and, bne_eq_false_iff_eq,
         Decidable.not_not] using hAt
@@ -1053,10 +1055,10 @@ theorem report_later {s : State} {t : Core.Time} {r : Report} (hJ : Judged s r) 
     · rcases body_bools hB with hb | ⟨hb1, hb2⟩
       · navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, f1, f2, f3, g1, g2, g3, fwk, fc, hl',
           hF', hAt', hb]
-        exact Or.inr (Or.inr ⟨_, _, _, rfl⟩)
+        exact Or.inr ⟨_, _, _, rfl⟩
       · navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, f1, f2, f3, g1, g2, g3, fwk, fc, hl',
           hF', hAt', hb1, hb2]
-        exact Or.inr (Or.inr ⟨_, _, _, rfl⟩)
+        exact Or.inr ⟨_, _, _, rfl⟩
     obtain ⟨hb1, hb2⟩ := body_bools_not hB
     have hRat : RatingMismatch s r := by
       simp only [RefusedLater] at hRL
@@ -1074,10 +1076,10 @@ theorem report_later {s : State} {t : Core.Time} {r : Report} (hJ : Judged s r) 
     rcases hrr with hr | ⟨hr1, hr2⟩
     · navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, f1, f2, f3, g1, g2, g3, fwk, fc, hl',
         hF', hAt', hb1, hb2, hr]
-      exact Or.inr (Or.inr ⟨_, _, _, rfl⟩)
+      exact Or.inr ⟨_, _, _, rfl⟩
     · navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, f1, f2, f3, g1, g2, g3, fwk, fc, hl',
         hF', hAt', hb1, hb2, hr1, hr2]
-      exact Or.inr (Or.inr ⟨_, _, _, rfl⟩)
+      exact Or.inr ⟨_, _, _, rfl⟩
   · -- A report that left its phase.
     have fc : Case.current s r = false := Bool.eq_false_iff.mpr hc
     have hlt : ¬ Late s r := fun h => h.2.1 hlf
@@ -1106,7 +1108,7 @@ theorem report_later {s : State} {t : Core.Time} {r : Report} (hJ : Judged s r) 
         simpa only [AttestationRefused, Case.late, fc, Bool.true_and, Bool.false_and, bne_iff_ne] using hAt
       navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, f1, f2, f3, g1, g2, g3, fwk, fc, hlf', hl', hF',
         hAt']
-      exact Or.inr (Or.inr ⟨_, _, _, rfl⟩)
+      exact Or.inr ⟨_, _, _, rfl⟩
     have hAt' : ((attestationOf s (Case.task s r) (Case.row s r) (Case.entry s r) r false false).2.1 != "") = false := by
       simpa only [AttestationRefused, Case.late, fc, Bool.true_and, Bool.false_and, bne_eq_false_iff_eq,
         Decidable.not_not] using hAt
@@ -1114,10 +1116,10 @@ theorem report_later {s : State} {t : Core.Time} {r : Report} (hJ : Judged s r) 
     · rcases body_bools hB with hb | ⟨hb1, hb2⟩
       · navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, f1, f2, f3, g1, g2, g3, fwk, fc, hlf', hl',
           hF', hAt', hb]
-        exact Or.inr (Or.inr ⟨_, _, _, rfl⟩)
+        exact Or.inr ⟨_, _, _, rfl⟩
       · navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, f1, f2, f3, g1, g2, g3, fwk, fc, hlf', hl',
           hF', hAt', hb1, hb2]
-        exact Or.inr (Or.inr ⟨_, _, _, rfl⟩)
+        exact Or.inr ⟨_, _, _, rfl⟩
     obtain ⟨hb1, hb2⟩ := body_bools_not hB
     have hRat : RatingMismatch s r := by
       simp only [RefusedLater] at hRL
@@ -1134,7 +1136,7 @@ theorem report_later {s : State} {t : Core.Time} {r : Report} (hJ : Judged s r) 
     simp only [fc, Bool.true_and, Bool.false_and, Bool.not_false, Bool.false_eq_true, false_or, true_and] at hrr
     navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, f1, f2, f3, g1, g2, g3, fwk, fc, hlf', hl',
       hF', hAt', hb1, hb2, hrr]
-    exact Or.inr (Or.inr ⟨_, _, _, rfl⟩)
+    exact Or.inr ⟨_, _, _, rfl⟩
 
 /-! ## What a round's attestation writes -/
 

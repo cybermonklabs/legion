@@ -451,6 +451,78 @@ class RealCiWorkflowBehaviors(unittest.TestCase):
         self.assertEqual(interpolate(no_schedule["jobs"]["lean-cores"]["with"]["depth"],
                                      Evaluator(make_context(no_schedule, "schedule"))), "ci")
 
+    def test_lean_limit_rejects_missing_and_late_stages(self):
+        workflow = yaml.safe_load((REPO / ".github/workflows/ci-job-lean-cores.yaml").read_text())
+        steps = workflow["jobs"]["lean-cores-legs"]["steps"]
+        stage = next(step for step in steps if step.get("name") ==
+                     "Write each stage's time, and hold the checks to the entry's limit at ci")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            env = os.environ | {"RUNNER_TEMP": tmp, "GITHUB_STEP_SUMMARY": str(root / "summary"),
+                                "ID": "fixture", "DEPTH": "ci", "LIMIT": "5m"}
+            # The proofs' row lands when their background build ends, after rows that ended earlier.
+            cases = (
+                ("missing", [("archive", 0, 40), ("compare", 40, 80), ("fuzz", 80, 150), ("theorems", 160, 170)], False),
+                ("over", [("archive", 0, 40), ("compare", 40, 80), ("fuzz", 80, 150), ("proofs", 20, 290),
+                          ("theorems", 290, 301)], False),
+                ("boundary", [("archive", 0, 40), ("compare", 40, 80), ("fuzz", 80, 150), ("proofs", 20, 290),
+                              ("theorems", 290, 300)], True),
+                ("within", [("archive", 0, 40), ("compare", 40, 80), ("fuzz", 80, 150), ("proofs", 20, 290),
+                            ("theorems", 290, 299)], True),
+                # The last row ends before an earlier one: the limit reads the latest end, not the last row's.
+                ("out of order", [("archive", 0, 40), ("compare", 40, 80), ("fuzz", 80, 150), ("theorems", 290, 305),
+                                  ("proofs", 20, 290)], False),
+            )
+            for label, rows, succeeds in cases:
+                with self.subTest(label=label):
+                    (root / "lean-cores-stages.tsv").write_text(
+                        "".join(f"{name}\t{start}\t{end}\n" for name, start, end in rows))
+                    result = subprocess.run(["bash", "-e", "-u", "-o", "pipefail", "-c", stage["run"]],
+                                            cwd=REPO, env=env, capture_output=True, text=True)
+                    if label == "boundary":
+                        mutant = stage["run"].replace("elapsed > limit", "elapsed >= limit")
+                        self.assertNotEqual(mutant, stage["run"], "the boundary mutation did not apply")
+                        broken = subprocess.run(["bash", "-e", "-u", "-o", "pipefail", "-c", mutant],
+                                                cwd=REPO, env=env, capture_output=True, text=True)
+                        self.assertNotEqual(broken.returncode, 0, "the boundary control missed the >= fault")
+                    self.assertEqual(result.returncode == 0, succeeds, result.stdout + result.stderr)
+
+    def test_lean_named_tests_include_each_lean_fault_and_control(self):
+        # R13 and v-live-fast: each leg runs each planted fault. A Lean fault's witness test and its
+        # unchanged-copy control are named in the entry; a run with no event for one of them is no pass.
+        workflow = yaml.safe_load((REPO / ".github/workflows/ci-job-lean-cores.yaml").read_text())
+        steps = workflow["jobs"]["lean-cores-legs"]["steps"]
+        check = next(step for step in steps if step.get("name") == "Check that each test the entry names passed")
+        for path in sorted((REPO / "packages/daemon/internal/core/lean/entries").glob("*.json")):
+            entry = json.loads(path.read_text())
+            every = {t["test"] for t in entry["theorems"]}
+            planted = set()
+            for fault in entry.get("faults", []):
+                planted |= {fault[k] for k in ("test", "valid_test") if k in fault}
+            every |= planted
+
+            def run_check(names):
+                with tempfile.TemporaryDirectory() as tmp:
+                    events = Path(tmp) / "go-test-events" / f"lean-cores-{entry['id']}.jsonl"
+                    events.parent.mkdir()
+                    events.write_text("".join(json.dumps({"Action": "pass", "Test": name}) + "\n"
+                                              for name in sorted(names)))
+                    env = os.environ | {"RUNNER_TEMP": tmp, "ID": entry["id"], "ENTRY": json.dumps(entry)}
+                    return subprocess.run(["bash", "-e", "-u", "-o", "pipefail", "-c", check["run"]],
+                                          cwd=REPO, env=env, capture_output=True, text=True)
+
+            # Control: a pass event for every name the entry holds passes the check, and a run with
+            # no event for one theorem's test fails it.
+            whole = run_check(every)
+            self.assertEqual(whole.returncode, 0, whole.stdout[-400:] + whole.stderr[-400:])
+            first = entry["theorems"][0]["test"]
+            self.assertNotEqual(run_check(every - {first}).returncode, 0, first)
+            for missing in sorted(planted - {first}):
+                with self.subTest(entry=entry["id"], missing=missing):
+                    result = run_check(every - {missing})
+                    self.assertNotEqual(result.returncode, 0,
+                                        f"{entry['id']}: no event for planted fault test {missing}, and the check passed")
+
     def test_comparison_base_and_real_migration_base_handoff(self):
         # Every non-deep event runs base before select and hands steps.base.outputs.sha to select's BASE
         # rather than pull_request.base.sha or merge_group.base_sha.

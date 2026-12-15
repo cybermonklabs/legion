@@ -13,11 +13,11 @@ namespace Workflow.Faults.WorkPointCloses
 def step (s : State) (e : Event) : State × List Effect :=
   if e.kind == EventReport then report s e.«at» e.report
   else if e.kind == EventDelivered then
-    let st := closeOwed { s, effects := [], «at» := 0 } (fun o => o.effect == e.effect) OutcomeDelivered
+    let st := closeOwed { s, effects := [], «at» := 0 } (fun o => o.effect == e.effect) Core.Delivered
     (st.s, st.effects)
   else if e.kind == EventPullRequest then pullRequestEvent s e.«at» e.pullRequest
   else if e.kind == EventWorkPoint then
-    let st := closeOwed { s, effects := [], «at» := 0 } (fun o => o.effect == e.point.episode) OutcomeDelivered
+    let st := closeOwed { s, effects := [], «at» := 0 } (fun o => o.effect == e.point.episode) Core.Delivered
     (st.s, st.effects)
   else (s, [])
 

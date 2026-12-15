@@ -16,13 +16,12 @@ theorem prune_unended_breaks_obligation_kept : ¬ Kept stepPruneUnended := by
   have hx : find? task (stateAt stepPruneUnended defaultLimits pruneRun 1).entries =
       some (newEntry defaultLimits 1000 121000 (deliver task)) := by decide
   rcases (hkept defaultLimits _ (pointEvent 121000 task pointWork) task _ hx).1 with
-      ⟨x', hx', -⟩ | ⟨-, hperm⟩
+      ⟨x', hx', -⟩ | ⟨-, hend⟩
   · have hgone : find? task (stepPruneUnended defaultLimits (stateAt stepPruneUnended defaultLimits
         pruneRun 1) (pointEvent 121000 task pointWork)).1.entries = none := by decide
     rw [hgone] at hx'
     cases hx'
-  · simp only [PermittedEnd] at hperm
-    revert hperm
+  · revert hend
     decide
 
 /-- info: 'Daemon.Faults.prune_unended_breaks_obligation_kept' depends on axioms: [propext] -/

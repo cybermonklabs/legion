@@ -7,6 +7,9 @@ go_library(
         "link.go",
         "stub.go",
         "workflow_codec.go",
+        "workflow_delivery_codec.go",
+        "workflow_delivery_link.go",
+        "workflow_delivery_stub.go",
         "workflow_link.go",
         "workflow_stub.go",
     ],
@@ -16,6 +19,8 @@ go_library(
     deps = [
         "//packages/daemon/internal/core",
         "//packages/daemon/internal/core/daemon",
+        "//packages/daemon/internal/core/delivery",
+        "//packages/daemon/internal/core/delivery/leancopy",
         "//packages/daemon/internal/core/leancodec",
         "//packages/daemon/internal/core/leanlink",
         "//packages/daemon/internal/core/workflow/leancopy",
@@ -27,7 +32,10 @@ go_test(
     srcs = [
         "codec_test.go",
         "lean_test.go",
+        "table_rules_lean_test.go",
+        "workflow_delivery_codec_lean_test.go",
         "workflow_lean_test.go",
+        "workflow_start_lean_test.go",
     ],
     embed = [":leancopy"],
     deps = [

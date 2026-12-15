@@ -54,19 +54,20 @@ type WorkflowEffect struct {
 //
 //   - An event of the workflow core goes to workflow.Step of its issue; an issue s does not hold
 //     changes nothing. Each Open, Close and Moot the core answers becomes the table's input in the
-//     same step, at the event's time and in the order the core emitted them (C5); every other effect
-//     of the core is an effect of the step.
+//     same step, at the event's time and in the order the core emitted them (C5), but the Open of a
+//     stop's notice, which makes no entry: in this slice today's notice path tells a stop's notice,
+//     and the stop passes on as an effect. Every other effect of the core is an effect of the step.
 //   - The runner gives the table only point events, carried notices and restarts: an obligation is
 //     opened, closed or withdrawn only by its core's effect, and its owner is checked only after its
 //     core's step. Every effect of the table is an effect of the step, but AtWorkPoint.
-//   - At the work point of an obligation the workflow core opened (kind step or notice, its subject
-//     the issue's key and "/"), the core of that issue gets workflow.NewWorkPoint first, and its Open,
-//     Close and Moot go to the table; then the table gets the owner check, so a wait the core ends at
-//     its work point tells no one. The owner check follows every work point, of every kind.
+//   - At the work point of a step or held start the workflow core opened, the core of that issue
+//     gets workflow.NewWorkPoint first, and its Open, Close and Moot go to the table; then the table
+//     gets the owner check, so a wait the core ends at its work point tells no one.
+//     The owner check follows every work point, of every kind.
 //
 // StepWorkflow returns nil for no effects.
 func StepWorkflow(l Limits, s WorkflowState, e WorkflowEvent) (WorkflowState, []WorkflowEffect) {
-	st := &routing{l: l, s: s}
+	st := &workflowRouting{l: l, s: s}
 	switch e.Part {
 	case PartWorkflow:
 		st.core(e.Issue, e.Workflow)
@@ -76,14 +77,14 @@ func StepWorkflow(l Limits, s WorkflowState, e WorkflowEvent) (WorkflowState, []
 	return st.s, st.effects
 }
 
-// routing is one composed step under way: the state it writes and the effects it has answered.
-type routing struct {
+// workflowRouting holds one workflow step under way.
+type workflowRouting struct {
 	l       Limits
 	s       WorkflowState
 	effects []WorkflowEffect
 }
 
-func (st *routing) core(issue string, e workflow.Event) {
+func (st *workflowRouting) core(issue string, e workflow.Event) {
 	i, found := slices.BinarySearchFunc(st.s.Issues, issue, func(s workflow.State, issue string) int {
 		return cmp.Compare(s.Issue, issue)
 	})
@@ -99,9 +100,12 @@ func (st *routing) core(issue string, e workflow.Event) {
 	}
 }
 
-func (st *routing) coreEffect(issue string, at core.Time, f workflow.Effect) {
+func (st *workflowRouting) coreEffect(issue string, at core.Time, f workflow.Effect) {
 	switch f.Kind {
 	case workflow.EffectOpen:
+		if f.Open.Kind == workflow.ObligationNotice {
+			return
+		}
 		st.give(OpenEvent(at, f.Open))
 	case workflow.EffectClose:
 		st.give(CloseEvent(at, f.Close))
@@ -113,7 +117,7 @@ func (st *routing) coreEffect(issue string, at core.Time, f workflow.Effect) {
 }
 
 // give applies e to the table; e is no point event, so the table answers no work point.
-func (st *routing) give(e TableEvent) {
+func (st *workflowRouting) give(e TableEvent) {
 	next, effects := StepTable(st.l, st.s.Table, e)
 	st.s.Table = next
 	for _, f := range effects {
@@ -121,7 +125,7 @@ func (st *routing) give(e TableEvent) {
 	}
 }
 
-func (st *routing) table(e TableEvent) {
+func (st *workflowRouting) table(e TableEvent) {
 	switch e.Kind {
 	case TablePoint, TableNoticeCarried, TableRestart:
 	default:
@@ -134,7 +138,7 @@ func (st *routing) table(e TableEvent) {
 	}
 }
 
-func (st *routing) tableEffect(at core.Time, f TableEffect) {
+func (st *workflowRouting) tableEffect(at core.Time, f TableEffect) {
 	if f.Kind == AtWorkPoint {
 		st.workPoint(at, f.Ref)
 		return
@@ -142,8 +146,8 @@ func (st *routing) tableEffect(at core.Time, f TableEffect) {
 	st.effects = append(st.effects, WorkflowEffect{Part: PartTable, Table: f})
 }
 
-func (st *routing) workPoint(at core.Time, ref ID) {
-	if ref.Kind == workflow.ObligationStep || ref.Kind == workflow.ObligationNotice {
+func (st *workflowRouting) workPoint(at core.Time, ref ID) {
+	if ref.Kind == workflow.ObligationStep || ref.Kind == "start" {
 		if issue, _, cut := strings.Cut(ref.Subject, "/"); cut {
 			st.core(issue, workflow.NewWorkPoint(at, ref.Kind, ref.Subject, ref.Episode))
 		}

@@ -516,12 +516,12 @@ func (g *wfGen) report(is workflow.State) workflow.Report {
 // reaches the table, each way a point event goes, and each event the route refuses or holds no part
 // for. A rule no seed reaches is a route the copy is not compared on.
 var wfRules = []string{
-	"open step makes its entry", "open notice makes its entry",
+	"open step makes its entry", "open notice makes no entry",
 	"close delivered ends its entry", "close advanced ends its entry", "close of no entry",
 	"moot entry_superseded ends its entry", "moot task_stopped ends its entry",
 	"table refuse_end", "table ask_point", "table owner_notice", "table controller_notice", "table outage_join",
 	"table outage_end",
-	"work point of a step obligation", "work point of a notice obligation",
+	"work point of a step obligation",
 	"work point of another core's obligation", "work point of an issue not held",
 	"work point whose owner is told", "notice carried ends its entry", "restart of the table",
 	"restart of a core", "work point sent to a core", "table event the runner does not send",
@@ -567,11 +567,15 @@ func wfReached(seen map[string]bool) func(daemon.WorkflowState, daemon.WorkflowE
 				switch f.Kind {
 				case workflow.EffectOpen:
 					id, name = daemon.ID{Kind: f.Open.Kind, Subject: f.Open.Subject, Episode: f.Open.Episode}, "open "+f.Open.Kind
-					if _, made := wfFind(after.Table, id); made {
+					_, made := wfFind(after.Table, id)
+					switch {
+					case made:
 						seen[name+" makes its entry"] = true
 						if e.Workflow.Kind == workflow.EventPullRequest {
 							seen["pull request event whose open makes its entry"] = true
 						}
+					case f.Open.Kind == workflow.ObligationNotice:
+						seen["open notice makes no entry"] = true
 					}
 					continue
 				case workflow.EffectClose:
@@ -603,7 +607,7 @@ func wfReached(seen map[string]bool) func(daemon.WorkflowState, daemon.WorkflowE
 					return
 				}
 				switch issue, _, _ := strings.Cut(e.Table.Ref.Subject, "/"); {
-				case e.Table.Ref.Kind != workflow.ObligationStep && e.Table.Ref.Kind != workflow.ObligationNotice:
+				case e.Table.Ref.Kind != workflow.ObligationStep && e.Table.Ref.Kind != "start":
 					seen["work point of another core's obligation"] = true
 				case !slices.ContainsFunc(before.Issues, func(s workflow.State) bool { return s.Issue == issue }):
 					seen["work point of an issue not held"] = true
@@ -685,6 +689,8 @@ func TestWorkflowStepAgreesWithLean(t *testing.T) {
 	}
 	for name, run := range map[string]func() (daemon.Limits, daemon.WorkflowState, []daemon.WorkflowEvent){
 		"the planted faults' run": wfFaultRun, "a fail that stops its task": wfStopRun,
+		"busy start work point": func() (daemon.Limits, daemon.WorkflowState, []daemon.WorkflowEvent) { return wfStartPointRun(false) },
+		"free start work point": func() (daemon.Limits, daemon.WorkflowState, []daemon.WorkflowEvent) { return wfStartPointRun(true) },
 	} {
 		l, start, evs := run()
 		d, err := wfCompare(leancopy.Workflow, daemon.StepWorkflow, l, start, evs, agreed)
@@ -850,6 +856,26 @@ func TestWorkflowStepAgreesWithLean_PlantedFault(t *testing.T) {
 			t.Logf("the comparison failed as planted: %v", d)
 		})
 	}
+	t.Run("start work point faults", func(t *testing.T) {
+		l, start, evs := wfStartPointRun(true)
+		if d, err := wfCompare(leancopy.Workflow, daemon.StepWorkflow, l, start, evs, nil); err != nil || d != nil {
+			t.Fatalf("unchanged route: %v %v", d, err)
+		}
+		for _, tc := range []struct {
+			name string
+			step wfStepFunc
+		}{
+			{"owner before core", wfStartOwnerFirst},
+			{"close without owe", wfStartDropOwe},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				d, err := wfCompare(leancopy.Workflow, tc.step, l, start, evs, nil)
+				if err != nil || d == nil || d.event != len(evs)-1 {
+					t.Fatalf("the comparison of %s answered %v, %v; want a disagreement at the start's work point, events[%d]", tc.name, d, err, len(evs)-1)
+				}
+			})
+		}
+	})
 	t.Run("go_no_behaviour", func(t *testing.T) {
 		t.Parallel()
 		if d, err := wfCompare(leancopy.Workflow, wfEmptyForNil, l, start, evs, nil); err != nil || d != nil {

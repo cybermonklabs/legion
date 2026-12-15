@@ -10,15 +10,15 @@ namespace Daemon.Faults
 
 open Daemon.WorkflowWitness
 
-def coreEffectMootPassed (l : Limits) (issue : String) (at_ : Core.Time) (st : Routing) (f : Workflow.Effect) :
-    Routing :=
+def coreEffectMootPassed (l : Limits) (issue : String) (at_ : Core.Time) (st : WorkflowRouting) (f : Workflow.Effect) :
+    WorkflowRouting :=
   if f.kind = Workflow.EffectOpen then give l st (openEvent at_ f.open)
   else if f.kind = Workflow.EffectClose then give l st (closeEvent at_ f.close)
   else { st with effects := st.effects ++ [{ part := partWorkflow, issue, workflow := f, table := default }] }
 
 def stepMootPassed (l : Limits) (s : WorkflowState) (e : WorkflowEvent) : WorkflowState × List WorkflowEffect :=
   if e.part = partWorkflow then
-    let st : Routing := { s, effects := [] }
+    let st : WorkflowRouting := { s, effects := [] }
     let (i, found) := issueIndex st.s.issues e.issue
     if !found then (s, [])
     else
@@ -32,12 +32,7 @@ theorem moot_passed_breaks_workflow_obligation_kept : ¬ WorkflowKept stepMootPa
   intro h
   have hx : find? owedID superseding.table.entries ≠ none := by decide
   obtain ⟨x, hx⟩ := Option.ne_none_iff_exists'.mp hx
-  have hends : CoreEnds superseding failed owedID := by
-    have hany : (coreAnswer superseding failed).any
-        (fun f => f.kind == Workflow.EffectMoot && mootID f.moot == owedID) = true := by decide
-    obtain ⟨f, hf, hm⟩ := List.any_eq_true.mp hany
-    simp only [Bool.and_eq_true, beq_iff_eq] at hm
-    exact ⟨f, hf, Or.inr hm⟩
+  have hends : EndedByCore superseding failed owedID := by decide
   have hgone := ((h defaultLimits superseding failed owedTable_inv owedID x hx).1 hends).1
   have hkept : find? owedID (stepMootPassed defaultLimits superseding failed).1.table.entries ≠ none := by
     decide
