@@ -780,6 +780,11 @@ func captureSchemaRows(ctx context.Context, pool *pgxpool.Pool) (identifierEffec
 		Rows:   map[string]identifierSnapshotTable{},
 		At:     time.Now(),
 	}
+	xactStart, err := identifierReadXact(ctx, pool)
+	if err != nil {
+		return identifierEffectSnapshot{}, err
+	}
+	snap.XactStart = xactStart
 	listed, err := pool.Query(ctx, `
 		SELECT c.relname, coalesce((
 			SELECT array_agg(a.attname::text ORDER BY array_position(i.indkey, a.attnum))
@@ -838,6 +843,9 @@ func captureSchemaRows(ctx context.Context, pool *pgxpool.Pool) (identifierEffec
 	}
 	if err := rows.Err(); err != nil {
 		return identifierEffectSnapshot{}, fmt.Errorf("read the rows of schema public: %w", err)
+	}
+	if snap.XactEnd, err = identifierReadXact(ctx, pool); err != nil {
+		return identifierEffectSnapshot{}, err
 	}
 	return snap, nil
 }
