@@ -9,6 +9,7 @@ import (
 )
 
 var workflowDeliveryWitnesses = leanlink.NewTheorems("../../lean", "Cores.Daemon.WorkflowDeliveryProofs",
+	"Daemon.WorkflowDeliveryWitness.notice_carry_required",
 	"Daemon.WorkflowDeliveryWitness.stop_publish_wrong_attempt_and_matching_carry",
 	"Daemon.WorkflowDeliveryWitness.another_notice_carry_keeps_stop",
 )
@@ -20,6 +21,10 @@ var workflowDeliveryFaults = leanlink.NewTheorems("../../lean", "Cores.Daemon.Fa
 	"Daemon.Faults.WorkflowDeliveryNotice.wrong_attempt_fault_distinguished",
 	"Daemon.Faults.WorkflowDeliveryNotice.other_notice_fault_distinguished",
 )
+
+func TestLean_notice_carry_required(t *testing.T) {
+	workflowDeliveryWitnesses.Check(t, "Daemon.WorkflowDeliveryWitness.notice_carry_required")
+}
 
 func TestLean_stop_publish_wrong_attempt_and_matching_carry(t *testing.T) {
 	workflowDeliveryWitnesses.Check(t, "Daemon.WorkflowDeliveryWitness.stop_publish_wrong_attempt_and_matching_carry")

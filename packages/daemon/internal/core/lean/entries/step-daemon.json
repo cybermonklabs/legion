@@ -178,6 +178,11 @@
       "test": "TestLean_workflow_notice_carried"
     },
     {
+      "name": "Daemon.WorkflowDeliveryWitness.notice_carry_required",
+      "module": "Cores.Daemon.WorkflowDeliveryProofs",
+      "test": "TestLean_notice_carry_required"
+    },
+    {
       "name": "Daemon.WorkflowDeliveryWitness.stop_publish_wrong_attempt_and_matching_carry",
       "module": "Cores.Daemon.WorkflowDeliveryProofs",
       "test": "TestLean_stop_publish_wrong_attempt_and_matching_carry"

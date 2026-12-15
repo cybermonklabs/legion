@@ -32,6 +32,9 @@ theorem workflowNoticeSubject_slash_collision :
       workflowNoticeSubject "A/B" "c" = workflowNoticeSubject "A" "B/c" := by
   decide
 
+/-- info: 'Core.workflowNoticeSubject_slash_collision' depends on axioms: [propext] -/
+#guard_msgs in #print axioms workflowNoticeSubject_slash_collision
+
 /--
 `core.Open`: creates the obligation (kind, subject, episode), owed by `owner`. Its work limit is
 the bound `workLimit` when `until` is 0, and ends at `until` otherwise.
