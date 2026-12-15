@@ -99,12 +99,16 @@ func agentWaitSubject(issue string, w AgentWaiter) string {
 	return fmt.Sprintf("%s/%s/%d/%s/agent-wait", issue, w.Task, w.Place, w.Role)
 }
 
-func (st *stepping) waitAgent(t Task, step LineStep, claim string, movedBack bool, carried Handoff, reason string) {
+// waitAgent holds start, the start of t's step at its place, on a wait for its busy agent from
+// since: the start's Claim, MovedBack, Report, Reason and Failed, and that step's Role, Task, Place
+// and Phase. The task's earlier waits are withdrawn first (mootAgentTask).
+func (st *stepping) waitAgent(t Task, step LineStep, start Owe, since core.Time) {
 	st.mootAgentTask(t.ID, core.EntrySuperseded)
+	claim := start.Claim
 	o := Owe{Claim: claim, Role: step.Role, Task: t.ID, Place: t.At, Phase: step.Phase,
-		MovedBack: movedBack, Report: carried, Reason: reason}
+		MovedBack: start.MovedBack, Report: start.Report, Reason: start.Reason, Failed: start.Failed}
 	a := agentOfStep(step, claim)
-	identity := AgentWaitIdentity{Generation: st.s.Generation, Since: st.at, Agent: a.planned, ClaimAgent: a.claim}
+	identity := AgentWaitIdentity{Generation: st.s.Generation, Since: since, Agent: a.planned, ClaimAgent: a.claim}
 	id := st.emit(Effect{Kind: EffectAwaitAgent, Owe: o, AgentWait: identity})
 	w := AgentWaiter{Generation: identity.Generation, Task: t.ID, Place: t.At, Role: step.Role, Claim: claim,
 		Agent: identity.Agent, ClaimAgent: identity.ClaimAgent, Since: identity.Since, Episode: id, Start: o}
@@ -280,4 +284,50 @@ func agentWaitReady(s State, index int) bool {
 		}
 	}
 	return true
+}
+
+// awaitAgent takes start, the start of a step the engine's start found its agent busy for (the
+// engine's waitForAgent), onto the issue's one wait for that agent, so the engine writes no wait of
+// its own. It takes it where the task runs at start's place and its step there is start's Role,
+// Phase and Claim; a hand-off of a start the state no longer holds changes nothing. A wait the core
+// holds for that task, place and generation already, still valid (invalidAgentWait), stands as it
+// is: a start found busy again opens no second wait. Otherwise a task still owed at that place and
+// role, the start the busy agent kept from being made, is withdrawn, the task's reservation of its
+// agent is forgotten, and the start waits for its agent (waitAgent), carrying start's MovedBack,
+// Report, Reason and Failed, from the Since of a wait the engine kept for that task and place
+// (Episode 0), so it keeps its place in the queue, and from the hand-off's time where none is.
+//
+// Obligations (C5): it opens the start obligation of the start it holds, or none where that
+// start's obligation is open already; it withdraws, as entry superseded, the step obligation of a
+// task still owed at that place and role, and the start obligation of the task's earlier wait at
+// another place or no longer valid (as run end where that wait is of another generation); it
+// closes none.
+func awaitAgent(s State, at core.Time, start Owe) (State, []Effect) {
+	ti, ok := taskIndex(s.Tasks, start.Task)
+	if !ok {
+		return s, nil
+	}
+	t := s.Tasks[ti]
+	step, ok := stepAt(t, start.Place)
+	if !ok || t.At != start.Place || t.State != TaskRunning || step.Role != start.Role || step.Phase != start.Phase ||
+		claimOf(s, t, start.Place) != start.Claim {
+		return s, nil
+	}
+	since := at
+	for _, w := range s.AgentWaiters {
+		if w.Generation != s.Generation || w.Task != t.ID || w.Place != t.At {
+			continue
+		}
+		if w.Episode != 0 && invalidAgentWait(s, w) == "" {
+			return s, nil
+		}
+		if w.Episode == 0 {
+			since = w.Since
+		}
+	}
+	st := &stepping{s: s, at: at}
+	st.mootOwed(func(o Owed) bool { return o.Task == t.ID && o.Place == t.At && o.Role == step.Role }, core.EntrySuperseded)
+	st.forgetRunningAgent(t.ID)
+	st.waitAgent(t, step, start, since)
+	return st.s, st.effects
 }

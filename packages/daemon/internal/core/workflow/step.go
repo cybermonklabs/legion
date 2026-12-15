@@ -24,6 +24,12 @@ func Step(s State, e Event) (State, []Effect) {
 		return agentAvailable(s, e.At, e.AgentGeneration, nil)
 	case EventAgentWaitsWithdrawn:
 		return agentWaitsWithdrawn(s, e.At, e.AgentGeneration, e.AgentWithdrawal)
+	case EventAwaitAgent:
+		return awaitAgent(s, e.At, e.AgentStart)
+	case EventSettle:
+		return settle(s, e.At)
+	case EventSettleStart:
+		return settleStart(s, e.At, e.Starting)
 	case EventWorkPoint:
 		if e.Point.Kind == "start" {
 			return agentAvailable(s, e.At, s.Generation, &e.Point)
@@ -434,7 +440,7 @@ func (st *stepping) enter(t Task, movedBack bool, carried Handoff, reason string
 			st.s.Rows = putRow(st.s.Rows, row)
 		}
 		st.mootOwed(func(o Owed) bool { return o.Task == t.ID && o.Place == t.At && o.Role == step.Role }, core.EntrySuperseded)
-		st.waitAgent(t, step, claim, movedBack, carried, reason)
+		st.waitAgent(t, step, Owe{Claim: claim, MovedBack: movedBack, Report: carried, Reason: reason}, st.at)
 		st.tellEnded(ended)
 		return
 	}
