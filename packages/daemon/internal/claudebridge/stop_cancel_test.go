@@ -1931,3 +1931,129 @@ func TestABoundDurableStopGivesBackEveryKindOfLineInItsQueue(t *testing.T) {
 		})
 	}
 }
+
+// heldQueue is a Bound-durable queue a stop took lines out of: behind a frame Claude Code reports
+// nothing of and that is undecided (frozen), G, the current claude-envoy's Send saved behind that
+// input, C, claude-envoy 7.3.0's card queued once Dispatch's record showed no withdrawal, and P, a
+// plain queued Send, wait when the stop presses; the stop took G and C out in the batch it made
+// durable before its cancel, and has no result, the frozen Claude Code answering neither.
+type heldQueue struct {
+	r                   *rig
+	clock               *advanceClock
+	held                *fakeHeld
+	gLine               map[string]any
+	gUUID               string
+	frozen, g, cards, p *inboxClient
+	stop                *inboxClient
+	card                map[string]any
+}
+
+// queueBehindFrozen presses a stop of a heldQueue whose journal writes through files, with
+// configure, where set, changing the bridge's Config, and answers that queue once the stop's
+// withdrawals of G and C are durable and its bound has not passed.
+func queueBehindFrozen(t *testing.T, files *journalFiles, configure func(*Config)) *heldQueue {
+	t.Helper()
+	q := &heldQueue{held: &fakeHeld{withdrawal: func(string, string) WithdrawalRead { return WithdrawalRead{} }}, clock: &advanceClock{}}
+	q.r = lifecycleShownWith(t, q.clock, func(cfg *Config) {
+		cfg.Held, cfg.journalFile = q.held, files.open
+		if configure != nil {
+			configure(cfg)
+		}
+	})
+	r := q.r
+	t.Cleanup(func() { _ = os.WriteFile(filepath.Join(filepath.Dir(r.record), "thaw"), nil, 0o600) })
+	w := r.idleWatch()
+	q.frozen = r.dialInbox()
+	q.frozen.writeLine(marked("frozen", dispatchUUID, frozenScript))
+	turn := w.turnState("watch", true)
+	r.waitFor("Claude Code to read the frame", func() bool { return r.writes(dispatchUUID) == 1 })
+	q.clock.advance(time.Second)
+	q.gLine, _ = guardedSend(t, "g", "dispatch-g", 2, sendScript)
+	q.gUUID = q.gLine["uuid"].(string)
+	q.g = r.dialInbox()
+	q.g.writeLine(q.gLine)
+	r.logged("Envoy delivery g waits")
+	q.clock.advance(unreadBound - time.Second)
+	q.frozen.undecidedAnswer("frozen")
+	q.g.undecidedAnswer("g")
+	q.card = releasedCardLine(releasedCardEvent, releasedCard(releasedCardEvent, releasedCardMessage, "say the card ran"))
+	q.cards = r.dialInbox()
+	q.cards.writeLine(q.card)
+	r.logged("Envoy delivery " + releasedCardEvent + " is a card of Dispatch message " + releasedCardMessage + ", which Dispatch records no stop withdrew")
+	q.p = r.dialInbox()
+	q.p.writeLine(InboxDelivery{ID: "p", UUID: cancelN, Message: "dispatch-p", Content: "say P ran"})
+	r.logged("Envoy delivery p waits behind an input Claude Code has not decided")
+	q.stop = r.requestStop("stop", turn)
+	r.waitFor("Claude Code to read the stop's cancel", func() bool { return strings.Contains(r.recorded(), "cancel_async_message") })
+	for _, uuid := range []string{q.gUUID, heldTag(releasedCardEvent)} {
+		if r.journalHolds(JournalWithdrawn, uuid) == nil {
+			t.Fatalf("the stop pressed before the withdrawal of %s was durable:\n%+v", uuid, r.journal())
+		}
+	}
+	return q
+}
+
+// A stop's withdrawal is provisional until its outcome: a line of a Send the stop holds out of
+// its queue gets no answer while the stop waits, though the withdrawal's record is durable. G
+// offered again, as its client does after a restart, and C offered again once Dispatch's record
+// again shows no withdrawal, each wait on the line the stop holds. The stop has no result by its
+// bound and gives G and C back, so each runs once, in its order, and every line of it is answered
+// taken, with no refused line and no withdrawal reply. A head that indexes the withdrawal live
+// once its record is durable answers both lines withdrawn during the wait, and then runs G and C.
+func TestALineOfASendAStopHoldsWaitsForTheStopsOutcome(t *testing.T) {
+	q := queueBehindFrozen(t, &journalFiles{}, nil)
+	r := q.r
+	gAgain := r.dialInbox()
+	gAgain.writeLine(q.gLine)
+	cardAgain := r.dialInbox()
+	cardAgain.writeLine(q.card)
+	gAgain.noAnswer()
+	cardAgain.noAnswer()
+	r.logged("Envoy delivery g is a resubmission of a frame Claude Code has not decided")
+	r.waitFor("the card offered again to wait on the card the stop holds", func() bool {
+		return strings.Count(r.log.String(), "Envoy delivery "+releasedCardEvent+" is a card of Dispatch message "+releasedCardMessage+", which Dispatch records no stop withdrew") == 2
+	})
+	q.clock.advance(stopBound)
+	q.stop.stopAnswer("stop", "not_taken")
+	r.release("thaw")
+	r.waitFor("Claude Code to read G, C and P", func() bool { return r.writes(cancelN) == 1 })
+	writtenInOrder(t, r, dispatchUUID, q.gUUID, heldTag(releasedCardEvent), cancelN)
+	for _, c := range []struct {
+		client *inboxClient
+		id     string
+	}{{gAgain, "g"}, {q.cards, releasedCardEvent}, {cardAgain, releasedCardEvent}, {q.p, "p"}} {
+		if got := c.client.answer(); got != (InboxAnswer{ID: c.id, OK: true}) {
+			t.Fatalf("%s got %+v, want taken: the stop did not take", c.id, got)
+		}
+	}
+	if slices.ContainsFunc(q.held.taken(), func(c heldCall) bool { return c.method == "WithdrawalReply" }) || r.journalHolds(JournalRefused, q.gUUID) != nil {
+		t.Fatalf("a stop that did not take refused G or posted a withdrawal: %+v\n%+v", q.held.taken(), r.journal())
+	}
+}
+
+// A journal rewrite during a stop's wait keeps the records of a Send whose withdrawal is still
+// provisional: the journal rewrites itself after each append, so after the batch the stop makes
+// durable before its cancel. The stop has no result by its bound and gives G back, and the bridge
+// crashes before G runs: the journal still holds G's saved frame, so the restart hands G over
+// once. A head that settles G's records on its provisional withdrawal drops G's held record at
+// that rewrite, and no restart ever hands G over.
+func TestARewriteDuringAStopsWaitKeepsTheSendItGivesBack(t *testing.T) {
+	files := &journalFiles{}
+	q := queueBehindFrozen(t, files, func(cfg *Config) { cfg.rewriteEvery = 1 })
+	r := q.r
+	q.clock.advance(stopBound)
+	q.stop.stopAnswer("stop", "not_taken")
+	r.waitFor("G's released record", func() bool { return r.journalHolds(JournalReleased, q.gUUID) != nil })
+	if r.journalHolds(JournalHeld, q.gUUID) == nil {
+		t.Fatalf("a rewrite during the stop's wait dropped G's saved frame, which the stop gave back:\n%+v", r.journal())
+	}
+	restarted := r.crashed(files, nil, func(cfg *Config) { cfg.Held = &fakeHeld{} })
+	// The restart may hand the frozen frame over once more, ahead of G.
+	if err := os.WriteFile(filepath.Join(filepath.Dir(restarted.record), "thaw"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	within(t, restarted, "the restart to hand G over", func() bool { return restarted.writes(q.gUUID) == 1 })
+	if testwait.Holds(300*time.Millisecond, 5*time.Millisecond, func() bool { return restarted.writes(q.gUUID) > 1 }) {
+		t.Fatalf("the restart handed G over %d times, want once:\n%s", restarted.writes(q.gUUID), claudeRead(restarted.recorded()))
+	}
+}

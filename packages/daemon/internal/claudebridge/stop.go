@@ -1373,14 +1373,14 @@ func (b *bridge) filedSend(id string) bool {
 // stop's bound passed first: the stop was answered without its lines, which are withdrawn once op
 // is durable, unnamed. recorded marks one whose records are durable while its stop waits for its
 // result, which makes it (stopResulted), or its bound, which gives its lines back (releaseStop);
-// refusals one whose refused records wait for it to be made (withdrawalRecords).
+// provisional one whose records were made so, its stop's outcome unknown (withdrawalRecords).
 type pendingWithdrawal struct {
-	p                  *turnStop
-	op                 *journalOp
-	reason             string
-	lines              []withheldLine
-	expired            bool
-	recorded, refusals bool
+	p                     *turnStop
+	op                    *journalOp
+	reason                string
+	lines                 []withheldLine
+	expired               bool
+	recorded, provisional bool
 }
 
 // withheldLine is a line a withdrawal holds, d, with the Send it is a delivery of. read marks
@@ -1407,17 +1407,18 @@ func (b *bridge) recordFirst(w *pendingWithdrawal) {
 }
 
 // withdrawalRecords is the withdrawn record of each of w's lines, and a refused record of each
-// marked line the bridge owns, as recordWithdrawal makes. A refused record, once durable, sends its
-// line's client a refused receipts line, so while w's stop waits for its result, which may give the
-// line back, those records wait for w to be made (refusalRecords).
+// marked line the bridge owns, as recordWithdrawal makes. While w's stop waits for its result,
+// which may give the lines back, those withdrawn records are provisional, so that no rewrite drops
+// what a line given back needs (keptJournal), and the refused records, which once durable send
+// their line's client a refused receipts line, wait for w to be made (refusalRecords).
 func (b *bridge) withdrawalRecords(w *pendingWithdrawal) []JournalRecord {
+	w.provisional = !w.p.resulted && !w.expired
 	records := make([]JournalRecord, 0, len(w.lines))
 	for _, l := range w.lines {
-		records = append(records, JournalRecord{Kind: JournalWithdrawn, ID: l.send.id, UUID: l.send.uuid, Message: l.send.message, Reason: w.reason})
+		records = append(records, JournalRecord{Kind: JournalWithdrawn, ID: l.send.id, UUID: l.send.uuid, Message: l.send.message, Reason: w.reason, Provisional: w.provisional})
 		b.log.Printf("stop %s withdraws Envoy delivery %s once the journal holds that withdrawal durable", w.p.requests[0].id, l.d.wireID())
 	}
-	if !w.p.resulted && !w.expired {
-		w.refusals = true
+	if w.provisional {
 		return records
 	}
 	return append(records, b.refusalRecords(w)...)
@@ -1444,7 +1445,9 @@ func (b *bridge) refusalRecords(w *pendingWithdrawal) []JournalRecord {
 // attempt already failed or withdrawn as the attempt's answer and writes nothing
 // (packages/envoy/internal/dispatch/api, route_api_v1_messages_{id}_reply+post.go). One whose stop
 // has no result yet waits for it (recorded), and one whose stop gave its lines back is made never:
-// the released record that follows its records hands them back (giveBack).
+// the released record that follows its records hands them back (giveBack). A withdrawal recorded
+// provisional is confirmed with a withdrawn record of each line that is not, beside the refusals
+// it deferred, so that a rewrite then drops what the Send's records held (keptJournal).
 func (b *bridge) withdrawRecorded(w *pendingWithdrawal) {
 	switch {
 	case w.p.released:
@@ -1454,10 +1457,12 @@ func (b *bridge) withdrawRecorded(w *pendingWithdrawal) {
 		return
 	}
 	b.dropPending(w)
-	if w.refusals {
-		if refusals := b.refusalRecords(w); len(refusals) > 0 {
-			b.record(&journalOp{records: refusals, durable: func() {}, unwritable: keepTrying})
+	if w.provisional {
+		records := make([]JournalRecord, 0, len(w.lines))
+		for _, l := range w.lines {
+			records = append(records, JournalRecord{Kind: JournalWithdrawn, ID: l.send.id, UUID: l.send.uuid, Message: l.send.message, Reason: w.reason})
 		}
+		b.record(&journalOp{records: append(records, b.refusalRecords(w)...), durable: func() {}, unwritable: keepTrying})
 	}
 	if b.withdrawnSends == nil {
 		b.withdrawnSends = make(map[string]string)

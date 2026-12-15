@@ -987,8 +987,11 @@ func (b *bridge) prompt(p shimwire.Prompt) {
 // where its step ended without its echo). A line of a person's Send a stop withdrew, before a
 // restart or after one, is answered withdrawn and never queued (answeredWithdrawn), and so is a
 // relay's notice of a Send whose line the bridge refused and that it withdrew or still holds
-// (answeredNotice). Any other line whose client saw Claude Code's row of it (row_seen) is never
-// queued either: answerSeen answers it.
+// (answeredNotice). A line of a frame a stop's withdrawal holds out of the queue until that stop's
+// outcome (withholds) waits on that frame, as one of a frame queued or being recorded does: the
+// stop either withdraws the frame, and the line with it, or gives the frame back to run once. Any
+// other line whose client saw Claude Code's row of it (row_seen) is never queued either:
+// answerSeen answers it.
 //
 // Once a snapshot of the transcript is loaded, a delivery with a native UUID is reconciled first:
 // one the session's transcript records, or one of a UUID already waiting, is answered and never
@@ -1032,7 +1035,7 @@ func (b *bridge) deliver(d delivery) {
 	}
 	if d.derived {
 		same := func(q delivery) bool { return q.id == d.id && q.uuid == d.uuid }
-		if b.recordingUUID == d.uuid || slices.ContainsFunc(b.queue, same) || slices.ContainsFunc(b.taking, same) {
+		if b.recordingUUID == d.uuid || slices.ContainsFunc(b.queue, same) || slices.ContainsFunc(b.taking, same) || b.withholds(d.uuid) {
 			b.pending = append(b.pending, d)
 			return
 		}
