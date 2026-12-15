@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log/slog"
 	"reflect"
-	"runtime"
 	"runtime/debug"
 	"sync"
 	"time"
@@ -800,9 +799,9 @@ func BoundedOnConnection[T any](ctx context.Context, client *Client, call func()
 // the caller's own trace does not show: the wait logs that stack at ERROR, then panics again with
 // the value call panicked with, so a caller that recovers it reads the value it always read. A call
 // that waits in turn, as a watched KV call inside BoundedOn's call does (watchedRequest), passes a
-// panic through both waits, and only the inner one, whose call's stack it is, logs it
-// (raisedAgain). Once the wait has ended without call's answer (ctx's end, or the loss), a panic in
-// call is a panic of call's own goroutine, as it is for any goroutine, and ends the process.
+// panic through both waits, and each wait logs the stack it sees. Once the wait has ended without
+// call's answer (ctx's end or the loss), a panic in call is a panic of call's own goroutine, as it
+// is for any goroutine, and ends the process.
 //
 // An answer that is ctx's end alone, once ctx has ended, is no answer (answered, endedOnly): it
 // is the answer of a call handed ctx, which ends with ctx's error at the moment the wait's own
@@ -1735,8 +1734,7 @@ type boundedRun[T any] struct {
 }
 
 // boundedAnswer is call's answer: the value and error it returned, or what it panicked with
-// (panicked, nil for an answer call returned) and the stack of its goroutine at the panic, nil for
-// a panic an inner wait raised again (raisedAgain), whose stack that wait logged.
+// (panicked, nil for an answer call returned) and the stack of its goroutine at the panic.
 type boundedAnswer[T any] struct {
 	value    T
 	err      error
@@ -1753,13 +1751,7 @@ func startBounded[T any](call func() (T, error)) *boundedRun[T] {
 			if panicked == nil {
 				return
 			}
-			// A panic an inner wait raised again, one of a watched KV call made inside BoundedOn's
-			// call, was logged by that wait with its call's stack; this goroutine's would be the
-			// stack of that re-raise, which is not the call's.
-			var stack []byte
-			if !raisedAgain() {
-				stack = debug.Stack()
-			}
+			stack := debug.Stack()
 			run.mu.Lock()
 			gone := run.left
 			if !gone {
@@ -1801,46 +1793,16 @@ func (run *boundedRun[T]) leave(log func() *slog.Logger, err error) error {
 }
 
 // raise panics again, in the caller, with what call panicked with, once the stack of call's
-// goroutine is logged at ERROR to log's logger, since the caller's own trace does not show it. An
-// answer call returned raises nothing, and one with no stack is raised again unlogged (raisedAgain).
+// goroutine is logged at ERROR to log's logger, since the caller's own trace does not show it.
+// An answer call returned raises nothing.
 func (got boundedAnswer[T]) raise(log func() *slog.Logger) {
 	if got.panicked == nil {
 		return
 	}
-	if got.stack != nil {
-		log().Error("envoy nats a bounded call panicked",
-			slog.String("panic", fmt.Sprint(got.panicked)),
-			slog.String("stack", string(got.stack)))
-	}
-	reraise(got.panicked)
-}
-
-// reraise panics with panicked, what a bounded call panicked with, in the caller of its wait
-// (raise). It is a function of its own, never inlined, so the frame that panics names it: a wait
-// whose call is that caller recovers the panic on its call's goroutine (startBounded) and can tell
-// it was raised again (raisedAgain).
-//
-//go:noinline
-func reraise(panicked any) { panic(panicked) }
-
-// reraiseName is reraise's name as a frame of a goroutine's stack gives it.
-var reraiseName = runtime.FuncForPC(reflect.ValueOf(reraise).Pointer()).Name()
-
-// raisedAgain reports whether the panic that its caller, a deferred function, recovers was raised
-// by reraise: the frame that called the runtime's panic is reraise's.
-func raisedAgain() bool {
-	var pcs [16]uintptr
-	frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs[:])])
-	for {
-		frame, more := frames.Next()
-		if frame.Function == "runtime.gopanic" {
-			panicker, _ := frames.Next()
-			return panicker.Function == reraiseName
-		}
-		if !more {
-			return false
-		}
-	}
+	log().Error("envoy nats a bounded call panicked",
+		slog.String("panic", fmt.Sprint(got.panicked)),
+		slog.String("stack", string(got.stack)))
+	panic(got.panicked)
 }
 
 // StreamState is what one STREAM.INFO read says about the stream behind a KV bucket: its name, the

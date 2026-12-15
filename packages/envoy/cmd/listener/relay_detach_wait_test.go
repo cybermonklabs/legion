@@ -3,8 +3,6 @@ package main
 import (
 	"errors"
 	"fmt"
-	"runtime"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -13,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -83,7 +82,7 @@ func TestARestartWhoseDetachWaitGivesUpReadsNoConsumerAndWaitsForTheConnection(t
 	answered := make(chan answer, 1)
 	ids := make(chan uint64, 1)
 	go func() {
-		ids <- currentGoroutineID()
+		ids <- goroutinetest.ID()
 		_, pull, outcome := relays.restart(ctx, run)
 		answered <- answer{pull, outcome}
 	}()
@@ -144,17 +143,6 @@ func TestARestartWhoseDetachWaitGivesUpReadsNoConsumerAndWaitsForTheConnection(t
 	}
 }
 
-// currentGoroutineID is the id of the goroutine that calls it, as its trace's header gives it.
-func currentGoroutineID() uint64 {
-	var buf [64]byte
-	header := strings.TrimPrefix(string(buf[:runtime.Stack(buf[:], false)]), "goroutine ")
-	n, err := strconv.ParseUint(header[:strings.IndexByte(header, ' ')], 10, 64)
-	if err != nil {
-		panic(fmt.Sprintf("read the goroutine's id from %q: %v", header, err))
-	}
-	return n
-}
-
 // restartState is what a trace of a restart's goroutine shows.
 type restartState struct {
 	trace string
@@ -169,14 +157,8 @@ type restartState struct {
 
 // restartStateOf reads the trace of the goroutine id.
 func restartStateOf(id uint64) restartState {
-	buf := make([]byte, 1<<20)
-	n := runtime.Stack(buf, true)
-	for n == len(buf) {
-		buf = make([]byte, 2*len(buf))
-		n = runtime.Stack(buf, true)
-	}
 	prefix := fmt.Sprintf("goroutine %d [", id)
-	for _, trace := range strings.Split(string(buf[:n]), "\n\n") {
+	for _, trace := range goroutinetest.Traces() {
 		if !strings.HasPrefix(trace, prefix) {
 			continue
 		}
