@@ -255,43 +255,47 @@ func (g *Guard) RecheckPushRefs(ctx context.Context, req PushRequest) error {
 // transport sends the object git resolved for the hook, and "" where a remote helper may be handed
 // the source by name and resolve it again at the top, as git's HTTP(S) helper does. The transport
 // is the one git's transport_get (transport.c) picks: the helper a <helper>::<address> URL names
-// (urlHelper), else the one remote.<name>.vcs names, else git's native transport or the helper a
-// <scheme>:// URL runs (nativeURL). Of the helpers, ext and fd connect git to the remote's own,
-// which sends what git named. Another helper that connects does too, and is read from the top all
-// the same: that can refuse such a push, never let one go unread. remote.<name>.vcs is read with
-// every scope the push reads, so without GIT_CONFIG, which only `git config` reads
-// (withoutConfigFile); and not for a name git holds no configuration for: one that begins with
-// '/', which remote.c's handle_config passes over, and one with a newline, which no key can hold
-// and `git config --get` refuses. The name .vcs also takes remote..vcs, since make_remote reads
-// that key's empty name as the rest of the key; where its two keys name different helpers git
-// takes the one it reads last, and the reread reads from the top unless each names ext or fd.
-// Measured with git 2.43.0: HEAD:./f pushed from sub/ sent sub/f over a local path, file://, ssh
-// and ext::, and the top-level f over HTTP, the hook being named sub/f each time.
+// (urlHelper), else the one the remote's configuration names (remoteHelper), else git's native
+// transport or the helper a <scheme>:// URL runs (nativeURL). Of the helpers, ext and fd connect
+// git to the remote's own, which sends what git named. Another helper that connects does too, and
+// is read from the top all the same: that can refuse such a push, never let one go unread. The
+// configuration is the push's own (Guard.pushConfiguration), and none is read for a name that
+// begins with '/', which remote.c's handle_config passes over. Measured with git 2.43.0: HEAD:./f
+// pushed from sub/ sent sub/f over a local path, file://, ssh and ext::, and the top-level f over
+// HTTP, the hook being named sub/f each time.
 func (g *Guard) pushSourcePrefix(ctx context.Context, req PushRequest) (string, error) {
 	prefix := value(g.base(), "GIT_PREFIX")
 	if prefix == "" {
 		return "", nil
 	}
 	helper, named := urlHelper(req.URL)
-	if !named && !strings.HasPrefix(req.Remote, "/") && !strings.Contains(req.Remote, "\n") {
-		keys := []string{"remote." + req.Remote + ".vcs"}
-		if req.Remote == ".vcs" {
-			keys = append(keys, "remote..vcs")
+	if !named && !strings.HasPrefix(req.Remote, "/") {
+		config, err := g.pushConfiguration(ctx, req.Dir)
+		if err != nil {
+			return "", err
 		}
-		for _, key := range keys {
-			vcs, err := g.gitPushSource(ctx, child{dir: req.Dir, inherit: withoutConfigFile}, nil, "config", "--default", "", "--get", key)
-			if err != nil {
-				return "", err
-			}
-			if vcs = strings.TrimSuffix(vcs, "\n"); vcs != "" && (!named || helper == "ext" || helper == "fd") {
-				helper, named = vcs, true
-			}
-		}
+		helper, named = remoteHelper(config, req.Remote)
 	}
 	if named && helper != "ext" && helper != "fd" || !named && !nativeURL(req.URL) {
 		return "", nil
 	}
 	return prefix, nil
+}
+
+// remoteHelper is the helper the remote name's configuration names, in config, a `git config -z
+// --list` listing (Guard.pushConfiguration), and whether it names one: the value of the last of
+// its keys, as git's last value wins, an empty value included, which runs the helper git-remote-.
+// Its key is remote.<name>.vcs, and the name .vcs also takes remote..vcs, since remote.c's
+// make_remote reads that key's empty name as the rest of the key. A name with a newline matches
+// no key, as no key can hold one.
+func remoteHelper(config, name string) (helper string, named bool) {
+	for entry := range strings.SplitSeq(config, "\x00") {
+		key, value, _ := strings.Cut(entry, "\n")
+		if key == "remote."+name+".vcs" || name == ".vcs" && key == "remote..vcs" {
+			helper, named = value, true
+		}
+	}
+	return helper, named
 }
 
 // urlHelper is the helper a <helper>::<address> URL names, and whether it names one, as git's

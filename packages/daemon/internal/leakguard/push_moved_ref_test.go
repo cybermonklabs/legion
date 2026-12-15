@@ -183,17 +183,19 @@ func TestPushRereadsEachSourceShape(t *testing.T) {
 // again there. The repository holds sub/f and a top-level f with other contents, and the hook was
 // named sub/f. These clear: a local path, an scp-like host:path, file://, ssh://, git+ssh://,
 // ssh+git://, git://, ext:: and fd::; ext:: from a remote whose remote.<name>.vcs names hg, since
-// the helper a URL names wins; a remote whose remote.<name>.vcs names ext; and a remote whose name
-// begins with '/' or holds a newline, for which git reads no remote.<name>.vcs, the first with one
-// in the repository's file. These read the top-level f and refuse the push as moved, as every push
-// does with no GIT_PREFIX: http(s)://; another helper's <helper>::<address>, a digit-led one
-// included, as git's is_urlschemechar allows; a <scheme>:// git does not take natively, a
-// digit-led one and SSH:// in capitals included; and a remote whose remote.<name>.vcs names a
-// helper, in the repository's file, also where GIT_CONFIG names a file without it, which git's
-// push does not read, or in the command line's scope, from `git -c` (GIT_CONFIG_PARAMETERS) or a
-// GIT_CONFIG_COUNT block, a remote a/b whose name holds '/' after its first character included,
-// and the remote .vcs, whose helper git also reads from remote..vcs. A read of remote.<name>.vcs
-// that fails refuses the push as a setup failure.
+// the helper a URL names wins; a remote whose remote.<name>.vcs names ext; the remote .vcs whose
+// last key, from `git -c`, names ext; and a remote whose name begins with '/' or holds a newline,
+// for which git reads no remote.<name>.vcs, the first with one in the repository's file. These
+// read the top-level f and refuse the push as moved, as every push does with no GIT_PREFIX:
+// http(s)://; another helper's <helper>::<address>, a digit-led one included, as git's
+// is_urlschemechar allows; a <scheme>:// git does not take natively, a digit-led one and SSH:// in
+// capitals included; and a remote whose remote.<name>.vcs names a helper, in the repository's
+// file, also where GIT_CONFIG names a file without it, which git's push does not read, or in the
+// command line's scope, from `git -c` (GIT_CONFIG_PARAMETERS) or a GIT_CONFIG_COUNT block, a remote
+// a/b whose name holds '/' after its first character included, the remote .vcs, whose helper git
+// also reads from remote..vcs, and an empty value, in the file or from `git -c`, which runs the
+// helper git-remote-. A read of the push's configuration that fails refuses the push as a setup
+// failure.
 func TestPushRereadsARelativeSourceWhereItsTransportSendsIt(t *testing.T) {
 	repo := t.TempDir()
 	git := fixturegit.Isolated(t, t.TempDir())
@@ -213,6 +215,7 @@ func TestPushRereadsARelativeSourceWhereItsTransportSendsIt(t *testing.T) {
 	git.Run(repo, "git", "config", "remote./srv/r.vcs", "hg")
 	git.Run(repo, "git", "config", "remote.a/b.vcs", "hg")
 	git.Run(repo, "git", "config", "remote..vcs", "hg")
+	git.Run(repo, "git", "config", "remote.empty.vcs", "")
 	sub, top := git.Run(repo, "git", "rev-parse", "HEAD:sub/f"), git.Run(repo, "git", "rev-parse", "HEAD:f")
 	push := PushRequest{Dir: repo, Updates: []Update{{LocalRef: "HEAD:./f", LocalSHA: sub, RemoteRef: "refs/tags/blob", RemoteSHA: noSHA}}}
 	local := filepath.Join(t.TempDir(), "dst.git")
@@ -246,6 +249,9 @@ func TestPushRereadsARelativeSourceWhereItsTransportSendsIt(t *testing.T) {
 		{remote: "hg", url: "/srv/r"},
 		{remote: "a/b", url: local},
 		{remote: ".vcs", url: local},
+		{remote: ".vcs", url: local, env: []string{"GIT_PREFIX=sub/", "GIT_CONFIG_PARAMETERS='remote..vcs.vcs'='ext'"}, sends: true},
+		{remote: "empty", url: local},
+		{remote: "origin", url: local, env: []string{"GIT_PREFIX=sub/", "GIT_CONFIG_PARAMETERS='remote.origin.vcs'=''"}},
 		{remote: "hg", url: "/srv/r", env: []string{"GIT_PREFIX=sub/", "GIT_CONFIG=" + os.DevNull}},
 		{remote: "origin", url: local, env: []string{"GIT_PREFIX=sub/", "GIT_CONFIG_PARAMETERS='remote.origin.vcs'='hg'"}},
 		{remote: "origin", url: local, env: []string{"GIT_PREFIX=sub/", "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=remote.origin.vcs", "GIT_CONFIG_VALUE_0=hg"}},
