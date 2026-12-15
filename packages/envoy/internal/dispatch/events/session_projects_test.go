@@ -60,7 +60,7 @@ func TestEveryInsertOfAProvenActPlacesItsSession(t *testing.T) {
 		t.Fatalf("insert the release before's events: %v", err)
 	}
 
-	rows, err := database.Pool.Query(ctx, `select session_id || ' ' || project_key from session_projects order by 1`)
+	rows, err := database.Pool.Query(ctx, `select session_id || ' ' || project_key from session_projects order by 1 collate "C"`)
 	if err != nil {
 		t.Fatalf("read session_projects: %v", err)
 	}

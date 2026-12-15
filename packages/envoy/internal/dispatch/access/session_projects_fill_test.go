@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // storeSessionAct stores one event on the issue issueKey, the document artifactID or the project
@@ -153,6 +154,71 @@ func TestAFillPlacesEverySessionInTheProjectsItActedIn(t *testing.T) {
 	}
 	if pairs, alreadyFilled = fillSessionProjects(t, database); !alreadyFilled || pairs != 0 {
 		t.Fatalf("a second fill answered %d pairs, already filled %t; want it to find the marker and write nothing", pairs, alreadyFilled)
+	}
+}
+
+// fillAnswer is what one FillSessionProjects call answered.
+type fillAnswer struct {
+	pairs         int64
+	alreadyFilled bool
+	err           error
+}
+
+// TestTwoBootsAtOnceFillOnce: two processes that boot at once each run the fill. The second
+// waits at the fill's lock while the first's transaction is open, then finds the marker the first
+// committed, writes nothing and answers alreadyFilled: one marker, and the first fill's pairs.
+//
+// Control: drop the fill's advisory lock, and the second fill answers before it queues: it reads
+// no marker, since the first has not committed, and fills again.
+func TestTwoBootsAtOnceFillOnce(t *testing.T) {
+	ctx := context.Background()
+	database := seedAccess(t)
+	if _, err := database.Pool.Exec(ctx, `
+		insert into issues (key, project_key, number, title, created_by, rank)
+		values ('PUB-1', 'PUB', 1, 'One', '{"kind":"user","id":"olga@example.com"}', 'U')
+	`); err != nil {
+		t.Fatalf("seed the issue: %v", err)
+	}
+	storeSessionAct(t, database, "PUB-1", "", "", 1, map[string]any{"kind": "session", "id": "ses_pub", "proven": true}, time.Now().UTC())
+
+	first, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the first fill: %v", err)
+	}
+	defer func() { _ = first.Rollback(ctx) }()
+	if pairs, alreadyFilled, err := FillSessionProjects(ctx, first); err != nil || alreadyFilled || pairs != 1 {
+		t.Fatalf("the first fill answered %d pairs, already filled %t, error %v; want its 1 pair", pairs, alreadyFilled, err)
+	}
+	second, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the second fill: %v", err)
+	}
+	defer func() { _ = second.Rollback(ctx) }()
+	secondPID := second.Conn().PgConn().PID()
+	answered := make(chan fillAnswer, 1)
+	go func() {
+		pairs, alreadyFilled, err := FillSessionProjects(ctx, second)
+		answered <- fillAnswer{pairs: pairs, alreadyFilled: alreadyFilled, err: err}
+	}()
+	if answer, early := storetest.WaitForQueuedBehind(t, first, secondPID, answered); early {
+		t.Fatalf("the second fill answered %+v before it queued behind the first's open transaction", answer)
+	}
+	if err := first.Commit(ctx); err != nil {
+		t.Fatalf("commit the first fill: %v", err)
+	}
+	answer := <-answered
+	if answer.err != nil || !answer.alreadyFilled || answer.pairs != 0 {
+		t.Fatalf("the second fill answered %+v once the first committed; want it to find the marker and write nothing", answer)
+	}
+	if err := second.Commit(ctx); err != nil {
+		t.Fatalf("commit the second fill: %v", err)
+	}
+	var markers int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from session_projects_filled`).Scan(&markers); err != nil {
+		t.Fatalf("read the marker: %v", err)
+	}
+	if got := slices.Sorted(maps.Keys(sessionPairs(t, database))); markers != 1 || !slices.Equal(got, []string{"ses_pub PUB"}) {
+		t.Fatalf("after both fills session_projects_filled holds %d rows and session_projects %v; want one marker and the pair ses_pub PUB", markers, got)
 	}
 }
 
