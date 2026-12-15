@@ -59,10 +59,7 @@ go_test(
     # Its tests start nats-server processes of the declared releases (release.go), each at a
     # loopback address of its own, so it runs in a network namespace of its own and reaches no
     # server a job runs. The releases have arm64 builds, so it needs no x86_64 runner.
-    tags = [
-        "block-network",
-        "slow",
-    ],  # keep
+    tags = ["block-network"],  # keep
     # forced-order.sh's run of this package compiles its tests (go_srcs of
     # //packages/envoy/scripts:forced_order_go_srcs).
     visibility = ["//packages/envoy/scripts:__pkg__"],  # keep

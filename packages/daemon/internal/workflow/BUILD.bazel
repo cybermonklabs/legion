@@ -553,7 +553,7 @@ go_test(
     # testnats starts from the declared releases, and reach no server a job runs. Both have arm64
     # builds, so it needs no x86_64 runner.
     services = ["postgres"],
-    tags = ["slow"],  # keep
+    tags = [],  # keep
     deps = [
         "//packages/daemon/internal/api",
         "//packages/daemon/internal/blockers",
