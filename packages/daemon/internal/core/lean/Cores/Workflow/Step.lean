@@ -106,14 +106,17 @@ def mootAgentTask (st : Stepping) (task : String) (by_ : Core.Withdrawal) : Step
     else st := mootAgentWait st i (if w.generation != st.s.generation then Core.RunEnd else by_)
   return st
 
-def waitAgent (st : Stepping) (t : Task) (step : LineStep) (claim : String) (movedBack : Bool)
-    (carried : Handoff) (reason : String) : Stepping := Id.run do
+/-- Go's `waitAgent`: `start` names the start's Claim, MovedBack, Report, Reason and Failed; `since` is the wait's
+Since. -/
+def waitAgent (st : Stepping) (t : Task) (step : LineStep) (start : Owe) (since : Core.Time) : Stepping := Id.run do
   let mut st := mootAgentTask st t.id Core.EntrySuperseded
+  let claim := start.claim
   let o : Owe := { (default : Owe) with
-    claim, role := step.role, task := t.id, place := t.«at», phase := step.phase, movedBack, report := carried, reason }
+    claim, role := step.role, task := t.id, place := t.«at», phase := step.phase, movedBack := start.movedBack,
+    report := start.report, reason := start.reason, failed := start.failed }
   let a := agentOfStep step claim
   let identity : AgentWaitIdentity :=
-    { generation := st.s.generation, since := st.«at», agent := a.planned, claimAgent := a.claim }
+    { generation := st.s.generation, since, agent := a.planned, claimAgent := a.claim }
   let (id, next) := emit st { (default : Effect) with kind := EffectAwaitAgent, owe := o, agentWait := identity }
   st := next
   let w : AgentWaiter := { generation := identity.generation, task := t.id, place := t.«at», role := step.role,
@@ -229,7 +232,7 @@ def enter (st : Stepping) (t : Task) (movedBack : Bool) (carried : Handoff) (rea
     let (row, stands) := enteredRow st.s t step
     if stands then st := { st with s.rows := putRow st.s.rows row }
     st := mootOwed st (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role) Core.EntrySuperseded
-    st := waitAgent st t step claim movedBack carried reason
+    st := waitAgent st t step { (default : Owe) with claim, movedBack, report := carried, reason } st.«at»
     return tellEnded st ended
   return enterReady st t step claim movedBack carried reason ended false default
 
@@ -709,6 +712,130 @@ def agentAvailable (s : State) (at_ : Core.Time) (generation : Int64)
     st := enterReady st t step w.claim w.start.movedBack w.start.report w.start.reason default true w.start.failed
   return (st.s, st.effects)
 
+/-- Go's `awaitAgent` (`agent_wait.go`). -/
+def awaitAgent (s : State) (at_ : Core.Time) (start : Owe) : State × List Effect := Id.run do
+  let (ti, ok) := taskIndex s.tasks start.task
+  if !ok then return (s, [])
+  let t := s.tasks.getD ti default
+  let (step, ok) := stepAt t start.place
+  if !ok || t.«at» != start.place || t.state != TaskRunning || step.role != start.role || step.phase != start.phase ||
+      claimOf s t start.place != start.claim then
+    return (s, [])
+  let mut since := at_
+  for w in s.agentWaiters do
+    if w.generation != s.generation || w.task != t.id || w.place != t.«at» then
+      continue
+    if w.episode != 0 && invalidAgentWait s w == "" then
+      return (s, [])
+    if w.episode == 0 then
+      since := w.since
+  let mut st : Stepping := { s, effects := [], «at» := at_ }
+  st := mootOwed st (fun o => o.task == t.id && o.place == t.«at» && o.role == step.role) Core.EntrySuperseded
+  st := forgetRunningAgent st t.id
+  st := waitAgent st t step start since
+  return (st.s, st.effects)
+
+/-- Go's `stepStanding` (`settle.go`). -/
+def stepStanding (t : Task) : Int64 × Bool :=
+  if (t.state != TaskRunning && t.state != TaskHeld) || t.wait != "" then (0, false)
+  else if !(stepAt t t.«at»).2 then (0, false)
+  else (t.«at», true)
+
+/-- Go's `runOver` (`settle.go`). -/
+def runOver (s : State) (r : OpenRun) : Bool :=
+  if r.retroOpen then false
+  else if r.generation != s.generation then true
+  else
+    let (ti, ok) := taskIndex s.tasks r.task
+    if !ok then true
+    else
+      let (place, stands) := stepStanding (s.tasks.getD ti default)
+      !stands || place != r.place
+
+/-- Go's `endedInStep` (`settle.go`). -/
+def endedInStep (st : Stepping) (r : OpenRun) : Bool :=
+  r.generation == st.s.generation && st.effects.any fun e =>
+    e.kind == EffectEndStep && e.step.generation == 0 && e.step.task == r.task && e.step.place == r.place
+
+/-- Go's `endOverRuns` (`settle.go`). -/
+def endOverRuns (st : Stepping) : Stepping := Id.run do
+  let mut st := st
+  let mut kept : List OpenRun := []
+  for r in st.s.openRuns do
+    if !runOver st.s r then
+      kept := kept ++ [r]
+      continue
+    if endedInStep st r then
+      continue
+    if r.entry > 0 then
+      st := mootOwed st (fun o => o.task == r.task && o.role == r.role && o.entry == r.entry) Core.RunEnd
+    st := (emit st { (default : Effect) with
+      kind := EffectEndStep
+      step := { (default : StepRecord) with
+        task := r.task, place := r.place, role := r.role, claim := r.claim, entry := r.entry,
+        result := ResultStopped, generation := r.generation } }).2
+  if kept.length != st.s.openRuns.length then
+    st := { st with s.openRuns := kept }
+  return st
+
+/-- Go's `lastReport` (`settle.go`). -/
+def lastReport (s : State) (t : Task) : Handoff :=
+  let place := stepCount t
+  let (step, ok) := stepAt t place
+  if !ok then default
+  else
+    let row := rowAt s.rows t.id place step.role
+    let (word, writer) := handoffOf step.phase
+    let word := if writer != step.role then "" else word
+    { word, version := row.version, role := row.role, session := row.session, head := row.commit,
+      verdict := row.verdict, summary := row.summary, body := row.report }
+
+/-- Go's `releaseHeldRetro` (`settle.go`). -/
+def releaseHeldRetro (st : Stepping) : Stepping := Id.run do
+  if st.s.outOfWorkflow || st.s.lingers || st.s.treeWaits then
+    return st
+  let mut st := st
+  for ti in [0:st.s.tasks.length] do
+    let t := st.s.tasks.getD ti default
+    if !(stepAt t t.«at»).2 || t.state != TaskHeldForChildren then
+      continue
+    if !(heldBefore t).2 then
+      continue
+    let (hold, holds) := retroHoldOf st.s t
+    if holds then
+      st := holdRetro st ti t hold default
+      continue
+    let t := { t with state := TaskRunning }
+    st := { st with s.tasks := putTask st.s.tasks ti t }
+    st := { st with s.movedAt := st.«at» }
+    st := enter st t false (lastReport st.s t) "" default
+  return st
+
+/-- Go's `joinCarried` (`settle.go`). -/
+def joinCarried (st : Stepping) : Stepping := Id.run do
+  if st.s.lingers then
+    return st
+  let mut st := st
+  for ti in [0:st.s.tasks.length] do
+    let t := st.s.tasks.getD ti default
+    let (step, ok) := stepAt t t.«at»
+    if !ok || t.state != TaskRunning || t.wait != WaitJoin || !t.joinUnqueued || t.agentHeldByChildren then
+      continue
+    let t := { t with joinUnqueued := false }
+    st := { st with s.tasks := putTask st.s.tasks ti t }
+    st := (emit st { (default : Effect) with
+      kind := EffectJoin
+      join := { (default : Join) with
+        task := t.id, attempt := t.joinAttempt, role := step.role, place := t.«at», phase := step.phase,
+        carried := true } }).2
+  return st
+
+/-- Go's `settle` (`settle.go`). -/
+def settle (s : State) (at_ : Core.Time) : State × List Effect :=
+  let st : Stepping := { s, effects := [], «at» := at_ }
+  let st := joinCarried (releaseHeldRetro (endOverRuns (settleAttestations st)))
+  (st.s, st.effects)
+
 /-- Go's `Step`. -/
 def step (s : State) (e : Event) : State × List Effect :=
   if e.kind == EventReport then report s e.«at» e.report
@@ -718,6 +845,8 @@ def step (s : State) (e : Event) : State × List Effect :=
   else if e.kind == EventPullRequest then pullRequestEvent s e.«at» e.pullRequest
   else if e.kind == EventAgentAvailable then agentAvailable s e.«at» e.agentGeneration none
   else if e.kind == EventAgentWaitsWithdrawn then agentWaitsWithdrawn s e.«at» e.agentGeneration e.agentWithdrawal
+  else if e.kind == EventAwaitAgent then awaitAgent s e.«at» e.agentStart
+  else if e.kind == EventSettle then settle s e.«at»
   else if e.kind == EventWorkPoint && e.point.kind == "start" then agentAvailable s e.«at» s.generation (some e.point)
   else (s, [])
 

@@ -214,9 +214,9 @@ instance : Wire Task where
   put x rest := Wire.put x.id <| Wire.put x.line <| Wire.put x.at <| Wire.put x.state <|
     Wire.put x.stoppedReason <| Wire.put x.pass <| Wire.put x.ownersRetro <| Wire.put x.retroHeldTold <|
     Wire.put x.needs <| Wire.put x.passedHead <| Wire.put x.joinedHead <| Wire.put x.joinedInputs <|
-    Wire.put x.joinAttempt <| Wire.put x.wait <| Wire.put x.joinBlocked <| Wire.put x.pullState <|
-    Wire.put x.pullHead <| Wire.put x.pullMergeForward <| Wire.put x.rounds <| Wire.put x.conflictRounds <|
-    Wire.put x.capTold <| Wire.put x.agentHeldByChildren rest
+    Wire.put x.joinAttempt <| Wire.put x.wait <| Wire.put x.joinBlocked <| Wire.put x.joinUnqueued <|
+    Wire.put x.pullState <| Wire.put x.pullHead <| Wire.put x.pullMergeForward <| Wire.put x.rounds <|
+    Wire.put x.conflictRounds <| Wire.put x.capTold <| Wire.put x.agentHeldByChildren rest
   get bs := do
     let (id, bs) ← Wire.get (α := String) bs
     let (line, bs) ← Wire.get (α := List LineStep) bs
@@ -233,6 +233,7 @@ instance : Wire Task where
     let (joinAttempt, bs) ← Wire.get (α := Int64) bs
     let (wait, bs) ← Wire.get (α := String) bs
     let (joinBlocked, bs) ← Wire.get (α := Bool) bs
+    let (joinUnqueued, bs) ← Wire.get (α := Bool) bs
     let (pullState, bs) ← Wire.get (α := String) bs
     let (pullHead, bs) ← Wire.get (α := String) bs
     let (pullMergeForward, bs) ← Wire.get (α := MergeForward) bs
@@ -241,7 +242,7 @@ instance : Wire Task where
     let (capTold, bs) ← Wire.get (α := Int64) bs
     let (agentHeldByChildren, bs) ← Wire.get (α := Bool) bs
     pure (⟨id, line, at_, state, stoppedReason, pass, ownersRetro, retroHeldTold, needs, passedHead,
-      joinedHead, joinedInputs, joinAttempt, wait, joinBlocked, pullState, pullHead, pullMergeForward,
+      joinedHead, joinedInputs, joinAttempt, wait, joinBlocked, joinUnqueued, pullState, pullHead, pullMergeForward,
       rounds, conflictRounds, capTold, agentHeldByChildren⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
@@ -416,6 +417,20 @@ instance : Wire AgentWaitIdentity where
     pure (⟨generation, since, agent, claimAgent⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
+instance : Wire OpenRun where
+  put x rest := Wire.put x.generation <| Wire.put x.task <| Wire.put x.place <| Wire.put x.role <|
+    Wire.put x.claim <| Wire.put x.entry <| Wire.put x.retroOpen rest
+  get bs := do
+    let (generation, bs) ← Wire.get (α := Int64) bs
+    let (task, bs) ← Wire.get (α := String) bs
+    let (place, bs) ← Wire.get (α := Int64) bs
+    let (role, bs) ← Wire.get (α := String) bs
+    let (claim, bs) ← Wire.get (α := String) bs
+    let (entry, bs) ← Wire.get (α := Int64) bs
+    let (retroOpen, bs) ← Wire.get (α := Bool) bs
+    pure (⟨generation, task, place, role, claim, entry, retroOpen⟩, bs)
+  get_put x rest := by simp [bind, Option.bind]
+
 instance : Wire State where
   put x rest := Wire.put x.issue <| Wire.put x.tree <| Wire.put x.generation <| Wire.put x.owner <|
     Wire.put x.lingers <| Wire.put x.mergerOwed <| Wire.put x.receipts <| Wire.put x.attests <|
@@ -425,7 +440,8 @@ instance : Wire State where
     Wire.put x.outOfWorkflow <| Wire.put x.ownArchitect <| Wire.put x.childrenWait <|
     Wire.put x.childrenWaitedAt <| Wire.put x.openChildren <| Wire.put x.beneath <|
     Wire.put x.resting <| Wire.put x.roundCap <| Wire.put x.linked <| Wire.put x.closeHeld <| Wire.put x.entries <|
-    Wire.put x.agentWaiters <| Wire.put x.runningAgentsKnown <| Wire.put x.runningAgents rest
+    Wire.put x.agentWaiters <| Wire.put x.runningAgentsKnown <| Wire.put x.runningAgents <|
+    Wire.put x.openRuns <| Wire.put x.treeWaits rest
   get bs := do
     let (issue, bs) ← Wire.get (α := String) bs
     let (tree, bs) ← Wire.get (α := String) bs
@@ -461,10 +477,12 @@ instance : Wire State where
     let (agentWaiters, bs) ← Wire.get (α := List AgentWaiter) bs
     let (runningAgentsKnown, bs) ← Wire.get (α := Bool) bs
     let (runningAgents, bs) ← Wire.get (α := List AgentOccupant) bs
+    let (openRuns, bs) ← Wire.get (α := List OpenRun) bs
+    let (treeWaits, bs) ← Wire.get (α := Bool) bs
     pure (⟨issue, tree, generation, owner, lingers, mergerOwed, receipts, attests, evidence, told,
       pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, planRoles,
       outOfWorkflow, ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting,
-      roundCap, linked, closeHeld, entries, agentWaiters, runningAgentsKnown, runningAgents⟩, bs)
+      roundCap, linked, closeHeld, entries, agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Wire AttestationRead where
@@ -538,7 +556,8 @@ instance : Wire PullRequestEvent where
 
 instance : Wire Event where
   put x rest := Wire.put x.kind <| Wire.put x.at <| Wire.put x.report <| Wire.put x.effect <|
-    Wire.put x.point <| Wire.put x.pullRequest <| Wire.put x.agentGeneration <| Wire.put x.agentWithdrawal rest
+    Wire.put x.point <| Wire.put x.pullRequest <| Wire.put x.agentGeneration <| Wire.put x.agentWithdrawal <|
+    Wire.put x.agentStart rest
   get bs := do
     let (kind, bs) ← Wire.get (α := EventKind) bs
     let (at_, bs) ← Wire.get (α := Core.Time) bs
@@ -548,13 +567,14 @@ instance : Wire Event where
     let (pullRequest, bs) ← Wire.get (α := PullRequestEvent) bs
     let (agentGeneration, bs) ← Wire.get (α := Int64) bs
     let (agentWithdrawal, bs) ← Wire.get (α := Core.Withdrawal) bs
-    pure (⟨kind, at_, report, effect, point, pullRequest, agentGeneration, agentWithdrawal⟩, bs)
+    let (agentStart, bs) ← Wire.get (α := Owe) bs
+    pure (⟨kind, at_, report, effect, point, pullRequest, agentGeneration, agentWithdrawal, agentStart⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Wire StepRecord where
   put x rest := Wire.put x.task <| Wire.put x.place <| Wire.put x.role <| Wire.put x.claim <|
     Wire.put x.entry <| Wire.put x.result <| Wire.put x.returnedTo <| Wire.put x.record <|
-    Wire.put x.commit <| Wire.put x.rating <| Wire.put x.reason rest
+    Wire.put x.commit <| Wire.put x.rating <| Wire.put x.reason <| Wire.put x.generation rest
   get bs := do
     let (task, bs) ← Wire.get (α := String) bs
     let (place, bs) ← Wire.get (α := Int64) bs
@@ -567,7 +587,8 @@ instance : Wire StepRecord where
     let (commit, bs) ← Wire.get (α := String) bs
     let (rating, bs) ← Wire.get (α := Int64) bs
     let (reason, bs) ← Wire.get (α := String) bs
-    pure (⟨task, place, role, claim, entry, result, returnedTo, record, commit, rating, reason⟩, bs)
+    let (generation, bs) ← Wire.get (α := Int64) bs
+    pure (⟨task, place, role, claim, entry, result, returnedTo, record, commit, rating, reason, generation⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Wire PullRequestKey where
@@ -615,7 +636,7 @@ instance : Wire ReadInputs where
 
 instance : Wire Join where
   put x rest := Wire.put x.task <| Wire.put x.attempt <| Wire.put x.role <| Wire.put x.place <|
-    Wire.put x.phase <| Wire.put x.from <| Wire.put x.reason rest
+    Wire.put x.phase <| Wire.put x.from <| Wire.put x.reason <| Wire.put x.carried rest
   get bs := do
     let (task, bs) ← Wire.get (α := String) bs
     let (attempt, bs) ← Wire.get (α := Int64) bs
@@ -624,7 +645,8 @@ instance : Wire Join where
     let (phase, bs) ← Wire.get (α := Phase) bs
     let (from_, bs) ← Wire.get (α := Phase) bs
     let (reason, bs) ← Wire.get (α := String) bs
-    pure (⟨task, attempt, role, place, phase, from_, reason⟩, bs)
+    let (carried, bs) ← Wire.get (α := Bool) bs
+    pure (⟨task, attempt, role, place, phase, from_, reason, carried⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Wire Message where
@@ -875,9 +897,9 @@ instance : Mark Task where
     Mark.mark (p + 7) x.ownersRetro, Mark.mark (p + 8) x.retroHeldTold, Mark.mark (p + 9) x.needs,
     Mark.mark (p + 10) x.passedHead, Mark.mark (p + 11) x.joinedHead,
     Mark.mark (p + 12) x.joinedInputs, Mark.mark (p + 13) x.joinAttempt, Mark.mark (p + 14) x.wait,
-    Mark.mark (p + 15) x.joinBlocked, Mark.mark (p + 16) x.pullState, Mark.mark (p + 17) x.pullHead,
-    Mark.mark (p + 18) x.pullMergeForward, Mark.mark (p + 19) x.rounds,
-    Mark.mark (p + 20) x.conflictRounds, Mark.mark (p + 21) x.capTold, Mark.mark (p + 22) x.agentHeldByChildren⟩
+    Mark.mark (p + 15) x.joinBlocked, Mark.mark (p + 16) x.joinUnqueued, Mark.mark (p + 17) x.pullState,
+    Mark.mark (p + 18) x.pullHead, Mark.mark (p + 19) x.pullMergeForward, Mark.mark (p + 20) x.rounds,
+    Mark.mark (p + 21) x.conflictRounds, Mark.mark (p + 22) x.capTold, Mark.mark (p + 23) x.agentHeldByChildren⟩
 
 instance : Mark Run where
   mark p x := ⟨Mark.mark (p + 1) x.task, Mark.mark (p + 2) x.place, Mark.mark (p + 3) x.role,
@@ -923,6 +945,10 @@ instance : Mark AgentOccupant where
   mark p x := ⟨Mark.mark (p + 1) x.task, Mark.mark (p + 2) x.agent,
     Mark.mark (p + 3) x.claimAgent, Mark.mark (p + 4) x.childrenHeld⟩
 
+instance : Mark OpenRun where
+  mark p x := ⟨Mark.mark (p + 1) x.generation, Mark.mark (p + 2) x.task, Mark.mark (p + 3) x.place,
+    Mark.mark (p + 4) x.role, Mark.mark (p + 5) x.claim, Mark.mark (p + 6) x.entry, Mark.mark (p + 7) x.retroOpen⟩
+
 instance : Mark AgentWaiter where
   mark p x := ⟨Mark.mark (p + 1) x.generation, Mark.mark (p + 2) x.task, Mark.mark (p + 3) x.place,
     Mark.mark (p + 4) x.role, Mark.mark (p + 5) x.claim, Mark.mark (p + 6) x.agent,
@@ -946,7 +972,8 @@ instance : Mark State where
     Mark.mark (p + 25) x.openChildren, Mark.mark (p + 26) x.beneath, Mark.mark (p + 27) x.resting,
     Mark.mark (p + 28) x.roundCap, Mark.mark (p + 29) x.linked, Mark.mark (p + 30) x.closeHeld,
     Mark.mark (p + 31) x.entries, Mark.mark (p + 32) x.agentWaiters,
-    Mark.mark (p + 33) x.runningAgentsKnown, Mark.mark (p + 34) x.runningAgents⟩
+    Mark.mark (p + 33) x.runningAgentsKnown, Mark.mark (p + 34) x.runningAgents,
+    Mark.mark (p + 35) x.openRuns, Mark.mark (p + 36) x.treeWaits⟩
 
 instance : Mark AttestationRead where
   mark p x := ⟨Mark.mark (p + 1) x.task, Mark.mark (p + 2) x.position, Mark.mark (p + 3) x.entry,
@@ -972,13 +999,13 @@ instance : Mark PullRequestEvent where
 instance : Mark Event where
   mark p x := ⟨Mark.mark (p + 1) x.kind, Mark.mark (p + 2) x.at, Mark.mark (p + 3) x.report,
     Mark.mark (p + 4) x.effect, Mark.mark (p + 5) x.point, Mark.mark (p + 6) x.pullRequest,
-    Mark.mark (p + 7) x.agentGeneration, Mark.mark (p + 8) x.agentWithdrawal⟩
+    Mark.mark (p + 7) x.agentGeneration, Mark.mark (p + 8) x.agentWithdrawal, Mark.mark (p + 9) x.agentStart⟩
 
 instance : Mark StepRecord where
   mark p x := ⟨Mark.mark (p + 1) x.task, Mark.mark (p + 2) x.place, Mark.mark (p + 3) x.role,
     Mark.mark (p + 4) x.claim, Mark.mark (p + 5) x.entry, Mark.mark (p + 6) x.result,
     Mark.mark (p + 7) x.returnedTo, Mark.mark (p + 8) x.record, Mark.mark (p + 9) x.commit,
-    Mark.mark (p + 10) x.rating, Mark.mark (p + 11) x.reason⟩
+    Mark.mark (p + 10) x.rating, Mark.mark (p + 11) x.reason, Mark.mark (p + 12) x.generation⟩
 
 instance : Mark PullRequestKey where
   mark p x := ⟨Mark.mark (p + 1) x.repo, Mark.mark (p + 2) x.number⟩
@@ -1000,7 +1027,7 @@ instance : Mark ReadInputs where
 instance : Mark Join where
   mark p x := ⟨Mark.mark (p + 1) x.task, Mark.mark (p + 2) x.attempt, Mark.mark (p + 3) x.role,
     Mark.mark (p + 4) x.place, Mark.mark (p + 5) x.phase, Mark.mark (p + 6) x.from,
-    Mark.mark (p + 7) x.reason⟩
+    Mark.mark (p + 7) x.reason, Mark.mark (p + 8) x.carried⟩
 
 instance : Mark Message where
   mark p x := ⟨Mark.mark (p + 1) x.to, Mark.mark (p + 2) x.role, Mark.mark (p + 3) x.body⟩

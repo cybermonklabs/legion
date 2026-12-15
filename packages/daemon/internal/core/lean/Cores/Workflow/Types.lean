@@ -218,6 +218,7 @@ structure Task where
   joinAttempt : Int64
   wait : String
   joinBlocked : Bool
+  joinUnqueued : Bool := false
   pullState : String
   pullHead : String
   pullMergeForward : MergeForward
@@ -347,6 +348,17 @@ structure AgentWaitIdentity where
   claimAgent : String
   deriving DecidableEq, Repr, Inhabited
 
+/-- `workflow.OpenRun` (`settle.go`). -/
+structure OpenRun where
+  generation : Int64
+  task : String
+  place : Int64
+  role : String
+  claim : String
+  entry : Int64
+  retroOpen : Bool
+  deriving DecidableEq, Repr, Inhabited
+
 structure RoleEntry where
   role : String
   entry : Int64
@@ -387,6 +399,8 @@ structure State where
   agentWaiters : List AgentWaiter := []
   runningAgentsKnown : Bool := false
   runningAgents : List AgentOccupant := []
+  openRuns : List OpenRun := []
+  treeWaits : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.EventKind`. -/
@@ -398,6 +412,8 @@ def EventWorkPoint : EventKind := "work_point"
 def EventRestart : EventKind := "restart"
 def EventAgentAvailable : EventKind := "agent_available"
 def EventAgentWaitsWithdrawn : EventKind := "agent_waits_withdrawn"
+def EventSettle : EventKind := "settle"
+def EventAwaitAgent : EventKind := "await_agent"
 
 /-- `workflow.Write`. -/
 abbrev Write := String
@@ -468,6 +484,7 @@ structure Event where
   pullRequest : PullRequestEvent
   agentGeneration : Int64 := 0
   agentWithdrawal : Core.Withdrawal := ""
+  agentStart : Owe := default
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.NewReport`. -/
@@ -504,6 +521,16 @@ def NewAgentAvailable (at_ : Core.Time) (generation : Int64) : Event :=
 def NewAgentWaitsWithdrawn (at_ : Core.Time) (generation : Int64) (by_ : Core.Withdrawal) : Event :=
   { kind := EventAgentWaitsWithdrawn, «at» := at_, report := default, effect := 0, point := default,
     pullRequest := default, agentGeneration := generation, agentWithdrawal := by_ }
+
+/-- `workflow.NewSettle`. -/
+def NewSettle (at_ : Core.Time) : Event :=
+  { kind := EventSettle, «at» := at_, report := default, effect := 0, point := default,
+    pullRequest := default }
+
+/-- `workflow.NewAwaitAgent`. -/
+def NewAwaitAgent (at_ : Core.Time) (start : Owe) : Event :=
+  { kind := EventAwaitAgent, «at» := at_, report := default, effect := 0, point := default,
+    pullRequest := default, agentStart := start }
 
 /-- `workflow.EffectKind`. -/
 abbrev EffectKind := String
@@ -560,6 +587,7 @@ structure Refusal where
 
 def ResultPassed : String := "passed"
 def ResultFailed : String := "failed"
+def ResultStopped : String := "stopped"
 
 structure StepRecord where
   task : String
@@ -573,6 +601,7 @@ structure StepRecord where
   commit : String
   rating : Int64
   reason : String
+  generation : Int64 := 0
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.Tell` (`attest.go`). -/
@@ -611,6 +640,7 @@ structure Join where
   phase : Phase
   «from» : Phase
   reason : String
+  carried : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.Message` (`review.go`). -/
