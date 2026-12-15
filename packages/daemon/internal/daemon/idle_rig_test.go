@@ -1067,9 +1067,8 @@ func (r *idleWakeRig) awaitReleased(issues ...idleRigIssue) {
 		// back while this waits is not made idle and released again. A row is back-dated at the
 		// first poll that finds it written since its last back-dating: a woken role's turn end and
 		// its activity report can land after this wait began, and the idle period runs from the
-		// newest of them. Back-dated every two seconds instead, such a row held the release until
-		// the next back-dating, up to two seconds more (CI run 49477145248, 11 of the production
-		// checker's 27 releases).
+		// newest of them. A row back-dated only every two seconds would hold the release up to two
+		// seconds longer.
 		r.quietWritten(issues...)
 		// One listing for every pod of the rig, not one each: the operator's route answers every
 		// claim at once (daemon.claims, which daemon.claim reads to find one), and the pass this
@@ -1094,8 +1093,9 @@ func (r *idleWakeRig) awaitReleased(issues ...idleRigIssue) {
 
 // awaitStopping waits until the issue's role process has begun a held stop
 // (idleRigPlan.StopDelaySeconds): the release has reached that role's stop, the process has
-// deleted its session record, and it still runs. The claim rows are back-dated as awaitReleased
-// back-dates them, because this wait is inside the same release wave.
+// deleted its session record, and it still runs. Every claim row of the project is back-dated, at
+// most every two seconds (quiet), because this wait is inside the same release wave as
+// awaitReleased's.
 func (r *idleWakeRig) awaitStopping(issue idleRigIssue) {
 	r.t.Helper()
 	defer func() {

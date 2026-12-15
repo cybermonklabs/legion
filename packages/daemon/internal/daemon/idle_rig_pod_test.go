@@ -338,8 +338,7 @@ func idleRigSessionFile(issue, role string) string {
 //
 // A binary built with -race sleeps atexit_sleep_ms, a second by default, before it exits, and the
 // launcher answers a stop only once its child has exited (internal/launcher's manager.wait), so
-// that sleep held every release's stop of a role a second longer (CI run 49487165472: 38 stops,
-// 0.97 to 1.09 s from the process's last line to its launcher's wait). The script turns the sleep
+// that sleep would hold every release's stop of a role a second longer. The script turns the sleep
 // off and keeps whatever else the test process's GORACE asks for, as the launcher's own re-entered
 // helpers do (internal/launcher's roleInitHelperLaunch).
 func idleRigLegionTool(t *testing.T, dir, rigURL string) string {
