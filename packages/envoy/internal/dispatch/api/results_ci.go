@@ -424,22 +424,54 @@ type ciHeadRead struct {
 
 // readCIHeads reads the check runs of each head (readCIRuns), at most ciHeadReadConcurrency at one
 // time, all under one ciReadDeadline: a head whose read did not end by then answers its error,
-// and every other head keeps its own answer. Each answer is at the index of its head.
+// and every other head keeps its own answer. Each answer is at the index of its head. The token of
+// each repository is taken before the reads start (ciTokens).
 func (s *server) readCIHeads(ctx context.Context, heads []delivery.NewestHead, names map[string]struct{}) []ciHeadRead {
 	ctx, cancel := s.ciReadBound(ctx)
 	defer cancel()
+	tokens := s.ciTokens(ctx, heads)
 	reads := make([]ciHeadRead, len(heads))
 	group, groupCtx := errgroup.WithContext(ctx)
 	group.SetLimit(ciHeadReadConcurrency)
 	for index, head := range heads {
 		group.Go(func() error {
-			runs, err := s.readCIRuns(groupCtx, head, names)
+			runs, err := s.readCIRuns(groupCtx, head, tokens[strings.ToLower(head.Repo)], names)
 			reads[index] = ciHeadRead{runs: runs, err: err}
 			return nil
 		})
 	}
 	_ = group.Wait()
 	return reads
+}
+
+// ciToken is the installation token the check-run reads of one repository present, or the error
+// its mint answered.
+type ciToken struct {
+	token string
+	err   error
+}
+
+// ciTokens takes the installation token of each repository heads name, one repository after
+// another, keyed by the repository in lower case. The GitHub client lets two callers that find no
+// token of an installation both mint one, so check-run reads of two repositories of one
+// installation that each took their own token at once would mint two; taken in turn, the second
+// finds the first's. A repository whose name GitHub allows no read of takes none: readCIRuns
+// answers that error before it needs a token.
+func (s *server) ciTokens(ctx context.Context, heads []delivery.NewestHead) map[string]ciToken {
+	tokens := map[string]ciToken{}
+	for _, head := range heads {
+		key := strings.ToLower(head.Repo)
+		if _, taken := tokens[key]; taken {
+			continue
+		}
+		owner, repo, err := refs.SplitGitHubRepo(head.Repo)
+		if err != nil {
+			continue
+		}
+		token, err := s.deps.GitHub.RepositoryToken(ctx, owner, repo)
+		tokens[key] = ciToken{token: token, err: err}
+	}
+	return tokens
 }
 
 // newestResultsFirst orders results as the read of the stored ones does (loadCheckResults), by
@@ -512,17 +544,17 @@ func ciRepoScopeOf(repo string) string {
 // (refs.SplitGitHubRepo) is the error before any GitHub call: an earlier release could key a row
 // by `acme/..`, the name a repository rename stored before the routes held names to that rule
 // gave it, and its halves would go into the paths as they are. A deployment holding no App key, a
-// token GitHub would not mint, an HTTP error, a rate limit and the deadline are each the error,
-// worded as GitHub answered it. The token never reaches it: it is sent in a header, and no answer
-// names it.
-func (s *server) readCIRuns(ctx context.Context, head delivery.NewestHead, names map[string]struct{}) (map[string]*ciRun, error) {
+// token GitHub would not mint (token, as ciTokens took it), an HTTP error, a rate limit and the
+// deadline are each the error, worded as GitHub answered it. The token never reaches it: it is sent
+// in a header, and no answer names it.
+func (s *server) readCIRuns(ctx context.Context, head delivery.NewestHead, token ciToken, names map[string]struct{}) (map[string]*ciRun, error) {
 	owner, repo, err := refs.SplitGitHubRepo(head.Repo)
 	if err != nil {
 		return nil, fmt.Errorf("the pull request row's %w", err)
 	}
 	ctx, cancel := s.ciReadBound(ctx)
 	defer cancel()
-	runs, err := s.readCIRunPages(ctx, owner, repo, head.HeadSHA, names)
+	runs, err := s.readCIRunPages(ctx, token, owner, repo, head.HeadSHA, names)
 	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return nil, fmt.Errorf("no answer within %s: %w", ciReadDeadline, err)
 	}
@@ -531,14 +563,13 @@ func (s *server) readCIRuns(ctx context.Context, head delivery.NewestHead, names
 
 // readCIRunPages is readCIRuns's own read, pages 1..N until the first page that is not full, as
 // cireconcile reads the same listing.
-func (s *server) readCIRunPages(ctx context.Context, owner, repo, sha string, names map[string]struct{}) (map[string]*ciRun, error) {
-	token, err := s.deps.GitHub.RepositoryToken(ctx, owner, repo)
-	if err != nil {
-		return nil, fmt.Errorf("mint an installation token: %w", err)
+func (s *server) readCIRunPages(ctx context.Context, token ciToken, owner, repo, sha string, names map[string]struct{}) (map[string]*ciRun, error) {
+	if token.err != nil {
+		return nil, fmt.Errorf("mint an installation token: %w", token.err)
 	}
 	newest := map[string]*ciRun{}
 	for number := 1; number <= ciCheckRunPages; number++ {
-		page, err := s.deps.GitHub.CommitCheckRuns(ctx, token, owner, repo, sha, number, "")
+		page, err := s.deps.GitHub.CommitCheckRuns(ctx, token.token, owner, repo, sha, number, "")
 		if err != nil {
 			return nil, err
 		}
