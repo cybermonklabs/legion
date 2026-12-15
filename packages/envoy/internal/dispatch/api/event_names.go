@@ -16,7 +16,9 @@ import (
 
 // namedRow is the kind of row an event names besides the event's own owner, which
 // leaveOutHiddenNames reads: an issue by its key, an ask, a document, a session or a message by its
-// id, a role by its name, a person by their login and a project by its key.
+// id, a role by its name, a person by their login and a project by its key. namedAdvance is a
+// priority an issue event's advances say the issue inherits, by the issue's key and the priority's
+// id (advanceName), which holdEventAdvances alone marks and hiddenRowNames never reads.
 type namedRow int
 
 const (
@@ -28,10 +30,11 @@ const (
 	namedPerson
 	namedProject
 	namedMessage
+	namedAdvance
 )
 
 // rowNames is a set of names of each kind of row (namedRow).
-type rowNames [8]map[string]bool
+type rowNames [9]map[string]bool
 
 func newRowNames() rowNames {
 	var names rowNames
@@ -82,11 +85,12 @@ var eventPersonFields = []string{"assignee", "asked_of", "asked_of_by", "user", 
 var eventPersonListFields = []string{"thread_logins", "editors"}
 
 // eventNamingKeys are the keys of every payload field leaveOutNames reads of an issue, an ask, a
-// document or a message (an ask rewrite's question_message), as both spellings of a payload write
-// a key (the database's and encoding/json's): its name in quotes and the colon.
+// document or a message (an ask rewrite's question_message), and of an issue's advances
+// (holdEventAdvances), as both spellings of a payload write a key (the database's and
+// encoding/json's): its name in quotes and the colon.
 var eventNamingKeys = func() [][]byte {
 	fields := slices.Concat(eventIssueKeyFields, eventIssueKeyListFields,
-		[]string{"forced", model.ReferencesChangedKey, "anchor", "scope_artifact_id", "question_message"})
+		[]string{"forced", model.ReferencesChangedKey, "anchor", "scope_artifact_id", "question_message", "advances"})
 	keys := make([][]byte, len(fields))
 	for index, field := range fields {
 		keys[index] = []byte(`"` + field + `":`)
@@ -183,11 +187,12 @@ var hiddenNodesStatement = `select 'ask', a.id::text from public.asks a
 // caller may not see: as its own actor (leaveOutActor), or in its payload as an author, a target, a
 // delivery's recipient, a role's holder, an assignee, a login whose Inbox the write moved, the
 // project an actor's token names or the message an ask's rewrite asked its session in
-// (leaveOutWho). Each such name is left out (leaveOutNames), and every other payload stays as the
-// database returned it. Which rows hide is read as it stands now, at a cut too (hiddenIssueKeys),
-// and a name of no row hides nothing. The project the event's own actor's token names is left to
-// the writer pass WriteJSON's answers go through (holdWriters), which reads a model.Actor and no
-// payload.
+// (leaveOutWho). Each such name is left out (leaveOutNames), and so is each priority an issue
+// event's advances say the issue inherits through an issue the caller does not see
+// (holdEventAdvances), and every other payload stays as the database returned it. Which rows hide
+// is read as it stands now, at a cut too (hiddenIssueKeys), and a name of no row hides nothing. The
+// project the event's own actor's token names is left to the writer pass WriteJSON's answers go
+// through (holdWriters), which reads a model.Actor and no payload.
 func (s *server) leaveOutHiddenNames(ctx context.Context, viewer model.Viewer, events []model.Event) error {
 	_, err := s.leftOutHiddenNames(ctx, viewer, events, false)
 	return err
@@ -199,6 +204,8 @@ func (s *server) leaveOutHiddenNames(ctx context.Context, viewer model.Viewer, e
 // (leaveOutActorProject), for an answer written as bytes, which the writer pass does not read.
 func (s *server) leftOutHiddenNames(ctx context.Context, viewer model.Viewer, events []model.Event, asBytes bool) (rowNames, error) {
 	payloads := make([]map[string]any, len(events))
+	// The priorities the page's issue events say each issue inherits, by the issue's key.
+	inherits := map[string]map[string]bool{}
 	named := newRowNames()
 	collect := named.collect(!viewer.Open)
 	// The project an event is of is one the caller sees, or the event would not be read, and
@@ -229,17 +236,37 @@ func (s *server) leftOutHiddenNames(ctx context.Context, viewer model.Viewer, ev
 			continue
 		}
 		leaveOutNames(events[index].Type, payloads[index], collectNamed)
+		if key, entries := issueEventAdvances(events[index].Type, payloads[index]); key != "" {
+			for _, entry := range entries {
+				if id, inherited := inheritedAdvance(entry); inherited {
+					if inherits[key] == nil {
+						inherits[key] = map[string]bool{}
+					}
+					inherits[key][id] = true
+				}
+			}
+		}
 	}
 	hidden, err := s.hiddenRowNames(ctx, viewer, named)
-	if err != nil || hidden.empty() {
+	if err != nil {
 		return hidden, err
+	}
+	if err := s.holdEventAdvances(ctx, viewer, inherits, hidden); err != nil {
+		return rowNames{}, err
+	}
+	if hidden.empty() {
+		return hidden, nil
 	}
 	for index, payload := range payloads {
 		leaveOutActor(&events[index].Actor, hidden.hides)
 		if asBytes {
 			leaveOutActorProject(&events[index].Actor, hidden.hides)
 		}
-		if payload == nil || !leaveOutNames(events[index].Type, payload, hidden.hides) {
+		if payload == nil {
+			continue
+		}
+		left := leaveOutNames(events[index].Type, payload, hidden.hides)
+		if left = leaveOutInheritedAdvances(events[index].Type, payload, hidden.hides) || left; !left {
 			continue
 		}
 		encoded, err := json.Marshal(payload)
@@ -249,6 +276,75 @@ func (s *server) leftOutHiddenNames(ctx context.Context, viewer model.Viewer, ev
 		events[index].Payload = json.RawMessage(encoded)
 	}
 	return hidden, nil
+}
+
+// holdEventAdvances adds to hidden, as namedAdvance, each priority of inherits, the priorities a
+// page's issue events say each issue inherits by the issue's key, that the issue reaches through
+// no issue on the stretch of its parent chain viewer sees (holdInheritedAdvances), in one statement
+// for the whole page however many of its events name an issue.
+func (s *server) holdEventAdvances(ctx context.Context, viewer model.Viewer, inherits map[string]map[string]bool, hidden rowNames) error {
+	if len(inherits) == 0 {
+		return nil
+	}
+	keys := slices.Sorted(maps.Keys(inherits))
+	lists := make([]*[]model.IssueAdvance, len(keys))
+	for index, key := range keys {
+		entries := make([]model.IssueAdvance, 0, len(inherits[key]))
+		for _, id := range slices.Sorted(maps.Keys(inherits[key])) {
+			entries = append(entries, model.IssueAdvance{ID: id, Inherited: true})
+		}
+		lists[index] = &entries
+	}
+	if err := holdInheritedAdvances(ctx, s.deps.Store.Pool, viewer, keys, lists); err != nil {
+		return err
+	}
+	for index, key := range keys {
+		for id := range inherits[key] {
+			if !slices.Contains(*lists[index], model.IssueAdvance{ID: id, Inherited: true}) {
+				hidden[namedAdvance][advanceName(key, id)] = true
+			}
+		}
+	}
+	return nil
+}
+
+// issueEventAdvances is the key of the issue an issue event's payload is and the entries of its
+// advances, and "" for any other payload: only an issue's advances inherit through its parents.
+func issueEventAdvances(eventType string, payload map[string]any) (string, []any) {
+	key, _ := payload["key"].(string)
+	entries, _ := payload["advances"].([]any)
+	if !strings.HasPrefix(eventType, "issue.") || len(entries) == 0 {
+		return "", nil
+	}
+	return key, entries
+}
+
+// inheritedAdvance is the priority an entry of an issue's advances names, and whether the issue
+// inherits it rather than stating it.
+func inheritedAdvance(entry any) (string, bool) {
+	fields, _ := entry.(map[string]any)
+	id, named := fields["id"].(string)
+	return id, named && fields["inherited"] == true
+}
+
+// advanceName is the name of a priority issueKey inherits (namedAdvance).
+func advanceName(issueKey, id string) string { return issueKey + " " + id }
+
+// leaveOutInheritedAdvances leaves out of an issue event's advances each entry the issue inherits
+// that hides answers true for (namedAdvance), and reports whether it left out any.
+func leaveOutInheritedAdvances(eventType string, payload map[string]any, hides func(kind namedRow, name string) bool) bool {
+	key, entries := issueEventAdvances(eventType, payload)
+	if key == "" {
+		return false
+	}
+	kept, dropped := withoutHiddenValues(entries, func(entry any) bool {
+		id, inherited := inheritedAdvance(entry)
+		return inherited && hides(namedAdvance, advanceName(key, id))
+	})
+	if dropped {
+		payload["advances"] = kept
+	}
+	return dropped
 }
 
 // leaveOutHiddenActors leaves out of each of actors the session and the person viewer may not see,

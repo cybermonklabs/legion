@@ -1855,6 +1855,7 @@ go_test(
         "sight_broadcasts_test.go",
         "sight_child_events_test.go",
         "sight_counts_test.go",
+        "sight_event_advances_test.go",
         "sight_event_sessions_test.go",
         "sight_lists_test.go",
         "sight_marks_test.go",
