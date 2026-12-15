@@ -543,7 +543,7 @@ func (s *server) promiseViewer(r *http.Request) *http.Request {
 // transaction or under an open cursor asks the pool for a second connection, which the pool
 // refuses (store.ErrNestedAcquire): the promise then answers the empty viewer and that error, so
 // a read held to it answers nothing of what its caller sees, its JSON answer is the server's error
-// (answerHoldWriter.decide), and a write that answers no body changes nothing.
+// (answerHoldWriter.heldBody), and a write that answers no body changes nothing.
 var viewerOnFirstRead = map[string]bool{
 	http.MethodGet + " " + questionMapRoute: true,
 }

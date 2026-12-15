@@ -11,7 +11,6 @@ import (
 	"mime"
 	"net/http"
 	"slices"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -26,23 +25,29 @@ import (
 // replay, a write's audience, a refusal. It reads the bytes, not the Go value, so no field needs a
 // mark to be read.
 //
-// Almost no answer names anything the caller may not see, and such an answer is never decoded:
-// one pass over its bytes says so (scanAnswerCandidates, answer_scan.go), and the bytes go out as
-// they came in. A session is a candidate only where the store knows it - a session_projects pair,
-// a session_owners pair or a record of the stored roster names it - which one set per process
-// holds (AnswerNames), so an answer's uuids, keys and enums name none. An answer that does name a
-// candidate is decoded into an order-preserving tree, each name decided (once per sight, and kept
-// until a write of that name notifies), and the tree masked and written out again.
+// Almost no answer names anything a caller could be refused, and such an answer is never decoded
+// and costs its caller no read: one pass over its bytes says so before anything of the caller is
+// read (scanAnswerCandidates, answer_scan.go), and the bytes go out as they came in. A session is
+// a candidate only where the store knows it - a session_projects pair, a session_owners pair or a
+// record of the stored roster names it - which one set per process holds (AnswerNames), so an
+// answer's uuids, keys and enums name none. Only an answer that names a candidate reads its
+// caller's viewer (answerHoldWriter.heldBody). A caller that sees every row is then answered the
+// bytes as they came in; for any other the answer is decoded into an order-preserving tree, each
+// name decided (once per sight, and kept until a write of that name notifies), and the tree
+// masked and written out again.
 //
-// The candidates of an answer are: a session id, the id of a "session:<id>" route target, and,
-// for a viewer that is not open - a restricted reader, and a caller whose viewer cannot be
-// resolved - a canonical login; and a project a "project" member names that the viewer does not
-// see. A candidate is hidden only where the viewer does not see it: a session
-// access.SessionClause hides, a person a people row holds that access.PersonClause hides, a
-// project the viewer does not see. So a uuid of another row is never taken for a session.
+// The candidates of an answer are: a session id, whether it stands alone, as the id of a
+// "session:<id>" route target or as one segment of a composite a reader follows (a link
+// "/agents/<id>/live", a ref_key "agent/<id>/<slug>", a page id "session/<id>"); a canonical
+// login, which is decided for a viewer that is not open alone - a restricted reader, and a caller
+// whose viewer cannot be resolved; and a project a "project" member names, which is decided where
+// the viewer does not see it. A candidate is hidden only where the viewer does not see it: a
+// session access.SessionClause hides, a person a people row holds that access.PersonClause
+// hides, a project the viewer does not see. So a uuid of another row is never taken for a session.
 //
-// A hidden name answers "" where it is a scalar, is left out of an array, and takes its member
-// with it where it is an object's key (a map keyed by session id). A session actor whose id is
+// A hidden name answers "" where it is a scalar, and so does a string that holds a hidden session
+// as one of its segments; it is left out of an array, and takes its member with it where it is an
+// object's key (a map keyed by session id, or by its "session:<id>"). A session actor whose id is
 // hidden answers {"kind":"session","id":""} and loses its origin, the session's title; a person
 // actor whose login is hidden answers {"kind":"user","id":""}; an act made through a hidden session
 // keeps its person and its act, the act's "session" answering "" and its "session_proven" left
@@ -51,18 +56,15 @@ import (
 // Role routes ("role:<name>") and role names name no session or person, and are no candidate of
 // the hold: the rows that hold them are judged by their own reads.
 
-// sessionTargetPrefix is how a route or a mention target names one session ("session:<id>").
-const sessionTargetPrefix = "session:"
-
 // holdAnswers wraps one route of the table in the answer hold, just inside the sight gate
-// (holdToSight), which has carried the viewer it reads, and outside the keyed layer, so a keyed
-// replay and every refusal of the layers inside pass through it as the handler's answer does. A
-// server with no store, which holds no row to see, is handed the writer as it is.
+// (holdToSight), which may have carried the viewer the hold reads, and outside the keyed layer, so
+// a keyed replay and every refusal of the layers inside pass through it as the handler's answer
+// does. A server with no store, which holds no row to see, is handed the writer as it is.
 //
-// Whose answer it is is read at the moment the writer finds a JSON body to hold and not before
-// (answerHoldWriter.decide), so a 204, a 304, a HEAD and a file resolve no viewer and read no row:
-// a route the gate carries no viewer for (sightOwn, sightDeployment) would otherwise resolve one
-// for every request, the reads of a validator's 304 included.
+// Whose answer it is is read only once the handler has returned and the scan of its JSON body has
+// found a name the hold could hide (answerHoldWriter.heldBody), so a 204, a 304, a HEAD, a file and
+// every JSON answer that names no such name resolve no viewer and read no row: a route the gate
+// carries no viewer for (sightOwn, sightDeployment) would otherwise resolve one for every answer.
 func (s *server) holdAnswers(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if s.deps.Store == nil || s.deps.Store.Pool == nil {
@@ -85,13 +87,6 @@ type answerHoldWriter struct {
 	http.ResponseWriter
 	server  *server
 	request *http.Request
-	viewer  model.Viewer
-	// persons is whether the hold reads logins: for a viewer that is not open, the one viewer
-	// access.PersonClause hides a person from; every open viewer sees every person.
-	persons bool
-	// failed is the refusal of a viewer that could not be resolved at the decision, which finish
-	// answers in place of the body.
-	failed error
 
 	decided, holding bool
 	status           int
@@ -116,33 +111,16 @@ func (w *answerHoldWriter) WriteHeader(status int) {
 	}
 }
 
-// decide fixes whether the answer is held, by its status, its Content-Type, its
-// Content-Disposition and the request's method, and writes the status of one that is not. A JSON
-// body is held only for a caller that does not see every row, so this is where the caller's
-// viewer is read (requestViewer): a caller whose viewer cannot be resolved is held as a viewer
-// that sees nothing, and a resolve that fails is kept for finish, which answers the server's
-// error in place of the body - nothing of the answer has been written yet.
+// decide fixes whether the answer is buffered, by its status, its Content-Type, its
+// Content-Disposition and the request's method: a JSON body is read before it is written, every
+// other answer passes straight through. Nothing of the caller is read here - its viewer is read
+// at finish, and only for an answer whose bytes name something the hold could hide - so an answer
+// naming nothing, which is almost every answer, costs its caller no read of what it sees.
 func (w *answerHoldWriter) decide(status int) {
 	w.decided, w.status = true, status
 	mediaType, _, _ := mime.ParseMediaType(w.Header().Get("Content-Type"))
 	w.holding = mediaType == "application/json" && w.Header().Get("Content-Disposition") == "" &&
 		status != http.StatusNoContent && status != http.StatusNotModified && w.request.Method != http.MethodHead
-	if w.holding {
-		// The resolve carries the viewer on the request it answers, which the hold's own read
-		// then runs under.
-		resolved, viewer, held, err := w.server.requestViewer(w.request)
-		w.request = resolved
-		switch {
-		case err != nil:
-			w.failed = err
-		case held && viewerSeesEveryRow(viewer):
-			w.holding = false
-		case held:
-			w.viewer, w.persons = viewer, !viewer.Open && !viewer.All
-		default:
-			w.viewer, w.persons = model.Viewer{}, true
-		}
-	}
 	if !w.holding {
 		w.ResponseWriter.WriteHeader(status)
 	}
@@ -178,7 +156,7 @@ func (w *answerHoldWriter) Flush() {
 }
 
 // finish writes a held answer once its handler has returned: held to the caller's sight
-// (holdAnswer), or, where the body is no JSON or what the caller sees could not be read, the
+// (heldBody), or, where the body is no JSON or what the caller sees could not be read, the
 // server's error, and never the body unheld. The length the handler set is dropped, since a held
 // body's can differ; where holding changed the body its ETag and its content coding are dropped too,
 // since the bytes written are other bytes, which the ETag layer further out hashes and the
@@ -204,60 +182,96 @@ func (w *answerHoldWriter) finish() {
 	_, _ = w.ResponseWriter.Write(held)
 }
 
-// heldBody is the answer's bytes held to the caller's sight (holdAnswer), and the refusal of a
-// viewer that could not be resolved where the decision met one: an answer whose caller's sight
-// cannot be read is not written.
+// heldBody is the answer's bytes held to what its caller sees, and whether holding changed them.
+// The caller's viewer is read here, after the bytes are scanned for a name the hold could hide
+// (answerCandidates): an answer that names none is its own bytes, whoever reads it, and no row of
+// what its caller sees is read for it. A resolve that fails refuses the answer, which has not been
+// written yet; a caller with no viewer is held as one that sees nothing; and one that sees every
+// row is answered its own bytes.
 func (w *answerHoldWriter) heldBody(encoding string) ([]byte, bool, error) {
-	if w.failed != nil {
-		return nil, false, w.failed
+	body := w.body.Bytes()
+	plain, candidates, err := w.server.answerCandidates(w.request.Context(), encoding, body)
+	if err != nil {
+		return nil, false, err
 	}
-	return w.server.holdAnswer(w.request.Context(), w.viewer, w.persons, encoding, w.body.Bytes())
+	if candidates == nil {
+		return body, false, nil
+	}
+	request, viewer, held, err := w.server.requestViewer(w.request)
+	w.request = request
+	switch {
+	case err != nil:
+		return nil, false, err
+	case held && viewerSeesEveryRow(viewer):
+		return body, false, nil
+	case !held:
+		viewer = model.Viewer{}
+	}
+	// Logins are read for a viewer that is not open alone, the one viewer access.PersonClause
+	// hides a person from; every open viewer sees every person.
+	return w.server.heldAnswerBytes(w.request.Context(), viewer, !viewer.Open && !viewer.All, plain, body, *candidates)
 }
 
-// holdAnswer is body, a JSON answer under the content coding encoding, held to what viewer sees,
-// as the hold describes, and whether holding changed it: body itself where it did not, and
-// otherwise the held values encoded compactly, each closed by the newline encoding/json writes,
-// and uncoded. persons is whether logins are read. A kept list answer arrives gzip-coded
-// (writeListAnswerBytes), and is read uncoded; any other coding, and a body that is no JSON, is an
-// error.
-//
-// A body of no bytes, or of white space alone, holds no value and so names nothing: a route that
-// answers its status with an empty body under this content type (the snooze write) is written as
-// it stands. Only bytes that are meant to be a JSON value and are not are an error.
-//
-// It reads nothing and decodes nothing for an answer that names no candidate (scanAnswerCandidates),
-// and nothing for one whose every candidate this process has decided already (AnswerNames).
-func (s *server) holdAnswer(ctx context.Context, viewer model.Viewer, persons bool, encoding string, body []byte) ([]byte, bool, error) {
+// answerCandidates is the plain bytes of body, a JSON answer under the content coding encoding,
+// and every name in it the hold could hide, read before anything of its caller is
+// (scanAnswerCandidates): nil candidates for an answer that names none, which is written as it
+// stands, whoever reads it. A kept list answer arrives gzip-coded (writeListAnswerBytes), and is
+// read uncoded; any other coding, and a body that is meant to be a JSON value and is not, is an
+// error. A body of no bytes, or of white space alone, holds no value and so names nothing: a
+// route that answers its status with an empty body under this content type (the snooze write) is
+// written as it stands.
+func (s *server) answerCandidates(ctx context.Context, encoding string, body []byte) ([]byte, *answerNames, error) {
 	plain := body
 	switch encoding {
 	case "", "identity":
 	case compressedEncoding:
 		reader, err := gzip.NewReader(bytes.NewReader(body))
 		if err != nil {
-			return nil, false, fmt.Errorf("read a compressed JSON answer to hold it: %w", err)
+			return nil, nil, fmt.Errorf("read a compressed JSON answer to hold it: %w", err)
 		}
 		if plain, err = io.ReadAll(reader); err != nil {
-			return nil, false, fmt.Errorf("read a compressed JSON answer to hold it: %w", err)
+			return nil, nil, fmt.Errorf("read a compressed JSON answer to hold it: %w", err)
 		}
 	default:
-		return nil, false, fmt.Errorf("hold a JSON answer under the content coding %q, which the answer hold does not read", encoding)
+		return nil, nil, fmt.Errorf("hold a JSON answer under the content coding %q, which the answer hold does not read", encoding)
 	}
 	if len(bytes.TrimSpace(plain)) == 0 {
-		return body, false, nil
+		return plain, nil, nil
 	}
-	ctx = asof.WithoutCut(ctx)
-	known, _, err := s.deps.AnswerNames.knownSessions(ctx, s.deps.Store.Pool)
+	known, _, err := s.deps.AnswerNames.knownSessions(asof.WithoutCut(ctx), s.deps.Store.Pool)
 	if err != nil {
-		return nil, false, err
+		return nil, nil, err
 	}
-	candidates, err := scanAnswerCandidates(plain, known, persons, viewer)
+	candidates, err := scanAnswerCandidates(plain, known)
 	if err != nil {
-		return nil, false, fmt.Errorf("read a JSON answer to hold it: %w", err)
+		return nil, nil, fmt.Errorf("read a JSON answer to hold it: %w", err)
 	}
 	if len(candidates.sessions) == 0 && len(candidates.persons) == 0 && len(candidates.projects) == 0 {
+		return plain, nil, nil
+	}
+	return plain, &candidates, nil
+}
+
+// heldAnswerBytes is body held to what viewer sees, and whether holding changed it: body itself
+// where it did not, and otherwise the held values encoded compactly, each closed by the newline
+// encoding/json writes, and uncoded. persons is whether logins are read; plain is body under no
+// content coding, and candidates the names it holds (answerCandidates), narrowed here to the ones
+// this viewer could be answered less of. It reads nothing for an answer whose every candidate
+// this process has decided already (AnswerNames).
+func (s *server) heldAnswerBytes(ctx context.Context, viewer model.Viewer, persons bool, plain, body []byte, candidates answerNames) ([]byte, bool, error) {
+	asked := answerNames{sessions: candidates.sessions, persons: map[string]bool{}, projects: map[string]bool{}}
+	if persons {
+		asked.persons = candidates.persons
+	}
+	for project := range candidates.projects {
+		if !viewerSeesProject(viewer, project) {
+			asked.projects[project] = true
+		}
+	}
+	if len(asked.sessions) == 0 && len(asked.persons) == 0 && len(asked.projects) == 0 {
 		return body, false, nil
 	}
-	hidden, err := s.hiddenNamesOf(ctx, viewer, persons, candidates)
+	hidden, err := s.hiddenNamesOf(asof.WithoutCut(ctx), viewer, persons, asked)
 	if err != nil {
 		return nil, false, err
 	}
@@ -493,14 +507,21 @@ func (s *server) hiddenNamesOf(ctx context.Context, viewer model.Viewer, persons
 	return hidden, nil
 }
 
-// hides reports whether the string value is a name hidden holds: a hidden session's id, its
-// "session:<id>" target, or a hidden person's login.
+// hides reports whether the string value names something hidden holds: a hidden person's login,
+// or a hidden session, whether the value is that session's id, its "session:<id>" route target or
+// a composite a reader follows that holds it as a segment - a link "/agents/<id>/live", a
+// conversation's ref_key, a page's id. The whole string is hidden then: an id cannot be taken out
+// of a path and leave the rest meaning anything.
 func (hidden answerNames) hides(value string) bool {
-	if hidden.sessions[value] || hidden.persons[value] {
+	if hidden.persons[value] {
 		return true
 	}
-	id, routed := strings.CutPrefix(value, sessionTargetPrefix)
-	return routed && hidden.sessions[id]
+	for _, segment := range answerSegments(value) {
+		if hidden.sessions[segment] {
+			return true
+		}
+	}
+	return false
 }
 
 // mask answers node with every name hidden holds hidden, as the hold describes, and whether it
@@ -538,7 +559,7 @@ func (hidden answerNames) mask(node *answerNode) bool {
 		kept := node.members[:0]
 		for _, member := range node.members {
 			switch {
-			case hidden.sessions[member.key] || hidden.persons[member.key],
+			case hidden.hides(member.key),
 				hiddenSession && member.key == "origin",
 				hiddenProject && member.key == "project":
 				changed = true

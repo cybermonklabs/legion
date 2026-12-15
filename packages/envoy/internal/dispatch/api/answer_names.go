@@ -3,7 +3,10 @@ package api
 import (
 	"context"
 	"fmt"
+	"maps"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -46,18 +49,40 @@ const answerNamesEntryBound = 200_000
 // the milliseconds the notification takes. That is the race every read has with a write that
 // commits just after it: an answer read a moment earlier would have read the same rows.
 //
-// While no LISTEN stands - before the hub's first connection, and after a connection is lost -
-// nothing is kept: every answer reads its names again, and takes every session-shaped string for a
-// candidate, since the known set cannot be trusted either. That is the slow path the hold ran
-// before this, and it is correct. A server whose Deps carry no AnswerNames, which is every test
-// rig and every other binary, runs the same way.
+// A connection that has gone half-open delivers nothing and reports nothing until a round trip
+// finds it, which the listener's own idle ping does up to 35 s after the last one
+// (pglisten.DefaultListenIdle and DefaultPingTimeout). So this memory asks the hub to prove a
+// round trip every answerNamesProofInterval while it is quiet (pglisten.Hub.OnProven), and is
+// trusted only within answerNamesTrustWindow of the last one proven - its LISTEN, a notification,
+// a ping. A connection that goes half-open leaves a decision stale for that window at most; past
+// it every answer takes the slow path, until a round trip is proven again or the failed ping ends
+// the connection and with it everything kept.
+//
+// While nothing is trusted - before the hub's first connection, after a connection is lost, and
+// past the window - nothing is read or kept: every answer reads its names again, and takes every
+// session-shaped string for a candidate, since the known set cannot be trusted either. That is
+// the slow path the hold ran before this, and it is correct. A server whose Deps carry no
+// AnswerNames, which is every test rig and every other binary, runs the same way.
 type AnswerNames struct {
+	// known is the snapshot of every session id the store knows, which a read takes and keeps:
+	// the map behind it is never written again, so a scan reads it with no lock while a
+	// notification publishes another (changedName). Nil until a load publishes the first.
+	known atomic.Pointer[map[string]bool]
+	// provenAt is the last round trip of the hub's connection, in Unix nanoseconds, which the
+	// trust window is measured from (trustedLocked), and 0 where none is proven.
+	provenAt atomic.Int64
+	// clock is the time this memory measures that window against; nil is time.Now.
+	clock func() time.Time
+
 	mu sync.Mutex
-	// listening is that a LISTEN stands on the hub's connection: only then is anything kept.
+	// listening is that a LISTEN stands on the hub's connection: only then, and within the trust
+	// window (trustedLocked), is anything read or kept.
 	listening bool
-	// known is every session id the store knows, loaded once and kept current by the
-	// notifications; nil until it is loaded.
-	known map[string]bool
+	// loading is that one load of the known set is running, so no second starts beside it, and
+	// loadAdded the session ids notified while it ran, which that load merges into what it
+	// publishes rather than throwing its work away.
+	loading   bool
+	loadAdded map[string]bool
 	// sequence counts the notifications this process has handled. A decision read while the
 	// count stood at one number is kept only where nothing it names, and no drop of everything,
 	// has been handled since (changed, dropped).
@@ -92,29 +117,29 @@ func NewAnswerNames() *AnswerNames {
 
 // rememberViewer keeps what credential resolved to, so a read that needs only what that caller
 // sees reads it here rather than resolving it again (resolveViewer keeps every viewer it
-// resolves). A memory with no standing LISTEN keeps nothing, since nothing would drop it; an
-// empty credential, which no caller proved, is kept under no name.
+// resolves). A memory it cannot trust (trustedLocked) keeps nothing, since nothing might drop it;
+// an empty credential, which no caller proved, is kept under no name.
 func (a *AnswerNames) rememberViewer(credential string, viewer model.Viewer) {
 	if a == nil || credential == "" {
 		return
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if !a.listening {
+	if !a.trustedLocked() {
 		return
 	}
 	a.viewers[credential] = viewer
 }
 
 // rememberedViewer is what credential last resolved to, and false where this process has not
-// resolved it since the last write that could move it.
+// resolved it since the last write that could move it, or cannot trust its memory now.
 func (a *AnswerNames) rememberedViewer(credential string) (model.Viewer, bool) {
 	if a == nil || credential == "" {
 		return model.Viewer{}, false
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if !a.listening {
+	if !a.trustedLocked() {
 		return model.Viewer{}, false
 	}
 	viewer, held := a.viewers[credential]
@@ -131,13 +156,16 @@ func ListenForAnswerNames(hub *pglisten.Hub) *AnswerNames {
 
 // Listen registers this memory's handlers on hub, which must not have started: each notification
 // of answerNamesChannel drops what one name decided, each of store.AccessChangedChannel drops
-// everything, each connection starts the memory again, and a connection lost ends it until the
-// next. Every handler runs on the hub's own goroutine and only marks state, as the hub requires.
+// everything, each connection starts the memory again, a connection lost ends it until the next,
+// and each proven round trip of that connection, which the hub is asked for every
+// answerNamesProofInterval, is what the trust window is measured from (trustedLocked). Every
+// handler runs on the hub's own goroutine and only marks state, as the hub requires.
 func (a *AnswerNames) Listen(hub *pglisten.Hub) {
 	hub.Handle(answerNamesChannel, a.changedName)
 	hub.Handle(store.AccessChangedChannel, func(string) { a.dropAll() })
 	hub.OnConnected(a.connected)
 	hub.OnDisconnected(a.disconnected)
+	hub.OnProven(answerNamesProofInterval, a.proven)
 }
 
 // changedName handles one notification of answerNamesChannel: it drops what every sight decided
@@ -155,8 +183,8 @@ func (a *AnswerNames) changedName(payload string) {
 	}
 	a.changed[payload] = a.sequence
 	name, kind := payload[1:], payload[0]
-	if kind == 's' && a.known != nil {
-		a.known[name] = true
+	if kind == 's' {
+		a.addKnownLocked(name)
 	}
 	a.viewers = map[string]model.Viewer{}
 	for _, sight := range a.sights {
@@ -179,14 +207,39 @@ func (a *AnswerNames) dropAll() {
 	a.dropLocked()
 }
 
-// dropLocked is dropAll's work with a.mu held.
+// dropLocked is dropAll's work with a.mu held. The known set is dropped by publishing no
+// snapshot; the map a read is holding is left as it is, since nothing ever writes a published
+// one.
 func (a *AnswerNames) dropLocked() {
 	a.dropped = a.sequence
-	a.known = nil
+	a.known.Store(nil)
+	a.loadAdded = nil
 	a.sights = map[string]*answerSightNames{}
 	a.changed = map[string]uint64{}
 	a.viewers = map[string]model.Viewer{}
 	a.entries = 0
+}
+
+// addKnownLocked records that the store knows the session id, with a.mu held: into the names a
+// load in flight merges, and, where a snapshot stands, into a snapshot of its own, since a
+// published one is never written again. A session that has stopped being known is left in the
+// set: the statements answer a name the store no longer knows as hidden from nobody, which is
+// what it is.
+func (a *AnswerNames) addKnownLocked(id string) {
+	if a.loading {
+		if a.loadAdded == nil {
+			a.loadAdded = map[string]bool{}
+		}
+		a.loadAdded[id] = true
+	}
+	held := a.known.Load()
+	if held == nil || (*held)[id] {
+		return
+	}
+	grown := make(map[string]bool, len(*held)+1)
+	maps.Copy(grown, *held)
+	grown[id] = true
+	a.known.Store(&grown)
 }
 
 // connected starts the memory again after each LISTEN that succeeds: Postgres replays no
@@ -209,6 +262,45 @@ func (a *AnswerNames) disconnected() {
 	a.listening = false
 }
 
+// answerNamesProofInterval is how long the hub's connection may stay quiet before the hub pings it
+// for this memory (pglisten.Hub.OnProven), in place of the 30 s it waits for itself
+// (pglisten.DefaultListenIdle): one round trip on one connection every two seconds that carries
+// no notification.
+const answerNamesProofInterval = 2 * time.Second
+
+// answerNamesTrustWindow is how long after a proven round trip of the hub's connection this
+// memory is still trusted: the proof interval, the timeout of the ping that falls due then
+// (pglisten.DefaultPingTimeout), and a second for the listener's timer. A connection the listener
+// still holds healthy - its ping answered within that timeout - is so never past the window. A
+// half-open one leaves a decision stale for this long at most: by then its ping has failed, and
+// either its close has dropped the memory (disconnected) or the memory is past the window and
+// every answer reads its names again until it is.
+const answerNamesTrustWindow = answerNamesProofInterval + pglisten.DefaultPingTimeout + time.Second
+
+// proven records a round trip of the hub's connection, which the hub reports for its LISTEN, for
+// each notification it carries and for each idle ping it answers.
+func (a *AnswerNames) proven(at time.Time) {
+	a.provenAt.Store(at.UnixNano())
+}
+
+// trustedLocked is whether this memory may be read, with a.mu held: a LISTEN stands and the
+// connection it stands on proved a round trip within answerNamesTrustWindow.
+func (a *AnswerNames) trustedLocked() bool {
+	if !a.listening {
+		return false
+	}
+	at := a.provenAt.Load()
+	return at != 0 && a.now().Sub(time.Unix(0, at)) <= answerNamesTrustWindow
+}
+
+// now is the clock this memory reads its trust window against, which a test sets.
+func (a *AnswerNames) now() time.Time {
+	if a.clock != nil {
+		return a.clock()
+	}
+	return time.Now()
+}
+
 // everyKnownSessionStatement reads every session id the store knows, the same rule
 // hiddenSessionsStatement binds: a session_projects pair, a session_owners pair or a record of the
 // stored roster names it.
@@ -220,47 +312,70 @@ const everyKnownSessionStatement = `
 	select record->>'session_id' from route_roster roster cross join lateral jsonb_array_elements(roster.sessions) record
 	where record->>'session_id' is not null`
 
-// knownSessions is every session id the store knows and whether the hold may trust the answer: a
-// memory with no standing LISTEN answers nothing to trust, and so does a load a notification
-// arrived during, which is read again on the next answer. An answer it cannot trust makes the
-// hold take every session-shaped string for a candidate and keep nothing.
+// knownSessions is every session id the store knows and whether the hold may trust the answer.
+// The answer is a snapshot nothing writes again, so its caller reads it with no lock while
+// notifications publish others. A memory whose LISTEN cannot be trusted answers nothing to trust
+// (trusted), and so does a read that finds another load already running: one load runs at a time,
+// and the answers that meet it take the slow path rather than read the union again. A load merges
+// the ids notified while it ran (loadAdded) rather than throwing its work away. An answer it
+// cannot trust makes the hold take every session-shaped string for a candidate and keep nothing.
 func (a *AnswerNames) knownSessions(ctx context.Context, pool store.Queryer) (map[string]bool, bool, error) {
 	if a == nil {
 		return nil, false, nil
 	}
 	a.mu.Lock()
-	if !a.listening {
+	if !a.trustedLocked() {
 		a.mu.Unlock()
 		return nil, false, nil
 	}
-	if a.known != nil {
-		known := a.known
+	if held := a.known.Load(); held != nil {
 		a.mu.Unlock()
-		return known, true, nil
+		return *held, true, nil
 	}
+	if a.loading {
+		a.mu.Unlock()
+		return nil, false, nil
+	}
+	a.loading, a.loadAdded = true, map[string]bool{}
 	at := a.sequence
 	a.mu.Unlock()
+	loaded, err := everyKnownSession(ctx, pool)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.loading = false
+	if err != nil {
+		a.loadAdded = nil
+		return nil, false, err
+	}
+	// Every id notified while the load ran is merged into what it publishes: a notification only
+	// adds a name, so the union it read plus those names is the set as it stands now.
+	maps.Copy(loaded, a.loadAdded)
+	a.loadAdded = nil
+	if !a.trustedLocked() || a.dropped > at {
+		// Everything was dropped while the load ran, so what it read may name a session of a
+		// rule that has since moved, or the memory cannot be trusted now: it is not published,
+		// and the next answer reads it again.
+		return nil, false, nil
+	}
+	a.known.Store(&loaded)
+	return loaded, true, nil
+}
+
+// everyKnownSession reads the union the store knows.
+func everyKnownSession(ctx context.Context, pool store.Queryer) (map[string]bool, error) {
 	rows, err := pool.Query(ctx, everyKnownSessionStatement)
 	if err != nil {
-		return nil, false, fmt.Errorf("read the sessions the store knows: %w", err)
+		return nil, fmt.Errorf("read the sessions the store knows: %w", err)
 	}
 	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
-		return nil, false, fmt.Errorf("read the sessions the store knows: %w", err)
+		return nil, fmt.Errorf("read the sessions the store knows: %w", err)
 	}
 	known := make(map[string]bool, len(ids))
 	for _, id := range ids {
 		known[id] = true
 	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if !a.listening || a.sequence != at {
-		// A notification arrived while this read ran, so what it answers may already be old: it
-		// is not kept, and the next answer reads it again.
-		return nil, false, nil
-	}
-	a.known = known
-	return known, true, nil
+	return known, nil
 }
 
 // answerSightKey names one sight among the decisions this process keeps: the viewer as every
@@ -276,7 +391,7 @@ func answerSightKey(viewer model.Viewer, persons bool) string {
 
 // decided is what this memory already holds of candidates for the sight (viewer, persons): the
 // decisions it has, the names it has none of, and the sequence the read of those names begins at
-// (keep). A memory with no standing LISTEN holds nothing, so every candidate is undecided.
+// (keep). A memory it cannot trust (trustedLocked) holds nothing, so every candidate is undecided.
 func (a *AnswerNames) decided(viewer model.Viewer, persons bool, candidates answerNames) (hidden answerNames, ask answerAsked, at uint64) {
 	hidden = answerNames{sessions: map[string]bool{}, persons: map[string]bool{}, projects: candidates.projects}
 	asked := func(sight map[string]bool, from map[string]bool, into map[string]bool) []string {
@@ -302,7 +417,7 @@ func (a *AnswerNames) decided(viewer model.Viewer, persons bool, candidates answ
 	defer a.mu.Unlock()
 	at = a.sequence
 	sight := &answerSightNames{}
-	if a.listening {
+	if a.trustedLocked() {
 		if held := a.sights[answerSightKey(viewer, persons)]; held != nil {
 			sight = held
 		}
@@ -321,15 +436,16 @@ type answerAsked struct {
 
 // keep stores what one read decided of the names it asked about, for the sight (viewer, persons),
 // where nothing has moved since the read began at the sequence at: a notification of one of those
-// names, or a drop of everything, leaves it unkept, and the next answer reads it again. A process
-// whose decisions reach their bound drops them all.
+// names, or a drop of everything, leaves it unkept, and the next answer reads it again, and so
+// does a memory it cannot trust (trustedLocked). A process whose decisions reach their bound drops
+// them all.
 func (a *AnswerNames) keep(viewer model.Viewer, persons bool, at uint64, ask answerAsked, hidden answerNames) {
 	if a == nil {
 		return
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if !a.listening || a.dropped > at {
+	if !a.trustedLocked() || a.dropped > at {
 		return
 	}
 	key := answerSightKey(viewer, persons)
