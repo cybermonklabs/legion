@@ -13,8 +13,9 @@ body: |-
   `heads_given_up`, `heads_without_statuses`, `github_calls`, `rate_limited`, `deadline_reached`,
   `clean` and `duration`. The rate reading counts the pass's calls to GitHub under `ci_statuses`,
   and those of the delivery reconcile's repair of the CI-results reads a failure left owed under
-  `ci_results_repair`; no call counts under `ci_reconcile`, `ci_verify` or `results`: the results
-  read sends GitHub no check-run read, and its other reads count under `api`. Dispatch's NATS grant
+  `ci_results_repair`; no call counts under `ci_reconcile` or `ci_verify`. The results read sends
+  GitHub no check-run read, and `results` now counts every call it still makes, those of its
+  comparison and of the merged pull requests it orders, which counted under `api`. Dispatch's NATS grant
   gains the put and direct get of a pull request's record in `envoy_ci_state`
   (`natsgrant.RecordStatusCalls`): it admits any record write there, and only the pass's code keeps
   those writes to commit statuses. The lease `ci-verify` and its connection of the lease pool are

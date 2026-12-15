@@ -721,9 +721,9 @@ before. It holds:
   `architecture_import` too), `ci_results_repair` (the delivery reconcile's repair of the CI-results
   reads a failure left owed), `ci_statuses` (the commit status recovery pass), `merge_window` (the
   merge window's reconcile and its evaluator), `merge_group_cancel` (the cancel worker),
-  `merge_bot` (the merge bot's reads), `webhook_intake` (the delivery intakes), `proxy` (the
-  GitHub proxy), `api` (every route of the API, the results read among them), `rate_reading` (the
-  reading itself) and `other` (a call no part of Dispatch
+  `merge_bot` (the merge bot's reads), `webhook_intake` (the delivery intakes), `results`
+  (the results read, whichever route reads it), `proxy` (the GitHub proxy), `api` (every other
+  route of the API), `rate_reading` (the reading itself) and `other` (a call no part of Dispatch
   names, which none makes). `webhook_redelivery` appears only if the sweep calls GitHub with an
   installation's token; today it calls with the App's own credential alone. The CI head
   backfill's lookups of the installation whose budget it reads, `ci_head_backfill`, also use the

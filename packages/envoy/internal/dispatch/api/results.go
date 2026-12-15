@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/text/unicode/norm"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -792,6 +793,12 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, body)
 }
 
+// resultsCaller separates the results read's calls to GitHub, those of both results routes, from
+// the API's other calls, so the rate reading shows what the read still costs: the reads of its
+// comparison and of the merged pull requests it orders. A caller that already has a narrower kind,
+// such as the merge bot, keeps that kind.
+const resultsCaller = "results"
+
 // readIssueChecks is the checks of the issue key's Verification document with their results,
 // each compared with what its `when` names, or with the one commit at names, as both versions of
 // the read answer them, and the reader that compared them, which GET /api/v2/issues/{key}/checks
@@ -847,6 +854,9 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, trees
 	// cut reads nothing from GitHub and derives nothing.
 	var reader *comparisonReader
 	if !atCut {
+		if githubrate.CallerOf(ctx) == GitHubCaller {
+			ctx = githubrate.WithCaller(ctx, resultsCaller)
+		}
 		if s.deps.GitHub != nil {
 			if err := s.takeResultsRead(ctx); err != nil {
 				return issueCheckResults{}, nil, err

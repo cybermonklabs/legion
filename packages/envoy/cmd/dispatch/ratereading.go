@@ -85,8 +85,9 @@ const rateReadingCaller = "rate_reading"
 // refreshes and its evaluator's passes (mergewindow.Run), the reads that confirm the conflict
 // worker's token mints among them (mergewindow.GitHubCaller), merge_group_cancel for the
 // merge-group cancel's worker (mergecancel.Worker), merge_bot for the merge bot's reads,
-// webhook_intake for the two delivery intakes, proxy for the GitHub proxy (/api/github/rest/*),
-// api for every route of the API, the results read among them, rate_reading for the reading itself,
+// webhook_intake for the two delivery intakes, results for the results read
+// (api.server.readIssueChecks) whichever route reads it, proxy for the GitHub proxy
+// (/api/github/rest/*), api for every other route of the API, rate_reading for the reading itself,
 // and other for a call nothing tagged, which no caller of the process makes
 // (TestEveryGitHubCallerCountsUnderItsOwnKind). webhook_redelivery and ci_head_backfill, the CI
 // head backfill's lookups of the installations whose budget it reads (delivery.CIHeadBackfill),

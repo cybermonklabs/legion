@@ -69,14 +69,17 @@ import (
 // method of the cancel App's own client (githubapp.CancelClient). The reached call sites are
 // grouped by the code path that reaches each one, one row for each path a tag of its own covers:
 //
+//   - results: the delivery reads a results read makes (branch.go, commit_held.go, merges.go,
+//     pull_request_heads.go), from both results routes, on the context readIssueChecks tags
+//     results; the rows' read makes the refreshes of the merged pull requests it orders
+//     (results_merge.go's refreshMerge). The read takes a check's runs from Dispatch's copy of
+//     intake's CI record, which sends GitHub nothing.
 //   - proxy: githubapi/proxy.go, from the proxy's mount (routes/router.go).
 //   - api: api/settings_delivery.go, api/architecture_source.go, api/github_app_installation.go,
 //     api/forward_merges.go (getForwardMerges's contents-token mint and its base-branch read),
-//     specresults and the delivery reads a route makes (branch.go, commit_held.go, merges.go,
-//     pull_request_heads.go), all under the route table's one tag (routeContext); the delivery
-//     settings save stands for them. The results read is one such route: it takes a check's runs
-//     from Dispatch's copy of intake's CI record, which sends GitHub nothing, and its reads of the
-//     merged pull requests it orders count under api as every route's reads do.
+//     specresults and the delivery reads any other route makes (branch.go, commit_held.go,
+//     merges.go, pull_request_heads.go), all under the route table's one tag
+//     (routeContext); the delivery settings save stands for them.
 //   - merge_window: delivery/window_reconcile.go, from its pass and its refresh, and the head row
 //     a pass writes (pull_request_heads.go); and mergewindow/evaluator.go and evaluator_state.go,
 //     from the evaluator's pass (mergewindow.Run and Evaluator.Pass), whose first call, the check
@@ -218,8 +221,8 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		return response.Body.Bytes()
 	}
 
-	// The merge bot's results read's issue: a check CI proves, whose two merged pull requests hold
-	// no time of merge (unordered, below).
+	// The results read's issue: a check CI proves, whose two merged pull requests hold no time of
+	// merge (unordered, below).
 	var issue struct{ Key string }
 	if err := json.Unmarshal(call(t, http.MethodPost, "/api/v1/issues", `{"project":"CALL","title":"Callers","spec":"A spec\n"}`, http.StatusCreated), &issue); err != nil {
 		t.Fatalf("decode the issue: %v", err)
@@ -310,6 +313,14 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		name, caller, kind string
 		drive              func(t *testing.T)
 	}{
+		{"results_v1", "the results read of GET /api/v1/issues/{key}/results", "results", func(t *testing.T) {
+			unordered(t)
+			call(t, http.MethodGet, "/api/v1/issues/"+issue.Key+"/results", "", http.StatusOK)
+		}},
+		{"results_v2", "the results read of GET /api/v2/issues/{key}/checks", "results", func(t *testing.T) {
+			unordered(t)
+			call(t, http.MethodGet, "/api/v2/issues/"+issue.Key+"/checks", "", http.StatusOK)
+		}},
 		{"proxy", "the GitHub proxy, GET /api/github/rest/*", "proxy", func(t *testing.T) {
 			call(t, http.MethodGet, "/api/github/rest/repos/acme/widgets/pulls/1", "", http.StatusOK)
 		}},
