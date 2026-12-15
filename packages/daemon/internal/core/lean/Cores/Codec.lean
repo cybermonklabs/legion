@@ -15,6 +15,10 @@ the order the Go struct declares them. Go's `internal/core/leancodec` writes and
 
 namespace Codec
 
+/-- `@[nospecialize]`: the compiler calls each function generic in a `Wire` through the instance
+rather than copying it for every type it reaches. The copies made each `Link` module megabytes of C,
+which clang compiled for up to 111 s of a cold CI leg. -/
+@[nospecialize]
 class Wire (α : Type) where
   put : α → List UInt8 → List UInt8
   get : List UInt8 → Option (α × List UInt8)
@@ -215,6 +219,8 @@ apart two `Bool` fields whose places have the same parity; a swap of those is le
 comparison, where the copy reads each field by what it means.
 -/
 
+/-- `@[nospecialize]`, as `Wire` is. -/
+@[nospecialize]
 class Mark (α : Type) where
   mark : Nat → α → α
 

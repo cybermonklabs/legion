@@ -198,23 +198,28 @@ jobs:
           } >> "$GITHUB_ENV"
           echo "corpus=packages/daemon/${FUZZ_PACKAGE#./}/testdata/fuzz" >> "$GITHUB_OUTPUT"
           mkdir -p "$RUNNER_TEMP/go-test-events"
-      - name: Build the entry's Lean modules
+      # The comparison needs only the archive, the executable copy; the theorem tests need every
+      # module's .olean. So the copy builds first, then its archive's C compiles while the proofs
+      # build in the background, and the theorem tests run last, after the comparison and the fuzz.
+      # The two lake processes build disjoint targets once the copy's .olean and .c files exist.
+      - name: Build the entry's copy, then its archive beside its proofs
+        id: archive
         working-directory: packages/daemon/internal/core/lean
         env:
           MODULES: ${{ join(matrix.entry.lean.modules, ' ') }}
         run: |
           start=$(date +%s)
-          read -r -a modules <<< "$MODULES"
-          lake build "${modules[@]}"
-          printf 'lake build %s\t%s\t%s\n' "$MODULES" "$start" "$(date +%s)" >> "$RUNNER_TEMP/lean-cores-stages.tsv"
-      - name: Build the entry's archive
-        working-directory: packages/daemon/internal/core/lean
-        run: |
-          start=$(date +%s)
+          lake build "$ARCHIVE"
+          # shellcheck disable=SC2016 # $1 and $2 are the inner bash's arguments, expanded there
+          nohup bash -c 'read -r -a modules <<< "$1"; start=$(date +%s); status=0; lake build "${modules[@]}" || status=$?
+            printf "lake build %s\t%s\t%s\n" "$1" "$start" "$(date +%s)" >> "$2/lean-cores-stages.tsv"
+            echo "$status" > "$2/lean-cores-modules.status.tmp" && mv "$2/lean-cores-modules.status.tmp" "$2/lean-cores-modules.status"' \
+            _ "$MODULES" "$RUNNER_TEMP" > "$RUNNER_TEMP/lean-cores-modules.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/lean-cores-modules.pid"
           lake build "$ARCHIVE:archive"
           printf 'lake build %s:archive\t%s\t%s\n' "$ARCHIVE" "$start" "$(date +%s)" >> "$RUNNER_TEMP/lean-cores-stages.tsv"
-      - name: Run the entry's tagged Go tests
-        id: tests
+      - name: Run the entry's comparison tests
+        id: compare
         working-directory: packages/daemon
         env:
           PACKAGES: ${{ join(matrix.entry.go.packages, ' ') }}
@@ -224,14 +229,59 @@ jobs:
           set -o pipefail
           start=$(date +%s)
           read -r -a packages <<< "$PACKAGES"
-          go test -tags leancopy -count=1 -timeout "$TIMEOUT" -json "${packages[@]}" |
-            tee "$RUNNER_TEMP/go-test-events/lean-cores-$ID.jsonl" |
+          go test -tags leancopy -count=1 -timeout "$TIMEOUT" -skip '^TestLean_' -json "${packages[@]}" |
+            tee -a "$RUNNER_TEMP/go-test-events/lean-cores-$ID.jsonl" |
             jq -Rrj 'fromjson? | select(.Action == "output" or .Action == "build-output") | .Output'
-          printf 'go test %s\t%s\t%s\n' "$PACKAGES" "$start" "$(date +%s)" >> "$RUNNER_TEMP/lean-cores-stages.tsv"
+          printf 'go test -skip TestLean_ %s\t%s\t%s\n' "$PACKAGES" "$start" "$(date +%s)" >> "$RUNNER_TEMP/lean-cores-stages.tsv"
+      - name: Fuzz the entry's comparison
+        working-directory: packages/daemon
+        env:
+          FUZZ_PACKAGE: ${{ matrix.entry.go.fuzz.package }}
+          FUZZ_TARGET: ${{ matrix.entry.go.fuzz.target }}
+          FUZZTIME: ${{ inputs.depth == 'deep' && '30m' || '60s' }}
+        run: |
+          start=$(date +%s)
+          go test -tags leancopy -run '^$' -fuzz "^$FUZZ_TARGET\$" -fuzztime "$FUZZTIME" "$FUZZ_PACKAGE"
+          printf 'go test -fuzz %s\t%s\t%s\n' "$FUZZ_TARGET" "$start" "$(date +%s)" >> "$RUNNER_TEMP/lean-cores-stages.tsv"
+      # The background build is no child of this step's shell, so the step waits on the status file
+      # it writes, and stops waiting with an error once its process is gone without one.
+      - name: Wait for the entry's proofs, then run its theorem tests
+        id: theorems
+        if: ${{ !cancelled() && steps.archive.outcome == 'success' }}
+        working-directory: packages/daemon
+        env:
+          PACKAGES: ${{ join(matrix.entry.go.packages, ' ') }}
+          TIMEOUT: ${{ inputs.depth == 'deep' && '30m' || '10m' }}
+        run: |
+          set -o pipefail
+          status="$RUNNER_TEMP/lean-cores-modules.status"
+          read -r pid < "$RUNNER_TEMP/lean-cores-modules.pid"
+          until [ -s "$status" ]; do
+            if ! kill -0 "$pid" 2>/dev/null && [ ! -s "$status" ]; then
+              echo "::error::the background lake build of entry $ID's modules ended without an exit status"
+              cat "$RUNNER_TEMP/lean-cores-modules.log"
+              exit 1
+            fi
+            sleep 1
+          done
+          echo "::group::lake build of entry $ID's modules"
+          cat "$RUNNER_TEMP/lean-cores-modules.log"
+          echo "::endgroup::"
+          read -r code < "$status"
+          if ((code != 0)); then
+            echo "::error::lake build of entry $ID's modules exited $code; its log is in the group above"
+            exit 1
+          fi
+          start=$(date +%s)
+          read -r -a packages <<< "$PACKAGES"
+          go test -tags leancopy -count=1 -timeout "$TIMEOUT" -run '^TestLean_' -json "${packages[@]}" |
+            tee -a "$RUNNER_TEMP/go-test-events/lean-cores-$ID.jsonl" |
+            jq -Rrj 'fromjson? | select(.Action == "output" or .Action == "build-output") | .Output'
+          printf 'go test -run TestLean_ %s\t%s\t%s\n' "$PACKAGES" "$start" "$(date +%s)" >> "$RUNNER_TEMP/lean-cores-stages.tsv"
       # A test reads as passed only by a pass event of its own and no fail or skip: a theorem whose
       # test skipped (leanlink.Available false) proved nothing here.
       - name: Check that each test the entry names passed
-        if: ${{ !cancelled() && (steps.tests.outcome == 'success' || steps.tests.outcome == 'failure') }}
+        if: ${{ !cancelled() && (steps.compare.outcome == 'success' || steps.compare.outcome == 'failure' || steps.theorems.outcome == 'success' || steps.theorems.outcome == 'failure') }}
         env:
           ENTRY: ${{ toJSON(matrix.entry) }}
         run: |
@@ -251,16 +301,6 @@ jobs:
           done
           echo "${#names[@]} tests checked"
           exit "$failed"
-      - name: Fuzz the entry's comparison
-        working-directory: packages/daemon
-        env:
-          FUZZ_PACKAGE: ${{ matrix.entry.go.fuzz.package }}
-          FUZZ_TARGET: ${{ matrix.entry.go.fuzz.target }}
-          FUZZTIME: ${{ inputs.depth == 'deep' && '30m' || '60s' }}
-        run: |
-          start=$(date +%s)
-          go test -tags leancopy -run '^$' -fuzz "^$FUZZ_TARGET\$" -fuzztime "$FUZZTIME" "$FUZZ_PACKAGE"
-          printf 'go test -fuzz %s\t%s\t%s\n' "$FUZZ_TARGET" "$start" "$(date +%s)" >> "$RUNNER_TEMP/lean-cores-stages.tsv"
       - name: Write each stage's time, and hold the checks to the entry's limit at ci
         if: always()
         env:
@@ -289,11 +329,12 @@ jobs:
             echo "::error::entry $ID's limit \"$LIMIT\" is no duration of h, m and s"
             exit 1
           fi
-          if (($(wc -l < "$stages") != 4)); then
-            echo "::error::Only $(wc -l < "$stages") of the 4 timed checks ended. The limit cannot be measured."
+          if (($(wc -l < "$stages") != 5)); then
+            echo "::error::Only $(wc -l < "$stages") of the 5 timed checks ended. The limit cannot be measured."
             exit 1
           fi
-          elapsed=$(($(tail -n 1 "$stages" | cut -f 3) - $(head -n 1 "$stages" | cut -f 2)))
+          # The modules' line lands when the background build ends, so the rows are in no order of time.
+          elapsed=$(awk -F '\t' 'NR == 1 || $2 < first { first = $2 } NR == 1 || $3 > last { last = $3 } END { print last - first }' "$stages")
           printf '\n%s s from the first check to the last, limit %s (%s s)\n' "$elapsed" "$LIMIT" "$limit" >> "$GITHUB_STEP_SUMMARY"
           echo "$elapsed s from the first check to the last, limit $LIMIT ($limit s)"
           # deep runs for LEANCOPY_DURATION and a 30 min fuzz by design, past any entry's limit.
