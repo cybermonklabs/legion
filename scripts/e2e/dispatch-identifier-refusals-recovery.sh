@@ -194,10 +194,10 @@ harness_main() {
     for (const table of startup.compared_tables ?? []) {
       if (!startup.before?.tables?.[table] || !startup.after?.tables?.[table]) throw new Error("the startup state omits a compared table");
     }
-    const applied = (startup.added_migrations ?? []).map(migration => migration.name);
-    const expected = startup.expectation?.migrations ?? [];
-    if (!applied.length || JSON.stringify(applied) !== JSON.stringify(report.startup_migrations) ||
-        JSON.stringify([...applied].sort()) !== JSON.stringify([...expected].sort())) {
+    const applied = startup.added_migrations, expected = startup.expectation?.migrations;
+    if (!Array.isArray(applied) || !Array.isArray(expected) || !Array.isArray(report.startup_migrations) ||
+        JSON.stringify(applied.map(migration => migration.name)) !== JSON.stringify(report.startup_migrations) ||
+        JSON.stringify(applied.map(migration => migration.name).sort()) !== JSON.stringify([...expected].sort())) {
       throw new Error("the startup applied other migrations than its expectation names");
     }
     if (!Number.isInteger(report.search_items_longest_text_before_startup) ||
