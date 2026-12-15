@@ -838,8 +838,7 @@ func (s *server) readMyReplies(ctx context.Context, caller model.Actor, read myR
 	// parses it. A subject is read in the mode of the text it was cut from (texttrees.ModeOfKind),
 	// an Agent row's being an agent's comment, and by the rule it was cut by (SubjectPiece): as the
 	// whole text it starts where it starts the root's text, and as a piece of it otherwise
-	// (firstLineIn). A block ask's question is its block's flat text, read in the base grammar
-	// (SubjectFlat); every other root is authored, read in the input grammar. A subject is the
+	// (firstLineIn), in its root's unstamped read (pmdoc.UnstampedRead of SubjectFlat). A subject is
 	// thread root's first line cut by refs.FirstLine, which no writer stores a tree of, so each is
 	// read where it stands (shapeBuilt), neither asked of the table nor stored in it.
 	shapeBuilt(read.trees, func(reader *displayTreeReader) {
@@ -849,11 +848,8 @@ func (s *server) readMyReplies(ctx context.Context, caller model.Actor, read myR
 			if kind == myReplyKindAgent {
 				kind = "comment"
 			}
-			grammar := pmdoc.DisplayGrammarNow()
-			if row.SubjectFlat {
-				grammar = pmdoc.DisplayFlatTextGrammar()
-			}
-			reader.firstLineInGrammar(texttrees.ModeOfKind(kind), &row.SubjectTree, row.Subject, row.SubjectPiece, grammar)
+			reader.firstLineInGrammar(texttrees.ModeOfKind(kind), &row.SubjectTree, row.Subject, row.SubjectPiece,
+				pmdoc.UnstampedRead(row.SubjectFlat).Grammar())
 		}
 	})
 	return response, nil

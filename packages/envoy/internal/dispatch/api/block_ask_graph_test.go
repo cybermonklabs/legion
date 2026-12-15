@@ -14,9 +14,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// The flat texts of the block ask newFlatAskFixture writes: its question and its first option's
-// part, as the ask's row and its parts store them once the block's escapes are gone, and the
-// question of the ask a request wrote beside it.
+// The flat texts of the block asks the tests of this file and block_ask_lists_test.go write: a
+// question whose dollars are escaped, as the ask's row stores it once the block's escapes are
+// gone, the first option's part of newFlatAskFixture's ask, and the question of the ask a request
+// wrote beside it.
 const (
 	flatAskQuestion  = "Cost $n$ now?"
 	flatAskPart      = "Pick $n$ — the cost"
@@ -63,45 +64,17 @@ func (f flatAskFixture) partNode(id, partID string) string {
 	return "ask/" + id + "#" + partID
 }
 
-// eachBuildOverAFlatAsk runs read once on an ordinary build and once on a build that creates
-// math, each over a fixture of its own written on that build.
-func eachBuildOverAFlatAsk(t *testing.T, read func(t *testing.T, fixture flatAskFixture, creating bool)) {
+// eachBuild runs read once on an ordinary build and once on a build that creates math.
+func eachBuild(t *testing.T, read func(t *testing.T, creating bool)) {
 	t.Helper()
 	for _, creating := range []bool{false, true} {
 		t.Run(fmt.Sprint("creating=", creating), func(t *testing.T) {
 			if creating {
 				defer pmdoc.CreateStagedForTest()()
 			}
-			read(t, newFlatAskFixture(t), creating)
+			read(t, creating)
 		})
 	}
-}
-
-// linkNameTree is the name and the name_tree, read with `Dispatch-Trees: 1`, of the row an issue's
-// references read at target lists for the node picked chooses: a row of links in GET
-// /api/v1/issues/{key}/references, a row of items in a page of GET /api/v2/issues/{key}/references.
-func linkNameTree(t *testing.T, handler http.Handler, target string, picked func(model.GraphNode) bool) (string, json.RawMessage) {
-	t.Helper()
-	answer := treesRequest(t, handler, target, true)
-	type row struct {
-		Node     model.GraphNode `json:"node"`
-		Name     string          `json:"name"`
-		NameTree json.RawMessage `json:"name_tree"`
-	}
-	var read struct {
-		Links []row `json:"links"`
-		Items []row `json:"items"`
-	}
-	if err := json.Unmarshal(answer.Body.Bytes(), &read); err != nil {
-		t.Fatalf("decode GET %s: %v", target, err)
-	}
-	for _, listed := range append(read.Links, read.Items...) {
-		if picked(listed.Node) && listed.NameTree != nil {
-			return listed.Name, listed.NameTree
-		}
-	}
-	t.Fatalf("GET %s lists no wanted node with a name_tree: %s", target, answer.Body.String())
-	return "", nil
 }
 
 // An issue's references name an ask by the head of its question, a block ask's a copy of its
@@ -110,22 +83,14 @@ func linkNameTree(t *testing.T, handler http.Handler, target string, picked func
 // math draws as a formula.
 func TestABlockAsksReferenceNamesDrawItsDollarsAsText(t *testing.T) {
 	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
-	eachBuildOverAFlatAsk(t, func(t *testing.T, fixture flatAskFixture, creating bool) {
+	eachBuild(t, func(t *testing.T, creating bool) {
+		fixture := newFlatAskFixture(t)
 		for _, target := range []string{
 			"/api/v1/issues/" + fixture.citing + "/references",
 			"/api/v2/issues/" + fixture.citing + "/references?relation=links",
 		} {
-			name, tree := linkNameTree(t, fixture.handler, target, func(node model.GraphNode) bool {
-				return node.Kind == "ask" && node.ID == fixture.ask
-			})
-			if name != flatAskQuestion {
-				t.Errorf("GET %s names the block ask %q, want %q", target, name, flatAskQuestion)
-			}
-			requireFlatTree(t, "GET "+target+": the block ask's name_tree", tree, flatAskQuestion)
-			_, tree = linkNameTree(t, fixture.handler, target, func(node model.GraphNode) bool {
-				return node.Kind == "ask" && node.ID == fixture.other
-			})
-			requireDollarTree(t, tree, creating)
+			requireFlatTree(t, "GET "+target+": the block ask's name_tree", referenceNameTree(t, fixture.handler, target, "ask", fixture.ask), flatAskQuestion)
+			requireDollarTree(t, referenceNameTree(t, fixture.handler, target, "ask", fixture.other), creating)
 		}
 	})
 }
@@ -137,7 +102,8 @@ func TestABlockAsksReferenceNamesDrawItsDollarsAsText(t *testing.T) {
 // an edge and as its question part's text.
 func TestABlockAsksGraphTextsDrawItsDollarsAsText(t *testing.T) {
 	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
-	eachBuildOverAFlatAsk(t, func(t *testing.T, fixture flatAskFixture, creating bool) {
+	eachBuild(t, func(t *testing.T, creating bool) {
+		fixture := newFlatAskFixture(t)
 		edges := "/api/v1/references?" + url.Values{"from": {"dispatch://" + fixture.citing + "/comment/" + fixture.comment}}.Encode()
 		requireFlatTree(t, "the edge's excerpt at the block ask", referenceEdgeExcerptTree(t, fixture.handler, edges, func(node model.GraphNode) bool {
 			return node.Kind == "ask" && node.ID == fixture.ask
@@ -165,7 +131,8 @@ func TestABlockAsksGraphTextsDrawItsDollarsAsText(t *testing.T) {
 // on a build that creates math.
 func TestAReplyToABlockAsksPartQuotesItAndDrawsItsDollarsAsText(t *testing.T) {
 	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
-	eachBuildOverAFlatAsk(t, func(t *testing.T, fixture flatAskFixture, creating bool) {
+	eachBuild(t, func(t *testing.T, creating bool) {
+		fixture := newFlatAskFixture(t)
 		request := newDispatchRequest(t, http.MethodPost, "/api/v1/issues/"+fixture.asked+"/comments", map[string]any{
 			"body": "On the cost.", "ask_id": fixture.ask, "reply_to_block": fixture.part, "quote": "Pick $n$",
 		}, "alice")
@@ -193,41 +160,45 @@ func TestAReplyToABlockAsksPartQuotesItAndDrawsItsDollarsAsText(t *testing.T) {
 	})
 }
 
+// decisionTextTrees is the text_tree of the Decisions read's entry of the ask askID on issue key,
+// and of the old decisions member's copy of it, both read with `Dispatch-Trees: 1`; the ask must
+// be answered for the member to hold it.
+func decisionTextTrees(t *testing.T, handler http.Handler, key, askID string) (entry, decision json.RawMessage) {
+	t.Helper()
+	read := "/api/v1/issues/" + key + "/decisions"
+	view := readIssueDecisions(t, handler, key)
+	for index, held := range view.Entries {
+		if held.Node.Kind == "ask" && held.Node.ID == askID {
+			entry = treeAt(t, handler, read, fmt.Sprintf("entries.%d.text_tree", index))
+		}
+	}
+	for index, held := range view.Decisions {
+		if slices.Contains(held.Asks, askID) {
+			decision = treeAt(t, handler, read, fmt.Sprintf("decisions.%d.text_tree", index))
+		}
+	}
+	if entry == nil || decision == nil {
+		t.Fatalf("the Decisions read holds no entry or no decision of ask %s: %s %s", askID, asJSON(t, view.Entries), asJSON(t, view.Decisions))
+	}
+	return entry, decision
+}
+
 // A person's decision is its ask's question, so the Decisions read draws a block ask's entry, and
 // once answered the old decisions member's copy of it, with the question's dollars as text on
 // every build. The ask a request wrote draws its question's `$x$` as a formula on a build that
 // creates math, in both members.
 func TestAPersonDecisionOfABlockAskDrawsItsQuestionsDollarsAsText(t *testing.T) {
 	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
-	eachBuildOverAFlatAsk(t, func(t *testing.T, fixture flatAskFixture, creating bool) {
+	eachBuild(t, func(t *testing.T, creating bool) {
+		fixture := newFlatAskFixture(t)
 		answerSearchAsk(t, fixture.handler, fixture.ask, map[string]any{"selected": []string{"Other"}})
 		answerSearchAsk(t, fixture.handler, fixture.other, map[string]any{"selected": []string{"Yes"}})
-		read := "/api/v1/issues/" + fixture.asked + "/decisions"
-		view := readIssueDecisions(t, fixture.handler, fixture.asked)
-		entry := func(id string) json.RawMessage {
-			t.Helper()
-			for index, held := range view.Entries {
-				if held.Node.Kind == "ask" && held.Node.ID == id {
-					return treeAt(t, fixture.handler, read, fmt.Sprintf("entries.%d.text_tree", index))
-				}
-			}
-			t.Fatalf("the Decisions read holds no entry of ask %s: %s", id, asJSON(t, view.Entries))
-			return nil
-		}
-		compat := func(id string) json.RawMessage {
-			t.Helper()
-			for index, decision := range view.Decisions {
-				if slices.Contains(decision.Asks, id) {
-					return treeAt(t, fixture.handler, read, fmt.Sprintf("decisions.%d.text_tree", index))
-				}
-			}
-			t.Fatalf("the decisions member holds no decision of ask %s: %s", id, asJSON(t, view.Decisions))
-			return nil
-		}
-		requireFlatTree(t, "the block ask's entry text_tree", entry(fixture.ask), flatAskQuestion)
-		requireFlatTree(t, "the block ask's decision text_tree", compat(fixture.ask), flatAskQuestion)
-		requireDollarTree(t, entry(fixture.other), creating)
-		requireDollarTree(t, compat(fixture.other), creating)
+		entry, decision := decisionTextTrees(t, fixture.handler, fixture.asked, fixture.ask)
+		requireFlatTree(t, "the block ask's entry text_tree", entry, flatAskQuestion)
+		requireFlatTree(t, "the block ask's decision text_tree", decision, flatAskQuestion)
+		entry, decision = decisionTextTrees(t, fixture.handler, fixture.asked, fixture.other)
+		requireDollarTree(t, entry, creating)
+		requireDollarTree(t, decision, creating)
 	})
 }
 
@@ -236,7 +207,8 @@ func TestAPersonDecisionOfABlockAskDrawsItsQuestionsDollarsAsText(t *testing.T) 
 // wrote with its `$x$` as a formula on a build that creates math.
 func TestABlockAsksPartAsAReferenceTargetDrawsItsDollarsAsText(t *testing.T) {
 	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
-	eachBuildOverAFlatAsk(t, func(t *testing.T, fixture flatAskFixture, creating bool) {
+	eachBuild(t, func(t *testing.T, creating bool) {
+		fixture := newFlatAskFixture(t)
 		target := "/api/v1/reference-targets?" + url.Values{"ref": {
 			refs.BlockRef(fixture.askRef(fixture.ask), fixture.part),
 			refs.BlockRef(fixture.askRef(fixture.ask), "b1"),

@@ -3576,16 +3576,12 @@ func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (dis
 		// the snippet's check of where it draws code as by its tree, so the check reads the tree
 		// the reader is shown, and in that text's grammar: a document hit's text is a stored
 		// version's markdown, read by that version's renderer_version (txt.stamp), as every read
-		// of a stored version is; a block ask's is its block's flat text (txt.block_ask), its
-		// question and options with their escapes gone and its answer beside them, read in the
-		// base grammar as an ordinary build reads it; and every other hit's text has no stamp.
+		// of a stored version is; a block ask's is its block's flat text (txt.block_ask) with its
+		// answer beside it, and every other hit's text has no stamp (pmdoc.UnstampedRead).
 		mode := texttrees.ModeOfKind(result.Kind)
-		grammar := pmdoc.DisplayGrammarNow()
-		switch {
-		case result.Kind == "document":
+		grammar := pmdoc.UnstampedRead(blockAsk).Grammar()
+		if result.Kind == "document" {
 			grammar = pmdoc.DisplayRenderingGrammar(pmdoc.StampReadsMath(stamp))
-		case blockAsk:
-			grammar = pmdoc.DisplayFlatTextGrammar()
 		}
 		setBackInto := deref(source)
 		if !pairFree {

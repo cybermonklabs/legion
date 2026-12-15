@@ -453,20 +453,26 @@ func (s *server) decisionEntries(ctx context.Context, who model.Actor, key strin
 		}
 	}
 	// An entry's text is read as a whole text (blockTreeSource.piece unset): an ask's is its
-	// question, read as every read of the question reads it, and a decision's is its block rendered
-	// alone (decisionread's ownWords), which opens with the block's own line.
+	// question, read as every read of the question reads it - a block ask's as its other reads draw
+	// it (displayTreeReader.askQuestion) - and a decision's is its block rendered alone
+	// (decisionread's ownWords), which opens with the block's own line.
 	called := s.entryFootnotes(ctx, entries, reader)
+	registerText := func(entry *decisionEntry, field *displaymodel.DisplayTree, text string, math bool) {
+		if entry.flatText {
+			reader.askQuestion(pmdoc.DisplayLatest, entry.Node.ID, true, text, fieldText(field, text).assign)
+			return
+		}
+		registerBlockTree(reader, pmdoc.DisplayLatest, field, text,
+			graphTextSource(called[entry.Node], entry.Node.Kind == refs.BlockNodeKind, false, math))
+	}
 	for index := range entries {
 		entry := &entries[index]
-		registerBlockTree(reader, pmdoc.DisplayLatest, &entry.TextTree, entry.Text,
-			graphTextSource(called[entry.Node], entry.Node.Kind == refs.BlockNodeKind, entry.flatText, entry.textMath))
+		registerText(entry, &entry.TextTree, entry.Text, entry.textMath)
 		reader.textOf(&entry.AnswerTree, entry.Answer)
 	}
 	// kept for one release: compat-objects
 	for index := range decisions {
-		entry := &entries[compatEntries[index]]
-		registerBlockTree(reader, pmdoc.DisplayLatest, &decisions[index].TextTree, decisions[index].Text,
-			graphTextSource(called[entry.Node], entry.Node.Kind == refs.BlockNodeKind, entry.flatText, decisions[index].TextMath))
+		registerText(&entries[compatEntries[index]], &decisions[index].TextTree, decisions[index].Text, decisions[index].TextMath)
 	}
 	return entries, decisions, nil
 }

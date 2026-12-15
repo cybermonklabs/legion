@@ -2,11 +2,7 @@ import { expect, test } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-import {
-  DISPATCH_READING_SURFACES,
-  type DispatchReadingProof,
-  ONE_LINE_FIELD_REASON,
-} from "@legion/contracts";
+import { DISPATCH_READING_SURFACES, type DispatchReadingProof } from "@legion/contracts";
 import * as ts from "typescript";
 
 import { type ListedRow, rowsOfListing } from "../configurations";
@@ -147,15 +143,15 @@ test("every row the list does not render says why", () => {
   expect(silent).toEqual([]);
 });
 
-// A credential request's reason is a one-line field, and its row says so in the words every such
-// field's row shares, not in words of its own.
+// A credential request's reason is a one-line field, as a version's summary is, so its row ends in
+// the sentence every such field's row ends in, not in words of its own.
 test("the credential request's reason gives the one-line field's reason", () => {
-  const row = DISPATCH_READING_SURFACES.find(
-    (candidate) => candidate.surface === "credential-request-reason"
-  );
-  expect(row?.reason).toBe(
-    `A credential request's reason is what the asking agent typed for it. ${ONE_LINE_FIELD_REASON}`
-  );
+  const lastSentence = (surface: string) => {
+    const reason = DISPATCH_READING_SURFACES.find((row) => row.surface === surface)?.reason ?? "";
+    return reason.slice(reason.lastIndexOf(". ") + 2);
+  };
+  expect(lastSentence("artifact-version-summary")).not.toBe("");
+  expect(lastSentence("credential-request-reason")).toBe(lastSentence("artifact-version-summary"));
 });
 
 test.each(

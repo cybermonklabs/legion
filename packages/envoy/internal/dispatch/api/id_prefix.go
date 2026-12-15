@@ -50,10 +50,8 @@ func writeAmbiguousID(w http.ResponseWriter, r *http.Request, ambiguous *refs.Er
 				// A document's first line is its file's name, drawn as the characters it is.
 			case candidate.Kind == "block":
 				reader.firstLineInGrammar(mode, field, line, piece, pmdoc.DisplayRenderingGrammar(candidate.FirstLineMath))
-			case candidate.FirstLineFlat:
-				reader.firstLineInGrammar(mode, field, line, piece, pmdoc.DisplayFlatTextGrammar())
 			default:
-				reader.firstLineIn(mode, field, line, piece)
+				reader.firstLineInGrammar(mode, field, line, piece, pmdoc.UnstampedRead(candidate.FirstLineFlat).Grammar())
 			}
 		}
 	})

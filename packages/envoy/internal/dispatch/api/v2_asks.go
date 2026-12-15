@@ -332,12 +332,10 @@ func (s *server) completeAsksV2(ctx context.Context, r *http.Request, who model.
 	reader := s.readDisplayTrees(ctx, wantsDisplayTrees(r))
 	if thread {
 		ids := make([]string, len(rows))
-		blocks := map[string]bool{}
 		for index := range rows {
 			ids[index] = rows[index].ID
-			blocks[rows[index].ID] = rows[index].InBlock()
 		}
-		threads, err := s.loadAskThreads(ctx, who, ids, blocks, reader)
+		threads, err := s.loadAskThreads(ctx, who, ids, reader)
 		if err != nil {
 			return err
 		}

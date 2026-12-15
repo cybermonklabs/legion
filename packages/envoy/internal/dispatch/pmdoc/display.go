@@ -72,7 +72,10 @@ func DisplayRenderingGrammar(math bool) DisplayGrammar {
 // DisplayFlatTextGrammar reads the flat text of a document's block (TextContent), which an ask
 // block's row stores as its question and options: the text's Markdown escapes are gone, so no
 // grammar can tell a dollar written `\$` from one that opens a formula, and it is read in the
-// base grammar on every build, a dollar drawing as itself (FlatTextRead).
+// base grammar on every build, a dollar drawing as itself (FlatTextRead). Every copy of such a
+// text - a block ask's question, option, chosen label or previous wording, and a part, an
+// excerpt, a first line or a name cut from one - is read in this grammar, unless the text's own
+// source in its document gives it a formula.
 func DisplayFlatTextGrammar() DisplayGrammar {
 	return FlatTextRead().Grammar()
 }
@@ -81,6 +84,16 @@ func DisplayFlatTextGrammar() DisplayGrammar {
 // RenderingRead: as a rendering of the base grammar, on every build.
 func FlatTextRead() RenderingRead {
 	return RenderingRead{Rendered: true}
+}
+
+// UnstampedRead is the read of a text no version stamps: the flat text of a document's block
+// where flat (FlatTextRead), and else request input, read in this build's input grammar (the
+// zero read).
+func UnstampedRead(flat bool) RenderingRead {
+	if flat {
+		return FlatTextRead()
+	}
+	return RenderingRead{}
 }
 
 // Cut reads a head or a window without drawing part of a formula. A creating

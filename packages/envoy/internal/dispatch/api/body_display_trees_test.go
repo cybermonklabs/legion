@@ -584,8 +584,9 @@ func referenceEdgeExcerptTree(t *testing.T, handler http.Handler, target string,
 }
 
 // referenceNameTree is the name_tree, read with `Dispatch-Trees: 1`, of the row an issue's
-// references read at target lists for the node of kind and id: a row of linked_from in GET
-// /api/v1/issues/{key}/references, a row of items in a page of GET /api/v2/issues/{key}/references.
+// references read at target lists for the node of kind and id: a row of links or of linked_from
+// in GET /api/v1/issues/{key}/references, a row of items in a page of GET
+// /api/v2/issues/{key}/references.
 func referenceNameTree(t *testing.T, handler http.Handler, target, kind, id string) json.RawMessage {
 	t.Helper()
 	answer := treesRequest(t, handler, target, true)
@@ -594,13 +595,14 @@ func referenceNameTree(t *testing.T, handler http.Handler, target, kind, id stri
 		NameTree json.RawMessage `json:"name_tree"`
 	}
 	var read struct {
+		Links      []row `json:"links"`
 		LinkedFrom []row `json:"linked_from"`
 		Items      []row `json:"items"`
 	}
 	if err := json.Unmarshal(answer.Body.Bytes(), &read); err != nil {
 		t.Fatalf("decode GET %s: %v", target, err)
 	}
-	for _, listed := range append(read.LinkedFrom, read.Items...) {
+	for _, listed := range append(append(read.Links, read.LinkedFrom...), read.Items...) {
 		if listed.Node.Kind == kind && listed.Node.ID == id && listed.NameTree != nil {
 			return listed.NameTree
 		}

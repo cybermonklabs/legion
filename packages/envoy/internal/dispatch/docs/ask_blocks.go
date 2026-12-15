@@ -791,10 +791,8 @@ func deleteWithdrawn(ask model.Ask) bool {
 // the same, its block's shaped ties (writeOpenedAskTies). Every other branch reads a retired
 // document as it reads a live one.
 //
-// before is the document's latest version as the settlement read it: the ask.edited of a
-// reconciled edit keeps each previous text the block held with a formula
-// (AskBlockRendering.EditSources), which the row keeps as flat text, from the newest version that
-// held the wording the edit replaced (editedFromVersion).
+// before is the document's latest version as the settlement read it, which the ask.edited of a
+// reconciled edit reads the sources of the replaced wording from (editedSources).
 func (s *Service) reconcileAskBlocks(
 	ctx context.Context,
 	tx pgx.Tx,
@@ -938,25 +936,7 @@ func (s *Service) reconcileAskBlocks(
 			reconciled.copiedFrom[block.id] = source.ask.ID
 		}
 	}
-	// beforeTree is before's reading, parsed on the first reconciled edit that needs it.
-	var beforeTree *pmdoc.Node
-	beforeParsed := false
-	editedFrom := func(blockID string, previous model.AskEditPrevious) (AskBlockRendering, bool, error) {
-		if !beforeParsed {
-			beforeParsed = true
-			beforeTree, _ = pmdoc.ParseStoredRendering(before.markdown, before.rendererVersion)
-		}
-		rendering, held := askBlockRenderings(beforeTree, []string{blockID})[blockID]
-		if held && rendering.holds(previous) {
-			return rendering, true, nil
-		}
-		older, found, err := editedFromVersion(ctx, tx, artifactID, before.Number, blockID, previous)
-		if err != nil || found {
-			return older, found, err
-		}
-		// No version holds the whole wording: the latest keeps what of it it holds.
-		return rendering, held, nil
-	}
+	previousSources := editedSources{tx: tx, artifactID: artifactID, before: before}
 	for _, block := range blocks {
 		ask, exists := rows[block.id]
 		if !exists {
@@ -1134,12 +1114,8 @@ func (s *Service) reconcileAskBlocks(
 				return settlementReconciliation{}, fmt.Errorf("index the parts of reconciled ask %s: %w", ask.ID, err)
 			}
 			edited := model.NewAskEditEventPayload(ask, previous, actor, changes, artifactID)
-			held, read, err := editedFrom(block.id, previous)
-			if err != nil {
+			if edited.PreviousSources, err = previousSources.of(ctx, block.id, previous); err != nil {
 				return settlementReconciliation{}, err
-			}
-			if read {
-				edited.PreviousSources = held.EditSources(previous)
 			}
 			reconciled.events = append(reconciled.events, documentAskEvent(owner, artifactID, "ask.edited", actor, edited))
 		}

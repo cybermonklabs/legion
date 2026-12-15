@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"html"
 	"net/http"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -18,16 +17,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The block ask the tests below write escapes each dollar of its question and options, so its
-// row stores their flat text, `$n$` among it, which an ordinary build draws as the characters it
-// is. The ask the API opens beside it is authored, so its `$x$` is a formula on a build that
-// creates math.
-const (
-	blockAskListsMarkdown = ":::ask{#cost urgency=\"med\" multiple=\"false\"}\nCost \\$n\\$ now?\n\n" +
-		"- Pay \\$n\\$: Spend \\$n\\$ today.\n- Wait: Hold off.\n:::\n"
-	blockAskListsQuestion = "Cost $n$ now?"
-	plainAskListsQuestion = "Cost $x$ now?"
-)
+// The block ask the tests below write escapes each dollar of its question, flatAskQuestion, and of
+// its options, so its row stores their flat text, `$n$` among it, which an ordinary build draws as
+// the characters it is. The ask the API opens beside it is authored, so its `$x$`
+// (otherAskQuestion) is a formula on a build that creates math.
+const blockAskListsMarkdown = ":::ask{#cost urgency=\"med\" multiple=\"false\"}\nCost \\$n\\$ now?\n\n" +
+	"- Pay \\$n\\$: Spend \\$n\\$ today.\n- Wait: Hold off.\n:::\n"
 
 // blockAskListsFixture is one issue whose spec holds the block ask above (block) beside an ask
 // the API opened (plain).
@@ -43,22 +38,9 @@ type blockAskListsFixture struct {
 func newBlockAskListsFixture(t *testing.T) blockAskListsFixture {
 	t.Helper()
 	handler, database := blockAskHandler(t)
-	issue, block := seedBlockAsk(t, handler, "Block ask lists", "cost", blockAskListsMarkdown, blockAskListsQuestion)
-	plain := createAnswerListAsk(t, handler, issue.Key, plainAskListsQuestion)
+	issue, block := seedBlockAsk(t, handler, "Block ask lists", "cost", blockAskListsMarkdown, flatAskQuestion)
+	plain := createAnswerListAsk(t, handler, issue.Key, otherAskQuestion)
 	return blockAskListsFixture{handler: handler, database: database, issue: issue.Key, block: block, plain: plain.ID}
-}
-
-// eachBlockAskListsBuild runs read once on a build that creates no math and once on one that does.
-func eachBlockAskListsBuild(t *testing.T, read func(t *testing.T, creating bool)) {
-	t.Helper()
-	for _, creating := range []bool{false, true} {
-		t.Run("creating="+strconv.FormatBool(creating), func(t *testing.T) {
-			if creating {
-				defer pmdoc.CreateStagedForTest()()
-			}
-			read(t, creating)
-		})
-	}
 }
 
 // The Inbox's subject of a block ask's thread is the first line of the ask's question, its
@@ -80,16 +62,16 @@ func TestTheInboxSubjectOfABlockAsksThreadDrawsItsDollarsAsText(t *testing.T) {
 		}
 		sessionComment(t, fixture.handler, "/api/v1/issues/"+fixture.issue+"/comments", map[string]any{"body": "Noted.", "ask_id": answer.id})
 	}
-	eachBlockAskListsBuild(t, func(t *testing.T, creating bool) {
+	eachBuild(t, func(t *testing.T, creating bool) {
 		page := decodeBody[displaymodel.MyRepliesResponse](t, treesRequest(t, fixture.handler, "/api/v1/me/replies", true))
 		block := replyRow(t, page, fixture.block)
-		if block.Subject != blockAskListsQuestion {
-			t.Fatalf("the block ask's subject is %q, want %q", block.Subject, blockAskListsQuestion)
+		if block.Subject != flatAskQuestion {
+			t.Fatalf("the block ask's subject is %q, want %q", block.Subject, flatAskQuestion)
 		}
 		requireFlatTree(t, "the block ask's subject tree", json.RawMessage(block.SubjectTree), block.Subject)
 		plain := replyRow(t, page, fixture.plain)
-		if plain.Subject != plainAskListsQuestion {
-			t.Fatalf("the API ask's subject is %q, want %q", plain.Subject, plainAskListsQuestion)
+		if plain.Subject != otherAskQuestion {
+			t.Fatalf("the API ask's subject is %q, want %q", plain.Subject, otherAskQuestion)
 		}
 		requireDollarTree(t, json.RawMessage(plain.SubjectTree), creating)
 	})
@@ -103,14 +85,14 @@ func TestAnAmbiguousAskPrefixDrawsABlockAsksFirstLineWithItsDollarsAsText(t *tes
 	fixture := newBlockAskListsFixture(t)
 	prefix := fixture.block[:8]
 	sibling := prefix + "-0000-4000-8000-000000000001"
-	seedAsk(t, fixture.database, fixture.issue, sibling, plainAskListsQuestion)
-	eachBlockAskListsBuild(t, func(t *testing.T, creating bool) {
+	seedAsk(t, fixture.database, fixture.issue, sibling, otherAskQuestion)
+	eachBuild(t, func(t *testing.T, creating bool) {
 		candidates := ambiguousCandidates(t, fixture.handler, "/api/v1/asks/"+prefix, false, true)
 		for _, candidate := range candidates {
 			switch candidate.ID {
 			case fixture.block:
-				if candidate.FirstLine != blockAskListsQuestion {
-					t.Fatalf("the block ask's first line is %q, want %q", candidate.FirstLine, blockAskListsQuestion)
+				if candidate.FirstLine != flatAskQuestion {
+					t.Fatalf("the block ask's first line is %q, want %q", candidate.FirstLine, flatAskQuestion)
 				}
 				requireFlatTree(t, "the block ask's first line tree", json.RawMessage(candidate.FirstLineTree), candidate.FirstLine)
 			case sibling:
@@ -135,7 +117,7 @@ func snippetText(marked string) string {
 func TestASearchHitOfABlockAskDrawsItsSnippetsDollarsAsText(t *testing.T) {
 	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
 	fixture := newBlockAskListsFixture(t)
-	eachBlockAskListsBuild(t, func(t *testing.T, creating bool) {
+	eachBuild(t, func(t *testing.T, creating bool) {
 		response := decodeBody[displaymodel.SearchResponse](t, treesRequest(t, fixture.handler, "/api/v1/search?q=cost", true))
 		seen := map[string]bool{}
 		for _, result := range response.Results {
@@ -150,8 +132,9 @@ func TestASearchHitOfABlockAskDrawsItsSnippetsDollarsAsText(t *testing.T) {
 					t.Fatalf("the block ask's snippet %q holds no $n$", snippet)
 				}
 				want := pmdoc.DisplaySnippetJSON(snippet, markStart, markEnd, pmdoc.DisplayLatest, pmdoc.DisplayFlatTextGrammar())
-				if got := sameShape(t, json.RawMessage(result.SnippetTree)); !bytes.Equal(got, sameShape(t, want)) {
-					t.Fatalf("the block ask's snippet tree is\n\t%s\nwant the base grammar's tree of %q\n\t%s", got, snippet, want)
+				got := sameShape(t, json.RawMessage(result.SnippetTree))
+				if !bytes.Equal(got, sameShape(t, want)) || len(mathCutTreeSources(t, displaymodel.DisplayTree(result.SnippetTree))) != 0 {
+					t.Fatalf("the block ask's snippet tree is\n\t%s\nwant the base grammar's tree of %q, with no formula\n\t%s", got, snippet, want)
 				}
 			case fixture.plain:
 				requireDollarTree(t, json.RawMessage(result.SnippetTree), creating)
@@ -172,7 +155,7 @@ func TestASearchHitOfABlockAskSetsItsSnippetBackIntoTheBoundedWindow(t *testing.
 	database := storetest.Open(t)
 	source := "Cost $n$ now? " + strings.Repeat("a ", 3000) + "Pay $n$"
 	window := source[1500:5500]
-	eachBlockAskListsBuild(t, func(t *testing.T, creating bool) {
+	eachBuild(t, func(t *testing.T, creating bool) {
 		statement := `select ` + searchSnippetSourceSQL() + `
 from (select $1::text as text, null::integer as stamp, $3::boolean as block_ask) txt
 cross join (select $2::text as text) src
@@ -207,7 +190,7 @@ func TestADefineShowsADecisionBlocksOptionsWithTheirDollarsAsText(t *testing.T) 
 	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
 	rig := newRewriteRig(t, []string{"btw", "steer"})
 	id := rig.uploadBlock(rewriteDocument(`Spend \$n\$ today.`))
-	eachBlockAskListsBuild(t, func(t *testing.T, creating bool) {
+	eachBuild(t, func(t *testing.T, creating bool) {
 		for _, row := range []struct {
 			words string
 			asked bool
@@ -235,11 +218,11 @@ func TestADefineShowsADecisionBlocksRowWordingWithItsDollarsAsText(t *testing.T)
 		original: &model.TextWording{Body: "Was $n$ dear?"},
 	}
 	record := reviewer.Record{Text: reviewer.Text{
-		Kind: reviewer.KindDecisionBlock, Body: blockAskListsQuestion, BodyRead: pmdoc.FlatTextRead(),
+		Kind: reviewer.KindDecisionBlock, Body: flatAskQuestion, BodyRead: pmdoc.FlatTextRead(),
 		Options: []model.AskOption{{Label: "Pay $n$", Description: "Spend $n$ today."}},
 	}}
 	const kept = "Cost $n$ now? Pay $n$ Spend $n$ today. Was $n$ dear?"
-	eachBlockAskListsBuild(t, func(t *testing.T, creating bool) {
+	eachBuild(t, func(t *testing.T, creating bool) {
 		got, err := (&server{}).definedText(context.Background(), where, record, model.Actor{Kind: "user", ID: "alice"})
 		if err != nil {
 			t.Fatalf("definedText: %v", err)

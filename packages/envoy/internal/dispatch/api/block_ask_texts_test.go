@@ -5,13 +5,14 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -104,128 +105,138 @@ func TestABlockAsksFlatTextsDrawTheirDollarsAsText(t *testing.T) {
 		description = "Pays $m$"
 		markdown    = ":::ask{#cost urgency=\"med\"}\nPay \\$n\\$ now?\n\n- Cost \\$n\\$ now: Pays \\$m\\$\n- Wait\n:::\n"
 	)
-	for _, creating := range []bool{false, true} {
-		t.Run(fmt.Sprint("creating=", creating), func(t *testing.T) {
-			if creating {
-				defer pmdoc.CreateStagedForTest()()
-			}
-			handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
-			issue, askID := seedBlockAsk(t, handler, "Flat block texts", "cost", markdown, question)
-			requireAskTexts := func(t *testing.T, read *httptest.ResponseRecorder, at string) {
-				t.Helper()
-				requireRowTree(t, read, at+"question_tree", question)
-				requireRowTree(t, read, at+"options.0.label_tree", label)
-				requireRowTree(t, read, at+"options.0.description_tree", description)
-			}
-			t.Run("the ask", func(t *testing.T) {
-				requireAskTexts(t, treesRequest(t, handler, "/api/v1/asks/"+askID, true), "ask.")
-			})
-			t.Run("the inbox", func(t *testing.T) {
-				inbox := treesRequest(t, handler, "/api/v1/inbox", true)
-				requireAskTexts(t, inbox, listedAt(t, inbox, askID)+".")
-			})
-			t.Run("the issue's ask list", func(t *testing.T) {
-				list := treesRequest(t, handler, "/api/v1/issues/"+issue.Key+"/asks?state=all", true)
-				requireAskTexts(t, list, listedAt(t, list, askID)+".")
-			})
-			if replied := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments",
-				map[string]any{"body": "Which n?", "ask_id": askID}, "alice"); replied.Code != http.StatusCreated {
-				t.Fatalf("reply to the ask: status=%d body=%s", replied.Code, replied.Body)
-			}
-			answerSearchAsk(t, handler, askID, map[string]any{"selected": []string{label}})
-			t.Run("the answer history", func(t *testing.T) {
-				history := treesRequest(t, handler, "/api/v1/me/answers", true)
-				rows := myAnswerRows(t, history)
-				for _, kind := range []string{"answer", "reply"} {
-					at, held := rows[kind]
-					if !held {
-						t.Fatalf("the answer history holds no %s row: %s", kind, history.Body)
-					}
-					requireRowTree(t, history, at+".question_tree", question)
-				}
-			})
-			t.Run("the ask's events", func(t *testing.T) {
-				for _, eventType := range []string{"ask.opened", "ask.answered"} {
-					for what, trees := range askEventTrees(t, handler, served, issue.Key, eventType, askID) {
-						requireFlatTree(t, what+" payload.question", trees["payload.question"], question)
-						requireFlatTree(t, what+" payload.options.0.label", trees["payload.options.0.label"], label)
-						requireFlatTree(t, what+" payload.options.0.description", trees["payload.options.0.description"], description)
-					}
-				}
-			})
-			t.Run("a reply's event", func(t *testing.T) {
-				for what, trees := range askEventTrees(t, handler, served, issue.Key, "comment.created", askID) {
-					requireFlatTree(t, what+" payload.ask_question", trees["payload.ask_question"], question)
-				}
-			})
-			if _, err := database.Pool.Exec(t.Context(), `delete from ask_chosen_label_sources where ask_id = $1`, askID); err != nil {
-				t.Fatalf("delete the answer's stored rendering: %v", err)
-			}
-			t.Run("a chosen label with no stored rendering", func(t *testing.T) {
-				requireRowTree(t, treesRequest(t, handler, "/api/v1/asks/"+askID, true), "ask.answer.selected_trees.0", label)
-				history := treesRequest(t, handler, "/api/v1/me/answers", true)
-				requireRowTree(t, history, myAnswerRows(t, history)["answer"]+".answer.selected_trees.0", label)
-			})
+	eachBuild(t, func(t *testing.T, creating bool) {
+		handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+		issue, askID := seedBlockAsk(t, handler, "Flat block texts", "cost", markdown, question)
+		requireAskTexts := func(t *testing.T, read *httptest.ResponseRecorder, at string) {
+			t.Helper()
+			requireRowTree(t, read, at+"question_tree", question)
+			requireRowTree(t, read, at+"options.0.label_tree", label)
+			requireRowTree(t, read, at+"options.0.description_tree", description)
+		}
+		t.Run("the ask", func(t *testing.T) {
+			requireAskTexts(t, treesRequest(t, handler, "/api/v1/asks/"+askID, true), "ask.")
 		})
-	}
+		t.Run("the inbox", func(t *testing.T) {
+			inbox := treesRequest(t, handler, "/api/v1/inbox", true)
+			requireAskTexts(t, inbox, listedAt(t, inbox, askID)+".")
+		})
+		t.Run("the issue's ask list", func(t *testing.T) {
+			list := treesRequest(t, handler, "/api/v1/issues/"+issue.Key+"/asks?state=all", true)
+			requireAskTexts(t, list, listedAt(t, list, askID)+".")
+		})
+		if replied := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments",
+			map[string]any{"body": "Which n?", "ask_id": askID}, "alice"); replied.Code != http.StatusCreated {
+			t.Fatalf("reply to the ask: status=%d body=%s", replied.Code, replied.Body)
+		}
+		answerSearchAsk(t, handler, askID, map[string]any{"selected": []string{label}})
+		t.Run("the answer history", func(t *testing.T) {
+			history := treesRequest(t, handler, "/api/v1/me/answers", true)
+			rows := myAnswerRows(t, history)
+			for _, kind := range []string{"answer", "reply"} {
+				at, held := rows[kind]
+				if !held {
+					t.Fatalf("the answer history holds no %s row: %s", kind, history.Body)
+				}
+				requireRowTree(t, history, at+".question_tree", question)
+			}
+		})
+		t.Run("the ask's events", func(t *testing.T) {
+			for _, eventType := range []string{"ask.opened", "ask.answered"} {
+				for what, trees := range askEventTrees(t, handler, served, issue.Key, eventType, askID) {
+					requireFlatTree(t, what+" payload.question", trees["payload.question"], question)
+					requireFlatTree(t, what+" payload.options.0.label", trees["payload.options.0.label"], label)
+					requireFlatTree(t, what+" payload.options.0.description", trees["payload.options.0.description"], description)
+				}
+			}
+		})
+		t.Run("a reply's event", func(t *testing.T) {
+			for what, trees := range askEventTrees(t, handler, served, issue.Key, "comment.created", askID) {
+				requireFlatTree(t, what+" payload.ask_question", trees["payload.ask_question"], question)
+			}
+		})
+		if _, err := database.Pool.Exec(t.Context(), `delete from ask_chosen_label_sources where ask_id = $1`, askID); err != nil {
+			t.Fatalf("delete the answer's stored rendering: %v", err)
+		}
+		t.Run("a chosen label with no stored rendering", func(t *testing.T) {
+			requireRowTree(t, treesRequest(t, handler, "/api/v1/asks/"+askID, true), "ask.answer.selected_trees.0", label)
+			history := treesRequest(t, handler, "/api/v1/me/answers", true)
+			requireRowTree(t, history, myAnswerRows(t, history)["answer"]+".answer.selected_trees.0", label)
+		})
+	})
 }
 
 // A block ask's question that holds a formula draws it from its document's question paragraphs:
-// on the ask, the answer history and the ask's events, live or from the log, it is the formula on
-// a build that creates math, which wrote it as one, and on the ordinary build, which wrote `$x$`
-// as text, the characters main draws. A question whose paragraphs a person has changed in the room
-// since settlement last wrote the row draws as the row's flat text instead.
+// on the ask, the answer history, the ask's events and a reply's event, live or from the log, the
+// Decisions read's entry and decision, and the question part as the reference graph's node and
+// as a reference target, it is the formula on a build that creates math, which wrote it as one,
+// and on the ordinary build, which wrote `$x$` as text, the characters main draws. A question
+// whose paragraphs a person has changed in the room since settlement last wrote the row draws as
+// the row's flat text instead.
 func TestABlockQuestionsFormulaDrawsFromItsDocument(t *testing.T) {
 	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
 	const markdown = ":::ask{#q urgency=\"med\"}\nWhat is $x$?\n\n- Yes\n- No\n:::\n"
-	for _, creating := range []bool{false, true} {
-		t.Run(fmt.Sprint("creating=", creating), func(t *testing.T) {
+	eachBuild(t, func(t *testing.T, creating bool) {
+		question := "What is $x$?"
+		if creating {
+			question = "What is x?"
+		}
+		requireQuestion := func(t *testing.T, what string, tree json.RawMessage) {
+			t.Helper()
 			if creating {
-				defer pmdoc.CreateStagedForTest()()
+				requireFormula(t, what, tree, "x")
+			} else {
+				requireFlatTree(t, what, tree, question)
 			}
-			question := "What is $x$?"
-			if creating {
-				question = "What is x?"
-			}
-			requireQuestion := func(t *testing.T, what string, tree json.RawMessage) {
-				t.Helper()
-				if creating {
-					requireFormula(t, what, tree, "x")
-				} else {
-					requireFlatTree(t, what, tree, question)
-				}
-			}
-			handler, _, _, served := newRegisteredTestServer(t, testServerOptions{})
-			issue, askID := seedBlockAsk(t, handler, "Block question formula", "q", markdown, question)
-			answerSearchAsk(t, handler, askID, map[string]any{"selected": []string{"Yes"}})
-			t.Run("the ask", func(t *testing.T) {
-				tree, _ := valueAt(t, treesRequest(t, handler, "/api/v1/asks/"+askID, true), "ask.question_tree")
-				requireQuestion(t, "ask.question_tree", tree)
-			})
-			t.Run("the answer history", func(t *testing.T) {
-				tree, _ := valueAt(t, treesRequest(t, handler, "/api/v1/me/answers", true), "rows.0.question_tree")
-				requireQuestion(t, "rows.0.question_tree", tree)
-			})
-			t.Run("the ask's events", func(t *testing.T) {
-				for _, eventType := range []string{"ask.opened", "ask.answered"} {
-					for what, trees := range askEventTrees(t, handler, served, issue.Key, eventType, askID) {
-						requireQuestion(t, what+" payload.question", trees["payload.question"])
-					}
-				}
-			})
+		}
+		handler, _, _, served := newRegisteredTestServer(t, testServerOptions{})
+		issue, askID := seedBlockAsk(t, handler, "Block question formula", "q", markdown, question)
+		answerSearchAsk(t, handler, askID, map[string]any{"selected": []string{"Yes"}})
+		t.Run("the ask", func(t *testing.T) {
+			tree, _ := valueAt(t, treesRequest(t, handler, "/api/v1/asks/"+askID, true), "ask.question_tree")
+			requireQuestion(t, "ask.question_tree", tree)
 		})
-	}
-	for _, creating := range []bool{false, true} {
-		t.Run(fmt.Sprint("in the settle window/creating=", creating), func(t *testing.T) {
-			if creating {
-				defer pmdoc.CreateStagedForTest()()
+		t.Run("the answer history", func(t *testing.T) {
+			tree, _ := valueAt(t, treesRequest(t, handler, "/api/v1/me/answers", true), "rows.0.question_tree")
+			requireQuestion(t, "rows.0.question_tree", tree)
+		})
+		t.Run("the ask's events", func(t *testing.T) {
+			for _, eventType := range []string{"ask.opened", "ask.answered"} {
+				for what, trees := range askEventTrees(t, handler, served, issue.Key, eventType, askID) {
+					requireQuestion(t, what+" payload.question", trees["payload.question"])
+				}
 			}
+		})
+		if replied := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments",
+			map[string]any{"body": "Which x?", "ask_id": askID}, "alice"); replied.Code != http.StatusCreated {
+			t.Fatalf("reply to the ask: status=%d body=%s", replied.Code, replied.Body)
+		}
+		t.Run("a reply's event", func(t *testing.T) {
+			for what, trees := range askEventTrees(t, handler, served, issue.Key, "comment.created", askID) {
+				requireQuestion(t, what+" payload.ask_question", trees["payload.ask_question"])
+			}
+		})
+		t.Run("the Decisions read", func(t *testing.T) {
+			entry, decision := decisionTextTrees(t, handler, issue.Key, askID)
+			requireQuestion(t, "the entry's text_tree", entry)
+			requireQuestion(t, "the decision's text_tree", decision)
+		})
+		t.Run("the question part", func(t *testing.T) {
+			part := refs.BlockRef("dispatch://"+issue.Key+"/ask/"+askID, "b1")
+			requireQuestion(t, "the reference graph's node.text_tree",
+				treeAt(t, handler, "/api/v1/references?"+url.Values{"to": {part}}.Encode(), "node.text_tree"))
+			requireQuestion(t, "the reference target's text_tree",
+				treeAt(t, handler, "/api/v1/reference-targets?"+url.Values{"ref": {part}}.Encode(), "targets.0.text_tree"))
+		})
+	})
+	t.Run("in the settle window", func(t *testing.T) {
+		eachBuild(t, func(t *testing.T, creating bool) {
 			handler, documents := blockAskHandlerSettlingOnRequest(t)
 			_, artifactID, askID := seedMathBlockAskSettlingOnRequest(t, handler, documents, "Question in the settle window", "q", markdown, "What is x?")
 			roomTextEdit(t, documents, artifactID, "What is ", "So what is ")
 			requireRowTree(t, treesRequest(t, handler, "/api/v1/asks/"+askID, true), "ask.question_tree", "What is x?")
 		})
-	}
+	})
 }
 
 // previousDrawing is what the tree of a text an edit replaced must draw: the formula whose source
@@ -300,21 +311,27 @@ func TestABlockAsksEditHistoryDrawsWhatTheEditReplaced(t *testing.T) {
 			})
 		}},
 	}
-	for _, creating := range []bool{false, true} {
-		t.Run(fmt.Sprint("creating=", creating), func(t *testing.T) {
-			if creating {
-				defer pmdoc.CreateStagedForTest()()
-			}
-			for _, edit := range edits {
-				for _, block := range blocks {
-					t.Run(edit.name+"/"+block.name, func(t *testing.T) {
-						handler, _, _, served := newRegisteredTestServer(t, testServerOptions{browserPeers: true})
-						issue, askID := seedMathBlockAsk(t, handler, "Edited "+block.name, "edited", block.markdown, block.question)
-						edit.reword(t, rewordedBlockAsk{
-							handler: handler, documents: served.deps.Docs.(*docs.Service),
-							issueKey: issue.Key, artifactID: issue.PrimaryArtifactID, askID: askID, find: block.find,
-						})
-						read := treesRequest(t, handler, "/api/v1/asks/"+askID, true)
+	eachBuild(t, func(t *testing.T, creating bool) {
+		for _, edit := range edits {
+			for _, block := range blocks {
+				t.Run(edit.name+"/"+block.name, func(t *testing.T) {
+					handler, _, _, served := newRegisteredTestServer(t, testServerOptions{browserPeers: true})
+					issue, askID := seedMathBlockAsk(t, handler, "Edited "+block.name, "edited", block.markdown, block.question)
+					edit.reword(t, rewordedBlockAsk{
+						handler: handler, documents: served.deps.Docs.(*docs.Service),
+						issueKey: issue.Key, artifactID: issue.PrimaryArtifactID, askID: askID, find: block.find,
+					})
+					// The single ask's read and the Inbox's thread read the edit apart
+					// (loadAskEditsAndRewrite, loadAskEditsByAsk), each from the edit's event.
+					read := treesRequest(t, handler, "/api/v1/asks/"+askID, true)
+					inbox := treesRequest(t, handler, "/api/v1/inbox", true)
+					for _, at := range []struct {
+						read *httptest.ResponseRecorder
+						edit string
+					}{
+						{read, "edits.0.previous."},
+						{inbox, listedAt(t, inbox, askID) + ".thread.edits.0.previous."},
+					} {
 						for _, text := range []struct {
 							path string
 							want previousDrawing
@@ -323,28 +340,28 @@ func TestABlockAsksEditHistoryDrawsWhatTheEditReplaced(t *testing.T) {
 							{"options.0.label_tree", block.want.label},
 							{"options.0.description_tree", block.want.description},
 						} {
-							tree, _ := valueAt(t, read, "edits.0.previous."+text.path)
-							requirePreviousDrawing(t, "edits.0.previous."+text.path, tree, text.want)
+							tree, _ := valueAt(t, at.read, at.edit+text.path)
+							requirePreviousDrawing(t, at.edit+text.path, tree, text.want)
 						}
-						events := askEventTrees(t, handler, served, issue.Key, "ask.edited", askID)
-						if len(events) != 2 {
-							t.Fatalf("the ask's edit is %d readings of ask.edited events, want the log's and a live frame's of one", len(events))
+					}
+					events := askEventTrees(t, handler, served, issue.Key, "ask.edited", askID)
+					if len(events) != 2 {
+						t.Fatalf("the ask's edit is %d readings of ask.edited events, want the log's and a live frame's of one", len(events))
+					}
+					for what, trees := range events {
+						for _, text := range []struct {
+							path string
+							want previousDrawing
+						}{
+							{"payload.previous.question", block.want.question},
+							{"payload.previous.options.0.label", block.want.label},
+							{"payload.previous.options.0.description", block.want.description},
+						} {
+							requirePreviousDrawing(t, what+" "+text.path, trees[text.path], text.want)
 						}
-						for what, trees := range events {
-							for _, text := range []struct {
-								path string
-								want previousDrawing
-							}{
-								{"payload.previous.question", block.want.question},
-								{"payload.previous.options.0.label", block.want.label},
-								{"payload.previous.options.0.description", block.want.description},
-							} {
-								requirePreviousDrawing(t, what+" "+text.path, trees[text.path], text.want)
-							}
-						}
-					})
-				}
+					}
+				})
 			}
-		})
-	}
+		}
+	})
 }

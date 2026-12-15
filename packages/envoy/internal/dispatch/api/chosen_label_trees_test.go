@@ -419,25 +419,20 @@ func TestBaseNativeLabelsDrawAsTheirRowsDo(t *testing.T) {
 func TestAnOptionsEscapedDollarsDrawAsTheirCharacters(t *testing.T) {
 	// Not parallel: seedMathBlockAsk and CreateStagedForTest change the process-wide creation policy.
 	const costLine = "- Cost \\$n\\$ now: Pays \\$m\\$\n"
-	for _, creating := range []bool{false, true} {
-		t.Run(fmt.Sprint("creating=", creating), func(t *testing.T) {
-			if creating {
-				defer pmdoc.CreateStagedForTest()()
-			}
-			aloneHandler, _ := blockAskHandler(t)
-			_, alone := seedBlockAsk(t, aloneHandler, "Escaped dollars alone", "cost",
-				":::ask{#cost urgency=\"med\"}\nWhich cost?\n\n"+costLine+"- Wait\n:::\n", "Which cost?")
-			besideHandler, _ := blockAskHandler(t)
-			_, beside := seedMathBlockAsk(t, besideHandler, "Escaped dollars beside a formula", "cost",
-				":::ask{#cost urgency=\"med\"}\nWhich cost?\n\n"+costLine+"- Pick $x^2$ now\n:::\n", "Which cost?")
-			besideRead := treesRequest(t, besideHandler, "/api/v1/asks/"+beside, true)
-			for _, read := range []*httptest.ResponseRecorder{treesRequest(t, aloneHandler, "/api/v1/asks/"+alone, true), besideRead} {
-				requireRowTree(t, read, "ask.options.0.label_tree", "Cost $n$ now")
-				requireRowTree(t, read, "ask.options.0.description_tree", "Pays $m$")
-			}
-			requireFormulaTree(t, besideRead, "ask.options.1.label_tree", "x^2")
-		})
-	}
+	eachBuild(t, func(t *testing.T, creating bool) {
+		aloneHandler, _ := blockAskHandler(t)
+		_, alone := seedBlockAsk(t, aloneHandler, "Escaped dollars alone", "cost",
+			":::ask{#cost urgency=\"med\"}\nWhich cost?\n\n"+costLine+"- Wait\n:::\n", "Which cost?")
+		besideHandler, _ := blockAskHandler(t)
+		_, beside := seedMathBlockAsk(t, besideHandler, "Escaped dollars beside a formula", "cost",
+			":::ask{#cost urgency=\"med\"}\nWhich cost?\n\n"+costLine+"- Pick $x^2$ now\n:::\n", "Which cost?")
+		besideRead := treesRequest(t, besideHandler, "/api/v1/asks/"+beside, true)
+		for _, read := range []*httptest.ResponseRecorder{treesRequest(t, aloneHandler, "/api/v1/asks/"+alone, true), besideRead} {
+			requireRowTree(t, read, "ask.options.0.label_tree", "Cost $n$ now")
+			requireRowTree(t, read, "ask.options.0.description_tree", "Pays $m$")
+		}
+		requireFormulaTree(t, besideRead, "ask.options.1.label_tree", "x^2")
+	})
 }
 
 func TestChosenLabelSourcesAtACutCannotReadALaterAnswersRendering(t *testing.T) {

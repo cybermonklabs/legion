@@ -2625,12 +2625,15 @@ func NewAskEditPrevious(ask Ask) AskEditPrevious {
 
 // AskEdit is one recorded rewording of an ask, read back from its ask.edited
 // events: the question as it stood before the edit, who edited it, and when. Sources is the
-// event's previous_sources, which the history draws its texts from and no reader is sent.
+// event's previous_sources, and InBlock whether the event's ask is a block ask (its block_id),
+// whose previous texts are its block's flat text: the history draws its texts by both, and no
+// reader is sent either.
 type AskEdit struct {
 	Previous AskEditPrevious `json:"previous"`
 	EditedBy Actor           `json:"edited_by"`
 	At       string          `json:"at"`
 	Sources  *AskEditSources `json:"-"`
+	InBlock  bool            `json:"-"`
 }
 
 // AskTextSource is a block ask's text as its document's block held it: the Markdown its render
@@ -3884,12 +3887,10 @@ type ReplyBlock struct {
 	DeletedBy  *Actor     `json:"deleted_by,omitempty"`
 	Quote      *string    `json:"quote,omitempty"`
 	Occurrence *int       `json:"occurrence,omitempty"`
-	// FlatText says the block is a part of a block ask (Ask.InBlock): its question or an option, the
-	// flat text the ask's row stores of its document's block with the escapes gone, or its answer,
-	// whose chosen labels are copies of that text. A reader draws such a text in the flat-text
-	// grammar (pmdoc.DisplayFlatTextGrammar) rather than the input grammar. It is read with the
-	// block (refs.ReplyBlocks, and the write that names the block); no wire shape carries it, so a
-	// block decoded from an event payload holds false.
+	// FlatText says the block is a part of a block ask (Ask.InBlock), whose texts are copies of the
+	// flat text the ask's row stores of its document's block (pmdoc.DisplayFlatTextGrammar). It is
+	// read with the block (refs.ReplyBlocks, and the write that names the block); no wire shape
+	// carries it, so a block decoded from an event payload holds false.
 	FlatText bool `json:"-"`
 }
 
@@ -4732,12 +4733,15 @@ type GraphNode struct {
 	TextMath bool `json:"-"`
 	// FlatText says the node is a block ask (Ask.InBlock) or a part of one, so every text a read
 	// draws of it - Text, its pin's, an edge's excerpt of it and its name - is a copy of the flat
-	// text the ask's row stores of its document's block (its question or an option, with the
-	// escapes gone; an answer part's chosen labels are copies of options), which a reader draws in
-	// the flat-text grammar (pmdoc.DisplayFlatTextGrammar). It is read in the statement that reads
-	// the node (asks.block_id). No wire shape carries it.
-	FlatText bool      `json:"-"`
-	Pin      *BlockPin `json:"pin,omitempty"`
+	// text the ask's row stores of its document's block (pmdoc.DisplayFlatTextGrammar). It is read
+	// in the statement that reads the node (asks.block_id). No wire shape carries it.
+	FlatText bool `json:"-"`
+	// QuestionOf is, on the question part of a block ask, that ask's id: the part's Text is a copy
+	// of the ask's question, which a read draws as every read of that question draws it, from its
+	// document's block where that block gives it a formula (api's displayTreeReader.askQuestion).
+	// It is empty on every other node, and no wire shape carries it.
+	QuestionOf string    `json:"-"`
+	Pin        *BlockPin `json:"pin,omitempty"`
 	// Frames is an interaction's frames, each one `frame` value of its node, in sequence, on the
 	// read of the run's own address (refs.Node), and absent for a run that holds none, for a run
 	// at an edge's far end and for every other kind. A run whose answer is withdrawn - a comment

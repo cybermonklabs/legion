@@ -373,10 +373,31 @@ export const AskAnsweredEventPayloadSchema = z
 
 export type AskAnsweredEventPayload = z.output<typeof AskAnsweredEventPayloadSchema>;
 
+/** A block ask's text as its document's block held it: the Markdown its render wrote, and whether
+ *  that Markdown reads in the math grammar. */
+const AskTextSourceSchema = z.strictObject({ markdown: z.string(), math: z.boolean() }).readonly();
+
 export const WrittenAskEditEventPayloadSchema = z
   .strictObject({
     ...askEventPayloadFields,
     previous: AskEditPreviousSchema,
+    /** On the `ask.edited` of a block ask, whose row keeps `previous` as its block's flat text:
+     *  the source the block held of each previous text that held a formula, the question's and
+     *  each option's label and description by the option's index in `previous.options`. Absent
+     *  where no previous text held one, and on every other edit. */
+    previous_sources: z
+      .strictObject({
+        question: AskTextSourceSchema.optional(),
+        options: z
+          .array(
+            z.strictObject({
+              label: AskTextSourceSchema.optional(),
+              description: AskTextSourceSchema.optional(),
+            })
+          )
+          .optional(),
+      })
+      .optional(),
     edited_by: ActorSchema,
     /** One of two version moves of an approval request. The first follows an earlier move since
      *  the request was opened or last handed back: before this move, its `requested_version` was

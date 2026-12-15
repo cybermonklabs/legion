@@ -149,11 +149,11 @@ type displayTreeReader struct {
 	// texts and at are the request's registrations. A request registers its texts on one
 	// goroutine - the one that shapes its answer, which is also the one that resolves them -
 	// so a shaper that fans out gathers its parts before it registers them or calls resolve.
-	texts      []readDisplayText
-	at         map[displayTextKey]int
-	chosen     []chosenLabelRead
-	nativeAsks []nativeAskRead
-	askTexts   []askTextRead
+	texts        []readDisplayText
+	at           map[displayTextKey]int
+	chosen       []chosenLabelRead
+	nativeAsks   []nativeAskRead
+	askQuestions []askQuestionRead
 }
 
 type displayTextKey struct {
@@ -410,10 +410,10 @@ func (r *displayTreeReader) resolve() error {
 	if err := r.resolveLabelSources(); err != nil {
 		return err
 	}
-	if err := r.resolveNativeAsks(); err != nil {
+	if err := r.resolveAskQuestions(); err != nil {
 		return err
 	}
-	if err := r.resolveAskTexts(); err != nil {
+	if err := r.resolveNativeAsks(); err != nil {
 		return err
 	}
 	if len(r.texts) == 0 {
@@ -640,8 +640,8 @@ func eventDisplayTexts(texts []texttrees.ModeText, events ...model.Event) []text
 					add(mode, text)
 				}
 			},
-			askText: func(_, _, text string) { add(pmdoc.DisplayLatest, text) },
-			blockAsk: func(_ *string, _ string, question eventText, options []eventOption) {
+			askQuestion: func(_, _, text string) { add(pmdoc.DisplayLatest, text) },
+			blockAsk: func(_ *string, _ string, question blockAskText, options []blockAskOption) {
 				add(pmdoc.DisplayLatest, question.text)
 				for _, option := range options {
 					add(pmdoc.DisplayLatest, option.label.text)

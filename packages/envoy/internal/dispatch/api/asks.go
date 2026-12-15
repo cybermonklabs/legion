@@ -1171,12 +1171,10 @@ func (s *server) listIssueAsks(w http.ResponseWriter, r *http.Request) {
 // list, which does carry answered asks, merges them over the same ask ids itself.
 func (s *server) attachIssueAskThreads(ctx context.Context, who model.Actor, rows []issueAskRow, reader *displayTreeReader) error {
 	askIDs := make([]string, len(rows))
-	blocks := map[string]bool{}
 	for index := range rows {
 		askIDs[index] = rows[index].ID
-		blocks[rows[index].ID] = rows[index].InBlock()
 	}
-	threads, err := s.loadAskThreads(ctx, who, askIDs, blocks, reader)
+	threads, err := s.loadAskThreads(ctx, who, askIDs, reader)
 	if err != nil {
 		return err
 	}
@@ -1299,7 +1297,7 @@ func (s *server) getAsk(w http.ResponseWriter, r *http.Request) {
 	reader := s.readDisplayTrees(r.Context(), trees)
 	read := askRead{askThread: askThread{
 		Replies:   shapedComments(replies, reader),
-		Edits:     askEditReads(edits, ask.InBlock(), reader),
+		Edits:     askEditReads(edits, reader),
 		Answers:   askAnswerReads(ask.ID, ask.InBlock(), answers, reader),
 		Followers: followers,
 		askReach:  reaches[ask.ID],

@@ -124,10 +124,7 @@ func (r *displayTreeReader) resolveLabelSources() error {
 			return fmt.Errorf("the chosen label sources of ask %s do not match its answer's selected slots", read.askID)
 		}
 		for index, label := range read.answer.Selected {
-			markdown, grammar := label, pmdoc.DisplayGrammarNow()
-			if read.block {
-				grammar = pmdoc.DisplayFlatTextGrammar()
-			}
+			markdown, grammar := label, pmdoc.UnstampedRead(read.block).Grammar()
 			if present {
 				markdown, grammar = labels[index].Markdown, pmdoc.DisplayRenderingGrammar(*labels[index].Math)
 			}

@@ -5,8 +5,11 @@ body: |-
     that creates math no longer draws `\$n\$` as a formula in the ask's trees, its events, My
     answers, My replies, search snippets, id candidates, decisions, reference names and targets,
     reply quotes or Define. A block question that holds a formula draws it from its document
-    while the document's question is the row's, and an edit of a block ask keeps the formulas of
-    the question and options it replaced for the ask's edit history.
+    while the document's question is the ask's, on the ask, its events, a reply's event, My
+    answers, the Decisions read and the question part in the reference graph and its targets;
+    an edit of a block ask keeps the formulas of the question and options it replaced for the
+    ask's edit history. A document whose stored history does not load gives its asks' reads and
+    events the rows' texts instead of failing them.
 time: 2026-12-15T05:30:00Z
 custom:
     Issue: LINUX-2768

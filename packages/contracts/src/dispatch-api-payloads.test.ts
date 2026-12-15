@@ -467,6 +467,19 @@ describe("an ask event reads the same with and without the document of its quest
     expect(read.data).not.toHaveProperty("scope_artifact_id");
     expect(read.data).toEqual(DeployedAskEventPayloadSchema.parse(answered));
   });
+
+  test("an edit of a block ask carries the sources of the formulas its previous wording held", () => {
+    const previousSources = {
+      question: { markdown: "Ship $x$?", math: true },
+      options: [{ label: { markdown: "Ship $y$", math: true } }],
+    };
+    const written = WrittenAskEditEventPayloadSchema.safeParse({
+      ...edited,
+      previous_sources: previousSources,
+    });
+    expect(written.error).toBeUndefined();
+    expect(written.data).toMatchObject({ previous_sources: previousSources });
+  });
 });
 
 test("message rows and written events accept deliveries with or without withdrawn_at", () => {

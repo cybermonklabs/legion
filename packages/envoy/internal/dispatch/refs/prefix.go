@@ -56,12 +56,10 @@ var prefixLimit = strconv.Itoa(prefixCandidateLimit)
 // draws FirstLineTree as that version's text reads; false for every other kind, and for a
 // candidate ResolvePrefixes answers, whose first line no reader draws.
 //
-// FirstLineFlat is whether FirstLine is cut from a block ask's question, which its row stores as
-// the flat text of its document's block, escapes gone, read in the statement that reads the
-// question (itemPrefixCandidates), so the API draws FirstLineTree in the base grammar
-// (pmdoc.DisplayFlatTextGrammar) on every build; no answer carries it. Every other ask's, a
-// comment's and a message's first line is authored, drawn in the input grammar; a candidate
-// ResolvePrefixes answers leaves it false, its first line drawn by no reader.
+// FirstLineFlat is whether FirstLine is cut from a block ask's question, a copy of its block's
+// flat text (pmdoc.DisplayFlatTextGrammar), read in the statement that reads the question
+// (itemPrefixCandidates); no answer carries it, and a candidate ResolvePrefixes answers leaves it
+// false, its first line drawn by no reader.
 //
 // FirstLinePiece is whether FirstLine is read as a piece of the text it was cut from, a U+FEFF it
 // starts with being its first character, rather than as the whole text it starts, whose leading

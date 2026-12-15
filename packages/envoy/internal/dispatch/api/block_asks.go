@@ -3,12 +3,11 @@ package api
 import (
 	"encoding/json"
 	"fmt"
-	"slices"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
@@ -90,9 +89,8 @@ func (r *displayTreeReader) blockAskFields(artifactID *string, blockID string, q
 // from the row's flat text (flatInto); a build that creates math writes every line in the math
 // grammar, so the grammar decides nothing. Every text draws from its row where the document no
 // longer holds its block - a retracted ask keeps its block pointer - and where settlement cannot
-// read the block; the question where the document's question is not the row's, and the options
-// where the document's options are not the row's, since the row follows the document only when
-// settlement writes it. A reader with no sources reads every text from its row.
+// read the block, and the question and the options each where the document's are not the row's
+// (docs.AskBlockRendering.Matching). A reader with no sources reads every text from its row.
 func (r *displayTreeReader) resolveNativeAsks() error {
 	if len(r.nativeAsks) == 0 {
 		return nil
@@ -102,19 +100,20 @@ func (r *displayTreeReader) resolveNativeAsks() error {
 		return err
 	}
 	for _, read := range r.nativeAsks {
-		block, held := renderings[read.artifactID][read.blockID]
 		var question docs.AskTextRendering
-		if held && block.QuestionText == read.question.text {
-			question = block.Question
+		var options []docs.AskOptionRendering
+		if block, held := renderings[read.artifactID][read.blockID]; held {
+			rows := make([]model.AskOption, len(read.options))
+			for index, option := range read.options {
+				rows[index] = model.AskOption{Label: option.label.text, Description: option.description.text}
+			}
+			question, options = block.Matching(read.question.text, rows)
 		}
 		r.nativeInto(read.mode, read.question, question)
-		options := held && slices.EqualFunc(block.Options, read.options, func(native docs.AskOptionRendering, option blockAskOption) bool {
-			return native.Option.Label == option.label.text && native.Option.Description == option.description.text
-		})
 		for index, option := range read.options {
 			var native docs.AskOptionRendering
-			if options {
-				native = block.Options[index]
+			if options != nil {
+				native = options[index]
 			}
 			r.nativeInto(read.mode, option.label, native.Label)
 			r.nativeInto(read.mode, option.description, native.Description)
@@ -174,65 +173,85 @@ func (r *displayTreeReader) readAskRenderings() (map[string]map[string]docs.AskB
 	return renderings, nil
 }
 
-// askTextRead is a copy of one text of the ask askID that a read shows - its question, carried
-// by a reply's event - whose grammar turns on whether that ask is a block ask (askText).
-type askTextRead struct {
+// askQuestionRead is a copy of the question of the ask askID that a read shows - the question a
+// reply's event carries, a person decision's text, the question part of a block ask - whose
+// drawing turns on whether that ask is a block ask (askQuestion).
+type askQuestionRead struct {
 	askID string
+	block bool
 	mode  pmdoc.DisplayMode
 	text  string
 	into  func(json.RawMessage)
 }
 
-// askText registers text, a copy of a text of the ask askID, to be read in mode: in the flat-text
-// grammar where that ask is a block ask, whose texts are its block's flat text, and else in this
-// build's grammar for unstamped text, the one the request that wrote the ask's text was read in.
-// Which asks are block asks is read at resolve, in one query for the whole read
-// (resolveAskTexts); a reader with no sources cannot read it and takes no ask for a block ask.
-func (r *displayTreeReader) askText(mode pmdoc.DisplayMode, askID, text string, into func(json.RawMessage)) {
+// askQuestion registers text, a copy of the question of the ask askID, to be read in mode: where
+// that ask is a block ask, as each read of the ask draws its question (blockAsk), and else in
+// this build's input grammar, the one the request that wrote the question was read in. Which asks
+// are block asks, and their blocks, are read at resolve, in one query for the whole read
+// (resolveAskQuestions). block says the caller read the ask as a block ask already: where the
+// query finds no block for it, or the reader has no sources to query, its question is still read
+// as the flat text it is (pmdoc.UnstampedRead).
+func (r *displayTreeReader) askQuestion(mode pmdoc.DisplayMode, askID string, block bool, text string, into func(json.RawMessage)) {
 	if r != nil && text != "" {
-		r.askTexts = append(r.askTexts, askTextRead{askID: askID, mode: mode, text: text, into: into})
+		r.askQuestions = append(r.askQuestions, askQuestionRead{askID: askID, block: block, mode: mode, text: text, into: into})
 	}
 }
 
-// resolveAskTexts registers every text askText took, in its ask's grammar.
-func (r *displayTreeReader) resolveAskTexts() error {
-	if len(r.askTexts) == 0 {
+// resolveAskQuestions registers every question askQuestion took. It hands a block ask's to
+// blockAsk, so it runs before resolveNativeAsks.
+func (r *displayTreeReader) resolveAskQuestions() error {
+	if len(r.askQuestions) == 0 {
 		return nil
 	}
-	blocks, err := r.readBlockAsks()
+	blocks, err := r.readBlockAskPlaces()
 	if err != nil {
 		return err
 	}
-	for _, read := range r.askTexts {
-		grammar := pmdoc.DisplayGrammarNow()
-		if blocks[read.askID] {
-			grammar = pmdoc.DisplayFlatTextGrammar()
+	for _, read := range r.askQuestions {
+		place, block := blocks[read.askID]
+		if !block {
+			r.intoGrammar(read.mode, read.into, read.text, pmdoc.UnstampedRead(read.block).Grammar())
+			continue
 		}
-		r.intoGrammar(read.mode, read.into, read.text, grammar)
+		r.blockAsk(read.mode, place.artifactID, place.blockID, blockAskText{text: read.text, assign: read.into}, nil)
 	}
 	return nil
 }
 
-// readBlockAsks is which of the asks askText took are block asks, read in one query.
-func (r *displayTreeReader) readBlockAsks() (map[string]bool, error) {
+// blockAskPlace is where a block ask's block stands: its document, nil where the row names none,
+// and the block's id.
+type blockAskPlace struct {
+	artifactID *string
+	blockID    string
+}
+
+// readBlockAskPlaces is the block of each of the asks askQuestion took that is a block ask, read
+// in one query.
+func (r *displayTreeReader) readBlockAskPlaces() (map[string]blockAskPlace, error) {
 	if r.sources == nil {
 		return nil, nil
 	}
-	ids := make([]string, len(r.askTexts))
-	for index, read := range r.askTexts {
+	ids := make([]string, len(r.askQuestions))
+	for index, read := range r.askQuestions {
 		ids[index] = read.askID
 	}
-	rows, err := r.sources.deps.Store.Pool.Query(r.ctx, `select id::text from asks where id = any($1::uuid[]) and block_id is not null`, ids)
+	rows, err := r.sources.deps.Store.Pool.Query(r.ctx,
+		`select id::text, block_artifact_id::text, block_id from asks where id = any($1::uuid[]) and block_id is not null`, ids)
 	if err != nil {
 		return nil, fmt.Errorf("read which asks are block asks: %w", err)
 	}
-	blocks, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
+	defer rows.Close()
+	places := map[string]blockAskPlace{}
+	for rows.Next() {
+		var id string
+		var place blockAskPlace
+		if err := rows.Scan(&id, &place.artifactID, &place.blockID); err != nil {
+			return nil, fmt.Errorf("read which asks are block asks: %w", err)
+		}
+		places[id] = place
+	}
+	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read which asks are block asks: %w", err)
 	}
-	held := make(map[string]bool, len(blocks))
-	for _, id := range blocks {
-		held[id] = true
-	}
-	return held, nil
+	return places, nil
 }

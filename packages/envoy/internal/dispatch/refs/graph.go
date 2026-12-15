@@ -774,7 +774,8 @@ func ExcerptedNodes(ctx context.Context, q store.Queryer, who model.Actor, targe
 // its issues.status column stores it ("in_progress", "done"), for a target of kind issue alone,
 // since only an issue's node carries one (resolvedNode); every other target carries no status.
 // FlatText is the target's node's (model.GraphNode.FlatText): true on a block ask and on a part of
-// one, whose texts are the flat text of its document's block.
+// one, whose texts are the flat text of its document's block. QuestionOf is the node's too
+// (model.GraphNode.QuestionOf): on the question part of a block ask, that ask's id.
 type TargetName struct {
 	Name         string
 	Gone         bool
@@ -786,6 +787,7 @@ type TargetName struct {
 	DocumentName string
 	Status       string
 	FlatText     bool
+	QuestionOf   string
 }
 
 // TargetNames is the words each of targets is named by where who is shown a reference to it
@@ -829,6 +831,7 @@ func TargetNames(ctx context.Context, q store.Queryer, who model.Actor, targets 
 		name := TargetName{
 			Name: node.name(origins), EditedAt: node.EditedAt, DeletedAt: node.DeletedAt, DeletedBy: node.DeletedBy,
 			AskPart: node.askPart, DocumentName: node.documentName, Status: node.status, FlatText: node.FlatText,
+			QuestionOf: node.QuestionOf,
 		}
 		if itemTarget(key[0]) && len(node.MadeBy) > 0 {
 			name.Author = &node.MadeBy[0]

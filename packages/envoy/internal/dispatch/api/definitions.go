@@ -645,10 +645,7 @@ func heldWords(own string, words []string) []string {
 // shows them. Every other ask's parts are authored text, shown in the input grammar.
 func (s *server) definedText(ctx context.Context, where defineSubject, record reviewer.Record, person model.Actor) (string, error) {
 	wording := where.block
-	rowGrammar := pmdoc.DisplayGrammarNow()
-	if where.subject.Text.Kind == reviewer.KindDecisionBlock {
-		rowGrammar = pmdoc.DisplayFlatTextGrammar()
-	}
+	rowGrammar := pmdoc.UnstampedRead(where.subject.Text.Kind == reviewer.KindDecisionBlock).Grammar()
 	questionGrammar := pmdoc.DisplayRenderingGrammar(where.blockMath)
 	if wording == nil {
 		wording = &model.TextWording{Body: record.Text.Body, Options: record.Text.Options}

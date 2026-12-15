@@ -2,11 +2,10 @@ package docs
 
 import (
 	"context"
-	"fmt"
+	"errors"
 	"slices"
 	"strings"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -48,10 +47,15 @@ func AskBlockRenderings(markdown string, blockIDs []string, stamp *int) map[stri
 }
 
 // AskRenderings is AskBlockRenderings over the document's current reading, read once for every
-// block. A reading keeps its tree only where the document holds an ask. Only a failure to read
-// the document is an error.
+// block. A reading keeps its tree only where the document holds an ask. A document whose stored
+// history does not load, or that holds what this build's schema refuses, is a state of the
+// document like a block settlement cannot read: it gives no block, and its asks' readers keep the
+// rows' texts. Any other failure to read the document is an error.
 func (s *Service) AskRenderings(ctx context.Context, artifactID string, blockIDs []string) (map[string]AskBlockRendering, error) {
 	read, tree, err := s.readDocumentForAsks(ctx, artifactID)
+	if errors.Is(err, ErrDocumentUnloadable) || errors.Is(err, ErrDocOutsideSchema) {
+		return map[string]AskBlockRendering{}, nil
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -101,6 +105,23 @@ func questionRendering(block askBlock) (AskTextRendering, error) {
 	}, nil
 }
 
+// Matching is the renderings of this block a read of an ask's row draws: the question's where the
+// block's question is question, and the options' where the block's options are options, each
+// label and description beside the row's, and else the zero rendering and nil, since the row
+// follows the document only when settlement writes it. Both sides are flat text, the row's as
+// settlement stored it and the block's as settlement reads it (askBlock.question,
+// splitOptionText), so they compare in one grammar.
+func (block AskBlockRendering) Matching(question string, options []model.AskOption) (AskTextRendering, []AskOptionRendering) {
+	var matched AskTextRendering
+	if block.QuestionText == question {
+		matched = block.Question
+	}
+	if !block.holdsOptions(options) {
+		return matched, nil
+	}
+	return matched, block.Options
+}
+
 // holds reports whether this rendering of the block holds previous's wording: its question and
 // its options.
 func (block AskBlockRendering) holds(previous model.AskEditPrevious) bool {
@@ -113,65 +134,25 @@ func (block AskBlockRendering) holdsOptions(options []model.AskOption) bool {
 	})
 }
 
-// editedVersionsBack bounds how many versions before the latest a settled edit reads for the
-// wording it replaced (editedFromVersion).
-const editedVersionsBack = 8
-
-// editedFromVersion is the block blockID as the newest of the versions before the version latest
-// renders it where that version holds previous, the wording a settled edit of its ask replaced:
-// a route that edits a document (the edits route) writes its version before the settlement that
-// reconciles the ask, so the latest version can hold the new wording already. It reads at most
-// editedVersionsBack versions; none holding the wording, or one that does not parse, gives none.
-func editedFromVersion(ctx context.Context, tx pgx.Tx, artifactID string, latest int, blockID string, previous model.AskEditPrevious) (AskBlockRendering, bool, error) {
-	rows, err := tx.Query(ctx, `
-		select markdown, renderer_version from artifact_versions
-		where artifact_id = $1 and number < $2
-		order by number desc limit $3`, artifactID, latest, editedVersionsBack)
-	if err != nil {
-		return AskBlockRendering{}, false, fmt.Errorf("read the versions an ask edit replaced: %w", err)
-	}
-	type version struct {
-		markdown string
-		stamp    *int
-	}
-	versions, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (version, error) {
-		var read version
-		err := row.Scan(&read.markdown, &read.stamp)
-		return read, err
-	})
-	if err != nil {
-		return AskBlockRendering{}, false, fmt.Errorf("read the versions an ask edit replaced: %w", err)
-	}
-	for _, read := range versions {
-		if rendering, held := AskBlockRenderings(read.markdown, []string{blockID}, read.stamp)[blockID]; held && rendering.holds(previous) {
-			return rendering, true, nil
-		}
-	}
-	return AskBlockRendering{}, false, nil
-}
-
 // EditSources is the native source of each text of previous, the wording a block ask's edit
-// replaced, that this rendering of the block holds with a formula (model.AskEditSources): the
-// question's where the block's question is previous's, and each option's label and description
-// where the block's options are previous's, as a read of the ask draws them (api's
-// resolveNativeAsks). It is nil where no text keeps one.
+// replaced, that this rendering of the block holds with a formula (model.AskEditSources), read as
+// a read of the ask draws them (Matching). It is nil where no text keeps one.
 func (block AskBlockRendering) EditSources(previous model.AskEditPrevious) *model.AskEditSources {
+	question, options := block.Matching(previous.Question, previous.Options)
 	sources := model.AskEditSources{}
-	if block.QuestionText == previous.Question && block.Question.Formula {
-		sources.Question = block.Question.source()
+	if question.Formula {
+		sources.Question = question.source()
 	}
-	if block.holdsOptions(previous.Options) {
-		options := make([]model.AskOptionSources, len(block.Options))
-		for index, option := range block.Options {
-			if option.Label.Formula {
-				options[index].Label = option.Label.source()
-			}
-			if option.Description.Formula {
-				options[index].Description = option.Description.source()
-			}
-			if options[index] != (model.AskOptionSources{}) {
-				sources.Options = options
-			}
+	kept := make([]model.AskOptionSources, len(options))
+	for index, option := range options {
+		if option.Label.Formula {
+			kept[index].Label = option.Label.source()
+		}
+		if option.Description.Formula {
+			kept[index].Description = option.Description.source()
+		}
+		if kept[index] != (model.AskOptionSources{}) {
+			sources.Options = kept
 		}
 	}
 	if sources.Question == nil && sources.Options == nil {

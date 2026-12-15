@@ -460,6 +460,10 @@ func (s *server) blockTrees(ctx context.Context, who model.Actor, answers []disp
 	for index, target := range named {
 		if answers[index].Kind == "block" && !answers[index].Gone && answers[index].DeletedAt == nil {
 			content, source := contents[target], called[target]
+			if question := names[target].QuestionOf; question != "" {
+				trees.askQuestion(blockTextMode(target), question, true, content.text, fieldText(&answers[index].TextTree, content.text).assign)
+				continue
+			}
 			source.read = content.read
 			source.piece = blockTextIsAPiece(target)
 			registerBlockTree(trees, blockTextMode(target), &answers[index].TextTree, content.text, source)

@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+    `WrittenAskEditEventPayloadSchema` declares the optional `previous_sources` that an
+    `ask.edited` of a block ask carries: the Markdown and grammar its document's block held of
+    each previous question, option label and description that held a formula.
+time: 2026-12-15T06:00:00Z
+custom:
+    Issue: LINUX-2768

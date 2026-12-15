@@ -57,7 +57,8 @@ type itemBlockNode struct {
 // (ItemKind.postMarkColumns), as the comment's own node does; a part of an ask carries neither.
 // A part of an ask carries its type (ask_blocks.type), and a block of an item a project document
 // owns that document's name, both read by the same statement (itemBlockNode); so is whether the
-// ask is a block ask, whose parts are its block's flat text (model.GraphNode.FlatText).
+// ask is a block ask, whose parts are its block's flat text (model.GraphNode.FlatText) and whose
+// question part names it (model.GraphNode.QuestionOf).
 //
 // Its predicate and its stored state and visibility are read in one probe of its `graph_nodes`
 // row rather than two (visibleStoredKind), as the block loader reads a document's blocks: the
@@ -135,6 +136,9 @@ func itemBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, kind 
 			ParentVersion:  &changedRevision,
 			EditedAt:       marks.editedAt,
 			FlatText:       flat,
+		}
+		if flat && block.askPart == AskQuestionPart {
+			block.node.QuestionOf = itemID
 		}
 		if block.node.DeletedAt, block.node.DeletedBy, err = marks.deleted(); err != nil {
 			return nil, fmt.Errorf("block node %s: %w", nodeID, err)
