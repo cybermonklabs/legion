@@ -641,6 +641,35 @@ expected_runtime=${expected_runtime%% *}
 check "both runs receive the image, tool and Bazel option identity" \
   "$(is "$(count "$calls" "runtime LEGION_TEST_RUNTIME_ID=$expected_runtime")" 2)"
 
+# The root .bazelrc imports one file a concern from bazel/rc/: its option lines enter the identity
+# in the import's place, so a line moved there keeps the identity and a line edited there changes it.
+mkdir -p "$root/bazel/rc"
+printf '# comment\nimport %%workspace%%/bazel/rc/moved.bazelrc\n' > "$root/.bazelrc"
+new_case "an option line moved into an imported rc file keeps the runtime identity"
+printf '# moved\nbuild:ci --lockfile_mode=error\n' > "$root/bazel/rc/moved.bazelrc"
+select_leg test-arm64 1 '["//:pass_test"]'
+leg service test-arm64 1
+leg ordinary test-arm64 1
+check "the run receives the identity of the same line written in .bazelrc itself" \
+  "$(is "$(count "$calls" "runtime LEGION_TEST_RUNTIME_ID=$expected_runtime")" 1)"
+new_case "an option line edited in an imported rc file changes the runtime identity"
+printf '# moved\nbuild:ci --lockfile_mode=warn\n' > "$root/bazel/rc/moved.bazelrc"
+select_leg test-arm64 1 '["//:pass_test"]'
+leg service test-arm64 1
+leg ordinary test-arm64 1
+check "the run receives an identity" "$(is "$(count "$calls" "runtime LEGION_TEST_RUNTIME_ID=")" 1)"
+check "and not the identity of the line before the edit" \
+  "$(is "$(count "$calls" "runtime LEGION_TEST_RUNTIME_ID=$expected_runtime")" 0)"
+new_case "an rc import of another form fails the leg"
+printf 'try-import %%workspace%%/user.bazelrc\n' > "$root/.bazelrc"
+select_leg test-arm64 1 '["//:pass_test"]'
+leg service test-arm64 1
+check "exits 1" "$(is "$status" 1)"
+check "names the line" "$(contains "$err" 'has "try-import %workspace%/user.bazelrc"')"
+check "runs no Bazel" "$(is "$calls" "")"
+printf '# comment\nbuild:ci --lockfile_mode=error\n' > "$root/.bazelrc"
+rm -r "$root/bazel/rc"
+
 new_case "with a base, Bazel's client environment holds no CI_COMPARISON_KIND, though the caller's had one"
 select_leg test-arm64 1 '["//:pass_test"]'
 export CI_COMPARISON_KIND=none

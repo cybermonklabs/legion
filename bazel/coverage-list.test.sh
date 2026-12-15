@@ -185,6 +185,31 @@ list=$(python3 "$tool" --from-run "$run" --root "$work/root-no-smoke" 2> /dev/nu
 check "the smoke package's key has its tag" \
   "$(has "$list" "go${tab}packages/envoy/internal/smoke tags=smoke race=off${tab}envoy-smoke${tab}envoy-smoke / envoy-smoke: go-test-events-143029921060/container-smoke.jsonl")"
 
+# smoke_options <root>: the options a test command with --config=smoke reads in that checkout, as
+# the lists read them (Checkout.expand).
+smoke_options() {
+  python3 - "$tool" "$1" <<'PY'
+import importlib.util
+import sys
+
+spec = importlib.util.spec_from_file_location("coverage_list", sys.argv[1])
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+print(" ".join(module.Checkout(sys.argv[2]).expand(["--config=smoke"])))
+PY
+}
+
+echo "case: a configuration of a file .bazelrc imports reads as one in .bazelrc itself"
+cp -r "$root" "$work/root-imported"
+mkdir -p "$work/root-imported/bazel/rc"
+mv "$work/root-imported/.bazelrc" "$work/root-imported/bazel/rc/go.bazelrc"
+printf '# The Go configurations.\nimport %%workspace%%/bazel/rc/go.bazelrc\n' > "$work/root-imported/.bazelrc"
+whole=$(smoke_options "$root")
+check "--config=smoke reads the smoke tag from .bazelrc" "$(is "$whole" "--@rules_go//go/config:tags=smoke")"
+check "and the same from the file .bazelrc imports" "$(is "$(smoke_options "$work/root-imported")" "$whole")"
+rm "$work/root-imported/bazel/rc/go.bazelrc"
+check "an import of a file that is gone reads nothing" "$(is "$(smoke_options "$work/root-imported")" "")"
+
 echo "case: a package no module of the checkout holds stays its import path"
 list=$(python3 "$tool" --from-run "$run" --root "$work/root-run/packages/envoy/internal" 2> /dev/null) || true
 check "the import path is the test" \

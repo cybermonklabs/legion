@@ -4,6 +4,16 @@
 # installed; downloader-config.test.sh runs it into a fixture home and drives the pinned Bazel with
 # what it wrote.
 #
+# No later step's Bazel command passes --nohome_rc or --ignore_all_rc_files, so each reads it: a
+# test leg's tests and builds, `bazel run` steps, .github/scripts/ci-targets/targets.py's queries,
+# and bazel-diff's `info`, `query` and `mod` in .github/scripts/ci-targets/impacted.sh's worktree
+# of the base commit. Its first line holds a repository cache at /tmp/legion-bazel/repository-cache:
+# one fixed path outside the runner's work directory, which a `container:` job's steps see as the
+# same string as a bare job's, so a container job restores what a fill on a bare runner saved
+# (.github/ci-notes/ci-caches.md#why-the-caches-are-at-tmplegion-bazel says why). It also names a
+# downloader config, which fetches the rules_jvm_external 6.3 archive from mirror.bazel.build first
+# and from its GitHub release URL second.
+#
 # Usage: HOME=<home> RUNNER_TEMP=<absolute directory> bash .github/actions/setup-bazel/home-rc.sh
 set -euo pipefail
 

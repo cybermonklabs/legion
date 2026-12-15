@@ -1797,6 +1797,7 @@ harness_test(
         "ci-targets/targets.py",
         "//:.bazelrc",
         "//.github/actions/setup-bazel:home_rc",
+        "//bazel:rc",
     ],
 )
 

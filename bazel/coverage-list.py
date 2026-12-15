@@ -429,19 +429,27 @@ class Checkout:
         return self._declarations[directory]
 
     def bazelrc(self):
-        """{config: [options]} of the root's .bazelrc, '' for the lines of no config; build,
-        test and common lines alike, since a test command reads all three."""
+        """{config: [options]} of the root's .bazelrc, with each file it imports
+        (`import %workspace%/<path>`) read in the import's place, '' for the lines of no config;
+        build, test and common lines alike, since a test command reads all three."""
         if self._rc is None:
             rc = {}
-            path = self.root / ".bazelrc"
-            if path.is_file():
+
+            def read(path):
+                if not path.is_file():
+                    return
                 for line in path.read_text().splitlines():
                     words = shlex.split(line, comments=True)
                     if not words:
                         continue
+                    if words[0] == "import" and len(words) == 2 and words[1].startswith("%workspace%/"):
+                        read(self.root / words[1][len("%workspace%/"):])
+                        continue
                     command, _, config = words[0].partition(":")
                     if command in ("build", "test", "common"):
                         rc.setdefault(config, []).extend(words[1:])
+
+            read(self.root / ".bazelrc")
             self._rc = rc
         return self._rc
 

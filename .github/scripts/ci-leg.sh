@@ -247,6 +247,25 @@ fail() {
   exit 1
 }
 
+# rc_options <rc file>: the lines of an rc file that set an option, in the order Bazel reads them,
+# each `import %workspace%/bazel/rc/<name>` line replaced by the option lines of the file it names,
+# so a line moved between those files changes no identity and a line edited in any of them does.
+# Any other import, a try-import among them, fails: the runtime identity and the pull request's
+# selection (ci-targets/targets.py) read only the files under bazel/rc/.
+rc_options() {
+  local line
+  [ -f "$1" ] || fail "$1 is missing: it is part of the test runtime identity"
+  while IFS= read -r line; do
+    if [[ $line =~ ^[[:space:]]*import[[:space:]]+%workspace%/(bazel/rc/[^[:space:]]+)[[:space:]]*$ ]]; then
+      rc_options "${BASH_REMATCH[1]}"
+    elif [[ $line =~ ^[[:space:]]*(try-)?import([[:space:]]|$) ]]; then
+      fail "$1 has \"$line\", and the test runtime identity reads only \`import %workspace%/bazel/rc/<name>\`"
+    else
+      printf '%s\n' "$line"
+    fi
+  done < <(grep -Ev '^[[:space:]]*(#|$)' "$1" || true)
+}
+
 # field <name>: the manifest's field as text: a string or a number as itself, any other value as
 # its type in parentheses, so a missing field reads (null).
 field() {
@@ -355,7 +374,7 @@ validate_selection() {
   for pin in .bazelrc .github/ci-images.yaml .github/ci-tools.yaml; do
     [ -f "$pin" ] || fail "$pin is missing: it is part of the test runtime identity"
   done
-  runtime_id=$({ sha256sum -- .github/ci-images.yaml .github/ci-tools.yaml; grep -Ev '^[[:space:]]*(#|$)' .bazelrc || true; } | sha256sum)
+  runtime_id=$({ sha256sum -- .github/ci-images.yaml .github/ci-tools.yaml; rc_options .bazelrc; } | sha256sum)
   export LEGION_TEST_RUNTIME_ID="${runtime_id%% *}"
   export LEGION_BROWSER_IDENTITY_FILE="$RUNNER_TEMP/run-identity.env"
 }

@@ -16,6 +16,14 @@ exports_files(
     visibility = ["//.github/scripts:__pkg__"],
 )
 
+# The rc files the root .bazelrc imports, one a concern, read by the selector's test of how a change
+# to one of them widens a pull request's selection.
+filegroup(
+    name = "rc",
+    srcs = glob(["rc/*.bazelrc"]),
+    visibility = ["//.github/scripts:__pkg__"],
+)
+
 # Job test-arm64: coverage-list.py, which compares the tests a run ran with the tests the head's
 # targets hold: each shape of a run's record, the lines of the first daily run's logs and records that only a log
 # shows (testdata/coverage-list/daily: a go test without -json, forced-order.sh's odatrace runs, a
