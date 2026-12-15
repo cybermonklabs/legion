@@ -12,7 +12,13 @@ var c5Helpers = leanlink.NewTheorems("../../lean", "Cores.Workflow.C5",
 	"Workflow.step_good", "Workflow.Ok.enter", "Workflow.Ok.returnWork",
 	"Workflow.ok_moot_owe_frame", "Workflow.ok_moot_mergeBase", "Workflow.ok_moot_takeMerge",
 	"Workflow.merge_take_cause_coverage", "Workflow.merge_base_cause_coverage",
-	"Workflow.merged_with_owed_refutes_old_moot_contract", "Workflow.workflow_moot_kind", "Workflow.workflow_moot_reason")
+	"Workflow.merged_with_owed_refutes_old_moot_contract", "Workflow.workflow_moot_kind", "Workflow.workflow_moot_reason",
+	"Workflow.Ok.enterReady", "Workflow.Ok.mootAgentTask", "Workflow.ok_moot_waitAgent", "Workflow.good_agentAvailable",
+	"Workflow.good_agentWaitsWithdrawn", "Workflow.start_open_coverage", "Workflow.start_close_coverage",
+	"Workflow.start_moot_coverage", "Workflow.start_point_refutes_old_work_point_contract")
+
+var startPointClosesOther = leanlink.NewTheorems("../../lean", "Cores.Workflow.Faults.StartPointClosesOther",
+	"Workflow.Faults.StartPointClosesOther.unchanged", "Workflow.Faults.StartPointClosesOther.refutes")
 
 var c5Frames = leanlink.NewTheorems("../../lean", "Cores.Workflow.C5Frames",
 	"Workflow.C5Frames.lines_refl", "Workflow.C5Frames.linked_of_fields", "Workflow.C5Frames.linked_getD",
@@ -39,6 +45,23 @@ func TestLean_merged_with_owed_refutes_old_moot_contract(t *testing.T) {
 }
 func TestLean_workflow_moot_kind(t *testing.T)   { c5Helpers.Check(t, "Workflow.workflow_moot_kind") }
 func TestLean_workflow_moot_reason(t *testing.T) { c5Helpers.Check(t, "Workflow.workflow_moot_reason") }
+func TestLean_Ok_enterReady(t *testing.T)            { c5Helpers.Check(t, "Workflow.Ok.enterReady") }
+func TestLean_Ok_mootAgentTask(t *testing.T)         { c5Helpers.Check(t, "Workflow.Ok.mootAgentTask") }
+func TestLean_ok_moot_waitAgent(t *testing.T)        { c5Helpers.Check(t, "Workflow.ok_moot_waitAgent") }
+func TestLean_good_agentAvailable(t *testing.T)      { c5Helpers.Check(t, "Workflow.good_agentAvailable") }
+func TestLean_good_agentWaitsWithdrawn(t *testing.T) { c5Helpers.Check(t, "Workflow.good_agentWaitsWithdrawn") }
+func TestLean_start_open_coverage(t *testing.T)      { c5Helpers.Check(t, "Workflow.start_open_coverage") }
+func TestLean_start_close_coverage(t *testing.T)     { c5Helpers.Check(t, "Workflow.start_close_coverage") }
+func TestLean_start_moot_coverage(t *testing.T)      { c5Helpers.Check(t, "Workflow.start_moot_coverage") }
+func TestLean_start_point_refutes_old_work_point_contract(t *testing.T) {
+	c5Helpers.Check(t, "Workflow.start_point_refutes_old_work_point_contract")
+}
+func TestLean_Faults_StartPointClosesOther_unchanged(t *testing.T) {
+	startPointClosesOther.Check(t, "Workflow.Faults.StartPointClosesOther.unchanged")
+}
+func TestLean_Faults_StartPointClosesOther_refutes(t *testing.T) {
+	startPointClosesOther.Check(t, "Workflow.Faults.StartPointClosesOther.refutes")
+}
 func TestLean_C5Frames_lines_refl(t *testing.T)  { c5Frames.Check(t, "Workflow.C5Frames.lines_refl") }
 func TestLean_C5Frames_linked_of_fields(t *testing.T) {
 	c5Frames.Check(t, "Workflow.C5Frames.linked_of_fields")

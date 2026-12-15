@@ -61,6 +61,61 @@
       "test": "TestLean_workflow_moot_reason"
     },
     {
+      "name": "Workflow.Ok.enterReady",
+      "module": "Cores.Workflow.C5",
+      "test": "TestLean_Ok_enterReady"
+    },
+    {
+      "name": "Workflow.Ok.mootAgentTask",
+      "module": "Cores.Workflow.C5",
+      "test": "TestLean_Ok_mootAgentTask"
+    },
+    {
+      "name": "Workflow.ok_moot_waitAgent",
+      "module": "Cores.Workflow.C5",
+      "test": "TestLean_ok_moot_waitAgent"
+    },
+    {
+      "name": "Workflow.good_agentAvailable",
+      "module": "Cores.Workflow.C5",
+      "test": "TestLean_good_agentAvailable"
+    },
+    {
+      "name": "Workflow.good_agentWaitsWithdrawn",
+      "module": "Cores.Workflow.C5",
+      "test": "TestLean_good_agentWaitsWithdrawn"
+    },
+    {
+      "name": "Workflow.start_open_coverage",
+      "module": "Cores.Workflow.C5",
+      "test": "TestLean_start_open_coverage"
+    },
+    {
+      "name": "Workflow.start_close_coverage",
+      "module": "Cores.Workflow.C5",
+      "test": "TestLean_start_close_coverage"
+    },
+    {
+      "name": "Workflow.start_moot_coverage",
+      "module": "Cores.Workflow.C5",
+      "test": "TestLean_start_moot_coverage"
+    },
+    {
+      "name": "Workflow.start_point_refutes_old_work_point_contract",
+      "module": "Cores.Workflow.C5",
+      "test": "TestLean_start_point_refutes_old_work_point_contract"
+    },
+    {
+      "name": "Workflow.Faults.StartPointClosesOther.unchanged",
+      "module": "Cores.Workflow.Faults.StartPointClosesOther",
+      "test": "TestLean_Faults_StartPointClosesOther_unchanged"
+    },
+    {
+      "name": "Workflow.Faults.StartPointClosesOther.refutes",
+      "module": "Cores.Workflow.Faults.StartPointClosesOther",
+      "test": "TestLean_Faults_StartPointClosesOther_refutes"
+    },
+    {
       "name": "Workflow.C5Frames.lines_refl",
       "module": "Cores.Workflow.C5Frames",
       "test": "TestLean_C5Frames_lines_refl"
@@ -757,6 +812,16 @@
       "module": "Cores.Workflow.Faults.WorkPointCloses",
       "refutes": "Workflow.work_point_closes_nothing",
       "witness": "Workflow.Faults.WorkPointCloses.refutes"
+    },
+    {
+      "id": "c5-start-point-closes-other",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.StartPointClosesOther",
+      "refutes": "Workflow.work_point_closes_nothing",
+      "witness": "Workflow.Faults.StartPointClosesOther.refutes",
+      "test": "TestLean_Faults_StartPointClosesOther_refutes",
+      "valid": "Workflow.Faults.StartPointClosesOther.unchanged",
+      "valid_test": "TestLean_Faults_StartPointClosesOther_unchanged"
     },
     {
       "id": "c5-owe-again",
