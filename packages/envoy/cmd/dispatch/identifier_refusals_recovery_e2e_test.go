@@ -834,69 +834,118 @@ func TestIdentifierRecoveryOraclesRejectCorruption(t *testing.T) {
 		}
 	})
 	t.Run("startup-snapshots", func(t *testing.T) {
-		type startupInputs struct {
-			rows   map[string][]string
-			schema map[string]map[string]map[string]string
+		type startupFixture struct {
+			primaryKey  []string
+			partitionOf string
+			partitioned bool
+			rows        []string
+			schema      map[string]map[string]string
 		}
-		primaryKeys := map[string][]string{"issues": {"key"}, "search_items": {"kind", "id"}, "merge_window_post_attempts": {"id"}}
-		base := func() startupInputs {
+		type startupInputs map[string]*startupFixture
+		const (
+			hCommit     = "00000000000000000000000000000000000c0a01"
+			otherCommit = "00000000000000000000000000000000000c0a02"
+			killed      = "0195d1a0-3242-7000-8000-0000000000a1"
+			live        = "0195d1a0-3242-7000-8000-0000000000a2"
+			own         = "0195d1a0-3242-7000-8000-0000000000a3"
+		)
+		now := time.Date(2026, 12, 15, 6, 0, 0, 0, time.UTC)
+		at := func(d time.Duration) string { return now.Add(d).Format(time.RFC3339Nano) }
+		row := func(t *testing.T, columns map[string]any) string {
+			t.Helper()
+			encoded, err := json.Marshal(columns)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return string(encoded)
+		}
+		with := func(t *testing.T, line, column string, value any) string {
+			t.Helper()
+			var columns map[string]any
+			if err := json.Unmarshal([]byte(line), &columns); err != nil {
+				t.Fatal(err)
+			}
+			columns[column] = value
+			return row(t, columns)
+		}
+		// base is the database H leaves: a table of the exercise's compared rows, the two tables the
+		// image's migrations alter, and one table of each allowance, with what each allowance judges.
+		base := func(t *testing.T) startupInputs {
 			return startupInputs{
-				rows: map[string][]string{
-					"issues":                     {`{"key":"RCV-1","labels":["RCVCTLAA\rRCVCTLBB"]}`, `{"key":"RCV-2","labels":[]}`},
-					"search_items":               {`{"kind":"issue","id":"RCV-1","text":"# Control\n"}`},
-					"merge_window_post_attempts": {`{"id":1,"installation":"control"}`},
-				},
-				schema: map[string]map[string]map[string]string{
-					"issues": {
+				"issues": {primaryKey: []string{"key"},
+					rows: []string{row(t, map[string]any{"key": "RCV-1", "labels": []string{"RCVCTLAA\rRCVCTLBB"}}), row(t, map[string]any{"key": "RCV-2", "labels": []string{}})},
+					schema: map[string]map[string]string{
 						"column":  {"key": "text not null", "labels": "text[] not null default '{}'::text[]"},
 						"trigger": {"issues_search_coverage": "CREATE TRIGGER  AFTER INSERT ON public.issues FOR EACH ROW EXECUTE FUNCTION search_coverage_issue() enabled O"},
-					},
-					"search_items": {
+					}},
+				"search_items": {primaryKey: []string{"kind", "id"},
+					rows: []string{row(t, map[string]any{"kind": "issue", "id": "RCV-1", "text": "# Control\n"})},
+					schema: map[string]map[string]string{
 						"column": {"id": "text not null", "kind": "text not null", "text": "text not null"},
 						"index":  {"search_items_pkey": "CREATE UNIQUE INDEX search_items_pkey ON public.search_items USING btree (kind, id)"},
-					},
-					"merge_window_post_attempts": {"column": {"id": "bigint not null identity a", "installation": "text not null"}},
-				},
+					}},
+				"merge_window_post_attempts": {primaryKey: []string{"id"},
+					rows:   []string{row(t, map[string]any{"id": 1, "installation": "control"})},
+					schema: map[string]map[string]string{"column": {"id": "bigint not null identity a", "installation": "text not null"}}},
+				"events": {primaryKey: []string{"id"}, rows: []string{row(t, map[string]any{"id": 40}), row(t, map[string]any{"id": 41})},
+					schema: map[string]map[string]string{"column": {"id": "bigint not null"}}},
+				"schema_migrations": {primaryKey: []string{"version"},
+					rows: []string{row(t, map[string]any{"version": 1, "name": "0001_control.up.sql", "checksum": "aa"})}},
+				"server_processes": {primaryKey: []string{"instance"}, rows: []string{
+					row(t, map[string]any{"instance": killed, "commit": hCommit, "heartbeat_at": at(-11 * time.Minute)}),
+					row(t, map[string]any{"instance": live, "commit": hCommit, "heartbeat_at": at(-time.Minute)}),
+				}},
+				"server_process_keyword_spec_vectors": {primaryKey: []string{"instance"}, rows: []string{
+					row(t, map[string]any{"instance": killed, "keyword_spec_vectors": 1}),
+					row(t, map[string]any{"instance": live, "keyword_spec_vectors": 1}),
+				}},
+				"duty_holds": {primaryKey: []string{"name"}, rows: []string{
+					row(t, map[string]any{"name": "dispatch-outbox", "holder": "h0", "token": "", "expires_at": at(-time.Minute)}),
+					row(t, map[string]any{"name": recoveryStartupFillHold, "holder": "h1", "token": "t1", "expires_at": at(-time.Minute)}),
+				}},
+				"duty_passes": {primaryKey: []string{"lease"}, rows: []string{
+					row(t, map[string]any{"lease": "block-index", "boundary": at(-2 * time.Minute), "period_ns": 60000000000}),
+					row(t, map[string]any{"lease": "server-processes", "boundary": at(-2 * time.Minute), "period_ns": 60000000000}),
+				}},
+				"text_tree_builds": {primaryKey: []string{"build_commit"},
+					rows: []string{row(t, map[string]any{"build_commit": hCommit, "version": 10, "last_started": at(-30 * time.Minute)})}},
+				"dashboard_builds":       {primaryKey: []string{"build"}, rows: []string{row(t, map[string]any{"build": "h-build", "commit": hCommit})}},
+				"dashboard_build_assets": {primaryKey: []string{"build", "path"}, rows: []string{row(t, map[string]any{"build": "h-build", "path": "/a.js"})}},
+				"dashboard_assets":       {primaryKey: []string{"path"}, rows: []string{row(t, map[string]any{"path": "/a.js", "size": 1})}},
+				"server_build_announcements": {primaryKey: []string{"seq"},
+					rows: []string{row(t, map[string]any{"seq": 1, "commit": hCommit, "published_at": nil})}},
+				"issue_facts_cursor": {primaryKey: []string{"name"},
+					rows: []string{row(t, map[string]any{"name": "events", "position": 41, "updated_at": at(-5 * time.Minute)})}},
+				"search_text_versions_fill": {primaryKey: []string{"id"},
+					rows: []string{row(t, map[string]any{"id": 1, "event_id": 41, "holder": "h1", "token": "t1", "rules": 3, "updated_at": at(-5 * time.Minute)})}},
+				"suggestion_outcome_cursor": {primaryKey: []string{"singleton"}, rows: []string{row(t, map[string]any{"singleton": true, "event_id": 39})}},
+				"write_suggestions": {primaryKey: []string{"id"}, rows: []string{
+					row(t, map[string]any{"id": "w1", "swept": false, "outcome": "none"}),
+					row(t, map[string]any{"id": "w2", "swept": true, "outcome": "none"}),
+				}},
+				"meaning_vectors":         {partitioned: true, schema: map[string]map[string]string{"column": {"project_key": "text not null"}}},
+				"meaning_vectors_default": {primaryKey: []string{"id"}, partitionOf: "meaning_vectors"},
 			}
-		}
-		changedRows := map[string]string{
-			"issues":                     `{"key":"RCV-1","labels":["RCVCTLAA\rRCVCTLCC"]}`,
-			"search_items":               `{"kind":"issue","id":"RCV-1","text":"# Changed\n"}`,
-			"merge_window_post_attempts": `{"id":1,"installation":"changed"}`,
-		}
-		addedRows := map[string]string{
-			"issues":                     `{"key":"RCV-3","labels":[]}`,
-			"search_items":               `{"kind":"issue","id":"RCV-3","text":""}`,
-			"merge_window_post_attempts": `{"id":2,"installation":"control"}`,
 		}
 		snapshot := func(t *testing.T, in startupInputs) recoveryStartupSnapshot {
 			t.Helper()
-			snap := recoveryStartupSnapshot{Tables: map[string]recoveryStartupTable{}}
-			for table, rows := range in.rows {
-				read, err := recoveryStartupTableOf(primaryKeys[table], rows, in.schema[table])
+			snap := recoveryStartupSnapshot{Now: now, Tables: map[string]recoveryStartupTable{}}
+			for name, fixture := range in {
+				schema := fixture.schema
+				if schema == nil && len(fixture.primaryKey) > 0 {
+					schema = map[string]map[string]string{"column": {fixture.primaryKey[0]: "text not null"}}
+				}
+				read, err := recoveryStartupTableOf(fixture.primaryKey, fixture.rows, schema)
 				if err != nil {
 					t.Fatal(err)
 				}
-				snap.Tables[table] = read
+				read.Kind, read.PartitionOf = "r", fixture.partitionOf
+				if fixture.partitioned {
+					read.Kind = "p"
+				}
+				snap.Tables[name] = read
 			}
 			return snap
-		}
-		setColumn := func(t *testing.T, rows []string, column, value string) []string {
-			t.Helper()
-			out := make([]string, len(rows))
-			for i, row := range rows {
-				var columns map[string]json.RawMessage
-				if err := json.Unmarshal([]byte(row), &columns); err != nil {
-					t.Fatal(err)
-				}
-				columns[column] = json.RawMessage(value)
-				encoded, err := json.Marshal(columns)
-				if err != nil {
-					t.Fatal(err)
-				}
-				out[i] = string(encoded)
-			}
-			return out
 		}
 		// A named addition fixed by its name alone takes any definition; the controls give it one.
 		definitionOf := func(name, definition string) string {
@@ -907,87 +956,204 @@ func TestIdentifierRecoveryOraclesRejectCorruption(t *testing.T) {
 		}
 		for commit, expectation := range recoveryStartupExpectations {
 			t.Run(commit[:10], func(t *testing.T) {
-				// withAdditions is base as a startup that makes exactly its named additions leaves it,
-				// each added column null in every row.
-				withAdditions := func(t *testing.T) startupInputs {
-					in := base()
+				// startup is base as a startup that does all its allowances permit leaves it: its
+				// migrations recorded and their additions made, each added column null in every row,
+				// the killed process's registry rows pruned and its own added, the keyword fill's hold
+				// taken, a pass of a lease the exercise does not hold, its display tree build, its
+				// dashboard build, its announcement, the cursors stamped and moved, a suggestion swept,
+				// the tables its migrations create and a partition the index build loop creates.
+				startup := func(t *testing.T) startupInputs {
+					in := base(t)
+					for _, name := range expectation.Migrations {
+						version, _, _ := strings.Cut(name, "_")
+						number, err := strconv.ParseInt(version, 10, 64)
+						if err != nil {
+							t.Fatalf("migration %s names no version: %v", name, err)
+						}
+						in["schema_migrations"].rows = append(in["schema_migrations"].rows, row(t, map[string]any{"version": number, "name": name, "checksum": "bb"}))
+					}
 					for table, kinds := range expectation.Additions {
-						if in.schema[table] == nil {
+						if in[table] == nil {
 							t.Fatalf("the control holds no table %s, which %s alters", table, commit)
 						}
 						for kind, names := range kinds {
-							if in.schema[table][kind] == nil {
-								in.schema[table][kind] = map[string]string{}
+							if in[table].schema[kind] == nil {
+								in[table].schema[kind] = map[string]string{}
 							}
 							for name, definition := range names {
-								in.schema[table][kind][name] = definitionOf(name, definition)
+								in[table].schema[kind][name] = definitionOf(name, definition)
 								if kind == "column" {
-									in.rows[table] = setColumn(t, in.rows[table], name, "null")
+									for i, line := range in[table].rows {
+										in[table].rows[i] = with(t, line, name, nil)
+									}
 								}
 							}
 						}
 					}
+					in["server_processes"].rows = []string{
+						in["server_processes"].rows[1],
+						row(t, map[string]any{"instance": own, "commit": commit, "heartbeat_at": at(0)}),
+					}
+					in["server_process_keyword_spec_vectors"].rows = []string{
+						in["server_process_keyword_spec_vectors"].rows[1],
+						row(t, map[string]any{"instance": own, "keyword_spec_vectors": 2}),
+					}
+					fill := in["duty_holds"].rows[1]
+					in["duty_holds"].rows[1] = with(t, with(t, with(t, fill, "holder", "r1"), "token", "t2"), "expires_at", at(time.Minute))
+					in["duty_passes"].rows = []string{
+						in["duty_passes"].rows[0],
+						row(t, map[string]any{"lease": "maintenance-sweep", "boundary": at(0), "period_ns": 60000000000}),
+						with(t, in["duty_passes"].rows[1], "boundary", at(-time.Minute)),
+					}
+					in["text_tree_builds"].rows = []string{
+						row(t, map[string]any{"build_commit": "00000000000000000000000000000000000c0a00", "version": nil, "last_started": at(-time.Hour)}),
+						with(t, in["text_tree_builds"].rows[0], "last_started", at(0)),
+						row(t, map[string]any{"build_commit": commit, "version": 10, "last_started": at(0)}),
+					}
+					in["dashboard_builds"].rows = append(in["dashboard_builds"].rows, row(t, map[string]any{"build": "r-build", "commit": commit}))
+					in["dashboard_build_assets"].rows = append(in["dashboard_build_assets"].rows, row(t, map[string]any{"build": "r-build", "path": "/b.js"}))
+					in["dashboard_assets"].rows = append(in["dashboard_assets"].rows, row(t, map[string]any{"path": "/b.js", "size": 2}))
+					in["server_build_announcements"].rows = append(in["server_build_announcements"].rows, row(t, map[string]any{"seq": 2, "commit": commit, "published_at": nil}))
+					in["issue_facts_cursor"].rows[0] = with(t, in["issue_facts_cursor"].rows[0], "updated_at", at(0))
+					stamped := with(t, with(t, in["search_text_versions_fill"].rows[0], "holder", "r1"), "token", "t2")
+					in["search_text_versions_fill"].rows[0] = with(t, stamped, "updated_at", at(0))
+					in["suggestion_outcome_cursor"].rows[0] = with(t, in["suggestion_outcome_cursor"].rows[0], "event_id", 41)
+					in["write_suggestions"].rows[0] = with(t, in["write_suggestions"].rows[0], "swept", true)
+					for _, table := range expectation.RecoveryOnly {
+						in[table] = &startupFixture{primaryKey: []string{"id"}, rows: []string{row(t, map[string]any{"id": 1})}}
+					}
+					in["meaning_vectors_rcv"] = &startupFixture{primaryKey: []string{"id"}, partitionOf: "meaning_vectors"}
 					return in
 				}
-				if changes := recoveryStartupChanges(snapshot(t, base()), snapshot(t, base()), nil); len(changes) != 0 {
+				changesOf := func(t *testing.T, expectation recoveryStartupExpectation, before, after startupInputs) []string {
+					t.Helper()
+					return recoveryStartupChanges(newRecoveryStartupContext(commit, expectation, snapshot(t, before), snapshot(t, after)))
+				}
+				if changes := changesOf(t, recoveryStartupExpectation{}, base(t), base(t)); len(changes) != 0 {
 					t.Fatalf("two equal snapshots differ: %v", changes)
 				}
-				if changes := recoveryStartupChanges(snapshot(t, base()), snapshot(t, withAdditions(t)), expectation.Additions); len(changes) != 0 {
-					t.Fatalf("a startup that made exactly its named additions was refused: %v", changes)
+				if changes := changesOf(t, expectation, base(t), startup(t)); len(changes) != 0 {
+					t.Fatalf("a startup that did only what its allowances and expectation permit was refused: %v", changes)
 				}
 				type control struct {
 					name, table   string
-					before, after func(*startupInputs)
+					before, after func(t *testing.T, in startupInputs)
 				}
 				var controls []control
-				for _, table := range slices.Sorted(maps.Keys(primaryKeys)) {
+				for _, table := range []string{"issues", "search_items", "merge_window_post_attempts", "events"} {
+					first := func(in startupInputs) string { return in[table].rows[0] }
 					controls = append(controls,
-						control{name: "changed-row", table: table, after: func(in *startupInputs) { in.rows[table][0] = changedRows[table] }},
-						control{name: "added-row", table: table, after: func(in *startupInputs) { in.rows[table] = append(in.rows[table], addedRows[table]) }},
-						control{name: "deleted-row", table: table, after: func(in *startupInputs) { in.rows[table] = in.rows[table][1:] }},
-						control{name: "added-column", table: table, after: func(in *startupInputs) { in.schema[table]["column"]["control_added"] = "text" }},
-						control{name: "redefined-column", table: table, after: func(in *startupInputs) { in.schema[table]["column"][primaryKeys[table][0]] += ` collate "C"` }},
-						control{name: "added-trigger", table: table, after: func(in *startupInputs) {
-							if in.schema[table]["trigger"] == nil {
-								in.schema[table]["trigger"] = map[string]string{}
-							}
-							in.schema[table]["trigger"]["control_added"] = "CREATE TRIGGER  AFTER UPDATE ON public." + table + " FOR EACH ROW EXECUTE FUNCTION control() enabled O"
+						control{name: "changed-row", table: table, after: func(t *testing.T, in startupInputs) {
+							in[table].rows[0] = with(t, first(in), "control", "RCVCTLCC")
 						}},
-						control{name: "dropped-table", table: table, after: func(in *startupInputs) { delete(in.rows, table) }},
+						control{name: "added-row", table: table, after: func(t *testing.T, in startupInputs) {
+							in[table].rows = append(in[table].rows, with(t, first(in), in[table].primaryKey[0], "RCV-9"))
+						}},
+						control{name: "deleted-row", table: table, after: func(t *testing.T, in startupInputs) { in[table].rows = in[table].rows[1:] }},
+						control{name: "added-column", table: table, after: func(t *testing.T, in startupInputs) {
+							in[table].schema["column"]["control_added"] = "text"
+						}},
+						control{name: "redefined-column", table: table, after: func(t *testing.T, in startupInputs) {
+							in[table].schema["column"][in[table].primaryKey[0]] += ` collate "C"`
+						}},
+						control{name: "added-trigger", table: table, after: func(t *testing.T, in startupInputs) {
+							if in[table].schema["trigger"] == nil {
+								in[table].schema["trigger"] = map[string]string{}
+							}
+							in[table].schema["trigger"]["control_added"] = "CREATE TRIGGER  AFTER UPDATE ON public." + table + " FOR EACH ROW EXECUTE FUNCTION control() enabled O"
+						}},
+						control{name: "dropped-table", table: table, after: func(t *testing.T, in startupInputs) { delete(in, table) }},
 					)
 				}
 				for _, table := range slices.Sorted(maps.Keys(expectation.Additions)) {
 					for _, kind := range slices.Sorted(maps.Keys(expectation.Additions[table])) {
 						for _, name := range slices.Sorted(maps.Keys(expectation.Additions[table][kind])) {
+							definition := expectation.Additions[table][kind][name]
 							controls = append(controls,
-								control{name: "missing-" + name, table: table, after: func(in *startupInputs) { delete(in.schema[table][kind], name) }},
-								control{name: "present-before-" + name, table: table, before: func(in *startupInputs) {
-									if in.schema[table][kind] == nil {
-										in.schema[table][kind] = map[string]string{}
+								control{name: "missing-" + name, table: table, after: func(t *testing.T, in startupInputs) { delete(in[table].schema[kind], name) }},
+								control{name: "present-before-" + name, table: table, before: func(t *testing.T, in startupInputs) {
+									if in[table].schema[kind] == nil {
+										in[table].schema[kind] = map[string]string{}
 									}
-									in.schema[table][kind][name] = definitionOf(name, expectation.Additions[table][kind][name])
+									in[table].schema[kind][name] = definitionOf(name, definition)
 								}},
 							)
-							if expectation.Additions[table][kind][name] != "" {
-								controls = append(controls, control{name: "redefined-" + name, table: table, after: func(in *startupInputs) { in.schema[table][kind][name] += " not null" }})
+							if definition != "" {
+								controls = append(controls, control{name: "redefined-" + name, table: table, after: func(t *testing.T, in startupInputs) {
+									in[table].schema[kind][name] += " not null"
+								}})
 							}
 							if kind == "column" {
-								valued := setColumn(t, withAdditions(t).rows[table], name, `"2026-12-15T06:00:00Z"`)
-								controls = append(controls, control{name: "valued-" + name, table: table, after: func(in *startupInputs) { in.rows[table] = valued }})
+								controls = append(controls, control{name: "valued-" + name, table: table, after: func(t *testing.T, in startupInputs) {
+									in[table].rows[0] = with(t, in[table].rows[0], name, "2026-12-15T06:00:00Z")
+								}})
 							}
 						}
 					}
 				}
+				set := func(table string, i int, column string, value any) func(*testing.T, startupInputs) {
+					return func(t *testing.T, in startupInputs) { in[table].rows[i] = with(t, in[table].rows[i], column, value) }
+				}
+				add := func(table string, columns map[string]any) func(*testing.T, startupInputs) {
+					return func(t *testing.T, in startupInputs) { in[table].rows = append(in[table].rows, row(t, columns)) }
+				}
+				controls = append(controls,
+					control{name: "changed-row", table: "schema_migrations", after: set("schema_migrations", 0, "checksum", "cc")},
+					control{name: "row-of-no-expected-migration", table: "schema_migrations",
+						after: add("schema_migrations", map[string]any{"version": 20991231235959, "name": "20991231235959_unreviewed.up.sql"})},
+					control{name: "pruned-before-ten-minutes", table: "server_processes", after: func(t *testing.T, in startupInputs) {
+						in["server_processes"].rows = in["server_processes"].rows[1:]
+					}},
+					control{name: "heartbeat-of-another-instance", table: "server_processes", after: set("server_processes", 0, "heartbeat_at", at(0))},
+					control{name: "row-of-another-commit", table: "server_processes",
+						after: add("server_processes", map[string]any{"instance": "0195d1a0-3242-7000-8000-0000000000a4", "commit": otherCommit, "heartbeat_at": at(0)})},
+					control{name: "second-row-of-its-commit", table: "server_processes",
+						after: add("server_processes", map[string]any{"instance": "0195d1a0-3242-7000-8000-0000000000a5", "commit": commit, "heartbeat_at": at(0)})},
+					control{name: "row-of-a-live-instance-deleted", table: "server_process_keyword_spec_vectors", after: func(t *testing.T, in startupInputs) {
+						in["server_process_keyword_spec_vectors"].rows = in["server_process_keyword_spec_vectors"].rows[1:]
+					}},
+					control{name: "row-of-another-instance", table: "server_process_keyword_spec_vectors",
+						after: add("server_process_keyword_spec_vectors", map[string]any{"instance": "0195d1a0-3242-7000-8000-0000000000a4", "keyword_spec_vectors": 2})},
+					control{name: "another-hold-changed", table: "duty_holds", after: set("duty_holds", 0, "token", "t9")},
+					control{name: "fill-hold-released", table: "duty_holds", after: func(t *testing.T, in startupInputs) {
+						in["duty_holds"].rows = in["duty_holds"].rows[:1]
+					}},
+					control{name: "boundary-moved-backward", table: "duty_passes", after: set("duty_passes", 2, "boundary", at(-3*time.Minute))},
+					control{name: "held-lease-passed", table: "duty_passes", after: set("duty_passes", 0, "boundary", at(0))},
+					control{name: "period-changed", table: "duty_passes", after: set("duty_passes", 2, "period_ns", 1)},
+					control{name: "row-of-another-commit", table: "text_tree_builds",
+						after: add("text_tree_builds", map[string]any{"build_commit": otherCommit, "version": 10, "last_started": at(0)})},
+					control{name: "version-changed", table: "text_tree_builds", after: set("text_tree_builds", 1, "version", 11)},
+					control{name: "build-of-another-commit", table: "dashboard_builds", after: add("dashboard_builds", map[string]any{"build": "x-build", "commit": otherCommit})},
+					control{name: "asset-row-of-another-build", table: "dashboard_build_assets", after: add("dashboard_build_assets", map[string]any{"build": "h-build", "path": "/b.js"})},
+					control{name: "asset-of-no-own-build", table: "dashboard_assets", after: add("dashboard_assets", map[string]any{"path": "/c.js", "size": 3})},
+					control{name: "row-of-another-commit", table: "server_build_announcements",
+						after: add("server_build_announcements", map[string]any{"seq": 3, "commit": otherCommit, "published_at": nil})},
+					control{name: "earlier-row-published", table: "server_build_announcements", after: set("server_build_announcements", 0, "published_at", at(0))},
+					control{name: "position-moved", table: "issue_facts_cursor", after: set("issue_facts_cursor", 0, "position", 42)},
+					control{name: "event-id-moved", table: "search_text_versions_fill", after: set("search_text_versions_fill", 0, "event_id", 42)},
+					control{name: "moved-backward", table: "suggestion_outcome_cursor", after: set("suggestion_outcome_cursor", 0, "event_id", 38)},
+					control{name: "past-the-newest-event", table: "suggestion_outcome_cursor", after: set("suggestion_outcome_cursor", 0, "event_id", 99)},
+					control{name: "swept-true-to-false", table: "write_suggestions", after: set("write_suggestions", 1, "swept", false)},
+					control{name: "outcome-changed", table: "write_suggestions", after: set("write_suggestions", 0, "outcome", "followed")},
+					control{name: "table-no-expectation-creates", table: "control_new", after: func(t *testing.T, in startupInputs) {
+						in["control_new"] = &startupFixture{primaryKey: []string{"id"}}
+					}},
+					control{name: "partition-of-another-table", table: "issues_p1", after: func(t *testing.T, in startupInputs) {
+						in["issues_p1"] = &startupFixture{primaryKey: []string{"id"}, partitionOf: "issues"}
+					}},
+					control{name: "partition-gone", table: "meaning_vectors_default", after: func(t *testing.T, in startupInputs) { delete(in, "meaning_vectors_default") }},
+				)
 				for _, c := range controls {
 					t.Run(c.table+"/"+c.name, func(t *testing.T) {
-						old, next := base(), withAdditions(t)
+						old, next := base(t), startup(t)
 						if c.before != nil {
-							c.before(&old)
+							c.before(t, old)
 						}
 						if c.after != nil {
-							c.after(&next)
+							c.after(t, next)
 						}
-						changes := recoveryStartupChanges(snapshot(t, old), snapshot(t, next), expectation.Additions)
+						changes := changesOf(t, expectation, old, next)
 						if len(changes) == 0 {
 							t.Fatal("the change was accepted")
 						}
@@ -1001,19 +1167,11 @@ func TestIdentifierRecoveryOraclesRejectCorruption(t *testing.T) {
 						}
 					})
 				}
+				if added, err := recoveryStartupMigrationsAdded(recoveryStartupMigrations(snapshot(t, base(t))), recoveryStartupMigrations(snapshot(t, startup(t))), expectation.Migrations); err != nil || len(added) != len(expectation.Migrations) {
+					t.Fatalf("exactly the expected migrations, read from schema_migrations, were refused: added %d of %d, %v", len(added), len(expectation.Migrations), err)
+				}
 				recorded := []recoveryMigration{{Version: 1, Name: "0001_control.up.sql"}}
-				applied := make([]recoveryMigration, len(expectation.Migrations))
-				for i, name := range expectation.Migrations {
-					version, _, _ := strings.Cut(name, "_")
-					number, err := strconv.ParseInt(version, 10, 64)
-					if err != nil {
-						t.Fatalf("migration %s names no version: %v", name, err)
-					}
-					applied[i] = recoveryMigration{Version: number, Name: name}
-				}
-				if added, err := recoveryStartupMigrationsAdded(recorded, slices.Concat(recorded, applied), expectation.Migrations); err != nil || len(added) != len(applied) {
-					t.Fatalf("exactly the expected migrations were refused: added %d of %d, %v", len(added), len(applied), err)
-				}
+				applied := recoveryStartupMigrations(snapshot(t, startup(t)))[1:]
 				unreviewed := []recoveryMigration{{Version: 20991231235959, Name: "20991231235959_unreviewed.up.sql"}}
 				for name, after := range map[string][]recoveryMigration{
 					"one-fewer":           slices.Concat(recorded, applied[1:]),
@@ -3363,29 +3521,15 @@ func recoveryStartSidecarAndCheckVersions(t *testing.T, dbURL string, in recover
 	return versionsRC, versionsOut, health, sidecarStarts
 }
 
-// recoveryStartupTables are the tables whose rows the exercise reads, which the image's startup
-// must leave as H left them: the effect snapshot's compared set (defaultSnapshotTables,
-// recoveryEffectTables), the doc_updates rows whose xmin it reads beside artifact_versions, each
-// table its oracles and seeds name in their own SQL, and search_items and
-// merge_window_post_attempts, tables of H's schema that only the table guard reads and that the
-// image's migrations alter.
-var recoveryStartupTables = func() []string {
-	tables := slices.Concat(defaultSnapshotTables, recoveryEffectTables, []string{
-		"artifact_deletions", "comment_deliveries", "comment_mentions", "components", "doc_updates",
-		"issue_components", "issue_external_links", "issue_links", "merge_window_post_attempts",
-		"priority_tuples", "projects", "related_checks", "search_items", "user_threads",
-	})
-	slices.Sort(tables)
-	return slices.Compact(tables)
-}()
-
 // recoveryStartupExpectation is what one recovery image's startup may change on the database H
-// migrated: the migrations its boot applies, its files that H's set lacks, and the schema entries
-// (recoveryStartupSchemaSQL) those migrations add to tables of recoveryStartupTables, by table, kind
-// and name, each with its definition, or "" where only the name is fixed.
+// migrated beyond recoveryStartupAllowances: the migrations its boot applies, its files that H's set
+// lacks; the tables those migrations create, which the check records and does not compare; and the
+// schema entries (recoveryStartupSchemaSQL) they add to tables of H's schema, by table, kind and
+// name, each with its definition, or "" where only the name is fixed.
 type recoveryStartupExpectation struct {
-	Migrations []string                                `json:"migrations"`
-	Additions  map[string]map[string]map[string]string `json:"additions"`
+	Migrations   []string                                `json:"migrations"`
+	RecoveryOnly []string                                `json:"recovery_only"`
+	Additions    map[string]map[string]map[string]string `json:"additions"`
 }
 
 // recoveryStartupExpectations is the reviewed expectation of each image the exercise may run, by
@@ -3419,6 +3563,11 @@ var recoveryStartupExpectations = map[string]recoveryStartupExpectation{
 			"20261213152844_search_items_bm25_counts.up.sql",
 			"20261215074101_merge_window_post_attempts_success_hold.up.sql",
 		},
+		RecoveryOnly: []string{
+			"merge_bot_staging_cancels", "merge_bot_staging_claims", "merge_bot_staging_left", "merge_bot_staging_prefixes",
+			"merge_bot_staging_pushes", "merge_bot_stagings", "merge_bot_tells", "merge_bot_tree_checks", "merge_bot_tree_claims",
+			"search_items_bm25_counts", "search_items_bm25_fill",
+		},
 		// 20261213152844 puts its two count triggers on search_items, and its foreign key from
 		// search_items_bm25_counts puts that key's two referential triggers there;
 		// 20261215074101 adds a nullable column with no default, null in every row the image finds.
@@ -3435,16 +3584,19 @@ var recoveryStartupExpectations = map[string]recoveryStartupExpectation{
 }
 
 // recoveryStartupRow is one row of a startup snapshot: its key (identifierSnapshotRowKey) and its
-// row_to_json text.
+// row_to_json text, each value longer than recoveryStartupLargeValue bytes kept as its digest.
 type recoveryStartupRow struct {
 	Key  string `json:"key"`
 	JSON string `json:"json"`
 }
 
-// recoveryStartupTable is one table of a startup snapshot: its primary key, its rows in primary key
-// order and their digest, and its schema by kind and entry name (recoveryStartupSchemaSQL) and that
-// schema's digest.
+// recoveryStartupTable is one table of a startup snapshot: its kind (pg_class.relkind), the table it
+// is a partition of, its primary key, its rows in primary key order and their digest (none for a
+// partitioned table, whose rows its partitions hold), and its schema by kind and entry name
+// (recoveryStartupSchemaSQL) and that schema's digest.
 type recoveryStartupTable struct {
+	Kind         string                       `json:"kind"`
+	PartitionOf  string                       `json:"partition_of,omitempty"`
 	PrimaryKey   []string                     `json:"primary_key"`
 	Rows         []recoveryStartupRow         `json:"rows"`
 	RowsSHA256   string                       `json:"rows_sha256"`
@@ -3457,15 +3609,26 @@ type recoveryMigration struct {
 	Name    string `json:"name"`
 }
 
-// recoveryStartupSnapshot is the database as the exercise reads it on either side of the image's
-// startup: each table of recoveryStartupTables, the name of every table of schema public, and the
-// versions schema_migrations records.
+// recoveryStartupSnapshot is every table of schema public, as the snapshot found them, and the
+// database's now() it was read at, which the registry's prune reads heartbeats against.
 type recoveryStartupSnapshot struct {
-	Label        string                          `json:"label"`
-	Tables       map[string]recoveryStartupTable `json:"tables"`
-	PublicTables []string                        `json:"public_tables"`
-	Migrations   []recoveryMigration             `json:"migrations"`
+	Label  string                          `json:"label"`
+	Now    time.Time                       `json:"now"`
+	Tables map[string]recoveryStartupTable `json:"tables"`
 }
+
+// recoveryStartupLargeValue is the size above which a snapshot keeps a column value's digest in
+// place of the value, so the dashboard's assets and the keyword vectors stay out of the evidence and
+// every change to them still shows.
+const recoveryStartupLargeValue = 4096
+
+// recoveryStartupFillHold is the duty hold the keyword fill takes once a process serves
+// (textversions/fill.go fillHoldName), the one hold a process without NATS takes.
+const recoveryStartupFillHold = "search-text-versions-fill"
+
+// recoveryStartupPruneAge is how old a heartbeat must be before the registry's prune deletes its row
+// (processes.PruneAge): the rows of the processes the seeds kill, which never deregister.
+const recoveryStartupPruneAge = 10 * time.Minute
 
 // recoveryStartupSchemaSQL reads the schema of table $1 of schema public as entries (kind, name,
 // definition): each column with its type, not null, default, identity and generation, and each
@@ -3509,8 +3672,22 @@ func recoveryStartupTableOf(primaryKey, rows []string, schema map[string]map[str
 		if err != nil {
 			return recoveryStartupTable{}, err
 		}
-		table.Rows = append(table.Rows, recoveryStartupRow{Key: key, JSON: line})
-		_, _ = digest.Write([]byte(line))
+		kept, large := line, false
+		for column, value := range columns {
+			if len(value) > recoveryStartupLargeValue {
+				columns[column], _ = json.Marshal(fmt.Sprintf("sha256=%s bytes=%d", recoverySHA256Bytes(value), len(value)))
+				large = true
+			}
+		}
+		if large {
+			encoded, err := json.Marshal(columns)
+			if err != nil {
+				return recoveryStartupTable{}, err
+			}
+			kept = string(encoded)
+		}
+		table.Rows = append(table.Rows, recoveryStartupRow{Key: key, JSON: kept})
+		_, _ = digest.Write([]byte(kept))
 		_, _ = digest.Write([]byte{'\n'})
 	}
 	encoded, err := json.Marshal(schema)
@@ -3522,8 +3699,9 @@ func recoveryStartupTableOf(primaryKey, rows []string, schema map[string]map[str
 	return table, nil
 }
 
-// recoveryReadStartupSnapshot reads a startup snapshot of the database at pool in one read-only
-// repeatable-read transaction, so every table is read as of one moment.
+// recoveryReadStartupSnapshot reads every table of schema public of the database at pool, as the
+// catalog lists them then, in one read-only repeatable-read transaction, so every table is read as
+// of one moment and a table no list of the exercise names is read all the same.
 func recoveryReadStartupSnapshot(t *testing.T, pool *pgxpool.Pool, label string) recoveryStartupSnapshot {
 	t.Helper()
 	ctx := context.Background()
@@ -3533,35 +3711,34 @@ func recoveryReadStartupSnapshot(t *testing.T, pool *pgxpool.Pool, label string)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	snap := recoveryStartupSnapshot{Label: label, Tables: map[string]recoveryStartupTable{}}
-	listed, err := tx.Query(ctx, `SELECT c.relname::text FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-		WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p') ORDER BY c.relname`)
-	if err == nil {
-		snap.PublicTables, err = pgx.CollectRows(listed, pgx.RowTo[string])
+	if err := tx.QueryRow(ctx, `SELECT now()`).Scan(&snap.Now); err != nil {
+		t.Fatalf("startup snapshot %s: read now(): %v", label, err)
 	}
+	listed, err := tx.Query(ctx, `
+		SELECT c.relname::text, c.relkind::text,
+		       coalesce((SELECT p.relname::text FROM pg_inherits i JOIN pg_class p ON p.oid = i.inhparent WHERE i.inhrelid = c.oid), '')
+		FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+		WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p') ORDER BY c.relname`)
 	if err != nil {
 		t.Fatalf("startup snapshot %s: list the tables of schema public: %v", label, err)
 	}
-	for _, table := range recoveryStartupTables {
-		if !slices.Contains(snap.PublicTables, table) {
-			continue
-		}
-		read, err := recoveryReadStartupTable(ctx, tx, table)
-		if err != nil {
-			t.Fatalf("startup snapshot %s: table %s: %v", label, table, err)
-		}
-		snap.Tables[table] = read
-	}
-	migrations, err := tx.Query(ctx, `SELECT version, coalesce(name, '') FROM schema_migrations ORDER BY version`)
-	if err == nil {
-		snap.Migrations, err = pgx.CollectRows(migrations, pgx.RowToStructByPos[recoveryMigration])
-	}
+	type listedTable struct{ Name, Kind, PartitionOf string }
+	tables, err := pgx.CollectRows(listed, pgx.RowToStructByPos[listedTable])
 	if err != nil {
-		t.Fatalf("startup snapshot %s: read schema_migrations: %v", label, err)
+		t.Fatalf("startup snapshot %s: list the tables of schema public: %v", label, err)
+	}
+	for _, table := range tables {
+		read, err := recoveryReadStartupTable(ctx, tx, table.Name, table.Kind == "p")
+		if err != nil {
+			t.Fatalf("startup snapshot %s: table %s: %v", label, table.Name, err)
+		}
+		read.Kind, read.PartitionOf = table.Kind, table.PartitionOf
+		snap.Tables[table.Name] = read
 	}
 	return snap
 }
 
-func recoveryReadStartupTable(ctx context.Context, tx pgx.Tx, table string) (recoveryStartupTable, error) {
+func recoveryReadStartupTable(ctx context.Context, tx pgx.Tx, table string, partitioned bool) (recoveryStartupTable, error) {
 	keyRows, err := tx.Query(ctx, `
 		SELECT a.attname::text
 		FROM pg_index i
@@ -3576,21 +3753,23 @@ func recoveryReadStartupTable(ctx context.Context, tx pgx.Tx, table string) (rec
 	if err != nil {
 		return recoveryStartupTable{}, fmt.Errorf("read the primary key: %w", err)
 	}
-	order := "1"
-	if len(primaryKey) > 0 {
-		columns := make([]string, len(primaryKey))
-		for i, column := range primaryKey {
-			columns[i] = pgx.Identifier{"r", column}.Sanitize()
+	var rows []string
+	if !partitioned {
+		order := "1"
+		if len(primaryKey) > 0 {
+			columns := make([]string, len(primaryKey))
+			for i, column := range primaryKey {
+				columns[i] = pgx.Identifier{"r", column}.Sanitize()
+			}
+			order = strings.Join(columns, ", ")
 		}
-		order = strings.Join(columns, ", ")
-	}
-	rowRows, err := tx.Query(ctx, fmt.Sprintf(`SELECT row_to_json(r)::text FROM %s r ORDER BY %s`, pgx.Identifier{"public", table}.Sanitize(), order))
-	if err != nil {
-		return recoveryStartupTable{}, fmt.Errorf("read the rows: %w", err)
-	}
-	rows, err := pgx.CollectRows(rowRows, pgx.RowTo[string])
-	if err != nil {
-		return recoveryStartupTable{}, fmt.Errorf("read the rows: %w", err)
+		rowRows, err := tx.Query(ctx, fmt.Sprintf(`SELECT row_to_json(r)::text FROM %s r ORDER BY %s`, pgx.Identifier{"public", table}.Sanitize(), order))
+		if err != nil {
+			return recoveryStartupTable{}, fmt.Errorf("read the rows: %w", err)
+		}
+		if rows, err = pgx.CollectRows(rowRows, pgx.RowTo[string]); err != nil {
+			return recoveryStartupTable{}, fmt.Errorf("read the rows: %w", err)
+		}
 	}
 	schemaRows, err := tx.Query(ctx, recoveryStartupSchemaSQL, table)
 	if err != nil {
@@ -3613,89 +3792,58 @@ func recoveryReadStartupTable(ctx context.Context, tx pgx.Tx, table string) (rec
 	return recoveryStartupTableOf(primaryKey, rows, schema)
 }
 
-// recoveryStartupChanges names each change between two startup snapshots, table by table in name
-// order: a table one holds and the other does not; each schema entry added, removed or redefined,
-// but the entries additions names, which after must hold and before must not, with the definition
-// named where one is; and the first row, in primary key order, changed, added or deleted. A row is
-// named by its key's values as identifierSnapshotValue shows them, and a changed row by the columns
-// that changed, so no change holds a stored value. A column additions names is no change to a row
-// that holds null in it.
-func recoveryStartupChanges(before, after recoveryStartupSnapshot, additions map[string]map[string]map[string]string) []string {
-	changes := []string{}
-	for _, table := range sortedMapKeys(before.Tables, after.Tables) {
-		old, had := before.Tables[table]
-		next, has := after.Tables[table]
-		switch {
-		case !has:
-			changes = append(changes, fmt.Sprintf("table %s: present before the startup and absent after it", table))
-			continue
-		case !had:
-			changes = append(changes, fmt.Sprintf("table %s: absent before the startup and present after it", table))
-			continue
-		}
-		added := additions[table]
-		for _, kind := range sortedMapKeys(old.Schema, next.Schema) {
-			for _, name := range sortedMapKeys(old.Schema[kind], next.Schema[kind]) {
-				was, held := old.Schema[kind][name]
-				is, holds := next.Schema[kind][name]
-				allowed, named := added[kind][name]
-				switch {
-				case held && named:
-					changes = append(changes, fmt.Sprintf("table %s: %s %s, which the startup must add, was there before it", table, kind, name))
-				case held && !holds:
-					changes = append(changes, fmt.Sprintf("table %s: %s %s removed", table, kind, name))
-				case held && was != is:
-					changes = append(changes, fmt.Sprintf("table %s: %s %s redefined", table, kind, name))
-				case !held && (!named || (allowed != "" && allowed != is)):
-					changes = append(changes, fmt.Sprintf("table %s: %s %s added", table, kind, name))
-				}
-			}
-		}
-		for _, kind := range slices.Sorted(maps.Keys(added)) {
-			for _, name := range slices.Sorted(maps.Keys(added[kind])) {
-				if _, holds := next.Schema[kind][name]; !holds {
-					changes = append(changes, fmt.Sprintf("table %s: %s %s, which the startup must add, is missing", table, kind, name))
-				}
-			}
-		}
-		if row := recoveryStartupRowChange(old, next, added["column"]); row != "" {
-			changes = append(changes, fmt.Sprintf("table %s: %s", table, row))
-		}
-	}
-	return changes
+// recoveryStartupDelta is one row a startup changed: its key, its columns before (nil for a row it
+// added) and after (nil for a row it deleted), and for a changed row the columns that changed.
+type recoveryStartupDelta struct {
+	Key           string
+	Before, After map[string]json.RawMessage
+	Columns       []string
 }
 
-// recoveryStartupRowChange names the first row, in primary key order, at which after differs from
-// before (recoveryStartupChanges), "" where none does.
-func recoveryStartupRowChange(before, after recoveryStartupTable, addedColumns map[string]string) string {
-	inBefore, inAfter := map[string]bool{}, map[string]bool{}
-	for _, row := range before.Rows {
-		inBefore[row.Key] = true
+func (d recoveryStartupDelta) row() map[string]json.RawMessage {
+	if d.After != nil {
+		return d.After
 	}
+	return d.Before
+}
+
+func recoveryStartupDecode(row recoveryStartupRow) map[string]json.RawMessage {
+	columns := map[string]json.RawMessage{}
+	_ = json.Unmarshal([]byte(row.JSON), &columns)
+	return columns
+}
+
+// recoveryStartupDeltas is every row change from before to after, in before's primary key order and
+// then after's. A column of addedColumns, absent before, is no change to a row that holds null in it.
+func recoveryStartupDeltas(before, after recoveryStartupTable, addedColumns map[string]string) []recoveryStartupDelta {
+	afterRows := map[string][]map[string]json.RawMessage{}
 	for _, row := range after.Rows {
-		inAfter[row.Key] = true
+		afterRows[row.Key] = append(afterRows[row.Key], recoveryStartupDecode(row))
 	}
-	for i := range max(len(before.Rows), len(after.Rows)) {
-		switch {
-		case i >= len(after.Rows) || (i < len(before.Rows) && !inAfter[before.Rows[i].Key]):
-			return recoveryStartupRowName(before, before.Rows[i]) + " deleted"
-		case i >= len(before.Rows) || !inBefore[after.Rows[i].Key]:
-			return recoveryStartupRowName(after, after.Rows[i]) + " added"
-		case before.Rows[i].Key != after.Rows[i].Key:
-			return recoveryStartupRowName(after, after.Rows[i]) + " moved in primary key order"
+	var deltas []recoveryStartupDelta
+	matched := map[string]int{}
+	for _, row := range before.Rows {
+		was := recoveryStartupDecode(row)
+		if matched[row.Key] >= len(afterRows[row.Key]) {
+			deltas = append(deltas, recoveryStartupDelta{Key: row.Key, Before: was})
+			continue
 		}
-		if columns := recoveryStartupChangedColumns(before.Rows[i].JSON, after.Rows[i].JSON, addedColumns); len(columns) > 0 {
-			return recoveryStartupRowName(before, before.Rows[i]) + " changed in " + strings.Join(columns, ", ")
+		is := afterRows[row.Key][matched[row.Key]]
+		matched[row.Key]++
+		if columns := recoveryStartupChangedColumns(was, is, addedColumns); len(columns) > 0 {
+			deltas = append(deltas, recoveryStartupDelta{Key: row.Key, Before: was, After: is, Columns: columns})
 		}
 	}
-	return ""
+	seen := map[string]int{}
+	for _, row := range after.Rows {
+		if seen[row.Key]++; seen[row.Key] > matched[row.Key] {
+			deltas = append(deltas, recoveryStartupDelta{Key: row.Key, After: recoveryStartupDecode(row)})
+		}
+	}
+	return deltas
 }
 
-func recoveryStartupChangedColumns(before, after string, addedColumns map[string]string) []string {
-	var was, is map[string]json.RawMessage
-	if json.Unmarshal([]byte(before), &was) != nil || json.Unmarshal([]byte(after), &is) != nil {
-		return []string{"a row that does not decode"}
-	}
+func recoveryStartupChangedColumns(was, is map[string]json.RawMessage, addedColumns map[string]string) []string {
 	var columns []string
 	for _, column := range sortedMapKeys(was, is) {
 		old, had := was[column]
@@ -3711,17 +3859,344 @@ func recoveryStartupChangedColumns(before, after string, addedColumns map[string
 	return columns
 }
 
-func recoveryStartupRowName(table recoveryStartupTable, row recoveryStartupRow) string {
-	if len(table.PrimaryKey) == 0 {
-		return "no-primary-key row " + row.Key
+// recoveryStartupContext is what the allowances judge a row change by: the recovery commit and its
+// expectation, both snapshots, what the after snapshot holds of the target's own (the registry
+// instances added under the recovery commit, every instance registered after the startup, the
+// dashboard builds added under the recovery commit and their assets), and the newest event's id in
+// either snapshot, so a change to events itself fails as that alone.
+type recoveryStartupContext struct {
+	commit        string
+	expectation   recoveryStartupExpectation
+	before, after recoveryStartupSnapshot
+	instances     map[string]bool
+	registered    map[string]bool
+	builds        map[string]bool
+	assets        map[string]bool
+	newestEvent   int64
+}
+
+func newRecoveryStartupContext(commit string, expectation recoveryStartupExpectation, before, after recoveryStartupSnapshot) *recoveryStartupContext {
+	c := &recoveryStartupContext{commit: commit, expectation: expectation, before: before, after: after,
+		instances: map[string]bool{}, registered: map[string]bool{}, builds: map[string]bool{}, assets: map[string]bool{}}
+	for _, d := range recoveryStartupDeltas(before.Tables["server_processes"], after.Tables["server_processes"], nil) {
+		if d.Before == nil && recoveryStartupString(d.After, "commit") == commit {
+			c.instances[recoveryStartupString(d.After, "instance")] = true
+		}
 	}
-	var columns map[string]json.RawMessage
-	_ = json.Unmarshal([]byte(row.JSON), &columns)
+	for _, row := range after.Tables["server_processes"].Rows {
+		c.registered[recoveryStartupString(recoveryStartupDecode(row), "instance")] = true
+	}
+	for _, d := range recoveryStartupDeltas(before.Tables["dashboard_builds"], after.Tables["dashboard_builds"], nil) {
+		if d.Before == nil && recoveryStartupString(d.After, "commit") == commit {
+			c.builds[recoveryStartupString(d.After, "build")] = true
+		}
+	}
+	for _, row := range after.Tables["dashboard_build_assets"].Rows {
+		if columns := recoveryStartupDecode(row); c.builds[recoveryStartupString(columns, "build")] {
+			c.assets[recoveryStartupString(columns, "path")] = true
+		}
+	}
+	for _, row := range slices.Concat(before.Tables["events"].Rows, after.Tables["events"].Rows) {
+		if id, ok := recoveryStartupInt(recoveryStartupDecode(row), "id"); ok && id > c.newestEvent {
+			c.newestEvent = id
+		}
+	}
+	return c
+}
+
+func recoveryStartupString(row map[string]json.RawMessage, column string) string {
+	var value string
+	_ = json.Unmarshal(row[column], &value)
+	return value
+}
+
+func recoveryStartupInt(row map[string]json.RawMessage, column string) (int64, bool) {
+	raw := row[column]
+	if len(raw) == 0 || string(raw) == "null" {
+		return 0, false
+	}
+	var value int64
+	return value, json.Unmarshal(raw, &value) == nil
+}
+
+func recoveryStartupTime(row map[string]json.RawMessage, column string) (time.Time, bool) {
+	at, err := time.Parse(time.RFC3339Nano, recoveryStartupString(row, column))
+	return at, err == nil
+}
+
+// recoveryStartupOnly reports whether columns names only columns of allowed.
+func recoveryStartupOnly(columns []string, allowed ...string) bool {
+	return !slices.ContainsFunc(columns, func(column string) bool { return !slices.Contains(allowed, column) })
+}
+
+// recoveryStartupAllowance is what the target's startup may do to the rows of one table: rule says
+// it, for a failure, and allows judges one row change by it.
+type recoveryStartupAllowance struct {
+	rule   string
+	allows func(c *recoveryStartupContext, d recoveryStartupDelta) bool
+}
+
+// recoveryStartupSideAllowance is the allowance of each table that holds a registry instance's rows
+// beside its server_processes row (processes.go Register and prune).
+var recoveryStartupSideAllowance = recoveryStartupAllowance{
+	rule: "rows of its own registry instance added, and a row deleted only with its instance's registry row",
+	allows: func(c *recoveryStartupContext, d recoveryStartupDelta) bool {
+		instance := recoveryStartupString(d.row(), "instance")
+		switch {
+		case d.Before == nil:
+			return c.instances[instance]
+		case d.After == nil:
+			return !c.registered[instance]
+		}
+		return false
+	},
+}
+
+// recoveryStartupAllowances are the row changes R's boot code makes whatever the database holds, by
+// table: its migrations' schema_migrations rows (startup_database.go Migrate), its registry row and
+// the prune of rows ten minutes stale (processes.go Register and prune), the keyword fill's hold
+// (textversions), the passes of the leased loops the exercise does not hold (duty.Exclusive), its
+// display tree build (texttreefill.RecordBuild), its dashboard build (dashboard.Publish), its build
+// announcement (startup.Announcer), the Legion facts consumer's cursor stamps, the keyword fill's
+// hold on its cursor row, and the suggestion outcome pass's cursor and swept marks. Every other
+// table must keep its rows. The registry admits a process before it serves (registry.go
+// joinRegistry), so the target's /healthz answer stands for its own registry row; the allowance
+// takes no second one.
+var recoveryStartupAllowances = map[string]recoveryStartupAllowance{
+	"schema_migrations": {
+		rule: "rows added only for the expectation's migrations",
+		allows: func(c *recoveryStartupContext, d recoveryStartupDelta) bool {
+			return d.Before == nil && slices.Contains(c.expectation.Migrations, recoveryStartupString(d.After, "name"))
+		},
+	},
+	"server_processes": {
+		rule: "its own registry row added, one, and a row deleted only once its heartbeat is more than ten minutes old",
+		allows: func(c *recoveryStartupContext, d recoveryStartupDelta) bool {
+			switch {
+			case d.Before == nil:
+				return len(c.instances) == 1 && c.instances[recoveryStartupString(d.After, "instance")]
+			case d.After == nil:
+				heartbeat, ok := recoveryStartupTime(d.Before, "heartbeat_at")
+				return ok && heartbeat.Before(c.after.Now.Add(-recoveryStartupPruneAge))
+			}
+			return false
+		},
+	},
+	"server_process_keyword_spec_vectors":      recoveryStartupSideAllowance,
+	"server_process_excerpts_owed_by_document": recoveryStartupSideAllowance,
+	"server_process_mergeable_barriers":        recoveryStartupSideAllowance,
+	"duty_holds": {
+		rule: "the keyword fill's hold " + recoveryStartupFillHold + " taken: its row added, or changed in holder, token and expires_at",
+		allows: func(c *recoveryStartupContext, d recoveryStartupDelta) bool {
+			return d.After != nil && recoveryStartupString(d.After, "name") == recoveryStartupFillHold &&
+				recoveryStartupOnly(d.Columns, "holder", "token", "expires_at")
+		},
+	},
+	"duty_passes": {
+		rule: "a pass of a lease the exercise does not hold: its row added, or its boundary moved forward",
+		allows: func(c *recoveryStartupContext, d recoveryStartupDelta) bool {
+			if d.After == nil || slices.Contains(identifierIdleDuties, recoveryStartupString(d.After, "lease")) {
+				return false
+			}
+			if d.Before == nil {
+				return true
+			}
+			was, hadTime := recoveryStartupTime(d.Before, "boundary")
+			is, hasTime := recoveryStartupTime(d.After, "boundary")
+			return recoveryStartupOnly(d.Columns, "boundary") && hadTime && hasTime && !is.Before(was)
+		},
+	},
+	"text_tree_builds": {
+		rule: "its own build's row added, a null-version row added for a build that served unrecorded, and last_started moved",
+		allows: func(c *recoveryStartupContext, d recoveryStartupDelta) bool {
+			switch {
+			case d.After == nil:
+				return false
+			case d.Before == nil:
+				return recoveryStartupString(d.After, "build_commit") == c.commit || string(d.After["version"]) == "null"
+			}
+			return recoveryStartupOnly(d.Columns, "last_started")
+		},
+	},
+	"dashboard_builds": {
+		rule: "its own build's row added",
+		allows: func(c *recoveryStartupContext, d recoveryStartupDelta) bool {
+			return d.Before == nil && c.builds[recoveryStartupString(d.After, "build")]
+		},
+	},
+	"dashboard_build_assets": {
+		rule: "rows of its own build added",
+		allows: func(c *recoveryStartupContext, d recoveryStartupDelta) bool {
+			return d.Before == nil && c.builds[recoveryStartupString(d.After, "build")]
+		},
+	},
+	"dashboard_assets": {
+		rule: "assets of its own build added",
+		allows: func(c *recoveryStartupContext, d recoveryStartupDelta) bool {
+			return d.Before == nil && c.assets[recoveryStartupString(d.After, "path")]
+		},
+	},
+	"server_build_announcements": {
+		rule: "an announcement of its own commit added",
+		allows: func(c *recoveryStartupContext, d recoveryStartupDelta) bool {
+			return d.Before == nil && recoveryStartupString(d.After, "commit") == c.commit
+		},
+	},
+	"issue_facts_cursor": {
+		rule: "updated_at stamped",
+		allows: func(c *recoveryStartupContext, d recoveryStartupDelta) bool {
+			return d.Before != nil && d.After != nil && recoveryStartupOnly(d.Columns, "updated_at")
+		},
+	},
+	"search_text_versions_fill": {
+		rule: "the hold columns holder and token, and updated_at, written",
+		allows: func(c *recoveryStartupContext, d recoveryStartupDelta) bool {
+			return d.Before != nil && d.After != nil && recoveryStartupOnly(d.Columns, "holder", "token", "updated_at")
+		},
+	},
+	"suggestion_outcome_cursor": {
+		rule: "event_id moved forward, to no event past the newest",
+		allows: func(c *recoveryStartupContext, d recoveryStartupDelta) bool {
+			if d.Before == nil || d.After == nil || !recoveryStartupOnly(d.Columns, "event_id") {
+				return false
+			}
+			is, moved := recoveryStartupInt(d.After, "event_id")
+			was, had := recoveryStartupInt(d.Before, "event_id")
+			return moved && is <= c.newestEvent && (!had || is >= was)
+		},
+	},
+	"write_suggestions": {
+		rule: "swept set from false to true",
+		allows: func(c *recoveryStartupContext, d recoveryStartupDelta) bool {
+			return d.Before != nil && d.After != nil && recoveryStartupOnly(d.Columns, "swept") &&
+				string(d.Before["swept"]) == "false" && string(d.After["swept"]) == "true"
+		},
+	},
+}
+
+// recoveryStartupChanges names each change from c.before to c.after that the target's startup may
+// not make, table by table in name order: a table one snapshot holds and the other does not, but a
+// table the expectation's migrations create and a partition of meaning_vectors, which the index
+// build loop makes for a project that lacks one; each schema entry added, removed or redefined, but
+// the expectation's additions, which after must hold and before must not; and, in each table, the
+// first row change its allowance (recoveryStartupAllowances) does not permit, any change in a table
+// that has none. A row is named by its key's values as identifierSnapshotValue shows them, and a
+// changed row by the columns that changed, so no change holds a stored value.
+func recoveryStartupChanges(c *recoveryStartupContext) []string {
+	changes := []string{}
+	for _, table := range sortedMapKeys(c.before.Tables, c.after.Tables) {
+		old, had := c.before.Tables[table]
+		next, has := c.after.Tables[table]
+		switch {
+		case !has:
+			changes = append(changes, fmt.Sprintf("table %s: present before the startup and absent after it", table))
+			continue
+		case !had:
+			if !slices.Contains(c.expectation.RecoveryOnly, table) && next.PartitionOf != "meaning_vectors" {
+				changes = append(changes, fmt.Sprintf("table %s: absent before the startup and present after it", table))
+			}
+			continue
+		}
+		changes = append(changes, recoveryStartupSchemaChanges(table, old, next, c.expectation.Additions[table])...)
+		if row := recoveryStartupRowChanges(c, table, old, next); row != "" {
+			changes = append(changes, fmt.Sprintf("table %s: %s", table, row))
+		}
+	}
+	return changes
+}
+
+func recoveryStartupSchemaChanges(table string, old, next recoveryStartupTable, added map[string]map[string]string) []string {
+	var changes []string
+	for _, kind := range sortedMapKeys(old.Schema, next.Schema) {
+		for _, name := range sortedMapKeys(old.Schema[kind], next.Schema[kind]) {
+			was, held := old.Schema[kind][name]
+			is, holds := next.Schema[kind][name]
+			allowed, named := added[kind][name]
+			switch {
+			case held && named:
+				changes = append(changes, fmt.Sprintf("table %s: %s %s, which the startup must add, was there before it", table, kind, name))
+			case held && !holds:
+				changes = append(changes, fmt.Sprintf("table %s: %s %s removed", table, kind, name))
+			case held && was != is:
+				changes = append(changes, fmt.Sprintf("table %s: %s %s redefined", table, kind, name))
+			case !held && (!named || (allowed != "" && allowed != is)):
+				changes = append(changes, fmt.Sprintf("table %s: %s %s added", table, kind, name))
+			}
+		}
+	}
+	for _, kind := range slices.Sorted(maps.Keys(added)) {
+		for _, name := range slices.Sorted(maps.Keys(added[kind])) {
+			if _, holds := next.Schema[kind][name]; !holds {
+				changes = append(changes, fmt.Sprintf("table %s: %s %s, which the startup must add, is missing", table, kind, name))
+			}
+		}
+	}
+	return changes
+}
+
+// recoveryStartupRowChanges names the first row change of table, in primary key order, that its
+// allowance does not permit, and how many more there are; "" where there is none.
+func recoveryStartupRowChanges(c *recoveryStartupContext, table string, old, next recoveryStartupTable) string {
+	allowance, allowed := recoveryStartupAllowances[table]
+	var first string
+	refused := 0
+	for _, d := range recoveryStartupDeltas(old, next, c.expectation.Additions[table]["column"]) {
+		if allowed && allowance.allows(c, d) {
+			continue
+		}
+		if refused++; first != "" {
+			continue
+		}
+		switch {
+		case d.Before == nil:
+			first = recoveryStartupRowName(next, d) + " added"
+		case d.After == nil:
+			first = recoveryStartupRowName(old, d) + " deleted"
+		default:
+			first = recoveryStartupRowName(old, d) + " changed in " + strings.Join(d.Columns, ", ")
+		}
+	}
+	if first == "" {
+		return ""
+	}
+	if allowed {
+		first += ", beyond what the startup may do: " + allowance.rule
+	}
+	if refused > 1 {
+		first += fmt.Sprintf(" (and %d more rows)", refused-1)
+	}
+	return first
+}
+
+func recoveryStartupRowName(table recoveryStartupTable, d recoveryStartupDelta) string {
+	if len(table.PrimaryKey) == 0 {
+		return "no-primary-key row " + d.Key
+	}
 	values := make([]string, len(table.PrimaryKey))
 	for i, column := range table.PrimaryKey {
-		values[i] = column + "=" + identifierSnapshotValue(columns[column])
+		values[i] = column + "=" + identifierSnapshotValue(d.row()[column])
 	}
 	return "row {" + strings.Join(values, ", ") + "}"
+}
+
+// recoveryStartupMigrations is the versions schema_migrations holds in snapshot, in version order.
+func recoveryStartupMigrations(snapshot recoveryStartupSnapshot) []recoveryMigration {
+	var migrations []recoveryMigration
+	for _, row := range snapshot.Tables["schema_migrations"].Rows {
+		columns := recoveryStartupDecode(row)
+		version, _ := recoveryStartupInt(columns, "version")
+		migrations = append(migrations, recoveryMigration{Version: version, Name: recoveryStartupString(columns, "name")})
+	}
+	slices.SortFunc(migrations, func(a, b recoveryMigration) int {
+		switch {
+		case a.Version < b.Version:
+			return -1
+		case a.Version > b.Version:
+			return 1
+		}
+		return 0
+	})
+	return migrations
 }
 
 // recoveryStartupMigrationsAdded answers the versions after records and before does not, in version
@@ -3765,11 +4240,11 @@ func recoveryStartupMigrationsAdded(before, after []recoveryMigration, expected 
 }
 
 // recoveryJudgeStartup holds the image's startup to its commit's expectation
-// (recoveryStartupExpectations): across it, every table of recoveryStartupTables keeps its rows and
-// its schema but the named additions (recoveryStartupChanges), and schema_migrations gains exactly
-// the expected versions. It retains both snapshots, the changes and the migrations in
-// recovery-startup-state.json, with the tables only the image's schema holds, binds that file in
-// report, and fails the run naming each problem.
+// (recoveryStartupExpectations) and to recoveryStartupAllowances: across it, every table of schema
+// public keeps its rows and its schema but what those permit (recoveryStartupChanges), and
+// schema_migrations gains exactly the expected versions. It retains both snapshots, the changes,
+// the migrations and the tables only the image's schema holds in recovery-startup-state.json, binds
+// that file in report, and fails the run naming each problem.
 func recoveryJudgeStartup(t *testing.T, in recoveryInputs, report *recoveryEvidenceReport, before, after recoveryStartupSnapshot) {
 	t.Helper()
 	expectation, reviewed := recoveryStartupExpectations[in.Commit]
@@ -3777,21 +4252,23 @@ func recoveryJudgeStartup(t *testing.T, in recoveryInputs, report *recoveryEvide
 	if !reviewed {
 		problems = append(problems, "no reviewed startup expectation names recovery commit "+in.Commit)
 	}
-	for _, table := range recoveryStartupTables {
-		if _, read := before.Tables[table]; !read {
-			problems = append(problems, "table "+table+": absent before the startup")
-		}
-	}
-	changes := recoveryStartupChanges(before, after, expectation.Additions)
+	changes := recoveryStartupChanges(newRecoveryStartupContext(in.Commit, expectation, before, after))
 	problems = append(problems, changes...)
-	added, err := recoveryStartupMigrationsAdded(before.Migrations, after.Migrations, expectation.Migrations)
+	added, err := recoveryStartupMigrationsAdded(recoveryStartupMigrations(before), recoveryStartupMigrations(after), expectation.Migrations)
 	if err != nil {
 		problems = append(problems, "schema_migrations: "+err.Error())
 	}
-	recoveryOnly := []string{}
-	for _, table := range after.PublicTables {
-		if !slices.Contains(before.PublicTables, table) {
+	compared, recoveryOnly, partitions := []string{}, []string{}, []string{}
+	for _, table := range sortedMapKeys(before.Tables, after.Tables) {
+		_, had := before.Tables[table]
+		next, has := after.Tables[table]
+		switch {
+		case had && has:
+			compared = append(compared, table)
+		case has && slices.Contains(expectation.RecoveryOnly, table):
 			recoveryOnly = append(recoveryOnly, table)
+		case has && next.PartitionOf == "meaning_vectors":
+			partitions = append(partitions, table)
 		}
 	}
 	applied := make([]string, len(added))
@@ -3800,8 +4277,9 @@ func recoveryJudgeStartup(t *testing.T, in recoveryInputs, report *recoveryEvide
 	}
 	encoded, err := json.MarshalIndent(map[string]any{
 		"role": in.Role, "target_label": in.targetLabel(), "rehearsal_notice": in.Banner, "recovery_commit": in.Commit,
-		"compared_tables": recoveryStartupTables, "expectation": expectation, "before": before, "after": after,
-		"changes": changes, "added_migrations": added, "recovery_only_tables": recoveryOnly, "problems": append([]string{}, problems...),
+		"compared_tables": compared, "recovery_only_tables": recoveryOnly, "created_partitions": partitions,
+		"expectation": expectation, "before": before, "after": after,
+		"changes": changes, "added_migrations": added, "problems": append([]string{}, problems...),
 	}, "", "  ")
 	if err != nil {
 		t.Fatalf("encode the startup state: %v", err)
@@ -3817,8 +4295,34 @@ func recoveryJudgeStartup(t *testing.T, in recoveryInputs, report *recoveryEvide
 	if len(problems) > 0 {
 		t.Fatalf("%s startup changed what the exercise reads or applied other migrations:\n  %s", in.targetLabel(), strings.Join(problems, "\n  "))
 	}
-	t.Logf("%s startup left the %d tables the exercise reads as H left them but the named additions, applied %d migrations, and made the tables %s",
-		in.targetLabel(), len(recoveryStartupTables), len(applied), strings.Join(recoveryOnly, ", "))
+	t.Logf("%s startup kept the %d tables of schema public it found, but what its allowances permit, applied %d migrations, and made the tables %s",
+		in.targetLabel(), len(compared), len(applied), strings.Join(slices.Concat(recoveryOnly, partitions), ", "))
+}
+
+// recoveryAwaitEditNotices waits, while H still serves, until no edit notice is due: a person's
+// document write opens one, which the sweep sends 30 s later (docs/edit_notices.go
+// defaultEditNoticeQuiet) by appending an artifact.human_edited event, so a notice still due when H
+// stops would be the recovery target's write to events at its startup.
+func recoveryAwaitEditNotices(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	testwait.Eventually(t, "document_edit_notices to hold no row with a due_at before H stops", func() bool {
+		var due int64
+		err := pool.QueryRow(context.Background(), `SELECT count(*) FROM document_edit_notices WHERE due_at IS NOT NULL`).Scan(&due)
+		return err == nil && due == 0
+	})
+}
+
+// recoveryAwaitBM25Fill waits until the recovery target's BM25 counts fill records its pass done
+// (search_items_bm25_fill.done, migration 20261213152844), after which its startup writes neither
+// BM25 table: the fill starts once the target serves, and a batch of it inside a recovery window
+// would fail that window's table guard.
+func recoveryAwaitBM25Fill(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	testwait.Eventually(t, "search_items_bm25_fill.done after the recovery target serves", func() bool {
+		var done bool
+		err := pool.QueryRow(context.Background(), `SELECT done FROM search_items_bm25_fill`).Scan(&done)
+		return err == nil && done
+	})
 }
 
 // recoveryLongestSearchText reads the length in bytes of the longest text of search_items: the
@@ -4480,9 +4984,10 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 		abandonedKeys[hResumed.Login+"|"+hResumed.Key] = true
 
 		allKeysAfterH = recoverySnapshotAllKeys(t, pool)
-		// H's own background passes finish the work its writes left (the coverage fold, the search
-		// index) while it still runs, so the startup snapshot holds what H left and none of that
-		// work falls to the recovery target's first passes.
+		// H's own background passes finish the work its writes left (the edit notices, the coverage
+		// fold, the search index) while it still runs, so the startup snapshot holds what H left and
+		// none of that work falls to the recovery target's first passes.
+		recoveryAwaitEditNotices(t, pool)
 		dbStack.quiesce(t, "before H stops")
 	}) {
 		return
@@ -4511,6 +5016,7 @@ func TestIdentifierRefusalsRecoveryLive(t *testing.T) {
 	t.Logf("%s ready: commit=%s schema_version=%d versions_rc=%d starts=%d", in.targetLabel(), health.Commit, health.SchemaVersion, versionsRC, starts)
 	// The settle lets the target's first background passes run before the snapshot, so a write of
 	// theirs lands in this check rather than in a recovery window.
+	recoveryAwaitBM25Fill(t, pool)
 	dbStack.quiesce(t, "after "+in.targetLabel()+" startup")
 	recoveryJudgeStartup(t, in, &report, startupBefore, recoveryReadStartupSnapshot(t, pool, "after "+in.targetLabel()+" startup"))
 
