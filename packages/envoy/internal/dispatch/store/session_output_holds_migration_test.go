@@ -120,3 +120,46 @@ func TestSessionOutputHoldsMigrationPreservesAttemptReasonsAndRollbackBoundary(t
 		t.Fatalf("session output hold after reapplying: %v", err)
 	}
 }
+
+// The rollback waits for 20261214193336's, which replaces the session check again: run first, it
+// would leave that migration recorded with its widening gone, never applied again. The holds here
+// fit the check it would put back, so only that order refuses it. Rolled back in order, each
+// undoes its own widening, and the next boot applies both again.
+func TestSessionOutputHoldsRollbackWaitsForTheLaterWideningsRollback(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	store := openMigratedTestStore(t, heldUndecidedInputVersion)
+	if _, err := store.Pool.Exec(ctx, `insert into session_holds (session_id, held_count, held_reason) values ('record', 1, 'record_unsaved')`); err != nil {
+		t.Fatalf("seed a session hold: %v", err)
+	}
+	read := func() string {
+		var state string
+		if err := store.Pool.QueryRow(ctx, `select jsonb_agg(h order by session_id)::text from session_holds h`).Scan(&state); err != nil {
+			t.Fatal(err)
+		}
+		return state
+	}
+	const input = `insert into session_holds (session_id, held_count, held_reason) values ('input', 1, 'undecided_input')`
+	down := rollback(t, "20261214042049_session_output_holds")
+	requireRollbackWaits(t, store, down, sessionOutputHoldsVersion, heldUndecidedInputVersion, read)
+	if _, err := store.Pool.Exec(ctx, input); err != nil {
+		t.Fatalf("the later widening after the refused rollback: %v", err)
+	}
+	if _, err := store.Pool.Exec(ctx, `delete from session_holds`); err != nil {
+		t.Fatalf("drain the session holds: %v", err)
+	}
+	for _, earlier := range []string{rollback(t, "20261214193336_held_undecided_input"), down} {
+		if _, err := store.Pool.Exec(ctx, earlier); err != nil {
+			t.Fatalf("roll back in order: %v", err)
+		}
+	}
+	if migrationRecorded(t, store, heldUndecidedInputVersion) || migrationRecorded(t, store, sessionOutputHoldsVersion) {
+		t.Fatal("a rollback kept its migration record")
+	}
+	if err := store.migrate(ctx, migrationsThrough(t, heldUndecidedInputVersion)); err != nil {
+		t.Fatalf("reapply both migrations: %v", err)
+	}
+	if _, err := store.Pool.Exec(ctx, input+`, ('output', 1, 'output_unsaved')`); err != nil {
+		t.Fatalf("both widenings after reapplying: %v", err)
+	}
+}

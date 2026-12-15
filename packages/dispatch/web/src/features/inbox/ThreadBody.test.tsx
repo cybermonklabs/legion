@@ -19,6 +19,7 @@ import type {
   MyReplyThreadRow,
 } from "../../api/types";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
+import { heldNotice, nativeWriteNotice, notYetKnownText } from "../conversation/delivery";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -416,6 +417,56 @@ for (const [receipt, earlierWritten] of [
       expect(body).not.toHaveTextContent(/session answered with an error/i);
       expect(body.querySelector("[data-inbox-agent-composer]")).not.toBeNull();
     }
+  });
+}
+
+// A Send the session answered that it cannot tell yet whether it arrived reads as the live view
+// reads it (`attemptLines`): the waiting line and the not-yet-known words, or, for the undecided
+// input, its held line in the waiting line's place. Control: a thread that draws no status for
+// the not-yet-known outcome shows neither.
+for (const held of [false, true]) {
+  test(`Inbox shows a Send the session cannot tell about yet as not yet known${held ? ", with the undecided input's held line" : ""}`, async () => {
+    listed([session]);
+    spy("listAgentMessages", [
+      {
+        message: message("message-1", "Have a look at the build", {
+          deliveries: [
+            {
+              ...messageDeliveryFields(),
+              accepted_as: "user_turn",
+              accepted_at: "2026-10-12T01:00:05Z",
+              attempt: 1,
+              created_at: "2026-10-12T01:00:01Z",
+              delivery: "steer",
+              envelope_id: "envelope-1",
+              error: null,
+              message_id: "message-1",
+              reply_id: null,
+              reply_reason: "transcript_unread",
+              session_id: "planner",
+              state: "sent",
+              write_receipt: "pending",
+              ...(held
+                ? { held_at: "2026-10-12T01:00:06Z", held_reason: "undecided_input" as const }
+                : {}),
+            },
+          ],
+        }),
+        replies: [],
+      } satisfies MessageRead,
+    ]);
+    renderCard(plannerAgentRow({ unread_reply_ids: [] }));
+    const body = await screen.findByTestId("inbox-thread-agent");
+    expect(await within(body).findByText(notYetKnownText)).toBeInTheDocument();
+    const waiting = nativeWriteNotice("pending") ?? "";
+    if (held) {
+      expect(within(body).getByText(heldNotice("undecided_input") ?? "")).toBeInTheDocument();
+      expect(within(body).queryByText(waiting)).toBeNull();
+    } else {
+      expect(within(body).getByText(waiting)).toBeInTheDocument();
+    }
+    expect(within(body).queryByText(/^Failed:/)).toBeNull();
+    expect(within(body).queryByTestId("agent-reply-accepted")).toBeNull();
   });
 }
 

@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  A reader of an attempt's held_reason or reply_reason, in MessageDeliverySchema and the message.delivery reader MessageDeliveryEventPayloadSchema, reads a reason this release does not know, one a later Dispatch adds, as UNKNOWN_REASON ("unknown") through the new readReason, where it refused the whole attempt or receipt before. The known reasons keep their types, a value that is no text is still refused, and WrittenMessageDeliveryEventPayloadSchema, what Dispatch writes, still holds only the known reasons. The session-only output_unsaved and output_and_messages on an attempt now read as unknown rather than as a refusal. The held-report route's regenerated OpenAPI description names awaiting_take.
+time: 2026-12-15T12:00:00Z
+custom:
+  Issue: pr7226
