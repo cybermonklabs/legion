@@ -278,11 +278,12 @@ that no reference allows fails. The clean comes first so that every run checks e
 
 CI checks the same four programs as four Bazel targets that run at once, one for each program
 (`//packages/dispatch:typecheck_app`, `:typecheck_scripts`, `:typecheck_test` and
-`:typecheck_e2e`, each `tsc -p <program> --noEmit`). A program that references others reads their
-declarations, which `bun run typecheck:declarations` writes under `.tsbuild/` without checking
-them (`tsc -b --noCheck` over `web/tsconfig.test.json`, which references the app and the
-scripts). To check one program by hand, run `bun run typecheck:declarations`, then
-`bunx tsc -p e2e/tsconfig.json --noEmit` (or the program you changed).
+`:typecheck_e2e`, each `bun x --bun tsc -p <program> --noEmit` on the pinned Bun). A program that
+references others reads their declarations, which `bun run typecheck:declarations` writes under
+`.tsbuild/` without checking them (`tsc -b --noCheck` over `web/tsconfig.test.json`, which
+references the app and the scripts). To check one program by hand, run
+`bun run typecheck:declarations`, then `bun x --bun tsc -p e2e/tsconfig.json --noEmit` (or the
+program you changed).
 
 The browser suite's guides are `e2e/README.md` (the end-to-end suite, its projects and its Playwright configuration), `e2e/acceptance/README.md` (the acceptance drivers), `e2e/stub/README.md` (the stubbed layer), and the sections "A Dispatch browser row" and "What a spec costs the browser lane" of `docs/testing.md` at the repository root.
 
