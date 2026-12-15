@@ -541,7 +541,10 @@ filegroup(
 filegroup(
     name = "files_fixtures_github_recorded_any",
     srcs = glob(["fixtures/github/recorded/*"]),
-    visibility = ["//packages/envoy/loadtest/cmd/webhook-corpus:__pkg__"],
+    visibility = [
+        "//packages/envoy/internal/webhook:__pkg__",
+        "//packages/envoy/loadtest/cmd/webhook-corpus:__pkg__",
+    ],
 )
 
 # Slack's published bodies, read by the corpus generator's tests.
