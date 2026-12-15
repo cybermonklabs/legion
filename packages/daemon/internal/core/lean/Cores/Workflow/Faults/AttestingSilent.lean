@@ -53,7 +53,7 @@ theorem settled_ne {pre : Stepping} {out : State × List Effect} (hS : Settles p
 /-- Clause 17 fails: the merger's completion asks the close judged, and `silentMerger` emits nothing. -/
 theorem refutes_merger : ¬ ValidReportAdvances silentMerger := by
   intro h
-  obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, hM, -, -, -, -⟩ := h mergerPlan 200 merger
+  obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, hM, -, -, -, -⟩ := h mergerPlan 200 merger (by decide +kernel)
   obtain ⟨⟨hT, hnc, hmc, he, -⟩, -⟩ := silences
   obtain ⟨pre, hS, hO⟩ := hM hT hnc hmc
   exact settled_ne hS (same_ne hO.2.2.2.2.2.2.2 (by simp)) he
@@ -61,7 +61,7 @@ theorem refutes_merger : ¬ ValidReportAdvances silentMerger := by
 /-- Clause 18 fails: the held implementation tells the owner `pr-missing`, and `silentHeld` emits nothing. -/
 theorem refutes_held : ¬ ValidReportAdvances silentHeld := by
   intro h
-  obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, hH, -, -⟩ := h heldPlan 200 heldReport
+  obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, -, hH, -, -⟩ := h heldPlan 200 heldReport (by decide +kernel)
   obtain ⟨-, ⟨hv, hnl, hh, he, -⟩⟩ := silences
   obtain ⟨pre, hS, -, -, -, -, -, hSame, -⟩ := hH hv rfl hnl hh
   exact settled_ne hS (same_ne hSame (by simp)) he
