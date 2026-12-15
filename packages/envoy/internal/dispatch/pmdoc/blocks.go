@@ -529,8 +529,16 @@ func (d ValidDocument) DeleteTableRow(blockID string, index int) (*Node, error) 
 	if index == 0 {
 		header := outTable.Children[1]
 		header.Type = "table_header_row"
+		var plain func(*Node)
+		plain = func(n *Node) {
+			n.Marks = nil
+			for _, child := range n.Children {
+				plain(child)
+			}
+		}
 		for _, cell := range header.Children {
 			cell.Type = "table_header"
+			plain(cell)
 		}
 		children = append(children, header)
 		children = append(children, outTable.Children[2:]...)
