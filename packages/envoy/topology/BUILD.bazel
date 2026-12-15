@@ -18,6 +18,7 @@ go_test(
     data = glob(["testdata/**"]) + [
         "//packages/envoy/scripts:files_fixtures_github_recorded_any",  # keep
     ],
+    tags = ["native-envoy-go"],
     deps = [
         ":topology",
         "//packages/envoy/consumernames",

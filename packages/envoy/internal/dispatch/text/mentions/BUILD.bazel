@@ -31,5 +31,6 @@ go_test(
         "//packages/envoy/internal/dispatch/text:testdata/head-refs.json",  # keep
     ],
     embed = [":mentions"],
+    tags = ["native-envoy-go"],
     deps = ["//packages/envoy/internal/dispatch/text"],
 )
