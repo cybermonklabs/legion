@@ -136,17 +136,18 @@ func minute(at time.Time) time.Time { return at.UTC().Truncate(time.Minute) }
 // later sweep whose own now puts that key behind the margin.
 const strayMargin = cursorOverlap + time.Minute
 
-// openDue returns the open deliveries the index says need a sweep in the window from floor to now,
-// newest first, and how many entries its watch delivered. One the listing returned is left to the
-// listing, which has its attempts, and an entry a record disowns is deleted as it is read: a
-// sweeper that died between its index write and its record write, or between a record write and
-// the delete of the entry before it, leaves one stray entry, and the sweep that reads it repairs
-// it. A record disowns an entry by being closed, by being gone, or by naming an entry of its own;
-// a record that names no entry at all disowns none. That last is a record whose writer did not
-// keep the field -- a build without this index, which an ordinary rolling deploy and a rollback
-// both leave records of -- so its entry is adopted rather than deleted, its delivery is decided
-// like any other due one, and the write that decides it gives the record an entry of its own again
-// (decide).
+// openDue returns the open deliveries of this sweeper's hook that the index says need a sweep in
+// the window from floor to now, newest first, and how many entries its watch delivered. One this
+// sweep decided already from its listing is left out, and an entry a record disowns is deleted as
+// it is read: a sweeper that died between its index write and its record write, or between a
+// record write and the delete of the entry before it, leaves one stray entry, and the sweep that
+// reads it repairs it. A record disowns an entry by being closed, by being gone, or by naming an
+// entry of its own; a record that names no entry at all disowns none. That last is a record whose
+// writer did not keep the field -- a build without this index, which an ordinary rolling deploy
+// and a rollback both leave records of -- so its entry is adopted rather than deleted, its
+// delivery is decided like any other due one, and the write that decides it gives the record an
+// entry of its own again (decide). An entry whose record is another hook's is that hook's sweep's
+// to read, and is left as it is.
 //
 // A stray is deleted only once its key is older than strayMargin before now. An entry is written
 // before the record that names it, so an entry keyed in that margin may be one another sweeper is
@@ -168,7 +169,7 @@ const strayMargin = cursorOverlap + time.Minute
 // holds, and fails otherwise; a sweep that read some of its due entries and called itself complete
 // would advance its cursor past the rest, and nothing would ever bring those deliveries back. That
 // is the one way this design could lose a delivery.
-func (s *Sweeper) openDue(listed map[string][]githubapp.Delivery, floor, now time.Time, dryRun bool) ([]openRecord, int, error) {
+func (s *Sweeper) openDue(decided map[string]bool, floor, now time.Time, dryRun bool) ([]openRecord, int, error) {
 	// An entry's value is empty and its record is read by its own key, so the watch asks for no
 	// value, and the keys are taken first: a Get for each inside the watch's loop would hold the
 	// watch open for as long as the records take to read.
@@ -200,6 +201,9 @@ func (s *Sweeper) openDue(listed map[string][]githubapp.Delivery, floor, now tim
 			}
 			continue
 		}
+		if current.Hook != s.Hook {
+			continue
+		}
 		// The filters are disjoint, so every key reaches this loop once, and of two keys naming
 		// one GUID at most one is the Pending its record names -- but a record that names none is
 		// adopted by each key that names it, so two entries can reach here for one delivery. The
@@ -212,7 +216,7 @@ func (s *Sweeper) openDue(listed map[string][]githubapp.Delivery, floor, now tim
 			continue
 		}
 		seen[guid] = true
-		if _, listedNow := listed[guid]; listedNow {
+		if decided[guid] {
 			continue
 		}
 		open = append(open, openRecord{guid: guid, record: current, revision: revision})
@@ -221,15 +225,16 @@ func (s *Sweeper) openDue(listed map[string][]githubapp.Delivery, floor, now tim
 	return open, scan.Puts, nil
 }
 
-// indexKey marks the bucket as one whose open records all have an index entry, and holds the
-// moment the back-fill that wrote it worked from (backfillIndex). A sweep that finds that moment
-// no further behind than Lookback reads only the window its index names; one that finds it
-// further behind, or finds no marker at all, reads every record the bucket holds once more. So
-// the whole-bucket read is one an hour at most for as long as the back-fills land. Two things
-// keep every sweep reading the whole bucket, and they end differently: a back-fill that left a
-// record unindexed writes no marker, which lasts until a back-fill lands; and a cursor carrying
-// no `indexed` mark says a build without the index has swept, which lasts until a sweep of this
-// build runs to its end and writes its own cursor (Sweep), whatever the marker says.
+// indexKey marks the hook's records as all having an index entry, and holds the moment the
+// back-fill that wrote it worked from (backfillIndex); each hook keeps its own (stateKey), since
+// each back-fill reads its own hook's records alone. A sweep that finds that moment no further
+// behind than Lookback reads only the window its index names; one that finds it further behind,
+// or finds no marker at all, reads every record the bucket holds once more. So the whole-bucket
+// read is one an hour at most for as long as the back-fills land. Two things keep every sweep
+// reading the whole bucket, and they end differently: a back-fill that left a record unindexed
+// writes no marker, which lasts until a back-fill lands; and a cursor carrying no `indexed` mark
+// says a build without the index has swept, which lasts until a sweep of this build runs to its
+// end and writes its own cursor (Sweep), whatever the marker says.
 const indexKey = "index"
 
 // indexMarker is what the marker holds: the moment the back-fill that wrote it worked from, which
@@ -242,11 +247,12 @@ type indexMarker struct {
 	At time.Time `json:"at"`
 }
 
-// backfillIndex gives an index entry, and the Pending that names it, to every open record that has
-// none, marks the bucket indexed, and answers whether it finished: a record it could not index
-// leaves the bucket unmarked and the sweep incomplete (Sweep), so the next sweep reads every
-// record again and repairs what this one left. A build that writes entries meets a bucket an older
-// one filled with records that have none at all, and an index read would never return them.
+// backfillIndex gives an index entry, and the Pending that names it, to every open record of the
+// hook that has none, marks the hook's records indexed, and answers whether it finished: a record
+// it could not index leaves the marker unwritten and the sweep incomplete (Sweep), so the next
+// sweep reads every record again and repairs what this one left. A build that writes entries meets
+// a bucket an older one filled with records that have none at all, and an index read would never
+// return them. A record this sweep decided from its listing has its entry already.
 //
 // A record counts as indexed only when its write landed. A write the bucket refused wrote no entry
 // a record names, and one that lost its compare-and-set may have lost it to a build that writes no
@@ -258,17 +264,18 @@ type indexMarker struct {
 // The marker is what holds this off between back-fills, and the moment it holds is what brings it
 // back: a sweep back-fills once that moment is further behind than Lookback. That is what reaches
 // a record a build without the Pending field created at its first claim, with no entry and no
-// Pending, which is listed only while its failed attempt is inside Lookback and read by nothing
-// after that. Reading every record once a Lookback finds such a record whatever that build did,
-// including the build whose sweeps are all cut short -- a SIGTERM in the pace wait, the cap of 300
-// requests, a rate limit -- and so writes no cursor of its own at all.
+// Pending, which is listed only while its failed attempt is no older than the cursor less
+// cursorOverlap, and read by nothing after that. Reading every record once a Lookback finds such a
+// record whatever that build did, including the build whose sweeps are all cut short -- a SIGTERM
+// in the pace wait, the cap of 300 requests, a rate limit -- and so writes no cursor of its own at
+// all.
 //
 // olderBuild is the other way past the marker: a sweep that reads a cursor without the mark this
 // build always writes (cursorRecord) knows a build that writes no entry has swept since, and
 // back-fills at once rather than within the hour. The records that build rewrote rather than
 // created keep the entry that names them, which openDue adopts rather than deletes (decide). A
 // dry run writes neither the entries nor the marker.
-func (s *Sweeper) backfillIndex(listed map[string][]githubapp.Delivery, now time.Time, dryRun, olderBuild bool) (bool, error) {
+func (s *Sweeper) backfillIndex(decided map[string]bool, now time.Time, dryRun, olderBuild bool) (bool, error) {
 	if dryRun {
 		return true, nil
 	}
@@ -281,7 +288,7 @@ func (s *Sweeper) backfillIndex(listed map[string][]githubapp.Delivery, now time
 			return true, nil
 		}
 	}
-	open, err := s.scanOpenRecords(listed)
+	open, err := s.scanOpenRecords(decided)
 	if err != nil {
 		return false, err
 	}
@@ -318,7 +325,7 @@ func (s *Sweeper) backfillIndex(listed map[string][]githubapp.Delivery, now time
 	}
 	marker, err := json.Marshal(indexMarker{At: now})
 	if err == nil {
-		_, err = s.state.Put(indexKey, marker)
+		_, err = s.state.Put(s.stateKey(indexKey), marker)
 	}
 	if err != nil {
 		s.Logger.Warn("webhook redelivery index not marked back-filled; the next sweep reads every record again", "error", bucketErr(err))
@@ -332,7 +339,7 @@ func (s *Sweeper) backfillIndex(listed map[string][]githubapp.Delivery, now time
 // build wrote before the marker carried one -- says nothing about when its back-fill ran, so it
 // is read as a marker to replace rather than as an error.
 func (s *Sweeper) indexFresh(now time.Time) (bool, error) {
-	entry, err := s.state.Get(indexKey)
+	entry, err := s.state.Get(s.stateKey(indexKey))
 	if errors.Is(err, nats.ErrKeyNotFound) {
 		return false, nil
 	}

@@ -65,6 +65,7 @@ type Webhook struct {
 
 	mu        sync.Mutex
 	log       []Delivery // in the order GitHub recorded them
+	positions map[int64]int
 	payloads  map[int64]Attempt
 	nextID    int64
 	redeliver func(Attempt) int
@@ -73,6 +74,11 @@ type Webhook struct {
 	limits    map[string]limit // by method: the listing is GET, a redelivery request POST
 	requests  []int64
 	listings  int
+	cursors   []string
+	failAfter int
+	failWith  int
+	budget    int
+	spent     int
 	now       func() time.Time
 }
 
@@ -86,6 +92,7 @@ func NewWebhook(t testing.TB, publicKey *rsa.PublicKey, clientID string, redeliv
 		publicKey: publicKey,
 		clientID:  clientID,
 		payloads:  map[int64]Attempt{},
+		positions: map[int64]int{},
 		nextID:    3_844_000_000_000_000_000,
 		redeliver: redeliver,
 		refusals:  map[int64]int{},
@@ -134,9 +141,34 @@ func (w *Webhook) recordLocked(attempt Attempt, action string, repositoryID int6
 	if action != "" {
 		delivery.Action = &action
 	}
+	w.positions[delivery.ID] = len(w.log)
 	w.log = append(w.log, delivery)
 	w.payloads[delivery.ID] = attempt
 	return delivery
+}
+
+// StartIDsAt makes the next attempt's id next plus the fake's step, so two fakes in one test give
+// their attempts ids that never meet: each fake otherwise counts from the same first id.
+func (w *Webhook) StartIDsAt(next int64) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.nextID = next
+}
+
+// FailListingAfter makes GitHub answer status to the listing request that comes after the next
+// served of them, once: a listing interrupted part way, after served pages.
+func (w *Webhook) FailListingAfter(served, status int) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.failAfter, w.failWith = w.listings+served+1, status
+}
+
+// ListingCursors returns the cursor each listing request carried, in order, "" for a request of
+// the first page.
+func (w *Webhook) ListingCursors() []string {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return slices.Clone(w.cursors)
 }
 
 // statusText is the attempt's status: OK for a 2xx answer, and for any other the failure GitHub
@@ -233,6 +265,32 @@ func (w *Webhook) Log() []Delivery {
 	return slices.Clone(w.log)
 }
 
+// SetRateBudget makes GitHub count each listing and redelivery request against a budget of limit
+// calls, started afresh, and answer it with the X-RateLimit headers GitHub answers an App's calls
+// with: the budget, what is left of it, what was used, a reset an hour on and the core resource.
+// Zero sends no such headers, as the fake does until this is called.
+func (w *Webhook) SetRateBudget(limit int) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.budget, w.spent = limit, 0
+}
+
+// charge counts r against the budget SetRateBudget set and names what is left in rw's headers.
+func (w *Webhook) charge(rw http.ResponseWriter) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.budget == 0 {
+		return
+	}
+	w.spent++
+	header := rw.Header()
+	header.Set("X-RateLimit-Limit", strconv.Itoa(w.budget))
+	header.Set("X-RateLimit-Remaining", strconv.Itoa(max(w.budget-w.spent, 0)))
+	header.Set("X-RateLimit-Used", strconv.Itoa(w.spent))
+	header.Set("X-RateLimit-Reset", strconv.FormatInt(w.now().Add(time.Hour).Unix(), 10))
+	header.Set("X-RateLimit-Resource", "core")
+}
+
 // Listings counts list requests served.
 func (w *Webhook) Listings() int {
 	w.mu.Lock()
@@ -242,16 +300,28 @@ func (w *Webhook) Listings() int {
 
 // list pages the log newest first, as GitHub does: per_page (default 30, at most 100), an
 // opaque cursor carried in the Link header's rel="next" URL, and the optional status filter
-// (success is 200-399, failure 400-599).
+// (success is 200-399, failure 400-599). It reads only the rows of the page it serves and the one
+// after, so a log of a hundred thousand attempts costs a request no more than a short one.
 func (w *Webhook) list(rw http.ResponseWriter, r *http.Request) {
 	w.verifyAppJWT(r)
+	w.charge(rw)
+	query := r.URL.Query()
 	w.mu.Lock()
 	w.listings++
+	w.cursors = append(w.cursors, query.Get("cursor"))
+	fail := w.failAfter == w.listings
+	if fail {
+		w.failAfter = 0
+	}
+	failWith := w.failWith
 	w.mu.Unlock()
+	if fail {
+		http.Error(rw, `{"message":"Server Error"}`, failWith)
+		return
+	}
 	if w.limited(rw, r) {
 		return
 	}
-	query := r.URL.Query()
 	perPage := 30
 	if raw := query.Get("per_page"); raw != "" {
 		parsed, err := strconv.Atoi(raw)
@@ -266,46 +336,52 @@ func (w *Webhook) list(rw http.ResponseWriter, r *http.Request) {
 		http.Error(rw, "bad status", http.StatusUnprocessableEntity)
 		return
 	}
-	w.mu.Lock()
-	rows := make([]Delivery, 0, len(w.log))
-	for i := len(w.log) - 1; i >= 0; i-- {
-		row := w.log[i]
+	matches := func(row Delivery) bool {
 		switch status {
 		case "success":
-			if row.StatusCode < 200 || row.StatusCode > 399 {
-				continue
-			}
+			return row.StatusCode >= 200 && row.StatusCode <= 399
 		case "failure":
-			if row.StatusCode < 400 || row.StatusCode > 599 {
-				continue
-			}
+			return row.StatusCode >= 400 && row.StatusCode <= 599
 		}
-		rows = append(rows, row)
+		return true
 	}
-	w.mu.Unlock()
-
-	start := 0
+	w.mu.Lock()
+	from := len(w.log) - 1
 	if cursor := query.Get("cursor"); cursor != "" {
 		id, err := strconv.ParseInt(strings.TrimPrefix(cursor, "v1_"), 10, 64)
 		if err != nil {
+			w.mu.Unlock()
 			http.Error(rw, "bad cursor", http.StatusBadRequest)
 			return
 		}
-		start = slices.IndexFunc(rows, func(row Delivery) bool { return row.ID == id })
-		if start < 0 {
-			start = len(rows)
+		position, found := w.positions[id]
+		if !found || !matches(w.log[position]) {
+			position = -1
+		}
+		from = position
+	}
+	page := make([]Delivery, 0, perPage)
+	var next *Delivery
+	for i := from; i >= 0; i-- {
+		if row := w.log[i]; matches(row) {
+			if len(page) == perPage {
+				next = &row
+				break
+			}
+			page = append(page, row)
 		}
 	}
-	end := min(start+perPage, len(rows))
-	if end < len(rows) {
-		next := url.Values{"per_page": {strconv.Itoa(perPage)}, "cursor": {"v1_" + strconv.FormatInt(rows[end].ID, 10)}}
+	w.mu.Unlock()
+
+	if next != nil {
+		link := url.Values{"per_page": {strconv.Itoa(perPage)}, "cursor": {"v1_" + strconv.FormatInt(next.ID, 10)}}
 		if status != "" {
-			next.Set("status", status)
+			link.Set("status", status)
 		}
-		rw.Header().Set("Link", fmt.Sprintf(`<%s/app/hook/deliveries?%s>; rel="next"`, w.server.URL, next.Encode()))
+		rw.Header().Set("Link", fmt.Sprintf(`<%s/app/hook/deliveries?%s>; rel="next"`, w.server.URL, link.Encode()))
 	}
 	rw.Header().Set("Content-Type", "application/json")
-	if err := json.NewEncoder(rw).Encode(rows[start:end]); err != nil {
+	if err := json.NewEncoder(rw).Encode(page); err != nil {
 		w.t.Errorf("encode deliveries: %v", err)
 	}
 }
@@ -314,6 +390,7 @@ func (w *Webhook) list(rw http.ResponseWriter, r *http.Request) {
 // redeliver and records the outcome as a new attempt under the same GUID, with redelivery set.
 func (w *Webhook) attempt(rw http.ResponseWriter, r *http.Request) {
 	w.verifyAppJWT(r)
+	w.charge(rw)
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil {
 		http.Error(rw, "bad id", http.StatusBadRequest)
@@ -334,14 +411,13 @@ func (w *Webhook) attempt(rw http.ResponseWriter, r *http.Request) {
 	original, found := w.payloads[id]
 	var action string
 	var repo int64
-	for _, row := range w.log {
-		if row.ID == id {
-			if row.Action != nil {
-				action = *row.Action
-			}
-			if row.RepositoryID != nil {
-				repo = *row.RepositoryID
-			}
+	if position, recorded := w.positions[id]; recorded {
+		row := w.log[position]
+		if row.Action != nil {
+			action = *row.Action
+		}
+		if row.RepositoryID != nil {
+			repo = *row.RepositoryID
 		}
 	}
 	redeliver := w.redeliver

@@ -708,7 +708,7 @@ func TestAnErrorOfAnAnswerWithNoBodyEndsAtItsStatus(t *testing.T) {
 		refuse: "GET /app/hook/deliveries",
 		status: http.StatusInternalServerError,
 		call: func(ctx context.Context, client *Client) error {
-			_, err := client.Deliveries(ctx, time.Now(), nil)
+			_, err := client.DeliveryPage(ctx, "")
 			return err
 		},
 		want: "GET {base}/app/hook/deliveries?per_page=100: status 500",
@@ -725,7 +725,7 @@ func TestAnErrorOfAnAnswerWithNoBodyEndsAtItsStatus(t *testing.T) {
 		refuse: "GET /app/hook/deliveries",
 		status: http.StatusTooManyRequests,
 		call: func(ctx context.Context, client *Client) error {
-			_, err := client.Deliveries(ctx, time.Now(), nil)
+			_, err := client.DeliveryPage(ctx, "")
 			return err
 		},
 		want: "rate-limited by GitHub (status 429), next request in 1m0s",
