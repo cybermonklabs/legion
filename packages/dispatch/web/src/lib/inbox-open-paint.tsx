@@ -9,8 +9,18 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 
-import { type InboxOpenRecovery, visible } from "./browser-timing-draws";
-import { INBOX_OPEN_BODY_ATTRIBUTE, inboxOpenElementTiming } from "./timing-contract";
+import {
+  type InboxOpenRecovery,
+  type InboxOpenRenewalEvent,
+  visible,
+} from "./browser-timing-draws";
+import {
+  INBOX_OPEN_BODY_ATTRIBUTE,
+  INBOX_RENEWAL_OUTCOME,
+  type InboxRenewalOutcome,
+  type InboxRenewalReason,
+  inboxOpenElementTiming,
+} from "./timing-contract";
 
 export const InboxOpenInlinePaintContext = createContext<((bodyId: string) => void) | undefined>(
   undefined
@@ -154,11 +164,7 @@ export interface InboxOpenRenewal {
   readonly done: (fresh: HTMLElement | undefined) => void;
 }
 
-/** Why a body is renewed: its completion, a readiness change that needs a new paint, a watch's
- *  rescan of a shown body without a visible witness, or a visible target whose paint was clipped. */
-type RenewalReason = "complete" | "ready" | "clipped" | "rescan";
-
-const REASON_RANK: Readonly<Record<RenewalReason, number>> = {
+const REASON_RANK: Readonly<Record<InboxRenewalReason, number>> = {
   complete: 3,
   ready: 2,
   clipped: 1,
@@ -167,7 +173,7 @@ const REASON_RANK: Readonly<Record<RenewalReason, number>> = {
 
 interface QueuedRenewal {
   readonly renewal: InboxOpenRenewal;
-  readonly reason: RenewalReason;
+  readonly reason: InboxRenewalReason;
 }
 
 interface RetainedText {
@@ -189,12 +195,20 @@ interface Candidate {
  *  was usable) and in which wait, the renewal waiting for the batch, and what its last rescan saw.
  *  A renewed target awaits its native paint until the watch reports that paint clipped. */
 interface Recovery {
-  queued: RenewalReason | undefined;
+  queued: InboxRenewalReason | undefined;
   candidate: Candidate | undefined;
   wait: number | undefined;
   layout: number | undefined;
   reader: readonly unknown[] | undefined;
 }
+
+/** What a renewal reports it did with the holder its decision chose. */
+const RENEWED = {
+  move: INBOX_RENEWAL_OUTCOME.moved,
+  retain: INBOX_RENEWAL_OUTCOME.retained,
+  wrap: INBOX_RENEWAL_OUTCOME.wrapped,
+  none: INBOX_RENEWAL_OUTCOME.noTarget,
+} as const satisfies Record<Candidate["kind"], InboxRenewalOutcome>;
 
 let batch: QueuedRenewal[] | undefined;
 /** The pending Inbox opens' claims on renewal: an open claims it from its press until its paint
@@ -208,6 +222,8 @@ let waits = 0;
 /** The elements renewal and React-owned holders tagged while an open waited. A tag lives only
  *  while an open waits, so a later redraw of the body moves and rewrites no timed element. */
 const tagged = new Set<HTMLElement>();
+/** The record each claim keeps of the renewals made while it lasts. */
+const journals = new Set<(event: InboxOpenRenewalEvent) => void>();
 
 /** A React-owned holder: its renewal remounts its element, which renewal cannot move. */
 interface ReactHolder {
@@ -232,15 +248,19 @@ function keepTagged(element: HTMLElement): void {
 /** Lets renewals serve an Inbox open until the returned release: a body that completes, or is
  *  drawn again, while no open waits keeps its nodes, so a live refresh adds no work to its frame.
  *  The last release removes every tag added while an open waited, so that write falls at the
- *  open's end. */
-export function claimInboxOpenRenewal(): () => void {
+ *  open's end. `journal` hears each renewal made until the release. */
+export function claimInboxOpenRenewal(
+  journal?: (event: InboxOpenRenewalEvent) => void
+): () => void {
   waits++;
   claims++;
+  if (journal !== undefined) journals.add(journal);
   let released = false;
   return () => {
     if (released) return;
     released = true;
     claims--;
+    if (journal !== undefined) journals.delete(journal);
     if (claims > 0) return;
     for (const element of tagged) element.removeAttribute("elementtiming");
     tagged.clear();
@@ -291,11 +311,21 @@ function scheduleBatch(): QueuedRenewal[] {
   return batch;
 }
 
-function queueRenewal(renewal: InboxOpenRenewal, reason: RenewalReason): void {
+function queueRenewal(renewal: InboxOpenRenewal, reason: InboxRenewalReason): void {
   const recovery = recoveryOf(renewal);
   if (recovery.queued !== undefined && REASON_RANK[recovery.queued] >= REASON_RANK[reason]) return;
   recovery.queued = reason;
   scheduleBatch().push({ reason, renewal });
+}
+
+function report(
+  renewal: InboxOpenRenewal,
+  reason: InboxRenewalReason,
+  outcome: InboxRenewalOutcome
+): void {
+  if (journals.size === 0) return;
+  const event = { at: performance.now(), identifier: renewal.identifier, outcome, reason };
+  for (const journal of journals) journal(event);
 }
 
 /** Queues the holders of a body with no renewal of its own, each once per wait, while an open
@@ -437,10 +467,15 @@ function renewBatch(): void {
   batch = undefined;
   const remounts = new Set(queuedHolders);
   queuedHolders.clear();
-  const renewals = new Map<InboxOpenRenewal, RenewalReason>();
+  const renewals = new Map<InboxOpenRenewal, InboxRenewalReason>();
   for (const { reason, renewal } of queued) {
     recoveryOf(renewal).queued = undefined;
-    if (!renewal.root.isConnected || !renewal.current()) continue;
+    const connected = renewal.root.isConnected;
+    if (!connected || !renewal.current()) {
+      const outcome = connected ? INBOX_RENEWAL_OUTCOME.notCurrent : INBOX_RENEWAL_OUTCOME.detached;
+      report(renewal, reason, outcome);
+      continue;
+    }
     // The renewal stays registered, so the next open's watch renews this body when it rescans; the
     // completion still hands back no target, which ends the body's deferred drawing.
     if (claims === 0) {
@@ -465,10 +500,12 @@ function renewBatch(): void {
       recovery.wait === waits &&
       sameCandidate(recovery.candidate, candidate)
     ) {
+      report(renewal, reason, INBOX_RENEWAL_OUTCOME.unchanged);
       continue;
     }
     recovery.candidate = candidate;
     recovery.wait = waits;
+    report(renewal, reason, RENEWED[candidate.kind]);
     if (target === null) {
       if (reason === "complete") renewal.done(undefined);
       // What the body shows may be React's alone, as a picture-only body's picture is.
@@ -515,15 +552,9 @@ function paintTarget(
     !portalHosts.some((host) => host === element || host.contains(element)) &&
     element.closest(".dispatch-mermaid") === null &&
     element.querySelector("[data-markdown-pending]") === null &&
-    // A block fully between the selection's ends can move without moving either end. A block
-    // that holds an end, or sits just before one, cannot: its replacement shifts that end.
-    (retain ||
-      ((range === undefined ||
-        (!element.contains(range.startContainer) &&
-          !element.contains(range.endContainer) &&
-          range.startContainer.childNodes[range.startOffset - 1] !== element &&
-          range.endContainer.childNodes[range.endOffset - 1] !== element)) &&
-        (active === null || !element.contains(active))));
+    // Throwaway control: the selection-preserving renewal removed.
+    !range?.intersectsNode(element) &&
+    (active === null || !element.contains(active));
   // A body off the screen paints nothing a press waits for, so its first block serves, and its
   // blocks take no visibility read each: a thread's hundreds of replies are mostly off it.
   const shown = visible(root, true);

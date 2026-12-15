@@ -14,6 +14,7 @@ import {
   fail,
   inWindow,
   parseJSON,
+  projectMissedPaint,
   record,
   stamp,
 } from "./expert-path-inputs";
@@ -46,6 +47,23 @@ export function inboxSpeed(report: InboxReport): "pass" | "miss" | "unknown" | "
   if (speeds.includes("unknown")) return "unknown";
   if (speeds.includes("pending")) return "pending";
   return "pass";
+}
+
+/** A missing observation's page record, in one line: the check that kept its open from a native
+ *  paint, the entries by the check each stopped at, and what renewal and recovery did. */
+function missedPaintLine(event: InboxEvent, md: (text: string) => string): string[] {
+  const missed = event.missedPaint;
+  if (missed === undefined) return [];
+  const checks = Object.entries(missed.checks)
+    .map(([check, count]) => `${check} ${count}`)
+    .join(", ");
+  const renewals = missed.renewals.map(({ outcome, reason }) => `${reason} ${outcome}`).join(", ");
+  const more = missed.renewals_more === undefined ? "" : ` and ${missed.renewals_more} more`;
+  const unpainted = missed.unpainted.length + (missed.unpainted_more ?? 0);
+  const changes = missed.changes.length + (missed.changes_more ?? 0);
+  return [
+    `Inbox missing observation ${md(event.id)}: the watch's last pass, ${missed.checked_ms} ms after the press, stopped at ${missed.incomplete}, with ${missed.targets} visible timed targets, ${unpainted} unpainted. Entries by check: ${checks || "none"}. Renewals: ${renewals || "none"}${more}. Recovery requests: ${missed.recover.bodies} shown bodies without a target, ${missed.recover.clipped} clipped. Target changes: ${changes}. It decides nothing.`,
+  ];
 }
 
 export function inboxVerdictLines(report: InboxReport): string[] {
@@ -92,6 +110,7 @@ export function renderInboxReport(report: InboxReport, md: (text: string) => str
       (bound) =>
         `Inbox bound ${md(bound.event)}: ${md(bound.classification)}. [Exact event evidence](<${bound.evidence}>).`
     ),
+    ...report.events.flatMap((event) => missedPaintLine(event, md)),
     ...repair.external.map(
       (cause) =>
         `Inbox external alternative, ${md(cause.cohort)}: ${md(cause.cause)}; owner ${md(cause.owner)}; why this tree cannot change it: ${md(cause.whyUnchangeable)}. [Latency evidence](<${cause.evidence}>). [Ownership and unchangeability evidence](<${cause.unchangeableEvidence}>). This is an alternative for that cohort's numeric miss, not a met target.`
@@ -210,6 +229,11 @@ export function readInboxRecord(
       !exactBoundObservation(resolvedRepair.bounds.find((proof) => proof.event === event.id))
     )
       fail("Inbox open bound exception lacks exact visible-before-bound evidence.");
+    if (
+      event.missedPaint !== undefined &&
+      (event.observation !== "missing" || projectMissedPaint(event.missedPaint) === undefined)
+    )
+      fail("Inbox open event has an invalid missed-paint record.");
     ids.add(event.id);
   }
   const report = summarizeInbox(

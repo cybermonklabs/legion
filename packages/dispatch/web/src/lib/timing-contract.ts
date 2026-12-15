@@ -49,9 +49,118 @@ export const INBOX_OPEN_BODY_ATTRIBUTE = "data-inbox-open-body";
  *  not complete while it is in view. */
 export const INBOX_OPEN_LATER_ATTRIBUTE = "data-inbox-open-later";
 
+const INBOX_OPEN_TIMING = "inbox-open:";
+
 export function inboxOpenElementTiming(threadId: string, bodyOrControlId: string): string {
-  return `inbox-open:${threadId}:${bodyOrControlId}`;
+  return `${INBOX_OPEN_TIMING}${threadId}:${bodyOrControlId}`;
 }
+
+/** What a missed-paint record names an identifier by: the part after the open's own prefix,
+ *  `other-open` for another open's target, whose thread the record does not name, or a page
+ *  target's own name. */
+export function inboxOpenRecordId(prefix: string, identifier: string): string {
+  if (identifier.startsWith(prefix)) return identifier.slice(prefix.length);
+  return identifier.startsWith(INBOX_OPEN_TIMING) ? "other-open" : identifier;
+}
+
+/** The checks an Inbox open's result watch makes of each element entry it is offered, in the
+ *  order it makes them; `accepted` names a paint it kept, `clipped_earlier` an entry of an element
+ *  whose paint had already come clipped, and `unjudged` an entry received before the watch armed
+ *  that the watch never judged. */
+export const INBOX_ENTRY_CHECK = {
+  notCurrent: "not_current",
+  noRenderTime: "no_render_time",
+  beforeCommit: "before_commit",
+  noElement: "no_element",
+  disconnected: "disconnected",
+  outsideRoot: "outside_root",
+  outsideResult: "outside_result",
+  otherIdentifier: "other_identifier",
+  identifierChanged: "identifier_changed",
+  afterNow: "after_now",
+  pastBound: "past_bound",
+  notVisible: "not_visible",
+  clippedEarlier: "clipped_earlier",
+  accepted: "accepted",
+  unjudged: "unjudged",
+} as const;
+export type InboxEntryCheck = (typeof INBOX_ENTRY_CHECK)[keyof typeof INBOX_ENTRY_CHECK];
+/** The completion checks of an Inbox open's result watch, each one a pass can stop at. */
+export const INBOX_OPEN_INCOMPLETE = {
+  pendingMarkdown: "pending_markdown",
+  bodyWithoutTarget: "body_without_target",
+  noBody: "no_body",
+  laterShown: "later_shown",
+  targetUnpainted: "target_unpainted",
+} as const;
+export type InboxOpenIncomplete =
+  (typeof INBOX_OPEN_INCOMPLETE)[keyof typeof INBOX_OPEN_INCOMPLETE];
+/** Why a body was renewed: its completion, a readiness change, a visible target whose paint came
+ *  clipped, or a watch's rescan of a shown body without a visible target. */
+export const INBOX_RENEWAL_REASONS = ["complete", "ready", "clipped", "rescan"] as const;
+export type InboxRenewalReason = (typeof INBOX_RENEWAL_REASONS)[number];
+/** What a renewal did: the target it moved, kept in place or wrapped; no usable holder; a rescan
+ *  that found the holder its last decision found; or none, its body off the page or no longer
+ *  current. */
+export const INBOX_RENEWAL_OUTCOME = {
+  moved: "moved",
+  retained: "retained",
+  wrapped: "wrapped",
+  noTarget: "no_target",
+  unchanged: "unchanged",
+  detached: "detached",
+  notCurrent: "not_current",
+} as const;
+export type InboxRenewalOutcome =
+  (typeof INBOX_RENEWAL_OUTCOME)[keyof typeof INBOX_RENEWAL_OUTCOME];
+export const INBOX_TARGET_CHANGES = ["added", "removed", "tagged", "untagged"] as const;
+export type InboxTargetChange = (typeof INBOX_TARGET_CHANGES)[number];
+/** The most items each list of a missed-paint record keeps. */
+export const INBOX_OPEN_RECORD_LIMIT = 20;
+
+/** Why an Inbox open's mark ended at a frame estimate where Element Timing is supported. Times
+ *  are ms from the press. Each list keeps at most `INBOX_OPEN_RECORD_LIMIT` items, in time order,
+ *  and its `_more` counts the rest; where a list keeps fewer than it has, it keeps the first and
+ *  the latest of the items it ranks first. An `id` is `inboxOpenRecordId`'s. */
+export type InboxOpenMissedPaint = {
+  /** The commit that armed the watch: a paint at or before it is an earlier stage's. */
+  commit_ms: number;
+  /** The completion check the watch's last pass stopped at, and that pass. */
+  incomplete: InboxOpenIncomplete;
+  checked_ms: number;
+  /** The visible timed targets that pass found, and those of them with no accepted paint. */
+  targets: number;
+  unpainted: readonly string[];
+  unpainted_more?: number;
+  /** Each element entry the page received from the press, ranking the open's own rejected
+   *  entries first, then its accepted ones; `before_watch` marks one received before the watch
+   *  armed. `checks` counts every entry by its check. */
+  entries: readonly {
+    id: string;
+    render_ms: number;
+    check: InboxEntryCheck;
+    before_watch?: true;
+  }[];
+  entries_more?: number;
+  checks: Partial<Record<InboxEntryCheck, number>>;
+  /** The open's timed targets the watch saw put in or taken out of the page, or gain or lose
+   *  their identifier. */
+  changes: readonly { at_ms: number; change: InboxTargetChange; id: string }[];
+  changes_more?: number;
+  /** Each renewal of a body from the press, ranking the open's own first. */
+  renewals: readonly {
+    at_ms: number;
+    reason: InboxRenewalReason;
+    outcome: InboxRenewalOutcome;
+    id: string;
+  }[];
+  renewals_more?: number;
+  /** The bodies the watch asked to renew: shown with no visible target, and with a visible
+   *  target whose paint came clipped, one count per body each pass. */
+  recover: { bodies: number; clipped: number };
+  /** The page changes the watch counted after it armed. */
+  layout_changes: number;
+};
 
 export type RenderTiming =
   | { render_source: typeof RENDER_SOURCE.element }
@@ -185,6 +294,8 @@ export type TimingMarkContexts = Record<
   > & {
     element_timing?: ElementTimingSupport;
     estimate_ms?: number;
+    /** Only on a frame estimate where `element_timing` is `supported`. */
+    missed_paint?: InboxOpenMissedPaint;
     request_start_ms?: number;
   };
   [TIMING_MARK.firstScreen]: FirstScreenTiming;

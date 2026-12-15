@@ -7,6 +7,13 @@ import {
 } from "../../web/src/app-route-paths";
 import {
   type DisplayMissingReason,
+  INBOX_ENTRY_CHECK,
+  INBOX_OPEN_INCOMPLETE,
+  INBOX_OPEN_RECORD_LIMIT,
+  INBOX_RENEWAL_OUTCOME,
+  INBOX_RENEWAL_REASONS,
+  INBOX_TARGET_CHANGES,
+  type InboxOpenMissedPaint,
   isDisplayMissingReason,
   NAMED_PRESS_NAMES,
   PRESS_LIMIT_MS,
@@ -28,10 +35,14 @@ function allInboxAssets(scope: { everyInboxAsset?: boolean }, name: unknown): bo
 function projectInboxContext(
   context: Record<string, unknown>,
   event: Record<string, unknown>
-): Pick<Mark, "requestStart" | "estimate" | "elementTiming" | "browser"> {
+): Pick<Mark, "requestStart" | "estimate" | "elementTiming" | "browser" | "missedPaint"> {
   const browser = record(event.browser);
   const name = text(browser?.name, /^[A-Za-z0-9 ._()-]{1,80}$/);
   const version = text(browser?.version, /^[A-Za-z0-9 ._-]{1,40}$/);
+  const missedPaint =
+    context.render_source === RENDER_SOURCE.frameBound && context.element_timing === "supported"
+      ? projectMissedPaint(context.missed_paint)
+      : undefined;
   return {
     requestStart: number(context.request_start_ms),
     estimate: context.render_source === "element" ? number(context.estimate_ms) : undefined,
@@ -41,6 +52,120 @@ function projectInboxContext(
         : ("unknown" as const),
     browser:
       name === undefined ? "unknown" : `${name}${version === undefined ? "" : ` ${version}`}`,
+    ...(missedPaint === undefined ? {} : { missedPaint }),
+  };
+}
+
+const missedPaintId = /^[^\r\n]{0,200}$/;
+const entryChecks: readonly string[] = Object.values(INBOX_ENTRY_CHECK);
+const incompleteChecks: readonly string[] = Object.values(INBOX_OPEN_INCOMPLETE);
+const renewalOutcomes: readonly string[] = Object.values(INBOX_RENEWAL_OUTCOME);
+type MissedPaint = InboxOpenMissedPaint;
+
+/** A page's record of why an Inbox open ended at a frame estimate, whole and as the page wrote
+ *  it, or none: a record with any field out of its shape names nothing. */
+export function projectMissedPaint(value: unknown): MissedPaint | undefined {
+  const raw = record(value);
+  if (raw === undefined) return;
+  const count = (field: unknown) =>
+    typeof field === "number" && Number.isSafeInteger(field) && field >= 0 ? field : undefined;
+  const time = (field: unknown) =>
+    typeof field === "number" && Number.isFinite(field) ? field : undefined;
+  const oneOf = <T extends string>(field: unknown, allowed: readonly string[]) =>
+    typeof field === "string" && allowed.includes(field) ? (field as T) : undefined;
+  const list = <T>(field: unknown, item: (row: Record<string, unknown>) => T | undefined) => {
+    if (!Array.isArray(field) || field.length > INBOX_OPEN_RECORD_LIMIT) return;
+    const rows: T[] = [];
+    for (const each of field) {
+      const row = record(each);
+      const projected = row === undefined ? undefined : item(row);
+      if (projected === undefined) return;
+      rows.push(projected);
+    }
+    return rows;
+  };
+  const entries = list(raw.entries, (row) => {
+    const id = text(row.id, missedPaintId);
+    const renderMs = time(row.render_ms);
+    const check = oneOf<MissedPaint["entries"][number]["check"]>(row.check, entryChecks);
+    if (id === undefined || renderMs === undefined || check === undefined) return;
+    if (row.before_watch !== undefined && row.before_watch !== true) return;
+    return {
+      ...(row.before_watch === true ? { before_watch: true as const } : {}),
+      check,
+      id,
+      render_ms: renderMs,
+    };
+  });
+  const changes = list(raw.changes, (row) => {
+    const at = time(row.at_ms);
+    const change = oneOf<MissedPaint["changes"][number]["change"]>(
+      row.change,
+      INBOX_TARGET_CHANGES
+    );
+    const id = text(row.id, missedPaintId);
+    if (at === undefined || change === undefined || id === undefined) return;
+    return { at_ms: at, change, id };
+  });
+  const renewals = list(raw.renewals, (row) => {
+    const at = time(row.at_ms);
+    const id = text(row.id, missedPaintId);
+    const outcome = oneOf<MissedPaint["renewals"][number]["outcome"]>(row.outcome, renewalOutcomes);
+    const reason = oneOf<MissedPaint["renewals"][number]["reason"]>(
+      row.reason,
+      INBOX_RENEWAL_REASONS
+    );
+    if (at === undefined || id === undefined || outcome === undefined || reason === undefined)
+      return;
+    return { at_ms: at, id, outcome, reason };
+  });
+  const listed = Array.isArray(raw.unpainted) ? raw.unpainted : [];
+  const unpainted = listed.filter((id): id is string => text(id, missedPaintId) !== undefined);
+  const checks = record(raw.checks);
+  const counts = Object.entries(checks ?? {});
+  const recover = record(raw.recover);
+  const incomplete = oneOf<MissedPaint["incomplete"]>(raw.incomplete, incompleteChecks);
+  const commit = time(raw.commit_ms);
+  const checked = time(raw.checked_ms);
+  const targets = count(raw.targets);
+  const layout = count(raw.layout_changes);
+  const bodies = count(recover?.bodies);
+  const clipped = count(recover?.clipped);
+  const mores = (["changes_more", "entries_more", "renewals_more", "unpainted_more"] as const).map(
+    (field) => [field, raw[field] === undefined ? 0 : count(raw[field])] as const
+  );
+  if (
+    entries === undefined ||
+    changes === undefined ||
+    renewals === undefined ||
+    !Array.isArray(raw.unpainted) ||
+    unpainted.length !== listed.length ||
+    unpainted.length > INBOX_OPEN_RECORD_LIMIT ||
+    checks === undefined ||
+    !counts.every(([check, n]) => entryChecks.includes(check) && count(n) !== undefined) ||
+    incomplete === undefined ||
+    commit === undefined ||
+    checked === undefined ||
+    targets === undefined ||
+    layout === undefined ||
+    bodies === undefined ||
+    clipped === undefined ||
+    mores.some(([, n]) => n === undefined)
+  )
+    return;
+  return {
+    changes,
+    checked_ms: checked,
+    checks: Object.fromEntries(counts) as MissedPaint["checks"],
+    commit_ms: commit,
+    entries,
+    incomplete,
+    layout_changes: layout,
+    recover: { bodies, clipped },
+    renewals,
+    targets,
+    unpainted,
+    ...Object.fromEntries(mores.filter(([, n]) => n !== undefined && n > 0)),
   };
 }
 
@@ -685,6 +810,8 @@ export interface Mark {
   estimate?: number | undefined;
   elementTiming?: "supported" | "unsupported" | "unknown" | undefined;
   browser?: string | undefined;
+  // Only an Inbox open's frame estimate where its page measured Element Timing as supported.
+  missedPaint?: InboxOpenMissedPaint;
   assetIdentityUnknown?: true;
   action: string | undefined;
   at: number;
