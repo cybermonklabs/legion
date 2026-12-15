@@ -515,10 +515,11 @@ func r4PreparedRunCause(t *testing.T, h *identifierRefusalsHarness, family githu
 		}
 		gh.setMode(runModes[0])
 		stack := r4PreparedStart(t, h, role, r4PreparedStackOptions{
-			GitHubURL: gh.server.URL,
-			Env:       r4PreparedCauseEnv(t, family),
-			Label:     string(family) + "-" + branch,
-			NoNATS:    family == githubreads.WebhookRedelivery,
+			GitHubURL:  gh.server.URL,
+			Env:        r4PreparedCauseEnv(t, family),
+			Label:      string(family) + "-" + branch,
+			NoNATS:     family == githubreads.WebhookRedelivery,
+			Background: []string{r4PreparedCauseLease[family]},
 		})
 		defer stack.stop(t)
 		r4PreparedSeedCauseFamily(t, stack, family)
@@ -829,7 +830,7 @@ func r4PreparedRunCauseShutdown(t *testing.T, h *identifierRefusalsHarness, fami
 		gh.setMode(r4PreparedCauseShortLoneCR)
 		stack := r4PreparedStart(t, h, role, r4PreparedStackOptions{
 			GitHubURL: gh.server.URL, Env: r4PreparedCauseEnv(t, family), Label: string(family) + "-shutdown",
-			NoNATS: family == githubreads.WebhookRedelivery,
+			NoNATS: family == githubreads.WebhookRedelivery, Background: []string{r4PreparedCauseLease[family]},
 		})
 		defer stack.stop(t)
 		r4PreparedSeedCauseFamily(t, stack, family)

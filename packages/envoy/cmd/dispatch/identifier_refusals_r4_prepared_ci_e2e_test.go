@@ -534,7 +534,7 @@ func r4PreparedCIRefusal(t *testing.T, h *identifierRefusalsHarness, entry, kind
 		for _, spec := range specs {
 			gh.addRun(spec)
 		}
-		s := r4PreparedStart(t, h, role, r4PreparedStackOptions{GitHubURL: gh.server.URL, Env: r4PreparedCIEnv(t, entry), Label: "ci-" + entry + "-" + kind})
+		s := r4PreparedStart(t, h, role, r4PreparedStackOptions{GitHubURL: gh.server.URL, Env: r4PreparedCIEnv(t, entry), Label: "ci-" + entry + "-" + kind, Background: r4PreparedCIBackground(entry)})
 		defer s.stop(t)
 		r4PreparedSeedCIProject(t, s, entry)
 		js, err := s.Probes.NATSConn.JetStream()
@@ -615,7 +615,7 @@ func r4PreparedCIHistorical(t *testing.T, h *identifierRefusalsHarness, entry st
 	recordAndRepeat := func(role r4PreparedRole) (*r4Observation, *r4PreparedStack, natsgo.JetStreamContext, map[int64]map[string]any) {
 		// The observation opens before the first record, whose times the repeat reads back.
 		obs := r4PreparedNewObservation(role.Name)
-		s := r4PreparedStart(t, h, role, r4PreparedStackOptions{GitHubURL: gh.server.URL, Env: env, Label: "ci-hist-" + role.Name})
+		s := r4PreparedStart(t, h, role, r4PreparedStackOptions{GitHubURL: gh.server.URL, Env: env, Label: "ci-hist-" + role.Name, Background: r4PreparedCIBackground(entry)})
 		r4PreparedSeedCIProject(t, s, entry)
 		js, err := s.Probes.NATSConn.JetStream()
 		if err != nil {
@@ -677,6 +677,15 @@ func r4PreparedCIEnv(t *testing.T, entry string) map[string]string {
 		env["DISPATCH_TEST_CI_RECONCILE_INTERVAL"] = "1h"
 	}
 	return env
+}
+
+// r4PreparedCIBackground is the idle duty whose pass an entry's drive runs: the leased entry's CI
+// reconcile; the webhook entry reads through the delivery intake, which holds no idle duty.
+func r4PreparedCIBackground(entry string) []string {
+	if entry == "leased" {
+		return []string{"ci-reconcile"}
+	}
+	return nil
 }
 
 func r4PreparedSeedCIProject(t *testing.T, s *r4PreparedStack, entry string) {

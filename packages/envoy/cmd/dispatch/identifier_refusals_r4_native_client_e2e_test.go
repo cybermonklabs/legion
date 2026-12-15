@@ -1005,6 +1005,7 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 				"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": "1s",
 				"DISPATCH_CLOSE_PULL_REQUESTS":              "on",
 			},
+			Background: []string{"delivery-reconcile"},
 		})
 		defer prCloseEph.stop(t)
 		prCloseEph.ListenerProxy.SetIntercept(func(w http.ResponseWriter, r *http.Request) bool {

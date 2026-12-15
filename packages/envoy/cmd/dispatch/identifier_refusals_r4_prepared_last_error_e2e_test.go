@@ -303,7 +303,8 @@ func r4PreparedStartDeliveryStack(t *testing.T, h *identifierRefusalsHarness, ro
 			"DISPATCH_TEST_REDELIVERY_INTERVAL":         "1h",
 			"DISPATCH_TEST_CI_RECONCILE_INTERVAL":       "1h",
 		},
-		Label: label,
+		Label:      label,
+		Background: []string{"delivery-reconcile"},
 	})
 	if _, err := stack.Pool.Exec(context.Background(), `
 		insert into delivery_settings (

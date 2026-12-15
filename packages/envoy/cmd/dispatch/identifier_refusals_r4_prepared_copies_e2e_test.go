@@ -901,7 +901,10 @@ func r4PreparedHistory(t *testing.T, h *identifierRefusalsHarness, reader r4Prep
 		t.Fatal(err)
 	}
 	fixture.readerStarted = time.Now()
-	fixture.reader = r4PreparedStart(owner, h, reader, r4PreparedStackOptions{Peer: base, Label: "history-reader"})
+	// The reader's maintenance sweep resumes the attempts B left owed (api.RunMaintenanceSweep), so
+	// it runs each minute, a deployment's interval, not once a day as on a quiet stack.
+	fixture.reader = r4PreparedStart(owner, h, reader, r4PreparedStackOptions{Peer: base, Label: "history-reader",
+		Env: map[string]string{"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL": "1m"}})
 	receipts := map[*r4PreparedHistoryVariant][]int64{}
 	for _, variant := range fixture.variants {
 		r4PreparedPoll(t, reader.Name+" settling the owed attempt of "+variant.name, r4PreparedWait, func() (string, bool) {
