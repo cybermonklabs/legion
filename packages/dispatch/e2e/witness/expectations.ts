@@ -24,6 +24,7 @@ import {
   type TopologyName,
   topologyOf,
   typistOf,
+  typistsOf,
 } from "./run-plan";
 
 /** What `main` did in one case and order on one process count, as the witness child recorded it:
@@ -272,7 +273,11 @@ export function rowExpectation(row: RowPlace): RowExpectation {
   const deletes = isDeletionControl(witnessCase, order);
   const structural = witnessCase.placement !== undefined && witnessCase.line !== 6;
   const typist = typistOf(witnessCase);
-  const limit = (why: string): RowExpectation => {
+  // The typists whose typed words the limit asserts lost: the one typist unless it names others.
+  const limit = (
+    why: string,
+    typists: readonly ("A" | "B")[] = typist === undefined ? [] : [typist]
+  ): RowExpectation => {
     if (main !== undefined) {
       return { class: "lost as at main", lost: main.lost, why: `${why}; ${main.record}` };
     }
@@ -281,7 +286,7 @@ export function rowExpectation(row: RowPlace): RowExpectation {
       ...witnessCase.steps,
       ...(witnessCase.after ?? []),
     ];
-    const own = steps.filter(({ writer }) => writer === typist);
+    const own = steps.filter(({ writer }) => writer !== "api" && typists.includes(writer));
     // An Undo of the typist's delete brings back the fixture's words, which are no text it typed,
     // and main keeps them in some orders.
     const restored = new Set(
@@ -336,8 +341,12 @@ export function rowExpectation(row: RowPlace): RowExpectation {
     const why = "a deletion control: the delete it names";
     return { class: "deletion control", why, ...placed(placement) };
   }
-  if (row.crossBuild && structural && typist !== undefined && previous(typist)) {
-    return limit("decision D1: the typist's page runs the previous release, so it carries nothing");
+  const oldTypists = row.crossBuild && structural ? typistsOf(witnessCase).filter(previous) : [];
+  if (oldTypists.length > 0) {
+    return limit(
+      "decision D1: a typist's page runs the previous release, so it carries nothing",
+      oldTypists
+    );
   }
   const apiPrevious = row.crossBuild && topology.writers.api === "b";
   if (structural && retypedByApi && apiPrevious) {

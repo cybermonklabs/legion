@@ -102,15 +102,21 @@ export function replacingPageOf(witnessCase: WitnessCase): "A" | "B" | undefined
   return page === "A" || page === "B" ? page : undefined;
 }
 
-/** The page that types, deletes or toggles beside the structural edit: the one page writer of the
- *  case other than the replacer, undefined where there is none or more than one. */
-export function typistOf(witnessCase: WitnessCase): "A" | "B" | undefined {
+/** The pages that type, delete or toggle beside the structural edit: every page writer of the
+ *  case other than the replacer, in the order they first make a step. */
+export function typistsOf(witnessCase: WitnessCase): ("A" | "B")[] {
   const replacer = replacerOf(witnessCase);
   const others = new Set<"A" | "B">();
   for (const { writer } of [...(witnessCase.before ?? []), ...witnessCase.steps]) {
     if (writer !== "api" && writer !== replacer) others.add(writer);
   }
-  const [only, ...more] = others;
+  return [...others];
+}
+
+/** The page that types, deletes or toggles beside the structural edit: the one page writer of the
+ *  case other than the replacer, undefined where there is none or more than one. */
+export function typistOf(witnessCase: WitnessCase): "A" | "B" | undefined {
+  const [only, ...more] = typistsOf(witnessCase);
   return more.length === 0 ? only : undefined;
 }
 

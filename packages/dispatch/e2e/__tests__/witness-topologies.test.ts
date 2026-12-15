@@ -216,6 +216,21 @@ test("d-api-typist: the API's word a Tab's element takes with it is asserted los
   }
 });
 
+test("D1 with two typists: the previous release's page loses its own words, and the case is preserved where no typist is old", () => {
+  const old = rowExpectation(plan("K-api-move-list", "api-while-held", "default"));
+  expect({ class: old.class, lost: old.lost }).toEqual({
+    class: "typed-word loss asserted; rest recorded",
+    lost: ["KEPT"],
+  });
+  for (const [variant, crossBuild] of [
+    ["api-b", true],
+    ["default", false],
+  ] as const) {
+    const row = plan("K-api-move-list", "page-before-api", variant, crossBuild);
+    expect(rowExpectation(row).class, `${variant} ${crossBuild}`).toBe("preserved");
+  }
+});
+
 test("the API's move of a paragraph replaces nothing, so beside an old typist it holds main's document, not D1's loss", () => {
   const seed = JSON.stringify(fixture("witness-P-paragraphs").pm_json);
   const atMain: DocumentJSON = JSON.parse(
@@ -427,10 +442,10 @@ test("the witness inventory runs every structural order in its applicable topolo
     .filter((entry) => entry.placement !== undefined)
     .reduce((sum, entry) => sum + ordersOf(entry, 2).length, 0);
   expect({ controls: witnessControls.length, one, two, variants, rollback }).toEqual({
-    controls: 273,
-    one: 233,
-    two: 315,
-    variants: 218,
-    rollback: 125,
+    controls: 276,
+    one: 235,
+    two: 317,
+    variants: 220,
+    rollback: 127,
   });
 });

@@ -1308,6 +1308,15 @@ const twoListsSeed: Seed = {
   name: "witness-K-two-lists",
 };
 
+/** The same two task lists with no block between them, two lists of one type side by side. */
+const adjacentListsSeed: Seed = {
+  fixture: {
+    ...twoListsSeed.fixture,
+    words: twoListsSeed.fixture.words.filter((word) => word !== "Middle"),
+  },
+  name: "witness-K-two-lists-adjacent",
+};
+
 /** The API's move of the whole list AFIRST, ASECOND, ATHIRD past the shorter list after it. */
 const apiMoveLongerList: WitnessStep = {
   adds: [],
@@ -1834,35 +1843,44 @@ const listScenarios: readonly Scenario[] = [
     steps: [tabTargetByB, typeKeptInTargetByA, apiWordAfterDrop],
   }),
   // The API moves a whole list past a shorter one while page B types into one of its items and
-  // checks another's box and page A types into a third. This first form asserts every edit kept
-  // in its own item; main's result is measured before the row asserts it.
-  listScenario({
-    alone: {
-      A: {
+  // checks another's box and page A types into a third. With a paragraph between the lists, both
+  // servers write the moved list again, each item with its block id, and the carry keeps every
+  // edit in its own item, which main loses. The adjacent lists' row asserts the same; main's
+  // result there is measured before the row asserts it.
+  ...(
+    [
+      ["K-api-move-list", twoListsSeed],
+      ["K-api-move-list-adjacent", adjacentListsSeed],
+    ] as const
+  ).map(([id, seed]) =>
+    listScenario({
+      alone: {
+        A: {
+          item: "ATHIRD",
+          list: listA("AFIRST", item("ASECOND", false), "ATHIRDKNEW"),
+          words: [placed("ATHIRD"), placed("KNEW")],
+        },
+        api: {
+          item: "ATHIRD",
+          list: listA("AFIRST", item("ASECOND", false), "ATHIRD"),
+          words: [placed("ATHIRD")],
+        },
+        B: {
+          item: "ATHIRD",
+          list: listA("AFIRSTKEPT", item("ASECOND", true), "ATHIRD"),
+          words: [placed("ATHIRD")],
+        },
+      },
+      id,
+      placement: {
         item: "ATHIRD",
-        list: listA("AFIRST", item("ASECOND", false), "ATHIRDKNEW"),
+        list: listA("AFIRSTKEPT", item("ASECOND", true), "ATHIRDKNEW"),
         words: [placed("ATHIRD"), placed("KNEW")],
       },
-      api: {
-        item: "ATHIRD",
-        list: listA("AFIRST", item("ASECOND", false), "ATHIRD"),
-        words: [placed("ATHIRD")],
-      },
-      B: {
-        item: "ATHIRD",
-        list: listA("AFIRSTKEPT", item("ASECOND", true), "ATHIRD"),
-        words: [placed("ATHIRD")],
-      },
-    },
-    id: "K-api-move-list",
-    placement: {
-      item: "ATHIRD",
-      list: listA("AFIRSTKEPT", item("ASECOND", true), "ATHIRDKNEW"),
-      words: [placed("ATHIRD"), placed("KNEW")],
-    },
-    seed: twoListsSeed,
-    steps: [apiMoveLongerList, typeKeptAndCheckASecond, typeNewAfterAThird],
-  }),
+      seed,
+      steps: [apiMoveLongerList, typeKeptAndCheckASecond, typeNewAfterAThird],
+    })
+  ),
   ...[deleteLastItem, apiDeleteLastItem].map((remove) =>
     listScenario({
       alone: {
