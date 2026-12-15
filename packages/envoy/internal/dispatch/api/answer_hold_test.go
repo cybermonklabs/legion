@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -312,14 +313,14 @@ func TestTheAnswerHoldMasksEverySpellingOfAHiddenName(t *testing.T) {
 }
 
 // TestASightFilteredRowResolvesNoViewerForAnAnswerItHoldsNothingOf drives the gate's promise of
-// the caller's viewer (sight.go's viewerCell): a sightFiltered row whose handler answers 304, as
-// most polls of the question map do, reads no row at all, and the same row answering a JSON body
+// the caller's viewer (sight.go's viewerCell) on the row viewerOnFirstRead names, the question
+// map: answering 304, as most of its polls do, it reads no row at all, and answering a JSON body it
 // reads what its caller sees once. The row is driven through the two layers each one of the table
 // is mounted in, the gate and the answer hold.
 //
-// Control: make holdToSight's sightFiltered branch resolve as it did, `r, _, _, err :=
-// s.requestViewer(r); next(w, r)`: the 304 then sends one statement, and the line "a 304 of a
-// sightFiltered row sent 1 statements, want none" fails.
+// Control: take the question map off viewerOnFirstRead, so its gate resolves the viewer ahead of
+// the handler as it does every other sightFiltered row's: the 304 then sends one statement, and the
+// line "a 304 of a sightFiltered row answered 304 and sent 1 statements, want 304 and none" fails.
 func TestASightFilteredRowResolvesNoViewerForAnAnswerItHoldsNothingOf(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
@@ -327,10 +328,10 @@ func TestASightFilteredRowResolvesNoViewerForAnAnswerItHoldsNothingOf(t *testing
 	counter := &storetest.StatementCounter{}
 	served := &server{deps: tour.served.deps}
 	served.deps.Store = &store.Store{Pool: storetest.Traced(t, f.rig.database.Pool, counter, nil)}
-	row := apiRoute{routeRow: routeRow{Method: http.MethodGet, Pattern: "/api/v1/sight-filtered-row", Sight: sightFiltered}}
+	row := apiRoute{routeRow: routeRow{Method: http.MethodGet, Pattern: questionMapRoute, Sight: sightFiltered}}
 	mounted := func(next http.HandlerFunc) http.HandlerFunc { return served.holdToSight(row, served.holdAnswers(next)) }
 	request := func() *http.Request {
-		return httptest.NewRequest(http.MethodGet, "/api/v1/sight-filtered-row", nil).
+		return httptest.NewRequest(http.MethodGet, questionMapRoute, nil).
 			WithContext(resolvedCallerContext(t, tour, sightOutsider))
 	}
 	notModified := httptest.NewRecorder()
@@ -355,8 +356,8 @@ func TestASightFilteredRowResolvesNoViewerForAnAnswerItHoldsNothingOf(t *testing
 }
 
 // TestAnAnswerWhoseCallersSightCannotBeReadIsNotWritten drives the promise's failure: the viewer
-// of a sightFiltered row is resolved at the answer hold's decision, and a resolve that fails
-// answers the server's error in place of the body, which has not been written yet.
+// of the row viewerOnFirstRead names is resolved at the answer hold's decision, and a resolve that
+// fails answers the server's error in place of the body, which has not been written yet.
 //
 // Control: in answerHoldWriter.decide, drop the `case err != nil` arm so a failed resolve falls to
 // the viewer that sees nothing: the answer is then held rather than refused, and the line "want
@@ -365,10 +366,10 @@ func TestAnAnswerWhoseCallersSightCannotBeReadIsNotWritten(t *testing.T) {
 	t.Parallel()
 	tour := newRouteTour(t)
 	f := sightFixtureOn(t, sightTourRig(tour), nil)
-	row := apiRoute{routeRow: routeRow{Method: http.MethodGet, Pattern: "/api/v1/sight-filtered-row", Sight: sightFiltered}}
+	row := apiRoute{routeRow: routeRow{Method: http.MethodGet, Pattern: questionMapRoute, Sight: sightFiltered}}
 	ended, cancel := context.WithCancel(resolvedCallerContext(t, tour, sightOutsider))
 	cancel()
-	request := httptest.NewRequest(http.MethodGet, "/api/v1/sight-filtered-row", nil).WithContext(ended)
+	request := httptest.NewRequest(http.MethodGet, questionMapRoute, nil).WithContext(ended)
 	recorder := httptest.NewRecorder()
 	tour.served.holdToSight(row, tour.served.holdAnswers(func(w http.ResponseWriter, _ *http.Request) {
 		WriteJSON(w, http.StatusOK, map[string]string{"recorder": f.hiddenSession})
@@ -376,6 +377,69 @@ func TestAnAnswerWhoseCallersSightCannotBeReadIsNotWritten(t *testing.T) {
 	if recorder.Code == http.StatusOK || strings.Contains(recorder.Body.String(), f.hiddenSession) {
 		t.Errorf("an answer whose caller's sight could not be read: %d %s, want the server's error and no name",
 			recorder.Code, recorder.Body.String())
+	}
+}
+
+// TestAFilteredRowThatReadsItsViewerInATransactionAnswersWhatItsCallerSees drives a sightFiltered
+// row viewerOnFirstRead does not name, whose handler opens a read-only transaction and only then
+// reads its caller's viewer, binding it in a statement of that transaction, as a read that answers
+// its rows from one snapshot does. It is driven through the gate and the answer hold under the
+// hold mark routeContext puts on every request of the table (store.WithTransactionTracking);
+// without that mark the pool refuses no second connection, and this test could not fail.
+// sightControl, whose list names HIDDEN, is answered HIDDEN's issue beside SEEN's, and HIDDEN's
+// session; sightOutsider is answered SEEN's issue alone, and no name of HIDDEN's session.
+//
+// Control: carry the promise for every sightFiltered row, as the gate did (`next(w,
+// s.promiseViewer(r))` for each, or name this row in viewerOnFirstRead): the viewer is then first
+// read inside the transaction, the pool refuses its resolve a second connection
+// (store.ErrNestedAcquire), and sightControl's answer is the server's error, which holds nothing of
+// HIDDEN; the line "want 200 naming HIDDEN's issue" fails with a 500.
+func TestAFilteredRowThatReadsItsViewerInATransactionAnswersWhatItsCallerSees(t *testing.T) {
+	t.Parallel()
+	tour := newRouteTour(t)
+	f := sightFixtureOn(t, sightTourRig(tour), nil)
+	served := tour.served
+	row := apiRoute{routeRow: routeRow{Method: http.MethodGet, Pattern: "/api/v1/sight-filtered-row", Sight: sightFiltered}}
+	mounted := served.holdToSight(row, served.holdAnswers(func(w http.ResponseWriter, r *http.Request) {
+		ctx := r.Context()
+		tx, err := served.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+		if err != nil {
+			served.writeHandlerError(w, r, err)
+			return
+		}
+		defer tx.Rollback(ctx)
+		viewer, _ := viewerFrom(ctx)
+		seenIn := access.IssueProjectClause("k.key", "$2")
+		rows, err := tx.Query(ctx, `select k.key from unnest($1::text[]) k(key) where `+seenIn+` order by k.key`,
+			[]string{f.seen.issue, f.hidden.issue}, access.VisibilityArgument(viewer))
+		if err != nil {
+			served.writeHandlerError(w, r, err)
+			return
+		}
+		issues, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil {
+			served.writeHandlerError(w, r, err)
+			return
+		}
+		WriteJSON(w, http.StatusOK, map[string]any{"issues": issues, "recorder": f.hiddenSession})
+	}))
+	answer := func(login string) (int, string) {
+		request := httptest.NewRequest(http.MethodGet, "/api/v1/sight-filtered-row", nil).
+			WithContext(store.WithTransactionTracking(resolvedCallerContext(t, tour, login)))
+		recorder := httptest.NewRecorder()
+		mounted(recorder, request)
+		return recorder.Code, recorder.Body.String()
+	}
+	hiddenIssue, seenIssue, hiddenSession := `"`+f.hidden.issue+`"`, `"`+f.seen.issue+`"`, `"`+f.hiddenSession+`"`
+	if code, body := answer(sightControl); code != http.StatusOK || !strings.Contains(body, hiddenIssue) ||
+		!strings.Contains(body, seenIssue) || !strings.Contains(body, hiddenSession) {
+		t.Errorf("the answer to %s: %d %s, want 200 naming HIDDEN's issue %s beside SEEN's %s, and HIDDEN's session",
+			sightControl, code, body, f.hidden.issue, f.seen.issue)
+	}
+	if code, body := answer(sightOutsider); code != http.StatusOK || !strings.Contains(body, seenIssue) ||
+		strings.Contains(body, hiddenIssue) || strings.Contains(body, f.hiddenSession) {
+		t.Errorf("the answer to %s: %d %s, want 200 naming SEEN's issue %s and nothing of HIDDEN",
+			sightOutsider, code, body, f.seen.issue)
 	}
 }
 
