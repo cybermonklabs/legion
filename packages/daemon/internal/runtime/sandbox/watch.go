@@ -38,6 +38,18 @@ func (r *Runtime) join(loc runtime.Locator) {
 	}
 }
 
+// launcherReported queues token for evaluation under a running Observe once its launcher's state
+// frame has been read (launchers.reported), as a change of its Sandbox or pod queues it: the frame
+// that reports the recorded generation's exit is what says the claim's process is gone, and left
+// to the probe that report would wait out probeInterval before the supervisor heard of it.
+func (r *Runtime) launcherReported(token claim.Token) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.observer != nil {
+		r.observer.mark(token)
+	}
+}
+
 // adopt joins each of locs whose claim the watch holds nothing for, then writes the line of each
 // pod end read while no claim of its pod was watched (tellEndReadings), all in one hold of r.mu.
 // The daemon's sweep reads its claims unordered against the machines, so a located Known may be

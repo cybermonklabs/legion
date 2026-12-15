@@ -149,6 +149,41 @@ func TestAnObservationCarriesTheRecordedIncarnation(t *testing.T) {
 	})
 }
 
+// A launcher's report that the recorded generation exited reaches the watch when the frame is read,
+// as a change of the claim's pod does: the claim is evaluated at once and reported Gone. Read only at
+// the next probe, which the rig sets an hour away (newRig's ProbeInterval), the report waits for
+// it, and a role process that ends before it is ready is heard of a whole probe interval late.
+func TestALaunchersReportOfAnExitIsObservedWhenItArrives(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, []k8sruntime.Object{runningSandbox(t, workerToken, claim.RoleTester), runningPod(workerToken, recorded, claim.RoleTester)},
+		withoutController())
+	session := g.r.launchers.accept(workerToken, launcherIssue(workerToken), g.keptSince(workerToken),
+		shimwire.LauncherHello{LauncherID: "test-" + string(workerToken), PodUID: recorded})
+	launcher, _ := serveLauncherPipe(t, session)
+	running := shimwire.LauncherState{Child: &shimwire.LauncherChild{Generation: 1, PID: 42}}
+	// A write returns once the frame loop has read it, after it handled every frame before it, so
+	// the second write returns with the first state held.
+	sendFrame(t, launcher, running)
+	sendFrame(t, launcher, running)
+	observations, err := g.r.Observe(g.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loc := sandboxLocator(workerToken, recorded)
+	if err := g.r.ReconcileOrphans(g.ctx, []runtime.Known{{Claim: workerToken, Locator: &loc}}, time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	first := next(t, observations)
+	if first.Kind != runtime.Alive || first.Locator != loc {
+		t.Fatalf("%s at %+v, want Alive at the recorded locator", first.Kind, first.Locator)
+	}
+	sendFrame(t, launcher, shimwire.LauncherState{LastExit: &shimwire.LauncherExit{Generation: 1, Code: 1}})
+	obs := nextChange(t, observations, first)
+	if obs.Kind != runtime.Gone || obs.Locator != loc || !strings.Contains(obs.Detail, "reports generation 1 exited (code 1") {
+		t.Fatalf("%s at %+v (%s), want Gone at the recorded locator for the exit the launcher reported", obs.Kind, obs.Locator, obs.Detail)
+	}
+}
+
 // An issue pod killed while no runtime ran is reported Gone the moment a new runtime is told of
 // its claim, stamped with the incarnation recorded before, and nothing is relaunched; a claim in
 // another issue pod that lived through it is Alive at its recorded incarnation (B3, re-adoption).
