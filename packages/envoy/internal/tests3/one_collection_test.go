@@ -113,7 +113,7 @@ var storeCases = []storeCase{{
 	// runScript's deadline.
 	name: "a master that never answers: prepare fails at the end of its wait for a volume server",
 	cuts: [][2]string{
-		{`timeout -s KILL 10 wget -q -O - "http://127.0.0.1:9333$1"`, `{ tries=$((${tries:-0} + 1)); echo "try $tries of a request no one answers"; timeout -s KILL 5 sleep 100000; }`},
+		{`timeout -s KILL 10 wget -q -O - "http://$master_http$1"`, `{ tries=$((${tries:-0} + 1)); echo "try $tries of a request no one answers"; timeout -s KILL 5 sleep 100000; }`},
 		{"prepare() {\n  registered 60\n", "prepare() {\n  registered 3\n"},
 	},
 	shared: true,
@@ -125,7 +125,7 @@ var storeCases = []storeCase{{
 	// later, by the rule read back; with no bound it would wait for ever and meet runScript's
 	// deadline.
 	name:   "a shell that hangs: prepare fails by its bound",
-	cuts:   [][2]string{noGrow, {`shell 60 "$work/rule.txt"`, `shell 3 "$work/rule.txt"`}, {"weed shell -master=127.0.0.1:9333 ", "weed shell -master=127.0.0.1:1 "}},
+	cuts:   [][2]string{noGrow, {`shell 60 "$work/rule.txt"`, `shell 3 "$work/rule.txt"`}, {`weed shell -master="$master" `, "weed shell -master=127.0.0.1:1 "}},
 	shared: true,
 	step:   "prepare", want: "::error::weed shell could not run",
 }, {
