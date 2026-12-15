@@ -5,8 +5,8 @@ body: |-
   from a release of a hold, or at the admission pass for a parent in `accepting`, a start not yet
   delivered or a worker in the middle of its phase. A start that a role's move back writes out of
   `retro` or `merging` is not held. A waiting parent holds no admission slot, shows `in_progress`
-  in Dispatch and stands in `admission.blocked` with its open children. No backstop, CI settlement
-  or resume path starts a role of it. Its architect gets one `awaiting-children` notice, and a
+  in Dispatch and stands in `admission.blocked` with its open children. No CI settlement or resume
+  path starts a role of it. Its architect gets one `awaiting-children` notice, and a
   worker whose phase the move ended is told to push what it has and stop, in a `phase_ended`
   message, the kind #4464 stopped writing for a conflict, which migration
   `20261122154643_outbox_kinds_with_the_basis_seeds` keeps in the outbox's kind check. That

@@ -74,7 +74,7 @@ func TestTurnStepSuspensionAndSessionWritesStayHOT(t *testing.T) {
 				working.State = supervise.StateWorking
 				requireHOT(t, ctx, tx, "the move from ready to working", c.hot, func() error { return st.PutClaim(ctx, working) })
 				suspended := working
-				suspended.State, suspended.SuspendedBy = supervise.StateSuspended, supervise.SuspendedByOperator
+				suspended.State, suspended.SuspendedBy = supervise.StateSuspended, supervise.SuspendedByDaemon
 				requireHOT(t, ctx, tx, "the move from working to suspended", c.hot, func() error { return st.PutClaim(ctx, suspended) })
 				if c.index != "" {
 					return nil
@@ -147,7 +147,7 @@ func TestALongSessionsWholeRowWriteStaysHOT(t *testing.T) {
 			}
 			if err := Transact(ctx, st.pool, func(ctx context.Context, tx pgx.Tx) error {
 				suspended := stored
-				suspended.State, suspended.SuspendedBy = supervise.StateSuspended, supervise.SuspendedByOperator
+				suspended.State, suspended.SuspendedBy = supervise.StateSuspended, supervise.SuspendedByDaemon
 				requireHOT(t, ctx, tx, "the suspension", true, func() error { return st.PutClaim(ctx, suspended) })
 				working := suspended
 				working.State, working.SuspendedBy = supervise.StateWorking, ""

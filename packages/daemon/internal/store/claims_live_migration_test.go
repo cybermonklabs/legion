@@ -24,7 +24,7 @@ func TestTheLiveReadGoesThroughClaimsLiveRightAfterTheMigration(t *testing.T) {
 		launch_failures, prompt_failures, prompt_retires, uncertain_streak, suspended_by)
 		select format('legion-legion-legion-%s-implementer', n), 'legion', 'LEGION-' || ((n - 1) / 100 * 100 + 1), 'LEGION-' || n,
 			'implementer', 1, 'ses-' || n, '', case when n <= 2000 then 'suspended' else 'retired' end, 0, 0, 0, 0,
-			case when n <= 2000 then 'operator' else '' end
+			case when n <= 2000 then 'daemon' else '' end
 		from generate_series(1, 13500) as n`); err != nil {
 		t.Fatal(err)
 	}

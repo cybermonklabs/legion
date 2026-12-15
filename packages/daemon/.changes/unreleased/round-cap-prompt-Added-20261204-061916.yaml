@@ -11,8 +11,8 @@ body: |-
   the `pr-blocked` notice carries, names the agents it prompted, also where the round sends the
   issue to `awaiting_children`.
   Each prompt is a row of the new outbox kind `cap_prompt`, published to its agent's role topic as a
-  hook prompt is: with keep, waking a role whose pod an idle release took and waiting for the woken
-  session; a prompt no session took once an hour has passed since the round or its role's last
+  hook prompt is: with keep, waiting for a session holding the role. A prompt no session took once
+  an hour has passed since the round or its role's last
   ready, whichever is later, ends with the log line
   `outbox cap prompt finished undelivered: no live session holds the role`. Migration
   `20261204085751_cap_prompt` inserts the kind into `outbox_kinds`. An earlier release runs no

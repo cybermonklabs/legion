@@ -250,9 +250,7 @@ func TestAnOpenIssueThatIsWorkingHasNoClaimStopped(t *testing.T) {
 // TestOpenIssueSuspensionInvariantKeepsTheExceptions enumerates every stop an open issue's claims
 // may take: the tree move that carries a child, the statuses that take an issue out of the
 // workflow and the owner's stop of a task. A stopped task's issue stays held until a later version
-// of its plan starts the task again. Each is told from the others by the kind and op it writes.
-// TestTheStoreRecordsWhoSuspendedAClaim covers the operator's real
-// POST /legion/v1/operator/claims/{token}/suspend route, and
+// of its plan starts the task again. TestTheStoreRecordsWhoSuspendedAClaim covers a root's exit, and
 // TestAnOpenIssueThatIsWorkingHasNoClaimStopped that an open issue whose pod is working takes
 // none of these.
 func TestOpenIssueSuspensionInvariantKeepsTheExceptions(t *testing.T) {

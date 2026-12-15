@@ -92,9 +92,8 @@ func pnBaseMergeTimes(t *testing.T, what, task string, want int) {
 
 // pnAdmission is the admission pass of these cases, quiet as quiet builds one, over a workflow
 // engine of the test project that holds the daemon's pod tables (workflow.Config.Pods, the
-// store's PodRecordsOf), as the daemon builds its engine: the move into awaiting_children cancels
-// the parent's backstops through them, and a CI settlement reads the released claims it would wake
-// through them. Each call opens a store of its own on pool and builds a new engine and a new
+// store's PodRecordsOf), as the daemon builds its engine. Each call opens a store of its own on
+// pool and builds a new engine and a new
 // admission, so a second call over the same pool is the daemon a restart builds. The facts apply
 // through this engine and the pass moves parents through it, as in the daemon.
 func pnAdmission(t *testing.T, pool *pgxpool.Pool, cap int) *Admission {

@@ -352,14 +352,14 @@ func TestAnEndedLooksTaskGivesWayToTheNextTask(t *testing.T) {
 			},
 		},
 		{
-			name: "9 operator suspended claim retire_look then resume sends nothing of L1",
+			name: "9 daemon suspended claim retire_look then resume sends nothing of L1",
 			run: func(t *testing.T) {
 				h, fence := newLookHarness(t, queuedClaim())
 				fence.open(look1, look1ID)
 				h.reach(StateReady)
 				h.conns.Remove(testToken)
 				h.must(reqL1)
-				h.must(RequestSuspend{Claim: testToken, By: SuspendedByOperator, Reason: "operator hold"})
+				h.must(RequestSuspend{Claim: testToken, By: SuspendedByDaemon, Reason: "the tree lingers"})
 				h.wantState(StateSuspended)
 
 				fence.end()
@@ -371,7 +371,7 @@ func TestAnEndedLooksTaskGivesWayToTheNextTask(t *testing.T) {
 					t.Fatalf("pending after RetireLookTask = %+v, want nil", p)
 				}
 
-				h.must(RequestResume{Claim: testToken, By: SuspendedByOperator})
+				h.must(RequestResume{Claim: testToken, By: AskedByOperator})
 				h.connect()
 				h.register()
 				h.ready()
@@ -1013,20 +1013,20 @@ func TestAnEndedLookWhoseConfirmationReturnsToDoubtRetiresItsTask(t *testing.T) 
 			},
 		},
 		{
-			name: "R5 operator suspension at turn end retires the ended look L1",
+			name: "R5 daemon suspension at turn end retires the ended look L1",
 			run: func(t *testing.T) {
 				h, fence := newLookHarness(t, queuedClaim())
 				questioned(h, fence, reqL1)
 				fence.end()
 				keptByTheReport(h, 0)
 
-				landsAtTheTurnsEnd(h, operatorSuspension(h))
-				wantRetired(h, reqL1.ID, "the operator's suspension landed at the end of the turn the question confirmed")
+				landsAtTheTurnsEnd(h, daemonSuspension(h))
+				wantRetired(h, reqL1.ID, "the daemon's suspension landed at the end of the turn the question confirmed")
 				wantServing(h, "after the retirement", look1)
 			},
 		},
 		{
-			name: "R6 released suspension at turn end retires the ended look L1",
+			name: "R6 daemon suspension at turn end retires the ended look L1",
 			run: func(t *testing.T) {
 				h, fence := newLookHarness(t, queuedClaim())
 				questioned(h, fence, reqL1)

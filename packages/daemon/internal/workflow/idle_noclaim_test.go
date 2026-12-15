@@ -33,8 +33,7 @@ func unownedIssue() pods.IdleView {
 			},
 			{
 				Role: claim.RoleImplementer, State: supervise.StateSuspended,
-				SuspendedBy: supervise.SuspendedByDaemon,
-				UpdatedAt:   idleNow.Add(-40 * time.Minute),
+				UpdatedAt: idleNow.Add(-40 * time.Minute),
 			},
 		},
 	}
@@ -43,9 +42,8 @@ func unownedIssue() pods.IdleView {
 // The pod of an issue every claim of which has stopped is released, and each condition that
 // keeps such a pod standing is one row here, holding it under a hold of its own. The rows below
 // the holds prove what this rule is deliberately not held by: a decline that says nothing of the
-// disk the pod holds now (a read that failed, a start row after it, a pod made again since), and
-// a suspension recorded before its source was, which is mostly the daemon's own rather than an
-// operator's. The rule is pure, so each row is the view, the clock, the idle period and whether
+// disk the pod holds now (a read that failed, a start row after it, a pod made again since). The
+// rule is pure, so each row is the view, the clock, the idle period and whether
 // the runtime holds the issue's Sandbox, and nothing else.
 func TestTheRuleForAnIssueWithNoLiveClaim(t *testing.T) {
 	t.Parallel()
@@ -64,19 +62,10 @@ func TestTheRuleForAnIssueWithNoLiveClaim(t *testing.T) {
 			name: "a claim of the issue is live",
 			view: func() pods.IdleView {
 				v := unownedIssue()
-				v.Claims[2].State, v.Claims[2].SuspendedBy = supervise.StateIdle, ""
+				v.Claims[2].State = supervise.StateIdle
 				return v
 			}(),
 			sandbox: true, want: IdleHoldUnownedClaimLive,
-		},
-		{
-			name: "a claim is suspended by an operator",
-			view: func() pods.IdleView {
-				v := unownedIssue()
-				v.Claims[2].SuspendedBy = supervise.SuspendedByOperator
-				return v
-			}(),
-			sandbox: true, want: IdleHoldUnownedSuspensionHolds,
 		},
 		{
 			name: "the issue's Sandbox is gone", view: unownedIssue(), sandbox: false,
@@ -334,17 +323,6 @@ func TestTheRuleForAnIssueWithNoLiveClaim(t *testing.T) {
 				v.PodUID = "pod-a"
 				v.Declined = pods.IdleDecline{At: idleNow.Add(-30 * time.Minute), Reason: pods.DeclineWorkspaceNoReader, PodUID: "pod-a",
 					Confirmation: pods.ReleaseConfirmation{ID: 1, PodUID: "pod-a"}}
-				return v
-			}(),
-			sandbox: true, want: IdleHoldNone,
-		},
-		{
-			// Migration 0038's backfill of every suspension written before the column existed,
-			// most of which are the daemon's own: holding on it would keep those pods for ever.
-			name: "a claim suspended before the source was recorded",
-			view: func() pods.IdleView {
-				v := unownedIssue()
-				v.Claims[2].SuspendedBy = supervise.SuspendedByUnknown
 				return v
 			}(),
 			sandbox: true, want: IdleHoldNone,

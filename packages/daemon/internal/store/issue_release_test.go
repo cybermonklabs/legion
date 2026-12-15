@@ -68,6 +68,81 @@ func markReleaseOf(t *testing.T, store *Store, issue string, first, boundary, la
 	}
 }
 
+// The check reads the pause of the daemon's project, including for a claim on another project's
+// issue. A pause of that other project must not cancel this daemon's release.
+func TestAReleaseCheckReadsTheDaemonsProjectPause(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, paused string
+		want         ReleaseAct
+		cause        ReleaseCause
+	}{
+		{"the daemon's project is paused", "LEGION", ReleaseCancel, ReleaseCausePaused},
+		{"the issue's project alone is paused", "OTHER", ReleaseActs, ReleaseCauseNone},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := migratedStore(t)
+			markReleaseOf(t, st, "OTHER-5", 18, 20, 22, 0)
+			pauseProject(t, st, tc.paused, pausedAt)
+			got, err := st.IssueReleaseCheck(context.Background(), "legion", "OTHER-5", 18)
+			if err != nil || got.Act != tc.want || got.Cause != tc.cause {
+				t.Fatalf("release check = %s for %s, %v; want %s for %s", got.Act, got.Cause, err, tc.want, tc.cause)
+			}
+		})
+	}
+}
+
+// Once a teardown is authorized or recorded, a later claim cannot cancel it. An uncommitted
+// release given work is cancelled instead, and its mark can be cleared.
+func TestAnUnownedReleaseCannotBeCancelledAfterCommitOrRecord(t *testing.T) {
+	t.Parallel()
+	for _, stage := range []string{"uncommitted", "committed", "recorded"} {
+		t.Run(stage, func(t *testing.T) {
+			st := migratedStore(t)
+			ctx := context.Background()
+			openRunningTree(t, st)
+			markRelease(t, st, 18, 20, 22, 0)
+			release := IssueReleased{Issue: rootIssue, Tree: rootIssue, IssueGeneration: 1, TreeGeneration: 1, Row: 22}
+			if stage == "committed" {
+				got, err := st.CommitIssueRelease(ctx, "legion", release, record.OutOfWorkflow)
+				if err != nil || got.Act != ReleaseActs || !got.Committed {
+					t.Fatalf("commit = %+v, %v; want an authorized release", got, err)
+				}
+			}
+			if stage == "recorded" {
+				id, wrote, err := st.RecordPodRelease(ctx, PodRelease{Project: "legion", Issue: rootIssue, Generation: 1, At: time.Now().UTC()})
+				if err != nil || !wrote {
+					t.Fatalf("record = %d, %t, %v; want a new record", id, wrote, err)
+				}
+				again, wrote, err := st.RecordPodRelease(ctx, PodRelease{Project: "legion", Issue: rootIssue, Generation: 1, At: time.Now().UTC()})
+				if err != nil || wrote || again != id {
+					t.Fatalf("record again = %d, %t, %v; want the existing record %d", again, wrote, err, id)
+				}
+			}
+			rootClaim(t, st, claim.RoleImplementer, supervise.StateWorking, "")
+			got, err := st.IssueRelease(ctx, "legion", release, record.OutOfWorkflow)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if stage == "uncommitted" {
+				if got.Act != ReleaseCancel || got.Cause != ReleaseCauseOvertaken {
+					t.Fatalf("uncommitted release = %+v, want a cancel for new work", got)
+				}
+				if _, err := st.CancelIssueRelease(ctx, "legion", rootIssue); err != nil || releaseMarked(t, st) {
+					t.Fatalf("cancel uncommitted release: %v; want the mark cleared", err)
+				}
+				return
+			}
+			if got.Act != ReleaseActs || got.Committed != (stage == "committed") || got.PodTaken != (stage == "recorded") {
+				t.Fatalf("%s release = %+v, want it to finish", stage, got)
+			}
+			if _, err := st.CancelIssueRelease(ctx, "legion", rootIssue); err == nil || !releaseMarked(t, st) {
+				t.Fatalf("cancel %s release = %v; want refusal and the mark kept", stage, err)
+			}
+		})
+	}
+}
+
 // IssueRelease authorizes the pod of an issue that is IN the workflow — the mirror of
 // IssueSuspension, which authorizes one that has left it. It refuses or waits on the same fences
 // in the same order: generations unmoved, the pod not taken up again, the tree's cleanup

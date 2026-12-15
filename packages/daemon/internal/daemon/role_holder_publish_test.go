@@ -460,8 +460,6 @@ func TestBootQueuesEveryRecentIssue(t *testing.T) {
 // role with it. TestEverySuspensionSourceHasARowOfItsOwn holds the list to the sources supervise
 // declares, so a source added there is read here too.
 var suspensionSources = []supervise.SuspendSource{
-	supervise.SuspendedByOperator,
-	supervise.SuspendedByController,
 	supervise.SuspendedByDaemon,
 	supervise.SuspendedByExit,
 	supervise.SuspendedByUnknown,
@@ -597,10 +595,10 @@ func TestARepairedEndIsPublishedWhenItsWriteLands(t *testing.T) {
 		event func(claim.Token) supervise.Event
 	}{
 		{supervise.StateRetired, func(token claim.Token) supervise.Event {
-			return supervise.RequestStop{Claim: token, By: supervise.SuspendedByOperator}
+			return supervise.RequestStop{Claim: token, By: supervise.AskedByOperator}
 		}},
 		{supervise.StateSuspended, func(token claim.Token) supervise.Event {
-			return supervise.RequestSuspend{Claim: token, By: supervise.SuspendedByOperator}
+			return supervise.RequestSuspend{Claim: token, By: supervise.SuspendedByDaemon}
 		}},
 	} {
 		t.Run(string(end.state), func(t *testing.T) {

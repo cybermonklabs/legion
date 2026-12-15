@@ -93,7 +93,7 @@ const (
 	// the daemon makes itself — the machines' own events, the workflow's outbox, the controller
 	// keeper — and the boot's own steps, so work that answers to its context ends at once. The API's
 	// drain, which starts with the stop, gets the budget's first four fifths (8 s): a decision a
-	// route asked for runs on until the drain ends, so an operator's suspension whose process is
+	// route asked for runs on until the drain ends, so an operator's stop whose process is
 	// already exiting is recorded rather than undone at the next boot. The last fifth leaves room
 	// for the work the drain's end cuts short to return before the budget runs out. A commit whose
 	// caller's context the stop or the drain's end cancels waits at most store.CommitSettleBound
@@ -347,10 +347,6 @@ type overrides struct {
 	// fleetAlerts is set only by a test. It receives the loaded writer once per boot.
 	// In production it is nil and does nothing.
 	fleetAlerts func(*fleetalert.Writer)
-	// strandedReported runs once the boot's report of the claims nothing will wake has finished,
-	// whether it logged or not (reportStranded); nil, in production, is nothing. The report runs
-	// beside the API, so a test that asserts on its line waits for this rather than for /healthz.
-	strandedReported func()
 	// beforeServingLatched runs once the goroutine that serves the API has begun and before the
 	// daemon's readiness latch is set (serve, servingLatch), on a context that ends when serving
 	// does, so a hook that waits never outlives the daemon's stop; nil, in production, is nothing.
@@ -1967,8 +1963,6 @@ type plan struct {
 	// current status (source.State, cipher.Client.LoginStatus); nil when the deployment
 	// enrolls no pod.
 	secretsLogin *cipher.Client
-	// strandedReported is overrides.strandedReported; nil runs nothing.
-	strandedReported func()
 	// beforeServingLatched is overrides.beforeServingLatched; nil runs nothing.
 	beforeServingLatched func(ctx context.Context)
 	// checkLaunch is overrides.checkLaunch; nil wraps the store with nothing, so every launch
@@ -2195,7 +2189,7 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 		project: reads.project, operatorToken: reads.operatorToken, secrets: reads.secrets, privateNameRules: reads.privateNameRules, nats: reads.nats, instructions: instructions, instructionsCopies: copies, planGuidance: planGuidance,
 		dispatchToken: reads.dispatchToken, hookPrompts: reads.hookPrompts, prompts: composer, roleReferences: prompts.RoleReferences(),
 		tools: reads.tmux.tools, clock: clock, orphanSweep: orphanSweep, controllerRetry: controllerRetry, stopBudget: stop,
-		secretsEnroller: secretsEnroller, secretsRegistrar: secretsRegistrar, secretsLogin: secretsLogin, strandedReported: o.strandedReported,
+		secretsEnroller: secretsEnroller, secretsRegistrar: secretsRegistrar, secretsLogin: secretsLogin,
 		beforeServingLatched: o.beforeServingLatched,
 		pluginRelaunchable:   pluginRelaunchable, plugins: plugins, pluginsSource: pluginsSource, checkLaunch: o.checkLaunch,
 		holdOutbox: o.holdOutbox, beforeStartTask: o.beforeStartTask, gateRegistrationRead: o.gateRegistrationRead, statusWriteRead: o.statusWriteRead, dropConsumedEvent: o.dropConsumedEvent,
@@ -2854,12 +2848,6 @@ type supervision struct {
 	// role with the same name cannot change its harness, stall bound or pod-update slot.
 	backends roleBackend
 	planRole planRoleReader
-	// afterPauseHoldsRead is a test's seam right after each read of the project pause's holds
-	// returns from the store (podPauseHolds), run on the reader's goroutine once the read's
-	// transaction has ended; nil runs nothing. A test sets it on the supervision its rig builds,
-	// before the sweep it is for, to land a pause's hold between the sweep's read of the holds and
-	// a later read of them. No production path sets it.
-	afterPauseHoldsRead func()
 	// pauses is the project's pause (projectPause), nil without a workflow: the boot loads its
 	// flag before it restores any claim, and asks the stop of every claim it finds live while the
 	// project is paused (start).
@@ -3550,8 +3538,8 @@ func (s sessionStop) send(session string, goneAt time.Time) {
 // holds is held (holdRecordedSessions): restore builds each machine with its timers armed, and a
 // timer decides on its own goroutine the moment it fires, so a restored claim's deadline could
 // otherwise relaunch it into a name the hold had not yet given to no claim, and keep it (review
-// round 9 of #4220). Then every claim recording a name it does not hold is suspended
-// (suspendSessionConflicts); a restored timer that fires between restore and that suspension
+// round 9 of #4220). Then every claim recording a name it does not hold fails
+// (failSessionConflicts); a restored timer that fires between restore and that failure
 // relaunches its claim into the hold's refusal, which holdRecorded refuses before anything starts
 // and charges one launch failure. The steps before the relaunches run on boot; settle and the
 // stale-plugin pass run on budgets of their own, since the boot's can be spent by then; and the
@@ -3592,7 +3580,7 @@ func (s *supervision) start(boot context.Context, settle func() error) error {
 		controller := claim.ControllerToken(s.plan.project)
 		unfinished = slices.DeleteFunc(unfinished, func(token claim.Token) bool { return token == controller })
 	}
-	if err := s.suspendSessionConflicts(boot); err != nil {
+	if err := s.failSessionConflicts(boot); err != nil {
 		return err
 	}
 	pruneAllBut(runtime.SecretsDir(s.cfg.StateDir), s.claims, s.log)
@@ -4404,26 +4392,6 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		ready.reach()
 		return nil
 	})
-	// The report is advisory: its transaction must never sit in the path from restored claims to a
-	// serving API. Start it only after the server goroutine has begun and bound its store read; a
-	// lock or unavailable connection is a report error, not a failed or unhealthy boot.
-	group.Go(func() error {
-		select {
-		case <-serverStarted:
-		case <-serving.Done():
-			return nil
-		}
-		// The report runs beside every other goroutine of this group for as long as it takes, so
-		// it reads under a hold mark of its own (store.ForConcurrentWorker) and its one
-		// transaction refuses nothing but itself a second connection.
-		report, cancel := context.WithTimeout(store.ForConcurrentWorker(serving), strandedReportTimeout)
-		defer cancel()
-		reportStranded(report, st, projectRecords{Store: record.NewStore(), project: cfg.Project}, cfg.Project, p.project, cfg.Gates.Steps(), s.log)
-		if p.strandedReported != nil {
-			p.strandedReported()
-		}
-		return nil
-	})
 	group.Go(func() error {
 		<-serving.Done()
 		s.halt(context.Cause(serving))
@@ -4468,7 +4436,7 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 // source answers the state route out of one repeatable-read snapshot: the daemon itself, the cap
 // it admits under, every stored claim filed under the issue it is on, and the project's controller.
 // A machine persists its claim before it publishes it to supervision, so the durable snapshot
-// prevents a claim view and strandedClaims from describing different instants.
+// prevents two claim views from describing different instants.
 type source struct {
 	store        *store.Store
 	records      record.Store
@@ -4651,7 +4619,7 @@ func stateSource(cfg config.Config, st *store.Store, records record.Store, start
 // what Dispatch observes — wakes the project's state lane the same way, through the call the store
 // makes once it has queued the row (publishRecordStates). wake is nil where there is no workflow
 // to wake, or where the writer wakes its own lanes once it commits: the API-only daemon, the state
-// route's reads, the stranded report and the project's pause (projectPause.stopped).
+// route's reads and the project's pause (projectPause.stopped).
 //
 // And it is where the refresher learns that the live records may have changed: each write that can
 // add a record to the live set or take one out of it — PutStanding, which writes an issue's status
@@ -5090,15 +5058,6 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 	if s.now != nil {
 		now = s.now().UTC()
 	}
-	// What nothing will wake, judged before the projection and handed to it: an issue whose
-	// claim is stranded carries that answer on its own view (api.WhyView), and the judgement is
-	// the daemon's own over the store and the gated steps, which internal/projection may not
-	// read. It is read through tx like every other durable fact here, so the body is still one
-	// snapshot, and it is what the state serves as `strandedClaims` below.
-	stranded, err := workflow.Stranded(ctx, tx, records, s.project, s.gatedSteps, claims)
-	if err != nil {
-		return api.State{}, nil, err
-	}
 	// A wake waits in its claim's machine, in memory alone, since no store holds one and a restart
 	// raises the wave again through its own paths. The wakes are read before the projection and
 	// handed to it, so the state's `wakesWaiting` and each claim view's own `wake` are set from one
@@ -5109,27 +5068,25 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 		held = s.wakes()
 	}
 	// The slots reading names the cap beside the slots in use, and reads each holder's roles
-	// through the statement the tick's own reading reads them through, the one that holds when a
-	// suspended or a retired claim stopped and what start of each claim is on its way: each start
-	// row the outbox holds that names the claim (record.Store.HolderClaims).
+	// through the statement the tick's own reading reads them through, including when a claim
+	// stopped and each start row the outbox holds that names it (record.Store.HolderClaims).
 	holderClaims, err := records.HolderClaims(ctx, tx, s.projectToken, s.project)
 	if err != nil {
 		return api.State{}, nil, err
 	}
 	state, err := projection.Project(ctx, projection.Inputs{
 		Tx: tx, Store: records, Project: s.project, Cap: s.admissionCap, Steps: s.gatedSteps,
-		Experiments: s.experiments, Claims: claims, Stranded: stranded, Reports: s.reports(),
+		Experiments: s.experiments, Claims: claims, Reports: s.reports(),
 		Wakes: api.WakesWaitingOf(held), Now: now, HolderClaims: holderClaims,
 	})
 	if err != nil {
 		return api.State{}, nil, err
 	}
-	state.StrandedClaims = api.StrandedClaimsOf(stranded)
 	// Which arms of the architect-stalled reading hold for each root, read in the same snapshot
 	// by the reading the admission pass wakes the controller from (admit's ArchitectStallArms),
 	// and served on each root's own view whether or not the controller was told. It is the
-	// daemon's judgement as strandedClaims is, over records internal/projection may not read, so
-	// it is put on the views here, beside that report, rather than judged a second time anywhere.
+	// daemon's judgement over records internal/projection may not read, so it is put on the views
+	// here rather than judged a second time anywhere.
 	if s.architectStalls != nil {
 		stalls, err := s.architectStalls.ArchitectStallArms(ctx, tx)
 		if err != nil {
@@ -5238,9 +5195,8 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 // has named the live trees (projection.Inputs.ClaimsOf). The live claims are what the entry's slot
 // and line come from; the members' claims are what its tree's quiet measure counts, by each
 // member's record, so a child carried into the tree keeps the claims of the tree it left in the
-// count. Its slot state reads key's own holder claims
-// (record.Store.HolderClaimsOfIssue), its stranded reading key's own claims, and, where key is a
-// tree's root, its architect stall arms key's own architect
+// count. Its slot state reads key's own holder claims (record.Store.HolderClaimsOfIssue), and,
+// where key is a tree's root, its architect stall arms key's own architect
 // (architectStallReader.ArchitectStallArmsOf), which answers none for any other issue.
 //
 // The claims it answers beside the state are the ones that place caller, a caller in a pod that
@@ -5252,14 +5208,6 @@ func (s *source) Record(ctx context.Context, tx pgx.Tx, key string, caller *runt
 		now = s.now().UTC()
 	}
 	records := projectRecords{Store: s.records, project: s.project}
-	issueClaims, err := s.store.IssueClaimsTx(ctx, tx, s.projectToken, key)
-	if err != nil {
-		return api.State{}, nil, err
-	}
-	stranded, err := workflow.Stranded(ctx, tx, records, s.project, s.gatedSteps, issueClaims)
-	if err != nil {
-		return api.State{}, nil, err
-	}
 	var held []supervise.WaitingWake
 	if s.wakes != nil {
 		held = s.wakes()
@@ -5270,7 +5218,7 @@ func (s *source) Record(ctx context.Context, tx pgx.Tx, key string, caller *runt
 	}
 	state, err := projection.Project(ctx, projection.Inputs{
 		Tx: tx, Store: records, Project: s.project, Issue: key, Cap: s.admissionCap, Steps: s.gatedSteps,
-		Experiments: s.experiments, Stranded: stranded, Reports: s.reports(),
+		Experiments: s.experiments, Reports: s.reports(),
 		Wakes: api.WakesWaitingOf(held), Now: now, HolderClaims: holderClaims,
 		ClaimsOf: func(issues []record.Issue, live map[string]struct{}) ([]supervise.Claim, error) {
 			return s.store.RecordClaimsTx(ctx, tx, s.projectToken, s.recordIssues(key, issues, live))
@@ -5369,8 +5317,8 @@ func (s *source) Claim(ctx context.Context, tx pgx.Tx, token claim.Token) (super
 // contract from the claims, as it does for State, so the view and the contract it is cut to come
 // from one snapshot. It reads only what the view needs: the schema version, the boots, the state
 // publication, the project's claims and the P0 bound in force (`p0BoundView`) here, and what
-// projection.Observe reads there; it judges nothing the view does not serve: no stranded claims,
-// no stalled architects, no paced wakes.
+// projection.Observe reads there; it judges nothing the view does not serve: no stalled
+// architects, no paced wakes.
 func (s *source) ObservedState(ctx context.Context, tx pgx.Tx) (api.State, []supervise.Claim, error) {
 	version, err := s.store.SchemaVersionTx(ctx, tx)
 	if err != nil {

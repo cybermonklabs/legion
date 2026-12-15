@@ -72,10 +72,8 @@ type RetroRun uint64
 // architect (record.SuperviseRequest.RetroWake): the wake a finding of a retro after a close brings
 // that architect back for. The task names no phase, no run, no entry, no look and no retro run, so
 // the id is the one record of what it is, as the relaunch's prefix is (relaunchTaskPrefix), and the
-// delivery keeps that id for as long as it waits. Two readers ask it: the send, which drops the task
-// once its tree takes such a wake no more (sendPending, Deps.RetroWakeHolds), and the workflow's end
-// of a tree's last retro after a close, which leaves an architect holding one to its idle release
-// rather than suspend it (Delivery.RetroWake).
+// delivery keeps that id for as long as it waits. The send drops the task once its tree takes
+// such a wake no more (sendPending, Deps.RetroWakeHolds).
 const retroWakeTaskPrefix = "retro-wake:"
 
 // RetroWakeTaskID is the delivery id of the task of a retro's wake whose start row minted id: the
@@ -1780,9 +1778,8 @@ func (m *Machine) rewritePending(ctx context.Context, task string, kept, news []
 // the relaunched process, whose shim holds no record, so that send is a real prompt.
 //
 // The retro's task ends with the owner's part, as a step's start does (workflow's retroTask), and
-// it waits as a step's start waits: for the ready of the process its start brings back (an
-// implementer an idle release suspended is resumed), or behind a turn of another task. A version
-// taken meanwhile reaches that task here and nowhere else. It names no phase, and the run whose
+// waits for the process its start brings back or behind a turn of another task. A version taken
+// meanwhile reaches that task here and nowhere else. It names no phase, and the run whose
 // plan Deps.TaskText reads for it is the retro's own (Delivery.RetroRun). Every other delivery
 // that names no phase or no run is no worker's start and is answered as it is: an operator's own,
 // and the daemon's own delivery of a relaunch's record (Delivery.Relaunch), which queueRelaunch
@@ -2886,13 +2883,8 @@ func (m *Machine) confirmByQuestion(ctx context.Context, news []byte) error {
 // that leaves the work owed (providerErrored). The send's outcome and the prompt's result say which
 // turn it was, as they do for a prompt acknowledged first.
 //
-// A daemon suspension ends the claim's phase, so a task queued for a phase is the finished phase's
-// and goes with it; the next resume is handed its new phase's task, never that one. An operator
-// suspension is different: the operator resumes this same claim, so its pending phase task waits
-// through that suspension and is sent after the operator's resume. A released claim's is the same
-// — the daemon released an idle pod, not the phase, and the role's next wake resumes this session
-// in that phase with the task it kept. SuspendSource.RetiresPhaseTask is the one statement of
-// which sources end the phase. A task of no phase is likewise not the workflow's to end.
+// A suspension retires a task queued for a phase; the next resume is handed its new task.
+// A task of no phase is not the workflow's to end.
 //
 // A third thing holds the same way, and a death that fails the claim reaches it too: a suspended
 // or failed claim holds no unconfirmed task of a production check look that ended. RetireLookTask
@@ -2919,7 +2911,7 @@ func (m *Machine) settle(ctx context.Context) error {
 		}
 	}
 	turnOver := !p.ConfirmedAt.IsZero() && m.claim.State != StateWorking && !m.resultPending() && !m.podReplacementHolds()
-	suspended := m.claim.State == StateSuspended && p.Phase != "" && m.claim.SuspendedBy.RetiresPhaseTask()
+	suspended := m.claim.State == StateSuspended && p.Phase != ""
 	if !turnOver && !suspended {
 		if !p.ConfirmedAt.IsZero() || p.CheckLook.Look <= 0 || m.send != nil ||
 			(m.claim.State != StateSuspended && m.claim.State != StateFailed) {

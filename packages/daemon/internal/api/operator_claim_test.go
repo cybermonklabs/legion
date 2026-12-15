@@ -14,9 +14,8 @@ import (
 // The operator claim view of a claim that holds a look's task writes the task's text with
 // `<look id withheld>` where the text gives the look id, keeps the rest of the text as it is, and
 // has no field that carries the id, before the task is sent and after (R3 of
-// dispatch://INFRA-3518, D8 of its plan). The listing and the answer of a route about the one
-// claim (its suspension) are both read: every operator route renders a claim through
-// operatorView. A task that gives the id more than once has each of them withheld.
+// dispatch://INFRA-3518, D8 of its plan). The listing is read: every operator route renders a
+// claim through operatorView. A task that gives the id more than once has each of them withheld.
 func TestTheOperatorClaimViewWithholdsTheLookID(t *testing.T) {
 	for _, sent := range []bool{false, true} {
 		name := "before the send"
@@ -60,14 +59,6 @@ func TestTheOperatorClaimViewWithholdsTheLookID(t *testing.T) {
 				t.Fatalf("the listing has no claim %s: %s", f.token, listed.Body)
 			}
 			withheld("the listing", listed, *view)
-
-			suspended := f.h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(f.token)+"/suspend", nil)
-			if suspended.Code != http.StatusOK && suspended.Code != http.StatusAccepted {
-				t.Fatalf("the suspension = %d, want 200 or 202: %s", suspended.Code, suspended.Body)
-			}
-			var answered OperatorClaim
-			decodeInto(t, suspended, &answered)
-			withheld("the suspension's answer", suspended, answered)
 		})
 	}
 

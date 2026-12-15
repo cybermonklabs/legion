@@ -4,8 +4,6 @@ import (
 	"context"
 	"testing"
 	"time"
-
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // The pod pass releases no pod while the project is paused (workflow.IdleHoldPaused). The rig's
@@ -16,7 +14,14 @@ func TestTheUnownedSweepKeepsThePodWhileTheProjectIsPaused(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRig(t)
 	rig.suspendedArchitect(t)
-	rig.suspendedAs(t, supervise.SuspendedByDaemon)
+	// The rig's idle implementer, suspended in the store by the daemon half an hour ago: the pod
+	// now has no live claim. It is not restored again (its machine is the rig's), so the supervisor
+	// feeds one goroutine for the token, not two.
+	if _, err := rig.pool.Exec(context.Background(), `update claims
+		set state = 'suspended', suspended_by = 'daemon', locator = null,
+			updated_at = now() - interval '30 minutes' where token = $1`, string(rig.token)); err != nil {
+		t.Fatalf("suspend the rig's implementer: %v", err)
+	}
 	pause := openLegionPause(t, rig.pool, time.Now().UTC())
 	if queued := rig.queuedBy(t, func() { rig.w.releaseUnownedPods(context.Background()) }); len(queued) != 0 {
 		t.Fatalf("the paused pass queued %v, want nothing: a pause starts no release", queued)

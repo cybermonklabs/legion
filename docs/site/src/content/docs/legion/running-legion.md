@@ -1205,8 +1205,7 @@ What each part is for:
   issue's production check runs, counted from its open, before its last look, 14 days by default,
   decimals allowed. The merge puts the issue in `verifying`, and the issue closes when its checks
   pass, as [the close](/legion/legion/concepts/#the-close) says), `pod_update_grace_minutes` (30: how many minutes after it opens a pod's
-  update round ends and the pod is replaced, whatever the roles answered and unless the operator's or the controller's
-  suspension holds the round, decimals allowed),
+  update round ends and the pod is replaced, whatever the roles answered, decimals allowed),
   `pod_update_max_open_rounds` (how many issues may hold an open pod-update round at once) and
   `pod_update_rounds_per_minute` (how many rounds one sweep opens), each a positive integer whose
   absent key is no limit at all, `stalled_tree_notice_hours` (6: how long a tree the daemon runs
@@ -1265,12 +1264,12 @@ What each part is for:
   first-queue wakes in a row goes to the second, which so keeps one turn in four. No two wakes go
   out in one turn, so the queues change the order of a wave and never its rate.
 
-  When the controller or operator suspends or stops a waiting launch, its machine keeps the queue
-  and join sequence. It keeps the original join time and turn. A resume, retry or fresh session
+  When the controller or operator stops a waiting launch, its machine keeps the queue
+  and join sequence. It keeps the original join time and turn. A retry or fresh session
   returns its next launch before later joins of that queue. A kept first-queue place survives
   clearing a charged death. A current first-queue reason, including sign-off, promotes a kept
   second-queue place.
-  A let-out that wins the race with the suspension or stop spends the place.
+  A let-out that wins the race with the stop spends the place.
 
   The place is memory-only and ends at the next let-out or ready agent. A daemon restart restores
   launches in the rank of their issues and, within one rank, in owed-work order instead. The
@@ -1855,29 +1854,25 @@ Closing the terminal leaves the project without one, and the daemon logs
    plugins at once when it is in no turn and at the end of a turn it is in, and that relaunch
    replaces the controller's pod when the pod runs another image. `legion config
    check` prints the gap that leaves it relaunching none. To install the release's plugins in a
-   long-running agent, suspend and resume its claim:
+   long-running agent, stop its claim between its turns and retry it:
 
    ```sh
-   legion claims list    --config legion.yaml --operator-token-file operator-token
-   legion claims suspend --config legion.yaml --operator-token-file operator-token --claim <token>
-   legion claims resume  --config legion.yaml --operator-token-file operator-token --claim <token>
+   legion claims list  --config legion.yaml --operator-token-file operator-token
+   legion claims stop  --config legion.yaml --operator-token-file operator-token --claim <token>
+   legion claims retry --config legion.yaml --operator-token-file operator-token --claim <token>
    ```
 
-   An operator's suspension of an agent in a turn waits for that turn to land, at most
-   `worker_stop_timeout_seconds`, and the cut-off task is re-sent on the resume. One that reaches
-   a claim whose start is still running stops that start — which is charged nothing — and suspends
-   the claim at once, rather than waiting out a launch that can take minutes. Every `legion
-   claims` subcommand takes a `--wait`, one minute by default, that bounds the whole call: a call
-   that reaches it is refused with a line naming the bound, and the daemon goes on with what it
-   began under its own deadlines. Until the stop lands the hold lives only in the daemon's memory,
-   so before restarting
-   the daemon wait until `legion claims list` shows the claim `suspended`, not merely
-   `suspensionHeld`. The resumed agent continues the same conversation. It comes back in the
-   issue's pod where that pod is still there, with the workspace as the issue's roles left it. Let
-   the agent push before you suspend it.
+   A stop ends the agent at once, a turn it is in included, and retires its claim; the retry
+   starts it again in the session its claim recorded, with fresh budgets, and a phase worker
+   through its issue's current phase. Every `legion claims` subcommand takes a `--wait`, one
+   minute by default, that bounds the whole call: a call that reaches it is refused with a line
+   naming the bound, and the daemon goes on with what it began under its own deadlines. The
+   retried agent continues the same conversation. It comes back in the issue's pod where that pod
+   is still there, with the workspace as the issue's roles left it. Let the agent push before you
+   stop it.
 
-   **An operator's suspension holds until the operator resumes the agent.**
-   The daemon keeps every role of an open issue live and idle between phases and while the root waits on a person.
+   The daemon keeps every role of an open issue live and idle between phases and while the root
+   waits on a person.
    A child that left the workflow and is set back to `todo` gets its own architect and the agent
    of its first step back, on their kept sessions, at its next first phase start, and each other
    role at the start of its phase.
@@ -1885,58 +1880,18 @@ Closing the terminal leaves the project without one, and the daemon logs
    instead.
    The daemon suspends or ends claims when an issue leaves the workflow or a move to `backlog` pauses it, when a claim moves to
    another tree, or, for the checking role, when a look of a production check ends.
-   Project pauses, task stops, root agent exits, the controller's suspension, boot session-name
-   conflicts and `fresh_session` also suspend claims.
+   Project pauses, task stops, root agent exits and `fresh_session` also suspend claims, and a
+   boot session-name conflict fails the claim.
    A phase start gives its task to that live claim.
-   At boot, and at the resume of a project's pause, the daemon resumes by rule a suspended worker that still owns its issue's phase and that the daemon suspended (`daemon` or `exit`), and never an agent the operator or the project's controller suspended: a start for an agent either of them holds waits instead, until a resume lifts the hold.
-   The operator's resume lifts either, and the controller's only its own.
-   A notice for a root's architect that the operator or the controller suspended waits until a
-   resume lifts that suspension.
-   A notice for a child whose own architect is suspended, whoever suspended it, goes to the architect above that child.
-   A drain therefore ends with the operator resuming every agent they suspended, one `legion claims resume` each; `legion claims list --json` names each one's `suspendedBy` (`operator`, `controller`, `daemon`, `exit`, or `unknown` for one suspended before this release).
+   At boot and at the resume of a project's pause, the daemon resumes by rule a suspended worker
+   that still owns its issue's phase and that the daemon suspended (`daemon` or `exit`).
+   A notice for a child whose own architect is suspended goes to the architect above that child.
+   `legion claims list --json` names each suspended claim's `suspendedBy`.
    A daemon suspension of a claim whose issue left the workflow waits for its current turn to
    finish, with no stop timeout: a child parked in Dispatch (`icebox` or `triage`) stops its
    worker only once the worker's current turn ends, and a lingering tree's claims stay suspended
    until the tree is re-admitted.
    An issue paused in `backlog` stops each agent the same way once its work is saved, and its claims stay suspended until a `todo` brings it back.
-
-   **After the first upgrade to a release that records `suspendedBy`,** every claim already
-   suspended reads `unknown`. The next phase start, re-admission and the controller keeper
-   resume those as before. The boot's own sweep does not, but a start already queued before the
-   upgrade still resumes one at the first boot, as the earlier release would have. To keep a
-   claim you drained before the upgrade held against every trigger, run `legion claims suspend`
-   on it once the new daemon is up: that records the suspension as yours. Act only on the claims
-   the state names as nothing will wake (`legion state`'s `claims nothing will wake` line, or
-   `strandedClaims` in `--json`), and skip those you drained on purpose: resume a suspended
-   architect, retry a failed one (`legion claims retry --claim <token>`, which relaunches its
-   session with fresh budgets, or a new one once supervise's `forgetSession` has dropped it;
-   `legion claims retry --failed` retries every failed claim, and a
-   failed phase worker whose issue is held for its own role retries that phase), and bring a
-   suspended phase worker back as [A tree does not move after a
-   restart](/legion/legion/troubleshooting/#a-tree-does-not-move-after-a-restart) shows for its
-   `suspendedBy`. A claim the state names `retired` takes no resume. `legion claims retry --claim
-   <token>` starts it again, because the retry reaches a retired claim as well as a failed one:
-   an architect is relaunched on its kept session, as above, and a phase worker whose
-   issue stands in its phase has that phase started again (`--failed` passes over a retired
-   claim). Otherwise it comes back on a workflow start, for example a start of the phase it owns
-   or, for an architect, a start of its issue's run (its tree's admission for a root's, its child's
-   first phase start for a child's own), as that page's `needsWorkflowStart` shows. Never resume
-   or retry by hand a claim of a lingering tree, of an issue parked out of the workflow or of an
-   issue paused in `backlog`: re-admission or the issue's return to `todo` starts it.
-
-   **Rolling back across this release.** The earlier daemon boots on this schema but never writes
-   `suspendedBy`, so a value this release wrote survives the earlier daemon's own suspends and
-   resumes, an operator's included. Before starting this release again, run against the daemon's
-   database, with no daemon of the project running, where `<project>` is your `project` lowercased
-   with every character outside `a-z0-9` dropped (`project: LEGION` gives `legion`). Never run it
-   without the project filter: other projects' daemons may share the database, and their own
-   operator holds would turn `unknown`.
-
-   ```sql
-   update claims set suspended_by = 'unknown' where state = 'suspended' and project = '<project>';
-   ```
-
-   The boot sweep then resumes none of the claims the earlier daemon left suspended.
 5. **Restart the controller** with the new binary and plugins.
 
 ## Observe
@@ -1971,7 +1926,6 @@ Closing the terminal leaves the project without one, and the daemon logs
   pending Dispatch status writes: none
   held lifecycle rows: none
   refused issue branches: none
-  claims nothing will wake: none
   webhook App missing: none
   consumer legion-go-WIDGETS-dispatch: 0 waiting
   consumer legion-go-WIDGETS-github: 3 waiting, oldest 2s
@@ -2005,10 +1959,10 @@ Closing the terminal leaves the project without one, and the daemon logs
   A start is on its way while the outbox holds it, whether a lane runs it, it waits to try again or a pause holds it, while the start of a claim of one of its roles has not reached ready, and while a released pod is coming back for one of its roles that has not taken its first turn.
   A launch the daemon owes a claim is on its way too once the claim's process has ended: the relaunch after the process died, after the daemon replaced its pod or after something outside the pod ended it, and a replacement the daemon queued before the process ended.
   A launch queued to replace a process that still runs does not count while that process runs: the claim reads by that process's turn, or as idle.
-  A launch that the tree's lifecycle refuses, or that ends with nothing started, is no longer on its way, and neither is a start of a claim that nothing will wake.
+  A launch that the tree's lifecycle refuses, or that ends with nothing started, is no longer on its way.
   A task successfully taken back from an ended process remains on its way from its original queue time, even if no restart queues.
   A task whose take-back failed stays confirmed and dates no work.
-  `stopped`: its phase is held, or a claim of it is one that nothing will wake, which the `claims nothing will wake` line names.
+  `stopped`: its phase is held.
   `person`: it is a tree root that waits on a person, on an ask or on its design gate.
   `issue`: it waits on another issue, an unfinished Dispatch blocker or an open child, and keeps its slot through the wait.
   `idle`: none of the four is true, and its last turn has ended or it has had no turn yet.
@@ -2225,7 +2179,7 @@ Closing the terminal leaves the project without one, and the daemon logs
   A waiting wake holds a place and no moment of its own.
   A change to the queues or to the pace can move that moment earlier or later, so two reads can name two moments: for example, a wake ahead of it in its own queue that leaves moves it earlier, and a wake that joins and is let out ahead of it moves it later.
   A returned kept place can also move the estimate.
-  A controller's or operator's suspend/resume, stop/retry or fresh-session keeps a restarted launch ahead of later joins of its queue.
+  A controller's or operator's stop/retry or fresh-session keeps a restarted launch ahead of later joins of its queue.
   The latest `due` of the paced wakes is the pacing's estimate of when the last wake currently waiting goes.
   A launch the daemon holds out of the pacing because its claim's launches failed
   `launch_failure_limit` times within the hour is not on the line: it holds no place and takes no
@@ -2307,11 +2261,11 @@ Closing the terminal leaves the project without one, and the daemon logs
   Returned work carries `since`, when it came back.
   A new start carries `ownRank`, its own board rank, and `rootKey`, its tree root.
   `reason` is the sentence the block above prints. Beside them, on every issue that is not working now,
-  `why`, one answer with a `state` — `claim_stopped`, a claim nothing will wake; `waiting`, an issue
+  `why`, one answer with a `state` — `waiting`, an issue
   in the admission line, a merged issue in `verifying` whose close waits, or an issue of `admission.active` whose next change's start waits for the head of the merge that change starts from, the newest merge of the run in the issue's own repository; `blocked`, a Dispatch link or an open child below it; `unlisted`, an issue the record
   holds in the workflow that stands in none of the three lists — and a `reason` sentence; an
   issue holding an admission slot carries no `why` unless it also stands in `admission.waiting`
-  or `admission.blocked`, a stranded claim names it, or its next change's start waits for the
+  or `admission.blocked`, or its next change's start waits for the
   head of the merge that change starts from, the newest merge of the run in the issue's own repository: an answered root reads `waiting`, a next change whose record
   names no merged head reads `waiting` until the record names the merged head (a merge recorded with its head, or GitHub's answer written onto the merge the next change starts from) or a task that names its start at the branch has reached a role, and an issue at work whose
   worker runs, one `held` and a root whose ask a person has not answered yet, which `waitingOn`
@@ -2325,7 +2279,6 @@ Closing the terminal leaves the project without one, and the daemon logs
   due, and `last`), the
   `controllerLocator`, `pendingStatusWrites`,
   `heldOutboxRows` ([An issue's stop or start waits behind its own launch](/legion/legion/troubleshooting/#an-issues-stop-or-start-waits-behind-its-own-launch)),
-  `strandedClaims` ([A tree does not move after a restart](/legion/legion/troubleshooting/#a-tree-does-not-move-after-a-restart)),
   `wakesWaiting` (each wake the pacing holds until its turn, in claim order: `claim`, `issue`,
   `role`, `kind` and `dueAt`, the pacing's estimate, at the read, of the moment it lets the wake
   out, which a later read can name earlier or later; an array, never null, and empty at every

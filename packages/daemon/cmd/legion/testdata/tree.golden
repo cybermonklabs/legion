@@ -6,11 +6,9 @@ legion claims deliver	--claim string	--config string	--json bool	--operator-toke
 legion claims forget-session	--claim string	--config string	--json bool	--operator-token-file string	--port int	--session string	--wait duration
 legion claims list	--config string	--json bool	--operator-token-file string	--port int	--wait duration
 legion claims release-names	--claim string	--config string	--json bool	--operator-token-file string	--port int	--wait duration
-legion claims resume	--claim string	--config string	--json bool	--operator-token-file string	--port int	--wait duration
 legion claims retry	--claim string	--config string	--failed bool	--fresh-session bool	--json bool	--operator-token-file string	--port int	--wait duration
 legion claims spawn	--config string	--issue string	--json bool	--operator-token-file string	--port int	--prompt-file string	--role string	--task string	--tree string	--wait duration
 legion claims stop	--claim string	--config string	--json bool	--operator-token-file string	--port int	--wait duration
-legion claims suspend	--claim string	--config string	--json bool	--operator-token-file string	--port int	--wait duration
 legion claude-bridge	hidden
 legion completion
 legion completion bash	--no-descriptions bool
@@ -61,7 +59,7 @@ legion review-read ls	--base bool
 legion sessions
 legion sessions import	--claims string	--dsn-file string	--tree string	--tree-volume string
 legion start	--config string
-legion state	--config string	--json bool	--operator-token-file string	--port int
+legion state	--config string	--json bool	--port int
 legion status
 legion stop	--config string
 legion tree-waits	--compare string	--pr string

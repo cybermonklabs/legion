@@ -43,7 +43,7 @@ func TestABootDropsTheStartFailureOfAClaimWhoseAgentCameUp(t *testing.T) {
 	ready := earlierBootClaim(project, unrecorded, "LEGION-942", "ses_942", supervise.StateReady, 2)
 	ready.Locator = nil
 	suspended := earlierBootClaim(project, waiting, "LEGION-943", "ses_943", supervise.StateSuspended, 3)
-	suspended.Locator, suspended.CapabilityHash, suspended.SuspendedBy = nil, nil, supervise.SuspendedByOperator
+	suspended.Locator, suspended.CapabilityHash, suspended.SuspendedBy = nil, nil, supervise.SuspendedByDaemon
 	for _, c := range []supervise.Claim{idle, ready, suspended} {
 		c.LastStartFailure = refusal
 		if err := st.PutClaim(ctx, c); err != nil {

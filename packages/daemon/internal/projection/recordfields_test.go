@@ -288,7 +288,7 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 		},
 		BootTokenHash: []byte{0xb0, 0x07}, CapabilityHash: []byte{0xca, 0xfe},
 		UncertainStreak: 1,
-		SuspendedBy:     supervise.SuspendedByOperator, SuspensionHeld: true,
+		SuspendedBy:     supervise.SuspendedByExit, SuspensionHeld: true,
 		SuspensionHeldBy: supervise.SuspendedByDaemon, Compacting: true, ProcessGone: true, DeathCharged: true,
 		PodReplacement: supervise.PodReplacementHold{Operation: "replacement-internal", Incarnation: podUID + "/5", PodUID: podUID},
 		PluginContract: api.DaemonAPIVersion(), PluginRelaunchFor: api.DaemonAPIVersion() - 1, AgentResumeGeneration: 3, SessionAgent: "key:a",

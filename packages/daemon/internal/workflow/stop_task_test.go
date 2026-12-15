@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // ownersStop is the stop_task of task of issue by the architect of LEGION-208, the tree's root, as
@@ -94,27 +93,6 @@ func TestStopTaskStopsTheStep(t *testing.T) {
 		if after := standingOf(t, pool, engine, root.Key, true); after.outbox != before.outbox || after.issue.Phase != before.issue.Phase ||
 			!reflect.DeepEqual(after.task, before.task) {
 			t.Fatalf("the second stop changed %s:\n before %+v\n after  %+v", root.Key, before, after)
-		}
-
-		// The stranded report passes over the tester's claim the stop suspended: the daemon
-		// suspended it, and no rule resumes a stopped task's step. The same claim an operator
-		// suspended is listed, since only the operator's resume runs it again.
-		for _, tc := range []struct {
-			by       supervise.SuspendSource
-			stranded int
-		}{{supervise.SuspendedByDaemon, 0}, {supervise.SuspendedByOperator, 1}} {
-			tester := supervise.Claim{Token: claim.Token(treeRoleToken(t, root.Key, claim.RoleTester)), Project: "legion", Tree: root.Key, Issue: root.Key,
-				Role: claim.RoleTester, Generation: root.Generation, State: supervise.StateSuspended, SuspendedBy: tc.by, Session: "ses-tester"}
-			var got []supervise.Claim
-			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-				var err error
-				got, err = Stranded(ctx, tx, engine.store, "LEGION", nil, []supervise.Claim{tester})
-				return err
-			})
-
-			if len(got) != tc.stranded {
-				t.Fatalf("the stranded report over the tester suspended by %s lists %v, want %d", tc.by, got, tc.stranded)
-			}
 		}
 	})
 

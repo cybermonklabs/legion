@@ -619,9 +619,7 @@ type RequestReady struct {
 // RequestSuspend stops the claim's process and keeps its session. Reason is why, for the line the
 // suspension logs; By is who asks, which the suspended claim records (Claim.SuspendedBy) and every
 // suspension must name. For a daemon suspension, Deadline, when set, stops a hold at that moment
-// when its turn has not ended (holdSuspension); without one, the hold waits for the turn's end. A
-// suspension that holds (By.Holds: the operator's or the controller's) always uses the stop
-// timeout from its arrival, whatever Deadline says.
+// when its turn has not ended (holdSuspension); without one, the hold waits for the turn's end.
 //
 // NeverHold is a suspension that may not be held: one a caller posts only because it read the
 // claim in no turn, and whose refusal it reports to its own caller as nothing having happened. A
@@ -630,7 +628,7 @@ type RequestReady struct {
 // records nothing: no hold, no timer, no write. Without it the hold would stop the agent at the
 // turn's end, behind an answer that told the caller its request did nothing (api's freshSession).
 // Every other suspension leaves it false and is held as above: the outbox retries its rows until
-// the claim answers nil, and `legion claims suspend` waits the hold out.
+// the claim answers nil.
 //
 // Pause is the project pause this suspension stops the claim for (store.Pause.ID, decision 4 of
 // dispatch://INFRA-3759's plan), 0 for a suspension of no pause. It is set by the daemon's
@@ -640,17 +638,8 @@ type RequestReady struct {
 // the plain claim write (Deps.PauseStopped, suspendedFor), and a hold of one is the pause's: kept
 // across a start while its pause is open (StartedBy), and dropped at the start of the claim's next
 // decision once that pause has ended (dropEndedPauseHold), the resume's event (ResumePause) among
-// them. A request of the operator or the controller that takes a pause's hold over clears its
-// Pause (holdSuspension).
-//
-// Asked means a person's or the controller's route originated this suspension: directly, or as
-// part of a request they made. It is set by the operator's suspendEvent and the controller's
-// suspendAgent. A suspension the daemon decides is not asked, whatever source it names: a boot's
-// session-conflict suspension sends SuspendedByOperator and is the daemon's own. An asked
-// suspension's claim write is the one the window after a refused write does not hold back
-// (withheld): the asker is told the end was made or why it was not, and no answer of theirs
-// waits on a probe interval. False, the default, is the safe side: a caller that never set it is
-// paced as every decision of the daemon's own is.
+// them. A step preparation's request that takes a pause's hold over clears its Pause
+// (holdSuspension).
 type RequestSuspend struct {
 	Claim     claim.Token
 	Reason    string
@@ -658,24 +647,35 @@ type RequestSuspend struct {
 	Deadline  time.Time
 	NeverHold bool
 	Pause     int64
-	Asked     bool
 	// StepSuspend leaves the previous session behind for the agent of the step or retro that
 	// this start serves. Claim.StepSuspended records that ownership.
 	StepSuspend bool
 }
 
-// RequestResume starts a suspended agent again in the session its claim records. By is who asks,
-// and every resume names it (askedBy): SuspendedByOperator for the operator, through its own
-// resume and its fresh session (api's resumeEvent, freshSession), whose resume lifts every
-// suspension, whoever placed it; and SuspendedByController for the project's controller, through
-// its own `legion` tool (api's resumeAgent), whose resume lifts every suspension but the
-// operator's own and is refused that one (Claim.HeldAgainst: ErrOperatorHolds), since the
-// controller does not undo a decision of the operator's. The wake pacing reads it too: the
-// operator's resume is one a person waits on and is let through unpaced, and the controller's
-// takes its turn in it (exemptWake).
+// Asker is who asks for a resume, a stop, a retry or a forget of the session through the daemon's
+// routes or its own decision (askedBy). Unlike a SuspendSource it is recorded nowhere and holds
+// nothing: it names the asker in the claim's log lines and in the reason a forget records
+// (forgottenBy), and the wake pacing lets the operator's launches through (exemptWake).
+type Asker string
+
+const (
+	// AskedByOperator: a person, through the operator's routes and `legion claims`.
+	AskedByOperator Asker = "operator"
+	// AskedByController: the project's controller, through its `legion` tool.
+	AskedByController Asker = "controller"
+	// AskedByDaemon: the daemon's own decision, such as the boot's stop of a controller an earlier
+	// boot launched (the daemon's stopLaunchedController).
+	AskedByDaemon Asker = "daemon"
+)
+
+// RequestResume starts a suspended agent again. The operator's or controller's fresh session
+// clears the recorded session before posting it, so that launch spawns a new session. By is who
+// asks, and every resume names it (askedBy). The wake pacing reads it: the operator's request is
+// one a person waits on and is let through unpaced, and the controller's takes its turn
+// (exemptWake).
 type RequestResume struct {
 	Claim claim.Token
-	By    SuspendSource
+	By    Asker
 }
 
 // ResumePause is the daemon's word, posted to every machine of its project once a resume of the
@@ -696,11 +696,10 @@ type ResumePause struct {
 	Pause int64
 }
 
-// RequestRuleResume is the daemon's own resume, by rule: it relaunches a suspended claim's session
-// unless an operator or the controller suspended its agent (Claim.RuleMayResume): that suspension
-// holds until a resume lifts it. The daemon asks it of
-// a claim that owns its issue's current phase (the outbox's start of that phase, the boot's
-// included) and of its own controller. It resumes nothing that is not suspended — a failed claim's
+// RequestRuleResume is the daemon's own resume, by rule: it relaunches a suspended claim's
+// session. The daemon asks it of a claim that owns its issue's current phase (the outbox's start
+// of that phase, the boot's included) and of its own controller. It resumes nothing that is not
+// suspended — a failed claim's
 // launch budget is spent, and only the workflow's retry relaunches it — so it is asked again as
 // often as the rule meets the claim without ever relaunching one that is running. Reason is the
 // rule, for the line it logs.
@@ -751,13 +750,11 @@ type SignOffMarked struct {
 
 // RequestStop ends one claim. The tree's root claim is not one it can end: a root ends only with
 // its tree, so any other stop of it is refused, and suspending it is how its process is stopped.
-// By is who asks, and every stop names it (askedBy): SuspendedByOperator for the operator's own
-// stop, the stop of a tree's other agents its close makes (api's stopEvent, closeTree), and the
-// stop of a controller an earlier boot launched on a daemon that leaves the controller to its
-// operator (the daemon's stopLaunchedController); and SuspendedByController for the project's
-// controller, through its own `legion` tool (api's stopAgent). The controller's is refused for an
-// agent the operator's suspension holds, held or landed (Claim.HeldAgainst), since a stop retires
-// the agent and a retry then relaunches it, which would get past that hold.
+// By is who asks, and every stop names it (askedBy): AskedByOperator for the operator's own
+// stop and the stop of a tree's other agents its close makes (api's stopEvent, closeTree),
+// AskedByController for the project's controller, through its own `legion` tool (api's
+// stopAgent), and AskedByDaemon for the stop of a controller an earlier boot launched on a daemon
+// that leaves the controller to its operator (the daemon's stopLaunchedController).
 //
 // Asked means a person's or the controller's route originated this stop: directly, or as part of
 // a request they made. It is set by the operator's stopEvent and the controller's stopAgent, and
@@ -766,7 +763,8 @@ type SignOffMarked struct {
 // stop of a controller an earlier boot launched (stopLaunchedController) is the daemon's own, and
 // nothing asks a boot's decision again. Of the stops, only an asked one makes a claim write the
 // window after a refused write does not hold back (withheld); the operator's close, its own
-// event, is asked the same way. False, the default, is the safe side, as RequestSuspend's is.
+// event, is asked the same way. False, the default, is the safe side: a caller that never set it
+// is paced as every decision of the daemon's own is.
 //
 // A close is its own event rather than a flag here, and there are two of them, because who decided
 // the close is what says whether TreeClosable is asked. A flag has an unsafe default, and the
@@ -774,7 +772,7 @@ type SignOffMarked struct {
 // close it is making, and the table holds a row for each.
 type RequestStop struct {
 	Claim claim.Token
-	By    SuspendSource
+	By    Asker
 	Asked bool
 }
 
@@ -850,8 +848,8 @@ type RequestRetry struct {
 // caller's retry its own way. FreshSession is `legion claims retry --fresh-session`, as
 // RequestRetry takes it.
 //
-// By is who asks, and every retry names it (askedBy): SuspendedByOperator for the operator's own
-// retry and its fresh session's (api's retryClaim), and SuspendedByController for the retry and
+// By is who asks, and every retry names it (askedBy): AskedByOperator for the operator's own
+// retry and its fresh session's (api's retryClaim), and AskedByController for the retry and
 // the fresh session of the controller through the agent door (api's retryAgent,
 // claimFreshSession). The wake pacing reads it: the operator's retry is one a person waits on and
 // is let through unpaced, and the controller's takes its turn (exemptWake).
@@ -865,7 +863,7 @@ type RequestRetry struct {
 type RequestAskedRetry struct {
 	Claim        claim.Token
 	FreshSession bool
-	By           SuspendSource
+	By           Asker
 }
 
 // RequestForgetSession drops the named recorded session of a claim that runs nothing — queued,
@@ -876,14 +874,9 @@ type RequestAskedRetry struct {
 // the operator means, and a claim recording another is refused, so a decision that changed the
 // claim since it was read cannot clear a session nobody asked about.
 //
-// By is who asks, and every forget names it (askedBy): SuspendedByOperator for the operator's own
-// forget and its fresh session's, and SuspendedByController for the fresh session of the
-// controller (api's claimFreshSession). The fresh session forgets the session in order to start
-// the agent in a new one, and between its own suspension and this forget the operator's
-// suspension can take the agent over (suspendedAgain). So the forget is refused, with the session
-// kept, for an agent whose resume its caller may not run (Claim.HeldAgainst): dropped, the session
-// would be gone from the claim of an agent that caller could then not start again, under a hold it
-// cannot lift.
+// By is who asks, and every forget names it (askedBy): AskedByOperator for the operator's own
+// forget and its fresh session's, and AskedByController for the fresh session of the controller
+// (api's claimFreshSession).
 //
 // It launches nothing, which is what makes it its own event rather than another retry: a phase
 // worker is relaunched by the workflow's start of its phase, so the two halves of that retry have
@@ -892,7 +885,18 @@ type RequestAskedRetry struct {
 type RequestForgetSession struct {
 	Claim   claim.Token
 	Session string
-	By      SuspendSource
+	By      Asker
+}
+
+// SessionConflict is the boot's word that the claim records a session name it does not hold
+// (the daemon's failSessionConflicts): every relaunch, resume and enrollment of the claim is
+// refused under that name, so the claim fails at once as a launch the hold refuses, with Reason,
+// the name, as its failure (CauseLaunchRefused), rather than at the end of its launch budget. Its
+// process is stopped after the failure is written. The operator's or the controller's retry
+// starts it again once the name is settled: recorded as the claim's, or the session left behind.
+type SessionConflict struct {
+	Claim  claim.Token
+	Reason string
 }
 
 // RequestDeliver gives the claim a task. ID is a durable outbox delivery id when an outbox row
@@ -1000,12 +1004,10 @@ type RequestDeliver struct {
 	// controller keeper's start message (internal/daemon's controllerKeeper.ready). A suspended
 	// claim refuses it with a *RefusedError, queuing nothing and launching nothing (deliverResuming),
 	// since the next launch's ready sends it again; and it is no operator's delivery to the pacing
-	// (operatorDelivery). Without it an operator's suspension of the controller at or after its
-	// ready would be undone by the message, which reads as an operator's delivery and resumes the
-	// claim whoever suspended it, keeping a session older than its age (replaceAgedSession,
-	// dispatch://INFRA-2045 R3): a suspension that lands between the ready and the message, and one
-	// an operator made while the controller was launching, held until that ready and ended there
-	// (holdSuspendUntilReady), after which the ready route still hands the keeper its turn.
+	// (operatorDelivery). Without it a suspension of the controller at or after its ready would be
+	// undone by the message, which reads as an operator's delivery and resumes the claim whoever
+	// suspended it, keeping a session older than its age (replaceAgedSession,
+	// dispatch://INFRA-2045 R3).
 	ResumesNothing bool
 	// Agent is the agent of the step the start is a run of (record.SuperviseRequest.Agent,
 	// plan.AgentID), "" for a start of no step's agent. It is carried onto the delivery, which the
@@ -1109,6 +1111,7 @@ func (ResumePause) isEvent()          {}
 func (MessageMarked) isEvent()        {}
 func (SignOffMarked) isEvent()        {}
 func (PodSessionTaken) isEvent()      {}
+func (SessionConflict) isEvent()      {}
 
 // eventKind is what the table is keyed on beside the state: an event's type, with a Timer split
 // by its kind, because each wait means a different thing.
@@ -1186,6 +1189,7 @@ const (
 	onMessageMarked   eventKind = "message_marked"
 	onSignOffMarked   eventKind = "sign_off_marked"
 	onPodSessionTaken eventKind = "pod_session_taken"
+	onSessionConflict eventKind = "session_conflict"
 
 	timerPrefix eventKind = "timer:"
 )
@@ -1282,6 +1286,8 @@ func kindOf(ev Event) eventKind {
 		return onSignOffMarked
 	case PodSessionTaken:
 		return onPodSessionTaken
+	case SessionConflict:
+		return onSessionConflict
 	}
 	return ""
 }
@@ -1319,6 +1325,8 @@ func requestName(ev Event) (string, bool) {
 		return "compact", true
 	case PodUpdateSignalled:
 		return "ready_for_update", true
+	case SessionConflict:
+		return "fail over a session name not its own", true
 	}
 	return "", false
 }
@@ -1736,11 +1744,19 @@ func fillTable(t *builder) {
 		holdSuspension, []ClaimState{StateSuspended}, StateWorking)
 	t.row(onSuspend, "a suspension of a launch stops the start, and is otherwise held until the agent is ready, unless its paced wake, or its wait out of the hour of its failed launches, waits over no process: that one is suspended here", holdSuspendUntilReady,
 		[]ClaimState{StateSuspended}, StateLaunching, StateShimConnected)
-	t.row(onSuspend, "already suspended: an operator's suspend takes the suspension over", suspendedAgain, nil, StateSuspended)
+	t.row(onSuspend, "already suspended: keep the recorded source, update the step mark", suspendedAgain, nil, StateSuspended)
 	t.ignore(onSuspend, notRegistered,
 		StateQueued, StateLaunchUncertain)
 	t.ignore(onSuspend, failedClaim, StateFailed)
 	t.ignore(onSuspend, retiredClaim, StateRetired)
+
+	t.row(onSessionConflict, "the claim records a session name it does not hold: fail it as a launch the hold refuses, stopping its process",
+		failSessionConflict, []ClaimState{StateFailed},
+		StateLaunching, StateShimConnected, StateRegistered, StateReady, StateWorking, StateIdle, StateSuspended)
+	t.ignore(onSessionConflict, "no process runs, and each launch of the claim is refused under the name until its launch budget fails it",
+		StateQueued, StateLaunchUncertain)
+	t.ignore(onSessionConflict, failedClaim, StateFailed)
+	t.ignore(onSessionConflict, retiredClaim, StateRetired)
 
 	t.row(onResume, "resume the same session", resume, []ClaimState{StateLaunching, StateFailed}, StateSuspended)
 	t.ignore(onResume, "the claim is not suspended", live...)
@@ -1749,7 +1765,7 @@ func fillTable(t *builder) {
 	t.ignore(onResume, failedClaim, StateFailed)
 	t.ignore(onResume, retiredClaim, StateRetired)
 
-	t.row(onRuleResume, "resume by rule, unless a suspension that holds is over it: the same session, or a new one for a step's agent whose session the claim does not hold", resumeByRule,
+	t.row(onRuleResume, "resume by rule: the same session, or a new one for a step's agent whose session the claim does not hold", resumeByRule,
 		[]ClaimState{StateLaunching, StateFailed}, StateSuspended)
 	t.row(onRuleResume, "the claim runs: nothing to resume", nothingToDo, nil, live...)
 	t.row(onRuleResume, "a queued claim is spawned by its start, not resumed", nothingToDo, nil, StateQueued)
@@ -1795,7 +1811,7 @@ func fillTable(t *builder) {
 	t.ignore(onAskedRetry, "an agent whose claim is queued is spawned, not retried", StateQueued)
 	t.ignore(onAskedRetry, "the previous launch's pane is still uncertain", StateLaunchUncertain)
 	t.ignore(onAskedRetry, "the claim has not failed", live...)
-	t.ignore(onAskedRetry, "a suspended agent is resumed, not retried", StateSuspended)
+	t.ignore(onAskedRetry, "the daemon resumes a suspended agent by its own rule; stop it first to retry it", StateSuspended)
 
 	t.row(onForgetSession, "drop the session so the next launch is fresh", forgetSession, nil,
 		StateQueued, StateSuspended, StateFailed, StateRetired)
@@ -2224,7 +2240,7 @@ func ackedInTurn(m *Machine, ctx context.Context, ev Event) error {
 // busy is that rule's; that the busy answer records the turn is this site's, as it is no charge.
 //
 // With the shipped budgets (prompt_failure_limit 3, prompt_retire_limit 2) the sixth consecutive
-// charge fails the claim, which workflow.Stranded and `legion state` report.
+// charge fails the claim, which `legion state` and `legion claims list` show failed with its cause.
 //
 // A send lost to the transport is not charged and waits for the shim's next hello — which may
 // already have come while the send was out. So does the issue's mark of its start at the branch
@@ -3481,16 +3497,14 @@ func bootInterval(m *Machine, ctx context.Context, _ Event) error {
 }
 
 // registrationDeadline is a process that has had its boot intervals and whose agent never became
-// ready — it never registered, or registered and never said it was ready. Without a held
-// suspension, it is retired, counted and relaunched under OutcomeNeverRegistered, whose charge is
-// the policy's (relaunchAfterFailure, Charges). A relaunch the tree lifecycle refuses is checked
-// before the retirement, so the process is kept and the deadline tried again at the probe
-// interval, as one whose stop fails is: that check asks whether the tree may launch at all, which
-// is no outcome question. A suspension that holds (an operator's or the controller's) retained
-// through a rule-resuming launch instead completes here: no ready will arrive to run it, and
-// relaunching would drop that hold. The retirement's stop records what it ended as the deadline's
-// (endNeverReady, letGo) — what its agent never did is no turn, so a record comes only of
-// background work the process reported — and the relaunch that follows lets nothing more go.
+// ready — it never registered, or registered and never said it was ready. It is retired, counted
+// and relaunched under OutcomeNeverRegistered, whose charge is the policy's (relaunchAfterFailure,
+// Charges). A relaunch the tree lifecycle refuses is checked before the retirement, so the process
+// is kept and the deadline tried again at the probe interval, as one whose stop fails is: that
+// check asks whether the tree may launch at all, which is no outcome question. The retirement's
+// stop records what it ended as the deadline's (endNeverReady, letGo) — what its agent never did
+// is no turn, so a record comes only of background work the process reported — and the relaunch
+// that follows lets nothing more go.
 //
 // Whether the count spends the launch budget is read before anything is stopped (relaunchSpends). A
 // deadline whose count spends it ends the process rather than replacing it: the claim fails over
@@ -3513,9 +3527,6 @@ func bootInterval(m *Machine, ctx context.Context, _ Event) error {
 // records no pending cause and waits no backoff. An agent that registered as the session records
 // its file, so its deadline is named and charged as every other one is.
 func registrationDeadline(m *Machine, ctx context.Context, _ Event) error {
-	if m.held != nil && m.held.By.Holds() {
-		return m.suspendHeld(ctx)
-	}
 	never := "never registered"
 	if m.claim.State == StateRegistered {
 		never = "registered and never said it was ready"
@@ -3776,16 +3787,11 @@ func reready(m *Machine, ctx context.Context, _ Event) error {
 	return finishReady(m, ctx)
 }
 
-// resume starts a suspended agent again in the session its claim records: the operator's whoever
-// suspended the agent, and the controller's for every suspension but the operator's own
-// (RequestResume.By, askedBy, Claim.HeldAgainst).
+// resume starts a suspended agent again in the session its claim records, for the asker the
+// request names (RequestResume.By, askedBy).
 func resume(m *Machine, ctx context.Context, ev Event) error {
-	by := ev.(RequestResume).By
-	if err := askedBy(m, "resume", by); err != nil {
+	if err := askedBy(m, "resume", ev.(RequestResume).By); err != nil {
 		return err
-	}
-	if err := m.current().HeldAgainst(by); err != nil {
-		return &RefusedError{State: m.claim.State, Request: "resume", Err: err}
 	}
 	if err := m.resumeRefusal(ctx, "resume", StartWork{}); err != nil {
 		return err
@@ -3829,23 +3835,18 @@ func (m *Machine) resumeRefusal(ctx context.Context, request string, start Start
 		m.claim.Token, m.claim.Session, err, m.claim.Token, m.claim.Session, request)}
 }
 
-// resumeByRule is the daemon's own resume of a suspended claim (RequestRuleResume): the same
-// session relaunched, as the operator's resume relaunches it, unless an operator or the controller
-// suspended the agent: that suspension holds until a resume lifts it (Claim.RuleMayResume). A
-// launch that fails is charged to the claim's launch budget like any other, so a claim the rule
-// resumes that keeps failing fails once the budget is spent, and a failed claim is never resumed
-// by rule. A claim recording a session it does not hold is not resumed by rule either
-// (resumeRefusal): it stays suspended, and the line says why. A resume for a step's agent whose
-// session the claim does not hold (RequestRuleResume.Start's Agent) leaves the recorded session
-// behind instead once the claim is admitted (revive), so the launch spawns that agent, and is not
-// refused for a session it does not resume.
+// resumeByRule is the daemon's own resume of a suspended claim (RequestRuleResume): it relaunches
+// the same session. A launch that fails is charged
+// to the claim's launch budget like any other, so a claim the rule resumes that keeps failing
+// fails once the budget is spent, and a failed claim is never resumed by rule. A claim recording
+// a session it does not hold is not resumed by rule either (resumeRefusal): it stays suspended,
+// and the line says why. A resume for a step's agent whose session the claim does not hold
+// (RequestRuleResume.Start's Agent) leaves the recorded session behind instead once the claim is
+// admitted (revive), so the launch spawns that agent, and is not refused for a session it does
+// not resume.
 func resumeByRule(m *Machine, ctx context.Context, ev Event) error {
 	resume := ev.(RequestRuleResume)
 	rule := resume.Reason
-	if !m.claim.RuleMayResume() {
-		m.log.Info("supervise: not resumed by rule: its suspension holds until a resume lifts it", "rule", rule, "suspendedBy", m.claim.SuspendedBy)
-		return nil
-	}
 	if err := m.startHolds(ctx, resume.Start); err != nil {
 		return err
 	}
@@ -4000,15 +4001,9 @@ func askedRetry(m *Machine, ctx context.Context, ev Event) error {
 // sweep's known set, which would then take whatever the runtime holds for the root issue — under a
 // sandbox, its Sandbox, and with it the pod and the disk that pod owns. Any other stop of it is
 // refused, naming the operator's close when it is that close which ends the tree.
-// The controller's stop of an agent the operator's suspension holds is refused before any of that
-// (RequestStop.By, askedBy, Claim.HeldAgainst).
 func stop(m *Machine, ctx context.Context, ev Event) error {
-	by := ev.(RequestStop).By
-	if err := askedBy(m, "stop", by); err != nil {
+	if err := askedBy(m, "stop", ev.(RequestStop).By); err != nil {
 		return err
-	}
-	if err := m.current().HeldAgainst(by); err != nil {
-		return &RefusedError{State: m.claim.State, Request: "stop", Err: err}
 	}
 	if !m.claim.treeRoot() {
 		return m.end(ctx, endStopped)
@@ -4076,18 +4071,13 @@ func issueClose(m *Machine, ctx context.Context, _ Event) error {
 // nothing — whatever starts the agent next, for a phase worker the workflow's own start of its
 // phase, spawns a fresh agent rather than resuming the turns the asker meant to leave behind. The
 // comparison runs under the machine lock, so a decision that changed the claim since an operator
-// saw it cannot clear a later session, and so does the read of a hold the asker may not lift,
-// which refuses the forget with the session kept (RequestForgetSession.By, askedBy,
-// Claim.HeldAgainst). A session the claim records but does not hold is cleared only once the
-// Envoy listener no longer names it as the claim's role holder (mayForget). The log line and the
-// reason the claim records name who asked (forgottenBy).
+// saw it cannot clear a later session. A session the claim records but does not hold is cleared
+// only once the Envoy listener no longer names it as the claim's role holder (mayForget). The log
+// line and the reason the claim records name who asked (forgottenBy).
 func forgetSession(m *Machine, ctx context.Context, ev Event) error {
 	request := ev.(RequestForgetSession)
 	if err := askedBy(m, "forget-session", request.By); err != nil {
 		return err
-	}
-	if err := m.current().HeldAgainst(request.By); err != nil {
-		return &RefusedError{State: m.claim.State, Request: "forget-session", Err: err}
 	}
 	if !m.claim.HoldsSession(request.Session) {
 		return &RefusedError{Request: "forget-session", Err: fmt.Errorf(
@@ -4113,32 +4103,31 @@ func forgetSession(m *Machine, ctx context.Context, ev Event) error {
 // --fresh-session`, and names the operator alone, so the sentence names both; the controller's
 // comes from its fresh session alone. The sentence reaches the first prompt of the agent that
 // replaces the session (abandonedTask), where a worker whose controller asked for its fresh
-// session must not read that an operator cleared it. askedBy has refused every other source
-// before this is read; a source it let through that has no sentence here is an error naming that
-// source, rather than a sentence naming some other asker.
-func forgottenBy(by SuspendSource) (string, error) {
+// session must not read that an operator cleared it. A forget of the daemon's own has no sentence
+// here, and is refused as an error naming that asker, rather than given a sentence naming some
+// other one.
+func forgottenBy(by Asker) (string, error) {
 	switch by {
-	case SuspendedByOperator:
+	case AskedByOperator:
 		return "an operator cleared it with `legion claims forget-session` or `legion claims retry --fresh-session`, so this agent starts in a new session", nil
-	case SuspendedByController:
+	case AskedByController:
 		return "the project's controller asked for a fresh session of this agent, so it starts in a new session", nil
 	}
-	return "", fmt.Errorf("the forget names source %q, and no sentence says why a forget of that source left the session", by)
+	return "", fmt.Errorf("the forget names asker %q, and no sentence says why a forget it asked left the session", by)
 }
 
 // askedBy refuses a resume, a stop, a forget of the session or a caller's retry
-// (RequestResume.By, RequestStop.By, RequestForgetSession.By, RequestAskedRetry.By) that names a
-// source other than the ones that ask one, the sources whose suspension holds
-// (SuspendSource.Holds): the operator and the controller. The source decides which suspensions
-// refuse the request (Claim.HeldAgainst) and whether the wake pacing lets its launch through
-// (exemptWake), so a request naming none, or one of the daemon's own, is a wiring error: it is
-// refused before anything is asked, rather than read as the operator's, whom nothing refuses, as
-// suspendRequest refuses a suspension that names no source.
-func askedBy(m *Machine, request string, by SuspendSource) error {
-	if by.Holds() {
+// (RequestResume.By, RequestStop.By, RequestForgetSession.By, RequestAskedRetry.By) that names no
+// asker the daemon knows: the operator, the controller or the daemon itself. The asker decides
+// whether the wake pacing lets the request's launch through (exemptWake) and what its log lines
+// and a forget's record say, so a request naming none is a wiring error, refused before anything
+// is asked, as suspendRequest refuses a suspension that names no source.
+func askedBy(m *Machine, request string, by Asker) error {
+	switch by {
+	case AskedByOperator, AskedByController, AskedByDaemon:
 		return nil
 	}
-	return fmt.Errorf("%s %s: the request names source %q, not operator or controller", request, m.claim.Token, by)
+	return fmt.Errorf("%s %s: the request names asker %q, not operator, controller or daemon", request, m.claim.Token, by)
 }
 
 // operatorClose is the operator's own close, asked of a claim through the API. TreeClosable is
@@ -4204,24 +4193,23 @@ func (m *Machine) end(ctx context.Context, cause string) error {
 	return m.retire(ctx, cause, releaseMade)
 }
 
-// rootStopRefusal is ErrRootStop with what stops the root's process in state instead: a suspension,
-// which takes a registered agent, and nothing where no process runs. A tree no workflow issue backs
-// (closable) ends by the operator's close, which the refusal names; a workflow issue's tree ends
-// when its linger expires.
+// rootStopRefusal is ErrRootStop with what ends the root's work in state instead. A tree no workflow
+// issue backs (closable) ends by the operator's close, which the refusal names. A workflow issue's
+// tree ends when its linger expires, and while its root's process runs, a move of the issue to
+// backlog stops its work.
 func rootStopRefusal(state ClaimState, closable bool) error {
-	var err error
+	err := ErrRootStop
+	if slices.Contains(processless, state) {
+		err = fmt.Errorf("%w; %s", err, noProcess)
+	}
 	switch {
-	case slices.Contains(processless, state):
-		err = fmt.Errorf("%w; %s", ErrRootStop, noProcess)
-	case slices.Contains(booting, state):
-		err = fmt.Errorf("%w; suspend it to stop its process once its agent has registered", ErrRootStop)
-	default:
-		err = fmt.Errorf("%w; suspend it to stop its process", ErrRootStop)
-	}
-	if closable {
+	case closable:
 		return fmt.Errorf("%w; no workflow issue backs its tree, so legion claims close ends it", err)
+	case slices.Contains(processless, state):
+		return err
+	default:
+		return fmt.Errorf("%w; move its issue to backlog in Dispatch to stop its work", err)
 	}
-	return err
 }
 
 func deliverLater(m *Machine, ctx context.Context, ev Event) error {
@@ -4236,10 +4224,8 @@ func deliverNow(m *Machine, ctx context.Context, ev Event) error {
 }
 
 // deliverResuming queues a task on a suspended claim and resumes it for that task, for two of the
-// three kinds of task. The workflow's task (an outbox delivery, which carries a durable id) resumes
-// an agent unless a suspension that holds is over it: the operator's or the controller's answers
-// that holder's wait (RuleHoldError), queuing nothing, and its start waits for a resume to lift it.
-// The operator's own delivery (no id) resumes the agent whoever suspended it. The daemon's own task
+// three kinds of task: the workflow's task (an outbox delivery, which carries a durable id) and
+// the operator's own delivery (no id). The daemon's own task
 // of no id, the controller keeper's start message (RequestDeliver.ResumesNothing), resumes nothing:
 // a suspended claim refuses it with a *RefusedError, queuing nothing, and the next launch's ready
 // sends it again.
@@ -4257,9 +4243,6 @@ func deliverResuming(m *Machine, ctx context.Context, ev Event) error {
 	if d.ResumesNothing {
 		return &RefusedError{State: m.claim.State, Request: "deliver", Reason: "the claim is suspended, and the daemon's own task resumes nothing: the next launch's ready sends it again"}
 	}
-	if d.ID != "" && !m.claim.RuleMayResume() {
-		return fmt.Errorf("deliver %s to %s: %w", d.ID, m.claim.Token, m.current().RuleHoldError())
-	}
 	// A delivery that resumes the claim relaunches its recorded session, so it is refused one the
 	// claim does not hold before the task is queued (resumeRefusal).
 	if err := m.resumeRefusal(ctx, "deliver", StartWork{}); err != nil {
@@ -4269,6 +4252,20 @@ func deliverResuming(m *Machine, ctx context.Context, ev Event) error {
 		return err
 	}
 	return m.revive(ctx, "deliver", d.ID == "", nil, StartWork{}, "", nil)
+}
+
+// failSessionConflict fails a claim that records a session name it does not hold (SessionConflict)
+// as a launch the hold refuses, with the conflict as its failure's sentence, and its process is
+// stopped once the failure is written (fail). A task the turn it is in confirmed goes back
+// interrupted first, as a stop forced mid-turn takes it back (suspendAtTimeout), so the retry that
+// starts the claim again sends it rather than settle retiring it as a finished turn.
+func failSessionConflict(m *Machine, ctx context.Context, ev Event) error {
+	if m.claim.State == StateWorking {
+		if err := m.interrupted(ctx, "the daemon failed the claim, whose session name is not its own", ordinaryEnd); err != nil {
+			return fmt.Errorf("take back the task of %s before its failure: %w", m.claim.Token, err)
+		}
+	}
+	return m.fail(ctx, CauseLaunchRefused, ev.(SessionConflict).Reason)
 }
 
 // exit is the agent reporting its own end. A worker's or sub-architect's claim ends with it and is
@@ -4310,14 +4307,10 @@ func exit(m *Machine, ctx context.Context, ev Event) error {
 // topic once the claim records the round (internal/daemon's openPodUpdate, record.UpdateAsk), and
 // the outbox marks the claim asked once that publish reached a session (Machine.PublishUpdateAsk):
 // an ask that reached none marks nothing, so a later sweep asks again. A suspended claim is not
-// revived for the ask, and its machine records the round all the same. A suspension by the daemon
-// itself (Claim.PassedOverByRound) takes the claim out of the round's ask and out of its wait: the
+// revived for the ask, and its machine records the round all the same. A suspension
+// (Claim.PassedOverByRound) takes the claim out of the round's ask and out of its wait: the
 // sweep asks it nothing and the round does not wait for its answer (internal/daemon's roundAsks,
-// dispatch://INFRA-4109 R1). The one exception is a claim a project's pause stopped, while the
-// daemon's podHolds.owes in internal/daemon holds (internal/daemon's roundClock.passesOver). A
-// suspension that holds (the operator's or the controller's, Claim.RuleHolds) keeps its agent in
-// both: if no ask has reached it, the sweep asks it once its agent is ready again, and the round
-// stays open whatever its bound until a resume lifts that suspension (dispatch://INFRA-2981 R5).
+// dispatch://INFRA-4109 R1).
 //
 // A round replaces another the moment the daemon opens it, whatever the claim's worker is doing.
 // The answer the worker gives carries the round its own ask named (PodUpdateSignalled), so an

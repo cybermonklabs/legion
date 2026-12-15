@@ -65,7 +65,7 @@ func TestAListenersReportReadsItsClaimByTokenAndBySessionInAnyState(t *testing.T
 	}
 
 	records := podRecords(t, store)
-	for _, source := range []supervise.SuspendSource{supervise.SuspendedByDaemon, supervise.SuspendedByOperator} {
+	for _, source := range []supervise.SuspendSource{supervise.SuspendedByDaemon, supervise.SuspendedByExit} {
 		if _, err := store.Pool().Exec(ctx, `update claims set suspended_by = $2 where token = $1`,
 			string(podToken), string(source)); err != nil {
 			t.Fatalf("suspend the claim by %s: %v", source, err)
@@ -88,4 +88,31 @@ func TestAListenersReportReadsItsClaimByTokenAndBySessionInAnyState(t *testing.T
 			return nil
 		})
 	}
+}
+
+// A marked start that names no claim belongs only to its own role's claim, not to a
+// numbered claim of that role or to another role's claim.
+func TestAMarkedStartWithoutAClaimNamesOnlyTheRolesOwnClaim(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := migratedStore(t)
+	openRunningTree(t, st)
+	if _, err := st.Pool().Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+		values ('supervise', $1, '{"op":"start","tree":"LEGION-208","role":"merger","generation":1,"afterSignOff":true}', 0, now(), '')`, rootIssue); err != nil {
+		t.Fatalf("queue the marked start: %v", err)
+	}
+	own := rootToken(claim.RoleMerger)
+	numbered := secondAgentClaimToken(t, claim.RoleMerger)
+	inTx(t, st, func(tx pgx.Tx) error {
+		for _, tc := range []struct {
+			token claim.Token
+			want  bool
+		}{{own, true}, {numbered, false}, {rootToken(claim.RoleArchitect), false}} {
+			got, err := SignOffStartQueued(ctx, tx, rootIssue, tc.token, 1)
+			if err != nil || got != tc.want {
+				t.Errorf("marked start for %s = %t, %v; want %t", tc.token, got, err, tc.want)
+			}
+		}
+		return nil
+	})
 }

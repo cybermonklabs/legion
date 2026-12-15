@@ -7,8 +7,8 @@ body: |-
   where it stands, and starts it again in a new session with the task its dead turn held. Before,
   both recoveries refused such a claim `CLAIM_IN_A_TURN`, which left a dead architect with no
   recovery at all. The compaction refuses that claim `CLAIM_NOT_RUNNING` and names
-  `fresh_session`, or, for the project's own controller claim, `legion claims suspend` and then
-  `legion claims resume`. `CLAIM_IN_A_TURN` now means a process the read finds running, or a
+  `fresh_session`, or, for the project's own controller claim, `legion claims stop` followed by
+  the controller keeper's retry. `CLAIM_IN_A_TURN` now means a process the read finds running, or a
   session being compacted. A claim whose process the runtime would not answer for, one that
   records no process to read, and one that moved under the request are refused
   `CLAIM_UNSETTLED`, each left exactly as the request found it. A fresh session that stopped the

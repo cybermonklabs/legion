@@ -292,7 +292,7 @@ func TestAReadmittedTreeEndsTheOpenMergeStepBeforeItStartsTheMemberAgain(t *test
 
 // putOwnArchitect records the claim of the accepting member's own architect in state, suspended by
 // by, as the claim store holds it: idle while it holds its role, suspended once the outbox has run
-// its tree's close or an operator suspended it.
+// its tree's close or the daemon suspended it.
 func putOwnArchitect(t *testing.T, pool *pgxpool.Pool, state supervise.ClaimState, by supervise.SuspendSource) {
 	t.Helper()
 	project, err := claim.ProjectToken(testProject)
@@ -318,9 +318,7 @@ func putOwnArchitect(t *testing.T, pool *pgxpool.Pool, state supervise.ClaimStat
 // The member in accepting is the work of its own architect, the owner of its acceptance
 // (record.OwnerClaim), which held its role when the run began and which the tree's close then
 // suspended. The promotion queues a start of it in the transaction that starts the new run, so
-// each write of its record names that architect. An operator's suspension, which no start wakes
-// before the operator's resume, changes nothing of that: the new run names the member's own
-// architect too, never the tree's.
+// each write of its record names that architect, never the tree's.
 func TestATreeAdmittedAgainStartsEachMemberAgain(t *testing.T) {
 	t.Parallel()
 	tree, own := architectToken(t, finishedRoot), architectToken(t, inAccepting)
@@ -331,7 +329,6 @@ func TestATreeAdmittedAgainStartsEachMemberAgain(t *testing.T) {
 		again claim.Token
 	}{
 		{name: "the tree's close suspended the member's own architect", by: supervise.SuspendedByDaemon, again: own},
-		{name: "the operator suspended the member's own architect", by: supervise.SuspendedByOperator, again: own},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool, admission, engine := seedFinishingTree(t)

@@ -138,8 +138,6 @@ function recordingDaemon(options: {
     "compact",
     "stopAgent",
     "retryAgent",
-    "suspendAgent",
-    "resumeAgent",
     "issuePodUpdate",
     "intakeReplay",
     "intakeDiscard",
@@ -299,8 +297,6 @@ const OMP_LEGION_TOOL_SCHEMA = {
         "compact",
         "stop",
         "retry",
-        "suspend",
-        "resume_agent",
         "pause",
         "resume",
         "set_p0_bound",
@@ -3255,7 +3251,6 @@ function legionState(overrides: Record<string, unknown> = {}): LegionState {
     issues: {},
     pendingStatusWrites: [],
     heldOutboxRows: [],
-    strandedClaims: [],
     capabilities: [],
     repositories: { live: [], withoutWebhookApp: [], caches: [] },
     consumers: [],
@@ -3573,15 +3568,12 @@ test("read_state's summary lists the claim of a role of the deployment under its
   ]);
 });
 
-test("the controller stops, retries, suspends and resumes an agent it names by issue and role", async () => {
+test("the controller stops and retries an agent it names by issue and role", async () => {
   const minted: string[] = [];
-  // What the daemon answers each action (agent-*.json): the claim's state after it, and who
-  // holds a suspension over the agent.
+  // What the daemon answers each action (agent-*.json): the claim's state after it.
   const answers = {
     stopAgent: { state: "retired" },
     retryAgent: { state: "launching" },
-    suspendAgent: { state: "suspended", suspendedBy: "controller" },
-    resumeAgent: { state: "launching" },
   };
   const { calls, daemon } = recordingDaemon({ answers });
   const tool = controllerTool(daemon, minted);
@@ -3593,8 +3585,6 @@ test("the controller stops, retries, suspends and resumes an agent it names by i
   for (const [op, route] of [
     ["stop", "stopAgent"],
     ["retry", "retryAgent"],
-    ["suspend", "suspendAgent"],
-    ["resume_agent", "resumeAgent"],
   ] as const) {
     const answer = answers[route];
     await expect(run({ op, issue: "LEGION-209", role: "tester" })).resolves.toEqual({
@@ -3606,18 +3596,18 @@ test("the controller stops, retries, suspends and resumes an agent it names by i
       { grantId: "controller-grant-1", issue: "LEGION-209", role: "tester" },
     ]);
   }
-  expect(minted).toEqual(["ses_controller", "ses_controller", "ses_controller", "ses_controller"]);
+  expect(minted).toEqual(["ses_controller", "ses_controller"]);
 
   // Refused before any mint: a missing role, the controller's own, a missing issue and a field
-  // none of the four takes.
+  // neither of the two takes.
   const before = calls.length;
   for (const [parameters, message] of [
     [{ op: "stop", issue: "LEGION-209" }, "stop requires role architect"],
     [{ op: "retry", issue: "LEGION-209", role: "controller" }, "retry requires role architect"],
-    [{ op: "suspend", role: "tester" }, "suspend requires issue"],
+    [{ op: "stop", role: "tester" }, "stop requires issue"],
     [
-      { op: "resume_agent", issue: "LEGION-209", role: "tester", reason: "why" },
-      'resume_agent does not accept field "reason"; it takes issue, role',
+      { op: "retry", issue: "LEGION-209", role: "tester", reason: "why" },
+      'retry does not accept field "reason"; it takes issue, role',
     ],
   ] as const) {
     const result = await run(parameters);
@@ -3625,18 +3615,18 @@ test("the controller stops, retries, suspends and resumes an agent it names by i
     expect(result.content).toEqual([{ type: "text", text: expect.stringContaining(message) }]);
   }
   expect(calls).toHaveLength(before);
-  expect(minted).toHaveLength(4);
+  expect(minted).toHaveLength(2);
 
   // A refusal of the daemon's is the tool's failure, its code and words as the daemon gave them:
-  // the operator's own suspension, which only the operator lifts.
+  // a retry of an agent in a turn.
   const refusing = recordingDaemon({
     answers: {
-      resumeAgent: new LegionDaemonApiError(
+      retryAgent: new LegionDaemonApiError(
         "POST",
-        "/legion/v1/agents/resume",
+        "/legion/v1/agents/retry",
         409,
-        "SUSPENDED_BY_OPERATOR",
-        "legion-omp-legion-209-tester is held by the operator's own suspension, which only the operator lifts",
+        "CLAIM_IN_A_TURN",
+        "legion-omp-legion-209-tester is stored working, and a retry reaches no agent in a turn",
         true,
         0
       ),
@@ -3644,14 +3634,14 @@ test("the controller stops, retries, suspends and resumes an agent it names by i
   });
   const refused = await controllerTool(refusing.daemon, []).execute(
     "",
-    { op: "resume_agent", issue: "LEGION-209", role: "tester" },
+    { op: "retry", issue: "LEGION-209", role: "tester" },
     undefined,
     undefined,
     context("ses_controller")
   );
   expect(refused.isError).toBe(true);
   expect(refused.content).toEqual([
-    { type: "text", text: expect.stringContaining("SUSPENDED_BY_OPERATOR") },
+    { type: "text", text: expect.stringContaining("CLAIM_IN_A_TURN") },
   ]);
 });
 
@@ -3832,7 +3822,7 @@ test("confirm pod release uses the controller identity", async () => {
 // The architect's operation set, pinned whole: every `op` the tool's schema lists that an
 // architect's session is not refused as unavailable. It is the tree's workflow operations, the
 // phase ops and read_build, which every session holds; the controller's read_state, set_status,
-// replace_pod, confirm_pod_release, the six agent actions, pause, resume, set_p0_bound,
+// replace_pod, confirm_pod_release, the four agent actions, pause, resume, set_p0_bound,
 // clear_p0_bound and the intake's replay_give_up and discard_give_up stay the controller's alone.
 test("an architect's operation set is the tree's operations and none of the agent actions", async () => {
   const opSchema = z.toJSONSchema(toolFor(claimSession("architect")).parameters as z.ZodType)
@@ -3895,8 +3885,6 @@ test("an architect's operation set is the tree's operations and none of the agen
     "compact",
     "stop",
     "retry",
-    "suspend",
-    "resume_agent",
     "pause",
     "resume",
     "set_p0_bound",
@@ -3922,7 +3910,7 @@ test("an architect's agent action is refused as unavailable before any grant", a
       dispatch: noDispatch,
       session: () => architect,
     });
-    for (const op of ["fresh_session", "compact", "stop", "retry", "suspend", "resume_agent"]) {
+    for (const op of ["fresh_session", "compact", "stop", "retry"]) {
       await expect(
         tool.execute(
           "",
@@ -4281,73 +4269,6 @@ test("pause and resume are offered to no architect and no phase worker", async (
     }
   }
   expect(posted).toEqual([]);
-});
-
-// The controller's resume_agent and the project's resume are two operations: resume_agent names
-// an agent by issue and role and posts that agent's resume, and resume names no issue and is
-// refused the agent's two fields. A resume_agent the daemon refuses because the project is paused
-// reaches the controller in the daemon's own words, which name the resume operation that lifts
-// the pause, so a controller that meant the project's resume reads which operation that is.
-test("resume_agent resumes an agent, resume names no issue, and a paused project's refusal names resume", async () => {
-  const { calls, daemon } = recordingDaemon({ answers: { resumeAgent: { state: "launching" } } });
-  const tool = controllerTool(daemon, []);
-  await tool.execute(
-    "",
-    { op: "resume_agent", issue: "LEGION-209", role: "tester" },
-    undefined,
-    undefined,
-    context("ses_controller")
-  );
-  expect(calls.at(-1)).toEqual([
-    "resumeAgent",
-    { grantId: "controller-grant-1", issue: "LEGION-209", role: "tester" },
-  ]);
-  const asProject = await tool.execute(
-    "",
-    { op: "resume", issue: "LEGION-209", role: "tester" },
-    undefined,
-    undefined,
-    context("ses_controller")
-  );
-  expect(asProject.content).toEqual([
-    {
-      type: "text",
-      text: 'resume does not accept field "issue"; resume does not accept field "role"; it takes none',
-    },
-  ]);
-
-  const sentence =
-    "resume of legion-legion-legion-209-tester refused: the project is paused (pause 7), and a paused project " +
-    "starts no turn of a role but the controller's; nothing of legion-legion-legion-209-tester changed. The " +
-    "pause lifts only at the project's resume: the controller's resume operation of its legion tool, which " +
-    "names no issue, or the operator's legion project resume. Ask again once the project runs";
-  const refusing = recordingDaemon({
-    answers: {
-      resumeAgent: new LegionDaemonApiError(
-        "POST",
-        "/legion/v1/agents/resume",
-        409,
-        "PROJECT_PAUSED",
-        sentence,
-        true,
-        0
-      ),
-    },
-  });
-  const refused = await controllerTool(refusing.daemon, []).execute(
-    "",
-    { op: "resume_agent", issue: "LEGION-209", role: "tester" },
-    undefined,
-    undefined,
-    context("ses_controller")
-  );
-  expect(refused.isError).toBe(true);
-  expect(refused.content).toEqual([
-    { type: "text", text: expect.stringContaining("PROJECT_PAUSED") },
-  ]);
-  expect(refused.content).toEqual([
-    { type: "text", text: expect.stringContaining("the controller's resume operation") },
-  ]);
 });
 
 // The intake's give-ups (dispatch://INFRA-1575, R3). The controller replays a give-up, a message

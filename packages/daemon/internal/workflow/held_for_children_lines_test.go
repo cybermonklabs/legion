@@ -729,25 +729,6 @@ func heldParentReaders() []heldParentReader {
 				return fmt.Sprintf("stopped step %q, plan holds %t, stop refused %v", role, planHold(s), stopRefusal(s)), err
 			})
 		}},
-		{"workflow Stranded: the phase workers whose claims, suspended by an operator, it reports stranded", func(t *testing.T, h heldParent) any {
-			return h.rolledBack(t, func(ctx context.Context, tx pgx.Tx, issue record.Issue) (any, error) {
-				claims := make([]supervise.Claim, 0, len(roles))
-				for _, role := range roles {
-					claims = append(claims, supervise.Claim{Token: claim.Token(treeRoleToken(t, key, role)), Project: "legion", Tree: key, Issue: key,
-						Role: role, Generation: issue.Generation, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByOperator,
-						Session: "ses-" + string(role)})
-				}
-				stranded, err := Stranded(ctx, tx, h.r.engine.store, "LEGION", nil, claims)
-				if err != nil {
-					return nil, err
-				}
-				reported := []claim.Role{}
-				for _, c := range stranded {
-					reported = append(reported, c.Role)
-				}
-				return reported, nil
-			})
-		}},
 		{"record/store.go PutStanding's observed_step_role: the role of the step the held parent stands at, as a write of it as it stands records it (WriteIssue)", func(t *testing.T, h heldParent) any {
 			return h.rolledBack(t, func(ctx context.Context, tx pgx.Tx, issue record.Issue) (any, error) {
 				if err := h.r.engine.WriteIssue(ctx, tx, issue); err != nil {

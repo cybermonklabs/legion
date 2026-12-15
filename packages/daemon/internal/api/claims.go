@@ -116,7 +116,7 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The answer's `role` is the claim's own role, and the role cannot be left out of it, as the
-	// state's band leaves out a stranded claim of a role the deployment defines. So a plugin that
+	// state's band leaves out a waiting wake of a role the deployment defines. So a plugin that
 	// cannot read such a role is refused here, before the machine is asked, so that a refused
 	// registration stores no capability and enrolls nothing (refusedDeploymentRole).
 	if s.refusedDeploymentRole(w, r, m.Claim(), launch, req.PluginContract) {
@@ -479,9 +479,8 @@ func (s *server) turnOutcomeBySecret(w http.ResponseWriter, r *http.Request, cal
 }
 
 // activity is a live role's session reporting what it is doing, after each of its turns and
-// whenever the report's content changes (INFRA-945), so the idle rule can decide whether the
-// session's pod may be released. It decides nothing about the claim, so it posts no request to
-// the claim's machine: the report is written onto the claim's row alone
+// whenever the report's content changes. It decides nothing about the claim, so it posts no
+// request to the claim's machine: the report is written onto the claim's row alone
 // (store.Store.PutClaimActivity, reached through Options.ClaimActivity), where a machine's own
 // write never carries it and a launch's write clears it, and where a report older than the one
 // recorded is dropped rather than written. It is written onto the launch whose secret
@@ -499,8 +498,7 @@ func (s *server) turnOutcomeBySecret(w http.ResponseWriter, r *http.Request, cal
 // row lock that write held writes nothing, since the update checks the generation again against
 // the row the launch committed, and answers 204, since the store answers from the row as the
 // statement found it. Neither is written onto the new launch. A report the daemon cannot write is
-// a 500 the session's next one replaces: a claim with no report after its last turn is never
-// released, so nothing lost here costs anything but a release.
+// a 500 the session's next one replaces.
 func (s *server) activity(w http.ResponseWriter, r *http.Request) {
 	var req claim.ActivityRequest
 	if !s.readBody(w, r, &req, s.claimSecretCheck) || !s.requireFields(w, r,
@@ -687,7 +685,7 @@ func (s *server) readRegisterBody(w http.ResponseWriter, r *http.Request, into *
 }
 
 // A ready or idle worker waits for its next task to relaunch, so refusing its calls would hold
-// its phase reminder and idle release on a relaunch that has not begun. A working claim needs
+// its phase reminder on a relaunch that has not begun. A working claim needs
 // its grants to push before the relaunch held for its turn's end. The controller has its own
 // rule because its relaunch out of a turn does not wait for a task (staleController). A claim on
 // a contract this daemon serves (PluginFloor) is not stale at all.

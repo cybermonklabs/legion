@@ -1,10 +1,8 @@
 package daemon
 
 import (
-	"bytes"
 	"context"
 	"errors"
-	"log/slog"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -203,66 +201,6 @@ func TestTheLingersSuspensionWaitsForTheArchitectsTurnToEnd(t *testing.T) {
 	}
 }
 
-// operatorSuspend is the operator's suspend route's request (api's suspendEvent) handled by token's
-// machine.
-func operatorSuspend(t *testing.T, sup *supervisor, token claim.Token) {
-	t.Helper()
-	machine, _ := sup.Machine(token)
-	if err := machine.Handle(context.Background(), supervise.RequestSuspend{Claim: token, Reason: "the operator suspended it", By: supervise.SuspendedByOperator}); err != nil {
-		t.Fatalf("the operator's suspend of %s: %v", token, err)
-	}
-	if got := machine.Claim().State; got != supervise.StateSuspended {
-		t.Fatalf("%s is %s after the operator's suspend, want suspended", token, got)
-	}
-}
-
-// An operator's suspend holds until the operator resumes the claim: a phase moving on to the role
-// does not resume it. The start waits, logged once at Info naming who suspended the claim, and
-// once the operator resumes the claim, its task is given.
-func TestAStartWaitsForTheOperatorToResumeAClaimItSuspended(t *testing.T) {
-	t.Parallel()
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
-	issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Testing, Generation: 1, Status: "testing"}
-	putOutboxIssue(t, pool, records, issue)
-	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
-	tester := launchedClaim(t, sup, issue.Tree, issue.Key, claim.RoleTester)
-	operatorSuspend(t, sup, tester)
-	clock := time.Now()
-	var logged bytes.Buffer
-	runner := &outbox{log: slog.New(slog.NewJSONHandler(&logged, nil)), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup, project: "legion",
-		now: func() time.Time { return clock }}
-	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleTester,
-		Generation: 1, Phase: phase.Testing, Task: "Test it."}, clock))
-	ctx := context.Background()
-	machine, _ := sup.Machine(tester)
-
-	if err := runner.RunOnce(ctx); err != nil {
-		t.Fatalf("run the start: %v", err)
-	}
-	machine.Wait()
-	if resumes := resumesOf(rt, tester); len(resumes) != 0 || machine.Claim().State != supervise.StateSuspended || outboxRows(t, pool) != 1 {
-		t.Fatalf("after the start the tester is %s with %d resumes and %d rows, want it suspended, never resumed, the start waiting",
-			machine.Claim().State, len(resumes), outboxRows(t, pool))
-	}
-	if waits := strings.Count(logged.String(), `"msg":"outbox row waits"`); waits != 1 ||
-		!strings.Contains(logged.String(), `"level":"INFO","msg":"outbox row waits"`) ||
-		!strings.Contains(logged.String(), "suspended by operator; its agent waits for the operator's resume: the suspension holds until the operator resumes the agent") {
-		t.Fatalf("the waiting start logged %q, want one Info line naming the operator's suspension", logged.String())
-	}
-
-	if err := machine.Handle(ctx, supervise.RequestResume{Claim: tester, By: supervise.SuspendedByOperator}); err != nil {
-		t.Fatalf("the operator's resume: %v", err)
-	}
-	clock = clock.Add(2 * time.Minute)
-	if err := runner.RunOnce(ctx); err != nil {
-		t.Fatalf("run the start after the operator's resume: %v", err)
-	}
-	if pending := machine.Claim().Pending; outboxRows(t, pool) != 0 || pending == nil || pending.Task != "Test it." {
-		t.Fatalf("after the operator's resume: %d rows, pending %+v; want the start run and its task held for the tester", outboxRows(t, pool), pending)
-	}
-}
-
 // suspendedBefore0038 creates role's claim on issue as migration 0038 leaves a claim that was
 // suspended before it: suspended, its session kept, its source unknown.
 func suspendedBefore0038(t *testing.T, sup *supervisor, tree, issue string, role claim.Role) claim.Token {
@@ -311,36 +249,19 @@ func TestAStartResumesAClaimSuspendedBeforeItsSourceWasRecorded(t *testing.T) {
 }
 
 // The daemon keeps its own controller running by rule. A controller suspended before migration
-// 0038 recorded who suspended it is relaunched, as main relaunched it; one the operator suspended
-// stays suspended until the operator resumes it.
-func TestTheControllerKeeperResumesEveryControllerButOneTheOperatorSuspended(t *testing.T) {
+// 0038 recorded who suspended it is relaunched, as main relaunched it.
+func TestTheControllerKeeperResumesAControllerSuspendedBeforeItsSourceWasRecorded(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name    string
-		by      supervise.SuspendSource
-		resumed bool
-	}{
-		{name: "suspended before 0038", by: supervise.SuspendedByUnknown, resumed: true},
-		{name: "the operator's", by: supervise.SuspendedByOperator},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
-			token := suspendedBefore0038(t, sup, "", "", claim.RoleController)
-			machine, _ := sup.Machine(token)
-			if tc.by == supervise.SuspendedByOperator {
-				if err := machine.Handle(context.Background(), supervise.RequestSuspend{Claim: token, Reason: "the operator suspended it", By: supervise.SuspendedByOperator}); err != nil {
-					t.Fatalf("the operator's suspend: %v", err)
-				}
-			}
-			keeper := newControllerKeeper(context.Background(), sup, "legion", time.Minute, 0, quietLogger())
-			if err := keeper.keep(); err != nil {
-				t.Fatalf("keep the controller: %v", err)
-			}
-			machine.Wait()
-			if resumed := len(resumesOf(rt, token)) == 1 && machine.Claim().State == supervise.StateLaunching; resumed != tc.resumed {
-				t.Fatalf("the keeper left the controller %s after %d resumes, want resumed %t", machine.Claim().State, len(resumesOf(rt, token)), tc.resumed)
-			}
-		})
+	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	token := suspendedBefore0038(t, sup, "", "", claim.RoleController)
+	machine, _ := sup.Machine(token)
+	keeper := newControllerKeeper(context.Background(), sup, "legion", time.Minute, 0, quietLogger())
+	if err := keeper.keep(); err != nil {
+		t.Fatalf("keep the controller: %v", err)
+	}
+	machine.Wait()
+	if len(resumesOf(rt, token)) != 1 || machine.Claim().State != supervise.StateLaunching {
+		t.Fatalf("the keeper left the controller %s after %d resumes, want it resumed once", machine.Claim().State, len(resumesOf(rt, token)))
 	}
 }
 
@@ -462,7 +383,7 @@ func TestReadmissionSpawnsAFreshArchitectAfterForgettingItsSession(t *testing.T)
 		t.Fatalf("parked architect = %+v, want failed with its session still recorded", failed)
 	}
 	if err := architectMachine.Handle(context.Background(), supervise.RequestForgetSession{
-		Claim: architect, Session: architectMachine.Claim().Session, By: supervise.SuspendedByOperator,
+		Claim: architect, Session: architectMachine.Claim().Session, By: supervise.AskedByOperator,
 	}); err != nil {
 		t.Fatalf("forget the architect session: %v", err)
 	}
@@ -488,32 +409,6 @@ func TestReadmissionSpawnsAFreshArchitectAfterForgettingItsSession(t *testing.T)
 	}
 	if again := len(resumesOf(rt, architect)) - resumed; again != 0 {
 		t.Fatalf("re-admission resumed the architect %d times, want none: the session it would resume was forgotten", again)
-	}
-}
-
-// Re-admission does not override an operator's suspend: the starts it queues wait until the
-// operator resumes each claim, and then go on, the child's worker given the task to carry its
-// phase on.
-func TestReadmissionWaitsForTheOperatorToResumeTheClaimsItSuspended(t *testing.T) {
-	t.Parallel()
-	rt, sup, architect, implementer, readmit, tick := readmissionRig(t, func(sup *supervisor, token claim.Token) { operatorSuspend(t, sup, token) })
-	readmit()
-	for _, token := range []claim.Token{architect, implementer} {
-		machine, _ := sup.Machine(token)
-		if got := machine.Claim().State; got != supervise.StateSuspended || len(resumesOf(rt, token)) != 0 {
-			t.Fatalf("after re-admission %s is %s with %d resumes, want it held suspended for the operator", token, got, len(resumesOf(rt, token)))
-		}
-	}
-	for _, token := range []claim.Token{architect, implementer} {
-		machine, _ := sup.Machine(token)
-		if err := machine.Handle(context.Background(), supervise.RequestResume{Claim: token, By: supervise.SuspendedByOperator}); err != nil {
-			t.Fatalf("the operator's resume of %s: %v", token, err)
-		}
-	}
-	tick(2 * time.Minute)
-	machine, _ := sup.Machine(implementer)
-	if pending := machine.Claim().Pending; pending == nil || pending.Phase != phase.Implementing {
-		t.Fatalf("after the operator's resume the implementer holds %+v, want its phase's resume task", pending)
 	}
 }
 

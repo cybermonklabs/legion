@@ -79,41 +79,10 @@ func TestALaterDeadlineDoesNotPushBackARefusedStopsRetry(t *testing.T) {
 	h.wantState(StateSuspended)
 }
 
-// An operator's suspension whose turn never ends does not hold for ever: the process is stopped
-// once the stop timeout has run from the first request, and a request repeated meanwhile does not
-// start the wait over.
-func TestAnOperatorsSuspensionWhoseTurnNeverEndsStopsTheProcessAtTheStopTimeout(t *testing.T) {
-	h := newHarness(t)
-	h.reach(StateWorking)
-	if err := h.handle(RequestSuspend{Claim: testToken, By: SuspendedByOperator}); !errors.Is(err, ErrSuspendHeld) {
-		t.Fatalf("suspend mid-turn returned %v, want ErrSuspendHeld", err)
-	}
-
-	h.advance(testStop - time.Second)
-	if err := h.handle(RequestSuspend{Claim: testToken, By: SuspendedByOperator}); !errors.Is(err, ErrSuspendHeld) {
-		t.Fatalf("the repeated suspend returned %v, want ErrSuspendHeld", err)
-	}
-	h.wantState(StateWorking)
-	h.wantCalls("Suspend", 0)
-
-	h.advance(time.Second)
-	h.wantState(StateSuspended)
-	h.wantCalls("Suspend", 1)
-	if c := h.claim(); c.SuspendedBy != SuspendedByOperator {
-		t.Errorf("the claim records %q as who suspended it, want the operator", c.SuspendedBy)
-	}
-
-	// The turn's end, when it comes, is a suspended process's, and changes nothing.
-	h.must(StreamTurnEnd{Claim: testToken})
-	h.wantState(StateSuspended)
-	h.wantCalls("Suspend", 1)
-}
-
 // The daemon's own suspension (its issue left the workflow, its tree lingers) waits for the turn
 // however long it takes: an architect's sign-off moves its tree into linger from inside a turn that
 // goes on after it, and the linger must not cut that turn off. What bounds the wait is what ends
-// the process anyway, the tree's close. An operator's suspend arriving meanwhile takes the held
-// suspension over, and its stop timeout runs from then.
+// the process anyway, the tree's close.
 func TestTheDaemonsSuspensionWaitsForTheTurnPastTheStopTimeout(t *testing.T) {
 	h := newHarness(t)
 	h.reach(StateWorking)
@@ -125,20 +94,6 @@ func TestTheDaemonsSuspensionWaitsForTheTurnPastTheStopTimeout(t *testing.T) {
 	h.wantCalls("Suspend", 0)
 	if c := h.claim(); !c.SuspensionHeld || c.SuspensionHeldBy != SuspendedByDaemon {
 		t.Fatalf("the claim reports %+v, want the daemon's suspension held", c)
-	}
-
-	if err := h.handle(RequestSuspend{Claim: testToken, Reason: "the operator suspended it", By: SuspendedByOperator}); !errors.Is(err, ErrSuspendHeld) {
-		t.Fatalf("the operator's suspend mid-turn returned %v, want ErrSuspendHeld", err)
-	}
-	if c := h.claim(); c.SuspensionHeldBy != SuspendedByOperator || !c.RuleHolds() {
-		t.Fatalf("the claim reports %+v, want the operator's suspension held", c)
-	}
-	h.advance(testStop - time.Second)
-	h.wantState(StateWorking)
-	h.advance(time.Second)
-	h.wantState(StateSuspended)
-	if c := h.claim(); c.SuspendedBy != SuspendedByOperator {
-		t.Errorf("the claim records %q as who suspended it, want the operator", c.SuspendedBy)
 	}
 }
 
@@ -200,49 +155,20 @@ func TestADaemonSuspensionWithADeadlineStopsATurnThatNeverEndsAtTheDeadline(t *t
 			if c.SuspendedBy != SuspendedByDaemon || c.Session != session || c.SessionFile == "" {
 				t.Errorf("the claim after the deadline = %+v, want it suspended by the daemon with its session kept", c)
 			}
-			if c.RuleHolds() {
-				t.Errorf("the claim after the deadline holds against the rule, want it resumable by its new tree")
-			}
 		})
 	}
 }
 
-// The operator's suspension over a daemon's hold with a later deadline takes the hold over and
-// moves its stop to the stop timeout from then; the daemon's suspend asked again after it, with its
-// later deadline, moves nothing, and the hold stays the operator's.
-func TestTheOperatorsSuspensionMovesADaemonsDeadlineEarlierAndTakesTheHoldOver(t *testing.T) {
-	h := newHarness(t)
-	h.reach(StateWorking)
-	carried := RequestSuspend{Claim: testToken, Reason: "LEGION-209 moved from tree LEGION-208 to tree LEGION-209", By: SuspendedByDaemon,
-		Deadline: h.clock.Now().Add(time.Hour)}
-	if err := h.handle(carried); !errors.Is(err, ErrSuspendHeld) {
-		t.Fatalf("the daemon's suspend with a deadline returned %v, want ErrSuspendHeld", err)
-	}
-	if err := h.handle(RequestSuspend{Claim: testToken, Reason: "drain", By: SuspendedByOperator}); !errors.Is(err, ErrSuspendHeld) {
-		t.Fatalf("the operator's suspend over it returned %v, want ErrSuspendHeld", err)
-	}
-	if err := h.handle(carried); !errors.Is(err, ErrSuspendHeld) {
-		t.Fatalf("the daemon's suspend again returned %v, want ErrSuspendHeld", err)
-	}
-	h.advance(testStop - time.Second)
-	h.wantState(StateWorking)
-	h.advance(time.Second)
-	h.wantState(StateSuspended)
-	if c := h.claim(); c.SuspendedBy != SuspendedByOperator {
-		t.Errorf("the claim is suspended by %q, want the operator, who took the hold over", c.SuspendedBy)
-	}
-}
-
 // A held suspension whose stop the runtime refuses stays held and is tried again at the probe
-// interval, so it lands with nothing else retrying it — an operator's suspend has no outbox row.
-// At the turn's end the claim is left idle meanwhile, and is handed nothing while it is stopped.
+// interval, so it lands without waiting for its asker to ask again. At the turn's end the claim is
+// left idle meanwhile, and is handed nothing while it is stopped.
 func TestAHeldSuspensionWhoseStopFailsIsTriedAgainUntilItLands(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		stop func(h *harness)
 		held ClaimState
 	}{
-		{"at the stop timeout", func(h *harness) { h.advance(testStop) }, StateWorking},
+		{"at its deadline", func(h *harness) { h.advance(testStop) }, StateWorking},
 		{"at the turn's end", func(h *harness) {
 			if err := h.handle(StreamTurnEnd{Claim: testToken}); !errors.Is(err, errBoom) {
 				h.t.Fatalf("turn end with a failing stop returned %v, want the runtime's error", err)
@@ -252,7 +178,7 @@ func TestAHeldSuspensionWhoseStopFailsIsTriedAgainUntilItLands(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t)
 			h.reach(StateWorking)
-			if err := h.handle(RequestSuspend{Claim: testToken, By: SuspendedByOperator}); !errors.Is(err, ErrSuspendHeld) {
+			if err := h.handle(RequestSuspend{Claim: testToken, By: SuspendedByDaemon, Deadline: h.clock.Now().Add(testStop)}); !errors.Is(err, ErrSuspendHeld) {
 				t.Fatalf("suspend mid-turn returned %v, want ErrSuspendHeld", err)
 			}
 			h.rt.FailSuspend(errBoom)
@@ -279,7 +205,7 @@ func TestAHeldSuspensionWhoseStopFailsIsTriedAgainUntilItLands(t *testing.T) {
 func TestAHeldSuspensionWhoseStopLandsButWhoseWriteFailsStaysSuspended(t *testing.T) {
 	h := newHarness(t)
 	h.reach(StateWorking)
-	if err := h.handle(RequestSuspend{Claim: testToken, By: SuspendedByOperator}); !errors.Is(err, ErrSuspendHeld) {
+	if err := h.handle(RequestSuspend{Claim: testToken, By: SuspendedByDaemon}); !errors.Is(err, ErrSuspendHeld) {
 		t.Fatalf("suspend mid-turn returned %v, want ErrSuspendHeld", err)
 	}
 	h.store.fail("PutClaim", errBoom)
@@ -315,33 +241,6 @@ func TestAStartRunAgainstTheClaimDropsTheSuspensionWaitingForItsTurn(t *testing.
 	h.wantCalls("Suspend", 0)
 }
 
-// An operator's suspension holds until the operator resumes the claim: a start meeting it, held for
-// the turn or run, records nothing and waits (ErrHeldByOperator), and the suspension runs at the
-// turn's end.
-func TestAStartWaitsOutTheOperatorsSuspension(t *testing.T) {
-	h := newHarness(t)
-	h.reach(StateWorking)
-	if err := h.handle(RequestSuspend{Claim: testToken, By: SuspendedByOperator}); !errors.Is(err, ErrSuspendHeld) {
-		t.Fatalf("suspend mid-turn returned %v, want ErrSuspendHeld", err)
-	}
-
-	if err := h.m.StartedBy(h.ctx, 42, nil); !errors.Is(err, ErrHeldByOperator) {
-		t.Fatalf("a start against the held operator's suspension returned %v, want ErrHeldByOperator", err)
-	}
-	h.must(StreamTurnEnd{Claim: testToken})
-	h.wantState(StateSuspended)
-	if err := h.m.StartedBy(h.ctx, 42, nil); !errors.Is(err, ErrHeldByOperator) {
-		t.Fatalf("a start against the operator's suspension returned %v, want ErrHeldByOperator", err)
-	}
-	if got := h.claim().LastStartRow; got != 0 {
-		t.Fatalf("the claim recorded start row %d, want none while the operator's suspension holds", got)
-	}
-	h.must(RequestResume{Claim: testToken, By: SuspendedByOperator})
-	if err := h.m.StartedBy(h.ctx, 42, nil); err != nil {
-		t.Fatalf("the start after the operator's resume: %v", err)
-	}
-}
-
 // A process that dies while its suspension is held has nothing left to wait for: the claim is
 // suspended, not relaunched, and the death is charged nowhere. The turn's task goes back to waiting
 // as a death leaves it, so a task of no phase goes on the resume.
@@ -349,7 +248,7 @@ func TestAProcessThatDiesWhileItsSuspensionWaitsIsSuspendedNotRelaunched(t *test
 	h := newHarness(t)
 	h.reach(StateWorking)
 	loc := h.locator()
-	if err := h.handle(RequestSuspend{Claim: testToken, By: SuspendedByOperator}); !errors.Is(err, ErrSuspendHeld) {
+	if err := h.handle(RequestSuspend{Claim: testToken, By: SuspendedByDaemon}); !errors.Is(err, ErrSuspendHeld) {
 		t.Fatalf("suspend mid-turn returned %v, want ErrSuspendHeld", err)
 	}
 
@@ -385,7 +284,7 @@ func TestOnlyAHeldSuspensionLetsARowEndSuspendedWithoutNamingIt(t *testing.T) {
 		}, true},
 		{"a ready claim", StateReady, func(*harness) {}, true},
 		{"a working claim holding one", StateWorking, func(h *harness) {
-			if err := h.handle(RequestSuspend{Claim: testToken, By: SuspendedByOperator}); !errors.Is(err, ErrSuspendHeld) {
+			if err := h.handle(RequestSuspend{Claim: testToken, By: SuspendedByDaemon}); !errors.Is(err, ErrSuspendHeld) {
 				h.t.Fatalf("suspend mid-turn returned %v, want ErrSuspendHeld", err)
 			}
 		}, false},
@@ -401,7 +300,7 @@ func TestOnlyAHeldSuspensionLetsARowEndSuspendedWithoutNamingIt(t *testing.T) {
 			// (relaunchIfOwed), so the rogue row takes its ends without it.
 			ends := slices.DeleteFunc(slices.Clone(saved.to), func(s ClaimState) bool { return s == StateSuspended })
 			table[k] = rule{name: "a rogue row", to: ends, act: func(m *Machine, ctx context.Context, _ Event) error {
-				return m.suspendNow(ctx, RequestSuspend{Claim: testToken, By: SuspendedByOperator}, false)
+				return m.suspendNow(ctx, RequestSuspend{Claim: testToken, By: SuspendedByDaemon}, false)
 			}}
 
 			err := h.handle(RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Alive, At: h.clock.Now()}})
@@ -420,12 +319,12 @@ func TestOnlyAHeldSuspensionLetsARowEndSuspendedWithoutNamingIt(t *testing.T) {
 func TestASuspensionAskedAgainAfterARestartRunsWhenTheShimFindsTheTurnOver(t *testing.T) {
 	h := newHarness(t)
 	h.reach(StateWorking)
-	if err := h.handle(RequestSuspend{Claim: testToken, By: SuspendedByOperator}); !errors.Is(err, ErrSuspendHeld) {
+	if err := h.handle(RequestSuspend{Claim: testToken, By: SuspendedByDaemon}); !errors.Is(err, ErrSuspendHeld) {
 		t.Fatalf("suspend mid-turn returned %v, want ErrSuspendHeld", err)
 	}
 	h.restart()
 	h.wantState(StateWorking)
-	if err := h.handle(RequestSuspend{Claim: testToken, By: SuspendedByOperator}); !errors.Is(err, ErrSuspendHeld) {
+	if err := h.handle(RequestSuspend{Claim: testToken, By: SuspendedByDaemon}); !errors.Is(err, ErrSuspendHeld) {
 		t.Fatalf("suspend after the restart returned %v, want ErrSuspendHeld", err)
 	}
 
@@ -440,14 +339,14 @@ func TestASuspensionAskedAgainAfterARestartRunsWhenTheShimFindsTheTurnOver(t *te
 // the agent in a turn, and records nothing. The fresh session posts its suspend that way (api's
 // suspendForFreshSession): it reads the claim in no turn, and a turn that starts before the
 // request reaches the lock makes it refuse the caller. Held instead, the claim would be stopped
-// and suspended by the operator when that turn ended, behind an answer that had told the caller
-// nothing happened at all.
+// and suspended when that turn ended, behind an answer that had told the caller nothing happened
+// at all.
 func TestASuspensionThatIsNeverHeldIsRefusedMidTurnAndHoldsNothing(t *testing.T) {
 	h := newHarness(t)
 	h.reach(StateWorking)
 
 	err := h.handle(RequestSuspend{Claim: testToken, Reason: "a fresh session was asked for",
-		By: SuspendedByOperator, NeverHold: true})
+		By: SuspendedByDaemon, NeverHold: true})
 
 	var refused *RefusedError
 	if !errors.As(err, &refused) || refused.State != StateWorking {

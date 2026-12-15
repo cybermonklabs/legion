@@ -233,39 +233,18 @@ export interface LegionDaemonClient {
   ) => Promise<z.output<typeof LegionCompactResponse>>;
   /** The controller's `stop`: the agent on `role` of `issue` is stopped and
    * retired, the effect `legion claims stop` runs for an operator; a turn it is in is cut off with
-   * it. Refused for an agent the operator's own suspension holds (`SUSPENDED_BY_OPERATOR`). The
-   * answer is the claim's state after the stop. */
+   * it. The answer is the claim's state after the stop. */
   readonly stopAgent: (
     input: z.input<typeof LegionClaimRequest>
   ) => Promise<z.output<typeof LegionAgentActionResponse>>;
   /** The controller's `retry`: an agent that failed, or that a stop retired,
    * starts again in the session its claim recorded, the effect a plain `legion claims retry` runs
    * for an operator; a phase worker is started through its issue's phase. Refused for an agent
-   * whose claim is stored working (`CLAIM_IN_A_TURN`), for an agent the operator's own suspension
-   * holds (`SUSPENDED_BY_OPERATOR`), and for every agent while the project is paused
-   * (`PROJECT_PAUSED`, with the pause that stands; its resume lifts that refusal). The answer is
-   * the claim's state after the retry, with `phaseNotRestarted` where a phase worker's start waits
-   * for an admission slot its issue does not hold, which names the wait. */
+   * whose claim is stored working (`CLAIM_IN_A_TURN`), and for every agent while the project is
+   * paused (`PROJECT_PAUSED`, with the pause that stands; its resume lifts that refusal). The
+   * answer is the claim's state after the retry, with `phaseNotRestarted` where a phase worker's
+   * start waits for an admission slot its issue does not hold, which names the wait. */
   readonly retryAgent: (
-    input: z.input<typeof LegionClaimRequest>
-  ) => Promise<z.output<typeof LegionAgentActionResponse>>;
-  /** The controller's `suspend`: the agent's process stops and its session is kept, the effect
-   * `legion claims suspend` runs for an operator, held for a turn's end; the suspension is the
-   * controller's own (`controller`), which holds against the daemon's rules and which its own
-   * `resume_agent` lifts. Refused for an agent the operator's own suspension holds
-   * (`SUSPENDED_BY_OPERATOR`). The answer is the claim's state after the suspension, with who
-   * holds the suspension. */
-  readonly suspendAgent: (
-    input: z.input<typeof LegionClaimRequest>
-  ) => Promise<z.output<typeof LegionAgentActionResponse>>;
-  /** The controller's `resume_agent`: a suspended agent's session is relaunched, the effect
-   * `legion claims resume` runs for an operator, but never over the operator's own suspension
-   * (`SUSPENDED_BY_OPERATOR`); an agent whose claim is stored working is refused
-   * (`CLAIM_IN_A_TURN`), and so is every agent while the project is paused (`PROJECT_PAUSED`): an
-   * agent the pause stopped is the project's resume's to bring back. A stop and a suspension still
-   * run while the project is paused. The answer comes once the start is under way, never once it
-   * ended: 202 with the claim `launching`, and `read_state` shows how the start ended. */
-  readonly resumeAgent: (
     input: z.input<typeof LegionClaimRequest>
   ) => Promise<z.output<typeof LegionAgentActionResponse>>;
   /** The controller's `replace_pod`: the daemon opens its update round over the pod `issue` runs
@@ -1084,10 +1063,6 @@ export function createLegionDaemonClient(
       post("/legion/v1/agents/stop", LegionClaimRequest, LegionAgentActionResponse, input),
     retryAgent: (input) =>
       post("/legion/v1/agents/retry", LegionClaimRequest, LegionAgentActionResponse, input),
-    suspendAgent: (input) =>
-      post("/legion/v1/agents/suspend", LegionClaimRequest, LegionAgentActionResponse, input),
-    resumeAgent: (input) =>
-      post("/legion/v1/agents/resume", LegionClaimRequest, LegionAgentActionResponse, input),
     issuePodUpdate: (input) =>
       post("/legion/v1/issues/pod-update", LegionPodUpdateRequest, LegionPodUpdateResponse, input),
     controllerNotice: (input) =>

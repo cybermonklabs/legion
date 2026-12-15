@@ -264,10 +264,9 @@ func TestARoundOpenAtBootThatAStartWaitsOnGoesOnByIssueAndAtALaunch(t *testing.T
 		member podUpdateRole
 		read   func(*podUpdateRig)
 	}{
-		// The operator's suspension holds the pod (roundPodEnds), so the sweep does not replace the
-		// pod by issue and end the round in the same tick after podlessBootReading writes its
-		// reasons again.
-		{name: "by the issue", member: suspendedRole(claim.RoleImplementer, supervise.SuspendedByOperator),
+		// The implementer is suspended and records no pod, so the boot's reading is the issue's
+		// (podlessBootReading).
+		{name: "by the issue", member: suspendedRole(claim.RoleImplementer, supervise.SuspendedByDaemon),
 			read: func(r *podUpdateRig) { r.tick() }},
 		{name: "at a launch", member: releasedUnasked(claim.RoleImplementer), read: func(r *podUpdateRig) {
 			if _, err := r.s.roundPodEndsAtLaunch(r.ctx, r.tokens[claim.RoleImplementer], podUpdatePod); err != nil {
@@ -547,13 +546,13 @@ func TestEveryWaitThatDatesAPodsRoundIsNamedWithWhatThePodLacks(t *testing.T) {
 // bootIssuePodDrift, the boot reading by the issue where no claim records a pod (podlessBootReading),
 // reads the plan's slot drift (planSlotsDrift) and a persisted slot wait (startsWaitingForPod,
 // waitingStartDrift) over the pod of a round found open, so a slot-only round resumes across a
-// restart rather than ending. An operator's suspension holds the pod so the sweep does not end and
-// replace the round in the same tick, and the rig's seeded breaking drift is cleared before the
+// restart rather than ending. The implementer is suspended and records no pod, and the rig's
+// seeded breaking drift is cleared before the
 // tick so the slot drift and the slot wait, which only drain, keep the round alone (no Breaks). The
 // control is bootIssuePodDrift dropping its planSlotsDrift call, which loses the plan's slot reason.
 func TestABootReadingByIssueReadsThePlansSlotDriftAndAPersistedSlotWait(t *testing.T) {
 	t.Parallel()
-	member := suspendedRole(claim.RoleImplementer, supervise.SuspendedByOperator)
+	member := suspendedRole(claim.RoleImplementer, supervise.SuspendedByDaemon)
 	member.round, member.reasons = podUpdateRound, "slots architect, now architect"
 	second := agentClaimToken(t, podUpdateIssue, "implementer-2")
 	slot := runtime.DriftReason{Kind: runtime.DriftRoles, Text: "slots architect, now architect, implementer-2"}

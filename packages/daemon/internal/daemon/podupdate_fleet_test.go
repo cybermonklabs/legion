@@ -234,7 +234,7 @@ func (r *fleetRig) driftsBy(issue string, reasons ...runtime.DriftReason) {
 
 // tick is one orphan sweep over every claim the store holds, which is what the daemon's own tick
 // puts to the round. The claims of an issue podless says records no pod are read with none, as
-// every sweep between an operator's suspension and the next launch reads them (supervise's
+// every sweep between a suspension and the next launch reads them (supervise's
 // letGo).
 func (r *fleetRig) tick() {
 	r.t.Helper()

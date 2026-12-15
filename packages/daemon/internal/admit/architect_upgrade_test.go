@@ -101,8 +101,8 @@ func sweepAt(t *testing.T, pool *pgxpool.Pool, admission *Admission, eventID str
 	applySweep(t, pool, admission, eventID)
 }
 
-// storedClaims is every claim the record holds, as the daemon reads them for the state and for
-// its report of stranded claims (store.Store.EveryClaimOfProject, projection.Project's claims).
+// storedClaims is every claim the record holds, as the daemon reads them for the state
+// (store.Store.EveryClaimOfProject, projection.Project's claims).
 func storedClaims(t *testing.T, pool *pgxpool.Pool) []supervise.Claim {
 	t.Helper()
 	ctx := context.Background()
@@ -132,7 +132,7 @@ func storedClaims(t *testing.T, pool *pgxpool.Pool) []supervise.Claim {
 // up again.
 //
 // The passes cover ninety minutes of simulated time, which is the gate arm's own bound
-// (workflow.ArchitectGateWake): the arm reads a root standing at admitted with no design-gate step
+// (architectGateWake): the arm reads a root standing at admitted with no design-gate step
 // registered, which is what two of these three roots are, and the mark the fill wrote is what
 // keeps that reading from waking anybody.
 func TestTheArchitectUpgradeSendsNoTaskAndRaisesNoWakeOnTheFirstPasses(t *testing.T) {

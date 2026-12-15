@@ -71,9 +71,8 @@ func (r *podUpdateRig) operatorSpawns() error {
 	return m.Handle(r.ctx, supervise.RequestSpawn{Claim: token, Exempt: true})
 }
 
-// operatorResumes is the operator's resume of the checker's claim, seeded suspended by the
-// operator with no process (resume_agent, the operator's resume): a launch with no outbox row. It
-// answers the launch's error.
+// operatorResumes is a resume the operator asks of the checker's claim, seeded suspended with no
+// process: a launch with no outbox row. It answers the launch's error.
 func (r *podUpdateRig) operatorResumes() error {
 	r.t.Helper()
 	r.refuseRoleThePodLacks(checkerRole)
@@ -81,13 +80,13 @@ func (r *podUpdateRig) operatorResumes() error {
 	if !ok {
 		r.t.Fatal("the checker is not supervised")
 	}
-	return m.Handle(r.ctx, supervise.RequestResume{Claim: r.tokens[checkerRole], By: supervise.SuspendedByOperator})
+	return m.Handle(r.ctx, supervise.RequestResume{Claim: r.tokens[checkerRole], By: supervise.AskedByOperator})
 }
 
-// suspendedChecker is the checker's claim suspended by the operator, with no session and no
-// process: the claim a resume launches.
+// suspendedChecker is the checker's claim suspended by the daemon, with no session and no process:
+// the claim a resume launches.
 func suspendedChecker() podUpdateRole {
-	return podUpdateRole{role: checkerRole, state: supervise.StateSuspended, suspendedBy: supervise.SuspendedByOperator}
+	return podUpdateRole{role: checkerRole, state: supervise.StateSuspended, suspendedBy: supervise.SuspendedByDaemon}
 }
 
 // wantCheckerWaitsUncharged holds err, the checker's refused launch, to the runtime's wait for the
@@ -852,15 +851,15 @@ func TestWaitingRolesKeepsTheLackReadWhenThePodChangesMidSweep(t *testing.T) {
 }
 
 // A wait in a slot of another name than its role that a reading of the plan judged without asking
-// about that role (the zero podPlanRoles: awaitingPodClaims for a claim, unownedPodWaiters for a
-// start the idle release names) is judged by the role of its step, so a role of the plan, prober,
-// whose keyed agent runs in the implementer's slot, is a role the pod was built without. Its notice
-// says the pod was made without a slot, a role or a command the start needs, never that it was
-// made before the deployment defined prober, which the deployment never defines; the wait is still
-// taken, with the lack that took it. The controls keep their words: the checker's claim and the
-// checker's start in the checker's own slot, which every reading judges by its role, and a start
-// of the checker in the implementer's slot that the walk's reading asked the plan about and found
-// no role of it, each say the pod was made before the deployment defined the checker.
+// about that role (the zero podPlanRoles, awaitingPodClaims for a claim) is judged by the role of
+// its step, so a role of the plan, prober, whose keyed agent runs in the implementer's slot, is a
+// role the pod was built without. Its notice says the pod was made without a slot, a role or a
+// command the start needs, never that it was made before the deployment defined prober, which the
+// deployment never defines; the wait is still taken, with the lack that took it. The controls keep
+// their words: the checker's claim in the checker's own slot, which every reading judges by its
+// role, and a start of the checker in the implementer's slot that the walk's reading asked the plan
+// about and found no role of it, each say the pod was made before the deployment defined the
+// checker.
 func TestAPodWaitNoticeSaysNoDeploymentDefinedARoleItsReadingDidNotAsk(t *testing.T) {
 	t.Parallel()
 	const prober claim.Role = "prober"
@@ -874,11 +873,6 @@ func TestAPodWaitNoticeSaysNoDeploymentDefinedARoleItsReadingDidNotAsk(t *testin
 		awaited := awaitedLocator(token, podUpdatePod, waitingGeneration)
 		return supervise.Claim{Token: token, Issue: podUpdateIssue, Role: role, State: supervise.StateLaunching, AwaitsPod: &awaited}
 	}
-	unowned := func(role claim.Role, slot claim.Agent) func(*testing.T) []podWaiter {
-		return func(*testing.T) []podWaiter {
-			return unownedPodWaiters(rt, podUpdateIssue, podUpdatePod, []pods.PodWaitingStart{{Role: role, Slot: slot}})
-		}
-	}
 	for _, tc := range []struct {
 		name    string
 		waiters func(*testing.T) []podWaiter
@@ -890,14 +884,10 @@ func TestAPodWaitNoticeSaysNoDeploymentDefinedARoleItsReadingDidNotAsk(t *testin
 			waiters: func(t *testing.T) []podWaiter {
 				return s.waitingRoles(podUpdateIssue, podUpdatePod, []supervise.Claim{keyedClaim(t, prober)}, nil, podPlanRoles{})
 			}},
-		{name: "the idle release's start of prober in the implementer's slot", role: prober, slot: implementer, want: unasked,
-			waiters: unowned(prober, implementer)},
 		{name: "the control: a claim of the checker in its own slot", role: checkerRole, slot: claim.Agent(checkerRole), want: deployment,
 			waiters: func(t *testing.T) []podWaiter {
 				return s.waitingRoles(podUpdateIssue, podUpdatePod, []supervise.Claim{waitingOn(t, checkerRole, podUpdatePod, "", true)}, nil, podPlanRoles{})
 			}},
-		{name: "the control: the idle release's start of the checker in its own slot", role: checkerRole, slot: claim.Agent(checkerRole), want: deployment,
-			waiters: unowned(checkerRole, claim.Agent(checkerRole))},
 		{name: "the control: the walk's start of the checker in the implementer's slot, asked of the plan", role: checkerRole, slot: implementer, want: deployment,
 			waiters: func(t *testing.T) []podWaiter {
 				waiting := []record.WaitingStart{{Role: checkerRole, Slot: implementer}}

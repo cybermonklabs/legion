@@ -18,7 +18,7 @@ import (
 )
 
 // Once the daemon's stop has begun, every operator request that would change a claim — spawn,
-// deliver, suspend, resume, stop, retry, forget-session, close — is refused with 503 before it
+// deliver, stop, retry, forget-session, close — is refused with 503 before it
 // decides anything: one decided then would run without its claim's worker stream connection. The
 // stop closes that connection, and under tmux its stop would end the agent without its shutdown frame. Nothing reaches the runtime,
 // nothing stays held, and the operator's listing, which changes nothing, still answers
@@ -31,8 +31,15 @@ func TestTheOperatorsRequestsThatWouldChangeAClaimAreRefusedOnceTheStopHasBegun(
 		t.Fatalf("spawn the worker = %d; body %s", recorder.Code, recorder.Body)
 	}
 	h.ready(architectToken, "ses_architect", 1)
-	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(architectToken)+"/suspend", nil); recorder.Code != http.StatusOK {
-		t.Fatalf("suspend the architect = %d; body %s", recorder.Code, recorder.Body)
+	// A second worker is stopped first, so the forget of its session below meets no refusal of its
+	// state: what refuses it is the daemon's stop alone.
+	stopped := SpawnRequest{Tree: "LEGION-208", Issue: "LEGION-210", Role: claim.RoleTester, Prompt: "Reply ready and wait."}
+	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims", stopped); recorder.Code != http.StatusCreated {
+		t.Fatalf("spawn the second worker = %d; body %s", recorder.Code, recorder.Body)
+	}
+	h.ready("legion-legion-legion-210-tester", "ses_tester", 1)
+	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/legion-legion-legion-210-tester/stop", nil); recorder.Code != http.StatusOK {
+		t.Fatalf("stop the second worker = %d; body %s", recorder.Code, recorder.Body)
 	}
 	stopping, beginStop := context.WithCancel(context.Background())
 	beginStop()
@@ -45,7 +52,7 @@ func TestTheOperatorsRequestsThatWouldChangeAClaimAreRefusedOnceTheStopHasBegun(
 	}).Handler
 	calls := len(h.runtime.Calls())
 	before := map[claim.Token]string{}
-	for _, token := range []claim.Token{architectToken, "legion-legion-legion-209-implementer"} {
+	for _, token := range []claim.Token{architectToken, "legion-legion-legion-209-implementer", "legion-legion-legion-210-tester"} {
 		before[token] = string(h.stored(token).State)
 	}
 
@@ -56,11 +63,9 @@ func TestTheOperatorsRequestsThatWouldChangeAClaimAreRefusedOnceTheStopHasBegun(
 	}{
 		{"spawn", "/legion/v1/operator/claims", SpawnRequest{Tree: "LEGION-300", Issue: "LEGION-300", Role: claim.RoleArchitect, Prompt: "Reply ready and wait."}},
 		{"deliver", claims + "legion-legion-legion-209-implementer/deliver", DeliverRequest{Task: "the task"}},
-		{"suspend", claims + "legion-legion-legion-209-implementer/suspend", nil},
-		{"resume", claims + "legion-legion-legion-209-implementer/resume", nil},
 		{"stop", claims + "legion-legion-legion-209-implementer/stop", nil},
 		{"retry", claims + "legion-legion-legion-209-implementer/retry", nil},
-		{"forget-session", claims + string(architectToken) + "/forget-session", ForgetSessionRequest{Session: "ses_architect"}},
+		{"forget-session", claims + "legion-legion-legion-210-tester/forget-session", ForgetSessionRequest{Session: "ses_tester"}},
 		{"close", claims + string(architectToken) + "/close", nil},
 	} {
 		recorder := h.operator(http.MethodPost, request.target, request.body)
@@ -88,7 +93,7 @@ func TestTheOperatorsRequestsThatWouldChangeAClaimAreRefusedOnceTheStopHasBegun(
 	}
 }
 
-// A claim stays held while any route decides it: a suspension and a close can decide one claim at
+// A claim stays held while any route decides it: a stop and a close can decide one claim at
 // once, and the first to return must not end the other's hold (LEGION-650).
 func TestAClaimStaysHeldWhileAnyRouteDecidesIt(t *testing.T) {
 	d := NewRouteDecisions()

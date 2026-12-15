@@ -305,7 +305,7 @@ func (a *Admission) wakeStalledArchitects(ctx context.Context, tx pgx.Tx, stalls
 
 // architectTookNothing is the first arm: the architect's claim holds the task of the entry its
 // phases row names (row), of the root's run, no turn of the claim has confirmed it, and it has
-// stood so more than workflow.StrandedWake since the moment the arm counts it from
+// stood so more than workflow.NoTurnBound since the moment the arm counts it from
 // (tookNothingSince): while the claim's agent is up to take a prompt, the later of when a task of
 // that entry was first queued to the claim and that agent's last ready; for a task no let-go took
 // back, held by a claim that is suspended, failed or retired, when that task was first queued;
@@ -360,7 +360,7 @@ func (a *Admission) architectTookNothing(ctx context.Context, tx pgx.Tx, root re
 		return "", nil
 	}
 	from, floored := floor.count(since)
-	if now.Sub(from) <= workflow.StrandedWake {
+	if now.Sub(from) <= workflow.NoTurnBound {
 		return "", nil
 	}
 	served, err := a.architectServed(ctx, tx, root, row, run)
@@ -453,7 +453,7 @@ func firstQueued(held record.RoleClaim) time.Time {
 // architectClaimUnreachable is the second arm: the root is in the workflow, no start of its run is
 // the daemon's next move for its architect (workflow.ArchitectRelaunchOf), and either its
 // architect's claim is failed or retired, or the root holds no architect claim at all while the
-// work of its entry has stood more than workflow.StrandedWake. It answers what the record
+// work of its entry has stood more than workflow.NoTurnBound. It answers what the record
 // says, and "" for a root it does not read. Both stretches of time it reads, a queued start's age
 // and the time the work of the entry has stood, are counted from no earlier than the end of the
 // project's latest pause (floor): the pause held every start, so none of them could run while it
@@ -479,8 +479,7 @@ func firstQueued(held record.RoleClaim) time.Time {
 // (workflow.Engine.ResumeAwaitedRoot), which the outbox runs against a failed claim with a retry
 // and against a retired one with its workspace provisioned again and a retry. Until that answer
 // no send cures the claim, so the controller is told the tree has no architect that can run while
-// it waits. workflow.Stranded leaves such a root out, which is a different question: it asks
-// whether anything will start the claim again, and the answer will.
+// it waits.
 //
 // That wake spends the arm's one mark for the root's run (record.Store.TellArchitectsStalled keys
 // it by issue, tree, generation and arm), and the answer starts no new run: the resume raises the
@@ -523,16 +522,16 @@ func architectClaimUnreachable(root record.Issue, row record.PhaseEntry, run rec
 				root.Key, held.State, held.State, root.Phase, waits)
 		}
 		return fmt.Sprintf("the architect claim of %s is %s, no start of its run queued in the last %s waits to relaunch it, and the root stands at %s in the workflow.%s",
-			root.Key, held.State, workflow.StrandedWake, root.Phase, waits)
+			root.Key, held.State, workflow.NoTurnBound, root.Phase, waits)
 	}
 	if row.Entry == 0 || row.RaisedAt.IsZero() {
 		return ""
 	}
 	from, floored := floor.count(row.RaisedAt)
-	if now.Sub(from) <= workflow.StrandedWake {
+	if now.Sub(from) <= workflow.NoTurnBound {
 		return ""
 	}
-	queue := "no start of one queued in the last " + workflow.StrandedWake.String() + " waits to create it"
+	queue := "no start of one queued in the last " + workflow.NoTurnBound.String() + " waits to create it"
 	if sent {
 		queue = "the daemon wrote the start of its architect again in the same transaction as this wake"
 	}
@@ -540,8 +539,16 @@ func architectClaimUnreachable(root record.Issue, row record.PhaseEntry, run rec
 		root.Key, queue, row.Entry, row.RaisedAt.UTC().Format(time.RFC3339), floored, waits)
 }
 
+// architectGateWake is how long a root may stand at phase.Admitted with no step of its design
+// gate registered before the controller is told its architect has not moved it
+// (architectSlowBeforeGate, record.ArchitectSlowBeforeGate): 90 minutes, above the longest
+// healthy time measured, 77 minutes (dispatch://INFRA-2614). It is the bound of that arm alone,
+// since a root writing its own design has turns of its own to take before it registers
+// anything, and the two arms that read a handshake take workflow.NoTurnBound.
+const architectGateWake = 90 * time.Minute
+
 // architectSlowBeforeGate is the third arm: the root stands at phase.Admitted with no step of
-// its design gate registered, more than workflow.ArchitectGateWake after the latest of these
+// its design gate registered, more than architectGateWake after the latest of these
 // moments: its admission or the moment its architect's entry was last raised, whichever is later
 // (since); the end of the project's latest pause (floor), since the pause stopped the architect,
 // which could register no step while it stood; its architect's last ready where it is after that
@@ -601,9 +608,9 @@ func architectSlowBeforeGate(root record.Issue, gate record.TreeGate, admittedAt
 		from, counted = held.Handshake.ConfirmedAt, fmt.Sprintf(" That time is counted from %s, when a turn of its architect first confirmed a task of phase entry %d.",
 			held.Handshake.ConfirmedAt.UTC().Format(time.RFC3339), row.Entry)
 	}
-	if now.Sub(from) <= workflow.ArchitectGateWake {
+	if now.Sub(from) <= architectGateWake {
 		return ""
 	}
 	return fmt.Sprintf("%s has stood at admitted since %s with no step of its design gate registered, which is more than %s.%s",
-		root.Key, since.UTC().Format(time.RFC3339), workflow.ArchitectGateWake, counted)
+		root.Key, since.UTC().Format(time.RFC3339), architectGateWake, counted)
 }

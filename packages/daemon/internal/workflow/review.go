@@ -25,8 +25,8 @@ import (
 // phase decides on - rerun, wait, or fix - and not the daemon's to read the semantics of
 // (dispatch://INFRA-714/spec R1).
 //
-// It runs for every settlement fact, after the wake (wakeOnSettlement), and each settlement it
-// does not apply is named by one INFO line once the fact commits, since a pull request whose head
+// It runs for every settlement fact, and each settlement it does not apply is named by one INFO
+// line once the fact commits, since a pull request whose head
 // got no CI message otherwise leaves nothing to say whether the daemon dropped its settlement or
 // never heard it (dispatch://INFRA-4135 R6): one that no recorded pull request matches
 // (intake.NoRecordedPullRequestLine, which the consumer writes for nearly every such settlement
@@ -103,11 +103,8 @@ func (e *Engine) checks(ctx context.Context, tx pgx.Tx, fact intake.PullRequestC
 	return intake.Result{}, e.tellChecks(ctx, tx, pr, told)
 }
 
-// settlementCandidate is the settlement fact as the apply step reads it, and the one place it is
-// built from the fact: checks applies it, and the wake (wakeOnSettlement) asks the apply step
-// whether it applies before it wakes anyone, so the two read one candidate and cannot drift. It is
-// the fact as delivered: a list of commit statuses the decoder could not read is no status here,
-// whatever the wake's task names in its place.
+// settlementCandidate is the settlement fact as the apply step reads it. A list of commit
+// statuses the decoder could not read is no status here.
 func settlementCandidate(fact intake.PullRequestChecks) classify.SettlementCandidate {
 	return classify.SettlementCandidate{Head: fact.HeadSHA, CheckRuns: fact.CheckRuns, Generation: fact.Generation, Snapshot: fact.Snapshot,
 		Failing: fact.Failing, Cancelled: fact.Cancelled, Concluded: fact.Concluded, Statuses: fact.Statuses}
@@ -546,8 +543,8 @@ func (v settledView) line() string {
 // A settlement in which no run changed - a newer generation of the same runs, or one whose commit
 // statuses the decoder could not read - is never this, and neither is one whose only change is
 // newer runs that keep their word, with no skipped run among them: tellChecks tells none whose
-// line is told's already, and the wake (wakeOnSettlement) wakes on it. A head's first settlement,
-// where none stood before it (told.head "") or the one that stood is another head's, is never
+// line is told's already. A head's first settlement, where none stood before it (told.head "")
+// or the one that stood is another head's, is never
 // this; nor is one in which a skipped run replaces a run of a check told neither failed nor
 // cancelled, since that check's word changed, nor one that adds a run of a check new to the head
 // that is not skipped, nor one that changes a commit status beside its skipped runs.
@@ -723,8 +720,7 @@ func namedStatuses(statuses []record.CommitStatus) string {
 // An event may add skipped checks or replace skipped runs without changing the head's verdict.
 // A title or body edit may also rerun pr-title, leaving a newer run that stays success. If these
 // are the only changes, telling the settlement would send roles a message that says nothing new
-// of the head's CI. Such a settlement wakes no released pod either
-// (wakeOnSettlement). It is still recorded (checks), so the next one told names those checks with
+// of the head's CI. It is still recorded (checks), so the next one told names those checks with
 // the rest. Each settlement is weighed against the one standing before it, whether that one was
 // told or not, as the line is. A skipped run that replaces a run told by another word changes
 // that check and is told, and so are a settlement that adds a run of a check new to the head that

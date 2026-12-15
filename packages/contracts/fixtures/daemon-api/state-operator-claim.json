@@ -82,7 +82,6 @@
   },
   "pendingStatusWrites": [],
   "heldOutboxRows": [],
-  "strandedClaims": [],
   "wakesWaiting": [],
   "claimsToRefresh": 0,
   "capabilities": [

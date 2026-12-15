@@ -99,7 +99,7 @@ func TestAnEndTheDaemonItselfMadeIsChargedTheDeathItAlwaysWas(t *testing.T) {
 		displaced bool
 		want      Budgets
 	}{
-		{name: "an issue close or idle release teardown", want: Budgets{LaunchFailures: 1, Deaths: 1}},
+		{name: "an issue close", want: Budgets{LaunchFailures: 1, Deaths: 1}},
 		{name: "a relaunch's replacement of the pod", displaced: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -615,7 +615,7 @@ func TestAnEndFromOutsideThePodIsToldAsSuchAndOnlyTheDaemonsReplacementAsAReplac
 			}
 			h.reportActivity("subagent")
 			if tc.held {
-				held := RequestSuspend{Claim: h.token, By: SuspendedByOperator, Reason: "the operator is draining the daemon"}
+				held := RequestSuspend{Claim: h.token, By: SuspendedByDaemon, Reason: "the tree lingers"}
 				if err := h.handle(held); !errors.Is(err, ErrSuspendHeld) {
 					t.Fatalf("the suspension answered %v, want it held for the turn's end", err)
 				}
@@ -630,7 +630,7 @@ func TestAnEndFromOutsideThePodIsToldAsSuchAndOnlyTheDaemonsReplacementAsAReplac
 			sent := len(h.prompts())
 			if tc.held {
 				h.wantState(StateSuspended)
-				h.must(RequestResume{Claim: h.token, By: SuspendedByOperator})
+				h.must(RequestResume{Claim: h.token, By: AskedByOperator})
 				h.reach(StateReady)
 			} else {
 				h.relaunched()

@@ -246,7 +246,7 @@ func TestAPauseHoldOverAWorkingClaimSurvivesAStartAndStopsItAtTheTurnsEnd(t *tes
 	h.wantState(StateSuspended)
 	h.wantCalls("Suspend", 1)
 	if got := h.claim().SuspendedBy; got != SuspendedByDaemon {
-		t.Fatalf("the claim is suspended by %q, want released", got)
+		t.Fatalf("the claim is suspended by %q, want daemon", got)
 	}
 	calls := stops.wantStops(t, stopCall{stop: PauseStop{Pause: 7}, landed: true})
 	if calls[0].claim.State != StateSuspended || calls[0].claim.LastStartRow != 41 {
@@ -494,7 +494,7 @@ func TestALaunchTheGateMeetsWhilePausedRunsNothingAndStopsTheClaimWithALaunchOwe
 			t.Fatalf("the stop took %d tokens from the pacing, want none", n)
 		}
 		if got := h.claim().SuspendedBy; got != SuspendedByDaemon {
-			t.Fatalf("the claim is suspended by %q, want released", got)
+			t.Fatalf("the claim is suspended by %q, want daemon", got)
 		}
 		stops.wantStops(t, stopCall{stop: PauseStop{Pause: 7, LaunchOwed: true}, landed: true})
 	}
@@ -1050,11 +1050,11 @@ func TestAPausesRequestKeepsAHeldDaemonSuspensionsSource(t *testing.T) {
 	})
 }
 
-// A pause's id is the release's to carry, and a pause's: any other source with one, or an id that
-// names no pause, is refused before anything is stopped.
-func TestAPauseStopNamesTheReleasesSourceAndAPausesID(t *testing.T) {
+// A pause stop with a source other than the daemon or an invalid pause id is refused.
+func TestAPauseStopNamesTheDaemonsSourceAndAPausesID(t *testing.T) {
 	for _, request := range []RequestSuspend{
-		{By: SuspendedByOperator, Pause: 7},
+		{By: "released", Pause: 7},
+		{By: "operator", Pause: 7},
 		{By: SuspendedByDaemon, Pause: -1},
 	} {
 		h, flag, stops := pauseHarness(t, queuedClaim())
@@ -1074,7 +1074,7 @@ func TestAPauseStopNamesTheReleasesSourceAndAPausesID(t *testing.T) {
 // whatever row it meets: the resume ended the pause between the `pause_stop` executor's read of
 // it and the machine's decision, or a later pause followed. An idle claim (suspend), a claim in a
 // turn (holdSuspension), a launch waiting for its agent (holdSuspendUntilReady), a claim already
-// suspended (suspendedAgain) and a claim the operator's held suspension holds each answer
+// suspended (suspendedAgain) and a claim the daemon's held suspension holds each answer
 // ErrPauseEnded and are left as they stood: no process is stopped, no stop transaction is made,
 // and no hold of the ended pause is taken. Stopped instead, a role that holds nothing a wake would
 // bring back stays stopped after the resume until its next wake (R4 of dispatch://INFRA-3759).
@@ -1093,12 +1093,12 @@ func TestAPauseStopWhosePauseHasEndedStopsNothing(t *testing.T) {
 		{name: "a claim in a turn", reach: func(h *harness) { h.reach(StateWorking) }, state: StateWorking},
 		{name: "a launch waiting for its agent", reach: func(h *harness) { h.launch() }, state: StateLaunching},
 		{name: "a claim already suspended", reach: func(h *harness) { suspendedBy(h, SuspendedByDaemon) }, state: StateSuspended},
-		{name: "a claim the operator's held suspension holds", reach: func(h *harness) {
+		{name: "a claim the daemon's held suspension holds", reach: func(h *harness) {
 			h.reach(StateWorking)
-			if err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByOperator, Reason: "the operator drains the daemon"}); !errors.Is(err, ErrSuspendHeld) {
-				h.t.Fatalf("the operator's suspension of a turn = %v, want it held", err)
+			if err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByDaemon, Reason: "the daemon drains the issue"}); !errors.Is(err, ErrSuspendHeld) {
+				h.t.Fatalf("the daemon's suspension of a turn = %v, want it held", err)
 			}
-		}, state: StateWorking, heldBy: SuspendedByOperator},
+		}, state: StateWorking, heldBy: SuspendedByDaemon},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, flag, stops := pauseHarness(t, queuedClaim())
@@ -1205,7 +1205,7 @@ func TestAFailedPauseStopIsWrittenAgainWithThePausesRecords(t *testing.T) {
 			t.Fatalf("the repair wrote %s, want the suspended claim", calls[1].claim.State)
 		}
 		if stored := h.store.load(h.token); stored.State != StateSuspended || stored.SuspendedBy != SuspendedByDaemon {
-			t.Fatalf("the stored claim is %s by %q, want suspended by the release", stored.State, stored.SuspendedBy)
+			t.Fatalf("the stored claim is %s by %q, want suspended by the daemon", stored.State, stored.SuspendedBy)
 		}
 		if owed := h.owedStopsNow(); len(owed) != 0 {
 			t.Fatalf("the machine still owes %+v after the repair landed", owed)

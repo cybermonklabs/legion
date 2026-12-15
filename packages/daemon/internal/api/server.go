@@ -186,7 +186,7 @@ type Options struct {
 	Stopping context.Context
 	// Drained is done once the daemon's stop has drained the API, or the drain ran out, and ends
 	// every decision a route asked of a machine (decision). A decision in flight at the stop's
-	// start gets the drain to finish, so an operator's suspension whose process is already exiting
+	// start gets the drain to finish, so an operator's stop whose process is already exiting
 	// is recorded. Nil is never.
 	Drained context.Context
 	// Decisions is where the routes record the claims whose decisions they are running, for the
@@ -520,14 +520,9 @@ type server struct {
 	// `observed` (otherViewWarnings).
 	otherViews otherViewWarnings
 	// beforeForgetSessionHandle is a seam a test runs code in just before a forget's decision of
-	// the machine — the concurrency regression tests post a suspension there — on the operator's
-	// forget-session route (after its preflight) and in the fresh session's forget
-	// (forgetRecordedSession, after the suspension it ran). Nil outside those tests.
+	// the machine on the operator's forget-session route (after its preflight): the concurrency
+	// regression tests change the claim there. Nil outside those tests.
 	beforeForgetSessionHandle func()
-	// beforeFreshSessionResume pauses a fresh session after its forget dropped the recorded
-	// session and before its resume, in the regression test of a suspension above the caller
-	// that takes the agent over in that window (freshSession, sessionLeftBehind).
-	beforeFreshSessionResume func()
 }
 
 // NewServer builds the daemon's HTTP server on bind:port, the configured address: every interface
@@ -732,8 +727,8 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/claims/compact", s.claimCompact},
 		{"POST /legion/v1/agents/stop", s.stopAgent},
 		{"POST /legion/v1/agents/retry", s.retryAgent},
-		{"POST /legion/v1/agents/suspend", s.suspendAgent},
-		{"POST /legion/v1/agents/resume", s.resumeAgent},
+		{"POST /legion/v1/agents/suspend", s.removedSuspensionRoute},
+		{"POST /legion/v1/agents/resume", s.removedSuspensionRoute},
 		{"POST /legion/v1/gates/register", s.gateRegister},
 		{"POST /legion/v1/plans/register", s.registerPlan},
 		{"POST /legion/v1/tasks/stop", s.stopTask},
@@ -760,8 +755,8 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/operator/claims", s.operator(s.spawn)},
 		{"GET /legion/v1/operator/claims", s.operator(s.list)},
 		{"POST /legion/v1/operator/claims/{token}/deliver", s.operator(s.claimRequest("deliver", s.deliverEvent, s.startedStatus))},
-		{"POST /legion/v1/operator/claims/{token}/suspend", s.operator(s.claimRequest("suspend", suspendEvent, s.answeredStatus))},
-		{"POST /legion/v1/operator/claims/{token}/resume", s.operator(s.claimRequest("resume", s.resumeEvent, s.startedStatus))},
+		{"POST /legion/v1/operator/claims/{token}/suspend", s.removedSuspensionRoute},
+		{"POST /legion/v1/operator/claims/{token}/resume", s.removedSuspensionRoute},
 		{"POST /legion/v1/operator/claims/{token}/stop", s.operator(s.claimRequest("stop", stopEvent, s.answeredStatus))},
 		{"POST /legion/v1/operator/claims/{token}/retry", s.operator(s.retryClaim)},
 		{"POST /legion/v1/operator/claims/{token}/compact", s.operator(s.compactClaim)},
@@ -947,14 +942,13 @@ func (s *server) stopRefusal(request string) string {
 
 // refusedWhilePaused refuses request for c's agent, answering PROJECT_PAUSED, while the project is
 // paused and c is not the controller's claim (decision 20): a turn a paused project's role would
-// start — a compaction, a fresh session, a resume or a retry the controller asks for, the
-// operator's resume, retry, compaction, spawn or delivery — waits for the resume, and nothing of
-// the claim changes. The pause flag decides (pause.Service.Paused), as it decides every launch the
-// machines hold; the refusal names the standing pause when the store's read finds it. A stop, a
-// suspension, an issue's status and the daemon's own status are not turns, and no caller of this
-// asks of them. A claim of another project's issue, which the operator's spawn makes under the
-// daemon's own project token, is refused as every other claim is, its spawn included: the daemon
-// runs it.
+// start — a compaction, a fresh session or a retry the controller asks for, the operator's retry,
+// compaction, spawn or delivery — waits for the resume, and nothing of the claim changes. The
+// pause flag decides (pause.Service.Paused), as it decides every launch the machines hold; the
+// refusal names the standing pause when the store's read finds it. A stop, a suspension, an
+// issue's status and the daemon's own status are not turns, and no caller of this asks of them. A
+// claim of another project's issue, which the operator's spawn makes under the daemon's own
+// project token, is refused as every other claim is, its spawn included: the daemon runs it.
 func (s *server) refusedWhilePaused(w http.ResponseWriter, r *http.Request, request string, c supervise.Claim) bool {
 	if claim.IsController(c.Role, c.Issue, c.Tree) {
 		return false

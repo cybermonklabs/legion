@@ -14,11 +14,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// The records of a project's pause (dispatch://INFRA-3759, decision 2 of its plan): each pause
-// (project_pauses), each role a pause asks to stop (project_pause_stops) and each pod a pause
-// keeps (project_pause_pod_holds), as migrations/20261115194357_project_pause.up.sql defines
-// them. A pause's project is the project's Dispatch key ("LEGION"), the spelling the outbox reads
-// off an issue key; the claim-keyed and pod-keyed tables hold the project token ("legion",
+// The records of a project's pause are the pause itself (project_pauses) and each claim it asks
+// to stop (project_pause_stops). A pause's project is the Dispatch key ("LEGION"), the spelling
+// the outbox reads off an issue key; claim-keyed tables hold the project token ("legion",
 // claim.ProjectToken), and each function below says which spelling it takes.
 
 // PauseActorKind is who can act on a pause: the project's controller or the operator.

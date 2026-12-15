@@ -618,7 +618,7 @@ func (m *Machine) endLaunchFailureHold() {
 // workflow's retry has held the claim's launch for the window since the caller read the claim
 // failed (waitOutLaunchFailures), the hold ends with the window (endLaunchFailureHold). It is a
 // locked section of its own and ends in unlock, as Retree is.
-func (m *Machine) ForgetLaunchFailures(ctx context.Context, by SuspendSource) error {
+func (m *Machine) ForgetLaunchFailures(ctx context.Context, by Asker) error {
 	m.mu.Lock()
 	defer m.unlock()
 	m.section = "ForgetLaunchFailures"

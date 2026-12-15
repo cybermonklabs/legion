@@ -125,16 +125,17 @@ var routesWithNoPluginBody = map[string]string{
 // no body needs a record. The census of the bodies this run decoded holds each such route to it
 // (requestDecodedProblems): a route of this set that decodes a body is a problem.
 var routesReadingNoBody = map[string]bool{
-	"POST /legion/v1/operator/claims/{token}/suspend":       true,
-	"POST /legion/v1/operator/claims/{token}/resume":        true,
 	"POST /legion/v1/operator/claims/{token}/stop":          true,
 	"POST /legion/v1/operator/claims/{token}/compact":       true,
 	"POST /legion/v1/operator/claims/{token}/release-names": true,
 	"POST /legion/v1/operator/claims/{token}/close":         true,
-	// The routes park_child and read_release_records called, which answer every call with their
-	// refusal (RemovedRoutes).
-	"POST /legion/v1/children/park":          true,
-	"POST /legion/v1/claims/release-records": true,
+	// Removed routes answer every call with their refusal (RemovedRoutes).
+	"POST /legion/v1/children/park":                   true,
+	"POST /legion/v1/claims/release-records":          true,
+	"POST /legion/v1/agents/suspend":                  true,
+	"POST /legion/v1/agents/resume":                   true,
+	"POST /legion/v1/operator/claims/{token}/suspend": true,
+	"POST /legion/v1/operator/claims/{token}/resume":  true,
 }
 
 // requestFieldPaths is every field path typ declares, read from its json tags as an answer's key

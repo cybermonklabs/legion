@@ -124,12 +124,12 @@ func TestTheSettleStatementMovesOnlyItsNameUnderEitherStringSetting(t *testing.T
 	}
 }
 
-// A first settle run that names the wrong one of the line's claims is undone by the steps the
-// docs give (docs/kubernetes.md, review of round 11 of #4220, F2): suspend the claim the first
-// run named, forget its session, move the name to the rightful claim, and resume both. The forget
-// comes before the move, while the wrong claim still holds the name, so it asks the listener
-// nothing, and it empties that claim's machine of the hold it was answered with: the wrong claim
-// starts fresh, and only the rightful claim resumes the session.
+// A first settle run that names the wrong one of the line's claims is undone by the steps
+// docs/kubernetes.md gives, in its order: stop the claim the first run named, forget its session,
+// move the name to the rightful claim, and retry both. The forget comes before the move, while the
+// wrong claim still holds the name, so it
+// asks the listener nothing, and it empties that claim's machine of the hold it was answered
+// with: the wrong claim starts fresh, and only the rightful claim resumes the session.
 //
 // The control (the pull request records the run): the undo without its forget; the wrong claim's
 // machine still answers the hold it cached, and it resumes the session the rightful claim
@@ -151,13 +151,8 @@ func TestAWrongSettleRunIsUndoneByTheDocumentedSteps(t *testing.T) {
 	}, []claim.Token{rightful, wrong}, `($1, 'session', $2, '')`, project, shared)
 	operator := func(target claim.Token, route string, body any) {
 		t.Helper()
-		// A resume is answered once its start is written launching (dispatch://INFRA-5649 R4).
-		want := http.StatusOK
-		if route == "resume" {
-			want = http.StatusAccepted
-		}
-		if status, answer := d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(target)+"/"+route, body, true); status != want {
-			t.Fatalf("the operator's %s of %s = %d %s, want %d", route, target, status, answer, want)
+		if status, answer := d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(target)+"/"+route, body, true); status/100 != 2 {
+			t.Fatalf("the operator's %s of %s = %d %s, want it done", route, target, status, answer)
 		}
 	}
 	resumes := func(target claim.Token) int {
@@ -170,25 +165,26 @@ func TestAWrongSettleRunIsUndoneByTheDocumentedSteps(t *testing.T) {
 		return n
 	}
 
-	// The first run names the wrong claim, which is resumed and comes up under the session: its
-	// machine is answered that it holds the name, and keeps that answer.
+	// The boot failed both claims for the name they share. The first run names the wrong claim,
+	// whose retry resumes it under the session: its machine is answered that it holds the name,
+	// and keeps that answer.
 	if moved := operatorSQL(t, cfg.PostgresDSN, strings.ReplaceAll(settle, "<token>", string(wrong)), ""); moved != 1 {
 		t.Fatalf("the wrong first run moved %d rows, want 1", moved)
 	}
-	operator(wrong, "resume", nil)
+	operator(wrong, "retry", nil)
 	testwait.Eventually(t, "the wrong claim to resume the session", func() bool { return resumes(wrong) == 1 })
 	readyUnder(t, d, rt, wrong, shared, files[wrong])
 
-	// The undo, as the docs give it.
-	operator(wrong, "suspend", nil)
+	// The undo.
+	operator(wrong, "stop", nil)
 	operator(wrong, "forget-session", api.ForgetSessionRequest{Session: shared})
 	undo := "update claim_sessions set claim = '" + string(rightful) + "' where project = '" + project +
 		"' and kind = 'session' and name = '" + shared + "' and claim = '" + string(wrong) + "'"
 	if moved := operatorSQL(t, cfg.PostgresDSN, undo, ""); moved != 1 {
 		t.Fatalf("the undo's move answered %d rows, want 1", moved)
 	}
-	operator(rightful, "resume", nil)
-	operator(wrong, "resume", nil)
+	operator(rightful, "retry", nil)
+	operator(wrong, "retry", nil)
 	testwait.Eventually(t, "the rightful claim to resume the session, and the wrong one to start", func() bool {
 		return resumes(rightful) == 1 && len(launchesOf(rt, wrong)) == 2
 	})

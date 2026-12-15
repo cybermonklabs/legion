@@ -115,13 +115,13 @@ func StartsProcess(kind WakeKind) bool {
 type WakePace struct {
 	// Pacer is the daemon's two queues in front of its one limiter (wakepace.Pacer): a paced
 	// wake takes a place in the queue its claim's class names (WakeQueue), or back at the
-	// position a suspension or stop kept for the claim's launch (placeFor), and runs when the
-	// pacer lets that place out. A waiting place has drawn no token, so a wake that leaves its
-	// place before its turn gives that turn to the wake behind it. nil is the pacing off — every
-	// launch runs as it is raised — which is this package's convention for a collaborator a
-	// deployment does not have, as Secrets and StepStands are: the daemon builds one pacer over
-	// the one limiter all its lanes draw from and hands it here, and this package reads no
-	// configuration (openSupervision in internal/daemon).
+	// position a stop kept for the claim's launch (placeFor), and runs when the pacer lets that
+	// place out. A waiting place has drawn no token, so a wake that leaves its place before its
+	// turn gives that turn to the wake behind it. nil is the pacing off — every launch runs as it
+	// is raised — which is this package's convention for a collaborator a deployment does not
+	// have, as Secrets and StepStands are: the daemon builds one pacer over the one limiter all
+	// its lanes draw from and hands it here, and this package reads no configuration
+	// (openSupervision in internal/daemon).
 	Pacer *wakepace.Pacer
 	// Interval is what one wake of the pacer's limiter costs (wakepace.Limiter.Interval), taken
 	// from that same limiter: a launch whose caller took its place and that reaches the gate less
@@ -249,12 +249,12 @@ type wake struct {
 }
 
 // reserveWake is the wake gate: it takes this wake a place in the pacing's queue its claim's class
-// names, or back at the position a suspension or stop kept for the claim's launch (placeFor,
-// WakeQueue), and, when the pacer does not let that place out at once, parks the wake on the
-// machine until it does (waitOnMachine, wakeNow) and returns with the caller's work left to that
-// let-out. A wake whose place the pacer lets out at once runs that work here, having written the
-// line it writes as it goes (wakeRan). A launch whose caller took its place already (carried) is
-// decided by the rule RequestSpawn.Place states (placeFor).
+// names, or back at the position a stop kept for the claim's launch (placeFor, WakeQueue), and,
+// when the pacer does not let that place out at once, parks the wake on the machine until it does
+// (waitOnMachine, wakeNow) and returns with the caller's work left to that let-out. A wake whose
+// place the pacer lets out at once runs that work here, having written the line it writes as it
+// goes (wakeRan). A launch whose caller took its place already (carried) is decided by the rule
+// RequestSpawn.Place states (placeFor).
 //
 // A claim that records no process when the gate holds it — a spawn from queued, a rule resume
 // from suspended, a retry from failed or retired, a process already retired by the decision that
@@ -274,10 +274,10 @@ type wake struct {
 //
 // A second launch raised over a claim whose wake still waits replaces that wake and takes a place
 // of its own (placeFor): at the back of its queue, or, where its caller carried no place and a
-// suspension or stop kept a position for the claim's launch (Machine.keptPlace), back at that
-// position. Returning an unspent kept position gives up its earlier waiting place under the
-// pacer's lock (wakepace.KeptPlace.Rejoin), before bindWake. For a carried or fresh place, bindWake
-// disarms the previous TimerWake and gives up the first place (placeTimer).
+// stop kept a position for the claim's launch (Machine.keptPlace), back at that position.
+// Returning an unspent kept position gives up its earlier waiting place under the pacer's lock
+// (wakepace.KeptPlace.Rejoin), before bindWake. For a carried or fresh place, bindWake disarms the
+// previous TimerWake and gives up the first place (placeTimer).
 // The replaced wake's work is the same launch the new one makes, and the intent of a stale-plugin
 // relaunch it carried goes with it unwritten, so nothing of the first relaunch is left to put
 // right (wake.pluginMark). No stale-plugin relaunch raises such a second launch at all:
@@ -560,8 +560,7 @@ func (m *Machine) waitOnMachine(ctx context.Context, waiting *wake) error {
 }
 
 // wakeNow is the wake's turn (TimerWake): the pacer has let the wake's place out, which is the one
-// turn of the pacing the launch takes, and the launch the gate held runs now. The daemon is told of
-// that let-out first (wakeLetOut, decision 14), whatever the turn goes on to do. A suspension held
+// turn of the pacing the launch takes, and the launch the gate held runs now. A suspension held
 // meanwhile ends here instead of in a launch, exactly as relaunchAgain ends one, and the process
 // the claim records is stopped first, as the relaunch this wake holds would have stopped it
 // (replaceProcess, endHeld). A stale-plugin relaunch that ends this way marks nothing, as one a
@@ -705,9 +704,9 @@ func wakeNow(m *Machine, ctx context.Context, _ Event) error {
 // a start is under way, or the claim records its process's end (reserveWake). With none of those,
 // the next raise takes its own time, and a restart forgets the old replacement (build).
 func (m *Machine) runWake(ctx context.Context, waiting *wake, paced bool) error {
-	// A run the pacing did not decide is the let-out of the launch a suspension or stop kept a
-	// position for, however it ends below, and its line names that kept position; a paced one spent
-	// it at the pacer's let-out (wakeLetOut), and its line names the pacer's Let.
+	// A run the pacing did not decide is the let-out of the launch a stop kept a position for,
+	// however it ends below, and its line names that kept position; a paced one spent it at the
+	// pacer's let-out (endKeptPlace), and its line names the pacer's Let.
 	var let wakepace.Let
 	if !paced {
 		let = m.spendKeptPlace()
@@ -860,7 +859,7 @@ func (m *Machine) wakeRan(kind WakeKind, paced bool, waitedFor time.Duration, le
 			WakeWait{DueAtJoin: due, PassedBy: passed, LeftAhead: left, RanAt: m.deps.Clock.Now()})...)
 }
 
-// spendKeptPlace ends the position a controller's or operator's suspension or stop kept for this
+// spendKeptPlace ends the position a controller's or operator's stop kept for this
 // claim's launch (Machine.keptPlace), at a run of that launch the pacing did not decide: an
 // operator's retry, resume or spawn, or a parked launch an operator's request ran now. It answers
 // the Let that run's line names (wakeRan): none of the pacer's, but keptPlace and the old join where
@@ -885,7 +884,7 @@ const WakeRanMessage = "supervise: wake ran"
 // out, and one that did not come late for its message (lateForMessage) leaves that out. reason is
 // named only for a place the first queue let out with a current reason; a restored first-queue
 // position whose old reason cleared names none. keptPlace is named only for a wake that took the
-// position a suspension or stop kept for its launch (wakepace.Let.KeptPlace, spendKeptPlace).
+// position a stop kept for its launch (wakepace.Let.KeptPlace, spendKeptPlace).
 // joinedAt is named wherever the Let records a join (wakepace.Let.JoinedAt): every let-out of the
 // pacer's, whose place's original join it is, which neither a mark nor a kept position's return
 // moves, and an unpaced run that spent a kept position, whose old place's join it is. wait is
@@ -963,7 +962,7 @@ func (w WakeWait) turnLate(let wakepace.Let) time.Duration {
 
 // dropWakeFor is an operator's wake never waiting over a claim the gate parked with no process
 // of its own: that park wrote the claim launching (waitOnMachine), so the row the request reaches
-// would decide a claim that is only waiting its turn. An operator's resume is answered "the
+// would decide a claim that is only waiting its turn. A fresh session's resume is answered "the
 // claim is not suspended" and an operator's forget-session "the claim has a live process or
 // launch", neither of which is true of such a claim, and an operator's own task is queued behind
 // a turn that is tens of minutes away in a wave, where the claim the gate found would have
@@ -1190,7 +1189,7 @@ func (m *Machine) runParkedLaunchNow(ctx context.Context, ev Event) error {
 // start is cleared (Claim.Start), and neither runWake nor the end of a later wait of the same launch
 // ends it for that start's work.
 func (m *Machine) runDroppedLaunchForRetry(ctx context.Context, ev Event, dropped *wake) (ran bool, err error) {
-	if asked, retry := ev.(RequestAskedRetry); !retry || asked.By != SuspendedByOperator || dropped == nil || m.held != nil {
+	if asked, retry := ev.(RequestAskedRetry); !retry || asked.By != AskedByOperator || dropped == nil || m.held != nil {
 		return false, nil
 	}
 	if _, paused := m.pauseHolds(); paused {
@@ -1266,11 +1265,11 @@ func (m *Machine) reparkWake(ctx context.Context, dropped *wake) {
 //
 // The daemon's resume by rule is none of them: it meets a parked claim with "the claim runs:
 // nothing to resume" (nothingToDo), which is the truth — the wake the claim waits for is the
-// launch that rule would make. Nor is the controller's resume_agent or retry, which the pacing makes
+// launch that rule would make. Nor is the controller's retry, which the pacing makes
 // wait (exemptWake): dropping the wake for it would park a wake of its own behind every turn the
 // queue holds, for the launch this claim already waits its turn for, so it reaches the agent while
-// its claim is parked launching, is refused because that claim is neither suspended nor failed,
-// and the claim keeps the turn it holds.
+// its claim is parked launching, is refused because that claim is not failed, and the claim keeps
+// the turn it holds.
 func dropsWaitingWake(ev Event) bool {
 	if _, ok := ev.(RequestForgetSession); ok {
 		return true
@@ -1294,11 +1293,9 @@ func operatorDelivery(ev Event) bool {
 // operator's spawn route and nothing else — the project controller is exempt by identity, in the
 // gate itself, which covers the launches no request raises as well (reserveWake,
 // claim.IsController). The same two events from the agent door are paced: the controller's
-// resume, retry and fresh session (api's resumeAgent, retryAgent, claimFreshSession) are launches
-// an agent raises, as many at once as it asks for — a controller lifting its own holds after a
-// deploy asks one for every agent it held — and let through, they would start them all at once,
-// past `worker_wakes_per_minute`, the bound a deployment sets on the wakes the daemon causes a
-// minute.
+// retry and fresh session (api's retryAgent, claimFreshSession) are launches an agent raises, as
+// many at once as it asks for, and let through, they would start them all at once, past
+// `worker_wakes_per_minute`, the bound a deployment sets on the wakes the daemon causes a minute.
 // Every other path into a launch is paced, so every other event is too: an operator's delivery
 // carries no launch of its own, and revive reads the exemption from the delivery itself
 // (deliverResuming).
@@ -1312,9 +1309,9 @@ func exemptWake(ev Event) bool {
 	case RequestSpawn:
 		return ev.Exempt
 	case RequestResume:
-		return ev.By == SuspendedByOperator
+		return ev.By == AskedByOperator
 	case RequestAskedRetry:
-		return ev.By == SuspendedByOperator
+		return ev.By == AskedByOperator
 	}
 	return false
 }

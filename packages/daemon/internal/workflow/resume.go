@@ -35,12 +35,11 @@ import (
 // that the daemon or its own exit suspended (supervise's ByRule) is started again. Nothing else
 // would start it: the phase's start ran before the restart, a re-admission's starts are queued
 // only when a tree is re-admitted, and the next start is the next phase's. This is the one trigger
-// main did not have, so it acts on no other source: a suspension that holds stays until a resume
-// lifts it, and a suspension recorded before the source existed (unknown) may be
-// a drain made before the upgrade, so both are left as they are. Admission's pass at the boot also
-// sends the work of an entry to a suspended claim that stands behind the entry its run names
-// (admit's owedEntryRoles), as each of its passes does. A project's resume starts the phase owners
-// its pause stopped the same way (projectResumed).
+// main did not have, so it acts on no other source: a suspension recorded before the source
+// existed (unknown) may be a drain made before the upgrade, so it is left as it is. Admission's
+// pass at the boot also sends the work of an entry to a suspended claim that stands behind the
+// entry its run names (admit's owedEntryRoles), as each of its passes does. A project's resume
+// starts the phase owners its pause stopped the same way (projectResumed).
 //
 // The claims it weighs are the suspended owners of the project's unfinished phases in running
 // trees (suspendedPhaseOwners), and it starts each of them whose claim a ByRule source suspended.
@@ -298,13 +297,10 @@ type phaseOwners struct {
 }
 
 // suspendedPhaseOwners reads, for each issue of the project, the suspended owner of its phase
-// while that phase is unfinished and the issue's tree runs. The boot's resume by rule (booted) and
-// the cutover's repair of the mergers the `awaiting_merge` cutover left stopped
-// (cutoverMergerRepair) both read their owners here, and each narrows them by terms of its own,
-// booted to a claim a ByRule source suspended and the repair to a merger the idle release
-// suspended, so a change to how either picks a suspended owner reaches both. Admission's pass at
-// the boot reads its phase workers by a read of its own (admit's phaseWorkers) and sends only the
-// work of an entry a claim stands behind (owedEntryRoles). It writes nothing.
+// while that phase is unfinished and the issue's tree runs. The boot's resume by rule (booted)
+// narrows these owners to claims a ByRule source suspended. Admission's pass at the boot reads its
+// phase workers by a read of its own (admit's phaseWorkers) and sends only the work of an entry a
+// claim stands behind (owedEntryRoles). It writes nothing.
 //
 // The phase's owners are the workers of the issue's steps that take work (OpenStepsOf: each
 // running step that is not held and is no architect's) on an issue in the
@@ -460,17 +456,10 @@ func (e *Engine) suspendedRuns(ctx context.Context, tx pgx.Tx, issue record.Issu
 // (OwedEntry, which reads the owner's root for a tree close) is sent the work of that entry at that
 // entry (sendOwedEntry). A level claim's resume row names that entry for fencing;
 // its delivered task retains entry zero and does not change the entry handshake.
-// The boot's resume by rule (booted) and the
-// cutover's repair of a merger the `awaiting_merge` cutover left released (oweCutoverMerger) both
-// build their start here, so the two are built alike. Neither hands it a claim under a suspension
-// that holds: such a suspension stays until a resume lifts it.
-//
-// Neither start raises an entry (Engine.enter is called on neither): the boot hands the role no
-// number the record does not already name. The ruleResume mark is what tells the outbox to
-// finish the row rather than retry a claim that spends its launch budget resuming
-// (record.SuperviseRequest.RuleResume). It names this door, the boot's start of a claim the
-// daemon itself suspended, by rule (booted) or by the idle release (cutoverMergerRepair), and not
-// the task's text, so both starts carry it.
+// The boot's resume by rule (booted) builds its starts here. Neither start raises an entry
+// (Engine.enter is called on neither): the boot hands the role no number the record does not
+// already name. The ruleResume mark tells the outbox to finish the row rather than retry a claim
+// that spends its launch budget resuming (record.SuperviseRequest.RuleResume).
 //
 // Both starts are re-assertions (startMarks.reasserts): the boot is the daemon coming back, no
 // fact of the issue, and the work each sends is work the record already owes the role, so neither

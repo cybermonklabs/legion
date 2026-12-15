@@ -14,6 +14,7 @@ go_library(
         "awaiting_children.go",
         "awaiting_person.go",
         "awaiting_reconcile.go",
+        "backlog.go",
         "base_push.go",
         "catch_up.go",
         "check.go",
@@ -25,7 +26,6 @@ go_library(
         "close_wait.go",
         "closed_check_failed.go",
         "conflict_notice.go",
-        "cutover_merger_repair.go",
         "defects.go",
         "deferred_review.go",
         "design_news.go",
@@ -68,7 +68,6 @@ go_library(
         "status_repair.go",
         "step_models.go",
         "steps.go",
-        "stranded.go",
         "superseding_approval.go",
         "table.go",
         "task_copy.go",
@@ -77,7 +76,6 @@ go_library(
         "wait.go",
         "wake.go",
     ],
-    embedsrcs = ["workspace-after-release.txt"],
     importpath = "github.com/sjawhar/legion/daemon/internal/workflow",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
@@ -134,6 +132,7 @@ go_test(
         "awaiting_person_test.go",
         "awaiting_reconcile_test.go",
         "awaiting_slot_rule_test.go",
+        "backlog_route_test.go",
         "backward_entry_test.go",
         "backward_pair_counts_test.go",
         "backward_reason_test.go",
@@ -156,7 +155,6 @@ go_test(
         "check_of_each_merge_test.go",
         "check_task_test.go",
         "check_test.go",
-        "check_wait_idle_test.go",
         "check_wait_linger_test.go",
         "check_wake_test.go",
         "checks_red_test.go",
@@ -240,10 +238,7 @@ go_test(
         "hold_test.go",
         "hook_firing_test.go",
         "hook_selection_test.go",
-        "idle_claims_test.go",
         "idle_noclaim_test.go",
-        "idle_phase_open_test.go",
-        "idle_task_agent_test.go",
         "idle_test.go",
         "issue_phase_computed_test.go",
         "issue_phase_test.go",
@@ -324,6 +319,7 @@ go_test(
         "owner_acceptance_test.go",
         "owners_call_test.go",
         "parent_text_test.go",
+        "pause_resume_start_test.go",
         "pending_basis_leave_test.go",
         "pending_basis_status_change_test.go",
         "person_approval_test.go",
@@ -368,7 +364,6 @@ go_test(
         "removed_task_copy_test.go",
         "removed_task_pull_request_test.go",
         "reparent_test.go",
-        "replacement_task_relaunch_test.go",
         "repository_test.go",
         "restart_claim_test.go",
         "restart_phase_test.go",
@@ -453,7 +448,6 @@ go_test(
         "stop_for_wait_test.go",
         "stop_task_test.go",
         "stop_waiting_step_test.go",
-        "stranded_test.go",
         "sub_architect_catch_up_test.go",
         "sub_architect_failed_test.go",
         "sub_architect_revive_left_phase_test.go",
@@ -487,15 +481,9 @@ go_test(
         "view_task_test.go",
         "volume_test.go",
         "waiting_line_band_test.go",
-        "wake_backstop_test.go",
-        "wake_release_teardown_test.go",
-        "wake_release_test.go",
         "wake_retro_test.go",
         "wake_settlement_accepting_test.go",
-        "wake_settlement_head_test.go",
-        "wake_settlement_merging_test.go",
         "wake_settlement_skipped_test.go",
-        "wake_task_test.go",
         "wake_test.go",
         "who_approved_test.go",
         "worker_claim_test.go",
@@ -504,7 +492,6 @@ go_test(
         "working_copy_line_break_test.go",
         "working_copy_name_test.go",
         "working_copy_shell_test.go",
-        "workspace_after_release_test.go",
     ],
     data = [
         "//packages/contracts:files_fixtures_hash_gate_all",  # keep
@@ -580,11 +567,3 @@ go_srcs(
     deps = [":workflow_test"],
 )
 
-# The data file the wake task embeds, which src/workspace-recreated.test.ts of //packages/pi-shared
-# holds the notice's words to.
-# keep
-filegroup(
-    name = "reads_pi_shared",
-    srcs = ["workspace-after-release.txt"],
-    visibility = ["//packages/pi-shared:__pkg__"],
-)

@@ -1969,24 +1969,22 @@ So does a claim that moved under the request where the daemon finds it no longer
 Both refuse a claim between states, queued or with a launch in flight, and a claim left working under a relaunch the daemon's wake pacing parked, which has a launch in flight as much as those two (`CLAIM_UNSETTLED`).
 Both refuse a claim a suspension is held over as well, in whatever state the hold found it, since what such a claim waits for is that hold's end rather than anything either recovery would do.
 Where the read finds no process behind a claim stored working the two part: the fresh session reaches that claim, and the compaction refuses it `CLAIM_NOT_RUNNING`, naming `fresh_session` (`legion claims retry --fresh-session`) as what starts it again, because it has no agent to ask and no session to compact.
-The project's own controller claim is the one exception: the fresh session refuses it in every state, and the daemon's controller keeper ends a turn of a controller stored working only once that turn has stayed open longer than `controller_turn_bound_minutes` (90 by default, `0` off), so the compaction names the operator's `legion claims suspend --claim <token>` and then `legion claims resume --claim <token>` instead, which wait for no bound.
+The project's own controller claim is the one exception: the fresh session refuses it in every state, and the daemon's controller keeper ends a turn of a controller stored working only once that turn has stayed open longer than `controller_turn_bound_minutes` (90 by default, `0` off), so the compaction names the operator's `legion claims stop --claim <token>` instead, which waits for no bound, after which the keeper retries the retired controller.
 Each refusal says what the claim is doing when it is given, and which operation reaches each state `legion claims list` shows: it names no report, turn, hold or relaunch to come, and ends by telling the caller to ask again later and read the claim's state in that list.
 The compaction refuses three more: a claim that is suspended, failed or retired, which runs no session to ask and whose refusal names what starts it again, the fresh session for a workflow role and the daemon's controller keeper for the project's own controller claim, a claim whose agent has registered and is not ready yet, which has no session to ask either and which the fresh session reaches, and a claim whose role runs on the Claude Code harness, which has no Oh My Pi session to compact at all.
 The project's controller holds both as tools of its own, `compact (issue, role)` and `fresh_session (issue, role)`, which name the agent by its issue and role and send no token of its claim.
 The daemon routes a `provider-errors on <KEY>` alert outside the controller, as it routes every other alert.
-The daemon serves both, and the four other actions on an agent, `POST /legion/v1/agents/stop`, `agents/retry`, `agents/suspend` and `agents/resume`, to the project's controller alone: every other grant, an architect's included, is refused `403 CONTROLLER_REQUIRED` before any claim is read (`agentDoor`, `packages/daemon/internal/api/agentdoor.go`).
-Each of those six HTTP routes takes `issue` and `role`, which reach the claim that works that role's step of the issue, and an optional `claim`, the token of one agent's claim (API entry 20261202110122, `agent-door-claim`): two claims of one issue can hold one role, the agent of a key on a step of another role beside that role's own claim of an earlier version of the plan, and `claim` names one of the two by its token.
+The daemon serves both, and the two other actions on an agent, `POST /legion/v1/agents/stop` and `agents/retry`, to the project's controller alone: every other grant, an architect's included, is refused `403 CONTROLLER_REQUIRED` before any claim is read (`agentDoor`, `packages/daemon/internal/api/agentdoor.go`).
+The controller's `agents/suspend` and `agents/resume` are removed routes: each answers `410 ROUTE_REMOVED` and changes nothing (API entry 20261215015351, `suspension-removed`).
+Each of those four HTTP routes takes `issue` and `role`, which reach the claim that works that role's step of the issue, and an optional `claim`, the token of one agent's claim (API entry 20261202110122, `agent-door-claim`): two claims of one issue can hold one role, the agent of a key on a step of another role beside that role's own claim of an earlier version of the plan, and `claim` names one of the two by its token.
 A route refuses a `claim` that is not the token of an agent of that issue `400 INVALID_CLAIM`, answers a token of that form that no claim the daemon supervises holds `404 NO_CLAIM`, and refuses a claim that holds another role than `role` `409 CLAIM_NOT_OF_ROLE`.
 For the step's worker, compaction and fresh session check under the claim's lock that the claim still works the step.
 A fresh session that cancels a start in flight checks at the cancel, before taking the lock.
 If the step already moved, the daemon returns `409`.
-The controller's tools do not send `claim` yet: each of the six sends `issue` and `role` alone (`packages/pi-legion/src/tools.ts`), so through them the controller reaches the step's worker and no other claim of the role.
+The controller's tools do not send `claim` yet: each of the four sends `issue` and `role` alone (`packages/pi-legion/src/tools.ts`), so through them the controller reaches the step's worker and no other claim of the role.
 An architect asks the controller with the `legion` tool's `escalate`, which the daemon queues for the controller as an `architect-escalation` notice (`packages/pi-legion/src/tools.ts`); a phase worker asks its architect.
-The controller's compaction has the operator's effect, codes and answer, and only the authentication and two refusal sentences differ.
-For an agent the operator's own suspension holds, landed or held over it, the controller's sentence names that hold and the operator's `legion claims resume` as what starts the agent, where the operator's names the fresh session or asks again later, since that suspension refuses the controller's fresh session (`refuseNotRunning`, `packages/daemon/internal/api/compact.go`, and `refuseHeldSuspension`, `packages/daemon/internal/api/freshsession.go`).
-The controller's fresh session has the operator's effect and answer, but not every refusal of the operator's: the suspension and the resume it runs are the controller's own, so before it reads anything else of the claim it is refused `409 SUSPENDED_BY_OPERATOR` for an agent the operator's own suspension holds, landed or held for a turn (`claimFreshSession`, `packages/daemon/internal/api/freshsession.go`).
-Only the operator's `legion claims resume` lifts that hold.
-The controller's own agent is a case of its own: a fresh session of it is refused whatever state its claim is in, because the daemon's controller keeper is what starts the controller — it launches a queued one, resumes one the daemon suspended (its resume is the rule's, which an operator's suspension holds against, so a controller an operator suspended stands until that operator resumes it), retries one that failed or retired, and ends a turn that stays open longer than `controller_turn_bound_minutes` (90 by default, `0` off) — where a compaction of it is not refused, since the session, its process and everything the controller holds stay and only the transcript gets shorter.
+The controller's compaction and fresh session have the operator's effect, codes and answer, and only the authentication differs.
+The controller's own agent is a case of its own: a fresh session of it is refused whatever state its claim is in, because the daemon's controller keeper is what starts the controller — it launches a queued one, resumes one the daemon suspended, retries one that failed or retired, and ends a turn that stays open longer than `controller_turn_bound_minutes` (90 by default, `0` off) — where a compaction of it is not refused, since the session, its process and everything the controller holds stay and only the transcript gets shorter.
 The controller cannot name itself through its own door either way, since that door takes only the six workflow roles.
 So the operator's `--claim` is the one way onto that claim.
 A relaunch the daemon makes of a controller whose session is older than `controller_session_max_age_hours` (72 by default, `0` off) starts a fresh session instead of resuming it, and the daemon stops no live controller for its age.
@@ -1999,12 +1997,12 @@ legion claims forget-session --claim <token> --session <recorded session id> --o
 ```
 
 `--session` is required and must equal the session the claim currently records.
-The claim must have no live process: suspend it first, or use a queued, failed, or retired claim.
+The claim must have no live process: stop it first, or use a queued, suspended, failed, or retired claim.
 The daemon clears and persists only `session` and `session_file`, logs the forgotten session and file, and returns them in the answer.
 It does not read or change the session database, so the old session row remains there.
 
 Retrying a failed architect then spawns a fresh agent, the daemon's controller keeper does the same for its failed controller claim, and a retired claim starts fresh at its next workflow start or re-admission.
-Resuming a suspended claim starts a fresh session with its pending task.
+A suspended claim, at its next resume, starts a fresh session with its pending task.
 
 ### Copying file sessions before turning it on
 
@@ -2087,8 +2085,8 @@ Its Sandbox goes, and its volume and session go with it, so step 5 clears the se
 
    The command does not read the session database.
    It clears only the matching session record from the claim, and an old row in the session database stays there.
-   A refusal naming a different recorded session means the saved list is stale: suspend writers, save the list again, and copy again before deciding whether to clear it.
-   A live or launch-uncertain claim is refused; suspend it, or wait for it to reach queued, failed, or retired before running the command.
+   A refusal naming a different recorded session means the saved list is stale: stop writers, save the list again, and copy again before deciding whether to clear it.
+   A live or launch-uncertain claim is refused; stop it, or wait for it to reach queued, suspended, failed, or retired before running the command.
 
    Retry each failed architect with `legion claims retry --claim <token> --operator-token-file <file>`.
    A daemon-launched controller is retried by its keeper; a retired workflow claim starts fresh when the workflow starts it.
@@ -2157,7 +2155,6 @@ Its pod stays while it waits, since the daemon releases no pod for idle time whi
 Role-topic publishes, direct Envoy messages and human comments or answers routed by Dispatch reach its live session.
 They open no look and change no schedule or verdict.
 An active look and a project pause keep their existing fences.
-Where only the open check keeps a done issue's or a lingering tree's pod eligible, a suspension that the operator or the controller holds over any claim of the pod keeps the pod (`unowned_operator_suspended`), as the close of a left pod keeps it.
 The check's close queues `issue_suspend` once no open check remains (`checkClosed`, `internal/workflow/check.go`), and a retro's end queues it (`finishRetroAfterClose`, `internal/workflow/retro.go`).
 The effect checks both workflow generations, later starts, unfinished stop effects and every stored role, including a launch not yet present in the runtime's watch.
 A held turn, unfinished or uncertain launch, or Kubernetes error keeps the effect pending; a superseded close finishes without acting.
@@ -2223,7 +2220,7 @@ a role still in a turn is stopped that long after, losing only the tool call in 
 Either way the claim keeps the issue's branch and its session, which the new tree's start resumes: a phase worker's with its phase's resume task, and the issue's own architect's, now its root's, with the task the start of a carried root gives it;
 the workspace is provisioned again from that branch in the new pod.
 A turn that hangs inside the linger is the operator's to stop sooner:
-`legion claims suspend` stops it at the stop timeout (`worker_stop_timeout_seconds`) from then and makes the hold the operator's, so the new tree's start of that role waits for the operator, with the claim already re-pointed to the new tree, and `legion claims resume` relaunches its session there.
+`legion claims stop` ends it at once, losing that turn, with the claim already re-pointed to the new tree, and `legion claims retry` relaunches its session there.
 A Sandbox the old tree left `Running`, none of whose claims runs any more, is relabelled and suspended in one patch fenced to the uid and resourceVersion it read, so the launch waits its pod out;
 while a claim of the old tree still runs, the launch is refused, naming it.
 That holds whether the new tree's start or the old tree's cleanup comes first:
@@ -3072,7 +3069,7 @@ That is the one way the controller removes an issue pod whose workspace may hold
 A role whose running plugin predates the contract that added the op is asked all the same:
 its message tells it to push its work, let its subagents and background jobs finish or stop them, push what they made, put scratch evidence on Dispatch and end its turn, and its round ends at the bound whatever it does, so its pod is replaced like every other and the role resumes in its own session on the new image.
 A role on Claude Code, whose plugin is its pod image's own and which no install can move, keeps its pod and its plugin until the pod is next made, and where the floor rises above its pod first, that same round carries it with no operator step ("Contract discipline" below).
-What holds a round past its bound is a claim under a suspension that holds (the operator's or the controller's, which the notice names with its holder), a pod replacement the cluster refuses, a pod the runtime cannot read, two pods at once, or no process in the round's pod where such a suspension holds a role of the round or the runtime cannot say which pod the issue's Sandbox holds,
+What holds a round past its bound is a pod replacement the cluster refuses, a pod the runtime cannot read, two pods at once, or no process in the round's pod where the runtime cannot say which pod the issue's Sandbox holds,
 and the daemon reports such a round to the project's controller as `update-stalled`, once, after the bound has passed.
 
 The daemon-launched controller's pod is in scope for the warning and in no round:
@@ -3084,7 +3081,7 @@ it replaces a controller pod built on another image, and the fresh pod installs 
 It keeps a controller pod whose other facets alone drifted — its reservation, an operator volume or mount, its disk — and installs the pair into it, and the next launch that installs nothing replaces that pod.
 So a release that moves the daemon API contract reaches the controller's running pod at the relaunch that installs its plugins, with no operator step ("Contract discipline" below).
 A daemon of a release before the one whose `version.go` carries the entry for `dispatch://INFRA-3531` keeps the controller's pod at that relaunch, whatever its image.
-Under such a daemon, and at a release that keeps the daemon API contract, whose boot relaunches no claim onto a plugin, an operator moving the controller onto a new image suspends its claim and resumes it (`legion claims suspend`, then `legion claims resume`).
+Under such a daemon, and at a release that keeps the daemon API contract, whose boot relaunches no claim onto a plugin, an operator moving the controller onto a new image stops its claim (`legion claims stop`), and the controller keeper's retry builds the pod on the new image.
 
 A launch replaces a pod other roles of its issue still run in only when the pod cannot run the launching role as a pod created now would and no worker in it can be asked to push first (`movedInPod`, `internal/runtime/sandbox/addresses.go`):
 it runs the layout before one container, one launcher container per role, or its launchers dial a worker stream other than the one a pod created now is handed and never redial it.
@@ -5215,15 +5212,12 @@ The sandbox is drift that drains, so none of these changes opens an update round
 The controller's pod is in no round: its launch compares the pod's recorded shape with the shape that launch would build (`launch.shapeKey`, `drift.go`, and `relaunch`, `relaunch.go`).
 A daemon boot's re-adoption of a running controller pod replaces nothing itself, and a change of the pod's shape alone does not make the pod stale.
 Where the change also moved a facet that `movedInPod` reads of a pod no round covers, such as the mount of a file the controller's own `role_config_files` names, the re-adoption reports the controller `StaleAddress` (`verdict`, `observe.go`), and the relaunch after it replaces the pod whatever it installs (`forced`, `relaunch.go`; [A pod whose address moved](#a-pod-whose-address-moved)).
-A launch that installs nothing replaces a live controller pod whose shape differs, so the controller moves into a microVM, or back into gVisor, at its first such launch after a change of `type`: when its process ends, or when the operator suspends and resumes its claim (below).
+A launch that installs nothing replaces a live controller pod whose shape differs, so the controller moves into a microVM, or back into gVisor, at its first such launch after a change of `type`: when its process ends, or when the operator stops its claim (below).
 A launch that installs a stale-plugin pair replaces it only where its image differs (`podImageDrift`, [Pinning a release that drops what a running pod still uses](#pinning-a-release-that-drops-what-a-running-pod-still-uses)), and the fresh pod is built in the sandbox `type` names.
 A change of `microvm.compute_class`, `microvm.runtime_class`, `microvm.default_memory` or `microvm.metadata` moves a microVM controller pod at its next launch that installs nothing, and a change of `microvm.storage_class` or `microvm.keep_volume` alone moves no controller pod.
 Neither `canary_issues` nor a `microvm` block on a gVisor project moves it.
-To move the controller at once, suspend its claim and resume it: `legion claims suspend --operator-token-file <file> --claim legion-<project>-controller`, then `legion claims resume --operator-token-file <file> --claim legion-<project>-controller`.
-`legion claims suspend` ends only the controller's process and never suspends its Sandbox (`Runtime.Suspend`, `sandbox.go`), so the launch at the resume finds the pod live.
-Where that launch installs nothing, the pod's recorded shape differs from the shape the launch would build, so it builds a new pod in the sandbox the configuration gives the controller, and it keeps the controller's Sandbox and its disk.
-Where the launch at the resume installs a stale-plugin pair into a pod already on the configured image, it keeps the pod in its old sandbox, since such a launch replaces the pod only where the image differs (`podImageDrift`).
-The controller then moves at its next launch that installs nothing.
+To move the controller at once, stop its claim: `legion claims stop --operator-token-file <file> --claim legion-<project>-controller`, after which the daemon's controller keeper retries the retired controller.
+The stop releases the claim, and the release of the controller's claim deletes its Sandbox, with its pod and its disk (`releaseControllerSandbox`, `sandbox.go`), so the keeper's launch builds a new pod in the sandbox the configuration gives the controller.
 A role launched into an issue pod that the launch keeps starts as that pod was built:
 the launcher's `--microvm` and metadata flags and the projected token are fixed when the pod is created, and nothing the daemon sends a generation depends on the sandbox.
 So a role of a gVisor pod whose issue joins `canary_issues` starts in gVisor until that pod is next made, and the issue's next pod runs in a microVM.
@@ -8559,7 +8553,7 @@ The launcher of an earlier image runs no guard in its single-role form, and it i
 The release that adds the guard also moves the daemon API contract, so a daemon's first boot on that release relaunches the controller onto its plugins at once, where the daemon knows a plugin pair to install ([Contract discipline](#contract-discipline)).
 That relaunch replaces a controller pod built on another image, and the fresh pod comes up on the configured image, with the release's launcher and its guard ([Pinning a release that drops what a running pod still uses](#pinning-a-release-that-drops-what-a-running-pod-still-uses)).
 So the controller's pod takes the guard at the deploy, with no operator step.
-A suspend and resume of the controller's claim (`legion claims suspend`, then `legion claims resume`) is for a controller pod that a daemon of an earlier release keeps: such a daemon keeps the pod at the relaunch that installs its plugins.
+A stop of the controller's claim (`legion claims stop`), after which the controller keeper's retry builds the pod, is for a controller pod that a daemon of an earlier release keeps: such a daemon keeps the pod at the relaunch that installs its plugins.
 
 **What it does not do.**
 
@@ -8809,7 +8803,7 @@ it names the drift, the round's own id and the moment the round ends, it says th
 The text is the one `supervise.UpdateTask` builds from the reasons and the opening the round recorded, so every role of one round reads one text.
 Each role the round asks that has not answered is asked once per round by an ask that reaches its session: the daemon marks the claim asked (the `update_tasked_at` column) when the publish reached a session, an ask that finds no live session on the role's topic marks nothing, the next sweep that finds the role ready asks it again, and no sweep asks a role while an ask of the round still waits for it in the outbox.
 The daemon asks a role only once its agent has said it is ready (`supervise.SaidReady`).
-A claim that is queued, launching, registered but not ready, or under a suspension that holds (the operator's or the controller's) has no live session on its role's topic, so the sweep asks it nothing yet and writes no mark on it, and the round waits for it all the same.
+A claim that is queued, launching, or registered but not ready has no live session on its role's topic, so the sweep asks it nothing yet and writes no mark on it, and the round waits for it all the same.
 The first sweep after its agent is ready asks it.
 A ready session claims its role's topic inside its first turn or at the first-turn bound, so a message published inside that window finishes undelivered, and the next sweep asks that role again.
 The message can reach a role in the middle of a turn, and it tells the role to act at once.
@@ -8822,7 +8816,6 @@ That check comes first, so a role that answered and was then suspended ends ther
 A `failed` claim is left out the same way: it runs no turn on the pod, so the round neither asks it nor waits for it, and a retry brings it back into the round as any other claim.
 A claim whose launch waits on the round's pod is left out of the wait too: it runs no process there, so the round waits on no answer of it and never asks it ([The daemon's own Dispatch credential](#the-daemons-own-dispatch-credential-dispatch_token_broker), under the transition file).
 While the project is paused no round opens over a pod and none replaces one: a round already open waits for the resume, which starts again the roles the pause stopped (`roundClock.held`, [Pausing a project](#pausing-a-project)).
-A suspension that holds — the operator's or the controller's — is never passed over: the round waits for a resume that lifts it whatever its bound (below).
 No claim is left out of a round for the contract its plugin records:
 a role whose `legion` tool has no `ready_for_update` operation is told to do the first three steps and end its turn, since its round ends at the bound whatever it does.
 The end of a turn is no answer at any contract: only the `ready_for_update` call answers the round.
@@ -8845,12 +8838,11 @@ A Claude Code role has no report before its first `Stop`, so it holds the early 
 While the round waits, each role that has answered gets no next task (`answeredOpenRound`), and the round keeps its slot under `pod_update_max_open_rounds`.
 A service that a role started with a name is in no report: it holds nothing, and it goes with the pod.
 Each sweep that finds the round held this way logs `supervise: every worker of this update round has answered and no turn runs; the replacement waits for the background work its roles report, or for the round's bound`, with `background`, each role whose report names work that runs and the kinds it names, and `unreported`, each role with no report since its last turn.
-A suspension that holds over an agent the round asks — the operator's or the controller's — is the one wait that outlasts the bound: the daemon does not replace the pod until a resume lifts that suspension (`heldClaims`).
 When the round ends, the daemon ends the pod (`ReplacePod`), each role in it is reported displaced and resumed uncharged on its own session, and the first of those resumes provisions a fresh pod from the current configuration.
 A replacement the bound made, with a claim unanswered, a turn running or a claim's report holding the round, is logged on a line of its own, `supervise pod update replaced at the bound`, which names the claims that answered and those that did not, and apart from them the roles whose reports held the round (`background`, `unreported`).
 The replacement asks once more, under the pod's own lock and immediately before it suspends anything, whether it is still due:
 the daemon reads the issue's claims from the store again — which is how a claim created since the sweep read its list, such as the next phase's role launched into the kept pod, is counted — and it takes the same readings, the project's pause among them, at the clock as it stands then.
-A suspension that holds, the operator's or the controller's, aborts it at any moment, and before the bound so does a claim that has not answered, a turn that started, or a claim whose report holds the round, as the store reads them after the replacement waited for the pod's launch turn:
+Before the bound, a claim that has not answered, a turn that started, or a claim whose report holds the round aborts it, as the store reads them after the replacement waited for the pod's launch turn:
 nothing is suspended, the round stays open, and the next sweep decides again.
 A claim that has not answered is a claim the round asks that has not answered it (`waitingClaims`).
 
@@ -8968,7 +8960,7 @@ A round open when the release that brought the bound is deployed starts its boun
 That release's migration `20261113110610_drop_claim_update_answer_marks` sets the opening of every claim in a pod round to the moment of the migration, and clears the claim's ask mark (`update_tasked_at`) and its notice mark (`update_told_at`).
 The earlier release wrote the ask mark when it queued its task, and this release reads it as the mark of its own Envoy message, so without the reset a tasked role would never get the message.
 A round open longer than `pod_update_grace_minutes` would also be past its bound at the first sweep, which would replace the pod before any role was asked.
-So each role of such a round that has not answered is asked by this release at the first sweep that finds it ready, and again at a later sweep while no ask has reached its session, and the round ends `pod_update_grace_minutes` after the deploy at the latest, unless a suspension that holds, the operator's or the controller's, is over one of its claims.
+So each role of such a round that has not answered is asked by this release at the first sweep that finds it ready, and again at a later sweep while no ask has reached its session, and the round ends `pod_update_grace_minutes` after the deploy at the latest.
 The reset keeps each answer (`update_signalled_at`), the answers that the earlier release took from the end of a turn included, and this release asks no role whose claim holds an answer (`unaskedClaims`).
 The notice mark goes too, because the earlier release set it for another notice under the old clock.
 If the mark stayed, it would stop the one `update-stalled` notice that this release gives past the new bound.
@@ -8998,14 +8990,12 @@ a replacement waits its pod out, its read up to `slow_command_timeout_seconds` a
 What the last sweep decided under the two limits is one line of `legion claims list` ("Contract discipline" above).
 
 A round that outlives its bound is told to the project's controller once, as an `update-stalled` notice, when the bound has passed and something still holds the round (`tellLateRound`, `tellUpdateStalled`).
-What holds it is a suspension that holds over an agent the round asks — the operator's or the controller's, each named with its holder and with who can resume it (`holdSentences`) — a pod replacement the cluster refuses (`ReplacePod`, or `ReplaceIssuePod` below), a pod the runtime cannot read (`tellUnreadPod`), no claim recording a process in the round's pod or in any pod (`roundWithNoProcessInItsPod`, `tellPodlessRound`), or claims recording two pods at once.
+What holds it is a pod replacement the cluster refuses (`ReplacePod`, or `ReplaceIssuePod` below), a pod the runtime cannot read (`tellUnreadPod`), no claim recording a process in the round's pod or in any pod (`roundWithNoProcessInItsPod`, `tellPodlessRound`), or claims recording two pods at once.
 Its `reason` names that hold, and the notice names the issue, the round, the pod, the drift and every claim of the issue with a session that has not failed, a claim the round passed over included, with that claim's state and whether it answered (`noticeClaims`).
-No process in the round's pod holds a round past its bound only where a suspension that holds is over an agent of the round, where the runtime cannot say which pod the issue's Sandbox holds, or where the replacement by issue below is refused or not offered.
-A pod the runtime cannot read decides nothing, so the round waits for a read that succeeds, and where a suspension that holds is over an agent of the same round, the notice names that suspension and its holder in place of the unread pod, since only a resume can end it.
+No process in the round's pod holds a round past its bound only where the runtime cannot say which pod the issue's Sandbox holds, or where the replacement by issue below is refused or not offered.
+A pod the runtime cannot read decides nothing, so the round waits for a read that succeeds.
 One round is told once, however many sweeps find it open.
 A round that waits for its roles before its bound is told to nobody, since the bound ends that wait by itself.
-A suspension that holds is the one hold the bound never steps over: the daemon replaces the pod only after a resume lifts each such suspension.
-Only the operator's needs the operator, who alone resumes it; the controller resumes its own.
 A pod that goes before its round is over, replaced where it stood for a failure of its own, has the daemon write on the issue which roles had not answered and that the work they did not push went with the disk.
 Where that disk is a kept volume that is still there, the message says that this work is still on the volume, and the issue's next pod mounts it ([A kept volume on a microVM pod](#a-kept-volume-on-a-microvm-pod)).
 Where the issue's record has left the repository the round's pod was built from, that work is in the old repository's workspace, and the next pod makes a new workspace of the new repository beside it, where every role works.
@@ -9067,9 +9057,7 @@ Where the stored claim shows no session, the set is known and empty.
 
 A pod with no role process in it has no process to replace it through, and a role launched into it would have its first turn ended by the round's replacement and be launched a second time, as INFRA-4455's tester was on 2026-11-19 (dispatch://INFRA-4109 R7).
 So the daemon replaces such a pod before any launch goes into it, wherever nothing holds the pod (`roundPodEnds`).
-Three things hold it:
-
-- a suspension that holds over an agent the round asks — the operator's or the controller's — at any time;
+Two things hold it:
 
 - the project's pause, at any time ([Pausing a project](#pausing-a-project));
 
@@ -9090,7 +9078,7 @@ Where no role process runs in the pod and nothing holds it, the launch replaces 
 Before the bound, the launch also keeps the pod where the launching claim itself holds the round's ask and has not answered it.
 The next sweep reads the replaced pod gone, or another pod in its place, and ends the round with the line, and where the launcher's read found work or failed the notice, of a replacement by issue (`endRoundALaunchReplaced`).
 In every other case the launch goes into the kept pod: a launching claim that holds the ask is not asked again, any other launching claim is asked once its agent is ready, and before its bound the round waits for their answers and their turns, as for any claim.
-Once the round replaces that pod, each role launched into it is launched a second time, through the wake pacing: that is what keeping the pod for an unanswered ask, a suspension that holds or a pause costs.
+Once the round replaces that pod, each role launched into it is launched a second time, through the wake pacing: that is what keeping the pod for an unanswered ask or a pause costs.
 A member that got a fresh session never saw its ask and does not answer it, so the round then keeps the pod until its bound.
 
 What a pod's disk carries is therefore the issue's work in progress and nothing more:
@@ -9360,7 +9348,7 @@ Once a minute, on every runtime that runs a pod per issue, its pod pass (`tickId
 
 - the pod of an issue in the workflow whose every claim is `failed`, `retired` or `suspended`, which no role can take a turn in and which holds its reservation, 2 CPU and 8 GiB at the defaults: the release of a pod no claim owns (`workflow.UnownedPodRelease`, `releaseUnownedPods`);
 
-- the pod of a child that left the workflow while its tree runs on, parked in `backlog`, `icebox` or `triage` or closed as `done`, which an operator's resume, task or retry, or the controller's fresh session, built again after the child's own close: the close of a left pod (`workflow.LeftPodClose`, `closeLeftPods`).
+- the pod of a child that left the workflow while its tree runs on, which an operator's task or retry, or the controller's fresh session, built again after the child's own close: the close of a left pod (`workflow.LeftPodClose`, `closeLeftPods`).
 
 Each acts only once the pod has recorded nothing for the quiet period, 10 minutes, read as the newest write to any claim row of the issue.
 The period is a constant of the code (`podQuietPeriod`), and no setting changes it.
@@ -9371,7 +9359,7 @@ Neither act runs while the project is paused (`paused`, [Pausing a project](#pau
 It changes no claim, so each claim keeps its state, its phase, its budgets and its pending task.
 It deletes the pod, the disk that pod owns, and the issue's Sandbox with the role Secrets it owns.
 Where the Sandbox owns a kept volume, it deletes the pod and the Secrets the Sandbox owns, keeps the Sandbox `Suspended` with its volume, and reads no disk ([A kept volume on a microVM pod](#a-kept-volume-on-a-microvm-pod)).
-The pod comes back at the next start of a claim of the issue, which builds the Sandbox, the pod and the workspace again: an operator's `legion claims retry` or `legion claims resume`, a phase start, a backward move or another start the daemon queues for a phase worker, or the start of a child's own architect.
+The pod comes back at the next start of a claim of the issue, which builds the Sandbox, the pod and the workspace again: an operator's `legion claims retry`, a phase start, a backward move or another start the daemon queues for a phase worker, or the start of a child's own architect.
 A start that waits for a pod built before its role waits on this release, and the next pod is built with every role.
 The rule keeps the pod, and names the first of these that holds as the hold:
 
@@ -9385,9 +9373,6 @@ The rule keeps the pod, and names the first of these that holds as the hold:
 
 - a stopped claim still records a process (`unowned_claim_process`);
 
-- the operator or the controller holds a suspension over a claim (`unowned_operator_suspended`, a name that says the operator's alone and stands for both).
-  Its holder ends the hold by resuming the agent, which starts the role in the pod that is still there, or by stopping it, which retires the agent;
-
 - a task, notice, message or start waits for delivery to a role of the issue (`unowned_delivery_waiting`); a start that waits for its pod is none, and neither is a worker start that waits for an admission slot;
 
 - the pod did something inside the quiet period (`unowned_not_idle`);
@@ -9399,7 +9384,6 @@ The rule keeps the pod, and names the first of these that holds as the hold:
 The daemon writes each hold to its hold records (`pod_holds`) but six, which the pass's log line counts and no record holds: `unowned_claim_live`, `unowned_no_claim`, `unowned_releasing`, `unowned_tree_not_live`, `unowned_sandbox_gone` and `unowned_not_idle`.
 `unowned_sandbox_gone` is the word an operator reads most, and it is no fault: the release changes no claim, so every later pass reads the issue again and holds it under that word, once a minute, until a start makes a claim of the issue live or the issue leaves the workflow.
 The runtime answers a kept Sandbox that carries the release's record `legion.dev/secrets-released` as absent (`IssueSandbox`, `podimage.go`), so the pass does not release it again.
-Where a start waits for a pod that a suspension of the operator's or the controller's keeps, the project's controller is told once for each streak of that hold, with who suspended the claim (a `pod-wait-held` notice, `releaseUnownedPod`).
 
 The release deletes the disk only after a read of the workspace finds nothing that no branch or tag on origin holds.
 No role process runs in the pod, so the pod's launcher makes the read: the release queues that workspace check first, and its teardown waits for it.
@@ -9419,7 +9403,7 @@ Where a live claim stands, the pass first queues the workspace check alone, thro
 Where no claim is live, the pod's launcher makes the read, and a clean read queues the Sandbox suspension alone; a read that finds work, or cannot be made, keeps the pod as the release of a pod no claim owns keeps one (`unowned_unpushed_work`, `unowned_workspace_unread`), and the issue's architect is told once (`workspace-kept`).
 The stops and the suspension carry the newest turn start the pass read, so a turn that starts after the read leaves them without acting, and the next pass decides the close again with a read of its own.
 While that check waits on the lane, the pass holds the pod as its own act under way (`releasing`), which no record counts.
-The close also keeps the pod while a role stop or a Sandbox suspension of the issue is still queued, or a look of the issue's production check or a retro after its close is open (`tree_not_live`); while the project is paused (`paused`); while a live claim is in a turn, starting or stopping (`in_turn`); while a stopped claim records a process (`unowned_claim_process`) or the operator or the controller holds a suspension over a claim (`unowned_operator_suspended`); while a delivery waits for a role of the pod (`delivery_waiting`); and while a live role has reported nothing since its last turn or reports background work of its own (`unreported`, `background_work`).
+The close also keeps the pod while a role stop or a Sandbox suspension of the issue is still queued, or a look of the issue's production check or a retro after its close is open (`tree_not_live`); while the project is paused (`paused`); while a live claim is in a turn, starting or stopping (`in_turn`); while a stopped claim records a process (`unowned_claim_process`); while a delivery waits for a role of the pod (`delivery_waiting`); and while a live role has reported nothing since its last turn or reports background work of its own (`unreported`, `background_work`).
 Every other pod of an issue that has left the workflow, or whose tree lingers, is held as `tree_not_live` while its close is still to come or still running.
 A child whose Sandbox the runtime does not hold, which is nearly every such child, is passed over with no line and no record.
 
@@ -9492,13 +9476,13 @@ Where the decline on record for the same pod names work that an earlier read fou
 An update round's notice also says what the round was opened for, and names each launch that waits for the round.
 These notices replace the round's `workspace-kept` notice and the controller's `update-stalled` notice for the same read.
 After those facts, each copy ends with its reader's steps for the case that the evidence shows, so the architect's copy and the controller's copy differ.
-The architect's copy says when the architect asks no person, and when it uses the `legion` tool's `escalate` to ask the project's controller to resume a role other than the reviewer.
+The architect's copy says when the architect asks no person, and when it uses the `legion` tool's `escalate` to ask the project's controller to start a role other than the reviewer.
 The reason names the issue and the pod's uid.
 Where a role's shim refused the read and the notice names no work, the architect's copy gives the steps of one Dispatch ask on the tree's root whose question starts `Pod release of <KEY>`, with the options `Done` and `Can't`.
 It also tells the architect to use `escalate` after a `Done`, with `Pod release answered` as the reason's first line.
 The next lines name the issue, the pod's uid and the ask's reference.
 The controller receives these requests as `architect-escalation` notices, not as Dispatch comments from another agent.
-The controller's copy says when the controller resumes a role with `resume_agent`, when it asks the person itself, in the two cases below, and when it runs `confirm_pod_release`, with which arguments.
+The controller's copy says when the controller starts a role again with `stop` and then `retry`, when it asks the person itself, in the two cases below, and when it runs `confirm_pod_release`, with which arguments.
 Where a role's shim refused the read or no shim was asked, and the notice names no work, the controller's copy also gives a step for each day that the pod stays.
 The controller names the issue, the pod's uid and any ask about the pod in the day's report, and reads the pod's observation again then.
 So a later `not delivered` outcome of the architect's copy, or a later refusal in `lastEvidence`, reaches the controller with no new notice.
@@ -9555,8 +9539,8 @@ To carry the work out by hand instead, follow [Carrying unpushed work out of an 
 
 Where no shim was asked, start one role of the issue in the pod before anyone asks a person.
 Choose a role other than the reviewer.
-The controller uses `resume_agent`.
-An operator uses `legion claims resume --claim <token>`.
+The controller stops that role and then retries it (`stop`, then `retry`).
+An operator uses `legion claims stop --claim <token>` and then `legion claims retry --claim <token>`.
 Once that role's turn ends and the pod is idle, read the pod's observation again.
 The read caused by that start sends no notice.
 Wait for `lastEvidence` to record a role shim's refusal for this pod.
@@ -9677,7 +9661,7 @@ This section is a file of its own: [`docs/rollbacks/20261123050533_idle_release_
 
 ### A message to a role no live session holds
 
-A role whose claim the daemon, the operator or the controller suspended runs no session, and no message to it starts it again: its session takes what was kept for it when a resume or a start brings it back.
+A role whose claim the daemon suspended runs no session, and no message to it starts it again: its session takes what was kept for it when a resume or a start brings it back.
 The one exception is the tree root's architect while its tree takes the wake of a retro's finding: a message to its role queues its start (`retroWake`, `internal/workflow/retro.go`).
 The Envoy listener still reports each message it holds for a role, an agent or a followed topic, and the daemon marks the claim the report names, so a launch of that claim that waits in the wake pacing goes ahead of the launches that carry no message (`listenerWake`, `internal/workflow/wake.go`).
 
@@ -9742,7 +9726,7 @@ Each task, notice, start and wake that arrives meanwhile waits.
 Where `worker_wakes_per_minute` sets a rate, a resume lets the held work out through the wake pacing, so it starts no wave of sessions that each read their whole context again.
 With no rate set, a resume lets the held work out at once, so a deployment can set `worker_wakes_per_minute` before it resumes a large project.
 A pause is not a drain: it cuts off no turn that runs when it begins.
-`legion claims suspend --claim <token>` stops one claim at its stop timeout.
+To stop one issue's work instead, move the issue to `backlog` in Dispatch, and back to `todo` to start the same work again; `legion claims stop --claim <token>` ends one agent at once.
 
 Two callers pause and resume, and neither names a project, because each acts on the project of the daemon it calls:
 
@@ -9787,8 +9771,7 @@ The reconcile of a tree's news of its approved design (`design_changes`) is such
 The entry sweep's backstop for that news queues no reconcile while the project is paused, and its first tick after the resume queues one for each tree still owed news (`queueOwedDesignNews`, `internal/daemon/design_news.go`).
 The workflow still records what happens.
 A handoff, a review, a CI result or a merge moves its issue's phase as it does while the project runs, and the start that the move writes waits with the other held rows.
-`legion claims suspend`, `legion claims stop`, `legion issue status` and the controller's `set_status` still work, because none of them starts a turn, and so do the controller's `stop` and `suspend`, two of the actions on an agent (stop, retry, suspend, resume_agent, compact and fresh session of one agent, named by its issue and role), which the daemon serves to the project's controller alone.
-A suspension of the controller's or the operator's holds against the pause: the pause stops no agent such a suspension already holds, an agent the pause stopped that such a suspension then takes over stays suspended by it after the resume, and the resume never lifts it.
+`legion claims stop`, `legion issue status` and the controller's `set_status` still work, because none of them starts a turn, and so does the controller's `stop`, one of the actions on an agent (stop, retry, compact and fresh session of one agent, named by its issue and role), which the daemon serves to the project's controller alone.
 
 **How each role stops.**
 The pause's transaction asks for the stop of each live role of the project but the controller: one stop record (`project_pause_stops`) and one `pause_stop` row in the outbox for each.
@@ -9815,8 +9798,8 @@ The stops themselves run in the outbox, so a pause of several hundred roles does
 
 Background work that a session still runs ends with its process.
 A stopped role's claim is `suspended` by the daemon with its session kept (`supervise.SuspendedByDaemon`), so `legion claims list` prints it as `suspended:daemon`.
-That suspension takes back the phase task the claim held, as every suspension of the daemon's own does (`SuspendSource.RetiresPhaseTask`), and the resume gives each phase owner its phase's work again (below).
-A suspension by the operator or the controller that takes the stopped agent over holds after the resume, and a park, a close or a linger takes the issue out of the workflow, so the resume starts neither (`store.Store.PauseStoppedClaims`).
+That suspension takes back the phase task the claim held, as a daemon suspension with a phase does, and the resume gives each phase owner its phase's work again (below).
+A park, a close or a linger takes the issue out of the workflow, so the resume does not start it (`store.Store.PauseStoppedClaims`).
 Each stop is one store transaction (`projectPause.stopped`, `internal/daemon/pause.go`).
 It writes the claim and the stop's record (`store.RecordPauseStoppedTx`), with whether the role is owed a launch, and arms nothing: it writes no `start` row, sets no timer and holds no pod.
 A role is owed a launch when it holds a task that no turn has taken, or when the stop met a launch of it: a wake parked in the pacing, a start that the stop cancelled, a launch held until its agent was ready, a relaunch waiting for its retry, or a launch that the gate held.
@@ -9861,7 +9844,7 @@ A `pause_stop` row that read its pause open before the resume, and whose stop th
 A stop that the claim decided before the flag was cleared, and that commits after the resume, still stops the role: once it commits, the daemon applies the resume's fact again under a key of that late stop and resumes by rule the claims the pause stopped again (`resumeLateStop`).
 A role message that a pause held for a role that a pause stopped waits until the role is back and its session holds the role's topic, and then reaches it once (`heldMessageOwed`, `internal/daemon/outbox.go`).
 A second pause that begins before the role is back holds the row again, and the row still reaches the role once it is back.
-The row ends undelivered on these events alone: a suspension of the role by the operator, the controller or a root's own exit, a failure, a retirement, and the issue leaving the workflow while the role stands suspended, a lingering tree and a backlog included.
+The row ends undelivered on these events alone: a root's own exit, a failure, a retirement, and the issue leaving the workflow while the role stands suspended, a lingering tree and a backlog included.
 Any other role message to a role with no live session finishes undelivered, as at any other time.
 `wakesWaiting` on `GET /legion/v1/state` lists the launches that still wait in the pacing.
 `legion state` prints them as its `wakes waiting:` line, and the summary of the controller's `read_state` counts them in its `wakes waiting <n>` line, with the moment the next one is due.
@@ -9904,7 +9887,7 @@ The daemon logs four messages, each with the claim it is about where it has one:
   Every other daemon holds a pause on every runtime, tmux included, whatever its wake pacing, and never refuses a resume for its configuration.
 
 - While the project is paused, an operation that would start a turn of a role other than the controller answers 409 `PROJECT_PAUSED`, with the pause that stands, and changes nothing.
-  These are the controller's `compact`, `fresh_session`, `retry`, `resume_agent` and `replace_pod`, and the operator's `legion claims resume`, `retry`, `compact`, `spawn` and `deliver`.
+  These are the controller's `compact`, `fresh_session`, `retry` and `replace_pod`, and the operator's `legion claims retry`, `compact`, `spawn` and `deliver`.
   The refusal's sentence ends by naming what lifts the pause: the controller's `resume` operation, which names no issue, or the operator's `legion project resume`.
 
 A caller whose plugin speaks a contract below the one that added the pause is served each of these refusals as the plain failure, its `code` and `error` alone, with no `pause` or `lastPause`.
@@ -10051,10 +10034,10 @@ That clean stop deletes the session's record, so the listener reads the session 
 Without it, the session of an Oh My Pi process that died or was stopped reads `live` until its record expires, since the session bucket's maximum age, 5 minutes by default, equals the live window.
 Where `ENVOY_SESSION_MAX_AGE` keeps the record past the live window, that session reads `unresponsive` instead until the gone horizon, an hour by default, and there the stop also has the role reaper release the role claim the session held at its next pass instead of an hour later, and the issue claims become another agent's at once instead of 20 minutes after the session last registered.
 The reaper frees that claim once nobody has answered for it inside the live window and its holder's session is gone, which holds for a claim naming the process that held it and one that names none alike (dispatch://INFRA-783, which left that rule as it was).
-A suspension whose own stop ends a live process sends the same read and the same delete: a suspension by the daemon, a project pause's stop and the close of a left pod among them, one by the operator or the controller, and a tree root's own exit, each once the runtime's stop of that process has returned (`supervise.Deps.SessionGone`).
+A suspension whose own stop ends a live process sends the same read and the same delete: a suspension by the daemon, a project pause's stop and the close of a left pod among them, and a tree root's own exit, each once the runtime's stop of that process has returned (`supervise.Deps.SessionGone`).
 Its moment is when that stop returned, and both runtimes answer that stop only once the process has ended, so on clocks that agree the process's last heartbeat is stamped before that moment.
 A stop the runtime refused sends nothing, because that process may still be running, and a delete then would take a live session's registration away until its next heartbeat.
-No message starts again an agent that the daemon, the operator or the controller suspended ([A message to a role no live session holds](#a-message-to-a-role-no-live-session-holds)).
+No message starts again an agent that the daemon suspended ([A message to a role no live session holds](#a-message-to-a-role-no-live-session-holds)).
 The one exception is a closed tree root's architect that the close suspended: a message to its role starts it while its tree takes the wake of a retro's finding (`retroWake`, `internal/workflow/retro.go`).
 After its stop, an Envoy direct message to that session is stored for the stopped session, and a person's targeted Dispatch message to it is recorded `queued`: the listener stores it, or Dispatch publishes it on the session's agent subject itself when no store of the listener's holds the session.
 The session reads either message if the claim is resumed within the stream's 72 hours.
@@ -10557,8 +10540,8 @@ each issue's pod (every role of it alike) and the image probe's.
   A query or a fragment loads: an agent's links then fall back to `dispatch://` references.
   The controller's `slack_post` refuses a reply linking an address inside the cluster.
   Like every `pod.env` variable, it reaches an agent with the start command of its next generation, so set it in the same restart that installs this release, which relaunches the controller once.
-  To hand a later change to a running agent, start its next generation with `legion claims suspend` and then `legion claims resume`, which resumes its session.
-  `legion claims stop` is not a second way to do that:
+  To hand a later change to a running agent, start its next generation with `legion claims stop` and then `legion claims retry`, which resumes its session; the stop cuts off a turn that runs, so stop the agent between turns.
+  The stop alone does not start that generation:
   it ends the agent's process and retires its claim, and for a phase worker no pass the daemon makes on its own starts that claim again, not even the one that refills a slot whose worker holds no task.
   The stop leaves the issue where it stood, in its phase, and the stop frees no slot: an admission slot the issue held stays held, with no worker in it;
   an issue still waiting for a slot leaves the waiting line, because the next admission pass ends the start it was owed, unless a relaunch of that worker queued before the stop is still waiting to run.
@@ -10659,12 +10642,12 @@ each issue's pod (every role of it alike) and the image probe's.
     An older kept place can delay a newer one.
     The log's `joinedAt` and `turnsWaited` count from the original join.
 
-  - When the controller or operator suspends or stops a waiting launch, its machine keeps the launch's queue position.
+  - When the controller or operator stops a waiting launch, its machine keeps the launch's queue position.
     It saves the queue, join sequence, original join time and original join turn.
-    After a resume, retry or fresh session, the claim's next launch returns before later joins of that queue.
+    After a retry or fresh session, the claim's next launch returns before later joins of that queue.
     A kept first-queue position survives the clearing of a charged death.
     A current first-queue reason, including sign-off, promotes a kept second-queue position.
-    A let-out that wins the race with the suspension or stop spends the position.
+    A let-out that wins the race with the stop spends the position.
 
     The kept place is memory-only and ends at the next let-out or ready agent.
     A daemon restart instead restores launches in the rank of their issues and, within one rank, in the order of their owed work.
@@ -11087,7 +11070,7 @@ each issue's pod (every role of it alike) and the image probe's.
   A token the broker refuses as expired anyway, its clock further ahead than that minute, is dropped with the pod's key kept (the supervisor logs `the broker found the pod token expired; keeping the key for a fresh token`), and the next observation reads a fresh one the same way.
   A shim from a worker image older than that frame forwards it to Oh My Pi, which refuses it;
   the daemon then logs `supervise: agent-secrets: the shim did not read its projected token again; waiting for its next hello` and enrolls on the shim's next hello:
-  one its dropped connection redials with, or the claim's next generation, which an operator starts with `legion claims suspend` and then `legion claims resume` once the login reads `issued`.
+  one its dropped connection redials with, or the claim's next generation, which an operator starts with `legion claims stop` and then `legion claims retry` once the login reads `issued`.
   `provider_keys` may not name an `AGENT_SECRETS_*` variable;
   `audience` (default `cipher`) and `token_expiry_seconds` (default 3600, at most 3600, the cluster's admission cap) shape the one projected token every pod carries for the broker, alone in its volume beside the operator's middleman token.
 
@@ -11123,15 +11106,15 @@ each issue's pod (every role of it alike) and the image probe's.
   At every boot the daemon holds again each name a claim records that no row holds, which a daemon rolled back to a release before the hold leaves: such a daemon runs on the table without writing it.
 
 - At each boot the daemon also finds every claim that records a name it does not hold.
-  A name two claims recorded is held for neither, and a name a rolled-back daemon let a claim take from another stays the first claim's: at each boot the daemon logs each at Error with the claims whose current session records it, suspends with the operator's suspend each of them it can, and names at Warn each it leaves as it was, being queued, launching uncertainly, failed or retired.
-  A name no row can hold, a session id or a file's name past 255 bytes or a session file that is not a clean path, which only a daemon from before the hold could record, is logged the same way (`a session name this daemon cannot hold`), with no statement to settle it, and every claim whose current session records it is suspended and takes nothing under it until it has a new session.
-  A name only an abandoned session records suspends nothing, since nothing resumes or enrolls an abandoned session; the boot logs it at Warn.
-  The daemon sends no clean stop of the Envoy session of a claim that records a name it does not hold, when the boot suspends it or its process dies, since the listener's registration under that session id can be the live process of the claim that holds the name.
+  A name two claims recorded is held for neither, and a name a rolled-back daemon let a claim take from another stays the first claim's: at each boot the daemon logs each at Error with the claims whose current session records it, fails each of them it can as a launch the hold refuses (`launch_refused`), with a sentence that names the name, and names at Warn each it leaves as it was, being queued, launching uncertainly, failed or retired.
+  A name no row can hold, a session id or a file's name past 255 bytes or a session file that is not a clean path, which only a daemon from before the hold could record, is logged the same way (`a session name this daemon cannot hold`), with no statement to settle it, and every claim whose current session records it fails and takes nothing under it until it has a new session.
+  A name only an abandoned session records fails nothing, since nothing resumes or enrolls an abandoned session; the boot logs it at Warn.
+  The daemon sends no clean stop of the Envoy session of a claim that records a name it does not hold, when the boot fails it or its process dies, since the listener's registration under that session id can be the live process of the claim that holds the name.
 
-- A boot suspension that fails for a reason other than the claim's state, such as a stop the runtime refuses, is logged at Error (`… failed; it is left as it is …`) naming the claim, and the boot goes on, so the steps below can run.
+- A boot failure of such a claim that does not land for a reason other than the claim's state, such as a stop the runtime refuses, is logged at Error (`… failed; it is left as it is …`) naming the claim, and the boot goes on, so the steps below can run.
   The claim is then contained: its hold refuses every relaunch, resume and new enrollment of it; the enrollment its process holds is revoked once the broker confirms the revocation, the claim keeping it recorded and asking again at each observation until then, and, where the broker refuses the revocation for good, recorded no longer and logged at Error while the process renews it until it stops; and the daemon publishes nothing to its Envoy role, the controller's role among them for the daemon's own controller, and sends that process no task and no compaction; the next boot asks again.
   A stop the runtime refused leaves the process running, and the daemon writes nothing.
-  A write the store refused after the stop leaves the process stopped and the claim as the store holds it, in the daemon's memory too, so the claim is not suspended.
+  A write the store refused after the stop leaves the process stopped and the claim as the store holds it, in the daemon's memory too, so the claim is not failed.
   The daemon logs that refusal at Error (`supervise: a claim write the store refused`) and reads the claim again from the store.
   The daemon withholds its messages from a claim's role whatever the claim's state, a retired or failed claim included, since its unheld session may still be a live process the daemon no longer manages; that stays so until the Envoy listener withholds the role itself, which it does not yet do.
   A process that runs on does so under the session until it is stopped, and the listener still gives it the role its session claimed: the daemon could free the role, but the process claims a free role again at its next heartbeat, so a message another session sends to that role reaches the session's subscriber until the session ends.
@@ -11140,7 +11123,7 @@ each issue's pod (every role of it alike) and the image probe's.
   So the role is free at most `max(min(ENVOY_SESSION_MAX_AGE, ENVOY_SESSION_GONE_HORIZON), ENVOY_SESSION_LIVE_WINDOW) + ENVOY_ROLE_CLAIM_REAP_INTERVAL` after the last registration: ten minutes with the defaults, about 65 minutes where the bucket keeps records past the gone horizon, and later when the listener restarts in that time (a claim it restores is kept one live window after its start) or a reaper pass cannot read the claim's holder.
   That bound holds only while no other live process registers the same session id: where the name is held for another claim whose live process runs under that id, as after a rollback, the listener keeps the role with that session while it lives, and the role's messages reach that process.
   The same holds the other way: while the rightful holder's process and a contained claim's process both run under that one session id, both register with Envoy as that one session, so a message the daemon publishes to the rightful holder's role can reach the contained process too, until the contained process stops.
-  This is so for every claim the boot names whose session id another claim's live process runs under, whether the boot suspended it or could not.
+  This is so for every claim the boot names whose session id another claim's live process runs under, whether the boot failed it or could not.
 
 - The daemon withholds its own messages from the role of a claim that records a session it does not hold only while the claim records that session: a claim recording no session holds what it records, so clearing the session opens the claim's role topic.
   So `legion claims forget-session` of a claim recording a session it does not hold first asks the listener which session holds the claim's role (`GET /v1/roles/<token>`), and is refused `409` while the listener names that session as the holder in any state (live, unresponsive, or gone while its claim still stands), or while the listener gives no answer; the refusal names the claim that holds the session id, when that claim is known.
@@ -11148,36 +11131,35 @@ each issue's pod (every role of it alike) and the image probe's.
   That suspend stops the claim's process with no clean stop of its session, so a retry of a claim running its agent under a session it does not hold is refused the first time; ask again once the listener frees the role, within the bound above.
 
 - The remedy for a refused forget is to stop the process registered under the session.
-  Where that is a process of the claim holding the session id, suspend that claim with `legion claims suspend --claim <token>`, which stops its process through the daemon (a pod or pane stopped by hand is relaunched under the same id).
+  Where that is a process of the claim holding the session id, stop that claim with `legion claims stop --claim <token>`, which stops its process through the daemon (a pod or pane stopped by hand is relaunched under the same id).
   Where the claim holding the session is suspended, retired or failed, no process of it runs under the session, and the process under it may be the contained claim's own: only the wait ends it.
-  Wait until the listener answers `404` with no holder for the contained claim's role (reason `unclaimed`) or names another session, forget, and resume the contained claim.
-  Resume the claim you suspended only once `GET /v1/roles/<contained claim>` names the contained claim's new session: a holder resumed before then can take the contained claim's role from a transcript the two claims share, since a resumed process claims the role its transcript last claimed while it holds none.
+  Wait until the listener answers `404` with no holder for the contained claim's role (reason `unclaimed`) or names another session, forget, and retry the contained claim.
+  Retry the claim you stopped only once `GET /v1/roles/<contained claim>` names the contained claim's new session: a holder started before then can take the contained claim's role from a transcript the two claims share, since a resumed process claims the role its transcript last claimed while it holds none.
   The wait is the bound above, counted from the stopped process's last registration, so the answer of `GET /v1/roles/<token>`, not the clock, says when to forget.
   Stopping the contained claim's pod or pane by hand has the daemon send a clean stop of its session, which can end the registration of the rightful holder's process under the same id, and its role claims with it, until that process's next heartbeat, about 90 seconds later, when it registers again on its own.
-  A refusal because the listener refuses the lookup itself the same way every time (a wrong bearer's `401` or `403`, a claim record it cannot decode, an answer that does not decode) is a fault no suspend fixes: fix the listener or the daemon's Envoy bearer.
-  The daemon's own retries of a claim in a new session, the workflow's and the controller keeper's, meet the same refusals: the keeper logs the wait for the role once at Warn, with the claim to suspend and the bound, and a refused lookup once at Error with the listener's status, and a workflow start logs them as a waiting row and as a failing one.
+  A refusal because the listener refuses the lookup itself the same way every time (a wrong bearer's `401` or `403`, a claim record it cannot decode, an answer that does not decode) is a fault no stop fixes: fix the listener or the daemon's Envoy bearer.
+  The daemon's own retries of a claim in a new session, the workflow's and the controller keeper's, meet the same refusals: the keeper logs the wait for the role once at Warn, with the claim to stop and the bound, and a refused lookup once at Error with the listener's status, and a workflow start logs them as a waiting row and as a failing one.
   A pod-session registration a daemon before the hold wrote for it (`exchange_audience`) is renewed by no daemon after, and the broker keeps it `oauthstore.PodSessionRetention`, 24 hours, past its last write.
-  Once the line's statement makes such a claim the holder of its session, Dispatch is shown it as its role's holder at the next boot, or once the claim is suspended and resumed, since the statement writes no claim and the publication follows claim writes.
-  Only a boot whose time runs out on the suspensions fails.
+  Once the line's statement makes such a claim the holder of its session, Dispatch is shown it as its role's holder at the next boot, or once the claim is retried, since the statement writes no claim and the publication follows claim writes.
+  Only a boot whose time runs out on the failures fails.
 
 - An operator settles what the boot names; each `legion claims` command below also takes `--operator-token-file`.
-  For each claim in an Error line's `claims` that is not the rightful holder, the operator gives it a new session with `legion claims forget-session --claim <token> --session <session>`, as its state allows.
-  A suspended claim is then resumed with `legion claims resume --claim <token>`; a queued one launches by itself; a failed one is retried with `legion claims retry --claim <token>`, except a failed controller, which the controller keeper retries whatever failed it; and a retired one gets the forget alone, since it was stopped on purpose.
-  A resume asked before the forget is refused `409`, naming the forget to run, and the claim stays suspended and is charged nothing: a relaunch that resumed its session would be refused at every try until the claim failed.
+  For each claim in an Error line's `claims` that is not the rightful holder, the operator gives it a new session with `legion claims forget-session --claim <token> --session <session>`, as its state allows, and then retries it with `legion claims retry --claim <token>`, or does both at once with `legion claims retry --fresh-session --claim <token>`.
+  A queued one launches by itself; a failed controller is retried by the controller keeper whatever failed it; and a retired one gets the forget alone, since it was stopped on purpose.
   A claim working or launching under a held suspension takes no forget until the suspension lands, at its turn's end or its registration deadline, and a claim launching uncertainly takes none until its launch settles.
-  A claim whose suspension failed is still live and takes no forget either: suspend it with `legion claims suspend --claim <token>` once its runtime answers, or stop its pod or pane by hand, then give it a new session or record it as the holder as below.
-  A forget of a claim whose session another claim's live process runs under is refused while the listener names that session as the claim's role holder; suspend that other claim first, as the refusal says (above).
+  A claim whose failure did not land is still live and takes no forget either: stop it with `legion claims stop --claim <token>` once its runtime answers, or stop its pod or pane by hand, then give it a new session or record it as the holder as below.
+  A forget of a claim whose session another claim's live process runs under is refused while the listener names that session as the claim's role holder; stop that other claim first, as the refusal says (above).
   A claim named only in a line's `abandoned` needs nothing: its current session is its own, and nothing resumes or enrolls the abandoned one.
-  For each name held for no claim, whether the claims the line names were suspended or left as they were, the operator first checks which of the line's `claims` is the rightful holder, then records it with the statement the line gives (`update claim_sessions set claim = '<token>' where project = E'<project>' and kind = E'<kind>' and name = E'<name>' and claim = '' and '<token>' in (<the line's claims>)`, with `<token>` replaced in both places), then starts that claim as its state asks.
+  For each name held for no claim, whether the claims the line names were failed or left as they were, the operator first checks which of the line's `claims` is the rightful holder, then records it with the statement the line gives (`update claim_sessions set claim = '<token>' where project = E'<project>' and kind = E'<kind>' and name = E'<name>' and claim = '' and '<token>' in (<the line's claims>)`, with `<token>` replaced in both places), then starts that claim as its state asks.
   The line writes each value as an escape string literal (`E'…'`, its backslashes and quotes doubled), which reads the same whatever `standard_conforming_strings` the operator's session sets; a plain literal would read a name with a backslash before a quote differently with that setting off, and could move other names.
   The statement moves only a name held for no claim, and only to one of the line's claims: a token that names none of them answers `UPDATE 0`, and once a run has recorded a holder, a second run, with that token or another, answers `UPDATE 0` too, since a name that names a claim stays that claim's, and that claim's daemon keeps the answer it was given.
   So a first run that names the wrong one of the line's claims is not undone by running the statement again: that claim now holds the name.
-  To undo it, in this order: suspend the claim the first run named (`legion claims suspend --claim <wrong token>`); give it a new session with `legion claims forget-session`, while it still holds the name, which also empties its daemon of the hold it was answered with; move the name with `update claim_sessions set claim = '<rightful token>' where project = '<project>' and kind = '<kind>' and name = '<name>' and claim = '<wrong token>'`; then resume the rightful claim, and the wrong one, which starts in its new session.
+  To undo it, in this order: stop the claim the first run named (`legion claims stop --claim <wrong token>`); give it a new session with `legion claims forget-session`, while it still holds the name, which also empties its daemon of the hold it was answered with; move the name with `update claim_sessions set claim = '<rightful token>' where project = '<project>' and kind = '<kind>' and name = '<name>' and claim = '<wrong token>'`; then retry the rightful claim, and the wrong one, which starts in its new session.
   Moving the name before the forget leaves the wrong claim's daemon answering the hold it cached, so the wrong claim would resume the session the rightful one resumes.
   A name held for another claim stays that claim's; the line gives no statement for it.
 
 - A session id, and a session file's name, are at most 255 bytes, and a session file is a clean path, as `filepath.Clean` writes it (no `.` part, no `..` part but at the start of a relative path, and no doubled or trailing `/`): a registration of either is refused `400`.
-  A claim a daemon from before the hold recorded under such a name takes nothing under it: its relaunch, resume and new enrollment are refused `409`, its process's enrollment is revoked and it is sent no task and no compaction, and the boot names and suspends it (above).
+  A claim a daemon from before the hold recorded under such a name takes nothing under it: its relaunch, resume and new enrollment are refused `409`, its process's enrollment is revoked and it is sent no task and no compaction, and the boot names and fails it (above).
 
 - One claim holds at most 2,048 names, 10 times what the busiest claim in production could hold.
   A registration that would take a claim past it is refused `409` (`this claim holds the most session names one claim may (2048) …`), recording nothing.

@@ -3,7 +3,7 @@ package daemon
 // The whole-daemon test of v-pod-lacks-role: one daemon booted through run on the pause rig
 // (pause_rig_test.go), whose settings define the role checker (deploymentRoles), over an issue
 // whose pod was built before the deployment defined it (lacksRoleRuntime). A start of the checker
-// comes into that pod by each path: a start row, an operator's spawn, a resume and a retry, each
+// comes into that pod by each path: a start row, an operator's spawn and a retry, each
 // through the daemon's own routes or its outbox; across a pause and its end; after an idle
 // release; and into a pod whose workspace holds work that origin does not hold.
 
@@ -590,7 +590,7 @@ func (r *lacksRoleRig) wantNoChargedLaunch() {
 // v-pod-lacks-role, whole. The settings define the checker; the issue's pod was built before it,
 // with the implementer idle in it. A start of the checker comes into that pod by each path, and
 // each waits, charged nothing, its wait naming the pod: the start row at its fence, a claim (an
-// operator's spawn, a resume, a retry) on the pod its launch was refused for.
+// operator's spawn, a retry) on the pod its launch was refused for.
 // Each wait is ended by the update round over the pod, which opens at once over the checker's
 // wait, replaces the pod at its bound after a clean read, and the checker then starts in the pod
 // built in its place, which runs every role, with the task its start carried; nobody is told,
@@ -646,18 +646,6 @@ func TestAStartOfARoleThePodWasBuiltWithoutWaitsAndIsEndedOrToldOnEveryPath(t *t
 			SessionFile: "/sessions/" + session + ".jsonl", PluginContract: api.DaemonAPIVersion()})
 		r.handle(token, supervise.RequestReady{Claim: token, Generation: started.Generation, Session: session})
 		r.startTurn(sh, lacksRoleTask)
-	})
-	t.Run("a resume", func(t *testing.T) {
-		t.Parallel()
-		r := newLacksRoleRig(t, lacksRoleChecker(supervise.StateSuspended, supervise.SuspendedByOperator))
-		r.startsTheChecker(http.MethodPost, "/legion/v1/operator/claims/"+string(r.checker())+"/resume", nil)
-		r.wantCheckerWaits("the operator's resume")
-		r.startsTheChecker(http.MethodPost, "/legion/v1/operator/claims/"+string(r.checker())+"/deliver", api.DeliverRequest{Task: lacksRoleTask})
-		r.awaitRound("the resume's wait")
-		r.wantToldNothing("the round opened over the resume's wait")
-		r.replacedAtTheBound("the resume's wait")
-		r.wantCheckerStarted("the resume's wait")
-		r.wantNoChargedLaunch()
 	})
 	t.Run("a retry", func(t *testing.T) {
 		t.Parallel()

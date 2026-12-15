@@ -356,50 +356,6 @@ func valueStripCases() map[string]valueStripCase {
 	waitingOnIssue := strconv.Quote(waitingOnIssueKind)
 	answeredAt := time.Date(2026, 9, 22, 8, 45, 0, 0, time.UTC)
 	return map[string]valueStripCase{
-		// A pod recording 51 and 59 is served the report of claims nothing will wake without its
-		// retired entries, since the pod's 51 process parses `strandedClaims[].state` with an
-		// enum of `suspended` and `failed` and refuses the whole body for the `retired` of
-		// version.go's 56. Every entry of Legion's roles whose state that process knows stays, in
-		// the order the report named it. A pod this far back is below deploymentRolesContract too,
-		// so an entry of a role of the deployment goes. The field is older than the floor, so the
-		// case names no value that arrived with it.
-		droppedStrandedState: {
-			state: populatedState, low: treeContract, high: fixAttemptsContract,
-			carries: func(t *testing.T, body []byte) bool {
-				stranded, _ := strandedServed(t, body)
-				return slices.ContainsFunc(stranded, func(entry map[string]string) bool {
-					return entry["state"] == string(supervise.StateRetired)
-				})
-			},
-			stays: func(t *testing.T, whole, mixed []byte) {
-				every, _ := strandedServed(t, whole)
-				var kept []map[string]string
-				for _, entry := range every {
-					// The pod is below deploymentRolesContract too, so a claim of a role outside
-					// Legion's six is no entry of its body either (shaping.go's
-					// withoutDeploymentRoleClaims).
-					if entry["state"] != string(supervise.StateRetired) && claim.IsBuiltin(claim.Role(entry["role"])) {
-						kept = append(kept, entry)
-					}
-				}
-				if len(kept) == 0 {
-					t.Fatalf("the fixture's state names %v, want a retired claim nothing will wake beside claims in other states; this proves nothing", every)
-				}
-				stranded, carried := strandedServed(t, mixed)
-				if !carried {
-					t.Fatalf("the {%d, %d} pod is served no strandedClaims: the key is never absent and never null; %s",
-						treeContract, fixAttemptsContract, mixed)
-				}
-				if !reflect.DeepEqual(stranded, kept) {
-					t.Errorf("the {%d, %d} pod is served the claims nothing will wake %v, want %v: the pod's %d process refuses the whole body for a retired entry",
-						treeContract, fixAttemptsContract, stranded, kept, treeContract)
-				}
-			},
-			// One claim nothing will wake, in a state no row declares.
-			undeclaredState: State{StrandedClaims: []StrandedClaim{
-				{Issue: "LEGION-212", Role: claim.RoleTester, State: undeclaredValue},
-			}},
-		},
 		// A pod recording 64 and 85 is served the wait of every root a person declined without
 		// its answered pair: `declined` arrived at version.go's 68, and the pod's 64 process
 		// parses `answeredBy` with an enumeration of the eight values before it. The `waitingOn`
@@ -1154,14 +1110,8 @@ func TestTheEdgesOfTheContractACallerIsServed(t *testing.T) {
 				t.Errorf("a pod at %d was served %s, which carries %s: it loses no key it loses today", recorded, body, key)
 			}
 		}
-		stranded, carried := strandedServed(t, body)
-		if !carried {
-			t.Fatalf("the state %s carries no `strandedClaims`, which is never absent", body)
-		}
-		for _, entry := range stranded {
-			if entry["state"] == string(supervise.StateRetired) {
-				t.Errorf("a pod at %d was served the retired stranded entry %v", recorded, entry)
-			}
+		if stranded, carried := strandedServed(t, body); !carried || len(stranded) != 0 {
+			t.Errorf("a pod at %d was served strandedClaims %v (carried %t), want the stand-in `[]` its reader requires", recorded, stranded, carried)
 		}
 		logged := logs.String()
 		if !strings.Contains(logged, `"pluginContract":42`) || !strings.Contains(logged, `"claim":"legion-legion-legion-208-planner"`) {
@@ -1292,6 +1242,24 @@ func TestTheEdgesOfTheContractACallerIsServed(t *testing.T) {
 			})
 		}
 	})
+}
+
+// strandedServed is the `strandedClaims` a state body carries, entry for entry, and whether the
+// key is on the wire at all: the stand-in a caller below the suspension-removed entry is served.
+func strandedServed(t *testing.T, body []byte) (stranded []map[string]string, carried bool) {
+	t.Helper()
+	var state map[string]json.RawMessage
+	if err := json.Unmarshal(body, &state); err != nil {
+		t.Fatalf("decode state %s: %v", body, err)
+	}
+	raw, carried := state["strandedClaims"]
+	if !carried {
+		return nil, false
+	}
+	if err := json.Unmarshal(raw, &stranded); err != nil {
+		t.Fatalf("decode strandedClaims %s: %v", raw, err)
+	}
+	return stranded, stranded != nil
 }
 
 // processlessClaims is a project whose claims record contract and hold no process, as every

@@ -1,9 +1,9 @@
 kind: Removed
 body: >-
-  The daemon no longer releases the pod of an admitted issue after a quiet period, and no longer
-  wakes a worker by an hourly backstop: an admitted issue keeps its pod and its agents until a person
-  or the controller changes its status, and the silence sweep stays the recovery for a missed
-  delivery. The release of a pod no claim owns and the close of a departed child's pod stay, each
+  The daemon no longer releases an issue pod for idle time while a claim is live, and no longer
+  wakes a worker by an hourly backstop. Live agents stay running between turns, and the silence
+  sweep stays the recovery for a missed delivery. The release of a pod no claim owns and the close
+  of a departed child's pod stay, each
   after a fixed ten minutes. `runtime.kubernetes.idle_release` (`idle_minutes`, `backstop_minutes`)
   is no setting any more: a file that still carries it loads with a warning. `POST
   /legion/v1/claims/release-records` and the `read_release_records` tool are removed. A project pause

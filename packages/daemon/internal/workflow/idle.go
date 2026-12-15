@@ -67,12 +67,9 @@ const (
 	// deleting the pod (store.ReleaseCauseUnauthorized).
 	IdleHoldUnauthorized
 
-	// The nine holds below are the release's of a pod no claim owns (UnownedPodRelease). Every one
-	// of their names carries the unowned_ prefix because a hold record holds the hold's name and
-	// nothing else, and a reader of one must be able to tell which rule kept the pod. The close of
-	// a pod whose issue left the workflow (LeftPodClose) answers two of them,
-	// unowned_claim_process and unowned_operator_suspended, for the same two states of a stopped
-	// claim, which keep that pod for the same reasons.
+	// The unowned holds below are for the release of a pod no claim owns
+	// (UnownedPodRelease). Their names distinguish them from the close of a pod whose issue
+	// left the workflow (LeftPodClose).
 
 	// IdleHoldUnownedClaimLive: a claim of the pod is still live, so the pod is a role's to use.
 	// This rule takes only a pod every claim of which has stopped.
@@ -89,15 +86,6 @@ const (
 	// (pods.IdleClaim.HasProcess), so something the daemon started is still running there and a
 	// deletion would take it with the pod.
 	IdleHoldUnownedClaimProcess
-	// IdleHoldUnownedSuspensionHolds: a suspension that the operator or the controller holds over
-	// an agent of the pod (pods.IdleClaim.SuspensionHolds, read from
-	// supervise's SuspendSource.Holds), which no daemon rule undoes, and whose holder's resume
-	// brings that role back into this pod. Its recorded name stays `unowned_operator_suspended`,
-	// from when the operator's was the one suspension that held: a release record holds the
-	// hold's name and nothing else (idleHoldNames), the records already written carry this one,
-	// and a deployment reads the hold by it (docs/kubernetes.md), so a new name would read one
-	// hold as two across the records written before and after it.
-	IdleHoldUnownedSuspensionHolds
 	// IdleHoldUnownedDelivery: a task, notice, message or start waits for delivery to a role of
 	// the pod, and the delivery is what brings a role back into it. A start that waits for its pod
 	// is none, since the next pod serves it.
@@ -169,15 +157,14 @@ var idleHoldNames = map[IdleHold]string{
 	IdleHoldOvertaken:       "overtaken",
 	IdleHoldUnauthorized:    "unauthorized",
 
-	IdleHoldUnownedClaimLive:       "unowned_claim_live",
-	IdleHoldUnownedNoClaim:         "unowned_no_claim",
-	IdleHoldUnownedSandboxGone:     "unowned_sandbox_gone",
-	IdleHoldUnownedClaimProcess:    "unowned_claim_process",
-	IdleHoldUnownedSuspensionHolds: "unowned_operator_suspended",
-	IdleHoldUnownedDelivery:        "unowned_delivery_waiting",
-	IdleHoldUnownedTreeNotLive:     "unowned_tree_not_live",
-	IdleHoldUnownedReleasing:       "unowned_releasing",
-	IdleHoldUnownedNotIdle:         "unowned_not_idle",
+	IdleHoldUnownedClaimLive:    "unowned_claim_live",
+	IdleHoldUnownedNoClaim:      "unowned_no_claim",
+	IdleHoldUnownedSandboxGone:  "unowned_sandbox_gone",
+	IdleHoldUnownedClaimProcess: "unowned_claim_process",
+	IdleHoldUnownedDelivery:     "unowned_delivery_waiting",
+	IdleHoldUnownedTreeNotLive:  "unowned_tree_not_live",
+	IdleHoldUnownedReleasing:    "unowned_releasing",
+	IdleHoldUnownedNotIdle:      "unowned_not_idle",
 
 	IdleHoldPaused: "paused",
 
@@ -265,9 +252,9 @@ func (d IdleDecision) TurnsOnKeptVolume() bool {
 // still in the workflow. Its departure was its one close (leave): it suspended or closed each of
 // its claims and deleted its Sandbox with the pod and the disk (record.IssueSuspend), and nothing
 // of its running tree closes it again. A claim that runs there after that close runs in a pod
-// built again for it, because an operator's resume, an operator's task to a suspended claim, an
-// operator's retry and the controller's fresh session each start a claim without reading its
-// issue's standing (the api's resumeEvent, deliverEvent, machineRetry and freshSession). Once its
+// built again for it, because an operator's task to a suspended claim, an operator's retry and the
+// controller's fresh session each start a claim without reading its issue's standing (the api's
+// deliverEvent, machineRetry and freshSession). Once its
 // turns end nothing stops it. Held as IdleHoldTreeNotLive, that pod stood for as long as its
 // issue did, and every pass recorded a close that was not coming.
 //
@@ -292,9 +279,7 @@ func (d IdleDecision) TurnsOnKeptVolume() bool {
 //   - the project is paused (IdleHoldPaused);
 //   - a live claim is in a turn, starting or stopping (IdleHoldInTurn);
 //   - a stopped claim still records a process, which the suspension would wait on for as long as
-//     it stands (IdleHoldUnownedClaimProcess), or a suspension that holds, the operator's or
-//     the controller's, is over a claim, which keeps the pod for its holder as
-//     UnownedPodRelease keeps it (IdleHoldUnownedSuspensionHolds);
+//     it stands (IdleHoldUnownedClaimProcess);
 //   - a task, notice, message or start waits for delivery to a role of the pod (IdleHoldDelivery);
 //   - a live role's session has reported nothing since its last turn, or reported background
 //     work of its own running (IdleHoldUnreported, IdleHoldBackgroundWork);
@@ -304,7 +289,7 @@ func (d IdleDecision) TurnsOnKeptVolume() bool {
 //     found no path of the pod that can read it (IdleHoldUnpushedWork, IdleHoldWorkspaceUnread,
 //     IdleHoldWorkspaceNoReader);
 //   - no claim is live and a decline says the disk of this pod holds work that origin does not hold
-//     (pods.IdleDecline.HoldsUnpushedWork): a role read through after an operator's resume left
+//     (pods.IdleDecline.HoldsUnpushedWork): a role started there after the close left
 //     that work, and its claim then stopped, or the pod's launcher read it. The pod is kept as the
 //     release of a pod no claim owns keeps such a pod (IdleHoldUnownedUnpushedWork), and so is a
 //     pod whose launcher could not read its disk, or that no path can read, while that decline
@@ -441,11 +426,6 @@ func leftPodStops(view pods.IdleView) IdleDecision {
 			return IdleDecision{Hold: IdleHoldUnownedClaimProcess}
 		}
 	}
-	for _, c := range view.Claims {
-		if c.SuspensionHolds() {
-			return IdleDecision{Hold: IdleHoldUnownedSuspensionHolds}
-		}
-	}
 	if view.Waiting {
 		return IdleDecision{Hold: IdleHoldDelivery}
 	}
@@ -522,14 +502,6 @@ func leftUnderRunningTree(view pods.IdleView) bool {
 //     read through issueStopFences), so a release marked for such an issue could never finish:
 //     the mark would stand while the teardown waited for a process nothing is going to stop;
 //
-//   - no claim is under a suspension that holds (pods.IdleClaim.SuspensionHolds): the operator's
-//     or the controller's (supervise's SuspendSource.Holds). Those are the
-//     suspensions the daemon never ends by itself (supervise.Claim.RuleMayResume), and the one
-//     who suspended the role may want the workspace as its roles left it. Such a pod stands for
-//     as long as its holder leaves it standing: the holder ends it by resuming the agent, which
-//     starts the role in the pod that is still there, or by stopping it, which retires the agent
-//     and leaves the issue to this rule (IdleHoldUnownedSuspensionHolds);
-//
 //   - nothing waits for delivery to a role of the issue. A start queued for a stopped claim is
 //     the one delivery such an issue carries, and it is what brings a role back into this pod; a
 //     release taken under it would leave that start to find its pod gone and to provision the
@@ -596,11 +568,6 @@ func UnownedPodRelease(view pods.IdleView, now time.Time, idle time.Duration, sa
 	for _, c := range view.Claims {
 		if c.HasProcess {
 			return IdleDecision{Hold: IdleHoldUnownedClaimProcess}
-		}
-	}
-	for _, c := range view.Claims {
-		if c.SuspensionHolds() {
-			return IdleDecision{Hold: IdleHoldUnownedSuspensionHolds}
 		}
 	}
 	if view.Waiting {

@@ -234,16 +234,6 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 	// Q's row is claimed as before.
 	r.claimsRowOf(q, qRow)
 
-	// No stopped role is stranded.
-	stranded := strandedRoles(state)
-	for _, role := range stranded {
-		for _, token := range stopped {
-			if c := r.claim(token); role == c.Issue+" "+string(c.Role) {
-				t.Fatalf("the state names %s stranded, want no role the pause stopped among them: %v", role, stranded)
-			}
-		}
-	}
-
 	// One line for the pause, and one for each role it stopped, naming its claim.
 	if lines := r.linesAfter(paused, pausePausedLine); len(lines) != 1 {
 		t.Fatalf("%d `%s` lines, want one", len(lines), pausePausedLine)
@@ -269,8 +259,8 @@ func TestPauseHoldsEveryStart(t *testing.T) {
 	}
 
 	stops := len(r.linesAfter(paused, pauseStoppedLine))
-	t.Logf("k1: held rows=%d, stopped roles=%d, stranded checked=%d, turns started after the pause=%d (controller's)",
-		len(held), stops, len(stranded), len(started))
+	t.Logf("k1: held rows=%d, stopped roles=%d, turns started after the pause=%d (controller's)",
+		len(held), stops, len(started))
 	if len(held) == 0 || stops == 0 {
 		t.Fatalf("k1 read %d held rows and %d stopped roles, want both above 0", len(held), stops)
 	}
@@ -357,21 +347,6 @@ func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 	testwait.WithinPolling(t, 3*time.Minute, 200*time.Millisecond, "every held row to run and raise its launch", func() bool {
 		return len(r.rt.launches())-before+len(r.state().WakesWaiting) == launches
 	})
-	// No role is named stranded before ten minutes after the pacing let its launch out: read from
-	// every state the test takes, at each launch's turn and each half minute after the last.
-	reads := 0
-	notStranded := func(state api.State) {
-		t.Helper()
-		now := r.clock.Now()
-		for _, c := range state.StrandedClaims {
-			let := r.rt.launchesOf(r.token(c.Issue, c.Role))
-			if len(let) == 0 || !let[len(let)-1].at.After(resumedAt) || now.Sub(let[len(let)-1].at) < 10*time.Minute {
-				t.Fatalf("%s %s is named stranded %s after the resume, less than ten minutes after the pacing let its launch out (launches %+v)",
-					c.Issue, c.Role, now.Sub(resumedAt), let)
-			}
-		}
-		reads++
-	}
 	// Each launch runs at its own turn. A role with a held notice is brought up at its launch, so
 	// its session holds its role topic for the notice to be delivered to.
 	r.runPacing(before, launches, func(launch waveLaunch) {
@@ -381,7 +356,7 @@ func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 				r.envoy.hold(launch.claim)
 			}
 		}
-	}, notStranded)
+	}, func(api.State) {})
 	made := r.rt.launches()[before:]
 	if len(made) != launches {
 		t.Fatalf("%d launches after the resume, want %d", len(made), launches)
@@ -430,7 +405,7 @@ func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 	}
 	last := made[len(made)-1].at.Sub(resumedAt)
 	if last <= 10*time.Minute {
-		t.Fatalf("the last launch leaves %s after the resume, want more than ten minutes: the stranded read is then tested past its bound", last)
+		t.Fatalf("the last launch leaves %s after the resume, want more than ten minutes", last)
 	}
 
 	// One wake line for each launch, each paced, and one line for each held row released, naming
@@ -456,11 +431,10 @@ func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 		}
 	}
 
-	// On to twenty minutes after the resume, reading the state each half minute.
+	// On to twenty minutes after the resume, half a minute at a time.
 	for r.clock.Now().Before(resumedAt.Add(20 * time.Minute)) {
 		r.clock.advance(30 * time.Second)
 		time.Sleep(3 * pauseRigTick)
-		notStranded(r.state())
 	}
 
 	// Each held notice is delivered after its role's one launch. A hook's prompt whose role's
@@ -489,10 +463,10 @@ func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
 		delivered++
 	}
 
-	t.Logf("k2: launches=%d (the %d roles and the admitted issue's first), released rows=%d, first minute=%d, busiest later minute=%d, last launch %s after the resume, state reads for stranded roles=%d, notices delivered after their launch=%d",
-		len(made), roles, len(released), minutes[0], busiest, last.Truncate(time.Second), reads, delivered)
-	if len(made) == 0 || len(released) == 0 || reads == 0 {
-		t.Fatalf("k2 read %d launches, %d released rows and %d states, want each above 0", len(made), len(released), reads)
+	t.Logf("k2: launches=%d (the %d roles and the admitted issue's first), released rows=%d, first minute=%d, busiest later minute=%d, last launch %s after the resume, notices delivered after their launch=%d",
+		len(made), roles, len(released), minutes[0], busiest, last.Truncate(time.Second), delivered)
+	if len(made) == 0 || len(released) == 0 {
+		t.Fatalf("k2 read %d launches and %d released rows, want each above 0", len(made), len(released))
 	}
 }
 

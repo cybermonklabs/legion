@@ -12,17 +12,14 @@ import (
 const (
 	// parkedWakeBound is the longest a delivery row waits for a launch the wake pacing parked
 	// before it reads the claim again (parkedWait). The turn the pacing gave that launch lives in
-	// the machine's memory alone, and the park can end before it: an operator's resume, retry,
-	// spawn or task drops the wake and launches at once (supervise's dropWakeFor), a daemon
+	// the machine's memory alone, and the park can end before it: an operator's retry, spawn or
+	// task drops the wake and launches at once (supervise's dropWakeFor), a daemon
 	// restart loses the wake, and a suspension takes it. The row hears none of these, so a park
 	// that ends early costs it up to this long before it publishes. Against that, a park that
 	// lasts the hour a wave can take costs the row about twelve attempts, each logged at debug,
 	// where its backoff's 64 s would make about 57 of them.
 	parkedWakeBound = 5 * time.Minute
-	// markedMergerStartWait is how long an unconditional merger-start row waits before it reads its
-	// claim again while a marked start of the merger is queued or its first launch is still owed,
-	// including one restored at boot (outbox.waitForMarkedMergerStart). The starts run on the
-	// issue's lanes.
+	// markedMergerStartWait bounds a wait for a marked merger start to launch.
 	markedMergerStartWait = 30 * time.Second
 )
 
@@ -35,11 +32,7 @@ func (w *workflowRuntime) clockNow() time.Time {
 	return w.now()
 }
 
-// claimLaunch is the one read of a claim a delivery row's attempt makes, from its machine's View,
-// which never waits on the decision in flight: a machine holds its lock through the runtime call
-// its decision makes, so a read that waited would hold the row behind a Sandbox relaunch waiting
-// on the cluster (LEGION-650). machine is nil where no claim is supervised — an outbox with no
-// supervisor, a test's, supervises nothing — and then nothing else is set.
+// claimLaunch is the non-blocking published view of a claim and its parked launch.
 type claimLaunch struct {
 	machine *supervise.Machine
 	view    supervise.ClaimView

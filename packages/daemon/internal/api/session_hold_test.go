@@ -183,11 +183,11 @@ func (h *harness) wantRecords(token claim.Token, state supervise.ClaimState, ses
 	}
 }
 
-// suspend has the operator suspend the claim.
+// suspend has the daemon suspend the claim.
 func (h *harness) suspend(token claim.Token) {
 	h.t.Helper()
 	m, _ := h.supervisor.Machine(token)
-	if err := m.Handle(h.ctx, supervise.RequestSuspend{Claim: token, By: supervise.SuspendedByOperator}); err != nil {
+	if err := m.Handle(h.ctx, supervise.RequestSuspend{Claim: token, By: supervise.SuspendedByDaemon}); err != nil {
 		h.t.Fatalf("suspend %s: %v", token, err)
 	}
 }
@@ -199,11 +199,11 @@ func (h *harness) freshSession(token claim.Token, session string, generation uin
 	h.t.Helper()
 	h.suspend(token)
 	m, _ := h.supervisor.Machine(token)
-	if err := m.Handle(h.ctx, supervise.RequestForgetSession{Claim: token, Session: session, By: supervise.SuspendedByOperator}); err != nil {
+	if err := m.Handle(h.ctx, supervise.RequestForgetSession{Claim: token, Session: session, By: supervise.AskedByOperator}); err != nil {
 		h.t.Fatalf("forget %s's session %s: %v", token, session, err)
 	}
 	h.runtime.ScriptSpawn(fake.SpawnResult{Locator: podLocator(token, "pod-legion-901", generation)})
-	if err := m.Handle(h.ctx, supervise.RequestResume{Claim: token, By: supervise.SuspendedByOperator}); err != nil {
+	if err := m.Handle(h.ctx, supervise.RequestResume{Claim: token, By: supervise.AskedByOperator}); err != nil {
 		h.t.Fatalf("resume %s: %v", token, err)
 	}
 	h.hello(token, "pod-legion-901", "thumbprint-"+string(token))

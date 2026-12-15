@@ -293,12 +293,6 @@ type TreeReleaser interface {
 // tree's resources and the reservation is confirmed, after which only a fresh root admission opens
 // the tree's next epoch. A caller whose reservation is no longer current releases nothing. A retry
 // after a failed release runs it again: releasing what is already gone succeeds.
-//
-// The release deletes every pod of the tree, so the transaction that confirms it also ends the
-// pause's hold of each of them (endTreePausePodHoldsTx, decision 13 of dispatch://INFRA-3759): a
-// hold of a deleted pod would hold nothing, and a project release would name a pod that is gone.
-// The confirmation goes first, since it takes treelifecycle.Serialize, which every writer of a
-// pod hold takes before the issue's lock (LockIssueForPause).
 func (s *Store) CleanupReservedTree(ctx context.Context, project, tree string, epoch uint64, releaser TreeReleaser) error {
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := treelifecycle.CheckReservation(ctx, tx, project, tree, epoch); err != nil {

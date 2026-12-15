@@ -1092,7 +1092,7 @@ Such a role is a phase worker, and a hook's `roles` takes it as it takes Legion'
 An issue pod built before such a role was defined runs it once the pod's update round, or the release of a pod no claim owns, replaces the pod.
 Until then a start of the role waits on its row, and a launch the supervisor makes itself, such as an operator's spawn, a resume or a retry, waits too: it is refused with a wait that names the pod, is charged nothing, and is tried again every minute.
 Where a claim of the issue records the pod, either wait opens the pod's update round, which asks each role in the pod to push first and replaces the pod only when no work that origin does not hold is left on it; where an earlier read of the pod's workspace, made after the wait began, found such work or failed, the round waits until a role of the issue starts or runs a turn, an hour after a read that failed, or until the pod goes, and the project's controller is told once.
-Where no claim records the pod, no round opens, and the release of a pod no claim owns replaces the pod after its quiet period; the project's controller is told once where the decline of the pod on record holds it against that release, or where a suspension the operator or the controller holds keeps the pod ([Releasing a pod nothing uses](kubernetes.md#releasing-a-pod-nothing-uses)).
+Where no claim records the pod, no round opens, and the release of a pod no claim owns replaces the pod after its quiet period; the project's controller is told once where the decline of the pod on record holds it against that release ([Releasing a pod nothing uses](kubernetes.md#releasing-a-pod-nothing-uses)).
 
 ## Phase workers on Claude Code
 
@@ -1662,10 +1662,10 @@ A name in no row of this table is the pane's as the daemon holds it.
   resuming it: every launch of the controller that no operator's request raised, a death's, a
   launch failure's, a pod update's or displacement's, a stale-plugin refresh's, a turn ended past
   its bound, the keeper's retry or resume, and the boot relaunch of an unfinished launch among
-  them. The daemon stops no live controller for its age, and an operator's own resume, or a task
-  an operator delivers to a suspended controller, keeps the session. Each replacement writes one
-  Warn line naming the claim, the old session and the reason, and the fresh session's ready one
-  line naming both sessions; the fresh session's first
+  them. The daemon stops no live controller for its age. A task an operator delivers to a
+  suspended controller, or the operator's retry of a controller held for failed launches, keeps
+  the session. Each replacement writes one Warn line naming the claim, the old session and the
+  reason, and the fresh session's ready one line naming both sessions; the fresh session's first
   prompt names the old session and the reason and says that messages sent to the old session may
   be lost. The old session's transcript stays in the session store. A session that never finished
   a turn, the controller's first or a fresh one, is not replaced: the keeper retries it with its

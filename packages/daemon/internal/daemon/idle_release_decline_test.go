@@ -134,10 +134,8 @@ func TestAnUnownedPodWhoseDeclineNamesUnpushedWorkIsKept(t *testing.T) {
 // named is gone from it: the check deletes that decline before it goes on (store.ForgetIdleDecline).
 // Kept, the decline would hold the pod for work that is no longer there, through the release of a
 // pod no claim owns or a later close, once its roles have stopped. The test stands a decline that
-// no longer holds the pod — a turn of the live role after its last check — so the pass asks the
-// workspace again, the read is clean, and after the drain no decline of the issue remains: the
-// close of a parked child whose planner an operator's resume brought back reads the workspace
-// through the planner, and the close goes on.
+// no longer holds the pod after a turn, then the close reads the workspace through the planner.
+// The read is clean and the decline is removed.
 func TestACleanReadForgetsTheDecline(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

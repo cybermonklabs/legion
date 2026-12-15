@@ -1593,15 +1593,15 @@ func TestAnEnrollmentWithoutAnIncarnationIsRefusedByTheSchema(t *testing.T) {
 	}
 }
 
-// Who suspended a claim round-trips with it, and the schema refuses a source it does not know:
-// the daemon's resume by rule reads the column after a restart, and a value it cannot read would
-// be a claim nobody can say whether to resume.
+// Who suspended a claim round-trips with it, and the schema refuses a source it does not know,
+// the operator's and the controller's among them, which no daemon writes any more: the daemon's
+// resume by rule reads the column after a restart, and a value it cannot read would be a claim
+// nobody can say whether to resume.
 func TestASuspendedClaimsSourceRoundTripsAndTheSchemaRefusesAnUnknownOne(t *testing.T) {
 	t.Parallel()
 	s := migratedStore(t)
 	ctx := context.Background()
-	for _, by := range []supervise.SuspendSource{supervise.SuspendedByOperator, supervise.SuspendedByController,
-		supervise.SuspendedByDaemon, supervise.SuspendedByExit, ""} {
+	for _, by := range []supervise.SuspendSource{supervise.SuspendedByDaemon, supervise.SuspendedByExit, supervise.SuspendedByUnknown, ""} {
 		c := supervise.Claim{Token: "legion-LEGION-209-tester", Project: "legion", Tree: "LEGION-208", Issue: "LEGION-209",
 			Role: claim.RoleTester, Generation: 2, State: supervise.StateSuspended, Session: "ses_tester", SuspendedBy: by}
 		if err := s.PutClaim(ctx, c); err != nil {
@@ -1615,10 +1615,12 @@ func TestASuspendedClaimsSourceRoundTripsAndTheSchemaRefusesAnUnknownOne(t *test
 			t.Fatalf("a claim suspended by %q read back as %+v", by, claims)
 		}
 	}
-	c := supervise.Claim{Token: "legion-LEGION-209-tester", Project: "legion", Tree: "LEGION-208", Issue: "LEGION-209",
-		Role: claim.RoleTester, State: supervise.StateSuspended, SuspendedBy: "someone"}
-	if err := s.PutClaim(ctx, c); err == nil {
-		t.Fatal("a claim suspended by an unknown source was stored")
+	for _, by := range []supervise.SuspendSource{"someone", "operator", "controller", "released"} {
+		c := supervise.Claim{Token: "legion-LEGION-209-tester", Project: "legion", Tree: "LEGION-208", Issue: "LEGION-209",
+			Role: claim.RoleTester, State: supervise.StateSuspended, SuspendedBy: by}
+		if err := s.PutClaim(ctx, c); err == nil {
+			t.Fatalf("a claim suspended by %q was stored", by)
+		}
 	}
 }
 
@@ -2537,7 +2539,7 @@ func TestAClaimsStartIsStampedWhenItBegins(t *testing.T) {
 	// (record.HolderClaimFacts, record.HolderStateOf).
 	since := func(read record.HolderClaim) *time.Time {
 		facts := record.HolderFacts{Issue: record.Issue{Key: "ACME-1"}}
-		record.HolderClaimFacts(&facts, []record.HolderClaim{read}, nil)
+		record.HolderClaimFacts(&facts, []record.HolderClaim{read})
 		_, at := record.HolderStateOf(facts)
 		return at
 	}

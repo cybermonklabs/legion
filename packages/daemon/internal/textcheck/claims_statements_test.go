@@ -98,12 +98,11 @@ var claimKinds = []string{"token", "upsert", "boot-hash", "issue", "issue-probe"
 	"tree-live", "live", "project", "project-page", "boot-database", "migration"}
 
 // everyClaimReaders are the functions that may read every claim of the project
-// (store.EveryClaimOfProject and EveryClaimOfProjectTx): the boot's machines and its stranded
-// report, the whole state and its view observed, the operator's list with no parameter, and the
-// supervisor's one forwarder for that list.
+// (store.EveryClaimOfProject and EveryClaimOfProjectTx): the boot's machines, the whole state and
+// its view observed, the operator's list with no parameter, and the supervisor's one forwarder for
+// that list.
 var everyClaimReaders = []string{
 	"internal/daemon openSupervision",
-	"internal/daemon reportStranded",
 	"internal/daemon source.State",
 	"internal/daemon source.ObservedState",
 	"internal/api server.list",

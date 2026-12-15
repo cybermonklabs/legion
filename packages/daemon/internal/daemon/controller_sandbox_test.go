@@ -186,15 +186,14 @@ type controllerSandboxRoute struct {
 
 // The two routes to the controller's next launch. The generation's process dies: the stand-in
 // exits while its pod is live, which the daemon reads as a worker that died and relaunches, as it
-// relaunches a controller whose Oh My Pi crashed. Or the operator suspends the controller's claim
-// and resumes it, the route docs/kubernetes.md gives an operator for relaunching a daemon-launched
-// controller at once (there, onto a new image).
+// relaunches a controller whose Oh My Pi crashed. Or the operator stops the controller's claim,
+// which the daemon's controller keeper then retries.
 var (
 	controllerGenerationDies = controllerSandboxRoute{name: "the-generation-dies", end: func(r *controllerSandboxRig, readopted controllerSandboxServing) {
 		r.endGeneration(readopted.generation)
 	}}
-	controllerSuspendedAndResumed = controllerSandboxRoute{name: "the-operator-suspends-and-resumes", end: func(r *controllerSandboxRig, _ controllerSandboxServing) {
-		r.suspendAndResume()
+	controllerStopped = controllerSandboxRoute{name: "the-operator-stops", end: func(r *controllerSandboxRig, _ controllerSandboxServing) {
+		r.stopForTheKeeper()
 	}}
 )
 
@@ -228,7 +227,7 @@ func TestTheDaemonsControllerMovesIntoTheProjectsSandboxAtItsNextLaunch(t *testi
 		from, to controllerSandboxSetting
 		routes   []controllerSandboxRoute
 	}{
-		{"gvisor-to-microvm", gvisor, microVM, []controllerSandboxRoute{controllerGenerationDies, controllerSuspendedAndResumed}},
+		{"gvisor-to-microvm", gvisor, microVM, []controllerSandboxRoute{controllerGenerationDies, controllerStopped}},
 		{"microvm-to-gvisor", microVM, gvisor, []controllerSandboxRoute{controllerGenerationDies}},
 	} {
 		t.Run(direction.name, func(t *testing.T) {
@@ -552,20 +551,14 @@ func (r *controllerSandboxRig) endGeneration(generation uint64) {
 	})
 }
 
-// suspendAndResume is the operator's route to the controller's next launch: `legion claims
-// suspend` of its claim, then `legion claims resume`, over the routes those commands post to.
-func (r *controllerSandboxRig) suspendAndResume() {
+// stopForTheKeeper is the operator's route to the controller's next launch: `legion claims stop`
+// of its claim, over the route that command posts to, whose retired claim the daemon's controller
+// keeper retries.
+func (r *controllerSandboxRig) stopForTheKeeper() {
 	r.t.Helper()
 	path := "/legion/v1/operator/claims/" + string(r.token)
-	if status, body := r.d.request(http.MethodPost, path+"/suspend", nil, true); status != http.StatusOK && status != http.StatusAccepted {
-		r.t.Fatalf("suspend the controller's claim = %d; body %s", status, body)
-	}
-	r.await("the controller's claim to be suspended", func() bool {
-		c, listed := r.claim()
-		return listed && c.State == string(supervise.StateSuspended)
-	})
-	if status, body := r.d.request(http.MethodPost, path+"/resume", nil, true); status != http.StatusOK && status != http.StatusAccepted {
-		r.t.Fatalf("resume the controller's claim = %d; body %s", status, body)
+	if status, body := r.d.request(http.MethodPost, path+"/stop", nil, true); status != http.StatusOK && status != http.StatusAccepted {
+		r.t.Fatalf("stop the controller's claim = %d; body %s", status, body)
 	}
 }
 

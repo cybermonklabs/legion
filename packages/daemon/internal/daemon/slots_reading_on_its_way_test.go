@@ -1,11 +1,10 @@
 // The slots reading reads a holder as working while a start or a task of one of its roles is on
-// its way, from the moment that start was queued, and as stopped only where nothing will wake it
-// (the spec: "`working`: a role of the issue is in a turn, or a start or a
-// task of one of its roles is on its way. Its time is the start of the oldest open turn, or the
-// time the start was queued", "`stopped`: ... nothing will wake it" and "`idle`: each other holder:
-// no turn, nothing on its way and no named wait"). Each row is one place the daemon keeps a start
-// or a task of a role on its way, or one where it keeps none although a start or a wake stands
-// in the record. The red test of a refused launch waiting in the outbox to retry is
+// its way, from the moment that start was queued (the spec: "`working`: a role of the issue is in a
+// turn, or a start or a task of one of its roles is on its way. Its time is the start of the oldest
+// open turn, or the time the start was queued" and "`idle`: each other holder: no turn, nothing on
+// its way and no named wait"). Each row is one place the daemon keeps a start or a task of a role
+// on its way, or one where it keeps none although a wake stands in the record. The red test of a
+// refused launch waiting in the outbox to retry is
 // slots_reading_launch_test.go's.
 package daemon
 
@@ -161,11 +160,9 @@ func (r *onItsWayRig) slot() (*api.SlotView, *record.SlotsReading) {
 // yet is read from its start alone. A claim not yet ready and a ready or idle claim holding a task
 // no turn took are dated by that task, and a claim not yet ready also by the moment its start
 // began, whose row is the architect retried or woken with no task (record.HolderClaimFacts,
-// record.HolderClaim.StartingSince). The row after those is where a start stands in the record and
-// nothing will wake the role: a claim the operator's suspension holds, whose starts wait on that
-// suspension, is stopped since its stop (workflow.Stranded).
+// record.HolderClaim.StartingSince).
 //
-// The six rows after those are holders the reading must date by the move or the task itself. A
+// The six rows after it are holders the reading must date by the move or the task itself. A
 // claim a retry or a paced wake moved into launching holding no task, and one a relaunch moved into
 // launching holding only the handshake of an earlier entry, with no start row and no wake of its
 // role, are working since the moment the store recorded that move (claims.updated_at), neither
@@ -241,15 +238,6 @@ func TestEveryStartOrTaskOfAHoldersRoleOnItsWayReadsWorking(t *testing.T) {
 				taskQueuedAt(queued)(c)
 			})
 			return "working", queued
-		}},
-		{name: "a start of a role the operator's suspension holds is stopped", seed: func(r *onItsWayRig) (string, time.Time) {
-			stopped := r.before(time.Hour)
-			r.claim(claim.RoleImplementer, supervise.StateSuspended, stopped, func(c *supervise.Claim) {
-				turnEndedAt(r.before(70 * time.Minute))(c)
-				c.SuspendedBy = supervise.SuspendedByOperator
-			})
-			r.start(claim.RoleImplementer, nil)
-			return "stopped", stopped
 		}},
 		// The workflow's retry of a failed root architect (supervise's retry): its revive admits the
 		// claim as it stands, failed (Store.AdmitClaim), and launchAfter writes it launching with no

@@ -207,8 +207,8 @@ func TestAMergersAskWhoseRowEndedOutsideMergingIsToldOnceAtTheMoveBack(t *testin
 // The move into merging tells each launch of the merger the ask it owes once, with the launch the
 // claim store holds at the move. A launch whose ready came while no role owed the merge is told at
 // the move; a launch whose ready comes after the move finds the move's row queued and leaves the
-// ask to it, and so does a released merger, which the row wakes. A row still queued across the
-// move that then ends undelivered sends the ask to the launch at its end. A claim that failed or
+// ask to it. A row still queued across the move that then ends undelivered sends the ask to the
+// launch at its end. A claim that failed or
 // retired, and a merger the daemon holds no claim of, are told nothing at the move: the ready of
 // their next launch asks.
 func TestTheMoveIntoMergingTellsEachLaunchOfTheMergerOnce(t *testing.T) {

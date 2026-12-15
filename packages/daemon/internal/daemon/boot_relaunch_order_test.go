@@ -306,11 +306,11 @@ func TestABootPlacesNoRelaunchForARecordedDeathWithAHeldSuspension(t *testing.T)
 	r := newBootRig(t, n, &outboxClaimStore{}, recordedDeathOwed(t, time.Now().UTC().Add(-150*time.Second)))
 	dead := r.claims[n].Token
 	m, _ := r.sup.Machine(dead)
-	if err := m.Handle(context.Background(), supervise.RequestSuspend{Claim: dead, By: supervise.SuspendedByOperator}); err != nil && !errors.Is(err, supervise.ErrSuspendHeld) {
+	if err := m.Handle(context.Background(), supervise.RequestSuspend{Claim: dead, By: supervise.SuspendedByDaemon}); err != nil && !errors.Is(err, supervise.ErrSuspendHeld) {
 		t.Fatal(err)
 	}
 	if !m.View().Claim.SuspensionHeld {
-		t.Fatalf("the operator's suspension of the restored working claim is not held, state %s", m.View().Claim.State)
+		t.Fatalf("the daemon's suspension of the restored working claim is not held, state %s", m.View().Claim.State)
 	}
 
 	if refused := r.s.launchUnfinished(context.Background(), waitingLaunches(unfinishedOf(r.claims[:n])), dead); len(refused) != 0 {

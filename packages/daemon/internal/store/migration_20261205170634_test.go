@@ -82,8 +82,11 @@ func TestTheEntriesOfAClaimsOtherRolesSurviveRestoreAndItsWayBackKeepsTheClaim(t
 	if want := slices.DeleteFunc(slices.Clone(migrated), func(column string) bool { return slices.Contains(own, column) }); !slices.Equal(after, want) {
 		t.Fatalf("the columns after the way back = %v, want the migrated %v less %v", after, migrated, own)
 	}
+	// A later migration that drops a column of the earlier schema (20261214120400:
+	// claims.stopped_at) has taken it before this way back runs, so the earlier columns this way
+	// back must keep are those the migrated database still holds.
 	for _, column := range before {
-		if !slices.Contains(after, column) {
+		if slices.Contains(migrated, column) && !slices.Contains(after, column) {
 			t.Fatalf("the columns after the way back = %v, want each column of the earlier schema, %s among them", after, column)
 		}
 	}

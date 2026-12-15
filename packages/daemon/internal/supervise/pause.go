@@ -238,15 +238,13 @@ func pauseStopDue(m *Machine, ctx context.Context, _ Event) error {
 
 // letOutHeldLaunch takes the launch the pause's gate holds into the wake pacing once the pause it
 // was held for has ended (decision 7): it joins the queue its claim's class names (WakeQueue), or
-// takes back the position a suspension or stop kept for the claim's launch (placeFor), and its
-// TimerWake is bound to that place, exactly as the wake gate parks a launch (reserveWake, bindWake,
+// takes back the position a stop kept for the claim's launch (placeFor), and its TimerWake is
+// bound to that place, exactly as the wake gate parks a launch (reserveWake, bindWake,
 // waitOnMachine). A launch the pacer lets out at once runs now; one that waits runs at its turn
-// (wakeNow). A daemon whose pacing is off runs
-// it now, unpaced. A launch that had its turn from the pacing before the pause's gate held it
-// (wake.paid) runs now with no place of its own: a wake the pacing let out, whose turn met the
-// pause, writes its one wake line now, reporting the whole of its hold from its join (runWake), and
-// one that passed the wake gate wrote its line there (wake.ran). Its callers are the gate's own
-// stop finding no pause open (pauseStopDue) and the resume's event (resumePause).
+// (wakeNow). A daemon whose pacing is off runs it now, unpaced. A launch that had its turn from
+// the pacing before the pause's gate held it (wake.paid) runs now with no place of its own: a wake
+// the pacing let out, whose turn met the pause, writes its one wake line now (runWake). Its
+// callers are the gate's own stop finding no pause open (pauseStopDue) and resumePause.
 func (m *Machine) letOutHeldLaunch(ctx context.Context) error {
 	waiting := m.wake
 	waiting.pause = 0

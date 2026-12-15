@@ -291,8 +291,8 @@ func (e *Engine) repairSilence(ctx context.Context, tx pgx.Tx, s TaskScope, root
 
 // workerSilentDid is what the notice says the daemon did: which work the start row sends, read
 // from the entry the run names (entry) and the one the claim was last given (given). It
-// names the start row and not a prompt: a suspension held over the agent refuses the start when
-// the outbox runs it (supervise's RuleHolds), which no record this handler reads shows.
+// names the start row and not a prompt: the outbox runs the start later, against the claim as it
+// stands then, which no record this handler reads shows.
 func workerSilentDid(behind bool, entry, given int64) string {
 	var did string
 	switch {
@@ -303,7 +303,7 @@ func workerSilentDid(behind bool, entry, given int64) string {
 	default:
 		did = "the daemon wrote the start row that sends the phase's task again"
 	}
-	return did + ". A suspension the operator or the controller holds over the agent refuses that start when the outbox runs it"
+	return did + "."
 }
 
 // configuredSilence is the bound the repair's notice says the silence passed: this deployment's

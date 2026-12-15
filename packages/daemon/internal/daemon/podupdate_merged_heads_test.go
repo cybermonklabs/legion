@@ -192,12 +192,12 @@ func TestAFailedReadOfTheMergedHeadsReadsThePodAsUnread(t *testing.T) {
 // the workspace-merged-heads entry whose issue's record names a merged head the merged-heads kind:
 // a round an older daemon opened over drift that drains, and whose pod has drifted from nothing
 // else since, goes on, its reasons written again from the reading with the mark of a drift that
-// breaks the pod. An operator's suspension holds the pod, so the sweep does not replace it in the
-// same tick. The control is bootIssuePodDrift dropping the merged-heads reason: the reading then
+// breaks the pod. Its implementer is suspended and records no pod. The control is
+// bootIssuePodDrift dropping the merged-heads reason: the reading then
 // holds no reason, and the round ends as one over drift that drains.
 func TestABootReadingByIssueGivesAPodBelowTheMergedHeadsEntryItsKind(t *testing.T) {
 	t.Parallel()
-	member := suspendedRole(claim.RoleImplementer, supervise.SuspendedByOperator)
+	member := suspendedRole(claim.RoleImplementer, supervise.SuspendedByDaemon)
 	member.round, member.reasons = podUpdateRound, imageDrift
 	rig := newPodUpdateRigWith(t, podUpdateRigOptions{pod: podFacts{made: madeAt(api.DaemonAPIWorkspaceMergedHeads() - 1)}}, member)
 	recordMergeSnapshot(t, rig.pool, rig.records, podUpdateIssue, 7, snapshotHead)
@@ -220,7 +220,7 @@ func TestABootReadingByIssueGivesAPodBelowTheMergedHeadsEntryItsKind(t *testing.
 // names: the round then goes on over the merged-heads reason, with the mark of a drift that breaks.
 func TestABootReadingByIssueGivesNoMergedHeadsKindWhereTheRecordNamesNone(t *testing.T) {
 	t.Parallel()
-	member := suspendedRole(claim.RoleImplementer, supervise.SuspendedByOperator)
+	member := suspendedRole(claim.RoleImplementer, supervise.SuspendedByDaemon)
 	member.round, member.reasons = podUpdateRound, imageDrift
 	rig := newPodUpdateRigWith(t, podUpdateRigOptions{pod: podFacts{made: madeAt(api.DaemonAPIWorkspaceMergedHeads() - 1)}}, member)
 	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)

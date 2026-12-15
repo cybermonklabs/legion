@@ -129,7 +129,7 @@ func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		s.operationFailure(w, r, supervise.SuspendedByOperator, "spawn", token, err)
+		s.operationFailure(w, r, supervise.AskedByOperator, "spawn", token, err)
 		return
 	}
 	ctx, decided := s.decision(r, token)
@@ -148,13 +148,13 @@ func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 			s.refuse(w, r, http.StatusConflict, fmt.Sprintf("operator tree %s is waiting for durable cleanup: %v", req.Tree, err))
 			return
 		} else if err != nil {
-			s.operationFailure(w, r, supervise.SuspendedByOperator, "spawn", token, err)
+			s.operationFailure(w, r, supervise.AskedByOperator, "spawn", token, err)
 			return
 		}
 	}
 	m, created, err := s.supervisor.Create(ctx, c, req.Prompt)
 	if err != nil {
-		s.operationFailure(w, r, supervise.SuspendedByOperator, "spawn", token, err)
+		s.operationFailure(w, r, supervise.AskedByOperator, "spawn", token, err)
 		return
 	}
 	// The operator is waiting on this answer, so the wake pacing never holds this launch
@@ -176,12 +176,12 @@ func (s *server) spawn(w http.ResponseWriter, r *http.Request) {
 			s.refuse(w, r, http.StatusConflict, message)
 			return
 		}
-		s.operationFailure(w, r, supervise.SuspendedByOperator, "spawn", token, err)
+		s.operationFailure(w, r, supervise.AskedByOperator, "spawn", token, err)
 		return
 	}
 	if req.Task != "" {
 		if err := m.Handle(judged, supervise.RequestDeliver{Claim: token, Task: req.Task}); err != nil {
-			s.operationFailure(w, r, supervise.SuspendedByOperator, "deliver", token, err)
+			s.operationFailure(w, r, supervise.AskedByOperator, "deliver", token, err)
 			return
 		}
 	}
@@ -281,10 +281,10 @@ func (s *server) claimRequest(request string, event func(http.ResponseWriter, *h
 
 // answeredStatus posts ev through claimEvent and reports the status of its success answer: 202
 // for a request the machine held for the agent's turn, 200 for every other it took. Every request
-// claimRequest posts is the operator's (supervise.SuspendedByOperator).
+// claimRequest posts is the operator's (supervise.AskedByOperator).
 func (s *server) answeredStatus(w http.ResponseWriter, r *http.Request, m *supervise.Machine, token claim.Token,
 	request string, ev supervise.Event) (int, bool) {
-	held, ok := s.claimEvent(w, r, m, token, supervise.SuspendedByOperator, request, ev)
+	held, ok := s.claimEvent(w, r, m, token, supervise.AskedByOperator, request, ev)
 	switch {
 	case !ok:
 		return 0, false
@@ -308,7 +308,7 @@ func (s *server) startedStatus(w http.ResponseWriter, r *http.Request, m *superv
 	case underWay, errors.Is(err, supervise.ErrSuspendHeld):
 		return http.StatusAccepted, true
 	case err != nil:
-		s.operationFailure(w, r, supervise.SuspendedByOperator, request, token, err)
+		s.operationFailure(w, r, supervise.AskedByOperator, request, token, err)
 		return 0, false
 	}
 	return http.StatusOK, true
@@ -319,7 +319,7 @@ func (s *server) startedStatus(w http.ResponseWriter, r *http.Request, m *superv
 // stopping or the machine refuses, and reports whether the machine held the request for the
 // agent's turn (supervise.ErrSuspendHeld), which is no refusal.
 func (s *server) claimEvent(w http.ResponseWriter, r *http.Request, m *supervise.Machine, token claim.Token,
-	by supervise.SuspendSource, request string, ev supervise.Event) (held, ok bool) {
+	by supervise.Asker, request string, ev supervise.Event) (held, ok bool) {
 	posted, err := s.postClaimEvent(w, r, m, token, request, ev)
 	switch {
 	case !posted:
@@ -350,8 +350,8 @@ func (s *server) postClaimEvent(w http.ResponseWriter, r *http.Request, m *super
 }
 
 // startUnderWay posts ev, a request that can start a claim that runs nothing — the operator's
-// resume and deliver (startedStatus), the controller's resume_agent (agentEventAction), a fresh
-// session's resume (freshSession), and the machine's own retry of a failed or retired claim
+// deliver (startedStatus), a fresh session's resume (freshSession), and the machine's own retry
+// of a failed or retired claim
 // (machineRetry) — and reports once that start is under way rather than once it has ended
 // (dispatch://INFRA-5649 R4). A request that starts nothing, such as a deliver to a running
 // claim, writes no launch and reports what the machine answered. A start under Kubernetes waits minutes
@@ -443,21 +443,8 @@ func (s *server) deliverEvent(w http.ResponseWriter, r *http.Request, c supervis
 	return supervise.RequestDeliver{Claim: c.Token, Task: req.Task}, true
 }
 
-func suspendEvent(_ http.ResponseWriter, _ *http.Request, c supervise.Claim) (supervise.Event, bool) {
-	return supervise.RequestSuspend{Claim: c.Token, Reason: "the operator suspended it", By: supervise.SuspendedByOperator, Asked: true}, true
-}
-
-// resumeEvent is the operator's resume of a suspended claim, a launch the pause holds for every
-// claim but the controller's (refusedWhilePaused).
-func (s *server) resumeEvent(w http.ResponseWriter, r *http.Request, c supervise.Claim) (supervise.Event, bool) {
-	if s.refusedWhilePaused(w, r, "resume", c) {
-		return nil, false
-	}
-	return supervise.RequestResume{Claim: c.Token, By: supervise.SuspendedByOperator}, true
-}
-
 func stopEvent(_ http.ResponseWriter, _ *http.Request, c supervise.Claim) (supervise.Event, bool) {
-	return supervise.RequestStop{Claim: c.Token, By: supervise.SuspendedByOperator, Asked: true}, true
+	return supervise.RequestStop{Claim: c.Token, By: supervise.AskedByOperator, Asked: true}, true
 }
 
 // readOptionalBody decodes a request body the route reads when there is one: an operator command
@@ -500,7 +487,7 @@ func (s *server) forgetSession(w http.ResponseWriter, r *http.Request) {
 	}
 	if !forgettable(c.State) {
 		s.refuse(w, r, http.StatusConflict, fmt.Sprintf(
-			"forget-session refused: %s is %s; suspend, fail, or retire it before starting fresh", c.Token, c.State))
+			"forget-session refused: %s is %s; stop it first, or start it in a new session with legion claims retry --fresh-session", c.Token, c.State))
 		return
 	}
 	if s.beforeForgetSessionHandle != nil {
@@ -511,8 +498,8 @@ func (s *server) forgetSession(w http.ResponseWriter, r *http.Request) {
 	if s.stopped(w, r, "forget-session") {
 		return
 	}
-	if err := m.Handle(ctx, supervise.RequestForgetSession{Claim: token, Session: req.Session, By: supervise.SuspendedByOperator}); err != nil {
-		s.operationFailure(w, r, supervise.SuspendedByOperator, "forget-session", token, err)
+	if err := m.Handle(ctx, supervise.RequestForgetSession{Claim: token, Session: req.Session, By: supervise.AskedByOperator}); err != nil {
+		s.operationFailure(w, r, supervise.AskedByOperator, "forget-session", token, err)
 		return
 	}
 	s.log.Info("api: operator forgot session", "claim", token, "session", c.Session, "sessionFile", c.SessionFile)
@@ -558,11 +545,11 @@ func (s *server) retryClaim(w http.ResponseWriter, r *http.Request) {
 		// Whether the claim started again is not this door's line to write: the one Info line
 		// it logs names the request and nothing it did (operatorDone), and freshSession logs
 		// its own Warn where it stopped the claim and did not start it.
-		status, notRestarted, _, ok = s.freshSession(w, r, m, token, supervise.SuspendedByOperator)
+		status, notRestarted, _, ok = s.freshSession(w, r, m, token, supervise.AskedByOperator)
 	} else if s.refusedWhilePaused(w, r, "retry", m.View().Claim) {
 		return
 	} else {
-		status, notRestarted, _, ok = s.retryStart(w, r, m, token, false, "", supervise.SuspendedByOperator)
+		status, notRestarted, _, ok = s.retryStart(w, r, m, token, false, "", supervise.AskedByOperator)
 	}
 	if !ok {
 		return
@@ -621,7 +608,7 @@ func (s *server) closeTree(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := root.Handle(ctx, supervise.RequestOperatorClose{Claim: token}); err != nil {
-		s.operationFailure(w, r, supervise.SuspendedByOperator, "close", token, err)
+		s.operationFailure(w, r, supervise.AskedByOperator, "close", token, err)
 		return
 	}
 	lifecycle, cleanup, err := s.trees.ReserveOperatorTreeCleanup(ctx, s.project, c.Tree)
@@ -654,7 +641,7 @@ func (s *server) closeTree(w http.ResponseWriter, r *http.Request) {
 		// The stop is part of the close the operator asked for (RequestStop.Asked): a close asked
 		// again stops the tree's other claims again, and each writes a retirement its row refused
 		// before, which the tree's cleanup waits on (pendingTreeClaims).
-		if err := m.Handle(ctx, supervise.RequestStop{Claim: other, By: supervise.SuspendedByOperator, Asked: true}); err != nil {
+		if err := m.Handle(ctx, supervise.RequestStop{Claim: other, By: supervise.AskedByOperator, Asked: true}); err != nil {
 			s.logFailure("api: stop a claim of a tree the operator closed", "claim", other, "error", err)
 			unstopped = append(unstopped, fmt.Sprintf("%s (%v)", other, err))
 		}
@@ -827,7 +814,7 @@ func operatorClaimsAsked(query url.Values) (operatorClaimsRequest, string) {
 // says what failed — the caller is the one who has to act on a launch the runtime refused. The
 // line it logs names the caller in its `by` field, so the operator's failures are told from the
 // controller's (operatorDone).
-func (s *server) operationFailure(w http.ResponseWriter, r *http.Request, by supervise.SuspendSource, request string,
+func (s *server) operationFailure(w http.ResponseWriter, r *http.Request, by supervise.Asker, request string,
 	token claim.Token, err error) {
 	var refused *supervise.RefusedError
 	switch {

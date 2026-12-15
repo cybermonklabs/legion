@@ -23,21 +23,10 @@ func (h *harness) suspendedBy(token claim.Token) string {
 	return by
 }
 
-// Who suspended a claim is stored with it: the operator's suspend route records the operator, and a
-// tree root's own exit, which suspends the root, records the exit. The daemon resumes a suspended
-// claim by rule unless an operator suspended it, so the record is what that rule reads, after a
-// restart as before one. A resume clears it: a claim that runs again is suspended by nobody.
+// Who suspended a claim is stored with it: a tree root's own exit, which suspends the root,
+// records the exit, which the daemon's resume by rule reads after a restart as before one.
 func TestTheStoreRecordsWhoSuspendedAClaim(t *testing.T) {
 	h := newHarness(t)
-	suspended, boot := h.launch("LEGION-208", claim.RoleArchitect)
-	h.registered(boot, "ses_architect")
-	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(suspended)+"/suspend", nil); recorder.Code != http.StatusOK {
-		t.Fatalf("suspend = %d; body %s", recorder.Code, recorder.Body)
-	}
-	if got := h.suspendedBy(suspended); got != "operator" {
-		t.Fatalf("the operator's suspend recorded %q, want operator", got)
-	}
-
 	exited, boot := h.launch("LEGION-300", claim.RoleArchitect)
 	registered := h.registered(boot, "ses_exited")
 	if recorder := h.request(http.MethodPost, "/legion/v1/claims/exit", claim.ExitRequest{
@@ -47,14 +36,6 @@ func TestTheStoreRecordsWhoSuspendedAClaim(t *testing.T) {
 	}
 	if got := h.suspendedBy(exited); got != "exit" {
 		t.Fatalf("the root's own exit recorded %q, want exit", got)
-	}
-
-	// A resume is answered once its start is written launching (dispatch://INFRA-5649 R4).
-	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(suspended)+"/resume", nil); recorder.Code != http.StatusAccepted {
-		t.Fatalf("resume = %d, want 202; body %s", recorder.Code, recorder.Body)
-	}
-	if got := h.suspendedBy(suspended); got != "" {
-		t.Fatalf("the resumed claim records %q, want nobody", got)
 	}
 }
 
@@ -99,36 +80,33 @@ func TestEachSuccessfulOperatorClaimRequestLogsOneInfoLine(t *testing.T) {
 		return lines
 	}
 
-	run(step{method: http.MethodPost, target: route(architectToken, "suspend")}, http.StatusNotFound)
+	run(step{method: http.MethodPost, target: route(architectToken, "stop")}, http.StatusNotFound)
 	run(step{method: http.MethodPost, target: "/legion/v1/operator/claims", body: spawnBody()}, http.StatusCreated)
-	run(step{method: http.MethodPost, target: route(architectToken, "resume")}, http.StatusConflict)
+	run(step{method: http.MethodPost, target: route(architectToken, "forget-session"), body: ForgetSessionRequest{Session: "ses_architect"}}, http.StatusConflict)
 	h.registered(h.bootToken(architectToken), "ses_architect")
 	workerSpawn := spawnBody()
 	workerSpawn.Issue, workerSpawn.Role = "LEGION-209", claim.RoleImplementer
 	succeeded := []step{
-		{method: http.MethodPost, target: route(architectToken, "suspend"), pattern: "POST /legion/v1/operator/claims/{token}/suspend", claim: architectToken},
-		{method: http.MethodPost, target: route(architectToken, "forget-session"), body: ForgetSessionRequest{Session: "ses_architect"}, pattern: "POST /legion/v1/operator/claims/{token}/forget-session", claim: architectToken},
-		{method: http.MethodPost, target: route(architectToken, "resume"), pattern: "POST /legion/v1/operator/claims/{token}/resume", claim: architectToken},
-		{method: http.MethodPost, target: route(architectToken, "deliver"), body: DeliverRequest{Task: "look at the tree"}, pattern: "POST /legion/v1/operator/claims/{token}/deliver", claim: architectToken},
 		{method: http.MethodPost, target: "/legion/v1/operator/claims", body: workerSpawn, pattern: "POST /legion/v1/operator/claims", claim: worker},
 		{method: http.MethodPost, target: route(worker, "stop"), pattern: "POST /legion/v1/operator/claims/{token}/stop", claim: worker},
+		{method: http.MethodPost, target: route(worker, "forget-session"), body: ForgetSessionRequest{Session: "ses_worker"}, pattern: "POST /legion/v1/operator/claims/{token}/forget-session", claim: worker},
+		{method: http.MethodPost, target: route(architectToken, "deliver"), body: DeliverRequest{Task: "look at the tree"}, pattern: "POST /legion/v1/operator/claims/{token}/deliver", claim: architectToken},
 		{method: http.MethodPost, target: route(architectToken, "close"), pattern: "POST /legion/v1/operator/claims/{token}/close", claim: architectToken},
 	}
-	for _, s := range succeeded {
+	for i, s := range succeeded {
 		want := http.StatusOK
-		switch {
-		case s.target == "/legion/v1/operator/claims":
+		if s.target == "/legion/v1/operator/claims" {
 			want = http.StatusCreated
-		case strings.HasSuffix(s.target, "/resume"):
-			// A resume is answered once its start is written launching (dispatch://INFRA-5649 R4).
-			want = http.StatusAccepted
 		}
 		run(s, want)
+		if i == 0 {
+			h.registered(h.bootToken(worker), "ses_worker")
+		}
 	}
 	run(step{method: http.MethodGet, target: "/legion/v1/operator/claims"}, http.StatusOK)
 
 	lines := operatorLines()
-	// The first spawn succeeded too, before the refused suspend.
+	// The first spawn succeeded too, before the refused forget.
 	if len(lines) != len(succeeded)+1 {
 		t.Fatalf("logged %d operator request lines, want one per successful request (%d):\n%s", len(lines), len(succeeded)+1, logged.String())
 	}
@@ -141,9 +119,9 @@ func TestEachSuccessfulOperatorClaimRequestLogsOneInfoLine(t *testing.T) {
 	}
 	for _, want := range []string{
 		`msg="api: operator forgot session"`,
-		"claim=" + string(architectToken),
-		"session=ses_architect",
-		"sessionFile=/sessions/ses_architect.jsonl",
+		"claim=" + string(worker),
+		"session=ses_worker",
+		"sessionFile=/sessions/ses_worker.jsonl",
 	} {
 		if !strings.Contains(logged.String(), want) {
 			t.Errorf("operator forget-session log %q does not contain %q", logged.String(), want)

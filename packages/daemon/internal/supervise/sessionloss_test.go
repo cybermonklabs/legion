@@ -133,7 +133,7 @@ func TestASuspendOfAStartingWorkerStopsTheStartAndChargesNothing(t *testing.T) {
 	// waits for the machine's decision, which the start is holding.
 	suspended := make(chan error, 1)
 	go func() {
-		suspended <- h.handle(RequestSuspend{Claim: testToken, Reason: "the operator suspended it", By: SuspendedByOperator})
+		suspended <- h.handle(RequestSuspend{Claim: testToken, Reason: "the daemon suspended it", By: SuspendedByDaemon})
 	}()
 	if err := <-cut; err == nil {
 		t.Fatal("the start ran to completion, want it cut short by the suspension")
@@ -146,7 +146,7 @@ func TestASuspendOfAStartingWorkerStopsTheStartAndChargesNothing(t *testing.T) {
 
 	h.wantState(StateSuspended)
 	h.wantBudgets(Budgets{LaunchFailures: 1})
-	if c := h.claim(); c.SuspendedBy != SuspendedByOperator || c.Session != session {
-		t.Fatalf("claim %+v, want it suspended by the operator with its session kept", c)
+	if c := h.claim(); c.SuspendedBy != SuspendedByDaemon || c.Session != session {
+		t.Fatalf("claim %+v, want it suspended by the daemon with its session kept", c)
 	}
 }

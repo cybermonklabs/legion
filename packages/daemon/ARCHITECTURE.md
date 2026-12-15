@@ -290,7 +290,7 @@ The packages, by what they do, with paths under `internal/` unless a path says o
 
 - The controller is the project's one persistent, wake-driven session, run by the daemon in a Kubernetes pod or in its tmux window, or started by the operator (`internal/daemon/controller.go`).
   Its `legion` tool holds the controller grant; it does not invoke the daemon from bash.
-  Among agents, only the controller's grant may stop, retry, suspend, resume, compact or request a fresh session (`internal/api/agentdoor.go`).
+  Among agents, only the controller's grant may stop, retry, compact or request a fresh session (`internal/api/agentdoor.go`).
   The operator has separate claim-recovery routes (`internal/api/operator.go`).
   `set_status` is fenced to the Dispatch sequence of the reading it was decided on, so a later change refuses the write (`internal/api/issues.go`).
   `replace_pod` opens an update round and replaces the pod only after its workspace read finds no unpushed work (`internal/api/pod_update_request.go`).

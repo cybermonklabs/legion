@@ -44,8 +44,8 @@ import (
 // is gone from an agent that failed, and the next try forgets the session (resumeByID).
 //
 // The guards that are not outcome questions stay at their sites: the lifecycle
-// check before a relaunch and before a retirement (checkLaunch), an operator's suspension held
-// over a retirement (suspendHeld), the last retirement's fail, and the death budget's state guard
+// check before a relaunch and before a retirement (checkLaunch), a suspension held over a
+// retirement (suspendHeld), the last retirement's fail, and the death budget's state guard
 // (chargeDeath).
 func Charges(o runtime.Outcome) bool {
 	switch o {

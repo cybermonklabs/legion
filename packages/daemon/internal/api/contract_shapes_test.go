@@ -45,11 +45,7 @@ import (
 // widened field is a shape change exactly as an added key is (answers.go's EnumeratedFields).
 //
 // A record holds keys and the domains of the fields that table declares, so a serving-down that
-// moves neither is outside what it can see. Two serving-downs move no key. One is
-// withoutUnadmittedStrandedStates, which drops the entries of `strandedClaims` whose `state`
-// arrived above the caller's contract, today the word contract 56 added; the table does declare
-// that field, so a record below 56 admits two values where this daemon's own admits three, and a
-// body carrying the third below 56 is red here. The other is the roles' band
+// moves neither is outside what it can see. One serving-down moves no key: the roles' band
 // (withoutDeploymentRoleClaims, withoutDeploymentRoles). Below deploymentRolesContract's entry it
 // drops each entry of a role of the deployment and serves an issue at `step` as `implementing`.
 // The table declares those role fields with Legion's six and the phase fields with `step` from
@@ -445,7 +441,9 @@ func stateCarryingEveryDeclaredValue(t *testing.T) State {
 	partWords := []record.LinePart{record.PartReturned, record.PartStarting}
 	kindWords := []record.LineKind{record.LineReturning, record.LineAnswered, record.LineQueuedRoot,
 		record.LineFirstPhase, record.LineWaitingOnIssue}
-	whyWords := []WhyState{WhyClaimStopped, WhyWaiting, WhyBlocked, WhyUnlisted}
+	// `claim_stopped`, which the readers' enumeration names and no WhyState constant spells since
+	// the suspension-removed entry (answers.go's whyStates).
+	whyWords := []WhyState{"claim_stopped", WhyWaiting, WhyBlocked, WhyUnlisted}
 	groupWords := []string{config.MemoryVariantMemory, config.MemoryVariantNone}
 	modeWords := []config.ExperimentMode{config.ExperimentOff, config.ExperimentOn, config.ExperimentRandom}
 	// `task_stopped` and `task-stopped`, which the plugin's enumerations name and no record
@@ -1599,7 +1597,7 @@ func shapeProblems(key shapeKey, served answerShape, record contractShape) []str
 		}
 	}
 	for _, path := range record.KeyPaths {
-		if _, optional := optionalKeysNoLongerWritten[answerKeyPath{answer: key.answer, path: path}]; !carried[path] && !optional {
+		if _, optional := optionalKeysNoLongerWritten[answerKeyPath{answer: key.answer, path: path}]; !carried[path] && !optional && !underEmptyArrayStandIn(path, carried) {
 			advice := fmt.Sprintf("Serve the key to this contract with a stand-in (shaping.go's withFixAttempts is one): a reader at %d may require the key, and the removed-key half of the serving rule stands for good.",
 				key.contract)
 			if !shaped && !ownRow {
@@ -1622,6 +1620,22 @@ func shapeProblems(key shapeKey, served answerShape, record contractShape) []str
 		}
 	}
 	return problems
+}
+
+// emptyArrayStandIns is each array key the daemon serves only as `[]`, the stand-in for a reader
+// that requires the key (withStrandedClaimsStandIn). A strict reader admits an empty array under
+// any element shape, so the paths the record describes below such a key are not lacking.
+var emptyArrayStandIns = []string{"strandedClaims"}
+
+// underEmptyArrayStandIn says whether path is an element path of an emptyArrayStandIns key the
+// body carries.
+func underEmptyArrayStandIn(path string, carried map[string]bool) bool {
+	for _, key := range emptyArrayStandIns {
+		if carried[key] && strings.HasPrefix(path, key+".*") {
+			return true
+		}
+	}
+	return false
 }
 
 // answerKeyPath is one key path of one answer.
@@ -2169,22 +2183,19 @@ func TestTheGateCatchesAShapeChangeWithNoServingDown(t *testing.T) {
 
 	t.Run("a value is declared and served past its strip", func(t *testing.T) {
 		// Each row is a field whose values a strip moves, and each strip reads the values the
-		// table declares (withoutUnadmittedWaitAnswer, withoutUnadmittedStrandedStates). So
-		// declaring a tenth `answeredBy` or a fourth stranded state at the scratch entry is the
-		// whole of that strip's serving-down: the daemon would drop the wait's answered pair, or
-		// the entry of a claim in that state, from every caller below it. So each row proves a
-		// strip that is bypassed: the value is declared and served to every caller anyway.
-		// `-update` then records the widened domain in the scratch entry's fixture, and every
-		// older contract's record holds the domain it always held, which is the reader this
-		// change exists for, so the gate catches the value at every contract below the scratch
-		// entry.
+		// table declares (withoutUnadmittedWaitAnswer). So declaring a tenth `answeredBy` at the
+		// scratch entry is the whole of that strip's serving-down: the daemon would drop the
+		// wait's answered pair from every caller below it. So each row proves a strip that is
+		// bypassed: the value is declared and served to every caller anyway. `-update` then
+		// records the widened domain in the scratch entry's fixture, and every older contract's
+		// record holds the domain it always held, which is the reader this change exists for, so
+		// the gate catches the value at every contract below the scratch entry.
 		for _, tc := range []struct {
 			name  string
 			field string
 			added string
 		}{
 			{name: "a tenth answeredBy", field: "issues.*.waitingOn.answeredBy", added: "recalled"},
-			{name: "a fourth stranded state", field: "strandedClaims.*.state", added: "parked"},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				widened := withDeclaredValue(t, EnumeratedFields(), AnswerState, tc.field, tc.added, next)
@@ -2197,52 +2208,6 @@ func TestTheGateCatchesAShapeChangeWithNoServingDown(t *testing.T) {
 					}
 				}
 			})
-		}
-	})
-
-	t.Run("a deployment role served below the entry, its drop taken away", func(t *testing.T) {
-		// The control of the drop (shaping.go's withoutDeploymentRoleClaims): this build's own
-		// entries, with the band of deploymentRolesContract's entry keeping every stranded claim,
-		// waiting wake and pause stop, as a daemon that opened the four role rows and left the drop
-		// out would serve them. The golden state carries the checker's stranded claim on
-		// LEGION-241, so each contract below the entry is served `checker` at
-		// `strandedClaims.*.role`, where the record's domain is Legion's six, and the gate names it
-		// there once each. From the entry on the row is open (answers.go's claimRoles), and the
-		// gate names nothing, though the checker is served there too.
-		added := entryNumber(deploymentRolesContract)
-		checker := func(c StrandedClaim) bool { return c.Role == "checker" }
-		if !slices.ContainsFunc(populatedState(t).StrandedClaims, checker) {
-			t.Fatal("the golden state carries no stranded claim of the checker; this proves nothing")
-		}
-		entries := slices.Clone(registeredEntries)
-		at := slices.IndexFunc(entries, func(entry contractEntry) bool {
-			return entry.id == deploymentRolesContract
-		})
-		if at < 0 {
-			t.Fatalf("this package registers no entry %d", deploymentRolesContract)
-		}
-		bands := slices.Clone(entries[at].bands)
-		for place := range bands {
-			bands[place].state, bands[place].left = nil, nil
-		}
-		entries[at].bands = bands
-		installContractRegistry(t, testRegistry(t, "", entries...))
-		undropped := servedShapes(t, callerKinds[0])
-		problems := allShapeProblems(recordsByKey(onFile), undropped, SupportedContracts())
-		var below []int
-		for _, contract := range SupportedContracts() {
-			if contract < added {
-				below = append(below, contract)
-			}
-		}
-		wantProblemsNaming(t, problems, "strandedClaims.*.role", below, 0)
-		for _, problem := range problems {
-			var contract int
-			if _, err := fmt.Sscanf(problem, "contract %d, ", &contract); err != nil || contract >= added ||
-				!strings.Contains(problem, "`checker`") {
-				t.Errorf("the gate reported a problem other than `checker` below the entry's number %d: %s",
-					added, problem)
-			}
 		}
 	})
 
@@ -2578,6 +2543,9 @@ func TestEveryDeclaredFieldOfAnAnswerIsRealisedByItsFixture(t *testing.T) {
 //
 // A value at the floor is not asked for. Every contract the records hold admits it, so no
 // comparison can find it unadmitted.
+//
+// A row of a key the daemon no longer writes (keyPathsNoLongerWritten) is not asked for: the
+// readers of older contracts still admit its values, so the row stays, but no body can carry one.
 func TestEveryDeclaredValueAndKeyPathIsCarriedByAFixtureBody(t *testing.T) {
 	fixtures := answerFixtures(t)
 	carriedPaths := map[AnswerID]map[string]bool{}
@@ -2594,6 +2562,12 @@ func TestEveryDeclaredValueAndKeyPathIsCarriedByAFixtureBody(t *testing.T) {
 
 	asked := 0
 	for _, field := range EnumeratedFields() {
+		if _, gone := keyPathsNoLongerWritten[field.KeyPath]; gone {
+			if carriedPaths[field.Answer][field.KeyPath] {
+				t.Errorf("the %s answer: a fixture body carries `%s`, which keyPathsNoLongerWritten says no body carries: the exemption is dead", field.Answer, field.KeyPath)
+			}
+			continue
+		}
 		if !carriedPaths[field.Answer][field.KeyPath] {
 			t.Errorf("the %s answer: answers.go's EnumeratedFields declares `%s`, and no fixture body carries that key path, so no record describes it and the value comparison reads no value there. Give a fixture body of the answer (answerFixtures) a value at that key path.",
 				field.Answer, field.KeyPath)
@@ -2613,6 +2587,23 @@ func TestEveryDeclaredValueAndKeyPathIsCarriedByAFixtureBody(t *testing.T) {
 	if asked == 0 {
 		t.Fatal("answers.go's EnumeratedFields declares no value above the floor; this proves nothing")
 	}
+	declared := map[string]bool{}
+	for _, field := range EnumeratedFields() {
+		declared[field.KeyPath] = true
+	}
+	for path := range keyPathsNoLongerWritten {
+		if !declared[path] {
+			t.Errorf("keyPathsNoLongerWritten names `%s`, which answers.go's EnumeratedFields does not declare: the exemption goes with the row", path)
+		}
+	}
+}
+
+// keyPathsNoLongerWritten is each enumerated row whose key the daemon stopped writing, with the
+// entry that stopped it. The suspension-removed entry serves a caller below it `strandedClaims: []`
+// (withStrandedClaimsStandIn), so no body carries a stranded entry's role or state.
+var keyPathsNoLongerWritten = map[string]string{
+	"strandedClaims.*.role":  "suspension-removed (20261215015351)",
+	"strandedClaims.*.state": "suspension-removed (20261215015351)",
 }
 
 // sortedAnswerFields is the keys of fields, by answer, then by type, then by field name.

@@ -299,7 +299,7 @@ func TestARelaunchRecordsTheRegistrationDeadline(t *testing.T) {
 	}
 }
 
-// A suspension records what its stop ended under the source that asked for it: the operator's
+// A suspension records what its stop ended under the source that asked for it: the daemon's
 // suspension that stops a turn at its deadline — the turn and the task taken back from it — and
 // the release of an idle pod, whose process's own report named a job still running.
 func TestARelaunchRecordsASuspension(t *testing.T) {
@@ -307,7 +307,7 @@ func TestARelaunchRecordsASuspension(t *testing.T) {
 		h := newHarness(t)
 		h.reach(StateWorking)
 		h.reportActivity("subagent")
-		if err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByOperator}); !errors.Is(err, ErrSuspendHeld) {
+		if err := h.handle(RequestSuspend{Claim: h.token, By: SuspendedByDaemon, Deadline: h.clock.Now().Add(testStop)}); !errors.Is(err, ErrSuspendHeld) {
 			t.Fatalf("suspend mid-turn = %v, want ErrSuspendHeld", err)
 		}
 		stopped, at := h.generation(), h.clock.Now().Add(testStop)
@@ -315,7 +315,7 @@ func TestARelaunchRecordsASuspension(t *testing.T) {
 		h.advance(testStop)
 
 		h.wantState(StateSuspended)
-		cause := endSuspended(SuspendedByOperator)
+		cause := endSuspended(SuspendedByDaemon)
 		h.wantEnded(EndedWork{At: at, Cause: cause, Generation: stopped, Turn: true, TaskTurn: true,
 			Background: true, Kinds: []string{"subagent"}, Reported: true})
 		h.wantEndedLine(cause)
@@ -375,7 +375,7 @@ func TestARelaunchRecordsADeathASuspensionLandsOver(t *testing.T) {
 			dead, at := h.generation(), h.clock.Now()
 			observation := tc.gone(h)
 
-			h.must(RequestSuspend{Claim: h.token, Reason: "a fresh session was asked for", By: SuspendedByOperator, NeverHold: true})
+			h.must(RequestSuspend{Claim: h.token, Reason: "a fresh session was asked for", By: SuspendedByDaemon, NeverHold: true})
 
 			h.wantState(StateSuspended)
 			cause := endDied(observation)
@@ -939,7 +939,7 @@ func TestARelaunchRecordsTheTurnStartedUnderACompaction(t *testing.T) {
 	h.wantRelaunchTold(saysTurnCut)
 }
 
-// An operator's suspension that arrives under a compaction with no turn under it is held, and
+// A daemon's suspension that arrives under a compaction with no turn under it is held, and
 // its stop cuts off no turn wherever it lands: at its deadline, while the compaction still runs,
 // the let-go reads the compaction in flight (suspendAtTimeout, letGo, endState); at the
 // compaction's end, which has dropped the compaction by then, it reads the state the end gives
@@ -958,7 +958,7 @@ func TestARelaunchRecordsNoTurnForASuspensionDuringACompaction(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, release, compacted := compactingIdle(t)
-			held := RequestSuspend{Claim: h.token, By: SuspendedByOperator, Reason: "the operator is draining the daemon"}
+			held := RequestSuspend{Claim: h.token, By: SuspendedByDaemon, Reason: "the tree lingers", Deadline: h.clock.Now().Add(testStop)}
 			if err := h.handle(held); !errors.Is(err, ErrSuspendHeld) {
 				t.Fatalf("the suspension answered %v, want it held for the compaction's end", err)
 			}
@@ -971,7 +971,7 @@ func TestARelaunchRecordsNoTurnForASuspensionDuringACompaction(t *testing.T) {
 			}
 			h.m.Wait()
 			h.wantState(StateSuspended)
-			cause := endSuspended(SuspendedByOperator)
+			cause := endSuspended(SuspendedByDaemon)
 			h.wantEnded(EndedWork{At: h.clock.Now(), Cause: cause, Generation: stopped,
 				Background: true, Kinds: []string{"subagent"}, Reported: true})
 			h.wantEndedLine(cause)
@@ -1162,7 +1162,7 @@ func TestARelaunchRecordsNoTurnForAHoldThatLandsAtTheTurnsEnd(t *testing.T) {
 			h := newHarness(t)
 			h.reach(StateWorking)
 			h.reportActivity("subagent")
-			held := RequestSuspend{Claim: h.token, By: SuspendedByOperator, Reason: "the operator is draining the daemon"}
+			held := RequestSuspend{Claim: h.token, By: SuspendedByDaemon, Reason: "the tree lingers", Deadline: h.clock.Now().Add(testStop)}
 			if err := h.handle(held); !errors.Is(err, ErrSuspendHeld) {
 				t.Fatalf("the suspension answered %v, want it held for the turn's end", err)
 			}
@@ -1171,12 +1171,12 @@ func TestARelaunchRecordsNoTurnForAHoldThatLandsAtTheTurnsEnd(t *testing.T) {
 			tc.land(h)
 
 			h.wantState(StateSuspended)
-			cause := endSuspended(SuspendedByOperator)
+			cause := endSuspended(SuspendedByDaemon)
 			h.wantEnded(EndedWork{At: h.clock.Now(), Cause: cause, Generation: stopped, Turn: tc.turn, TaskTurn: tc.turn,
 				Background: true, Kinds: []string{"subagent"}, Reported: true})
 			h.wantEndedLine(cause)
 			sent := len(h.prompts())
-			h.must(RequestResume{Claim: h.token, By: SuspendedByOperator})
+			h.must(RequestResume{Claim: h.token, By: AskedByOperator})
 			h.reach(StateReady)
 			told := h.wantPrompts(sent + 1)[sent]
 			if !strings.Contains(told.Message, tc.says) {
@@ -1274,7 +1274,7 @@ func TestARelaunchRecordsTheTaskTakenBackFromATurnWhoseResultWasStillToCome(t *t
 	}
 }
 
-// The control: an operator's suspension of the same idle claim, its report naming a subagent, is
+// The control: a daemon's suspension of the same idle claim, its report naming a subagent, is
 // decided at once, with no turn to hold it for (suspend, suspendNow), and its let-go takes no task
 // back. So the record names the suspension, the subagent and the report, and neither a turn nor
 // the task's turn; the task the turn confirmed is retired once the let-go has ended the wait for
@@ -1283,13 +1283,13 @@ func TestARelaunchRecordsNoTaskTurnForAnIdleClaimsSuspensionThatTakesNothingBack
 	h, _ := idleWithItsResultToCome(t, "subagent")
 	stopped, at := h.generation(), h.clock.Now()
 
-	h.must(RequestSuspend{Claim: h.token, By: SuspendedByOperator, Reason: "the operator is draining the daemon"})
+	h.must(RequestSuspend{Claim: h.token, By: SuspendedByDaemon, Reason: "the tree lingers"})
 
 	h.wantState(StateSuspended)
 	if p := h.claim().Pending; p != nil {
 		t.Fatalf("the suspended claim holds %+v, want the task its turn confirmed retired rather than taken back", p)
 	}
-	cause := endSuspended(SuspendedByOperator)
+	cause := endSuspended(SuspendedByDaemon)
 	h.wantEnded(EndedWork{At: at, Cause: cause, Generation: stopped,
 		Background: true, Kinds: []string{"subagent"}, Reported: true})
 	h.wantEndedLine(cause)

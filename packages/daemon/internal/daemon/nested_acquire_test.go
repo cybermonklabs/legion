@@ -1,20 +1,17 @@
 package daemon
 
-// A whole daemon over a pool of one connection (INFRA-3169): the state route and the boot's
-// stranded report each make every read from inside the transaction they already hold, so neither
-// asks the pool for a second connection while holding its only one. On the deployment where this
-// was measured all 32 connections sat `idle in transaction`, and a pool of one is that deployment
-// in miniature: a path that acquires twice waits for a connection its own transaction holds, for
-// ever.
+// A whole daemon over a pool of one connection (INFRA-3169): the state route reads its whole state
+// from inside a transaction it already holds, so it never asks the pool for a second connection
+// while holding its only one. On the deployment where this was measured all 32 connections sat
+// `idle in transaction`, and a pool of one is that deployment in miniature.
 //
-// Each test bounds the operation it drives with a deadline of its own, so a daemon that goes
-// back to acquiring twice fails the test where it is measured instead of hanging the package's
-// run until the binary's timeout kills it.
+// The test bounds the operation it drives with a deadline of its own, so a daemon that goes back
+// to acquiring twice fails the test where it is measured instead of hanging the package's run
+// until the binary's timeout kills it.
 
 import (
 	"context"
 	"io"
-	"log/slog"
 	"net/http"
 	"strings"
 	"testing"
@@ -28,10 +25,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
-
-// strandedReadFailure is what the boot logs when its report cannot read, which is what a report
-// that waited for a connection its own transaction held leaves behind (reportStranded).
-const strandedReadFailure = "read the issue record to report the claims nothing will wake"
 
 // The state route answers over real HTTP while the daemon's pool holds one connection. The route
 // reads its whole state in one repeatable-read transaction, so a read that went to the pool would
@@ -63,40 +56,11 @@ func TestTheStateRouteAnswersWhenThePoolHasOneConnection(t *testing.T) {
 	}
 }
 
-// The boot's report of the claims nothing will wake finishes, and reads everything it needed,
-// while the daemon's pool holds one connection. The report runs its whole judgement in one
-// transaction, so a read of the issue record that went to the pool would wait on that
-// transaction's own connection until strandedReportTimeout cancelled it and the boot would log a
-// failed read instead of a report. The hook the daemon offers a test (strandedReported) is what
-// says the report has finished, and the deadline on waiting for it is the test's own.
-func TestTheBootReportAnswersWhenThePoolHasOneConnection(t *testing.T) {
-	t.Parallel()
-	cfg := oneConnectionDaemonOfASuspendedWorker(t)
-	var logs syncBuffer
-	o := fakeRuntime(fake.NewRuntime(), &built{})
-	reported := strandedReportDone(&o)
-
-	startDaemonLogging(t, cfg, o, slog.New(slog.NewJSONHandler(&logs, nil)))
-
-	ctx, cancel := context.WithTimeout(context.Background(), testwait.Bounded(t, strandedReportTimeout+10*time.Second, time.Second))
-	defer cancel()
-	select {
-	case <-reported:
-	case <-ctx.Done():
-		t.Fatalf("the boot's stranded report did not finish on a pool of one connection: %v", ctx.Err())
-	}
-	if strings.Contains(logs.String(), strandedReadFailure) {
-		t.Fatalf("the boot logged %q: %s", strandedReadFailure, logs.String())
-	}
-}
-
-// oneConnectionDaemonOfASuspendedWorker is a configuration for a daemon with a database of its own
-// whose pool holds one connection (daemonDSN), already carrying what makes both paths read the
-// issue record inside their transaction: an issue at work whose implementer the operator
-// suspended, a phase worker no rule resumes, which the stranded rule judges by its issue's record.
+// oneConnectionDaemonOfASuspendedWorker configures a daemon whose one-connection database
+// already carries an issue at work with a suspended implementer.
 //
 // The fixture is written over the test's own pool, before the one-connection DSN becomes the
-// daemon's: a seeding that shared that single connection would say nothing about the routes this
+// daemon's: a seeding that shared that single connection would say nothing about the route this
 // file measures, and the daemon migrates the database on its boot either way.
 func oneConnectionDaemonOfASuspendedWorker(t *testing.T) config.Config {
 	t.Helper()
@@ -107,14 +71,8 @@ func oneConnectionDaemonOfASuspendedWorker(t *testing.T) config.Config {
 	putPreviousRun(t, cfg, previousRun{
 		issues: []record.Issue{runningRoot(issue, phase.Implementing)},
 		slots:  []string{issue},
-		claims: []supervise.Claim{suspendedByOperator(previousClaim(t, cfg, issue, issue, claim.RoleImplementer, supervise.StateSuspended))},
+		claims: []supervise.Claim{previousClaim(t, cfg, issue, issue, claim.RoleImplementer, supervise.StateSuspended)},
 	})
 	cfg.PostgresDSN = daemonDSN(t, pool, "legion-daemon-"+strings.ToLower(randomSuffix(t)))
 	return cfg
-}
-
-// suspendedByOperator is c as an operator's suspend leaves it, a suspension no rule lifts.
-func suspendedByOperator(c supervise.Claim) supervise.Claim {
-	c.SuspendedBy = supervise.SuspendedByOperator
-	return c
 }

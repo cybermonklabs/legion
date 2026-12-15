@@ -145,7 +145,7 @@ func stopRacingARetry(t *testing.T, runner *outbox, held *heldLaunch, pair podPa
 	held.armed.Store(true)
 	retried := make(chan error, 1)
 	go func() {
-		retried <- pair.waiting.Handle(ctx, supervise.RequestAskedRetry{Claim: pair.waitingToken, By: supervise.SuspendedByOperator})
+		retried <- pair.waiting.Handle(ctx, supervise.RequestAskedRetry{Claim: pair.waitingToken, By: supervise.AskedByOperator})
 	}()
 	testwait.Receive(t, "the operator's retry of the tester to pass the wake gate", held.entered)
 	if c := pair.waiting.View().Claim; c.State != supervise.StateFailed {

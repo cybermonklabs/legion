@@ -450,10 +450,10 @@ When the decision is current, `partPlace` and `partLength` count within the same
 The entry also carries `since` for returned work, or `ownRank` and `rootKey` for a new start.
 `reason` explains the wait.
 Every issue that is not working now carries
-`why` beside that: a `state`, one of `claim_stopped` (a claim nothing will wake), `waiting`,
+`why` beside that: a `state`, one of `waiting`,
 `blocked` and `unlisted` (the record holds it in the workflow and no list places it), with a
 `reason` sentence. An issue holding an admission slot carries no `why` unless it
-also stands in `admission.waiting` or `admission.blocked`, a stranded claim names it, or its next
+also stands in `admission.waiting` or `admission.blocked`, or its next
 change's start waits for the head of the merge that change starts from, the newest merge of the run in the issue's own repository: an
 answered root reads `waiting`, a next change whose record names no merged head reads `waiting`
 until the record names the merged head (a merge recorded with its head, or GitHub's answer written onto the merge the next change starts from) or a task that names its start at the branch has reached a role, and an issue at work whose worker runs, one `held` and a root whose ask a person has

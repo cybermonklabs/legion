@@ -58,11 +58,9 @@ type Config struct {
 	// Project is the project key, which is what the record's own tables hold: an issue's
 	// `project`, a production check's, the Dispatch mirror's.
 	Project string
-	// Pods is the daemon's record of the project's released pods, which the wakes read and write
+	// Pods is the daemon's project-scoped record of claim message marks and pod volume notices
 	// (Pods, wake.go). It holds the project as the claim-keyed tables spell it, derived from
-	// Project once where it is built (store.Store.PodRecordsOf), so this configuration carries
-	// one spelling of the project and a wake can file no row under another. Nil, as in every
-	// engine built without the pod tables, wakes nothing and records no listener report.
+	// Project once where it is built (store.Store.PodRecordsOf). Nil records no listener report.
 	Pods Pods
 	// IssueLocks is the daemon's one coordination of the writers of an issue's Dispatch status
 	// (issuelock.Locks), which the API's sign_off and close_root hold from their read of Dispatch
@@ -698,9 +696,8 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	// what this mark is for. And the daemon's own sends of work the record already owes a phase
 	// worker are starts that mark nothing (startOrOwe's reassertion): every send of an owed
 	// entry — admission's sweep on every pass and each minute, its slot repair, readyWorkerTask,
-	// the boot's resume by rule, the cutover's one-time repair (cutoverMergerRepair) and the
-	// silence repair (sendOwedEntry) — and the phase's resume task the boot's resume, the
-	// cutover's repair and the silence repair send a claim level with its entry. The
+	// the boot's resume by rule and the silence repair (sendOwedEntry) — and the phase's resume
+	// task the boot's resume and the silence repair send a claim level with its entry. The
 	// movement is the fact that raised the entry, which the transition's phase write and its
 	// start mark below (Engine.transition, StartOrOwe), and not each delivery of it.
 	// An event that changed nothing of the issue but the priority Dispatch resolves it to — an

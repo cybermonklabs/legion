@@ -258,13 +258,6 @@ func TestTheArchitectSweepRefusesEveryRootItsReachLeavesOut(t *testing.T) {
 			why: "the notice that moved it there is what tells its architect",
 		},
 		{
-			name: "a root whose architect claim an operator suspended",
-			change: func(f *architectSweepFixture) {
-				f.state, f.suspendedBy = supervise.StateSuspended, supervise.SuspendedByOperator
-			},
-			why: "`legion claims suspend` suspended that architect, and an operator's suspension holds against every rule of the daemon's (supervise's Claim.RuleHolds)",
-		},
-		{
 			name: "a root whose architect claim is retired", change: func(f *architectSweepFixture) { f.state = supervise.StateRetired },
 			why: "a retired claim was stopped, and a start here would hand the operator back the worker they stopped",
 		},
@@ -401,7 +394,7 @@ func TestTheArchitectSweepRaisesTheEntryOfARootWhoseArchitectRowNamesNone(t *tes
 //
 // Three roots stand together: one whose architect claim does not exist at all, which is the row
 // the rule creates the claim with; one whose claim was given the entry before, which is sent the
-// work once; and one whose claim an operator stopped, which is left alone throughout.
+// work once; and one whose claim an operator stopped, so retired, which is left alone throughout.
 func TestTheArchitectSweepWritesOneStartOverRepeatedPasses(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -412,7 +405,7 @@ func TestTheArchitectSweepWritesOneStartOverRepeatedPasses(t *testing.T) {
 	seedArchitectSweepRoot(t, pool, noClaim)
 	seedArchitectSweepRoot(t, pool, architectSweepRoot(behind))
 	operatorStopped := architectSweepRoot(stopped)
-	operatorStopped.state, operatorStopped.suspendedBy = supervise.StateSuspended, supervise.SuspendedByOperator
+	operatorStopped.state = supervise.StateRetired
 	seedArchitectSweepRoot(t, pool, operatorStopped)
 
 	var first []convergeStart

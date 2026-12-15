@@ -52,7 +52,7 @@ import (
 // than waiting out the hour. A retry that reaches the machine itself (machineRetry) is that reset
 // there (supervise.RequestAskedRetry).
 func (s *server) retryStart(w http.ResponseWriter, r *http.Request, m *supervise.Machine, token claim.Token, fresh bool,
-	forgot string, by supervise.SuspendSource) (status int, notRestarted string, started, ok bool) {
+	forgot string, by supervise.Asker) (status int, notRestarted string, started, ok bool) {
 	c := m.Claim()
 	if supervise.FailedOrRetired(c.State) {
 		if isPhaseWorker(c.Role) {
@@ -325,7 +325,7 @@ func (w slotWait) runs(token claim.Token) string {
 // holds for the agent's turn answers 202, as every operator request on an agent answers one
 // (claimRequest).
 func (s *server) machineRetry(w http.ResponseWriter, r *http.Request, m *supervise.Machine, token claim.Token, fresh bool,
-	forgot string, by supervise.SuspendSource) (status int, notRestarted string, started, ok bool) {
+	forgot string, by supervise.Asker) (status int, notRestarted string, started, ok bool) {
 	underWay, stopping, err := s.startUnderWay(r, m, token, "retry", supervise.RequestAskedRetry{Claim: token, FreshSession: fresh, By: by})
 	switch {
 	case stopping != "":
@@ -342,15 +342,15 @@ func (s *server) machineRetry(w http.ResponseWriter, r *http.Request, m *supervi
 }
 
 // refusedByTheMachine is whether err is the machine declining a start it was asked for: a state
-// that does not allow it (supervise.RefusedError), a suspension that holds the agent
-// (holdRefusal), or a wait, such as a tree whose cleanup is reserved (wait.ErrWaiting). Anything
-// else is the daemon failing to carry the start out, a launch write the store did not take among
-// them, after which the claim may stand launching and try again. Only a refusal is answered as what
-// a fresh session did after its forget (refusedAfterTheForget, dispatch://INFRA-5649 R2), which
-// names the workflow's, the machine's and the hold's; a failure stays the failure it is.
+// that does not allow it (supervise.RefusedError), or a wait, such as a tree whose cleanup is
+// reserved (wait.ErrWaiting). Anything else is the daemon failing to carry the start out, a launch
+// write the store did not take among them, after which the claim may stand launching and try
+// again. Only a refusal is answered as what a fresh session did after its forget
+// (refusedAfterTheForget, dispatch://INFRA-5649 R2), which names the workflow's and the machine's;
+// a failure stays the failure it is.
 func refusedByTheMachine(err error) bool {
 	var refused *supervise.RefusedError
-	return errors.As(err, &refused) || holdRefusal(err) || errors.Is(err, wait.ErrWaiting)
+	return errors.As(err, &refused) || errors.Is(err, wait.ErrWaiting)
 }
 
 // failedAfterTheForget is err with leftBehind's words, for a failure the daemon answers as an
@@ -404,17 +404,12 @@ func (s *server) refusedAfterTheForget(w http.ResponseWriter, r *http.Request, m
 // forgetRecordedSession has the claim drop the session it recorded, for a caller that is
 // starting the agent in a new one (freshSession), and hands back the machine's refusal, if any, for
 // that caller to answer: an agent running the session, which no fresh session reaches, one whose
-// claim recorded another session since the route read it, one a suspension above by — the caller,
-// whose resume would start the agent — took over since the route read it
-// (supervise.RequestForgetSession.By), or a forget the store would not write. What such a
-// refusal means depends on what the caller did before it — a fresh session that had already
-// stopped the agent gives it as a sentence of its answer (notStartedAgain) — so this writes no
-// answer of its own.
+// claim recorded another session since the route read it, or a forget the store would not write.
+// What such a refusal means depends on what the caller did before it — a fresh session that had
+// already stopped the agent gives it as a sentence of its answer (notStartedAgain) — so this
+// writes no answer of its own.
 func (s *server) forgetRecordedSession(r *http.Request, m *supervise.Machine, token claim.Token, session string,
-	by supervise.SuspendSource) error {
-	if s.beforeForgetSessionHandle != nil {
-		s.beforeForgetSessionHandle()
-	}
+	by supervise.Asker) error {
 	ctx, decided := s.decision(r, token)
 	defer decided()
 	if err := m.Handle(ctx, supervise.RequestForgetSession{Claim: token, Session: session, By: by}); err != nil {

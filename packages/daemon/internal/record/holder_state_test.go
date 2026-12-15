@@ -89,12 +89,6 @@ func TestHolderState(t *testing.T) {
 				facts: facts, state: HolderWorking, since: holderMinutesBefore(10)}
 		}(),
 		{name: "phase held", facts: heldHolderFacts(holderMinutesBefore(40)), state: HolderStopped, since: holderMinutesBefore(40)},
-		func() row {
-			facts := holderFactsAt(phase.Implementing)
-			facts.Stranded, facts.StoppedAt = true, holderMinutesBefore(35)
-			return row{name: "a claim stranded, claim_stopped in the issue's why, no turn",
-				facts: facts, state: HolderStopped, since: holderMinutesBefore(35)}
-		}(),
 		{name: "a root in awaiting_person on an ask, no turn",
 			facts: awaitingHolderFacts(Awaiting{Ask: "ask-1"}, holderMinutesBefore(120)), state: HolderPerson, since: holderMinutesBefore(120)},
 		{name: "a root in awaiting_person on its design gate, no turn",
@@ -131,11 +125,6 @@ func TestHolderState(t *testing.T) {
 		{name: "phase held, the hold's start unknown to the record", facts: heldHolderFacts(nil), state: HolderStopped},
 		func() row {
 			facts := holderFactsAt(phase.Implementing)
-			facts.Stranded = true
-			return row{name: "a claim stranded, its stop unknown to the record", facts: facts, state: HolderStopped}
-		}(),
-		func() row {
-			facts := holderFactsAt(phase.Implementing)
 			facts.WaitsOnIssue = true
 			return row{name: "a wait on an issue, its start unknown to the record", facts: facts, state: HolderIssue}
 		}(),
@@ -149,9 +138,9 @@ func TestHolderState(t *testing.T) {
 		})
 	}
 
-	// One way to make each state hold for a holder, touching no field another of them touches,
-	// and the time it gives that state. Stopped is made by a stranded claim rather than by
-	// phase held, because person sets the phase too.
+	// One way to make each state hold for a holder, touching no field another of them touches
+	// but the phase, and the time it gives that state. Stopped sets the phase held after person
+	// sets it, so each maker of an earlier state runs last.
 	makes := map[HolderState]func(*HolderFacts) *time.Time{
 		HolderWorking: func(facts *HolderFacts) *time.Time {
 			at := holderMinutesBefore(7)
@@ -159,8 +148,9 @@ func TestHolderState(t *testing.T) {
 			return at
 		},
 		HolderStopped: func(facts *HolderFacts) *time.Time {
-			facts.Stranded, facts.StoppedAt = true, holderMinutesBefore(33)
-			return facts.StoppedAt
+			facts.Issue.Phase, facts.Issue.Hold = phase.Held, &Hold{From: phase.Implementing}
+			facts.HeldSince = holderMinutesBefore(33)
+			return facts.HeldSince
 		},
 		HolderPerson: func(facts *HolderFacts) *time.Time {
 			at := holderMinutesBefore(95)

@@ -24,33 +24,17 @@ type ClaimRequest struct {
 	PlanTask string `json:"planTask,omitempty"`
 }
 
-// agentAction is one of the six agent actions in the words its own refusals name it by, which
+// agentAction is one of the four agent actions in the words its own refusals name it by, which
 // every door it has gives; each action is described in this one place. name reads inside a
 // sentence about the action, and invalidRole is what the door's refusal of the role `controller`
 // (INVALID_ROLE) says the action does not do to the project's own controller, which no role names
-// (agentDoor). request is the word for the request the stop, the suspension and the resume each
-// make as a single event to the claim's machine, which the daemon's stop and the machine's
-// refusals name it by (agentEventAction, postClaimEvent, operationFailure), and did is what the
-// log line of a stop, a retry, a suspension or a resume that ran says the caller did to the agent
-// (answerAgentAction). The retry starts the agent through retryStart, the start the operator's
-// own retry route makes too, rather than one event, so it leaves request empty (retryAgent,
-// retryStart); the two recoveries write their own answers and log lines, and leave both empty.
-//
-// refusesATurn is whether the machine's refusal of one of those three events in state working
-// is answered as a claim in a turn (refuseAgentAction, refuseClaimInATurn): the resume's
-// alone is, since a resume reaches no agent in a turn, and reaches names the states it does
-// reach. The stop's is not: the machine refuses a stop of an agent whose claim is working only
-// for a tree's root, and that is the root's own refusal, in the machine's words
-// (operationFailure). Nor is the suspension's, which is held for a turn rather than refused for it.
-// The retry reaches no agent in a turn either, and refuses one from retryAgent's own read of the
-// claim's state before the machine is asked anything, so it leaves refusesATurn false and names
-// its states in reaches.
-// controllerPassesHold is whether the controller's request is let past the operator's
-// suspension at the door rather than refused there (agentDoor, supervise.Claim.HeldAgainst):
-// the compaction's alone, which stops, takes over and lifts no suspension, so an agent the
-// operator's suspension holds is answered by the compaction's own refusals of its claim as it
-// stands, which name the operator's resume as what starts it (refuseHeldSuspension,
-// refuseState, holdSentences).
+// (agentDoor). request is the word for the request the stop makes as a single event to the
+// claim's machine, which the daemon's stop and the machine's refusals name it by
+// (stopAgent, postClaimEvent, operationFailure), and did is what the log line of a stop or
+// a retry that ran says the caller did to the agent (answerAgentAction). The retry starts the
+// agent through retryStart, the start the operator's own retry route makes too, rather than one
+// event, so it leaves request empty (retryAgent, retryStart); the two recoveries write their own
+// answers and log lines, and leave both empty.
 //
 // cutsTheTurn is what the refusal of an agent whose claim is stored working says the action would
 // do to that agent's running turn (refuseInATurn), and reaches is the states the action does
@@ -69,68 +53,46 @@ type ClaimRequest struct {
 //
 // No field says which action a paused project refuses: each door that starts a turn refuses it
 // itself, 409 PROJECT_PAUSED with the pause that stands, after the door and before an event for the
-// agent action is posted to its machine (refusedWhilePaused), as the operator's doors do. The
-// resume refuses it in its own event builder (resumeAgent), as the operator's resume does
-// (resumeEvent), the retry before its read of the claim's state (retryAgent), and the two
-// recoveries in the paths they share with the operator's door (freshSession, compact). No agent
-// action undoes the pause, which the project's resume alone lifts. The stop and the suspension
-// start nothing and are let through, as the operator's are.
-//
-// startsTheAgent is whether the action's event starts the agent's session, the resume's alone:
-// its answer is given once the start is under way, never once it ended (agentEventAction,
-// startUnderWay, dispatch://INFRA-5649 R4), as the operator's resume is answered.
+// agent action is posted to its machine (refusedWhilePaused), as the operator's doors do: the
+// retry before its read of the claim's state (retryAgent), and the two recoveries in the paths
+// they share with the operator's door (freshSession, compact). No agent action undoes the pause,
+// which the project's resume alone lifts. The stop starts nothing and is let through, as the
+// operator's is.
 type agentAction struct {
-	name                 string
-	invalidRole          string
-	request              string
-	did                  string
-	refusesATurn         bool
-	controllerPassesHold bool
-	startsTheAgent       bool
-	cutsTheTurn          string
-	reaches              string
-	liveStates           string
+	name        string
+	invalidRole string
+	request     string
+	did         string
+	cutsTheTurn string
+	reaches     string
+	liveStates  string
 }
 
 // claimTarget is the claim of the agent an action of the agent door named, read and
 // authenticated: the machine to run the effect on, the issue and role the caller spelled, which
 // the route logs as the caller named them, by, who the caller is — the project's controller,
-// supervise.SuspendedByController — which is the source its suspension records and what decides
-// which suspensions refuse it (supervise.Claim.HeldAgainst), and request, the caller's request
-// carrying the step's standing, which the two recoveries run on (agentDoor, claimFreshSession,
-// claimCompact).
+// supervise.AskedByController — and request, the caller's request carrying the step's standing,
+// which the two recoveries run on (agentDoor, claimFreshSession, claimCompact).
 type claimTarget struct {
 	machine *supervise.Machine
 	token   claim.Token
 	issue   string
 	role    claim.Role
-	by      supervise.SuspendSource
+	by      supervise.Asker
 	request *http.Request
 }
 
-// agentDoor is the door all six agent actions come through — the two recoveries
-// (claimFreshSession, claimCompact) and the four that stop, retry, suspend and resume an agent
-// (stopAgent, retryAgent, suspendAgent, resumeAgent): the agent is named by its issue and role
-// rather than by a token the caller never sees, and the caller is its project's controller rather
-// than the operator. It answers every refusal of the body, the grant and the lookup itself, and
-// reports false when it has; only the effect behind it differs between the six.
+// agentDoor is the door all four agent actions come through — the two recoveries
+// (claimFreshSession, claimCompact) and the two that stop and retry an agent (stopAgent,
+// retryAgent): the agent is named by its issue and role rather than by a token the caller never
+// sees, and the caller is its project's controller rather than the operator. It answers every
+// refusal of the body, the grant and the lookup itself, and reports false when it has; only the
+// effect behind it differs between the four.
 //
 // The controller's grant is the one grant it takes, and the controller reaches every agent of its
 // project. Every other grant, an architect's or a phase worker's, is refused 403
 // CONTROLLER_REQUIRED before the claim is looked up, so nothing of any claim is read or changed
 // for it.
-//
-// An agent the operator's suspension holds, held for a turn or landed, is refused here before the
-// action asks anything (supervise.Claim.HeldAgainst, refuseHold: SUSPENDED_BY_OPERATOR). So a held
-// suspension and a landed one take one code at every action, where the action's own refusals
-// would give a held one the code of the claim's state (refuseHeldSuspension, refuseClaimInATurn).
-// An operator's suspension that lands after this read is still the machine's to refuse, and each
-// action that names its caller to the machine answers that refusal as the hold it is
-// (refuseAgentAction, freshSession). The compaction never meets that refusal: the machine's
-// compaction carries no caller (supervise.RequestCompact), so an agent such a suspension holds is
-// answered by the compaction's own refusals of its claim's state, which name the holder's resume
-// as what starts it (refuseState, holdSentences). The compaction is the one request let past such
-// a suspension at this door (agentAction.controllerPassesHold).
 //
 // The controller is refused its own agent here and nowhere else: the token is the claim of the
 // agent that works the role's step of the issue (workerToken), which the issue's role names, or
@@ -203,24 +165,17 @@ func (s *server) agentDoor(w http.ResponseWriter, r *http.Request, op agentActio
 	if req.Claim != "" {
 		token = claim.Token(req.Claim)
 	}
-	by := supervise.SuspendedByController
+	by := supervise.AskedByController
 	m, supervised := s.supervisor.Machine(token)
 	if !supervised {
 		s.writeFailure(w, r, http.StatusNotFound, "NO_CLAIM", "no claim "+string(token))
 		return claimTarget{}, false
 	}
-	if req.Claim != "" || !op.controllerPassesHold {
-		view := m.View()
-		if req.Claim != "" && view.Claim.Role != role {
+	if req.Claim != "" {
+		if held := m.View().Claim.Role; held != role {
 			s.writeFailure(w, r, http.StatusConflict, "CLAIM_NOT_OF_ROLE", fmt.Sprintf(
-				"claim %s holds the role %s of %s, not %s: name the role it holds", token, view.Claim.Role, req.Issue, role))
+				"claim %s holds the role %s of %s, not %s: name the role it holds", token, held, req.Issue, role))
 			return claimTarget{}, false
-		}
-		if !op.controllerPassesHold {
-			if err := view.HeldAgainst(by); err != nil {
-				s.refuseHold(w, r, token, op, by, err, nothingChanged)
-				return claimTarget{}, false
-			}
 		}
 	}
 	request := r

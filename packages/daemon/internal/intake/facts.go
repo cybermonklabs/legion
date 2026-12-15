@@ -2917,8 +2917,8 @@ func (OwnersAcceptanceRepair) namedIssue() (string, bool) { return "", false }
 // CheckReport is the checking role's report on one look of its issue's production check:
 // the `legion` tool's `handoff_complete` on an issue whose check is open (api/handoff.go),
 // carrying no commit. Verdict is pass, pending or fail; Summary is what the agent saw. Look is
-// the look the route read as the check's current one, so a report of a look its bound or a hold
-// already ended is refused rather than recorded against the look after it. WakeAt is when the
+// the look the route read as the check's current one, so a report of a look its bound already
+// ended is refused rather than recorded against the look after it. WakeAt is when the
 // agent asks for its next look, which a pending on a look that is not the check's last carries
 // and no other report does (the route holds it to that: CHECK_WAKE_REQUIRED,
 // CHECK_WAKE_UNEXPECTED); the engine clamps it and writes the check's one wake row for it.
@@ -2963,10 +2963,8 @@ func CheckWakeOf(issue string, wake record.CheckWakeDue) CheckWakeDue {
 }
 
 // CheckLookEnded is a look of issue Issue's production check ending with no report: Cause is
-// `look bound` (the check_look row due at the look's bound), `operator hold` or `controller hold`
-// (a check start the outbox met a suspension of the check's role on, which holds against every
-// rule, named by whose it is) or `claim failed` (the implementer's claim
-// failed in the look). Look names the look, so a row of a look already ended changes nothing,
+// `look bound` (the check_look row due at the look's bound) or `claim failed` (the implementer's
+// claim failed in the look). Look names the look, so a row of a look already ended changes nothing,
 // and OpenedAt names the check, since several checks can have the same look number.
 // A zero opening can identify only the newest check at generation zero.
 type CheckLookEnded struct {

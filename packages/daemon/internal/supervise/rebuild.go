@@ -98,16 +98,13 @@ func (m *Machine) withheld() error {
 	return nil
 }
 
-// asksAnEnd is whether ev is an end a person or the controller asked of the claim: a stop or a
-// suspension their route originated (RequestStop.Asked, RequestSuspend.Asked), or the operator's
-// close, which only the operator's close route sends and so carries no flag. Every other event
-// is the daemon's own or the agent's, whatever source it names, and is paced by the window as
-// every decision of the daemon's own is.
+// asksAnEnd is whether ev is an end a person or the controller asked of the claim: a stop their
+// route originated (RequestStop.Asked), or the operator's close, which only the operator's close
+// route sends and so carries no flag. Every other event is the daemon's own or the agent's,
+// whatever source it names, and is paced by the window as every decision of the daemon's own is.
 func asksAnEnd(ev Event) bool {
 	switch r := ev.(type) {
 	case RequestStop:
-		return r.Asked
-	case RequestSuspend:
 		return r.Asked
 	case RequestOperatorClose:
 		return true
@@ -318,8 +315,8 @@ func (m *Machine) giveBackHeld() {
 //   - mu, idle, decidingMu, deciding: the lock the decision holds, and its waiters.
 //   - ctx, deps, log: the values NewMachine was given.
 //   - onDurableState: the daemon installs it after NewMachine (internal/daemon's supervisor.add).
-//   - keptPlace: the position a suspension or stop kept for the claim's next launch
-//     (keepWakePlace), still held in memory across a refused write; a spent one reads as none (IsZero).
+//   - keptPlace: the position a stop kept for the claim's next launch (keepWakePlace), still held
+//     in memory across a refused write; a spent one reads as none (IsZero).
 //   - view: readers hold the pointer, and build publishes the rebuilt claim into it.
 //   - stopping: true only inside a runtime call of this decision.
 //   - seq: a timer armed before the rebuild must stay fenced out by its sequence.

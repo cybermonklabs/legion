@@ -155,31 +155,13 @@ func assertOwesOneStart(t *testing.T, pool *pgxpool.Pool, role claim.Role, entry
 	}
 }
 
-// assertNotStranded is A3's fourth assertion: nothing reports the worker whose task waits for a
-// slot as a claim nothing will wake. A claim between turns is no candidate of Stranded at all,
-// and the rule that carries the case is the one for a suspended worker: the start it waits for is
-// queued, unclaimable until the slot comes, and StartFor counts that queued row, so the worker is
-// covered whatever suspends it next.
-func assertNotStranded(t *testing.T, pool *pgxpool.Pool, role claim.Role, token claim.Token, stands phase.Phase) {
+// assertStartForCountsTheQueuedStart is A3's fourth assertion: the start the worker waits for is
+// queued, unclaimable until the slot comes, and StartFor counts that queued row, so no second start
+// is owed to the worker whatever suspends it next.
+func assertStartForCountsTheQueuedStart(t *testing.T, pool *pgxpool.Pool, role claim.Role, token claim.Token, stands phase.Phase) {
 	t.Helper()
-	project, err := claim.ProjectToken("LEGION")
-	if err != nil {
-		t.Fatal(err)
-	}
-	live := supervise.Claim{Token: token, Project: project, Tree: returnIssue, Issue: returnIssue, Role: role, Generation: 1, State: supervise.StateIdle}
-	suspended := live
-	suspended.State = supervise.StateSuspended
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		store := record.NewStore()
-		for _, c := range []supervise.Claim{live, suspended} {
-			stranded, err := Stranded(t.Context(), tx, store, "LEGION", nil, []supervise.Claim{c})
-			if err != nil {
-				return err
-			}
-			if len(stranded) != 0 {
-				t.Fatalf("Stranded names %+v for the %s claim, want nothing: its start is queued, held for the issue's slot", stranded, c.State)
-			}
-		}
 		root, err := store.Issue(t.Context(), tx, returnIssue)
 		if err != nil {
 			return err
@@ -343,7 +325,7 @@ func TestEveryReturnAppliesAtOnceAndOwesItsWorkerOneStart(t *testing.T) {
 				t.Fatalf("the %s's task %q, want the last transition's, naming %q", tc.role, task, tc.task)
 			}
 			assertOwesOneStart(t, pool, tc.role, entry, task, engine.now())
-			assertNotStranded(t, pool, tc.role, token, tc.want)
+			assertStartForCountsTheQueuedStart(t, pool, tc.role, token, tc.want)
 			assertTheSlotDeliversOnce(t, pool, tc.role, entry, task, engine.now())
 		})
 	}

@@ -237,7 +237,7 @@ func TestAStartCutShortByItsContextLeavesNoLeakCheckCause(t *testing.T) {
 	<-started
 	suspended := make(chan error, 1)
 	go func() {
-		suspended <- h.handle(RequestSuspend{Claim: h.token, Reason: "the operator suspended it", By: SuspendedByOperator})
+		suspended <- h.handle(RequestSuspend{Claim: h.token, Reason: "the daemon suspended it", By: SuspendedByDaemon})
 	}()
 	if err := <-cut; err == nil {
 		t.Fatal("the start ran to completion, want it cut short by the suspension")

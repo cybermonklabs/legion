@@ -278,9 +278,7 @@ const (
 // session and assignment. A worker whose phase is over is given nothing: the issue has
 // left the phase for one its role does not work (the step's own task stands elsewhere), or the
 // phase's terminating fact has come (PhaseFinished). The ready does not read a phase row's
-// completion (record.PhaseRow.CompletedAt), which the silence repair reads (PhaseWorkerOwedTurn):
-// a merger that the boot relaunches with a READY completion still on its row is owed its merging
-// task at its ready (cutoverMergerRepair).
+// completion (record.PhaseRow.CompletedAt), which the silence repair reads (PhaseWorkerOwedTurn).
 //
 // The daemon's own delivery of a relaunch's record is no task (supervise.HoldsTask), so a claim
 // that holds that alone is read as holding nothing. The phase's task that this queues takes that

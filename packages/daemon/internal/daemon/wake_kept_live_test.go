@@ -105,20 +105,19 @@ func TestABootedDaemonGivesARestartedClaimThePlaceOfItsWaitingLaunch(t *testing.
 	// The target joins while three older First places are absent. Their return must put all
 	// three back ahead of it and move its estimate by the turns they restored.
 	for _, w := range older {
-		r.controllerAction(controller, "/legion/v1/agents/suspend", w)
-		r.suspended(w)
+		r.stoppedByController(controller, w)
 	}
-	r.checkpoint("three older First places suspended")
+	r.checkpoint("three older First places stopped")
 	r.clock.advanceTo(r.origin.Add(testWakeInterval / 6))
-	target := r.deathWake("target joined while three older places were suspended", live[401], false)
+	target := r.deathWake("target joined while three older places were stopped", live[401], false)
 	withoutOlder := r.checkpoint("target alone ahead of the Second backlog")[target.key]
 	r.clock.advanceTo(r.origin.Add(2 * testWakeInterval / 6))
 	for _, w := range older {
-		r.controllerAction(controller, "/legion/v1/agents/resume", w)
+		r.controllerAction(controller, "/legion/v1/agents/retry", w)
 		w.waiting, w.kept, w.entry = true, true, r.turn
 	}
 	withOlder := r.checkpoint("all three older First places restored ahead of the target")
-	charged := r.deathWake("charged-death suspend/resume", live[402], false)
+	charged := r.deathWake("charged-death stop/retry", live[402], false)
 	h1 := r.deathWake("First join after charged relaunch H1", live[403], false)
 	h2 := r.deathWake("First join after charged relaunch H2", live[404], false)
 	h3 := r.deathWake("First join after charged relaunch H3", live[405], false)
@@ -179,10 +178,9 @@ func TestABootedDaemonGivesARestartedClaimThePlaceOfItsWaitingLaunch(t *testing.
 	// Leave the charged relaunch absent past its old exact turn. H1 takes that turn, while
 	// H2/H3 still wait. Marks after the first turn append behind those existing First wakes.
 	r.clock.advanceTo(r.origin.Add(5 * testWakeInterval / 6))
-	oldTurn := r.checkpoint("before suspending the charged-death relaunch")[charged.key]
-	r.controllerAction(controller, "/legion/v1/agents/suspend", charged)
-	r.suspended(charged)
-	r.checkpoint("charged-death relaunch suspended, its old turn now belongs to a later wake")
+	oldTurn := r.checkpoint("before stopping the charged-death relaunch")[charged.key]
+	r.stoppedByController(controller, charged)
+	r.checkpoint("charged-death relaunch stopped, its old turn now belongs to a later wake")
 	for r.clock.Now().Before(oldTurn) {
 		r.turnOut()
 		if r.turn == 1 {
@@ -215,15 +213,15 @@ func TestABootedDaemonGivesARestartedClaimThePlaceOfItsWaitingLaunch(t *testing.
 		t.Fatalf("target's estimate %s leaves out three restored places; before return it was %s", withOlder[target.key], withoutOlder)
 	}
 	if charged.out != nil || r.rt.launchesOf(charged.key.claim) != 0 || h1.out == nil || h2.out != nil || h3.out != nil {
-		t.Fatalf("suspension did not pass the old turn with later First wakes still waiting: A=%+v H1=%+v H2=%+v H3=%+v",
+		t.Fatalf("the stop did not pass the old turn with later First wakes still waiting: A=%+v H1=%+v H2=%+v H3=%+v",
 			charged.out, h1.out, h2.out, h3.out)
 	}
-	r.awaitClaimState(charged.key.claim, supervise.StateSuspended)
-	r.controllerAction(controller, "/legion/v1/agents/resume", charged)
+	r.awaitClaimState(charged.key.claim, supervise.StateRetired)
+	r.controllerAction(controller, "/legion/v1/agents/retry", charged)
 	charged.waiting, charged.kept, charged.entry = true, true, r.turn
 	returned := r.checkpoint("charged-death relaunch returned in First at its original position")
 	if !returned[charged.key].Before(returned[h2.key]) || !returned[charged.key].Before(returned[h3.key]) {
-		t.Fatalf("later First wakes overtake charged relaunch after resume: A=%s H2=%s H3=%s",
+		t.Fatalf("later First wakes overtake charged relaunch after its retry: A=%s H2=%s H3=%s",
 			returned[charged.key], returned[h2.key], returned[h3.key])
 	}
 	laterFirst := r.deathWake("First join after the charged relaunch returned", live[406], false)
@@ -294,12 +292,12 @@ func (r *pacingLive) awaitClaimState(token claim.Token, state supervise.ClaimSta
 	})
 }
 
-func (r *pacingLive) suspended(w *pacingWake) {
+// stoppedByController is the controller's stop of w's claim, which retires it and takes its wake
+// out of the line until its retry.
+func (r *pacingLive) stoppedByController(controller *p0StartLive, w *pacingWake) {
 	r.t.Helper()
-	r.awaitClaimState(w.key.claim, supervise.StateSuspended)
-	if c := r.d.claim(w.key.claim); c.SuspendedBy != string(supervise.SuspendedByController) {
-		r.t.Fatalf("the controller's suspension is not recorded as its own: %+v", c)
-	}
+	r.controllerAction(controller, "/legion/v1/agents/stop", w)
+	r.awaitClaimState(w.key.claim, supervise.StateRetired)
 	w.waiting = false
 }
 

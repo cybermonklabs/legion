@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // An agent a project's pause stopped is no stall: its turn ended at the stop, so the record of the
@@ -75,4 +76,55 @@ func TestPodUpdateTellsNobodyOfARoundWhoseRoleThePauseStopped(t *testing.T) {
 	if calls := rig.replacements(); len(calls) != 0 {
 		t.Fatalf("ReplacePod called %d times over a pod the pause holds", len(calls))
 	}
+}
+
+// A pause that begins after the sweep's read must still stop the replacement at its last word,
+// under the pod's launch turn. Exercise both the process and no-process replacement paths.
+func TestTheLastWordRefusesAReplacementWhenTheProjectPauses(t *testing.T) {
+	t.Parallel()
+	t.Run("through a process", func(t *testing.T) {
+		flag := &orderPause{}
+		rig := newPodUpdateRigWith(t, podUpdateRigOptions{paused: flag.Paused}, readyWorker(claim.RoleImplementer))
+		rig.drifts(podUpdateDrift)
+		rig.tick()
+		rig.awaitAsked(claim.RoleImplementer, podUpdateRound)
+		rig.signal(claim.RoleImplementer, "a1b2c3d")
+		rig.settleAll()
+		entered := false
+		rig.rt.HoldReplacePod(func() {
+			rig.rt.HoldReplacePod(nil)
+			entered = true
+			flag.id.Store(1)
+		})
+		testwait.Eventually(t, "the replacement to reach its last word", func() bool {
+			rig.tick()
+			return entered
+		})
+		if refused, made := len(rig.rt.CallsOf("ReplacePodNotDue")), len(rig.replacements()); refused != 1 || made != 0 {
+			t.Fatalf("the last word refused %d replacements and made %d, want one refusal and no replacement", refused, made)
+		}
+		rig.wantRefusedUnderTurn(backgroundNotDueLine, "a project's pause holds the pod")
+	})
+
+	t.Run("by issue", func(t *testing.T) {
+		flag := &orderPause{}
+		rig := newPodUpdateRigWith(t, podUpdateRigOptions{paused: flag.Paused},
+			releasedUnasked(claim.RoleImplementer), answeredThenSuspended(claim.RoleTester))
+		rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
+		entered := false
+		rig.rt.HoldReplaceIssuePod(func() {
+			rig.rt.HoldReplaceIssuePod(nil)
+			entered = true
+			flag.id.Store(1)
+		})
+		testwait.Eventually(t, "the replacement by issue to reach its last word", func() bool {
+			rig.tick()
+			return entered
+		})
+		if refused, made := len(rig.rt.CallsOf("ReplaceIssuePodNotDue")), len(rig.issueReplacements()); refused != 1 || made != 0 {
+			t.Fatalf("the last word refused %d issue replacements and made %d, want one refusal and no replacement", refused, made)
+		}
+		rig.wantRefusedUnderTurn("supervise: this update round's replacement by issue was no longer due when its pod's launch turn came; nothing was replaced and the round stays open",
+			"a project's pause holds the pod")
+	})
 }

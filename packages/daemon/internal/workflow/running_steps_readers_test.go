@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // twoRunningTasks writes key's plan at generation of three tasks, each with the steps `implementer
@@ -70,7 +69,6 @@ func twoRunningTasks(t *testing.T, pool *pgxpool.Pool, key string, generation ui
 //     readyWorkerTask reads), at the phase its step runs as (record.RunningStep.Phase);
 //   - the silence repair names each step's worker its unprompted worker (unpromptedPhaseWorker,
 //     which phaseWorkerRecord's guard shares);
-//   - the stranded-claim report names each step's failed claim (Stranded);
 //   - a promotion selects each step's worker and task scope (OpenStepWorkers).
 //
 // An issue of one task reaches its one role on each path, since the steps of an issue of one
@@ -194,26 +192,6 @@ func TestEachResumePathReachesEachRunningStep(t *testing.T) {
 			if got, want := unpromptedPhaseWorker(s.issue, s.root, s.gate, s.role, step.Phase, s.run), slices.Contains(reached, role); got != want {
 				t.Errorf("the %s, up between turns with no task, is named the unprompted worker of a running step %t, want %t", role, got, want)
 			}
-		}
-	})
-
-	t.Run("the stranded claim", func(t *testing.T) {
-		issue := strandedIssue(key, key, phase.Implementing)
-		issue.Running = stored.Running
-		var claims []supervise.Claim
-		saved := map[claim.Token]supervise.Claim{}
-		for _, role := range roles {
-			c := strandedClaim(t, key, key, role, supervise.StateFailed)
-			claims = append(claims, c)
-			saved[c.Token] = c
-		}
-		s := &strandedStore{issues: []record.Issue{issue}, slots: slotsOf(key), claims: saved}
-		got, err := Stranded(t.Context(), nil, s, "LEGION", nil, claims)
-		if err != nil {
-			t.Fatalf("Stranded: %v", err)
-		}
-		if want := claims[:2]; !slices.Equal(names(got), names(want)) {
-			t.Fatalf("stranded = %v, want %v: each running step's failed claim once", names(got), names(want))
 		}
 	})
 

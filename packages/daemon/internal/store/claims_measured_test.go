@@ -207,10 +207,9 @@ func TestTheMeasuredPairsCoverTheProblemAndEveryChangedStatement(t *testing.T) {
 // closed issues, ALPHA-10001 to ALPHA-33160), under 26 trees (roots ALPHA-1, ALPHA-201, …,
 // ALPHA-5001), each holding about 200 live issues and 890 closed ones, as a production tree holds
 // the retired claims of its closed children; a pending delivery for about every fifth live claim,
-// the issues rows of the live issues, 50 slots, a pause pod hold over each issue holding a slot
-// (measuredSeedHolds), and each claim's failure padded with 256 characters of digests, so the rows
-// take about the room production's whole-table read of claims took, 14,052 rows in 6,399 shared
-// blocks (a reference for the workload, not a measure of a row's width).
+// the issues rows of the live issues, 50 slots, and each claim's failure padded with 256 characters
+// of digests, so the rows take about the room production's whole-table read of claims took,
+// 14,052 rows in 6,399 shared blocks (a reference for the workload, not a measure of a row's width).
 const measuredSeed = `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 	failure, launch_failures, prompt_failures, prompt_retires, uncertain_streak, serving_generation)
 select format('legion-alpha-alpha-%s-%s', i, r.role), 'alpha', 'ALPHA-' || ((i - 1) / 200 * 200 + 1), 'ALPHA-' || i, r.role, 1,
@@ -227,20 +226,7 @@ select format('legion-alpha-alpha-%s-%s', i, r.role), 'alpha', 'ALPHA-' || ((i -
 	md5(n::text || 'e') || md5(n::text || 'f') || md5(n::text || 'g'), 0, 0, 0, 0, 1
 from generate_series(0, 115799) as n,
 	lateral (select n / 5 + 10001 as i, (array['architect', 'planner', 'implementer', 'tester', 'reviewer'])[n % 5 + 1] as role) as r;
-` + measuredSeedHolds + measuredSeedRest
-
-// measuredSeedHolds writes a pause of project ALPHA that ended, and a hold of it that stands over
-// the pod of each issue holding a slot, ALPHA-1 to ALPHA-50: the holds Store.PausePodHoldsSince
-// reads, for each of which it probes the claims of the hold's issue. The pause has ended, so no
-// read that asks whether the project is paused answers otherwise for these rows, and no other
-// statement the run measures reads either table.
-const measuredSeedHolds = `with pause as (
-	insert into project_pauses (project, began_at, by_kind, reason, ended_at, ended_by_kind, ended_by_session)
-	values ('ALPHA', now() - interval '2 hours', 'operator', 'a measured pause', now() - interval '1 hour', 'operator', '')
-	returning id, project)
-insert into project_pause_pod_holds (pause_id, project, issue, held_at)
-select pause.id, pause.project, 'ALPHA-' || i, now() - interval '2 hours' from pause, generate_series(1, 50) as i;
-`
+` + measuredSeedRest
 
 // measuredSpreadSeed writes measuredSeed's rows, its claims in one statement ordered by each claim's
 // place within its own kind, (n + 0.5) / 25200 for the nth live claim and (n + 0.5) / 115800 for

@@ -77,19 +77,12 @@ export interface LegionControllerToolSession {
 export type LegionToolSession = LegionClaimToolSession | LegionControllerToolSession;
 
 /** The controller's actions on one agent of its project, each naming the agent by `issue` and
- * `role`: the two recoveries and the four the operator runs as `legion claims` commands, which the
- * daemon serves the controller alone, on routes of their own. Declared before every other list of
- * the tool's operations, which take them from here: an agent action added to this list is offered
- * to the controller, takes the agent's two fields, and reaches its own branch of `execute`, so
- * none can fall through into another operation's. */
-const AGENT_ACTIONS = [
-  "fresh_session",
-  "compact",
-  "stop",
-  "retry",
-  "suspend",
-  "resume_agent",
-] as const;
+ * `role`: the two recoveries and the two the operator runs as `legion claims` commands, stop and
+ * retry, which the daemon serves the controller alone, on routes of their own. Declared before
+ * every other list of the tool's operations, which take them from here: an agent action added to
+ * this list is offered to the controller, takes the agent's two fields, and reaches its own branch
+ * of `execute`, so none can fall through into another operation's. */
+const AGENT_ACTIONS = ["fresh_session", "compact", "stop", "retry"] as const;
 
 type AgentAction = (typeof AGENT_ACTIONS)[number];
 
@@ -199,17 +192,12 @@ async function agentAction(
       // restart, and naming the refusal where the agent came back owing no task and the workflow
       // refused the restart that would have handed it one.
       return jsonSuccess(await client.freshSession(request));
-    // Four of the six agent actions (stop, retry, suspend, resume_agent) answer the claim's state
-    // after the action, with who holds a suspension over the agent, so the caller reads whether its
-    // own resume_agent lifts it.
+    // Two of the four agent actions (stop, retry) answer the claim's state after the action, with
+    // whose suspension is over the agent.
     case "stop":
       return jsonSuccess(await client.stopAgent(request));
     case "retry":
       return jsonSuccess(await client.retryAgent(request));
-    case "suspend":
-      return jsonSuccess(await client.suspendAgent(request));
-    case "resume_agent":
-      return jsonSuccess(await client.resumeAgent(request));
   }
 }
 
@@ -1209,10 +1197,7 @@ export function createLegionTool(deps: {
         "if the read fails, the round keeps the pod and ends with no replacement, and the daemon tells the open " +
         "phase's worker or the issue's architect. So a round that ended did not always replace the pod. Before you " +
         "tell a person that the pod was replaced, read the pod uid on the issue's claims (read_state, " +
-        "locator.sandbox.podUid): the same uid as before the request means that the round kept the pod. A " +
-        "suspension by the operator or the controller over a role the round asks keeps the " +
-        "pod past the bound, until a resume of that role lifts it. The controller's own suspension counts too, so a controller that " +
-        "suspended a role and then asks replace_pod waits on itself, and the round comes back as update-stalled. " +
+        "locator.sandbox.podUid): the same uid as before the request means that the round kept the pod. " +
         "replace_pod is the one way the controller removes an issue pod whose workspace can hold work. The " +
         "answer names the round, its reasons, and opened, which is false when a round was already open over the pod. " +
         "The daemon refuses it for an issue of another project and for an issue with no claim that it supervises " +
@@ -1274,16 +1259,10 @@ export function createLegionTool(deps: {
         "one whose claim records no process to read, and for one whose claim moved under the request and that a later view " +
         "finds no longer working before a second read or that a second read finds gone once more, each left exactly as the request found it " +
         "(CLAIM_UNSETTLED; an agent whose claim moved is otherwise answered as that second read finds it), for an agent a " +
-        "suspension that does not outrank yours is held over, in whatever state the hold found it (CLAIM_IN_A_TURN where " +
+        "suspension is held over, in whatever state the hold found it (CLAIM_IN_A_TURN where " +
         "its claim is working, CLAIM_UNSETTLED where it is not), for an agent whose claim is between states — " +
         "queued, with its launch in flight, or left working under a relaunch the " +
-        "wake pacing parked (CLAIM_UNSETTLED) — and for role controller. Before any of those it refuses an agent " +
-        "whose suspension outranks yours, landed or waiting for a turn to end: the operator's, which only the operator " +
-        "lifts (SUSPENDED_BY_OPERATOR). A suspension that outranks yours and takes the agent over while the request " +
-        "runs ends it with the same code, after your own suspension of the agent ran: the agent keeps the session its " +
-        "claim recorded. The one exception is a fresh_session of an agent that was suspended before it, whose session " +
-        "was already left behind when that suspension refused its resume: the answer is a success with the refusal, " +
-        "naming the operator's command, in phaseNotRestarted. " +
+        "wake pacing parked (CLAIM_UNSETTLED) — and for role controller. " +
         "compact (issue, role) shortens one agent's session instead: the daemon has Oh My Pi write a text summary of the " +
         "session so far, and the agent keeps its session, its workspace and everything it knows of its issue and is sent " +
         "whatever task it owes again. Try compact first for an agent whose session a provider keeps refusing, and " +
@@ -1303,37 +1282,23 @@ export function createLegionTool(deps: {
         "reaches, or left working under a relaunch the wake pacing parked " +
         "(CLAIM_UNSETTLED) — for an agent whose role runs on Claude Code (CLAIM_NOT_ON_OMP) " +
         "and for role controller. " +
-        "stop, retry, suspend and resume_agent (issue, role), with fresh_session and compact, are the actions on an agent, " +
-        "each naming one agent by its issue and role; the four " +
+        "stop and retry (issue, role), with fresh_session and compact, are the actions on an agent, " +
+        "each naming one agent by its issue and role; the two " +
         "are the operator's own. Each answers " +
-        "the claim's state after it, with who holds a suspension over it: suspendedBy while the claim is " +
+        "the claim's state after it, with whose suspension is over it: suspendedBy while the claim is " +
         "suspended, and suspensionHeld with suspensionHeldBy while a suspension waits for a turn to end. " +
         "stop ends the agent: the daemon stops it at once, also in a turn, which loses that turn, and " +
         "retires it with its session kept on record. Only retry, or a start of its issue's phase, runs " +
-        "it again. The daemon refuses stop for a tree's root architect, which ends only with its tree: suspend " +
-        "it instead. " +
+        "it again. The daemon refuses stop for a tree's root architect, which ends only with its tree: to " +
+        "stop the tree's work, set the root issue to backlog. " +
         "retry starts an agent that failed, or that a stop retired, again in the session its claim recorded, with " +
         "new launch budgets. A phase worker is started through its issue's current phase, so it has that " +
         "phase's work, and the answer can show it failed or retired until that start runs. Where that start waits " +
         "for an admission slot its issue does not hold, the answer's phaseNotRestarted says so, naming the issues " +
         "its issue waits on, and the agent stays failed or retired until the slot comes. The daemon refuses " +
-        "retry for an agent whose claim is stored working (CLAIM_IN_A_TURN) and for a suspended agent: resume_agent that agent instead, unless the operator suspended it. " +
-        "suspend stops the agent and keeps its session and the task it owes. An agent in a turn " +
-        "keeps that turn until it ends, or until the stop timeout, which cuts the turn off, and the answer " +
-        "shows suspensionHeld until then. Your suspension holds: no rule of the daemon's starts the agent " +
-        "again until your resume_agent or the operator's legion claims resume. " +
-        "resume_agent starts a suspended agent again in the session its claim recorded, and sends it the task it owes; " +
-        "it answers once that start is under way, with the claim launching, and read_state shows how the start ended. " +
-        "The daemon refuses resume_agent for an agent whose claim is stored working (CLAIM_IN_A_TURN). " +
-        "The daemon refuses resume_agent, suspend, stop, retry and fresh_session for an agent the operator suspended, or whose " +
-        "suspension by the operator waits for a turn to end (SUSPENDED_BY_OPERATOR), before any refusal of its " +
-        "claim's state, and the request leaves the agent as it was, but where fresh_session's own suspension of the " +
-        "agent ran first, or where fresh_session left behind the session its claim recorded, so the agent starts in a " +
-        "new session once it is started: only the operator lifts the operator's suspension, so ask the operator. " +
-        "Where fresh_session had left that session behind before the operator's suspension refused its resume, the answer " +
-        "is a success, not SUSPENDED_BY_OPERATOR, with that refusal in phaseNotRestarted. " +
-        "The controller's compact is not refused the operator's suspension, and refuses such an agent " +
-        "in its own codes. The four " +
+        "retry for an agent whose claim is stored working (CLAIM_IN_A_TURN) and for a suspended agent: its " +
+        "phase's next start or task resumes it, fresh_session starts it now in a new session, and stop and then " +
+        "retry start it now in the session its claim recorded. The two " +
         "refuse role controller as fresh_session and compact do. " +
         "Each refusal says what the claim does now and which operation reaches each state. It " +
         "names no moment to come back at: ask again later, and read the claim's state in " +
@@ -1349,11 +1314,9 @@ export function createLegionTool(deps: {
         "once where none is; a role of an issue in backlog stays stopped. " +
         "The answer is the pause with endedAt and endedBy, and released, how many held rows the resume let out. The " +
         "daemon refuses a resume of a project that is not paused (PROJECT_NOT_PAUSED, naming its last pause when it has one). While " +
-        "the project is paused it refuses fresh_session, compact, retry, resume_agent and replace_pod (PROJECT_PAUSED, " +
+        "the project is paused it refuses fresh_session, compact, retry and replace_pod (PROJECT_PAUSED, " +
         "naming the pause that stands), since each would start a turn: only the project's " +
-        "resume brings back a role the pause stopped. stop and suspend still run while the project is paused. An agent a " +
-        "suspension holds when the project is resumed stays suspended until a resume_agent that may lift that " +
-        "suspension, or the operator's legion claims resume, lifts it. " +
+        "resume brings back a role the pause stopped. stop still runs while the project is paused. " +
         "A P0 issue, one Dispatch resolves to P0 (its own priority, else the nearest issue's above it), starts outside the admission cap; set_p0_bound (bound or " +
         "unbounded, reason) sets how many P0 issues may hold a slot at once, or no bound with unbounded true, whatever " +
         "legion.yaml's admission_p0_bound says, and clear_p0_bound (reason) returns to legion.yaml's; neither takes an " +

@@ -451,6 +451,74 @@ func TestEverySendOfTheTaskThatCarriedTheStartCommandCarriesItAgain(t *testing.T
 	}
 }
 
+// The task whose acknowledged prompt carried the start command keeps carrying it across a relaunch
+// (keepCarried): its process dies before any turn of it, a turn of another task of the generation
+// raises the issue's mark meanwhile, and the relaunched process is sent the task with the command,
+// which no role read.
+func TestATaskWhoseAcknowledgedPromptCarriedTheStartCommandCarriesItAcrossARelaunch(t *testing.T) {
+	mark := &branchMark{}
+	h := markedHarness(t, queuedClaim(), mark)
+	h.must(nextChangeTask())
+	if first := h.wantPrompts(1)[0]; !opensWith(first.Message, startCommand) {
+		t.Fatalf("the first send was %q, want it to open with %s", first.Message, startCommand)
+	}
+	generation := h.claimOf(h.m).Generation
+	mark.generation = 6
+	h.dies()
+	h.settle(h.m)
+	if now := h.claimOf(h.m).Generation; now == generation {
+		t.Fatalf("the death left the claim at generation %d, want a relaunch", now)
+	}
+	h.reach(StateReady)
+
+	prompts := h.wantPrompts(2)
+	if again := prompts[1]; !opensWith(again.Message, startCommand) || !strings.HasSuffix(again.Message, "implement the next change") {
+		t.Fatalf("the task went to the relaunched process as %q, want it to open with %s", again.Message, startCommand)
+	}
+	if len(mark.writes) != 0 {
+		t.Fatalf("the mark was written %v, want no write: no turn of the task began", mark.writes)
+	}
+}
+
+// A death decided while the prompt that carried the start command is in flight keeps the task,
+// and the prompt's acknowledgement that comes after it still marks the task carried (keepCarried
+// runs before the fence), so the relaunched process is sent the task with the command though a
+// turn of another task of the generation raised the issue's mark meanwhile.
+func TestATaskWhosePromptIsAcknowledgedAfterItsProcessDiedCarriesTheStartCommand(t *testing.T) {
+	mark := &branchMark{}
+	h := markedHarness(t, queuedClaim(), mark)
+	gated := newGatedConn()
+	h.conns.Register(testToken, gated)
+	if err := h.m.Handle(h.ctx, nextChangeTask()); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the prompt that carries the start command", gated.entered)
+	generation := h.claimOf(h.m).Generation
+	// Handled directly: the harness's dies settles, which waits on the gated send.
+	if err := h.m.Handle(h.ctx, RuntimeObservation{Observation: runtime.Observation{Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now()}}); err != nil {
+		t.Fatal(err)
+	}
+	h.conns.Register(testToken, h.conn)
+	mark.generation = 6
+	gated.release <- struct{}{}
+	h.settle(h.m)
+	if sent := gated.Prompts(); len(sent) != 1 || !opensWith(sent[0].Message, startCommand) {
+		t.Fatalf("the first send was %+v, want the task with its start command", sent)
+	}
+	if now := h.claimOf(h.m).Generation; now == generation {
+		t.Fatalf("the death left the claim at generation %d, want a relaunch", now)
+	}
+	h.reach(StateReady)
+
+	prompts := h.wantPrompts(1)
+	if again := prompts[0]; !opensWith(again.Message, startCommand) || !strings.HasSuffix(again.Message, "implement the next change") {
+		t.Fatalf("the task went again to the relaunched process as %q, want it to open with %s", again.Message, startCommand)
+	}
+	if len(mark.writes) != 0 {
+		t.Fatalf("the mark was written %v, want no write: no turn of the task began", mark.writes)
+	}
+}
+
 // A task that takes the place of the task that carried the start command, before any turn of that
 // task began, carries the command itself: no role read it, so the issue's mark does not stand.
 func TestATaskInThePlaceOfACarriedTaskNoTurnReadCarriesTheStartCommand(t *testing.T) {
@@ -673,46 +741,6 @@ func TestATurnAfterTheAcknowledgementThatABusyAnswerTakesBackRaisesNoMark(t *tes
 				t.Fatalf("the mark was written %v, want no write: no turn of a task that carried the command ran", mark.writes)
 			}
 		})
-	}
-}
-
-// A relaunch decided while the prompt that carried the start command is in flight keeps the task,
-// and the task goes to the new process with the command, though a turn of another task of the
-// generation raised the issue's mark meanwhile: no agent ran the prompt that carried it.
-func TestATaskARelaunchKeptStillCarriesTheStartCommand(t *testing.T) {
-	mark := &branchMark{}
-	h := markedHarness(t, queuedClaim(), mark)
-	gated := newGatedConn()
-	h.conns.Register(testToken, gated)
-	if err := h.m.Handle(h.ctx, nextChangeTask()); err != nil {
-		t.Fatal(err)
-	}
-	waitFor(t, "the prompt that carries the start command", gated.entered)
-	generation := h.claimOf(h.m).Generation
-	if err := h.m.Handle(h.ctx, RequestSuspend{Claim: testToken, By: SuspendedByOperator}); err != nil {
-		t.Fatal(err)
-	}
-	if err := h.m.Handle(h.ctx, RequestResume{Claim: testToken, By: SuspendedByOperator}); err != nil {
-		t.Fatal(err)
-	}
-	h.conns.Register(testToken, h.conn)
-	mark.generation = 6
-	gated.release <- struct{}{}
-	h.settle(h.m)
-	if sent := gated.Prompts(); len(sent) != 1 || !opensWith(sent[0].Message, startCommand) {
-		t.Fatalf("the first send was %+v, want the task with its start command", sent)
-	}
-	if now := h.claimOf(h.m).Generation; now == generation {
-		t.Fatalf("the relaunch left the claim at generation %d, want a new one", now)
-	}
-	h.reach(StateReady)
-
-	prompts := h.prompts()
-	if len(prompts) != 1 {
-		t.Fatalf("the new process was prompted %+v, want the task once", prompts)
-	}
-	if again := prompts[0]; !opensWith(again.Message, startCommand) || !strings.HasSuffix(again.Message, "implement the next change") {
-		t.Fatalf("the task went again to the new process as %q, want it to open with %s", again.Message, startCommand)
 	}
 }
 

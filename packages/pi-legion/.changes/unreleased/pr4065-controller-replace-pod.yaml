@@ -7,11 +7,8 @@ body: |-
   work, or at the round's bound. The daemon then reads the pod's workspace, and replaces the pod
   only where that read finds nothing that no branch or tag on origin holds. Where the read finds
   such work, or fails, the round keeps the pod and ends with no replacement, and the open phase's
-  worker or the issue's architect is told. A
-  suspension by the operator or the controller over a role the round asks keeps the pod past the
-  bound until a resume lifts it. The controller's own suspension counts too, so a
-  controller that suspended a role and then asks `replace_pod` waits on itself, and the round comes
-  back as `update-stalled`. The answer is the round, its reasons and whether the request opened it.
+  worker or the issue's architect is told. The answer is the round, its reasons and whether the
+  request opened it.
   It is the one way the controller removes an issue pod whose workspace may hold work. The daemon
   refuses it for an issue of another project or with no claim (`NO_CLAIM`), an issue whose claims
   run no worker in a pod (`NO_POD`), an issue whose pod is being replaced already

@@ -706,15 +706,15 @@ func stopLegion(configPath string, stdout, stderr io.Writer) int {
 }
 
 // runState prints the daemon's state. It reaches the daemon as every operator command does
-// (operatorCall): one decision of which daemon the command reads, and the bearer, which this
-// command alone may leave out, read from the same --operator-token-file.
+// (operatorCall): one decision of which daemon the command reads. The state route takes no bearer,
+// so the command has no --operator-token-file.
 func newStateCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "state",
-		Short: "print the daemon's state: admission, the project's pause, issues, pending Dispatch status writes, the claims nothing will wake, the live records' repositories GitHub did not read or a GitHub App is missing from, the durable consumers' lag, the intake's open give-ups (--json for all of it)",
+		Short: "print the daemon's state: admission, the project's pause, issues, pending Dispatch status writes, the live records' repositories GitHub did not read or a GitHub App is missing from, the durable consumers' lag, the intake's open give-ups (--json for all of it)",
 		Args:  configOnly,
 	}
-	c := newOperatorCall(cmd, "file holding the operator bearer the daemon's operator_token_file names; with it the claims nothing will wake name who suspended each", stdout, stderr)
+	c := newOperatorCall(cmd, "", stdout, stderr)
 	asJSON := cmd.Flags().Bool("json", false, "print the state as the daemon serves it")
 	cmd.RunE = runs(func(ctx context.Context, _ []string) int { return runState(ctx, c, *asJSON, stdout, stderr) })
 	return cmd
@@ -804,7 +804,6 @@ func runState(ctx context.Context, c *operatorCall, asJSON bool, stdout, stderr 
 	for _, line := range branchRefusedLines(state.Issues) {
 		fmt.Fprintln(stdout, line)
 	}
-	fmt.Fprintln(stdout, strandedSummary(state.StrandedClaims))
 	if wakes := wakesWaitingSummary(state.WakesWaiting); wakes != "" {
 		fmt.Fprintln(stdout, wakes)
 	}
@@ -1502,33 +1501,6 @@ func branchRefusedLines(issues map[string]api.Issue) []string {
 		return []string{"refused issue branches: none"}
 	}
 	return append([]string{fmt.Sprintf("refused issue branches: %d", len(lines))}, lines...)
-}
-
-// strandedPhrases is how `legion state` names each move that brings a stranded claim back
-// (api.StrandedClaim.Move) before the claims it brings back.
-var strandedPhrases = map[api.StrandedMove]string{
-	api.StrandedResume:           "resume",
-	api.StrandedSuspendedWorkers: "suspended workers, each brought back as its suspendedBy calls for (legion claims list --json)",
-	api.StrandedRetry:            "failed, retry",
-	api.StrandedWorkflowStart:    "failed or retired, needs a workflow start: the architect's retry_or_escalate of a held phase, a transition into the phase, or a tree close and re-admission",
-}
-
-// strandedSummary is the one line an operator reads for the claims nothing will wake: how many,
-// and each by issue and role under the move that brings it back (api.StrandedClaim.Move, which the
-// boot's log line groups by too). A suspended phase worker's move is the troubleshooting page's "A
-// tree does not move after a restart" for its suspendedBy, which `legion claims list --json` shows.
-func strandedSummary(stranded []api.StrandedClaim) string {
-	if len(stranded) == 0 {
-		return "claims nothing will wake: none"
-	}
-	grouped := api.StrandedByMove(stranded)
-	var groups []string
-	for _, move := range api.StrandedMoves() {
-		if named := grouped[move]; len(named) > 0 {
-			groups = append(groups, strandedPhrases[move]+" "+strings.Join(named, ", "))
-		}
-	}
-	return fmt.Sprintf("claims nothing will wake: %d — %s", len(stranded), strings.Join(groups, "; "))
 }
 
 // entryBehind is one worker the plain state names for its phase entry: the issue, the task where

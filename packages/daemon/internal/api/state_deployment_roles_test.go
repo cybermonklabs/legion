@@ -20,17 +20,12 @@ import (
 )
 
 // servedRoles is what a state body serves of the roles a deployment defines: the issues by key, the
-// admission's active issues, and the role of each stranded claim, waiting wake and pause stop by
-// issue.
+// admission's active issues, and the role of each waiting wake and pause stop by issue.
 type servedRoles struct {
 	Issues    map[string]map[string]any `json:"issues"`
 	Admission struct {
 		Active []string `json:"active"`
 	} `json:"admission"`
-	StrandedClaims []struct {
-		Issue string `json:"issue"`
-		Role  string `json:"role"`
-	} `json:"strandedClaims"`
 	WakesWaiting []struct {
 		Issue string `json:"issue"`
 		Role  string `json:"role"`
@@ -104,9 +99,8 @@ func deploymentRolesDropped() string {
 // phase implementing and in `admission.active`; LEGION-241, held from step, is held from
 // implementing for a caller at recordFieldsContract or above and names no heldFrom below it, where
 // withoutRecordFields already clears it, and is served no worker of its checker; neither names a
-// stepRole; no stranded claim names the checker; and one line names the row. At the contract,
-// LEGION-240 is at step, both name the checker, LEGION-241's checker is served as its worker, and
-// the checker's stranded claim, which the populated state's report names, is served.
+// stepRole; and one line names the row. At the contract, LEGION-240 is at step, both name the
+// checker, and LEGION-241's checker is served as its worker.
 func TestAnOlderCallerSeesAStepIssueAsAtWork(t *testing.T) {
 	var contracts []int
 	for _, row := range stateNarrowings() {
@@ -148,15 +142,6 @@ func TestAnOlderCallerSeesAStepIssueAsAtWork(t *testing.T) {
 			}
 			if workers, _ := held["workers"].(map[string]any); (workers["checker"] != nil) == older {
 				t.Errorf("LEGION-241 is served the workers %v, want its checker's among them: %t", held["workers"], !older)
-			}
-			checkers := 0
-			for _, c := range served.StrandedClaims {
-				if c.Role == "checker" {
-					checkers++
-				}
-			}
-			if want := map[bool]int{true: 0, false: 1}[older]; checkers != want {
-				t.Errorf("the stranded claims served name the checker %d times, want %d", checkers, want)
 			}
 			lines := 0
 			for _, line := range narrowings {
@@ -246,7 +231,7 @@ func TestAnOlderCallerIsServedNoWorkerOfARoleOfTheDeployment(t *testing.T) {
 	}
 }
 
-// withCheckerClaims is state with LEGION-241's checker, whose stranded claim and worker the
+// withCheckerClaims is state with LEGION-241's checker, whose worker the
 // populated and paused states hold, waiting on a wake too, added after the wakes state holds, and,
 // where state carries an open pause, the pause waiting on its stop, added after the stops it waits
 // on. No golden holds either. The lists and the pause are copied, so the state handed in is left as
@@ -265,11 +250,11 @@ func withCheckerClaims(state State) State {
 }
 
 // Each claim the row leaves out for an older caller is logged, one line each, naming the caller's
-// plugin contract and the claim with the list it left: the checker's stranded claim on LEGION-241,
-// its waiting wake, the open pause's wait on its stop and its worker of LEGION-241 are four lines,
-// and none of the four is served. The pause is the paused state's (pausedState), since the
-// populated state holds none, and the stranded claim and the worker are that state's too; the wake
-// and the pause's wait are added to it here (withCheckerClaims).
+// plugin contract and the claim with the list it left: the checker's waiting wake on LEGION-241,
+// the open pause's wait on its stop and its worker of LEGION-241 are three lines, and none of the
+// three is served. The pause is the paused state's (pausedState), since the populated state holds
+// none, and the worker is that state's too; the wake and the pause's wait are added to it here
+// (withCheckerClaims).
 func TestEachClaimLeftOutForAnOlderCallerIsLogged(t *testing.T) {
 	state := withCheckerClaims(pausedState(t))
 	contract := entryNumber(deploymentRolesContract) - 1
@@ -277,7 +262,6 @@ func TestEachClaimLeftOutForAnOlderCallerIsLogged(t *testing.T) {
 	served, _, left := stateServedWithLog(t, state, contract)
 
 	want := []leftOutLine{
-		{Message: leftAClaimOut, PluginContract: contract, Claim: "stranded checker of LEGION-241"},
 		{Message: leftAClaimOut, PluginContract: contract, Claim: "wake of checker of LEGION-241"},
 		{Message: leftAClaimOut, PluginContract: contract, Claim: "pause stop of checker of LEGION-241"},
 		{Message: leftAClaimOut, PluginContract: contract, Claim: "worker checker of LEGION-241"},
@@ -306,7 +290,7 @@ func TestEachClaimLeftOutForAnOlderCallerIsLogged(t *testing.T) {
 // servedWithoutDeploymentRoles changes want, a state body as decoded JSON, to what the band of
 // deploymentRolesContract serves a caller below it (withoutDeploymentRoles and
 // withoutDeploymentRoleClaims): each phase, heldFrom and pending task's phase of step served as
-// implementing, no stepRole, and no stranded claim, waiting wake, pause stop or worker of a role
+// implementing, no stepRole, and no waiting wake, pause stop or worker of a role
 // outside Legion's six. The tests that build a narrowed body from the full one apply it as they
 // take out the keys of every other row.
 func servedWithoutDeploymentRoles(want map[string]any) {
@@ -349,10 +333,8 @@ func servedWithoutDeploymentRoles(want map[string]any) {
 		}
 		return kept
 	}
-	for _, key := range []string{"strandedClaims", "wakesWaiting"} {
-		if entries, ok := want[key].([]any); ok {
-			want[key] = keepBuiltin(entries)
-		}
+	if entries, ok := want["wakesWaiting"].([]any); ok {
+		want["wakesWaiting"] = keepBuiltin(entries)
 	}
 	if paused, ok := want["paused"].(map[string]any); ok {
 		if stops, ok := paused["waitsOn"].([]any); ok {
@@ -377,8 +359,8 @@ func withoutDeploymentRoleKeys(t *testing.T, body []byte) []byte {
 	return out
 }
 
-// The four rows of a claim's role that deploymentRolesContract's entry opens (its openedFields),
-// one subtest each: the role of a stranded claim, of a registration, of a waiting wake and of a
+// The rows of a claim's role that deploymentRolesContract's entry opens (its openedFields) and the
+// state still serves, one subtest each: the role of a registration, of a waiting wake and of a
 // pause stop. Below the entry each row's domain is Legion's six, and a caller there is served the
 // field's role of the six and no role of the deployment: the checker is held back (the state's
 // band drops the entry, the registration is refused), while a role of the six is still served,
@@ -389,9 +371,9 @@ func TestEachRoleRowIsTheSixBelowTheEntryAndOpenFromIt(t *testing.T) {
 	added := entryNumber(deploymentRolesContract)
 	records := recordsByKey(shapeRecordsOfBuild(t, packageEntryFixtures))
 	six := []string{"architect", "implementer", "merger", "planner", "reviewer", "tester"}
-	// The paused state (pausedState) carries the checker's stranded claim on LEGION-241 beside
-	// claims of the six in each of the three lists, and the open pause; the checker's waiting wake
-	// and the pause's wait on its stop are added here (withCheckerClaims).
+	// The paused state (pausedState) carries claims of the six in each of the lists, and the open
+	// pause; the checker's waiting wake and the pause's wait on its stop are added here
+	// (withCheckerClaims).
 	state := withCheckerClaims(pausedState(t))
 	for _, tc := range []struct {
 		answer  AnswerID
@@ -399,14 +381,6 @@ func TestEachRoleRowIsTheSixBelowTheEntryAndOpenFromIt(t *testing.T) {
 		// served is each role a caller at contract is served at the field.
 		served func(t *testing.T, contract int) []string
 	}{
-		{AnswerState, "strandedClaims.*.role", func(t *testing.T, contract int) []string {
-			served, _, _ := stateServedWithLog(t, state, contract)
-			var roles []string
-			for _, c := range served.StrandedClaims {
-				roles = append(roles, c.Role)
-			}
-			return roles
-		}},
 		{AnswerRegister, "role", registeredRoles},
 		{AnswerState, "wakesWaiting.*.role", func(t *testing.T, contract int) []string {
 			served, _, _ := stateServedWithLog(t, state, contract)

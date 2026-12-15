@@ -53,13 +53,12 @@ package daemon
 // which P0 mounted, the store records each pod of that volume at a role's start in it, as a pod's
 // launcher does (launcherStarts), and marks P, so the released implementer is named, and its work
 // is on that volume. Then the same two wakes after a takeover: once the round has opened, the
-// daemon, as a linger, a park, a close or a hand-over does, or the operator suspends the released
-// implementer, which takes it over (supervise's suspendedAgain), and then resumes it as that source
-// resumes a claim, the daemon by its rule and the operator by its own resume; the launch is refused
-// for P, or comes up in P before its agent registers. These rows run on a pod with a volume of its
-// own, so each is named at no end, as each woken twin is. A rule under which a takeover takes the
-// pod's earlier work off the role, the loss of the tester's round 36
-// (dispatch://INFRA-4425/artifact/tester-round36-at-b7bca9a7-md), fails none of them. The six rows
+// daemon, as a linger, a park, a close or a hand-over does, suspends the released implementer,
+// which takes it over (supervise's suspendedAgain), and then resumes it by its rule; the launch is
+// refused for P, or comes up in P before its agent registers. These rows run on a pod with a
+// volume of its own, so each is named at no end, as each woken twin is. A rule under which a
+// takeover takes the pod's earlier work off the role, the loss of the tester's round 36
+// (dispatch://INFRA-4425/artifact/tester-round36-at-b7bca9a7-md), fails none of them. The three rows
 // of TestATakenOverReleasedRoleIsNamedWhereALaterPodOfItsKeptVolumeWent hold that loss, since there
 // P mounts the kept volume of the release, and the role stays taken over to the round's end. Two
 // more rows hold the rule to an agent that ran somewhere: a released member whose session is
@@ -73,15 +72,15 @@ package daemon
 // Then four orders that INFRA-1484's architect ruled on
 // (dispatch://INFRA-4425/comment/566feff4-2b27-41f2-89a9-b1a333d97ecd), each held to every end it
 // reaches, and named at none: no agent of the implementer registered in P, and P, on a volume of
-// its own, holds nothing from before it. The operator, or the daemon, takes the released
-// implementer over, and P goes before any resume, or P is recreated and the resume that follows
-// comes up in the pod in P's place or is refused for it. The wake pacing parks the woken
-// implementer's launch, which records no process and waits on no pod, and the sweep replaces P by
-// issue. The woken implementer's own launch replaces P and comes up in the pod the launch builds in
-// its place. And the operator, or the daemon, suspended the implementer before the release, which
-// suspends only the roles that run, and either resumes it during the round, its launch refused for
-// P, after which it is brought to each end as a woken member is, or holds it suspended until P goes
-// or is recreated. A role that failed before the release is no member of the round over P
+// its own, holds nothing from before it. The daemon takes the released implementer over, and P
+// goes before any resume, or P is recreated and the resume that follows comes up in the pod in P's
+// place or is refused for it. The wake pacing parks the woken implementer's launch, which records
+// no process and waits on no pod, and the sweep replaces P by issue. The woken implementer's own
+// launch replaces P and comes up in the pod the launch builds in its place. And the daemon
+// suspended the implementer before the release, which suspends only the roles that run, and
+// either resumes it during the round, its launch refused for P, after which it is brought to each
+// end as a woken member is, or holds it suspended until P goes or is recreated. A role that failed
+// before the release is no member of the round over P
 // (noticeClaims: its machine ignores the round's post), so no end names it as a member that lost
 // work (lostClaims), and the table has no row for it; the line of the replacement through a
 // process names a failed claim with a session the round did not wait for (notWaitedFor), and the
@@ -124,9 +123,6 @@ package daemon
 //     (podProcess) and keeps P from a launch's replacement (keepAtLaunch), and the round asks it
 //     and waits for its answer (roundAsks, awaitsAnswer), so the sweep replaces P only at the
 //     round's bound.
-//   - A member that the operator holds suspended, where the sweep or a launch replaces P: the
-//     round waits for the operator whatever its bound (heldClaims), so only P's own going ends
-//     it.
 //
 // The others are left out on purpose. A member the daemon suspended before the release and never
 // resumed (daemonStoppedHeld) is held where P goes, on its own or recreated: a daemon's suspension
@@ -144,13 +140,12 @@ package daemon
 // of P0's, so neither names it, and the replacements that read only the claims with a session
 // (notWaitedFor, notAskedToPush) do not read it at all.
 //
-// The four kinds of the two named tests have no row here either: a member taken over on the kept
-// volume P mounts, which stays suspended (daemonTakeoverKeptHeld, operatorTakeoverKeptHeld), and a
-// woken member on that volume that the daemon or the operator suspends before its launch reaches
-// any pod (daemonSuspendedWokenKept, operatorSuspendedWokenKept). suspendedTo brings each to its
-// end for TestATakenOverReleasedRoleIsNamedWhereALaterPodOfItsKeptVolumeWent and
-// TestAWokenReleasedRoleSuspendedBeforeAnyPodIsNamedWhereThePodWent, so that each test's control
-// fails that test's six rows and no other row.
+// The two kinds of the two named tests have no row here either: a member taken over on the kept
+// volume P mounts, which stays suspended (daemonTakeoverKeptHeld), and a woken member on that
+// volume that the daemon suspends before its launch reaches any pod (daemonSuspendedWokenKept).
+// suspendedTo brings each to its end for TestATakenOverReleasedRoleIsNamedWhereALaterPodOfItsKeptVolumeWent
+// and TestAWokenReleasedRoleSuspendedBeforeAnyPodIsNamedWhereThePodWent, so that each test's
+// control fails that test's three rows and no other row.
 
 import (
 	"cmp"
@@ -249,25 +244,18 @@ const (
 	wokenIntoPod
 	daemonTakeoverRefused
 	daemonTakeoverIntoPod
-	operatorTakeoverRefused
-	operatorTakeoverIntoPod
 	releasedLostSession
 	neverRunSuspended
-	operatorTakeoverPodWent
 	daemonTakeoverPodWent
 	wokenParked
 	wokenReplacesThePod
-	operatorStoppedRefused
 	daemonStoppedRefused
-	operatorStoppedHeld
 	daemonStoppedHeld
 	releasedKeptLaterPod
 	daemonStoppedKeptVolume
 	firstOfVolumeElsewhere
 	daemonTakeoverKeptHeld
-	operatorTakeoverKeptHeld
 	daemonSuspendedWokenKept
-	operatorSuspendedWokenKept
 )
 
 func (k memberKind) String() string {
@@ -289,43 +277,35 @@ func (k memberKind) String() string {
 		"an idle release suspended it, and its wake came up in the pod before its agent registered",
 		"an idle release suspended it, the daemon took it over, and its resume was refused for the pod before its agent registered",
 		"an idle release suspended it, the daemon took it over, and its resume came up in the pod before its agent registered",
-		"an idle release suspended it, the operator took it over, and its resume was refused for the pod before its agent registered",
-		"an idle release suspended it, the operator took it over, and its resume came up in the pod before its agent registered",
 		"an idle release suspended it in an earlier pod, and its session was forgotten during the round",
 		"it was refused for the pod with no session, never registered, and the daemon suspended it",
-		"an idle release suspended it, the operator took it over, and the pod went or was recreated before the operator's resume",
 		"an idle release suspended it, the daemon took it over, and the pod went or was recreated before the daemon's resume",
 		"an idle release suspended it, and the wake pacing parked its wake's launch before any pod",
 		"an idle release suspended it, and its wake's own launch replaced the pod",
-		"the operator suspended it before an idle release of its pod, and its resume was refused for the pod",
 		"the daemon suspended it before an idle release of its pod, and its resume by rule was refused for the pod",
-		"the operator suspended it before an idle release of its pod, and it still holds it",
 		"the daemon suspended it before an idle release of its pod, and it was never resumed",
 		"an idle release suspended it in an earlier pod of the kept volume the pod mounts, a pod of that volume came between them, and the round's end deletes the volume",
 		"the daemon suspended it after its agent ran in an earlier pod of the kept volume the pod mounts, with no release, and the round's end deletes the volume",
 		"it was refused for the first pod of a kept volume with no session, then registered in the next pod of that volume",
 		"an idle release suspended it in an earlier pod of the kept volume the pod mounts, the daemon took it over, and it stayed suspended",
-		"an idle release suspended it in an earlier pod of the kept volume the pod mounts, the operator took it over, and it stayed suspended",
 		"an idle release suspended it in an earlier pod of the kept volume the pod mounts, its wake was refused for the pod before its agent registered, and the daemon suspended it before its launch reached any pod",
-		"an idle release suspended it in an earlier pod of the kept volume the pod mounts, its wake was refused for the pod before its agent registered, and the operator suspended it before its launch reached any pod",
 	}[k]
 }
 
-// suspended is whether the daemon or the operator suspended the implementer of kind before the
-// round's end, so suspendedTo brings it to its end: an idle release before the round over P
-// opened, whether or not the daemon or the operator takes it over while the round runs, and
-// resumes it or not, or suspends it once its wake is refused for P; a suspension by the daemon or
-// the operator before that release, which then suspends the tester alone; the daemon's own
-// suspension in an earlier pod of a kept volume, with no release; or the daemon's own rule while
-// the round runs.
+// suspended is whether the daemon suspended the implementer of kind before the round's end, so
+// suspendedTo brings it to its end: an idle release before the round over P opened, whether or
+// not the daemon takes it over while the round runs, and resumes it or not, or suspends it once
+// its wake is refused for P; a suspension by the daemon before that release, which then suspends
+// the tester alone; the daemon's own suspension in an earlier pod of a kept volume, with no
+// release; or the daemon's own rule while the round runs.
 func (k memberKind) suspended() bool {
 	switch k {
 	case releasedOnce, releasedChain, releasedKeptVolume, wokenRefused, wokenIntoPod,
-		daemonTakeoverRefused, daemonTakeoverIntoPod, operatorTakeoverRefused, operatorTakeoverIntoPod,
-		releasedLostSession, neverRunSuspended, operatorTakeoverPodWent, daemonTakeoverPodWent,
-		wokenParked, wokenReplacesThePod, operatorStoppedRefused, daemonStoppedRefused, operatorStoppedHeld, daemonStoppedHeld,
-		releasedKeptLaterPod, daemonStoppedKeptVolume, daemonTakeoverKeptHeld, operatorTakeoverKeptHeld,
-		daemonSuspendedWokenKept, operatorSuspendedWokenKept:
+		daemonTakeoverRefused, daemonTakeoverIntoPod,
+		releasedLostSession, neverRunSuspended, daemonTakeoverPodWent,
+		wokenParked, wokenReplacesThePod, daemonStoppedRefused, daemonStoppedHeld,
+		releasedKeptLaterPod, daemonStoppedKeptVolume, daemonTakeoverKeptHeld,
+		daemonSuspendedWokenKept:
 		return true
 	}
 	return false
@@ -354,7 +334,7 @@ func (k memberKind) passedOver() bool {
 func (k memberKind) keptVolume() bool {
 	switch k {
 	case releasedKeptVolume, releasedKeptLaterPod, daemonStoppedKeptVolume, firstOfVolumeElsewhere,
-		daemonTakeoverKeptHeld, operatorTakeoverKeptHeld, daemonSuspendedWokenKept, operatorSuspendedWokenKept:
+		daemonTakeoverKeptHeld, daemonSuspendedWokenKept:
 		return true
 	}
 	return false
@@ -373,23 +353,20 @@ func (k memberKind) losesKeptVolume() bool {
 
 // takenOverBy is the source that suspends the released implementer of kind again once the round
 // over P has opened, which takes the claim over (supervise's suspendedAgain): the daemon, as a
-// linger, a park, a close or a hand-over does, or the operator. That source then resumes it
-// (resumeOf), save where P goes first and is not recreated, and save the kinds that hold it
-// suspended to the round's end (daemonTakeoverKeptHeld, operatorTakeoverKeptHeld). It is "" for a
-// kind that no source takes over.
+// linger, a park, a close or a hand-over does. The daemon then resumes it (resumeOf), save where P
+// goes first and is not recreated, and save the kind that holds it suspended to the round's end
+// (daemonTakeoverKeptHeld). It is "" for a kind that no source takes over.
 func (k memberKind) takenOverBy() supervise.SuspendSource {
 	switch k {
 	case daemonTakeoverRefused, daemonTakeoverIntoPod, daemonTakeoverPodWent, daemonTakeoverKeptHeld:
 		return supervise.SuspendedByDaemon
-	case operatorTakeoverRefused, operatorTakeoverIntoPod, operatorTakeoverPodWent, operatorTakeoverKeptHeld:
-		return supervise.SuspendedByOperator
 	}
 	return ""
 }
 
 // stoppedBeforeRelease is the source that suspends the implementer of kind in P0 before P0's idle
 // release, which suspends only the claims that run (internal/workflow's idle release reads the
-// live claims) and so suspends the tester alone: the daemon, as a park does, or the operator. The
+// live claims) and so suspends the tester alone: the daemon, as a park does. The
 // implementer's agent ran in P0, whose workspace the release took only once it held nothing that
 // origin does not, so P, on a volume of its own, holds none of the implementer's work. It is "" for
 // every other kind.
@@ -397,23 +374,18 @@ func (k memberKind) stoppedBeforeRelease() supervise.SuspendSource {
 	switch k {
 	case daemonStoppedRefused, daemonStoppedHeld:
 		return supervise.SuspendedByDaemon
-	case operatorStoppedRefused, operatorStoppedHeld:
-		return supervise.SuspendedByOperator
 	}
 	return ""
 }
 
 // suspendsWoken is the source that suspends the woken implementer of kind once its wake is refused
-// for P, before its launch reaches any pod: the daemon or the operator. The release no longer holds
-// the claim by then, so this suspension is no takeover (supervise's suspended, not
-// suspendedAgain), and the implementer stays suspended to the round's end. It is "" for every
-// other kind.
+// for P, before its launch reaches any pod: the daemon. The release no longer holds the claim by
+// then, so this suspension is no takeover (supervise's suspended, not suspendedAgain), and the
+// implementer stays suspended to the round's end. It is "" for every other kind.
 func (k memberKind) suspendsWoken() supervise.SuspendSource {
 	switch k {
 	case daemonSuspendedWokenKept:
 		return supervise.SuspendedByDaemon
-	case operatorSuspendedWokenKept:
-		return supervise.SuspendedByOperator
 	}
 	return ""
 }
@@ -423,9 +395,9 @@ func (k memberKind) suspendsWoken() supervise.SuspendSource {
 // up in P, and kind itself for every other kind.
 func (k memberKind) woken() memberKind {
 	switch k {
-	case daemonTakeoverRefused, operatorTakeoverRefused, daemonStoppedRefused, operatorStoppedRefused:
+	case daemonTakeoverRefused, daemonStoppedRefused:
 		return wokenRefused
-	case daemonTakeoverIntoPod, operatorTakeoverIntoPod:
+	case daemonTakeoverIntoPod:
 		return wokenIntoPod
 	}
 	return k
@@ -505,41 +477,20 @@ func TestPodUpdateNamesWhatTheRoundsPodTookAtEachEndOfEachMember(t *testing.T) {
 		{endPodGone, daemonTakeoverIntoPod, ""},
 		{endRecreated, daemonTakeoverIntoPod, ""},
 		{endRecreatedRefusing, daemonTakeoverIntoPod, ""},
-		{endBySweep, operatorTakeoverRefused, ""},
-		{endThroughAProcess, operatorTakeoverRefused, ""},
-		{endPodGone, operatorTakeoverRefused, ""},
-		{endRecreated, operatorTakeoverRefused, ""},
-		{endRecreatedRefusing, operatorTakeoverRefused, ""},
-		{endAtALaunch, operatorTakeoverRefused, ""},
-		{endPodGone, operatorTakeoverIntoPod, ""},
-		{endRecreated, operatorTakeoverIntoPod, ""},
-		{endRecreatedRefusing, operatorTakeoverIntoPod, ""},
 		// The four orders INFRA-1484's architect ruled on: a takeover before any resume, the parked
 		// wake, the woken role's own launch replacing the pod, and a role the release did not
 		// suspend.
-		{endPodGone, operatorTakeoverPodWent, ""},
-		{endRecreated, operatorTakeoverPodWent, ""},
-		{endRecreatedRefusing, operatorTakeoverPodWent, ""},
 		{endPodGone, daemonTakeoverPodWent, ""},
 		{endRecreated, daemonTakeoverPodWent, ""},
 		{endRecreatedRefusing, daemonTakeoverPodWent, ""},
 		{endByIssue, wokenParked, ""},
 		{endAtALaunch, wokenReplacesThePod, ""},
-		{endBySweep, operatorStoppedRefused, ""},
-		{endThroughAProcess, operatorStoppedRefused, ""},
-		{endPodGone, operatorStoppedRefused, ""},
-		{endRecreated, operatorStoppedRefused, ""},
-		{endRecreatedRefusing, operatorStoppedRefused, ""},
-		{endAtALaunch, operatorStoppedRefused, ""},
 		{endBySweep, daemonStoppedRefused, ""},
 		{endThroughAProcess, daemonStoppedRefused, ""},
 		{endPodGone, daemonStoppedRefused, ""},
 		{endRecreated, daemonStoppedRefused, ""},
 		{endRecreatedRefusing, daemonStoppedRefused, ""},
 		{endAtALaunch, daemonStoppedRefused, ""},
-		{endPodGone, operatorStoppedHeld, ""},
-		{endRecreated, operatorStoppedHeld, ""},
-		{endRecreatedRefusing, operatorStoppedHeld, ""},
 		{endPodGone, daemonStoppedHeld, ""},
 		{endRecreated, daemonStoppedHeld, ""},
 		{endRecreatedRefusing, daemonStoppedHeld, ""},
@@ -649,13 +600,13 @@ func orderedTo(t *testing.T, end roundPodEnd, kind memberKind) *podUpdateRig {
 				c.Session, c.Locator, c.AwaitsPod, podUpdatePod)
 		}
 	case restartUnknown:
-		// An agent of it registers in P, an operator suspends it and forgets its session, and the
-		// daemon restarts before any round: the stored claim shows the abandoned session and no
-		// registered agent (supervise.Claim.Abandoned), so the restarted machine's set is
-		// unknown. The operator's resume, with no session, is refused for P.
+		// An agent of it registers in P, the daemon suspends it and the operator forgets its
+		// session, and the daemon restarts before any round: the stored claim shows the abandoned
+		// session and no registered agent (supervise.Claim.Abandoned), so the restarted machine's
+		// set is unknown. Its resume, with no session, is refused for P.
 		rig.startInPod(implementer, podUpdatePod)
-		rig.suspendByOperator(implementer)
-		rig.handle(implementer, supervise.RequestForgetSession{Claim: rig.tokens[implementer], Session: "ses_" + string(implementer), By: supervise.SuspendedByOperator})
+		rig.suspendBy(implementer, supervise.SuspendedByDaemon)
+		rig.handle(implementer, supervise.RequestForgetSession{Claim: rig.tokens[implementer], Session: "ses_" + string(implementer), By: supervise.AskedByOperator})
 		rig, refusals = rig.restarted()
 		refusals.refuse(implementer, podUpdatePod)
 		rig.resumedRefused(implementer)
@@ -683,10 +634,10 @@ func orderedTo(t *testing.T, end roundPodEnd, kind memberKind) *podUpdateRig {
 		rig, refusals = rig.restarted()
 		rig.loseSessionRefused(refusals, implementer, podUpdatePod)
 	case restartEmpty:
-		// The operator suspends the waiting implementer, which ends its wait, before the daemon
+		// The daemon suspends the waiting implementer, which ends its wait, before the daemon
 		// restarts: the stored claim shows no session, so the restarted machine's set is known
-		// and empty. The operator's resume is refused for P.
-		if err := rig.machineOf(implementer).Handle(rig.ctx, supervise.RequestSuspend{Claim: rig.tokens[implementer], By: supervise.SuspendedByOperator}); err != nil &&
+		// and empty. Its resume is refused for P.
+		if err := rig.machineOf(implementer).Handle(rig.ctx, supervise.RequestSuspend{Claim: rig.tokens[implementer], By: supervise.SuspendedByDaemon}); err != nil &&
 			!errors.Is(err, supervise.ErrSuspendHeld) {
 			t.Fatalf("suspend the waiting implementer: %v", err)
 		}
@@ -1126,12 +1077,12 @@ func (r *podUpdateRig) retriesInto(refusals *launchRefusals, role claim.Role, po
 	return podOf(c.Locator)
 }
 
-// resumedRefused is an operator's resume of role's suspended claim, whose launch the runtime
+// resumedRefused is a resume of role's suspended claim (supervise.RequestResume), whose launch the runtime
 // refuses for the pod refuseLaunches names for it: the claim waits on that pod with no process.
 func (r *podUpdateRig) resumedRefused(role claim.Role) {
 	r.t.Helper()
-	if err := r.machineOf(role).Handle(r.ctx, supervise.RequestResume{Claim: r.tokens[role], By: supervise.SuspendedByOperator}); !errors.Is(err, runtime.ErrAwaitingPodRound) {
-		r.t.Fatalf("the operator's resume of the %s answered %v, want its launch refused for the pod's round", role, err)
+	if err := r.machineOf(role).Handle(r.ctx, supervise.RequestResume{Claim: r.tokens[role], By: supervise.AskedByOperator}); !errors.Is(err, runtime.ErrAwaitingPodRound) {
+		r.t.Fatalf("the resume of the %s answered %v, want its launch refused for the pod's round", role, err)
 	}
 	if c := r.claimOf(role); c.Locator != nil || c.AwaitsPod == nil {
 		r.t.Fatalf("the resumed %s records process %+v, waiting on %+v; want no process and a wait on a pod", role, c.Locator, c.AwaitsPod)
@@ -1193,9 +1144,9 @@ func (p *parkingPace) park() {
 	}
 }
 
-// suspendedTo is orderedTo for a member the daemon or the operator suspended before the round's
-// end (memberKind.suspended). The implementer and the tester are queued with no session at the
-// rig's boot, so each machine knows every pod an agent of it registers in from then on.
+// suspendedTo is orderedTo for a member the daemon suspended before the round's end
+// (memberKind.suspended). The implementer and the tester are queued with no session at the rig's
+// boot, so each machine knows every pod an agent of it registers in from then on.
 //
 // Where kind is neverRunSuspended, the tester registers in P, and the implementer's first launch,
 // with no session, is refused for P, so it waits on P and no agent of it registers anywhere; once
@@ -1204,13 +1155,13 @@ func (p *parkingPace) park() {
 // volume, the daemon suspends the implementer, and P0 goes and the tester comes back in P on the
 // same volume (displacedInto). Every other kind is released first. Both start in P0, where an
 // agent of each registers, and P0's idle release, which found nothing unpushed in the workspace
-// they share, suspends both (releases), or, where the daemon or the operator suspended the
+// they share, suspends both (releases), or, where the daemon suspended the
 // implementer before it (memberKind.stoppedBeforeRelease), the tester alone. Where kind is
 // releasedChain, the tester's wake brings back the pod between P0 and P, and that pod's release
 // suspends the tester; the implementer stays released through both. Then the tester's wake brings
 // the issue's pod back as P, on a volume of its own, or on the kept volume P0 mounted
-// (releasedKeptVolume, daemonTakeoverKeptHeld, operatorTakeoverKeptHeld, daemonSuspendedWokenKept,
-// operatorSuspendedWokenKept), and the tester registers in P (wakesInto). Where kind is
+// (releasedKeptVolume, daemonTakeoverKeptHeld, daemonSuspendedWokenKept), and the tester
+// registers in P (wakesInto). Where kind is
 // releasedKeptLaterPod, that wake brings the pod back as the pod between P0 and P on the kept
 // volume, and that pod goes and the tester comes back in P on the same volume. Each start in a pod
 // of a kept volume records the pod with its volume (launcherStarts); where the round's end is to
@@ -1219,15 +1170,15 @@ func (p *parkingPace) park() {
 // implementer's session is forgotten (releasedLostSession), or a woken implementer is woken, before
 // the tester answers: its launch is refused for P (wokenRefused) or comes up in P (wokenIntoPod),
 // and no agent of it registers, or the wake pacing parks it (wokenParked). A member taken over is
-// suspended again first, by the daemon or by the operator, which takes the released claim over
-// (supervise's suspendedAgain), and is then resumed as that source resumes a claim (resumeOf), its
-// launch refused for P or coming up in P as its woken twin's is (memberKind.woken); a member the
-// daemon or the operator suspended before the release is resumed so too, its launch refused for P.
+// suspended again first, by the daemon, which takes the released claim over (supervise's
+// suspendedAgain), and is then resumed by its rule (resumeOf), its launch refused for P or coming
+// up in P as its woken twin's is (memberKind.woken); a member the daemon suspended before the
+// release is resumed so too, its launch refused for P.
 // A member taken over whose pod goes first is resumed only once P is recreated, its launch coming
 // up in the pod in P's place or refused for it, and stays suspended where P goes on its own. A
-// member taken over on a kept volume (daemonTakeoverKeptHeld, operatorTakeoverKeptHeld) is never
+// member taken over on a kept volume (daemonTakeoverKeptHeld) is never
 // resumed. A woken member whose wake is refused for P on a kept volume is then suspended by the
-// daemon or the operator (memberKind.suspendsWoken) before its launch reaches any pod. Both stay
+// daemon (memberKind.suspendsWoken) before its launch reaches any pod. Both stay
 // suspended until P goes or is recreated. The tester answers, and the round goes to end as the
 // tester, the one claim whose agent ran in P, and a woken or resumed implementer bring it about; a
 // woken implementer whose own launch replaces P is woken only then (wokenReplacesThePod).
@@ -1325,12 +1276,12 @@ func suspendedTo(t *testing.T, end roundPodEnd, kind memberKind) *podUpdateRig {
 				c.State, c.SuspendedBy, c.Session, c.RegisteredPods)
 		}
 	case releasedLostSession:
-		rig.handle(implementer, supervise.RequestForgetSession{Claim: rig.tokens[implementer], Session: "ses_" + string(implementer), By: supervise.SuspendedByOperator})
+		rig.handle(implementer, supervise.RequestForgetSession{Claim: rig.tokens[implementer], Session: "ses_" + string(implementer), By: supervise.AskedByOperator})
 		if c := rig.claimOf(implementer); c.State != supervise.StateSuspended || c.SuspendedBy != supervise.SuspendedByDaemon || c.Session != "" || c.UpdateRound != podUpdateRound || len(c.RegisteredPods.Pods) != 1 || c.RegisteredPods.Unknown {
 			t.Fatalf("the implementer is %s by %q with session %q in round %q and set %+v; want it suspended by the daemon in the round, with no session and the set it registered P0 in",
 				c.State, c.SuspendedBy, c.Session, c.UpdateRound, c.RegisteredPods)
 		}
-	case wokenRefused, daemonSuspendedWokenKept, operatorSuspendedWokenKept:
+	case wokenRefused, daemonSuspendedWokenKept:
 		refusals.refuse(implementer, podUpdatePod)
 		if err := rig.machineOf(implementer).Handle(rig.ctx, rig.resumeOf(implementer, kind)); !errors.Is(err, runtime.ErrAwaitingPodRound) {
 			t.Fatalf("the implementer's resume answered %v, want its launch refused for the pod's round", err)
@@ -1431,7 +1382,7 @@ func suspendedTo(t *testing.T, end roundPodEnd, kind memberKind) *podUpdateRig {
 			}
 		case wokenIntoPod:
 			rig.relaunchedUnregistered(implementer, podUpdateReplacementPod)
-		case operatorTakeoverPodWent, daemonTakeoverPodWent:
+		case daemonTakeoverPodWent:
 			// P was recreated before any resume; the resume of the source that took the
 			// implementer over comes up in the pod in P's place.
 			rig.intoPod(implementer, podUpdateReplacementPod)
@@ -1453,7 +1404,7 @@ func suspendedTo(t *testing.T, end roundPodEnd, kind memberKind) *podUpdateRig {
 			})
 		case wokenIntoPod:
 			rig.goneRefused(refusals, implementer, podUpdateReplacementPod, true)
-		case operatorTakeoverPodWent, daemonTakeoverPodWent:
+		case daemonTakeoverPodWent:
 			// P was recreated before any resume; the resume of the source that took the
 			// implementer over is refused for the pod in P's place.
 			refusals.refuse(implementer, podUpdateReplacementPod)
@@ -1524,16 +1475,12 @@ func (r *podUpdateRig) wakeFor(role claim.Role) supervise.RequestRuleResume {
 }
 
 // resumeOf is the resume of role's suspended claim by the source that suspended it last, as the
-// order of kind makes it (memberKind.takenOverBy, memberKind.stoppedBeforeRelease): the operator's
-// own resume (supervise.RequestResume) of a claim the operator suspended, which no rule resumes;
-// the daemon's resume by its rule (supervise.RequestRuleResume) of a claim the daemon suspended,
-// as the outbox's start of the role's phase makes it; and a wake (wakeFor) of a claim that stands
+// order of kind makes it (memberKind.takenOverBy, memberKind.stoppedBeforeRelease): the daemon's
+// resume by its rule (supervise.RequestRuleResume) of a claim the daemon suspended, as the
+// outbox's start of the role's phase makes it, and a wake (wakeFor) of a claim that stands
 // released.
 func (r *podUpdateRig) resumeOf(role claim.Role, kind memberKind) supervise.Event {
-	switch cmp.Or(kind.takenOverBy(), kind.stoppedBeforeRelease()) {
-	case supervise.SuspendedByOperator:
-		return supervise.RequestResume{Claim: r.tokens[role], By: supervise.SuspendedByOperator}
-	case supervise.SuspendedByDaemon:
+	if cmp.Or(kind.takenOverBy(), kind.stoppedBeforeRelease()) == supervise.SuspendedByDaemon {
 		return supervise.RequestRuleResume{Claim: r.tokens[role], Reason: "the outbox's start of the " + string(role) + "'s phase"}
 	}
 	return r.wakeFor(role)

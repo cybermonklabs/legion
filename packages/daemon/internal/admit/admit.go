@@ -1162,13 +1162,11 @@ func (a *Admission) tickRead(ctx context.Context, tx pgx.Tx, final func() (*pass
 }
 
 // slotsReading is the project's slots reading over in, the tick's judgement of the line and its
-// two lists, with the roles of the project's slot holders and the claims among them nothing will
-// wake filled in: one narrow read of the roles (record.Store.HolderClaims, the statement the
-// state's source reads them through, over the slots this transaction holds, the ones reread read),
-// which carries each start of a role on its way — a start row the outbox holds, a role's first
-// included — and, where one of them stands stopped, the daemon's own judgement of which nothing
-// will wake (workflow.Stranded), so a holder reads `working` for a start on its way and `stopped`
-// for a stranded claim here as it does in `legion state`.
+// two lists, with the roles of the project's slot holders filled in: one narrow read of the roles
+// (record.Store.HolderClaims, the statement the state's source reads them through, over the slots
+// this transaction holds, the ones reread read), which carries each start of a role on its way —
+// a start row the outbox holds, a role's first included — so a holder reads `working` for a start
+// on its way here as it does in `legion state`.
 func (a *Admission) slotsReading(ctx context.Context, tx pgx.Tx, in blockers.SlotsInputs) (record.SlotsReading, error) {
 	project, err := claim.ProjectToken(a.project)
 	if err != nil {
@@ -1177,31 +1175,8 @@ func (a *Admission) slotsReading(ctx context.Context, tx pgx.Tx, in blockers.Slo
 	if in.Claims, err = a.store.HolderClaims(ctx, tx, project, a.project); err != nil {
 		return record.SlotsReading{}, err
 	}
-	if in.Stranded, err = a.strandedClaims(ctx, tx, project, in.Claims); err != nil {
-		return record.SlotsReading{}, err
-	}
 	reading, _ := blockers.SlotsReading(in)
 	return reading, nil
-}
-
-// strandedClaims is, of claims, every one nothing will wake (workflow.Stranded), judged over the
-// fields of a claim that judgement reads, which the narrow read holds. The claims are the slot
-// holders' alone (record.Store.HolderClaims), the only ones the slots reading reads, and the
-// judgement reads each claim on its own, so a project none of whose holders has a claim standing
-// suspended, failed or retired has none, and costs no read. A role that read holds a start of and
-// no claim, which stands in no state, is none of them.
-func (a *Admission) strandedClaims(ctx context.Context, tx pgx.Tx, project string, claims []record.HolderClaim) ([]supervise.Claim, error) {
-	stopped := make([]supervise.Claim, 0, len(claims))
-	for _, held := range claims {
-		if supervise.IsGone(held.State) {
-			stopped = append(stopped, supervise.Claim{Token: held.Token, Project: project, Tree: held.Tree, Issue: held.Issue,
-				Role: held.Role, State: held.State, SuspendedBy: held.SuspendedBy})
-		}
-	}
-	if len(stopped) == 0 {
-		return nil, nil
-	}
-	return workflow.Stranded(ctx, tx, a.store, a.project, a.engine.GatedSteps(), stopped)
 }
 
 // logUnclassified writes one line for each row the ladder could put no word to (C2), naming the
@@ -4398,8 +4373,8 @@ func slottedIssues(slots []record.Slot) map[string]struct{} {
 // reads the records again.
 //
 // The mark is what says a member waits for its tree's first run: a suspended member is no sign of
-// it, since an idle release, a tester between production-check looks and an operator's suspension
-// leave the same state, and only the re-admission knows which trees it left mid-phase.
+// it, since an idle release and a tester between production-check looks leave the same state, and
+// only the re-admission knows which trees it left mid-phase.
 //
 // heldKeys is the promotion's own hold (promoteHolds): a root the Dispatch consumer's pending
 // Reconcile summary or the boot's catch-up still holds is passed over, as the promotion stops at
@@ -5186,15 +5161,6 @@ func (a *Admission) owedOf(ctx context.Context, tx pgx.Tx, read slotReading) ([]
 		// of a released claim is the boot's one-time repair of a merger the `awaiting_merge`
 		// cutover left stopped (workflow's cutoverMergerRepair), which no wake would start.
 
-		// An agent the operator or the project's controller suspended is passed over whatever
-		// entry its claim stands on: `legion claims suspend`, or the controller's own suspend,
-		// suspended that worker, and each such suspension holds against
-		// every rule of the daemon's until a resume lifts it (supervise's RuleHolds, which no
-		// start the daemon queues gets past). A claim the daemon itself suspended is repaired,
-		// which is what the idle rule's release and the daemon's own suspend both leave behind.
-		if c := run.Claim; c != nil && c.State == supervise.StateSuspended && c.SuspendedBy.Holds() {
-			continue
-		}
 		// A retired claim was stopped, and two stops reach this repair: an operator's `legion
 		// claims stop`, and an agent's own report of its exit, which retires a worker's claim in
 		// the same way (api's exit, supervise's table) though no shipped agent sends one. The

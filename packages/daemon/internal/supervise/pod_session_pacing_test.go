@@ -62,8 +62,8 @@ func TestANewProcessesRegistrationIsWrittenInItsHelloDecision(t *testing.T) {
 	r.h.ready()
 
 	r.h.rt.ScriptResume(r.inPod(2))
-	r.h.must(RequestSuspend{Claim: r.h.token, By: SuspendedByOperator})
-	r.h.must(RequestResume{Claim: r.h.token, By: SuspendedByOperator})
+	r.h.must(RequestSuspend{Claim: r.h.token, By: SuspendedByDaemon})
+	r.h.must(RequestResume{Claim: r.h.token, By: AskedByOperator})
 	r.fillQueue(100)
 	writesBefore := len(r.broker.writesFor(session))
 	if err := r.hello(newKey); err != nil {
@@ -102,8 +102,8 @@ func TestARestartBeforeTheFirstRegistrationIsTakenKeepsItABindingWrite(t *testin
 		r.h.ready()
 
 		r.h.rt.ScriptResume(r.inPod(2))
-		r.h.must(RequestSuspend{Claim: r.h.token, By: SuspendedByOperator})
-		r.h.must(RequestResume{Claim: r.h.token, By: SuspendedByOperator})
+		r.h.must(RequestSuspend{Claim: r.h.token, By: SuspendedByDaemon})
+		r.h.must(RequestResume{Claim: r.h.token, By: AskedByOperator})
 		r.broker.setStatus(session, http.StatusServiceUnavailable)
 		if err := r.hello(newKey); err != nil {
 			t.Fatal(err)
@@ -424,11 +424,11 @@ func TestATakenEventOfAnOlderIncarnationRecordsNothing(t *testing.T) {
 	r.h.rt.ScriptResume(r.inPod(2))
 	relaunched := make(chan error, 1)
 	go func() {
-		if err := r.h.handle(RequestSuspend{Claim: r.h.token, By: SuspendedByOperator}); err != nil {
+		if err := r.h.handle(RequestSuspend{Claim: r.h.token, By: SuspendedByDaemon}); err != nil {
 			relaunched <- err
 			return
 		}
-		relaunched <- r.h.handle(RequestResume{Claim: r.h.token, By: SuspendedByOperator})
+		relaunched <- r.h.handle(RequestResume{Claim: r.h.token, By: AskedByOperator})
 	}()
 	testwait.Eventually(t, "suspend waiting on held registration write", func() bool {
 		_, ok := r.h.m.Deciding().(RequestSuspend)
@@ -536,7 +536,7 @@ func TestARoleStoppedWhileItsWriteIsQueuedIsCountedCancelled(t *testing.T) {
 	if err := r.hello(key); err != nil {
 		t.Fatal(err)
 	}
-	r.h.must(RequestSuspend{Claim: r.h.token, By: SuspendedByOperator})
+	r.h.must(RequestSuspend{Claim: r.h.token, By: SuspendedByDaemon})
 
 	if got := len(r.broker.writesFor(session)); got != writesBefore {
 		t.Fatalf("stopped queued write reached broker %d times, want 0", got-writesBefore)
@@ -585,7 +585,7 @@ func TestARoleStoppedWhileItsWriteIsInFlightIsCountedCancelled(t *testing.T) {
 
 			stopped := make(chan error, 1)
 			go func() {
-				stopped <- r.h.handle(RequestSuspend{Claim: r.h.token, By: SuspendedByOperator})
+				stopped <- r.h.handle(RequestSuspend{Claim: r.h.token, By: SuspendedByDaemon})
 			}()
 			testwait.Eventually(t, "suspend waiting on held in-flight write", func() bool {
 				_, ok := r.h.m.Deciding().(RequestSuspend)

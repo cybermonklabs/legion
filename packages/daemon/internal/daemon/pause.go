@@ -285,17 +285,12 @@ func (p *projectPause) Resumed(ctx context.Context, ended store.Pause) {
 	}
 }
 
-// resumeStoppedClaims resumes by rule (supervise.RequestRuleResume) each claim ended's resume
-// starts (store.Store.PauseStoppedClaims): a claim the pause stopped that still stands suspended
-// by it, of an issue that stands in the workflow, so never one in backlog, or an operator's spawn
-// the pause stopped owing a launch. The machine paces each resume, finds a claim that already runs
-// nothing to do, and never resumes a claim a suspension that holds is over
-// (supervise.Claim.RuleMayResume). A failed read is logged, and those claims stay suspended until
-// an operator resumes them.
+// resumeStoppedClaims resumes each claim the pause stopped that still stands suspended by it,
+// provided its issue remains in the workflow, or it is an operator's spawn owing a launch.
 func (p *projectPause) resumeStoppedClaims(ctx context.Context, ended store.Pause) {
 	stopped, err := p.store.PauseStoppedClaims(ctx, ended, record.OutOfWorkflowStatuses)
 	if err != nil {
-		p.log.Error("pause: the resume could not read the claims the pause stopped; each stays suspended until the operator resumes it",
+		p.log.Error("pause: the resume could not read the claims the pause stopped; each stays suspended until an operator's task or fresh session starts it",
 			"pause", ended.ID, "error", err)
 		return
 	}
@@ -305,13 +300,7 @@ func (p *projectPause) resumeStoppedClaims(ctx context.Context, ended store.Paus
 	}
 }
 
-// applyResumePass applies the resume's fact (intake.ProjectResumed) under eventID, through the
-// workflow's handlers: the engine queues the start of each suspended phase owner on its phase's
-// work (workflow's projectResumed), and admission's pass rule runs the pass on it whatever it wrote
-// (admit.Admission.Apply). It is not the controller's tick, which would also queue the controller a
-// tick notice: the resume wakes nobody by itself. A failed apply is logged; the next pass the rule
-// runs promotes the line, the tick's at the latest, and each stopped claim is still resumed by rule
-// (resumeStoppedClaims), whose ready sends it its owed work.
+// applyResumePass applies the resume's fact through the workflow's handlers and admission.
 func (p *projectPause) applyResumePass(ctx context.Context, ended store.Pause, eventID string) {
 	w := p.workflow
 	if _, err := intake.ApplyFact(ctx, w.pool, "pause", eventID, intake.ProjectResumed{Pause: ended.ID}, w.handlers...); err != nil {

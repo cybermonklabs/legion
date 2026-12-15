@@ -185,11 +185,8 @@ func TestARetiredRetrosTaskLeavesItsRunOnTheClaimAndAPhaseTaskTakesItBack(t *tes
 	}
 }
 
-// The retro run a claim serves outlasts what the daemon does to the claim's process: a restart
-// builds the machine again from what the store holds, and the rule's resume of the claim's kept
-// session (the retro's agent suspended by an idle release, then woken for the retro or a finding,
-// as the daemon's wake and its retro start resume it) relaunches it. The claim's next turn there
-// is still the retro's, as the run and the entry are, so its report is taken and not refused.
+// A retro run survives a daemon restart and a rule resume of the suspended claim's kept session.
+// The claim's next turn is still the retro's, as are its run and entry.
 func TestAClaimServingARetroKeepsItAcrossARestartAndARelaunchOfItsSession(t *testing.T) {
 	h := newHarness(t)
 	h.reach(StateReady)
@@ -1821,10 +1818,10 @@ func TestAForeignTurnThatEndsBeforeItsSendFailsRetiresNothing(t *testing.T) {
 	}
 }
 
-// The same race, and the operator suspends the idle claim before the send's outcome comes. The
+// The same race, and the daemon suspends the idle claim before the send's outcome comes. The
 // suspension lets the process go and forgets the send, whose outcome is then fenced out, so the
-// let-go takes back the confirmation the foreign turn made (letGo): the operator's suspension
-// keeps the task, and it is still owed, unconfirmed, for the resume to send.
+// let-go takes back the confirmation the foreign turn made (letGo): the daemon's suspension keeps
+// the task, and it is still owed, unconfirmed, for the resume to send.
 func TestASuspensionWhileTheSendIsInFlightKeepsTheTaskOwed(t *testing.T) {
 	h := newHarness(t)
 	h.reach(StateReady)
@@ -1840,7 +1837,7 @@ func TestASuspensionWhileTheSendIsInFlightKeepsTheTaskOwed(t *testing.T) {
 		}
 	}
 
-	if err := h.m.Handle(h.ctx, RequestSuspend{Claim: testToken, By: SuspendedByOperator}); err != nil {
+	if err := h.m.Handle(h.ctx, RequestSuspend{Claim: testToken, By: SuspendedByDaemon}); err != nil {
 		t.Fatalf("suspend: %v", err)
 	}
 	h.wantState(StateSuspended)
@@ -1875,7 +1872,7 @@ func TestASuspensionsTakeBackOfAConfirmationIsOneWriteWithTheClaim(t *testing.T)
 	}
 	h.store.fail("PutDelivery", errBoom)
 
-	_ = h.m.Handle(h.ctx, RequestSuspend{Claim: testToken, By: SuspendedByOperator})
+	_ = h.m.Handle(h.ctx, RequestSuspend{Claim: testToken, By: SuspendedByDaemon})
 
 	wantNoSuspendedConfirmed := func(after string) {
 		t.Helper()
@@ -1901,7 +1898,7 @@ func TestASuspensionsTakeBackOfAConfirmationIsOneWriteWithTheClaim(t *testing.T)
 
 // The send's acknowledgement is still on its way when the turn it started ends and the prompt's
 // successful result comes. The result says a turn ran the prompt and marks the send answered
-// (sending.resulted), so the task is retired then, and an operator's suspension before the
+// (sending.resulted), so the task is retired then, and a daemon suspension before the
 // acknowledgement takes back nothing and sends nothing again.
 func TestAPromptsResultEndsTheDoubtItsSendInFlightLeft(t *testing.T) {
 	h := newHarness(t)
@@ -1925,7 +1922,7 @@ func TestAPromptsResultEndsTheDoubtItsSendInFlightLeft(t *testing.T) {
 		t.Fatalf("after the prompt's result: pending %+v serving %d, want the task retired and run 7 served", c.Pending, c.ServingGeneration)
 	}
 
-	if err := h.m.Handle(h.ctx, RequestSuspend{Claim: testToken, By: SuspendedByOperator}); err != nil {
+	if err := h.m.Handle(h.ctx, RequestSuspend{Claim: testToken, By: SuspendedByDaemon}); err != nil {
 		t.Fatalf("suspend: %v", err)
 	}
 	gated.release <- struct{}{}
@@ -2664,7 +2661,7 @@ func TestAnOperatorsTaskSurvivesASuspensionAndGoesOnResume(t *testing.T) {
 	h.must(RequestDeliver{Claim: testToken, Task: "look at the tree"})
 	h.wantPrompts(0)
 
-	h.must(RequestSuspend{Claim: testToken, By: SuspendedByOperator})
+	h.must(RequestSuspend{Claim: testToken, By: SuspendedByDaemon})
 	h.wantState(StateSuspended)
 
 	if pending := h.pending(); pending.Task != "look at the tree" {
@@ -2674,7 +2671,7 @@ func TestAnOperatorsTaskSurvivesASuspensionAndGoesOnResume(t *testing.T) {
 		t.Fatalf("stored delivery across the suspension = %+v (%v), want the operator's task kept", stored, ok)
 	}
 
-	h.must(RequestResume{Claim: testToken, By: SuspendedByOperator})
+	h.must(RequestResume{Claim: testToken, By: AskedByOperator})
 	h.reach(StateReady)
 
 	if sent := h.wantPrompts(1)[0]; sent.Message != "look at the tree" {

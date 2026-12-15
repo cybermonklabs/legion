@@ -40,8 +40,8 @@ package supervise
 // carries the hold the machine recorded (Machine.unlock, endPodPark), as it reads the end of a
 // load, so a path added later that drops or replaces the wake takes the start out by ending its
 // decision. The cut names its end in the line of a launch cut short, read from what the decision
-// left of the claim: a suspension of any source, the pause's and the idle release's among them, as
-// a suspension; a retirement — a close of the issue or of the tree, an operator's close — as a
+// left of the claim: a suspension, including a pause's stop, as a suspension; a retirement —
+// a close of the issue or of the tree, an operator's close — as a
 // retirement; a failure of the claim as an end of its process; and a claim still live — a park
 // that replaced this one, the pause's gate holding the launch at its grant, a relaunch, the
 // daemon's stop — as a failed launch. A start still waiting leaves the queue; one granted and not
@@ -606,11 +606,11 @@ func (m *Machine) adoptPodLoad() {
 // refuses, or that the try's own context cuts short, leaves the try parked all the same, as every
 // caller of stopPrevious goes on: the refusal is recorded (stopUnconfirmed) and logged at Warn,
 // and launchTries returns no error at the park. The launch has not failed — it waits at the gate
-// to start as asked — and an error would fail the request that raised it: an operator's resume or
-// spawn answered as a failure (internal/api's operationFailure), and the decision logged at Error
-// as an event that failed (internal/daemon's supervisor). stopUnconfirmed is what carries the
-// refusal to whoever must hear that the process may be running still: the owner of a stalled
-// worker.
+// to start as asked — and an error would fail the request that raised it: a fresh session's resume
+// or an operator's spawn answered as a failure (internal/api's operationFailure), and the decision
+// logged at Error as an event that failed (internal/daemon's supervisor). stopUnconfirmed is what
+// carries the refusal to whoever must hear that the process may be running still: the owner of a
+// stalled worker.
 //
 // A parked try is a wake whose turn is the grant rather than a moment of the pacing's (wake.park):
 // it waits on the machine as a paced wake over no process does (waitOnMachine), holding the

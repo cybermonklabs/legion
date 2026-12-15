@@ -105,7 +105,7 @@ func populatedPodLocator(token claim.Token, issue string, generation uint64) *ru
 //     released and the daemon keeps no record of: its chain reaches LEGION-208's live tree.
 //   - LEGION-216, a root that has never run, queued behind LEGION-211 and blocked by LEGION-210.
 //   - LEGION-218 and LEGION-219, reviewing roots whose rounds wait on GitHub's merge state: the
-//     first for GitHub's first answer, its architect suspended by the operator; the second held
+//     first for GitHub's first answer, its architect suspended by the daemon; the second held
 //     `behind` its base and told of it, its architect retired by the close of the run before.
 //   - LEGION-240, a root whose task runs the step of checker, a role the deployment defines
 //     (populatedDeployment), at work in a slot, whose checker's start waits for its pod; and
@@ -335,6 +335,9 @@ func populatedRecord(s *seeding) {
 	} {
 		s.in("the slot of "+slot.Issue, func(ctx context.Context, tx pgx.Tx) error { return s.records.PutSlot(ctx, tx, slot) })
 	}
+	s.in("the time LEGION-210's hold began", func(ctx context.Context, tx pgx.Tx) error {
+		return s.records.MarkHoldBegan(ctx, tx, "LEGION-210", at(22, 8, 55, 0))
+	})
 	// The promotion of each root it started opened that root's tree (record.Store.OpenTreeLifecycle).
 	// LEGION-207's stays open while its tree lingers: the outbox reserves its cleanup when the linger
 	// ends (outbox's reservedTreeClose).
@@ -591,10 +594,10 @@ func populatedClaims(s *seeding, rows populatedRows) {
 	round := "pod:" + populatedPods["LEGION-208"]
 	implementerLocator := populatedPodLocator(implementer208, "LEGION-208", 5)
 	// When each claim that stands stopped stopped in this story, which its write is stamped at
-	// (seeding.claimAt) and a slot holder's `stopped` is dated by: LEGION-208's planner, suspended
+	// (seeding.claimAt): LEGION-208's planner, suspended
 	// for the pod's replacement after it answered the round at 09:06:30; LEGION-211's implementer,
 	// at its pod's release; LEGION-212's tester, retired while its issue stood in its phase;
-	// LEGION-218's tree architect, suspended by the operator after its run took its slot at
+	// LEGION-218's tree architect, suspended by the daemon after its run took its slot at
 	// 08:14:52; and LEGION-219's tree architect, retired at the close of its run before this one,
 	// which took its slot at 10:27:44 on the 19th. Every other claim's write is stamped with the
 	// wall clock, which no fixture serves.
@@ -648,8 +651,7 @@ func populatedClaims(s *seeding, rows populatedRows) {
 		// Its implementer failed and nothing has launched it since: the cause, the sentence, the
 		// moment and the counts it failed with, the death whose refused relaunches spent the budget,
 		// and the sentence a launch try was refused with for the shared leak check. It is a worker
-		// of the phase its hold took the issue from, with no start of that phase queued, so nothing
-		// will wake it (workflow.Stranded).
+		// of the phase its hold took the issue from, with no start of that phase queued.
 		{Token: token("LEGION-210", claim.RoleImplementer), Project: "legion", Tree: "LEGION-210", Issue: "LEGION-210", Role: claim.RoleImplementer,
 			Generation: 1, State: supervise.StateFailed, Session: "ses_implementer_210",
 			FailureCause: supervise.CauseDied, Failure: "launch failures ran out", FailedAt: at(22, 8, 47, 3),
@@ -663,8 +665,7 @@ func populatedClaims(s *seeding, rows populatedRows) {
 			Pending: &supervise.Delivery{ID: "outbox:" + strconv.FormatInt(rows.started211, 10), Task: populatedTask, Phase: phase.Implementing, QueuedAt: at(22, 8, 54, 20),
 				Generation: 2, Entry: 1, SendFailures: 2, LastSendError: "post the prompt: dial tcp 10.42.0.17:13371: connect: connection refused"}},
 		// LEGION-220's own architect failed and nothing has launched it since; the daemon starts it
-		// again at the child's next phase start, so the rule names it nowhere (workflow.Stranded's
-		// default case). Its implementer works on in the child's own pod.
+		// again at the child's next phase start. Its implementer works on in the child's own pod.
 		{Token: token("LEGION-220", claim.RoleArchitect), Project: "legion", Tree: "LEGION-208", Issue: "LEGION-220", Role: claim.RoleArchitect,
 			Generation: 1, State: supervise.StateFailed, Session: "ses_architect_220",
 			FailureCause: supervise.CauseDied, Failure: "launch failures ran out", FailedAt: at(22, 8, 41, 17),
@@ -673,13 +674,13 @@ func populatedClaims(s *seeding, rows populatedRows) {
 			Generation: 1, State: supervise.StateWorking, Session: "ses_implementer_220", GivenEntry: 1,
 			Locator: populatedPodLocator(token("LEGION-220", claim.RoleImplementer), "LEGION-220", 1), PluginContract: api.ServingFloor},
 		// A tester of its tree retired while the issue stood in its phase; its root waits on a
-		// person, whose answer resumes the tree, so the rule names it nowhere.
+		// person, whose answer resumes the tree.
 		{Token: token("LEGION-212", claim.RoleTester), Project: "legion", Tree: "LEGION-212", Issue: "LEGION-212", Role: claim.RoleTester,
 			Generation: 1, State: supervise.StateRetired, Session: "ses_tester_212"},
-		// The operator suspended LEGION-218's tree architect, whose tree runs on: only its tree's
-		// admission starts it, and each start waits for the operator's resume (workflow.Stranded).
+		// The daemon suspended LEGION-218's tree architect, whose tree runs on: its tree's admission
+		// starts it again.
 		{Token: token("LEGION-218", claim.RoleArchitect), Project: "legion", Tree: "LEGION-218", Issue: "LEGION-218", Role: claim.RoleArchitect,
-			Generation: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByOperator, Session: "ses_architect_218"},
+			Generation: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByDaemon, Session: "ses_architect_218"},
 		// The live roles of the two reviewing roots, each idle in its own issue pod.
 		{Token: token("LEGION-218", claim.RoleImplementer), Project: "legion", Tree: "LEGION-218", Issue: "LEGION-218", Role: claim.RoleImplementer,
 			Generation: 1, State: supervise.StateIdle, Session: "ses_implementer_218",
@@ -688,7 +689,7 @@ func populatedClaims(s *seeding, rows populatedRows) {
 			Generation: 1, State: supervise.StateIdle, Session: "ses_reviewer_218", GivenEntry: 1,
 			Locator: populatedPodLocator(token("LEGION-218", claim.RoleReviewer), "LEGION-218", 1), PluginContract: api.ServingFloor},
 		// The close of LEGION-219's run before this one retired its tree architect, and the tree
-		// runs again at generation 3 with no admission start of it queued (workflow.Stranded).
+		// runs again at generation 3 with no admission start of it queued.
 		{Token: token("LEGION-219", claim.RoleArchitect), Project: "legion", Tree: "LEGION-219", Issue: "LEGION-219", Role: claim.RoleArchitect,
 			Generation: 2, State: supervise.StateRetired, Session: "ses_architect_219"},
 		{Token: token("LEGION-219", claim.RoleImplementer), Project: "legion", Tree: "LEGION-219", Issue: "LEGION-219", Role: claim.RoleImplementer,
@@ -698,8 +699,8 @@ func populatedClaims(s *seeding, rows populatedRows) {
 			Generation: 3, State: supervise.StateIdle, Session: "ses_reviewer_219", GivenEntry: 2,
 			Locator: populatedPodLocator(token("LEGION-219", claim.RoleReviewer), "LEGION-219", 3), PluginContract: api.ServingFloor},
 		// LEGION-241's checker failed and nothing has launched it since. It is a worker of the step
-		// its hold took the issue from, with no start of that step queued, so nothing will wake it
-		// (workflow.Stranded), as LEGION-210's implementer is of implementing.
+		// its hold took the issue from, with no start of that step queued, as LEGION-210's
+		// implementer is of implementing.
 		{Token: token("LEGION-241", populatedChecker), Project: "legion", Tree: "LEGION-241", Issue: "LEGION-241", Role: populatedChecker,
 			Generation: 1, State: supervise.StateFailed, Session: "ses_checker_241", GivenEntry: 1,
 			FailureCause: supervise.CauseDied, Failure: "launch failures ran out", FailedAt: at(22, 8, 12, 40),

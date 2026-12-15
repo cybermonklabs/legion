@@ -11,6 +11,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
+// NoTurnBound is how long work sent to a role may stand with no turn of that role taking it
+// before the daemon reads the role as not moving: a start queued for a root's architect is the
+// next move for this long (ArchitectRelaunchOf), the two stall arms that read a handshake count
+// to it (admit's architectTookNothing and its sibling).
+const NoTurnBound = 10 * time.Minute
+
 // ArchitectAtWork says whether a root's own architect is the role at work where that root stands.
 // It is the entry sweep's reach over the architect, where record.AtWork is every other role's
 // (admit's owedEntryRoles), and it is wider than record.AtWork deliberately. It answers true for
@@ -208,7 +214,7 @@ const (
 // without success and left it queued, a failure or a wait (record.QueuedSupervise.Attempts). The
 // outbox only runs it again on its backoff, so a failing start is never the next move, however
 // recently it was queued. Any other start is the next move while it was queued at most
-// StrandedWake ago (record.QueuedSupervise.Age, in the store's own clock); one queued
+// NoTurnBound ago (record.QueuedSupervise.Age, in the store's own clock); one queued
 // earlier is neither the next move nor failing. That is why the floor is the acting stop alone and
 // not the later of it and LastStartRow: a start at or below LastStartRow can still be the next
 // move. A next move wins over a failing start, so RelaunchFailing means that no start is the next
@@ -223,14 +229,9 @@ const (
 // each duration is taken in one clock: Age in the store's, and now less floor in the daemon's,
 // which is the clock now is read in and the clock the resume wrote the pause's end in
 // (internal/pause's Service.Resume). A project no pause has ended passes the zero floor, and now
-// less the zero time is the largest duration (time.Time.Sub), so that floor bounds no age.
-//
-// Stranded reads the same claim through StartFor, which counts every start above the acting stop
-// whatever its age, its lease and its attempts, and the two readings answer different questions.
-// Stranded asks whether nothing will start the claim again, and a failing start will, since the
-// outbox runs it again on its backoff, so Stranded leaves such a claim out. The arm asks whether a
-// start can still cure the claim, and a start that has run against it and left it as it was cannot
-// (the architect's reading of R7 at dispatch://INFRA-2614).
+// less the zero time is the largest duration (time.Time.Sub), so that floor bounds no age. A start
+// that has run against the claim and left it as it was cannot cure it (the architect's reading of
+// R7 at dispatch://INFRA-2614), which is why a failing start is no next move.
 func ArchitectRelaunchOf(run record.RoleRun, root record.Issue, floor, now time.Time) ArchitectRelaunch {
 	stop := actingStop(run, root)
 	lastStart := lastStartRow(run)
@@ -246,7 +247,7 @@ func ArchitectRelaunchOf(run record.RoleRun, root record.Issue, floor, now time.
 			relaunch = RelaunchFailing
 			continue
 		}
-		if min(queued.Age, now.Sub(floor)) <= StrandedWake {
+		if min(queued.Age, now.Sub(floor)) <= NoTurnBound {
 			return RelaunchNext
 		}
 	}

@@ -99,8 +99,6 @@ type IdleClaim struct {
 	// release whose teardown waits for a process nothing is going to stop, so the pod would stay
 	// and the mark would stand.
 	HasProcess bool
-	// SuspendedBy identifies a suspension that an operator or controller holds.
-	SuspendedBy supervise.SuspendSource
 	// LastStartRow is the newest start row the outbox ran against the claim. The release records
 	// the highest of the pod's as its mark's started_row, which is what tells a start queued
 	// before the boundary and already run from one of the release's own rows.
@@ -137,42 +135,12 @@ func (c IdleClaim) Live() bool {
 	return true
 }
 
-// SuspensionHolds is whether a suspension that holds is over this claim's agent: the operator's
-// own or the project's controller's, the suspensions no daemon rule undoes, which only a resume
-// ends (supervise.SuspendSource.Holds). The hold it decides keeps the name it had before the
-// controller's suspension, which holds the pod for the same reason
-// (workflow.IdleHoldUnownedSuspensionHolds), since release records carry that hold's key.
-//
-// The expression is written here rather than called on supervise.Claim because there is no such
-// method on supervise.Claim to call: Claim.RuleHolds and Claim.RuleMayResume are where it lives
-// today, and neither takes the shape this view needs. RuleHolds's other arm — such a suspension
-// held for its agent's turn — is about a claim that is still live, and a live claim
-// holds the pod through the rule's own live-claim conjunct, so repeating it here would say
-// nothing the rule does not already read. The view carries the two columns and not a
-// supervise.Claim (IdleClaim), so the predicate is the view's.
-func (c IdleClaim) SuspensionHolds() bool {
-	return c.State == supervise.StateSuspended && c.SuspendedBy.Holds()
-}
-
 // IdleRoot is the tree root of the issue the idle rule is deciding, read with it.
 type IdleRoot struct {
 	Phase       phase.Phase
 	Status      string
 	Generation  uint64
 	LingerUntil *time.Time
-}
-
-// PodWaitingStart is one start that waits for the issue's pod (StartWaitsForPodSQL), as the idle
-// view reads it: Role is the role of its step, Slot the slot its claim runs in (claim.Token.Slot),
-// the role's own where its row names no claim, Branch the task branch it runs on, "" for the
-// issue's own, and StartAt whether it names a start of the issue's working copy at its branch. Two
-// agents of one role (`implementer-2`, `implementer-3`) are two starts, and so are two starts of one
-// role on two task branches.
-type PodWaitingStart struct {
-	Role    claim.Role
-	Slot    claim.Agent
-	Branch  string
-	StartAt bool
 }
 
 // StartWaitsForPodPrefix begins the last error the outbox writes to a start row that waits
@@ -191,11 +159,8 @@ const StartWaitsForPodPrefix = "the start waits for its issue's pod: "
 // every other end of a try, and every write that resets the row's attempt clears it too, so the
 // column alone says the row waits so, from when.
 //
-// It is the one statement of that rule, and every reader of it embeds this text: the store's idle
-// view, for its Waiting and its WaitingStarts, and the release's boundary and teardown
-// (store's idleWaitingRow), and the record's read the served state's startWaitsForPod takes
-// (record.Postgres.StartsWaitingForPodSince). It lives here because store and record import neither
-// each other, and both import this package.
+// The record's read of the served state's startWaitsForPod embeds this predicate
+// (record.Postgres.StartsWaitingForPodSince).
 func StartWaitsForPodSQL(row string) string {
 	return `(` + row + `.kind = 'supervise' and ` + row + `.payload->>'op' = 'start' and ` + row + `.awaits_pod_since is not null)`
 }
@@ -455,24 +420,11 @@ type IdleView struct {
 	// heldMessageForNoClaimThisPodAnswers, which says which claim each such row is for): for a cap
 	// prompt the claim the row names, and for a hook prompt or a phase-ended message the claim the
 	// row names, else its role's own (record.ClaimOrOwn), as the daemon's executor delivers it.
-	// Such a claim comes back only by a start or a resume, the operator's or the controller's,
-	// which brings a pod of its own (store's idleWaitingRow). A start that waits for the pod, built
-	// before its role or unable to run `legion working-copy` (StartWaitsForPodSQL), is no such delivery
-	// either: the pod cannot run it, so it is counted in WaitingStarts instead. The rule reads only
-	// whether there is one, so the store reads only that.
+	// Such a claim comes back only by a start, a delivery or a retry, which brings a pod of its own
+	// (store's idleWaitingRow). A start that waits for the pod, built before its role or unable to
+	// run `legion working-copy` (StartWaitsForPodSQL), is no such delivery either: the pod cannot run
+	// it. The rule reads only whether there is one, so the store reads only that.
 	Waiting bool
-	// WaitingStarts are the starts that wait for the issue's pod, each role, slot, task branch and
-	// start at the branch once, in the order their rows were queued (PodWaitingStart): built before
-	// the deployment defined their role or without their claim's slot, or, for a start whose role
-	// runs `legion working-copy`, by a daemon whose pods' `legion` cannot run it (an outbox start row
-	// StartWaitsForPodSQL holds).
-	// Only the pod's update round or its release lets them start. The release of a pod no claim owns
-	// reads them for its notice of a held wait, which names what the pod lacks of each start, its
-	// role, its slot or the command its start runs, as the runtime reads the pod, and names no one
-	// cause of a start the runtime reads no lack of (internal/daemon's unownedPodWaiters).
-	WaitingStarts []PodWaitingStart
-	// HeldFor is the reason of the pod's running hold streak (store's pod_holds), "" for none.
-	HeldFor string
 	// RoleStopQueued is whether a supervise row that stops a role of the issue still waits in
 	// the outbox: a close's suspend, issue_close or tree_close, or an idle release's role stop.
 	// IssueSuspendQueued is whether the issue's issue_suspend row does, the act of a close that
@@ -534,8 +486,7 @@ type IdleView struct {
 	RetroHolds bool
 	// CheckOpen keeps an issue's pod eligible for ordinary release while a production check
 	// remains open. It does not reopen the issue, and it makes no claim of the issue wakeable
-	// (Standing.CheckOpen). Where it alone keeps the pod eligible, a suspension the operator or the
-	// controller holds over any claim of the pod still keeps the pod (workflow.IdleRelease).
+	// (Standing.CheckOpen).
 	CheckOpen bool
 }
 

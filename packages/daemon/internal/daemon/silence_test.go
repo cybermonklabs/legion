@@ -746,7 +746,7 @@ func suspendedWorker(role claim.Role, state supervise.ClaimState) podUpdateRole 
 		worker.inPod = false
 	}
 	if state == supervise.StateSuspended {
-		worker.suspendedBy = supervise.SuspendedByOperator
+		worker.suspendedBy = supervise.SuspendedByDaemon
 	}
 	return worker
 }

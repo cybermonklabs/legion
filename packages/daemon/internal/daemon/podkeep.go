@@ -638,16 +638,16 @@ func turnsSince(group []supervise.Claim, at time.Time) []string {
 // podKeptMessage is what the open phase's worker is told when a round kept the issue's pod, pod,
 // because the read of its workspace found work that no branch or tag on origin holds (work): what
 // the read found, that the round ended with no replacement and the role keeps working in the pod,
-// what the round was opened for, and that the pod waits for the push of the work, which the idle
-// release reads again after a turn of a role of the issue (pods.IdleDecline). The role reads it in
-// its session and people read it in its history, so it follows ASD-STE100.
+// what the round was opened for, and that the pod waits for the push of the work. A later release
+// of a pod no claim owns reads the workspace again after a role starts or runs a turn (pods.IdleDecline).
+// The role reads it in its session and people read it in its history, so it follows ASD-STE100.
 func podKeptMessage(issue, pod, reasons string, work runtime.WorkspaceWork) string {
 	opening := fmt.Sprintf("The daemon did not replace this issue's pod (pod %s) for an update round. "+
 		"The read of the workspace before the replacement found work that no branch or tag on origin holds.", pod)
 	found := append([]string{opening}, workFound(work)...)
 	found = append(found, keptEnded("The pod and its disk stay, and you keep working in this pod on its old image and settings.", reasons),
 		fmt.Sprintf("The daemon does not push for you. Push the work that you keep to legion/%s, and abandon the work that you do not keep. "+
-			"After each turn of a role of this issue, the daemon reads the workspace again before it releases the idle pod. "+
+			"If a role starts or runs a turn, the daemon reads the workspace again before it releases a pod that no claim can use. "+
 			"You are told this once.", issue))
 	return strings.Join(found, " ")
 }
@@ -662,8 +662,8 @@ func podKeptMessage(issue, pod, reasons string, work runtime.WorkspaceWork) stri
 // issue starts or runs a turn, an hour after a read that failed, or once the pod moves, while a role
 // that begins to wait after it with none waiting before opens the round at once (podKeepStands),
 // that the project's controller can still ask for a round over the kept pod (requestPodUpdate),
-// that each such round keeps the pod while its read finds work or fails, said once, what the
-// idle release reads before it releases the pod, and how the work is pushed. The architect reads it
+// that each such round keeps the pod while its read finds work or fails, said once, what an
+// unowned-pod release reads before it releases the pod, and how the work is pushed. The architect reads it
 // in its session and people read it in its history, so it follows ASD-STE100. The read's error is
 // the far side's text as the daemon keeps it (readError).
 func roundKeptMessage(issue, pod, reasons string, claims store.ClaimStates, work runtime.WorkspaceWork, failed error) string {
@@ -678,8 +678,8 @@ func roundKeptMessage(issue, pod, reasons string, claims store.ClaimStates, work
 			"If no role waited before this read, a role that starts to wait after it opens that round at once. "+
 			"The project's controller can also ask for a round. "+
 			"Each round, the daemon's or the controller's, keeps the pod again while its read finds work that origin does not hold, or while the read fails. "+
-			"After a role of the issue starts or runs a turn, the daemon reads the workspace again before it releases the idle pod.",
-		fmt.Sprintf("To keep the work, have a role of %s push it to legion/%s. If no role of %s runs, start one in this pod, for example with `legion claims resume` or `legion claims retry`. "+
+			"If a role of the issue starts or runs a turn, the daemon reads the workspace again before it releases a pod that no claim can use.",
+		fmt.Sprintf("To keep the work, have a role of %s push it to legion/%s. If no role of %s runs, start one in this pod, for example with `legion claims deliver`, which starts a suspended role, or `legion claims retry` for a failed or stopped one. "+
 			"You are told this once for this pod.", issue, issue, issue))
 }
 

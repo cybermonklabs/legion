@@ -3424,9 +3424,9 @@ func TestTheOperatorCommandsNameLEGIONDAEMONURLWithoutItsCredential(t *testing.T
 		}
 	})
 	// A daemon that answers its claims with a body that does not decode (a proxy's page, a daemon of
-	// another release): `legion claims retry --failed` and `legion claims suspend` read the list as
-	// `legion claims list` does, and name it through redact.URL, holding no part of a made-up
-	// password in LEGION_DAEMON_URL.
+	// another release): `legion claims retry --failed` reads the list as `legion claims list`
+	// does, and names it through redact.URL, holding no part of a made-up password in
+	// LEGION_DAEMON_URL.
 	served := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost {
 			w.WriteHeader(http.StatusAccepted)
@@ -3439,7 +3439,6 @@ func TestTheOperatorCommandsNameLEGIONDAEMONURLWithoutItsCredential(t *testing.T
 	for name, args := range map[string][]string{
 		"claims list":           {"list"},
 		"claims retry --failed": {"retry", "--failed"},
-		"claims suspend":        {"suspend", "--claim", "legion-demo-1-architect"},
 	} {
 		t.Run("an answer that does not decode/"+name, func(t *testing.T) {
 			const secret = "madeUpClaimsPassword0123"
@@ -3625,175 +3624,14 @@ func TestPlainStateCountsTheMemoryLineFromTheMemoryFieldsOfADaemonThatServesNoAs
 	}
 }
 
-// An operator reading plain `legion state` is told which claims nothing will wake, each by issue
-// and role under the move that brings it back (api.StrandedClaim.Move), on one line however many
-// there are; with none the line says so.
-//
-// No move turns on who suspended a claim, so the line reads the same with the bearer
-// --operator-token-file names and without it, as a pane reads.
-//
-// Each case serves the record its stranded claims stand in: the daemon names a stranded claim
-// only on an issue it records, and every claim of an issue is on that issue's view (projection's
-// Project). It carries no admission block: the line reads none, and every issue here holds a slot
-// (record.PhaseKeepsSlot), which an empty `active` would deny.
-func TestPlainStateNamesTheClaimsNothingWillWake(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory.
-	daemon := `"daemon":{"project":"LEGION","schemaVersion":6,"boots":1,"firstBootAt":"2026-09-23T00:00:00Z","startedAt":"2026-09-23T00:00:00Z"},` +
-		`"pendingStatusWrites":[]`
-	// recorded is one claim of the record a case serves: its issue, the phase that issue stands
-	// in, its role and state, and who suspended it, which the operator claim routes serve and the
-	// state does not. Each issue is its own tree's root, so its architect is its tree's.
-	type recorded struct{ issue, at, role, state, by string }
-	status := map[string]string{"implementing": "in_progress", "testing": "testing", "reviewing": "needs_review"}
-	// issuesOf is the issues block over claims: each claim on its issue's view where the
-	// projection puts it, a tree's architect under `architect` and a phase worker under
-	// `workers`, and each issue at the status its phase writes (workflow.PhaseStatus).
-	issuesOf := func(claims []recorded) string {
-		var keys []string
-		phases, architects, workers := map[string]string{}, map[string]string{}, map[string][]string{}
-		for _, c := range claims {
-			if _, seen := phases[c.issue]; !seen {
-				keys = append(keys, c.issue)
-			}
-			phases[c.issue] = c.at
-			view := `{"session":"ses_` + strings.ToLower(c.issue) + `_` + c.role + `","state":"` + c.state + `","pluginContract":48}`
-			if c.role == "architect" {
-				architects[c.issue] = view
-				continue
-			}
-			workers[c.issue] = append(workers[c.issue], `"`+c.role+`":{"claim":`+view+`}`)
-		}
-		records := make([]string, len(keys))
-		for i, key := range keys {
-			records[i] = `"` + key + `":{"key":"` + key + `","generation":1,"phase":"` + phases[key] + `","status":"` + status[phases[key]] +
-				`","tree":"` + key + `","architect":` + architects[key] + `,"workers":{` + strings.Join(workers[key], ",") + `}}`
-		}
-		return `{` + strings.Join(records, ",") + `}`
-	}
-	// listOf is the operator claim list over the same claims, the one surface that names a
-	// suspender. A claim suspended and then retired keeps the source of its suspension.
-	listOf := func(claims []recorded) string {
-		entries := make([]string, len(claims))
-		for i, c := range claims {
-			by := ""
-			if c.by != "" {
-				by = `,"suspendedBy":"` + c.by + `"`
-			}
-			entries[i] = `{"token":"legion-legion-` + strings.ToLower(c.issue) + `-` + c.role + `","issue":"` + c.issue +
-				`","role":"` + c.role + `","state":"` + c.state + `"` + by + `,"pluginContract":48}`
-		}
-		return `{"claims":[` + strings.Join(entries, ",") + `]}`
-	}
-	// The record two cases read, one with the bearer and one without: LEGION-208's implementer
-	// is one the daemon suspended, LEGION-209's tester one an operator suspended, and LEGION-210's
-	// reviewer failed.
-	suspendedClaims := []recorded{
-		{"LEGION-208", "implementing", "architect", "ready", ""},
-		{"LEGION-208", "implementing", "implementer", "suspended", "daemon"},
-		{"LEGION-209", "testing", "architect", "ready", ""},
-		{"LEGION-209", "testing", "tester", "suspended", "operator"},
-		{"LEGION-210", "reviewing", "architect", "ready", ""},
-		{"LEGION-210", "reviewing", "reviewer", "failed", ""},
-	}
-	suspended := `[{"issue":"LEGION-208","role":"implementer","state":"suspended"},` +
-		`{"issue":"LEGION-209","role":"tester","state":"suspended"},` +
-		`{"issue":"LEGION-210","role":"reviewer","state":"failed"}]`
-	// The phrase `legion state` puts before the claims a workflow start brings back
-	// (main.go's strandedPhrases), which names a retired claim beside a failed one and the acts
-	// that queue such a start (INFRA-1480).
-	const workflowStart = "failed or retired, needs a workflow start: the architect's retry_or_escalate of a held phase, a transition into the phase, or a tree close and re-admission"
-	for _, tc := range []struct {
-		name, stranded, want string
-		// claims is the record the case serves, which the operator claim list names too.
-		claims []recorded
-		// bearer reads the daemon with --operator-token-file, as an operator does; otherwise the
-		// command reads it as a pane does, with no bearer to name a suspender with.
-		bearer bool
-	}{
-		{
-			name: "every move",
-			claims: []recorded{
-				{"LEGION-208", "implementing", "architect", "suspended", "operator"},
-				{"LEGION-208", "implementing", "implementer", "suspended", "operator"},
-				{"LEGION-210", "implementing", "architect", "failed", ""},
-				{"LEGION-210", "implementing", "implementer", "working", ""},
-				{"LEGION-211", "reviewing", "architect", "ready", ""},
-				{"LEGION-211", "reviewing", "reviewer", "failed", ""},
-			},
-			stranded: `[{"issue":"LEGION-208","role":"architect","state":"suspended"},{"issue":"LEGION-208","role":"implementer","state":"suspended"},` +
-				`{"issue":"LEGION-210","role":"architect","state":"failed"},{"issue":"LEGION-211","role":"reviewer","state":"failed"}]`,
-			want: "claims nothing will wake: 4 — resume LEGION-208 architect; suspended workers, each brought back as its suspendedBy calls for (legion claims list --json) LEGION-208 implementer; failed, retry LEGION-210 architect; " +
-				workflowStart + " LEGION-211 reviewer\n",
-		},
-		{
-			name: "only failed",
-			claims: []recorded{
-				{"LEGION-210", "reviewing", "architect", "ready", ""},
-				{"LEGION-210", "reviewing", "reviewer", "failed", ""},
-			},
-			stranded: `[{"issue":"LEGION-210","role":"reviewer","state":"failed"}]`,
-			want:     "claims nothing will wake: 1 — " + workflowStart + " LEGION-210 reviewer\n",
-		},
-		{
-			name: "a daemon's suspension beside an operator's and a failed claim", bearer: true,
-			claims: suspendedClaims, stranded: suspended,
-			want: "claims nothing will wake: 3 — suspended workers, each brought back as its suspendedBy calls for (legion claims list --json) LEGION-208 implementer, LEGION-209 tester; " +
-				workflowStart + " LEGION-210 reviewer\n",
-		},
-		{
-			name: "no bearer to read the suspensions with", claims: suspendedClaims, stranded: suspended,
-			want: "claims nothing will wake: 3 — suspended workers, each brought back as its suspendedBy calls for (legion claims list --json) LEGION-208 implementer, LEGION-209 tester; " +
-				workflowStart + " LEGION-210 reviewer\n",
-		},
-		// A retired claim needs the same workflow start a failed worker does, whatever suspended
-		// it before its close retired it.
-		{
-			name: "a retired claim beside a failed one", bearer: true,
-			claims: []recorded{
-				{"LEGION-208", "implementing", "architect", "ready", ""},
-				{"LEGION-208", "implementing", "implementer", "retired", "daemon"},
-				{"LEGION-210", "reviewing", "architect", "ready", ""},
-				{"LEGION-210", "reviewing", "reviewer", "failed", ""},
-			},
-			stranded: `[{"issue":"LEGION-208","role":"implementer","state":"retired"},` +
-				`{"issue":"LEGION-210","role":"reviewer","state":"failed"}]`,
-			want: "claims nothing will wake: 2 — " + workflowStart + " LEGION-208 implementer, LEGION-210 reviewer\n",
-		},
-		{name: "none", stranded: `[]`, want: "claims nothing will wake: none\n"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			served := "{" + daemon + `,"issues":` + issuesOf(tc.claims) + `,"strandedClaims":` + tc.stranded + "}"
-			listing := listOf(tc.claims)
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Set("Content-Type", "application/json")
-				if r.URL.Path == claimsRoute {
-					if r.Header.Get("Authorization") != "Bearer operator-token" {
-						w.WriteHeader(http.StatusUnauthorized)
-						return
-					}
-					_, _ = w.Write([]byte(listing))
-					return
-				}
-				_, _ = w.Write([]byte(served))
-			}))
-			defer server.Close()
-			t.Chdir(t.TempDir())
-			t.Setenv("LEGION_ISSUE", "")
-			t.Setenv("LEGION_DAEMON_URL", server.URL)
-
-			args := []string{"legion", "state"}
-			if tc.bearer {
-				args = append(args, "--operator-token-file", writeFile(t, "operator-token", "operator-token\n"))
-			}
-
-			var out, errb bytes.Buffer
-			if code := run(context.Background(), args, &out, &errb); code != 0 {
-				t.Fatalf("legion state = %d, stderr %q", code, errb.String())
-			}
-			if !strings.Contains(out.String(), tc.want) {
-				t.Fatalf("legion state printed %q, want the line %q", out.String(), tc.want)
-			}
-		})
+// The state route takes no bearer, so `legion state` takes no --operator-token-file: a flag it was
+// given is a usage error, and nothing is read.
+func TestPlainStateTakesNoOperatorTokenFile(t *testing.T) {
+	t.Parallel()
+	var out, errb bytes.Buffer
+	code := run(context.Background(), []string{"legion", "state", "--operator-token-file", "operator-token"}, &out, &errb)
+	if code != 2 || out.Len() != 0 || !strings.Contains(errb.String(), "unknown flag: --operator-token-file") {
+		t.Fatalf("legion state --operator-token-file = %d, stdout %q, stderr %q; want 2 and the unknown flag named", code, out.String(), errb.String())
 	}
 }
 

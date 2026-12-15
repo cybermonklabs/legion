@@ -134,14 +134,14 @@ func TestEveryRetryResumesAClaimAnEarlierDaemonHeldForCyberPolicy(t *testing.T) 
 		}{
 			{"the daemon's own retry", false, RequestRetry{Claim: testToken}},
 			{"the daemon's own retry of a claim an operator stopped after it failed", true, RequestRetry{Claim: testToken}},
-			{"the operator's retry", false, RequestAskedRetry{Claim: testToken, By: SuspendedByOperator}},
-			{"the controller's retry", false, RequestAskedRetry{Claim: testToken, By: SuspendedByController}},
+			{"the operator's retry", false, RequestAskedRetry{Claim: testToken, By: AskedByOperator}},
+			{"the controller's retry", false, RequestAskedRetry{Claim: testToken, By: AskedByController}},
 		} {
 			t.Run(string(cause)+": "+tc.name, func(t *testing.T) {
 				h := idleClaim(t)
 				failedByAnEarlierDaemon(h, cause)
 				if tc.stopped {
-					h.must(RequestStop{Claim: h.token, By: SuspendedByOperator})
+					h.must(RequestStop{Claim: h.token, By: AskedByOperator})
 					h.wantState(StateRetired)
 				}
 				resumes, spawns := len(h.calls("Resume")), len(h.calls("Spawn"))
@@ -170,7 +170,7 @@ func TestTheKeeperRetriesAControllerAnEarlierDaemonHeldForCyberPolicy(t *testing
 			h.reach(StateIdle)
 			failedByAnEarlierDaemon(h, cause)
 
-			if err := h.handle(RequestAskedRetry{Claim: h.token, By: SuspendedByOperator}); !errors.Is(err, ErrRetryNotTheController) {
+			if err := h.handle(RequestAskedRetry{Claim: h.token, By: AskedByOperator}); !errors.Is(err, ErrRetryNotTheController) {
 				t.Fatalf("the operator's retry of the controller returned %v, want ErrRetryNotTheController", err)
 			}
 			h.wantState(StateFailed)
@@ -195,7 +195,7 @@ func TestARefusedAdmissionLeavesTheSessionARetryInANewSessionWouldLeaveBehind(t 
 	stopped.ProviderErrorRun = 3
 	store := &epochStore{epoch: 1, reserved: true}
 	h := lifecycleHarness(t, store, stopped)
-	retry := RequestAskedRetry{Claim: h.token, FreshSession: true, By: SuspendedByOperator}
+	retry := RequestAskedRetry{Claim: h.token, FreshSession: true, By: AskedByOperator}
 	before := h.m.Claim()
 	lines := len(h.records.of("supervise: retrying in a new session"))
 

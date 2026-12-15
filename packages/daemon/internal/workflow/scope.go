@@ -435,7 +435,7 @@ func pullRequestIssueScope(ctx context.Context, store record.Store, tx pgx.Tx, p
 }
 
 // settlementReach resolves the task whose branch pr holds, with its running steps, for
-// tellChecks and settlementWakeRoles. selected is true where that task exists; callers read its
+// tellChecks. selected is true where that task exists; callers read its
 // standing from the returned scope and never rewrite the issue's aggregate standing. Otherwise
 // the settlement reaches the whole issue and its running steps, as a task-empty pull request or
 // a branch no one task holds does. A task-empty pull request needs no plan read.
