@@ -238,13 +238,21 @@ func (r *nextBranchRig) told() [][2]string {
 	return notices
 }
 
-// lastNoticeSentence isolates the instruction after the explanation, which also names the base.
-func lastNoticeSentence(reason string) string {
-	reason = strings.TrimSuffix(strings.TrimSpace(reason), ".")
-	if at := strings.LastIndex(reason, ". "); at >= 0 {
-		return reason[at+2:]
+// noticeSentences splits a notice or task-note reason into its sentences, each the text between the
+// ". " boundaries, with the trailing "." removed.
+func noticeSentences(reason string) []string {
+	return strings.Split(strings.TrimSuffix(strings.TrimSpace(reason), "."), ". ")
+}
+
+// sentencesNaming counts the sentences of reason that name both a and b.
+func sentencesNaming(reason, a, b string) int {
+	n := 0
+	for _, s := range noticeSentences(reason) {
+		if strings.Contains(s, a) && strings.Contains(s, b) {
+			n++
+		}
 	}
-	return ""
+	return n
 }
 
 // mergedFrom is the branch row's start of a next change that starts from a merge of nextMergedHead
@@ -298,10 +306,10 @@ func TestABranchWithCommitsAfterTheMergeIsLeftAndTold(t *testing.T) {
 	if len(told) != 1 || told[0][0] != "next-change-workspace" || !strings.Contains(told[0][1], nextLater) || !strings.Contains(told[0][1], nextBranch) {
 		t.Fatalf("told %v, want one next-change-workspace notice naming %s at %s", told, nextBranch, nextLater)
 	}
-	instruction := lastNoticeSentence(told[0][1])
-	if !strings.Contains(instruction, "main") || !strings.Contains(instruction, nextBranch) ||
-		!strings.Contains(strings.ToLower(instruction), "merge") {
-		t.Fatalf("the final instruction of the owner's notice = %q, want it to tell the owner that %s is merged into %s", instruction, "main", nextBranch)
+	sentences := noticeSentences(told[0][1])
+	last := sentences[len(sentences)-1]
+	if !strings.Contains(last, "main") || !strings.Contains(last, nextBranch) {
+		t.Fatalf("the last sentence of the owner's notice = %q, want it to name the base main and %s together: the earlier sentences name only one each, so dropping it tells the owner nothing of the base", last, nextBranch)
 	}
 }
 

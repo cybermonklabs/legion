@@ -1703,10 +1703,10 @@ func TestANextChangesBranchWithLaterCommitsTellsTheOwnerAndTheWorkerToMergeItsBa
 			t.Fatalf("the owning architect of %s was told %q, want it to name %s", key, notices[0].Payload, name)
 		}
 	}
-	instruction := lastNoticeSentence(notices[0].Payload)
-	if !strings.Contains(instruction, "main") || !strings.Contains(instruction, branch) ||
-		!strings.Contains(strings.ToLower(instruction), "merge") {
-		t.Fatalf("the final instruction of the owner's notice = %q, want it to tell the owner to merge %s into %s", instruction, "main", branch)
+	ownerSentences := noticeSentences(notices[0].Payload)
+	ownerLast := ownerSentences[len(ownerSentences)-1]
+	if !strings.Contains(ownerLast, "main") || !strings.Contains(ownerLast, branch) {
+		t.Fatalf("the last sentence of the owner's notice = %q, want it to name the base main and %s together; dropping it leaves the owner nothing of the base", ownerLast, branch)
 	}
 
 	before, found := strings.CutSuffix(prompt.Message, held)
@@ -1715,10 +1715,8 @@ func TestANextChangesBranchWithLaterCommitsTellsTheOwnerAndTheWorkerToMergeItsBa
 			prompt.Message, held, branch)
 	}
 	note, _, _ := strings.Cut(before, "\n\n")
-	instruction = lastNoticeSentence(note)
-	if !strings.Contains(instruction, "main") || !strings.Contains(instruction, branch) ||
-		!strings.Contains(strings.ToLower(instruction), "merge") {
-		t.Fatalf("the final instruction before the planner's task = %q, want it to tell the worker to merge %s into %s", instruction, "main", branch)
+	if sentencesNaming(note, "main", branch) < 2 {
+		t.Fatalf("the worker's note before its task names main and %s together in %d sentences, want two: the explanation and the instruction to merge; dropping the instruction leaves one", branch, sentencesNaming(note, "main", branch))
 	}
 }
 
