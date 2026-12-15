@@ -296,7 +296,7 @@ func actRowObserveRead(t *testing.T, stack *identifierRoleStack, entry identifie
 		clean.ExchangeHook = identifierExchangeHook{Key: clean.UserAgent, Read: hook.Read}
 		dirty.ExchangeHook = identifierExchangeHook{Key: dirty.UserAgent, Read: hook.Read}
 	}
-	stack.quiesce(t, stack.Role+" before read "+entry.ID)
+	stack.openWindow(t, stack.Role+" before read "+entry.ID)
 	before := captureEffectSnapshot(t, context.Background(), stack.Pool, nil, nil)
 	cleanAnswer, _, cleanWindow, _, cleanClocks := stack.sendBuiltWitnessed(t, clean)
 	dirtyAnswer, _, dirtyWindow, logs, dirtyClocks := stack.sendBuiltWitnessed(t, dirty)

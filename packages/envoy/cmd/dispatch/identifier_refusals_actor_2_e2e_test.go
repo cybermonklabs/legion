@@ -1347,7 +1347,7 @@ func actorOwnSessDrive(
 func actorOwnSessLoneCR(t *testing.T, kind string, stack *identifierRoleStack, label string, req identifierBuiltRequest, target, val, key string, extra []string) {
 	t.Helper()
 	preKeys := actorReplyReadKeyRows(t, stack)
-	stack.quiesce(t, stack.Role+" before own-session "+label)
+	stack.openWindow(t, stack.Role+" before own-session "+label)
 	before := captureEffectSnapshot(t, context.Background(), stack.Pool, stack.Probes, extra)
 	eventsBefore := actorReplyEventCount(t, stack)
 	pendingBefore := actorRowPendingRemovals(t, stack, target, val)

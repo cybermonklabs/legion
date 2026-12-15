@@ -2172,6 +2172,7 @@ func r4NativeCaseOutputsKeyedLostAnswerAndInflight(t *testing.T, h *identifierRe
 	})
 
 	head := h.ensureHeadStack(t)
+	head.openWindow(t, "r4/outputs/keyed-fresh-bad")
 	freshBefore := captureEffectSnapshot(t, context.Background(), head.Pool, head.Probes, []string{"issues", "request_keys"})
 	// Every request of this case is one H refuses and no earlier build does (an approved refusal), or
 	// its clean follow-up: each line binds to H's own request rather than to a B line.
@@ -2235,6 +2236,7 @@ func r4NativeCaseOutputsKeyedLostAnswerAndInflight(t *testing.T, h *identifierRe
 	})
 	defer hUp.stop(t)
 
+	hUp.Stack.openWindow(t, "r4/outputs/keyed-lost-answer")
 	before := captureEffectSnapshot(t, context.Background(), hUp.Stack.Pool, hUp.Stack.Probes, []string{"issues", "request_keys"})
 	retryReq := identifierBuiltRequest{
 		Method: http.MethodPost, Path: "/api/v1/issues", Body: string(body),

@@ -220,7 +220,7 @@ func r4NativeRunMainControlFamily(t *testing.T, h *identifierRefusalsHarness) {
 					// changed row is judged on its own for its table and for being the request's own
 					// (identifierOwnRowProblems); refusal-build compares its values with W's, so the
 					// window leaves a token table of that comparison to it but for a token's use.
-					stack.quiesce(t, "B before "+id+"/"+form)
+					stack.openWindow(t, "B before "+id+"/"+form)
 					var before identifierEffectSnapshot
 					if spec.Class == formClassCompat {
 						before = captureEffectSnapshot(t, context.Background(), stack.Pool, stack.Probes, req.ExtraTables)

@@ -1011,7 +1011,7 @@ func r4PreparedHistoricalBroadcastIDSlot(t *testing.T, h *identifierRefusalsHarn
 				for _, entry := range all {
 					key := entry.keys[obs]
 					before := r4PreparedKeySnapshot(t, s, key)
-					s.quiesce(t, s.Role+" before historical broadcast replays "+entry.prefix)
+					s.openWindow(t, s.Role+" before historical broadcast replays "+entry.prefix)
 					var beforeEffects identifierEffectSnapshot
 					var listenerBefore int64
 					if obs == hObs && r4PreparedHoldsLoneCR(entry.identifier) {

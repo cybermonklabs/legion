@@ -681,7 +681,7 @@ func (s *famKeyedSettler) settle(t *testing.T, label string, target *identifierR
 	for _, stack := range others {
 		stack.quiesce(t, label)
 	}
-	target.quiesce(t, label)
+	target.openWindow(t, label)
 	famKeyedSettleTokenUse(t, label, target, authorization, tables)
 }
 
@@ -928,7 +928,7 @@ func famKeyedSeedRefusedRun(t *testing.T, w *identifierRoleStack) {
 	}
 	rowDigest := famKeyedKeyRowDigest(t, w.Pool, login, heldKey, true)
 
-	w.quiesce(t, label)
+	w.openWindow(t, label)
 	before := captureEffectSnapshot(t, ctx, w.Pool, w.Probes, famKeyedRefusedRunTables)
 	heldAns, heldObs, _ := famKeyedSendObserved(t, w, http.MethodPatch, path, held, body, "fam-keyed-refused-run-w-held")
 	emptyAns, emptyObs, _ := famKeyedSendObserved(t, w, http.MethodPatch, path, empty, body, "fam-keyed-refused-run-w-empty")
@@ -1596,6 +1596,7 @@ func famKeyedRunOldPathConflict(t *testing.T, h *identifierRefusalsHarness, upgr
 	if beforeRow != seed.RowDigest {
 		t.Fatalf("W-seeded old-path key row changed across upgrade")
 	}
+	upgraded.openWindow(t, "old-path-conflict")
 	beforeSnap := captureEffectSnapshot(t, context.Background(), upgraded.Pool, upgraded.Probes, []string{"ask_followers"})
 
 	cleanPath := "/api/v2/asks/" + seed.AskID + "/followers/fam-keyed-clean-follower"
@@ -1647,6 +1648,7 @@ func famKeyedRunRecoverySeeds(t *testing.T, h *identifierRefusalsHarness, upgrad
 			if beforeRow != seed.RowDigest {
 				t.Fatalf("recovery seed %s changed across upgrade", seed.Name)
 			}
+			upgraded.openWindow(t, "keyed/recovery-bearing/"+seed.Name)
 			beforeSnap := captureEffectSnapshot(t, context.Background(), upgraded.Pool, upgraded.Probes, seed.ExtraTables)
 			headers := famKeyedReplayHeaders(t, upgraded, seed.Method, seed.Path, seed.Headers, seed.Key)
 			ans, logLines := famKeyedSendRaw(t, upgraded, seed.Method, seed.Path, headers, seed.Body, h.nextUserAgent("keyed-rec-"+seed.Name))
@@ -1721,7 +1723,7 @@ func famKeyedRunRefusedRun(t *testing.T, h *identifierRefusalsHarness, upgraded 
 			observe := func(stack *identifierRoleStack) (httpAnswer, identifierObservedAnswer, []string) {
 				t.Helper()
 				ctx := context.Background()
-				stack.quiesce(t, label+"/"+stack.Role)
+				stack.openWindow(t, label+"/"+stack.Role)
 				before := captureEffectSnapshot(t, ctx, stack.Pool, stack.Probes, famKeyedRefusedRunTables)
 				ans, obs, logLines := famKeyedSendObserved(t, stack, http.MethodPatch, seed.Path, v.headers, seed.Body, h.nextUserAgent("keyed-refused-run-"+v.name))
 				after := captureEffectSnapshot(t, ctx, stack.Pool, stack.Probes, famKeyedRefusedRunTables)
@@ -1918,7 +1920,7 @@ func famKeyedClientLostWarningCommit(t *testing.T, h *identifierRefusalsHarness,
 	if versions, write := famKeyedArtifactWriteDigest(t, hUp.Pool, issueKey); versions != wVersions || write != wWrite {
 		t.Fatalf("%s: W's committed upload changed across the upgrade (versions=%d)", label, versions)
 	}
-	hUp.quiesce(t, label+"/H-before")
+	hUp.openWindow(t, label+"/H-before")
 	beforeLog := len(hUp.Process.Output.String())
 	before := captureEffectSnapshot(t, ctx, hUp.Pool, hUp.Probes, famKeyedClientTables)
 	toHead.open(hUp)
@@ -1974,7 +1976,7 @@ func famKeyedClientInFlight(t *testing.T, h *identifierRefusalsHarness, head *id
 	base := h.ensureBaseOn(t, head.DatabaseURL)
 	issueKey, _ := famKeyedCreateIssue(t, head, proj, "Client in-flight completion", "")
 	uploadPath := "/api/v1/issues/" + issueKey + "/artifacts"
-	head.quiesce(t, label)
+	head.openWindow(t, label)
 
 	holder, err := head.Pool.Begin(ctx)
 	if err != nil {
@@ -2270,7 +2272,7 @@ func famKeyedRunSDKRefusedRun(t *testing.T, h *identifierRefusalsHarness, head *
 
 	repeat := func(stack *identifierRoleStack) (famClientSDKRun, famClientAttemptRecord, identifierObservedAnswer, []string) {
 		t.Helper()
-		stack.quiesce(t, label+"/"+stack.Role)
+		stack.openWindow(t, label+"/"+stack.Role)
 		beforeLog := len(stack.Process.Output.String())
 		before := captureEffectSnapshot(t, ctx, stack.Pool, stack.Probes, tables)
 		run, wire := send(stack)
@@ -2346,7 +2348,7 @@ func famKeyedRunSDKRefusedRun(t *testing.T, h *identifierRefusalsHarness, head *
 	guardHeaders := head.credentialHeaders(t, credPersonalPerson, http.MethodPost, uploadPath)
 	guardHeaders.Set("Content-Type", seedWire.ContentType)
 	guardHeaders.Set(contracts.IdempotencyKeyHeader, guardKey)
-	head.quiesce(t, label+"/guard")
+	head.openWindow(t, label+"/guard")
 	before := captureEffectSnapshot(t, ctx, head.Pool, head.Probes, tables)
 	guard, guardLogs := famKeyedSendRaw(t, head, http.MethodPost, uploadPath, guardHeaders, string(seedWire.RawBody), h.nextUserAgent("keyed-sdk-guard"))
 	after := captureEffectSnapshot(t, ctx, head.Pool, head.Probes, tables)
