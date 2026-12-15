@@ -81,6 +81,12 @@ var (
 	identifierCommentListWrites = []string{"comment_watermarks", "comment_list_marks"}
 	// The embedding window state an item's write stores or tombstones (refs.queueWindows).
 	identifierItemWindowWrites = []string{"embedding_window_states"}
+	// The owner repair meaning_vectors_owner_changed queues in the delete's own transaction as the
+	// delete takes a comment or a message out of its project (migration 20261212052520:415-449, the
+	// triggers of 20261212052524 and 20261212052525, at B d6f876b1 and H; W has no such table). The
+	// inventory effects of the routes' entries name it too, for the requests built from those alone
+	// (actRowExtraTables).
+	identifierOwnerRepairWrites = []string{"meaning_vectors_owner_repairs"}
 	// The asker's own follow of the ask it opens (asks.Follow).
 	identifierAskFollowerWrites = []string{"ask_followers"}
 	// The question-map revisions the artifact_versions, artifacts, asks and artifact_deletions
@@ -113,7 +119,7 @@ var (
 	identifierCommentWrite = [][]string{identifierCommentBlockWrites, identifierCommentListWrites, identifierSessionIssueWrites,
 		identifierSearchIndexWrites, identifierTermQueueWrites, identifierKeywordFillWrites, identifierDisplayTreeWrites}
 	identifierCommentDelete = [][]string{identifierCommentBlockWrites, identifierCommentListWrites, identifierItemWindowWrites,
-		identifierSessionIssueWrites, identifierSearchIndexWrites, identifierTermQueueWrites, identifierKeywordFillWrites}
+		identifierOwnerRepairWrites, identifierSessionIssueWrites, identifierSearchIndexWrites, identifierTermQueueWrites, identifierKeywordFillWrites}
 	identifierAskWrite = [][]string{identifierAskBlockWrites, identifierSessionIssueWrites, identifierSearchIndexWrites,
 		identifierTermQueueWrites, identifierKeywordFillWrites, identifierDisplayTreeWrites}
 	identifierMessageWrite = [][]string{identifierMessageBlockWrites, identifierSessionIssueWrites, identifierSearchIndexWrites,
@@ -122,7 +128,7 @@ var (
 	// issue_sessions row, queues no search item (messages_search_items_queue skips a message of no
 	// issue) and records no keyword version.
 	identifierDirectMessageWrite = [][]string{identifierMessageBlockWrites, identifierTermQueueWrites, identifierDisplayTreeWrites}
-	identifierMessageDelete      = [][]string{identifierMessageBlockWrites, identifierItemWindowWrites, identifierSessionIssueWrites,
+	identifierMessageDelete      = [][]string{identifierMessageBlockWrites, identifierItemWindowWrites, identifierOwnerRepairWrites, identifierSessionIssueWrites,
 		identifierSearchIndexWrites, identifierTermQueueWrites, identifierKeywordFillWrites}
 	identifierDocumentVersion = [][]string{identifierDocumentVersionWrites, identifierVersionQuestionWrites,
 		identifierSearchIndexWrites, identifierTermQueueWrites}

@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -65,8 +66,9 @@ type identifierTableFingerprint struct {
 // captureEffectTables reads the storage of one effect snapshot from pool: every row of
 // defaultSnapshotTables and of extraTables, the case's compared set, the render stamp witness of
 // each artifact_versions row it reads (RenderStamps), the last_seq of each owner its events rows
-// name whose table it reads no rows of (identifierReadOwnerSeqs), and the fingerprint of every
-// other table of schema public, which identifierTableGuard holds unchanged between two snapshots.
+// name whose table it reads no rows of (identifierReadOwnerSeqs), the fingerprint of every other
+// table of schema public, which identifierTableGuard holds unchanged between two snapshots, and,
+// after those, each project's meaning vector partition (readProjectPartitions).
 func captureEffectTables(ctx context.Context, pool *pgxpool.Pool, extraTables []string) (identifierEffectSnapshot, error) {
 	tableSet := map[string]struct{}{}
 	for _, tbl := range defaultSnapshotTables {
@@ -201,6 +203,9 @@ func captureEffectTables(ctx context.Context, pool *pgxpool.Pool, extraTables []
 		return identifierEffectSnapshot{}, err
 	}
 	snap.Unlisted = unlisted
+	if snap.Partitions, err = readProjectPartitions(ctx, pool); err != nil {
+		return identifierEffectSnapshot{}, err
+	}
 	if snap.XactEnd, err = identifierReadXact(ctx, pool); err != nil {
 		return identifierEffectSnapshot{}, err
 	}
@@ -374,12 +379,14 @@ func (c identifierTableChange) message() string {
 
 // identifierUnlistedTableChanges is each table outside before's and after's compared set whose
 // fingerprint differs between them, and each that one of them holds and the other holds nowhere,
-// created or dropped between them. A table that one of them compares is left to the compared
+// created or dropped between them, but for the partition of the one project the window created
+// (identifierProjectWindowPartition). A table that one of them compares is left to the compared
 // tables' diff, which names it (identifierSnapshotTableDiffs).
 func identifierUnlistedTableChanges(before, after identifierEffectSnapshot) []identifierTableChange {
 	if before.Unlisted == nil || after.Unlisted == nil {
 		return nil
 	}
+	partition := identifierProjectWindowPartition(before, after)
 	var changes []identifierTableChange
 	for _, table := range sortedMapKeys(before.Unlisted, after.Unlisted) {
 		old, had := before.Unlisted[table]
@@ -400,11 +407,191 @@ func identifierUnlistedTableChanges(before, after identifierEffectSnapshot) []id
 		case comparedBefore || comparedAfter:
 		case had:
 			changes = append(changes, identifierTableChange{Table: table, Before: &old})
+		case table == partition:
 		default:
 			changes = append(changes, identifierTableChange{Table: table, After: &next})
 		}
 	}
 	return changes
+}
+
+// identifierProjectPartition is one project's meaning vector partition as a snapshot reads it: the
+// table the project's key names (meaning_vectors_partition_name, migration 20261212052520:29-32 at
+// B d6f876b1 and H), whether the catalog holds that table attached to meaning_vectors, and how many
+// rows of the project meaning_vectors_default holds, which the partition step moves into the table
+// it creates (store/meaning_vectors_partitions.go:105-110 at B and H).
+type identifierProjectPartition struct {
+	Table       string
+	Attached    bool
+	DefaultRows int64
+}
+
+// readProjectPartitions reads, by project key, the meaning vector partition of each project of the
+// database at pool, as the index build loop's pass finds the ones it lacks
+// (store/meaning_vectors_partitions.go:16-23 at B d6f876b1 and H), and nil for a database with no
+// table meaning_vectors, as W's.
+func readProjectPartitions(ctx context.Context, pool *pgxpool.Pool) (map[string]identifierProjectPartition, error) {
+	var partitioned bool
+	if err := pool.QueryRow(ctx, `SELECT to_regclass('public.meaning_vectors') IS NOT NULL`).Scan(&partitioned); err != nil {
+		return nil, fmt.Errorf("find table meaning_vectors: %w", err)
+	}
+	if !partitioned {
+		return nil, nil
+	}
+	rows, err := pool.Query(ctx, `
+		SELECT p.key, public.meaning_vectors_partition_name(p.key), EXISTS (
+			SELECT 1 FROM pg_inherits h JOIN pg_class c ON c.oid = h.inhrelid JOIN pg_namespace n ON n.oid = c.relnamespace
+			WHERE h.inhparent = 'public.meaning_vectors'::regclass AND n.nspname = 'public'
+			  AND c.relname = public.meaning_vectors_partition_name(p.key)),
+			(SELECT count(*) FROM public.meaning_vectors_default d WHERE d.project_key = p.key)
+		FROM public.projects p`)
+	if err != nil {
+		return nil, fmt.Errorf("read the meaning vector partitions of the projects: %w", err)
+	}
+	defer rows.Close()
+	partitions := map[string]identifierProjectPartition{}
+	for rows.Next() {
+		var key string
+		var partition identifierProjectPartition
+		if err := rows.Scan(&key, &partition.Table, &partition.Attached, &partition.DefaultRows); err != nil {
+			return nil, fmt.Errorf("scan a project's meaning vector partition: %w", err)
+		}
+		partitions[key] = partition
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the meaning vector partitions of the projects: %w", err)
+	}
+	return partitions, nil
+}
+
+// identifierPartitionBound is how long a settle waits for every project's meaning vector partition.
+// The settle runs the partition step itself, but an attach that waits past its 500 ms
+// lock_timeout, behind any statement reading meaning_vectors_default, the table guard's fingerprint
+// among them, leaves its project to the next pass of RunMeaningVectorIndexBuild
+// (store/meaning_vectors_partitions.go:50-55,67,87 at B d6f876b1 and H), which every process runs
+// with no lease and no setting and which sleeps a minute after each pass's index builds
+// (api/meaning_vectors_indexes.go:14-32 and cmd/dispatch/startup_store_loops.go:80 at B and H), so
+// the bound holds two passes and 30 s for their statements.
+const identifierPartitionBound = 2*time.Minute + 30*time.Second
+
+// identifierPartitionsMissing is, in key order, each project of partitions whose meaning vector
+// partition the catalog does not hold attached. A database with no table meaning_vectors has none.
+func identifierPartitionsMissing(partitions map[string]identifierProjectPartition) []string {
+	var missing []string
+	for _, key := range slices.Sorted(maps.Keys(partitions)) {
+		if !partitions[key].Attached {
+			missing = append(missing, key)
+		}
+	}
+	return missing
+}
+
+// identifierPartitionSettle is what one settle's partition step did: how many projects lacked their
+// partition as it began, whether it ran the product's partition step, and how long it took.
+type identifierPartitionSettle struct {
+	Missing int
+	Ensured bool
+	Waited  time.Duration
+}
+
+// identifierAwaitPartitions is the partition step of a settle before a window: where read, the
+// database's projects and their partitions (readProjectPartitions), finds a project without its
+// attached partition, it runs ensure once, the product's own partition step, and then reads again
+// until every project has one, failing at bound naming each project that still lacks it. The index
+// build loop would otherwise create those tables at its next pass, inside whatever window that
+// pass falls in. A project whose rows meaning_vectors_default holds is refused before ensure runs:
+// the step would move them and queue their owners' repairs between windows, where no guard reads
+// them, and the harness runs every build without vectors.
+func identifierAwaitPartitions(ctx context.Context, read func(context.Context) (map[string]identifierProjectPartition, error), ensure func(context.Context) error, bound time.Duration) (identifierPartitionSettle, error) {
+	start := time.Now()
+	var settle identifierPartitionSettle
+	finish := func(err error) (identifierPartitionSettle, error) {
+		settle.Waited = time.Since(start)
+		return settle, err
+	}
+	partitions, err := read(ctx)
+	if err != nil {
+		return finish(fmt.Errorf("read the meaning vector partitions: %w", err))
+	}
+	missing := identifierPartitionsMissing(partitions)
+	settle.Missing = len(missing)
+	if len(missing) == 0 {
+		return finish(nil)
+	}
+	var moving []string
+	for _, key := range missing {
+		if rows := partitions[key].DefaultRows; rows > 0 {
+			moving = append(moving, fmt.Sprintf("%s (%d rows)", key, rows))
+		}
+	}
+	if len(moving) > 0 {
+		return finish(fmt.Errorf("meaning_vectors_default holds rows of projects %s, which the partition step would move", strings.Join(moving, ", ")))
+	}
+	settle.Ensured = true
+	if err := ensure(ctx); err != nil {
+		return finish(fmt.Errorf("run the partition step for projects %s: %w", strings.Join(missing, ", "), err))
+	}
+	deadline := start.Add(bound)
+	for {
+		if partitions, err = read(ctx); err != nil {
+			return finish(fmt.Errorf("read the meaning vector partitions of projects %s: %w", strings.Join(missing, ", "), err))
+		}
+		if missing = identifierPartitionsMissing(partitions); len(missing) == 0 {
+			return finish(nil)
+		}
+		if !time.Now().Before(deadline) {
+			return finish(fmt.Errorf("meaning vector partitions still unattached %s after the settle began, of projects %s", bound, strings.Join(missing, ", ")))
+		}
+		select {
+		case <-ctx.Done():
+			return finish(fmt.Errorf("%w with meaning vector partitions still unattached, of projects %s", ctx.Err(), strings.Join(missing, ", ")))
+		case <-time.After(25 * time.Millisecond):
+		}
+	}
+}
+
+// identifierProjectWindowPartition is the one table a window may create outside its compared set:
+// the attached meaning vector partition of the one project the window created on its side. The
+// settle before the window leaves no other project without one (identifierAwaitPartitions), but the
+// index build loop's pass creates and attaches that project's in one transaction at whatever moment
+// its minute brings (store/meaning_vectors_partitions.go:60-115 at B d6f876b1 and H), the window's
+// own included. It is "" where either snapshot read no partitions, the window created no project or
+// more than one, the partition is not attached, or the window created any table but that one: each
+// table such a window created then fails as every other created table does.
+func identifierProjectWindowPartition(before, after identifierEffectSnapshot) string {
+	if before.Partitions == nil || after.Partitions == nil {
+		return ""
+	}
+	var created []string
+	for key := range after.Partitions {
+		if _, had := before.Partitions[key]; !had {
+			created = append(created, key)
+		}
+	}
+	if len(created) != 1 {
+		return ""
+	}
+	partition := after.Partitions[created[0]]
+	var tables []string
+	isNew := func(table string) bool {
+		_, unlisted := before.Unlisted[table]
+		_, compared := before.Tables[table]
+		return !unlisted && !compared
+	}
+	for table := range after.Unlisted {
+		if isNew(table) {
+			tables = append(tables, table)
+		}
+	}
+	for table := range after.Tables {
+		if _, unlisted := after.Unlisted[table]; !unlisted && isNew(table) {
+			tables = append(tables, table)
+		}
+	}
+	if !partition.Attached || len(tables) != 1 || tables[0] != partition.Table {
+		return ""
+	}
+	return partition.Table
 }
 
 // identifierJudgedTables are the tables outside a case's compared set whose writes a rule of their
@@ -2460,6 +2647,168 @@ func TestIdentifierTableGuardNamesEachUnlistedTableThatChanged(t *testing.T) {
 			t.Fatalf("the finding must be recorded at its table with the rows before and after: %s", lines[0])
 		}
 	})
+}
+
+// TestIdentifierProjectWindowAdmitsOnlyItsOwnPartition holds the table guard's one exception to its
+// rule that a table created in a window fails the case (identifierProjectWindowPartition, through
+// identifierUnlistedTableChanges): a window that created project NEWP may create NEWP's attached
+// partition and no other table, and the guard stays silent, as it does where the loop has not yet
+// attached it. Another key's partition, a second new table beside NEWP's, a partition of a project
+// that stood before the window, an unattached table of the partition's name, a window that created
+// two projects, and a database with no meaning_vectors, as W's, each fail naming every table the
+// window created.
+func TestIdentifierProjectWindowAdmitsOnlyItsOwnPartition(t *testing.T) {
+	t.Parallel()
+	const own, second = "meaning_vectors_p_newp", "meaning_vectors_p_twop"
+	stood := map[string]identifierProjectPartition{"OLDP": {Table: "meaning_vectors_p_oldp", Attached: true}}
+	with := func(more map[string]identifierProjectPartition) map[string]identifierProjectPartition {
+		out := maps.Clone(stood)
+		maps.Copy(out, more)
+		return out
+	}
+	attached := map[string]identifierProjectPartition{"NEWP": {Table: own, Attached: true}}
+	detached := map[string]identifierProjectPartition{"NEWP": {Table: own}}
+	snapshot := func(partitions map[string]identifierProjectPartition, created ...string) identifierEffectSnapshot {
+		unlisted := map[string]identifierTableFingerprint{"meaning_vectors_default": {}, "meaning_vectors_p_oldp": {}}
+		for _, table := range created {
+			unlisted[table] = identifierTableFingerprint{}
+		}
+		return identifierEffectSnapshot{Tables: map[string]string{"projects": ""}, Unlisted: unlisted, Partitions: partitions}
+	}
+	for _, c := range []struct {
+		name          string
+		before, after identifierEffectSnapshot
+		reported      []string
+	}{
+		{"the-window's-own-project's-partition-passes", snapshot(stood), snapshot(with(attached), own), nil},
+		{"the-window's-project-still-without-its-partition-passes", snapshot(stood), snapshot(with(detached)), nil},
+		{"another-key's-partition-fails", snapshot(stood), snapshot(with(attached), "meaning_vectors_p_other"), []string{"meaning_vectors_p_other"}},
+		{"a-second-new-table-fails-with-the-partition", snapshot(stood), snapshot(with(attached), own, "guard_created"), []string{"guard_created", own}},
+		{"a-partition-of-a-project-that-stood-before-the-window-fails", snapshot(with(detached)), snapshot(with(attached), own), []string{own}},
+		{"an-unattached-table-of-the-partition's-name-fails", snapshot(stood), snapshot(with(detached), own), []string{own}},
+		{"a-window-that-created-two-projects-fails-each-partition", snapshot(stood),
+			snapshot(with(map[string]identifierProjectPartition{"NEWP": attached["NEWP"], "TWOP": {Table: second, Attached: true}}), own, second), []string{own, second}},
+		{"a-database-with-no-meaning-vectors-fails-the-table", snapshot(nil), snapshot(nil, own), []string{own}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var reported []string
+			for _, change := range identifierUnlistedTableChanges(c.before, c.after) {
+				if change.Before != nil || change.After == nil {
+					t.Errorf("want only tables created in the window, got %s", change.message())
+				}
+				reported = append(reported, change.Table)
+			}
+			if !slices.Equal(reported, c.reported) {
+				t.Errorf("the guard reported %q, want %q", reported, c.reported)
+			}
+		})
+	}
+}
+
+// TestIdentifierPartitionSettleNamesEachProjectWithoutItsPartition holds the settle's predicate
+// (identifierPartitionsMissing): a database whose every project has its partition attached lacks
+// none, and so does one with no project or with no meaning_vectors, as W's; each project whose
+// partition the catalog does not hold attached is named, in key order.
+func TestIdentifierPartitionSettleNamesEachProjectWithoutItsPartition(t *testing.T) {
+	t.Parallel()
+	attached := func(table string) identifierProjectPartition {
+		return identifierProjectPartition{Table: table, Attached: true}
+	}
+	for _, partitions := range []map[string]identifierProjectPartition{
+		nil,
+		{},
+		{"AAA": attached("meaning_vectors_p_aaa"), "BBB": attached("meaning_vectors_p_bbb")},
+	} {
+		if missing := identifierPartitionsMissing(partitions); len(missing) != 0 {
+			t.Errorf("%v: lacks %q, want none", partitions, missing)
+		}
+	}
+	missing := identifierPartitionsMissing(map[string]identifierProjectPartition{
+		"CCC": {Table: "meaning_vectors_p_ccc"},
+		"AAA": attached("meaning_vectors_p_aaa"),
+		"BBB": {Table: "meaning_vectors_p_bbb"},
+	})
+	if !slices.Equal(missing, []string{"BBB", "CCC"}) {
+		t.Errorf("two projects without their partition: got %q, want BBB, CCC", missing)
+	}
+}
+
+// TestIdentifierPartitionSettleRunsTheProductsStepOnce holds the settle's partition step
+// (identifierAwaitPartitions) to its order. Where every project has its partition, or the database
+// has no meaning_vectors, it runs no step. Where one lacks it, it runs the product's step once and
+// passes once a read finds the partition attached, whether that step or the loop's next pass
+// attached it. It fails naming the project where the partition stays unattached past the bound,
+// having run the step once and not at each read, where the step fails, and, before running the
+// step, where meaning_vectors_default holds the project's rows.
+func TestIdentifierPartitionSettleRunsTheProductsStepOnce(t *testing.T) {
+	t.Parallel()
+	const bound = time.Second
+	stood := identifierProjectPartition{Table: "meaning_vectors_p_oldp", Attached: true}
+	newp := identifierProjectPartition{Table: "meaning_vectors_p_newp"}
+	type fake struct {
+		partitions     map[string]identifierProjectPartition
+		ensureAttaches bool
+		loopAttachesAt int
+		ensureErr      error
+		reads, ensures int
+	}
+	attach := func(f *fake) {
+		p := f.partitions["NEWP"]
+		p.Attached = true
+		f.partitions["NEWP"] = p
+	}
+	run := func(f *fake) (identifierPartitionSettle, error) {
+		return identifierAwaitPartitions(context.Background(),
+			func(context.Context) (map[string]identifierProjectPartition, error) {
+				f.reads++
+				if f.loopAttachesAt > 0 && f.reads >= f.loopAttachesAt {
+					attach(f)
+				}
+				return maps.Clone(f.partitions), nil
+			},
+			func(context.Context) error {
+				f.ensures++
+				if f.ensureAttaches {
+					attach(f)
+				}
+				return f.ensureErr
+			}, bound)
+	}
+	lacking := func(p identifierProjectPartition) map[string]identifierProjectPartition {
+		return map[string]identifierProjectPartition{"OLDP": stood, "NEWP": p}
+	}
+	for _, c := range []struct {
+		name    string
+		fake    *fake
+		missing int
+		ensures int
+		fails   string
+	}{
+		{"every-project-has-its-partition", &fake{partitions: map[string]identifierProjectPartition{"OLDP": stood}}, 0, 0, ""},
+		{"a-database-with-no-meaning-vectors", &fake{}, 0, 0, ""},
+		{"the-step-attaches-the-missing-partition", &fake{partitions: lacking(newp), ensureAttaches: true}, 1, 1, ""},
+		{"the-loop's-next-pass-attaches-it", &fake{partitions: lacking(newp), loopAttachesAt: 4}, 1, 1, ""},
+		{"a-partition-still-unattached-fails-naming-its-project", &fake{partitions: lacking(newp)}, 1, 1, "still unattached"},
+		{"a-step-that-fails-names-the-project", &fake{partitions: lacking(newp), ensureErr: errors.New("lock timeout")}, 1, 1, "lock timeout"},
+		{"rows-the-step-would-move-are-refused-before-it-runs", &fake{partitions: lacking(identifierProjectPartition{Table: newp.Table, DefaultRows: 2})}, 1, 0, "NEWP (2 rows)"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			settle, err := run(c.fake)
+			if settle.Missing != c.missing || settle.Ensured != (c.ensures > 0) || c.fake.ensures != c.ensures {
+				t.Errorf("settle %+v ran the step %d times, want %d missing and %d runs", settle, c.fake.ensures, c.missing, c.ensures)
+			}
+			switch {
+			case c.fails == "" && err != nil:
+				t.Errorf("want the settle to pass: %v", err)
+			case c.fails != "" && (err == nil || !strings.Contains(err.Error(), c.fails) || !strings.Contains(err.Error(), "NEWP")):
+				t.Errorf("want the settle to fail naming NEWP and %q: %v", c.fails, err)
+			}
+			if c.fails == "still unattached" && c.fake.reads < 3 {
+				t.Errorf("read the catalog %d times in %s, want the wait to read it again after the step", c.fake.reads, bound)
+			}
+		})
+	}
 }
 
 // TestIdentifierSnapshotWitnessesEachVersionsRenderStamp holds the snapshot's render stamp witness

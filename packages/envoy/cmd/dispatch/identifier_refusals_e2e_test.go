@@ -46,6 +46,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -2698,18 +2699,24 @@ func (s *identifierRoleStack) registerListenerSession(t *testing.T, sessionID st
 	t.Fatalf("%s listener never listed session %s within 15s (%s)", s.Role, sessionID, last)
 }
 
-// quiesce registers the stack's fixture sessions again (renewFixtureSessions) and waits up to 20s
-// for background outbox publishing and delivery retries on this stack to settle before taking an
-// effect snapshot or cross-build comparison read, and then for every reap the listener's session
-// reaper owes within identifierSessionReapLead (awaitSessionReaps), settling the rest again after
-// such a wait. It waits out a listener_ready report and a document compaction due within
-// identifierCaseReadyLead. No columns are excluded from table fingerprints; if background work
-// stays busy past the deadline, the case fails naming exactly what remained busy.
+// quiesce first gives every project of the stack's database its meaning vector partition
+// (settlePartitions), then registers the stack's fixture sessions again (renewFixtureSessions) and
+// waits up to 20s for background outbox publishing and delivery retries on this stack to settle
+// before taking an effect snapshot or cross-build comparison read, and then for every reap the
+// listener's session reaper owes within identifierSessionReapLead (awaitSessionReaps), settling the
+// rest again after such a wait. It waits out a listener_ready report and a document compaction due
+// within identifierCaseReadyLead. No columns are excluded from table fingerprints; if background
+// work stays busy past the deadline, the case fails naming exactly what remained busy.
 func (s *identifierRoleStack) quiesce(t *testing.T, label string) {
 	t.Helper()
 	identifierInventoryPhase(t, "")
 	if s == nil || s.Pool == nil || s.stopped {
 		return
+	}
+	partitions, err := s.settlePartitions(context.Background())
+	s.logPartitionSettle(t, label, partitions)
+	if err != nil {
+		t.Fatalf("%s quiesce (%s): %v", s.Role, label, err)
 	}
 	s.renewFixtureSessions(t)
 	if err := s.quiesceResult(context.Background(), label, false, identifierCaseReadyLead); err != nil {
@@ -2720,6 +2727,49 @@ func (s *identifierRoleStack) quiesce(t *testing.T, label string) {
 			t.Fatal(err)
 		}
 	}
+}
+
+// settlePartitions is the partition step of the settle before a window on the stack's database
+// (identifierAwaitPartitions): it reads every project's meaning vector partition from the catalog,
+// runs the product's own partition step once where a project lacks one (ensurePartitions), and
+// reads again until none does. A settle that runs inside an open window, the capture's inside a
+// case's own window or a case's settle after its request, finds every partition attached by the
+// settle before that window, since nothing in such a window creates a project before it, and so
+// runs no step there. A stack with no database to read is left to quiesceResult, which names it.
+func (s *identifierRoleStack) settlePartitions(ctx context.Context) (identifierPartitionSettle, error) {
+	if s == nil || s.Pool == nil || s.stopped {
+		return identifierPartitionSettle{}, nil
+	}
+	return identifierAwaitPartitions(ctx, func(ctx context.Context) (map[string]identifierProjectPartition, error) {
+		return readProjectPartitions(ctx, s.Pool)
+	}, s.ensurePartitions, identifierPartitionBound)
+}
+
+// ensurePartitions runs store.EnsureMeaningVectorPartitions, the partition step
+// RunMeaningVectorIndexBuild runs at the start of each pass (api/meaning_vectors_indexes.go:25),
+// once on the stack's database through a store of its own, which it closes again. For each project
+// without its partition the step creates the table, adds its check constraint, moves the project's
+// rows out of meaning_vectors_default, queuing their owners' repairs, and attaches the table, in one
+// transaction (store/meaning_vectors_partitions.go:15-115); the settle refuses a project with such
+// rows before the step runs (identifierAwaitPartitions). The HNSW index builds are the pass's next
+// step, BuildMeaningVectorIndexes (api/meaning_vectors_indexes.go:28), which this does not run.
+// The step this binary holds is the one B's process runs: the store package, the function
+// meaning_vectors_partition_name (migration 20261212052520:29-32) and go.mod are byte for byte the
+// same at B d6f876b1 and H b28e8aad.
+func (s *identifierRoleStack) ensurePartitions(ctx context.Context) error {
+	opened, err := store.Open(ctx, s.DatabaseURL)
+	if err != nil {
+		return err
+	}
+	defer opened.Pool.Close()
+	return opened.EnsureMeaningVectorPartitions(ctx)
+}
+
+// logPartitionSettle logs one settle's partition step as one line naming the stack's role, the
+// case and how long the step took, so each case's wait for its partitions is measured.
+func (s *identifierRoleStack) logPartitionSettle(t testing.TB, label string, settle identifierPartitionSettle) {
+	t.Logf("partition settle role=%s case=%s label=%q missing=%d step_ran=%t waited=%s",
+		s.Role, t.Name(), label, settle.Missing, settle.Ensured, settle.Waited.Round(time.Millisecond))
 }
 
 // identifierCaptureReadyLead is how near the listener's next listener_ready report may be due when
@@ -3605,6 +3655,7 @@ func (s *identifierRoleStack) sendBuiltWitnessed(t *testing.T, req identifierBui
 	if req.inventoryEffects != nil {
 		tables := append(slices.Clone(req.ExtraTables), identifierOwnRequestTablesOf(req)...)
 		capture := s.beginInventoryEffectCapture(t, tables, identifierPresentsBrokerToken(req))
+		s.logPartitionSettle(t, "inventory before request", capture.partitions)
 		windowOpen = capture.before.At
 		defer func() {
 			delta, guard := s.finishInventoryEffectCapture(capture, identifierDeclaredTables(req), tables)
@@ -6012,22 +6063,31 @@ type identifierInventoryEffectCapture struct {
 	// logFrom is the length of the stack's Dispatch log at the before snapshot, from which the
 	// window's read hand-backs are read (identifierReadHoldsOf).
 	logFrom int
+	// partitions is what the capture's settle did to give every project its meaning vector
+	// partition before the window (settlePartitions).
+	partitions identifierPartitionSettle
 }
 
 // identifierWakeSettle is how long the notification stream and the listener's wake report lines
 // stand still before an after snapshot is read (settleListenerWakes).
 const identifierWakeSettle = 300 * time.Millisecond
 
-// beginInventoryEffectCapture reads the before snapshot of one request's effects. A request
-// introspects a broker token only where no Dispatch process holds the broker's answer
-// (ciphertoken.AffirmativeCacheTTL), and reads the broker's metadata only where none holds its last
-// read of it, so the snapshot waits until every earlier answer has left each cache
-// (identifierBrokerCacheWait): each stack then asks the broker itself.
+// beginInventoryEffectCapture gives every project its meaning vector partition (settlePartitions),
+// failing the case naming each project still without one, and reads the before snapshot of one
+// request's effects. A request introspects a broker token only where no Dispatch process holds the
+// broker's answer (ciphertoken.AffirmativeCacheTTL), and reads the broker's metadata only where
+// none holds its last read of it, so the snapshot waits until every earlier answer has left each
+// cache (identifierBrokerCacheWait): each stack then asks the broker itself.
 func (s *identifierRoleStack) beginInventoryEffectCapture(t identifierAgentRelayCase, tables []string, introspects bool) identifierInventoryEffectCapture {
+	partitions, err := s.settlePartitions(identifierAgentRelayCaseContext(context.Background(), t))
+	if err != nil {
+		t.Errorf("%s quiesce (inventory before request): %v", s.Role, err)
+		return identifierInventoryEffectCapture{partitions: partitions, failure: identifierFailedEffects("before-quiesce", err)}
+	}
 	ctx, cancel := context.WithTimeout(identifierAgentRelayCaseContext(context.Background(), t), 120*time.Second)
 	defer cancel()
 	if err := s.quiesceResult(ctx, "inventory before request", true, identifierCaptureReadyLead); err != nil {
-		return identifierInventoryEffectCapture{failure: identifierFailedEffects("before-quiesce", err)}
+		return identifierInventoryEffectCapture{partitions: partitions, failure: identifierFailedEffects("before-quiesce", err)}
 	}
 	if s.Probes != nil && s.Probes.BrokerFront != nil {
 		s.Probes.BrokerFront.awaitAnswerCaches(introspects)
@@ -6035,9 +6095,9 @@ func (s *identifierRoleStack) beginInventoryEffectCapture(t identifierAgentRelay
 	ready := s.listenerReadyReports()
 	snap, err := captureEffectSnapshotResult(ctx, s.Pool, s.Probes, tables, true)
 	if err != nil {
-		return identifierInventoryEffectCapture{failure: identifierFailedEffects("before-snapshot", err)}
+		return identifierInventoryEffectCapture{partitions: partitions, failure: identifierFailedEffects("before-snapshot", err)}
 	}
-	return identifierInventoryEffectCapture{before: snap, readyReports: ready, presentedAt: identifierPresentedCount(s.DatabaseURL), t: t, logFrom: len(s.Process.Output.String())}
+	return identifierInventoryEffectCapture{before: snap, readyReports: ready, presentedAt: identifierPresentedCount(s.DatabaseURL), t: t, logFrom: len(s.Process.Output.String()), partitions: partitions}
 }
 
 // finishInventoryEffectCapture reads the after snapshot once Dispatch's work and the listener's

@@ -81,7 +81,11 @@ func (w *identifierGuardWindow) fingerprint(t testing.TB) identifierEffectSnapsh
 	if err != nil {
 		t.Fatalf("table guard: %v", err)
 	}
-	return identifierEffectSnapshot{Tables: map[string]string{}, Unlisted: unlisted, At: at}
+	partitions, err := readProjectPartitions(context.Background(), w.pool)
+	if err != nil {
+		t.Fatalf("table guard: %v", err)
+	}
+	return identifierEffectSnapshot{Tables: map[string]string{}, Unlisted: unlisted, Partitions: partitions, At: at}
 }
 
 // identifierDeclaredTables is the set the core snapshots for a built request: the default tables
@@ -180,18 +184,26 @@ func openR4Window(t *testing.T, pool *pgxpool.Pool, label string, awaitCursors b
 	return w
 }
 
-// r4AwaitDuePasses waits, before a window opens on s, for the background passes the core's settle
-// waits out (quiesceResult, identifier_refusals_e2e_test.go), so that none an earlier write started
-// lands inside the window: the search coverage fold moving every delta row (search_coverage_deltas
-// empty, as quiesceResult's hasCoverageDeltas check), the search index draining its queue
-// (identifierSearchIndexBusy, its hasSearchItemsQueue check), each live document's settlement whose
-// timer may still be armed (doc_settlements_pending marked within 5 s of an artifact not deleted,
-// and no statement on that table running, its hasSettlements check), and a suggestion outcome pass
-// due within lead (identifierSuggestionPassOwed, its hasSuggestionCursor check). The rows one pass
-// leaves younger than its settle are judged by the next, a gap later, so the bound holds two passes;
-// a pass that does not come within it fails the case, named.
+// r4AwaitDuePasses first gives every project of s's database its meaning vector partition, as the
+// core's settle does (settlePartitions), which the index build loop's next pass would otherwise
+// attach inside the window, and then waits, before a window opens on s, for the background passes
+// the core's settle waits out (quiesceResult, identifier_refusals_e2e_test.go), so that none an
+// earlier write started lands inside the window: the search coverage fold moving every delta row
+// (search_coverage_deltas empty, as quiesceResult's hasCoverageDeltas check), the search index
+// draining its queue (identifierSearchIndexBusy, its hasSearchItemsQueue check), each live
+// document's settlement whose timer may still be armed (doc_settlements_pending marked within 5 s
+// of an artifact not deleted, and no statement on that table running, its hasSettlements check),
+// and a suggestion outcome pass due within lead (identifierSuggestionPassOwed, its
+// hasSuggestionCursor check). The rows one pass leaves younger than its settle are judged by the
+// next, a gap later, so the bound holds two passes; a pass that does not come within it fails the
+// case, named.
 func r4AwaitDuePasses(t *testing.T, s *identifierRoleStack, label string, lead time.Duration) {
 	t.Helper()
+	partitions, err := s.settlePartitions(context.Background())
+	s.logPartitionSettle(t, label, partitions)
+	if err != nil {
+		t.Fatalf("%s R4 window: %v", label, err)
+	}
 	r4PreparedPoll(t, label+" background passes due before the R4 window", max(r4WindowSettleBound, lead+2*identifierSuggestionPassGrace), func() (string, bool) {
 		ctx, cancel := context.WithTimeout(context.Background(), r4WindowSettleBound)
 		defer cancel()
@@ -591,7 +603,7 @@ func (w *identifierR4Window) readFronts(t *testing.T, ctx context.Context) ident
 		t.Fatalf("%s R4 window calls: %v", w.label, err)
 	}
 	snap.Calls = r4KeepWindowLogs(w.stack.Probes, snap.Calls)
-	snap.Tables, snap.Rows, snap.Unlisted = nil, nil, nil
+	snap.Tables, snap.Rows, snap.Unlisted, snap.Partitions = nil, nil, nil, nil
 	snap.At = time.Now()
 	return snap
 }
@@ -1724,11 +1736,12 @@ type identifierChangedRow struct {
 // identifierRequestOwnRows marks each of rows, the changed rows of one window, that is the request's
 // own: a row that holds, at any depth, an identifier of the request or its answer; then, to a fixed
 // point, a row each column of whose primary key holds a value one own row holds as a resource name
-// (identifierJoinValues), or the key its build forms from such a value (identifierKeyHeld), and a
-// text_trees row that stores the tree of a text an own row holds (identifierOwnTextTree). A row
-// joins from the own row that names it and never the other way, so a row that only names an own
-// row stays apart, and only this window's rows take part. A delivery_changes row names no row, so
-// it is judged last and on its own table (identifierDeliveryChangesOwn).
+// (identifierJoinValues), or the key its build forms from such a value (identifierKeyHeld), a
+// text_trees row that stores the tree of a text an own row holds (identifierOwnTextTree), and a
+// meaning vector owner repair queued for an own row's post (identifierOwnOwnerRepair). A row joins
+// from the own row that names it and never the other way, so a row that only names an own row
+// stays apart, and only this window's rows take part. A delivery_changes row names no row, so it is
+// judged last and on its own table (identifierDeliveryChangesOwn).
 func identifierRequestOwnRows(facts identifierRequestFacts, rows []identifierChangedRow, deliverySeqBefore int64) []bool {
 	own := make([]bool, len(rows))
 	var named []map[string]bool
@@ -1759,6 +1772,11 @@ func identifierRequestOwnRows(facts identifierRequestFacts, rows []identifierCha
 				continue
 			}
 			if identifierOwnTextTree(row, texts) {
+				take(i)
+				joined = true
+				continue
+			}
+			if identifierOwnOwnerRepair(row, named) {
 				take(i)
 				joined = true
 				continue
@@ -1852,17 +1870,42 @@ var identifierEmbeddingWindowKinds = map[string]string{
 // identifierKeyHeld reports whether key, a row of table's primary key, is one held, the values of
 // one own row, names: each column's value held, or, for an embedding_window_states row whose kind
 // is one its build's insert writes (identifierEmbeddingWindowKinds), an owner_key held or formed as
-// that build forms it from that kind and a held id.
+// that build forms it from that kind and a held id (identifierWindowOwnerHeld).
 func identifierKeyHeld(table string, key []identifierKeyPart, held map[string]bool) bool {
 	if table == "embedding_window_states" && len(key) == 2 {
 		values := map[string]string{key[0].column: key[0].value, key[1].column: key[1].value}
-		if item, written := identifierEmbeddingWindowKinds[values["kind"]]; written {
-			owner := values["owner_key"]
-			id, formed := strings.CutPrefix(owner, item+"/")
-			return held[owner] || (item != "" && formed && held[id])
+		if _, written := identifierEmbeddingWindowKinds[values["kind"]]; written {
+			return identifierWindowOwnerHeld(values["kind"], values["owner_key"], held)
 		}
 	}
 	return !slices.ContainsFunc(key, func(part identifierKeyPart) bool { return !held[part.value] })
+}
+
+// identifierWindowOwnerHeld reports whether held, the values of one own row, names owner, an item's
+// owner under kind as refs' windows and the meaning vector triggers both write it: a document's
+// artifact id held, or the `<kind>/<uuid>` formed from kind's item and a held id
+// (identifierEmbeddingWindowKinds).
+func identifierWindowOwnerHeld(kind, owner string, held map[string]bool) bool {
+	item, written := identifierEmbeddingWindowKinds[kind]
+	if !written {
+		return false
+	}
+	id, formed := strings.CutPrefix(owner, item+"/")
+	return held[owner] || (item != "" && formed && held[id])
+}
+
+// identifierOwnOwnerRepair reports whether row is a meaning_vectors_owner_repairs row the request
+// added for a post an own row holds: meaning_vectors_owner_changed inserts one in the post's own
+// transaction as a delete takes the post out of its project, under the post's window kind and the
+// owner the window names, `comment/<uuid>` or `message/<uuid>` (migration 20261212052520:415-449
+// at B d6f876b1 and H). Its key is an identity of its own, which no own row holds.
+func identifierOwnOwnerRepair(row identifierChangedRow, named []map[string]bool) bool {
+	if row.table != "meaning_vectors_owner_repairs" || row.before != nil || row.after == nil {
+		return false
+	}
+	kind, _ := row.after["kind"].(string)
+	owner, _ := row.after["owner_id"].(string)
+	return slices.ContainsFunc(named, func(held map[string]bool) bool { return identifierWindowOwnerHeld(kind, owner, held) })
 }
 
 // identifierOwnTextTree reports whether row is a text_trees row the request added for a text an own
@@ -2325,10 +2368,13 @@ func TestIdentifierOwnRowsJoinTheRowsTheyName(t *testing.T) {
 // as its writer wrote it: a key holding a session the request's body sent with its form's line
 // ending, but not one it never sent; an embedding_window_states key of a kind its build writes, its
 // owner the artifact an own row holds or the `<kind>/<uuid>` its build forms from an own row's id,
-// but not another kind's, nor one formed from another item kind or another id; a text_trees row of
-// a text an own row holds, but not of another text, nor a tree that is not the text's, nor one of
-// another parser version; and the delivery change rows logged for the request's own session-group
-// rows, but not an update, a delete, an extra row or a seq at or below the window's first.
+// but not another kind's, nor one formed from another item kind or another id; a
+// meaning_vectors_owner_repairs row the request added under its own post's window kind and owner,
+// but not another post's, nor one under another item's kind or a kind no trigger queues, nor a
+// repair the window updated; a text_trees row of a text an own row holds, but not of another text,
+// nor a tree that is not the text's, nor one of another parser version; and the delivery change
+// rows logged for the request's own session-group rows, but not an update, a delete, an extra row
+// or a seq at or below the window's first.
 func TestIdentifierOwnRowsJoinAsTheirWritersFormThem(t *testing.T) {
 	t.Parallel()
 	row := func(key string, before, after map[string]any) r4TableRow {
@@ -2404,6 +2450,38 @@ func TestIdentifierOwnRowsJoinAsTheirWritersFormThem(t *testing.T) {
 			{"another id", "comment_block", "comment/" + other},
 		} {
 			failsOnly(t, c.name, window(c.kind, c.owner), named("embedding_window_states", "kind="+c.kind+",owner_key="+c.owner))
+		}
+	})
+
+	t.Run("an-owner-repair-queued-for-an-own-post", func(t *testing.T) {
+		const message, other = "0195d1a0-3242-7000-8000-0000000000c1", "0195d1a0-3242-7000-8000-0000000000c2"
+		req := identifierBuiltRequest{Method: http.MethodDelete, Path: "/api/v1/messages/" + message, ExtraTables: []string{"messages", "meaning_vectors_owner_repairs"}}
+		repair := map[string]any{"id": json.Number("3"), "kind": "message_block", "owner_id": "message/" + message, "queued_at": "2026-12-14T12:00:00Z", "seen_at": nil}
+		with := func(column string, value any) map[string]any {
+			out := maps.Clone(repair)
+			out[column] = value
+			return out
+		}
+		repairs := func(changed r4TableRow) []string {
+			return judge(req, 0, map[string][]r4TableRow{
+				"messages": {row("id="+message, map[string]any{"id": message, "body": "hi", "deleted_at": nil},
+					map[string]any{"id": message, "body": "", "deleted_at": "2026-12-14T12:00:00Z"})},
+				"meaning_vectors_owner_repairs": {changed},
+			})
+		}
+		if problems := repairs(row("id=3", nil, repair)); len(problems) != 0 {
+			t.Errorf("the repair the delete queued for its own message must join it: %v", problems)
+		}
+		for _, c := range []struct {
+			name    string
+			changed r4TableRow
+		}{
+			{"another post's repair", row("id=3", nil, with("owner_id", "message/"+other))},
+			{"a repair under a kind whose item is another", row("id=3", nil, with("kind", "comment_block"))},
+			{"a repair under a kind no trigger queues", row("id=3", nil, with("kind", "issue_block"))},
+			{"a repair the window updated", row("id=3", repair, with("seen_at", "2026-12-14T12:00:01Z"))},
+		} {
+			failsOnly(t, c.name, repairs(c.changed), named("meaning_vectors_owner_repairs", "id=3"))
 		}
 	})
 
