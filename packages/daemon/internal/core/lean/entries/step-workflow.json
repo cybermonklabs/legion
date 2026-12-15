@@ -1516,6 +1516,16 @@
       "valid_test": "TestLean_Faults_SilentAnswers_unchanged"
     },
     {
+      "id": "c5-await-drops-owed",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.AwaitDropsOwed",
+      "refutes": "Workflow.await_agent_holds_start",
+      "witness": "Workflow.Faults.AwaitDropsOwed.refutes",
+      "test": "TestLean_Faults_AwaitDropsOwed_refutes",
+      "valid": "Workflow.Faults.AwaitDropsOwed.unchanged",
+      "valid_test": "TestLean_Faults_AwaitDropsOwed_unchanged"
+    },
+    {
       "id": "c5-silent-delivered",
       "kind": "lean",
       "module": "Cores.Workflow.Faults.SilentAnswers",
