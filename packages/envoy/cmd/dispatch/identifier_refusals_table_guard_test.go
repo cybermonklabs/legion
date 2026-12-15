@@ -1951,18 +1951,22 @@ func identifierRegistrationAgeBucket(age time.Duration) string {
 
 // identifierOwnHolds is each hold a Dispatch process of W (6cece6d2), B (8a83649a) and H takes, by
 // name, with the TTL each renewal stamps its expires_at with, now() + TTL on the database's clock
-// (duty/hold.go renewHold). The names and the TTLs are the same at the three builds: the events
-// outbox's publisher (outbox/lease.go publisherHold, publisherHoldOptions), the keyword fill
-// (textversions/fill.go fillHoldName, run.go holdOptions) and each held durable's,
-// delivery-intake-<durable> (delivery/held_durable.go intakeHoldName, intakeHoldTTL), for the
-// delivery intakes' two durables (consumernames/family.go) and the Legion state intake's
-// (bus/stream.go DispatchLegionStateDurable).
+// (duty/hold.go renewHold). The events outbox's publisher (outbox/lease.go publisherHold,
+// publisherHoldOptions), the keyword fill (textversions/fill.go fillHoldName, run.go holdOptions)
+// and each held durable's, delivery-intake-<durable> (delivery/held_durable.go intakeHoldName,
+// intakeHoldTTL), for the delivery intakes' two durables (consumernames/family.go) and the Legion
+// state intake's (bus/stream.go DispatchLegionStateDurable), have the same names and TTLs at the
+// three builds. B and H take one more, the CI record watch's, dispatch-ci-record-watch, which W
+// has no code for: at b8d58194 and H, a process with NATS and no GitHub App key takes it
+// (delivery/intakes.go:171, startRecordWatchOnly :202-218) on intakeHoldTTL
+// (delivery/ci_record_marks.go:311-313).
 var identifierOwnHolds = map[string]time.Duration{
 	"dispatch-outbox":                     6 * time.Second,
 	"search-text-versions-fill":           15 * time.Second,
 	"delivery-intake-delivery-events":     15 * time.Second,
 	"delivery-intake-delivery-jobs":       15 * time.Second,
 	"delivery-intake-legion-state-events": 15 * time.Second,
+	"dispatch-ci-record-watch":            15 * time.Second,
 }
 
 // identifierOwnTimers is each leased timer a Dispatch process of W, B and H records its passes of
@@ -2134,13 +2138,16 @@ func identifierOwnRowChanges(table string, before, after map[string]map[string]a
 // the outbox's publisher hold, taken under the outbox's instance ("took the publisher hold",
 // internal/dispatch/outbox/lease.go:497 at W, :501 at B and H); the keyword fill's, taken under the
 // fill's holder (tookHoldMessage, textversions/run.go:228); and each delivery intake's, whose line
-// names the hold and not its holder ("took the intake's hold", delivery/held_durable.go:550).
+// names the hold and not its holder ("took the intake's hold", delivery/held_durable.go:550). B
+// and H alone also log the CI record watch's take, which names the hold and not its holder either
+// ("took the CI record watch's hold", delivery/ci_record_marks.go:324 at b8d58194 and H).
 type identifierStackProcess struct {
 	Instance                 string
 	Registered, Deregistered time.Time
 	Holders                  map[string]string
 	Took                     map[string]bool
-	// IntakeTakes is when the process logged taking each intake hold, by hold name.
+	// IntakeTakes is when the process logged taking each hold whose line names no holder
+	// (identifierHoldLogsHolder), by hold name.
 	IntakeTakes map[string][]time.Time
 }
 
@@ -2173,7 +2180,7 @@ func identifierStackProcessOf(output string) identifierStackProcess {
 			process.Holders["dispatch-outbox"], process.Took["dispatch-outbox"] = attrs["instance"], true
 		case "dispatch: the keyword fill took its hold; this process fills the keyword table":
 			process.Holders["search-text-versions-fill"], process.Took["search-text-versions-fill"] = attrs["holder"], true
-		case "dispatch delivery: took the intake's hold":
+		case "dispatch delivery: took the intake's hold", "dispatch delivery: took the CI record watch's hold":
 			process.Took[attrs["hold"]] = true
 			process.IntakeTakes[attrs["hold"]] = append(process.IntakeTakes[attrs["hold"]], at)
 		}
@@ -2225,18 +2232,21 @@ func identifierStackOwn(own *identifierOwnRows, processes []identifierStackProce
 }
 
 // identifierHoldLogsHolder reports whether the take of hold name logs the holder it writes: the
-// outbox's publisher hold and the keyword fill's do, a delivery intake's does not.
+// outbox's publisher hold and the keyword fill's do, a delivery intake's and the CI record watch's
+// do not.
 func identifierHoldLogsHolder(name string) bool {
 	return name == "dispatch-outbox" || name == "search-text-versions-fill"
 }
 
-// identifierIntakeTakeExplained answers why the row of intake hold name (old before the window,
-// nil where none was, next after it) is not the take of the process the window launched, nil
-// where it is. An intake takes its hold under a holder of its own (delivery/held_durable.go:305)
-// and logs the take without it (:550), and takeHold (duty/hold.go:64) is the only writer of
-// duty_holds, the same at W 6cece6d2, B 8a83649a and H: so the one taker the stack's processes
-// logged inside the window, on a database whose every live registry row one of them names, wrote
-// the row, under a holder other than the one the row had before.
+// identifierIntakeTakeExplained answers why the row of hold name, a delivery intake's or the CI
+// record watch's (old before the window, nil where none was, next after it), is not the take of
+// the process the window launched, nil where it is. An intake takes its hold under a holder of its
+// own (delivery/held_durable.go:305) and logs the take without it (:550), as the CI record watch
+// of B and H does (delivery/intakes.go:210, ci_record_marks.go:311 and :324 at b8d58194 and H), and
+// takeHold (duty/hold.go:64) is the only writer of duty_holds, the same at W 6cece6d2, B 8a83649a
+// and H: so the one taker the stack's processes logged inside the window, on a database whose
+// every live registry row one of them names, wrote the row, under a holder other than the one the
+// row had before.
 func identifierIntakeTakeExplained(name string, old, next map[string]any, own identifierOwnRows, window identifierTimeWindow) error {
 	if len(own.UnnamedLive) > 0 {
 		return fmt.Errorf("live registry rows %v that no process of the stack names", own.UnnamedLive)
@@ -2268,12 +2278,13 @@ func identifierIntakeTakeExplained(name string, old, next map[string]any, own id
 // TTL; and ended by the stopped process's holder through releaseHold (:75), which deletes the row,
 // or lapseHold (:81), which keeps it with expires_at at now(). The outbox ends its hold with
 // Release (outbox/lease.go:522 at W, :526 at B and H), the keyword fill with Release
-// (textversions/run.go:471), and an intake with Release or Lapse (delivery/held_durable.go:671,
-// :734). The keyword fill's and the outbox's holds move only from the stopped process's logged
-// holder to the launched one's; a delivery intake's, whose take logs no holder, only as
-// identifierIntakeTakeExplained allows. ok is false for a row no such process wrote, which the
-// renewal rules judge; change names what the row went through, with its process named only as
-// stopped or launched.
+// (textversions/run.go:471), an intake with Release or Lapse (delivery/held_durable.go:671,
+// :734), and the CI record watch of B and H with Release (delivery/ci_record_marks.go:351 at
+// b8d58194 and H). The keyword fill's and the outbox's holds move only from the stopped process's
+// logged holder to the launched one's; a delivery intake's and the CI record watch's, whose takes
+// log no holder, only as identifierIntakeTakeExplained allows. ok is false for a row no such
+// process wrote, which the renewal rules judge; change names what the row went through, with its
+// process named only as stopped or launched.
 func identifierProcessRowChange(table, key string, old, next map[string]any, own identifierOwnRows, window identifierTimeWindow) (change string, ok bool, err error) {
 	had, has := old != nil, next != nil
 	stoppedHolds := func(name string, holder any) bool {
@@ -3079,12 +3090,15 @@ func identifierRuleRows(rows map[string]map[string]any) map[string]map[string]an
 
 // TestIdentifierOwnRowRuleRejectsOtherWrites holds identifierOwnRowChanges to the stack's own
 // renewals and to the first pass of a timer on its list (identifierTimerFirstPass): the own hold's
-// expires_at, the own timer's boundary and the own process's heartbeat moving forward into the
-// window pass, and a timer's first pass inserting exactly its pair of rows, its boundary as early as
-// two periods before the window, passes. Another holder's row moving, a renewal going backwards, an
-// insert, a delete, a non-renewal column, an unlisted timer, a second insert of one timer, a third
-// inserted row, one row of the pair alone, a first pass of an unlisted timer, a boundary one period
-// earlier than the bound allows and a pass time after the window fail.
+// expires_at, the CI record watch's of B and H among them, the own timer's boundary and the own
+// process's heartbeat moving forward into the window pass, and a timer's first pass inserting
+// exactly its pair of rows, its boundary as early as two periods before the window, passes, as
+// does the CI record watch's renewal under the holder its row held live at the window's start.
+// Another holder's row moving, the CI record watch's included, a renewal of a hold no build takes,
+// a renewal going backwards, an insert, a delete, a non-renewal column, an unlisted timer, a
+// second insert of one timer, a third inserted row, one row of the pair alone, a first pass of an
+// unlisted timer, a boundary one period earlier than the bound allows and a pass time after the
+// window fail.
 func TestIdentifierOwnRowRuleRejectsOtherWrites(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, 12, 15, 1, 0, 0, 0, time.UTC)
@@ -3096,6 +3110,26 @@ func TestIdentifierOwnRowRuleRejectsOtherWrites(t *testing.T) {
 	}
 	renewedHolds := identifierRuleRows(holds)
 	renewedHolds["dispatch-outbox"]["expires_at"] = at(time.Second + 6*time.Second)
+	watch := map[string]map[string]any{
+		"dispatch-ci-record-watch": {"name": "dispatch-ci-record-watch", "holder": "holder-own", "token": "", "expires_at": at(time.Second)},
+	}
+	renewedWatch := identifierRuleRows(watch)
+	renewedWatch["dispatch-ci-record-watch"]["expires_at"] = at(time.Second + 15*time.Second)
+	heldBy := func(rows map[string]map[string]any, holder string) map[string]map[string]any {
+		out := identifierRuleRows(rows)
+		for _, row := range out {
+			row["holder"] = holder
+		}
+		return out
+	}
+	renamed := func(rows map[string]map[string]any, name string) map[string]map[string]any {
+		out := map[string]map[string]any{}
+		for _, row := range rows {
+			out[name] = maps.Clone(row)
+			out[name]["name"] = name
+		}
+		return out
+	}
 	const prunePeriod = "54000000000"
 	passes := map[string]map[string]any{
 		"server-processes/" + prunePeriod: {"lease": "server-processes/" + prunePeriod, "boundary": at(-time.Minute), "period_ns": json.Number(prunePeriod)},
@@ -3128,6 +3162,9 @@ func TestIdentifierOwnRowRuleRejectsOtherWrites(t *testing.T) {
 		fails         bool
 	}{
 		{"own hold renewed", "duty_holds", holds, renewedHolds, false},
+		{"own CI record watch hold renewed", "duty_holds", watch, renewedWatch, false},
+		{"another process's CI record watch hold renewed", "duty_holds", heldBy(watch, "holder-other"), heldBy(renewedWatch, "holder-other"), true},
+		{"a renewal of a hold no build takes", "duty_holds", renamed(watch, "made-up-hold"), renamed(renewedWatch, "made-up-hold"), true},
 		{"own timer passed", "duty_passes", passes, renewedPasses, false},
 		{"own process beat", "server_processes", processes, beatProcesses, false},
 		{"a timer's first pass inserts its rows", "duty_passes", passes, firstPass, false},
@@ -3193,6 +3230,15 @@ func TestIdentifierOwnRowRuleRejectsOtherWrites(t *testing.T) {
 			}
 		})
 	}
+	t.Run("the CI record watch's holder live at the window's start is the stack's own", func(t *testing.T) {
+		learned := identifierOwnRowsOf(processes, processes, watch, start)
+		if got := identifierOwnRowChanges("duty_holds", watch, renewedWatch, learned, window); len(got) > 0 {
+			t.Errorf("the renewal of the CI record watch's live hold failed: %q", got)
+		}
+		if identifierOwnRowsOf(processes, processes, renamed(watch, "made-up-hold"), start).Holders["holder-own"] {
+			t.Error("a hold no build takes gave its holder to the stack's own")
+		}
+	})
 }
 
 // TestIdentifierEventHorizonRuleHoldsEachSideToItsOwnLog holds identifierEventHorizonViolations and
@@ -3856,14 +3902,15 @@ func TestIdentifierCursorRuleHoldsEachSideToItsOwnLog(t *testing.T) {
 // TestIdentifierRestartWindowJudgesTheStacksOwnProcesses holds identifierOwnRowChanges and
 // identifierProcessChanges to a window in which the stack stops its process and launches it again,
 // each named from its own log (identifierStackProcessOf): the stopped process's registry row
-// deleted and its holds taken over by the launched one, the launched one's row inserted, and the
-// fill cursor's holder moving from the one's fill holder to the other's pass. An unregistered
-// process's row, one registered before the window, a hold no launched process logged taking, an
-// intake hold a second stack process also logged taking, an intake hold taken while a live registry
-// row no stack process names stands, an intake row left under the stopped process's holder, the
-// fill hold or the fill cursor's holder moved to any other holder, and a launched row stamped
-// outside the window fail; and two sides whose sets of changes differ, one leaving a hold held,
-// compare unequal.
+// deleted and its holds taken over by the launched one, the launched one's row inserted, the
+// fill cursor's holder moving from the one's fill holder to the other's, and the CI record watch's
+// hold first taken, or taken over, by the launched process that logged taking it pass. An
+// unregistered process's row, one registered before the window, a hold no launched process logged
+// taking, the CI record watch's among them, an intake hold a second stack process also logged
+// taking, an intake hold taken while a live registry row no stack process names stands, an intake
+// row left under the stopped process's holder, the fill hold or the fill cursor's holder moved to
+// any other holder, and a launched row stamped outside the window fail; and two sides whose sets
+// of changes differ, one leaving a hold held, compare unequal.
 func TestIdentifierRestartWindowJudgesTheStacksOwnProcesses(t *testing.T) {
 	t.Parallel()
 	start := time.Date(2026, 12, 15, 1, 0, 0, 0, time.UTC)
@@ -3923,6 +3970,19 @@ func TestIdentifierRestartWindowJudgesTheStacksOwnProcesses(t *testing.T) {
 		out["server_processes"]["inst-ghost"] = map[string]any{"instance": "inst-ghost", "started_at": at(-time.Hour), "heartbeat_at": at(-20 * time.Second)}
 		return out
 	}
+	watchTake := func(d time.Duration) string {
+		return line(d, "dispatch delivery: took the CI record watch's hold", "hold=dispatch-ci-record-watch")
+	}
+	watching := []identifierStackProcess{identifierStackProcessOf(stoppedLog + watchTake(-time.Hour)), identifierStackProcessOf(launchedLog + watchTake(time.Second)), processes[2]}
+	watchRow := func(holder string, expires time.Duration) map[string]any {
+		return map[string]any{"name": "dispatch-ci-record-watch", "holder": holder, "token": "", "expires_at": at(expires)}
+	}
+	watchedBefore := maps.Clone(before)
+	watchedBefore["duty_holds"] = maps.Clone(before["duty_holds"])
+	watchedBefore["duty_holds"]["dispatch-ci-record-watch"] = watchRow("watch-old", 10*time.Second)
+	watchTaken := func(after map[string]map[string]map[string]any) {
+		after["duty_holds"]["dispatch-ci-record-watch"] = watchRow("watch-new", 16*time.Second)
+	}
 	for _, c := range []struct {
 		name      string
 		before    map[string]map[string]map[string]any
@@ -3931,6 +3991,9 @@ func TestIdentifierRestartWindowJudgesTheStacksOwnProcesses(t *testing.T) {
 		fails     bool
 	}{
 		{"a stop and relaunch inside the window", nil, relaunched(nil), nil, false},
+		{"the CI record watch's hold first taken by the launched process", nil, relaunched(watchTaken), watching, false},
+		{"the CI record watch's hold taken over from the stopped process", watchedBefore, relaunched(watchTaken), watching, false},
+		{"the CI record watch's hold taken by a process that logged no take of it", nil, relaunched(watchTaken), nil, true},
 		{"an unregistered process's row", nil, relaunched(func(after map[string]map[string]map[string]any) {
 			after["server_processes"]["inst-stranger"] = map[string]any{"instance": "inst-stranger", "started_at": at(time.Second), "heartbeat_at": at(time.Second)}
 		}), nil, true},

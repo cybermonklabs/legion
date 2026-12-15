@@ -2751,26 +2751,39 @@ func (s *identifierRoleStack) registerListenerSession(t *testing.T, sessionID st
 	t.Fatalf("%s listener never listed session %s within 15s (%s)", s.Role, sessionID, last)
 }
 
-// quiesce first gives every project of the stack's database its meaning vector partition
+// quiesce is quiesceFor the window of identifierWindowSpanBound it readies, where it readies one.
+func (s *identifierRoleStack) quiesce(t *testing.T, label string) {
+	t.Helper()
+	s.quiesceFor(t, label, identifierWindowSpanBound)
+}
+
+// quiesceFor first gives every project of the stack's database its meaning vector partition
 // (settlePartitions), then registers the stack's fixture sessions again (renewFixtureSessions) and
 // waits up to 20s for background outbox publishing and delivery retries on this stack to settle
 // before taking an effect snapshot or cross-build comparison read, and then for every reap the
 // listener's session reaper owes within identifierSessionReapLead (awaitSessionReaps), settling the
-// rest again after such a wait. It waits out a listener_ready report and a document compaction due
-// within identifierCaseReadyLead. No columns are excluded from table fingerprints; if background
-// work stays busy past the deadline, the case fails naming exactly what remained busy. It waits for
-// no pass of the suggestion outcome sweep, so a settle that closes a window lets none in: the
-// window's opening drains the sweep instead (openWindow). It logs how long each of those phases
-// took on one line prefixed "quiesce-phases:", each settle's beside what it waited on
-// (identifierSettleWaits), so the phase a long settle sits in is read from the log.
-func (s *identifierRoleStack) quiesce(t *testing.T, label string) {
+// rest again after such a wait. It waits out a listener_ready report, a document compaction and the
+// relay viewer's confirmation lapse due within the lead its place gives it
+// (identifierSettleReadyLead): the bound of the window it readies, bound, plus
+// identifierReadyLeadMargin, and none inside a window open on its database (windowOpenOnDatabase),
+// where it is the settle that closes the window or one inside it. No columns are excluded from
+// table fingerprints; if background work stays busy past the deadline, the case fails naming
+// exactly what remained busy. It waits for no pass of the suggestion outcome sweep, so a settle
+// that closes a window lets none in: the window's opening drains the sweep instead (openWindow). It
+// logs how long each of those phases took on one line prefixed "quiesce-phases:", with its lead and
+// each settle's time beside what it waited on (identifierSettleWaits), so the phase a long settle
+// sits in is read from the log.
+func (s *identifierRoleStack) quiesceFor(t *testing.T, label string, bound time.Duration) {
 	t.Helper()
 	identifierInventoryPhase(t, "")
 	if s == nil || s.Pool == nil || s.stopped {
 		return
 	}
+	readyLead := identifierSettleReadyLead(s.windowOpenOnDatabase(), bound)
 	phases := newIdentifierPhases()
-	defer func() { t.Logf("quiesce-phases: role=%s case=%s label=%q %s", s.Role, t.Name(), label, phases) }()
+	defer func() {
+		t.Logf("quiesce-phases: role=%s case=%s label=%q ready_lead=%s %s", s.Role, t.Name(), label, readyLead, phases)
+	}()
 	at := time.Now()
 	partitions, err := s.settlePartitions(context.Background())
 	at = phases.since("partitions", at)
@@ -2781,7 +2794,7 @@ func (s *identifierRoleStack) quiesce(t *testing.T, label string) {
 	s.renewFixtureSessions(t)
 	at = phases.since("renewal", at)
 	settled := identifierSettleWaits{}
-	err = s.quiesceResult(context.Background(), label, false, identifierCaseReadyLead, settled)
+	err = s.quiesceResult(context.Background(), label, false, readyLead, settled)
 	at = phases.since("settle", at)
 	phases.note("settle", settled.String())
 	if err != nil {
@@ -2792,7 +2805,7 @@ func (s *identifierRoleStack) quiesce(t *testing.T, label string) {
 	phases.note("reaps", fmt.Sprintf("held=%d", held))
 	if held > 0 {
 		resettled := identifierSettleWaits{}
-		err = s.quiesceResult(context.Background(), label, false, identifierCaseReadyLead, resettled)
+		err = s.quiesceResult(context.Background(), label, false, readyLead, resettled)
 		phases.since("resettle", at)
 		phases.note("resettle", resettled.String())
 		if err != nil {
@@ -2891,16 +2904,48 @@ func (s *identifierRoleStack) logPartitionSettle(t testing.TB, label string, set
 		s.Role, t.Name(), label, settle.Missing, settle.Ensured, settle.Waited.Round(time.Millisecond))
 }
 
-// identifierCaptureReadyLead is how near the listener's next listener_ready report may be due when
-// an inventory capture opens its window (beginInventoryEffectCapture): a nearer one is waited out,
-// so none lands among the broker cache wait, the request and the settle that follow it.
-const identifierCaptureReadyLead = 20 * time.Second
+// identifierReadyLeadMargin is how much past the bound of the window it readies a settle's lead
+// reaches: between the settle's last reading of what comes due and the window's start, from which
+// its bound counts (identifierWindowReadiness), lie the rest of that settle and the drain's reads.
+const identifierReadyLeadMargin = 10 * time.Second
 
-// identifierCaseReadyLead is that lead for a case's own settle (quiesce). The case's window holds
-// the rest of quiesce, its before snapshot and then the inventory capture of its request, which
-// waits out a report due within identifierCaptureReadyLead of its own start: a report this settle
-// let stand would be waited out there, inside the case's window.
-const identifierCaseReadyLead = identifierCaptureReadyLead + 10*time.Second
+// identifierSettleReadyLead is the readyLead of a settle (quiesceResult) by its place: one that
+// readies a window bounded at bound waits out the listener's next listener_ready report, a document
+// compaction and the relay viewer's confirmation lapse due within that bound plus
+// identifierReadyLeadMargin, so none comes due inside a window that keeps its bound; one inside a
+// window open on its database (inWindow), the settle that closes it or one nested in it, waits out
+// none, since a wait there could only bring what it waits for into that window, whose own readying
+// settle waited out whatever was due within it. A report that lands inside a request capture's or
+// an R4 window anyway still fails it (identifierListenerReadyInWindow).
+func identifierSettleReadyLead(inWindow bool, bound time.Duration) time.Duration {
+	if inWindow {
+		return 0
+	}
+	return bound + identifierReadyLeadMargin
+}
+
+// identifierListenerReadyOwed is how far off the listener's next listener_ready report is, due
+// idRefListenerReadyInterval after its last at lastReady, as a settle with readyLead reads it at
+// now, and whether the settle waits it out: owed where it is due within readyLead. A settle with
+// no lead, or a listener that has logged no report, owes none.
+func identifierListenerReadyOwed(lastReady, now time.Time, readyLead time.Duration) (time.Duration, bool) {
+	if readyLead <= 0 || lastReady.IsZero() {
+		return 0, false
+	}
+	until := lastReady.Add(idRefListenerReadyInterval).Sub(now)
+	return until, until <= readyLead
+}
+
+// identifierListenerReadyInWindow is the failure of a window across which role's listener logged
+// listener_ready reports, opened of them as the window opened and closed as it closed, nil where it
+// logged none: the listener publishes them on its own schedule (cmd/listener/wake.go
+// startListenerReadyReports) and no request causes one.
+func identifierListenerReadyInWindow(role string, opened, closed int) error {
+	if closed == opened {
+		return nil
+	}
+	return fmt.Errorf("%s listener logged %d listener_ready reports inside the window", role, closed-opened)
+}
 
 // identifierSessionReapLead bounds what follows a wait for the session reaper before a case's
 // second snapshot: the settle that runs again after the wait (quiesce, a listener_ready heartbeat it
@@ -3493,15 +3538,16 @@ func (s *identifierRoleStack) openWindow(t *testing.T, label string) {
 }
 
 // openWindowWithin readies the stack for a probe's window bounded at bound, whose before snapshot
-// follows it: it settles the stack (quiesce), drains the suggestion outcome sweep until it owes the
-// window nothing, settles again after a drain that found work owed, and fails t before the
-// window's request where the sweep still owes it anything then (identifierWindowReadiness). It
-// readies the next window of each stack serving the database (drainedWindows). A settle waits for
-// no pass of the sweep, so the settle that closes the window lets none in; a window that lasts past
-// bound fails (identifierWindowSpan).
+// follows it: it settles the stack (quiesceFor, with the lead of a window of bound), drains the
+// suggestion outcome sweep until it owes the window nothing, settles again after a drain that found
+// work owed, and fails t before the window's request where the sweep still owes it anything then
+// (identifierWindowReadiness). It readies the next window of each stack serving the database
+// (drainedWindows). A settle waits for no pass of the sweep, so the settle that closes the window
+// lets none in, and the settle that closes it waits out nothing its lead would
+// (identifierSettleReadyLead); a window that lasts past bound fails (identifierWindowSpan).
 func (s *identifierRoleStack) openWindowWithin(t *testing.T, label string, bound time.Duration) {
 	t.Helper()
-	readyAt, err := s.windowReadiness(t, bound, s.quiesce).ready(label)
+	readyAt, err := s.windowReadiness(t, bound, func(t *testing.T, label string) { s.quiesceFor(t, label, bound) }).ready(label)
 	if err != nil {
 		t.Fatalf("%s %s: %v", s.Role, label, err)
 	}
@@ -3665,13 +3711,15 @@ func identifierWrites(method string) bool {
 // refresh (identifierTermStatsRefreshBusy) and the display tree store a committed write hands to
 // a goroutine of its own (identifierDisplayTreeStoreBusy). It waits too for the BM25 count fill a
 // B or H process runs once on a database W's seeds hold search items in
-// (identifierBM25FillBusy). It also waits for a listener_ready report, a document compaction
-// (identifierCompactionOwed) and the lapse of a hook stack's relay viewer's sign-in confirmation
-// (agentRelayConfirmationOwed) due within readyLead; a readyLead of 0 waits for none of these
-// three. It waits for no pass of the suggestion outcome sweep, whose writes would land in the
-// window a settle closes: a window's opening drains the sweep (openWindow). It adds to waits,
-// where waits is not nil, how long it held for each kind of work it found busy
-// (identifierSettleWaits).
+// (identifierBM25FillBusy), and for the check states settler of B and H to settle each mark due
+// (identifierCheckStatesOwedBusy). It also waits for a listener_ready report
+// (identifierListenerReadyOwed), a document compaction (identifierCompactionOwed) and the lapse of
+// a hook stack's relay viewer's sign-in confirmation (agentRelayConfirmationOwed) due within
+// readyLead, which its caller takes from its place (identifierSettleReadyLead); a readyLead of 0,
+// a settle's inside an open window, waits for none of these three. It waits for no pass of the
+// suggestion outcome sweep, whose writes would land in the window a settle closes: a window's
+// opening drains the sweep (openWindow). It adds to waits, where waits is not nil, how long it held
+// for each kind of work it found busy (identifierSettleWaits).
 func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, strict bool, readyLead time.Duration, waits identifierSettleWaits) error {
 	if s == nil || s.Pool == nil || s.stopped {
 		return fmt.Errorf("quiesce unavailable stack")
@@ -3707,11 +3755,11 @@ func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, s
 	if err := s.Pool.QueryRow(ctx, `SELECT to_regclass('public.ask_rewrites') IS NOT NULL`).Scan(&hasAskRewrites); err != nil {
 		return fmt.Errorf("%s quiesce (%s) check ask_rewrites table: %w", s.Role, label, err)
 	}
-	var hasCoverageDeltas, hasSearchItemsQueue, hasKeywordFill, hasTermStats, hasTextTrees, hasBM25Fill bool
+	var hasCoverageDeltas, hasSearchItemsQueue, hasKeywordFill, hasTermStats, hasTextTrees, hasBM25Fill, hasCheckStatesOwed bool
 	if err := s.Pool.QueryRow(ctx, `SELECT to_regclass('public.search_coverage_deltas') IS NOT NULL,
 		to_regclass('public.search_items_queue') IS NOT NULL, to_regclass('public.search_text_versions_fill') IS NOT NULL, to_regclass('public.search_term_totals') IS NOT NULL,
-		to_regclass('public.text_trees') IS NOT NULL, to_regclass('public.search_items_bm25_fill') IS NOT NULL`).
-		Scan(&hasCoverageDeltas, &hasSearchItemsQueue, &hasKeywordFill, &hasTermStats, &hasTextTrees, &hasBM25Fill); err != nil {
+		to_regclass('public.text_trees') IS NOT NULL, to_regclass('public.search_items_bm25_fill') IS NOT NULL, to_regclass('public.check_states_owed') IS NOT NULL`).
+		Scan(&hasCoverageDeltas, &hasSearchItemsQueue, &hasKeywordFill, &hasTermStats, &hasTextTrees, &hasBM25Fill, &hasCheckStatesOwed); err != nil {
 		return fmt.Errorf("%s quiesce (%s) check worker tables: %w", s.Role, label, err)
 	}
 	start := time.Now()
@@ -3860,14 +3908,11 @@ func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, s
 			readyAt := s.listenerReadyAt
 			readyCount := s.listenerReadyCount
 			s.listenerReadyMu.Unlock()
-			if !readyAt.IsZero() {
-				nextReady := readyAt.Add(idRefListenerReadyInterval)
-				if until := time.Until(nextReady); until <= readyLead {
-					if readyDeadline := nextReady.Add(15 * time.Second); readyDeadline.After(deadline) {
-						deadline = readyDeadline
-					}
-					mark("listener_ready", fmt.Sprintf("listener_ready heartbeat due in %s (count=%d)", until.Round(time.Millisecond), readyCount))
+			if until, owed := identifierListenerReadyOwed(readyAt, time.Now(), readyLead); owed {
+				if readyDeadline := readyAt.Add(idRefListenerReadyInterval + 15*time.Second); readyDeadline.After(deadline) {
+					deadline = readyDeadline
 				}
+				mark("listener_ready", fmt.Sprintf("listener_ready heartbeat due in %s (count=%d)", until.Round(time.Millisecond), readyCount))
 			}
 		}
 		if readyLead > 0 {
@@ -3943,6 +3988,15 @@ func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, s
 				}
 				mark("bm25_fill", reason)
 			}
+		}
+		var dueMarks int
+		if hasCheckStatesOwed {
+			if err := s.Pool.QueryRow(ctx, `SELECT count(*) FROM check_states_owed WHERE due_at <= now()`).Scan(&dueMarks); err != nil {
+				return fmt.Errorf("%s quiesce (%s) check the check states settler's due marks: %w", s.Role, label, err)
+			}
+		}
+		if reason, owed := identifierCheckStatesOwedBusy(hasCheckStatesOwed, dueMarks); owed {
+			mark("check_states", reason)
 		}
 		if hasTermStats {
 			var active int
@@ -4038,6 +4092,22 @@ func identifierBM25FillBusy(done bool) (string, bool) {
 // which the settle does not wait out: it fails naming the fill.
 const identifierBM25FillBound = time.Minute
 
+// identifierCheckStatesOwedBusy is the settle's reading of the check states settler
+// (api.runCheckStates, which every B and H process runs; W has no such table): on a database that
+// has check_states_owed (present), busy while due marks (due_at <= now()) stand. A write to a
+// watched table inserts its mark in the writer's own transaction (check_states_owe, migration
+// 20261206090012), and the settler deletes it in the transaction that publishes its issue's
+// states, in a pass at most a second after the one before it (api/check_states.go:79-82,
+// :153-191 and :948 at b8d58194 and H), so a window closed before that pass holds the mark, a
+// table outside every compared set. A mark due later, which a settle leaves to read a CI record
+// again, is no settle's to wait for.
+func identifierCheckStatesOwedBusy(present bool, due int) (string, bool) {
+	if !present || due == 0 {
+		return "", false
+	}
+	return fmt.Sprintf("check_states_owed marks due that the check states settler has not settled: %d", due), true
+}
+
 // identifierTermStatsRefreshBusy is the settle's reading of the term statistics refresh
 // (api.refreshSearchTermStats), which a related-item check starts for a project with no totals row
 // and which no row marks: busy while active, the database's statements naming search_term_totals
@@ -4062,9 +4132,11 @@ func identifierDisplayTreeStoreBusy(active int) (string, bool) {
 
 // TestIdentifierQuiesceWaitsForEachWorkerARequestStarts holds the settle to the workers whose
 // tables a case compares: a queued search index row, a keyword fill cursor before the newest
-// event, a running term statistics query, a running display tree store and a BM25 count fill not
-// done are each busy, and an empty queue, a cursor at or past the newest event, a stack with no
-// fill cursor, no running query and a fill done are not. A fill not done is named by its table.
+// event, a running term statistics query, a running display tree store, a BM25 count fill not
+// done and a check state mark due are each busy, and an empty queue, a cursor at or past the
+// newest event, a stack with no fill cursor, no running query, a fill done, no mark due and a
+// database with no check_states_owed (W's) are not. A fill not done and the marks due are named
+// by their tables, the marks with their count.
 func TestIdentifierQuiesceWaitsForEachWorkerARequestStarts(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -4084,6 +4156,9 @@ func TestIdentifierQuiesceWaitsForEachWorkerARequestStarts(t *testing.T) {
 		{"no running display tree store", func() (string, bool) { return identifierDisplayTreeStoreBusy(0) }, false},
 		{"a BM25 count fill not done", func() (string, bool) { return identifierBM25FillBusy(false) }, true},
 		{"a BM25 count fill done", func() (string, bool) { return identifierBM25FillBusy(true) }, false},
+		{"check state marks due", func() (string, bool) { return identifierCheckStatesOwedBusy(true, 2) }, true},
+		{"no check state mark due", func() (string, bool) { return identifierCheckStatesOwedBusy(true, 0) }, false},
+		{"a database with no check_states_owed", func() (string, bool) { return identifierCheckStatesOwedBusy(false, 1) }, false},
 	} {
 		if reason, busy := c.busy(); busy != c.want || (reason != "") != c.want {
 			t.Errorf("%s: busy=%t reason=%q, want busy=%t with a reason exactly when busy", c.name, busy, reason, c.want)
@@ -4091,6 +4166,64 @@ func TestIdentifierQuiesceWaitsForEachWorkerARequestStarts(t *testing.T) {
 	}
 	if reason, _ := identifierBM25FillBusy(false); !strings.Contains(reason, "search_items_bm25_fill") {
 		t.Errorf("a BM25 count fill not done is named %q, not by its table", reason)
+	}
+	if reason, _ := identifierCheckStatesOwedBusy(true, 2); !strings.Contains(reason, "check_states_owed") || !strings.Contains(reason, ": 2") {
+		t.Errorf("two check state marks due are named %q, not by their table and count", reason)
+	}
+}
+
+// TestIdentifierClosingSettleWaitsOutNoListenerReady holds a settle's listener_ready lead to its
+// place (identifierSettleReadyLead, identifierListenerReadyOwed): the settle that closes a window,
+// run while the window's opening snapshot is read and its closing one is not, does not wait for a
+// report due in 10 s, and the same settle readying the window does. The readying settle also waits
+// for a report due at the window's bound plus identifierReadyLeadMargin, or at a longer bound's,
+// and not for one due a second later or from a listener that logged none. No settle waits for a
+// report already logged inside the window, which still fails it (identifierListenerReadyInWindow).
+func TestIdentifierClosingSettleWaitsOutNoListenerReady(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	lastFor := func(dueIn time.Duration) time.Time { return now.Add(dueIn - idRefListenerReadyInterval) }
+	var window identifierWindowState
+	window.drain("W-reply before reply-comment-v2/successor/trailing", now, identifierWindowSpanBound)
+	opening := identifierSettleReadyLead(window.open(), identifierWindowSpanBound)
+	if _, err := window.snapshot(now); err != nil {
+		t.Fatal(err)
+	}
+	closing := identifierSettleReadyLead(window.open(), identifierWindowSpanBound)
+	if closing != 0 {
+		t.Fatalf("the settle inside an open window has the lead %s, want none", closing)
+	}
+	if _, owed := identifierListenerReadyOwed(lastFor(10*time.Second), now, closing); owed {
+		t.Error("the settle that closes a window waits for a listener_ready report due in 10s")
+	}
+	if until, owed := identifierListenerReadyOwed(lastFor(10*time.Second), now, opening); !owed || until != 10*time.Second {
+		t.Errorf("the settle that readies a window does not wait for a listener_ready report due in 10s: owed=%t until=%s", owed, until)
+	}
+	edge := identifierWindowSpanBound + identifierReadyLeadMargin
+	if _, owed := identifierListenerReadyOwed(lastFor(edge), now, opening); !owed {
+		t.Errorf("the settle that readies a window does not wait for a report due at its bound plus the margin, %s", edge)
+	}
+	if _, owed := identifierListenerReadyOwed(lastFor(edge+time.Second), now, opening); owed {
+		t.Errorf("the settle that readies a window waits for a report due past its bound plus the margin, %s", edge+time.Second)
+	}
+	longer := identifierSettleReadyLead(false, 2*time.Minute)
+	if _, owed := identifierListenerReadyOwed(lastFor(2*time.Minute+identifierReadyLeadMargin), now, longer); !owed {
+		t.Error("the settle that readies a window of a longer bound does not wait for a report due within that bound plus the margin")
+	}
+	if _, owed := identifierListenerReadyOwed(time.Time{}, now, opening); owed {
+		t.Error("a listener that logged no listener_ready report owes the settle one")
+	}
+	inside := now.Add(-time.Second)
+	for name, lead := range map[string]time.Duration{"closing": closing, "opening": opening} {
+		if _, owed := identifierListenerReadyOwed(inside, now, lead); owed {
+			t.Errorf("the %s settle waits for a report logged inside the window", name)
+		}
+	}
+	if err := identifierListenerReadyInWindow("W-reply", 3, 4); err == nil || !strings.Contains(err.Error(), "W-reply listener logged 1 listener_ready reports inside the window") {
+		t.Errorf("a report logged inside the window does not fail it by name: %v", err)
+	}
+	if err := identifierListenerReadyInWindow("W-reply", 3, 3); err != nil {
+		t.Errorf("a window no report landed in fails: %v", err)
 	}
 }
 
@@ -6964,13 +7097,15 @@ const identifierWakeSettle = 300 * time.Millisecond
 // failing the case naming each project still without one, and readies a window bounded at bound
 // (identifierWindowReadiness): it settles the stack, drains the suggestion outcome sweep until it
 // owes the window nothing, settles again after a drain that found work owed, and fails the case
-// before its request, naming what is owed, where the sweep still owes the window anything then. A
-// capture inside a window open on the database (windowOpenOnDatabase) settles alone, under that
-// window's drain and bound. It then reads the before snapshot of one request's effects. A request
-// introspects a broker token only where no Dispatch process holds the broker's answer
-// (ciphertoken.AffirmativeCacheTTL), and reads the broker's metadata only where none holds its
-// last read of it, so the snapshot waits until every earlier answer has left each cache
-// (identifierBrokerCacheWait): each stack then asks the broker itself.
+// before its request, naming what is owed, where the sweep still owes the window anything then. Its
+// settle waits out what comes due within the window's bound plus identifierReadyLeadMargin
+// (identifierSettleReadyLead). A capture inside a window open on the database
+// (windowOpenOnDatabase) settles alone, with no lead, under that window's drain and bound. It then
+// reads the before snapshot of one request's effects. A request introspects a broker token only
+// where no Dispatch process holds the broker's answer (ciphertoken.AffirmativeCacheTTL), and reads
+// the broker's metadata only where none holds its last read of it, so the snapshot waits until
+// every earlier answer has left each cache (identifierBrokerCacheWait): each stack then asks the
+// broker itself.
 func (s *identifierRoleStack) beginInventoryEffectCapture(t identifierAgentRelayCase, tables []string, introspects bool, bound time.Duration) identifierInventoryEffectCapture {
 	caseCtx := identifierAgentRelayCaseContext(context.Background(), t)
 	partitions, err := s.settlePartitions(caseCtx)
@@ -6980,13 +7115,15 @@ func (s *identifierRoleStack) beginInventoryEffectCapture(t identifierAgentRelay
 	}
 	capture := identifierInventoryEffectCapture{partitions: partitions, bound: bound}
 	stage := "before-drain"
+	nested := s.windowOpenOnDatabase()
+	readyLead := identifierSettleReadyLead(nested, bound)
 	readiness := identifierWindowReadiness{
 		bound:  bound,
-		nested: s.windowOpenOnDatabase(),
+		nested: nested,
 		settle: func(label string) error {
 			ctx, cancel := context.WithTimeout(caseCtx, 120*time.Second)
 			defer cancel()
-			if err := s.quiesceResult(ctx, label, true, identifierCaptureReadyLead, nil); err != nil {
+			if err := s.quiesceResult(ctx, label, true, readyLead, nil); err != nil {
 				stage = "before-quiesce"
 				return err
 			}
@@ -7070,8 +7207,8 @@ func (s *identifierRoleStack) finishInventoryEffectCapture(c identifierInventory
 			}
 		}
 	}
-	if ready := s.listenerReadyReports(); ready != c.readyReports {
-		return identifierFailedEffects("listener-ready-in-window", fmt.Errorf("%s listener logged %d listener_ready reports inside the window", s.Role, ready-c.readyReports)), guard, closedAt
+	if err := identifierListenerReadyInWindow(s.Role, c.readyReports, s.listenerReadyReports()); err != nil {
+		return identifierFailedEffects("listener-ready-in-window", err), guard, closedAt
 	}
 	delta, err := identifierRequestEffectsDelta(c.before, after)
 	if err != nil {
