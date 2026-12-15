@@ -216,6 +216,21 @@ func TestLiveSocketsShareOneReadOfWhatTheirCallerSees(t *testing.T) {
 			t.Fatalf("a socket of %s holds %+v once HOME is private, want a viewer that does not see every row", socket.caller.ID, viewer)
 		}
 	}
+	// feed sent NEWPUB-1's issue.created after the project.created read above, and ends behind as
+	// its caller's viewer moved once HOME turned private: both are read off here, so feed-public's
+	// frames below are the next clients[0] reads.
+	for {
+		frame := eventFeedFrame(t, clients[0], "the rest of feed, through its end once HOME turned private")
+		if ended, ok := frame.(LiveEnded); ok && ended.Sub == "feed" {
+			if ended.Reason != liveEndedBehind {
+				t.Fatalf("feed ended %s once HOME turned private, want %s", ended.Reason, liveEndedBehind)
+			}
+			break
+		}
+		if event, ok := frame.(LiveEventFrame); !ok || event.Sub != "feed" {
+			t.Fatalf("clients[0] read %+v before feed's end, want only feed's events", frame)
+		}
+	}
 
 	heartbeats("the heartbeats with HOME private", 3)
 	base = readEach("three heartbeats with HOME private", base, 3, 0)
