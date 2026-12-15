@@ -177,8 +177,10 @@ func TestADirectReadOfABlockAskReadsItsDocumentOnlyWhereItsStampReadsMath(t *tes
 			fault.flag.Store(false)
 		}
 		if creating {
-			fixture.reads.canceling.Store(true)
-			request := httptest.NewRequest(http.MethodGet, ask, nil)
+			requestCtx, endRequest := context.WithCancel(context.Background())
+			defer endRequest()
+			fixture.reads.canceling.Store(&endRequest)
+			request := httptest.NewRequestWithContext(requestCtx, http.MethodGet, ask, nil)
 			request.Header.Set("X-Dispatch-User", "alice")
 			request.Header.Set(displayTreesHeader, "1")
 			ended := httptest.NewRecorder()
@@ -186,7 +188,7 @@ func TestADirectReadOfABlockAskReadsItsDocumentOnlyWhereItsStampReadsMath(t *tes
 			if ended.Code == http.StatusOK {
 				t.Fatalf("GET %s whose document read ended with its request: status=200, want a failure: %s", ask, ended.Body.String())
 			}
-			fixture.reads.canceling.Store(false)
+			fixture.reads.canceling.Store(nil)
 		}
 		if page := treesRequest(t, fixture.handler, events, true); page.Header().Get("ETag") == "" {
 			t.Fatal("the events page read from its documents carries no ETag")
@@ -257,46 +259,64 @@ func TestAnAnswerPartsWordsContinueItsLine(t *testing.T) {
 
 // An answer to a block ask takes its chosen labels' renderings from the ask's document only where
 // the document's newest version reads math by its stamp: on the ordinary build, whose document
-// reads none, the answer reads no document. Where the document cannot be read the answer is still
-// taken, and its label stores its plain text with no math grammar, as a label with no formula does.
+// reads none, the answer reads no document and a failing document service fails nothing. Where
+// the document service does not read the document the answer is taken and stores no rendering of
+// its label, as an answer whose labels hold no formula does, so the label draws as its plain text
+// with no math grammar; where the read of a document stamped to read math fails at its store or
+// room, the answer fails under that name.
 func TestAnAnswerToABlockAskReadsItsDocumentOnlyWhereItsStampReadsMath(t *testing.T) {
 	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
 	eachBuild(t, func(t *testing.T, creating bool) {
-		handler, database, served := blockAskServer(t)
 		question, label := "Ship $x^2$ now?", "Pick $y$"
 		if creating {
 			question, label = "Ship x^2 now?", "Pick y"
 		}
-		_, ask := seedBlockAsk(t, handler, "Answer reads", "ship", ":::ask{#ship urgency=\"med\"}\nShip $x^2$ now?\n\n- Pick $y$\n- No\n:::\n", question)
-		reads := &askBlockReads{API: served.deps.Docs}
-		served.deps.Docs = reads
-		reads.failing.Store(true)
-		answered := dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+ask+"/answer", map[string]any{"selected": []string{label}}, "alice")
-		if answered.Code != http.StatusOK {
-			t.Fatalf("answer the block ask whose document cannot be read: status=%d body=%s", answered.Code, answered.Body.String())
+		// answer answers label to a block ask of a server of its own, whose document service fault
+		// marks, and answers the ask, the response, the server and the document reads the answer
+		// made.
+		answer := func(title string, fault func(*askBlockReads) *atomic.Bool) (string, *httptest.ResponseRecorder, http.Handler, *store.Store, int64) {
+			handler, database, served := blockAskServer(t)
+			_, ask := seedBlockAsk(t, handler, title, "ship", ":::ask{#ship urgency=\"med\"}\nShip $x^2$ now?\n\n- Pick $y$\n- No\n:::\n", question)
+			reads := &askBlockReads{API: served.deps.Docs}
+			served.deps.Docs = reads
+			fault(reads).Store(true)
+			answered := dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+ask+"/answer", map[string]any{"selected": []string{label}}, "alice")
+			return ask, answered, handler, database, reads.reads.Load()
 		}
-		if got := reads.reads.Load(); (got > 0) != creating {
+
+		unread, answered, handler, database, got := answer("Answer of an unread document", func(reads *askBlockReads) *atomic.Bool { return &reads.notRead })
+		if answered.Code != http.StatusOK {
+			t.Fatalf("answer the block ask whose document the service did not read: status=%d body=%s", answered.Code, answered.Body.String())
+		}
+		if (got > 0) != creating {
 			t.Fatalf("the answer read the ask's document %d time(s), want reads: %t", got, creating)
 		}
-		var stored []chosenLabelSource
-		var encoded []byte
+		var stored int
 		if err := database.Pool.QueryRow(context.Background(),
-			`select sources from ask_chosen_label_sources where ask_id = $1::uuid`, ask).Scan(&encoded); err != nil {
-			t.Fatalf("read the answer's stored label renderings: %v", err)
+			`select count(*) from ask_chosen_label_sources where ask_id = $1::uuid`, unread).Scan(&stored); err != nil {
+			t.Fatalf("count the answer's stored label renderings: %v", err)
 		}
-		if err := json.Unmarshal(encoded, &stored); err != nil {
-			t.Fatalf("decode the answer's stored label renderings %s: %v", encoded, err)
+		if stored != 0 {
+			t.Fatalf("the answer stored %d rendering(s) of its label, want none", stored)
 		}
-		if len(stored) != 1 || stored[0].Markdown != label || stored[0].Math == nil || *stored[0].Math {
-			t.Fatalf("the answer stored the label renderings %s, want its plain label %q with no math grammar", encoded, label)
+		requireFlatTree(t, "the answer's chosen label", treeAt(t, handler, "/api/v1/asks/"+unread, "ask.answer.selected_trees.0"), label)
+
+		_, refused, _, _, _ := answer("Answer of a failing document", func(reads *askBlockReads) *atomic.Bool { return &reads.failing })
+		switch {
+		case creating && (refused.Code != http.StatusServiceUnavailable || !strings.Contains(refused.Body.String(), "DOC_SERVICE_UNAVAILABLE")):
+			t.Fatalf("answer the block ask whose document's store fails: status=%d body=%s, want 503 DOC_SERVICE_UNAVAILABLE", refused.Code, refused.Body.String())
+		case !creating && refused.Code != http.StatusOK:
+			t.Fatalf("answer the block ask on the ordinary build beside a failing document service: status=%d body=%s, want the answer taken", refused.Code, refused.Body.String())
 		}
 	})
 }
 
 // An edit of a block ask reads the ask's document for the formulas of the wording it replaces only
 // where the document's newest version reads math by its stamp: on the ordinary build, whose
-// document reads none, the edit reads no document. Where the document cannot be read the edit is
-// still made, keeping no previous source, as an edit of wording with no formula does.
+// document reads none, the edit reads no document and a failing document service fails nothing.
+// Where the document service does not read the document the edit is made, keeping no previous
+// source, as an edit of wording with no formula does; where the read of a document stamped to read
+// math fails at its store or room, the edit fails under that name.
 func TestAnEditOfABlockAskReadsItsDocumentOnlyWhereItsStampReadsMath(t *testing.T) {
 	// Not parallel: CreateStagedForTest changes the process-wide creation policy.
 	eachBuild(t, func(t *testing.T, creating bool) {
@@ -308,21 +328,32 @@ func TestAnEditOfABlockAskReadsItsDocumentOnlyWhereItsStampReadsMath(t *testing.
 		_, ask := seedBlockAsk(t, handler, "Edited sources", "ship", ":::ask{#ship urgency=\"med\"}\nShip $x^2$ now?\n\n- Yes\n- No\n:::\n", question)
 		reads := &askBlockReads{API: served.deps.Docs}
 		served.deps.Docs = reads
-		edit := func(question string) {
+		edit := func(question string) *httptest.ResponseRecorder {
 			t.Helper()
-			edited := sessionRequest(t, handler, http.MethodPatch, "/api/v1/asks/"+ask, map[string]any{
+			return sessionRequest(t, handler, http.MethodPatch, "/api/v1/asks/"+ask, map[string]any{
 				"question": question, "actor": sessionActor(),
 			})
-			if edited.Code != http.StatusOK {
-				t.Fatalf("edit the block ask to %q: status=%d body=%s", question, edited.Code, edited.Body)
-			}
 		}
-		edit("Ship it today?")
+		if edited := edit("Ship it today?"); edited.Code != http.StatusOK {
+			t.Fatalf("edit the block ask: status=%d body=%s", edited.Code, edited.Body)
+		}
 		if count := reads.reads.Load(); (count > 0) != creating {
 			t.Fatalf("the edit read the ask's document %d time(s), want reads: %t", count, creating)
 		}
+		reads.notRead.Store(true)
+		if edited := edit("Ship it tomorrow?"); edited.Code != http.StatusOK {
+			t.Fatalf("edit the block ask whose document the service did not read: status=%d body=%s", edited.Code, edited.Body)
+		}
+		reads.notRead.Store(false)
 		reads.failing.Store(true)
-		edit("Ship it tomorrow?")
+		refused := edit("Ship it next week?")
+		reads.failing.Store(false)
+		switch {
+		case creating && (refused.Code != http.StatusServiceUnavailable || !strings.Contains(refused.Body.String(), "DOC_SERVICE_UNAVAILABLE")):
+			t.Fatalf("edit the block ask whose document's store fails: status=%d body=%s, want 503 DOC_SERVICE_UNAVAILABLE", refused.Code, refused.Body)
+		case !creating && refused.Code != http.StatusOK:
+			t.Fatalf("edit the block ask on the ordinary build beside a failing document service: status=%d body=%s, want the edit made", refused.Code, refused.Body)
+		}
 	})
 }
 

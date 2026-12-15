@@ -169,9 +169,10 @@ func (r *displayTreeReader) flatInto(mode pmdoc.DisplayMode, text blockAskText) 
 // in one query (readMathDocuments). A version that does not parse gives no block
 // (docs.AskBlockRenderings). A failed read of the stamps gives the asks of each document whose
 // stamp it reads no block, and a failed read of one document - one the document service did not
-// read (docs.ErrAskBlocksNotRead), and at a cut a version that holds no text (versionAtTheCut's
-// refusal), among them - gives its asks none: each is logged and marks the read degraded, and only
-// a request that ended fails it (drawsFromRows).
+// read (docs.ErrAskBlocksNotRead), a live event's read past its own bound (liveEventTrees), and at
+// a cut a version that holds no text (versionAtTheCut's refusal), among them - gives its asks none:
+// each is logged and marks the read degraded, and only a request that ended fails it
+// (drawsFromRows).
 func (r *displayTreeReader) readAskRenderings() (map[string]map[string]docs.AskBlockRendering, error) {
 	renderings := map[string]map[string]docs.AskBlockRendering{}
 	if r.sources == nil {
@@ -224,12 +225,20 @@ func (r *displayTreeReader) readAskRenderings() (map[string]map[string]docs.AskB
 // readDocumentAsks reads the blocks blockIDs of the document artifactID: at a cut, from the
 // version the cut shows, where a failure to read it, a version that holds no text among them,
 // draws the rows as every failed read does; else from the document service
-// (docs.Service.AskRenderings), which logs a document it did not read.
+// (docs.Service.AskRenderings), which logs a document it did not read. A reader with a document
+// read bound (liveEventTrees) reads within it, and fails at once on a failed room rather than wait
+// for its recovery (docs.WithoutRecoveryWait).
 func (r *displayTreeReader) readDocumentAsks(artifactID string, blockIDs []string) (map[string]docs.AskBlockRendering, error) {
-	if _, atCut := asof.CutFrom(r.ctx); !atCut {
-		return r.sources.deps.Docs.AskRenderings(r.ctx, artifactID, blockIDs)
+	ctx := r.ctx
+	if r.documentReadTimeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(docs.WithoutRecoveryWait(ctx), r.documentReadTimeout)
+		defer cancel()
 	}
-	markdown, _, stamp, _, err := r.sources.versionAtTheCut(r.ctx, artifactID, false)
+	if _, atCut := asof.CutFrom(ctx); !atCut {
+		return r.sources.deps.Docs.AskRenderings(ctx, artifactID, blockIDs)
+	}
+	markdown, _, stamp, _, err := r.sources.versionAtTheCut(ctx, artifactID, false)
 	if err != nil {
 		return nil, fmt.Errorf("read native ask texts: %w", err)
 	}

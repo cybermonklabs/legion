@@ -2,16 +2,20 @@ package refs
 
 import (
 	"context"
+	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -563,6 +567,72 @@ func TestQueuedExcerptsKeepAnExcerptOfTheSameVersion(t *testing.T) {
 		t.Fatalf("the excerpts are %q, want %q", stored, want)
 	}
 	requireFreshness(t, tx, "the queued record of version 2", document, 2)
+}
+
+// StoredExcerpts reads the renderer stamp of a mention's excerpt version only where the cut holds a
+// `$`, the word math or a `}`, by one probe of artifact_versions' (artifact_id, number) key, and
+// serves every other cut in the base grammar with no probe, since such a cut draws alike in either
+// grammar. Six documents of 30 versions each cite CORE-1, every version stamped in the math
+// grammar: two cuts hold a `$`, one the word math, one a footnote call whose label holds a `}` as
+// the math grammar spells it, and two none of them. Each read of artifact_versions is keyed by
+// both columns, it runs once for each of the four cuts that may read math and never for a plain
+// one, and it reads one row a run; those four cuts are served in the math grammar and the two
+// plain ones in the base grammar. Sequential scans are off, since a fixture this small is read
+// fastest whole.
+func TestStoredExcerptsReadTheStampOnlyOfACutThatMayReadMath(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	writeInTx(t, ctx, database.Pool, func(tx pgx.Tx) { createReferenceProject(t, tx, "CORE") })
+	cuts := []string{"Costs $x$; see CORE-1.", "Pays $5 for CORE-1.", "A math fence beside CORE-1.", "A note[^b\\}c] beside CORE-1.",
+		"Plain cites CORE-1.", "Another plain cut of CORE-1."}
+	wantMath := make(map[string]bool, len(cuts))
+	mayReadMath := 0
+	for index, cut := range cuts {
+		document := writeState(t, database, fmt.Sprintf("versions-%d", index),
+			excerptState{latest: 30, rows: []excerptRow{{"CORE-1", stampedExcerpt{version: 10 + index, block: "b1", text: cut}}}})
+		wantMath[document] = !pmdoc.ReadsAlikeInEitherGrammar(cut) || strings.Contains(cut, "math") || strings.Contains(cut, "}")
+		if wantMath[document] {
+			mayReadMath++
+		}
+	}
+	if _, err := database.Pool.Exec(ctx, `update artifact_versions set renderer_version = $1`, pmdoc.MathRendererVersion); err != nil {
+		t.Fatalf("stamp every version in the math grammar: %v", err)
+	}
+	recorder := &statementRecorder{Queryer: database.Pool}
+	served, err := StoredExcerpts(ctx, recorder, model.Actor{}, "issue", "CORE-1")
+	if err != nil {
+		t.Fatalf("read the stored excerpts of CORE-1: %v", err)
+	}
+	if len(served) != len(cuts) || len(recorder.statements) != 1 {
+		t.Fatalf("StoredExcerpts served %d excerpts in %d statements; want %d in one", len(served), len(recorder.statements), len(cuts))
+	}
+	for document, math := range wantMath {
+		if excerpt := served[document]; excerpt.TextMath != math {
+			t.Errorf("StoredExcerpts serves %q, stamped in the math grammar, in the math grammar %t; want %t", excerpt.Text, excerpt.TextMath, math)
+		}
+	}
+	read := recorder.statements[0]
+	plan := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, read.sql, []string{"set local enable_seqscan = off"}, read.args...)
+	probes := 0.0
+	for _, node := range explaintest.Nodes(t, plan) {
+		if node.Relation != "artifact_versions" {
+			continue
+		}
+		probes += node.Loops
+		if !strings.Contains(node.IndexCond, "artifact_id") || !strings.Contains(node.IndexCond, "number") {
+			t.Errorf("StoredExcerpts reads artifact_versions by %s with index condition %q, not by its (artifact_id, number) key:\n%s",
+				node, node.IndexCond, explaintest.Outline(t, plan))
+		}
+		if rows := node.Rows * node.Loops; rows > float64(mayReadMath) {
+			t.Errorf("StoredExcerpts reads %.0f rows of artifact_versions for %d cuts that may read math; want one a cut at most:\n%s",
+				rows, mayReadMath, explaintest.Outline(t, plan))
+		}
+	}
+	if probes != float64(mayReadMath) {
+		t.Errorf("StoredExcerpts probes artifact_versions %.0f times for %d cuts that may read math among %d; want once for each of them and never for a plain cut:\n%s",
+			probes, mayReadMath, len(cuts), explaintest.Outline(t, plan))
+	}
 }
 
 // clearExcerptsOnPool marks fromID's excerpts owed from a transaction of its own, as a caller

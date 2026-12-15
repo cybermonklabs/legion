@@ -710,34 +710,48 @@ func (wording askWording) applyTo(ask model.Ask) model.Ask {
 	return ask
 }
 
-// editPreviousSources is what block blockID of document artifactID holds of an edit's previous
-// wording (docs.AskBlockRendering.EditSources), read before the block is written. Only a document
-// whose newest version reads math by its stamp can hold a previous text with a formula, so only
-// such a document is read (documentReadsMath, on tx apart from it); a document that does not, and
-// one whose stamp or reading fails, gives none, each failure logged, so the edit is refused for no
-// read main does not make.
-func (s *server) editPreviousSources(ctx context.Context, tx pgx.Tx, artifactID, blockID string, previous model.AskEditPrevious) *model.AskEditSources {
-	readsMath, err := documentReadsMath(ctx, tx, artifactID)
+// blockReadsMath is whether the newest version of artifactID, the document of the block ask ask,
+// reads math by its stamp: the stamp read beside the ask where its read took it
+// (model.Ask.BlockReadsMath), else read on q apart from its transaction (documentReadsMath).
+func blockReadsMath(ctx context.Context, q queryer, ask model.Ask, artifactID string) (bool, error) {
+	if ask.BlockReadsMath != nil {
+		return *ask.BlockReadsMath, nil
+	}
+	return documentReadsMath(ctx, q, artifactID)
+}
+
+// editPreviousSources is what the block of ask, a block ask whose document is artifactID, holds of
+// an edit's previous wording (docs.AskBlockRendering.EditSources), read before the block is
+// written. Only a document whose newest version reads math by its stamp can hold a previous text
+// with a formula, so only such a document is read: the stamp read beside the ask
+// (model.Ask.BlockReadsMath), else read on tx apart from it (documentReadsMath). A document that
+// does not, one whose stamp cannot be read, logged, and one the document service did not read give
+// none, so data main wrote reads no document and the edit is refused for no read main does not
+// make. The document is read on the edit's transaction, so a store or room failure of that read is
+// returned: the edit fails under that name rather than later, as a transaction a failed statement
+// aborted.
+func (s *server) editPreviousSources(ctx context.Context, tx pgx.Tx, ask model.Ask, artifactID string, previous model.AskEditPrevious) (*model.AskEditSources, error) {
+	blockID := *ask.BlockID
+	readsMath, err := blockReadsMath(ctx, tx, ask, artifactID)
 	if err != nil {
 		slog.Warn("dispatch: read whether an edited block ask's document reads math failed; the edit keeps no previous source",
 			"artifact_id", artifactID, "error", err)
-		return nil
+		return nil, nil
 	}
 	if !readsMath {
-		return nil
+		return nil, nil
 	}
 	renderings, err := s.deps.Docs.AskRenderings(ctx, artifactID, []string{blockID})
-	if err != nil {
-		if !errors.Is(err, docs.ErrAskBlocksNotRead) {
-			slog.Warn("dispatch: read an edited block ask's document failed; the edit keeps no previous source",
-				"artifact_id", artifactID, "error", err)
-		}
-		return nil
+	switch {
+	case errors.Is(err, docs.ErrAskBlocksNotRead):
+		return nil, nil
+	case err != nil:
+		return nil, fmt.Errorf("read the document of an edited block ask: %w", err)
 	}
 	if block, held := renderings[blockID]; held {
-		return block.EditSources(previous)
+		return block.EditSources(previous), nil
 	}
-	return nil
+	return nil, nil
 }
 
 // writeAskEdit writes wording into the open ask as actor's edit, in tx, whose document context
@@ -770,12 +784,14 @@ func (s *server) writeAskEdit(ctx context.Context, tx pgx.Tx, ledger *docs.Ledge
 		if err != nil {
 			return model.Ask{}, previous, nil, err
 		}
+		if previousSources, err = s.editPreviousSources(ctx, tx, ask, blockArtifact, previous); err != nil {
+			return model.Ask{}, previous, nil, err
+		}
 		// The block holds the question and the options as text, written as text or, for a
 		// rewrite's question, as paragraphs alone, so no display formula stands in them, and it
 		// reads each carriage return of them back as a line feed (docs' parseAskBlockLeniently).
 		// So the block is written them with line feeds alone (pmdoc.LineFeeds), and the row takes
 		// what the block parses back to.
-		previousSources = s.editPreviousSources(ctx, tx, blockArtifact, *ask.BlockID, previous)
 		edit := docs.AskBlockEdit{
 			Question: lineFeedsOf(wording.Question), Options: optionLineFeedsOf(wording.Options),
 			Multiple: wording.Multiple, Urgency: wording.Urgency,
@@ -905,11 +921,22 @@ type askDocument struct {
 	slug, name *string
 	deletedAt  *time.Time
 	deletedBy  []byte
+	// readsMath is whether the document's newest version reads math by its stamp
+	// (documentReadsMathSQL), read for the block's document alone (askDocumentTargets).
+	readsMath bool
 }
 
 // targets are the scan destinations of askDocument's five columns, in readAskForTransition's order.
 func (document *askDocument) targets() []any {
 	return []any{&document.found, &document.slug, &document.name, &document.deletedAt, &document.deletedBy}
+}
+
+// stampAsk records on ask, a block ask, whether its block's document reads math, the stamp read
+// beside the ask (askForTransitionSelect), where document is that block's document.
+func (document *askDocument) stampAsk(ask *model.Ask) {
+	if ask.BlockArtifactID != nil {
+		ask.BlockReadsMath = &document.readsMath
+	}
 }
 
 // deletedError is the refusal of a write to the ask that would write document, a document its
@@ -1623,6 +1650,7 @@ func (s *server) readAskForTransition(ctx context.Context, tx pgx.Tx, id string)
 	if err != nil {
 		return model.Ask{}, nil, "", err
 	}
+	block.stampAsk(&ask)
 	if err := s.attachOpenedEventIDs(ctx, tx, []*model.Ask{&ask}); err != nil {
 		return model.Ask{}, nil, "", err
 	}
@@ -1631,13 +1659,17 @@ func (s *server) readAskForTransition(ctx context.Context, tx pgx.Tx, id string)
 
 // askForTransitionSelect and askForTransitionFrom are readAskForTransition's statement either side
 // of where a caller adds a column of its own: the ask's row, the two documents a write of it could
-// write (its block's and its approval request's, each with its deleted mark, askDocumentTargets)
-// and its scope, $1 the ask's id.
+// write (its block's and its approval request's, each with its deleted mark, and whether the
+// block's reads math by its stamp, askDocumentTargets) and its scope, $1 the ask's id. The stamp
+// is one lookup of artifact_versions' unique (artifact_id, number) index, read here so that a write
+// of a block ask on a document that reads no math, all of main's data, makes no statement of its
+// own to learn that it reads no document.
 var (
 	askForTransitionSelect = `
 		select ` + askRowColumns + `,
 			ba.id is not null, ba.slug, ba.name, ba_deletion.deleted_at, ba_deletion.deleted_by,
 			pa.id is not null, pa.slug, pa.name, pa_deletion.deleted_at, pa_deletion.deleted_by,
+			` + documentReadsMathSQL("ba.id") + `,
 			` + askScopeColumn
 	askForTransitionFrom = `
 		` + askRowFrom + askScopeJoin + `
@@ -1648,9 +1680,9 @@ var (
 )
 
 // askDocumentTargets are the scan destinations of askForTransitionSelect's two documents, block's
-// columns and then approval's.
+// columns, then approval's, then whether block's reads math.
 func askDocumentTargets(block, approval *askDocument) []any {
-	return append(block.targets(), approval.targets()...)
+	return append(append(block.targets(), approval.targets()...), &block.readsMath)
 }
 
 // documentOfAsk is the document a write of ask would write, of the two read beside it: its block's

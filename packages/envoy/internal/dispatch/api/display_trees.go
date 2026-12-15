@@ -231,14 +231,20 @@ func (a *shapedAsk) shape(reader *displayTreeReader) {
 		a.Resolution = &askResolutionRead{AskResolution: *a.Ask.Resolution}
 	}
 	if a.InBlock() {
-		reader.blockAskFields(a.BlockArtifactID, *a.BlockID, &a.QuestionTree, a.Question, a.Options)
+		document := a.BlockArtifactID
+		if a.BlockReadsMath != nil && !*a.BlockReadsMath {
+			// The stamp read beside the ask says its document reads no math, so every text draws
+			// from its row (readAskRenderings), with no read of the stamp again.
+			document = nil
+		}
+		reader.blockAskFields(document, *a.BlockID, &a.QuestionTree, a.Question, a.Options)
 	}
 	texttrees.VisitAskTexts(texttrees.AskContentOf(a.Ask), func(text texttrees.AskText) {
 		if field := a.treeField(text); field != nil {
 			reader.text(field, text.Text)
 		}
 	})
-	registerChosenLabels(reader, a.ID, a.InBlock(), a.Answer)
+	registerChosenLabels(reader, a.ID, a.InBlock(), a.BlockReadsMath, a.Answer)
 }
 
 // treeField is the field of this read that carries the tree of text, and nil for a text this
@@ -300,14 +306,13 @@ func askOptionReads(options []model.AskOption) []askOptionRead {
 	return reads
 }
 
-// newShapedAsk is one ask shaped for a response of its own: a write's answer, which reads the
-// chosen-label renderings and the block's question and option lines the write has committed. A
-// read of several asks shapes them through shapedAsks, over the request's own reader.
+// newShapedAsk is one ask shaped for a response of its own: a write's answer, which reads its
+// texts where they stand, as main's does, and reads no table and stores none (sourcedDisplayTrees),
+// beside the chosen-label renderings and the block's question and option lines the write has
+// committed. A read of several asks shapes them through shapedAsks, over the request's own reader.
 func (s *server) newShapedAsk(ctx context.Context, ask model.Ask, trees bool) (shapedAsk, error) {
 	read := shapedAsk{Ask: ask}
-	reader := s.readDisplayTrees(ctx, trees)
-	read.shape(reader)
-	if err := reader.resolve(); err != nil {
+	if err := s.shapeSourced(ctx, trees, read.shape); err != nil {
 		return shapedAsk{}, err
 	}
 	return read, nil
@@ -338,7 +343,7 @@ func askAnswerReads(askID string, block bool, answers []model.AskAnswer, reader 
 	for index := range answers {
 		reads[index] = displaymodel.AskAnswerWithTree{AskAnswer: answers[index]}
 		reader.textOf(&reads[index].TextTree, answers[index].Text)
-		registerChosenLabels(reader, askID, block, &reads[index])
+		registerChosenLabels(reader, askID, block, nil, &reads[index])
 	}
 	return reads
 }
@@ -1021,7 +1026,7 @@ func newAskAnswerWithTree(ask model.Ask, answer *model.AskAnswer, reader *displa
 	read := askAnswerWithTree(answer)
 	if read != nil {
 		reader.textOf(&read.TextTree, answer.Text)
-		registerChosenLabels(reader, ask.ID, ask.InBlock(), read)
+		registerChosenLabels(reader, ask.ID, ask.InBlock(), ask.BlockReadsMath, read)
 	}
 	return read
 }
@@ -1047,12 +1052,12 @@ func askAnswerWithTree(answer *model.AskAnswer) *displaymodel.AskAnswerWithTree 
 // is left out, so a caller that asked for no trees reads the bytes it read before; it is made
 // whole before any entry is registered, because each entry must stand where it will stand when
 // the reader resolves.
-func registerChosenLabels(reader *displayTreeReader, askID string, block bool, answer *displaymodel.AskAnswerWithTree) {
+func registerChosenLabels(reader *displayTreeReader, askID string, block bool, readsMath *bool, answer *displaymodel.AskAnswerWithTree) {
 	if reader == nil || answer == nil || len(answer.Selected) == 0 {
 		return
 	}
 	answer.SelectedTrees = make([]displaymodel.DisplayTree, len(answer.Selected))
-	reader.chosenLabels(reader.mode, askID, block, answer.AskAnswer, func(index int, tree json.RawMessage) {
+	reader.chosenLabels(reader.mode, askID, block, readsMath, answer.AskAnswer, func(index int, tree json.RawMessage) {
 		answer.SelectedTrees[index] = displaymodel.DisplayTree(tree)
 	})
 }

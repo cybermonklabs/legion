@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"log/slog"
 	"slices"
 	"strconv"
@@ -164,15 +163,22 @@ type displayTreeReader struct {
 	// failed (drawsFromRows). Such an answer is kept by no one and goes out with no validator, so
 	// the next read draws them from their sources again (degradedAnswer).
 	degraded bool
+	// documentReadTimeout, where it is set, bounds each read of a block ask's document, which then
+	// waits for no failed room's recovery either (readDocumentAsks): a live event's reader sets it
+	// (liveEventTrees), and every other reader reads on its request's context alone.
+	documentReadTimeout time.Duration
 }
 
-// drawsFromRows reports whether err, a failed read of the sources a block ask's texts draw from -
-// which asks are block asks, their documents' stamps and blocks, their answers and the label
-// renderings those stored - lets each text draw from its row, as main draws it, and marks the read
-// degraded where it does. The end of the request's context does not: nobody reads that answer, so
-// it fails the read.
-func (r *displayTreeReader) drawsFromRows(err error) bool {
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || r.ctx.Err() != nil {
+// drawsFromRows reports whether a failed read of the sources a block ask's texts draw from - which
+// asks are block asks, their documents' stamps and blocks, their answers and the label renderings
+// those stored - lets each text draw from its row, as main draws it, and marks the read degraded
+// where it does. The failure's own error decides nothing, so it is not read: only the end of the
+// reader's own context fails the read, since nobody reads that answer. Every other error draws the
+// rows, a context's error among them: a live event's document read ends at a bound of its own
+// (liveEventTrees), and a failed room's cause can carry another request's cancellation, and
+// neither says that this reader's request ended.
+func (r *displayTreeReader) drawsFromRows(error) bool {
+	if r.ctx.Err() != nil {
 		return false
 	}
 	r.degraded = true
@@ -236,11 +242,23 @@ func (s *server) readDisplayTreesIn(ctx context.Context, mode pmdoc.DisplayMode,
 	return &displayTreeReader{server: s, sources: s, ctx: ctx, mode: mode}
 }
 
-// liveEventTrees reads chosen-label sources for one committed live event without reading or
-// writing the derivable cache table.
+// liveEventTrees is the reader of one committed event a live frame carries, for the relay and a
+// subscription's replay: it reads the sources of the event's block asks' texts and chosen labels,
+// and neither reads nor writes the derivable cache table. ctx carries no deadline, and every
+// subscriber's frames wait behind each event's, so each read of a block ask's document is bounded
+// by liveDocumentReadTimeout and waits for no failed room's recovery (readDocumentAsks).
 func (s *server) liveEventTrees(ctx context.Context) *displayTreeReader {
-	return &displayTreeReader{sources: s, ctx: ctx, mode: pmdoc.DisplayLatest}
+	return &displayTreeReader{sources: s, ctx: ctx, mode: pmdoc.DisplayLatest, documentReadTimeout: liveDocumentReadTimeout}
 }
+
+// liveDocumentReadTimeout bounds each read of a block ask's document that a live event's reader
+// makes (liveEventTrees). The relay encodes one event at a time for every subscriber, so a read
+// that waits holds every frame behind it, and a cold fold of a document may run for a minute. A
+// resident or cached document answers in milliseconds, and a cold fold that a read gives up on runs
+// on for the document's next read (docs' coldRead). So the bound costs a slow document's event only
+// its formulas, which it then draws from its asks' rows, and holds live delivery a few seconds at
+// most for each such event.
+const liveDocumentReadTimeout = 3 * time.Second
 
 // builtDisplayTrees is the reader of an answer whose texts are read where they stand: a write's
 // own response, which carries the text the request has just written and stores the tree of, and
@@ -399,14 +417,14 @@ func (r *displayTreeReader) slotOf(markdown string, mode pmdoc.DisplayMode, gram
 // for, which runs on a goroutine of its own, beside the rest of the request (storeOf).
 // The reads of the sources a block ask's texts draw from run first: the answers' stored label
 // renderings, which asks are block asks, their documents' stamps, and those documents. A failed
-// read of the renderings a read's chosen labels stored fails the response rather than changing its
-// rendering (resolveLabelSources). A failed read of any other - an answer part's answer and its
-// labels' renderings among them - where the request's context has not ended, draws each text it
-// serves from its row, is logged, and degrades the answer, which no one keeps (drawsFromRows;
-// resolveAnswerParts, resolveAskQuestions, resolveNativeAsks). A stored label rendering that does
-// not match its answer draws each label from its row (storedLabels), and a document that gives no
-// block draws its asks' texts from their rows (readAskRenderings). Only the derivable display-tree
-// cache may fall back otherwise. A tree composed of other texts' trees is made last.
+// read of any of them - the renderings a read's chosen labels stored, and an answer part's answer
+// and its labels' renderings, among them - where the request's context has not ended, draws each
+// text it serves from its row, is logged, and degrades the answer, which no one keeps
+// (drawsFromRows; readChosenSources, resolveAnswerParts, resolveAskQuestions, resolveNativeAsks).
+// A stored label rendering that does not match its answer draws each label from its row
+// (storedLabels), and a document that gives no block draws its asks' texts from their rows
+// (readAskRenderings). Only the derivable display-tree cache may fall back otherwise. A tree
+// composed of other texts' trees is made last.
 //
 // It is three steps over the texts registered, each of them once over the whole request:
 //

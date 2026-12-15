@@ -1087,8 +1087,9 @@ func citeCoreIssuesAtStamp(t *testing.T, database *store.Store, document string,
 // paragraph that costs `$x$` and mentions the first issue and a plain paragraph that mentions the
 // second, and fails unless the pass recorded the document at version 1, not deferred: the first
 // issue's mention with no excerpt, its literal dollars being a formula under the math stamp, and
-// the second's with its cut, served in the stored version's grammar, with neither mention owed,
-// listed again or backed off.
+// the second's with its cut, served in the base grammar, since a text holding no `$`, not the word
+// math and no `}` draws alike in either grammar, with neither mention owed, listed again or backed
+// off.
 func requireDollarCutLeftOutAtVersionOne(t *testing.T, database *store.Store, service *Service, document string) {
 	t.Helper()
 	ctx := context.Background()
@@ -1113,8 +1114,8 @@ func requireDollarCutLeftOutAtVersionOne(t *testing.T, database *store.Store, se
 			if row.ExcerptText != nil || row.ExcerptBlockID != nil || held {
 				t.Fatalf("literal dollars are stored or served under the math stamp: row %+v, excerpt %+v, held %t", row, excerpt, held)
 			}
-		} else if !held || excerpt.Text != "Plain cites dispatch://CORE-2." || !excerpt.TextMath || row.ExcerptText == nil || *row.ExcerptText != excerpt.Text {
-			t.Fatalf("the dollar-free mention serves %+v (held %t), row %+v; want its text in the stored version's grammar", excerpt, held, row)
+		} else if !held || excerpt.Text != "Plain cites dispatch://CORE-2." || excerpt.TextMath || row.ExcerptText == nil || *row.ExcerptText != excerpt.Text {
+			t.Fatalf("the dollar-free mention serves %+v (held %t), row %+v; want its text in the base grammar", excerpt, held, row)
 		}
 	}
 	if isOwed(t, database, document) || owedVersionOfDocument(t, database, document) != 0 {

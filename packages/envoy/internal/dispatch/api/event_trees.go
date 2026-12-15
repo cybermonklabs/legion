@@ -60,7 +60,7 @@ func attachEventTrees(events []model.Event, reader *displayTreeReader) {
 				reader.blockAsk(pmdoc.DisplayLatest, artifactID, blockID, question, options)
 			},
 			chosen: func(askID string, block bool, answer model.AskAnswer, paths []string) {
-				reader.chosenLabels(pmdoc.DisplayLatest, askID, block, answer, func(index int, tree json.RawMessage) {
+				reader.chosenLabels(pmdoc.DisplayLatest, askID, block, nil, answer, func(index int, tree json.RawMessage) {
 					if paths[index] != "" {
 						assign(paths[index])(tree)
 					}

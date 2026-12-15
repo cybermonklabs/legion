@@ -1105,12 +1105,13 @@ func TestExcerptsMovedNamesTheTargetsWhoseServedAnswerTheWriteMoves(t *testing.T
 	}
 }
 
-// A mention row is served in the grammar of the version its stamp names (StoredExcerpts), so where
-// the version a record leaves the row stamped at and the version it records read in two grammars,
-// and the cut holds a `$`, equal bytes are not the recorded version's cut: the record stamps the row
-// at the version it records, and the answer of the record names the target. Each case records
-// version 1 of a document with its stamp, then version 2 with its stamp and the same cut, through
-// each recorder: a version write's two halves (ExcerptsMoved in the read phase, then
+// A mention row whose cut holds a `$` is served in the grammar of the version its stamp names, and
+// one whose cut holds no `$`, not the word math and no `}` in the base grammar (StoredExcerpts), so
+// where the version a record leaves the row stamped at and the version it records read in two
+// grammars, and the cut holds a `$`, equal bytes are not the recorded version's cut: the record
+// stamps the row at the version it records, and the answer of the record names the target. Each
+// case records version 1 of a document with its stamp, then version 2 with its stamp and the same
+// cut, through each recorder: a version write's two halves (ExcerptsMoved in the read phase, then
 // QueueRecordExcerpts) and the reconciliation's RecordExcerpts. The reverse order restamps too, and
 // so does an unstamped version, which reads as the base grammar. The controls leave the row at
 // version 1 and name no move: a cut holding no `$` across the two grammars, and a cut holding a `$`
@@ -1210,8 +1211,8 @@ func TestARecordStampsARowAtItsVersionWhereTheTwoVersionsReadTheCutApart(t *test
 				if pmdoc.ReadsApart(after.Text, after.TextMath, pmdoc.StampReadsMath(c.second)) {
 					t.Errorf("after version 2 CORE-1 is served %q in the math grammar %t, which version 2 reads otherwise", after.Text, after.TextMath)
 				}
-				if want := pmdoc.StampReadsMath(c.first); before.TextMath != want {
-					t.Errorf("after version 1 CORE-1 is served in the math grammar %t; want %t", before.TextMath, want)
+				if want := pmdoc.StampReadsMath(c.first) && !pmdoc.ReadsAlikeInEitherGrammar(c.text); before.TextMath != want {
+					t.Errorf("after version 1 CORE-1 is served %q in the math grammar %t; want %t", c.text, before.TextMath, want)
 				}
 				if named := slices.Equal(moved, []Target{core1}); named != c.restamped || (!named && len(moved) > 0) {
 					t.Errorf("%s of version 2 named %v as moved; want CORE-1 %t", recorder, moved, c.restamped)

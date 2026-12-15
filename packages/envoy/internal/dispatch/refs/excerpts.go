@@ -500,12 +500,19 @@ func ExcerptColumns(excerpts map[Target]model.GraphExcerpt) (kinds, ids, blockID
 // one, since its owed version is its latest and above its freshness; until that pass, that build
 // serves the rows' stamped excerpts, of the version before.
 //
-// Each excerpt carries the grammar its text is written in (model.GraphExcerpt.TextMath):
-// pmdoc.StampReadsMath of the renderer stamp of the version its excerpt_version names, read in the
-// same row through artifact_versions' (artifact_id, number) key. That grammar reads the cut as the
-// latest version a recorder of this build checked the row at reads it. A recorder writes each cut
-// in the grammar of the version it stamps it at - a version write cuts the markdown it stores as
-// that version, and the reconciliation records no excerpt whose live text reads otherwise in it
+// Each excerpt carries the grammar a reader draws its text in (model.GraphExcerpt.TextMath): for a
+// text holding a `$`, the word math or a `}`, pmdoc.StampReadsMath of the renderer stamp of the
+// version its excerpt_version names, read in the same row by a scalar subquery on
+// artifact_versions' (artifact_id, number) key, one probe of that key a row; for every other text
+// the base grammar, with no probe. Such a text reads alike in either grammar
+// (pmdoc.ReadsAlikeInEitherGrammar), holds no math fence a display grammar could read as a
+// formula, and calls no footnote whose label holds a `}`, which the two grammars spell apart
+// (`\}` in the math grammar), as the stand-in definitions a reader adds after a cut for the labels
+// it calls do. Joined on the citing document instead, Postgres can plan the probe as a read of
+// every version of each citing document, filtered by number. The stamp's grammar reads the cut as
+// the latest version a recorder of this build checked the row at reads it. A recorder writes each
+// cut in the grammar of the version it stamps it at - a version write cuts the markdown it stores
+// as that version, and the reconciliation records no excerpt whose live text reads otherwise in it
 // (docs' reconcileReferenceExcerpts). A row the record leaves stamped below the version it records
 // holds a cut that reads alike in the two versions' grammars: the record stamps a row whose cut
 // holds a `$`, where the two grammars differ, at the version it records (RecordExcerpts' rule 3),
@@ -529,9 +536,11 @@ func ExcerptColumns(excerpts map[Target]model.GraphExcerpt) (kinds, ids, blockID
 // that missed that list by the luck of the sample (check c-read-cost).
 func StoredExcerpts(ctx context.Context, q store.Queryer, who model.Actor, toKind, toID string) (map[string]model.GraphExcerpt, error) {
 	rows, err := q.Query(ctx, `
-		select r.from_id, coalesce(r.excerpt_block_id, ''), r.excerpt_text, v.renderer_version from refs r
+		select r.from_id, coalesce(r.excerpt_block_id, ''), r.excerpt_text,
+		       case when strpos(r.excerpt_text, '$') > 0 or strpos(r.excerpt_text, 'math') > 0 or strpos(r.excerpt_text, '}') > 0
+		            then (select v.renderer_version from artifact_versions v where v.artifact_id = a.id and v.number = r.excerpt_version) end
+		from refs r
 		join artifacts a on a.id = r.from_id::uuid
-		left join artifact_versions v on v.artifact_id = a.id and v.number = r.excerpt_version
 		where r.to_kind = (select $1::text) and r.to_id = (select $2::text) and r.from_kind = 'artifact'
 		  and r.excerpt_text is not null and r.excerpt_version is not null
 		  and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)

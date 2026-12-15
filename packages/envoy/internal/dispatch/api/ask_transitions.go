@@ -909,6 +909,7 @@ func readTransitionAsk(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, id s
 	if err := applyOpenedEventIDs([]*model.Ask{&ask}, opened); err != nil {
 		return model.Ask{}, nil, "", err
 	}
+	block.stampAsk(&ask)
 	ledger.SeedNow(now)
 	if ask.BlockArtifact != nil && blockName != nil {
 		ledger.RegisterArtifactOwner(ask.BlockArtifact.ID, docs.ArtifactOwnerRow{

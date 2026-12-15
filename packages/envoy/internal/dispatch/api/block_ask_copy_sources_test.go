@@ -39,20 +39,24 @@ func blockAskServer(t *testing.T) (http.Handler, *store.Store, *server) {
 // askBlockReads is a document service that counts its reads of the blocks of asks (AskRenderings)
 // and fails each once failing is set, as a document whose store or room cannot answer does, once
 // notRead is set, as a document the service logged and did not read does
-// (docs.ErrAskBlocksNotRead), or once canceling is set, as a read whose request has ended does.
+// (docs.ErrAskBlocksNotRead), or once canceling holds the end of the request that reads, as a read
+// whose request has ended does. It calls that end itself, since an error that carries a
+// cancellation while the request stands, as a failed room's cause can, draws the rows
+// (drawsFromRows).
 type askBlockReads struct {
 	docs.API
 	reads     atomic.Int64
 	failing   atomic.Bool
 	notRead   atomic.Bool
-	canceling atomic.Bool
+	canceling atomic.Pointer[context.CancelFunc]
 }
 
 func (d *askBlockReads) AskRenderings(ctx context.Context, artifactID string, blockIDs []string) (map[string]docs.AskBlockRendering, error) {
 	d.reads.Add(1)
-	switch {
-	case d.canceling.Load():
-		return nil, fmt.Errorf("read the blocks of asks: %w", context.Canceled)
+	switch end := d.canceling.Load(); {
+	case end != nil:
+		(*end)()
+		return nil, fmt.Errorf("read the blocks of asks: %w", ctx.Err())
 	case d.failing.Load():
 		return nil, fmt.Errorf("read the blocks of asks: %w", docs.ErrServiceUnavailable)
 	case d.notRead.Load():
@@ -219,8 +223,10 @@ func TestACopyOfABlockAsksTextDrawsAsItsFlatTextWhereItsSourcesFail(t *testing.T
 		fixture := newCopiedAsk(t, creating)
 		_, edges := fixture.edges(t, "b1", fixture.answer)
 		if creating {
-			fixture.reads.canceling.Store(true)
-			request := httptest.NewRequest(http.MethodGet, edges, nil)
+			requestCtx, endRequest := context.WithCancel(ctx)
+			defer endRequest()
+			fixture.reads.canceling.Store(&endRequest)
+			request := httptest.NewRequestWithContext(requestCtx, http.MethodGet, edges, nil)
 			request.Header.Set("X-Dispatch-User", "alice")
 			request.Header.Set(displayTreesHeader, "1")
 			ended := httptest.NewRecorder()
@@ -228,7 +234,7 @@ func TestACopyOfABlockAsksTextDrawsAsItsFlatTextWhereItsSourcesFail(t *testing.T
 			if ended.Code == http.StatusOK {
 				t.Fatalf("GET %s whose document read ended with its request: status=200, want a failure: %s", edges, ended.Body.String())
 			}
-			fixture.reads.canceling.Store(false)
+			fixture.reads.canceling.Store(nil)
 		}
 		fixture.reads.failing.Store(true)
 		if _, err := fixture.database.Pool.Exec(ctx, `alter table ask_chosen_label_sources rename to unavailable_chosen_sources`); err != nil {
@@ -370,12 +376,19 @@ func requireTaskWithoutComment(t *testing.T, what string, tree json.RawMessage) 
 }
 
 // requireFlatWithoutComment states that tree is the reading of whole as the flat text it is, cut
-// as an excerpt is, with its task-form comment left out.
+// as an excerpt is, with its task-form comment left out. Where whole holds a dollar, the tree also
+// holds no formula, so a break of the flat-text grammar that moved the reading compared with would
+// still fail it, as requireFlatTree does.
 func requireFlatWithoutComment(t *testing.T, what string, tree json.RawMessage, whole string) {
 	t.Helper()
 	hidden := []int{strings.Index(whole, pmdoc.TaskFormComment)}
 	if want := pmdoc.DisplayFlatTextGrammar().Cut().DisplayJSONWithout(whole, pmdoc.DisplayLatest, hidden); !jsonEqual(t, tree, string(want)) {
 		t.Fatalf("%s drew %s, want the flat reading of %q with its comment left out: %s", what, tree, whole, want)
+	}
+	if strings.Contains(whole, "$") {
+		if sources := mathCutTreeSources(t, displaymodel.DisplayTree(tree)); len(sources) != 0 {
+			t.Fatalf("%s drew the formulas %q in %s, want each dollar of %q as itself", what, sources, tree, whole)
+		}
 	}
 }
 

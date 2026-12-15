@@ -2610,10 +2610,15 @@ type Ask struct {
 	BlockID *string `json:"block_id"`
 	// BlockArtifactID identifies the document holding BlockID. It is internal to
 	// Dispatch's answer write-back; row ownership remains issue or unlinked document.
-	BlockArtifactID *string            `json:"-"`
-	AnchorArtifact  *AskAnchorArtifact `json:"anchor_artifact,omitempty"`
-	BlockArtifact   *AskBlockArtifact  `json:"block_artifact,omitempty"`
-	Author          Actor              `json:"author"`
+	BlockArtifactID *string `json:"-"`
+	// BlockReadsMath is whether the newest version of the document holding BlockID reads math by
+	// its stamp, where the read that took the ask read it beside the row (a transition's read
+	// under the owner's lock), and nil where it did not. Only such a document can give a block
+	// ask's texts or chosen labels a formula, so a write and its answer read no other's sources.
+	BlockReadsMath *bool              `json:"-"`
+	AnchorArtifact *AskAnchorArtifact `json:"anchor_artifact,omitempty"`
+	BlockArtifact  *AskBlockArtifact  `json:"block_artifact,omitempty"`
+	Author         Actor              `json:"author"`
 	// Kind is "question" for ordinary asks, whose asker chooses the options, and
 	// "approval" for server-created document reviews.
 	Kind     string      `json:"kind"`
@@ -4975,13 +4980,15 @@ type BlockPin struct {
 type GraphExcerpt struct {
 	BlockID string `json:"block_id,omitempty"`
 	Text    string `json:"text"`
-	// TextMath is the grammar Text is written in: true where Text is a cut of a document block's
-	// stored text written in the math grammar, pmdoc.StampReadsMath of the renderer stamp of the
-	// version its bytes were cut from (a block node's changed version, a document mention's
-	// excerpt version), read in the statement that reads the excerpt; false for a base-grammar
-	// stamp and for every other excerpt (the head of an ask's, a comment's, a message's or an item
-	// block's text, or a name), which a reader draws as the edge's node's texts are drawn
-	// (GraphNode.TextMath). No wire shape carries it.
+	// TextMath is the grammar a reader draws Text in. For a cut of a document block's stored text
+	// it is the stamp's grammar, pmdoc.StampReadsMath of the renderer stamp of the version its
+	// bytes were cut from, read in the statement that reads the excerpt: always for a block node's
+	// changed version, and for a document mention's excerpt version where the cut holds a `$`, the
+	// word math or a `}`. A mention's cut holding none of them is the base grammar, false, since
+	// such a text draws alike in either grammar (refs.StoredExcerpts). It is false for every other
+	// excerpt (the head of an ask's, a comment's, a message's or an item block's text, or a name),
+	// which a reader draws as the edge's node's texts are drawn (GraphNode.TextMath). No wire shape
+	// carries it.
 	TextMath bool `json:"-"`
 }
 

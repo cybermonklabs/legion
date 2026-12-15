@@ -35,13 +35,20 @@ func searchHitOf(t *testing.T, handler http.Handler, query, askID string, cut *a
 }
 
 // requireSingleSnippetRead states that hit's snippet tree is the one read of its snippet in the
-// base grammar, the read an ordinary build gives a block ask's snippet.
+// base grammar, the read an ordinary build gives a block ask's snippet. Where the snippet holds a
+// dollar, the tree also holds no formula, so a break of the base grammar that moved the reading
+// compared with would still fail it, as requireFlatTree does.
 func requireSingleSnippetRead(t *testing.T, what string, hit displaymodel.SearchResult) {
 	t.Helper()
 	snippet := snippetText(hit.Snippet)
 	want := pmdoc.DisplaySnippetJSON(snippet, markStart, markEnd, pmdoc.DisplayLatest, pmdoc.DisplayFlatTextGrammar())
 	if got := sameShape(t, json.RawMessage(hit.SnippetTree)); !bytes.Equal(got, sameShape(t, want)) {
 		t.Fatalf("%s drew\n\t%s\nwant the one read of %q\n\t%s", what, got, snippet, want)
+	}
+	if strings.Contains(snippet, "$") {
+		if sources := mathCutTreeSources(t, hit.SnippetTree); len(sources) != 0 {
+			t.Fatalf("%s drew the formulas %q in %s, want each dollar of %q as itself", what, sources, hit.SnippetTree, snippet)
+		}
 	}
 }
 
