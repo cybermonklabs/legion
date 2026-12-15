@@ -395,6 +395,7 @@ func TestTaskFormInventory(t *testing.T) {
 	excluded := map[string]string{
 		"paragraph":   "the inventory covers blocks other than a paragraph",
 		"frontmatter": "only the document's opening prelude is read as front matter",
+		"math_block":  "only the build that creates math reads it: TestATaskFormBeforeADisplayFormulaReadsAsTheBrowserReadsIt",
 	}
 	coreFixtures := map[string]string{
 		"heading": "heading", "blockquote": "quote", "bullet_list": "bullet-list",
@@ -802,6 +803,15 @@ var taskBoxQuoteMisses = []struct {
 	{"corpus/inline-drawing-after-checked-at-the-answer-head-cut", []int{1, 0}, []string{"- [x]  AFTER", "- [X]  AFTER"}},
 	{"corpus/inline-drawing-after-checked-at-the-item-head-cut", []int{1, 0}, []string{"- [x]  AFTER", "- [X]  AFTER"}},
 	{"corpus/inline-drawing-after-unchecked", []int{0, 0}, []string{"- [ ]  AFTER"}},
+	{"corpus/math-task-form-checked", []int{0, 0}, []string{
+		"- [x]  $$ x^2 + y^2 $$", "- [X]  $$ x^2 + y^2 $$",
+		"- [x] <!-- --> $$ x^2 + y^2 $$", "- [X] <!-- --> $$ x^2 + y^2 $$",
+	}},
+	{"corpus/math-task-form-unchecked", []int{0, 0}, []string{"- [ ]  $$ x^2 + y^2 $$", "- [ ] <!-- --> $$ x^2 + y^2 $$"}},
+	{"corpus/math-task-form-upper", []int{0, 0}, []string{
+		"- [x]  $$ x^2 + y^2 $$", "- [X]  $$ x^2 + y^2 $$",
+		"- [x] <!-- --> $$ x^2 + y^2 $$", "- [X] <!-- --> $$ x^2 + y^2 $$",
+	}},
 	{"corpus/task-form-noblank-empty-ordered-first-item-checked", []int{0, 0}, []string{
 		"- [x]  1. 2. nested CHARLIE", "- [X]  1. 2. nested CHARLIE",
 		"- [x] <!-- --> 1. 2. nested CHARLIE", "- [X] <!-- --> 1. 2. nested CHARLIE",

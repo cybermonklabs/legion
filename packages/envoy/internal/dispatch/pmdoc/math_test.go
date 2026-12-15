@@ -40,6 +40,17 @@ func mathFixtures(t *testing.T) []fixture {
 	return rows
 }
 
+// displayedAs is tree as the display read in mode shows it: a body shows its raw HTML as a body
+// does (readAsBody), each HTML comment dropped, and every other mode shows tree.
+func displayedAs(tree *Node, mode DisplayMode) *Node {
+	if mode != DisplayBody {
+		return tree
+	}
+	body := cloneNode(tree)
+	readAsBody(body)
+	return body
+}
+
 func TestMathSharedFixtures(t *testing.T) {
 	restore := CreateStagedForTest()
 	defer restore()
@@ -62,8 +73,69 @@ func TestMathSharedFixtures(t *testing.T) {
 				t.Fatalf("math read-back = %+v, %v", back, err)
 			}
 			for _, mode := range []DisplayMode{DisplayLatest, DisplayVersion, DisplayBody} {
-				if shown := ReadForDisplay(fx.Markdown, mode); !shown.Equal(want) {
+				if shown := ReadForDisplay(fx.Markdown, mode); !shown.Equal(displayedAs(want, mode)) {
 					t.Fatalf("display mode %v changed shared math fixture", mode)
+				}
+			}
+		})
+	}
+}
+
+// A task whose first block is a display formula is read as the browser's editor reads it on the
+// build that creates math, the one build whose input grammar reads the formula: the task form, a
+// box and the comment alone on the marker line, is a checked or unchecked task with an empty first
+// paragraph and the formula after it, its body reading drops the comment, and a box with nothing
+// after it on its line is a plain item whose paragraph is the literal box. The comment is the
+// task form's in the grammar that reads math and is text of a paragraph in the base grammar, which
+// a graph excerpt's decision of it reads (DisplayGrammar.ReadTaskFormComments). TestTaskFormInventory
+// leaves the math block to this test, since its rows run in parallel and the build that creates
+// math is the whole process's.
+func TestATaskFormBeforeADisplayFormulaReadsAsTheBrowserReadsIt(t *testing.T) {
+	defer CreateStagedForTest()()
+	oracles := map[string]fixture{}
+	for _, fx := range mathFixtures(t) {
+		oracles[fx.Name] = fx
+	}
+	const words = "x^2 + y^2"
+	for _, row := range []struct {
+		name    string
+		checked bool
+		literal bool
+	}{
+		{"math-task-form-checked", true, false},
+		{"math-task-form-unchecked", false, false},
+		{"math-task-form-upper", true, false},
+		{"math-task-literal-box-checked", true, true},
+		{"math-task-literal-box-unchecked", false, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			fx, found := oracles[row.name]
+			if !found {
+				t.Fatalf("math-fixtures.json holds no %s", row.name)
+			}
+			want := taskFormWant{path: []int{0, 0}, checked: row.checked, blocks: []string{"math_block"}, words: []string{words}}
+			oracle := taskFormOracle(t, fx)
+			doc, err := Parse(fx.Markdown)
+			if err != nil {
+				t.Fatalf("Parse: %v", err)
+			}
+			expectTaskFormTree(t, doc, oracle)
+			if row.literal {
+				expectLiteralReading(t, oracle, want)
+				expectLiteralReading(t, doc, want)
+				return
+			}
+			expectFormReading(t, oracle, want, false)
+			expectFormReading(t, doc, want, false)
+			expectFormReading(t, ReadForDisplay(fx.Markdown, DisplayBody), want, true)
+			for _, grammar := range []struct {
+				name string
+				read DisplayGrammar
+				form bool
+			}{{"math", DisplayRenderingGrammar(true), true}, {"base", DisplayRenderingGrammar(false), false}} {
+				reading := grammar.read.ReadTaskFormComments(fx.Markdown)
+				if len(reading.Comments) != 1 || reading.Comments[0].Form != grammar.form {
+					t.Errorf("the %s grammar reads the comments %+v, want one, the form's: %t", grammar.name, reading.Comments, grammar.form)
 				}
 			}
 		})
@@ -387,7 +459,7 @@ func TestMathDefaultGrammarMatchesTheBaseFixtures(t *testing.T) {
 			t.Fatalf("default %s changed its base tree: %v", fx.Name, err)
 		}
 		for _, mode := range []DisplayMode{DisplayLatest, DisplayVersion, DisplayBody} {
-			if shown := ReadForDisplay(fx.Markdown, mode); !shown.Equal(want) {
+			if shown := ReadForDisplay(fx.Markdown, mode); !shown.Equal(displayedAs(want, mode)) {
 				t.Fatalf("default %s display %v changed", fx.Name, mode)
 			}
 		}

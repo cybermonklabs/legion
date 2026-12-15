@@ -80805,6 +80805,302 @@
     }
   },
   {
+    "name": "math-task-form-checked",
+    "markdown": "- [x] <!-- -->\n  $$\n  x^2 + y^2\n  $$\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": true,
+                "blockId": "b-000002"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000003"
+                  },
+                  "content": [
+                    {
+                      "type": "html",
+                      "attrs": {
+                        "value": "<!-- -->",
+                        "blockId": null
+                      }
+                    },
+                    {
+                      "type": "text",
+                      "text": " $$ x^2 + y^2 $$"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "AQ8BAAcBC3Byb3NlbWlycm9yAwtidWxsZXRfbGlzdAcAAQADCWxpc3RfaXRlbQcAAQEDCXBhcmFncmFwaAcAAQIDBGh0bWwoAAEDBXZhbHVlAXcIPCEtLSAtLT6HAQMGBAABBRAgJCQgeF4yICsgeV4yICQkKAABAgdibG9ja0lkAXcIYi0wMDAwMDMoAAEBBWxhYmVsAXcD4oCiKAABAQhsaXN0VHlwZQF3BmJ1bGxldCgAAQEGc3ByZWFkAXkoAAEBB2NoZWNrZWQBeCgAAQEHYmxvY2tJZAF3CGItMDAwMDAyKAABAAZzcHJlYWQBeSgAAQAHYmxvY2tJZAF3CGItMDAwMDAxAA==",
+    "rendered_by_milkdown": "* [x] <!-- --> $$ x^2 + y^2 $$\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "<!-- --> $$ x^2 + y^2 $$"
+        }
+      ]
+    }
+  },
+  {
+    "name": "math-task-form-unchecked",
+    "markdown": "- [ ] <!-- -->\n  $$\n  x^2 + y^2\n  $$\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": false,
+                "blockId": "b-000002"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000003"
+                  },
+                  "content": [
+                    {
+                      "type": "html",
+                      "attrs": {
+                        "value": "<!-- -->",
+                        "blockId": null
+                      }
+                    },
+                    {
+                      "type": "text",
+                      "text": " $$ x^2 + y^2 $$"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "AQ8BAAcBC3Byb3NlbWlycm9yAwtidWxsZXRfbGlzdAcAAQADCWxpc3RfaXRlbQcAAQEDCXBhcmFncmFwaAcAAQIDBGh0bWwoAAEDBXZhbHVlAXcIPCEtLSAtLT6HAQMGBAABBRAgJCQgeF4yICsgeV4yICQkKAABAgdibG9ja0lkAXcIYi0wMDAwMDMoAAEBBWxhYmVsAXcD4oCiKAABAQhsaXN0VHlwZQF3BmJ1bGxldCgAAQEGc3ByZWFkAXkoAAEBB2NoZWNrZWQBeSgAAQEHYmxvY2tJZAF3CGItMDAwMDAyKAABAAZzcHJlYWQBeSgAAQAHYmxvY2tJZAF3CGItMDAwMDAxAA==",
+    "rendered_by_milkdown": "* [ ] <!-- --> $$ x^2 + y^2 $$\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "<!-- --> $$ x^2 + y^2 $$"
+        }
+      ]
+    }
+  },
+  {
+    "name": "math-task-form-upper",
+    "markdown": "- [X] <!-- -->\n  $$\n  x^2 + y^2\n  $$\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": true,
+                "blockId": "b-000002"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000003"
+                  },
+                  "content": [
+                    {
+                      "type": "html",
+                      "attrs": {
+                        "value": "<!-- -->",
+                        "blockId": null
+                      }
+                    },
+                    {
+                      "type": "text",
+                      "text": " $$ x^2 + y^2 $$"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "AQ8BAAcBC3Byb3NlbWlycm9yAwtidWxsZXRfbGlzdAcAAQADCWxpc3RfaXRlbQcAAQEDCXBhcmFncmFwaAcAAQIDBGh0bWwoAAEDBXZhbHVlAXcIPCEtLSAtLT6HAQMGBAABBRAgJCQgeF4yICsgeV4yICQkKAABAgdibG9ja0lkAXcIYi0wMDAwMDMoAAEBBWxhYmVsAXcD4oCiKAABAQhsaXN0VHlwZQF3BmJ1bGxldCgAAQEGc3ByZWFkAXkoAAEBB2NoZWNrZWQBeCgAAQEHYmxvY2tJZAF3CGItMDAwMDAyKAABAAZzcHJlYWQBeSgAAQAHYmxvY2tJZAF3CGItMDAwMDAxAA==",
+    "rendered_by_milkdown": "* [x] <!-- --> $$ x^2 + y^2 $$\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "<!-- --> $$ x^2 + y^2 $$"
+        }
+      ]
+    }
+  },
+  {
+    "name": "math-task-literal-box-checked",
+    "markdown": "- [x]\n  $$\n  x^2 + y^2\n  $$\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": true,
+                "blockId": "b-000002"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000003"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "$$ x^2 + y^2 $$"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "AQ0BAAcBC3Byb3NlbWlycm9yAwtidWxsZXRfbGlzdAcAAQADCWxpc3RfaXRlbQcAAQEDCXBhcmFncmFwaAcAAQIGBAABAw8kJCB4XjIgKyB5XjIgJCQoAAECB2Jsb2NrSWQBdwhiLTAwMDAwMygAAQEFbGFiZWwBdwPigKIoAAEBCGxpc3RUeXBlAXcGYnVsbGV0KAABAQZzcHJlYWQBeSgAAQEHY2hlY2tlZAF4KAABAQdibG9ja0lkAXcIYi0wMDAwMDIoAAEABnNwcmVhZAF5KAABAAdibG9ja0lkAXcIYi0wMDAwMDEA",
+    "rendered_by_milkdown": "* [x] $$ x^2 + y^2 $$\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$$ x^2 + y^2 $$"
+        }
+      ]
+    }
+  },
+  {
+    "name": "math-task-literal-box-unchecked",
+    "markdown": "- [ ]\n  $$\n  x^2 + y^2\n  $$\n",
+    "pm_json": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bullet_list",
+          "attrs": {
+            "spread": false,
+            "blockId": "b-000001"
+          },
+          "content": [
+            {
+              "type": "list_item",
+              "attrs": {
+                "label": "•",
+                "listType": "bullet",
+                "spread": false,
+                "checked": false,
+                "blockId": "b-000002"
+              },
+              "content": [
+                {
+                  "type": "paragraph",
+                  "attrs": {
+                    "blockId": "b-000003"
+                  },
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "$$ x^2 + y^2 $$"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "yjs_update_v1_b64": "AQ0BAAcBC3Byb3NlbWlycm9yAwtidWxsZXRfbGlzdAcAAQADCWxpc3RfaXRlbQcAAQEDCXBhcmFncmFwaAcAAQIGBAABAw8kJCB4XjIgKyB5XjIgJCQoAAECB2Jsb2NrSWQBdwhiLTAwMDAwMygAAQEFbGFiZWwBdwPigKIoAAEBCGxpc3RUeXBlAXcGYnVsbGV0KAABAQZzcHJlYWQBeSgAAQEHY2hlY2tlZAF5KAABAQdibG9ja0lkAXcIYi0wMDAwMDIoAAEABnNwcmVhZAF5KAABAAdibG9ja0lkAXcIYi0wMDAwMDEA",
+    "rendered_by_milkdown": "* [ ] $$ x^2 + y^2 $$\n",
+    "reading": {
+      "tables": [],
+      "paragraphs": [
+        {
+          "emphasized": [],
+          "strong": [],
+          "struck": [],
+          "text": "$$ x^2 + y^2 $$"
+        }
+      ]
+    }
+  },
+  {
     "name": "math-unchanged-options",
     "markdown": ":::ask{#options urgency=\"med\" multiple=\"false\"}\nWhich option?\n\n- Same: first reason\n- Same: second reason\n- **Pick** [now](https://example.com/a): A **bold** [reason](https://example.com/b)\n:::\n",
     "pm_json": {
