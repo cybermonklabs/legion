@@ -725,8 +725,9 @@ func TestForcedOrderARegistrationAfterADeleteUnderAHeldWriteDeliversEveryRequest
 }
 
 // A registration after the server removed the session's consumer (an inactivity removal, played by
-// a raw delete of that consumer) creates it again at the start the session's own position proves.
-// The removed consumer's held write must not reach the new one.
+// a raw delete of that consumer, which forcedorder's RemoveFromOutside confirms the cluster has
+// applied) creates it again at the start the session's own position proves. The removed consumer's
+// held write must not reach the new one.
 func TestForcedOrderARegistrationAfterAnOutsideRemovalUnderAHeldWriteDeliversEveryRequestedMessage(t *testing.T) {
 	// Not parallel: it installs the server's forced-order hook (testnats.Hook, through
 	// forcedorder.Start in newForcedRig), a process-wide CompareAndSwap that refuses a second test
@@ -735,13 +736,7 @@ func TestForcedOrderARegistrationAfterAnOutsideRemovalUnderAHeldWriteDeliversEve
 		r := newForcedRig(t, topo)
 		r.sameNameControl(t)
 		s := r.heldSession(t, "ses_forced_removed")
-		js, err := r.conn.JetStream()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := js.DeleteConsumer(Stream, s.name); err != nil {
-			t.Fatalf("remove %s from outside: %v", s.name, err)
-		}
+		r.RemoveFromOutside(t, r.conn, Stream, s.name)
 		mark := r.Hooks.Mark()
 		again, err := r.consumers.Ensure(context.Background(), s.id, []string{s.agent}, 0)
 		if err != nil {
@@ -759,6 +754,42 @@ func TestForcedOrderARegistrationAfterAnOutsideRemovalUnderAHeldWriteDeliversEve
 		got := delivered(t, want, func(ctx context.Context) (*SessionPull, error) { return forcedPull(t, ctx, r.consumers, again, s.id) })
 		requireDelivered(t, got, want, "the consumer registered after the removal")
 	})
+}
+
+// The outside-removal row's own order, forced on an R1 cluster
+// (forcedorder.Servers.HoldTheMetaLeaderBeforeTheRemoval): until the meta leader applies the
+// removal no member answers a read of the consumer, and the registration's read of its current,
+// which consumernames sends once, waits out the whole request bound (storedMessageWait). The
+// registration after the removal (forcedorder.Servers.RemoveFromOutside) must be answered with a new
+// consumer. A removal that does not wait for the meta leader to apply it fails here every time, with
+// the row's own error.
+func TestForcedOrderARegistrationAfterAnOutsideRemovalReadsTheConsumerOnceTheMetaLeaderAppliedTheRemoval(t *testing.T) {
+	// Not parallel: it installs the server's forced-order hook (testnats.Hook, through
+	// forcedorder.Start in newForcedRig), a process-wide CompareAndSwap that refuses a second test
+	// hooking the server at once, and holds the meta leader at that hook's MetaApply.
+	skipOnARefusedServer(t)
+	r := newForcedRig(t, forcedorder.Topologies[1])
+	ctx := context.Background()
+	const id = "ses_forced_removal_applied"
+	agent := contracts.LegacyAgentSubject(id)
+	seqs := r.publish(t, agent, 1)
+	start, err := r.consumers.Ensure(ctx, id, []string{agent}, seqs[0])
+	if err != nil {
+		t.Fatalf("register %s: %v", id, err)
+	}
+	meta, reads := r.HoldTheMetaLeaderBeforeTheRemoval(t, r.conn, Stream, start.Name)
+	r.RemoveFromOutside(t, r.conn, Stream, start.Name)
+	again, err := r.consumers.Ensure(ctx, id, []string{agent}, 0)
+	if err != nil {
+		t.Fatalf("register again: %v", err)
+	}
+	if again.Name == start.Name {
+		t.Fatalf("the registration after the removal answered the removed consumer %s", start.Name)
+	}
+	if !meta.Released() {
+		t.Fatalf("control: the meta leader's API worker took %d reads of %s and its meta layer is still held: the removal was applied before the order this row forces", reads(), start.Name)
+	}
+	t.Logf("the meta leader's meta layer was let go at its API worker's second read of %s, of %d in all with the registration's; the registration created %s", start.Name, reads(), again.Name)
 }
 
 // A→B→C: the first predecessor's write is held across two replacements, and released only once

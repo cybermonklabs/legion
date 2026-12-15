@@ -659,6 +659,8 @@ check "and the sha256 the published image carries" \
   "$(contains "$out" "the image at that digest carries sha256 $published in its legion.browser-image.source-sha256 label")"
 check "and the remedy" \
   "$(contains "$out" "move this row's digest onto what it pushed")"
+check "and the dispatch whose build pushes that image" \
+  "$(contains "$out" "Dispatch .github/workflows/image-publish.yaml on this branch (\`gh workflow run image-publish.yaml --ref <branch>\`)")"
 # The tree mode reads the same edited Dockerfile and passes: the label is on the published
 # image, so no read of this tree can tell the two apart, which is why rule 10 is the package
 # mode's.
