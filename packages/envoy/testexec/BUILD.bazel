@@ -19,4 +19,5 @@ go_test(
         "testexec_test.go",
     ],
     embed = [":testexec"],
+    tags = ["no-remote-exec"],  # holds process start times to /proc/uptime, which an executor's container gives a clock of its own
 )

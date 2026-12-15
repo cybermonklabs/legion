@@ -251,6 +251,8 @@ jobs:
       LEGION_CACHE_R2_BUCKET: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
       LEGION_CACHE_R2_ACCESS_KEY_ID: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
       LEGION_CACHE_R2_SECRET_ACCESS_KEY: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+      # why: .github/ci-notes/ci-caches.md#remote-execution
+      BUILDBUDDY_API_KEY: ${{ secrets.BUILDBUDDY_API_KEY }}
     uses: ./.github/workflows/ci-job-lint.yaml
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}

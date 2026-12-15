@@ -348,7 +348,10 @@ harness_test(
         "run-step.sh",
         ":common_scripts",
     ],
-    tags = ["x86_64"],
+    tags = [
+        "no-remote-exec",  # pins processes to CPU 0 with taskset, which BuildBuddy's arm64 executors do not give an action
+        "x86_64",
+    ],
 )
 
 # Job envoy-go-checks (unit envoy-go-checks/envoy-go-checks): cluster.sh's thirteen parts (fakes

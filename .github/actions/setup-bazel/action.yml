@@ -68,14 +68,15 @@ description: >-
   run the command again, up to 5 times by its default, and then fail it
   (.github/ci-notes/ci-caches.md#the-remote-cache).
 
-  With `remote-execution` 'true' and a `buildbuddy-api-key`, a job that builds or tests and is not
-  from a fork runs on BuildBuddy instead (remote-execution.sh): every Bazel command of the job that
-  builds reads .bazelrc's `rbe-<the runner's CPU>` config, so each action that may run remotely
-  runs on BuildBuddy's executors, in the image bazel/rbe/BUILD.bazel pins, and BuildBuddy's cache
-  replaces the bucket's, which the job then neither starts nor drains. An action Bazel keeps on the
-  runner (a local, exclusive or no-remote-exec target's, every external test among them) runs in
-  linux-sandbox as before. The key reaches Bazel through a credential helper alone, in no option and
-  no step's environment. A fork, or no key, runs the job as if `remote-execution` were 'false'.
+  A job given a `buildbuddy-api-key` that builds or tests and is not from a fork runs on
+  BuildBuddy instead, unless `remote-execution` is 'false' (remote-execution.sh): every Bazel
+  command of the job that builds reads .bazelrc's `rbe-<the runner's CPU>` config, so each action
+  that may run remotely runs on BuildBuddy's executors, in the image bazel/rbe/BUILD.bazel pins, and
+  BuildBuddy's cache replaces the bucket's, which the job then neither starts nor drains. An action
+  Bazel keeps on the runner (a local, exclusive or no-remote-exec target's, every external test
+  among them) runs in linux-sandbox as before. The key reaches Bazel through a credential helper
+  alone, in no option and no step's environment. A fork, or a job given no key, uses the bucket's
+  cache as above.
 inputs:
   cache-bucket:
     description: >-
@@ -141,10 +142,10 @@ inputs:
     default: "true"
   remote-execution:
     description: >-
-      'true' to run the job's remotely runnable actions on BuildBuddy, with its cache, where
-      `buildbuddy-api-key` is set and the run is not from a fork.
+      'false' to keep a job given `buildbuddy-api-key` off BuildBuddy. By default such a job runs
+      its remotely runnable actions on BuildBuddy, with its cache, where the run is not from a fork.
     required: false
-    default: "false"
+    default: "true"
   buildbuddy-api-key:
     description: >-
       The BuildBuddy API key, the secret BUILDBUDDY_API_KEY. Only the remote-execution decision
@@ -289,7 +290,7 @@ runs:
 
     # After the sandbox's lines: remote-execution.sh puts `remote` before linux-sandbox in the
     # spawn strategies those lines name. Only this step receives the key.
-    - if: inputs.restore-cache != 'false' && inputs.remote-execution == 'true'
+    - if: inputs.restore-cache != 'false' && inputs.remote-execution != 'false'
       id: remote-execution
       name: Decide whether this job runs its actions on BuildBuddy
       shell: bash

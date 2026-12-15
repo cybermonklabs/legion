@@ -81,6 +81,8 @@ on:
         required: false
       LEGION_CACHE_R2_SECRET_ACCESS_KEY:
         required: false
+      BUILDBUDDY_API_KEY:
+        required: false
     inputs:
       ci-ok-changes:
         description: >-
@@ -159,6 +161,7 @@ jobs:
           cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
           cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
           cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+          buildbuddy-api-key: ${{ secrets.BUILDBUDDY_API_KEY }}
           export-go-env: 'true'
       # legion-carry's TestASignalEndsTheCommandThroughItsDeferredCalls
       # (//tools/moves/cmd/legion-carry:legion-carry_test) builds the command with the host go and
@@ -251,6 +254,7 @@ jobs:
           cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
           cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
           cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+          buildbuddy-api-key: ${{ secrets.BUILDBUDDY_API_KEY }}
       - name: Run the reached daemon text checks with Bazel
         uses: ./.github/actions/bazel-test
         with:

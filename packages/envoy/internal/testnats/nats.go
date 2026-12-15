@@ -455,6 +455,10 @@ type Server struct {
 	started time.Time
 }
 
+// testStoreBytes bounds a rig server's JetStream file store where its configuration names no
+// max_file_store: 16 GiB, more than any test writes and less than any machine that runs one holds.
+const testStoreBytes int64 = 16 << 30
+
 // URL is the server's client URL, which stays the same across every Stop and Start: it names the
 // relay's port, not the server's own.
 func (s *Server) URL() string { return s.url }
@@ -1266,6 +1270,13 @@ func serverOptions(path string, serverArgs []string, store, host string, authent
 	opts.Port = -1
 	opts.HTTPPort = -1
 	opts.StoreDir = store
+	// With no max_file_store of its own, JetStream sizes its file store from the free bytes of
+	// StoreDir's filesystem, which a remote executor's filesystem can report as none (BuildBuddy's
+	// arm64 executors do): every stream create then fails with "insufficient storage resources".
+	// A fixed bound keeps the rig's store independent of the machine that runs the test.
+	if opts.JetStreamMaxStore == 0 {
+		opts.JetStreamMaxStore = testStoreBytes
+	}
 	opts.NoSigs = true
 	opts.ConfigFile = path
 	opts.CustomClientAuthentication = authentication

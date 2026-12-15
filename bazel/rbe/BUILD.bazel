@@ -9,8 +9,17 @@
 # action's working directory that user's. Each action gets no network but its own loopback
 # (`network` is off by default): a test that reads the network is external, and external tests run
 # where Bazel runs (bazel/sh/defs.bzl#test_tags).
+#
+# env-overrides sets, in every remote action and only there, the paths of the image's tools that a
+# test's environment would otherwise name on the runner: GOROOT, which .bazelrc's
+# `test:ci --test_env=GOROOT` passes from the runner's setup-go (a directory under
+# /opt/hostedtoolcache that names a hash of its own), and QUINT_HOME, where Quint finds its
+# evaluator. A rules_go build action sets GOROOT to its own SDK before it runs go, so the value
+# reaches the tests alone.
 
 _IMAGE = "docker://ghcr.io/cybermonklabs/legion/ci@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+
+_ENV_OVERRIDES = "GOROOT=/usr/local/go,QUINT_HOME=/opt/quint-home"
 
 platform(
     name = "linux_x86_64",
@@ -22,6 +31,7 @@ platform(
         "Arch": "amd64",
         "OSFamily": "Linux",
         "container-image": _IMAGE,
+        "env-overrides": _ENV_OVERRIDES,
         "nonroot-workspace": "true",
     },
 )
@@ -36,6 +46,7 @@ platform(
         "Arch": "arm64",
         "OSFamily": "Linux",
         "container-image": _IMAGE,
+        "env-overrides": _ENV_OVERRIDES,
         "nonroot-workspace": "true",
     },
 )

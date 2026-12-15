@@ -28,5 +28,6 @@ go_test(
     ],
     data = glob(["testdata/**"]),
     embed = [":plant"],
+    tags = ["no-remote-exec"],  # reads each planted file's mode in the checkout, through its runfiles link
     deps = ["//tools/quality/internal/testgit"],
 )

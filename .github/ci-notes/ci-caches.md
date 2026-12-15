@@ -1255,17 +1255,20 @@ The sampler observed the job at half-second intervals, so it is not an exact pea
 
 ### Remote execution
 
-A job whose setup-bazel step sets `remote-execution: 'true'` and `buildbuddy-api-key: ${{ secrets.BUILDBUDDY_API_KEY }}` runs on BuildBuddy, on its free plan (80 Linux cores, 100 GB of cache transfer a month, no hard limit; the owner chose it in dispatch://INFRA-6469/ask/5f3b19bc-ae06-45f6-a197-6aa139a418ca).
+Every job that passes the cache secrets passes `BUILDBUDDY_API_KEY` beside them (the `cache-secrets` anchor of `ci.yaml`, each called workflow's optional `workflow_call` secret), and its setup-bazel step hands it on as `buildbuddy-api-key`.
+A job given that key runs on BuildBuddy by default, on its free plan (80 Linux cores, 100 GB of cache transfer a month, no hard limit; the owner chose it in dispatch://INFRA-6469/ask/5f3b19bc-ae06-45f6-a197-6aa139a418ca); `remote-execution: 'false'` keeps a job off it.
 `.github/actions/setup-bazel/remote-execution.sh` then writes four lines to the job's `~/.bazelrc`: a credential helper for `remote.buildbuddy.io`, a block of the key's directory inside the sandbox, `--spawn_strategy=remote,worker,linux-sandbox,local`, and `--config=rbe-x86_64` or `--config=rbe-aarch64`, the runner's CPU.
 So every Bazel command of the job that builds (build, test, run, cquery, info) reads `.bazelrc`'s `rbe` config: BuildBuddy is its executor and its only remote cache, and the job starts no bazel-remote and drains nothing.
-The key reaches Bazel through the credential helper alone: an option would be recorded in the build events the job uploads, and so would a variable of the step's environment.
-A fork's run, which gets no secret, and a job given no key run as a job without `remote-execution`.
+The key reaches Bazel through the credential helper alone: an option would be recorded in the build events the job uploads, and so would a variable of the step's environment, so a key passed through each call is the one route that keeps it out of both.
+A fork's run, which gets no secret, and a job given no key use the bucket's cache, as above.
 
 Bazel decides where each action runs: an action of a target tagged `local`, `no-remote-exec`, `no-remote` or `exclusive` runs on the runner, in linux-sandbox, and every other action runs on an executor of the runner's CPU (`bazel/rbe/BUILD.bazel`'s platforms), in the image `.github/rbe-executor/rbe-executor.Dockerfile` builds, as uid 1001.
 The test macros tag each external test `no-remote-exec` (`bazel/sh/defs.bzl#test_tags`): it reads what only the runner holds, the job's servers, the network or the checkout.
 A Bun test that reads the install is tagged `no-remote-exec` too (`bazel/bun/defs.bzl`): `bazel/bun/runner.sh` reads the install's `node_modules` from `@bun_deps`'s directory, which no input of the target declares.
 An action whose remote run fails on BuildBuddy's side runs again on the runner (`--remote_local_fallback`); one whose command fails is a failure, as on the runner.
 A test downloads only its testlogs (`--remote_download_minimal` with `--remote_download_regex=.*/testlogs/.*`); a build, a run and a cquery download their top-level outputs, which the steps after them run.
+A unit whose tests run under `.github/scripts/go-cpu-exec.py` (a configuration's `run_under`) records the CPU each test spends on the runner, so `bazel-shards run` marks its TestRunner actions `no-remote-exec` and they stay there.
+A remote test's environment names the runner's paths where `.bazelrc` passes them on (`--test_env=PATH`, `GOROOT`, `GOCACHE`): the image puts its tools in `/usr/local/bin` and `/usr/bin`, which a runner's PATH names too, and the platforms' `env-overrides` set `GOROOT` and `QUINT_HOME` to the image's own in each remote action alone.
 
 ### Why the caches are at /tmp/legion-bazel
 
