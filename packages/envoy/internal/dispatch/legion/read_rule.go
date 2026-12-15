@@ -13,8 +13,6 @@ import (
 	"fmt"
 	"slices"
 	"time"
-
-	natsgo "github.com/nats-io/nats.go"
 )
 
 // holdAtLeast is the shortest time a message that holds its project's owed read goes back to the
@@ -64,12 +62,11 @@ const stateMaxHolds = 10
 // among them: a good read that finds the cursor's store unchanged marks it as no daemon of the
 // project (cursor.afterRead, foreign_state_ids).
 type owedRead struct {
-	source  ReadSource
-	reason  string
-	joined  []string
-	clears  []string
-	store   string
-	message *natsgo.Msg
+	source ReadSource
+	reason string
+	joined []string
+	clears []string
+	store  string
 }
 
 // readOf is the whole read of source's daemon made for reason alone, decided while the cursor owed

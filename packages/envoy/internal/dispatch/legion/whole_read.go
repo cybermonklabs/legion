@@ -1,16 +1,19 @@
 package legion
 
 // whole_read.go holds the intake's whole read of a daemon's state: the reasons a read is made,
-// how soon the next one may be and why a read the daemon
-// answered fails all the same (ReadReason, ReadRetryAfter, the Err values); the read as it is
-// fetched and judged (wholeRead, Intake.fetchWhole, wholeRead.judge; the snapshot over the bus it
-// asks for first is in snapshot.go); its record and its log lines (finishWhole, recordWhole,
-// beginRecord, recordAndRetire, wholeReadLine, cutReadLine); the read made on a project's runner
-// (Intake.readWhole, Intake.makeRead, Intake.reads, readCut), the wait for a snapshot's answer on
-// the intake's clock (Intake.awaitAnswer, Intake.awaitClock), and the late answer of one the
-// intake cut short (Intake.awaitLate, Intake.finishLate, recordLate, Intake.unanswered,
-// unansweredLine); and the read made for a caller outside the intake (ReadWhole). What a read's
-// record leaves on the cursor is in cursor.go (cursor.afterRead, owedSince).
+// how soon the next one may be and why a read the daemon answered fails all the same (ReadReason,
+// ReadRetryAfter, the Err values); the read as it is fetched and judged (wholeRead,
+// Intake.fetchWhole, wholeRead.judge; the snapshot over the bus it asks for first is in
+// snapshot.go); what the read comes to on the cursor, decided once (readOutcome, cursor.outcomeOf,
+// cursor.keeps); its record and its log lines (finishWhole, recordWhole, beginRecord,
+// recordAndRetire, wholeReadLine, cutReadLine); the read made on a project's runner
+// (Intake.readWhole, fetchedRead, Intake.makeRead, Intake.reads, readCut), the wait for a
+// snapshot's answer on the intake's clock (Intake.awaitAnswer, Intake.awaitClock), and the late
+// answer of one the intake cut short (Intake.awaitLate, Intake.finishLate, recordLate,
+// Intake.unanswered, unansweredLine); and the read made for a caller outside the intake
+// (ReadWhole). The replay of the messages the stream holds past the cursor, before a read's
+// record, is in replay.go (Intake.replaySnapshot). What a read's record leaves on the cursor is in
+// cursor.go (cursor.afterRead, owedSince).
 
 import (
 	"cmp"
@@ -22,6 +25,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -104,9 +108,9 @@ const (
 
 // Why a whole read the daemon answered is a failed read all the same. Each leaves the read owed;
 // all but the first record the read's observations, since the state is the project's own, but for
-// a read whose replay places nothing against them (Intake.replaySnapshot): one made where the
-// intake reads the stream, of the source the cursor follows, while the cursor holds a baseline and
-// names no stream position. A failed starting read of a new project records them.
+// a read the intake's replay places nothing against (recordWhole): one made where the intake reads
+// the stream, of the source the cursor follows, while the cursor holds a baseline and names no
+// stream position. A failed starting read of a new project records them.
 var (
 	// ErrStateOfAnotherProject is a state whose daemon.project is not the setting's project.
 	ErrStateOfAnotherProject = errors.New("the daemon serves another project's state")
@@ -184,25 +188,33 @@ const retiredLine = "legion intake: the project's daemon answered the snapshot r
 // makeRead makes read, the whole read the attempt's message calls for, outside any transaction
 // (readWhole), and answers outcomeAgain, so the attempt is made again on the cursor the read left.
 // It sets readMade once readWhole has recorded the read, after which the message calls for no read
-// of its own (ownRead), and readGood where the read recorded was a good one. A read readWhole did
-// not record, its source moved or the intake cut it short, sets neither, and the message is judged
-// again on the cursor as it stands: after a cut, one that owes the read again, not due yet, which
-// the message holds or joins as the read rule says (cursor.readFor). applyMessage and readRefused
-// call it.
+// of its own (ownRead), and readGood where the read recorded was a good one that kept or moved the
+// cursor (readOutcome). A read readWhole did not record, its source moved or the intake cut it
+// short, sets neither, and the message is judged again on the cursor as it stands: after a cut, one
+// that owes the read again, not due yet, which the message holds or joins as the read rule says
+// (cursor.readFor). applyMessage and readRefused call it.
 func (in *Intake) makeRead(ctx context.Context, attempt *messageAttempt, read owedRead) (outcome, error) {
 	// A read waits the accept bound and then the transfer bound, or RequestTimeout of the address
 	// read, at the most (fetchSnapshot), 70 s: the message is still in hand, and this restarts its
 	// stateAckWait of two minutes.
 	in.inProgress(attempt.msg)
-	read.message = attempt.msg
-	recorded, err := in.readWhole(ctx, read, &attempt.pending)
+	recorded, came, err := in.readWhole(ctx, read, attempt.msg, &attempt.pending)
 	if err != nil {
 		return outcomeDone, err
 	}
 	if recorded != nil {
-		attempt.readMade, attempt.readGood = true, recorded.failure == nil && !recorded.deferred
+		attempt.readMade, attempt.readGood = true, came == readKept || came == readMoved
 	}
 	return outcomeAgain, nil
+}
+
+// fetchedRead is a whole read fetchWhole made that readWhole has not recorded yet, and what its
+// replay answered so far (Intake.replaySnapshot), which a replay of the same read made again goes on
+// from: an attempt made again after a refused record records that read, rather than reading the
+// daemon again, and names nothing its replay named. The zero value holds no read.
+type fetchedRead struct {
+	read   *wholeRead
+	replay replayResult
 }
 
 // wholeRead is one whole read of a daemon's state as fetchWhole made it, held until it is recorded
@@ -234,23 +246,9 @@ type wholeRead struct {
 	// floor is the least stream end observed before a request by the reads of the project since the
 	// cursor's baseline last moved, this read's among them (writeReadStart), nil where none was read.
 	// It stays fixed: a message of the snapshot's store, or of the cursor's above its sequence, stored
-	// after it is observably after the existing cursor's baseline (replayPass), however many reads a
+	// after it is observably after the existing cursor's baseline (placer), however many reads a
 	// cut or a stop ended before this one.
 	floor *int64
-	// The snapshot prefix needs its own counter while the durable cursor still identifies the
-	// old run/store; otherwise a retry can confuse restored low counters with old high ones.
-	replaySeq int64
-	// retryOwed is whether a replayed commit owed the read for retry (Intake.replayOne).
-	retryOwed bool
-	// replayFloor advances only over messages the replay recorded, or passed as late rows the
-	// snapshot holds. A moving read's cursor takes the later of it and floor, without changing the
-	// original observation on a record retry.
-	replayFloor int64
-	// A good answer may not yet authorize the baseline switch across an interleaved live suffix.
-	deferred bool
-	// replay is what the read's replay answered (Intake.replaySnapshot), from which a replay of the
-	// same read made again goes on.
-	replay replayResult
 	// failure is why the read is a failed one, nil for a good read.
 	failure error
 	// transport is how the read took its state (transportSnapshot, transportAddress), request the
@@ -366,24 +364,26 @@ func ReadWhole(ctx context.Context, pool *store.Pool, setting Settings, reason s
 	}
 	owed := readOf(ReadSource{Project: setting.Project, StateURL: setting.StateURL, RetiredAt: setting.RetiredAt}, reason)
 	owed.clears = current.readReasons
-	var pending *wholeRead
-	_, err = in.readWhole(ctx, owed, &pending)
+	var pending fetchedRead
+	_, _, err = in.readWhole(ctx, owed, nil, &pending)
 	return err
 }
 
-// readWhole reads the daemon of owed's read source whole and records it, made for a reason and
-// never on a timer, for owed's reasons, which name the one legion_reads records (owedRead): the
-// state through the daemon's snapshot or its address (fetchWhole), its observations at one moment,
-// the intake's now or just after the project's newest row (recordObservations), a legion_reads row
-// of kind `read` at the intake's now, and the project's cursor set to the daemon's own
-// daemon.stateSeq, daemon.stateId and daemon.schemaVersion, which takes the cursor back too after a
-// database restore took the daemon's counter back, and to its daemon.stateRun where it serves one
-// (recordWhole). A read that fails, and one fetchWhole judges failed, records a failed legion_reads
-// row naming why, and its observations where the state is the project's own, but where its replay
-// places nothing against them (Intake.replaySnapshot: the intake reads the stream, and the cursor
-// follows the read's source, holds a baseline and names no stream position), and leaves the read
-// owed. Each read it records is announced on StateChannel and logged at INFO with its reasons
-// (finishWhole, wholeReadLine).
+// readWhole reads the daemon of owed's read source whole and records it, for the delivery of msg,
+// nil for none, made for a reason and never on a timer, for owed's reasons, which name the one
+// legion_reads records (owedRead): the state through the daemon's snapshot or its address
+// (fetchWhole), its observations at one moment, the intake's now or just after the project's newest
+// row (recordObservations), a legion_reads row of kind `read` at the intake's now, and the
+// project's cursor set to the daemon's own daemon.stateSeq, daemon.stateId and
+// daemon.schemaVersion, which takes the cursor back too after a database restore took the daemon's
+// counter back, and to its daemon.stateRun where it serves one (recordWhole). A read that fails,
+// and one fetchWhole judges failed, records a failed legion_reads row naming why, and its
+// observations where the state is the project's own, but where the intake's replay places nothing
+// against them (recordWhole), and leaves the read owed. Each read it records is announced on
+// StateChannel and logged at INFO with its reasons (finishWhole, wholeReadLine).
+//
+// Before the record, it replays the messages the stream holds past the cursor (replaySnapshot),
+// for msg, which the replay tells NATS is still in hand.
 //
 // Before it calls the daemon, it reads the notification stream's last sequence on the state lanes
 // (streamFloor), which a good read that moves the cursor sets as the cursor's stream position, and
@@ -411,20 +411,22 @@ func ReadWhole(ctx context.Context, pool *store.Pool, setting Settings, reason s
 // records it as a late read (awaitLate). A read whose fetch ended good before the cut reached it is
 // recorded as any read, and no other read is ever cut.
 //
-// It keeps the read it fetched in pending until it is recorded, so an attempt made again after a
-// refused record records that read rather than reading the daemon again. It answers the read as it
-// was recorded, failed or good, and nil where it was not recorded: when the project's source moved
-// meanwhile (recordWhole), and when the intake cut it short. It answers an error only for a write
-// the database refused, the record, the write of the read's start, which empties the skipped
-// sequences, or the reasons a read cut short leaves owed, and for a stop that cut the read short.
-func (in *Intake) readWhole(ctx context.Context, owed owedRead, pending **wholeRead) (*wholeRead, error) {
-	read := *pending
+// It keeps the read it fetched in pending until it is recorded, beside what the read's replay
+// answered (fetchedRead), so an attempt made again after a refused record records that read rather
+// than reading the daemon again, and its replay goes on from where the last one ended. It answers
+// the read as it was recorded, failed or good, and what it came to on the cursor (readOutcome),
+// and nil where it was not recorded: when the project's source moved meanwhile (recordWhole), and
+// when the intake cut it short. It answers an error only for a write the database refused, the
+// record, the write of the read's start, which empties the skipped sequences, or the reasons a
+// read cut short leaves owed, and for a stop that cut the read short.
+func (in *Intake) readWhole(ctx context.Context, owed owedRead, msg *natsgo.Msg, pending *fetchedRead) (*wholeRead, readOutcome, error) {
+	read := pending.read
 	project := owed.source.Project
 	if read == nil || read.source != owed.source.Identity() {
 		started := in.clock.Now().UTC()
 		floor, err := writeReadStart(ctx, in.pool, project, started, in.streamFloor(ctx))
 		if err != nil {
-			return nil, err
+			return nil, readFailed, err
 		}
 		fetch, cut := context.WithCancelCause(ctx)
 		defer cut(nil)
@@ -449,44 +451,31 @@ func (in *Intake) readWhole(ctx context.Context, owed owedRead, pending **wholeR
 		if err := ctx.Err(); err != nil {
 			// The read was cut short by the stop, not by the daemon: nothing is recorded but its
 			// start, written above, which the next read waits ReadRetryAfter after.
-			return nil, err
+			return nil, readFailed, err
 		}
 		var short readCut
 		if read.failure != nil && errors.As(context.Cause(fetch), &short) {
-			return nil, in.cutShort(ctx, owed, read, short)
+			return nil, readFailed, in.cutShort(ctx, owed, read, short)
 		}
-		*pending = read
+		*pending = fetchedRead{read: read}
 	}
-	replay, err := in.replaySnapshot(ctx, owed, owed.message, read, read.replay)
+	replay, err := in.replaySnapshot(ctx, owed, msg, read, pending.replay)
 	if err != nil {
-		return nil, err
+		return nil, readFailed, err
 	}
-	read.replay = replay
-	read.replayFloor, read.replaySeq, read.retryOwed, read.deferred = replay.floor, replay.seq, replay.retryOwed, replay.deferred
-	if read.failure != nil && in.stored != nil {
-		// A failed read of a cursor with no stream position places nothing against its retained
-		// messages, so it records no observations over them.
-		source, current, found, err := in.position(ctx, project)
-		if err != nil {
-			return nil, err
-		}
-		if found && source.Identity() == read.source && current.follows(read.source) && current.stateID != nil &&
-			current.lastSeq != nil && current.streamSeq == nil {
-			read.observed = false
-		}
-	}
+	pending.replay = replay
 	if in.replayed != nil {
 		in.replayed()
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return nil, readFailed, err
 		}
 	}
-	recorded, err := in.finishWhole(ctx, owed, read)
+	recorded, came, err := in.finishWhole(ctx, owed, read, replay)
 	if err != nil {
-		return nil, err
+		return nil, readFailed, err
 	}
-	*pending = nil
-	return recorded, nil
+	*pending = fetchedRead{}
+	return recorded, came, nil
 }
 
 // cutShort leaves owed, a whole read the intake cut short with cut (readWhole), owed again on its
@@ -675,18 +664,30 @@ func (in *Intake) unanswered(ctx context.Context, owed owedRead, read *wholeRead
 	}
 }
 
-// finishWhole records read, made for owed (recordWhole, which announces it on StateChannel), where
-// Postgres refuses that record as a failed read instead (recordOrRefuse), then logs it (logRead)
-// and answers the read as it was recorded. A read it does not record, its source moved, it answers
-// as nil. An error is answered only when the record is refused as a failed read too: the database
-// itself is failing, and the caller tries the record again in place.
-func (in *Intake) finishWhole(ctx context.Context, owed owedRead, read *wholeRead) (*wholeRead, error) {
-	read, recorded, written, retired, err := in.recordOrRefuse(ctx, owed, read, recordWhole)
-	if err != nil || !recorded {
-		return nil, err
+// finishWhole records read, made for owed, after its replay answered replay (recordWhole, which
+// announces it on StateChannel), where Postgres refuses that record as a failed read instead
+// (recordOrRefuse), then logs it (logRead), with deferred where its replay deferred the cutover
+// (readDeferred), and answers the read as it was recorded and what it came to on the cursor. A
+// read it does not record, its source moved, it answers as nil. An error is answered only when the
+// record is refused as a failed read too: the database itself is failing, and the caller tries the
+// record again in place.
+func (in *Intake) finishWhole(ctx context.Context, owed owedRead, read *wholeRead, replay replayResult) (*wholeRead, readOutcome, error) {
+	var came readOutcome
+	record := func(ctx context.Context, pool *store.Pool, owed owedRead, read *wholeRead) (bool, int64, bool, error) {
+		recorded, written, retired, outcome, err := recordWhole(ctx, pool, owed, read, replay, in.stored != nil)
+		came = outcome
+		return recorded, written, retired, err
 	}
-	in.logRead(owed, read, written, retired)
-	return read, nil
+	read, recorded, written, retired, err := in.recordOrRefuse(ctx, owed, read, record)
+	if err != nil || !recorded {
+		return nil, came, err
+	}
+	var extra []any
+	if came == readDeferred {
+		extra = append(extra, "deferred", true)
+	}
+	in.logRead(owed, read, written, retired, extra...)
+	return read, came, nil
 }
 
 // recordOrRefuse writes read, made for owed, through record (recordWhole, or a late answer's
@@ -731,9 +732,6 @@ func (in *Intake) logRead(owed owedRead, read *wholeRead, rows int64, retired bo
 	if read.unaccepted != "" {
 		attributes = append(attributes, "unaccepted", read.unaccepted)
 	}
-	if read.deferred {
-		attributes = append(attributes, "deferred", true)
-	}
 	if read.failure != nil {
 		attributes = append(attributes, "error", read.failure.Error())
 	}
@@ -743,28 +741,116 @@ func (in *Intake) logRead(owed owedRead, read *wholeRead, rows int64, retired bo
 	}
 }
 
-// recordWhole writes read, made for owed, in one transaction that holds the project's position
-// (beginRecord): the step every whole read's record takes and the retirement of a typed address it
-// makes (recordAndRetire: its observations where it observed them, its legion_reads row naming
-// owed's recorded reason, and its announcement), then the cursor the read leaves
-// (cursor.afterRead), in one statement (writeCursor). That write sets the read's start once more:
-// readWhole wrote it before the call to the daemon, and writeCursor keeps the later of the two. A
-// project with no cursor is given one that follows no daemon before anything is computed, so a
-// message past stateMaxWaiting that judgeCrowded judges while the read is in flight either waits
-// for this record or is seen by it, and nothing it recorded is written over. readWhole gave a
-// cursor before the call to every Dispatch project, so only a project whose cursor went meanwhile
-// has none here. A good read deletes the project's held parts (part), which its snapshot holds,
-// and so does a read of a cursor that followed another daemon. A failed read of the daemon the
-// cursor follows keeps them: the read holds none of the events, and a part held is applied whole
-// when its transaction's last part arrives.
+// readOutcome is what a whole read comes to on its project's cursor (cursor.outcomeOf), decided
+// once, which the read's replay (Intake.replaySnapshot), its record (recordWhole, recordLate), the
+// cursor it leaves (cursor.afterRead) and the delivery that made it (Intake.makeRead) act on.
+type readOutcome int
+
+const (
+	// readFailed is a read that failed (wholeRead.failure): it leaves its reasons owed, and records
+	// its observations but where the intake's replay places nothing against them (recordWhole).
+	readFailed readOutcome = iota
+	// readDeferred is a good read whose replay deferred the cutover (replayResult.deferred): it
+	// records its legion_reads row and none of its observations, and leaves the cursor, the pending
+	// snapshot and the held parts as they are, with the read owed, until a later snapshot orders
+	// both baselines.
+	readDeferred
+	// readKept is a good read that leaves the cursor where it stands (cursor.keeps): its
+	// observations wait pending at its stateSeq (keepPending).
+	readKept
+	// readMoved is every other good read: its record moves the cursor to its stateSeq (afterRead).
+	// A late answer's record moves no cursor, and keeps nothing pending (recordLate).
+	readMoved
+)
+
+// outcomeOf is what read, made for owed, comes to on the cursor c (readOutcome), after its replay
+// answered replay: failed, deferred by its replay, kept where it leaves the cursor where it stands
+// (keeps), and moved otherwise. Two facts of the call that neither the cursor nor the read hold
+// are its inputs too. noGapOnly is set where only a read made where no sequence gap stands
+// (owedRead.noGap) counts as kept: a read whose replay is still to come asks so
+// (Intake.replaySnapshot), since only such a read needs no replay, the stream holding every event
+// above the cursor. newer is set where a whole read of the project began after this one, whose
+// record is the newer word, so this one keeps nothing: a late answer's record asks so
+// (recordLate).
+func (c cursor) outcomeOf(owed owedRead, read *wholeRead, replay replayResult, noGapOnly, newer bool) readOutcome {
+	switch {
+	case read.failure != nil:
+		return readFailed
+	case replay.deferred:
+		return readDeferred
+	case !newer && (!noGapOnly || owed.noGap()) && c.keeps(owed, read):
+		return readKept
+	}
+	return readMoved
+}
+
+// keeps reports whether read, a good read made for owed, leaves the cursor where it stands: a read
+// whose every reason leaves the cursor so (owedRead.keepsCursor), of the source the cursor follows,
+// in the store the cursor holds, at a stateSeq past the cursor's. Such a read is made at a boot
+// that follows the cursor, or at a take-over: to retire a typed address at its daemon's first good
+// snapshot answer (ReadReasonAddress), or to take what a migration of the daemon's store rewrote
+// outside any event (ReadReasonSchema); or for a message of another store, where the read finds
+// the cursor's store unchanged (ReadReasonStore). The stream still holds every event of the store
+// above the cursor: the daemon commits each event before it publishes it, and publishes every one.
+// A snapshot carries each field at its current value alone (State.Observations), and a cursor
+// moved to its stateSeq would drop the events between (eventsAfter), so recording it would keep
+// only the last value of each field those events moved. Kept where it stands, the cursor takes
+// those events after the read in their order, each move recorded as its own change. Such a read
+// records its legion_reads row and the retirement of the address it made, keeps its observations
+// pending at its stateSeq (recordWhole, keepPending), and keeps the parts held for the cursor; the
+// batch that moves the cursor to that stateSeq records the observations after the events at or
+// below it, which writes only what the events did not carry, a migration's rewrites (applyBatch).
+// A store read so kept still marks the store of the message that made it (afterRead). A read whose
+// stateSeq is the cursor's records its snapshot as every read does: no event stands between. A
+// read made where no sequence gap stands that fails is owed again for its own reasons (afterRead),
+// and one that the intake cuts short before the messages behind it reach stateMaxWaiting is owed
+// again as it was (Intake.readWhole, stateKeepWaiting), its answer recorded once it comes and kept
+// pending where it keeps the cursor as the cursor stands then (recordLate), so neither turns into a
+// catch-up. A message that passes stateMaxWaiting is taken in order by the fill a message past
+// the cap queues, or the one its redelivery makes (judgeCrowded, Intake.fill).
+// Other reasons can move the cursor, but first fill retained messages and replay the good
+// snapshot's verified prefix across missing intervals (Intake.replaySnapshot), so later retained
+// transitions are not merged into the snapshot. A read that keeps the cursor keeps its stream
+// position too, which still stands below every message past the cursor (afterRead). A read whose
+// daemon serves another run than the cursor's (sharesRun) moves the cursor as any other read.
+// What a read comes to on the cursor is outcomeOf's rule, which asks keeps.
+func (c cursor) keeps(owed owedRead, read *wholeRead) bool {
+	return read.failure == nil && owed.keepsCursor() && c.follows(read.source) && c.lastSeq != nil &&
+		read.stateID != nil && c.holdsStore(*read.stateID) && read.stateSeq != nil && *read.stateSeq > *c.lastSeq &&
+		c.sharesRun(read)
+}
+
+// recordWhole writes read, made for owed, after its replay answered replay, in one transaction that
+// holds the project's position (beginRecord): the step every whole read's record takes and the
+// retirement of a typed address it makes (recordAndRetire: its observations where it observed
+// them, its legion_reads row naming owed's recorded reason, and its announcement), then the cursor
+// the read leaves (cursor.afterRead), in one statement (writeCursor). It decides what the read
+// comes to on the cursor once (cursor.outcomeOf), answers it as came, and acts on it. The cursor's
+// write sets the read's start once more: readWhole wrote it before the call to the daemon, and
+// writeCursor keeps the later of the two. A project with no cursor is given one that follows no
+// daemon before anything is computed, so a message past stateMaxWaiting that judgeCrowded judges
+// while the read is in flight either waits for this record or is seen by it, and nothing it
+// recorded is written over. readWhole gave a cursor before the call to every Dispatch project, so
+// only a project whose cursor went meanwhile has none here. A good read that moves the cursor
+// deletes the project's held parts (part), which its snapshot holds, and so does a read of a cursor
+// that followed another daemon. A failed read of the daemon the cursor follows keeps them: the read
+// holds none of the events, and a part held is applied whole when its transaction's last part
+// arrives.
 //
-// A read that leaves the cursor where it stands (cursor.keeps), one made where no sequence gap
-// stands whose snapshot is past the cursor, records none of its observations: it keeps them
-// pending at the snapshot's sequence (keepPending), over any a read before it kept, and keeps the
-// held parts. The events above the cursor are taken from the stream after it, and the batch that
-// moves the cursor to the snapshot's sequence records the observations after the events at or
-// below it (applyBatch). Every other good read, and every read of a cursor that followed another
-// daemon, drops the pending snapshot unrecorded (dropPending): its own record is the newer word.
+// A failed read records its observations, but where replays is set, the intake reads the stream
+// and replays it before the record (Intake.stored, Intake.replaySnapshot), and the cursor holds a
+// baseline and names no stream position: such a read places nothing against the messages the
+// stream retains past that baseline, so it records nothing over them.
+//
+// A read that leaves the cursor where it stands (readKept), one made where no sequence gap stands
+// whose snapshot is past the cursor, records none of its observations: it keeps them pending at the
+// snapshot's sequence (keepPending), over any a read before it kept, and keeps the held parts. The
+// events above the cursor are taken from the stream after it, and the batch that moves the cursor
+// to the snapshot's sequence records the observations after the events at or below it
+// (applyBatch). A read whose replay deferred the cutover (readDeferred) records none of its
+// observations either, and keeps the pending snapshot and the held parts as they are. Every other
+// good read, and every read of a cursor that followed another daemon, drops the pending snapshot
+// unrecorded (dropPending): its own record is the newer word.
 //
 // A good read the daemon answered over the bus (transportSnapshot) of a project whose address is
 // typed retires that address in the same transaction (wholeRead.retires, retireAddress), and
@@ -779,63 +865,62 @@ func (in *Intake) logRead(owed owedRead, read *wholeRead, rows int64, retired bo
 // is written but its start (last_read_started_at), which readWhole wrote before the call already
 // and which this writes again, the later of the two kept: the daemon was read all the same, so the
 // read that the change calls for waits ReadRetryAfter after it.
-func recordWhole(ctx context.Context, pool *store.Pool, owed owedRead, read *wholeRead) (recorded bool, written int64, retired bool, err error) {
+func recordWhole(ctx context.Context, pool *store.Pool, owed owedRead, read *wholeRead, replay replayResult, replays bool) (
+	recorded bool, written int64, retired bool, came readOutcome, err error) {
 	project := owed.source.Project
 	tx, source, current, err := beginRecord(ctx, pool, project, read)
 	if err != nil || tx == nil {
-		return false, 0, false, err
+		return false, 0, false, readFailed, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	if source.Identity() != read.source {
 		if _, err := tx.Exec(ctx, `
 			update legion_event_cursors set last_read_started_at = greatest(last_read_started_at, $2) where project = $1
 		`, project, read.started); err != nil {
-			return false, 0, false, fmt.Errorf("record the start of a whole read of %s whose source moved: %w", project, err)
+			return false, 0, false, readFailed, fmt.Errorf("record the start of a whole read of %s whose source moved: %w", project, err)
 		}
 		if err := tx.Commit(ctx); err != nil {
-			return false, 0, false, fmt.Errorf("commit the start of a whole read of %s whose source moved: %w", project, err)
+			return false, 0, false, readFailed, fmt.Errorf("commit the start of a whole read of %s whose source moved: %w", project, err)
 		}
-		return false, 0, false, nil
+		return false, 0, false, readFailed, nil
 	}
-	kept := current.keeps(owed, read)
-	if written, retired, err = recordAndRetire(ctx, tx, project, owed.reason, read, source, !kept && !read.deferred); err != nil {
-		return false, 0, false, err
+	came = current.outcomeOf(owed, read, replay, false, false)
+	placesNothing := replays && current.follows(read.source) && current.stateID != nil && current.lastSeq != nil && current.streamSeq == nil
+	observe := came == readMoved || came == readFailed && !placesNothing
+	if written, retired, err = recordAndRetire(ctx, tx, project, owed.reason, read, source, observe); err != nil {
+		return false, 0, false, came, err
 	}
-	next := current.afterRead(owed, read)
+	next := current.afterRead(owed, read, came, replay)
 	if err := writeCursor(ctx, tx, project, next); err != nil {
-		return false, 0, false, fmt.Errorf("set where the Legion events of %s stand: %w", project, err)
-	}
-	if read.failure == nil && !kept && next.streamSeq != nil {
-		// The trigger that serves an earlier build (legion_event_cursors_stream_seq_stale) cannot
-		// tell this write's unchanged stream position from an earlier build's write that names none,
-		// and clears it where the write takes the cursor back or to another store. The read verified
-		// the position, so it writes it again under the same lock, in a statement the trigger does
-		// not run on, wherever the row does not hold it.
-		if _, err := tx.Exec(ctx, `
-			update legion_event_cursors set stream_seq = $2, stream_subject = $3
-			where project = $1 and (stream_seq, stream_subject) is distinct from ($2, $3)
-		`, project, next.streamSeq, next.streamSubject); err != nil {
-			return false, 0, false, err
-		}
+		return false, 0, false, came, fmt.Errorf("set where the Legion events of %s stand: %w", project, err)
 	}
 	switch {
-	case read.deferred && read.failure == nil:
-	case kept:
+	case came == readKept:
 		if err := keepPending(ctx, tx, project, read); err != nil {
-			return false, 0, false, err
+			return false, 0, false, came, err
 		}
-	case read.failure == nil || !current.follows(read.source):
+	case came == readMoved, came == readFailed && !current.follows(read.source):
+		if came == readMoved && next.streamSeq != nil {
+			// The trigger that serves an earlier build (legion_event_cursors_stream_seq_stale)
+			// cannot tell this write's unchanged stream position from an earlier build's write that
+			// names none, and clears it where the write takes the cursor back or to another store.
+			// The read verified the position, so it moves the cursor there again under the same
+			// lock, which the trigger leaves as it is.
+			if err := moveCursor(ctx, tx, project, cursorMove{streamSeq: *next.streamSeq, subject: next.streamSubject}); err != nil {
+				return false, 0, false, came, err
+			}
+		}
 		if err := dropPending(ctx, tx, project); err != nil {
-			return false, 0, false, err
+			return false, 0, false, came, err
 		}
 		if _, err := tx.Exec(ctx, `delete from legion_event_parts where project = $1`, project); err != nil {
-			return false, 0, false, fmt.Errorf("delete the held state events of %s: %w", project, err)
+			return false, 0, false, came, fmt.Errorf("delete the held state events of %s: %w", project, err)
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return false, 0, false, fmt.Errorf("commit the Legion state read of %s: %w", project, err)
+		return false, 0, false, came, fmt.Errorf("commit the Legion state read of %s: %w", project, err)
 	}
-	return true, written, retired, nil
+	return true, written, retired, came, nil
 }
 
 // beginRecord opens the transaction tx of read's record of project (recordWhole, recordLate) and
@@ -912,10 +997,10 @@ func lockRecord(ctx context.Context, tx pgx.Tx, project string, retires bool) (s
 // read's observations, and the retirement of the project's address where it is typed, which
 // retired says (recordAndRetire), and, for a good answer:
 //   - its observations kept pending at its stateSeq (keepPending), which kept says, where it keeps
-//     the cursor as the cursor stands now (cursor.keeps: of the daemon the cursor follows, in the
-//     store it holds, past its sequence) and no whole read of the project began after it, whose
-//     record is the newer word; an answer the cursor has passed keeps nothing, since the events
-//     the stream held between have been recorded already, each as its own change;
+//     the cursor as the cursor stands now and no whole read of the project began after it, whose
+//     record is the newer word (readKept, cursor.outcomeOf: of the daemon the cursor follows, in
+//     the store it holds, past its sequence); an answer the cursor has passed keeps nothing, since
+//     the events the stream held between have been recorded already, each as its own change;
 //   - ReadReasonAddress and ReadReasonSchema taken out of the reasons the cursor owes, and no other
 //     reason, a gap a message added meanwhile among them, with the holder and its count cleared
 //     where no reason is left owed, where the cursor still follows the daemon read (dropOwed).
@@ -936,13 +1021,16 @@ func recordLate(ctx context.Context, pool *store.Pool, owed owedRead, read *whol
 	if _, retired, err = recordAndRetire(ctx, tx, project, owed.reason, read, source, false); err != nil {
 		return false, false, false, err
 	}
-	if read.failure == nil {
-		newer := current.lastReadStartedAt != nil && current.lastReadStartedAt.After(read.started)
-		if kept = !newer && current.keeps(owed, read); kept {
-			if err := keepPending(ctx, tx, project, read); err != nil {
-				return false, false, false, err
-			}
+	newer := current.lastReadStartedAt != nil && current.lastReadStartedAt.After(read.started)
+	switch current.outcomeOf(owed, read, replayResult{}, false, newer) {
+	case readFailed:
+	case readKept:
+		kept = true
+		if err := keepPending(ctx, tx, project, read); err != nil {
+			return false, false, false, err
 		}
+		fallthrough
+	default:
 		if _, err := dropOwed(ctx, tx, project, read.source, []string{ReadReasonAddress, ReadReasonSchema}); err != nil {
 			return false, false, false, err
 		}

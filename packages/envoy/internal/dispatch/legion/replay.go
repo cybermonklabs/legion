@@ -13,7 +13,10 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 )
 
-// replayResult is what a whole read's replay found and did (Intake.replaySnapshot).
+// replayResult is what a whole read's replay found and did (Intake.replaySnapshot). readWhole keeps
+// it beside the read until the read is recorded (fetchedRead), and the record decides what the read
+// comes to on the cursor from it (cursor.outcomeOf) and sets the stream position past its floor
+// (cursor.afterRead).
 type replayResult struct {
 	floor int64 // the highest stream sequence the replay recorded or passed as the snapshot's; 0 for none
 	// seq is the highest sequence of the snapshot's run the replay recorded: the counter of the
@@ -90,15 +93,17 @@ func (in *Intake) replaySnapshot(ctx context.Context, owed owedRead, msg *natsgo
 			result.named = true
 		}
 	}
-	if read.failure != nil {
+	// Before it replays, a read counts as kept only where it is made where no sequence gap stands:
+	// the stream holds every event above the cursor, so such a read needs no replay.
+	switch current.outcomeOf(owed, read, replayResult{}, true, false) {
+	case readFailed:
 		logOnce(placedFailed)
+		return result, nil
+	case readKept:
+		logOnce(placedKept)
 		return result, nil
 	}
 	if read.stateID == nil || read.stateSeq == nil {
-		return result, nil
-	}
-	if owed.noGap() && current.keeps(owed, read) {
-		logOnce(placedKept)
 		return result, nil
 	}
 	// The cursor's lane holds its store's messages; another store's can come on another lane.
@@ -199,11 +204,13 @@ func (in *Intake) replaySnapshot(ctx context.Context, owed owedRead, msg *natsgo
 // replayOne records message, which the replay of read places after the cursor's baseline, nil for
 // none, and completes the held parts the read covers, in one transaction that holds the project's
 // position, and reports whether it moved the cursor's stream position. result is what the replay
-// recorded so far, which it moves on. A message of the snapshot's run or of another run is taken
-// with the cursor's baseline kept until the snapshot's record (takeMessage's keep), while the
-// stream position passes it: the first such commit of a read also owes the read for retry, which no
-// fill takes out (fillEnd), so a stop before the record leaves a read that records the snapshot and
-// moves the baseline, not a position past messages the baseline does not hold.
+// recorded so far, which it moves on. A message of the cursor's run, or of its store where the
+// cursor names no run, is taken as any message (takeMessage). A message of the snapshot's run or of
+// another run is recorded with the cursor's baseline kept until the snapshot's record
+// (recordMessage), while the stream position passes it (moveCursor): the first such commit of a
+// read also owes the read for retry, which no fill takes out (fillEnd), so a stop before the record
+// leaves a read that records the snapshot and moves the baseline, not a position past messages the
+// baseline does not hold.
 func (in *Intake) replayOne(ctx context.Context, project string, read *wholeRead, result *replayResult, message *stateMessage,
 	stored storedMessage) (bool, error) {
 	tx, err := in.pool.Begin(ctx)
@@ -220,33 +227,42 @@ func (in *Intake) replayOne(ctx context.Context, project string, read *wholeRead
 	}
 	replayed, kept, positioned := result.seq, false, false
 	take := func(message stateMessage, bytes int, held []part, subject string, sequence int64) error {
-		position := current
-		var keep *cursor
-		snapshotRun := false
-		// A cursor that names no run counts every message of its store: it has no run to tell
-		// another by.
-		countsCursor := current.holdsStore(message.StateID) && (current.run == nil || *current.run == message.Run)
+		if current.holdsStore(message.StateID) && !current.ofOtherRun(message) {
+			// The cursor's run, or its store where it names no run to tell another by.
+			moved, err := takeMessage(ctx, tx, project, message, bytes, current, held, subject, sequence)
+			positioned = positioned || moved && sequence != 0
+			return err
+		}
+		// Only the cursor's run and the snapshot's count the baseline sequence: the snapshot's prefix
+		// may interleave with the old store's suffix, and only its final record changes the
+		// baseline, so a retry or a take-over can still identify old-store messages interleaved with
+		// it.
+		after := current
+		snapshotRun := read.ofSnapshotRun(message)
 		switch {
-		case countsCursor:
-		case message.StateID == *read.stateID && (read.stateRun == nil || message.Run == *read.stateRun):
-			// Keep the old baseline until the snapshot commits, so a retry or take-over can still
-			// identify old-store messages interleaved with the verified snapshot's prefix.
-			keep, snapshotRun = &current, true
-			position.lastSeq, position.run, position.stateID = &replayed, &message.Run, &message.StateID
+		case snapshotRun:
+			after.lastSeq, after.run, after.stateID = &replayed, &message.Run, &message.StateID
 		case current.holdsStore(message.StateID) || message.StateID == *read.stateID:
-			// Only the cursor's run and the snapshot's count the baseline sequence.
-			keep = &current
-			position.lastSeq, position.run = nil, &message.Run
+			after.lastSeq, after.run = nil, &message.Run
 		default:
 			return fmt.Errorf("no verified snapshot replay anchor for %s's retained run %s", project, message.Run)
 		}
-		moved, err := takeMessage(ctx, tx, project, message, bytes, position, held, subject, sequence, keep)
-		if err == nil && snapshotRun && !message.More && message.Seq > replayed {
+		taken, _, err := recordMessage(ctx, tx, project, message, bytes, after, held)
+		if err != nil {
+			return err
+		}
+		if snapshotRun && !message.More && message.Seq > replayed {
 			replayed = message.Seq
 		}
-		kept = kept || moved && keep != nil
-		positioned = positioned || moved && sequence != 0
-		return err
+		if !taken {
+			return nil
+		}
+		kept, positioned = true, positioned || sequence != 0
+		if sequence == 0 {
+			return nil
+		}
+		// Stream progress still makes each retained message once.
+		return moveCursor(ctx, tx, project, cursorMove{streamSeq: sequence, subject: &subject})
 	}
 	held, err := heldParts(ctx, tx, project)
 	if err != nil {
@@ -254,19 +270,18 @@ func (in *Intake) replayOne(ctx context.Context, project string, read *wholeRead
 	}
 	if len(held) > 0 {
 		last := held[len(held)-1]
-		ofCursor := current.holdsStore(last.stateID) && current.run != nil && last.run == *current.run
-		ofSnapshot := last.stateID == *read.stateID && (read.stateRun == nil || last.run == *read.stateRun)
-		covered := ofCursor || (ofSnapshot && last.lastSeq <= *read.stateSeq) ||
-			(!ofSnapshot && (current.run != nil && current.holdsStore(last.stateID) || last.stateID == *read.stateID))
+		complete := stateMessage{Project: project, Run: last.run, StateID: last.stateID,
+			FirstSeq: last.firstSeq, Seq: last.lastSeq, At: read.at, Events: last.events}
+		ofSnapshot := read.ofSnapshotRun(complete)
+		covered := current.ofRun(complete) || (ofSnapshot && last.lastSeq <= *read.stateSeq) ||
+			(!ofSnapshot && (current.ofOtherRun(complete) || last.stateID == *read.stateID))
 		if covered && (message == nil || (!message.continues(last) &&
 			(message.Run != last.run || message.StateID != last.stateID || message.Seq > last.lastSeq))) {
-			complete := stateMessage{Project: project, Run: last.run, StateID: last.stateID,
-				FirstSeq: last.firstSeq, Seq: last.lastSeq, At: read.at, Events: last.events}
 			if err := take(complete, last.bytes, held[:len(held)-1], "", 0); err != nil {
 				return false, err
 			}
-			// takeMessage deletes the parts only where parts precede the one completed, and another
-			// run's counter cannot show a later replay that a lone part was taken.
+			// A take deletes the parts only where parts precede the one completed (recordMessage),
+			// and another run's counter cannot show a later replay that a lone part was taken.
 			if _, err := tx.Exec(ctx, `delete from legion_event_parts where project = $1`, project); err != nil {
 				return false, fmt.Errorf("delete the held state events of %s: %w", project, err)
 			}

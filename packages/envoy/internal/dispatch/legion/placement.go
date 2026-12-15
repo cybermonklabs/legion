@@ -285,9 +285,9 @@ func (p *placer) step(at int, m retainedMessage) placeStep {
 	}
 	p.store = p.store || f.inCursorStore
 	// A cursor with no run places nothing by its run: no run tells which messages are the baseline's.
-	f.ofCursor = p.current.holdsStore(message.StateID) && p.current.run != nil && message.Run == *p.current.run
+	f.ofCursor = p.current.ofRun(message)
 	// A snapshot that names no run takes every message of its store as its run's.
-	f.ofSnapshot = p.read != nil && message.StateID == *p.read.stateID && (p.read.stateRun == nil || message.Run == *p.read.stateRun)
+	f.ofSnapshot = p.read != nil && p.read.ofSnapshotRun(message)
 	if f.first {
 		p.firstOfSnapshot = p.snapshotRun() && f.ofSnapshot && at > p.scan.anchor
 	}
@@ -363,7 +363,7 @@ func (p *placer) place(at int, m retainedMessage, f stepFacts) placeStep {
 		// run stored before the snapshot was taken is recorded in its order (beforeSnapshot).
 		if f.inSnapshotStore && message.Seq > *p.read.stateSeq && (f.ofSnapshot || !f.ofCursor && !p.beforeSnapshot(at, int64(m.stored.Sequence))) {
 			switch {
-			case f.ofSnapshot && p.current.holdsStore(*p.read.stateID) && p.sameRun():
+			case f.ofSnapshot && p.current.holdsStore(*p.read.stateID) && p.current.sharesRun(p.read):
 				return placeStep{kind: stepLive}
 			case !f.ofSnapshot && p.unorderable():
 				return placeStep{kind: stepNoFloor}
@@ -446,15 +446,11 @@ func (p *placer) label() string {
 	}
 }
 
-// sameRun reports whether the read's snapshot is of the cursor's run, a snapshot or a cursor that
-// names no run counting as of any: such a snapshot continues the cursor's baseline.
-func (p *placer) sameRun() bool {
-	return p.read.stateRun == nil || p.current.run == nil || *p.read.stateRun == *p.current.run
-}
-
-// snapshotRun reports whether the read's snapshot is of another run of the cursor's store.
+// snapshotRun reports whether the read's snapshot is of another run of the cursor's store: one the
+// cursor's run does not share (cursor.sharesRun), a snapshot or a cursor that names no run counting
+// as of any, since such a snapshot continues the cursor's baseline.
 func (p *placer) snapshotRun() bool {
-	return p.read != nil && p.current.holdsStore(*p.read.stateID) && !p.sameRun()
+	return p.read != nil && p.current.holdsStore(*p.read.stateID) && !p.current.sharesRun(p.read)
 }
 
 // snapshotBelow reports whether the read's snapshot is of the cursor's store below the cursor's
@@ -569,14 +565,13 @@ func (r *retained) add(m retainedMessage, current cursor, read *wholeRead) {
 		return
 	}
 	message := m.message
-	if current.holdsStore(message.StateID) && current.run != nil && message.Run == *current.run && message.Seq <= *current.lastSeq {
+	if current.ofRun(message) && message.Seq <= *current.lastSeq {
 		r.anchor = at
 		if message.Seq == *current.lastSeq {
 			r.own = at
 		}
 	}
-	if read != nil && message.StateID == *read.stateID && (read.stateRun == nil || message.Run == *read.stateRun) &&
-		message.Seq <= *read.stateSeq {
+	if read != nil && read.ofSnapshotRun(message) && message.Seq <= *read.stateSeq {
 		r.snapshot = at
 	}
 	if before, met := r.seqs[message.StateID]; met && message.Seq < before {

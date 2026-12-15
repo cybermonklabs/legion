@@ -579,7 +579,7 @@ func (in *Intake) takenOver() {
 // owes the gap read again makes another fill; a fill that stopped at a gap or was unavailable is
 // made only once in the call.
 func (in *Intake) startingPoint(ctx context.Context, project string, wake, address bool) {
-	var pending *wholeRead
+	var pending fetchedRead
 	var fill fillGate
 	in.untilDone(ctx, nil, project, func(ctx context.Context) (outcome, error) {
 		source, current, found, err := in.position(ctx, project)
@@ -619,7 +619,7 @@ func (in *Intake) startingPoint(ctx context.Context, project string, wake, addre
 			}
 			return in.fillBefore(ctx, &fill, nil, project, subject)
 		}
-		recorded, err := in.readWhole(ctx, read, &pending)
+		recorded, _, err := in.readWhole(ctx, read, nil, &pending)
 		if err != nil {
 			return outcomeDone, err
 		}

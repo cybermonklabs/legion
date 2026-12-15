@@ -712,8 +712,8 @@ func runLineageRead(t *testing.T, rig *intakeRig, daemon *fakeDaemon, row lineag
 	}
 	first := makeIntake()
 	if row.when == liveAfterFailedRead {
-		var pending *wholeRead
-		read, err := first.readWhole(ctx, owed, &pending)
+		var pending fetchedRead
+		read, _, err := first.readWhole(ctx, owed, nil, &pending)
 		if err != nil || read == nil || read.failure == nil {
 			t.Fatalf("the first read should fail: read=%+v error=%v", read, err)
 		}
@@ -744,8 +744,8 @@ func runLineageRead(t *testing.T, rig *intakeRig, daemon *fakeDaemon, row lineag
 	}
 	done := make(chan answer, 1)
 	go func() {
-		var pending *wholeRead
-		read, err := first.readWhole(readCtx, owed, &pending)
+		var pending fetchedRead
+		read, _, err := first.readWhole(readCtx, owed, nil, &pending)
 		done <- answer{read, err}
 	}()
 	if row.when == liveDuringHeldRead {

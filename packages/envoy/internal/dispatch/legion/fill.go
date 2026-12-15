@@ -374,8 +374,7 @@ func (in *Intake) fillOne(ctx context.Context, project, identity string, message
 	if err != nil {
 		return fillMoved, err
 	}
-	if current.holdsStore(message.StateID) && current.run != nil && current.lastSeq != nil &&
-		message.Run != *current.run && message.Seq <= *current.lastSeq {
+	if current.ofOtherRun(message) && current.lastSeq != nil && message.Seq <= *current.lastSeq {
 		// A lower counter of another run cannot be ordered by the cursor alone. Owe the read even if
 		// a crowded delivery already acknowledged this message.
 		if err := oweAgain(ctx, tx, project, identity, []string{ReadReasonBoot}); err != nil {
@@ -399,16 +398,14 @@ func (in *Intake) fillOne(ctx context.Context, project, identity string, message
 	}
 	positioned := false
 	err = func() error {
-		moved, err := takeMessage(ctx, tx, project, message, len(stored.Data), current, held, stored.Subject, int64(stored.Sequence), nil)
+		moved, err := takeMessage(ctx, tx, project, message, len(stored.Data), current, held, stored.Subject, int64(stored.Sequence))
 		if err != nil {
 			return err
 		}
 		positioned = moved
 		if !moved && current.lastSeq != nil && message.Seq <= *current.lastSeq {
-			if _, err := tx.Exec(ctx, `
-				update legion_event_cursors set stream_seq = greatest(stream_seq, $2), stream_subject = $3 where project = $1
-			`, project, int64(stored.Sequence), stored.Subject); err != nil {
-				return fmt.Errorf("move where %s's cursor stands in the stream: %w", project, err)
+			if err := moveCursor(ctx, tx, project, cursorMove{streamSeq: int64(stored.Sequence), subject: &stored.Subject}); err != nil {
+				return err
 			}
 			positioned = true
 		}

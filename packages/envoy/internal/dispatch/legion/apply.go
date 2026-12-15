@@ -4,13 +4,13 @@ package legion
 // across the attempts its runner makes at it (messageAttempt, deliveryOf); one attempt, its batch
 // and the read the batch calls for (applyMessage, applyBatch, answerRead), the fill from the stream
 // a handling makes first and what the last one came to (fillGate, Intake.fillBefore, fillFirst),
-// and the take of a message judge takes (takeMessage); what the message comes to on its project's
-// position (judge, judgeDelivery, ownRead); the read a message of a store the cursor drops calls
-// for (callRead); and the read a message the database refused for good calls for (readRefused,
-// refusedForGood). The intake's lifecycle, its wiring and each message's delivery are in
-// intake.go, the cursor in cursor.go and the read rule in read_rule.go, a message past
-// stateMaxWaiting in crowded.go, the fill of a cursor from the stream in fill.go, and the whole read
-// in whole_read.go.
+// and the take of a message judge takes (takeMessage, recordMessage); what the message comes to on
+// its project's position (judge, judgeDelivery, ownRead); the read a message of a store the cursor
+// drops calls for (callRead); and the read a message the database refused for good calls for
+// (readRefused, refusedForGood, skipRefused). The intake's lifecycle, its wiring and each message's
+// delivery are in intake.go, the cursor in cursor.go and the read rule in read_rule.go, a message
+// past stateMaxWaiting in crowded.go, the fill of a cursor from the stream in fill.go, the replay
+// before a whole read's record in replay.go, and the whole read in whole_read.go.
 
 import (
 	"context"
@@ -89,12 +89,13 @@ type messageAttempt struct {
 	// message's JetStream metadata (deliveryOf).
 	seq       int64
 	delivered uint64
-	// pending is a whole read this message made that is not recorded yet (readWhole), readMade
-	// whether one was recorded (makeRead), after which the message calls for no read of its own
-	// (ownRead) and its delivery makes no other read (cursor.readFor), and readGood whether that
-	// read was a good one, after which a message still past the next sequence is no event of the
+	// pending is a whole read this message made that is not recorded yet, and what its replay
+	// answered (readWhole, fetchedRead), readMade whether one was recorded (makeRead), after which
+	// the message calls for no read of its own (ownRead) and its delivery makes no other read
+	// (cursor.readFor), and readGood whether that read was a good one that kept or moved the cursor
+	// (readKept, readMoved), after which a message still past the next sequence is no event of the
 	// daemon read (judge).
-	pending  *wholeRead
+	pending  fetchedRead
 	readMade bool
 	readGood bool
 	// fill is what the attempt's last fill of its project's cursor from the stream came to, before
@@ -557,7 +558,7 @@ func (in *Intake) applyBatch(ctx context.Context, attempt *messageAttempt) (outc
 	// The batch commits from here: a read it recorded owed is part of it, and so is the holder it
 	// recorded or released, so the message's answer is set once the commit succeeds.
 	if result == outcomeDone {
-		if _, err := takeMessage(ctx, tx, project, message, attempt.bytes, current, held, attempt.msg.Subject, attempt.seq, nil); err != nil {
+		if _, err := takeMessage(ctx, tx, project, message, attempt.bytes, current, held, attempt.msg.Subject, attempt.seq); err != nil {
 			return outcomeDone, nil, err
 		}
 	}
@@ -575,28 +576,51 @@ func (in *Intake) applyBatch(ctx context.Context, attempt *messageAttempt) (outc
 // it (applyBatch), and so does a fill each message it reads back from the stream (Intake.fill), so
 // a message is taken alike whichever brought it. It reports whether it moved the cursor.
 //
-// One of the held parts delivered again, a message at or below the position, and a message with
-// more of its transaction to come, which is held (holdPart), move no cursor. The last message of a
-// transaction, including one continuing held parts, applies every event of it above
-// the cursor, the held parts' and its own, each field at its last value in sequence order, written
-// where it differs from legion_current's (recordEvents); one legion_reads row of kind `events` at
-// the message's `at` with the bytes of every message of the transaction; the cursor moved to the
+// It records the message (recordMessage), and where it took the message, moves the cursor to the
 // message's sequence and run, and to the schema version of a boot among the events, and its stream
 // position to streamSeq where it stands below, or stands at none, with subject as its lane
-// (cursor.streamSeq): the daemon publishes its messages in sequence order, so every message past
-// this one is stored after it; a message with no JetStream metadata moves neither. Then the parts
-// deleted, and the batch's announcement on StateChannel, which Postgres sends at the commit. Where
-// the cursor moves from below the sequence of a snapshot a read kept pending (cursor.keeps,
-// keepPending) to it or past it, in the snapshot's store, the batch records the snapshot's
-// observations between the events at or below that sequence and those above it
-// (recordObservations), which writes only the values the events did not carry, and deletes it
-// (takePending); one the cursor stood at or past already is deleted unrecorded.
+// (moveCursor); a message with no JetStream metadata moves no stream position.
 func takeMessage(ctx context.Context, tx pgx.Tx, project string, message stateMessage, bytes int, current cursor, held []part,
-	subject string, streamSeq int64, keep *cursor) (bool, error) {
+	subject string, streamSeq int64) (bool, error) {
+	taken, schemaVersion, err := recordMessage(ctx, tx, project, message, bytes, current, held)
+	if err != nil || !taken {
+		return false, err
+	}
+	// The cursor keeps its store: judge takes only a message of the cursor's own store, and no
+	// message at all while the cursor holds none. A message cannot give the cursor a store, since
+	// it cannot show it is of the daemon the setting names: after a setting names another daemon,
+	// the one it named before may still publish under the same project, and its stateId would then
+	// pass for the named daemon's store. Only a good whole read of the daemon the setting names
+	// sets the store (cursor.afterRead).
+	move := cursorMove{seq: &message.Seq, run: message.Run, schemaVersion: schemaVersion, streamSeq: streamSeq, subject: &subject}
+	return true, moveCursor(ctx, tx, project, move)
+}
+
+// recordMessage records message inside tx, as takeMessage takes it, all but the move of the
+// cursor: current is the cursor whose sequence the message's events are counted past, and held the
+// parts held for it. It reports whether it took the message, and the schema version of a boot among
+// the events it took, nil for none; its caller moves the cursor (moveCursor). The replay records a
+// message of the snapshot's run, or of another run, so (Intake.replayOne), and moves only the
+// stream position past it, which keeps the cursor's baseline until the snapshot's record.
+//
+// One of the held parts delivered again, a message at or below the position, and a message with
+// more of its transaction to come, which is held (holdPart), are not taken. The last message of a
+// transaction, including one continuing held parts, applies every event of it above the cursor,
+// the held parts' and its own, each field at its last value in sequence order, written where it
+// differs from legion_current's (recordEvents); one legion_reads row of kind `events` at the
+// message's `at` with the bytes of every message of the transaction; then the parts deleted, and
+// the batch's announcement on StateChannel, which Postgres sends at the commit. Where the cursor
+// moves from below the sequence of a snapshot a read kept pending (readKept, keepPending) to it or
+// past it, in the snapshot's store, the batch records the snapshot's observations between the
+// events at or below that sequence and those above it (recordObservations), which writes only the
+// values the events did not carry, and deletes it (takePending); one the cursor stood at or past
+// already is deleted unrecorded.
+func recordMessage(ctx context.Context, tx pgx.Tx, project string, message stateMessage, bytes int, current cursor, held []part) (
+	taken bool, schemaVersion *int64, err error) {
 	// A message judge takes that has parts held before it continues them (unfollowed), or is one
 	// of them delivered again.
 	if n := len(held); n > 0 && message.Seq <= held[n-1].lastSeq {
-		return false, nil
+		return false, nil, nil
 	}
 	// The transaction's events in sequence order: the held parts', then the message's own.
 	var transaction []stateEvent
@@ -608,19 +632,19 @@ func takeMessage(ctx context.Context, tx pgx.Tx, project string, message stateMe
 	transaction = append(transaction, message.Events...)
 	events := eventsAfter(transaction, current.lastSeq)
 	if len(events) == 0 {
-		return false, nil
+		return false, nil, nil
 	}
 	if message.More {
-		return false, holdPart(ctx, tx, project, message, bytes)
+		return false, nil, holdPart(ctx, tx, project, message, bytes)
 	}
-	// A snapshot a read kept pending (cursor.keeps) at a sequence this batch reaches is recorded
+	// A snapshot a read kept pending (readKept) at a sequence this batch reaches is recorded
 	// between the events at or below that sequence and those above it, so each event is its own
 	// change and the snapshot writes only what the events did not carry. One the cursor stood at or
 	// past before the batch, as a process of an earlier release leaves it, or one of another store,
 	// is stale and dropped unrecorded; takePending deletes it either way.
 	pending, err := takePending(ctx, tx, project, message.Seq)
 	if err != nil {
-		return false, err
+		return false, nil, err
 	}
 	if pending != nil && (pending.stateID != message.StateID || (current.lastSeq != nil && *current.lastSeq >= pending.seq)) {
 		pending = nil
@@ -635,63 +659,33 @@ func takeMessage(ctx context.Context, tx pgx.Tx, project string, message stateMe
 	}
 	if len(before) > 0 {
 		if _, err := recordEvents(ctx, tx, project, message.At, lastValues(before)); err != nil {
-			return false, err
+			return false, nil, err
 		}
 	}
 	if pending != nil {
 		if _, err := recordObservations(ctx, tx, project, pending.at, pending.observations); err != nil {
-			return false, err
+			return false, nil, err
 		}
 	}
 	if len(after) > 0 {
 		if _, err := recordEvents(ctx, tx, project, message.At, lastValues(after)); err != nil {
-			return false, err
+			return false, nil, err
 		}
 	}
 	if _, err := tx.Exec(ctx, insertRead, project, message.At, true, nil, size, readKindEvents, nil); err != nil {
-		return false, fmt.Errorf("store the Legion state events of %s: %w", project, err)
+		return false, nil, fmt.Errorf("store the Legion state events of %s: %w", project, err)
 	}
-	var run *string
-	if message.Run != "" {
-		run = &message.Run
-	}
-	var schemaVersion *int64
 	for _, event := range events {
 		if event.Kind == eventBoot {
 			schemaVersion = &event.SchemaVersion
 		}
 	}
-	var stream *int64
-	var lane *string
-	if streamSeq != 0 {
-		stream, lane = &streamSeq, &subject
-	}
-	sequence := message.Seq
-	if keep != nil {
-		// The snapshot's prefix may interleave with the old store's suffix. Only its final
-		// record changes the baseline; stream progress still makes each retained message once.
-		sequence, run, schemaVersion = *keep.lastSeq, keep.run, keep.schemaVersion
-	}
-	// The cursor keeps its store: judge takes only a message of the cursor's own store, and no
-	// message at all while the cursor holds none. A message cannot give the cursor a store, since
-	// it cannot show it is of the daemon the setting names: after a setting names another daemon,
-	// the one it named before may still publish under the same project, and its stateId would then
-	// pass for the named daemon's store. Only a good whole read of the daemon the setting names
-	// sets the store (cursor.afterRead).
-	if _, err := tx.Exec(ctx, `
-		update legion_event_cursors
-		set last_seq = $2, run = $3, schema_version = coalesce($4, schema_version),
-			stream_seq = greatest(stream_seq, $5::bigint), stream_subject = coalesce($6::text, stream_subject)
-		where project = $1
-	`, project, sequence, run, schemaVersion, stream, lane); err != nil {
-		return false, fmt.Errorf("move where the Legion events of %s stand: %w", project, err)
-	}
 	if len(held) > 0 {
 		if _, err := tx.Exec(ctx, `delete from legion_event_parts where project = $1`, project); err != nil {
-			return false, fmt.Errorf("delete the held state events of %s: %w", project, err)
+			return false, nil, fmt.Errorf("delete the held state events of %s: %w", project, err)
 		}
 	}
-	return true, NotifyRead(ctx, tx, project)
+	return true, schemaVersion, NotifyRead(ctx, tx, project)
 }
 
 // skipRefused advances past a message whose events the database refuses for good, without writing
@@ -717,12 +711,7 @@ func (in *Intake) skipRefused(ctx context.Context, project string, message state
 		return err
 	}
 	if current.lastSeq != nil && message.Seq > *current.lastSeq && message.unfollowed(current, held) == "" {
-		if _, err := tx.Exec(ctx, `
-			update legion_event_cursors
-			set last_seq = $2, run = $3, stream_seq = greatest(stream_seq, nullif($4::bigint, 0)),
-				stream_subject = case when $4::bigint = 0 then stream_subject else $5 end
-			where project = $1
-		`, project, message.Seq, message.Run, streamSeq, subject); err != nil {
+		if err := moveCursor(ctx, tx, project, cursorMove{seq: &message.Seq, run: message.Run, streamSeq: streamSeq, subject: &subject}); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `delete from legion_event_parts where project = $1`, project); err != nil {

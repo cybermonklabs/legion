@@ -2730,8 +2730,8 @@ func TestEventsWriteTheRowsAWholeReadOfTheSameStatesWrites(t *testing.T) {
 		}
 		rig.settled()
 		readsDaemon.serves(stateOfProject(t, step.state, reads))
-		var pending *wholeRead
-		if _, err := rig.intake.readWhole(t.Context(), readOf(readsSource, ReadReasonStart), &pending); err != nil {
+		var pending fetchedRead
+		if _, _, err := rig.intake.readWhole(t.Context(), readOf(readsSource, ReadReasonStart), nil, &pending); err != nil {
 			t.Fatalf("%s: read its state whole for %s: %v", name, reads, err)
 		}
 		if last := readRecords(t, rig.database, reads); len(last) == 0 || !last[len(last)-1].ok || !last[len(last)-1].readAt.Equal(step.at) {
