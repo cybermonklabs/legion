@@ -185,7 +185,9 @@ test("a line that hands a person's Send to a bridge that takes receipts is marke
     expect(await lines.notification({ content: "agent", eventId: "evt-agent" })).toBe("taken")
   }
   expect(
-    inbox.lines.map(({ id, take_receipts, rehand_uuid }) => ({ id, take_receipts, rehand_uuid })),
+    inbox.lines
+      .filter((line) => line.kind === undefined)
+      .map(({ id, take_receipts, rehand_uuid }) => ({ id, take_receipts, rehand_uuid })),
   ).toEqual([
     { id: MESSAGE, take_receipts: true, rehand_uuid: true },
     { id: "evt-agent", take_receipts: true, rehand_uuid: undefined },
