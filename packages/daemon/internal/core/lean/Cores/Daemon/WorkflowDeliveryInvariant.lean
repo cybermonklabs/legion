@@ -745,6 +745,148 @@ theorem EffectFrame.dispatchN : ∀ n st, EffectFrame st (Delivery.dispatchN n s
 theorem EffectFrame.dispatch (st : Delivery.St) : EffectFrame st st.dispatch :=
   EffectFrame.dispatchN _ _
 
+theorem EffectFrame.expireOne (st : Delivery.St) (d : Delivery.Due) :
+    EffectFrame st (st.expireOne d) := by
+  unfold Delivery.St.expireOne
+  repeat' (first | dsimp only | split)
+  all_goals first
+    | rfl
+    | exact EffectFrame.dropWithdrawn _ _
+    | (apply EffectFrame.emit; carry_kind)
+    | (apply EffectFrame.trans (EffectFrame.onSession _ _ _); apply EffectFrame.emit; carry_kind)
+    | (apply EffectFrame.trans (EffectFrame.onTask _ _ _)
+       apply EffectFrame.trans (EffectFrame.dropWithdrawn _ _)
+       exact EffectFrame.chargePrompt _ _)
+
+theorem EffectFrame.expire (st : Delivery.St) : EffectFrame st st.expire := by
+  unfold Delivery.St.expire
+  exact EffectFrame.foldSt Delivery.St.expireOne EffectFrame.expireOne _ _
+
+theorem EffectFrame.tellWork (st : Delivery.St) : EffectFrame st st.tellWork := by
+  unfold Delivery.St.tellWork
+  apply EffectFrame.foldSt
+  intro s agent
+  dsimp only
+  split
+  · exact EffectFrame.refl _
+  · refine EffectFrame.trans ?_ (EffectFrame.onSession _ _ _)
+    apply EffectFrame.emit
+    carry_kind
+
+theorem EffectFrame.updateAlarm (st : Delivery.St) : EffectFrame st st.updateAlarm := by
+  unfold Delivery.St.updateAlarm
+  repeat' (first | dsimp only | split)
+  all_goals first
+    | rfl
+    | (apply EffectFrame.emit; carry_kind)
+
+section
+attribute [local irreducible] Delivery.St.expire Delivery.St.apply Delivery.St.dispatch
+  Delivery.St.tellWork Delivery.St.updateAlarm
+
+theorem EffectFrame.step (dl : Delivery.Limits) (s : Delivery.State) (e : Delivery.Event)
+    (happly : ∀ st, EffectFrame st (st.apply e)) :
+    carriedEffects (Delivery.step dl s e).2 = [] := by
+  let initial : Delivery.St := ⟨dl, { s with now := max s.now e.«at» }, []⟩
+  change EffectFrame initial (((initial.expire.apply e).dispatch.tellWork).updateAlarm)
+  exact (EffectFrame.expire initial).trans
+    ((happly initial.expire).trans
+      ((EffectFrame.dispatch _).trans ((EffectFrame.tellWork _).trans (EffectFrame.updateAlarm _))))
+end
+
+theorem EffectFrame.ensureSession (st : Delivery.St) (agent : String) :
+    EffectFrame st (st.ensureSession agent) := by
+  unfold Delivery.St.ensureSession
+  split <;> rfl
+
+theorem EffectFrame.endOwed (st : Delivery.St) (p : Delivery.Owed → Bool)
+    (mk : Delivery.Owed → Delivery.Effect) (hmk : ∀ o, (mk o).kind ≠ Delivery.EffectNoticeCarried) :
+    EffectFrame st (st.endOwed p mk) := by
+  unfold Delivery.St.endOwed
+  dsimp only
+  have h := EffectFrame.foldSt (fun st o => if p o then st.emit (mk o) else st)
+    (by
+      intro s o
+      split
+      · exact EffectFrame.emit _ _ (hmk o)
+      · exact EffectFrame.refl _) st.s.owed st
+  exact h
+
+theorem EffectFrame.mootAgent (st : Delivery.St) (agent by_ : String) :
+    EffectFrame st (st.mootAgent agent by_) := by
+  unfold Delivery.St.mootAgent
+  apply EffectFrame.endOwed
+  intro o
+  carry_kind
+
+theorem EffectFrame.facts (st : Delivery.St) (ev : Delivery.AgentFacts) :
+    EffectFrame st (st.facts ev) := by
+  unfold Delivery.St.facts
+  dsimp only
+  apply EffectFrame.trans (EffectFrame.ensureSession _ _)
+  apply EffectFrame.trans (EffectFrame.onSession _ _ _)
+  split
+  · exact EffectFrame.mootAgent _ _ _
+  · split
+    · apply EffectFrame.foldSt
+      intro s seq
+      repeat' (first | dsimp only | split)
+      all_goals first | exact EffectFrame.refl _ | exact EffectFrame.openDeliver _ _ _
+    · exact EffectFrame.refl _
+
+theorem EffectFrame.up (st : Delivery.St) (ev : Delivery.Up) : EffectFrame st (st.up ev) := by
+  unfold Delivery.St.up Delivery.St.ensureSession
+  repeat' (first | dsimp only | split)
+  all_goals rfl
+
+theorem EffectFrame.published (st : Delivery.St) (ev : Delivery.Published) :
+    EffectFrame st (st.published ev) := by
+  unfold Delivery.St.published Delivery.St.takePending
+  repeat' (first | dsimp only | split)
+  all_goals rfl
+
+theorem EffectFrame.restart (st : Delivery.St) : EffectFrame st st.restart := rfl
+
+theorem EffectFrame.applyTick (st : Delivery.St) (e : Delivery.Event)
+    (hk : e.kind = Delivery.EventTick) : EffectFrame st (st.apply e) := by
+  have h : st.apply e = st := by
+    unfold Delivery.St.apply
+    simp +decide [hk, Delivery.EventTick]
+  rw [h]
+  exact EffectFrame.refl _
+
+theorem EffectFrame.applyUp (st : Delivery.St) (e : Delivery.Event)
+    (hk : e.kind = Delivery.EventUp) : EffectFrame st (st.apply e) := by
+  have h : st.apply e = st.up e.up := by
+    unfold Delivery.St.apply
+    simp +decide [hk, Delivery.EventUp]
+  rw [h]
+  exact EffectFrame.up _ _
+
+theorem EffectFrame.applyFacts (st : Delivery.St) (e : Delivery.Event)
+    (hk : e.kind = Delivery.EventFacts) : EffectFrame st (st.apply e) := by
+  have h : st.apply e = st.facts e.facts := by
+    unfold Delivery.St.apply
+    simp +decide [hk, Delivery.EventFacts]
+  rw [h]
+  exact EffectFrame.facts _ _
+
+theorem EffectFrame.applyPublished (st : Delivery.St) (e : Delivery.Event)
+    (hk : e.kind = Delivery.EventPublished) : EffectFrame st (st.apply e) := by
+  have h : st.apply e = st.published e.published := by
+    unfold Delivery.St.apply
+    simp +decide [hk, Delivery.EventPublished]
+  rw [h]
+  exact EffectFrame.published _ _
+
+theorem EffectFrame.applyRestart (st : Delivery.St) (e : Delivery.Event)
+    (hk : e.kind = Delivery.EventRestart) : EffectFrame st (st.apply e) := by
+  have h : st.apply e = st.restart := by
+    unfold Delivery.St.apply
+    simp +decide [hk, Delivery.EventRestart]
+  rw [h]
+  exact EffectFrame.restart _
+
 theorem bindInv_of_notice_frame (s t : WorkflowDeliveryState) (hinv : BindInv s)
     (hn : t.delivery.notices.map noticeKey = s.delivery.notices.map noticeKey)
     (hb : t.notices = s.notices) (ht : t.workflow.table.entries = s.workflow.table.entries) :
@@ -957,6 +1099,40 @@ theorem external_notice_ready_preserves (l : Limits) (dl : Delivery.Limits) (s :
 #guard_msgs in #print axioms EffectFrame.dispatchN
 /-- info: 'Daemon.EffectFrame.dispatch' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms EffectFrame.dispatch
+/-- info: 'Daemon.EffectFrame.expireOne' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms EffectFrame.expireOne
+/-- info: 'Daemon.EffectFrame.expire' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms EffectFrame.expire
+/-- info: 'Daemon.EffectFrame.tellWork' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms EffectFrame.tellWork
+/-- info: 'Daemon.EffectFrame.updateAlarm' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms EffectFrame.updateAlarm
+/-- info: 'Daemon.EffectFrame.ensureSession' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms EffectFrame.ensureSession
+/-- info: 'Daemon.EffectFrame.endOwed' depends on axioms: [propext] -/
+#guard_msgs in #print axioms EffectFrame.endOwed
+/-- info: 'Daemon.EffectFrame.mootAgent' depends on axioms: [propext] -/
+#guard_msgs in #print axioms EffectFrame.mootAgent
+/-- info: 'Daemon.EffectFrame.facts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms EffectFrame.facts
+/-- info: 'Daemon.EffectFrame.up' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms EffectFrame.up
+/-- info: 'Daemon.EffectFrame.published' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms EffectFrame.published
+/-- info: 'Daemon.EffectFrame.restart' does not depend on any axioms -/
+#guard_msgs in #print axioms EffectFrame.restart
+/-- info: 'Daemon.EffectFrame.applyTick' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms EffectFrame.applyTick
+/-- info: 'Daemon.EffectFrame.applyUp' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms EffectFrame.applyUp
+/-- info: 'Daemon.EffectFrame.applyPublished' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms EffectFrame.applyPublished
+/-- info: 'Daemon.EffectFrame.applyRestart' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms EffectFrame.applyRestart
+/-- info: 'Daemon.EffectFrame.step' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms EffectFrame.step
+/-- info: 'Daemon.EffectFrame.applyFacts' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms EffectFrame.applyFacts
 /-- info: 'Daemon.down_notice_frame' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms down_notice_frame
 /-- info: 'Daemon.tick_notice_frame' depends on axioms: [propext, Classical.choice, Quot.sound] -/
