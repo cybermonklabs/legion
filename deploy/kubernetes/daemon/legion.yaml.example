@@ -193,8 +193,8 @@ projects:
   #                                    # this project's default_steps. Legion takes from their
   #                                    # owner only a version that changes nothing but the text
   #                                    # of the running task default. Once the daemon records
-  #                                    # such an issue, every other register_plan and every
-  #                                    # stop_task of its owner are answered 409
+  #                                    # such an issue, every other register_plan of its owner
+  #                                    # is answered 409
   #                                    # PLAN_NOT_TAKEN. Every arm of it names plan, it is unit:
   #                                    # issue, and no other experiment of the project sets plan;
   #                                    # owner-alone is refused, since this release does not carry

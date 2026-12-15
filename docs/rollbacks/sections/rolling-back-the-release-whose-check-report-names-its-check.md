@@ -16,7 +16,6 @@ The claim keeps the look it last served through phase tasks until a later look r
 The check route runs no phase effects.
 A late phase completion needs this run's started task (`EntryTask`), not merely an entry counter or claim, and its fresh handoff is still required.
 A carried run keeps its task; a cleared generation removes it.
-A task's stop records the first late report only if that step had started, and still returns `TASK_STOPPED`.
 
 Before returning to a daemon that chooses a check report from the claim's state, stop the new daemon and, for each project being rolled back, run [check_look_way_back.sql](../../../packages/daemon/internal/store/check_look_way_back.sql) with `<PROJECT>` replaced by that project's key.
 Without this reset the old daemon can mistake a later phase completion for a check report, because a phase task no longer clears the kept look.
