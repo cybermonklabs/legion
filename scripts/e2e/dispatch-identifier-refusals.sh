@@ -710,7 +710,7 @@ historical_base_seed_src_dir="" historical_warning_seed_src_dir=""
 w_apihost_src_sha="" b_apihost_src_sha="" h_apihost_src_sha=""
 w_apihost_rev="" b_apihost_rev="" h_apihost_rev=""
 prestage_tree="" prestage_archive_sha="" prestage_src_sha="" prestage_rev=""
-prod_w_seed_commit="" prod_w_seed_archive_sha="" prod_w_seed_apihost_bin="" prod_w_seed_src_sha="" prod_w_seed_rev=""
+prod_w_seed_src_sha="" prod_w_seed_rev=""
 historical_base_seed_tree="" historical_base_seed_archive_sha="" historical_base_seed_src_sha="" historical_base_seed_rev=""
 historical_base_seed_listener_src_sha="" historical_base_seed_listener_rev=""
 historical_warning_seed_tree="" historical_warning_seed_archive_sha="" historical_warning_seed_src_sha="" historical_warning_seed_rev=""
@@ -857,19 +857,16 @@ fi
 
 if [ "$mode" = "production" ]; then
   resolve_tree "warning-seed" "$warning_commit" "$work/trees/warning-seed"
-  prod_w_seed_commit=$warning_commit
-  prod_w_seed_archive_sha=$resolved_archive_sha
   prod_w_seed_tree_id=$resolved_tree_id
   source_tree_of warning-seed "$warning_commit" "$resolved_tree"
   prod_w_seed_src_dir=$source_tree_dir
   if [ -z "$warning_apihost_bin" ]; then
-    warning_apihost_bin="$work/bin/apihost-seeder-warning"
+    warning_apihost_bin="$work/bin/apihost-warning"
     prepare_apihost "$resolved_tree" "$warning_commit" "$warning_apihost_bin" 1
   else
     warning_apihost_bin=$(abs_path "$warning_apihost_bin")
     prepare_apihost "$resolved_tree" "$warning_commit" "$warning_apihost_bin" 0
   fi
-  prod_w_seed_apihost_bin=$warning_apihost_bin
   prod_w_seed_src_sha=$prepared_apihost_src_sha
   prod_w_seed_rev=$prepared_apihost_rev
 fi
@@ -983,13 +980,12 @@ python3 - "$manifest" \
   "$base_commit" "$base_bin" "$base_listener_bin" "$base_cli" "$b_archive_sha" "$b_tree_id" "$base_apihost_bin" "$b_apihost_src_sha" "$b_apihost_rev" \
   "$dispatch_commit" "$dispatch_bin" "$listener_bin" "$dispatch_cli" "$h_archive_sha" "$h_tree_id" "$apihost_bin" "$h_apihost_src_sha" "$h_apihost_rev" \
   "$prestage_seed_commit" "$prestage_archive_sha" "$prestage_tree_id" "$prestage_seed_bin" "$prestage_src_sha" "$prestage_rev" \
-  "$prod_w_seed_commit" "$prod_w_seed_archive_sha" "$prod_w_seed_tree_id" "$prod_w_seed_apihost_bin" "$prod_w_seed_src_sha" "$prod_w_seed_rev" \
   "$historical_base_seed_commit" "$historical_base_seed_archive_sha" "$historical_base_seed_tree_id" "$historical_base_seed_bin" "$historical_base_seed_src_sha" "$historical_base_seed_rev" \
   "$historical_base_seed_listener_bin" "$historical_base_seed_listener_src_sha" "$historical_base_seed_listener_rev" "$historical_base_seed_cli" \
   "$historical_warning_seed_commit" "$historical_warning_seed_archive_sha" "$historical_warning_seed_tree_id" "$historical_warning_seed_bin" "$historical_warning_seed_src_sha" "$historical_warning_seed_rev" \
   "$historical_warning_seed_listener_bin" "$historical_warning_seed_listener_src_sha" "$historical_warning_seed_listener_rev" "$historical_warning_seed_cli" \
   "$apihost_harness_src" "$issuer_bin" "$build_seconds" "$go_test_timeout" "$difference_inventory" \
-  "$w_src_dir" "$b_src_dir" "$h_src_dir" "$prestage_src_dir" "$prod_w_seed_src_dir" "$historical_base_seed_src_dir" "$historical_warning_seed_src_dir" <<'PY'
+  "$w_src_dir" "$b_src_dir" "$h_src_dir" "$prestage_src_dir" "$historical_base_seed_src_dir" "$historical_warning_seed_src_dir" <<'PY'
 import hashlib, json, os, sys
 
 def sha(path):
@@ -1007,11 +1003,10 @@ def sha(path):
  b_c, b_d, b_l, b_cli, b_arch, b_tree, b_ah, b_ah_src, b_ah_rev,
  h_c, h_d, h_l, h_cli, h_arch, h_tree, h_ah, h_ah_src, h_ah_rev,
  pre_c, pre_arch, pre_tree, pre_bin, pre_src, pre_rev,
- pw_c, pw_arch, pw_tree, pw_bin, pw_src, pw_rev,
  hb_c, hb_arch, hb_tree, hb_bin, hb_src, hb_rev, hb_listener, hb_listener_src, hb_listener_rev, hb_cli,
  hw_c, hw_arch, hw_tree, hw_bin, hw_src, hw_rev, hw_listener, hw_listener_src, hw_listener_rev, hw_cli,
  ah_harness_src, issuer, build_s, go_timeout, diff_inventory,
- w_src_dir, b_src_dir, h_src_dir, pre_src_dir, pw_src_dir, hb_src_dir, hw_src_dir) = sys.argv[1:]
+ w_src_dir, b_src_dir, h_src_dir, pre_src_dir, hb_src_dir, hw_src_dir) = sys.argv[1:]
 
 harness_sha = sha(ah_harness_src)
 
@@ -1053,22 +1048,6 @@ def prestage_seeder_obj():
         "executable_path": pre_bin,
         "executable_sha256": sha(pre_bin),
         "go_version_m_revision": pre_rev,
-    }
-
-def prod_warning_seeder_obj():
-    if not pw_bin:
-        return None
-    return {
-        "label": f"warning-stage fixture seeder only (api-host harness against {pw_c}; isolated fixture DB writer only in production mode, not a compared role, not cmd/dispatch, not serving proof)",
-        "commit": pw_c,
-        "archive_source": pw_arch,
-        "source_tree": pw_tree,
-        "source_tree_dir": pw_src_dir,
-        "source_sha256": pw_src,
-        "harness_bytes_sha256": harness_sha,
-        "executable_path": pw_bin,
-        "executable_sha256": sha(pw_bin),
-        "go_version_m_revision": pw_rev,
     }
 
 def native_seeder_obj(name, commit, arch, tree, src_dir, dbin, src, rev, listener, listener_src, listener_rev, cli):
@@ -1131,7 +1110,6 @@ doc = {
     },
     "seeding_builds": {
         "pre_first_stage_dispatch": prestage_seeder_obj(),
-        "warning_apihost_seeder": prod_warning_seeder_obj(),
         "historical_base_dispatch": native_seeder_obj("base", hb_c, hb_arch, hb_tree, hb_src_dir, hb_bin, hb_src, hb_rev, hb_listener, hb_listener_src, hb_listener_rev, hb_cli),
         "historical_warning_dispatch": native_seeder_obj("warning", hw_c, hw_arch, hw_tree, hw_src_dir, hw_bin, hw_src, hw_rev, hw_listener, hw_listener_src, hw_listener_rev, hw_cli),
     },

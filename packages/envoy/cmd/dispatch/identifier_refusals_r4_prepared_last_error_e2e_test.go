@@ -666,9 +666,9 @@ func r4PreparedRunContributorCase(t *testing.T, h *identifierRefusalsHarness, la
 
 	variants := r4PreparedContributorVariants
 	var wObs, bObs *r4Observation
-	var bPasses map[string]r4PreparedContributorPass
+	var wPasses, bPasses map[string]r4PreparedContributorPass
 	if roles.Warning != nil {
-		wObs, _ = collect(*roles.Warning, variants)
+		wObs, wPasses = collect(*roles.Warning, variants)
 	}
 	if roles.Base != nil {
 		bObs, bPasses = collect(*roles.Base, variants)
@@ -708,21 +708,24 @@ func r4PreparedRunContributorCase(t *testing.T, h *identifierRefusalsHarness, la
 		}
 	}
 
+	// The head is compared with B, or in production mode, which runs no B, with W.
+	left, leftPasses := bObs, bPasses
+	if left == nil {
+		left, leftPasses = wObs, wPasses
+	}
 	var permitted []r4PermittedTransform
 	seen := map[string]bool{}
-	if bObs != nil {
-		for _, variant := range variants {
-			if !variant.prepared {
-				continue
-			}
-			pass := bPasses[variant.name]
-			for _, value := range []string{pass.lastError, pass.cause} {
-				for _, permission := range r4PreparedPermitCopies("P09-P10-diagnostic-copy", bObs, value) {
-					path := permission.Location.canonicalPath()
-					if !seen[path] {
-						seen[path] = true
-						permitted = append(permitted, permission)
-					}
+	for _, variant := range variants {
+		if !variant.prepared {
+			continue
+		}
+		pass := leftPasses[variant.name]
+		for _, value := range []string{pass.lastError, pass.cause} {
+			for _, permission := range r4PreparedPermitCopies("P09-P10-diagnostic-copy", left, value) {
+				path := permission.Location.canonicalPath()
+				if !seen[path] {
+					seen[path] = true
+					permitted = append(permitted, permission)
 				}
 			}
 		}
@@ -1139,20 +1142,23 @@ func r4PreparedRunLastErrorSubs(t *testing.T, h *identifierRefusalsHarness, labe
 		bObs = run(*roles.Base, false)
 	}
 	hObs := run(roles.Head, true)
+	// The head is compared with B, or in production mode, which runs no B, with W.
+	left := bObs
+	if left == nil {
+		left = wObs
+	}
 	var permitted []r4PermittedTransform
-	if bObs != nil {
-		for table, rows := range bObs.Tables {
-			for _, row := range rows {
-				for column, rule := range map[string]string{"last_error": "P10-last-error", "cause": "P09-cause"} {
-					if value, _ := row.Columns[column].(string); r4PreparedHoldsLoneCR(value) {
-						permitted = append(permitted, r4PreparedLineFeedsAt(rule, r4TableLocation(table, row.Key, column)))
-					}
-					if column == "last_error" && !safety[strings.TrimSuffix(table, "delivery_settings")] {
-						if value, ok := row.Columns[column].(string); ok {
-							for _, permission := range r4PreparedPermitCopies("P10-full-value-copy", bObs, value) {
-								if permission.Location.Kind == r4LocJSONPath {
-									permitted = append(permitted, permission)
-								}
+	for table, rows := range left.Tables {
+		for _, row := range rows {
+			for column, rule := range map[string]string{"last_error": "P10-last-error", "cause": "P09-cause"} {
+				if value, _ := row.Columns[column].(string); r4PreparedHoldsLoneCR(value) {
+					permitted = append(permitted, r4PreparedLineFeedsAt(rule, r4TableLocation(table, row.Key, column)))
+				}
+				if column == "last_error" && !safety[strings.TrimSuffix(table, "delivery_settings")] {
+					if value, ok := row.Columns[column].(string); ok {
+						for _, permission := range r4PreparedPermitCopies("P10-full-value-copy", left, value) {
+							if permission.Location.Kind == r4LocJSONPath {
+								permitted = append(permitted, permission)
 							}
 						}
 					}
@@ -1161,15 +1167,13 @@ func r4PreparedRunLastErrorSubs(t *testing.T, h *identifierRefusalsHarness, labe
 		}
 	}
 	bToH := r4ComparisonConfig{Permitted: permitted}
-	if bObs != nil {
-		for _, sub := range subs {
-			r4PreparedPermitContributionLines(&bToH, bObs, hObs, sub.name+"|error-log")
-		}
-		for prefix, repairs := range safety {
-			if repairs {
-				r4PreparedPermitSafetyCopies(&bToH, bObs, prefix,
-					expected[roles.Base.Name][prefix], expected[roles.Head.Name][prefix])
-			}
+	for _, sub := range subs {
+		r4PreparedPermitContributionLines(&bToH, left, hObs, sub.name+"|error-log")
+	}
+	for prefix, repairs := range safety {
+		if repairs {
+			r4PreparedPermitSafetyCopies(&bToH, left, prefix,
+				expected[left.Role][prefix], expected[roles.Head.Name][prefix])
 		}
 	}
 	var wToB r4ComparisonConfig

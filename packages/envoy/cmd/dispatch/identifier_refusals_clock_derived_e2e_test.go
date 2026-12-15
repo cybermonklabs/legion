@@ -693,10 +693,12 @@ func identifierDerivedConfig(t *testing.T, cfg *r4ComparisonConfig, left, right 
 }
 
 // r4PreparedCompareWitnessed is r4PreparedCompare with the values each comparison derives from a
-// witnessed generating operation bound on both sides (identifierDerivedConfig).
+// witnessed generating operation bound on both sides (identifierDerivedConfig). With no B, the
+// head's comparison is W's (r4PreparedCompare), so W's and the head's are bound.
 func r4PreparedCompareWitnessed(t *testing.T, caseID string, w, wBase, b, h *r4Observation, wToB, bToH r4ComparisonConfig) {
 	t.Helper()
-	if b != nil {
+	switch {
+	case b != nil:
 		identifierDerivedConfig(t, &bToH, b, h)
 		if w != nil {
 			base := wBase
@@ -705,18 +707,25 @@ func r4PreparedCompareWitnessed(t *testing.T, caseID string, w, wBase, b, h *r4O
 			}
 			identifierDerivedConfig(t, &wToB, w, base)
 		}
+	case w != nil:
+		identifierDerivedConfig(t, &bToH, w, h)
 	}
 	r4PreparedCompare(t, caseID, w, wBase, b, h, wToB, bToH)
 }
 
 // r4NativeAssertCompareTripleWitnessed is r4NativeAssertCompareTriple with the values each
 // comparison derives from a witnessed generating operation bound on both sides
-// (identifierDerivedConfig).
-func r4NativeAssertCompareTripleWitnessed(t *testing.T, caseID string, w *r4Observation, b, h r4Observation, wToB, bToH r4ComparisonConfig) {
+// (identifierDerivedConfig). With no B, W's and the head's are bound.
+func r4NativeAssertCompareTripleWitnessed(t *testing.T, caseID string, w, b *r4Observation, h r4Observation, wToB, bToH r4ComparisonConfig) {
 	t.Helper()
-	identifierDerivedConfig(t, &bToH, &b, &h)
-	if w != nil {
-		identifierDerivedConfig(t, &wToB, w, &b)
+	switch {
+	case b != nil:
+		identifierDerivedConfig(t, &bToH, b, &h)
+		if w != nil {
+			identifierDerivedConfig(t, &wToB, w, b)
+		}
+	case w != nil:
+		identifierDerivedConfig(t, &bToH, w, &h)
 	}
 	r4NativeAssertCompareTriple(t, caseID, w, b, h, wToB, bToH)
 }

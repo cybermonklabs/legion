@@ -559,20 +559,22 @@ func r4NativeTargetReadReplyRoleHolderForm(t *testing.T, h *identifierRefusalsHa
 		return out
 	}
 
-	var wSide, bSide r4NativeReplySide
+	wSide := probe(t, "W", h.Inputs.Warning)
+	var bSide *r4NativeReplySide
 	if complete {
-		wSide = probe(t, "W", h.Inputs.Warning)
-		bSide = probe(t, "B", h.Inputs.Base)
+		b := probe(t, "B", h.Inputs.Base)
+		bSide = &b
 	}
 	hSide := probe(t, "H", h.Inputs.Head)
 
 	for _, kind := range r4NativePostKinds {
 		name := kind.name + "_reply"
 		label := caseID + "/" + form.name + "/" + name
-		served := []string{"H{" + r4NativeServed(hSide.answers[name]) + "}"}
-		if complete {
-			served = append([]string{"W{" + r4NativeServed(wSide.answers[name]) + "}", "B{" + r4NativeServed(bSide.answers[name]) + "}"}, served...)
+		served := []string{"W{" + r4NativeServed(wSide.answers[name]) + "}"}
+		if bSide != nil {
+			served = append(served, "B{"+r4NativeServed(bSide.answers[name])+"}")
 		}
+		served = append(served, "H{"+r4NativeServed(hSide.answers[name])+"}")
 		t.Logf("r4-served case=%s %s", label, strings.Join(served, " "))
 
 		for _, problem := range r4NativeReplyHolderChecks(form, hSide.answers[name]) {
@@ -606,22 +608,29 @@ func r4NativeTargetReadReplyRoleHolderForm(t *testing.T, h *identifierRefusalsHa
 			}
 		}
 	}
-	if !complete {
+	if bSide == nil && wSide.absent {
+		r4NativeHeadUncompared(t, caseID+"/"+form.name, "W predates publishForRole and keptRoleHolder and production mode runs no B")
 		return
 	}
-
+	// The head is compared with B, or in production mode, which runs no B, with W.
+	left := wSide
+	if bSide != nil {
+		left = *bSide
+	}
 	var wObs *r4Observation
 	var wb r4ComparisonConfig
 	var wAttempts *r4NativeAttemptSet
 	if !wSide.absent {
 		obs := wSide.observation()
 		wObs, wAttempts = &obs, &wSide.attempts
-		wb = r4ComparisonConfig{IDBinder: r4NativeReplyBinder(t, wSide, bSide)}
-		r4OutputsRequestLogConfig(&wb, wSide.reqLogs, bSide.reqLogs, false)
+		if bSide != nil {
+			wb = r4ComparisonConfig{IDBinder: r4NativeReplyBinder(t, wSide, *bSide)}
+			r4OutputsRequestLogConfig(&wb, wSide.reqLogs, bSide.reqLogs, false)
+		}
 	}
-	binder := r4NativeReplyBinder(t, bSide, hSide)
+	binder := r4NativeReplyBinder(t, left, hSide)
 	bh := r4ComparisonConfig{IDBinder: binder}
-	r4OutputsRequestLogConfig(&bh, bSide.reqLogs, hSide.reqLogs, true)
+	r4OutputsRequestLogConfig(&bh, left.reqLogs, hSide.reqLogs, true)
 	if r4NativeHoldsLoneCR(holderID) {
 		for _, kind := range r4NativePostKinds {
 			bh.Permitted = append(bh.Permitted, r4PermittedTransform{
@@ -629,23 +638,32 @@ func r4NativeTargetReadReplyRoleHolderForm(t *testing.T, h *identifierRefusalsHa
 			})
 		}
 	}
-	bObs, hObs := bSide.observation(), hSide.observation()
+	leftObs, hObs := left.observation(), hSide.observation()
+	var bObs *r4Observation
+	var bAttempts *r4NativeAttemptSet
+	if bSide != nil {
+		bObs, bAttempts = &leftObs, &bSide.attempts
+	}
 	r4NativeAssertCompareTriple(t, caseID+"/"+form.name, wObs, bObs, hObs, wb, bh)
-	r4OutputsLogControls(t, caseID+"/"+form.name, bSide.reqLogs, hSide.reqLogs, binder)
-	r4NativeCompareAttemptSets(t, caseID+"/"+form.name+"/attempts", wAttempts, bSide.attempts, hSide.attempts, "", "", "")
+	r4OutputsLogControls(t, caseID+"/"+form.name, left.reqLogs, hSide.reqLogs, binder)
+	r4NativeCompareAttemptSets(t, caseID+"/"+form.name+"/attempts", wAttempts, bAttempts, hSide.attempts, "", "", "")
 	for _, kind := range r4NativePostKinds {
 		name := kind.name + "_reply"
 		if changed, ok := r4NativeReplyByteChanged(hObs, name); !ok {
 			t.Errorf("%s/%s/%s: H's error holds no %q to change a byte of", caseID, form.name, name, " from the bucket:")
-		} else if compareR4BToH(bObs, changed, bh).Equal {
+		} else if compareR4BToH(leftObs, changed, bh).Equal {
 			t.Errorf("%s/%s/%s comparator control failed: H's error with one byte outside the holder changed was not rejected", caseID, form.name, name)
 		}
-		var wLogs *r4NativeLogs
+		var wLogs, bLogs *r4NativeLogs
 		if !wSide.absent {
 			logs := wSide.logs[name]
 			wLogs = &logs
 		}
-		r4NativeLogCompare(t, caseID+"/"+form.name+"/"+name, wLogs, bSide.logs[name], hSide.logs[name], nil)
+		if bSide != nil {
+			logs := bSide.logs[name]
+			bLogs = &logs
+		}
+		r4NativeLogCompare(t, caseID+"/"+form.name+"/"+name, wLogs, bLogs, hSide.logs[name], nil)
 	}
 }
 
@@ -803,10 +821,11 @@ func r4NativeRolePublishAttemptForm(t *testing.T, h *identifierRefusalsHarness, 
 		return out
 	}
 
-	var wSide, bSide r4NativePublishSide
+	wSide := probe(t, "W", h.Inputs.Warning)
+	var bSide *r4NativePublishSide
 	if complete {
-		wSide = probe(t, "W", h.Inputs.Warning)
-		bSide = probe(t, "B", h.Inputs.Base)
+		b := probe(t, "B", h.Inputs.Base)
+		bSide = &b
 	}
 	hSide := probe(t, "H", h.Inputs.Head)
 
@@ -821,41 +840,51 @@ func r4NativeRolePublishAttemptForm(t *testing.T, h *identifierRefusalsHarness, 
 		if r4NativeHoldsLoneCR(holderID) {
 			r4NativeAssertNoLeakOnH(t, label, nil, nil, hSide.lines[kind.name], tokens, nil)
 		}
-		if !complete {
+		if bSide == nil && wSide.absent[kind.name] {
+			r4NativeHeadUncompared(t, label, "W predates publishForRole and production mode runs no B")
 			continue
+		}
+		// The head is held to B, or in production mode, which runs no B, to W.
+		left, leftRole := wSide, "W"
+		if bSide != nil {
+			left, leftRole = *bSide, "B"
 		}
 
 		for field, pair := range map[string][2]string{
-			kind.table + ".error":           {bSide.errors[kind.name], hSide.errors[kind.name]},
-			kind.receipt + ".payload.error": {bSide.receipts[kind.name], hSide.receipts[kind.name]},
+			kind.table + ".error":           {left.errors[kind.name], hSide.errors[kind.name]},
+			kind.receipt + ".payload.error": {left.receipts[kind.name], hSide.receipts[kind.name]},
 		} {
 			if pair[1] != strings.ReplaceAll(pair[0], holderID, form.shown()) {
-				t.Errorf("H %s %s differs from B's with only the holder replaced (b_sha256=%s len=%d h_sha256=%s len=%d)",
-					label, field, sha256HexString(pair[0])[:16], len(pair[0]), sha256HexString(pair[1])[:16], len(pair[1]))
+				t.Errorf("H %s %s differs from %s's with only the holder replaced (left_sha256=%s len=%d h_sha256=%s len=%d)",
+					label, field, leftRole, sha256HexString(pair[0])[:16], len(pair[0]), sha256HexString(pair[1])[:16], len(pair[1]))
 			}
 		}
-		var wAttempts *r4NativeAttemptSet
-		var wLogs *r4NativeLogs
+		var wAttempts, bAttempts *r4NativeAttemptSet
+		var wLogs, bLogs *r4NativeLogs
 		if !wSide.absent[kind.name] {
 			attempts, logs := wSide.attempts[kind.name], wSide.logs[kind.name]
 			wAttempts, wLogs = &attempts, &logs
 		}
-		bAttempts, hAttempts := bSide.attempts[kind.name], hSide.attempts[kind.name]
+		if bSide != nil {
+			attempts, logs := bSide.attempts[kind.name], bSide.logs[kind.name]
+			bAttempts, bLogs = &attempts, &logs
+		}
+		leftAttempts, hAttempts := left.attempts[kind.name], hSide.attempts[kind.name]
 		r4NativeCompareAttemptSets(t, label+"/attempts", wAttempts, bAttempts, hAttempts, failure.ruleID, holderID, r4TransformWholeIdentifier)
-		r4NativeLogCompare(t, label+"/logs", wLogs, bSide.logs[kind.name], hSide.logs[kind.name], nil)
+		r4NativeLogCompare(t, label+"/logs", wLogs, bLogs, hSide.logs[kind.name], nil)
 
 		if !r4NativeHoldsLoneCR(holderID) {
 			continue
 		}
-		for field, text := range map[string]string{kind.table + ".error": bSide.errors[kind.name], kind.receipt + ".payload.error": bSide.receipts[kind.name]} {
+		for field, text := range map[string]string{kind.table + ".error": left.errors[kind.name], kind.receipt + ".payload.error": left.receipts[kind.name]} {
 			if len(r4NativePublishAttemptChecks(failure, form, text)) == 0 {
-				t.Errorf("%s negative control failed: B's %s, whose holder no owner protects, passes H's checks", label, field)
+				t.Errorf("%s negative control failed: %s's %s, whose holder no owner protects, passes H's checks", label, leftRole, field)
 			}
 		}
 		putBack, n := r4NativeAttemptsHolderPutBack(hAttempts, holderID)
 		if n == 0 {
 			t.Errorf("%s comparator control found no LoneCRWords in H's attempt rows and receipts to put back", label)
-		} else if compareR4BToH(bAttempts.obs, putBack.obs, r4NativeAttemptComparison(t, bAttempts, hAttempts, failure.ruleID, holderID, r4TransformWholeIdentifier)).Equal {
+		} else if compareR4BToH(leftAttempts.obs, putBack.obs, r4NativeAttemptComparison(t, leftAttempts, hAttempts, failure.ruleID, holderID, r4TransformWholeIdentifier)).Equal {
 			t.Errorf("%s comparator control failed: H's attempt rows and receipts with the raw holder put back were not rejected", label)
 		}
 	}
