@@ -87,46 +87,48 @@ const (
 	recoveredWithdrawn = "withdrawn"
 )
 
-// indexJournal adds records, durable now, to what the bridge holds of each attempt, to the Sends
-// a stop withdrew (withdrawnSends), and to the refused lines a relay's notice may name (refused).
-func (b *bridge) indexJournal(records []JournalRecord) {
+// stateOf is what the bridge holds of attempt a, made empty where it holds nothing yet.
+func (b *bridge) stateOf(a JournalAttempt) *attemptState {
 	if b.attempts == nil {
 		b.attempts = make(map[JournalAttempt]*attemptState)
 	}
-	state := func(a JournalAttempt) *attemptState {
-		s := b.attempts[a]
-		if s == nil {
-			s = &attemptState{}
-			b.attempts[a] = s
-		}
-		return s
+	s := b.attempts[a]
+	if s == nil {
+		s = &attemptState{}
+		b.attempts[a] = s
 	}
+	return s
+}
+
+// indexJournal adds records, durable now, to what the bridge holds of each attempt, to the Sends
+// a stop withdrew (withdrawnSends), and to the refused lines a relay's notice may name (refused).
+func (b *bridge) indexJournal(records []JournalRecord) {
 	for i := range records {
 		r := records[i]
 		switch r.Kind {
 		case JournalHandover:
-			s := state(JournalAttempt{ID: r.ID, UUID: r.UUID})
+			s := b.stateOf(JournalAttempt{ID: r.ID, UUID: r.UUID})
 			s.handover, s.earlier = &r, b.journal == nil || !b.recovered
 		case JournalHeld:
-			state(JournalAttempt{ID: r.ID, UUID: r.UUID}).held = &r
+			b.stateOf(JournalAttempt{ID: r.ID, UUID: r.UUID}).held = &r
 		case JournalTake:
-			state(JournalAttempt{ID: r.ID, UUID: r.UUID}).taken = true
+			b.stateOf(JournalAttempt{ID: r.ID, UUID: r.UUID}).taken = true
 		case JournalDecided:
 			if r.Outcome == JournalOutcomeTaken {
-				s := state(JournalAttempt{ID: r.ID, UUID: r.UUID})
+				s := b.stateOf(JournalAttempt{ID: r.ID, UUID: r.UUID})
 				s.taken, s.decidedTaken = true, true
 			}
 		case JournalRefused:
-			s := state(JournalAttempt{ID: r.ID, UUID: r.UUID})
+			s := b.stateOf(JournalAttempt{ID: r.ID, UUID: r.UUID})
 			s.refused = max(s.refused, r.Count)
 		case JournalOwed, JournalUndecided:
-			state(JournalAttempt{ID: r.ID, UUID: r.UUID}).marked = true
+			b.stateOf(JournalAttempt{ID: r.ID, UUID: r.UUID}).marked = true
 		case JournalOutput, JournalFailedWrite:
 			for _, a := range r.Handovers {
-				state(a).output = true
+				b.stateOf(a).output = true
 			}
 		case JournalStopTarget:
-			state(JournalAttempt{ID: r.ID, UUID: r.UUID}).stopTarget = &r
+			b.stateOf(JournalAttempt{ID: r.ID, UUID: r.UUID}).stopTarget = &r
 		case JournalWithdrawn:
 			if b.withdrawnSends == nil {
 				b.withdrawnSends = make(map[string]string)

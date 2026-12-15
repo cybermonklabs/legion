@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -882,4 +884,62 @@ func TestAStopWhoseStoreStallsWhileClaudeCodeStartsTheQueuedSendInterruptsIt(t *
 	if got := fc.answer(); got != (InboxAnswer{ID: "f", OK: true}) {
 		t.Fatalf("F got %+v, want taken by its echo", got)
 	}
+}
+
+// A Send a restart's failed read left owed, which a stop then targets with its intent to withdraw
+// it, never runs after that stop (doc review round 10, 1). The journal stalls on the stop's
+// records past its 1 s wait, so the stop presses with them pending, and a read of the restored
+// transcript succeeds before they are durable: the read decides the Send on the stop's intent,
+// which the bridge holds from the press, and withdraws it late rather than handing it over again
+// though C1 holds. A head that knows the intent only once it is durable hands it over.
+func TestAStopsIntentHoldsAnOwedSendWhoseReadSucceedsBeforeTheIntentIsDurable(t *testing.T) {
+	seed, _ := earlierHandover(t, []JournalRecord{{Kind: JournalCaptureStart, CaptureID: "capture", ClaudeVersion: fakeClaudeVersion}}, nil, nil)
+	files, clock := &journalFiles{}, &stopClock{}
+	files.holdSyncs(t)
+	holding(files, false)
+	var unreadable string
+	r := startRigWith(t, readAhead, clock, func(cfg *Config) {
+		cfg.journalFile = files.open
+		// A directory where the transcript file goes fails every read of it.
+		unreadable = filepath.Join(envValue(cfg.Env, "CLAUDE_CONFIG_DIR"), "projects", "unreadable")
+		if err := os.MkdirAll(filepath.Join(unreadable, sessionID+".jsonl"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		seedJournal(t, *cfg, seed)
+	}, "-p", "--resume", sessionID)
+	t.Cleanup(func() { freeHeldSyncs(files) })
+	send := r.dialInbox()
+	send.writeLine(marked("send", dispatchUUID, sendScript))
+	send.refusedAs("send", codeTranscriptUnread)
+	r.waitFor("the owed mark", func() bool { return r.journalHolds(JournalOwed, dispatchUUID) != nil })
+	r.owedWait(1, rereadDelay)
+	clock.raise(rereadDelay)
+	r.logged("the read of the restored transcript failed again")
+	r.owedWait(2, 2*rereadDelay)
+	// The transcript is readable from now on: E, a frame of this Claude Code, waits for a read of
+	// it, and the owed Send's next read, on the clock, succeeds.
+	if err := os.RemoveAll(unreadable); err != nil {
+		t.Fatal(err)
+	}
+	w := r.idleWatch()
+	e := r.dialInbox()
+	e.writeLine(marked("e", cancelE, "cancelscript queued,started,init,waitinterrupt,aborted:self"))
+	turn := w.turnState("watch", true)
+	r.waitFor("Claude Code to read E", func() bool { return r.writes(cancelE) == 1 })
+	holding(files, true)
+	stop := r.requestStop("stop", turn)
+	intent := heldSyncWithin(t, r, files, JournalStopTarget, dispatchUUID)
+	// The stop presses at pressBound with its records pending; the owed Send's next read comes
+	// after it and succeeds, the intent still not durable.
+	clock.raise(rereadDelay + 2*rereadDelay)
+	r.waitInterrupts(1)
+	r.logged("a read of the restored transcript succeeded")
+	clock.raise(rereadDelay + turnStopTimeout)
+	stop.answerWithin(time.Second)
+	intent.free()
+	freeHeldSyncs(files)
+	if testwait.Holds(2*time.Second, 5*time.Millisecond, func() bool { return r.writes(dispatchUUID) != 0 }) {
+		t.Fatalf("Claude Code read the owed Send the stop targeted:\n%s", claudeRead(r.recorded()))
+	}
+	r.waitFor("the late withdrawal", func() bool { return r.journalHolds(JournalWithdrawn, dispatchUUID) != nil })
 }

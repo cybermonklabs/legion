@@ -155,7 +155,7 @@ func (b *bridge) requestStop(req stopRequest, deferred bool) {
 
 // sendFirstInterrupt presses p: it records p's turn (turnRecords) and the withdrawal of each Send
 // saved in the bridge's queue (withdrawQueuedFirst), and sends p's cancels and its interrupt
-// (recordAndPress).
+// (recordAndPress). p's intents count from now (holdIntents), not only once they are durable.
 func (b *bridge) sendFirstInterrupt() {
 	b.expireStopIfReady()
 	p := b.pendingStop
@@ -164,7 +164,23 @@ func (b *bridge) sendFirstInterrupt() {
 	}
 	p.deferred = false
 	records, cancels := b.turnRecords(p)
+	b.holdIntents(records)
 	b.recordAndPress(p, records, cancels, b.withdrawQueuedFirst(p))
+}
+
+// holdIntents gives each attempt a record of records targets (JournalStopTarget) that intent at
+// once, as indexJournal does once the record is durable: a store that stalls past the press's wait
+// must not let a read that decides an owed Send first (decideOwed) hand that Send over again, or a
+// late decision miss the stop's meaning to withdraw it (recoverAttempt, recoverTake, replayBar).
+func (b *bridge) holdIntents(records []JournalRecord) {
+	for _, r := range records {
+		if r.Kind != JournalStopTarget {
+			continue
+		}
+		if s := b.stateOf(JournalAttempt{ID: r.ID, UUID: r.UUID}); s.stopTarget == nil {
+			s.stopTarget = &r
+		}
+	}
 }
 
 // withdrawQueuedFirst takes out of the bridge's queue each person's Send p captured whose line
