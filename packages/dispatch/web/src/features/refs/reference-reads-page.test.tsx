@@ -39,6 +39,7 @@ import {
   usePageReadsPending,
 } from "./reference-reads-together";
 import { askQuery, commentQuery, useReferenceQuery } from "./reference-target";
+import { WHOLE_TEXT } from "./task-comments";
 import type { TextSource } from "./text-references";
 
 /** A record read by a link, with its result exposed without another renderer or any reads. */
@@ -159,7 +160,7 @@ test("a painted body that starts gathering its reads without remounting holds no
     <QueryClientProvider client={client}>
       <PageReadTogether page="/issues/CORE-1/conversation">
         <MarginReadTogether gathered={gathered}>
-          <MarkdownBody markdown={markdown} />
+          <MarkdownBody taskComments={WHOLE_TEXT} markdown={markdown} />
         </MarginReadTogether>
         <MarginReadTogether gathered>
           {later ? <Record id="after-margin-move" /> : null}
@@ -378,6 +379,7 @@ test("a window focus reads an agent's picture again through the page's reads and
       <PageReadTogether page="/issues/CORE-1/spec">
         <MarginReadTogether gathered>
           <MarkdownBody
+            taskComments={WHOLE_TEXT}
             markdown={
               "See [it](dispatch://CORE-1/comment/c-1).\n\n![face.png](dispatch://agent/ses-1/artifact/face-png)"
             }
@@ -520,7 +522,10 @@ test("a question map whose read failed is read again on a window focus through t
   const reads = refuseFirstRead(COMMENT_MAP_READ, Q2_BODIES);
   const getReferenceQuestions = spyOn(api, "getReferenceQuestions");
   const getAsk = spyOn(api, "getAsk");
-  const view = renderOnPage(client, <MarkdownBody markdown="Holding on #q2." source={source} />);
+  const view = renderOnPage(
+    client,
+    <MarkdownBody taskComments={WHOLE_TEXT} markdown="Holding on #q2." source={source} />
+  );
   const body = within(view.container);
   try {
     await waitFor(() => expect(client.getQueryState(mapKey)?.status).toBe("error"));
@@ -607,7 +612,10 @@ test("the ask a #id names, whose read failed, is read again on a window focus th
   const reads = refuseFirstRead(Q2_ASK_READ, Q2_BODIES);
   const getReferenceQuestions = spyOn(api, "getReferenceQuestions");
   const getAsk = spyOn(api, "getAsk");
-  const view = renderOnPage(client, <MarkdownBody markdown="Or as #q2 says." source={source} />);
+  const view = renderOnPage(
+    client,
+    <MarkdownBody taskComments={WHOLE_TEXT} markdown="Or as #q2 says." source={source} />
+  );
   const body = within(view.container);
   try {
     await waitFor(() => expect(client.getQueryState(["ask", Q2_ASK.id])?.status).toBe("error"));
@@ -663,7 +671,7 @@ test("a read made while a text's question map is out waits, and goes in one requ
     <QueryClientProvider client={client}>
       <PageReadTogether page="/issues/CORE-1/spec">
         <MarginReadTogether gathered>
-          <MarkdownBody markdown="Holding on #q2." source={source} />
+          <MarkdownBody taskComments={WHOLE_TEXT} markdown="Holding on #q2." source={source} />
           {late ? <Record id={LATE_COMMENT} /> : null}
         </MarginReadTogether>
       </PageReadTogether>
@@ -802,7 +810,10 @@ test("pinned spec block links share the page's opening reads and retry only a fa
       <PageReadTogether page="/issues/CORE-1/spec">
         {loading ? <LoadingDocument /> : null}
         <MarginReadTogether gathered>
-          <MarkdownBody markdown={`See ${pins.map((pin) => pin.reference).join(" and ")}.`} />
+          <MarkdownBody
+            taskComments={WHOLE_TEXT}
+            markdown={`See ${pins.map((pin) => pin.reference).join(" and ")}.`}
+          />
           <Record id={marginId} />
         </MarginReadTogether>
       </PageReadTogether>
@@ -914,7 +925,7 @@ function renderWhileMapIsOut(client: QueryClient) {
     <QueryClientProvider client={client}>
       <PageReadTogether page="/issues/CORE-1/spec">
         <MarginReadTogether gathered>
-          <MarkdownBody markdown="Holding on #q2." source={source} />
+          <MarkdownBody taskComments={WHOLE_TEXT} markdown="Holding on #q2." source={source} />
           {extra}
         </MarginReadTogether>
       </PageReadTogether>
@@ -955,7 +966,7 @@ test("an issue a body names while a question map is out is read in the one last 
     page.rerender(
       <>
         <Record id={LATE_COMMENT} />
-        <MarkdownBody markdown="And to dispatch://CORE-2." />
+        <MarkdownBody taskComments={WHOLE_TEXT} markdown="And to dispatch://CORE-2." />
       </>
     );
     await waitFor(() =>
@@ -1002,7 +1013,7 @@ test("an event's refresh of an issue's summary goes alone while a question map i
     await waitFor(() => expect(page.reads.mock.calls).toEqual([[[COMMENT_MAP_READ]]]));
     page.rerender(
       <>
-        <MarkdownBody markdown="Tied to dispatch://CORE-3." />
+        <MarkdownBody taskComments={WHOLE_TEXT} markdown="Tied to dispatch://CORE-3." />
         <Record id={LATE_COMMENT} />
       </>
     );
@@ -1076,7 +1087,7 @@ test("a read made while a text's shortened id is out waits, and goes in one requ
     <QueryClientProvider client={client}>
       <PageReadTogether page="/issues/CORE-1/spec">
         <MarginReadTogether gathered>
-          <MarkdownBody markdown={`See ${SHORTENED}.`} />
+          <MarkdownBody taskComments={WHOLE_TEXT} markdown={`See ${SHORTENED}.`} />
           {late ? <Record id={LATE_COMMENT} /> : null}
         </MarginReadTogether>
       </PageReadTogether>
@@ -1311,9 +1322,12 @@ test("the names reads of a page's deleted documents go in one request, though th
       <PageReadTogether page="/issues/CORE-1/spec">
         <MarginReadTogether gathered>
           <MarkdownBody
+            taskComments={WHOLE_TEXT}
             markdown={`See ${LAUNCH_NOTES.address}, ${DESIGN_NOTES.address} and dispatch://CORE-1/comment/${LEAD_COMMENT}.`}
           />
-          {late ? <MarkdownBody markdown={`Then ${DRAFT_PLAN.address}.`} /> : null}
+          {late ? (
+            <MarkdownBody taskComments={WHOLE_TEXT} markdown={`Then ${DRAFT_PLAN.address}.`} />
+          ) : null}
         </MarginReadTogether>
       </PageReadTogether>
     </QueryClientProvider>
@@ -1428,7 +1442,10 @@ test("a document link whose summary fails holds the page's reads no longer, and 
     <QueryClientProvider client={client}>
       <PageReadTogether page="/issues/CORE-1/spec">
         <MarginReadTogether gathered>
-          <MarkdownBody markdown={`See ${UNKNOWN_ISSUE_DOCUMENT} and ${BUSY_DOCUMENT}.`} />
+          <MarkdownBody
+            taskComments={WHOLE_TEXT}
+            markdown={`See ${UNKNOWN_ISSUE_DOCUMENT} and ${BUSY_DOCUMENT}.`}
+          />
           {late ? <Record id={LATE_COMMENT} /> : null}
         </MarginReadTogether>
       </PageReadTogether>

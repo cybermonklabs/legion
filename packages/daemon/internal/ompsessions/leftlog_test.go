@@ -29,16 +29,10 @@ type logRecord struct {
 	PID             *uint32 `json:"pid"`
 	ApplicationName *string `json:"application_name"`
 	Severity        string  `json:"error_severity"`
-	Code            string  `json:"state_code"`
 	Message         string  `json:"message"`
 	Database        string  `json:"dbname"`
 	Statement       *string `json:"statement"`
-	State           string  `json:"ps"`
 }
-
-// idleInTransactionEnd is the SQLSTATE of the FATAL line a backend writes when its
-// idle_in_transaction_session_timeout ends it (ERRCODE_IDLE_IN_TRANSACTION_SESSION_TIMEOUT).
-const idleInTransactionEnd = "25P03"
 
 // statementMessage is the message of the line log_min_duration_statement = 0 has the server write
 // when a statement ends: "duration: <ms> ms  statement: <text>" for a query of the simple protocol,
@@ -135,28 +129,29 @@ func excerpt(line []byte) string {
 //   - a line whose text begins with testMark, a statement of the test's own, is left out;
 //   - a statement or execute line, or an ERROR line, is one statement, which must show clientName,
 //     the opening's line and a refused statement's included: a statement logs its duration only when
-//     it ends without an error, so a refused one is counted once, by its ERROR line;
+//     it ends without an error, so a refused one is counted once, by its ERROR line. A refused
+//     opening's ERROR line alone may show another name, since its statement, the opening whole,
+//     names the client: the server can refuse the opening before its SET LOCAL of application_name
+//     runs, as a left statement_timeout of 50 ms does when it cancels the opening's BEGIN on a slow
+//     server (SQLSTATE 57014, "canceling statement due to user request");
 //   - a parse or bind line must show clientName, and is not counted, since its statement's execute
 //     line or ERROR line counts it. A prepared statement has any name (pgx's stmtcache_<hash>,
 //     PgBouncer's PGBOUNCER_<n>, psql's <unnamed>), and one prepared in an earlier transaction logs
 //     bind and execute with no parse;
 //   - a line the server writes while a statement runs that records no statement (serverNote), such
 //     as a parse tree that debug_print_parse writes or a line of trace_sort, must show clientName,
-//     and is not counted, but for one after an ERROR line of the window: the error aborted the
-//     transaction, and the abort set each SET LOCAL of it back, application_name's among them
-//     (AbortTransaction's AtEOXact_GUC in src/backend/access/transam/xact.c at REL_16_16), so the
-//     server writes what it writes for the ROLLBACK the client sends next, such as that statement's
-//     parse tree, under the session's own name, and the rule leaves it out as it leaves out the
-//     ROLLBACK line; a statement or an ERROR line there still counts, and must show clientName;
-//   - a FATAL line of idleInTransactionEnd after an ERROR line of the window ends the window: the
-//     abort set the opening's idle_in_transaction_session_timeout back too, so a left one ended the
-//     backend before the client's ROLLBACK came (endedAborted), and the line records no statement;
-//   - a line of any other shape (logStatement) is a problem, a duration with no text among them.
+//     and is not counted. That holds after an ERROR line of the window too: the error aborts only
+//     the work after the opening's SAVEPOINT, so each SET LOCAL of the opening, application_name's
+//     among them, holds until the ROLLBACK the client sends next, and the server writes what it
+//     writes for that ROLLBACK, such as its parse tree, under clientName;
+//   - a line of any other shape (logStatement) is a problem, a duration with no text among them, and
+//     so is a FATAL line, such as the one a left idle_in_transaction_session_timeout writes when it
+//     ends the backend before the client's ROLLBACK comes.
 //
 // A line outside every window is left out: PgBouncer's own statements on a server connection, such
 // as the SET of a parameter it tracks before a client's first query, come between windows.
 func clientStatementsInLog(jsonlog []byte, pids map[uint32]bool) (statements int, recognized map[uint32]int, other, problems []string) {
-	inWindow, aborted := map[uint32]bool{}, map[uint32]bool{}
+	inWindow := map[uint32]bool{}
 	recognized = map[uint32]int{}
 	number := 0
 	for line := range bytes.Lines(jsonlog) {
@@ -182,10 +177,11 @@ func clientStatementsInLog(jsonlog []byte, pids map[uint32]bool) (statements int
 		}
 		step, text, ok := logStatement(record)
 		counted := ok && step != "parse" && step != "bind"
+		opening := counted && isOpening(text)
 		switch {
 		case counted && isOpening(text):
 			recognized[pid]++
-			inWindow[pid], aborted[pid] = true, false
+			inWindow[pid] = true
 		case counted && endsTransaction(text):
 			inWindow[pid] = false
 			continue
@@ -196,10 +192,8 @@ func clientStatementsInLog(jsonlog []byte, pids map[uint32]bool) (statements int
 		named := record.ApplicationName != nil && *record.ApplicationName == clientName
 		where := fmt.Sprintf("line %d (pid %d)", number, pid)
 		switch {
-		case !ok && aborted[pid] && record.Severity == "FATAL" && record.Code == idleInTransactionEnd:
-			inWindow[pid] = false
 		case !ok && serverNote(record):
-			if !named && !aborted[pid] {
+			if !named {
 				problems = append(problems, fmt.Sprintf("%s: the server's %s line %s shows %s, want %q", where, record.Severity,
 					shown(record.Message), shownName(record), clientName))
 			}
@@ -213,13 +207,10 @@ func clientStatementsInLog(jsonlog []byte, pids map[uint32]bool) (statements int
 			}
 		default:
 			statements++
-			if !named {
+			if !named && !(opening && step == "ERROR") {
 				other = append(other, fmt.Sprintf("%s: the %s line of %s shows %s", where, step, shown(text), shownName(record)))
 			}
 		}
-		// An ERROR line, the test's own included, aborts the transaction, so what the server writes
-		// after it for the ROLLBACK shows the session's own name.
-		aborted[pid] = aborted[pid] || step == "ERROR"
 	}
 	return statements, recognized, other, problems
 }

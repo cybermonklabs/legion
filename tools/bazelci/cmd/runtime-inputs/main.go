@@ -14,8 +14,8 @@
 // `test:ci --test_env=NAME=value` of a file that `bazel --bazelrc=PATH test --config=ci` reads.
 //
 // browser prints LEGION_SERVICE_IMAGES and LEGION_SERVICE_SETTINGS as services does, for the one
-// service "dispatch-browser" that a Dispatch browser shard of <lane> (full, pull-request or
-// references) starts itself (runtimeinputs.BrowserService). It runs from the checkout's root and
+// service "dispatch-browser" that a Dispatch browser shard of <lane> (full or pull-request)
+// starts itself (runtimeinputs.BrowserService). It runs from the checkout's root and
 // reads the environment: BROWSER_IMAGE and BROWSER_CONTAINER_OPTIONS, the shard job's container
 // image and options, and PATH, for the leg's tools. The PostgreSQL server is
 // runtimeinputs.PostgreSQLServerBinaries. It takes none of the JSON options, which name services.
@@ -78,7 +78,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	browserLane := len(kinds) == 2 && kinds[0] == "browser" && slices.Contains(runtimeinputs.BrowserLanes[:], kinds[1])
 	if !browserLane && (len(kinds) != 1 || (kinds[0] != "runner" && kinds[0] != "services")) {
-		fmt.Fprintf(stderr, "runtime-inputs: want one kind, runner, services or browser <lane> (full, pull-request or references); got %q\n%s\n", kinds, usage)
+		fmt.Fprintf(stderr, "runtime-inputs: want one kind, runner, services or browser <lane> (full or pull-request); got %q\n%s\n", kinds, usage)
 		return 2
 	}
 	if browserLane {

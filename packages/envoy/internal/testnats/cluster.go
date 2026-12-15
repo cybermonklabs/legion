@@ -61,8 +61,25 @@ func StartCluster(t testing.TB, n int) *Cluster {
 func StartClusterConfig(t testing.TB, n int, config string) *Cluster {
 	t.Helper()
 	cluster := noFileStoreLimit.startCluster(t, n, config)
-	cluster.AwaitReady(t)
+	cluster.awaitInitial(t)
 	return cluster
+}
+
+// awaitInitial measures only construction, including any recovery inside AwaitReady.
+// With observations disabled it adds no clock read or member allocation.
+func (c *Cluster) awaitInitial(t testing.TB) {
+	t.Helper()
+	began := observeBegin()
+	c.AwaitReady(t)
+	if began.IsZero() {
+		return
+	}
+	took := time.Since(began)
+	members := make([]string, len(c.Servers))
+	for i, server := range c.Servers {
+		members[i] = server.id
+	}
+	writeTiming(t, "nats-ready", took, "", "cluster", members)
 }
 
 // FileStoreLimit is a file store limit in bytes, which each member of a cluster started through
@@ -90,7 +107,7 @@ func (l FileStoreLimit) StartCluster(t testing.TB, n int) *Cluster {
 	t.Helper()
 	l.require(t)
 	cluster := l.startCluster(t, n, "")
-	cluster.AwaitReady(t)
+	cluster.awaitInitial(t)
 	return cluster
 }
 
@@ -134,7 +151,7 @@ func (l FileStoreLimit) startCluster(t testing.TB, n int, config string) *Cluste
 				return "", errors.New("the NATS server has not started")
 			}
 			return server.clusterAddress()
-		}, false)
+		}, false, "")
 		t.Cleanup(func() { routeRelay.Close(t) })
 		relays[i] = routeRelay
 	}
@@ -243,13 +260,12 @@ func (c *Cluster) URL() string { return strings.Join(c.URLs(), ",") }
 
 // AwaitReady waits until one running member leads the JetStream meta group, that leader counts
 // every running member, and no stopped one, as an online peer, every running member is current
-// with it and has been heard by another running member's meta group since its own start (heard),
-// JetStream answers an account info request on every running member, and every running
-// member's routes hold the reply wildcard that request made on every other running member
-// (replyRoutesReady), each until the end of a wait on a server's own fact (testDeadline): a
-// cluster's JetStream start on a loaded machine can take longer than any fixed wait allows. A test
-// calls it after it starts a stopped member again, or after it stops one, before it asks JetStream
-// for anything that needs the meta group.
+// with it, has been heard by another running member's meta group since its own start (heard), and
+// holds every running member's JetStream statistics (statisticsHeld). JetStream answers an account
+// info request on every running member, and every running member's routes hold the reply wildcard
+// that request made on every other running member (replyRoutesReady), each until the end of a wait
+// on a server's own fact (testDeadline). A test calls it after starting or stopping a member,
+// before it asks JetStream for anything that needs the meta group.
 //
 // The wait ends on that state, not on a fixed time, and a cluster that never converges fails the
 // wait naming the state it waited for, before go test ends the binary. A fixed 30 s bound failed
@@ -412,7 +428,7 @@ func (c *Cluster) awaitMeta(t testing.TB) {
 	listening := time.Now()
 	restarts := 0
 	until(t, boundOf(t), "the JetStream meta group to be ready on every running member", func() (error, bool) {
-		err := c.metaReady()
+		err := c.metaReady(peerRecords)
 		if err == nil {
 			return nil, true
 		}
@@ -657,7 +673,7 @@ func metaGroup(srv *natsserver.Server) *natsserver.RaftzGroup {
 }
 
 // metaReady reports why the meta group is not ready yet, or nil when it is.
-func (c *Cluster) metaReady() error {
+func (c *Cluster) metaReady(read func(*natsserver.Server) (map[string]peerRecord, error)) error {
 	leaders, running := 0, 0
 	var online []string
 	groups := make([]*natsserver.RaftzGroup, len(c.Servers))
@@ -691,5 +707,5 @@ func (c *Cluster) metaReady() error {
 			return fmt.Errorf("no other running member's JetStream meta group has heard from member %s in the %s since it started", c.Name(i), up.Round(time.Millisecond))
 		}
 	}
-	return nil
+	return c.statisticsHeld(read)
 }
