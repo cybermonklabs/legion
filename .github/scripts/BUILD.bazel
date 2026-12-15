@@ -74,7 +74,9 @@ harness_test(
 
 # Job test-arm64: the release scripts. The fold-notes cases run the changie that the job's
 # install-changie step puts on PATH (and print SKIP without one), so the action and the pin it
-# installs from are inputs too.
+# installs from are inputs too. The push-tag host-key cases push over SSH to the loopback server
+# Bazel builds (//tools/testservices/sshgit), which RELEASE_PUSH_SSHGIT names, so no case reaches
+# the network, and block-network holds it to that; release_push_host_keys_test reads GitHub.
 harness_test(
     name = "release_push_test",
     timeout = "long",
@@ -94,7 +96,27 @@ harness_test(
         "//:.github/workflows/release-envoy-listener.yaml",
         "//.github/actions/install-changie:all_files",
         "//packages/pi-legion:.changie.yaml",
+        "//tools/testservices/sshgit",
     ],
+    env = {"RELEASE_PUSH_SSHGIT": "$(rootpath //tools/testservices/sshgit)"},
+    tags = ["block-network"],
+)
+
+# Job test-arm64: live checks of GitHub for push-tag. The host keys github.com serves
+# (ssh-keyscan, all three types) are the ones release-push.sh pins, and push-tag to github.com:22
+# with a throwaway key gets past the pinned host key and is refused at login. Both talk to
+# github.com:22 alone, with no token and no read of GitHub's REST API. They are deliberate live
+# checks: requires-network makes the target external, so its result is never served from a cache.
+# Each fails, never skips, when it cannot reach GitHub.
+harness_test(
+    name = "release_push_host_keys_test",
+    src = "release-push-host-keys.test.sh",
+    data = [
+        "release-push.sh",
+        "test-lib.sh",
+        "//:.github/private-names.toml",
+    ],
+    tags = ["requires-network"],
 )
 
 # Job test-arm64: the release version bump.
