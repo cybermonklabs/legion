@@ -1845,6 +1845,72 @@ func TestNoRoleSetWritesAChecksOrAStatus(t *testing.T) {
 	}
 }
 
+// GitHub mints what a request names and says in its answer what it minted, so the answer is where
+// a token's reach shows. Against an installation granted checks and statuses at write, as the
+// implement App's is, no lease of either App is served with an answer that holds either at write:
+// each request asks for both at read and GitHub's answer to it holds them at read, and an answer
+// that holds one at write, a request widened on its way, is refused and serves no token. So no
+// role's token posts the commit status or the check run that a branch rule requires from the App.
+func TestNoLeaseServesAnAnswerThatWritesChecksOrStatuses(t *testing.T) {
+	now := time.Date(2026, 11, 6, 12, 0, 0, 0, time.UTC)
+	slugs := map[AppRole]string{Implement: "legion-implementer", Review: "legion-reviewer"}
+	for _, role := range Roles {
+		for _, lease := range []string{"write", "read"} {
+			mint := func(tokens *Manager) (Lease, error) {
+				if lease == "read" {
+					return tokens.ReadToken(context.Background(), role, "acme")
+				}
+				return tokens.Token(context.Background(), role, "acme")
+			}
+			t.Run(fmt.Sprintf("%s %s lease as GitHub answers it", role, lease), func(t *testing.T) {
+				var stderr bytes.Buffer
+				github := &keyModeGitHub{owners: []string{"acme"}, slug: slugs[role]}
+				var mu sync.Mutex
+				var answered map[string]string
+				github.answer = func(exchange int, body accessTokensBody) (int, string) {
+					mu.Lock()
+					defer mu.Unlock()
+					answered = maps.Clone(body.Permissions)
+					return http.StatusOK, mintedFor(fmt.Sprintf("ghs_%d", exchange), now.Add(time.Hour), body.Permissions, "legion")
+				}
+				tokens := keyModeManager(t, github, &now, &stderr)
+				if _, err := mint(tokens); err != nil {
+					t.Fatalf("the %s %s lease: %v", role, lease, err)
+				}
+				mu.Lock()
+				defer mu.Unlock()
+				for _, name := range []string{"checks", "statuses"} {
+					if got := answered[name]; got != "read" {
+						t.Errorf("GitHub's answer to the %s %s lease holds %s %q, want read", role, lease, name, got)
+					}
+				}
+			})
+			for _, name := range []string{"checks", "statuses"} {
+				t.Run(fmt.Sprintf("%s %s lease answered with %s write", role, lease, name), func(t *testing.T) {
+					var stderr bytes.Buffer
+					github := &keyModeGitHub{owners: []string{"acme"}, slug: slugs[role]}
+					github.answer = func(_ int, body accessTokensBody) (int, string) {
+						widened := maps.Clone(body.Permissions)
+						widened[name] = "write"
+						return http.StatusOK, mintedFor("ghs_wide", now.Add(time.Hour), widened, "legion")
+					}
+					tokens := keyModeManager(t, github, &now, &stderr)
+					served, err := mint(tokens)
+					if err == nil || served.Token != "" {
+						t.Fatalf("the %s %s lease answered with %s: write = %q, %v; want no lease and a refusal", role, lease, name, served.Token, err)
+					}
+					if !strings.Contains(err.Error(), name+": write") {
+						t.Errorf("the refusal does not name %s: write, what the answer held: %v", name, err)
+					}
+					if strings.Contains(err.Error(), "ghs_wide") {
+						t.Errorf("the refusal carries the token it refused: %v", err)
+					}
+				})
+			}
+		}
+	}
+}
+
 // Each lease asks GitHub for exactly its set and names no repository at all: what the token
 // reaches is what the account chose when it installed the App, and what the token may do there
 // is these permissions. Each App's write lease asks for that App's own set, issues: write among
