@@ -21,7 +21,7 @@ import (
 // process of its isolated signed-IAP pair (packages/dispatch/e2e/iap-pair.ts, through
 // e2e/run-server.sh under DISPATCH_E2E_IDENTITY=iap): TestMain runs serveIAPFixture in it and
 // runs no test. The harness names the binary in DISPATCH_E2E_IAP_SERVER_BIN: this package's
-// dispatch_test as //packages/envoy:dispatch_e2e_verified_github_binaries builds it, or
+// dispatch_test_inner as //packages/envoy:dispatch_e2e_verified_github_binaries builds it, or
 // `go test -c ./cmd/dispatch` in a run outside Bazel.
 const iapFixtureServeEnv = "DISPATCH_E2E_IAP_FIXTURE_SERVE"
 
