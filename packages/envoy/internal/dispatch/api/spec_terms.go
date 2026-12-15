@@ -165,6 +165,11 @@ func (f SpecForm) approvedSpecTexts(ctx context.Context, q queryer, root string)
 	if err != nil {
 		return approvedSpec{}, fmt.Errorf("read the issues under %s: %w", root, err)
 	}
+	// The walk binds no viewer; what the caller sees holds it too, so no term of an issue of a
+	// project the caller does not see, or below one, is read, named or refused by (seenDescendants).
+	if issues, err = seenDescendants(ctx, q, root, issues); err != nil {
+		return approvedSpec{}, err
+	}
 	for _, inner := range f.roots {
 		if inner == root || !slices.Contains(issues, inner) {
 			continue
