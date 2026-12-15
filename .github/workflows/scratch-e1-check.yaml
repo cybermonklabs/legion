@@ -1,0 +1,86 @@
+name: scratch INFRA-7414 E1 check
+
+# A scratch branch's own check, deleted with the branch: vet of the packages E1 changes, the
+# OpenAPI entries the route table writes, and the tests .github/scratch-e1-tests.txt names.
+
+on:
+  push:
+    branches: ['scratch/infra-7414-e1-check']
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 75
+    services:
+      postgres:
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
+        env:
+          POSTGRES_PASSWORD: ci
+        ports: ["5432:5432"]
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off
+        options: >-
+          --shm-size=1g
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
+          --health-start-period 60s
+          --health-start-interval 1s
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      TESTCONTAINERS_RYUK_DISABLED: "true"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: setup-go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+          restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
+      - name: Vet the packages E1 changes
+        working-directory: packages/envoy
+        run: go vet ./internal/dispatch/api/... ./internal/dispatch/refs ./internal/dispatch/routes ./internal/dispatch/access
+      - name: Write the OpenAPI entries and keep their diff
+        if: always()
+        working-directory: packages/envoy
+        run: |
+          go run ./cmd/dispatch openapi
+          cd ../..
+          git add -A packages/contracts/schemas
+          git diff --cached --binary > "$RUNNER_TEMP/openapi.patch"
+          git diff --cached --stat | tail -n 3
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: openapi-patch
+          path: ${{ runner.temp }}/openapi.patch
+      - name: Run the named tests
+        if: always()
+        working-directory: packages/envoy
+        run: |
+          set -o pipefail
+          failed=0
+          while read -r package pattern; do
+            [ -n "$package" ] || continue
+            go test -count=1 -timeout 50m -run "$pattern" "$package" 2>&1 | tee -a "$RUNNER_TEMP/tests.log" || failed=1
+          done < ../../.github/scratch-e1-tests.txt
+          exit "$failed"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: tests-log
+          path: ${{ runner.temp }}/tests.log
