@@ -33,6 +33,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/githubrate"
 )
 
 // identifierGuardWindow is the table guard (identifierTableGuard) of one request whose case
@@ -104,11 +106,13 @@ type identifierR4Window struct {
 	images      map[string]*identifierTableImage
 	presentedAt int
 	// stack is the stack whose fronts the window reads (r4WindowStackOf), nil where none is; fronts
-	// is what they had recorded as the window opened, and readyReports the listener_ready reports
-	// the stack's listener had logged by then.
+	// is what they had recorded as the window opened, readyReports the listener_ready reports the
+	// stack's listener had logged by then, and appStarted when the process then serving the stack
+	// started with a GitHub App (githubWindowStart).
 	stack        *identifierRoleStack
 	fronts       identifierEffectSnapshot
 	readyReports int
+	appStarted   time.Time
 }
 
 // beginR4Window opens a request's window on the database at pool just before the request, after
@@ -137,7 +141,7 @@ func beginR4Window(t *testing.T, pool *pgxpool.Pool, label string) *identifierR4
 	}
 	w.images, w.presentedAt = images, identifierPresentedCount(pool.Config().ConnString())
 	if w.stack != nil {
-		w.readyReports = w.stack.listenerReadyReports()
+		w.readyReports, w.appStarted = w.stack.listenerReadyReports(), w.stack.githubWindowStart
 		ctx, cancel := context.WithTimeout(context.Background(), r4WindowSettleBound)
 		defer cancel()
 		w.fronts = w.readFronts(t, ctx)
@@ -265,7 +269,9 @@ func (w *identifierR4Window) snapshot(t *testing.T) identifierEffectSnapshot {
 // endFronts puts on delta what the stack's fronts logged inside the window, read once the wakes the
 // request owes the listener have settled (settleListenerWakes), as the core's capture reads them. A
 // listener_ready report the listener logged inside the window, which it publishes on its own
-// schedule and no request causes, leaves the delta's effects unexamined, as it leaves the core's.
+// schedule and no request causes, leaves the delta's effects unexamined, as it leaves the core's;
+// a window that reaches the next App rate reading of a process serving its stack fails the case, as
+// a role stack's request that reaches it does (sendBuiltWitnessed).
 func (w *identifierR4Window) endFronts(t *testing.T, delta *identifierRequestEffectDelta) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), r4WindowSettleBound)
@@ -281,6 +287,22 @@ func (w *identifierR4Window) endFronts(t *testing.T, delta *identifierRequestEff
 		delta.Failure = identifierFailedEffects("listener-ready-in-window",
 			fmt.Errorf("%s listener logged %d listener_ready reports inside the window", w.stack.Role, ready-w.readyReports)).Failure
 	}
+	if r4WindowReachesRateReading(w.appStarted, w.stack.githubWindowStart, time.Now()) {
+		t.Errorf("%s R4 window: a process of its stack ran %s with a GitHub App by its end, past the App's next rate reading", w.label, githubrate.Interval)
+	}
+}
+
+// r4WindowReachesRateReading is whether a window reaches the App's next rate reading, which takes no
+// lease and no setting stops (runRateReading), githubrate.Interval after a process's start. opened
+// is when the process serving the stack as the window opened started with a GitHub App
+// (githubWindowStart), current when the one serving it at end did, later where a restart inside
+// the window stopped the first just before it, and end when the window ends. A zero start is a
+// process with no App.
+func r4WindowReachesRateReading(opened, current, end time.Time) bool {
+	due := func(started, by time.Time) bool {
+		return !started.IsZero() && !by.Before(started.Add(githubrate.Interval))
+	}
+	return due(opened, current) || due(current, end)
 }
 
 // readFronts reads what the stack's fronts have recorded as the core's capture reads them
@@ -1830,13 +1852,29 @@ func TestIdentifierR4WindowComparesItsCalls(t *testing.T) {
 			t.Fatalf("the window logged %d listener calls, want the one send", len(delta.Calls["listener"]))
 		}
 		missing := identifierUnexaminedEffectDimensions(delta)
+		every := identifierUnexaminedEffectDimensions(&identifierRequestEffectDelta{Calls: map[string][]map[string]any{}, Probes: map[string]int64{}})
 		for _, log := range []string{"broker", "broker-introspection", "github", "blob", "nats"} {
-			if _, observed := delta.Calls[log]; observed || !slices.Contains(missing, log+".method") {
-				t.Errorf("%s: observed=%t, want no log and %s.method not collected", log, observed, log)
+			if _, observed := delta.Calls[log]; observed {
+				t.Errorf("%s: the window holds a log of a front the stack lacks", log)
+			}
+			fields := 0
+			for _, dimension := range every {
+				if !strings.HasPrefix(dimension, log+".") {
+					continue
+				}
+				fields++
+				if !slices.Contains(missing, dimension) {
+					t.Errorf("%s: %s is not named not collected", log, dimension)
+				}
+			}
+			if fields == 0 {
+				t.Errorf("%s: a delta with no log names none of its fields not collected", log)
 			}
 		}
-		if slices.Contains(missing, "listener.method") || slices.Contains(missing, "listener.payload") {
-			t.Errorf("the listener's log holds its call whole, yet %v are named not collected", missing)
+		for _, dimension := range missing {
+			if strings.HasPrefix(dimension, "listener.") {
+				t.Errorf("the listener's log holds its call whole, yet %s is named not collected", dimension)
+			}
 		}
 	})
 }
@@ -1942,5 +1980,79 @@ func TestIdentifierR4WindowVerifiesCallsByItsStacksKeys(t *testing.T) {
 	}
 	if res := compareR4BToH(b, window(start.Add(time.Minute), nil), r4ComparisonConfig{}); res.Equal {
 		t.Fatal("an App JWT one side's delta carries no key for must stay a difference")
+	}
+}
+
+// TestIdentifierR4StackRunsNoBackgroundPassInAWindow holds an R4 stack to the role stacks' isolation
+// of its windows from background work: its settings (r4StackEnv) stop each loop a setting stops,
+// no timer coming due within a day and none at start (identifierQuietBackground), but the schedule
+// its case sets for a pass it drives; it holds the lease of each idle duty but those of the passes
+// its case drives (identifierIdleDutiesBut), and a misspelt duty is refused rather than left held;
+// and a window that reaches the App's next rate reading of a process serving its stack, which no
+// lease or setting stops, fails (r4WindowReachesRateReading).
+func TestIdentifierR4StackRunsNoBackgroundPassInAWindow(t *testing.T) {
+	quiet := identifierQuietBackground()
+	for _, setting := range []string{
+		"DISPATCH_TEST_CI_RECONCILE_INTERVAL", "DISPATCH_TEST_REDELIVERY_INTERVAL", "DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL",
+		"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL", "DISPATCH_TEST_CI_RECONCILE_AT_START", "DISPATCH_TEST_RECONCILE_AT_START",
+		"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START",
+	} {
+		if _, ok := quiet[setting]; !ok {
+			t.Errorf("%s is unset, so its loop runs on a deployment's schedule", setting)
+		}
+	}
+	for name, value := range quiet {
+		switch {
+		case strings.HasSuffix(name, "_AT_START"):
+			if value != "0" {
+				t.Errorf("%s=%s runs a pass at start", name, value)
+			}
+		case strings.HasSuffix(name, "_INTERVAL"):
+			if every, err := time.ParseDuration(value); err != nil || every < 24*time.Hour {
+				t.Errorf("%s=%s comes due within a day", name, value)
+			}
+		}
+	}
+	base := map[string]string{"DISPATCH_IDENTITY": "cookie"}
+	own := map[string]string{"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": "1s", "DISPATCH_TEST_RECONCILE_AT_START": "1"}
+	for name, env := range map[string]map[string]string{"no pass of its own": r4StackEnv(base), "a reconcile its case drives": r4StackEnv(base, own)} {
+		if env["DISPATCH_IDENTITY"] != "cookie" {
+			t.Errorf("%s: the stack's own setting is lost", name)
+		}
+		for setting, value := range quiet {
+			if want, driven := own[setting]; driven && name != "no pass of its own" {
+				value = want
+			}
+			if env[setting] != value {
+				t.Errorf("%s: %s=%q, want %q", name, setting, env[setting], value)
+			}
+		}
+	}
+	want := []string{"architecture-import", "delivery-reconcile", "ci-reconcile", "webhook-redelivery", "settlement-resumption", "block-index"}
+	if held, err := identifierIdleDutiesBut(nil); err != nil || !slices.Equal(held, want) {
+		t.Errorf("a stack whose case drives no pass holds %v (%v), want %v", held, err, want)
+	}
+	if held, err := identifierIdleDutiesBut([]string{"delivery-reconcile"}); err != nil || slices.Contains(held, "delivery-reconcile") || len(held) != len(want)-1 {
+		t.Errorf("a stack whose case drives the delivery reconcile holds %v (%v), want every other idle duty", held, err)
+	}
+	if held, err := identifierIdleDutiesBut([]string{"delivery-reconcil"}); err == nil {
+		t.Errorf("a misspelt duty must be refused, not left held: holds %v", held)
+	}
+	started := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	short, due := started.Add(githubrate.Interval-time.Second), started.Add(githubrate.Interval)
+	for name, window := range map[string]struct {
+		opened, current, end time.Time
+		reaches              bool
+	}{
+		"ends a second before the reading":                         {started, started, short, false},
+		"ends at the reading":                                      {started, started, due, true},
+		"a process with no App":                                    {time.Time{}, time.Time{}, due.Add(time.Hour), false},
+		"restarted inside it before the first process's reading":   {started, short, short.Add(time.Minute), false},
+		"restarted inside it after the first process's reading":    {started, due, due.Add(time.Second), true},
+		"restarted inside it, the second process reaching its own": {started, short, short.Add(githubrate.Interval), true},
+	} {
+		if got := r4WindowReachesRateReading(window.opened, window.current, window.end); got != window.reaches {
+			t.Errorf("%s: reaches the rate reading=%t, want %t", name, got, window.reaches)
+		}
 	}
 }

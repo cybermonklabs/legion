@@ -1357,6 +1357,44 @@ type identifierSharedRig struct {
 type identifierDutyHolder struct {
 	conn  *pgx.Conn
 	users int
+	// held is the idle duties the holder holds: identifierIdleDuties but those the stacks of its
+	// database drive.
+	held []string
+}
+
+// identifierIdleDuties are the leases of the background passes no window of a stack may meet: a
+// stack holds each (holdIdleDuties), but those of the passes its case drives itself. duty.Exclusive
+// takes a lease with pg_try_advisory_lock, so a pass whose lease the stack holds is skipped.
+var identifierIdleDuties = []string{"architecture-import", "delivery-reconcile", "ci-reconcile", "webhook-redelivery", "settlement-resumption", "block-index"}
+
+// identifierIdleDutiesBut is identifierIdleDuties less driven, the leases of the passes a stack's
+// case drives. A driven name that is no idle duty is refused: the stack would then hold the lease of
+// the pass its case means to run.
+func identifierIdleDutiesBut(driven []string) ([]string, error) {
+	for _, duty := range driven {
+		if !slices.Contains(identifierIdleDuties, duty) {
+			return nil, fmt.Errorf("%q is no idle duty", duty)
+		}
+	}
+	return slices.DeleteFunc(slices.Clone(identifierIdleDuties), func(duty string) bool { return slices.Contains(driven, duty) }), nil
+}
+
+// identifierQuietBackground is the schedule a stack whose windows a case compares runs its
+// background work on: no timed pass comes due within a case and none runs at start, a process
+// stamps its heartbeat rarely (identifierProcessHeartbeat), and a document's edit notice waits a
+// day. A case that drives a pass sets that pass's own schedule over it.
+func identifierQuietBackground() map[string]string {
+	return map[string]string{
+		"DISPATCH_TEST_CI_RECONCILE_INTERVAL":        "24h",
+		"DISPATCH_TEST_CI_RECONCILE_AT_START":        "0",
+		"DISPATCH_TEST_REDELIVERY_INTERVAL":          "24h",
+		"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL":  "24h",
+		"DISPATCH_TEST_RECONCILE_AT_START":           "0",
+		"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START": "0",
+		"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL":   "24h",
+		"DISPATCH_TEST_EDIT_NOTICE_QUIET":            "24h",
+		"DISPATCH_TEST_PROCESS_HEARTBEAT":            identifierProcessHeartbeat.String(),
+	}
 }
 
 func newIdentifierSharedRig(t *testing.T, issuerBin string) *identifierSharedRig {
@@ -1563,36 +1601,28 @@ func startIdentifierRoleStackWith(t *testing.T, role string, input identifierRol
 	noneAWS := filepath.Join(t.TempDir(), "aws-none")
 
 	env := map[string]string{
-		"DISPATCH_IDENTITY":                          "cookie",
-		"DISPATCH_SERVER_URL":                        idRefCanonicalOrigin,
-		"DISPATCH_SIGNIN_ISSUER":                     rig.issuerURL,
-		"DISPATCH_SIGNIN_CLIENT_ID":                  rig.clientID,
-		"DISPATCH_SIGNIN_CLIENT_SECRET":              rig.clientSecret,
-		"DISPATCH_SIGNIN_GROUP":                      idRefPersonGroup,
-		"DISPATCH_AGENT_SECRETS_URL":                 rig.brokerFront.URL(),
-		"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE":  rig.brokerAccountFile,
-		"ENVOY_URL":                                  listenerProxy.URL(),
-		"ENVOY_ACCOUNT_TOKEN_FILE":                   rig.listenerTokenFile,
-		"DISPATCH_GITHUB_API_BASE":                   ghURL,
-		"DISPATCH_FILE_STORE_BUCKET":                 blobBucket,
-		"DISPATCH_TEST_EMBEDDER_OFF":                 "1",
-		"DISPATCH_TEST_CI_RECONCILE_INTERVAL":        "24h",
-		"DISPATCH_TEST_CI_RECONCILE_AT_START":        "0",
-		"DISPATCH_TEST_REDELIVERY_INTERVAL":          "24h",
-		"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL":  "24h",
-		"DISPATCH_TEST_RECONCILE_AT_START":           "0",
-		"DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START": "0",
-		"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL":   "24h",
-		"DISPATCH_TEST_EDIT_NOTICE_QUIET":            "24h",
-		"DISPATCH_TEST_PROCESS_HEARTBEAT":            identifierProcessHeartbeat.String(),
-		"AWS_ENDPOINT_URL_S3":                        probes.BlobProxy.URL(),
-		"AWS_REGION":                                 "us-east-1",
-		"AWS_ACCESS_KEY_ID":                          "test",
-		"AWS_SECRET_ACCESS_KEY":                      idRefS3Secret,
-		"AWS_CONFIG_FILE":                            noneAWS,
-		"AWS_SHARED_CREDENTIALS_FILE":                noneAWS,
-		"AWS_EC2_METADATA_DISABLED":                  "true",
+		"DISPATCH_IDENTITY":                         "cookie",
+		"DISPATCH_SERVER_URL":                       idRefCanonicalOrigin,
+		"DISPATCH_SIGNIN_ISSUER":                    rig.issuerURL,
+		"DISPATCH_SIGNIN_CLIENT_ID":                 rig.clientID,
+		"DISPATCH_SIGNIN_CLIENT_SECRET":             rig.clientSecret,
+		"DISPATCH_SIGNIN_GROUP":                     idRefPersonGroup,
+		"DISPATCH_AGENT_SECRETS_URL":                rig.brokerFront.URL(),
+		"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": rig.brokerAccountFile,
+		"ENVOY_URL":                                 listenerProxy.URL(),
+		"ENVOY_ACCOUNT_TOKEN_FILE":                  rig.listenerTokenFile,
+		"DISPATCH_GITHUB_API_BASE":                  ghURL,
+		"DISPATCH_FILE_STORE_BUCKET":                blobBucket,
+		"DISPATCH_TEST_EMBEDDER_OFF":                "1",
+		"AWS_ENDPOINT_URL_S3":                       probes.BlobProxy.URL(),
+		"AWS_REGION":                                "us-east-1",
+		"AWS_ACCESS_KEY_ID":                         "test",
+		"AWS_SECRET_ACCESS_KEY":                     idRefS3Secret,
+		"AWS_CONFIG_FILE":                           noneAWS,
+		"AWS_SHARED_CREDENTIALS_FILE":               noneAWS,
+		"AWS_EC2_METADATA_DISABLED":                 "true",
 	}
+	maps.Copy(env, identifierQuietBackground())
 	if opts.GitHub {
 		env["DISPATCH_APP_CLIENT_ID"] = idRefGitHubAppClientID
 		env["DISPATCH_APP_PEM_B64"] = rig.githubPEM
@@ -1724,14 +1754,24 @@ func (s *identifierRoleStack) stop(t *testing.T) {
 	}
 }
 
-func (s *identifierRoleStack) holdIdleDuties(t *testing.T) {
+// holdIdleDuties holds, on one connection the stacks of s's database share, the lease of each idle
+// duty but those driven names (identifierIdleDutiesBut), until the last of them stops. A stack
+// whose database another stack already holds them on must name the same driven duties.
+func (s *identifierRoleStack) holdIdleDuties(t *testing.T, driven ...string) {
 	t.Helper()
+	held, err := identifierIdleDutiesBut(driven)
+	if err != nil {
+		t.Fatalf("%s idle duties: %v", s.Role, err)
+	}
 	s.Rig.dutyMu.Lock()
 	defer s.Rig.dutyMu.Unlock()
 	if s.Rig.dutyHolders == nil {
 		s.Rig.dutyHolders = map[string]*identifierDutyHolder{}
 	}
 	if holder := s.Rig.dutyHolders[s.DatabaseURL]; holder != nil {
+		if !slices.Equal(holder.held, held) {
+			t.Fatalf("%s would hold the idle duties %v of a database its other stacks hold %v of", s.Role, held, holder.held)
+		}
 		holder.users++
 		s.dutyLeaseConn = holder.conn
 		t.Logf("role %s shares idle duty lease holder_backend_pid=%d", s.Role, holder.conn.PgConn().PID())
@@ -1744,9 +1784,9 @@ func (s *identifierRoleStack) holdIdleDuties(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%s open background duty lease holder: %v", s.Role, err)
 	}
-	held := false
+	holding := false
 	defer func() {
-		if !held {
+		if !holding {
 			_ = conn.Close(context.Background())
 		}
 	}()
@@ -1758,15 +1798,15 @@ func (s *identifierRoleStack) holdIdleDuties(t *testing.T) {
 	// The block-index object pass periodically gives older fixture rows their graph nodes and
 	// tuples. Its real lease waits out an active pass and keeps that unrelated writer outside
 	// every request window, as block_index_lease_test.go does for measured process windows.
-	for _, name := range []string{"architecture-import", "delivery-reconcile", "ci-reconcile", "webhook-redelivery", "settlement-resumption", "block-index"} {
+	for _, name := range held {
 		if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock($1, hashtext($2))`, int32(0x4C4F4F50), name); err != nil {
 			t.Fatalf("%s hold duty %s: %v", s.Role, name, err)
 		}
 		t.Logf("role %s idle duty lease held: duty=%s holder_backend_pid=%d", s.Role, name, conn.PgConn().PID())
 	}
 	s.dutyLeaseConn = conn
-	s.Rig.dutyHolders[s.DatabaseURL] = &identifierDutyHolder{conn: conn, users: 1}
-	held = true
+	s.Rig.dutyHolders[s.DatabaseURL] = &identifierDutyHolder{conn: conn, users: 1, held: held}
+	holding = true
 	t.Cleanup(s.releaseIdleDuties)
 }
 

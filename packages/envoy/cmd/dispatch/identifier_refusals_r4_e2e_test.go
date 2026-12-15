@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"maps"
 	"net/http"
@@ -24,6 +25,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -577,6 +579,9 @@ type r4NativeEphemeralOpts struct {
 	WithoutEnv        []string
 	SkipSeedProject   bool
 	StartListenerOnly bool
+	// Background names the idle duties (identifierIdleDuties) whose passes the case drives itself,
+	// whose leases the stack leaves free; ExtraEnv sets their schedule.
+	Background []string
 }
 
 type r4NativeEphemeralStack struct {
@@ -753,6 +758,32 @@ func (b r4ClosingBody) Close() error {
 	return err
 }
 
+// r4StackEnv is the settings an R4 stack's process starts with: base, the role stacks' background
+// schedule over it (identifierQuietBackground), so that no loop a setting stops runs inside a
+// case's window, and each of own over both in turn, the case's own settings among them, which give
+// each pass the case drives its schedule.
+func r4StackEnv(base map[string]string, own ...map[string]string) map[string]string {
+	env := maps.Clone(base)
+	maps.Copy(env, identifierQuietBackground())
+	for _, settings := range own {
+		maps.Copy(env, settings)
+	}
+	return env
+}
+
+// r4AwaitRateReading waits, as a role stack's start waits for its App's (awaitGitHubStartReading),
+// until proc, just started with a GitHub App, has logged the App's first rate reading, which reads
+// GitHub at once as the process starts (runRateReading), takes no lease and no setting stops. A
+// reading a case's stand-in answers with an App hold is that case's own, so no hold is refused here
+// as a role stack's start refuses one.
+func r4AwaitRateReading(t *testing.T, role string, proc *dispatchProcess) {
+	t.Helper()
+	r4PreparedPoll(t, role+" App's first rate reading", 30*time.Second, func() (string, bool) {
+		lines := strings.Count(proc.Output.String(), `"msg":"`+githubrate.Msg+`"`)
+		return fmt.Sprintf("rate reading lines=%d", lines), lines > 0
+	})
+}
+
 func r4NativeStartEphemeralStack(t *testing.T, opts r4NativeEphemeralOpts) *r4NativeEphemeralStack {
 	t.Helper()
 	dbURL := opts.DatabaseURL
@@ -822,7 +853,7 @@ func r4NativeStartEphemeralStack(t *testing.T, opts r4NativeEphemeralOpts) *r4Na
 	probes.BlobProxy = startIdentifierBlobProxy(t, *blobStore.Config().BaseEndpoint)
 	noneAWS := filepath.Join(t.TempDir(), "aws-none")
 
-	env := map[string]string{
+	env := r4StackEnv(map[string]string{
 		"DISPATCH_IDENTITY":                         "cookie",
 		"DISPATCH_SERVER_URL":                       idRefCanonicalOrigin,
 		"DISPATCH_SIGNIN_ISSUER":                    opts.Rig.issuerURL,
@@ -843,14 +874,12 @@ func r4NativeStartEphemeralStack(t *testing.T, opts r4NativeEphemeralOpts) *r4Na
 		"AWS_CONFIG_FILE":                           noneAWS,
 		"AWS_SHARED_CREDENTIALS_FILE":               noneAWS,
 		"AWS_EC2_METADATA_DISABLED":                 "true",
-	}
+	})
 	if envoyURL != "" {
 		env["ENVOY_URL"] = envoyURL
 		env["ENVOY_ACCOUNT_TOKEN_FILE"] = opts.Rig.listenerTokenFile
 	}
-	for k, v := range opts.ExtraEnv {
-		env[k] = v
-	}
+	maps.Copy(env, opts.ExtraEnv)
 
 	eph := &r4NativeEphemeralStack{
 		Stack: &identifierRoleStack{
@@ -880,6 +909,7 @@ func r4NativeStartEphemeralStack(t *testing.T, opts r4NativeEphemeralOpts) *r4Na
 	t.Cleanup(pool.Close)
 	stack.Pool = pool
 	registerR4WindowStack(t, stack)
+	stack.holdIdleDuties(t, opts.Background...)
 	if faultProxy != nil {
 		faultProxy.pool = pool
 	} else {
@@ -902,10 +932,12 @@ func r4NativeStartEphemeralStack(t *testing.T, opts r4NativeEphemeralOpts) *r4Na
 }
 
 // launch starts the stack's Dispatch process with its settings and binds it to its build, with an
-// alignment record of its own.
+// alignment record of its own, once the process's App has read its rate counters as it starts
+// (r4AwaitRateReading).
 func (e *r4NativeEphemeralStack) launch(t *testing.T) {
 	t.Helper()
 	s := e.Stack
+	s.githubWindowStart = time.Now()
 	proc := startDispatchProcessWith(t, s.DatabaseURL, dispatchOptions{
 		Binary:        s.Input.DispatchBin,
 		NATSURL:       e.dispatchNATS,
@@ -920,6 +952,7 @@ func (e *r4NativeEphemeralStack) launch(t *testing.T) {
 	s.BinarySHA = verifyRunningProcessExecutable(t, "envoy-dispatch-"+s.Role, proc.Cmd.Process.Pid, s.Input.DispatchBin)
 	s.Health = verifyDispatchProcessHealth(t, s.Role, proc, s.Input.DispatchCommit)
 	s.ClockAlignment = identifierRecordProcessAlignment(t, s.Role, s.Input.DispatchCommit, proc)
+	r4AwaitRateReading(t, s.Role, proc)
 	backendURL, err := url.Parse(proc.url(""))
 	if err != nil {
 		t.Fatal(err)
