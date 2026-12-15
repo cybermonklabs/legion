@@ -48,6 +48,40 @@ theorem owed_valid : ((step lf (runState step lf {} owedPrefix) podLoss).2.filte
     (·.kind == EffectStartSession)).length = 0 := by
   decide +kernel
 
+def owedReadyPrefix : List Event :=
+  owedPrefix.take 3 ++ boot 2 "w" 1 ++
+    [work 3 "w" { busy := true, owes := true }] ++ owedPrefix.drop 3
+
+private def owedReadyState : State := {
+  now := 4, lastEffect := 9, lastSeq := 1,
+  issues := [{ key := "I", status := Workflow, admission := 7, rank := 1, owners := ["arch"] }],
+  agents := [{ key := "w", issue := "I", noPlugin := true, proc := ProcReady, launch := 1, effect := 1,
+               conversation := { session := "s-w" }, mode := "spawn", work := { busy := true, owes := true },
+               told := { launch := 1, ready := true, recipient := true, owner := "arch", owners := ["arch"] } }],
+  pending := [{ id := 1, kind := EffectStartSession }]
+}
+
+private theorem owedReadyFaultState : runState stepOwed lf {} owedReadyPrefix = owedReadyState := by decide +kernel
+private theorem owedReadyGoodState : runState step lf {} owedReadyPrefix = owedReadyState := by decide +kernel
+
+theorem owed_ready_refutes : ¬ RelaunchOnlyDesired stepOwed := by
+  intro h
+  have h1 := (h lf _ podLoss (reach_of_events stepOwed lf owedReadyPrefix)).1
+  rw [owedReadyFaultState] at h1
+  revert h1
+  decide +kernel
+
+theorem owed_ready_valid : ((step lf (runState step lf {} owedReadyPrefix) podLoss).2.filter
+    (·.kind == EffectStartSession)).length = 0 := by
+  rw [owedReadyGoodState]
+  decide +kernel
+
+/-- info: 'Sessions.Faults.L12.owed_ready_refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms owed_ready_refutes
+
+/-- info: 'Sessions.Faults.L12.owed_ready_valid' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms owed_ready_valid
+
 /-! ## The second queue: displacement before rank -/
 
 def queueLt (s : State) (x y : Agent) : Bool :=
@@ -111,6 +145,68 @@ theorem queue_refutes : ¬ RelaunchOnlyDesired stepQueue := by
 theorem queue_valid : ((step lr (runState step lr {} queuePrefix) nextToken).2.filter
     (·.kind == EffectStartSession)).map (·.startSession.agent) = ["b"] := by
   decide +kernel
+
+private def queueReadyFirst : List Event :=
+  [issueIn 1 "I1" Workflow 1, issueIn 1 "I2" Workflow 2, admit 1 "I1" 7, admit 1 "I2" 8,
+   want 1 "b" "I1" stepWant]
+
+private def queueReadyRest : List Event :=
+  boot 2 "b" 1 ++ [want 3 "a" "I2" stepWant,
+    { kind := EventEnded, «at» := 4, ended := { agent := "b", launch := 1, cause := "gone" } }]
+
+private def queueReadyMid : State := {
+  now := 1, alarm := 360001, lastEffect := 3, lastSeq := 1,
+  issues := [{ key := "I1", status := Workflow, admission := 7, rank := 1, owners := ["arch"] },
+             { key := "I2", status := Workflow, admission := 8, rank := 2, owners := ["arch"] }],
+  agents := [{ key := "b", issue := "I1", noPlugin := true, wants := [{ reason := ReasonStep, ref := "T1" }],
+               proc := ProcLaunching, launch := 1, effect := 1, deadline := 360001, owedSince := 1,
+               mode := "spawn", told := { launch := 1, recipient := true, owner := "arch", owners := ["arch"] } }],
+  rateTAT := 60001, pending := [{ id := 1, kind := EffectStartSession }]
+}
+
+private def queueReadyState : State := {
+  now := 4, alarm := 60001, lastEffect := 12, lastSeq := 3,
+  issues := [{ key := "I1", status := Workflow, admission := 7, rank := 1, owners := ["arch"] },
+             { key := "I2", status := Workflow, admission := 8, rank := 2, owners := ["arch"] }],
+  agents := [{ key := "a", issue := "I2", noPlugin := true, wants := [{ reason := ReasonStep, ref := "T1" }],
+               proc := ProcWaiting, line := 2, owedSince := 3,
+               told := { recipient := true, owner := "arch", owners := ["arch"] } },
+             { key := "b", issue := "I1", noPlugin := true, wants := [{ reason := ReasonStep, ref := "T1" }],
+               proc := ProcWaiting, launch := 1, line := 3, recover := true, owedSince := 4,
+               conversation := { session := "s-b" }, mode := "spawn",
+               told := { launch := 1, recipient := true, owner := "arch", owners := ["arch"] } }],
+  rateTAT := 60001, pending := [{ id := 1, kind := EffectStartSession }]
+}
+
+private theorem queueFaultMid : runState stepQueue lr {} queueReadyFirst = queueReadyMid := by decide +kernel
+private theorem queueGoodMid : runState step lr {} queueReadyFirst = queueReadyMid := by decide +kernel
+private theorem queueFaultEnd : runState stepQueue lr queueReadyMid queueReadyRest = queueReadyState := by decide +kernel
+private theorem queueGoodEnd : runState step lr queueReadyMid queueReadyRest = queueReadyState := by decide +kernel
+
+private theorem runState_append (f : StepFn) (l : Limits) (s : State) (a b : List Event) :
+    runState f l s (a ++ b) = runState f l (runState f l s a) b := by
+  induction a generalizing s with
+  | nil => rfl
+  | cons e es ih => simp only [List.cons_append, runState]; exact ih _
+
+theorem queue_ready_refutes : ¬ RelaunchOnlyDesired stepQueue := by
+  intro h
+  have h1 := (h lr _ nextToken (reach_of_events stepQueue lr (queueReadyFirst ++ queueReadyRest))).2
+  rw [runState_append, queueFaultMid, queueFaultEnd] at h1
+  revert h1
+  decide +kernel
+
+theorem queue_ready_valid :
+    ((step lr (runState step lr {} (queueReadyFirst ++ queueReadyRest)) nextToken).2.filter
+      (·.kind == EffectStartSession)).map (·.startSession.agent) = ["b"] := by
+  rw [runState_append, queueGoodMid, queueGoodEnd]
+  decide +kernel
+
+/-- info: 'Sessions.Faults.L12.queue_ready_refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms queue_ready_refutes
+
+/-- info: 'Sessions.Faults.L12.queue_ready_valid' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms queue_ready_valid
 
 /-- info: 'Sessions.Faults.L12.owed_refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms owed_refutes
