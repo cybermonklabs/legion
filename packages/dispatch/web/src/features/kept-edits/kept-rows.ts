@@ -12,7 +12,7 @@
  * access can be checked for it then; a read that was refused or failed shows it to no one.
  */
 
-import type { KeptRow, PendingKey } from "@legion/proof-editor/pending-store";
+import type { KeptRow } from "@legion/proof-editor/pending-store";
 import type { KeptEntry } from "@legion/proof-editor/transport";
 
 import { api, isArtifactDeleted, isDocumentRemoved } from "../../api/client";
@@ -177,4 +177,4 @@ export function documentShownAt(owner: DocumentAddressOwner, slug: string): stri
   return shownAtAddress.get(addressKey(owner, slug));
 }
 
-export type { KeptEntry, KeptRow, PendingKey };
+export type { KeptEntry, KeptRow };
