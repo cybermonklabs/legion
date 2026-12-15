@@ -2,8 +2,10 @@ package bus
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/nats-io/nats.go"
 
@@ -24,35 +26,65 @@ const CIEventsStream = topology.CIEventsStream
 // *nats.APIError.
 var ErrCIStreamFull = errors.New("stream " + CIEventsStream + " is full")
 
+// ErrCIUnsigned is the error of a CI-lane publish on a client that holds no signing key
+// (WithCISigner). Nothing is sent: a reader refuses every unsigned CI-lane message.
+var ErrCIUnsigned = errors.New("this client holds no CI signing key")
+
+// ErrCINotStored is wrapped by the error of a CI-lane publish whose acknowledgement names another
+// stream than CIEventsStream, or no sequence: no copy on that stream is known, whatever answered.
+var ErrCINotStored = errors.New("the acknowledgement names no copy " + CIEventsStream + " holds")
+
 // PublishCI publishes item, a CI-lane envelope (contracts.GithubWorkflowJobEnvelope), on its own
-// topic to CIEventsStream, under its dedupe key as its message id, and returns the stream's
-// acknowledgement. The publish expects that stream (nats.go's expected-stream header), so no other
-// stream stores it and an acknowledgement is that stream's, and a publish no stream answers fails
-// rather than reaching a core subscriber alone. Its bound is the stored path's: publishBound for
-// the acknowledgement, within ctx. A send no stream answers is followed by a read of
-// CIEventsStream's info (sendStored), which the webhook listener's grant holds
-// (natsgrant.WebhookListener). Under a grant that lacks the read the server refuses it, the read
-// returns at once as ErrPublishDenied (the client's own JetStream context reads the refusal through
-// refusedBy), and the connection logs the refusal as one ERROR line naming
+// topic to CIEventsStream, under its dedupe key as its message id, signed by the client's key
+// (WithCISigner) for item's delivery (its SourceEventID), and returns the stream's
+// acknowledgement. Every CI-lane reader trusts a message only through that signature
+// (contracts.VerifyCIMessage), since a client of the hub's account can have the server store bytes
+// of its own on a CI subject. The publish expects that stream (nats.go's expected-stream header),
+// so no other stream stores it, and a publish no stream answers fails rather than reaching a core
+// subscriber alone. An acknowledgement that still names another stream, or no sequence, fails
+// wrapping ErrCINotStored: such an answer comes from no copy on CIEventsStream. Its bound is the
+// stored path's: publishBound for the acknowledgement, within ctx. A send no stream answers is
+// followed by a read of CIEventsStream's info (sendStored), which the webhook listener's grant
+// holds (natsgrant.WebhookListener). Under a grant that lacks the read the server refuses it, the
+// read returns at once as ErrPublishDenied (the client's own JetStream context reads the refusal
+// through refusedBy), and the connection logs the refusal as one ERROR line naming
 // $JS.API.STREAM.INFO.ENVOY_CI_EVENTS. No send again can change a grant, so the publish then fails
 // after that one send, as for a stream that is gone, and under such a grant a leader change of the
 // stream fails each publish rather than sending it again.
 //
-// A full CIEventsStream answers ErrCIStreamFull, and a message past the stream's or the server's
-// largest ErrTooLarge. Its other answers are those of every stored publish: ErrInvalidSubject
-// before anything is sent, ErrPublishDenied where the grant denies the subject, the server's other
-// refusals (a closed store among them), nats.ErrNoStreamResponse without ErrUnacknowledged when no
-// stream answered the subject, since no stream stored it, and a failure after a send that may have
-// reached the stream (a timeout, a connection lost or a context ended after the send), which wraps
-// ErrUnacknowledged.
+// A client with no signing key answers ErrCIUnsigned and sends nothing; an item the key does not
+// sign (a topic outside the CI lane, no delivery) is ErrRefused. A full CIEventsStream answers
+// ErrCIStreamFull, and a message past the stream's or the server's largest ErrTooLarge. Its other
+// answers are those of every stored publish: ErrInvalidSubject before anything is sent,
+// ErrPublishDenied where the grant denies the subject, the server's other refusals (a closed store
+// among them), nats.ErrNoStreamResponse without ErrUnacknowledged when no stream answered the
+// subject, since no stream stored it, and a failure after a send that may have reached the stream
+// (a timeout, a connection lost or a context ended after the send), which wraps ErrUnacknowledged.
 func (c *Client) PublishCI(ctx context.Context, item contracts.Envelope) (StoredAck, error) {
 	if err := checkSubject(item.Topic); err != nil {
 		return StoredAck{}, err
 	}
+	if c.ciSigner == nil {
+		return StoredAck{}, ErrCIUnsigned
+	}
+	data, err := json.Marshal(item)
+	if err != nil {
+		return StoredAck{}, err
+	}
+	signature, err := c.ciSigner.Sign(item.Topic, item.SourceEventID, data, time.Now())
+	if err != nil {
+		return StoredAck{}, fmt.Errorf("%w: %w", ErrRefused, err)
+	}
 	header := nats.Header{nats.ExpectedStreamHdr: []string{CIEventsStream}}
-	ack, err := c.publishStoredEnvelope(ctx, item.Topic, item, item.DedupeKey, header)
+	for name, value := range signature {
+		header.Set(name, value)
+	}
+	ack, err := c.publishStoredData(ctx, item.Topic, data, item.DedupeKey, header)
 	if err != nil {
 		return StoredAck{}, ciRefusal(err)
+	}
+	if ack.Stream != CIEventsStream || ack.Sequence == 0 {
+		return StoredAck{}, fmt.Errorf("%w: stream %q, sequence %d", ErrCINotStored, ack.Stream, ack.Sequence)
 	}
 	return ack, nil
 }

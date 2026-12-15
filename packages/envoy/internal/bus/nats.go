@@ -79,6 +79,7 @@ type connectOpts struct {
 	inboxPrefix                 string
 	streamMessageReads          bool
 	lossAtOnce                  bool
+	ciSigner                    *contracts.CISigner
 	// logger is where the client and its connections write their lines (WithLogger):
 	// followsDefault, which writes where slog.Default() points at each line, when no option names
 	// one.
@@ -263,6 +264,12 @@ func WithAfterPublishTransport(after func(topic string, jetStream bool)) Connect
 // byte limit, and a deployed stream keeps the limit it has.
 func WithStreamMaxBytes(n int64) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.streamMaxBytes = n })
+}
+
+// WithCISigner has the client sign each CI-lane publish with signer (PublishCI). Only the webhook
+// listener's client holds one; a client without it refuses every CI-lane publish.
+func WithCISigner(signer *contracts.CISigner) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.ciSigner = signer })
 }
 
 // WithKeptBuckets names the KV buckets this program opens with EnsureKeyValue at the deployment's
@@ -978,6 +985,9 @@ type Client struct {
 	// streamMessageReads is WithStreamMessageReads: every KV handle opened on the client's
 	// connection reads with a stream message get rather than a direct get (wrapKeyValue).
 	streamMessageReads bool
+	// ciSigner is WithCISigner's: the key PublishCI signs each CI-lane message with, nil on every
+	// client but the webhook listener's. It is set before the client connects and never changed.
+	ciSigner *contracts.CISigner
 	// lossAtOnce is withLossAtOnce's: a request made while the connection is down answers the loss
 	// at once, unsent, rather than waiting for the connection or dialling its replacement
 	// (connForRequest). It is set before the client connects and never changed.
@@ -1270,6 +1280,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		signalledRecordRead:         opts.signalledRecordRead,
 		afterPublishTransport:       opts.afterPublishTransport,
 		streamMessageReads:          opts.streamMessageReads,
+		ciSigner:                    opts.ciSigner,
 		lossAtOnce:                  opts.lossAtOnce,
 		keeperStepGuard:             opts.keeperStepGuard,
 		startGuard:                  opts.startGuard,
@@ -3817,10 +3828,11 @@ func (c *Client) PublishReportingDuplicateWithin(ctx context.Context, item contr
 }
 
 // StoredAck is the stream's acknowledgement of a stored publish (PublishStoredAck,
-// PublishAckWithin): the stream sequence of the copy the stream holds under the publish's message
-// id, whether an earlier publish stored that copy, and whether the acknowledgement answers a
-// resend. A duplicate's Sequence is that earlier copy's, which nats-server names in its answer, so
-// a caller can read the copy the stream already holds (NextStoredMessage at that sequence).
+// PublishAckWithin): the stream that stored the copy, the stream sequence of the copy it holds
+// under the publish's message id, whether an earlier publish stored that copy, and whether the
+// acknowledgement answers a resend. A duplicate's Sequence is that earlier copy's, which
+// nats-server names in its answer, so a caller can read the copy the stream already holds
+// (NextStoredMessage at that sequence).
 //
 // Resent is a publish sent a second time after the loss of its connection took the first send's
 // answer (sendStored). The first may have reached the stream before the loss, so a Duplicate that
@@ -3831,6 +3843,7 @@ func (c *Client) PublishReportingDuplicateWithin(ctx context.Context, item contr
 // the stream refused, as still in process, a send of the same call that nothing had answered
 // (ErrUnacknowledged).
 type StoredAck struct {
+	Stream    string
 	Sequence  uint64
 	Duplicate bool
 	Resent    bool
@@ -3888,20 +3901,24 @@ func (c *Client) publishStoredAck(ctx context.Context, subject string, item cont
 }
 
 // publishStoredEnvelope is the body of a stored publish of an envelope once its subject has been
-// checked (checkSubject) and its path decided: the envelope's encoding, the acknowledgement bound,
-// the connect, the physical payload check (checkEnvelopePayload) and the send (sendStored). It
+// checked (checkSubject) and its path decided: the envelope's encoding, then publishStoredData. It
 // reads no transport verdict of its own (publishPathOf): its two callers decide the path before it:
 // publishStoredAck by its own refusal of a subject the deployed stream does not capture
 // (undeployedOnFreshRead), and publishJetStream through its caller, publishAckOn (PublishAckOn and
 // PublishAckWithinKeptFor).
-//
-// header holds the caller's keep headers (Keep.header), or nothing. header itself is not changed:
-// the Nats-Msg-Id goes into a copy.
 func (c *Client) publishStoredEnvelope(ctx context.Context, subject string, item contracts.Envelope, msgID string, header nats.Header) (StoredAck, error) {
 	data, err := json.Marshal(item)
 	if err != nil {
 		return StoredAck{}, err
 	}
+	return c.publishStoredData(ctx, subject, data, msgID, header)
+}
+
+// publishStoredData stores data, an encoded envelope, on subject: the acknowledgement bound, the
+// connect, the physical payload check (checkEnvelopePayload) and the send (sendStored). header
+// holds the caller's headers (Keep.header, PublishCI's), or nothing. header itself is not changed:
+// the Nats-Msg-Id goes into a copy.
+func (c *Client) publishStoredData(ctx context.Context, subject string, data []byte, msgID string, header nats.Header) (StoredAck, error) {
 	ctx, cancel := c.publishAcknowledgementClock.WithTimeout(ctx, publishBound)
 	defer cancel()
 	if err := c.connForRequest(ctx); err != nil {
@@ -4250,7 +4267,7 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg, conditional bool
 		}
 		return StoredAck{}, unacknowledged(storedRefusal(c.refused(err, sent)), mayHold)
 	}
-	return StoredAck{Sequence: ack.Sequence, Duplicate: ack.Duplicate, Resent: resent && mayHold}, nil
+	return StoredAck{Stream: ack.Stream, Sequence: ack.Sequence, Duplicate: ack.Duplicate, Resent: resent && mayHold}, nil
 }
 
 // ErrCursorMoved is wrapped by the error of a PublishCursorAt the stream refused because its
@@ -4652,7 +4669,7 @@ func (f *PendingForward) Wait() (StoredAck, error) {
 		if ack.Error != nil {
 			return StoredAck{}, fmt.Errorf("%w: %w", ErrForwardNotStored, duplicateInProcess(ack.Error))
 		}
-		return StoredAck{Sequence: ack.Seq, Duplicate: ack.Duplicate}, nil
+		return StoredAck{Stream: ack.Stream, Sequence: ack.Seq, Duplicate: ack.Duplicate}, nil
 	}
 	if f.unconfirmed != nil {
 		return StoredAck{}, fmt.Errorf("%w: %w", ErrForwardNotStored, f.unconfirmed)

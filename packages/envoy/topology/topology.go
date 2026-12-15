@@ -115,14 +115,15 @@ const ciEventsIdentity = "envoy_stream_id"
 // ciEventsMaxAge at ten times today's demand; the limit is then ten times the measured stored
 // bytes with 30% free. No apply provisions the stream before that proof. The value here is 75,504
 // MiB (73.73 GiB), ten times INFRA-8514's census model of workflow_job alone over 6 hours as the CI
-// lane stores the four recorded examples, filling 70%: it holds about 84% of today's modelled
-// 72 hours and 8.6 hours at ten times, so a full stream at the 72-hour age refuses new messages
-// well before ten times demand. The plan's estimate for workflow_job alone at ten times over 72
-// hours with 30% free is about 950 GB per replica.
+// lane stores the four recorded examples, signed (their stored size, signature headers included,
+// is TestTheCIEventsLimitAwaitsTheLoadProofAndHoldsTodaysAge's), filling 72%: today's modelled
+// 72 hours fill about 87% of it, and it holds 8.3 hours at ten times, so a full stream at the
+// 72-hour age refuses new messages well before ten times demand. The plan's estimate for
+// workflow_job alone at ten times over 72 hours with 30% free is about 950 GB per replica.
 const ciEventsMaxBytes = 75_504 << 20
 
 // ciEventsLimitSource is where ciEventsMaxBytes comes from: the load proof that sets it.
-const ciEventsLimitSource = `the combined load proof of dispatch://INFRA-3663/artifact/plan-md, "GitHub events and recovery", items 4 and 7: ten times the measured stored bytes per replica over 72 hours, 30% free; until then 75,504 MiB, ten times dispatch://INFRA-8514's census model of workflow_job over 6 hours at 70% (dispatch://INFRA-7052/comment/6f32fb7a-38f8-4b67-b5c8-f10d91175e6e)`
+const ciEventsLimitSource = `the combined load proof of dispatch://INFRA-3663/artifact/plan-md, "GitHub events and recovery", items 4 and 7: ten times the measured stored bytes per replica over 72 hours, 30% free; until then 75,504 MiB, ten times dispatch://INFRA-8514's census model of workflow_job over 6 hours at 72% (dispatch://INFRA-7052/comment/6f32fb7a-38f8-4b67-b5c8-f10d91175e6e)`
 
 // Store is one row of the table: a stream or a bucket, its declared consumers, its owner and the
 // source of its settings. Exactly one of Stream and Bucket is set.

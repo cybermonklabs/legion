@@ -81,6 +81,7 @@ import (
 	"github.com/sjawhar/envoy/internal/serverwait"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/webhook"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -946,14 +947,16 @@ func registeringProjects(r *http.Request) []string {
 }
 
 // The variables an edge listener refuses to start beside: each admits a caller by something other
-// than a broker token, or serves a route the edge does not. ENVOY_DISPATCH_PRINCIPAL is among
-// them: it names the one identity-token caller whose send may carry a role mark (sendHandler), and
-// Dispatch sends through a shared listener, as no session of the edge sends as Dispatch.
+// than a broker token, or serves a route the edge does not, as the GitHub route's CI-lane signing
+// key does. ENVOY_DISPATCH_PRINCIPAL is among them: it names the one identity-token caller whose
+// send may carry a role mark (sendHandler), and Dispatch sends through a shared listener, as no
+// session of the edge sends as Dispatch.
 var edgeRefusedSettings = []string{
 	"ENVOY_API_TOKEN",
 	"ENVOY_DISPATCH_PRINCIPAL",
 	"ENVOY_WEBHOOKS",
 	"ENVOY_GITHUB_WEBHOOK_SECRET",
+	webhook.CISigningKeyEnvVar,
 	"ENVOY_SLACK_SIGNING_SECRET",
 }
 

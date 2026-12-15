@@ -1,7 +1,9 @@
 package bus
 
 import (
+	"bytes"
 	"context"
+	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"slices"
@@ -16,6 +18,106 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+// testCISigner signs the CI-lane publishes of this package's test clients (countedClient and the
+// rows below), as the webhook listener's key signs its own.
+var testCISigner = contracts.NewCISigner(ed25519.NewKeyFromSeed(bytes.Repeat([]byte{7}, ed25519.SeedSize)))
+
+// ciItem is a workflow_job envelope of acme/widgets for delivery.
+func ciItem(delivery string) contracts.Envelope {
+	return contracts.GithubWorkflowJobEnvelope(contracts.GithubEnvelopeInput{
+		Event: contracts.GithubWorkflowJob, Delivery: delivery,
+		Body:    map[string]any{"repository": map[string]any{"full_name": "acme/widgets"}},
+		EventID: "event-" + delivery, TraceID: "trace-" + delivery,
+	}, []byte(`{"repository":{"full_name":"acme/widgets"}}`))
+}
+
+// A CI-lane publish is stored signed by the client's key for its subject and its delivery, so a
+// reader holding the key's id verifies the stored message as it reads it; the acknowledgement
+// names CIEventsStream.
+func TestACIPublishIsStoredSignedForItsSubjectAndDelivery(t *testing.T) {
+	t.Parallel()
+	client, _ := countedClient(t)
+	if _, err := client.JS().AddStream(&nats.StreamConfig{
+		Name: CIEventsStream, Subjects: []string{contracts.CITopicPrefix + ">"}, Storage: nats.MemoryStorage,
+	}, nats.Context(rowWait(t))); err != nil {
+		t.Fatalf("make %s: %v", CIEventsStream, err)
+	}
+	item := ciItem("d-signed")
+	ack, err := client.PublishCI(rowWait(t), item)
+	if err != nil || ack.Stream != CIEventsStream || ack.Sequence == 0 {
+		t.Fatalf("the CI publish = %+v, %v; want a new copy on %s", ack, err, CIEventsStream)
+	}
+	stored, err := client.JS().GetMsg(CIEventsStream, ack.Sequence, nats.Context(rowWait(t)))
+	if err != nil {
+		t.Fatalf("read %s at %d: %v", CIEventsStream, ack.Sequence, err)
+	}
+	keys, err := contracts.ParseCIVerifyKeys(testCISigner.KeyID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	verified, err := contracts.VerifyCIMessage(keys, stored.Subject, stored.Header, stored.Data)
+	if err != nil {
+		t.Fatalf("the stored message does not verify: %v", err)
+	}
+	if verified.Delivery != "d-signed" || verified.Event != contracts.GithubWorkflowJob || verified.KeyID != testCISigner.KeyID() || stored.Subject != item.Topic {
+		t.Errorf("verified %+v on %s, want delivery d-signed, event %s and key %s on %s", verified, stored.Subject, contracts.GithubWorkflowJob, testCISigner.KeyID(), item.Topic)
+	}
+}
+
+// A client with no signing key publishes nothing on the CI lane: a reader would refuse the
+// unsigned message, so the publish answers ErrCIUnsigned before anything is sent.
+func TestACIPublishWithNoSigningKeySendsNothing(t *testing.T) {
+	t.Parallel()
+	client, err := ConnectOwningStream([]string{testnats.URL(t)}, WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour))
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(client.Close)
+	if _, err := client.JS().AddStream(&nats.StreamConfig{
+		Name: CIEventsStream, Subjects: []string{contracts.CITopicPrefix + ">"}, Storage: nats.MemoryStorage,
+	}, nats.Context(rowWait(t))); err != nil {
+		t.Fatalf("make %s: %v", CIEventsStream, err)
+	}
+	if ack, err := client.PublishCI(rowWait(t), ciItem("d-unsigned")); !errors.Is(err, ErrCIUnsigned) || ack != (StoredAck{}) {
+		t.Fatalf("a CI publish with no signing key = %+v, %v; want ErrCIUnsigned", ack, err)
+	}
+	info, err := client.JS().StreamInfo(CIEventsStream, nats.Context(rowWait(t)))
+	if err != nil || info.State.Msgs != 0 {
+		t.Fatalf("%s holds %v messages (%v), want none", CIEventsStream, info, err)
+	}
+}
+
+// An acknowledgement that names another stream, or CIEventsStream at no sequence, names no copy
+// CIEventsStream holds, whatever sent it: here a core subscriber on the CI subject, with no CI
+// stream on the server. The publish fails wrapping ErrCINotStored, so the webhook route answers
+// it 503, and so does every other caller of the publish.
+func TestACIPublishAcknowledgedFromNoCopyOnTheCIStreamFails(t *testing.T) {
+	t.Parallel()
+	for _, ack := range []string{`{"stream":"` + Stream + `","seq":7}`, `{"stream":"` + CIEventsStream + `","seq":0}`} {
+		t.Run(ack, func(t *testing.T) {
+			t.Parallel()
+			url := testnats.URL(t)
+			client, err := ConnectOwningStream([]string{url}, WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour), WithCISigner(testCISigner))
+			if err != nil {
+				t.Fatalf("connect: %v", err)
+			}
+			t.Cleanup(client.Close)
+			responder := testnats.Connect(t, url)
+			t.Cleanup(responder.Close)
+			if _, err := responder.Subscribe(contracts.CITopicPrefix+">", func(m *nats.Msg) { _ = m.Respond([]byte(ack)) }); err != nil {
+				t.Fatalf("subscribe the responder: %v", err)
+			}
+			if err := responder.FlushWithContext(rowWait(t)); err != nil {
+				t.Fatalf("flush the responder: %v", err)
+			}
+			got, err := client.PublishCI(rowWait(t), ciItem("d-no-copy"))
+			if !errors.Is(err, ErrCINotStored) || got != (StoredAck{}) {
+				t.Fatalf("a CI publish answered %s = %+v, %v; want ErrCINotStored", ack, got, err)
+			}
+		})
+	}
+}
 
 // nats-server answers a full DiscardNew stream and a closed store with the same code, 10077, and
 // tells them apart only by the description. A CI-lane publish names the first ErrCIStreamFull, which
@@ -79,11 +181,7 @@ func TestACIPublishNoStreamTookIsSentAgainWhileTheCIStreamCapturesIt(t *testing.
 			counted.off.Store(false)
 		}
 	}
-	item := contracts.GithubWorkflowJobEnvelope(contracts.GithubEnvelopeInput{
-		Event: contracts.GithubWorkflowJob, Delivery: "d-leader-change",
-		Body:    map[string]any{"repository": map[string]any{"full_name": "acme/widgets"}},
-		EventID: "event-leader-change", TraceID: "trace-leader-change",
-	}, []byte(`{"repository":{"full_name":"acme/widgets"}}`))
+	item := ciItem("d-leader-change")
 	ack, err := client.PublishCI(rowWait(t), item)
 	sent := counted.messages()
 	if err != nil {
@@ -138,6 +236,7 @@ func TestACIPublishUnderTheWebhookListenersGrantWithNoCIStreamIsSentOnce(t *test
 				WithReplicas(1),
 				WithKeepInterval(time.Hour),
 				WithStreamSubjectsRefresh(time.Hour),
+				WithCISigner(testCISigner),
 			)
 			if err != nil {
 				t.Fatalf("connect as the granted user: %v", err)
@@ -154,11 +253,7 @@ func TestACIPublishUnderTheWebhookListenersGrantWithNoCIStreamIsSentOnce(t *test
 					end()
 				}
 			}
-			item := contracts.GithubWorkflowJobEnvelope(contracts.GithubEnvelopeInput{
-				Event: contracts.GithubWorkflowJob, Delivery: "d-no-ci-stream",
-				Body:    map[string]any{"repository": map[string]any{"full_name": "acme/widgets"}},
-				EventID: "event-no-ci-stream", TraceID: "trace-no-ci-stream",
-			}, []byte(`{"repository":{"full_name":"acme/widgets"}}`))
+			item := ciItem("d-no-ci-stream")
 			_, err = client.PublishCI(ctx, item)
 			if !errors.Is(err, nats.ErrNoStreamResponse) || errors.Is(err, ErrUnacknowledged) {
 				t.Fatalf("a CI publish with %s absent = %v, want nats.ErrNoStreamResponse without ErrUnacknowledged", CIEventsStream, err)

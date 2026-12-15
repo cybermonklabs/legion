@@ -61,6 +61,8 @@ The three share one module, which pins their dependency versions, and one image;
 
 - A NATS subject Envoy sends has one exported name in its owning package, and `natsgrant` builds every grant from those names, so a client and its grant agree.
 
+- A reader of the CI lane, `notifications.ci.>`, applies a message only once `contracts.VerifyCIMessage` accepts the webhook listener's signature on it, since any client of the hub's account can have the server store bytes on a CI subject.
+
 - A topic is compared only through `contracts.TopicForms`: issue, agent and role subjects have an old and a project form.
 
 - The envelope, the shared constants, the Dispatch tool specs and the block schema are generated from `packages/contracts`.

@@ -845,8 +845,9 @@ func Daemon() Permissions {
 // CI events stream store the republished message. Like every grant that holds a JetStream API
 // request, it can also have the server store a JetStream answer on a reply subject of its choosing,
 // a CI subject among them, with bytes it chose by writing a key of a bucket it writes
-// (operatorReleased's comment). The comment on dispatchLane says which grants hold that update and
-// what closes the gap.
+// (operatorReleased's comment). Every reader of the CI lane refuses such bytes, which carry no
+// signature of the webhook listener's key (contracts.VerifyCIMessage). The comment on dispatchLane
+// says which grants hold that update and what closes the gap on the other two lanes.
 //
 // That subscribe is this set's own, not one it takes from the session's: SessionPattern holds it
 // no longer. It is the reach the sessions sharing a host user already have - one user is one

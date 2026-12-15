@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/fixtureenv"
 	"github.com/sjawhar/envoy/internal/ghrename"
 )
@@ -238,6 +239,57 @@ func TestLoadWebhookConfigReadsTheMergeWindowAppID(t *testing.T) {
 			}
 			if cfg.GitHub.MergeWindowAppID != tc.want {
 				t.Fatalf("GitHub.MergeWindowAppID = %q, want %q", cfg.GitHub.MergeWindowAppID, tc.want)
+			}
+		})
+	}
+}
+
+// ENVOY_CI_SIGNING_KEY is the seed of the key the route signs CI-lane messages with, read with its
+// secret's final newline. Unset or blank, the route has no key and stores no workflow_job; a value
+// that is not a seed refuses the start and names the variable.
+func TestLoadWebhookConfigReadsTheCISigningKey(t *testing.T) {
+	seed := strings.Repeat("A", 43)
+	signer, err := contracts.ParseCISigningKey(seed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		value, keyID, err string
+		unset             bool
+	}{
+		{unset: true},
+		{value: "  "},
+		{value: seed + "\n", keyID: signer.KeyID()},
+		{value: "not-a-key", err: CISigningKeyEnvVar + ": "},
+		{value: strings.Repeat("A", 44) + "=", err: CISigningKeyEnvVar + ": "},
+	} {
+		name := fmt.Sprintf("%q", tc.value)
+		if tc.unset {
+			name = "unset"
+		}
+		t.Run(name, func(t *testing.T) {
+			clearEnvoyEnvironment(t)
+			t.Setenv("ENVOY_WEBHOOKS", "github")
+			t.Setenv("ENVOY_GITHUB_WEBHOOK_SECRET", "s")
+			t.Setenv("ENVOY_VERDICT_APP_ID", "5341240")
+			if !tc.unset {
+				t.Setenv(CISigningKeyEnvVar, tc.value)
+			}
+			cfg, err := LoadWebhookConfig()
+			if tc.err != "" {
+				if err == nil || !strings.HasPrefix(err.Error(), tc.err) {
+					t.Fatalf("LoadWebhookConfig() error = %v, want one opening %q", err, tc.err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("LoadWebhookConfig() error = %v, want none", err)
+			}
+			switch got := cfg.GitHub.CISigner; {
+			case tc.keyID == "" && got != nil:
+				t.Fatalf("GitHub.CISigner holds key %s, want none", got.KeyID())
+			case tc.keyID != "" && (got == nil || got.KeyID() != tc.keyID):
+				t.Fatalf("GitHub.CISigner = %v, want key %s", got, tc.keyID)
 			}
 		})
 	}

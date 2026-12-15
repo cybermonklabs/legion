@@ -19,6 +19,9 @@ const BodyBudgetEnvVar = "ENVOY_WEBHOOK_BODY_BUDGET"
 // MergeWindowAppEnvVar names the merge window's App (GitHubWebhook.MergeWindowAppID).
 const MergeWindowAppEnvVar = "ENVOY_MERGE_WINDOW_APP_ID"
 
+// CISigningKeyEnvVar holds the webhook listener's CI-lane signing key (GitHubWebhook.CISigner).
+const CISigningKeyEnvVar = "ENVOY_CI_SIGNING_KEY"
+
 // WebhookConfig holds parsed configuration for enabled webhook providers.
 // Nil pointer = provider not enabled.
 type WebhookConfig struct {
@@ -55,6 +58,12 @@ type GitHubWebhook struct {
 	// it. The pair is one-way — a current name is published under its former name, never the
 	// other way round — and the zero value configures none.
 	RepositoryRenames ghrename.Renames
+	// CISigner signs each CI-lane message the route publishes (bus.WithCISigner), from
+	// CISigningKeyEnvVar: the Ed25519 seed as base64url with no padding
+	// (contracts.ParseCISigningKey). Nil where the variable is unset or blank: the route then
+	// stores no workflow_job and answers each one 503, since every reader refuses an unsigned
+	// message. A value that is not a key refuses the start.
+	CISigner *contracts.CISigner
 }
 
 // SlackWebhook holds Slack-specific webhook configuration.
@@ -151,12 +160,19 @@ func loadGitHub(cfg *WebhookConfig) error {
 	if mergeWindowAppID != "" && !contracts.IsGithubAppID(mergeWindowAppID) {
 		return fmt.Errorf("%s %q is not a GitHub App id: a whole number above 0, with no leading zero", MergeWindowAppEnvVar, mergeWindowAppID)
 	}
+	var ciSigner *contracts.CISigner
+	if text := strings.TrimSpace(os.Getenv(CISigningKeyEnvVar)); text != "" {
+		if ciSigner, err = contracts.ParseCISigningKey(text); err != nil {
+			return fmt.Errorf("%s: %w", CISigningKeyEnvVar, err)
+		}
+	}
 	cfg.GitHub = &GitHubWebhook{
 		Secret:            strings.TrimSpace(os.Getenv("ENVOY_GITHUB_WEBHOOK_SECRET")),
 		MentionTrigger:    trigger,
 		VerdictAppID:      verdictAppID,
 		MergeWindowAppID:  mergeWindowAppID,
 		RepositoryRenames: renames,
+		CISigner:          ciSigner,
 	}
 	return nil
 }

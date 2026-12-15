@@ -4,6 +4,7 @@ go_library(
     name = "contracts",
     srcs = [
         "ci_lane.go",
+        "ci_signature.go",
         "dedupe.go",
         "dispatch_frame.go",
         "dispatch_frame_generated.go",
@@ -105,6 +106,7 @@ go_test(
         "approval_frame_test.go",
         "ci_lane_test.go",
         "ci_observations_test.go",
+        "ci_signature_test.go",
         "dedupe_test.go",
         "dispatch_frame_test.go",
         "envelope_size_test.go",

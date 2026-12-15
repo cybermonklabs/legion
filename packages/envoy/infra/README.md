@@ -5062,9 +5062,15 @@ It has no age limit: its byte limit is a capacity budget, not an expiry.
 Its durable must exist before publication starts, because interest retention keeps no revision
 when no consumer wants it.
 `ENVOY_CI_EVENTS` is the CI lane's stream: the webhook listener stores each GitHub `workflow_job`
-delivery there, raw, on `notifications.ci.<owner>.<repo>.workflow_job`.
+delivery there, raw, on `notifications.ci.<owner>.<repo>.workflow_job`, signed with its key
+(`ENVOY_CI_SIGNING_KEY`).
 It captures `notifications.ci.>` alone, keeps limits retention, file storage and three replicas,
 and discards new, so a full CI stream refuses CI events and nothing else.
+Other clients of the hub's account can still have bytes stored on it, through a reply subject or
+a republish (below); every reader refuses those, since they carry no signature of the listener's
+key (`contracts.VerifyCIMessage`), but they take its room. A stream they fill refuses the
+listener's deliveries, each answered 503, which a redelivery asked of GitHub and the recovery
+sweep then cover, and the deployment's alert on the stream's stored bytes reports it filling.
 Its age is 72 hours, so a restore of the event store from its nightly backup, a missed night
 included, replays from it, and its duplicate window is 2 minutes. Its byte limit, 75,504 MiB, is
 a stand-in: the combined load proof (INFRA-3663's plan, "GitHub events and recovery", items 4 and
@@ -6118,15 +6124,16 @@ of them but `HostPermissions`, which the host's listener and every session on th
 Such a session can update the stream to add a subject transform, or a `Sources` entry with
 transforms, and then publish on a subject the deny allows: the stream stores that message under
 Dispatch's lane or GitHub's, and the daemon trusts it there. It can instead add a republish into
-`notifications.ci.`: `ENVOY_CI_EVENTS` stores the republished message, and the event store reads
-it as GitHub's, though no set here may create or update that stream. And every set that holds a
-JetStream API request, `HostPermissions` among them, can have the server store a JetStream answer
-on a reply subject of its choosing, under any of the three lanes (the comment on natsgrant's
-`operatorReleased` says which sets can choose the stored bytes). No other session can:
-`SessionPermissions`, the hub's shared session user, and `natsgrant.Session`, the grant of a
-session the auth service admits, hold no stream call and no JetStream API request. The gap stays
-open for a host's sessions until they connect through the auth service in place of the shared
-host user.
+`notifications.ci.`: `ENVOY_CI_EVENTS` stores the republished message, though no set here may
+create or update that stream. And every set that holds a JetStream API request,
+`HostPermissions` among them, can have the server store a JetStream answer on a reply subject of
+its choosing, under any of the three lanes (the comment on natsgrant's `operatorReleased` says
+which sets can choose the stored bytes). No other session can: `SessionPermissions`, the hub's
+shared session user, and `natsgrant.Session`, the grant of a session the auth service admits, hold
+no stream call and no JetStream API request. On Dispatch's lane and GitHub's the gap stays open
+for a host's sessions until they connect through the auth service in place of the shared host
+user. On the CI lane every reader refuses such a message, which carries no signature of the
+webhook listener's key, so there the reach is the stream's room (`ENVOY_CI_EVENTS`, above).
 
 It subscribes to `_INBOX.>`, and to the role lanes in the queue group every listener shares,
 `notifications.role.> envoy-roles`, so each role message is forwarded once whichever machine's
@@ -6214,8 +6221,9 @@ registrations `no_grant`. Its publish direction keeps the base entries' deny of 
 GitHub's lane and the CI lane, so no session on the host publishes directly on any of them. A
 session on the host can still have a message stored under each of the three lanes, by an update
 of the notification stream that adds a subject transform or a republish into `notifications.ci.`,
-or by a JetStream answer on a reply subject it chooses, until the host's sessions connect through
-the auth service (see the base entries' deny above). A
+or by a JetStream answer on a reply subject it chooses: on Dispatch's lane and GitHub's until the
+host's sessions connect through the auth service (see the base entries' deny above), and on the
+CI lane as bytes every reader refuses, unsigned by the webhook listener's key. A
 `gcp:NatsHub` user with `machineId` holds it, and a hub's own `listener` holds
 `ListenerPermissions` for the hub's hostname. Sharing one user makes the host one
 trust domain: any process that reaches the server as it, a listener's own process or any session on

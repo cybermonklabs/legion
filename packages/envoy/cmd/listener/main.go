@@ -1595,6 +1595,16 @@ func main() {
 		logger.Info("github repository renames: every envelope of the current repository is published a second time under the former name",
 			slog.String("renames", github.RepositoryRenames.String()))
 	}
+	// The CI lane's key: its id is what each reader of the lane lists (ENVOY_CI_VERIFY_KEYS), so the
+	// line names it; without a key the route stores no workflow_job, which the line says at once
+	// rather than at the first delivery.
+	if github := webhookCfg.GitHub; github != nil {
+		if github.CISigner != nil {
+			logger.Info("github ci lane: each workflow_job is signed with the key of "+webhook.CISigningKeyEnvVar, slog.String("ci_key_id", github.CISigner.KeyID()))
+		} else {
+			logger.Warn(webhook.CISigningKeyEnvVar + " unset: the github ci lane stores no workflow_job and answers each one 503, since every reader refuses an unsigned message")
+		}
+	}
 
 	// Phase 2: Serve on the socket the listener inherited (ENVOY_LISTEN_FD) or bind its address,
 	// in the main goroutine before any NATS work begins, so /healthz is reachable as soon as Serve
@@ -1699,8 +1709,13 @@ func main() {
 	// "waiting" and reads no sentinel.
 	var startingClient atomic.Pointer[bus.Client]
 	start := newNATSStart(listenerCredentialWait)
-	// The main client, role lane and session consumers all take these options through start.
+	// The main client, role lane and session consumers all take these options through start. The
+	// CI lane's key goes to each of them, and only the main client publishes on the lane
+	// (openWebhooks).
 	start.extra = dialOptions
+	if github := webhookCfg.GitHub; github != nil && github.CISigner != nil {
+		start.extra = append(slices.Clip(start.extra), bus.WithCISigner(github.CISigner))
+	}
 	registerProbeRoutes(mux, &deps, missing, &startingClient, start, func(health *listenerwire.Health) { issuerHealthFields(apiAuthConfig, health) })
 
 	// GaugeFunc for consumer pending — queries NATS at scrape time
@@ -1869,7 +1884,11 @@ func main() {
 	// carries the configured pairs, which the start-up line above names; a listener with no GitHub
 	// route configures none and publishes exactly what the client publishes.
 	publisher := ghrename.Publishing(client, renames, logger)
-	openWebhooks(webhookGate, hooks, publisher, client, ciStore)
+	var ciLane webhook.CILane
+	if github := webhookCfg.GitHub; github != nil && github.CISigner != nil {
+		ciLane = client
+	}
+	openWebhooks(webhookGate, hooks, publisher, ciLane, ciStore)
 	logger.Info("envoy-listener webhooks open (NATS connected)")
 
 	// The registry and its cache watcher log through the listener's own handler, so its role-restore

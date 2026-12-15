@@ -174,11 +174,12 @@ func ciEventsStream(t *testing.T, js nats.JetStreamContext, limit int64) {
 }
 
 // On a real server holding the notification stream and the table's CI events stream: a
-// workflow_job is stored on the CI stream once, under github.<delivery>, raw, and a resend of the
-// same delivery is a duplicate; once the CI stream is full (the negative control of c-ci-queue)
-// the route answers each workflow_job 503 with Retry-After and counts it full, the CI stream keeps
-// every message it held, and the notification stream still stores a push. With no CI stream at
-// all a workflow_job is answered 503 and counted failed.
+// workflow_job is stored on the CI stream once, under github.<delivery>, raw, signed by the
+// listener's key for its delivery, and a resend of the same delivery is a duplicate; once the CI
+// stream is full (the negative control of c-ci-queue) the route answers each workflow_job 503 with
+// Retry-After and counts it full, the CI stream keeps every message it held, and the notification
+// stream still stores a push. With no CI stream at all a workflow_job is answered 503 and counted
+// failed.
 func TestTheCILaneStoresEachWorkflowJobOnItsOwnStreamAndAFullOneRefusesNothingElse(t *testing.T) {
 	t.Parallel()
 	client, err := connectOwningStream(t, []string{testnats.URL(t)}, bus.WithStreamMaxBytes(1<<20))
@@ -206,6 +207,13 @@ func TestTheCILaneStoresEachWorkflowJobOnItsOwnStreamAndAFullOneRefusesNothingEl
 	}
 	if held.Payload != string(body) || msg.Header.Get(nats.MsgIdHdr) != "github.d-stored" {
 		t.Fatalf("stored payload %q under id %q, want the body under github.d-stored", held.Payload, msg.Header.Get(nats.MsgIdHdr))
+	}
+	keys, err := contracts.ParseCIVerifyKeys(testCISigner.KeyID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if verified, err := contracts.VerifyCIMessage(keys, msg.Subject, msg.Header, msg.Data); err != nil || verified.Delivery != "d-stored" {
+		t.Fatalf("the stored workflow_job verifies as %+v, %v; want delivery d-stored", verified, err)
 	}
 	if info, err := js.StreamInfo(bus.Stream); err != nil || info.State.Msgs != 0 {
 		t.Fatalf("the notification stream holds %+v (%v), want no CI event", info, err)

@@ -2,6 +2,7 @@ package topology_test
 
 import (
 	"bytes"
+	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -292,8 +293,9 @@ func TestTheCIEventsSubjectsAreTheCILaneAloneAndNoOtherStreams(t *testing.T) {
 const modelledWorkflowJobBytes72h = 58_201_874_522
 
 // storedPerRawByte is what the CI lane stores of the four recorded workflow_job examples, each
-// compacted as GitHub sends a body: the encoded envelope with its subject and the two headers
-// bus.PublishCI writes, over the bodies' own bytes. The ids are 32 hex digits, as id.New makes.
+// compacted as GitHub sends a body: the encoded envelope with its subject and the headers
+// bus.PublishCI writes, its message id, the stream it expects and the listener's signature
+// (contracts.CISigner), over the bodies' own bytes. The ids are 32 hex digits, as id.New makes.
 func storedPerRawByte(t *testing.T) *big.Rat {
 	t.Helper()
 	const delivery = "72d3162e-cc78-11e3-81ab-4c9367dc0958"
@@ -316,7 +318,14 @@ func storedPerRawByte(t *testing.T) *big.Rat {
 		if err != nil {
 			t.Fatal(err)
 		}
+		signature, err := contracts.NewCISigner(ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize))).Sign(item.Topic, delivery, encoded, time.Now())
+		if err != nil {
+			t.Fatal(err)
+		}
 		headers := len(nats.MsgIdHdr+": "+item.DedupeKey) + len(nats.ExpectedStreamHdr+": "+topology.CIEventsStream)
+		for name, value := range signature {
+			headers += len(name + ": " + value)
+		}
 		stored := len(encoded) + len(item.Topic) + headers
 		t.Logf("%s: body %d B, stored %d B", action, raw.Len(), stored)
 		rawTotal += int64(raw.Len())

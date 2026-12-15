@@ -535,12 +535,12 @@ func (p *countedPublisher) messages() []uint64 {
 }
 
 // countedClient is a client owning the notification stream on the test's own server, whose stored
-// path sends through the counting publisher it returns. Its keeper and its own read of the
-// deployed stream's subjects run only every hour, so neither puts back nor reads a change a row
-// makes to the stream.
+// path sends through the counting publisher it returns, and which signs CI-lane publishes with
+// testCISigner. Its keeper and its own read of the deployed stream's subjects run only every hour,
+// so neither puts back nor reads a change a row makes to the stream.
 func countedClient(t *testing.T) (*Client, *countedPublisher) {
 	t.Helper()
-	client, err := ConnectOwningStream([]string{testnats.URL(t)}, WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour))
+	client, err := ConnectOwningStream([]string{testnats.URL(t)}, WithKeepInterval(time.Hour), WithStreamSubjectsRefresh(time.Hour), WithCISigner(testCISigner))
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

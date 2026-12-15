@@ -13,7 +13,7 @@ import (
 )
 
 // CILane publishes a CI-lane envelope on the hub's CI events stream: *bus.Client's PublishCI,
-// whose acknowledgement is that stream's alone (it publishes expecting the stream).
+// which signs it with the listener's key and answers only an acknowledgement of that stream.
 type CILane interface {
 	PublishCI(ctx context.Context, item contracts.Envelope) (bus.StoredAck, error)
 }
@@ -52,8 +52,8 @@ func githubHandlerOptions(opts []GitHubOption) githubOptions {
 // it holds or one still in process under the same id; refused because the stream holds its byte
 // limit (full); refused for the delivery's own reason, the same on every resend (refused: a body
 // too large to publish whole, a subject NATS does not accept); and any other failure (failed: no
-// stream answered, a timeout, a denied grant, a closed store, an acknowledgement with no
-// sequence).
+// stream answered, a timeout, a denied grant, a closed store, an acknowledgement with no sequence
+// or from another stream).
 const (
 	ciLaneStored    = "stored"
 	ciLaneDuplicate = "duplicate"

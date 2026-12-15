@@ -346,8 +346,9 @@ func admitsInbox(entry string) bool {
 // Dispatch's lane, GitHub's or the CI lane, and its subscribe denies the CI lane, so no session on
 // the host reads a workflow_job or answers a CI publish. A session on the host can still have a
 // message stored under any of the three lanes, by a stream update that adds a subject transform or
-// a republish, until the host's sessions connect through the auth service; this test checks the
-// denies alone.
+// a republish, until the host's sessions connect through the auth service; on the CI lane every
+// reader refuses it, since it carries no signature of the webhook listener's key. This test checks
+// the denies alone.
 func TestHostPermissionsAreTheListenersThenTheSessions(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, core.Permissions{

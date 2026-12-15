@@ -2,6 +2,7 @@ package webhook
 
 import (
 	"bytes"
+	"crypto/ed25519"
 	"encoding/json"
 	"maps"
 	"net/http"
@@ -206,7 +207,12 @@ func envelopeTopics(items []contracts.Envelope) []string {
 	return topics
 }
 
-// connectOwningStream is bus.ConnectOwningStream for a test of this package, with the client's
+// testCISigner is the CI-lane key of every client connectOwningStream makes, as the webhook
+// listener's own key is its client's.
+var testCISigner = contracts.NewCISigner(ed25519.NewKeyFromSeed(bytes.Repeat([]byte{9}, ed25519.SeedSize)))
+
+// connectOwningStream is bus.ConnectOwningStream for a test of this package, signing CI-lane
+// publishes with testCISigner unless the caller's options name another key, and with the client's
 // lines written to a buffer of its own rather than to slog.Default(), the standard log these tests
 // read. A client can write after its test has ended: Close returns before nats.go runs the
 // connection's close callback, and the recovery that callback starts logs `envoy nats recovery
@@ -219,7 +225,7 @@ func connectOwningStream(t *testing.T, servers []string, options ...bus.ConnectO
 	logs := &logtest.Buffer{}
 	dump := func() { t.Logf("the bus client's log:\n%s", logs.String()) }
 	own := bus.WithLogger(logging.NewWithWriter("test", logs).Slog())
-	client, err := bus.ConnectOwningStream(servers, append(slices.Clone(options), own)...)
+	client, err := bus.ConnectOwningStream(servers, append(append([]bus.ConnectOption{bus.WithCISigner(testCISigner)}, options...), own)...)
 	if err != nil {
 		dump()
 		return nil, err

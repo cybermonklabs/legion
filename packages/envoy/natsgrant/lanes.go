@@ -16,7 +16,8 @@ import (
 //     WebhookListenerHost). That listener's webhook route and its CI summary loop publish every
 //     GitHub event. The Legion daemon applies a merge and a deciding review from an event there.
 //   - The CI lane (contracts.CITopicPrefix): the same user. That listener's webhook route publishes
-//     each GitHub workflow_job delivery there, raw, and the event store reads it as GitHub's.
+//     each GitHub workflow_job delivery there, raw and signed with the listener's key, and the
+//     event store reads it as GitHub's once the signature verifies (contracts.VerifyCIMessage).
 //
 // No other program publishes any of the three. A listener without GitHub's webhook publishes
 // neither GitHub's lane nor the CI lane, and Dispatch asks GitHub to send a missed delivery again
@@ -39,15 +40,17 @@ import (
 // subject the deny allows: the stream stores that message under Dispatch's lane or GitHub's, and
 // the Legion daemon trusts it there. It can instead add a republish whose destination is under
 // notifications.ci.: the CI events stream, ENVOY_CI_EVENTS, captures the republished message and
-// stores it, and the event store reads it as GitHub's, though no grant here may create or update
-// that stream itself. And any grant that holds a JetStream API request, Host among them, can have
-// the server store a JetStream answer on a reply subject of its choosing, under any of the three
-// lanes (operatorReleased's comment says which grants can choose the stored bytes). No other
-// session can change the stream: SessionPattern and Session hold no stream call and no JetStream
-// API request, so neither a session of a hub's shared session user nor a session the auth service
-// admits can. The gap stays open until each session of a host connects through the auth service
-// with its own broker token, holding Session in place of the host user it shares with the
-// listener.
+// stores it, though no grant here may create or update that stream itself. And any grant that
+// holds a JetStream API request, Host among them, can have the server store a JetStream answer on
+// a reply subject of its choosing, under any of the three lanes (operatorReleased's comment says
+// which grants can choose the stored bytes). No other session can change the stream: SessionPattern
+// and Session hold no stream call and no JetStream API request, so neither a session of a hub's
+// shared session user nor a session the auth service admits can. On Dispatch's lane and GitHub's
+// the gap stays open until each session of a host connects through the auth service with its own
+// broker token, holding Session in place of the host user it shares with the listener. On the CI
+// lane every reader refuses such a message, which carries no signature of the webhook listener's
+// key, so there the reach is the stream's capacity: a stream such messages fill refuses the
+// listener's own publishes, each answered 503.
 const (
 	dispatchLane = bus.DispatchTopicPrefix + ">"
 	githubLane   = contracts.GithubTopicPrefix + ">"
