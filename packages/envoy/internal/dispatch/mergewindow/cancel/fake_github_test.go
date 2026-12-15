@@ -440,6 +440,10 @@ func (f *fakeGitHub) list(w http.ResponseWriter, req *request, tooLarge bool) {
 	var matched []*fakeRun
 	for _, run := range f.runs {
 		created := run.CreatedAt.Truncate(time.Second)
+		// The route serves one workflow's runs, so a run of another workflow is in no listing of it.
+		if run.Path != "" && run.Path != ".github/workflows/"+testWorkflow {
+			continue
+		}
 		if run.event() != q.Get("event") || q.Has("status") && run.Status != q.Get("status") ||
 			q.Has("branch") && run.HeadBranch != q.Get("branch") || q.Has("head_sha") && run.HeadSHA != q.Get("head_sha") ||
 			created.Before(from) || created.After(to) || req.At.Before(run.ListedFrom) {

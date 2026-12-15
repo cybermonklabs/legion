@@ -16,16 +16,6 @@ func (w *Worker) SetClaimTiming(span, renewEvery time.Duration) {
 	w.claimSpan, w.renewEvery = span, renewEvery
 }
 
-// Identity is w's identity, which ReleaseWaiting names: a test releases the events w left waiting
-// as w's process would as it stops.
-func (w *Worker) Identity() string { return w.identity() }
-
-// KeepListingAt makes a listing of entry that began at began, naming no run, w's last: a test
-// stands for a listing another event's pass of w made.
-func (w *Worker) KeepListingAt(entry Entry, began time.Time) {
-	w.keepListing(entry, listing{began: began})
-}
-
 // eventColumns is eventColumnNames as a select list.
 var eventColumns = strings.Join(eventColumnNames, ", ")
 

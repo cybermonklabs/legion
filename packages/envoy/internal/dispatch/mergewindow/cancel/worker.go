@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -18,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/mergegroupcancel"
 )
 
 // The worker's bounds. Every wait is a due time a pass persists (Wait),
@@ -42,12 +40,6 @@ const (
 	// eventBudget is how long after its receipt an event may still make a request: past it the
 	// event is handed to CI's own act, whose run started with the group.
 	eventBudget = 5 * time.Minute
-	// listingFresh is how long after a listing of the unfinished runs began the worker lists them
-	// again for a decision: an event whose asking run is found sooner waits until then, and the
-	// events that waited take the one listing the first of them makes. A listing that began after
-	// an event's asking run was found names every run a listing of the event's own would, so a lost
-	// delivery leaves no run out of its decision.
-	listingFresh = 30 * time.Second
 	// defaultClaimSpan is how long a claim, and the request deadline beside it, lasts from its
 	// claim or its last renewal, and from the next due time of an event its pass leaves waiting
 	// (Wait), and defaultRenewEvery how often a pass renews it while it works. The span is three
@@ -114,12 +106,12 @@ var errShutdown = errors.New("the process is stopping")
 //
 // A checks_requested event reuses its saved asking run. Otherwise it verifies a workflow_run hint
 // against GitHub or lists runs by branch and head. It lists the unfinished merge-group runs and the
-// unfinished replacement dispatches on queue branches, or, within listingFresh of the start of the
-// worker's last such listing, waits for the next one, and hands them to
+// unfinished replacement dispatches on queue branches, beside the completed runs of the group's
+// branch and head where it listed none of its own, and hands them to
 // mergegroupcancel.DecideStarted; a destroyed event reads the removed branch and its base twice,
 // ten seconds apart, once the branch no longer names the destroyed head, lists the runs of that
-// head, compares each unfinished head with the base, and hands them to
-// mergegroupcancel.DecideRemoval. The decision is the shared one, never a rule of the
+// head, compares each unfinished head with the base, and hands them to mergegroupcancel.DecideRemoval.
+// The decision is the shared one, never a rule of the
 // worker's own. Each force-cancel the decision gives is recorded attempting before its POST, a
 // compare-and-set on the run's row as the pass read it (RecordAttempt), and its answer after it
 // (RecordAnswer): a 202 or a 409 is never asked again.
@@ -153,25 +145,6 @@ type Worker struct {
 	// scopes is the expiry of the last token of each repository and permission set whose scope
 	// line was written, so a token is described once however many events use it.
 	scopes map[string]time.Time
-	// listings is the last listing of the unfinished runs of each entry the worker took
-	// (pass.unfinishedRuns), and deferred, for each event waiting for the next listing, the time it
-	// waits for and the claim token it waits under: a listing that began then or later is one a
-	// pass of that claim takes.
-	listings map[Entry]listing
-	deferred map[int64]deferral
-}
-
-// deferral is the time an event's decision waits for, under the claim token its pass held.
-type deferral struct {
-	due   time.Time
-	token string
-}
-
-// listing is a listing of an entry's unfinished runs (pass.activeRuns): when it began, and the
-// runs.
-type listing struct {
-	began time.Time
-	runs  []mergegroupcancel.Run
 }
 
 // Run runs the worker until ctx ends: a pass at once, then on each wake and at each due time a
@@ -310,59 +283,6 @@ func (w *Worker) purgeRetained(ctx context.Context, now time.Time) {
 	case events > 0 || calls > 0 || hints > 0:
 		w.log().Info("dispatch: merge group cancel: purged the events and calls past their retention", "retention", Retention, "events", events, "calls", calls, "hints", hints)
 	}
-}
-
-// keptListing is a copy of the worker's last listing of entry's unfinished runs, and false where it
-// took none.
-func (w *Worker) keptListing(entry Entry) (listing, bool) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	kept, ok := w.listings[entry]
-	return listing{began: kept.began, runs: slices.Clone(kept.runs)}, ok
-}
-
-// deferTo records that event id, under claim token, waits for a listing that begins at due or
-// later, and forgets the deferrals due a minute before it, of events another worker took or a
-// decision settled.
-func (w *Worker) deferTo(id int64, token string, due time.Time) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.deferred == nil {
-		w.deferred = map[int64]deferral{}
-	}
-	maps.DeleteFunc(w.deferred, func(_ int64, d deferral) bool { return d.due.Before(due.Add(-time.Minute)) })
-	w.deferred[id] = deferral{due: due, token: token}
-}
-
-// deferredTo is the time event id waits for under claim token (deferTo), and false where it waits
-// for none under that token: a deferral of an earlier claim, which another worker's pass may have
-// followed with a search of its own, binds no later one.
-func (w *Worker) deferredTo(id int64, token string) (time.Time, bool) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	d, ok := w.deferred[id]
-	return d.due, ok && d.token == token
-}
-
-// undefer forgets event id's deferral.
-func (w *Worker) undefer(id int64) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	delete(w.deferred, id)
-}
-
-// keepListing keeps a copy of l as the worker's last listing of entry's unfinished runs, unless the
-// one it keeps began later.
-func (w *Worker) keepListing(entry Entry, l listing) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if kept, ok := w.listings[entry]; ok && kept.began.After(l.began) {
-		return
-	}
-	if w.listings == nil {
-		w.listings = map[Entry]listing{}
-	}
-	w.listings[entry] = listing{began: l.began, runs: slices.Clone(l.runs)}
 }
 
 // logScope writes the safe line naming a token's repository, permissions and expiry, never the
@@ -540,11 +460,6 @@ func (p *pass) finish(ctx context.Context, r result) {
 	waits := func() {
 		p.log.Info("dispatch: merge group cancel waits", "next_due_at", r.next, "why", r.why,
 			"first_snapshot", snapshotAttr(r.first), "second_snapshot", snapshotAttr(r.second), "last_read", snapshotAttr(r.last))
-	}
-	if r.disposition != dispositionWait {
-		// A deferral holds only while its event waits: a decided event opened again finds its
-		// asking run anew, and no listing from before that may stand for its own.
-		p.w.undefer(p.ev.ID)
 	}
 	var err error
 	switch r.disposition {

@@ -106,9 +106,10 @@ func (r *rig) attempts() []attempt {
 }
 
 // kind is what an attempt asked for, by the names the counts carry: the installation lookup, the
-// grant read and a token's mint, each under the cancel App's JWT; the asking run's listing and the
-// listings of the runs the decision judges, each later page apart from the first; a run's read by
-// its ID; the removed branch's and the base's ref reads; a compare; and a force-cancel.
+// grant read and a token's mint, each under the cancel App's JWT; the asking run's listing, the
+// listing of the group's completed runs a hinted pass makes, and the listings of the runs the
+// decision judges, each later page apart from the first; a run's read by its ID; the removed
+// branch's and the base's ref reads; a compare; and a force-cancel.
 func (a attempt) kind() string {
 	switch a.sent.Kind {
 	case "installation":
@@ -119,8 +120,11 @@ func (a attempt) kind() string {
 		return "token_mint"
 	case "list":
 		kind := "run_list"
-		if a.line["call"] == "asking_lookup" {
+		switch a.line["call"] {
+		case "asking_lookup":
 			kind = "asking_list"
+		case "asking_completed":
+			kind = "asking_completed_list"
 		}
 		if a.sent.Query.Get("page") != "1" {
 			kind += "_next_page"
@@ -270,9 +274,9 @@ func TestEverySharedCaseCountsCancelRequests(t *testing.T) {
 // found on the last read and absent through three minutes, its listing answered 304, paged
 // listings, the 1,000-result split, the size refusal, every read tried as often as the worker
 // permits, the removal's wait to 60 s, a cold, a warm and an expired token, a missing grant, an
-// unknown attempt's recovery, a hint GitHub refused, a second event 10 s and 30 s after the
-// worker's listing of the unfinished runs, and a third event of that burst. Each holds the
-// attempts of its one event, by delivery GUID, and those answered 304, to the constants it names.
+// unknown attempt's recovery, a hint GitHub refused, and an event whose hinted run a run of its
+// branch and head created before it replaces. Each holds the attempts of its one event, by
+// delivery GUID, and those answered 304, to the constants it names.
 // A row that names a TestMergeGroupCancelCases row runs that row, whose own checks hold the path
 // it counts.
 var budgetBoundaries = []struct {
@@ -378,9 +382,7 @@ var budgetBoundaries = []struct {
 	{"missing-actions-write", "started", "guid-b", 13, 0, traceRow("missing-actions-write")},
 	{"unknown-attempt-recovered", "started", "guid-b", 31, 0, traceRow("unknown-attempt-still-unfinished")},
 	{"refused-hint-read-once", "started", "guid-b", 16, 0, traceRow("a-refused-hint-is-read-once")},
-	{"second-event-waits-for-next-listing", "started", "guid-d", 13, 0, traceRow("a-second-event-within-30-s-waits-for-the-next-listing")},
-	{"burst-event-takes-shared-listing", "started", "guid-x", 2, 0, traceRow("a-burst-of-events-within-30-s-shares-one-listing")},
-	{"listing-30s-old", "started", "guid-d", 13, 0, traceRow("a-listing-30-s-old-is-not-waited-for")},
+	{"earlier-run-of-a-hinted-group", "started", "guid-d", 13, 0, traceRow("an-earlier-unfinished-run-of-the-hinted-branch-and-head-is-the-asking-run")},
 }
 
 // everyReadAnsweredThirdTime is a fault that answers 502 to the first two attempts of every read
