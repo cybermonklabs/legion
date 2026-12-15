@@ -2,7 +2,6 @@ package api
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -64,31 +63,39 @@ func TestEveryGateNameACommentNamesExists(t *testing.T) {
 // declaredGateNames is every refuse… or within… name the repository declares, in any language: a
 // Go func, method, struct field or variable, or a TypeScript function, const or field. Comment
 // lines are left out before the declarations are read, so a citation never declares its own name.
-// It reads the files git tracks, so an ignored build directory is not read.
+// It reads every Go and TypeScript file under root (repositoryRoot) but those of the directories
+// that hold no file git tracks (repositoryWalkSkips), so an ignored build directory is not read.
+// Under Bazel root holds //:tree, which is the files git tracks.
 func declaredGateNames(root string) (map[string]bool, error) {
-	out, err := exec.Command("git", "-C", root, "ls-files", "-z", "*.go", "*.ts", "*.tsx").Output()
-	if err != nil {
-		return nil, err
-	}
 	declaration := regexp.MustCompile(`(?m)^(?:func (?:\([^)]*\) )?|\s*(?:export )?(?:async )?function |\s*(?:export )?(?:const|let|var) |\s+)((?:refuse|within)[A-Z][A-Za-z0-9]*)\s*[\(=:\w\[\]*.]`)
 	declared := map[string]bool{}
-	for _, name := range strings.Split(strings.TrimRight(string(out), "\x00"), "\x00") {
-		if name == "" {
-			continue
-		}
-		content, err := os.ReadFile(filepath.Join(root, name))
+	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
 		if err != nil {
-			return nil, err
+			return err
+		}
+		if entry.IsDir() {
+			if path != root && repositoryWalkSkips[entry.Name()] {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if extension := filepath.Ext(path); extension != ".go" && extension != ".ts" && extension != ".tsx" {
+			return nil
+		}
+		content, err := os.ReadFile(path)
+		if err != nil {
+			return err
 		}
 		text := string(content)
 		if !mayNameGate(text) {
-			continue
+			return nil
 		}
 		for _, match := range declaration.FindAllStringSubmatch(withoutCommentLines(text), -1) {
 			declared[match[1]] = true
 		}
-	}
-	return declared, nil
+		return nil
+	})
+	return declared, err
 }
 
 // mayNameGate is a necessary, not sufficient, condition for a declaration or citation: either

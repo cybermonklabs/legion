@@ -29,7 +29,7 @@ A step between them makes the module cache writable, since go-daemon's modules a
 ## Declared runtime inputs and the frozen rc
 
 After services start, `service` writes `$RUNNER_TEMP/runtime.bazelrc` once.
-`runtime-inputs services` records the same full set of service images and settings on every nonempty arm64 leg, including the pg-stat-statements service.
+`runtime-inputs services` records the job's service images and settings.
 The step appends existing pre-freeze collectors and, on arm64, `GOCACHE` at the fixed restored path.
 Runner executable and library bytes are declared by `runtime-inputs runner`.
 The caller's whole workflow file is not a runtime dependency and is not hashed into test identity.

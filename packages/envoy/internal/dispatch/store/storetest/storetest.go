@@ -95,9 +95,9 @@ const DatabaseURLEnv = "DISPATCH_TEST_DATABASE_URL"
 // DatabaseURLFromEnv, where it is set, names another variable that names the server in place of
 // DatabaseURLEnv, for a test binary whose tests need a server of their own: the Bazel target
 // //packages/envoy/internal/dispatch/api:api_pg_stat_test sets it to DISPATCH_PG_STAT_DATABASE_URL,
-// a Postgres that preloads pg_stat_statements, and CI's one bazel test passes both variables to
-// every target it runs. Where the variable it names is unset or empty, the server is
-// DatabaseURLEnv's, so a run that sets only DatabaseURLEnv still chooses the server.
+// the URL its service gives of a Postgres of its own that preloads pg_stat_statements. Where the
+// variable it names is unset or empty, the server is DatabaseURLEnv's, so a run that sets only
+// DatabaseURLEnv still chooses the server.
 const DatabaseURLFromEnv = "DISPATCH_TEST_DATABASE_URL_FROM"
 
 var shared struct {

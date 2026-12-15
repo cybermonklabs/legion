@@ -775,8 +775,7 @@ Runtime inputs come from the declared producers, not a hash of the caller workfl
 host formatter, Git helpers/templates, GCC support files, the files python3 loads for PyYAML and
 libpq, and architecture, as `LEGION_RUNNER_TOOLS`.
 The service step of `.github/scripts/ci-leg.sh` calls the same Go writer's `services` mode over the
-running job services and the `pg-stat-statements` container on every nonempty arm64 leg, so a test
-moving between those legs keeps the same service set.
+running job services.
 It records pinned and actual platform-image digests, effective command/environment/resource
 settings and supplied manual-service extras as `LEGION_SERVICE_IMAGES` and `LEGION_SERVICE_SETTINGS`.
 Postgres read-back remains a separate check of the requested settings.
@@ -830,7 +829,7 @@ The digest is SHA-256 of UTF-8 JSON with recursively sorted object keys, compact
   Settings hold the actual command, entrypoint, sorted environment, user, working directory, health check and resource/security settings from Docker.
   Container IDs are lookup handles only; IDs, hostnames, networks, published ports and connection addresses are absent from the identities.
   With `--bazelrc <absolute path>` it prints nothing and writes the two identities to that file as `test:ci --test_env=NAME=value` lines, replacing the file only when both are computed.
-  The service step of `.github/scripts/ci-leg.sh` calls the program's `services` mode over `toJSON(job.services)`, the `pg-stat-statements` container on every nonempty arm64 leg, and the supplied manual-service extras.
+  The service step of `.github/scripts/ci-leg.sh` calls the program's `services` mode over `toJSON(job.services)` and the supplied manual-service extras.
   Its ordinary and daily test commands read the resulting frozen runtime rc file with `bazel --bazelrc="$RUNNER_TEMP/runtime.bazelrc" test --config=ci …`.
   The lines are `test:ci`, not `test`: `--config=ci` on the command line expands the `test:ci --test_env=NAME` line in `.bazelrc`, which takes the client's value, after every plain `test` line of every rc file, and before the `test:ci` lines of a `--bazelrc` file; so the file applies only to a command that passes `--config=ci`.
   Browser shard jobs build the program in their own step and call `browser <lane>` to record

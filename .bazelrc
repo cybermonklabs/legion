@@ -96,8 +96,8 @@ test:ci --test_env=LEGION_TEST_UV
 # CI may pass the hash of image and tool pins and this file's option lines as a test input.
 test:ci --test_env=LEGION_TEST_RUNTIME_ID
 # Actual runner executable/shared-library bytes and service image/settings identities.
-# setup-bazel exports LEGION_RUNNER_TOOLS. ci-leg.sh's service step collects actual job services,
-# including preparation's pg-stat-statements container, into frozen test:ci entries.
+# setup-bazel exports LEGION_RUNNER_TOOLS. ci-leg.sh's service step collects actual job services
+# into frozen test:ci entries.
 # Every ordinary/fresh invocation reads that same rc file after this one. Never inherit a
 # LEGION_SERVICE_* variable on a target: env_inherit would override the collected value.
 # Source/data/tool edges and public-test attributes key the target's remaining declared inputs.

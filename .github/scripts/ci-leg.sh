@@ -73,12 +73,9 @@
 #             any other install, else the plain `bun install --frozen-lockfile --ignore-scripts`;
 #             where the part holds a label under //tools, `go mod download` in tools, which fills
 #             the exported GOMODCACHE with every module of the workspace's graph, since
-#             legion-carry_test builds with the host go and GOPROXY=off;
-#             where a test of the part inherits DISPATCH_PG_STAT_DATABASE_URL (a bazel query of the
-#             part's env_inherit), a second Postgres on port 5433 that preloads pg_stat_statements,
-#             the container pg-stat-statements, failing the leg unless it answers and holds its two
-#             settings, recorded in leg/pg-stat-statements; where a test of the part inherits
-#             ENVOY_SMOKE_IMAGE or ENVOY_SMOKE_HELD_PORT_IMAGE (the same query), the listener
+#             legion-carry_test builds with the host go and GOPROXY=off; where a test of the part
+#             inherits ENVOY_SMOKE_IMAGE or ENVOY_SMOKE_HELD_PORT_IMAGE (a bazel query of the
+#             part's env_inherit), the listener
 #             image, built in this leg by its Bazel image target //packages/envoy:smoke_image
 #             (with --nocache_test_results: a cached result would load no image into this
 #             runner's Docker), and the held-port image built on it by its own image target,
@@ -122,9 +119,8 @@
 #             `test:ci --test_env=NAME=value` lines (test:ci, since --config=ci expands .bazelrc's
 #             test:ci --test_env=NAME after every plain test line): LEGION_SERVICE_IMAGES and
 #             LEGION_SERVICE_SETTINGS from `runtime-inputs services` over CI_LEG_SERVICES_JSON
-#             (toJSON(job.services)), with pg-stat-statements added on each nonempty arm64 leg,
-#             and the optional CI_LEG_SERVICE_IMAGES_JSON and CI_LEG_SERVICE_SETTINGS_JSON
-#             (services the job starts itself); in a test-arm64 leg,
+#             (toJSON(job.services)) and the optional CI_LEG_SERVICE_IMAGES_JSON and
+#             CI_LEG_SERVICE_SETTINGS_JSON (services the job starts itself); in a test-arm64 leg,
 #             GOCACHE at the one fixed path the go-daemon restore fills; then every
 #             line of $RUNNER_TEMP/runtime.bazelrc.d/*.bazelrc, which a step before this one may
 #             write. Each further line must be a `test:ci --<option>=<value>` line; none may name
@@ -402,19 +398,6 @@ cmd_prepare() {
   if [ "$tools" = true ]; then
     (cd tools && go mod download) || fail "go mod download in tools failed, so legion-carry_test's offline build would miss modules"
   fi
-  # The tests that inherit DISPATCH_PG_STAT_DATABASE_URL read a second Postgres that preloads
-  # pg_stat_statements, which the job's service, held to postgres-service-settings.sh --command,
-  # does not. The workflow sets the variable to this container's port, 5433.
-  local pg_stat
-  pg_stat=$(inheritors DISPATCH_PG_STAT_DATABASE_URL)
-  if [ -n "$pg_stat" ]; then
-    echo "ci-leg: $job leg $leg: starting the Postgres that preloads pg_stat_statements, for:"
-    sed 's/^/  /' <<<"$pg_stat"
-    start_pg_stat
-    # The service step adds the container to the services whose identities it writes.
-    mkdir -p "$legdir"
-    printf '%s\n' "$pg_stat" > "$legdir/pg-stat-statements"
-  fi
   # The listener image, which is also the base of the held-port image: built here, in the one leg
   # whose part holds its readers, and only here. A cached result of its image target would load
   # no image. Both image targets carry ci-shared-image, which no route selects, so a part holding
@@ -610,43 +593,9 @@ export_prepared() {
   done
 }
 
-# start_pg_stat: the second Postgres on port 5433, from the pgvector-textsearch row of
-# .github/ci-images.yaml with pg_stat_statements preloaded, as the envoy-go job started it; fails
-# unless it answers and holds the two settings asked for.
-start_pg_stat() {
-  docker run -d --name pg-stat-statements -e POSTGRES_PASSWORD=ci -p 5433:5432 ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6 -c shared_preload_libraries=pg_stat_statements,pg_textsearch -c pg_textsearch.compress_segments=off -c max_connections=200
-  local ready=false value
-  for _ in $(seq 1 60); do
-    if docker exec pg-stat-statements pg_isready -q -U postgres -h 127.0.0.1; then
-      ready=true
-      break
-    fi
-    sleep 2
-  done
-  if [ "$ready" != true ]; then
-    docker logs pg-stat-statements >&2 || true
-    fail "the Postgres that preloads pg_stat_statements did not answer pg_isready within 120 s (its log above)"
-  fi
-  value=$(docker exec pg-stat-statements psql -U postgres -h 127.0.0.1 -Atc 'show shared_preload_libraries')
-  [ "$value" = pg_stat_statements,pg_textsearch ] ||
-    fail "the Postgres on port 5433 preloads \"$value\", not pg_stat_statements,pg_textsearch"
-  value=$(docker exec pg-stat-statements psql -U postgres -h 127.0.0.1 -Atc 'show pg_textsearch.compress_segments')
-  [ "$value" = off ] || fail "the Postgres on port 5433 has pg_textsearch.compress_segments \"$value\", not off"
-}
-
 cmd_service() {
   [ ! -e "$rc" ] || fail "$rc exists already; the service step writes it once"
   local services=${CI_LEG_SERVICES_JSON:-}
-  # Every arm64 leg records the same set of services, even if its part does not use pg_stat.
-  # This makes an unrelated test's action key independent of which arm64 leg it is packed into.
-  if [ "$job" = test-arm64 ] && [ ! -f "$legdir/pg-stat-statements" ]; then
-    start_pg_stat
-    mkdir -p "$legdir"
-    : > "$legdir/pg-stat-statements"
-  fi
-  if [ -f "$legdir/pg-stat-statements" ]; then
-    services=$(jq -c '(if . == null then {} else . end) + {"pg-stat-statements": {id: "pg-stat-statements"}}' <<<"${services:-null}")
-  fi
   bazel run --config=ci //tools/bazelci/cmd/runtime-inputs -- services \
     --services-json "$services" \
     --images-json "${CI_LEG_SERVICE_IMAGES_JSON:-}" \

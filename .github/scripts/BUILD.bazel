@@ -152,7 +152,7 @@ harness_test(
 # Job test-arm64: the steps of a test job's leg (ci-leg.sh): the validated empty part and each
 # refusal of the targets job's selection by name, the change base in the checkout (through
 # edited-migrations-base.sh, which fetches through fetch-depth-if-shallow.sh), what prepare readies
-# from the part (the Go modules, the second Postgres, the listener and held-port image builds,
+# from the part (the Go modules, the listener and held-port image builds,
 # gh_read_test's Runner.Worker case and the contract-order stamp), the frozen runtime.bazelrc, the
 # ordinary run, the scheduled daily pair and the leg verdict. Stand-in Bazel, Docker, Git and Go,
 # and stand-in gh-read.test.sh and dispatch-e2e-prepare.sh, answer every command of theirs but

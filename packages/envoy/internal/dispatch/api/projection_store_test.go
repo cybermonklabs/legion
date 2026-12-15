@@ -213,13 +213,12 @@ func readProjectionWriters(t *testing.T) *projectionSources {
 	root := repositoryRoot(t)
 	sources := &projectionSources{functions: map[string]*sourceFunction{}, byCall: map[string][]string{}}
 	fset := token.NewFileSet()
-	skipped := map[string]struct{}{"node_modules": {}, "vendor": {}, "testdata": {}, ".git": {}, ".jj": {}, "dist": {}, "build": {}}
 	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
 		if entry.IsDir() {
-			if _, skip := skipped[entry.Name()]; skip {
+			if path != root && (repositoryWalkSkips[entry.Name()] || entry.Name() == "testdata") {
 				return filepath.SkipDir
 			}
 			return nil
@@ -2084,11 +2083,30 @@ func readStrings(ctx context.Context, q store.Queryer, sql string, args ...any) 
 	return answers, rows.Err()
 }
 
-// repositoryRoot is the directory the repository's sources start at, found by climbing out of
-// the checkout's directory of the package this test runs in (testcheckout: under Bazel the
-// working directory is the runfiles tree, which is in no repository).
+// repositoryWalkSkips are the directories a walk of the repository's files leaves out, since none
+// holds a source file git tracks: version control's own, the linked worktrees a checkout may keep
+// at its root (.gitignore's /.worktrees/), installed packages and build output. Under Bazel the
+// runfiles hold none of them.
+var repositoryWalkSkips = map[string]bool{
+	".git":         true,
+	".jj":          true,
+	".worktrees":   true,
+	"build":        true,
+	"dist":         true,
+	"node_modules": true,
+	"vendor":       true,
+}
+
+// repositoryRoot is the directory the repository's files start at. Under Bazel it is the root of
+// the test's runfiles tree (testcheckout.Runfile), which holds the files the target declares and
+// no other, so a test reads only its declared inputs and the read of an undeclared file fails;
+// under go test it is the checkout's root, found by climbing out of the package's directory to
+// the directory that holds .git or .jj.
 func repositoryRoot(t *testing.T) string {
 	t.Helper()
+	if runfiles := testcheckout.Runfile(""); runfiles != "" {
+		return runfiles
+	}
 	here := testcheckout.Dir(t)
 	for directory := here; ; {
 		for _, marker := range []string{".git", ".jj"} {

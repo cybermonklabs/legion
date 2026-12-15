@@ -446,10 +446,6 @@ jobs:
       BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       LEGION_TEST_PG_DSN: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       LEGION_E2E_PG_DSN: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
-      # api_pg_stat_test's Postgres, which preloads pg_stat_statements: ci-leg.sh prepare starts it
-      # on 5433 where the part holds that test, since the service, held to
-      # postgres-service-settings.sh's command (check-workflow-files.sh rule 7), does not preload it.
-      DISPATCH_PG_STAT_DATABASE_URL: postgres://postgres:ci@localhost:5433/postgres?sslmode=disable
       # The runner is discarded after the job, so testcontainers' reaper has nothing to clean up.
       TESTCONTAINERS_RYUK_DISABLED: "true"
       GOPROXY: https://proxy.golang.org|direct
