@@ -83,43 +83,65 @@ func (h *hub) stored(t *testing.T, stream string) uint64 {
 	return info.State.Msgs
 }
 
-// A hub that holds the CI events stream an earlier release made, with a delivery its writer stored,
-// takes Dispatch's CI durable at the next apply, as the one change, and the durable starts at the
-// stream's next message: the CI intake's first pull takes a delivery stored after the apply and none
-// stored before, and the stream keeps both after the acknowledgement, at limits retention. The
-// control for the start is the stream itself, which still holds the earlier delivery the durable
-// skips.
-func TestTheCIDurableStartsAtTheNextDeliveryOnAStreamOfAnEarlierRelease(t *testing.T) {
+// pullInOrder pulls one delivery from sub for each of bodies, in order, fails t where a delivery
+// holds another body, and acknowledges each.
+func pullInOrder(t *testing.T, sub *nats.Subscription, bodies ...string) {
+	t.Helper()
+	for i, body := range bodies {
+		msg := pullOne(t, sub)
+		if string(msg.Data) != body {
+			t.Fatalf("the durable's delivery %d is %q, want %q", i+1, msg.Data, body)
+		}
+		if err := msg.Ack(); err != nil {
+			t.Fatalf("acknowledge %q: %v", body, err)
+		}
+	}
+}
+
+// Dispatch's CI durable hands the CI intake every delivery the stream holds, from the stream's
+// first, in the stream's order. A hub that holds the CI events stream an earlier release made, with
+// a delivery its writer stored, takes the durable at the next apply, as the one change, and the
+// intake's first pull takes that earlier delivery, then the one stored after the apply. Once the
+// durable is deleted, a delivery stored while none exists is one no intake read; the fixed-mode
+// apply makes the durable again, and it hands the intake every delivery the stream still holds
+// again, the two the deleted durable acknowledged and the unread one, skipping none. The stream
+// keeps all three after the acknowledgements, at limits retention.
+func TestTheCIDurableHandsTheIntakeEveryDeliveryTheStreamHolds(t *testing.T) {
 	t.Parallel()
 	h := startHub(t)
 	row := rowNamed(t, topology.CIEventsStream)
 	h.applied(t, withoutConsumers([]topology.Store{row}))
-	earlier := storeCIDelivery(t, h.js, ciDeliverySubject("widgets", "workflow_job"), "earlier", []byte("stored before the durable"))
+	storeCIDelivery(t, h.js, ciDeliverySubject("widgets", "workflow_job"), "earlier", []byte("stored before the durable"))
 
 	want := []reconcile.Change{{Stream: topology.CIEventsStream, Consumer: topology.DispatchCIDeliveryDurable}}
 	if changes := h.applied(t, []topology.Store{row}); !slices.Equal(changes, want) {
 		t.Fatalf("the apply over a stream of an earlier release made %v, want %v", changes, want)
 	}
 	next := storeCIDelivery(t, h.js, ciDeliverySubject("widgets", "workflow_run"), "next", []byte("stored after the durable"))
-
 	reader := testnats.Connect(t, h.cluster.URL())
 	t.Cleanup(reader.Close)
-	msg := pullOne(t, ciIntakeReader(t, reader))
-	if string(msg.Data) != "stored after the durable" {
-		t.Fatalf("the durable's first delivery is %q, want the one stored after the apply", msg.Data)
-	}
-	if err := msg.Ack(); err != nil {
-		t.Fatalf("acknowledge: %v", err)
-	}
-	awaitCIDurable(t, h.admin, "the next delivery acknowledged and nothing pending", func(info *nats.ConsumerInfo) bool {
+	sub := ciIntakeReader(t, reader)
+	pullInOrder(t, sub, "stored before the durable", "stored after the durable")
+	awaitCIDurable(t, h.admin, "both deliveries acknowledged and nothing pending", func(info *nats.ConsumerInfo) bool {
 		return info.AckFloor.Stream == next && info.NumAckPending == 0 && info.NumPending == 0
 	})
-	got, err := h.admin.GetMsg(topology.CIEventsStream, earlier)
-	if err != nil || string(got.Data) != "stored before the durable" {
-		t.Fatalf("control: the stream's message %d is %v (%v), want the earlier delivery the durable skipped", earlier, got, err)
+
+	if err := h.admin.DeleteConsumer(topology.CIEventsStream, topology.DispatchCIDeliveryDurable, nats.Context(testwait.Context(t))); err != nil {
+		t.Fatalf("delete %s: %v", topology.DispatchCIDeliveryDurable, err)
 	}
-	if stored := h.stored(t, topology.CIEventsStream); stored != 2 {
-		t.Fatalf("%s holds %d messages after the acknowledgement, want both deliveries", topology.CIEventsStream, stored)
+	// The durable's leader answered the delete once it applied the removal; Apply's read of the
+	// durable is answered from the meta leader's assignments, which may apply it later.
+	h.cluster.AwaitMetaApplied(t)
+	unread := storeCIDelivery(t, h.js, ciDeliverySubject("widgets", "workflow_job"), "unread", []byte("stored while no durable was"))
+	if changes := h.applied(t, []topology.Store{row}); !slices.Equal(changes, want) {
+		t.Fatalf("the apply after the durable's delete made %v, want %v", changes, want)
+	}
+	pullInOrder(t, sub, "stored before the durable", "stored after the durable", "stored while no durable was")
+	awaitCIDurable(t, h.admin, "every delivery acknowledged again and nothing pending", func(info *nats.ConsumerInfo) bool {
+		return info.AckFloor.Stream == unread && info.NumAckPending == 0 && info.NumPending == 0
+	})
+	if stored := h.stored(t, topology.CIEventsStream); stored != 3 {
+		t.Fatalf("%s holds %d messages after the acknowledgements, want all three deliveries", topology.CIEventsStream, stored)
 	}
 }
 
@@ -127,9 +149,10 @@ func TestTheCIDurableStartsAtTheNextDeliveryOnAStreamOfAnEarlierRelease(t *testi
 // threshold, so the server never removes it, and the stream's age removes the deliveries it holds
 // at limits retention, never stalling the durable on a delivery it no longer holds. With the
 // stream's age shortened to 1 s, a delivery the durable never handed out ages out while no reader
-// runs; the durable is still there, holds nothing, and hands the reader the next delivery. A
-// threshold set on the durable outside the apply is a difference Check names, and the apply removes
-// it, after which Check names nothing.
+// runs; the durable is still there and holds nothing, and once the apply has given the stream its
+// declared age back, the durable hands the reader the next delivery. A threshold set on the durable
+// outside the apply is a difference Check names, and the apply removes it, after which Check names
+// nothing.
 func TestTheCIDurableWaitsWhileNoReaderRunsAndKeepsNoExpiry(t *testing.T) {
 	t.Parallel()
 	h := startHub(t)
@@ -149,6 +172,9 @@ func TestTheCIDurableWaitsWhileNoReaderRunsAndKeepsNoExpiry(t *testing.T) {
 	if info.Config.InactiveThreshold != 0 {
 		t.Fatalf("the durable's inactive threshold is %s, want none", info.Config.InactiveThreshold)
 	}
+	// The next delivery must outlive the reader's connect and bind, however slow the runner.
+	stores = []topology.Store{rowNamed(t, topology.CIEventsStream)}
+	h.applied(t, stores)
 
 	next := storeCIDelivery(t, h.js, ciDeliverySubject("widgets", "workflow_job"), "after-age", []byte("stored after the age"))
 	reader := testnats.Connect(t, h.cluster.URL())
@@ -184,9 +210,11 @@ func TestTheCIDurableWaitsWhileNoReaderRunsAndKeepsNoExpiry(t *testing.T) {
 
 // Apply makes Dispatch's CI durable with every setting its row declares, and Check compares each of
 // them: among them the deliver policy, which nats-server changes on no update, and the limit of
-// deliveries awaiting acknowledgement, which Apply never lowers. A durable made again with another
-// deliver policy and a higher limit is a difference of each, which Apply refuses, naming both
-// values, and leaves, sending no write.
+// deliveries awaiting acknowledgement, which Apply never lowers. A filter list widened, or cut to
+// one subject, is one difference, which Check and the apply name by the row's key, filter_subjects,
+// and the apply sets the declared list back in place of either key. A durable made again with
+// another deliver policy and a higher limit is a difference of each, which Apply refuses, naming
+// both values, and leaves, sending no write.
 func TestTheCIDurablesDeclaredSettingsAreComparedAndNeverCut(t *testing.T) {
 	t.Parallel()
 	h := startHub(t)
@@ -198,7 +226,7 @@ func TestTheCIDurablesDeclaredSettingsAreComparedAndNeverCut(t *testing.T) {
 		got, want any
 	}{
 		{"filter subjects", made.FilterSubjects, []string{"notifications.ci.*.*.workflow_run", "notifications.ci.*.*.workflow_job"}},
-		{"deliver policy", made.DeliverPolicy, nats.DeliverNewPolicy},
+		{"deliver policy", made.DeliverPolicy, nats.DeliverAllPolicy},
 		{"ack policy", made.AckPolicy, nats.AckExplicitPolicy},
 		{"ack wait", made.AckWait, 2 * time.Minute},
 		{"redelivery limit", made.MaxDeliver, -1},
@@ -212,12 +240,36 @@ func TestTheCIDurablesDeclaredSettingsAreComparedAndNeverCut(t *testing.T) {
 		}
 	}
 
+	filters := []changeKey{{topology.CIEventsStream, topology.DispatchCIDeliveryDurable, "filter_subjects"}}
+	for _, drift := range []struct {
+		name   string
+		change func(*nats.ConsumerConfig)
+	}{
+		{"a widened list", func(c *nats.ConsumerConfig) {
+			c.FilterSubjects = append(c.FilterSubjects, "notifications.ci.*.*.check_run")
+		}},
+		{"one subject", func(c *nats.ConsumerConfig) {
+			c.FilterSubject, c.FilterSubjects = topology.CIEventsSubjects, nil
+		}},
+	} {
+		h.updateConsumer(t, topology.CIEventsStream, topology.DispatchCIDeliveryDurable, drift.change)
+		if differences := h.check(t, stores); !slices.Equal(differenceKeys(differences), filters) {
+			t.Fatalf("Check of the durable's filters drifted to %s found %v, want %v", drift.name, differences, filters)
+		}
+		if changes := h.applied(t, stores); !slices.Equal(changeKeys(changes), filters) {
+			t.Fatalf("the apply over the durable's filters drifted to %s made %v, want %v", drift.name, changes, filters)
+		}
+		if got := h.consumer(t, topology.CIEventsStream, topology.DispatchCIDeliveryDurable); got.FilterSubject != "" || !slices.Equal(got.FilterSubjects, made.FilterSubjects) {
+			t.Fatalf("after the apply over %s the durable filters %q and %v, want the declared list %v alone", drift.name, got.FilterSubject, got.FilterSubjects, made.FilterSubjects)
+		}
+	}
+
 	h.remakeConsumer(t, topology.CIEventsStream, topology.DispatchCIDeliveryDurable, func(c *nats.ConsumerConfig) {
-		c.DeliverPolicy, c.MaxAckPending = nats.DeliverAllPolicy, 1000
+		c.DeliverPolicy, c.MaxAckPending = nats.DeliverNewPolicy, 1000
 	})
 	h.settle(t, stores)
 	want := []reconcile.Difference{
-		{Stream: topology.CIEventsStream, Consumer: topology.DispatchCIDeliveryDurable, Field: "deliver_policy", Declared: `"new"`, Deployed: `"all"`},
+		{Stream: topology.CIEventsStream, Consumer: topology.DispatchCIDeliveryDurable, Field: "deliver_policy", Declared: `"all"`, Deployed: `"new"`},
 		{Stream: topology.CIEventsStream, Consumer: topology.DispatchCIDeliveryDurable, Field: "max_ack_pending", Declared: "1", Deployed: "1000"},
 	}
 	differences := h.check(t, stores)

@@ -139,7 +139,7 @@ func TestTheTableDeclaresExactlyTheFiveStoresAndTwoDurables(t *testing.T) {
 		{"dispatch-ci-delivery ack policy", ciDelivery.Config.AckPolicy, nats.AckExplicitPolicy},
 		{"dispatch-ci-delivery filter subject (none but its list)", ciDelivery.Config.FilterSubject, ""},
 		{"dispatch-ci-delivery filter subjects", ciDelivery.Config.FilterSubjects, []string{"notifications.ci.*.*.workflow_run", "notifications.ci.*.*.workflow_job"}},
-		{"dispatch-ci-delivery deliver policy", ciDelivery.Config.DeliverPolicy, nats.DeliverNewPolicy},
+		{"dispatch-ci-delivery deliver policy", ciDelivery.Config.DeliverPolicy, nats.DeliverAllPolicy},
 		{"dispatch-ci-delivery ack wait", ciDelivery.Config.AckWait, 2 * time.Minute},
 		{"dispatch-ci-delivery redelivery limit (none)", ciDelivery.Config.MaxDeliver <= 0, true},
 		{"dispatch-ci-delivery deliveries awaiting acknowledgement", ciDelivery.Config.MaxAckPending, 1},

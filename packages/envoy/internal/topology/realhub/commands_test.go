@@ -237,7 +237,7 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 	require.Empty(t, ci.Config.DeliverSubject, "deliver subject of the CI pull durable")
 	require.Empty(t, ci.Config.FilterSubject, "CI durable's one filter subject")
 	require.Equal(t, []string{"notifications.ci.*.*.workflow_run", "notifications.ci.*.*.workflow_job"}, ci.Config.FilterSubjects, "CI durable's filter subjects")
-	require.Equal(t, nats.DeliverNewPolicy, ci.Config.DeliverPolicy, "CI durable's deliver policy")
+	require.Equal(t, nats.DeliverAllPolicy, ci.Config.DeliverPolicy, "CI durable's deliver policy")
 	require.Equal(t, nats.AckExplicitPolicy, ci.Config.AckPolicy, "CI durable's acknowledgement policy")
 	require.Equal(t, 2*time.Minute, ci.Config.AckWait, "CI durable's acknowledgement wait")
 	require.LessOrEqual(t, ci.Config.MaxDeliver, 0, "CI durable's redelivery limit")

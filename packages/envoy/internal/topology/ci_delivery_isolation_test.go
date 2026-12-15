@@ -180,6 +180,6 @@ func TestTheCIIntakeReadsItsDurableUnderTheDispatchGrant(t *testing.T) {
 		requireIsolationRefusal(t, conn, errs, ciDeliveryPull(), "")
 	})
 	after := h.consumer(t, topology.CIEventsStream, topology.DispatchCIDeliveryDurable)
-	require.Equal(t, nats.DeliverNewPolicy, after.DeliverPolicy, "a refused create changed the durable")
+	require.Equal(t, nats.DeliverAllPolicy, after.DeliverPolicy, "a refused create changed the durable")
 	require.Equal(t, 1, after.MaxAckPending, "a refused create changed the durable")
 }

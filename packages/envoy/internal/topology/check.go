@@ -482,7 +482,7 @@ func consumerFields(declared, deployed nats.ConsumerConfig, streamReplicas int) 
 		f.add("ack_policy", declared.AckPolicy, deployed.AckPolicy, changedAckPolicy, nil)
 	}
 	if !slices.Equal(filters(declared), filters(deployed)) {
-		f.add("filter_subject", strings.Join(filters(declared), ", "), strings.Join(filters(deployed), ", "), "", func(c *nats.ConsumerConfig) {
+		f.add(filterKey(declared), strings.Join(filters(declared), ", "), strings.Join(filters(deployed), ", "), "", func(c *nats.ConsumerConfig) {
 			c.FilterSubject, c.FilterSubjects = declared.FilterSubject, slices.Clone(declared.FilterSubjects)
 		})
 	}
@@ -550,6 +550,15 @@ func filters(config nats.ConsumerConfig) []string {
 		return nil
 	}
 	return []string{config.FilterSubject}
+}
+
+// filterKey is the JSON name of the filter key config declares: filter_subjects for a list, and
+// filter_subject otherwise.
+func filterKey(config nats.ConsumerConfig) string {
+	if len(config.FilterSubjects) > 0 {
+		return "filter_subjects"
+	}
+	return "filter_subject"
 }
 
 // replicasOf is config's replica count, or streamReplicas for a consumer that sets none and follows

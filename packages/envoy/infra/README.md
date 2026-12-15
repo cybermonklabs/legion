@@ -5095,11 +5095,14 @@ consumer-name mode makes it (the fresh mode makes no durable, below):
   a `check_run` copy never reaches it;
 - explicit acknowledgement, a 2-minute ack wait and no redelivery limit;
 - one delivery awaiting acknowledgement at a time (`max_ack_pending` 1);
-- deliver policy `new`, so it starts at the stream's next delivery after the apply that makes it,
-  not when Dispatch's intake is switched on. From then it holds every `workflow_run` and
-  `workflow_job` delivery the stream keeps, up to the stream's 72-hour age, while no Dispatch reads
-  it, and an intake switched on later reads that backlog first, one delivery at a time, before
-  newer deliveries;
+- deliver policy `all`, so it starts at the first delivery the stream holds, those an earlier
+  release's stream stored before the apply that makes it included. It holds every `workflow_run`
+  and `workflow_job` delivery the stream keeps, up to the stream's 72-hour age, while no Dispatch
+  reads it, and an intake switched on later reads that backlog first, one delivery at a time,
+  before newer deliveries. A fixed-mode `apply` that makes it again after it is lost hands the
+  intake every delivery the stream still holds, from the first, and skips none: the intake records
+  each run, job and deploy write once for the delivery's key, so a delivery it applied before
+  stores none of them again;
 - no inactive threshold, so it waits while no Dispatch reads it. The stream's age removes what it
   holds at limits retention, and an acknowledgement removes nothing.
 
@@ -5146,7 +5149,9 @@ never creates a name twice: a deleted consumer's late state write can fail the n
 the new consumer the old one's state (`consumernames`).
 It still updates an existing durable in place, and `check` compares it as in the fixed mode.
 For each absent durable, `apply` prints one line saying whom it is owed to, sends no create, and
-still exits 0, so the rest of the table is provisioned:
+still exits 0, because this mode lets `apply` make no durable: an exit 1 would fail the hub's
+provisioning Job at every run, and nothing the Job may run would clear it. So exit 0 does not say
+that each declared durable exists:
 
 - `dispatch-ci-revisions` is owed to its fresh-mode creator, Dispatch, which creates it under a
   fresh name and records that selection. `check` prints the same line without counting it as a
@@ -5154,11 +5159,14 @@ still exits 0, so the rest of the table is provisioned:
 - `dispatch-ci-delivery` is owed to the hub's operator, because Dispatch binds it by its fixed name
   and nothing creates it in this mode. `check` reports it missing, a difference, in both modes, and
   exits 1: nothing reads the CI events for Dispatch, so the intake's coverage is unknown, not
-  complete.
+  complete. The hub's scrape then serves none of its pending counts, which an alert can read as
+  missing, and Dispatch's delivery reconcile stays the recovery path for what the intake did not
+  read.
 
-The safe path is a fixed-mode `apply`, with `ENVOY_CONSUMER_NAMES` unset or `fixed`, before the
-hub's consumer creators move to fresh names: it creates `dispatch-ci-delivery` once, and each
-fresh-mode `apply` after keeps it.
+A hub must run a fixed-mode `apply` of a release that declares `dispatch-ci-delivery`, with
+`ENVOY_CONSUMER_NAMES` unset or `fixed`, before its consumer creators move to fresh names: it
+creates the durable once, and each fresh-mode `apply` after keeps it. A hub that moved first has no
+permitted creator of the durable.
 
 Do not run a fixed-mode `apply` on a hub whose creators already run fresh names: it would also
 create `dispatch-ci-revisions` under its retired fixed name, which no reader binds, and the
@@ -6552,9 +6560,11 @@ on every Legion daemon's state lane); the pull and acknowledgements of the CI in
 `$JS.ACK.ENVOY_CI_EVENTS.dispatch-ci-delivery.>`), with no create, info or delete of it, which
 the topology service's fixed-mode apply makes; the key-value calls for `envoy_webhook_redelivery`;
 publication of every session's agent-stream control subject; subscription to the CI intake's inbox
-prefix `_INBOX_envoy._dispatch_ci.>` (`natsgrant.DispatchCIInbox`), so a pulled GitHub body reaches no
-user that subscribes `_INBOX.>`, the host user a host's sessions share among them; subscription to
-every session's agent-stream frames; and publication and subscription on `dispatch.rooms.>` for
+prefix `_INBOX_envoy._dispatch_ci.>` (`natsgrant.DispatchCIInbox`): the CI intake connects with
+that prefix, so a pulled GitHub body is answered there and reaches no user that subscribes
+`_INBOX.>`, the host user a host's sessions share among them, which the grant alone would not
+ensure, since NATS checks no reply subject; subscription to every session's agent-stream frames;
+and publication and subscription on `dispatch.rooms.>` for
 document-room
 messages and their replies under the same prefix. A `gcp:NatsHub` user with `dispatchMachineId`
 holds it. No session shares the user, so it holds none of `SessionPermissions`: it is a direct

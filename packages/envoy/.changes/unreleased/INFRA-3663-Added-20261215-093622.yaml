@@ -4,18 +4,20 @@ body: |-
   `dispatch-ci-delivery`, on `ENVOY_CI_EVENTS` (`topology.DispatchCIDeliveryDurable`): a pull
   durable that receives only `notifications.ci.*.*.workflow_run` and `notifications.ci.*.*.workflow_job`,
   with explicit acknowledgement, a 2-minute ack wait, no redelivery limit, one delivery awaiting
-  acknowledgement at a time, deliver policy `new` and no inactive threshold. It starts at the
-  stream's next delivery after the apply that makes it, so while the intake is off it holds every
-  such delivery the stream keeps, up to 72 hours, for the intake to read first. The hub's metric
-  scrape keeps `dispatch-ci-delivery`'s pending and unacknowledged counts. Dispatch binds it by
-  name and never makes it (`topology.Consumer.FixedName`). The apply makes it in the fixed
-  consumer-name mode alone. With `ENVOY_CONSUMER_NAMES=fresh` the apply now makes no declared
-  durable, because it cannot tell a name the hub never held from a deleted one, and the fresh mode
-  creates no name twice. It prints each absent durable as owed and still exits 0:
+  acknowledgement at a time, deliver policy `all` and no inactive threshold. It starts at the first
+  delivery the stream holds, those an earlier release's stream stored before the apply included,
+  holds every such delivery the stream keeps, up to 72 hours, while the intake is off, and when an
+  apply makes it again after it is lost, hands the intake every retained delivery again rather than
+  skipping them. The hub's metric scrape keeps `dispatch-ci-delivery`'s pending and unacknowledged
+  counts. Dispatch binds it by name and never makes it (`topology.Consumer.FixedName`). The apply
+  makes it in the fixed consumer-name mode alone. With `ENVOY_CONSUMER_NAMES=fresh` the apply makes
+  no declared durable, because it cannot tell a name the hub never held from a deleted one, and the
+  fresh mode creates no name twice. It prints each absent durable as owed and still exits 0:
   `dispatch-ci-revisions` to Dispatch, `dispatch-ci-delivery` to the hub's operator.
   `topology check` reports an absent `dispatch-ci-delivery` as missing in both modes, and now
   compares a declared consumer's deliver policy and `max_ack_pending` with its row. `apply`
-  refuses to change the deliver policy and never lowers `max_ack_pending`.
+  refuses to change the deliver policy and never lowers `max_ack_pending`. Both name a change of a
+  declared filter list `filter_subjects`.
   `natsgrant.Dispatch` and `core.DispatchPermissions` gain the durable's pull and acknowledgements
   (`$JS.API.CONSUMER.MSG.NEXT.ENVOY_CI_EVENTS.dispatch-ci-delivery`,
   `$JS.ACK.ENVOY_CI_EVENTS.dispatch-ci-delivery.>`) and a subscription to the CI intake's inbox

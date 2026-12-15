@@ -294,12 +294,13 @@ func updated[C any](compared comparison[C], stream, consumer string) (update[C],
 }
 
 // fieldKeys are the JSON keys a change of the declared field named field sets: the metadata for a
-// metadata key, both filter keys for the filter subjects, and its own name otherwise.
+// metadata key, both filter keys for the filter subjects under either name (filterKey), and its own
+// name otherwise.
 func fieldKeys(field string) []string {
 	switch {
 	case strings.HasPrefix(field, metadataPrefix):
 		return []string{"metadata"}
-	case field == "filter_subject":
+	case field == "filter_subject", field == "filter_subjects":
 		return []string{"filter_subject", "filter_subjects"}
 	}
 	return []string{field}
