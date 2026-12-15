@@ -873,7 +873,13 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 
 		postAndWaitErr := func(target, tag, rowKey string, roleNotKept bool, counter *atomic.Int64) (string, int, agedRetryObs) {
 			body, _ := json.Marshal(map[string]any{"body": tag, "target": target, "delivery": "aside"})
-			window := beginR4Window(t, eph.Stack.Pool, role+" "+tag)
+			open := beginR4Window
+			if tag == "d27-rnk-pref" {
+				// The take-over window is as long as the case tests and can reach the listener's
+				// next listener_ready report, so it opens once that report has landed.
+				open = beginR4WindowAfterListenerReady
+			}
+			window := open(t, eph.Stack.Pool, role+" "+tag)
 			a, _, _ := eph.Stack.sendBuilt(t, identifierBuiltRequest{
 				Method: http.MethodPost, Path: "/api/v1/issues/" + issueKey + "/messages", Body: string(body),
 				Credential: credPersonCookie, UserAgent: h.nextUserAgent(tag + "-" + role),
@@ -1025,6 +1031,12 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 		}
 		out.native = mark.collect(t, nil, r4NativeListenerLog(r4NativeLogSend, "target_session", sends...))
 
+		// The stack holds the delivery-reconcile lease as it holds every idle duty's, so each tick of
+		// the reconcile, which ticks every second here (DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL,
+		// boot_config_testing.go:34 at W 6cece6d2, :35 at B d4ead431 and H, set by
+		// startup_delivery.go:45-46 into reconcile.go:166 RunJittered, whose ticks run leasedPass,
+		// reconcile.go:177-178, at all three), is skipped until the prclose window gives the lease
+		// back for exactly one pass of the product's own loop (r4OnePass).
 		prCloseEph := r4NativeStartEphemeralStack(t, r4NativeEphemeralOpts{
 			Role:            role + "-d27-prclose",
 			Input:           input,
@@ -1034,11 +1046,12 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 				"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": "1s",
 				"DISPATCH_CLOSE_PULL_REQUESTS":              "on",
 			},
-			Background: []string{"delivery-reconcile"},
 		})
 		defer prCloseEph.stop(t)
+		onePass := newR4OnePass(prCloseEph.Stack, "delivery-reconcile")
 		prCloseEph.ListenerProxy.SetIntercept(func(w http.ResponseWriter, r *http.Request) bool {
 			if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/") {
+				onePass.inPass()
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusServiceUnavailable)
 				_ = json.NewEncoder(w).Encode(map[string]string{"error": "envoy listener: PRCLSAA\rPRCLSBB"})
@@ -1073,9 +1086,8 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 		`, prIssue); err != nil {
 			t.Fatalf("%s seed working claim for prclose: %v", role, err)
 		}
-		// The reconcile runs every second, so this window holds as many passes as ran until the
-		// warning was logged.
-		prcloseWindow := beginR4Window(t, prCloseEph.Stack.Pool, role+" prclose passes")
+		passMark := len(prCloseEph.Stack.Process.Output.String())
+		prcloseWindow := beginR4Window(t, prCloseEph.Stack.Pool, role+" prclose pass")
 		prcloseStart := time.Now().UTC().Add(-identifierWindowMargin)
 		if err := prCloseEph.Stack.Pool.QueryRow(context.Background(), `
 			INSERT INTO pull_request_heads (repo, number, head_sha, state, issue_key, url, event_at)
@@ -1084,8 +1096,8 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 		`, prIssue).Scan(&out.prcloseEventAt); err != nil {
 			t.Fatalf("%s seed idle pull_request_heads for prclose: %v", role, err)
 		}
-		// Each pass logs this line again; the first, from the first pass that read the idle head,
-		// is the one compared.
+		onePass.drive(t, role+" prclose")
+		// The window's one pass logs this line as it reads the idle head.
 		r4NativeWaitUntil(t, 20*time.Second, role+" prclose Envoy unavailable WARN logged", func() bool {
 			for _, line := range strings.Split(prCloseEph.Stack.Process.Output.String(), "\n") {
 				if strings.Contains(line, "dispatch pull request close: no more idle closes; cannot read session liveness") {
@@ -1098,6 +1110,13 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 		out.prcloseWindow = identifierTimeWindow{Start: prcloseStart, End: time.Now().UTC().Add(identifierWindowMargin)}
 		prCloseEph.ListenerProxy.SetIntercept(nil)
 		r4ObserveWindow(&out.windows, "prclose", prcloseWindow.end(t))
+		passes := func() string { return prCloseEph.Stack.Process.Output.String()[passMark:] }
+		r4NativeWaitUntil(t, 10*time.Second, role+" prclose pass's duty line", func() bool {
+			return r4LeasedPassesIn(passes(), "delivery-reconcile") > 0
+		})
+		if err := r4OnePassIn(passes(), "delivery-reconcile"); err != nil {
+			t.Errorf("%s prclose window: %v", role, err)
+		}
 
 		return out
 	}

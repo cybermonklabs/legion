@@ -130,15 +130,36 @@ type identifierR4Window struct {
 // its request presents a broker token: each side's request then asks the broker itself.
 func beginR4Window(t *testing.T, pool *pgxpool.Pool, label string) *identifierR4Window {
 	t.Helper()
+	return openR4Window(t, pool, label, true)
+}
+
+// beginR4WindowOnAPIHost is beginR4Window for a window on the API host's database, which waits
+// for no cursor worker (r4CursorWorkers). The module's only callers of textversions.Run and
+// legionfacts.Run are cmd/dispatch's startup_http.go:87 and startup_late_background.go:32, at W
+// 6cece6d2, B d4ead431 and H, and the API host is a main of its own over routes.New
+// (testdata/identifier-refusals/apihost/main.go.txt), so the cursors a cmd/dispatch build seeded
+// its database with never move under it. No output its cases compare depends on either worker:
+// they compare the claim routes' answers, whose nil-Envoy 503 comes from api/issue_claim.go
+// fetchHolderLiveness (:202 at W and B, :203 at H), a file that names no table either worker
+// writes, their access lines, the issues, events and request_keys rows the case reads, and the
+// window's rows, which must be none (runR4APIHostPass).
+func beginR4WindowOnAPIHost(t *testing.T, pool *pgxpool.Pool, label string) *identifierR4Window {
+	t.Helper()
+	return openR4Window(t, pool, label, false)
+}
+
+// openR4Window is beginR4Window, waiting for the cursor workers where awaitCursors holds.
+func openR4Window(t *testing.T, pool *pgxpool.Pool, label string, awaitCursors bool) *identifierR4Window {
+	t.Helper()
 	w := &identifierR4Window{pool: pool, label: label, stack: r4WindowStackOf(pool)}
 	if w.stack != nil {
-		r4AwaitListenerReady(t, w.stack, label)
+		r4AwaitListenerReady(t, w.stack, label, identifierCaptureReadyLead)
 		if front := w.stack.Probes.BrokerFront; front != nil {
 			front.awaitAnswerCaches(true)
 		}
 	}
 	w.before = w.snapshot(t)
-	if r4AwaitCursors(t, pool, label, w.before) {
+	if awaitCursors && r4AwaitCursors(t, pool, label, w.before) {
 		w.before = w.snapshot(t)
 	}
 	images, err := identifierWindowImages(pool.Config().ConnString(), w.before)
@@ -153,6 +174,96 @@ func beginR4Window(t *testing.T, pool *pgxpool.Pool, label string) *identifierR4
 		w.fronts = w.readFronts(t, ctx)
 	}
 	return w
+}
+
+// beginR4WindowAfterListenerReady is beginR4Window for a window whose own length, which its case
+// tests, can reach the listener's next listener_ready report: it opens only once that report, due
+// idRefListenerReadyInterval after the last, has been logged, however far off it is, so a window
+// shorter than the interval holds none. The wait ends on the report's own line.
+func beginR4WindowAfterListenerReady(t *testing.T, pool *pgxpool.Pool, label string) *identifierR4Window {
+	t.Helper()
+	if s := r4WindowStackOf(pool); s != nil {
+		r4AwaitListenerReady(t, s, label, idRefListenerReadyInterval)
+	}
+	return beginR4Window(t, pool, label)
+}
+
+// r4OnePass drives exactly one pass of a leased loop whose lease its stack holds as it holds every
+// idle duty's (holdIdleDuties), through the loop's own ticks: drive gives the lease back on the
+// stack's lease connection, the loop's next tick takes it and runs the pass, and inPass, which the
+// case calls from a stand-in that pass reads, queues the stack's take of the lease again before
+// the stand-in answers, so the lease comes back to the stack as that pass gives it up and every
+// later tick is skipped. A tick takes the lease with pg_try_advisory_lock and skips its pass while
+// another session holds it (duty/exclusive.go:55 and :336 at W 6cece6d2, :54 and :335 at B
+// d4ead431 and H), and a waiting pg_advisory_lock is granted as the holder gives the lock up, ahead
+// of any later try.
+type r4OnePass struct {
+	stack *identifierRoleStack
+	lease string
+	armed chan struct{}
+	once  sync.Once
+	done  chan struct{}
+	err   error
+}
+
+func newR4OnePass(s *identifierRoleStack, lease string) *r4OnePass {
+	return &r4OnePass{stack: s, lease: lease, armed: make(chan struct{}), done: make(chan struct{})}
+}
+
+// inPass, called on a stand-in's goroutine inside the pass, takes the lease again once drive has
+// given it back, on the stack's lease connection, whose take waits behind the pass's own hold, and
+// returns once Postgres holds that take waiting on the lock or it was granted.
+func (p *r4OnePass) inPass() {
+	select {
+	case <-p.armed:
+	default:
+		return
+	}
+	p.once.Do(func() {
+		conn := p.stack.dutyLeaseConn
+		go func() {
+			defer close(p.done)
+			// duty.Exclusive's two lock keys, as holdIdleDuties takes them.
+			_, p.err = conn.Exec(context.Background(), `SELECT pg_advisory_lock($1, hashtext($2))`, int32(0x4C4F4F50), p.lease)
+		}()
+		ctx, cancel := context.WithTimeout(context.Background(), r4WindowSettleBound)
+		defer cancel()
+		for ctx.Err() == nil {
+			var waiting bool
+			err := p.stack.Pool.QueryRow(ctx, `select coalesce((select wait_event_type = 'Lock' from pg_stat_activity where pid = $1), false)`, int64(conn.PgConn().PID())).Scan(&waiting)
+			select {
+			case <-p.done:
+				return
+			default:
+			}
+			if err == nil && waiting {
+				return
+			}
+			time.Sleep(5 * time.Millisecond)
+		}
+	})
+}
+
+// drive gives the stack's hold of the lease back and returns once a pass has reached the stand-in
+// and the stack holds the lease again, failing the case where that does not happen within
+// r4WindowSettleBound.
+func (p *r4OnePass) drive(t *testing.T, label string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), r4WindowSettleBound)
+	defer cancel()
+	close(p.armed)
+	var released bool
+	if err := p.stack.dutyLeaseConn.QueryRow(ctx, `SELECT pg_advisory_unlock($1, hashtext($2))`, int32(0x4C4F4F50), p.lease).Scan(&released); err != nil || !released {
+		t.Fatalf("%s: give the %s lease back: released=%t err=%v", label, p.lease, released, err)
+	}
+	select {
+	case <-p.done:
+		if p.err != nil {
+			t.Fatalf("%s: take the %s lease again after its pass: %v", label, p.lease, p.err)
+		}
+	case <-ctx.Done():
+		t.Fatalf("%s: no %s pass reached the stand-in and gave the lease back within %s", label, p.lease, r4WindowSettleBound)
+	}
 }
 
 // r4AwaitCursors waits, before a window opens on pool, until each cursor worker that runs on the
@@ -525,13 +636,12 @@ func r4KeepWindowLogs(probes *identifierExternalProbes, calls map[string][]map[s
 }
 
 // r4AwaitListenerReady waits, before a window opens on s, for the listener_ready report s's
-// listener owes within identifierCaptureReadyLead (idRefListenerReadyInterval after the last it
-// logged), so the report, which the listener publishes on its own schedule, lands before the window
-// rather than inside it. The report's line is what it waits for, and one not logged 15 s past its
-// due time fails the case, named. A listener that has logged no report, or none whose time reads,
-// gives no due time; a report inside the window then leaves the window's effects unexamined
-// (endFronts).
-func r4AwaitListenerReady(t *testing.T, s *identifierRoleStack, label string) {
+// listener owes within lead (idRefListenerReadyInterval after the last it logged), so the report,
+// which the listener publishes on its own schedule, lands before the window rather than inside it.
+// The report's line is what it waits for, and one not logged 15 s past its due time fails the case,
+// named. A listener that has logged no report, or none whose time reads, gives no due time; a
+// report inside the window then leaves the window's effects unexamined (endFronts).
+func r4AwaitListenerReady(t *testing.T, s *identifierRoleStack, label string, lead time.Duration) {
 	t.Helper()
 	if s.Listener == nil || s.natsDisabled {
 		return
@@ -541,7 +651,7 @@ func r4AwaitListenerReady(t *testing.T, s *identifierRoleStack, label string) {
 		return
 	}
 	due := time.Until(at.Add(idRefListenerReadyInterval))
-	if due > identifierCaptureReadyLead {
+	if due > lead {
 		return
 	}
 	r4PreparedPoll(t, label+" listener_ready report due before the R4 window", max(due, 0)+15*time.Second, func() (string, bool) {

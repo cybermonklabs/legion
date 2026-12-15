@@ -445,6 +445,20 @@ type identifierComparisonConfig struct {
 	// r4TablePerms is, by table, the R4 table permissions of the R4 comparison an answer belongs to,
 	// which its request-effect rows take as that comparison's own tables take them.
 	r4TablePerms map[string]map[string]identifierR4Permission
+	// r4EffectCopies is the R4 comparison's effect-call permissions of this answer, which its
+	// request effects' calls take (identifierEffectContext.r4Copies).
+	r4EffectCopies []identifierR4EffectCopy
+}
+
+// identifierR4EffectCopy is an effect-call permission (r4PermittedTransform at an r4LocEffectCall
+// location) as an answer's request-effect comparison takes it: Stored reads each side's stored
+// value the call's value copies, through the comparison's binder, and Check verifies the
+// permission's transform from B's value to H's.
+type identifierR4EffectCopy struct {
+	RuleID string
+	At     r4Location
+	Stored func(binder *identifierIDBinder) (left, right any, err error)
+	Check  func(left, right any) error
 }
 
 // identifierEffectConfig is how a comparison binds the request effects its answers carry
@@ -6279,11 +6293,23 @@ func TestIdentifierComparisonsRejectUnexplainedValues(t *testing.T) {
 				}
 			}
 			w, b, h := head("w", strings.Repeat("a", 40)), head("b", strings.Repeat("b", 40)), head("h", strings.Repeat("c", 40))
+			// An R4 answer's listener call carries a payload with a lone CR and a byte that is not
+			// UTF-8, which the store keeps beside the answer.
+			callBody := func(side string) []byte { return []byte("{\"payload\":\"a\rb " + side + "\"}\xff\n") }
+			withCalls := func(a identifierObservedAnswer, side string) identifierObservedAnswer {
+				a.RequestEffects = &identifierRequestEffectDelta{
+					Tables: map[string][]r4TableRow{}, Probes: map[string]int64{}, Window: window,
+					Calls: map[string][]map[string]any{"listener": {identifierProbeCall(http.MethodPost, "/v1/messages/send", http.StatusNotFound,
+						&identifierCapturedRequest{Host: "listener.test", EscapedPath: "/v1/messages/send", RequestURI: "/v1/messages/send", Body: callBody(side)})}},
+				}
+				return a
+			}
+			wRead, bRead := withCalls(*w.PairedGET, "w"), withCalls(*b.PairedGET, "b")
 			compareIdentifierAnswers(w, b, identifierComparisonConfig{Mode: compareWToB})
 			compareIdentifierAnswers(b, h, identifierComparisonConfig{Mode: compareBToH})
 			compareIdentifierAnswers(w, h, identifierComparisonConfig{Mode: compareWToH})
-			compareR4WToB(r4Observation{Role: "W", Answers: map[string]identifierObservedAnswer{"read": *w.PairedGET}},
-				r4Observation{Role: "B", Answers: map[string]identifierObservedAnswer{"read": *b.PairedGET}}, r4ComparisonConfig{})
+			compareR4WToB(r4Observation{Role: "W", Answers: map[string]identifierObservedAnswer{"read": wRead}},
+				r4Observation{Role: "B", Answers: map[string]identifierObservedAnswer{"read": bRead}}, r4ComparisonConfig{})
 			fake.end()
 			if _, err := inv.writeSummary(nil); err != nil {
 				t.Fatal(err)
@@ -6305,7 +6331,7 @@ func TestIdentifierComparisonsRejectUnexplainedValues(t *testing.T) {
 				roles       [2]string
 			}{
 				{compareWToB, 1, "answers", "answer", w, b, [2]string{"W", "B"}},
-				{compareWToB, 2, "r4-observations", "read", *w.PairedGET, *b.PairedGET, [2]string{"W", "B"}},
+				{compareWToB, 2, "r4-observations", "read", wRead, bRead, [2]string{"W", "B"}},
 				{compareBToH, 1, "answers", "answer", b, h, [2]string{"B", "H"}},
 				{compareWToH, 1, "answers", "answer", w, h, [2]string{"W", "H"}},
 			} {
@@ -6328,6 +6354,33 @@ func TestIdentifierComparisonsRejectUnexplainedValues(t *testing.T) {
 				}
 				if tc.left.PairedGET != nil && (lKept.PairedGET == nil || rKept.PairedGET == nil || !sameAnswer(*lKept.PairedGET, *tc.left.PairedGET) || !sameAnswer(*rKept.PairedGET, *tc.right.PairedGET)) {
 					t.Fatalf("%s %d: a HEAD's paired GET must be kept with it", tc.mode, tc.comparison)
+				}
+				var keptCalls struct {
+					Left, Right struct {
+						Answers map[string]struct {
+							Calls map[string][]struct{ Payload struct{ Raw []byte } }
+						}
+					}
+				}
+				if err := json.Unmarshal(raw, &keptCalls); err != nil {
+					t.Fatal(err)
+				}
+				for i, side := range []struct {
+					kept []struct{ Payload struct{ Raw []byte } }
+					want identifierObservedAnswer
+				}{
+					{keptCalls.Left.Answers[tc.answer].Calls["listener"], tc.left},
+					{keptCalls.Right.Answers[tc.answer].Calls["listener"], tc.right},
+				} {
+					if side.want.RequestEffects == nil {
+						if side.kept != nil {
+							t.Fatalf("%s %d: an answer with no request effects keeps no calls", tc.mode, tc.comparison)
+						}
+						continue
+					}
+					if len(side.kept) != 1 || !bytes.Equal(side.kept[0].Payload.Raw, callBody([]string{"w", "b"}[i])) {
+						t.Fatalf("%s %d: an R4 answer's effect calls must be kept with it, every payload byte as it came", tc.mode, tc.comparison)
+					}
 				}
 				if tc.mode != compareWToB {
 					continue
@@ -6700,6 +6753,7 @@ const (
 	r4LocHeader       r4LocationKind = "header"
 	r4LocTableColumn  r4LocationKind = "table-column"
 	r4LocLogAttribute r4LocationKind = "log-attribute"
+	r4LocEffectCall   r4LocationKind = "effect-call"
 )
 
 type r4Location struct {
@@ -6713,6 +6767,13 @@ type r4Location struct {
 	LogStream  string
 	LogIndex   int
 	Attribute  string
+	// CallLog and CallIndex name an effect-call location's call: the answer's call log and the
+	// left side's index in it. Path is then the member of that call holding a JSON text (a
+	// notification's data.json.payload, a listener call's payload.json.payload), and Member the JSON
+	// path inside that text of the value the permission names.
+	CallLog   string
+	CallIndex int
+	Member    string
 }
 
 func r4JSONLocation(answer, path string) r4Location {
@@ -6731,6 +6792,12 @@ func r4LogLocation(stream string, index int, attribute string) r4Location {
 	return r4Location{Kind: r4LocLogAttribute, LogStream: stream, LogIndex: index, Attribute: attribute}
 }
 
+// r4EffectCallLocation is the value at member, a JSON path such as "$.payload.error", inside the
+// JSON text at path of the index'th call of answer's call log (index on the left side).
+func r4EffectCallLocation(answer, log string, index int, path, member string) r4Location {
+	return r4Location{Kind: r4LocEffectCall, Answer: answer, CallLog: log, CallIndex: index, Path: path, Member: member}
+}
+
 func (l r4Location) canonicalPath() string {
 	switch l.Kind {
 	case r4LocJSONPath:
@@ -6746,11 +6813,24 @@ func (l r4Location) canonicalPath() string {
 		return path
 	case r4LocLogAttribute:
 		return fmt.Sprintf("log:%s[%d].%s", l.LogStream, l.LogIndex, l.Attribute)
+	case r4LocEffectCall:
+		return fmt.Sprintf("answer:%s:%s:%s", l.Answer, identifierEffectCallPath(l.CallLog, l.CallIndex, l.Path), l.Member)
 	default:
 		return fmt.Sprintf("unknown-location:%s", l.Kind)
 	}
 }
 
+// identifierEffectCallPath is the path a request-effect comparison names a member of a call at:
+// effect:<log>-calls[<index>].<member>.
+func identifierEffectCallPath(log string, index int, member string) string {
+	return fmt.Sprintf("effect:%s-calls[%d].%s", log, index, member)
+}
+
+// r4PermittedTransform names one R4 transform at Location. At an effect-call location it also
+// names Copies, the table-column location of the stored text the call's value copies, which
+// another R4 permission of the comparison must cover: on each side the call's value must equal
+// that side's stored value, and B's and H's values must differ by the permission's kind and slot,
+// so the call's value differs exactly as the stored text does.
 type r4PermittedTransform struct {
 	RuleID      string
 	Location    r4Location
@@ -6759,6 +6839,7 @@ type r4PermittedTransform struct {
 	Quoted      bool
 	Expected    string
 	AllowAbsent bool
+	Copies      r4Location
 }
 
 type r4TableRow struct {
@@ -6966,6 +7047,7 @@ func compareR4ObservationsUnrecorded(left, right r4Observation, cfg r4Comparison
 	}
 	logPerms := map[string]map[int]map[string]int{}
 	seenLoc := map[string]bool{}
+	var effectCalls []int
 
 	for idx, perm := range cfg.Permitted {
 		canon := perm.Location.canonicalPath()
@@ -7001,6 +7083,8 @@ func compareR4ObservationsUnrecorded(left, right r4Observation, cfg r4Comparison
 				logPerms[perm.Location.LogStream][perm.Location.LogIndex] = map[string]int{}
 			}
 			logPerms[perm.Location.LogStream][perm.Location.LogIndex][perm.Location.Attribute] = i
+		case r4LocEffectCall:
+			effectCalls = append(effectCalls, i)
 		default:
 			res.Differences = append(res.Differences, fmt.Sprintf("permitted R4 rule %s has unsupported location kind %q", perm.RuleID, perm.Location.Kind))
 		}
@@ -7044,8 +7128,29 @@ func compareR4ObservationsUnrecorded(left, right r4Observation, cfg r4Comparison
 			},
 		}
 	}
+	// An effect-call permission holds only beside the permission that covers the stored text its
+	// value copies, which either list may hold.
+	effectCopies := map[string][]identifierR4EffectCopy{}
+	for _, i := range effectCalls {
+		p := cfg.Permitted[i]
+		if p.Location.Member == "" || p.Copies.Kind != r4LocTableColumn || !seenLoc[p.Copies.canonicalPath()] {
+			res.Differences = append(res.Differences, fmt.Sprintf("permitted R4 effect-call location %s (%s) names no member, or copies %s, which no R4 permission covers",
+				p.Location.canonicalPath(), p.RuleID, p.Copies.canonicalPath()))
+			continue
+		}
+		effectCopies[p.Location.Answer] = append(effectCopies[p.Location.Answer], identifierR4EffectCopy{
+			RuleID: p.RuleID, At: p.Location,
+			Stored: func(binder *identifierIDBinder) (any, any, error) {
+				return r4StoredCopies(left, right, p.Copies, binder)
+			},
+			Check: func(lv, rv any) error {
+				used[i] = true
+				return verifyR4Transform(p, lv, rv)
+			},
+		})
+	}
 
-	compareR4Answers(left, right, cfg, answerPerms, tablePerms, windowPerms, &res)
+	compareR4Answers(left, right, cfg, answerPerms, tablePerms, windowPerms, effectCopies, &res)
 	compareR4Tables(left, right, cfg, tablePerms, tableCompat, &res)
 	compareR4Logs(left, right, cfg, logPerms, used, &res)
 	compareEffectCounters(left.Probes, right.Probes, &res)
@@ -7091,8 +7196,9 @@ func compareR4ObservationsUnrecorded(left, right r4Observation, cfg r4Comparison
 // compareR4Answers compares each answer of an R4 comparison under the comparison's own answer
 // permissions, and the rows its request effects changed under the comparison's own table
 // permissions, as compareR4Tables takes them for the comparison's tables, with the table
-// permissions that hold for that answer's window rows alone (windowPerms) beside them.
-func compareR4Answers(left, right r4Observation, cfg r4ComparisonConfig, answerPerms map[string][]identifierR4Permission, tablePerms map[string]map[string]identifierR4Permission, windowPerms map[string]map[string]map[string]identifierR4Permission, res *identifierComparisonResult) {
+// permissions that hold for that answer's window rows alone (windowPerms) beside them, and its
+// calls under the effect-call permissions of that answer (effectCopies).
+func compareR4Answers(left, right r4Observation, cfg r4ComparisonConfig, answerPerms map[string][]identifierR4Permission, tablePerms map[string]map[string]identifierR4Permission, windowPerms map[string]map[string]map[string]identifierR4Permission, effectCopies map[string][]identifierR4EffectCopy, res *identifierComparisonResult) {
 	names := sortedMapKeys(left.Answers, right.Answers)
 	for _, name := range names {
 		lAns, lOK := left.Answers[name]
@@ -7127,6 +7233,7 @@ func compareR4Answers(left, right r4Observation, cfg r4ComparisonConfig, answerP
 				ansCfg.r4TablePerms[table] = merged
 			}
 		}
+		ansCfg.r4EffectCopies = effectCopies[name]
 		ansRes := compareIdentifierAnswersUnrecorded(lAns, rAns, ansCfg)
 		for _, b := range ansRes.Bindings {
 			b.Path = "answer:" + name + ":" + b.Path
@@ -7135,6 +7242,103 @@ func compareR4Answers(left, right r4Observation, cfg r4ComparisonConfig, answerP
 		res.absorb(ansRes, "answer:"+name+": ", "answer:"+name+":")
 		res.liftUnexamined(ansRes, "answer:"+name+":")
 	}
+}
+
+// r4StoredRows is obs's rows of at's table, a table-column location: the rows of the window of the
+// answer at names, or the observation's own rows where it names none.
+func r4StoredRows(obs r4Observation, at r4Location) map[string]r4TableRow {
+	rows := obs.Tables[at.Table]
+	if at.Answer != "" {
+		rows = nil
+		if effects := obs.Answers[at.Answer].RequestEffects; effects != nil {
+			rows = effects.Tables[at.Table]
+		}
+	}
+	byKey, _ := indexR4TableRows(rows)
+	return byKey
+}
+
+// r4StoredCopies is each side's stored value at copies, a table-column location: the column, a
+// JSON path below the row such as after.payload.error, of the row of copies' key (r4StoredRows).
+// The right row is the one the left row pairs with through binder, as the comparison pairs it.
+func r4StoredCopies(left, right r4Observation, copies r4Location, binder *identifierIDBinder) (any, any, error) {
+	lByKey, rByKey := r4StoredRows(left, copies), r4StoredRows(right, copies)
+	lRow, ok := lByKey[copies.PrimaryKey]
+	if !ok {
+		return nil, nil, fmt.Errorf("%s holds no left row", copies.canonicalPath())
+	}
+	rKey, ok := resolveR4RightRowKey(copies.PrimaryKey, rByKey, binder)
+	if !ok {
+		return nil, nil, fmt.Errorf("%s pairs with no right row", copies.canonicalPath())
+	}
+	lv, _ := identifierJSONPathValue(lRow.Columns, "$."+copies.Column)
+	rv, _ := identifierJSONPathValue(rByKey[rKey].Columns, "$."+copies.Column)
+	return lv, rv, nil
+}
+
+// r4EffectCopyTexts is, by call log, the member of a call that holds the JSON text a notification
+// or a listener call carries: a notification's envelope payload and a listener call's body payload.
+var r4EffectCopyTexts = map[string]string{"nats": "data.json.payload", "listener": "payload.json.payload"}
+
+// r4EffectCopyPermits is the effect-call permissions (r4EffectCallLocation) of answer's calls that
+// carry the stored text stored permits: each call of a log of r4EffectCopyTexts on the left side
+// whose JSON text holds, at member, the left side's stored value at stored's location, permitted
+// as a copy of that location with stored's rule, kind and slot. On the right side the calls of
+// each log holding the value stored's transform makes of that stored value must be as many, or it
+// fails: the comparison then holds each paired call to its own side's stored value.
+func r4EffectCopyPermits(left, right r4Observation, answer string, stored r4PermittedTransform, member string) ([]r4PermittedTransform, error) {
+	if stored.Location.Kind != r4LocTableColumn {
+		return nil, fmt.Errorf("%s: an effect-call permission copies a stored table column, not a %s", stored.Location.canonicalPath(), stored.Location.Kind)
+	}
+	row, ok := r4StoredRows(left, stored.Location)[stored.Location.PrimaryKey]
+	if !ok {
+		return nil, fmt.Errorf("%s holds no left row", stored.Location.canonicalPath())
+	}
+	value, _ := identifierJSONPathValue(row.Columns, "$."+stored.Location.Column)
+	lText, isText := value.(string)
+	if !isText {
+		return nil, fmt.Errorf("%s holds no stored text on the left", stored.Location.canonicalPath())
+	}
+	rText, err := computeR4Expected(stored, lText)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", stored.Location.canonicalPath(), err)
+	}
+	carriers := func(obs r4Observation, text string) map[string][]int {
+		out := map[string][]int{}
+		effects := obs.Answers[answer].RequestEffects
+		if effects == nil {
+			return out
+		}
+		for log, path := range r4EffectCopyTexts {
+			for i, call := range effects.Calls[log] {
+				held, _ := identifierJSONPathValue(call, "$."+path)
+				raw, isText := held.(string)
+				if !isText {
+					continue
+				}
+				if doc, err := decodeStrictJSON([]byte(raw)); err == nil {
+					if copied, _ := identifierJSONPathValue(doc, member); copied == any(text) {
+						out[log] = append(out[log], i)
+					}
+				}
+			}
+		}
+		return out
+	}
+	lCalls, rCalls := carriers(left, lText), carriers(right, rText)
+	var permits []r4PermittedTransform
+	for _, log := range slices.Sorted(maps.Keys(r4EffectCopyTexts)) {
+		if len(lCalls[log]) != len(rCalls[log]) {
+			return nil, fmt.Errorf("answer %s: %d left %s calls carry %s's stored text at %s, %d right calls its transform", answer, len(lCalls[log]), log, stored.Location.canonicalPath(), member, len(rCalls[log]))
+		}
+		for _, i := range lCalls[log] {
+			permits = append(permits, r4PermittedTransform{
+				RuleID: stored.RuleID, Location: r4EffectCallLocation(answer, log, i, r4EffectCopyTexts[log], member),
+				Kind: stored.Kind, Slot: stored.Slot, Quoted: stored.Quoted, Expected: stored.Expected, Copies: stored.Location,
+			})
+		}
+	}
+	return permits, nil
 }
 
 func compareR4Tables(left, right r4Observation, cfg r4ComparisonConfig, tablePerms map[string]map[string]identifierR4Permission, tableCompat map[string][]scopedCompatRule, res *identifierComparisonResult) {
@@ -8978,17 +9182,19 @@ type identifierRetainedSide struct {
 
 // identifierRetainedAnswer is an answer as its side observed it: every header with each name's
 // values in order, and the body as bytes, which JSON writes in base64 so a lone CR, a line feed and
-// a byte that is not UTF-8 are kept as they came.
+// a byte that is not UTF-8 are kept as they came. Calls is the answer's request effects' call logs
+// as captured, whose byte members JSON writes in base64 alike.
 type identifierRetainedAnswer struct {
-	Method           string                    `json:"method"`
-	Status           int                       `json:"status"`
-	Header           http.Header               `json:"headers"`
-	TransferEncoding []string                  `json:"transfer_encoding"`
-	Body             []byte                    `json:"body"`
-	Window           identifierTimeWindow      `json:"window"`
-	BuildCommit      string                    `json:"build_commit"`
-	Sent             *identifierSentRequest    `json:"sent,omitempty"`
-	PairedGET        *identifierRetainedAnswer `json:"paired_get,omitempty"`
+	Method           string                      `json:"method"`
+	Status           int                         `json:"status"`
+	Header           http.Header                 `json:"headers"`
+	TransferEncoding []string                    `json:"transfer_encoding"`
+	Body             []byte                      `json:"body"`
+	Window           identifierTimeWindow        `json:"window"`
+	BuildCommit      string                      `json:"build_commit"`
+	Sent             *identifierSentRequest      `json:"sent,omitempty"`
+	PairedGET        *identifierRetainedAnswer   `json:"paired_get,omitempty"`
+	Calls            map[string][]map[string]any `json:"calls,omitempty"`
 }
 
 func identifierRetainAnswer(a identifierObservedAnswer) identifierRetainedAnswer {
@@ -8999,6 +9205,9 @@ func identifierRetainAnswer(a identifierObservedAnswer) identifierRetainedAnswer
 	if a.PairedGET != nil {
 		get := identifierRetainAnswer(*a.PairedGET)
 		out.PairedGET = &get
+	}
+	if a.RequestEffects != nil {
+		out.Calls = a.RequestEffects.Calls
 	}
 	return out
 }
@@ -10600,6 +10809,19 @@ type identifierEffectContext struct {
 	// priors is, for each side (left first) and by table and row key, the image before the window of
 	// a row whose comparison does not hold it (identifierCounterChange).
 	priors [2]map[string]map[string]any
+	// call is the pair of calls being compared, which an effect-call permission names; copied is,
+	// while a JSON text of that pair is compared, each (member, B value, H value) the permissions of
+	// the pair verified (r4Copies).
+	call   identifierEffectCallPair
+	copied [][3]string
+}
+
+// identifierEffectCallPair is one pair of compared calls: the log, the left call's index, and the
+// two calls.
+type identifierEffectCallPair struct {
+	log   string
+	index int
+	l, r  map[string]any
 }
 
 func (c *identifierEffectContext) windows() (identifierTimeWindow, identifierTimeWindow, bool) {
@@ -11129,19 +11351,74 @@ func (c *identifierEffectContext) signedToken(path string, left, right any, _ fu
 }
 
 // nestedJSON compares two JSON texts a string carries token by token, binding each differing token
-// as an effect value.
+// as an effect value, or as the copy an effect-call permission of the pair verified (r4Copies).
 func (c *identifierEffectContext) nestedJSON(path string, left, right any, _ func(left, right any) error, res *identifierComparisonResult) {
 	ls, _ := left.(string)
 	rs, _ := right.(string)
 	lWin, rWin, _ := c.windows()
 	cfg := identifierComparisonConfig{Mode: c.cfg.Mode, IDBinder: c.binder, effect: c}
-	if compareIdentifierRawJSON(path+".text", []byte(ls), []byte(rs), identifierObservedAnswer{Window: lWin}, identifierObservedAnswer{Window: rWin}, cfg, res) {
+	outer := c.copied
+	c.copied = c.r4Copies(ls, rs, res)
+	equal := compareIdentifierRawJSON(path+".text", []byte(ls), []byte(rs), identifierObservedAnswer{Window: lWin}, identifierObservedAnswer{Window: rWin}, cfg, res)
+	c.copied = outer
+	if equal {
 		return
 	}
 	res.differ(path+" nested JSON text differs outside verified value substitutions", identifierDifferenceFact{
 		Kind: "raw-bytes", Location: path, Detail: "nested JSON text differs outside verified value substitutions",
 		Left: identifierFactOf(ls), Right: identifierFactOf(rs),
 	})
+}
+
+// r4Copies is each (member, B value, H value) an effect-call permission of the compared pair
+// (c.call) lets the JSON texts ls and rs differ by, where they are the texts at the permission's
+// path of the two calls, as a call's member or inside its raw bytes: the value at the permission's
+// member on each side, which must equal that side's stored value the permission copies, and must
+// change from B to H as the permission's kind and slot do. A permission that fails is a difference,
+// and lets the texts differ by nothing.
+func (c *identifierEffectContext) r4Copies(ls, rs string, res *identifierComparisonResult) [][3]string {
+	var out [][3]string
+	for _, cp := range c.cfg.r4EffectCopies {
+		if cp.At.CallLog != c.call.log || cp.At.CallIndex != c.call.index {
+			continue
+		}
+		lText, _ := identifierJSONPathValue(c.call.l, "$."+cp.At.Path)
+		rText, _ := identifierJSONPathValue(c.call.r, "$."+cp.At.Path)
+		if lText != any(ls) || rText != any(rs) {
+			continue
+		}
+		at := identifierEffectCallPath(cp.At.CallLog, cp.At.CallIndex, cp.At.Path) + ":" + cp.At.Member
+		var lv, rv any
+		lDoc, lErr := decodeStrictJSON([]byte(ls))
+		rDoc, rErr := decodeStrictJSON([]byte(rs))
+		lStored, rStored, err := cp.Stored(c.binder)
+		if lErr == nil && rErr == nil {
+			lv, _ = identifierJSONPathValue(lDoc, cp.At.Member)
+			rv, _ = identifierJSONPathValue(rDoc, cp.At.Member)
+		}
+		switch {
+		case lErr != nil || rErr != nil:
+			err = fmt.Errorf("the call's text is no JSON: left=%v right=%v", lErr, rErr)
+		case err != nil:
+		case !jsonEqualExact(lv, lStored):
+			err = fmt.Errorf("the left value is not its side's stored value")
+		case !jsonEqualExact(rv, rStored):
+			err = fmt.Errorf("the right value is not its side's stored value")
+		default:
+			err = cp.Check(lv, rv)
+		}
+		if err != nil {
+			res.differ(fmt.Sprintf("%s failed R4 rule %s: %v", at, cp.RuleID, err), identifierDifferenceFact{
+				Kind: "r4-permission", Location: at, Detail: "failed R4 rule " + cp.RuleID, Left: identifierFactOf(lv), Right: identifierFactOf(rv),
+			})
+			continue
+		}
+		res.Bindings = append(res.Bindings, identifierBindingRecord{Path: at, Kind: "r4-copy", Source: cp.RuleID})
+		lStr, _ := lv.(string)
+		rStr, _ := rv.(string)
+		out = append(out, [3]string{cp.At.Member[strings.LastIndexAny(cp.At.Member, ".[")+1:], lStr, rStr})
+	}
+	return out
 }
 
 func identifierNestedJSON(s string) bool {
@@ -11636,9 +11913,72 @@ func (c *identifierEffectContext) bindRow(root, table, lKey, rKey string, l, r m
 	if lAfter != nil && rAfter != nil {
 		c.bindRowDerived(root+".after", table, "after", lKey, rKey, lAfter, rAfter, times)
 		c.bindTokenUse(root, table, lBefore, rBefore, lAfter, rAfter, times)
+		c.bindBackoff(root, table, lPrior, rPrior, lAfter, rAfter, times)
 	}
 	c.bindTransactionValues(root, table, lPrior, rPrior, lAfter, rAfter, times)
 	c.bindReadHold(root, table, lPrior, rPrior, lAfter, rAfter, times)
+}
+
+// bindBackoff binds the next_attempt_at of an event the window backed off on each side, one whose
+// attempt_count the window raised, to its own row and its build's back-off: the record writes it as
+// the database's now() plus the back-off of the attempt it counts (identifierOutboxBackoff), so the
+// write time the clock rule holds inside the side's own window, plus that back-off's bounds, must
+// hold it (identifierBackoffOwn).
+func (c *identifierEffectContext) bindBackoff(root, table string, lPrior, rPrior, lAfter, rAfter map[string]any, times map[string]identifierTimestampBinding) {
+	attempts := func(image map[string]any) int {
+		text, _ := jsonScalarString(image["attempt_count"])
+		n, _ := strconv.Atoi(text)
+		return n
+	}
+	backedOff := func(prior, after map[string]any) bool { return attempts(after) > attempts(prior) }
+	if table != "events" || lAfter["next_attempt_at"] == nil || rAfter["next_attempt_at"] == nil || !backedOff(lPrior, lAfter) || !backedOff(rPrior, rAfter) {
+		return
+	}
+	lWin, rWin, windowed := c.windows()
+	times[root+".after.next_attempt_at"] = identifierTimestampBinding{Derived: func(path string, left, right any, _ func(left, right any) error, res *identifierComparisonResult) {
+		lErr, rErr := identifierBackoffOwn(lAfter, lWin), identifierBackoffOwn(rAfter, rWin)
+		if windowed && lErr == nil && rErr == nil {
+			res.Bindings = append(res.Bindings, identifierBindingRecord{Path: path, Kind: "backoff", Source: "each side's own write time inside its window plus its build's back-off of the row's own attempt"})
+			return
+		}
+		res.differ(fmt.Sprintf("%s is not its own write time plus its build's back-off: left=%v right=%v", path, lErr, rErr), identifierGeneratedFact("backoff", path, "next attempt is not its own write time plus its build's back-off", left, right))
+	}}
+}
+
+// identifierOutboxBackoff is the bounds of the wait the events outbox puts after an event's
+// attempt'th failed publish, jitter included: retry.Delay(attempt), which the record adds to the
+// database's clock, next_attempt_at = now() + make_interval(secs => o.delay) (outbox/publisher.go
+// backOffAttempt :827 and recordBatch :1058 at W 6cece6d2, :844 and :1075 at B d4ead431, :845 and
+// :1076 at H). Delay is Backoff{Base: BaseDelay, Cap: MaxDelay}.Ceiling, one second doubled per
+// attempt up to five minutes with no jitter (retry/retry.go:20, :24 and :34-35 at all three), so
+// both bounds are that one wait.
+func identifierOutboxBackoff(attempt int) (lo, hi time.Duration) {
+	wait := time.Second
+	for n := 1; n < attempt && wait < 5*time.Minute; n++ {
+		wait *= 2
+	}
+	wait = min(wait, 5*time.Minute)
+	return wait, wait
+}
+
+// identifierBackoffOwn is nil where image's next_attempt_at is a write time inside win plus a wait
+// inside identifierOutboxBackoff of image's own attempt_count.
+func identifierBackoffOwn(image map[string]any, win identifierTimeWindow) error {
+	text, _ := jsonScalarString(image["next_attempt_at"])
+	next, err := time.Parse(time.RFC3339Nano, text)
+	if err != nil {
+		return fmt.Errorf("next_attempt_at is no time: %w", err)
+	}
+	count, _ := jsonScalarString(image["attempt_count"])
+	attempt, err := strconv.Atoi(count)
+	if err != nil || attempt < 1 {
+		return fmt.Errorf("attempt_count %q is no attempt", count)
+	}
+	lo, hi := identifierOutboxBackoff(attempt)
+	if win.Start.IsZero() || win.End.IsZero() || next.Before(win.Start.Add(lo)) || next.After(win.End.Add(hi)) {
+		return fmt.Errorf("next_attempt_at %s outside [%s, %s] of attempt %d", text, win.Start.Add(lo).Format(time.RFC3339Nano), win.End.Add(hi).Format(time.RFC3339Nano), attempt)
+	}
+	return nil
 }
 
 // identifierTokenTables keep the personal tokens a request can present, each row one owner's token
@@ -13260,8 +13600,10 @@ func compareIdentifierRequestEffects(lAnswer, rAnswer identifierObservedAnswer, 
 			at := fmt.Sprintf("%s[%d]", path, p[0])
 			callCfg := identifierComparisonConfig{Mode: cfg.Mode, IDBinder: binder, IDPaths: map[string]string{}, TimestampPaths: map[string]identifierTimestampBinding{}, effect: ctx}
 			ctx.bindCall(at, name, l[p[0]], r[p[1]], callCfg.IDPaths, callCfg.TimestampPaths)
+			ctx.call = identifierEffectCallPair{log: name, index: p[0], l: l[p[0]], r: r[p[1]]}
 			compareJSONValues(at, l[p[0]], r[p[1]], identifierObservedAnswer{Window: lWin}, identifierObservedAnswer{Window: rWin}, callCfg, nil, res)
 		}
+		ctx.call = identifierEffectCallPair{}
 		for _, i := range lFree {
 			at := fmt.Sprintf("%s-left[%d]", path, i)
 			res.differ(at+" pairs with no call of the right side", identifierDifferenceFact{
@@ -13395,6 +13737,12 @@ func compareIdentifierRawJSON(path string, left, right []byte, lObs, rObs identi
 			return false
 		}
 		at := fmt.Sprintf("%s.token[%d]", path, n)
+		if ls, isText := lv.(string); isText && cfg.effect != nil {
+			if rs, _ := rv.(string); slices.Contains(cfg.effect.copied, [3]string{member, ls, rs}) {
+				bindings = append(bindings, identifierBindingRecord{Path: at, Kind: "r4-copy", Source: member + ": the call's copy of its side's stored text, which an effect-call permission verified"})
+				continue
+			}
+		}
 		ids, times := map[string]string{}, map[string]identifierTimestampBinding{}
 		identifierEffectBindings(at, member, lv, rv, cfg, ids, times)
 		if source, ok := ids[at]; ok {
@@ -16202,6 +16550,36 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 		}
 	})
 
+	t.Run("a-backed-off-event's-next-attempt-binds-to-its-own-write-time-and-its-build's-back-off", func(t *testing.T) {
+		if lo, hi := identifierOutboxBackoff(3); lo != 4*time.Second || hi != 4*time.Second {
+			t.Fatalf("the third attempt's back-off is [%s, %s], want 4s", lo, hi)
+		}
+		if lo, hi := identifierOutboxBackoff(12); lo != 5*time.Minute || hi != 5*time.Minute {
+			t.Fatalf("the twelfth attempt's back-off is [%s, %s], want the five-minute cap", lo, hi)
+		}
+		backedOff := func(win identifierTimeWindow, attempt int, wait time.Duration) *identifierRequestEffectDelta {
+			return delta(win, 0, nil, map[string][]map[string]any{}, map[string][]r4TableRow{"events": {{Key: "id=7", Columns: map[string]any{
+				"operation": "added",
+				"after": map[string]any{"id": json.Number("7"), "attempt_count": json.Number(strconv.Itoa(attempt)),
+					"next_attempt_at": stamp(win.Start.Add(500 * time.Millisecond).Add(wait))},
+			}}}})
+		}
+		l := backedOff(lWin, 2, 2*time.Second)
+		if res := effects(l, backedOff(rWin, 2, 2*time.Second)); !res.Equal || !bound(res, "backoff", "") {
+			t.Fatalf("each side's own write time plus its second attempt's back-off must bind: %v", res.Differences)
+		}
+		for name, r := range map[string]*identifierRequestEffectDelta{
+			"a-wait-past-its-attempt's-back-off": backedOff(rWin, 2, 5*time.Second),
+			"the-first-attempt's-back-off":       backedOff(rWin, 2, time.Second),
+			"a-write-time-in-the-left's-window":  backedOff(lWin, 2, 2*time.Second),
+		} {
+			r.Window = rWin
+			if effects(l, r).Equal {
+				t.Errorf("%s: a next attempt outside its own write time plus its back-off must fail", name)
+			}
+		}
+	})
+
 	t.Run("sign-in-refreshes-leave-out-only-their-two-columns", func(t *testing.T) {
 		const person = "ada@example.test"
 		signedIn := stamp(start.Add(-48 * time.Hour))
@@ -16340,6 +16718,56 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 		res = compareR4BToH(bCause, hCause, r4ComparisonConfig{Permitted: []r4PermittedTransform{copyAt("sync-1")}})
 		if res.Equal || !slices.ContainsFunc(res.Differences, func(d string) bool { return strings.Contains(d, "after.cause") }) {
 			t.Fatalf("the same change in another column of the permitted row must fail: %v", res.Differences)
+		}
+	})
+
+	t.Run("an-effect-call-permission-lets-a-payload-differ-only-as-the-stored-text-it-copies", func(t *testing.T) {
+		const slot = "A\rB"
+		window := func(win identifierTimeWindow, stored, sent string) r4Observation {
+			event, _ := json.Marshal(map[string]any{"id": 5, "payload": map[string]any{"error": sent}, "type": "message.delivery_failed"})
+			data, _ := json.Marshal(map[string]any{"event_id": "dispatch-5", "payload": string(event)})
+			d := delta(win, 0, nil, map[string][]map[string]any{"nats": {message(1, string(data))}}, map[string][]r4TableRow{"events": {{
+				Key: "id=5", Columns: map[string]any{"operation": "added", "after": map[string]any{"id": json.Number("5"), "payload": map[string]any{"error": stored}}},
+			}}})
+			return r4Observation{Answers: map[string]identifierObservedAnswer{"window:message": {
+				Method: http.MethodGet, Status: http.StatusOK, Header: http.Header{}, Body: []byte("{}"), Window: win, RequestEffects: d,
+			}}}
+		}
+		stored := r4TableLocation("events", "id=5", "after.payload.error")
+		stored.Answer = "window:message"
+		storedPerm := r4PermittedTransform{RuleID: "R4/receipt-error", Location: stored, Kind: r4TransformWholeIdentifier, Slot: slot}
+		copyPerm := r4PermittedTransform{RuleID: "R4/receipt-error", Location: r4EffectCallLocation("window:message", "nats", 0, "data.json.payload", "$.payload.error"),
+			Kind: r4TransformWholeIdentifier, Slot: slot, Copies: stored}
+		bText, hText := "session "+slot+" holds the claim", "session "+r4LoneCRWords+" holds the claim"
+		b, h := window(lWin, bText, bText), window(rWin, hText, hText)
+		if res := compareR4BToH(b, h, r4ComparisonConfig{Permitted: []r4PermittedTransform{storedPerm, copyPerm}}); !res.Equal || !bound(res, "r4-copy", "R4/receipt-error") {
+			t.Fatalf("a payload each side copied from its own stored text, which differs as its permission allows, must pass: %v", res.Differences)
+		}
+		if compareR4BToH(b, h, r4ComparisonConfig{Permitted: []r4PermittedTransform{storedPerm}}).Equal {
+			t.Fatal("the same payload with no effect-call permission must fail")
+		}
+		res := compareR4BToH(b, h, r4ComparisonConfig{Permitted: []r4PermittedTransform{copyPerm}})
+		if res.Equal || !slices.ContainsFunc(res.Differences, func(d string) bool { return strings.Contains(d, "which no R4 permission covers") }) {
+			t.Fatalf("an effect-call permission copying a stored text no permission covers must fail: %v", res.Differences)
+		}
+		bSent, hSent := "session "+slot+" held the claim", "session "+r4LoneCRWords+" held the claim"
+		res = compareR4BToH(window(lWin, bText, bSent), window(rWin, hText, hSent), r4ComparisonConfig{Permitted: []r4PermittedTransform{storedPerm, copyPerm}})
+		if res.Equal || !slices.ContainsFunc(res.Differences, func(d string) bool { return strings.Contains(d, "is not its side's stored value") }) {
+			t.Fatalf("a payload that differs from its side's stored value must fail, though B's and H's payloads differ by the permission's kind: %v", res.Differences)
+		}
+
+		permits, err := r4EffectCopyPermits(b, h, "window:message", storedPerm, "$.payload.error")
+		if err != nil || len(permits) != 1 || permits[0] != copyPerm {
+			t.Fatalf("the helper must permit exactly the call each side copied its stored text into: %+v %v", permits, err)
+		}
+		if res := compareR4BToH(b, h, r4ComparisonConfig{Permitted: append([]r4PermittedTransform{storedPerm}, permits...)}); !res.Equal {
+			t.Fatalf("the helper's permissions beside the stored text's must pass: %v", res.Differences)
+		}
+		if _, err := r4EffectCopyPermits(b, window(rWin, hText, hSent), "window:message", storedPerm, "$.payload.error"); err == nil {
+			t.Fatal("the helper must fail where the right side's call carries no copy of its stored text")
+		}
+		if permits, err := r4EffectCopyPermits(window(lWin, bText, bSent), window(rWin, hText, hSent), "window:message", storedPerm, "$.payload.error"); err != nil || len(permits) != 0 {
+			t.Fatalf("the helper must permit no call that carries no copy of its side's stored text: %+v %v", permits, err)
 		}
 	})
 

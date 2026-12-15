@@ -1626,6 +1626,34 @@ func identifierSuggestionPassOwed(oldest *time.Duration, lead time.Duration) (du
 	return dueIn, dueIn <= lead
 }
 
+// r4LeasedPassesIn counts the passes of the leased loop lease that a process's own log, output,
+// records: duty.Exclusive writes one line naming the lease for each pass that ran and for each pass
+// a shutdown cut short (duty/exclusive.go:416 and :431 at W 6cece6d2, :415 and :430 at B d4ead431
+// and H), and another line for a tick it skipped, which is no pass.
+func r4LeasedPassesIn(output, lease string) int {
+	passes := 0
+	for line := range strings.SplitSeq(output, "\n") {
+		fields := parseSlogTextLine(strings.TrimSpace(line))
+		if fields["lease"] != lease {
+			continue
+		}
+		switch fields["msg"] {
+		case "dispatch duty: leased pass ran", "dispatch duty: leased pass cut short by shutdown; its period is left unserved":
+			passes++
+		}
+	}
+	return passes
+}
+
+// r4OnePassIn is nil where output, a process's log over a window, records exactly one pass of the
+// leased loop lease (r4LeasedPassesIn).
+func r4OnePassIn(output, lease string) error {
+	if passes := r4LeasedPassesIn(output, lease); passes != 1 {
+		return fmt.Errorf("the process logged %d %s passes in the window, want exactly one", passes, lease)
+	}
+	return nil
+}
+
 // identifierFixtureRenewalDue reports whether a request's send must register the stack's fixture
 // sessions again: exactly where no renewal finished after the stack's last request was sent. A
 // renewal since then was a settle's, which a caller may have followed with its own before snapshot,
@@ -3057,6 +3085,37 @@ func TestIdentifierSuggestionPassSettleWaitsOutADuePass(t *testing.T) {
 	} {
 		if dueIn, owed := identifierSuggestionPassOwed(c.oldest, lead); dueIn != c.dueIn || owed != c.owed {
 			t.Errorf("%s: dueIn=%s owed=%t, want %s %t", c.name, dueIn, owed, c.dueIn, c.owed)
+		}
+	}
+}
+
+// TestIdentifierOnePassWindowCountsTheProcessesPasses holds r4OnePassIn to the lines duty.Exclusive
+// writes: one pass, ran or cut short, passes amid skipped ticks and another lease's passes, and none
+// or two fail.
+func TestIdentifierOnePassWindowCountsTheProcessesPasses(t *testing.T) {
+	t.Parallel()
+	const (
+		lease   = "delivery-reconcile"
+		ran     = `time=2026-12-15T10:00:01.000Z level=INFO msg="dispatch duty: leased pass ran" lease=delivery-reconcile due=2026-12-15T10:00:00.9Z period=2026-12-15T10:00:00.9Z`
+		cut     = `time=2026-12-15T10:00:01.000Z level=INFO msg="dispatch duty: leased pass cut short by shutdown; its period is left unserved" lease=delivery-reconcile`
+		skipped = `time=2026-12-15T10:00:02.000Z level=INFO msg="dispatch duty: leased pass skipped" lease=delivery-reconcile`
+		other   = `time=2026-12-15T10:00:03.000Z level=INFO msg="dispatch duty: leased pass ran" lease=ci-reconcile due=2026-12-15T10:00:03Z period=2026-12-15T10:00:03Z`
+		warn    = `time=2026-12-15T10:00:00.950Z level=WARN msg="dispatch pull request close: no more idle closes; cannot read session liveness" repo=acme/d27-prclose number=42`
+	)
+	for name, lines := range map[string][]string{
+		"one pass that ran":  {skipped, warn, ran, skipped, other},
+		"one pass cut short": {skipped, cut, other},
+	} {
+		if err := r4OnePassIn(strings.Join(lines, "\n"), lease); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	for name, lines := range map[string][]string{
+		"no pass":    {skipped, warn, other},
+		"two passes": {warn, ran, skipped, warn, ran},
+	} {
+		if r4OnePassIn(strings.Join(lines, "\n"), lease) == nil {
+			t.Errorf("%s: a window must hold exactly one pass", name)
 		}
 	}
 }
