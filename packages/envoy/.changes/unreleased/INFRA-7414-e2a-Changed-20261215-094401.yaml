@@ -10,8 +10,11 @@ body: |-
   roles it may not see are masked (and, for a restricted member, of persons). A priority an issue
   takes from an issue the caller does not see reads as none in issue reads, lists and their
   priority filter, the issue map, the Inbox and threads, the narrowing of Mark all read and of a
-  filtered dismissal, each issue write's answer and each issue event. A caller that does not see
-  every row is answered `400 MESSAGE_INPUT` for a send to a session it may not see.
+  filtered dismissal, each issue write's answer and each issue event. A session's answers to a
+  caller that may not see the session answer as a session nobody holds, at a cut too, and a
+  broadcast names no reply, reply count or delivery error of a session whose conversation the
+  caller may not read. A caller that does not see every row is answered `400 MESSAGE_INPUT` for a
+  send to a session it may not see.
   `PUT /api/v1/me/issues/{key}/state` answers `404 ISSUE_NOT_FOUND`, not 500, for a key no issue
   holds or an issue the caller does not see. A deployment with no private project and no
   restricted member answers as before.
