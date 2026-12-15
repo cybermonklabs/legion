@@ -700,6 +700,7 @@ The other-App check-run estimate is a sample of all retained history and is not 
 `go test ./loadtest/cijobs/ -run '^TestTheSyntheticCollectionFixtureIsTheCollectorsOwnRun$' -update` rewrites it.
 Without `-update`, the test fails when the files no longer summarize to what a fresh run does.
 The command-line tests summarize it, verify the result and refuse a corrupted count.
+Biome does not read `testdata/` (`biome.json`): most captures are HTTP responses, a status line and headers before the JSON body, and every fixture there keeps the bytes it was captured or written with.
 
 ## Scrubbing fixtures
 
