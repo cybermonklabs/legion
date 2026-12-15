@@ -88,9 +88,9 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 			return err
 		},
 		"record Postgres.RoleHolders": func(ctx context.Context, tx pgx.Tx) error {
-			// A role holder with a session, whose holds RoleHolders reads across the project. Under a
-			// tree scope it refuses before it reads, and the write fence would refuse the claim's row,
-			// so the row is written only where the read runs.
+			// A role holder with a session, so the call reaches the read of its holds (each keyed by
+			// its claim, a column of unnest() over the parameters). The write fence would refuse the
+			// claim's row under ForTrees(A), so the row is written only where ProjectRead allows.
 			if treelock.ProjectRead(ctx) == nil {
 				if _, err := tx.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 					launch_failures, prompt_failures, prompt_retires, uncertain_streak)

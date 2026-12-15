@@ -31,13 +31,17 @@ type class struct {
 // binds it where one of keyColumns, or a repository with its number or branch, is compared to a
 // parameter (or any() of one), and neither a NOT nor an OR with a branch the key does not bind
 // holds the comparison: under `$1 is null or key = any($1)`, a null parameter reads every row. A
-// UNION, INTERSECT or EXCEPT is keyed only where each of its parts is, as an OR's branches are,
-// each part with the keys of the WITH queries it reads: under `… where project = $1 union all …
-// where issue = any($2)`, the first part reads every row of the project. A WITH whose top-level
-// command is an INSERT, an UPDATE or a DELETE is a write, which the write fence holds. A statement
-// keyed itself that calls a function whose body is not reads tree state project-wide: the rows the
-// body reads are the project's, whatever the caller does with them. The tree is PostgreSQL's
-// parser's, through pg_query_go.
+// UNION, INTERSECT or EXCEPT is keyed only where each of its parts that reads a relation is, as an
+// OR's branches are, each part with the keys of the WITH queries it reads: under `… where project =
+// $1 union all … where issue = any($2)`, the first part reads every row of the project. A NOT
+// negates what a subquery under it answers, not the rows it reads: a statement whose reads of tree
+// state are all inside such subqueries is keyed where each of them is (boundRead), as `not exists
+// (select 1 from issues where key = $1)` reads one issue. A WITH whose top-level command is an
+// INSERT, an UPDATE or a DELETE is a write, which the write fence holds. A statement keyed itself
+// that calls a function whose body is not reads tree state project-wide: the rows the body reads
+// are the project's, whatever the caller does with them. Inside a body the function's own
+// arguments are parameters, as $n is, since its caller binds them (parameters). The tree is
+// PostgreSQL's parser's, through pg_query_go.
 func isProjectRead(text string) (bool, error) {
 	tables, bodies := treeState.Load(), functions.Load()
 	if tables == nil || bodies == nil {
@@ -48,15 +52,22 @@ func isProjectRead(text string) (bool, error) {
 	if known, ok := classed[text]; ok {
 		return known.read, known.err
 	}
-	read, err := classify(text, *tables, *bodies, nil)
+	read, err := classify(text, nil, *tables, *bodies, nil)
 	classed[text] = class{read, err}
 	return read, err
 }
 
-// classify is isProjectRead of text over tables, the bodies of the database's own functions and the
+// parameters are the names a statement reads a bound value by beside $n: inside a function's body
+// its input arguments, bare and qualified by its name (inputArguments), and in a statement the rows
+// of unnest() over parameters, by the name of their relation (withUnnestedRows). A name is a
+// column reference's names joined by dots; "<relation>.*" admits each column of that relation.
+type parameters map[string]bool
+
+// classify is isProjectRead of text over tables, with arguments the parameters of the body text is
+// a statement of (nil for a statement Go sends), the bodies of the database's own functions and the
 // functions whose bodies hold this one (expanded, so a function that calls itself ends), with
 // classedMu held.
-func classify(text string, tables map[string]bool, bodies map[string]function, expanded []string) (bool, error) {
+func classify(text string, arguments parameters, tables map[string]bool, bodies map[string]function, expanded []string) (bool, error) {
 	tree, err := parseJSON(text)
 	if err != nil {
 		// PL/pgSQL runs an expression as the body of a SELECT, and holds the expression alone, which
@@ -87,11 +98,62 @@ func classify(text string, tables map[string]bool, bodies map[string]function, e
 		if with, ok := selected["withClause"].(map[string]any); ok && with["recursive"] == true {
 			return true, nil
 		}
-		if keys := statementKeysWithin(selected, nil); !keys.column && !(keys.repo && keys.repoPart) {
+		if !boundRead(selected, withUnnestedRows(selected, arguments), tables) {
 			return true, nil
 		}
 	}
 	return false, nil
+}
+
+// boundRead is whether a key binds every read of tables node, a SELECT, makes: its own keys bind
+// it (statementKeysWithin), or every read of tree state it makes is inside a subquery a NOT holds
+// (negatedSubqueries) and a key binds each of those, since the NOT negates what the subquery
+// answers and not the rows it reads.
+func boundRead(node any, params parameters, tables map[string]bool) bool {
+	if statementKeysWithin(node, nil, params).bound() {
+		return true
+	}
+	rest, negated := negatedSubqueries(node, false)
+	if len(negated) == 0 || readsTable(rest, tables) {
+		return false
+	}
+	for _, subquery := range negated {
+		if readsTable(subquery, tables) && !boundRead(subquery, params, tables) {
+			return false
+		}
+	}
+	return true
+}
+
+// negatedSubqueries is node with every subquery a NOT holds left out, and those subqueries (the
+// subselect of each SubLink inside a NOT's argument), outer ones only: a subquery's own subqueries
+// are read with it.
+func negatedSubqueries(node any, negated bool) (any, []any) {
+	switch typed := node.(type) {
+	case []any:
+		var rest []any
+		var found []any
+		for _, item := range typed {
+			kept, more := negatedSubqueries(item, negated)
+			rest, found = append(rest, kept), append(found, more...)
+		}
+		return rest, found
+	case map[string]any:
+		if link, ok := typed["SubLink"].(map[string]any); ok && negated {
+			return nil, []any{link["subselect"]}
+		}
+		if boolean, ok := typed["BoolExpr"].(map[string]any); ok && boolean["boolop"] == "NOT_EXPR" {
+			negated = true
+		}
+		rest := map[string]any{}
+		var found []any
+		for key, value := range typed {
+			kept, more := negatedSubqueries(value, negated)
+			rest[key], found = kept, append(found, more...)
+		}
+		return rest, found
+	}
+	return node, nil
 }
 
 // classifyCalls is whether the body of a function node calls, or of one those bodies call, reads
@@ -100,17 +162,19 @@ func classify(text string, tables map[string]bool, bodies map[string]function, e
 // as none.
 func classifyCalls(node any, tables map[string]bool, bodies map[string]function, expanded []string) (bool, error) {
 	for _, name := range calledFunctions(node) {
-		body, ours := bodies[name]
+		called, ours := bodies[name]
 		if !ours || slices.Contains(expanded, name) {
 			continue
 		}
-		if body.err != nil {
-			return false, body.err
+		if called.err != nil {
+			return false, called.err
 		}
-		for _, statement := range body.statements {
-			read, err := classify(statement, tables, bodies, append(expanded, name))
-			if read || err != nil {
-				return read, err
+		for _, body := range called.bodies {
+			for _, statement := range body.statements {
+				read, err := classify(statement, body.arguments, tables, bodies, append(expanded, name))
+				if read || err != nil {
+					return read, err
+				}
 			}
 		}
 	}
@@ -165,35 +229,53 @@ type statementKeys struct {
 	column, repo, repoPart bool
 }
 
+// bound is whether the keys bind a read to one key's rows: a key column, or a repository with its
+// number or branch.
+func (k statementKeys) bound() bool {
+	return k.column || (k.repo && k.repoPart)
+}
+
 func (k statementKeys) and(other statementKeys) statementKeys {
 	return statementKeys{k.column || other.column, k.repo || other.repo, k.repoPart || other.repoPart}
 }
 
+// or is the keys both of two branches hold: a read each branch binds, by whichever key, is bound.
 func (k statementKeys) or(other statementKeys) statementKeys {
+	if k.bound() && other.bound() {
+		return statementKeys{column: true}
+	}
 	return statementKeys{k.column && other.column, k.repo && other.repo, k.repoPart && other.repoPart}
 }
 
 // statementKeysWithin is the keys that bind node, a parse tree, where ctes are the keys of each
-// WITH query its statement holds, by name: every key of an AND's arguments, of a comparison's own
-// key and of any other node's parts; only the keys every branch of an OR, and every part of a set
-// operation (UNION, INTERSECT, EXCEPT), holds; none under a NOT; and a WITH query's own keys where
-// the body reads it (its RangeVar), never from the WITH clause itself, so a keyed WITH query the
-// body never reads, or reads only under a NOT, binds nothing.
-func statementKeysWithin(node any, ctes map[string]statementKeys) statementKeys {
+// WITH query its statement holds, by name, and params the names it reads a bound value by beside
+// $n: every key of an AND's arguments, of a comparison's own key and of any other node's parts; only
+// the keys every branch of an OR, and every part of a set operation (UNION, INTERSECT, EXCEPT) that
+// reads a relation, holds (a part such as `select unnest($1)` reads no row); none under a NOT; and a
+// WITH query's own keys where the body reads it (its RangeVar), never from the WITH clause itself,
+// so a keyed WITH query the body never reads, or reads only under a NOT, binds nothing.
+func statementKeysWithin(node any, ctes map[string]statementKeys, params parameters) statementKeys {
 	var keys statementKeys
 	switch typed := node.(type) {
 	case []any:
 		for _, item := range typed {
-			keys = keys.and(statementKeysWithin(item, ctes))
+			keys = keys.and(statementKeysWithin(item, ctes, params))
 		}
 	case map[string]any:
 		if clause, ok := typed["withClause"]; ok && clause != nil {
 			body := maps.Clone(typed)
 			delete(body, "withClause")
-			return statementKeysWithin(body, withQueryKeys(clause, ctes))
+			return statementKeysWithin(body, withQueryKeys(clause, ctes, params), params)
 		}
 		if op, _ := typed["op"].(string); strings.HasPrefix(op, "SETOP_") && op != "SETOP_NONE" {
-			return statementKeysWithin(typed["larg"], ctes).or(statementKeysWithin(typed["rarg"], ctes))
+			switch left, right := typed["larg"], typed["rarg"]; {
+			case !readsRelation(left):
+				return statementKeysWithin(right, ctes, params)
+			case !readsRelation(right):
+				return statementKeysWithin(left, ctes, params)
+			default:
+				return statementKeysWithin(left, ctes, params).or(statementKeysWithin(right, ctes, params))
+			}
 		}
 		if relation, ok := typed["RangeVar"].(map[string]any); ok {
 			if name, _ := relation["relname"].(string); relation["schemaname"] == nil {
@@ -209,28 +291,48 @@ func statementKeysWithin(node any, ctes map[string]statementKeys) statementKeys 
 			case "OR_EXPR":
 				for i, arg := range args {
 					if i == 0 {
-						keys = statementKeysWithin(arg, ctes)
+						keys = statementKeysWithin(arg, ctes, params)
 					} else {
-						keys = keys.or(statementKeysWithin(arg, ctes))
+						keys = keys.or(statementKeysWithin(arg, ctes, params))
 					}
 				}
 				return keys
 			}
-			return statementKeysWithin(boolean["args"], ctes)
+			return statementKeysWithin(boolean["args"], ctes, params)
 		}
 		if expr, ok := typed["A_Expr"].(map[string]any); ok {
-			keys = keyCompared(expr)
+			keys = keyCompared(expr, params)
 		}
 		for _, value := range typed {
-			keys = keys.and(statementKeysWithin(value, ctes))
+			keys = keys.and(statementKeysWithin(value, ctes, params))
 		}
 	}
 	return keys
 }
 
+// readsRelation is whether node, a parse tree, names a relation (a RangeVar): a table, a view or a
+// WITH query. A function's rows (unnest($1)) are no relation, and a call of one of the database's
+// own functions is classed on its own (classifyCalls).
+func readsRelation(node any) bool {
+	switch typed := node.(type) {
+	case []any:
+		return slices.ContainsFunc(typed, readsRelation)
+	case map[string]any:
+		if _, ok := typed["RangeVar"]; ok {
+			return true
+		}
+		for _, value := range typed {
+			if readsRelation(value) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // withQueryKeys is outer and the keys of each query of clause, a WITH clause, by its name: each
 // query read with the keys of the queries before it.
-func withQueryKeys(clause any, outer map[string]statementKeys) map[string]statementKeys {
+func withQueryKeys(clause any, outer map[string]statementKeys, params parameters) map[string]statementKeys {
 	with, ok := clause.(map[string]any)
 	if !ok {
 		return outer
@@ -244,7 +346,7 @@ func withQueryKeys(clause any, outer map[string]statementKeys) map[string]statem
 		typed, _ := query.(map[string]any)
 		common, _ := typed["CommonTableExpr"].(map[string]any)
 		if name, ok := common["ctename"].(string); ok {
-			known[name] = statementKeysWithin(common["ctequery"], known)
+			known[name] = statementKeysWithin(common["ctequery"], known, params)
 		}
 	}
 	return known
@@ -252,7 +354,7 @@ func withQueryKeys(clause any, outer map[string]statementKeys) map[string]statem
 
 // keyCompared is expr's key when it is `column = parameter`, either way round, or
 // `column = any(parameter)`.
-func keyCompared(expr map[string]any) statementKeys {
+func keyCompared(expr map[string]any, params parameters) statementKeys {
 	var keys statementKeys
 	kind, _ := expr["kind"].(string)
 	if kind != "" && kind != "AEXPR_OP" && kind != "AEXPR_OP_ANY" {
@@ -263,7 +365,7 @@ func keyCompared(expr map[string]any) statementKeys {
 	}
 	left, right := expr["lexpr"], expr["rexpr"]
 	for _, side := range [][2]any{{left, right}, {right, left}} {
-		if !isParameter(side[1]) {
+		if !isParameter(side[1], params) {
 			continue
 		}
 		switch column := columnName(side[0]); {
@@ -302,21 +404,92 @@ func columnName(node any) string {
 	return fields[len(fields)-1]
 }
 
-// isParameter is whether node is a parameter, through casts and lower().
-func isParameter(node any) bool {
+// isParameter is whether node is a parameter, through casts and lower(): $n, or a column reference
+// params names (a function's argument inside its body, a row of unnest() over parameters).
+func isParameter(node any, params parameters) bool {
 	typed, _ := node.(map[string]any)
 	if _, ok := typed["ParamRef"]; ok {
 		return true
 	}
+	if column, ok := typed["ColumnRef"].(map[string]any); ok {
+		fields := nodeNames(column["fields"])
+		return len(fields) != 0 && (params[strings.Join(fields, ".")] || (len(fields) == 2 && params[fields[0]+".*"]))
+	}
 	if cast, ok := typed["TypeCast"].(map[string]any); ok {
-		return isParameter(cast["arg"])
+		return isParameter(cast["arg"], params)
 	}
 	if call, ok := typed["FuncCall"].(map[string]any); ok {
 		args, _ := call["args"].([]any)
 		name := nodeNames(call["funcname"])
-		return len(args) == 1 && len(name) > 0 && name[len(name)-1] == "lower" && isParameter(args[0])
+		return len(args) == 1 && len(name) > 0 && name[len(name)-1] == "lower" && isParameter(args[0], params)
 	}
 	return false
+}
+
+// withUnnestedRows is params with the rows of each unnest() over parameters in node's FROM lists,
+// a set the caller binds: by its alias, bare and as "<alias>.*" (`unnest($1) k`, `unnest(p_repos,
+// p_numbers) pr(repo, number)`), or as unnest where it has none. A row of unnest() over anything
+// else (a column, a subquery) is no parameter.
+func withUnnestedRows(node any, params parameters) parameters {
+	var found []string
+	var walk func(any)
+	walk = func(node any) {
+		switch typed := node.(type) {
+		case []any:
+			for _, item := range typed {
+				walk(item)
+			}
+		case map[string]any:
+			if function, ok := typed["RangeFunction"].(map[string]any); ok && unnestsParameters(function, params) {
+				alias, _ := function["alias"].(map[string]any)
+				name, _ := alias["aliasname"].(string)
+				if name == "" {
+					name = "unnest"
+				}
+				found = append(found, name)
+			}
+			for _, value := range typed {
+				walk(value)
+			}
+		}
+	}
+	walk(node)
+	if len(found) == 0 {
+		return params
+	}
+	with := maps.Clone(params)
+	if with == nil {
+		with = parameters{}
+	}
+	for _, name := range found {
+		with[name], with[name+".*"] = true, true
+	}
+	return with
+}
+
+// unnestsParameters is whether a RangeFunction is one call of unnest whose every argument is a
+// parameter.
+func unnestsParameters(function map[string]any, params parameters) bool {
+	calls, _ := function["functions"].([]any)
+	if len(calls) != 1 {
+		return false
+	}
+	pair, _ := calls[0].(map[string]any)
+	list, _ := pair["List"].(map[string]any)
+	items, _ := list["items"].([]any)
+	if len(items) == 0 {
+		return false
+	}
+	first, _ := items[0].(map[string]any)
+	call, ok := first["FuncCall"].(map[string]any)
+	if !ok {
+		return false
+	}
+	if name := nodeNames(call["funcname"]); len(name) == 0 || name[len(name)-1] != "unnest" {
+		return false
+	}
+	args, _ := call["args"].([]any)
+	return len(args) != 0 && !slices.ContainsFunc(args, func(arg any) bool { return !isParameter(arg, params) })
 }
 
 // nodeNames is the strings of a list of String nodes.

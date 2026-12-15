@@ -224,9 +224,6 @@ func (s *Postgres) BaselineAgentTold(ctx context.Context, tx pgx.Tx, issue strin
 // do not name keeps what the record holds. The owed opening is left as it stands, and so is the
 // session the record names.
 func (s *Postgres) RaiseTold(ctx context.Context, tx pgx.Tx, issue string, audience DesignAudience, agent claim.Agent, items []NewsItem, at time.Time) error {
-	if err := treelock.ProjectRead(ctx); err != nil {
-		return err
-	}
 	links := make([]toldCredit, len(items))
 	for i, item := range items {
 		links[i] = toldCredit{Step: item.Step, From: item.From, To: item.To}
@@ -263,9 +260,6 @@ type toldCredit struct {
 // addresses, and settleChildArchitectOpenings, as owed, for the accepting step's agent of each
 // member in accepting below the root that a child's architect holds.
 func (s *Postgres) SettleOpening(ctx context.Context, tx pgx.Tx, issue string, audience DesignAudience, agent claim.Agent, owed bool) error {
-	if err := treelock.ProjectRead(ctx); err != nil {
-		return err
-	}
 	if _, err := tx.Exec(ctx, `select design_news_opening_settled($1, $2, $3, $4)`, issue, string(audience), string(agent), owed); err != nil {
 		return fmt.Errorf("settle the opening on %s's %s %s: %w", issue, audience, agent, err)
 	}
@@ -279,9 +273,6 @@ func (s *Postgres) SettleOpening(ctx context.Context, tx pgx.Tx, issue string, a
 // SettleOpening, through the same function, so a task that carried the opening before the close
 // says closed when it is sent after it, and its credit clears nothing of a reopening that follows.
 func (s *Postgres) CloseOpenings(ctx context.Context, tx pgx.Tx, tree string) error {
-	if err := treelock.ProjectRead(ctx); err != nil {
-		return err
-	}
 	if _, err := tx.Exec(ctx, `select design_news_opening_settled(told.issue, told.audience, told.agent, false)
 		from design_news_told told join issues owner on owner.key = told.issue where owner.tree = $1`, tree); err != nil {
 		return fmt.Errorf("settle the close of tree %s's gate on its told rows: %w", tree, err)

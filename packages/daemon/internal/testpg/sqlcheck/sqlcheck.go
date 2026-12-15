@@ -279,58 +279,86 @@ func Load(ctx context.Context, q querier) error {
 	return nil
 }
 
-// function is the statements of one function of the database's own schema, or why this package
-// could not read them: a read inside a body it cannot read would be seen as none, so a statement
-// that calls such a function is not classed (classifyCalls).
+// function is the bodies of the functions of the database's own schema that share one name, or why
+// this package could not read one of them: a read inside a body it cannot read would be seen as
+// none, so a statement that calls such a function is not classed (classifyCalls).
 type function struct {
+	bodies []body
+	err    error
+}
+
+// body is the statements of one function's body, with its own arguments: inside the body a
+// reference to an argument is a parameter, as $n is (isParameter), since the caller binds it.
+type body struct {
 	statements []string
-	err        error
+	arguments  parameters
 }
 
 // functions are the database's own functions, by name, once Load has read them.
 var functions atomic.Pointer[map[string]function]
 
 // loadFunctions is each function of the database's own schema, by name, with the statements of its
-// body: an SQL function's body is its statements, and a PL/pgSQL function's are the queries of its
-// parse tree, which bodyStatements reads. A name two functions share (an overload) keeps the
-// statements of both, so a call of either is classed against all of them.
+// body and the names of its input arguments: an SQL function's body is its statements, and a
+// PL/pgSQL function's are the queries of its parse tree, read under its own definition
+// (pg_get_functiondef), which bodyStatements reads. A name two functions share (an overload) keeps
+// the bodies of both, so a call of either is classed against all of them.
 func loadFunctions(ctx context.Context, q querier) (map[string]function, error) {
 	rows, err := q.Query(ctx, `select p.proname::text, l.lanname::text, coalesce(p.prosrc, ''),
-		  case when p.prosqlbody is null then '' else pg_get_function_sqlbody(p.oid)::text end
+		  case when p.prosqlbody is null then '' else pg_get_function_sqlbody(p.oid)::text end,
+		  case when l.lanname = 'plpgsql' then pg_get_functiondef(p.oid) else '' end,
+		  coalesce(p.proargnames, '{}'::text[]), coalesce(p.proargmodes::text[], '{}'::text[])
 	  from pg_proc p join pg_language l on l.oid = p.prolang
 	 where p.pronamespace = current_schema()::regnamespace and l.lanname in ('sql', 'plpgsql')`)
 	if err != nil {
 		return nil, fmt.Errorf("read the bodies of the database's own functions: %w", err)
 	}
-	bodies := map[string]function{}
+	loaded := map[string]function{}
 	defer rows.Close()
 	for rows.Next() {
-		var name, language, source, sqlBody string
-		if err := rows.Scan(&name, &language, &source, &sqlBody); err != nil {
+		var name, language, source, sqlBody, definition string
+		var argumentNames, argumentModes []string
+		if err := rows.Scan(&name, &language, &source, &sqlBody, &definition, &argumentNames, &argumentModes); err != nil {
 			return nil, fmt.Errorf("read the bodies of the database's own functions: %w", err)
 		}
-		statements, err := bodyStatements(language, source, sqlBody)
-		held := bodies[name]
+		statements, err := bodyStatements(language, source, sqlBody, definition)
+		held := loaded[name]
 		if err != nil {
 			held.err = fmt.Errorf("read the body of the function %s: %w", name, err)
 		}
-		held.statements = append(held.statements, statements...)
-		bodies[name] = held
+		held.bodies = append(held.bodies, body{statements: statements, arguments: inputArguments(name, argumentNames, argumentModes)})
+		loaded[name] = held
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read the bodies of the database's own functions: %w", err)
 	}
-	return bodies, nil
+	return loaded, nil
+}
+
+// inputArguments is the names a body of function name reads its input arguments by: each named
+// argument whose mode (pg_proc.proargmodes, all inputs where it is empty) is in, inout or variadic,
+// bare and qualified by the function's name. An output column of RETURNS TABLE is a variable the
+// body writes, not a value the caller binds.
+func inputArguments(name string, names, modes []string) parameters {
+	arguments := parameters{}
+	for i, argument := range names {
+		if argument == "" || (len(modes) != 0 && (i >= len(modes) || !slices.Contains([]string{"i", "b", "v"}, modes[i]))) {
+			continue
+		}
+		arguments[argument] = true
+		arguments[name+"."+argument] = true
+	}
+	return arguments
 }
 
 // bodyStatements is the statements of one function's body: an SQL function's source, or the body
 // PostgreSQL rewrote where the function was written with BEGIN ATOMIC and keeps no source; and a
-// PL/pgSQL function's queries, read from its parse tree (plpgsqlQueries). A body this package
-// cannot read answers the error that says so.
-func bodyStatements(language, source, sqlBody string) ([]string, error) {
+// PL/pgSQL function's queries, read from the parse tree of its whole definition (plpgsqlQueries),
+// so its arguments, its result and RETURN QUERY read as they do in the database. A body this
+// package cannot read answers the error that says so.
+func bodyStatements(language, source, sqlBody, definition string) ([]string, error) {
 	switch {
 	case language == "plpgsql":
-		return plpgsqlQueries(source)
+		return plpgsqlQueries(definition)
 	case source != "":
 		return []string{source}, nil
 	case sqlBody != "":

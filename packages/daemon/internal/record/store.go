@@ -3100,9 +3100,6 @@ func (s *Postgres) TellArchitectsStalled(ctx context.Context, tx pgx.Tx, stalls 
 
 // ArchitectStallsUntold says, in one statement, whether any of stalls holds no mark yet.
 func (s *Postgres) ArchitectStallsUntold(ctx context.Context, tx pgx.Tx, stalls []ArchitectStall) (bool, error) {
-	if err := treelock.ProjectRead(ctx); err != nil {
-		return false, err
-	}
 	if len(stalls) == 0 {
 		return false, nil
 	}
@@ -5637,9 +5634,6 @@ type RoleHolder struct {
 // or of one no claim holds. The names are the supervise package's one rule, read here rather than
 // spelled again in SQL, and the holds of an issue's few claims are read in one statement.
 func (s *Postgres) RoleHolders(ctx context.Context, tx pgx.Tx, issue string) ([]RoleHolder, error) {
-	if err := treelock.ProjectRead(ctx); err != nil {
-		return nil, err
-	}
 	type candidate struct {
 		token, project, file string
 		holder               RoleHolder
