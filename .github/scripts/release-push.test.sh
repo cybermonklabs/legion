@@ -75,11 +75,12 @@
 # byte for byte, over bodies holding that section nowhere, in the middle, at
 # the end, before another heading and already as it would be written, and over
 # a content or a heading it must refuse. The
-# `push-tag` cases push to a local bare origin through a URL rewrite, and two
-# more reach github.com itself: one with the pinned host keys, one with a copy
-# of the script whose pinned key GitHub does not hold. Those, and a comparison
-# of the pinned keys with `gh api meta`, print a SKIP line and count nothing
-# when the network or a gh sign-in is missing.
+# `push-tag` cases push to a local bare origin through a URL rewrite, and three
+# more push over SSH to sshgit (tools/testservices/sshgit), a server on loopback
+# with a host key of its own: one with a copy of the script that pins that key,
+# one with a copy that pins a key the server does not hold, and one with the
+# script's own pins. One more holds the pinned keys to a captured answer of
+# `gh api meta`. None of them reaches the network.
 # The `release`, `add-asset`, `release-section` and `push-tag` cases all reach a write the
 # script under test guards with this repository's own private-name rules, so
 # every case here fills the seam that guard leaves, $RELEASE_PUSH_LEAK_ENGINE,
@@ -2173,61 +2174,105 @@ check "extract-built, a good build: HEAD and the index as they were, the rest of
   "$(is "$(git -C "$xa" rev-parse HEAD)|$(git -C "$xa" diff --cached --name-only)|$(git -C "$xa" status --porcelain -- README.md)" "$xbase||")"
 
 echo
-echo "Case: push-tag holds GitHub's host keys and refuses any other"
-# These reach github.com over SSH with a throwaway key no repository trusts, so each push is
-# refused; what matters is which refusal. Without the network they are skipped, not counted.
-if timeout 10 bash -c '</dev/tcp/github.com/22' 2>/dev/null; then
-  # github_push <script> [VAR=value...]: runs <script> push-tag against a repository that does not
-  # exist, with the throwaway key; leaves rc, out and left as push_tag does.
-  github_push() {
-    local script=$1
-    shift
-    rm -rf "$pt/tmp" && mkdir "$pt/tmp"
-    set +e
-    out=$(cd "$pt/a" && env TMPDIR="$pt/tmp" GITHUB_REPOSITORY=sjawhar/release-push-test-nonexistent \
-      DEPLOY_KEY="$(<"$work/deploy")" "$@" "$script" push-tag pkg-v1.0.1 2>&1)
-    rc=$?
-    set -e
-    left=$(find "$pt/tmp" -mindepth 1 | wc -l)
-  }
-  github_push "$release_push"
-  check "the pinned keys: GitHub's host key is accepted and the throwaway key refused" \
-    "$([ "$rc" != 0 ] && contains "$out" 'Permission denied (publickey)' || echo false)"
-  check "the pinned keys: nothing is left in TMPDIR" "$(is "$left" 0)"
-  mkdir -p "$pt/swapped/.github/scripts"
-  leak_rules_into "$pt/swapped"
-  ssh-keygen -q -t ed25519 -N '' -f "$pt/swapped/other"
-  python3 - "$release_push" "$pt/swapped/.github/scripts/release-push.sh" "$(cut -d' ' -f2 "$pt/swapped/other.pub")" <<'PY'
+echo "Case: push-tag holds its pinned host keys and refuses any other"
+# These push over SSH to sshgit (tools/testservices/sshgit): a server on loopback with an ed25519
+# host key it makes at start, which accepts the deploy key alone and serves the bare repository
+# under $pt/ssh/root. A URL rewrite sends the push there, so ssh looks the host key up under
+# [127.0.0.1]:PORT, the name it gives a port other than 22. One copy of the script pins the
+# server's key under that name in place of GitHub's three, another pins a key the server does not
+# hold, and the script itself pins GitHub's. Every option the script gives ssh is the one it gives
+# it against GitHub; only the address and the pinned lines are the test's. The server logs each
+# key offered to it, so a refusal before any login is told from a login that failed.
+# The Bazel target names the server it builds in RELEASE_PUSH_SSHGIT; a run by hand without it
+# builds the server with the host go.
+if [ -n "${RELEASE_PUSH_SSHGIT:-}" ]; then
+  sshgit=$(realpath "$RELEASE_PUSH_SSHGIT")
+else
+  (cd "$script_dir/../../tools" && go build -o "$work/sshgit" ./testservices/sshgit)
+  sshgit="$work/sshgit"
+fi
+mkdir -p "$pt/ssh/root"
+git init -q --bare "$pt/ssh/root/origin.git"
+"$sshgit" -root "$pt/ssh/root" -authorized "$work/deploy.pub" -ready "$pt/ssh/ready" -log "$pt/ssh/log" \
+  > "$pt/ssh/output" 2>&1 &
+sshgit_pid=$!
+# The server is killed below once its cases end; this kills it if they stop the run first. kill of
+# a process already gone fails, which under set -e would fail the run from inside the trap.
+trap 'kill "$sshgit_pid" 2>/dev/null || true; rm -rf "$work"' EXIT
+for _ in $(seq 100); do
+  [ -e "$pt/ssh/ready" ] || ! kill -0 "$sshgit_pid" 2>/dev/null && break
+  sleep 0.1
+done
+check "sshgit listens and wrote its address and host key" \
+  "$([ "$(wc -l < "$pt/ssh/ready" 2>/dev/null)" = 2 ] && echo true || { cat "$pt/ssh/output" >&2; echo false; })"
+ssh_addr=$(sed -n 1p "$pt/ssh/ready")
+ssh_host_key=$(sed -n 2p "$pt/ssh/ready")
+# pinned_copy <dir> <known_hosts line>: a copy of the script, with the leak rules it reads beside
+# it, whose pinned host keys are that one line.
+pinned_copy() {
+  mkdir -p "$1/.github/scripts"
+  leak_rules_into "$1"
+  python3 - "$release_push" "$1/.github/scripts/release-push.sh" "$2" <<'PY'
 import re
 import sys
 
-source, target, other = sys.argv[1:]
+source, target, line = sys.argv[1:]
 text = open(source).read()
-pinned = re.findall(r"(?m)^github\.com \S+ \S+$", text)
+pinned = re.findall(r"(?m)^github\.com \S+ \S+\n", text)
 assert len(pinned) == 3, pinned
-text = re.sub(r"(?m)^github\.com ssh-ed25519 \S+$", "github.com ssh-ed25519 " + other, text)
-text = re.sub(r"(?m)^github\.com (ecdsa-sha2-nistp256|ssh-rsa) \S+\n", "", text)
-open(target, "w").write(text)
+first = text.index(pinned[0])
+for entry in pinned:
+    text = text.replace(entry, "", 1)
+open(target, "w").write(text[:first] + line + "\n" + text[first:])
 PY
-  chmod +x "$pt/swapped/.github/scripts/release-push.sh"
-  github_push "$pt/swapped/.github/scripts/release-push.sh"
-  check "a swapped host key: exits non-zero, the host key refused before any login" \
-    "$([ "$rc" != 0 ] && contains "$out" 'REMOTE HOST IDENTIFICATION HAS CHANGED\|Host key verification failed' || echo false)"
-  check "a swapped host key: no login was tried" "$(is "$(contains "$out" 'Permission denied (publickey)')" false)"
-  check "a swapped host key: nothing is left in TMPDIR" "$(is "$left" 0)"
-else
-  echo "  SKIP: the host-key cases (github.com:22 is unreachable)"
-fi
+  chmod +x "$1/.github/scripts/release-push.sh"
+}
+# ssh_push <script> <tag>: runs <script> push-tag <tag> with the deploy key, its push sent to
+# sshgit; leaves rc, out and left as push_tag does.
+ssh_push() {
+  rm -rf "$pt/tmp" && mkdir "$pt/tmp"
+  set +e
+  out=$(cd "$pt/a" && env TMPDIR="$pt/tmp" GITHUB_REPOSITORY=example/repo DEPLOY_KEY="$(<"$work/deploy")" \
+    GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.ssh://git@$ssh_addr$pt/ssh/root/origin.git.insteadOf" \
+    GIT_CONFIG_VALUE_0="git@github.com:example/repo.git" "$1" push-tag "$2" 2>&1)
+  rc=$?
+  set -e
+  left=$(find "$pt/tmp" -mindepth 1 | wc -l)
+}
+logins() { grep -c '^key ' "$pt/ssh/log" || true; }
+pinned_copy "$pt/pinned" "[127.0.0.1]:${ssh_addr##*:} $ssh_host_key"
+ssh_push "$pt/pinned/.github/scripts/release-push.sh" pkg-v1.0.1
+check "the server's key pinned: exits 0, and the server's origin holds the tag, at the clone's commit" \
+  "$(is "$rc|$(git -C "$pt/ssh/root/origin.git" rev-parse -q --verify refs/tags/pkg-v1.0.1)" "0|$(git -C "$pt/a" rev-parse pkg-v1.0.1)")"
+check "the server's key pinned: one login, with the deploy key" \
+  "$(is "$(logins)|$(grep -c '^key .* accepted for git$' "$pt/ssh/log")" '1|1')"
+check "the server's key pinned: nothing is left in TMPDIR" "$(is "$left" 0)"
+ssh-keygen -q -t ed25519 -N '' -f "$pt/other"
+pinned_copy "$pt/swapped" "[127.0.0.1]:${ssh_addr##*:} $(cut -d' ' -f1,2 "$pt/other.pub")"
+ssh_push "$pt/swapped/.github/scripts/release-push.sh" pkg-v1.0.2
+check "a key the server does not hold pinned: exits non-zero, the host key refused" \
+  "$([ "$rc" != 0 ] && contains "$out" 'REMOTE HOST IDENTIFICATION HAS CHANGED\|Host key verification failed' || echo false)"
+check "a key the server does not hold pinned: no login was tried, and no tag reached the server" \
+  "$(is "$(logins)|$(git -C "$pt/ssh/root/origin.git" tag -l pkg-v1.0.2)" '1|')"
+check "a key the server does not hold pinned: nothing is left in TMPDIR" "$(is "$left" 0)"
+ssh_push "$release_push" pkg-v1.0.2
+check "the script's own pins, GitHub's keys: exits non-zero, the server's host key refused" \
+  "$([ "$rc" != 0 ] && contains "$out" 'Host key verification failed' || echo false)"
+check "the script's own pins: no login was tried, and no tag reached the server" \
+  "$(is "$(logins)|$(git -C "$pt/ssh/root/origin.git" tag -l pkg-v1.0.2)" '1|')"
+check "the script's own pins: nothing is left in TMPDIR" "$(is "$left" 0)"
+kill "$sshgit_pid"
+wait "$sshgit_pid" 2>/dev/null || true
 
 echo
 echo "Case: push-tag's pinned host keys are the ones GitHub publishes"
-# A rotation shows up here first. It needs gh signed in and the network, and is skipped without.
-if command -v gh >/dev/null && published=$(gh api meta --jq '.ssh_keys[]' 2>/dev/null) && [ -n "$published" ]; then
-  pinned=$(sed -n 's/^github\.com //p' "$release_push" | sort)
-  check "the pinned keys equal gh api meta's ssh_keys" "$(is "$pinned" "$(sort <<<"$published")")"
-else
-  echo "  SKIP: the published-keys comparison (gh api meta failed: no gh, no sign-in or no network)"
-fi
+# testdata/release-push/meta-ssh-keys.json is gh api meta's ssh_keys, captured; its README gives
+# the command. A rotation changes the pinned keys and the capture in one change.
+pinned=$(sed -n 's/^github\.com //p' "$release_push" | sort)
+published=$(python3 -c 'import json, sys; print("\n".join(json.load(open(sys.argv[1]))["ssh_keys"]))' \
+  "$script_dir/testdata/release-push/meta-ssh-keys.json" | sort)
+check "the pinned keys equal the captured gh api meta ssh_keys" \
+  "$([ -n "$published" ] && is "$pinned" "$published" || echo false)"
 
 echo
 echo "Case: handed refuses a version or a hand-over a compromised build could make, and prints the tag"

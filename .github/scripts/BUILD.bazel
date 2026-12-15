@@ -74,7 +74,9 @@ harness_test(
 
 # Job test-arm64: the release scripts. The fold-notes cases run the changie that the job's
 # install-changie step puts on PATH (and print SKIP without one), so the action and the pin it
-# installs from are inputs too.
+# installs from are inputs too. The push-tag host-key cases push over SSH to the loopback server
+# Bazel builds (//tools/testservices/sshgit), which RELEASE_PUSH_SSHGIT names, and the pinned-keys
+# case reads a captured answer of gh api meta, so no case reaches the network.
 harness_test(
     name = "release_push_test",
     timeout = "long",
@@ -87,6 +89,7 @@ harness_test(
         "release-bump.sh",
         "release-push.sh",
         "test-lib.sh",
+        "testdata/release-push/meta-ssh-keys.json",
         "workflow_conditions.py",
         "//:.github/ci-tools.yaml",
         "//:.github/private-names.toml",
@@ -94,7 +97,9 @@ harness_test(
         "//:.github/workflows/release-envoy-listener.yaml",
         "//.github/actions/install-changie:all_files",
         "//packages/pi-legion:.changie.yaml",
+        "//tools/testservices/sshgit",
     ],
+    env = {"RELEASE_PUSH_SSHGIT": "$(rootpath //tools/testservices/sshgit)"},
 )
 
 # Job test-arm64: the release version bump.
