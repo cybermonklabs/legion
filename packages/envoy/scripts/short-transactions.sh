@@ -90,6 +90,7 @@ usage: short-transactions.sh postgres-start --pgbin DIR --dir DIR --port N
                                    [--fill-limit S] [--keep-database]
                                    [--min-ms-per-block MS] [--min-blocks N]
                                    [--meaning-catalog-command PATH | --meaning-catalog-test PATH]
+                                   [--stub-loadgen-binary PATH --stub-loadgen-commit SHA]
        short-transactions.sh cold-case --case restart|failover --pgbin DIR --dir DIR
                                        [--event-at-s N] [--reconnect-limit S]
                                        --admin-dsn-env NAME --app-dsn-env NAME --fixture-dir DIR
@@ -136,6 +137,9 @@ unset PGHOSTADDR PGSERVICE PGSERVICEFILE
 # default and the production deployment's 1,000,000 tokens a minute, loadtest/stubembed.go).
 readonly st_deployment=embed-v-4-0
 readonly st_tokens_per_minute=1000000
+# The lock-wait phase's sites a meaning-only drive runs: the window write's and the task-progress
+# publish's drives, which no meaning case stages (short-transactions.ts MEANING_ONLY_SITES).
+readonly st_meaning_only_sites=meaning-owner-window-write,meaning-task-progress-try
 # The seconds sampled after the load, which R3's reading covers too.
 readonly st_tail_s=5
 # The seconds the sampler goes on after that tail, past R2's 5 s and two sampling gaps, so that
@@ -1994,6 +1998,7 @@ st_drive() {
   local listen_limit=3600 fill_limit=3600 lock_wait_limit=14400 keep="" natsd="" listener="" oidc_issuer=""
   local lock_waits=drives lock_wait_limit_given="" site_times="" diagnostic="" witness_sites="" meaning_only=""
   local min_ms_per_block=0.687 min_blocks=1000 main_binary="" main_commit=""
+  local stub_loadgen="" stub_loadgen_commit=""
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --admin-dsn-env) admin_env=${2:-}; st_value "$1" "$admin_env"; shift 2 ;;
@@ -2032,6 +2037,8 @@ st_drive() {
       --min-blocks) min_blocks=${2:-}; st_value "$1" "$min_blocks"; shift 2 ;;
       --main-server-binary) main_binary=${2:-}; st_value "$1" "$main_binary"; shift 2 ;;
       --main-server-commit) main_commit=${2:-}; st_value "$1" "$main_commit"; shift 2 ;;
+      --stub-loadgen-binary) stub_loadgen=${2:-}; st_value "$1" "$stub_loadgen"; shift 2 ;;
+      --stub-loadgen-commit) stub_loadgen_commit=${2:-}; st_value "$1" "$stub_loadgen_commit"; shift 2 ;;
       --keep-database) keep=1; shift ;;
       *) st_refuse "drive does not take $1" ;;
     esac
@@ -2070,6 +2077,17 @@ st_drive() {
     [[ -n "$main_binary" && -n "$main_commit" ]] ||
       st_refuse "--main-server-binary and --main-server-commit go together"
   fi
+  # A diagnostic's stub embedder serves the throttle control its writer drives arm, which a sealed
+  # fixture's loadgen predates: it runs a loadgen built from the tested tree, whose binary and
+  # commit run.json records, while the fixture's own loadgen stays the one the fixture is checked
+  # against.
+  if [[ -n "$diagnostic" ]]; then
+    [[ -n "$stub_loadgen" && -n "$stub_loadgen_commit" ]] ||
+      st_refuse "--diagnostic needs --stub-loadgen-binary and --stub-loadgen-commit: its stub's throttle control is newer than a sealed fixture's loadgen"
+  else
+    [[ -z "$stub_loadgen$stub_loadgen_commit" ]] ||
+      st_refuse "--stub-loadgen-binary and --stub-loadgen-commit need --diagnostic"
+  fi
   # A run is compared with a run (--match-run) or, where none stands for one, with an expected
   # environment (--match-manifest, short-transactions.ts expected-environment); never both.
   [[ -z "$match" || -z "$match_manifest" ]] || st_refuse "--match-run and --match-manifest each name what the run must match: give one"
@@ -2090,6 +2108,8 @@ st_drive() {
   [[ -z "$r3" ]] || st_executable --r3-reader "$r3"
   [[ -z "$main_binary" ]] || st_executable --main-server-binary "$main_binary"
   [[ -z "$main_commit" ]] || st_commit --main-server-commit "$main_commit"
+  [[ -z "$stub_loadgen" ]] || st_executable --stub-loadgen-binary "$stub_loadgen"
+  [[ -z "$stub_loadgen_commit" ]] || st_commit --stub-loadgen-commit "$stub_loadgen_commit"
   if [[ -z "$st_case" ]]; then
     [[ "$expect" == baseline || "$expect" == head || "$expect" == none ]] ||
       st_refuse "--expect must be baseline, head or none"
@@ -2264,7 +2284,7 @@ st_drive() {
     st_die "could not count the vectors of another identity"
   [[ "$foreign" == 0 ]] || st_die "$foreign vectors of the copy carry another identity than the stub's"
 
-  st_start_stub "$loadgen" "$stub_port" "$st_work/query-vectors.json" ${diagnostic:+control}
+  st_start_stub "${stub_loadgen:-$loadgen}" "$stub_port" "$st_work/query-vectors.json" ${diagnostic:+control}
   st_server_inputs "$commit" "$binary" "$stub_port" "$listen_limit"
   local boot1_start
   boot1_start="$(st_now_us)"
@@ -2516,6 +2536,10 @@ SQL
   )
   [[ -z "$meaning_catalog_command" ]] || manifest+=("meaning_catalog:s=meaning-catalog.json")
   [[ -z "$match_manifest" ]] || manifest+=("match_manifest:s=match-manifest.json")
+  [[ -z "$stub_loadgen" ]] || manifest+=(
+    "stub_loadgen.binary_sha256:s=$(st_sha256 "$stub_loadgen")"
+    "stub_loadgen.commit:s=$stub_loadgen_commit"
+  )
   bun "$st_ts" manifest --out "$st_out/run.json" -- "${manifest[@]}" ||
     st_die "could not write run.json"
 
@@ -2963,24 +2987,43 @@ st_meaning_cases() {
 
 # st_meaning_only: a meaning-only diagnostic after its first boot (drive --meaning-only), inside
 # st_drive, whose locals it reads: the smoke stage of the meaning cases, with no window.
-# The server boots again as the measured boot does (measured.log), and the meaning cases and their
-# writer drives run against it alone, with no load, sampler or lock-wait phase, under their bound
-# (short-transactions.ts post-window-bounds). Then the server stops, the write capture comes off,
-# the logs are kept, run.json records the boots and the cases' span, and the cases' summary
-# (short-transactions.ts meaning-summary, meaning-summary.json), which counts for no check,
-# decides the exit: 0 on a pass, 1 on a fail.
+# The server boots again as the measured boot does (measured.log). The two converted writers no
+# meaning case stages, the window write and the task-progress publish, are staged by the lock-wait
+# phase's own drives of them (st_meaning_only_sites, lock-waits.json, under meaning_only_sites_s),
+# so the liveness record covers every writer; then the meaning cases and their writer drives run
+# against the server alone, with no load or sampler, under their bound (short-transactions.ts
+# post-window-bounds). Then the server stops, the write capture comes off, the logs are kept,
+# run.json records the boots and the cases' span, and the cases' summary (short-transactions.ts
+# meaning-summary, meaning-summary.json), which counts for no check, decides the exit: 0 on a
+# pass, 1 on a fail.
 st_meaning_only() {
-  local meaning_s verdict window_start post_window_start_us post_window_end_us
+  local meaning_s sites_s verdict window_start post_window_start_us post_window_end_us lock_status=0
   bun "$st_ts" post-window-bounds --duration-s "$duration_s" >"$st_out/post-window-bounds.json" ||
     st_die "could not write the meaning cases' bound"
   meaning_s="$(bun "$st_ts" get --file "$st_out/post-window-bounds.json" --key meaning_cases_s)" ||
     st_die "could not read the meaning cases' bound"
+  sites_s="$(bun "$st_ts" get --file "$st_out/post-window-bounds.json" --key meaning_only_sites_s)" ||
+    st_die "could not read the meaning-only sites' bound"
   window_start="$(st_now_us)"
   st_log "the meaning-only run: the server boots again (log measured.log)"
   st_log_names["measured"]=measured.log
   st_reboot measured
   st_evidence_boot
   post_window_start_us="$(st_now_us)"
+  st_write_boot_script "$st_work/second-boot.sh"
+  st_log "the meaning-only lock-wait sites: $st_meaning_only_sites (logs/lock-waits.log, lock-waits.json), within $sites_s s"
+  ST_AGENT_TOKEN="$baseline_token" ST_LOCK_DATABASE="$st_conninfo" ST_LOCK_STATS="$stats_conninfo" \
+    ST_BOOT_LIB="$st_root/packages/envoy/scripts/lib-baseline.sh" \
+    ST_BOOT_WORKSPACE="$baseline_workspace" ST_BOOT_WORK="$baseline_work" \
+    ST_BOOT_TOKEN="$baseline_token" ST_BOOT_SIGNIN_KEY="$baseline_signin_key" \
+    ST_BOOT_LISTEN_LIMIT="$baseline_listen_limit" ST_BOOT_EXTRA_ENV="$BASELINE_EXTRA_ENV" \
+    ST_BOOT_BINARY="$baseline_binary" ST_BOOT_DATABASE_URL="$baseline_database_url" \
+    st_lock_wait_phase "$sites_s" bun "$st_ts" lock-waits --arm head --url "$baseline_url" --token-env ST_AGENT_TOKEN \
+    --database-env ST_LOCK_DATABASE --stats-env ST_LOCK_STATS --inputs "$st_out/inputs.json" \
+    --fixture "$fixture_json" --capture "$st_out/capture.json" --out "$st_out/lock-waits.json" \
+    --boot-script "$st_work/second-boot.sh" --phase-limit-s "$sites_s" \
+    --diagnostic true --witness-sites "$st_meaning_only_sites"
+  st_log "the meaning-only lock-wait sites exited $lock_status (logs/lock-waits.log, lock-waits.json)"
   st_log "the meaning vector cases run alone (logs/meaning-cases.log, meaning-cases.json)"
   st_meaning_cases "$meaning_s"
   post_window_end_us="$(st_now_us)"
@@ -3005,7 +3048,11 @@ st_meaning_only() {
     "logs.boot1:s=logs/boot1.log"
     "logs.measured:s=logs/measured.log"
     "logs.stub:s=logs/stub-embed.log"
+    "stub_loadgen.binary_sha256:s=$(st_sha256 "$stub_loadgen")"
+    "stub_loadgen.commit:s=$stub_loadgen_commit"
     "inputs:json=$st_out/inputs.json"
+    "meaning_only_sites:s=$st_meaning_only_sites"
+    "lock_waits_status:n=$lock_status"
   )
   [[ -z "$match_manifest" ]] || manifest+=("match_manifest:s=match-manifest.json")
   bun "$st_ts" manifest --out "$st_out/run.json" -- "${manifest[@]}" || st_die "could not write run.json"

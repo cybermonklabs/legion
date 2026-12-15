@@ -11296,6 +11296,16 @@ interface SiteTimeRows {
   overhead?: { setup_s: number; prepare_s: number; teardown_s: number };
 }
 
+/** The longest a lock-wait site with no measured time takes (lockWaitSchedule's default). */
+const UNMEASURED_SITE_S = 900;
+
+/**
+ * The lock-wait phase's sites a meaning-only drive runs after its meaning cases' boot: the drives
+ * of the window write and the task-progress publish, the two converted writers no meaning case
+ * stages, so the smoke stage's liveness record covers every writer.
+ */
+export const MEANING_ONLY_SITES = ["meaning-owner-window-write", "meaning-task-progress-try"];
+
 /**
  * lockWaitSchedule assigns ids to waves of at most `lanes` sites, each wave free of any shared
  * resource two of its sites would both use (siteResources; "*" runs alone), and estimates each
@@ -11315,7 +11325,7 @@ export function lockWaitSchedule(
     estimated_s: 0,
   }));
   const seen = new Set<string>();
-  const defaultS = 900;
+  const defaultS = UNMEASURED_SITE_S;
   const missing: string[] = [];
   const measuredS = (id: string): number | null => {
     const rows = table?.rows.filter((row) => row.id === id) ?? [];
@@ -11463,6 +11473,8 @@ async function runLockWaitBudget(flags: Flags): Promise<number> {
  * has run a load span's length, durationS), the load's stop by load_stop_s
  * (short-transactions.sh st_post_window_cases) and the comment-list measurement by
  * comment_list_s (st_comment_list_speed); the launcher adds total_s to a diagnostic Job's deadline.
+ * A meaning-only drive bounds its two lock-wait sites (MEANING_ONLY_SITES) by meaning_only_sites_s,
+ * each and the phase's own overhead at an unmeasured site's time, apart from total_s.
  */
 export function postWindowBounds(plan: LockPlan = LOCK_PLAN, durationS = DEFAULT_DURATION_S) {
   const request = REQUEST_TIMEOUT_MS / 1000;
@@ -11497,6 +11509,7 @@ export function postWindowBounds(plan: LockPlan = LOCK_PLAN, durationS = DEFAULT
   return {
     small_cases_s: smallCases,
     meaning_cases_s: meaningCases,
+    meaning_only_sites_s: (MEANING_ONLY_SITES.length + 1) * UNMEASURED_SITE_S,
     window_row_s: windowRow,
     search_exclusion_s: searchExclusion,
     storage_s: storage,
@@ -14528,7 +14541,10 @@ async function runLockWaits(flags: Flags): Promise<number> {
     throw new InputError(
       "the resource-constrained lock-wait schedule lacks whole-site timings or exceeds its bound with margin"
     );
-  const booted = plan.sites.filter(({ id }) => {
+  // What the drive needs comes from the sites it drives: a witness subset (the meaning-only
+  // drive's window-write and task-progress) needs no listener or NATS server for sites it skips.
+  const driven = plan.sites.filter(({ id }) => selected.includes(id));
+  const booted = driven.filter(({ id }) => {
     const reach = SITES.find((site) => site.id === id)?.reach;
     return reach === "boot" || reach === "census";
   });
@@ -14537,7 +14553,7 @@ async function runLockWaits(flags: Flags): Promise<number> {
       `the inputs' plan holds sites a second boot reaches (${booted.map(({ id }) => id).join(", ")}), which need --boot-script`
     );
   }
-  const aux = plan.sites.filter(({ id }) => {
+  const aux = driven.filter(({ id }) => {
     const on = SITES.find((site) => site.id === id)?.on;
     return on === "aux" || on === "spec";
   });
@@ -14546,7 +14562,7 @@ async function runLockWaits(flags: Flags): Promise<number> {
       `the inputs' plan holds sites the auxiliary server reaches (${aux.map(({ id }) => id).join(", ")}), which need --boot-script and --listener-url`
     );
   }
-  const claims = plan.sites.filter(({ lock }) => lock === "claim");
+  const claims = driven.filter(({ lock }) => lock === "claim");
   if (claims.length > 0 && (bootScript === undefined || natsUrl === undefined)) {
     throw new InputError(
       `the inputs' plan holds claim sites the intake server reaches (${claims.map(({ id }) => id).join(", ")}), which need --boot-script and --nats-url`
@@ -19989,10 +20005,14 @@ export function statementLogWitness(
   return { prefixed_lines: entries.length, witness: null };
 }
 
-/** A read witness's statement log: what PostgreSQL's log gained since it opened, and its close. */
+/**
+ * A read witness's statement log: what PostgreSQL's log gained since it opened, its close, and when
+ * it opened.
+ */
 interface WitnessLog {
   read: () => Promise<string>;
   close: () => Promise<void>;
+  opened_us: number;
 }
 
 /** The settings a statement log runs under: every statement, under WITNESS_LOG_PREFIX. */
@@ -20066,7 +20086,7 @@ async function openWitnessLog(
       select pg_read_file(${first.current}) as text`;
     return `${first.text}${next[0]?.text ?? ""}`;
   };
-  return { read, close };
+  return { read, close, opened_us: nowMicros() };
 }
 
 /**
@@ -25132,10 +25152,10 @@ export function loggedTransactions(log: string): LoggedTransaction[] {
  * plan's nodes hold its pages (own_pages); and each utility statement with the relations it names
  * and their pages (sizeUtility).
  *
- * Its start is the earliest of its messages' starts: a parse's or a bind's completion line less the
- * duration it logs, an execute's or a simple query's own line. start_logged is whether its first
- * message has a line: an execute whose bind logged none, or a COMMIT whose BEGIN the log lacks,
- * leaves the start unproven, since the transaction began at a message the log does not show.
+ * Its logged start is the earliest of its messages' starts: a parse's or a bind's completion line
+ * less the duration it logs, an execute's or a simple query's own line; start_logged is whether its
+ * first message has a line. Neither proves that no earlier message ran: a meaning case's start is
+ * the activity sampler's (sampledStarts), start_by naming how, and absent, the start unproven.
  *
  * Its upper end, ended_ms, is the next line its backend logged, another transaction's or its
  * disconnection; null where the log holds none. Its lower end, last_ms, is the latest of its own
@@ -25152,6 +25172,9 @@ export interface ServerTransaction {
   app: string;
   started_ms: number;
   start_logged: boolean;
+  /** The start the activity sampler proves (sampledStarts), and how; absent where none does. */
+  proven_start_ms?: number;
+  start_by?: "sampled" | "interval";
   ended_ms: number | null;
   last_ms: number;
   outcome: "committed" | "rolled back" | "unknown";
@@ -27031,10 +27054,10 @@ export const MEANING_CASE_IDS = [
  * backend, session and virtual transaction, its statement, the rows its writes processed, the
  * blocks its statements read and their time, the pages its plans read or hit, shared or local, and
  * each utility statement whose pages could not be sized (unsized). Its length is measured from its
- * start (ServerTransaction.started_ms, start_logged whether its first message has a line) to each
- * of its two ends: length_ms to the upper (the next line its backend logged), null where the log
- * holds none, and ran_ms to the lower (its own last line or its commit timestamp, the later). error
- * is how it ended where it did not commit.
+ * start (ServerTransaction.started_ms, as the activity sampler proves it, start_by, null where
+ * nothing proves it) to each of its two ends: length_ms to the upper (the next line its backend
+ * logged), null where the log holds none, and ran_ms to the lower (its own last line or its commit
+ * timestamp, the later). error is how it ended where it did not commit.
  */
 export interface MeaningFigures {
   statement: string;
@@ -27048,7 +27071,7 @@ export interface MeaningFigures {
   blocks_touched: number | null;
   unsized: string[];
   started_ms: number;
-  start_logged: boolean;
+  start_by: "sampled" | "interval" | null;
   length_ms: number | null;
   ran_ms: number;
   error?: string;
@@ -27082,10 +27105,10 @@ export function txFigures(tx: ServerTransaction, statement: string): MeaningFigu
         : own.reduce((sum, plan) => sum + plan.blocks_touched, 0) +
           tx.utility.reduce((sum, one) => sum + (one.pages ?? 0), 0),
     unsized: tx.utility.flatMap((one) => (one.pages === null ? [one.text] : [])),
-    started_ms: tx.started_ms,
-    start_logged: tx.start_logged,
-    length_ms: tx.ended_ms === null ? null : tx.ended_ms - tx.started_ms,
-    ran_ms: tx.last_ms - tx.started_ms,
+    started_ms: startOf(tx),
+    start_by: tx.start_by ?? null,
+    length_ms: tx.ended_ms === null ? null : tx.ended_ms - startOf(tx),
+    ran_ms: tx.last_ms - startOf(tx),
     ...(tx.outcome === "committed"
       ? {}
       : { error: tx.errors[0]?.text ?? `its outcome is ${tx.outcome}` }),
@@ -27137,13 +27160,13 @@ function boundJudgement(
   const failures: string[] = [];
   const unproven: string[] = [];
   const unended = figures.filter((one) => one.length_ms === null).length;
-  const unstarted = figures.filter((one) => !one.start_logged).length;
+  const unstarted = figures.filter((one) => one.start_by === null).length;
   const uncounted = figures.filter((one) => one.blocks_touched === null).length;
   const unsized = figures.filter((one) => one.unsized.length > 0);
   if (unended > 0) unproven.push(`${unended} ${noun} have no end the statement log bounds`);
   if (unstarted > 0)
     unproven.push(
-      `${unstarted} ${noun} began at a message the statement log holds no line of, so their start is not proven`
+      `${unstarted} ${noun} have no start the activity sampler proves (no sampler, or a gap in it past its ${ACTIVITY_INTERVAL_MS} ms interval during the case)`
     );
   if (uncounted > 0)
     unproven.push(
@@ -27204,7 +27227,7 @@ export interface FillKind {
   sources: number;
   advances: number;
   ended: boolean;
-  cold: { applied: boolean; detail: string };
+  cold: { applied: boolean; qualified: boolean; detail: string };
 }
 
 /**
@@ -27325,6 +27348,8 @@ export interface TryDrive {
   passed_us: number | null;
   /** When the drive ended, after its last read of the held row's copy. */
   observed_us: number;
+  /** When the holder let go. */
+  released_us: number;
 }
 
 /**
@@ -27334,7 +27359,15 @@ export interface TryDrive {
  */
 export function refusedAfterMs(tx: ServerTransaction | undefined): number | null {
   const refusal = tx?.errors.find((error) => REFUSAL_ERROR.test(error.text));
-  return tx === undefined || refusal === undefined ? null : refusal.at_ms - tx.started_ms;
+  return tx === undefined || refusal === undefined ? null : refusal.at_ms - startOf(tx);
+}
+
+/**
+ * startOf is a transaction's start for a length: the activity sampler's where it proves one
+ * (proven_start_ms), else its first logged message's, which proves nothing alone.
+ */
+export function startOf(tx: ServerTransaction): number {
+  return tx.proven_start_ms ?? tx.started_ms;
 }
 
 /**
@@ -27449,9 +27482,9 @@ export function defaultWaitGrade(tx: ServerTransaction | undefined): DefaultWait
       (statement) =>
         ROW_TRY_BOUND.test(statement.text) || MEANING_DEFAULT_PROBE.test(statement.text)
     );
-  if (probeOnly && tx.ended_ms !== null && tx.ended_ms - tx.started_ms <= PROBE_BOUND_MS)
+  if (probeOnly && tx.ended_ms !== null && tx.ended_ms - startOf(tx) <= PROBE_BOUND_MS)
     return "probe";
-  if (probeOnly && tx.last_ms - tx.started_ms <= PROBE_BOUND_MS) return "unended probe";
+  if (probeOnly && tx.last_ms - startOf(tx) <= PROBE_BOUND_MS) return "unended probe";
   return "protected";
 }
 
@@ -27584,7 +27617,7 @@ export function meaningBoundedCase(
   );
   const refused = figures.filter((one) => one.error !== undefined && REFUSAL_ERROR.test(one.error));
   const exempt = refused.filter(
-    (one) => one.start_logged && one.length_ms !== null && one.length_ms < boundMs
+    (one) => one.start_by !== null && one.length_ms !== null && one.length_ms < boundMs
   );
   const longRefusals = refused.filter((one) => one.ran_ms >= boundMs);
   const judged = boundJudgement(ran, boundMs, floorMs, "transactions", report);
@@ -27605,8 +27638,8 @@ export function meaningBoundedCase(
         : [
             one.length_ms === null
               ? `a refusal (${one.key}) has no end the log bounds`
-              : !one.start_logged
-                ? `a refusal (${one.key}) began at a message the statement log holds no line of`
+              : one.start_by === null
+                ? `a refusal (${one.key}) has no start the activity sampler proves`
                 : `a refusal (${one.key}) is bounded only by the next line its backend logged ${Math.round(one.length_ms)} ms after its start, not under ${boundMs} ms`,
           ]
     ),
@@ -27645,9 +27678,12 @@ export type LivenessHistory = { at_us: number; what: "refused" | "written" }[];
  * lock-waits.json, or a meaning case). Its history holds each refusal and each transition to its
  * own debt written after one (debtWrittenRead, or the drive's own proof of its work); tokens holds
  * each owed period's debt as its first refusal left it (debtTokenRead, or the drive's proof), in
- * order, null where none was captured; completed_us is when its embedding was first read come all
+ * order, null where a read found none; completed_us is when its embedding was first read come all
  * the way through after its latest write (completionProbe, or the drive's proof), else null; and
- * observed_us is when its follower last read its debt.
+ * observed_us is when its follower last read its debt. released_us is when a staged drive let go
+ * of its hold: the hold kept the writer out until then, so its recovery is timed from it, the
+ * refusal staying the witness that the writer was reached; a refusal B5 met has none and is timed
+ * from the refusal.
  */
 export interface LivenessOwner {
   site: string;
@@ -27657,6 +27693,7 @@ export interface LivenessOwner {
   tokens: (string | null)[];
   completed_us: number | null;
   observed_us: number;
+  released_us?: number;
   probe_error?: string;
 }
 
@@ -27689,8 +27726,9 @@ export function owedPeriods(
  * livenessCase is the liveness record of every converted writer (MAIN_WAITS_TRY_SITES), from the
  * staged drives and B5 together. Each owed period of an owner whose debt was captured (its token)
  * must end in its own transition written within its writer's bound (WRITER_BOUNDS) of its first
- * refusal: one written later, or one still open whose bound had passed when its follower last read
- * it (observed_us), fails, as does a project whose partition never attached; one whose bound had
+ * refusal, or of its drive's release where a staged hold kept the writer out past the refusal: one
+ * written later, or one still open whose bound had passed when its follower last read it
+ * (observed_us), fails, as does a project whose partition never attached; one whose bound had
  * not passed is listed as not yet due. A period whose debt no read captured is listed and judged
  * neither way. Each writer must have at least one period refused and then written in time: a writer
  * with none, its refusals all ownerless (ownerless, by site, whose debt no read can follow) or none
@@ -27710,24 +27748,28 @@ export function livenessCase(
     owedPeriods(one.history).map((period, index) => ({
       one,
       period,
-      token: one.tokens[index] ?? null,
+      token: index < one.tokens.length ? (one.tokens[index] ?? null) : undefined,
       boundUs: (WRITER_BOUNDS[one.site as TrySite]?.bound_s ?? LONGEST_WRITER_BOUND_S) * 1_000_000,
+      fromUs: Math.max(period.first_us, one.released_us ?? period.first_us),
     }))
   );
-  const captured = periods.filter(({ token }) => token !== null);
+  const captured = periods.filter(
+    (one): one is (typeof periods)[number] & { token: string } => typeof one.token === "string"
+  );
   const uncaptured = periods.filter(({ token }) => token === null);
-  const late = captured.filter(({ one, period, boundUs }) =>
+  const unread = periods.filter(({ token }) => token === undefined);
+  const late = captured.filter(({ one, period, boundUs, fromUs }) =>
     period.written_us === null
-      ? period.first_us + boundUs <= one.observed_us
-      : period.written_us - period.first_us > boundUs
+      ? fromUs + boundUs <= one.observed_us
+      : period.written_us - fromUs > boundUs
   );
   const notDue = captured.filter(
-    ({ one, period, boundUs }) =>
-      period.written_us === null && period.first_us + boundUs > one.observed_us
+    ({ one, period, boundUs, fromUs }) =>
+      period.written_us === null && fromUs + boundUs > one.observed_us
   );
   const events = captured.filter(
-    ({ period, boundUs }) =>
-      period.written_us !== null && period.written_us - period.first_us <= boundUs
+    ({ period, boundUs, fromUs }) =>
+      period.written_us !== null && period.written_us - fromUs <= boundUs
   );
   const incomplete = owners.filter(
     (one) =>
@@ -27736,12 +27778,14 @@ export function livenessCase(
       one.completed_us === null
   );
   const named = (one: LivenessOwner) => `${one.site} ${one.owner}`;
+  const from = (one: LivenessOwner, fromUs: number) =>
+    `${one.released_us === undefined ? "its refusal" : "its drive's release"} at ${isoOf(fromUs)}`;
   const sites = Object.fromEntries(
     MAIN_WAITS_TRY_SITES.map((site) => {
       const of = periods.filter(({ one }) => one.site === site);
       const timed = quantiles(
-        of.flatMap(({ period }) =>
-          period.written_us === null ? [] : [(period.written_us - period.first_us) / 1000]
+        of.flatMap(({ period, fromUs }) =>
+          period.written_us === null ? [] : [(period.written_us - fromUs) / 1000]
         )
       );
       return [
@@ -27763,10 +27807,10 @@ export function livenessCase(
     })
   );
   const failures = [
-    ...late.map(({ one, period, boundUs }) =>
+    ...late.map(({ one, period, boundUs, fromUs }) =>
       period.written_us === null
-        ? `${named(one)} (${one.source}) was refused at ${isoOf(period.first_us)} and its debt not written within its writer's ${boundUs / 1_000_000} s`
-        : `${named(one)} (${one.source}) was written ${Math.round((period.written_us - period.first_us) / 1_000_000)} s after its refusal at ${isoOf(period.first_us)}, past its writer's ${boundUs / 1_000_000} s`
+        ? `${named(one)} (${one.source}) was refused at ${isoOf(period.first_us)} and its debt not written within its writer's ${boundUs / 1_000_000} s of ${from(one, fromUs)}`
+        : `${named(one)} (${one.source}) was written ${Math.round((period.written_us - fromUs) / 1_000_000)} s after ${from(one, fromUs)}, past its writer's ${boundUs / 1_000_000} s`
     ),
     ...(unattached.length === 0
       ? []
@@ -27786,6 +27830,10 @@ export function livenessCase(
     ...uncaptured.map(
       ({ one, period }) =>
         `${named(one)} (${one.source}), refused at ${isoOf(period.first_us)}, owed nothing a read captured, so its write is not judged`
+    ),
+    ...unread.map(
+      ({ one, period }) =>
+        `${named(one)} (${one.source}), refused at ${isoOf(period.first_us)}, had no read of its debt succeed, so its write is not judged`
     ),
     ...incomplete.map(
       (one) =>
@@ -27807,23 +27855,28 @@ export function livenessCase(
 }
 
 /**
- * StagedProof is a staged drive's own proof of its work for one owner (owner): what it captured of
- * the owner's debt (token), when it found its writer's transition written, and when it found the
- * work come all the way through; null where it did not.
+ * StagedProof is a staged drive's own proof of its work for one writer (site) and owner: what it
+ * captured of that writer's debt (token), when it found that writer's transition written, and when
+ * it found the work come all the way through, null where it did not; and when the drive let go of
+ * its hold (released_us).
  */
 export interface StagedProof {
+  site: string;
   owner: string;
   token: string | null;
   written_us: number | null;
   completed_us: number | null;
+  released_us: number;
 }
 
 /**
- * stagedOwners are the liveness owners of one staged meaning case (source): each owner its
- * refusals name, with those refusals; the drive's proof (B1's held row's copy written, B3's
- * partition attached, B4's issue copy written, a writer drive's transition) is the debt of its own
- * owner alone, and every other owner's debt was captured by nothing; observedUs is when the drive
- * last read its proof. A refusal naming no owner, and a NOWAIT writer's write again, is no owner's.
+ * stagedOwners are the liveness owners of one staged meaning case (source): each (site, owner) its
+ * refusals name, with those refusals, and the drive's release (released_us). The drive's proof
+ * (B1's held row's copy written by the fill, B3's partition attached, B4's issue copy written by the
+ * embedding commit, a writer drive's transition) is the debt of its own writer and owner alone: a
+ * refusal of another writer, even of the same owner, was captured by nothing. observedUs is when
+ * the drive last read its proof. A refusal naming no owner, and a NOWAIT writer's write again, is
+ * no owner's.
  */
 export function stagedOwners(
   source: string,
@@ -27838,10 +27891,11 @@ export function stagedOwners(
     byOwner.set(key, [...(byOwner.get(key) ?? []), one]);
   }
   return [...byOwner.values()].map((of) => {
+    const site = of[0]?.site ?? "";
     const owner = of[0]?.owner ?? "";
-    const own = proof !== null && proof.owner === owner ? proof : null;
+    const own = proof !== null && proof.site === site && proof.owner === owner ? proof : null;
     return {
-      site: of[0]?.site ?? "",
+      site,
       owner,
       source,
       history: [
@@ -27851,6 +27905,7 @@ export function stagedOwners(
       tokens: [own?.token ?? null],
       completed_us: own?.completed_us ?? null,
       observed_us: observedUs,
+      ...(proof === null ? {} : { released_us: proof.released_us }),
     };
   });
 }
@@ -27868,16 +27923,18 @@ export function ownerlessRefusals(refusals: TryRefusal[]): Record<string, number
  * lockWaitOwners are the liveness owners of the lock-wait phase's staged drives (lock-waits.json):
  * each head record of a turned try (Site.tries) that its own owner's refusal reached, refused at
  * that line and written, and come through, at its completion where its proof (the site's proof of
- * its work, its debt's token) held.
+ * its work, its debt's token) held; its recovery timed from its release mark.
  */
 export function lockWaitOwners(
-  records: Pick<WaitRecord, "id" | "arm" | "reached" | "completion">[]
+  records: (Pick<WaitRecord, "id" | "arm" | "reached" | "completion"> &
+    Partial<Pick<WaitRecord, "marks">>)[]
 ): LivenessOwner[] {
   return records.flatMap((record) => {
     const refusal = record.reached?.how === "refused try" ? record.reached.refusal : undefined;
     const tried = SITES.find((site) => site.id === record.id)?.tries !== undefined;
     if (record.arm !== "head" || !tried || refusal === undefined || refusal.owner === "") return [];
     const done = record.completion?.ok === true ? record.completion.t_us : null;
+    const released = record.marks?.find((mark) => mark.what === "released")?.t_us;
     return [
       {
         site: refusal.site,
@@ -27890,14 +27947,23 @@ export function lockWaitOwners(
         tokens: [JSON.stringify({ proof: record.id })],
         completed_us: done,
         observed_us: record.completion?.t_us ?? refusal.at_us,
+        ...(released === undefined ? {} : { released_us: released }),
       },
     ];
   });
 }
 
-/** readToken is a refused owner's debt token (debtTokenRead), null where it owes none. */
-async function readToken(sql: SQL, site: string, owner: string): Promise<string | null> {
-  const read = debtTokenRead(site, owner);
+/**
+ * readToken is a refused owner's debt token (debtTokenRead), null where a read found it owes none;
+ * row restricts it to one row of the owner, the one a staged single-row drive held.
+ */
+async function readToken(
+  sql: SQL,
+  site: string,
+  owner: string,
+  row?: string
+): Promise<string | null> {
+  const read = debtTokenRead(site, owner, row);
   if (read === null) return null;
   const rows: { token: string | null }[] = await sql.unsafe(read.sql, read.params);
   return rows[0]?.token ?? null;
@@ -28001,6 +28067,8 @@ export interface WriterDriveSpec {
   hold: { take: string; args: string[] };
   stage_first: boolean;
   reach_s: number;
+  /** The one row the drive stages, whose debt alone its token captures; none for an issue's. */
+  row?: string;
 }
 
 /** ownerOf is the owner a refusal names for the row kind/id (embedqueue meaningOwner). */
@@ -28038,6 +28106,7 @@ export function claimDriveSpec(row: { kind: string; id: string }): WriterDriveSp
     hold: { take: MEANING_HOLDS["meaning-owner"], args: [owner] },
     stage_first: false,
     reach_s: MEANING_REACH_S,
+    row: row.id,
   };
 }
 
@@ -28093,6 +28162,7 @@ export function coverageDriveSpec(row: { kind: string; id: string }): WriterDriv
     hold: { take: MEANING_HOLDS["meaning-owner"], args: [owner] },
     stage_first: true,
     reach_s: WRITER_BOUNDS.coverage.bound_s,
+    row: row.id,
   };
 }
 
@@ -28100,7 +28170,8 @@ export function coverageDriveSpec(row: { kind: string; id: string }): WriterDriv
  * WriterDrive is one staged writer drive's record: its hold, its writer's refusals, the debt it
  * captured at the first refusal (token), its writer's transition and the work's end-to-end
  * completion after the release, and why the drive staged nothing where it did not (unstaged).
- * attempts counts the stagings it made; stub_throttles are the stub's 429 lines from its start;
+ * attempts counts the stagings it made; throttle_arms are the stub arms a retry's drive set for its
+ * target's own text, each with its consumption or cancellation (ThrottleArm);
  * the project-key fill's drive adds when its fill's cursor was read past its row
  * (cursor_passed_us), which supports its write and proves nothing.
  */
@@ -28116,7 +28187,7 @@ export interface WriterDrive {
   completed_us: number | null;
   observed_us: number;
   attempts: number;
-  stub_throttles: string[];
+  throttle_arms: ThrottleArm[];
   unstaged: string | null;
   cursor_passed_us?: number | null;
 }
@@ -28138,10 +28209,12 @@ export function writerDriveReason(drive: WriterDrive): string | null {
 /** writerDriveProof is a writer drive's own proof for stagedOwners: no token where it staged nothing. */
 export function writerDriveProof(drive: WriterDrive): StagedProof {
   return {
+    site: drive.site,
     owner: drive.owner,
     token: drive.unstaged === null ? drive.token : null,
     written_us: drive.written_us,
     completed_us: drive.completed_us,
+    released_us: drive.held_us.to,
   };
 }
 
@@ -28153,9 +28226,10 @@ interface DriveSessions {
 }
 
 /**
- * afterRelease follows a drive's owner from its release: its writer's own transition of token
- * (readWritten), every 500 ms until the writer's bound past its latest refusal, then the work's
- * end-to-end completion (readCompleted) for the queue's commit's bound past that write.
+ * afterRelease follows a drive's owner from its release (releasedUs): its writer's own transition
+ * of token (readWritten), every 500 ms until the writer's bound past the release, then the work's
+ * end-to-end completion (readCompleted, owed since firstUs, the first refusal) for the queue's
+ * commit's bound past that write.
  */
 async function afterRelease(
   watch: SQL,
@@ -28163,11 +28237,11 @@ async function afterRelease(
   owner: string,
   token: string,
   firstUs: number,
-  latestUs: number
+  releasedUs: number
 ): Promise<{ written_us: number | null; completed_us: number | null }> {
   const written = await pollUntil(
     () => readWritten(watch, site, owner, token),
-    latestUs + WRITER_BOUNDS[site].bound_s * 1_000_000,
+    releasedUs + WRITER_BOUNDS[site].bound_s * 1_000_000,
     500
   );
   if (!written) return { written_us: null, completed_us: null };
@@ -28216,7 +28290,7 @@ async function writerTryDrive(
       const first = refusals[0];
       if (reachedUs === null && first !== undefined) {
         reachedUs = first.at_us;
-        token = await readToken(watch, spec.site, spec.owner);
+        token = await readToken(watch, spec.site, spec.owner, spec.row);
       }
       const until =
         reachedUs === null
@@ -28232,7 +28306,7 @@ async function writerTryDrive(
     const after =
       latest === undefined || reachedUs === null || token === null
         ? { written_us: null, completed_us: null }
-        : await afterRelease(watch, spec.site, spec.owner, token, reachedUs, latest.at_us);
+        : await afterRelease(watch, spec.site, spec.owner, token, reachedUs, heldToUs);
     return {
       id: spec.id,
       site: spec.site,
@@ -28244,7 +28318,7 @@ async function writerTryDrive(
       ...after,
       observed_us: nowMicros(),
       attempts: 1,
-      stub_throttles: [],
+      throttle_arms: [],
       unstaged: null,
     };
   } finally {
@@ -28294,7 +28368,7 @@ const BUDGET_ATTEMPTS = 3;
 /**
  * StubControl is how a throttled drive reaches the stub embedder's throttle control
  * (loadtest/stubembed.go -throttle-control, its /throttle route): its URL, its api-key, its
- * certificate and its log, whose 429 lines the drive records.
+ * certificate and its log, whose lines name each arm's consumption, expiry and cancellation.
  */
 export interface StubControl {
   url: string;
@@ -28313,31 +28387,59 @@ export const OWED_TEXT_DIGEST = `select encode(sha256(convert_to(
   from issues i where i.key = $1`;
 
 /**
- * armThrottle arms the stub's 429 for the next batch carrying the text of digest, once (POST
- * /throttle): the target's own call meets it whatever else reaches the stub. It answers why it
- * could not, else null.
+ * ThrottleArm is one arm a throttled drive set for its target's own text (digest): when it armed,
+ * when it found the stub's log line of that arm consumed by a batch, null where it did not, and
+ * whether it cancelled the arm unconsumed.
  */
-async function armThrottle(control: StubControl, digest: string): Promise<string | null> {
+export interface ThrottleArm {
+  digest: string;
+  armed_us: number;
+  consumed_us: number | null;
+  cancelled: boolean;
+}
+
+/**
+ * throttleControl sends one request to the stub's throttle control for digest: POST arms the 429
+ * for the next batch carrying that text, once, for 120 s; DELETE cancels the arm. It answers the
+ * status.
+ */
+async function throttleControl(
+  control: StubControl,
+  method: "POST" | "DELETE",
+  digest: string
+): Promise<number> {
   const response = await fetch(`${control.url}/throttle`, {
-    method: "POST",
+    method,
     headers: { "api-key": control.key, "content-type": "application/json" },
     body: JSON.stringify({ sha256: digest }),
     tls: { ca: control.ca },
   });
   await response.arrayBuffer();
-  return response.status === 202
-    ? null
-    : `the stub's throttle control answered ${response.status}, so no call of the target was refused`;
+  return response.status;
+}
+
+/** throttleConsumed is whether the stub's log since offset names digest's arm consumed. */
+export function throttleConsumed(log: string, offset: number, digest: string): boolean {
+  return log.slice(offset).includes(`throttle: consumed ${digest}`);
+}
+
+/**
+ * The unique, stable text a throttled drive writes for its target in one attempt: no other row or
+ * issue carries it, so the stub's arm for its digest meets the target's own call alone.
+ */
+export function throttleText(id: string, owner: string, attempt: number, nonce: number): string {
+  return `short-transactions throttle target ${id} ${owner} attempt ${attempt} ${nonce}`;
 }
 
 /**
  * BudgetDriveSpec is a staged drive of a writer that runs only while its batch is claimed and
  * waiting: the renewal (renew), and the retries the stub's armed throttle reaches (retry,
- * owed-retry). Its target is a pending row or an owed issue: the stage makes it due, claimed reads
- * its claim (ROW_CLAIMED, OWED_CLAIMED) and digest the SHA-256 of the text its call carries
- * (ROW_TEXT_DIGEST, OWED_TEXT_DIGEST), each with target_args, and the holder takes its lock once
- * the claim is read (the row FOR SHARE) or before the stage (the owner's key); wait_s is how long
- * the claimed batch waits on the token budget.
+ * owed-retry). Its target is a pending row or an owed issue: the stage makes it due (a throttled
+ * one's stage also writes the target's unique text, throttleText, its last argument), claimed
+ * reads its claim (ROW_CLAIMED, OWED_CLAIMED) and digest the SHA-256 of the text its call carries
+ * (ROW_TEXT_DIGEST, OWED_TEXT_DIGEST; null for the renewal, which is not throttled), each with
+ * target_args, and the holder takes its lock once the claim is read (the row FOR SHARE) or before
+ * the stage (the owner's key); wait_s is how long the claimed batch waits on the token budget.
  */
 export interface BudgetDriveSpec {
   id: string;
@@ -28345,12 +28447,40 @@ export interface BudgetDriveSpec {
   owner: string;
   stage: string;
   claimed: string;
-  digest: string;
+  digest: string | null;
   target_args: string[];
   hold: { take: string; args: string[] };
   hold_after_claim: boolean;
   wait_s: number;
+  /** The one row the drive stages, whose debt alone its token captures; none for an owed issue. */
+  row?: string;
 }
+
+/**
+ * A row made pending at its own unique text ($3), due now: its content_hash is that text's, as
+ * embeddings_enqueue hashes it, and the queue's call carries that text alone of all rows.
+ */
+export const THROTTLE_ROW_STAGE = `update public.embeddings
+  set text_snapshot = $3, content_hash = encode(sha256(convert_to($3, 'UTF8')), 'hex'),
+      pending_since = now(), next_attempt_at = now()
+  where kind = $1 and id = $2`;
+
+/**
+ * OWED_STAGE for issue $1 with its title made unique ($2) in the same statement, so the owed claim
+ * builds a text no other issue's call carries. The holder holds the issue's owner key meanwhile,
+ * so the title's own enqueue trigger records the issue owed rather than making its row pending.
+ */
+export const OWED_THROTTLE_STAGE = `with titled as (
+    update public.issues set title = $2 where key = $1 returning 1),
+  settled as (
+    update public.embeddings set content_hash = s.hash, embedded_hash = s.hash
+    from (select md5(clock_timestamp()::text || random()::text) as hash) s
+    where kind = 'issue' and id = $1 returning 1)
+  insert into public.embeddings_issue_owed (issue_key, owed_at, next_attempt_at)
+  select $1, now(), now() from (select count(*) from settled, titled) n
+  on conflict (issue_key) do update
+    set owed_at = greatest(excluded.owed_at, embeddings_issue_owed.owed_at + interval '1 microsecond'),
+        next_attempt_at = excluded.next_attempt_at`;
 
 /**
  * renewDriveSpec drives the renewal (embedqueue/claim.go:265-303, logged at 303): a batch waits
@@ -28366,39 +28496,42 @@ export function renewDriveSpec(row: { kind: string; id: string }): BudgetDriveSp
     owner: ownerOf(row),
     stage: PENDING_STAGE,
     claimed: ROW_CLAIMED,
-    digest: ROW_TEXT_DIGEST,
+    digest: null,
     target_args: [row.kind, row.id],
     hold: { take: ROW_SHARE_HOLD, args: [row.kind, row.id] },
     hold_after_claim: true,
     wait_s: RENEW_WAIT_S,
+    row: row.id,
   };
 }
 
 /**
  * retryDriveSpec drives the retry of a pending row (embedqueue/queue.go:1754-1798, logged at
- * 1787): the claimed batch's call meets the stub's throttle (handleGroupFailure, queue.go:629-631),
- * and the retry's FOR UPDATE SKIP LOCKED leaves the row the holder holds FOR SHARE.
+ * 1787): the row is made pending at its own unique text (THROTTLE_ROW_STAGE), the claimed batch's
+ * call meets the stub's throttle armed for that text (handleGroupFailure, queue.go:629-631), and the
+ * retry's FOR UPDATE SKIP LOCKED leaves the row the holder holds FOR SHARE.
  */
 export function retryDriveSpec(row: { kind: string; id: string }): BudgetDriveSpec {
   return {
     id: "meaning-retry-try",
     site: "retry",
     owner: ownerOf(row),
-    stage: PENDING_STAGE,
+    stage: THROTTLE_ROW_STAGE,
     claimed: ROW_CLAIMED,
     digest: ROW_TEXT_DIGEST,
     target_args: [row.kind, row.id],
     hold: { take: ROW_SHARE_HOLD, args: [row.kind, row.id] },
     hold_after_claim: true,
     wait_s: BUDGET_WAIT_S,
+    row: row.id,
   };
 }
 
 /**
  * owedRetryDriveSpec drives the retry of an owed issue (embedqueue/queue.go:1820-1847, logged at
- * 1832): the issue owed a text its row does not hold (OWED_STAGE) is claimed, its call meets the
- * stub's throttle, and the retry's write tries the owner's key the holder holds (owedWrite,
- * queue.go:1529-1534).
+ * 1832): the issue, its title made unique, owed a text its row does not hold (OWED_THROTTLE_STAGE)
+ * is claimed, its call meets the stub's throttle armed for that text, and the retry's write tries
+ * the owner's key the holder holds (owedWrite, queue.go:1529-1534).
  */
 export function owedRetryDriveSpec(issue: string): BudgetDriveSpec {
   const owner = `issue/${issue}`;
@@ -28406,7 +28539,7 @@ export function owedRetryDriveSpec(issue: string): BudgetDriveSpec {
     id: "meaning-owed-retry-try",
     site: "owed-retry",
     owner,
-    stage: OWED_STAGE,
+    stage: OWED_THROTTLE_STAGE,
     claimed: OWED_CLAIMED,
     digest: OWED_TEXT_DIGEST,
     target_args: [issue],
@@ -28431,20 +28564,17 @@ async function claimedSince(
 }
 
 /**
- * stageBudgetClaim runs stage (spec's own, or none for a target already due), puts the token budget
- * wait_s in debt (BUDGET_DEBT, budgetRate), wakes the queue and waits 30 s at most for the scan's
- * claim of the target; it answers the claim and when the claimed batch's call comes (the debt's
- * end), or why the staging missed: no claim, or a claim after the debt was refilled, whose batch
- * did not wait.
+ * stageBudgetClaim puts the token budget wait_s in debt (BUDGET_DEBT, budgetRate) for a target
+ * already staged due, wakes the queue and waits 30 s at most for the scan's claim of the target; it
+ * answers the claim and when the claimed batch's call comes (the debt's end), or why the staging
+ * missed: no claim, or a claim after the debt was refilled, whose batch did not wait.
  */
 async function stageBudgetClaim(
   sessions: DriveSessions,
   spec: BudgetDriveSpec,
-  stage: string | null,
   waitS: number,
   tokensPerMinute: number
 ): Promise<{ claimed_us: number; call_us: number } | string> {
-  if (stage !== null) await sessions.stage.unsafe(stage, spec.target_args);
   const debt: { at_us: number }[] = await sessions.stage.unsafe(BUDGET_DEBT, [
     String(waitS * budgetRate(tokensPerMinute)),
   ]);
@@ -28469,13 +28599,16 @@ async function stageBudgetClaim(
 
 /**
  * budgetDrive is a staged drive of a writer that runs while its claimed batch waits (spec): it
- * stages the target due with the token budget in debt, so the scan's claimed batch waits on the
- * budget (stageBudgetClaim); the holder takes its lock; for the retries the stub's throttle is
- * armed for the target's own text (armThrottle), which its call meets once the wait ends. At the
- * writer's refusal naming the owner the drive captures its debt (readToken), holds past 5 s and
- * lets go. The writer's transition then needs its next run: the renewal's next one in the same
- * wait; a retry's next call, once the claim the refusal left lapses and a scan claims the target
- * again, for which the drive arms the throttle again. A staging that missed is made again,
+ * stages the target due, a retry's at its own unique text (throttleText), and for a retry arms the
+ * stub's throttle for that text's digest (throttle_arms) before the claim, so the claimed batch's
+ * own call, once the token budget's debt (stageBudgetClaim) is refilled, meets it and nothing else
+ * can; the holder takes its lock. At the writer's refusal naming the owner the drive captures its
+ * debt (readToken, the held row alone), holds past 5 s and lets go; a retry's refusal counts only
+ * where the stub logged that very arm consumed. The writer's transition then needs its next run:
+ * the renewal's next one in the same wait; a retry's next call, once the claim the refusal left
+ * lapses and a scan claims the target again, for which the drive arms the same text again. Every
+ * arm a staging did not see consumed is cancelled (a DELETE on the control), and every arm
+ * expires in 120 s, so none reaches a later case. A staging that missed is made again,
  * BUDGET_ATTEMPTS times at most; a writer whose transition the drive could not stage is unstaged
  * with why, and so never judged late.
  */
@@ -28488,9 +28621,8 @@ async function budgetDrive(
 ): Promise<WriterDrive> {
   const { holder, watch } = sessions;
   const refusalsOf = logRefusals(serverLogs);
-  const throttled = spec.site !== "renew";
   const startedUs = nowMicros();
-  const offset = control === null ? 0 : readFileSync(control.log, "utf8").length;
+  const arms: ThrottleArm[] = [];
   const record = (change: Partial<WriterDrive>): WriterDrive => ({
     id: spec.id,
     site: spec.site,
@@ -28503,118 +28635,159 @@ async function budgetDrive(
     completed_us: null,
     observed_us: nowMicros(),
     attempts: 0,
-    stub_throttles:
-      control === null
-        ? []
-        : readFileSync(control.log, "utf8")
-            .slice(offset)
-            .split("\n")
-            .filter((line) => / HTTP 429$/.test(line)),
+    throttle_arms: arms,
     unstaged: null,
     ...change,
   });
-  if (throttled && control === null)
+  const digestRead = spec.digest;
+  if (digestRead !== null && control === null)
     return record({
       unstaged:
         "the stub embedder's throttle control was not given (--stub-url), so no call of the drive's target can be refused",
     });
-  const arm = async () => {
-    if (!throttled || control === null) return null;
-    const rows: { digest: string }[] = await watch.unsafe(spec.digest, spec.target_args);
+  const offset = control === null ? 0 : readFileSync(control.log, "utf8").length;
+  const consumed = (one: ThrottleArm) => {
+    if (
+      one.consumed_us === null &&
+      control !== null &&
+      throttleConsumed(readFileSync(control.log, "utf8"), offset, one.digest)
+    )
+      one.consumed_us = nowMicros();
+    return one.consumed_us !== null;
+  };
+  const cancel = async (one: ThrottleArm) => {
+    if (control === null || one.cancelled || consumed(one)) return;
+    await throttleControl(control, "DELETE", one.digest).catch(() => 0);
+    one.cancelled = true;
+  };
+  // Arms the stub for the target's text as it stands: answers the arm, or why it could not.
+  const arm = async (): Promise<ThrottleArm | string> => {
+    if (digestRead === null || control === null) return "the drive throttles nothing";
+    const rows: { digest: string }[] = await watch.unsafe(digestRead, spec.target_args);
     const digest = rows[0]?.digest;
-    return digest === undefined
-      ? `the target ${spec.owner} has no text to throttle`
-      : armThrottle(control, digest);
+    if (digest === undefined) return `the target ${spec.owner} has no text to throttle`;
+    const status = await throttleControl(control, "POST", digest);
+    if (status !== 202)
+      return `the stub's throttle control answered ${status}, so no call of the target was refused`;
+    const one: ThrottleArm = { digest, armed_us: nowMicros(), consumed_us: null, cancelled: false };
+    arms.push(one);
+    return one;
   };
   const misses: string[] = [];
-  for (let attempt = 1; attempt <= BUDGET_ATTEMPTS; attempt++) {
-    let held = false;
-    try {
-      if (!spec.hold_after_claim) {
-        await holder.unsafe("begin");
-        held = true;
-        await holder.unsafe(spec.hold.take, spec.hold.args);
-      }
-      const heldFromUs = nowMicros();
-      const staged = await stageBudgetClaim(
-        sessions,
-        spec,
-        spec.stage,
-        spec.wait_s,
-        tokensPerMinute
-      );
-      if (typeof staged === "string") {
-        misses.push(staged);
-        continue;
-      }
-      if (spec.hold_after_claim) {
-        await holder.unsafe("begin");
-        held = true;
-        await holder.unsafe(spec.hold.take, spec.hold.args);
-      }
-      const aimed = await arm();
-      if (aimed !== null) {
-        misses.push(aimed);
-        continue;
-      }
-      const refusals: TryRefusal[] = [];
-      let token: string | null = null;
-      let holdTo = throttled
-        ? staged.call_us + 15_000_000
-        : staged.claimed_us + (WRITER_BOUNDS.renew.bound_s + 10) * 1_000_000;
-      for (;;) {
-        refusals.push(
-          ...refusalsOf().filter(
-            (one) => one.site === spec.site && one.owner === spec.owner && one.at_us >= heldFromUs
-          )
-        );
-        const first = refusals[0];
-        if (token === null && first !== undefined) {
-          token = await readToken(watch, spec.site, spec.owner);
-          holdTo = first.at_us + MEANING_HOLD_MS * 1000;
+  try {
+    for (let attempt = 1; attempt <= BUDGET_ATTEMPTS; attempt++) {
+      let held = false;
+      let armed: ThrottleArm | null = null;
+      try {
+        if (!spec.hold_after_claim) {
+          await holder.unsafe("begin");
+          held = true;
+          await holder.unsafe(spec.hold.take, spec.hold.args);
         }
-        if (nowMicros() >= holdTo) break;
-        await Bun.sleep(100);
-      }
-      await holder.unsafe("rollback");
-      held = false;
-      const heldToUs = nowMicros();
-      const first = refusals[0];
-      const latest = refusals.at(-1);
-      if (first === undefined || latest === undefined || token === null) {
-        misses.push(
-          first === undefined
-            ? `no ${spec.site} refusal of ${spec.owner} came while the holder held`
-            : `the ${spec.site} refusal of ${spec.owner} left no debt a read captured`
+        const heldFromUs = nowMicros();
+        await sessions.stage.unsafe(
+          spec.stage,
+          digestRead === null
+            ? spec.target_args
+            : [...spec.target_args, throttleText(spec.id, spec.owner, attempt, heldFromUs)]
         );
-        continue;
-      }
-      const reached = {
-        held_us: { from: heldFromUs, to: heldToUs },
-        reached_us: first.at_us,
-        refusals,
-        token,
-        attempts: attempt,
-      };
-      if (throttled) {
-        // A retry writes again only at its next call, which comes once the claim the refusal left
-        // lapses and a scan claims the target again: the throttle is armed for that call too.
-        const missed = await arm();
-        if (missed !== null)
+        if (digestRead !== null) {
+          const set = await arm();
+          if (typeof set === "string") {
+            misses.push(set);
+            continue;
+          }
+          armed = set;
+        }
+        const staged = await stageBudgetClaim(sessions, spec, spec.wait_s, tokensPerMinute);
+        if (typeof staged === "string") {
+          misses.push(staged);
+          if (armed !== null) await cancel(armed);
+          continue;
+        }
+        if (spec.hold_after_claim) {
+          await holder.unsafe("begin");
+          held = true;
+          await holder.unsafe(spec.hold.take, spec.hold.args);
+        }
+        const refusals: TryRefusal[] = [];
+        let token: string | null = null;
+        let holdTo =
+          armed !== null
+            ? staged.call_us + 15_000_000
+            : staged.claimed_us + (WRITER_BOUNDS.renew.bound_s + 10) * 1_000_000;
+        for (;;) {
+          refusals.push(
+            ...refusalsOf().filter(
+              (one) => one.site === spec.site && one.owner === spec.owner && one.at_us >= heldFromUs
+            )
+          );
+          const first = refusals[0];
+          if (token === null && first !== undefined) {
+            token = await readToken(watch, spec.site, spec.owner, spec.row);
+            holdTo = first.at_us + MEANING_HOLD_MS * 1000;
+          }
+          if (nowMicros() >= holdTo) break;
+          await Bun.sleep(100);
+        }
+        await holder.unsafe("rollback");
+        held = false;
+        const heldToUs = nowMicros();
+        const first = refusals[0];
+        if (first === undefined || token === null) {
+          misses.push(
+            first === undefined
+              ? `no ${spec.site} refusal of ${spec.owner} came while the holder held`
+              : `the ${spec.site} refusal of ${spec.owner} left no debt a read captured`
+          );
+          if (armed !== null) await cancel(armed);
+          continue;
+        }
+        if (armed !== null && !consumed(armed)) {
+          misses.push(
+            `the stub logged no consumption of its arm for ${spec.owner}'s text, so the ${spec.site} refusal is not its call's`
+          );
+          await cancel(armed);
+          continue;
+        }
+        const reached = {
+          held_us: { from: heldFromUs, to: heldToUs },
+          reached_us: first.at_us,
+          refusals,
+          token,
+          attempts: attempt,
+        };
+        if (armed === null)
           return record({
             ...reached,
-            unstaged: `its writer's next call could not be throttled: ${missed}`,
+            ...(await afterRelease(watch, spec.site, spec.owner, token, first.at_us, heldToUs)),
           });
+        // A retry writes again only at its next call, which comes once the claim the refusal left
+        // lapses and a scan claims the target again: the same text is armed for that call too.
+        const next = await arm();
+        if (typeof next === "string")
+          return record({
+            ...reached,
+            unstaged: `its writer's next call could not be throttled: ${next}`,
+          });
+        const after = await afterRelease(
+          watch,
+          spec.site,
+          spec.owner,
+          token,
+          first.at_us,
+          heldToUs
+        );
+        consumed(next);
+        return record({ ...reached, ...after });
+      } finally {
+        if (held) await holder.unsafe("rollback").catch(() => undefined);
       }
-      return record({
-        ...reached,
-        ...(await afterRelease(watch, spec.site, spec.owner, token, first.at_us, latest.at_us)),
-      });
-    } finally {
-      if (held) await holder.unsafe("rollback").catch(() => undefined);
     }
+    return record({ attempts: BUDGET_ATTEMPTS, unstaged: misses.join("; ") });
+  } finally {
+    for (const one of arms) await cancel(one).catch(() => undefined);
   }
-  return record({ attempts: BUDGET_ATTEMPTS, unstaged: misses.join("; ") });
 }
 
 /**
@@ -28681,7 +28854,7 @@ async function runKeyFillDrive(flags: Flags): Promise<number> {
     completed_us: null,
     observed_us: startedUs,
     attempts: 1,
-    stub_throttles: [],
+    throttle_arms: [],
     unstaged: null,
     cursor_passed_us: null,
   };
@@ -28733,7 +28906,7 @@ async function runKeyFillDrive(flags: Flags): Promise<number> {
       );
       const first = refusals[0];
       if (token === null && first !== undefined) {
-        token = await readToken(watch, "project-key-fill", owner);
+        token = await readToken(watch, "project-key-fill", owner, target.id);
         holdTo = first.at_us + MEANING_HOLD_MS * 1000;
       }
       if (nowMicros() >= holdTo) break;
@@ -28747,7 +28920,7 @@ async function runKeyFillDrive(flags: Flags): Promise<number> {
     const after =
       first === undefined || latest === undefined || token === null
         ? { written_us: null, completed_us: null }
-        : await afterRelease(watch, "project-key-fill", owner, token, first.at_us, latest.at_us);
+        : await afterRelease(watch, "project-key-fill", owner, token, first.at_us, heldToUs);
     let passedUs: number | null = null;
     await pollUntil(
       async () => {
@@ -28788,11 +28961,110 @@ interface ColdTools {
   work: string;
 }
 
-/** ColdReset is one cold reset: whether it applied, why not where it did not, and its record. */
-interface ColdReset {
+/**
+ * ColdReset is one cold reset: whether its hint applied to every file, whether it qualified (every
+ * target kept at most COLD_KEPT_FRACTION of its pages, coldQualification), why not where it did not,
+ * and its record.
+ */
+export interface ColdReset {
   applied: boolean;
+  qualified: boolean;
   detail: string;
   record: unknown;
+}
+
+/**
+ * The system catalogs a measured statement's planning reads through the catalog caches: each is a
+ * target of every cold reset, with its indexes, so a plan the reset left warm is no cold plan. A
+ * backend's own catalog caches stay warm, as in a running server: only their pages are reset.
+ */
+export const PLANNING_CATALOGS = [
+  "pg_catalog.pg_class",
+  "pg_catalog.pg_attribute",
+  "pg_catalog.pg_index",
+  "pg_catalog.pg_statistic",
+  "pg_catalog.pg_statistic_ext",
+  "pg_catalog.pg_statistic_ext_data",
+  "pg_catalog.pg_type",
+  "pg_catalog.pg_operator",
+  "pg_catalog.pg_proc",
+  "pg_catalog.pg_namespace",
+  "pg_catalog.pg_am",
+  "pg_catalog.pg_amop",
+  "pg_catalog.pg_amproc",
+  "pg_catalog.pg_opclass",
+  "pg_catalog.pg_opfamily",
+  "pg_catalog.pg_collation",
+  "pg_catalog.pg_cast",
+  "pg_catalog.pg_inherits",
+  "pg_catalog.pg_partitioned_table",
+  "pg_catalog.pg_constraint",
+  "pg_catalog.pg_attrdef",
+  "pg_catalog.pg_trigger",
+  "pg_catalog.pg_rewrite",
+  "pg_catalog.pg_policy",
+];
+
+/** The most of a target's pages a qualifying cold reset leaves resident, page cache or buffers. */
+export const COLD_KEPT_FRACTION = 0.01;
+
+/** ColdTarget is one target relation of a cold reset as read right after it. */
+export interface ColdTarget {
+  relation: string;
+  filenode: string;
+  pages: number;
+  buffers_left: number;
+  page_cache: PageCacheTally | null;
+}
+
+/**
+ * coldQualification is why a cold reset does not qualify, empty where it does: its hint did not
+ * apply to every file, or a target kept more than COLD_KEPT_FRACTION of its pages in shared buffers
+ * or in the page cache right after it, or a target's page-cache residency could not be read.
+ */
+export function coldQualification(applied: boolean, targets: ColdTarget[]): string[] {
+  const kept = (count: number, pages: number) => count > pages * COLD_KEPT_FRACTION;
+  return [
+    ...(applied ? [] : ["the page-cache hint did not apply to every file"]),
+    ...targets.flatMap((one) => {
+      const tally = one.page_cache;
+      return [
+        ...(kept(one.buffers_left, one.pages)
+          ? [`${one.relation} kept ${one.buffers_left} of its ${one.pages} pages in shared buffers`]
+          : []),
+        ...(tally === null
+          ? one.pages === 0
+            ? []
+            : [`${one.relation}'s page-cache residency was not read`]
+          : tally.unmeasured_files > 0
+            ? [
+                `${one.relation}'s page-cache residency was not read for ${tally.unmeasured_files} files`,
+              ]
+            : kept(tally.resident_after, tally.pages)
+              ? [
+                  `${one.relation} kept ${tally.resident_after} of its ${tally.pages} pages in the page cache`,
+                ]
+              : []),
+      ];
+    }),
+  ];
+}
+
+/**
+ * requireCold is a case judged after cold resets: one whose resets did not all qualify cannot pass
+ * (its plans' and reads' cold cost is not shown), so a pass is unproven with why.
+ */
+export function requireCold(judged: SmallCase, resets: ColdReset[]): SmallCase {
+  const unqualified = resets.filter((one) => !one.qualified);
+  if (unqualified.length === 0) return judged;
+  return {
+    ...judged,
+    verdict: judged.verdict === "fail" ? "fail" : "unproven",
+    reasons: [
+      ...judged.reasons,
+      ...unqualified.map((one) => `its cold reset did not qualify: ${one.detail}`),
+    ],
+  };
 }
 
 /**
@@ -28826,15 +29098,27 @@ export function pageCacheArgv(
 }
 
 /**
+ * The read of how many shared buffers of database $1 each target filenode ($2) holds: from
+ * pg_buffercache alone, so once this session has planned it the read reads no catalog page.
+ */
+const BUFFERS_LEFT = `select b.relfilenode::text as filenode, count(*)::float8 as buffers
+  from pg_buffercache b
+  where b.reldatabase = $1::oid and b.relfilenode::text = any($2::text[])
+  group by 1`;
+
+/**
  * makeCold makes the run's copy cold as the cold phase does, under the running server: every
  * shared buffer evicted (pg_buffercache_evict_all, which writes a dirty one back first and skips a
  * pinned one), then the database's files written back and dropped from the page cache in
- * PostgreSQL's container (short-transactions.sh postgres-act page-cache --running). It records
- * what each target relation kept right after, its buffers in shared buffers and its pages in the
- * page cache: each relation withIndexes names, a partitioned one as its leaves, with every index
- * of each, and each relation alone names as it is. It applied where the hint applied to every
- * file. No verdict rests on it: each transaction's upper estimate charges every page it read or
- * hit as a cold read (estimateMs), so a page the load kept warm hides no cold cost.
+ * PostgreSQL's container (short-transactions.sh postgres-act page-cache --running). Its targets
+ * are each relation withIndexes names, a partitioned one as its leaves, with every index of each,
+ * each relation alone names as it is, and the catalogs planning reads (PLANNING_CATALOGS) with their
+ * indexes. Right after the hint, before the case starts, it reads what each target kept, its
+ * buffers in shared buffers (BUFFERS_LEFT, run once before the reset so its own planning reads
+ * nothing after it) and its pages in the page cache (the hint's own mincore reading); the reset
+ * qualifies only where the hint applied to every file and each target kept at most
+ * COLD_KEPT_FRACTION of its pages (coldQualification), and a case whose reset did not qualify
+ * cannot pass (requireCold).
  */
 async function makeCold(
   sql: SQL,
@@ -28846,7 +29130,7 @@ async function makeCold(
     const relations: { relation: string; filenode: string; pages: number }[] = await sql`
       with targets as (
         select t.rel::oid as rel, true as indexes
-        from unnest(${pgTextArray(withIndexes)}::regclass[]) as t(rel)
+        from unnest(${pgTextArray([...withIndexes, ...PLANNING_CATALOGS])}::regclass[]) as t(rel)
         union all
         select t.rel::oid, false from unnest(${pgTextArray(alone)}::regclass[]) as t(rel)
       ),
@@ -28865,9 +29149,16 @@ async function makeCold(
       from named n join pg_class c on c.oid = n.relid
       where pg_relation_filenode(c.oid) is not null
       order by 1`;
-    const evicted: Record<string, number>[] = await sql`select * from pg_buffercache_evict_all()`;
     const oid: { oid: string }[] =
       await sql`select oid::text from pg_database where datname = current_database()`;
+    const databaseOid = oid[0]?.oid ?? "";
+    const buffersLeft = async () =>
+      (await sql.unsafe(BUFFERS_LEFT, [
+        databaseOid,
+        pgTextArray(relations.map((one) => one.filenode)),
+      ])) as { filenode: string; buffers: number }[];
+    await buffersLeft();
+    const evicted: Record<string, number>[] = await sql`select * from pg_buffercache_evict_all()`;
     const tag = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     const named = `${tools.work}/page-cache-relations-${tag}.json`;
     const out = `${tools.work}/page-cache-${tag}.json`;
@@ -28875,42 +29166,155 @@ async function makeCold(
       named,
       JSON.stringify(relations.map(({ relation, filenode }) => ({ relation, filenode })))
     );
-    const run = Bun.spawnSync(pageCacheArgv(tools, oid[0]?.oid ?? "", named, out), {
+    const run = Bun.spawnSync(pageCacheArgv(tools, databaseOid, named, out), {
       stdout: "pipe",
       stderr: "pipe",
       timeout: MEANING_COLD_LIMIT_S * 1000,
     });
+    const left = await buffersLeft();
     const record = parseJSON(readIfPresent(out) ?? "null");
-    const left: { relation: string; buffers: number }[] = await sql`
-      select c.relation, count(*)::float8 as buffers
-      from pg_buffercache b
-      join (select oid::regclass::text as relation, pg_relation_filenode(oid) as filenode
-            from pg_class
-            where oid::regclass::text = any(${pgTextArray(relations.map((one) => one.relation))}::text[])) c
-        on b.relfilenode = c.filenode
-      where b.reldatabase = (select oid from pg_database where datname = current_database())
-      group by 1`;
     const tallies = (member(record, "relations") ?? {}) as Record<string, PageCacheTally>;
-    const residency = relations.map((one) => ({
+    const residency: ColdTarget[] = relations.map((one) => ({
       ...one,
-      buffers_left: left.find((row) => row.relation === one.relation)?.buffers ?? 0,
+      buffers_left: left.find((row) => row.filenode === one.filenode)?.buffers ?? 0,
       page_cache: tallies[one.relation] ?? null,
     }));
     const applied = run.exitCode === 0 && member(record, "applied") === true;
+    const why = coldQualification(applied, residency);
     return {
       applied,
-      detail: applied
-        ? `every shared buffer evicted and the database's files dropped from the page cache; each of ${relations.length} target relations' residency after is recorded`
-        : `the page-cache hint did not apply: ${run.stderr.toString().trim().slice(-300) || "no record"}`,
+      qualified: why.length === 0,
+      detail:
+        why.length === 0
+          ? `every shared buffer evicted and the database's files dropped from the page cache; each of ${relations.length} targets, the planning catalogs among them, kept at most ${COLD_KEPT_FRACTION * 100}% of its pages`
+          : `${why.join("; ")}${applied ? "" : `: ${run.stderr.toString().trim().slice(-300) || "no record"}`}`,
       record: { evicted: evicted[0] ?? null, page_cache: record, residency },
     };
   } catch (error) {
     return {
       applied: false,
+      qualified: false,
       detail: `the cache could not be made cold: ${messageOf(error)}`,
       record: null,
     };
   }
+}
+
+/**
+ * The activity sampler's interval: the longest it may go between two reads of pg_stat_activity
+ * during a meaning case. A transaction open for longer before its first logged message would have
+ * been seen open, so one it did not see began no earlier than that message less the interval.
+ */
+export const ACTIVITY_INTERVAL_MS = 100;
+
+/** How often the sampler reads: twice an interval, so a read that comes late keeps within it. */
+const ACTIVITY_CADENCE_MS = 50;
+
+/**
+ * ActivitySightings are what the meaning cases' activity sampler saw: each backend's transaction
+ * starts it found open (xact_start, in microseconds, by pid), each stretch between two of its reads
+ * longer than ACTIVITY_INTERVAL_MS (gaps, a failed read's stretch included), and when it read first
+ * and last.
+ */
+export interface ActivitySightings {
+  seen: Map<number, number[]>;
+  gaps: { from_us: number; to_us: number }[];
+  started_us: number;
+  last_us: number;
+}
+
+/** The sampler's read: its own time and every open transaction's backend and start. */
+const ACTIVITY_READ = `select (extract(epoch from clock_timestamp()) * 1e6)::float8 as at_us,
+    coalesce(json_agg(json_build_array(pid, (extract(epoch from xact_start) * 1e6)::float8))
+      filter (where xact_start is not null), '[]')::text as open
+  from pg_stat_activity`;
+
+/**
+ * startActivitySampler reads pg_stat_activity through sql every ACTIVITY_CADENCE_MS until stopped,
+ * keeping each backend's open transaction starts and each gap past ACTIVITY_INTERVAL_MS between
+ * two reads; stop ends it with the stretch since its last read counted.
+ */
+export function startActivitySampler(sql: SQL): {
+  sightings: ActivitySightings;
+  stop: () => Promise<void>;
+} {
+  const startedUs = nowMicros();
+  const sightings: ActivitySightings = {
+    seen: new Map(),
+    gaps: [],
+    started_us: startedUs,
+    last_us: startedUs,
+  };
+  const mark = (atUs: number) => {
+    if (atUs - sightings.last_us > ACTIVITY_INTERVAL_MS * 1000)
+      sightings.gaps.push({ from_us: sightings.last_us, to_us: atUs });
+    sightings.last_us = atUs;
+  };
+  let running = true;
+  const loop = (async () => {
+    while (running) {
+      const due = performance.now() + ACTIVITY_CADENCE_MS;
+      try {
+        const rows: { at_us: number; open: string }[] = await sql.unsafe(ACTIVITY_READ);
+        const read = rows[0];
+        if (read !== undefined) {
+          for (const [pid, xactUs] of JSON.parse(read.open) as [number, number][]) {
+            const starts = sightings.seen.get(pid) ?? [];
+            if (!starts.includes(xactUs)) starts.push(xactUs);
+            sightings.seen.set(pid, starts);
+          }
+          mark(read.at_us);
+        }
+      } catch {
+        // A failed read is a stretch with no read: the next one counts it as a gap.
+      }
+      await Bun.sleep(Math.max(0, due - performance.now()));
+    }
+  })();
+  return {
+    sightings,
+    stop: async () => {
+      running = false;
+      await loop;
+      mark(nowMicros());
+    },
+  };
+}
+
+/**
+ * sampledStarts proves each transaction's start (proven_start_ms) from the activity sampler, for a
+ * case whose statement log ran fromUs to toUs, its logged start (started_ms) kept for selecting it:
+ * where the sampler saw the transaction open (its backend's xact_start at or before its first
+ * logged message, and after that backend's previous transaction in the log), that xact_start
+ * (start_by "sampled"); where it did not, its first logged message less ACTIVITY_INTERVAL_MS
+ * (start_by "interval"). A gap in the sampler past its interval within the case leaves every start
+ * unproven (no start_by), since a transaction it hid may have begun anywhere in it.
+ */
+export function sampledStarts(
+  transactions: ServerTransaction[],
+  sightings: ActivitySightings,
+  fromUs: number,
+  toUs: number
+): ServerTransaction[] {
+  const covered =
+    sightings.started_us <= fromUs &&
+    !sightings.gaps.some((gap) => gap.to_us > fromUs && gap.from_us < toUs);
+  if (!covered) return transactions.map(({ start_by: _, proven_start_ms: __, ...tx }) => tx);
+  return transactions.map((tx) => {
+    const before = transactions
+      .filter((other) => other.pid === tx.pid && other.last_ms < tx.started_ms)
+      .reduce((latest, other) => Math.max(latest, other.last_ms), -Infinity);
+    const seen = (sightings.seen.get(tx.pid) ?? []).filter(
+      (xactUs) => xactUs <= (tx.started_ms + 1) * 1000 && xactUs >= before * 1000
+    );
+    return seen.length > 0
+      ? { ...tx, proven_start_ms: Math.max(...seen) / 1000, start_by: "sampled" as const }
+      : {
+          ...tx,
+          proven_start_ms: tx.started_ms - ACTIVITY_INTERVAL_MS,
+          start_by: "interval" as const,
+        };
+  });
 }
 
 /**
@@ -28932,7 +29336,8 @@ function openCaseLog(stage: SQL, cleanups: SiteResources["cleanups"]): Promise<W
 /**
  * readCaseLog reads a case's statement log as the server's own transactions (none of the recipe's
  * short-transactions sessions), again MEANING_LOG_SETTLE_MS apart, three times at most, while
- * settled does not hold of them, and closes the log. Then, through sql, after the case: each
+ * settled does not hold of them, and closes the log. Each transaction's start is then the activity
+ * sampler's (sampledStarts, over the log's span). Then, through sql, after the case: each
  * committed transaction with an xid ends at its commit timestamp (withCommitTimes, which needs
  * track_commit_timestamp on, as the diagnostic's PostgreSQL starts); each nested plan of an AFTER
  * trigger's function is marked (markAfterTriggers, the functions from pg_trigger); and each
@@ -28941,7 +29346,8 @@ function openCaseLog(stage: SQL, cleanups: SiteResources["cleanups"]): Promise<W
 async function readCaseLog(
   log: WitnessLog,
   settled: (transactions: ServerTransaction[]) => boolean,
-  sql: SQL
+  sql: SQL,
+  sightings: ActivitySightings
 ): Promise<ServerTransaction[]> {
   const server = async () =>
     serverTransactions(await log.read()).filter((tx) => !tx.app.startsWith("short-transactions"));
@@ -28955,6 +29361,7 @@ async function readCaseLog(
   } finally {
     await log.close();
   }
+  transactions = sampledStarts(transactions, sightings, log.opened_us, nowMicros());
   const xids = [...new Set(transactions.flatMap((tx) => (tx.xid === null ? [] : [tx.xid])))];
   const times: { xid: string; at_ms: number | null }[] =
     xids.length === 0
@@ -29140,14 +29547,14 @@ export const SOURCE_COPIED = `select exists (
  * the fill again, and reads the server's batches of the hold and after it from the statement log.
  */
 async function fillTryDrive(
-  sessions: { stage: SQL; holder: SQL; watch: SQL; gate: SQL },
+  sessions: { stage: SQL; holder: SQL; watch: SQL; gate: SQL; activity: ActivitySightings },
   log: WitnessLog,
   serverLogs: string,
   take: string,
   args: string[],
   row: { kind: string; id: string }
 ): Promise<TryDrive> {
-  const { stage, holder, watch, gate } = sessions;
+  const { stage, holder, watch, gate, activity } = sessions;
   const refusalsOf = logRefusals(serverLogs);
   let held = false;
   let gated = false;
@@ -29220,14 +29627,23 @@ async function fillTryDrive(
       transactions.filter(
         (tx) => tx.started_ms * 1000 >= heldFromUs && fillBatchOf(tx, row.kind) !== null
       );
-    const transactions = await readCaseLog(log, (all) => allEnded(ownBatches(all)), stage);
+    const transactions = await readCaseLog(
+      log,
+      (all) => allEnded(ownBatches(all)),
+      stage,
+      activity
+    );
+    // Batches are told apart by their logged start, the hold's own clock; their figures (lengths)
+    // run from the start the activity sampler proves.
+    const loggedStart = new Map(transactions.map((tx) => [tx.key, tx.started_ms]));
     const batches = ownBatches(transactions)
       .flatMap((tx) => fillBatchOf(tx, row.kind) ?? [])
-      .sort((a, b) => a.started_ms - b.started_ms);
-    const during = batches.find((batch) => batch.started_ms * 1000 <= heldToUs);
+      .sort((a, b) => (loggedStart.get(a.key) ?? 0) - (loggedStart.get(b.key) ?? 0));
+    const startedUs = (batch: FillBatch) => (loggedStart.get(batch.key) ?? 0) * 1000;
+    const during = batches.find((batch) => startedUs(batch) <= heldToUs);
     const after = batches.find(
       (batch) =>
-        batch.started_ms * 1000 > heldToUs && batch.error === undefined && (batch.written ?? 0) > 0
+        startedUs(batch) > heldToUs && batch.error === undefined && (batch.written ?? 0) > 0
     );
     const byKey = new Map(transactions.map((tx) => [tx.key, tx]));
     const waiting = new Map(
@@ -29242,6 +29658,7 @@ async function fillTryDrive(
       passed_us: passedUs,
       observed_us: nowMicros(),
       held_ms: (heldToUs - heldFromUs) / 1000,
+      released_us: heldToUs,
       waits: [...waiting.entries()].map(([key, one]) => {
         const after = refusedAfterMs(byKey.get(key));
         return {
@@ -29555,6 +29972,9 @@ async function runMeaningCases(flags: Flags): Promise<number> {
     SQL,
     SQL,
   ];
+  // Every case's transactions take their start from this sampler's reads (sampledStarts).
+  const sampling = connect(admin);
+  const activity = startActivitySampler(sampling);
   const cleanups: SiteResources["cleanups"] = [];
   const cases: SmallCase[] = [];
   const spanStartUs = nowMicros();
@@ -29677,7 +30097,7 @@ async function runMeaningCases(flags: Flags): Promise<number> {
         const { take, args } = hold(row);
         const log = await openCaseLog(stage, cleanups);
         const drive = await fillTryDrive(
-          { stage, holder, watch, gate: keyHolder },
+          { stage, holder, watch, gate: keyHolder, activity: activity.sightings },
           log,
           serverLogs,
           take,
@@ -29688,10 +30108,12 @@ async function runMeaningCases(flags: Flags): Promise<number> {
           id,
           drive.refusals,
           {
+            site: "fill",
             owner: ownerOf(row),
             token: JSON.stringify({ copy_of: `${row.kind}/${row.id}` }),
             written_us: drive.copied_us,
             completed_us: drive.copied_us,
+            released_us: drive.released_us,
           },
           drive.observed_us
         );
@@ -29720,7 +30142,7 @@ async function runMeaningCases(flags: Flags): Promise<number> {
     let b1Cut = false;
     const kinds: FillKind[] = [];
     const batches: FillBatch[] = [];
-    const b1Colds: unknown[] = [];
+    const b1Colds: ColdReset[] = [];
     const uncopied = MEANING_UNCOPIED_BATCHES * fill.size;
     const graphsAtB1 = await graphIndexes();
     try {
@@ -29745,7 +30167,7 @@ async function runMeaningCases(flags: Flags): Promise<number> {
           ["public.meaning_vectors"],
           ["public.embeddings", "public.embeddings_pkey"]
         );
-        b1Colds.push(cold.record);
+        b1Colds.push(cold);
         const log = await openCaseLog(stage, cleanups);
         const resumedUs = nowMicros();
         await stage`
@@ -29781,15 +30203,16 @@ async function runMeaningCases(flags: Flags): Promise<number> {
           transactions.flatMap((tx) => {
             const batch = fillBatchOf(tx, kind);
             return batch !== null &&
-              batch.started_ms * 1000 >= resumedUs &&
-              batch.started_ms * 1000 <= pausedUs
+              tx.started_ms * 1000 >= resumedUs &&
+              tx.started_ms * 1000 <= pausedUs
               ? [{ tx, batch }]
               : [];
           });
         const transactions = await readCaseLog(
           log,
           (all) => allEnded(own(all).map((one) => one.tx)),
-          stage
+          stage,
+          activity.sightings
         );
         noteBuilds("meaning-fill-batch", transactions);
         batches.push(...own(transactions).map((one) => one.batch));
@@ -29798,7 +30221,7 @@ async function runMeaningCases(flags: Flags): Promise<number> {
           sources: sources[0]?.n ?? 0,
           advances,
           ended,
-          cold: { applied: cold.applied, detail: cold.detail },
+          cold: { applied: cold.applied, qualified: cold.qualified, detail: cold.detail },
         });
         if (b1Cut) break;
       }
@@ -29810,7 +30233,18 @@ async function runMeaningCases(flags: Flags): Promise<number> {
         invocation(`the server's fill on ${kinds.length} kinds`, b1Started),
         b1Cut
       );
-      cases.push({ ...judged, witness: { ...(judged.witness as object), cold_resets: b1Colds } });
+      cases.push(
+        requireCold(
+          {
+            ...judged,
+            witness: {
+              ...(judged.witness as object),
+              cold_resets: b1Colds.map((one) => one.record),
+            },
+          },
+          b1Colds
+        )
+      );
     } catch (error) {
       await closeLogs();
       await pause();
@@ -29872,7 +30306,8 @@ async function runMeaningCases(flags: Flags): Promise<number> {
       const transactions = await readCaseLog(
         log,
         (all) => allEnded(commitsOf(all, issue.key, patchedUs)),
-        stage
+        stage,
+        activity.sightings
       );
       noteBuilds("meaning-commit-graphs", transactions);
       const commits = commitsOf(transactions, issue.key, patchedUs);
@@ -29902,7 +30337,7 @@ async function runMeaningCases(flags: Flags): Promise<number> {
         ": the architect must hear of it"
       );
       cases.push(
-        unprovenWith(judged, [
+        unprovenWith(requireCold(judged, [cold]), [
           ...(graph.valid
             ? []
             : [
@@ -29980,7 +30415,12 @@ async function runMeaningCases(flags: Flags): Promise<number> {
                 (statement.params ?? "").includes(`$2 = ${quoted(owner.owner)}`)
             )
         );
-      const transactions = await readCaseLog(log, (all) => allEnded(ownBatches(all)), stage);
+      const transactions = await readCaseLog(
+        log,
+        (all) => allEnded(ownBatches(all)),
+        stage,
+        activity.sightings
+      );
       noteBuilds("meaning-repair-cold", transactions);
       const repairs = ownBatches(transactions);
       const lines = (readIfPresent(serverLog) ?? "")
@@ -30019,7 +30459,7 @@ async function runMeaningCases(flags: Flags): Promise<number> {
         }
       );
       cases.push(
-        unprovenWith(judged, [
+        unprovenWith(requireCold(judged, [cold]), [
           ...(repairedUs === null
             ? [
                 `the server's maintenance pass did not repair the owner within ${MEANING_REPAIR_SPAN_S} s`,
@@ -30162,7 +30602,8 @@ async function runMeaningCases(flags: Flags): Promise<number> {
       const transactions = await readCaseLog(
         log,
         (all) => allEnded([...probesOf(all), ...all.filter((tx) => waits.has(tx.key))]),
-        stage
+        stage,
+        activity.sightings
       );
       noteBuilds("meaning-attach-wait", transactions);
       const byKey = new Map(transactions.map((tx) => [tx.key, tx]));
@@ -30190,15 +30631,18 @@ async function runMeaningCases(flags: Flags): Promise<number> {
         patch,
         landed_us: landedUs,
       };
-      // The issue's copy written (landedUs) is the debt of every refusal naming the issue.
+      // The issue's copy written (landedUs) is the embedding commit's debt alone: its trigger
+      // writes the copy, so a refusal of another writer of the issue is captured by nothing here.
       stageOwners(
         "meaning-attach-wait",
         refusals.filter((one) => one.owner === `issue/${issue.key}`),
         {
+          site: "commit",
           owner: `issue/${issue.key}`,
           token: JSON.stringify({ copy_of: `issue/${issue.key}` }),
           written_us: landedUs,
           completed_us: landedUs,
+          released_us: heldToUs,
         },
         nowMicros()
       );
@@ -30265,10 +30709,12 @@ async function runMeaningCases(flags: Flags): Promise<number> {
         "meaning-attach-move",
         refusals,
         {
+          site: "attach",
           owner: project,
           token: JSON.stringify({ project }),
           written_us: attachedUs,
           completed_us: attachedUs,
+          released_us: releasedUs,
         },
         nowMicros()
       );
@@ -30280,7 +30726,12 @@ async function runMeaningCases(flags: Flags): Promise<number> {
               (statement) => PARTITION_ATTACH_STATEMENT.exec(statement.text)?.[1] === part
             )
         );
-      const transactions = await readCaseLog(log, (all) => allEnded(attachesOf(all)), stage);
+      const transactions = await readCaseLog(
+        log,
+        (all) => allEnded(attachesOf(all)),
+        stage,
+        activity.sightings
+      );
       noteBuilds("meaning-attach-move", transactions);
       const attaches = attachesOf(transactions);
       const figures = attaches.map((tx) =>
@@ -30309,7 +30760,7 @@ async function runMeaningCases(flags: Flags): Promise<number> {
       );
       cases.push(
         unprovenWith(
-          judged,
+          requireCold(judged, [cold]),
           attachedUs === null
             ? [
                 `the server's attach pass did not attach ${part} within ${MEANING_ATTACH_SPAN_S} s of the key's release (${refusals.length} refusals)`,
@@ -30535,6 +30986,14 @@ async function runMeaningCases(flags: Flags): Promise<number> {
           note: "each CREATE or DROP INDEX CONCURRENTLY of a meaning vector partition the server ran from B1 on, from each case's statement log, and each partition graph that stood at the end and not at B1's start, other than B2's own: listed apart, as A2 lists them, and counted in no case",
         },
         span: { started_us: spanStartUs, ended_us: nowMicros() },
+        activity_sampler: {
+          interval_ms: ACTIVITY_INTERVAL_MS,
+          cadence_ms: ACTIVITY_CADENCE_MS,
+          started_us: activity.sightings.started_us,
+          last_us: activity.sightings.last_us,
+          gaps: activity.sightings.gaps,
+          backends_seen: activity.sightings.seen.size,
+        },
       })
     );
     for (const one of cases)
@@ -30546,7 +31005,14 @@ async function runMeaningCases(flags: Flags): Promise<number> {
     try {
       await closeLogs();
     } finally {
-      await Promise.all([stage.close(), holder.close(), watch.close(), keyHolder.close()]);
+      await activity.stop();
+      await Promise.all([
+        stage.close(),
+        holder.close(),
+        watch.close(),
+        keyHolder.close(),
+        sampling.close(),
+      ]);
     }
   }
 }
@@ -30584,6 +31050,32 @@ const WINDOW_STATE: Record<string, { table: string; key: string }> = {
   ask_part: { table: "public.ask_block_state", key: "ask_id" },
 };
 
+/** Each item window kind's item kind: its windows' owner is `<item kind>/<uuid>`. */
+const WINDOW_ITEM: Record<string, string> = {
+  comment_block: "comment",
+  message_block: "message",
+  ask_part: "ask",
+};
+
+const UUID_TEXT = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * windowOwnerId is the uuid that keys a window owner's state row (WINDOW_STATE): a document's
+ * windows are owned by its artifact's uuid, an item's by `<item kind>/<uuid>`
+ * (refs.ItemKind.WindowOwnerKey). An owner of neither grammar throws, so its read fails rather than
+ * finding no debt.
+ */
+export function windowOwnerId(kind: string, key: string): string {
+  const item = WINDOW_ITEM[kind];
+  const id =
+    item === undefined ? key : key.startsWith(`${item}/`) ? key.slice(item.length + 1) : "";
+  if (!UUID_TEXT.test(id))
+    throw new Error(
+      `${kind}/${key} is not a window owner: its key must be ${item === undefined ? "a uuid" : `${item}/<uuid>`}`
+    );
+  return id;
+}
+
 /** ownerParts is a refusal's owner as its kind and its id up to the id's `#`. */
 function ownerParts(owner: string): [string, string] {
   const slash = owner.indexOf("/");
@@ -30609,8 +31101,10 @@ function ownerParts(owner: string): [string, string] {
  * - repair: the ids of the owner's queued repairs;
  * - attach: the project, while its partition is unattached;
  * - task-progress: the issue's tasks_version, while its count drifts.
+ * Given row, a staged single-row drive's held row, a token of rows holds that row alone, so no
+ * other row's transition stands for it.
  */
-export function debtTokenRead(site: string, owner: string): DebtRead | null {
+export function debtTokenRead(site: string, owner: string, row?: string): DebtRead | null {
   if (owner === "") return null;
   if (site === "attach")
     return {
@@ -30627,8 +31121,8 @@ export function debtTokenRead(site: string, owner: string): DebtRead | null {
   const [kind, key] = ownerParts(owner);
   const rows = (fields: string, where: string) => ({
     sql: `select (select json_agg(json_build_object(${fields}) order by e.id)
-                  from ${OWNER_ROWS} and ${where})::text as token`,
-    params: [kind, key],
+                  from ${OWNER_ROWS} and ${where}${row === undefined ? "" : " and e.id = $3"})::text as token`,
+    params: row === undefined ? [kind, key] : [kind, key, row],
   });
   switch (site) {
     case "commit":
@@ -30681,7 +31175,7 @@ export function debtTokenRead(site: string, owner: string): DebtRead | null {
         : {
             sql: `select (select json_build_object('owed_at', min(s.windows_owed_at)) from ${state.table} s
                           where s.${state.key} = $1::uuid having min(s.windows_owed_at) is not null)::text as token`,
-            params: [key],
+            params: [windowOwnerId(kind, key)],
           };
     }
     default:
@@ -30706,6 +31200,8 @@ export function debtTokenRead(site: string, owner: string): DebtRead | null {
  * - fill: every captured row copied with its vector and model, or no longer at that hash;
  * - repair: none of the captured repairs left;
  * - attach: the partition attached; task-progress: the count no longer drifting.
+ * A universal read fails each row whose success predicate `is not true`, so a null field (a row
+ * still unlabelled, a null embedded_hash or generation) is no success.
  */
 export function debtWrittenRead(site: string, owner: string, token: string): DebtRead | null {
   if (owner === "") return null;
@@ -30725,7 +31221,7 @@ export function debtWrittenRead(site: string, owner: string, token: string): Deb
       quantifier === "every"
         ? `select not exists (select 1 from jsonb_to_recordset($2::text::jsonb) as t(${columns})
                               join public.embeddings e on e.kind = $1 and e.id = t.id
-                              where not (${where})) as ok`
+                              where (${where}) is not true) as ok`
         : `select exists (select 1 from jsonb_to_recordset($2::text::jsonb) as t(${columns})
                           join public.embeddings e on e.kind = $1 and e.id = t.id
                           where ${where}) as ok`,
@@ -30733,7 +31229,8 @@ export function debtWrittenRead(site: string, owner: string, token: string): Deb
   });
   // The token is bound as text: a parameter typed jsonb the driver would send as a JSON string.
   const owedGone = `not exists (select 1 from public.embeddings_issue_owed o
-                     where o.issue_key = $1 and o.owed_at <= ($2::text::jsonb ->> 'owed_at')::timestamptz)`;
+                     where o.issue_key = $1
+                       and (o.owed_at > ($2::text::jsonb ->> 'owed_at')::timestamptz) is not true)`;
   switch (site) {
     case "commit":
       return captured(
@@ -30797,8 +31294,9 @@ export function debtWrittenRead(site: string, owner: string, token: string): Deb
         ? null
         : {
             sql: `select not exists (select 1 from ${state.table} s where s.${state.key} = $1::uuid
-                    and s.windows_owed_at <= ($2::text::jsonb ->> 'owed_at')::timestamptz) as ok`,
-            params: [key, token],
+                    and (s.windows_owed_at is null
+                         or s.windows_owed_at > ($2::text::jsonb ->> 'owed_at')::timestamptz) is not true) as ok`,
+            params: [windowOwnerId(kind, key), token],
           };
     }
     default:
@@ -30832,6 +31330,7 @@ const EMBEDDING_SITES = [
  * - every other site: no row of the owner owed since at or before sinceUs, every settled row with a
  *   vector copied with that vector and model into meaning_vectors, no row unlabelled for the
  *   project-key fill, and for an issue no owed row from at or before it.
+ * Each row's success predicate fails it where it `is not true`, a null field included.
  */
 export function completionProbe(site: string, owner: string, sinceUs: number): DebtRead | null {
   if (owner === "" || !EMBEDDING_SITES.includes(site)) return null;
@@ -30839,7 +31338,7 @@ export function completionProbe(site: string, owner: string, sinceUs: number): D
   const at = "to_timestamp($3::float8 / 1e6)";
   const [kind, key] = ownerParts(owner);
   const owed = `not exists (select 1 from public.embeddings_issue_owed o
-                  where $1 = 'issue' and o.issue_key = $2 and o.owed_at <= ${at})`;
+                  where $1 = 'issue' and o.issue_key = $2 and (o.owed_at > ${at}) is not true)`;
   if (site === "owed" || site === "owed-retry")
     return {
       sql: `select ${owed} and exists (select 1 from public.embeddings e
@@ -30847,16 +31346,16 @@ export function completionProbe(site: string, owner: string, sinceUs: number): D
                 and (e.embedded_at >= ${at} or e.content_hash = ${OWED_TEXT_HASH})) as ok`,
       params: [kind, key, since],
     };
-  const unlabelled = site === "project-key-fill" ? "or e.project_key is null" : "";
+  const labelled = site === "project-key-fill" ? "and e.project_key is not null" : "";
   return {
     sql: `select ${owed} and not exists (select 1 from ${OWNER_ROWS}
-              and ((${PENDING_ROW} and coalesce(e.pending_since, e.created_at) <= ${at})
-                   or (e.embedded_hash = e.content_hash and e.embedding is not null
-                       and e.model is not null and e.project_key is not null
-                       and not exists (select 1 from public.meaning_vectors v
-                                       where v.kind = e.kind and v.id = e.id and v.model = e.model
-                                         and v.embedding = e.embedding::public.halfvec(1536)))
-                   ${unlabelled})) as ok`,
+              and (not (${PENDING_ROW} and coalesce(e.pending_since, e.created_at) <= ${at})
+                   and not (e.embedded_hash is not distinct from e.content_hash and e.embedding is not null
+                            and e.model is not null and e.project_key is not null
+                            and not exists (select 1 from public.meaning_vectors v
+                                            where v.kind = e.kind and v.id = e.id and v.model = e.model
+                                              and v.embedding = e.embedding::public.halfvec(1536)))
+                   ${labelled}) is not true) as ok`,
     params: [kind, key, since],
   };
 }
@@ -31231,7 +31730,11 @@ export interface RefusalBacklogSection {
     refused_at: string[];
     written_at: string | null;
     age_s: number;
-    followed: boolean;
+    /**
+     * What its follower found of its debt: owed (a read captured it), none (every owed period's
+     * read succeeded and found nothing), unread (a read failed or none succeeded), or ownerless.
+     */
+    debt: "owed" | "none" | "unread" | "ownerless";
   }[];
   stuck: { site: string; owner: string; refused_at: string[]; written_at: string | null }[];
   failures: string[];
@@ -31246,14 +31749,17 @@ export interface RefusalBacklogSection {
  * its counts, and its cohort, the rows it owed at the first sample, each by its identity and debt
  * generation, judged by what the endpoint's own cohort reads observed (left_sample), a row whose
  * generation the endpoint first found gone having drained. Each row or owner refused in the window
- * is listed with its refusals in it and the first write of its own debt after its latest one in
- * the window, a later refusal leaving that write standing. Its failures, which the head counts,
- * are a missing record, a backlog not read at both ends, one that grew from start to end, a cohort
- * not identified or still owing the same generation of any row at the endpoint, and a row or owner
- * refused STUCK_REFUSALS times or more in the window, its debt captured, whose debt no read found
- * written after its latest refusal there by the window's end, or whose read failed. A cohort larger
- * than BACKLOG_COHORT_LIMIT is unproven. A refusal naming no owner, or one whose owner owed nothing
- * a read captured, has no debt a read can follow: it is listed and counted, never stuck.
+ * is listed with its refusals in it, what its follower found of its debt, and the first write of
+ * its own debt after its latest one in the window, a later refusal leaving that write standing. Its
+ * failures, which the head counts, are a missing record, a backlog not read at both ends, one that
+ * grew from start to end, a cohort not identified or still owing the same generation of any row at
+ * the endpoint, a named owner refused in the window whose debt could not be read (its last read
+ * failed, or no read of an owed period succeeded), however few its refusals and whatever it had
+ * captured, and a row or owner refused STUCK_REFUSALS times or more in the window, its debt
+ * captured, whose debt no read found written after its latest refusal there by the window's end. A
+ * cohort larger than BACKLOG_COHORT_LIMIT is unproven. A refusal naming no owner, or one whose
+ * owner's reads all succeeded and found no debt, has no debt a read can follow: it is listed and
+ * counted, never stuck.
  */
 export function refusalBacklogSection(
   record: RefusalBacklogRecord | null,
@@ -31374,22 +31880,36 @@ export function refusalBacklogSection(
         (event) => event.what === "written" && event.at_us >= latest && event.at_us <= toUs
       )?.at_us ?? null;
     const refusedAt = inWindow.map((at) => isoOf(at));
-    const followedOwner = owner.owner !== "" && owner.tokens.some((token) => token !== null);
+    const unread =
+      owner.owner !== "" &&
+      (owner.probe_error !== undefined || owner.tokens.length < owedPeriods(owner.history).length);
+    const debt: RefusalBacklogSection["refused"][number]["debt"] =
+      owner.owner === ""
+        ? "ownerless"
+        : unread
+          ? "unread"
+          : owner.tokens.some((token) => token !== null)
+            ? "owed"
+            : "none";
     refused.push({
       site: owner.site,
       owner: owner.owner,
       refused_at: refusedAt,
       written_at: written === null ? null : isoOf(written),
       age_s: ((written ?? toUs) - Math.min(...inWindow)) / 1e6,
-      followed: followedOwner,
+      debt,
     });
-    if (!followedOwner || inWindow.length < STUCK_REFUSALS || written !== null) continue;
-    stuck.push({ site: owner.site, owner: owner.owner, refused_at: refusedAt, written_at: null });
     const named = `${owner.site} ${owner.owner}`;
+    if (debt === "unread") {
+      failures.push(
+        `${named} was refused ${inWindow.length} times in the window (${refusedAt.join(", ")}), and its debt could not be read: ${owner.probe_error ?? "no read of an owed period succeeded"}`
+      );
+      continue;
+    }
+    if (debt !== "owed" || inWindow.length < STUCK_REFUSALS || written !== null) continue;
+    stuck.push({ site: owner.site, owner: owner.owner, refused_at: refusedAt, written_at: null });
     failures.push(
-      owner.probe_error !== undefined
-        ? `${named} was refused ${inWindow.length} times in the window (${refusedAt.join(", ")}), and whether its debt was written could not be read: ${owner.probe_error}`
-        : `${named} was refused ${inWindow.length} times in the window (${refusedAt.join(", ")}) and no probe found its debt written after its latest refusal there before the window's end`
+      `${named} was refused ${inWindow.length} times in the window (${refusedAt.join(", ")}) and no probe found its debt written after its latest refusal there before the window's end`
     );
   }
   return {

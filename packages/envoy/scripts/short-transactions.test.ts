@@ -26,8 +26,11 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
+import type { SQL } from "bun";
 import productionPathTable from "../internal/dispatch/causepaths/paths.json";
 import {
+  ACTIVITY_INTERVAL_MS,
+  type ActivitySightings,
   type AttachDrive,
   AUX_APPLICATION,
   admitMeasuredServer,
@@ -50,8 +53,11 @@ import {
   browserDeleteUpdate,
   browserParagraphUpdate,
   budgetRate,
+  COLD_KEPT_FRACTION,
   CONCURRENT_INDEX_BUILD,
   COPY_RULE_APPLICATIONS,
+  type ColdReset,
+  type ColdTarget,
   type CommentListBuild,
   type CommentListIO,
   type CommentListRead,
@@ -66,6 +72,7 @@ import {
   cohortBackends,
   cohortBoot,
   cohortChunks,
+  coldQualification,
   commentListFormPair,
   commentListKept,
   commentListReach,
@@ -118,6 +125,7 @@ import {
   MAIN_WAITS_TRY_SITES,
   MEANING_CASE_IDS,
   MEANING_DEFAULT_PROBE,
+  MEANING_ONLY_SITES,
   type MeaningCatalog,
   type MeaningFigures,
   type MeaningVectorsRead,
@@ -136,12 +144,14 @@ import {
   OWED_STAGE,
   OWED_TEXT_DIGEST,
   OWED_TEXT_HASH,
+  OWED_THROTTLE_STAGE,
   type OwnerSource,
   observationHealth,
   owedDriveSpec,
   owedRetryDriveSpec,
   ownerlessRefusals,
   type ParkedRead,
+  PLANNING_CATALOGS,
   PUBLISHER_HOLD_SHARE_STATEMENT,
   pageCacheArgv,
   parkedState,
@@ -170,6 +180,7 @@ import {
   refusedAfterMs,
   relationWaitMs,
   renewDriveSpec,
+  requireCold,
   restartAuxServer,
   retireCohort,
   retireIntake,
@@ -187,6 +198,7 @@ import {
   SOURCE_COPIED,
   type StagedProof,
   SWEEP_ELIGIBILITY_MARGIN_S,
+  sampledStarts,
   samplerCoverage,
   searchExclusionCase,
   searchIndexBuildState,
@@ -202,12 +214,17 @@ import {
   sizeUtility,
   stagedOwners,
   stallProblems,
+  startActivitySampler,
   startListenerGate,
+  startOf,
   statementExecutions,
   statementLogWitness,
   storageGate,
+  THROTTLE_ROW_STAGE,
   type TryDrive,
   taskProgressProof,
+  throttleConsumed,
+  throttleText,
   transactionEvidence,
   tryDriveCase,
   tryDriveOrder,
@@ -223,6 +240,7 @@ import {
   waitProblems,
   watchProtectedRead,
   windowInvocations,
+  windowOwnerId,
   windowRowAttempts,
   windowRowCase,
   withCommitTimes,
@@ -18301,7 +18319,7 @@ function meaningFigures(key: string, change: Partial<MeaningFigures> = {}): Mean
     blocks_touched: 1000,
     unsized: [],
     started_ms: 1000,
-    start_logged: true,
+    start_by: "sampled",
     length_ms: 300,
     ran_ms: change.length_ms ?? 300,
     ...change,
@@ -18335,7 +18353,7 @@ test("R13 B1: the fill batch case needs 20 batches with copies inserted in each 
     sources: 4400,
     advances: 20,
     ended: false,
-    cold: { applied: true, detail: "x" },
+    cold: { applied: true, qualified: true, detail: "x" },
   }));
   const fast = kinds.flatMap((kind) =>
     Array.from({ length: 20 }, (_, index) => meaningBatch(kind, index, 100 + index * 10))
@@ -18412,8 +18430,11 @@ test("R13 B1: the fill batch case needs 20 batches with copies inserted in each 
   ).toEqual([
     "issue: 0 successful batches with copies inserted, not one before the fill ended the kind",
   ]);
-  // A cold reset is recorded, not judged: the upper estimate charges every page cold.
-  expect(judged(fast, { cold: { applied: false, detail: "no hint" } }).verdict).toBe("pass");
+  // fillBatchCase judges the batches alone; the resets' qualification is judged around it
+  // (requireCold, R16 6).
+  expect(
+    judged(fast, { cold: { applied: false, qualified: false, detail: "no hint" } }).verdict
+  ).toBe("pass");
 });
 
 test("R13 B1: meaning-cases sizes its uncopied span from the server's batch setting, the server's default where it is unset, and refuses one the server would refuse", () => {
@@ -18460,6 +18481,17 @@ test("R13 bounded: a meaning case judges each committed transaction by its elaps
   expect(judged([]).reasons).toEqual(["no transaction of it ran whole"]);
   expect(estimateMs({ blocks_touched: null }, 0.687)).toBeNull();
 });
+
+/**
+ * sampledAtLoggedStarts is transactions as a case's activity sampler with no gap proves them when
+ * it saw each open from its logged start, so a length runs from the start the log shows.
+ */
+function sampledAtLoggedStarts(transactions: ServerTransaction[]): ServerTransaction[] {
+  const seen = new Map<number, number[]>();
+  for (const tx of transactions)
+    seen.set(tx.pid, [...(seen.get(tx.pid) ?? []), tx.started_ms * 1000]);
+  return sampledStarts(transactions, { seen, gaps: [], started_us: 0, last_us: 0 }, 0, 0);
+}
 
 /** serverTx is one transaction of a server's session as the statement log shows it. */
 function serverTx(change: Partial<ServerTransaction> = {}): ServerTransaction {
@@ -18679,6 +18711,7 @@ test("R13 D: a fill try drive passes where the server's batch in the hold was re
     copied_us: 9,
     passed_us: 8,
     observed_us: 0,
+    released_us: 0,
     ...change,
   });
   const judged = (change: Partial<TryDrive>) =>
@@ -18818,7 +18851,7 @@ test("R14 3: a server transaction with no xid, or ended in an error, ends only a
     meaningBoundedCase(
       "meaning-repair-cold",
       "s",
-      transactions.map((one) => txFigures(one, "a repair batch")),
+      sampledAtLoggedStarts(transactions).map((one) => txFigures(one, "a repair batch")),
       2500,
       0.687,
       MEANING_INVOCATION,
@@ -18891,6 +18924,7 @@ test("R14 3: a server transaction with no xid, or ended in an error, ends only a
     copied_us: 9,
     passed_us: null,
     observed_us: 0,
+    released_us: 0,
   };
   expect(tryDriveCase("meaning-fill-row-try", "w", tryDrive, MEANING_INVOCATION).verdict).toBe(
     "pass"
@@ -19051,8 +19085,8 @@ test("R14 5: a utility statement is charged one full scan of every relation it n
     meaningBoundedCase(
       "meaning-attach-move",
       "s",
-      sizeUtility([tx as ServerTransaction], sizedPages, sizedDefaults).map((one) =>
-        txFigures(one, "the server's partition attach")
+      sampledAtLoggedStarts(sizeUtility([tx as ServerTransaction], sizedPages, sizedDefaults)).map(
+        (one) => txFigures(one, "the server's partition attach")
       ),
       5000,
       0.687,
@@ -19255,7 +19289,7 @@ test("R14 7: the liveness record of every converted writer comes from the staged
       MEANING_INVOCATION
     ).reasons[0]
   ).toMatch(
-    /^repair comment_block\/x \(B5\) was refused at .* and its debt not written within its writer's 70 s$/
+    /^repair comment_block\/x \(B5\) was refused at .* and its debt not written within its writer's 70 s of its refusal at .*$/
   );
   // A later refusal opens a new period and leaves the earlier write standing.
   const again = owner(
@@ -19306,10 +19340,12 @@ test("R14 7: the liveness record of every converted writer comes from the staged
     ])[0]?.history
   ).toEqual(livenessHistory([1, "refused"]));
   const proof: StagedProof = {
+    site: "attach",
     owner: "BETA",
     token: '{"project":"BETA"}',
     written_us: 5 * S,
     completed_us: 5 * S,
+    released_us: S,
   };
   expect(
     stagedOwners(
@@ -19332,6 +19368,7 @@ test("R14 7: the liveness record of every converted writer comes from the staged
       tokens: ['{"project":"BETA"}'],
       completed_us: 5 * S,
       observed_us: 6 * S,
+      released_us: S,
     },
     // The drive's proof is its own owner's alone: another owner's debt was captured by nothing.
     {
@@ -19342,6 +19379,7 @@ test("R14 7: the liveness record of every converted writer comes from the staged
       tokens: [null],
       completed_us: null,
       observed_us: 6 * S,
+      released_us: S,
     },
   ]);
   expect(
@@ -19359,7 +19397,9 @@ test("R14 8: a refused owner's embedding come all the way through is read apart 
   expect(completionProbe("claim", "", 1)).toBeNull();
   const owed = completionProbe("owed", "issue/A-1", 5_000_000);
   expect(owed?.params).toEqual(["issue", "A-1", "5000000"]);
-  expect(owed?.sql).toContain("o.issue_key = $2 and o.owed_at <= to_timestamp($3::float8 / 1e6)");
+  expect(owed?.sql).toContain(
+    "o.issue_key = $2 and (o.owed_at > to_timestamp($3::float8 / 1e6)) is not true"
+  );
   expect(owed?.sql).toContain("e.embedded_at >= to_timestamp($3::float8 / 1e6)");
   // An owed text that did not change leaves the embedding as it was: its hash still the text's.
   expect(owed?.sql).toContain(`or e.content_hash = ${OWED_TEXT_HASH}`);
@@ -19377,7 +19417,7 @@ test("R14 8: a refused owner's embedding come all the way through is read apart 
   );
   expect(commitSql).not.toContain("project_key is null");
   expect(completionProbe("project-key-fill", "issue/A-1", 7)?.sql).toContain(
-    "or e.project_key is null"
+    "and e.project_key is not null) is not true"
   );
   expect(completionProbe("repair", "comment_block/c-1", 7)).toBeNull();
   expect(completionProbe("attach", "BETA", 7)).toBeNull();
@@ -19497,10 +19537,10 @@ test("R14 9 10: the refusal backlog follows each backlog's first cohort by ident
     cohort: { owed: 40, followed: 40, stuck: 0, stuck_ids: [] },
     samples: [40, 55],
   });
-  expect(section.refused.map((one) => [one.site, one.written_at === null, one.followed])).toEqual([
-    ["commit", true, true],
-    ["claim", false, true],
-    ["fill", true, false],
+  expect(section.refused.map((one) => [one.site, one.written_at === null, one.debt])).toEqual([
+    ["commit", true, "owed"],
+    ["claim", false, "owed"],
+    ["fill", true, "ownerless"],
   ]);
   // The fill's refusals name no owner: no read can tell their debt, so they are never stuck.
   expect(section.stuck).toEqual([
@@ -19522,6 +19562,8 @@ test("R14 9 10: the refusal backlog follows each backlog's first cohort by ident
   // latest, leaves the in-window write standing.
   const after = growingBacklog();
   claim(after).history.push({ at_us: WINDOW_END + S, what: "refused" });
+  // That refusal opens a second owed period, which the follower captures too.
+  claim(after).tokens = ['{"captured":true}', '{"captured":true}'];
   expect(refusalBacklogSection(after, WINDOW_START, WINDOW_END).stuck).toHaveLength(1);
   // A write found before the owner's latest refusal in the window, or after the window, is none.
   const early = growingBacklog();
@@ -19529,6 +19571,8 @@ test("R14 9 10: the refusal backlog follows each backlog's first cohort by ident
     ...claim(early).history.slice(0, 3),
     { at_us: LOAD_END + 7 * S, what: "written" },
   ];
+  // The follower captures the owner's second owed period too, as it reads at every sample.
+  claim(early).tokens = ['{"captured":true}', '{"captured":true}'];
   expect(
     refusalBacklogSection(early, WINDOW_START, WINDOW_END).stuck.map((one) => one.site)
   ).toEqual(["commit", "claim"]);
@@ -19542,7 +19586,7 @@ test("R14 9 10: the refusal backlog follows each backlog's first cohort by ident
   (unread.owners[0] as RefusedOwner).probe_error = "canceling statement due to statement timeout";
   expect(refusalBacklogSection(unread, WINDOW_START, WINDOW_END).failures).toContainEqual(
     expect.stringContaining(
-      "and whether its debt was written could not be read: canceling statement due to statement timeout"
+      "and its debt could not be read: canceling statement due to statement timeout"
     )
   );
   // The undo control of finding 9: the oldest owed row drained (its age fell from 20 s to 3 s), and
@@ -19670,7 +19714,7 @@ function writerDrive(change: Partial<WriterDrive> = {}): WriterDrive {
     completed_us: 12 * S,
     observed_us: 20 * S,
     attempts: 1,
-    stub_throttles: [],
+    throttle_arms: [],
     unstaged: null,
     ...change,
   };
@@ -19690,7 +19734,7 @@ test("R15 1: a commit timestamp raises a transaction's lower end only: it passes
       new Map([["900", logAt(commitS)]])
     );
     // The log holds no plan of the statement, so its pages are given here.
-    const figures = read.map((tx) => ({
+    const figures = sampledAtLoggedStarts(read).map((tx) => ({
       ...txFigures(tx, "a commit"),
       blocks_touched: 1,
       unsized: [],
@@ -19737,6 +19781,7 @@ test("R15 2: a transaction starts at its first message, a parse's or bind's comp
     ].join("\n")
   ).find((tx) => tx.vxid === "8/1") as ServerTransaction;
   expect(unlogged).toMatchObject({ started_ms: logAt(5.45), start_logged: false });
+  // A start is proven by the activity sampler alone (R16 7): with none, the case is unproven.
   expect(
     meaningBoundedCase(
       "c",
@@ -19748,7 +19793,7 @@ test("R15 2: a transaction starts at its first message, a parse's or bind's comp
       {}
     ).reasons
   ).toEqual([
-    "1 transactions began at a message the statement log holds no line of, so their start is not proven",
+    "1 transactions have no start the activity sampler proves (no sampler, or a gap in it past its 100 ms interval during the case)",
   ]);
   const unbegun = serverTransactions(
     [
@@ -19775,11 +19820,13 @@ test("R15 3: each refusal's debt is captured as its own site's token and judged 
     "e.model is distinct from (select a.identity from public.embedder_active a)"
   );
   expect(written("coverage")).toContain("e.embedding is null or e.model is distinct from t.model");
-  expect(token("window-write")).toContain(
+  // A comment's windows are owned by `comment/<uuid>` (refs.ItemKind.WindowOwnerKey, R16 3).
+  const commentWindows = "comment_block/comment/0d0d0d0d-0000-4000-8000-000000000001";
+  expect(token("window-write", commentWindows)).toContain(
     "from public.comment_block_state s where s.comment_id = $1::uuid"
   );
-  expect(written("window-write")).toContain(
-    "s.windows_owed_at <= ($2::text::jsonb ->> 'owed_at')::timestamptz"
+  expect(written("window-write", commentWindows)).toContain(
+    "(s.windows_owed_at is null or s.windows_owed_at > ($2::text::jsonb ->> 'owed_at')::timestamptz) is not true"
   );
   expect(token("retry")).toContain("'attempts', e.attempt_count, 'next', e.next_attempt_at");
   expect(written("retry")).toContain(
@@ -19869,6 +19916,7 @@ test("R15 6: a fill try drive is proven by the held row's own copy with its vect
     copied_us: null,
     passed_us: 9 * S,
     observed_us: 10 * S,
+    released_us: 8 * S,
   };
   // The undo control: round 14 passed a drive whose cursor passed the row and whose later batch wrote.
   expect(tryDriveCase("meaning-fill-key-try", "w", drive, MEANING_INVOCATION)).toMatchObject({
@@ -19955,11 +20003,16 @@ test("R14b: each writer's staged drive takes its target's lock and stages its de
     site: "renew",
     hold_after_claim: true,
     claimed: ROW_CLAIMED,
-    digest: ROW_TEXT_DIGEST,
+    digest: null,
     wait_s: 150,
   });
   expect(renewDriveSpec(row).hold.take).toContain("for share");
-  expect(retryDriveSpec(row)).toMatchObject({ site: "retry", hold_after_claim: true, wait_s: 45 });
+  expect(retryDriveSpec(row)).toMatchObject({
+    site: "retry",
+    hold_after_claim: true,
+    wait_s: 45,
+    digest: ROW_TEXT_DIGEST,
+  });
   expect(owedRetryDriveSpec("A-1")).toMatchObject({
     site: "owed-retry",
     hold_after_claim: false,
@@ -20002,11 +20055,12 @@ test("R14b: each writer's staged drive takes its target's lock and stages its de
 
 /**
  * MEANING_ONLY_SHELL runs st_drive (or st_cold_case) with every step around it standing in, each
- * writing its name to the record ($1): the first boot listens at once, its fills and preflight
- * pass, st_reboot names the boot it makes, and each short-transactions.ts command a meaning-only
- * drive runs writes its name (meaning-cases its server log; manifest its first pair; timeout its
- * bound). Every other command, such as a sampler or the load, writes its name and fails.
- * meaning-summary answers ST_TEST_VERDICT.
+ * writing its name to the record ($1): the stub names the loadgen it runs, the first boot listens
+ * at once, its fills and preflight pass, st_reboot names the boot it makes, and each
+ * short-transactions.ts command a meaning-only drive runs writes its name (lock-waits its witness
+ * sites; meaning-cases its server log; manifest its first pair; timeout its bound). Every other
+ * command, such as a sampler or the load, writes its name and fails. meaning-summary answers
+ * ST_TEST_VERDICT.
  */
 const MEANING_ONLY_SHELL = `
 set -euo pipefail
@@ -20015,6 +20069,7 @@ shift 2
 st_ts=short-transactions.ts st_root=$root st_self=$root/short-transactions.sh
 st_case="" st_case_pgbin="" st_case_dir="" st_event_at=60 st_reconnect_limit=300
 st_stub_pid="" st_key_fill_pid="" st_tokens_per_minute=1000000 st_postgres_control="" st_postgres_data=""
+st_meaning_only_sites=meaning-owner-window-write,meaning-task-progress-try
 declare -A st_log_names=()
 st_log() { :; }
 st_refuse() { printf 'short-transactions.sh: %s\\n' "$*" >&2; exit 2; }
@@ -20023,10 +20078,11 @@ for stub in require_commands st_database_name st_commit st_executable st_positiv
   baseline_read_listen_limit st_fixture_files st_check_postgres st_postgres_setup_record \\
   st_resources st_arm_cleanup st_create_database st_index_ratio st_server_inputs \\
   st_check_commit st_evidence_boot st_meaning_catalog_generation st_copy_server_logs \\
-  st_rollback_rows st_stop_pid; do
+  st_rollback_rows st_stop_pid st_write_boot_script; do
   eval "$stub() { :; }"
 done
-st_start_stub() { : >"$st_work/stub-embed.log"; }
+st_start_stub() { printf 'stub %s\\n' "\${1##*/}" >>"$record"; : >"$st_work/stub-embed.log"; }
+BASELINE_EXTRA_ENV=""
 st_guard_dsns() { st_admin_env=$1 st_app_env=$2; }
 st_sha256() { printf 'sha\\n'; }
 st_recipe_sha256() { printf 'sha\\n'; }
@@ -20043,7 +20099,8 @@ run_database_url_env() { printf -v "$1" 'dbname=%s' "$3"; }
 baseline_start() {
   printf 'boot1\\n' >>"$record"
   baseline_url=http://127.0.0.1:9 baseline_log="$root/boot1.log" baseline_pid=$$ baseline_token=token
-  baseline_work=$root baseline_binary=$root/dispatch
+  baseline_work=$root baseline_binary=$root/dispatch baseline_workspace=$root baseline_signin_key=key
+  baseline_listen_limit=3600 baseline_database_url=postgres://run
 }
 st_reboot() { printf 'reboot %s\\n' "$1" >>"$record"; baseline_log="$root/$1.log"; }
 baseline_stop_server() { printf 'stop\\n' >>"$record"; }
@@ -20063,6 +20120,7 @@ bun() {
           duration_s) printf '720\\n' ;;
           cold_s) printf '300\\n' ;;
           meaning_cases_s) printf '19632\\n' ;;
+          meaning_only_sites_s) printf '2700\\n' ;;
           verdict) printf '%s\\n' "$ST_TEST_VERDICT" ;;
           *) return 1 ;;
         esac
@@ -20071,6 +20129,10 @@ bun() {
     inputs) printf '{}\\n' ;;
     capture) printf 'capture %s\\n' "$3" >>"$record" ;;
     key-fill-drive | fills | preflight | post-window-bounds) printf '%s\\n' "$2" >>"$record" ;;
+    lock-waits)
+      while [[ "$1" != --witness-sites ]]; do shift; done
+      printf 'lock-waits %s\\n' "$2" >>"$record"
+      ;;
     meaning-cases)
       while [[ "$1" != --server-log ]]; do shift; done
       printf 'meaning-cases %s\\n' "\${2##*/}" >>"$record"
@@ -20109,6 +20171,12 @@ test("the meaning cases' smoke stage: drive --meaning-only runs the first boot, 
     "--loadgen-binary",
     process.execPath,
   ];
+  const stubLoadgen = [
+    "--stub-loadgen-binary",
+    join(root, "stub-loadgen"),
+    "--stub-loadgen-commit",
+    "1".repeat(40),
+  ];
   const run = (verdict: "pass" | "fail", command: string[]) => {
     const record = join(root, `record-${runs++}`);
     writeFileSync(record, "");
@@ -20121,6 +20189,7 @@ test("the meaning cases' smoke stage: drive --meaning-only runs the first boot, 
         "st_meaning_cases",
         "st_capture_remove",
         "st_keep_run_logs",
+        "st_lock_wait_phase",
       ],
       MEANING_ONLY_SHELL,
       [record, root, ...command, "--out", join(root, `out-${runs++}`)],
@@ -20134,8 +20203,17 @@ test("the meaning cases' smoke stage: drive --meaning-only runs the first boot, 
         .filter((step) => step !== ""),
     };
   };
-  const smoke = ["st_drive", ...drive, "--lock-waits", "none", "--diagnostic", "--meaning-only"];
+  const smoke = [
+    "st_drive",
+    ...drive,
+    "--lock-waits",
+    "none",
+    "--diagnostic",
+    "--meaning-only",
+    ...stubLoadgen,
+  ];
   const steps = [
+    "stub stub-loadgen",
     "key-fill-drive",
     "boot1",
     "fills",
@@ -20144,6 +20222,8 @@ test("the meaning cases' smoke stage: drive --meaning-only runs the first boot, 
     "capture install",
     "post-window-bounds",
     "reboot measured",
+    "timeout 2700s",
+    "lock-waits meaning-owner-window-write,meaning-task-progress-try",
     "timeout 19632s",
     "meaning-cases measured.log",
     "stop",
@@ -20184,6 +20264,14 @@ test("the meaning cases' smoke stage: drive --meaning-only runs the first boot, 
         "--meaning-only",
       ],
       "--meaning-only belongs to drive, with --diagnostic",
+    ],
+    [
+      ["st_drive", ...drive, "--lock-waits", "none", "--diagnostic", "--meaning-only"],
+      "--diagnostic needs --stub-loadgen-binary and --stub-loadgen-commit: its stub's throttle control is newer than a sealed fixture's loadgen",
+    ],
+    [
+      ["st_drive", ...drive, "--lock-waits", "none", ...stubLoadgen],
+      "--stub-loadgen-binary and --stub-loadgen-commit need --diagnostic",
     ],
   ] as const) {
     expect(run("pass", [...command])).toEqual({
@@ -20248,4 +20336,400 @@ test("the meaning cases' smoke summary passes only where every meaning case ran 
   writeFileSync(join(dir, "meaning-cases.json"), JSON.stringify({ cases: all }));
   expect(summarize().exitCode).toBe(0);
   expect(JSON.parse(readFileSync(join(dir, "meaning-summary.json"), "utf8")).verdict).toBe("pass");
+});
+
+test("R16 1: a universal debt read fails each row whose success predicate is not true, so a null field is no success, and completion's settled branch reads a null embedded_hash as unsettled", () => {
+  const written = (site: string, owner = "issue/A-1") =>
+    (debtWrittenRead(site, owner, "[]")?.sql ?? "").replace(/\s+/g, " ");
+  // The undo control: round 15's `where not (<predicate>)` left a row whose predicate is null out
+  // of the failures, so an unlabelled row read as labelled.
+  expect(written("project-key-fill")).toContain("where (e.project_key = t.project) is not true");
+  expect(written("commit")).toContain(
+    "where (e.embedded_hash = e.content_hash and e.pending_since >= t.since) is not true"
+  );
+  expect(written("owed")).toContain(
+    "(o.owed_at > ($2::text::jsonb ->> 'owed_at')::timestamptz) is not true"
+  );
+  expect(written("window-write", "document_block/0d0d0d0d-0000-4000-8000-000000000001")).toContain(
+    "(s.windows_owed_at is null or s.windows_owed_at > ($2::text::jsonb ->> 'owed_at')::timestamptz) is not true"
+  );
+  // A "some" read counts only a row whose predicate is true: a null one is no transition.
+  expect(written("retry")).toContain(
+    "where e.content_hash = t.hash and e.attempt_count > t.attempts and e.next_attempt_at > t.next) as ok"
+  );
+  const probe = (completionProbe("commit", "issue/A-1", 7)?.sql ?? "").replace(/\s+/g, " ");
+  expect(probe).toContain("e.embedded_hash is not distinct from e.content_hash");
+  expect(probe).toContain(") is not true) as ok");
+});
+
+test("R16 2: a staged writer's recovery is timed from its drive's release, its refusal the witness that it was reached; a refusal B5 met is timed from the refusal", () => {
+  const owner = (change: Partial<LivenessOwner> = {}): LivenessOwner => ({
+    site: "project-key-fill",
+    owner: "issue/A-1",
+    source: "meaning-project-key-fill-try",
+    history: livenessHistory([0, "refused"], [11, "written"]),
+    tokens: ['[{"id":"A-1","project":"P"}]'],
+    completed_us: 12 * S,
+    observed_us: 20 * S,
+    ...change,
+  });
+  const others = MAIN_WAITS_TRY_SITES.filter((site) => site !== "project-key-fill").map((site) =>
+    owner({
+      site,
+      owner: `issue/${site}`,
+      history: livenessHistory([0, "refused"], [1, "written"]),
+    })
+  );
+  // Held 6 s past its refusal, the fill wrote 5 s after the release, within its 6 s bound.
+  expect(
+    livenessCase([...others, owner({ released_us: 6 * S })], {}, [], MEANING_INVOCATION)
+  ).toMatchObject({
+    verdict: "pass",
+  });
+  // The undo control: round 15 timed it from the refusal, 11 s, past the bound it cannot meet.
+  const spontaneous = livenessCase([...others, owner()], {}, [], MEANING_INVOCATION);
+  expect(spontaneous.verdict).toBe("fail");
+  expect(spontaneous.reasons[0]).toMatch(
+    /was written 11 s after its refusal at .*, past its writer's 6 s$/
+  );
+  const proof: StagedProof = {
+    site: "project-key-fill",
+    owner: "issue/A-1",
+    token: "[]",
+    written_us: 11 * S,
+    completed_us: 12 * S,
+    released_us: 6 * S,
+  };
+  const [staged] = stagedOwners(
+    "meaning-project-key-fill-try",
+    [{ at_us: 0, site: "project-key-fill", owner: "issue/A-1", line: "" }],
+    proof,
+    20 * S
+  );
+  expect(staged?.released_us).toBe(6 * S);
+  expect(writerDriveProof(writerDrive({ held_us: { from: S, to: 8 * S } }))).toMatchObject({
+    site: "retry",
+    released_us: 8 * S,
+  });
+});
+
+test("R16 3: an item window's owner is `<item kind>/<uuid>` and its state row is read by that uuid; an owner of neither grammar fails the read rather than finding no debt", () => {
+  const id = "0d0d0d0d-0000-4000-8000-000000000001";
+  expect(windowOwnerId("comment_block", `comment/${id}`)).toBe(id);
+  expect(windowOwnerId("message_block", `message/${id}`)).toBe(id);
+  expect(windowOwnerId("ask_part", `ask/${id}`)).toBe(id);
+  expect(windowOwnerId("document_block", id)).toBe(id);
+  // The undo control: round 15 bound `comment/<uuid>` itself as the uuid.
+  expect(debtTokenRead("window-write", `comment_block/comment/${id}`)?.params).toEqual([id]);
+  expect(debtWrittenRead("window-write", `message_block/message/${id}`, "{}")?.params).toEqual([
+    id,
+    "{}",
+  ]);
+  expect(() => windowOwnerId("comment_block", "c-1")).toThrow(
+    "comment_block/c-1 is not a window owner: its key must be comment/<uuid>"
+  );
+  expect(() => windowOwnerId("comment_block", `message/${id}`)).toThrow("is not a window owner");
+  expect(() => windowOwnerId("document_block", `comment/${id}`)).toThrow("its key must be a uuid");
+});
+
+test("R16 4: evidence is bound to its writer, its refused rows and their generation: a staged single-row drive's token holds its row alone, and a drive's proof stands for its own writer's refusal only", () => {
+  const read = debtTokenRead("retry", "comment_block/c-1", "c-1#0");
+  expect(read?.params).toEqual(["comment_block", "c-1", "c-1#0"]);
+  // The undo control: round 15 captured every pending row of the owner.
+  expect(read?.sql.replace(/\s+/g, " ")).toContain("and e.id = $3)::text as token");
+  expect(debtTokenRead("retry", "comment_block/c-1")?.params).toEqual(["comment_block", "c-1"]);
+  const row = { kind: "comment_block", id: "c-1#0" };
+  for (const spec of [
+    retryDriveSpec(row),
+    renewDriveSpec(row),
+    claimDriveSpec(row),
+    coverageDriveSpec(row),
+  ])
+    expect(spec.row).toBe("c-1#0");
+  expect(owedRetryDriveSpec("A-1").row).toBeUndefined();
+  const proof: StagedProof = {
+    site: "commit",
+    owner: "issue/A-1",
+    token: '{"copy_of":"issue/A-1"}',
+    written_us: 9 * S,
+    completed_us: 9 * S,
+    released_us: 8 * S,
+  };
+  const owners = stagedOwners(
+    "meaning-attach-wait",
+    [
+      { at_us: 2 * S, site: "commit", owner: "issue/A-1", line: "" },
+      { at_us: 3 * S, site: "owed", owner: "issue/A-1", line: "" },
+    ],
+    proof,
+    10 * S
+  );
+  // The undo control: round 15 matched the proof by owner alone, so the commit's copy stood for
+  // the owed write's refusal too.
+  expect(owners.map((one) => [one.site, one.tokens, one.history.length])).toEqual([
+    ["commit", ['{"copy_of":"issue/A-1"}'], 2],
+    ["owed", [null], 1],
+  ]);
+});
+
+test("R16 5: a read error fails the backlog closed whatever was captured and however few the refusals, a successful read that found no debt is recorded apart, and the liveness record tells a period no read of which succeeded from one that owed nothing", () => {
+  const record = flatBacklog(WINDOW_START - S, WINDOW_END + S);
+  const refused = (at: number) => ({ at_us: at, what: "refused" as const });
+  record.owners = [
+    {
+      site: "commit",
+      owner: "issue/A-1",
+      history: [refused(WINDOW_START + S)],
+      tokens: [],
+      probe_error: "canceling statement due to statement timeout",
+    },
+    { site: "claim", owner: "issue/A-2", history: [refused(WINDOW_START + 2 * S)], tokens: [null] },
+    { site: "fill", owner: "", history: [refused(WINDOW_START + 3 * S)], tokens: [] },
+  ];
+  const section = refusalBacklogSection(record, WINDOW_START, WINDOW_END);
+  expect(section.refused.map((one) => [one.site, one.debt])).toEqual([
+    ["commit", "unread"],
+    ["claim", "none"],
+    ["fill", "ownerless"],
+  ]);
+  // The undo control: round 15 skipped an owner with no token before it read its error.
+  expect(section.failures).toEqual([
+    expect.stringMatching(
+      /^commit issue\/A-1 was refused 1 times in the window \(.*\), and its debt could not be read: canceling statement due to statement timeout$/
+    ),
+  ]);
+  const owner = (change: Partial<LivenessOwner>): LivenessOwner => ({
+    site: "retry",
+    owner: "comment_block/x",
+    source: "B5",
+    history: livenessHistory([10, "refused"]),
+    tokens: [],
+    completed_us: null,
+    observed_us: 1000 * S,
+    ...change,
+  });
+  const all = MAIN_WAITS_TRY_SITES.map((site) =>
+    owner({
+      site,
+      owner: `issue/${site}`,
+      history: livenessHistory([0, "refused"], [2, "written"]),
+      tokens: ['{"captured":true}'],
+      completed_us: 3 * S,
+    })
+  );
+  expect(livenessCase([...all, owner({})], {}, [], MEANING_INVOCATION).reasons).toEqual([
+    expect.stringMatching(
+      /^retry comment_block\/x \(B5\), refused at .*, had no read of its debt succeed, so its write is not judged$/
+    ),
+  ]);
+  expect(
+    livenessCase([...all, owner({ tokens: [null] })], {}, [], MEANING_INVOCATION).reasons
+  ).toEqual([expect.stringMatching(/owed nothing a read captured, so its write is not judged$/)]);
+});
+
+test("R16 6: a cold reset qualifies only where its hint applied to every file and each target, the planning catalogs among them, kept at most 1% of its pages; a case whose reset did not qualify cannot pass", () => {
+  for (const catalog of ["pg_class", "pg_attribute", "pg_index", "pg_statistic"])
+    expect(PLANNING_CATALOGS).toContain(`pg_catalog.${catalog}`);
+  expect(COLD_KEPT_FRACTION).toBe(0.01);
+  const tally = (resident: number, unmeasured = 0) => ({
+    files: 2,
+    pages: 200,
+    resident_before: 200,
+    resident_after: resident,
+    unmeasured_files: unmeasured,
+  });
+  const target = (change: Partial<ColdTarget> = {}): ColdTarget => ({
+    relation: "pg_class",
+    filenode: "1259",
+    pages: 200,
+    buffers_left: 2,
+    page_cache: tally(2),
+    ...change,
+  });
+  expect(coldQualification(true, [target()])).toEqual([]);
+  // The undo control: round 15 judged no residency, so a warm catalog passed.
+  expect(
+    coldQualification(true, [target({ buffers_left: 3 }), target({ page_cache: tally(3) })])
+  ).toEqual([
+    "pg_class kept 3 of its 200 pages in shared buffers",
+    "pg_class kept 3 of its 200 pages in the page cache",
+  ]);
+  expect(
+    coldQualification(false, [target({ page_cache: tally(0, 1) }), target({ page_cache: null })])
+  ).toEqual([
+    "the page-cache hint did not apply to every file",
+    "pg_class's page-cache residency was not read for 1 files",
+    "pg_class's page-cache residency was not read",
+  ]);
+  expect(
+    coldQualification(true, [target({ pages: 0, buffers_left: 0, page_cache: null })])
+  ).toEqual([]);
+  const reset = (qualified: boolean): ColdReset => ({
+    applied: true,
+    qualified,
+    detail: qualified ? "kept little" : "pg_class kept 3 of its 200 pages in shared buffers",
+    record: null,
+  });
+  const passed: SmallCase = {
+    id: "meaning-repair-cold",
+    fixture_state: "",
+    invocation: MEANING_INVOCATION,
+    witness: null,
+    verdict: "pass",
+    reasons: [],
+  };
+  expect(requireCold(passed, [reset(true)])).toBe(passed);
+  expect(requireCold(passed, [reset(true), reset(false)])).toMatchObject({
+    verdict: "unproven",
+    reasons: ["its cold reset did not qualify: pg_class kept 3 of its 200 pages in shared buffers"],
+  });
+  expect(
+    requireCold({ ...passed, verdict: "fail", reasons: ["late"] }, [reset(false)]).verdict
+  ).toBe("fail");
+});
+
+test("R16 7: a meaning case's start is the activity sampler's: the xact_start it saw, else the first logged message less its 100 ms interval; a gap past the interval in the case leaves every start unproven, and no other transaction's start stands in", async () => {
+  expect(ACTIVITY_INTERVAL_MS).toBe(100);
+  const tx = (change: Partial<ServerTransaction>) =>
+    serverTx({ pid: 7, started_ms: 1000, ended_ms: 1300, last_ms: 1300, ...change });
+  const sightings = (seen: [number, number[]][], gaps: ActivitySightings["gaps"] = []) => ({
+    seen: new Map(seen),
+    gaps,
+    started_us: 0,
+    last_us: 2_000_000,
+  });
+  const [seen] = sampledStarts([tx({})], sightings([[7, [900_000]]]), 500_000, 1_500_000);
+  expect(seen).toMatchObject({ started_ms: 1000, proven_start_ms: 900, start_by: "sampled" });
+  expect(txFigures(seen as ServerTransaction, "a commit")).toMatchObject({
+    started_ms: 900,
+    start_by: "sampled",
+    length_ms: 400,
+  });
+  // The undo control: round 15 took the first logged message as the start, with no interval.
+  const [unseen] = sampledStarts([tx({})], sightings([]), 500_000, 1_500_000);
+  expect(unseen).toMatchObject({ proven_start_ms: 900, start_by: "interval" });
+  expect(startOf(unseen as ServerTransaction)).toBe(900);
+  // The same backend's earlier transaction's start never stands for a later one's.
+  const earlier = tx({ started_ms: 100, ended_ms: 200, last_ms: 200 });
+  const [, later] = sampledStarts([earlier, tx({})], sightings([[7, [100_000]]]), 0, 1_500_000);
+  expect(later).toMatchObject({ proven_start_ms: 900, start_by: "interval" });
+  // A gap past the interval within the case's span leaves every start unproven.
+  const gapped = sampledStarts(
+    [tx({})],
+    sightings([[7, [900_000]]], [{ from_us: 1_000_000, to_us: 1_250_000 }]),
+    500_000,
+    1_500_000
+  );
+  expect(gapped[0]?.start_by).toBeUndefined();
+  expect(txFigures(gapped[0] as ServerTransaction, "a commit").start_by).toBeNull();
+  // A gap outside the span leaves it proven.
+  expect(
+    sampledStarts([tx({})], sightings([], [{ from_us: 0, to_us: 300_000 }]), 500_000, 1_500_000)[0]
+      ?.start_by
+  ).toBe("interval");
+  // The sampler keeps each read's open transactions and each gap past the interval: a stand-in
+  // database answers five reads, the fourth 300 ms after the third, and the test awaits the fifth.
+  const reads = [0, 50, 100, 400, 450].map((ms) => 1_000_000 + ms * 1000);
+  const fifth = Promise.withResolvers<void>();
+  const fake = {
+    unsafe: async () => {
+      const at = reads.shift();
+      if (reads.length === 0) fifth.resolve();
+      return [{ at_us: at ?? 1_450_000, open: JSON.stringify([[42, 999_000]]) }];
+    },
+  } as unknown as SQL;
+  const sampler = startActivitySampler(fake);
+  await fifth.promise;
+  await sampler.stop();
+  expect(sampler.sightings.seen.get(42)).toEqual([999_000]);
+  expect(sampler.sightings.gaps).toContainEqual({ from_us: 1_100_000, to_us: 1_400_000 });
+});
+
+test("R16 9: a meaning-only drive's lock-wait sites are the window write's and the task-progress publish's drives, under their own bound, and lock-waits asks for a listener or NATS only for sites it drives", () => {
+  expect(MEANING_ONLY_SITES).toEqual(["meaning-owner-window-write", "meaning-task-progress-try"]);
+  expect(readFileSync(join(import.meta.dir, "short-transactions.sh"), "utf8")).toContain(
+    `readonly st_meaning_only_sites=${MEANING_ONLY_SITES.join(",")}\n`
+  );
+  expect(postWindowBounds().meaning_only_sites_s).toBe(2700);
+  const dir = join(work, `meaning-only-sites-${runs++}`);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "inputs.json"), JSON.stringify(inputs));
+  writeFileSync(join(dir, "fixture.json"), JSON.stringify({ fingerprint: "0".repeat(64) }));
+  writeFileSync(
+    join(dir, "capture.json"),
+    JSON.stringify({ installed_us: 1, removed_us: null, tables: 0, row_tables: [] })
+  );
+  const phase = (...flags: string[]) =>
+    Bun.spawnSync(
+      [
+        process.execPath,
+        SCRIPT,
+        "lock-waits",
+        "--url",
+        "http://127.0.0.1:9",
+        "--token-env",
+        "ST_SITES_TOKEN",
+        "--database-env",
+        "ST_SITES_DATABASE",
+        "--stats-env",
+        "ST_SITES_DATABASE",
+        "--inputs",
+        join(dir, "inputs.json"),
+        "--fixture",
+        join(dir, "fixture.json"),
+        "--capture",
+        join(dir, "capture.json"),
+        "--out",
+        join(dir, "lock-waits.json"),
+        "--boot-script",
+        join(dir, "second-boot.sh"),
+        "--phase-limit-s",
+        "2700",
+        ...flags,
+      ],
+      {
+        env: {
+          ...process.env,
+          ST_SITES_TOKEN: "token",
+          ST_SITES_DATABASE: "host=127.0.0.1 port=9 user=nobody dbname=nothing",
+        },
+      }
+    ).stderr.toString();
+  // The undo control: round 15 asked every site's needs of a witness subset, the listener's too.
+  expect(
+    phase("--diagnostic", "true", "--witness-sites", MEANING_ONLY_SITES.join(","))
+  ).not.toContain("which need --");
+  // Without a witness subset the diagnostic drives every site, an auxiliary server's among them.
+  expect(phase("--diagnostic", "true")).toContain("which need --boot-script and --listener-url");
+});
+
+test("R16 10: a throttled drive writes its target a unique text, arms the stub for that text alone before the claim, and counts its refusal only where the stub logged that very arm consumed", () => {
+  const row = { kind: "comment_block", id: "c-1#0" };
+  // The undo control: round 15 made the row pending at a random hash over its own text.
+  expect(retryDriveSpec(row)).toMatchObject({ stage: THROTTLE_ROW_STAGE, digest: ROW_TEXT_DIGEST });
+  expect(THROTTLE_ROW_STAGE).toContain(
+    "set text_snapshot = $3, content_hash = encode(sha256(convert_to($3, 'UTF8')), 'hex')"
+  );
+  expect(owedRetryDriveSpec("A-1")).toMatchObject({
+    stage: OWED_THROTTLE_STAGE,
+    digest: OWED_TEXT_DIGEST,
+  });
+  expect(OWED_THROTTLE_STAGE).toContain("update public.issues set title = $2 where key = $1");
+  expect(renewDriveSpec(row).digest).toBeNull();
+  const text = throttleText("meaning-retry-try", "comment_block/c-1", 1, 5);
+  expect(text).toBe(
+    "short-transactions throttle target meaning-retry-try comment_block/c-1 attempt 1 5"
+  );
+  expect(throttleText("meaning-retry-try", "comment_block/c-1", 2, 5)).not.toBe(text);
+  const digest = "a".repeat(64);
+  const log = [
+    `loadgen stub-embed: throttle: consumed ${"b".repeat(64)}`,
+    `loadgen stub-embed: throttle: armed ${digest} for 2m0s`,
+    "loadgen stub-embed: POST /embeddings: 1 texts, 10 bytes, HTTP 429",
+  ].join("\n");
+  // An arm, another digest's consumption or a 429 line alone is no consumption of this arm.
+  expect(throttleConsumed(log, 0, digest)).toBe(false);
+  const consumed = `${log}\nloadgen stub-embed: throttle: consumed ${digest}`;
+  expect(throttleConsumed(consumed, 0, digest)).toBe(true);
+  expect(throttleConsumed(consumed, consumed.length, digest)).toBe(false);
 });

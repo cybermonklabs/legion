@@ -31,8 +31,10 @@ package main
 // server; -throttle-every makes it answer 429 on purpose, which is the one way to exercise the
 // queue's throttle path without a real quota. -throttle-control serves POST /throttle beside the
 // embeddings route, which arms a 429 for the next batch carrying one text of a given SHA-256,
-// once: a caller that throttles one row's call, whatever else reaches the stub, and one that arms
-// nothing changes nothing the stub answers.
+// once, for stubThrottleArmLife, and DELETE /throttle, which cancels that arm; each arm's
+// consumption, expiry and cancellation is a log line naming its digest. A caller that throttles
+// one row's call reaches it whatever else reaches the stub, and one that arms nothing changes
+// nothing the stub answers.
 
 import (
 	"crypto/ecdsa"
@@ -127,8 +129,9 @@ type stubEmbedRefusal struct {
 // stubEmbedder answers the embeddings route. key is the api-key every request must carry;
 // throttleEvery makes every nth batch a 429, and 0 never does; batches counts the batches that
 // decoded, which is what throttleEvery counts; queryVectors is what -query-vectors gave, nil
-// without it. throttleControl serves stubThrottleRoute, and armed holds the SHA-256 digests, in
-// hex, it has armed and no batch has met yet.
+// without it. throttleControl serves stubThrottleRoute, and armed holds each SHA-256 digest, in
+// hex, it has armed and no batch has met yet, with when the arm expires; now is its clock,
+// time.Now where nil.
 type stubEmbedder struct {
 	key             string
 	throttleEvery   int
@@ -137,7 +140,19 @@ type stubEmbedder struct {
 	batches         atomic.Int64
 	lg              *log.Logger
 	mu              sync.Mutex
-	armed           map[string]bool
+	armed           map[string]time.Time
+	now             func() time.Time
+}
+
+// stubThrottleArmLife is how long an arm waits for a batch carrying its text: past it the arm
+// expires, so an arm whose batch never came throttles no later caller's call.
+const stubThrottleArmLife = 120 * time.Second
+
+func (s *stubEmbedder) clock() time.Time {
+	if s.now == nil {
+		return time.Now()
+	}
+	return s.now()
 }
 
 // stubThrottleArm is the body of a request to stubThrottleRoute: the SHA-256 of a text, in hex.
@@ -145,7 +160,8 @@ type stubThrottleArm struct {
 	SHA256 string `json:"sha256"`
 }
 
-// arm records digest, refusing one that is no SHA-256 in lowercase hex.
+// arm arms a digest for stubThrottleArmLife (POST) or cancels its arm (DELETE), refusing one that
+// is no SHA-256 in lowercase hex.
 func (s *stubEmbedder) arm(r *http.Request) stubEmbedAnswer {
 	var request stubThrottleArm
 	payload, err := io.ReadAll(io.LimitReader(r.Body, 1024))
@@ -158,23 +174,45 @@ func (s *stubEmbedder) arm(r *http.Request) stubEmbedAnswer {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.armed == nil {
-		s.armed = map[string]bool{}
+		s.armed = map[string]time.Time{}
 	}
-	s.armed[request.SHA256] = true
+	if r.Method == http.MethodDelete {
+		_, held := s.armed[request.SHA256]
+		delete(s.armed, request.SHA256)
+		s.lg.Printf("throttle: cancelled %s (armed %t)", request.SHA256, held)
+		return stubEmbedAnswer{status: http.StatusOK, body: stubThrottleCancel{SHA256: request.SHA256, Cancelled: held}}
+	}
+	s.armed[request.SHA256] = s.clock().Add(stubThrottleArmLife)
+	s.lg.Printf("throttle: armed %s for %s", request.SHA256, stubThrottleArmLife)
 	return stubEmbedAnswer{status: http.StatusAccepted, body: request}
 }
 
-// takeArmed answers whether input carries a text whose digest is armed, and disarms that digest,
-// so each arming throttles one batch.
+// stubThrottleCancel answers a cancellation: the digest and whether an arm of it stood.
+type stubThrottleCancel struct {
+	SHA256    string `json:"sha256"`
+	Cancelled bool   `json:"cancelled"`
+}
+
+// takeArmed answers whether input carries a text whose digest is armed and not expired, and
+// disarms that digest, so each arming throttles one batch; an expired arm it meets is dropped.
 func (s *stubEmbedder) takeArmed(input []string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	now := s.clock()
 	for _, text := range input {
 		digest := sha256.Sum256([]byte(text))
-		if key := hex.EncodeToString(digest[:]); s.armed[key] {
-			delete(s.armed, key)
-			return true
+		key := hex.EncodeToString(digest[:])
+		expires, armed := s.armed[key]
+		if !armed {
+			continue
 		}
+		delete(s.armed, key)
+		if now.After(expires) {
+			s.lg.Printf("throttle: expired %s", key)
+			continue
+		}
+		s.lg.Printf("throttle: consumed %s", key)
+		return true
 	}
 	return false
 }
@@ -225,11 +263,12 @@ func (s *stubEmbedder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // answer is what the stub replies to one request, and what that request carried. It refuses in
 // the order Azure would notice: the route, the method and the api-version first, then the
 // credential, then the batch, so a wrong key never tells the caller anything about its texts.
-// With throttleControl, a POST to stubThrottleRoute carrying the key arms a digest (arm).
+// With throttleControl, a POST to stubThrottleRoute carrying the key arms a digest and a DELETE
+// cancels its arm (arm).
 func (s *stubEmbedder) answer(r *http.Request) stubEmbedAnswer {
 	if s.throttleControl && strings.HasSuffix(r.URL.Path, stubThrottleRoute) {
 		switch {
-		case r.Method != http.MethodPost:
+		case r.Method != http.MethodPost && r.Method != http.MethodDelete:
 			return stubEmbedRefuse(http.StatusMethodNotAllowed, "method_not_allowed")
 		case r.Header.Get(stubEmbedKeyHeader) != s.key:
 			return stubEmbedRefuse(http.StatusUnauthorized, "unauthorized")
@@ -514,7 +553,7 @@ func stubEmbedArgs(args []string) (stubEmbedOptions, error) {
 	var hosts stubEmbedHosts
 	fs.Var(&hosts, "host", "a name or IP the certificate covers; repeatable (default localhost, 127.0.0.1, ::1)")
 	throttleEvery := fs.Int("throttle-every", 0, "answer 429 to every nth batch, to exercise the queue's throttle path; 0 never does")
-	throttleControl := fs.Bool("throttle-control", false, "serve POST "+stubThrottleRoute+`, which arms a 429 for the next batch carrying one text whose SHA-256 its body names ({"sha256": hex}), once`)
+	throttleControl := fs.Bool("throttle-control", false, "serve POST "+stubThrottleRoute+`, which arms a 429 for the next batch carrying one text whose SHA-256 its body names ({"sha256": hex}), once, for 120 s, and DELETE `+stubThrottleRoute+", which cancels that arm")
 	queryVectorsFile := fs.String("query-vectors", "", "a JSON file of query texts and the vector to answer for each when Dispatch embeds it as a query; every other text keeps its hashed vector")
 	fs.Usage = func() {
 		fmt.Fprintln(fs.Output(), "usage: loadgen stub-embed -key-file <path> [-listen 127.0.0.1:8443] [-cert-out <pem>] [-host <name or ip>]... [-throttle-every 0] [-throttle-control] [-query-vectors <file>]")

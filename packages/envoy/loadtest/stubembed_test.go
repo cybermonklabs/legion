@@ -12,6 +12,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -242,6 +243,67 @@ func TestStubEmbedThrottlesAnArmedTextOnce(t *testing.T) {
 	plainAzure := azureClientFor(t, plain, "stub-key", plainClient)
 	if _, err := plainAzure.Embed(context.Background(), []string{target}, embed.InputDocument); err != nil {
 		t.Errorf("a stub without -throttle-control throttled the text: %v", err)
+	}
+}
+
+// TestStubEmbedThrottleArmsExpireAndCancel: an arm no batch met within stubThrottleArmLife
+// expires and throttles nothing, a DELETE cancels an arm before its batch, and the arm a batch
+// meets is logged as consumed, each line naming its digest. The control: an arm within its life
+// throttles its batch.
+func TestStubEmbedThrottleArmsExpireAndCancel(t *testing.T) {
+	const target = "short-transactions throttle target"
+	digest := fmt.Sprintf("%x", sha256.Sum256([]byte(target)))
+	var logged bytes.Buffer
+	now := time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
+	stub := &stubEmbedder{key: "stub-key", throttleControl: true, lg: log.New(&logged, "", 0), now: func() time.Time { return now }}
+	control := func(method string) int {
+		request := httptest.NewRequest(method, stubThrottleRoute, strings.NewReader(fmt.Sprintf(`{"sha256":%q}`, digest)))
+		request.Header.Set(stubEmbedKeyHeader, "stub-key")
+		answer := httptest.NewRecorder()
+		stub.ServeHTTP(answer, request)
+		return answer.Code
+	}
+	embedTarget := func() int {
+		payload, err := json.Marshal(stubEmbedRequest{Input: []string{target}, InputType: "document", Dimensions: stubEmbedDimension})
+		if err != nil {
+			t.Fatal(err)
+		}
+		request := httptest.NewRequest(http.MethodPost, stubEmbedRoute+"?api-version="+stubEmbedAPIVersion, bytes.NewReader(payload))
+		request.Header.Set(stubEmbedKeyHeader, "stub-key")
+		answer := httptest.NewRecorder()
+		stub.ServeHTTP(answer, request)
+		return answer.Code
+	}
+	if status := control(http.MethodPost); status != http.StatusAccepted {
+		t.Fatalf("arming answered %d, want 202", status)
+	}
+	now = now.Add(stubThrottleArmLife + time.Second)
+	if status := embedTarget(); status != http.StatusOK {
+		t.Errorf("a batch after the arm's life answered %d, want 200", status)
+	}
+	if !strings.Contains(logged.String(), "throttle: expired "+digest) {
+		t.Errorf("the expired arm was not logged by its digest:\n%s", logged.String())
+	}
+	control(http.MethodPost)
+	if status := control(http.MethodDelete); status != http.StatusOK {
+		t.Fatalf("cancelling answered %d, want 200", status)
+	}
+	if status := embedTarget(); status != http.StatusOK {
+		t.Errorf("a batch after the cancellation answered %d, want 200", status)
+	}
+	if !strings.Contains(logged.String(), "throttle: cancelled "+digest+" (armed true)") {
+		t.Errorf("the cancellation was not logged by its digest:\n%s", logged.String())
+	}
+	control(http.MethodPost)
+	now = now.Add(stubThrottleArmLife - time.Second)
+	if status := embedTarget(); status != http.StatusTooManyRequests {
+		t.Errorf("a batch within the arm's life answered %d, want 429", status)
+	}
+	if !strings.Contains(logged.String(), "throttle: consumed "+digest) {
+		t.Errorf("the consumed arm was not logged by its digest:\n%s", logged.String())
+	}
+	if status := control(http.MethodPut); status != http.StatusMethodNotAllowed {
+		t.Errorf("a PUT to the control answered %d, want 405", status)
 	}
 }
 
