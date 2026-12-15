@@ -38,6 +38,11 @@ on:
         required: false
       LEGION_CACHE_R2_SECRET_ACCESS_KEY:
         required: false
+      dispatch_results:
+        description: >-
+          ci.yaml's DISPATCH_RESULTS, the config of .github/actions/dispatch-results (its README.md),
+          which reports this job's results of the spec checks to Dispatch.
+        required: false
     inputs:
       ci-ok-changes:
         description: >-
@@ -60,7 +65,9 @@ jobs:
   # package's test groups (packages/envoy/internal/dispatch/api/test_groups.bzl, one go_test_part a
   # group, the package's own api_test the rest), so a test added later lands in api_test with no
   # edit (.github/ci-notes/ci-job-envoy-go-race-api.md says how the groups were cut, and
-  # .github/ci-notes/ci-job-daemon-go.md gives the rules they keep).
+  # .github/ci-notes/ci-job-daemon-go.md gives the rules they keep), and over
+  # api_results_action_test, the part whose data holds the workflow files, so that an edit of a
+  # workflow reaches that part and not api_test.
   # ci-ok reads the legs through ci.yaml's envoy-go-race-api, which calls this file. On a pull
   # request they are held back (.github/ci/pull-request-held-back.json), and the merge queue runs them.
   # why: .github/ci-notes/ci-job-envoy-go-race-api.md#why-the-apis-tests-run-in-three-legs
@@ -138,16 +145,18 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-race-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-race-{0}-{1}-', runner.os, runner.arch) }}
-      # TestAReadingIsAChildNodeOfTheDecisionItReads runs this tree's dispatch command under bun
-      # (runDispatchCLI, internal/dispatch/api/decision_entries_test.go), and the check states tests
-      # parse stored events with @legion/contracts' schema through bun
-      # (internal/dispatch/api/check_states_publish_test.go); api_test's with-tools.sh puts the
-      # declared Bun ahead of this one on PATH.
+      # TestAReadingIsAChildNodeOfTheDecisionItReads (decision_entries_test.go, in api_test) runs
+      # this tree's dispatch command under bun, the check states tests parse stored events with
+      # @legion/contracts' schema through bun (check_states_publish_test.go, in api_test), and
+      # TestTheResultsActionWritesTheChecksOfItsCheckRunsJob (dispatch_results_action_test.go, in
+      # api_results_action_test) runs this tree's dispatch command under bun; each target's
+      # with-tools.sh puts the declared Bun ahead of this one on PATH.
       - uses: ./.github/actions/setup-bun
-      # No step runs `bun install`: api_test is a with_tools_test, whose with-tools.sh publishes the
-      # declared install, @bun_checkout, into the checkout before the test, and refuses a
-      # node_modules that differs from it, as a plain install's can (bazel/tools/bun-checkout.sh).
-      # No other step of this job reads node_modules.
+      # No step before the tests runs `bun install`: api_test and api_results_action_test are
+      # with_tools_tests, whose with-tools.sh publishes the declared install, @bun_checkout, into
+      # the checkout before the test, and refuses a node_modules that differs from it, as a plain
+      # install's can (bazel/tools/bun-checkout.sh). The results step after the tests runs its own
+      # frozen install (.github/actions/dispatch-results), and no other step reads node_modules.
       # The settings the service's command: line asks for, read back from the server; why each one
       # is .github/scripts/postgres-service-settings.sh's header.
       - name: Read the service's settings back
@@ -239,7 +248,7 @@ jobs:
         run: |
           # shellcheck disable=SC2016 # $1 and $2 are the inner bash's arguments, expanded there
           nohup bash -c 'while :; do docker exec "$1" psql -U postgres -Atc "select count(*) from pg_stat_activity where backend_type = '"'"'client backend'"'"'" >> "$2" 2>/dev/null; sleep 2; done' _ "${{ job.services.postgres.id }}" "$RUNNER_TEMP/pg-connections.txt" >/dev/null 2>&1 &
-      # Runs this leg's share of the three Dispatch API test-group targets under --config=race.
+      # Runs this leg's share of the Dispatch API's test targets under --config=race.
       # GO_TEST_WRAP_TESTV=1 (in .bazelrc's ci config) records every test's events in test.log;
       # the job envoy-go-race-api-database-skips below counts the database skips in them.
       - name: Race-test the Dispatch API
@@ -266,6 +275,18 @@ jobs:
           else
             echo "pg connections: UNKNOWN, no sample was taken (max_connections ${allowed:-UNKNOWN})"
           fi
+
+      # why: .github/actions/dispatch-results/README.md#how-a-job-calls-it
+      - name: Report the results of this job's spec checks
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 5
+        uses: ./.github/actions/dispatch-results
+        with:
+          config: ${{ secrets.dispatch_results }}
+          report: |
+            ${{ runner.temp }}/go-test-events/*.jsonl
+            ${{ runner.temp }}/go-test-reused/*.jsonl
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()

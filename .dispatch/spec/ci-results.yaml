@@ -1,0 +1,22 @@
+---
+type: requirement
+id: a-ci-jobs-results-reach-dispatch-with-its-own-token
+kind: behavior
+text:
+  - A CI job's results of the checks of the spec files reach Dispatch through the one results action, with the job's own token, for the job its check run maps to.
+---
+type: check
+id: the-results-action-writes-the-checks-of-its-job
+serves: a-ci-jobs-results-reach-dispatch-with-its-own-token
+subject: code
+procedure: program
+test:
+  runner: go
+  selector: github.com/sjawhar/envoy/internal/dispatch/api TestTheResultsActionWritesTheChecksOfItsCheckRunsJob
+  job: envoy-go-race-api / envoy-go-race-api
+claim: The results action writes one result for each check of the job its check run maps to, with the job's own token, and none for a check of another job.
+procedure_text:
+  - The program runs the steps of the results action for the check run of a leg of a job, against the results route of Dispatch and a test database.
+  - It must find one result for each check of that job, with the verdict of its test, and no result for a check of another job.
+failing_example:
+  - An action that writes a result for each check of every job of the workflow file.

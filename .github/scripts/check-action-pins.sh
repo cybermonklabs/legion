@@ -11,15 +11,6 @@
 # half-drift back toward a moving ref. .github/dependabot.yml is what keeps a passing pin current;
 # this script only refuses a pin that has already drifted or was never made.
 #
-# One call is admitted at a ref that is no commit SHA: in .github/workflows/ci-results-push.yaml, a
-# job's `uses:` of exactly cybermonklabs/legion/.github/workflows/ci-results.yaml@main. Dispatch
-# takes a push run only where its referenced workflows name that file at `refs/heads/main`, so a
-# call pinned to a SHA gives no result; rule 19 (p) of check-workflow-files.sh holds that
-# call exactly, and a person approved this one exemption. The same text in another file, as a
-# step's `uses:`, or at another ref, and every other `uses:` of that file, is held to the pin as
-# any other. When the tree holds the admitted call, a pass names it, so the line claims no more
-# than the check found.
-#
 # It holds two more rules, each about one action's inputs. Every step that uses actions/setup-go
 # carries `go-download-base-url: https://go.dev/dl` and `token: ''` under `with:`. Without them,
 # setup-go reads its list of Go versions through the GitHub REST API (a tree and a blob of
@@ -139,12 +130,6 @@ BUILDX = "docker/setup-buildx-action"
 # The strings core.getBooleanInput reads as false, once getInput has trimmed them: YAML 1.2's false
 # reaches the action as 'false', and a quoted one as the string it quotes.
 FALSE_INPUTS = {"false", "False", "FALSE"}
-# The one job-level call admitted at a ref that is no commit SHA, in the one file, as the header
-# says: compared exactly, as rule 19 (p) compares it.
-MAIN_CALL_FILE = Path(".github/workflows/ci-results-push.yaml")
-MAIN_CALL = "cybermonklabs/legion/.github/workflows/ci-results.yaml@main"
-# Set when the tree holds that call, so a pass names it instead of saying every action is pinned.
-admitted_main_call = False
 
 
 def is_remote(uses: str) -> bool:
@@ -255,10 +240,7 @@ for path in targets:
         if not isinstance(job, Mapping):
             continue
         if "uses" in job:
-            if path == MAIN_CALL_FILE and job["uses"] == MAIN_CALL:
-                admitted_main_call = True
-            else:
-                check_uses(path, job.lines.get("uses", 0), job["uses"])
+            check_uses(path, job.lines.get("uses", 0), job["uses"])
         walk_steps(path, job.get("steps"), str(job_id))
 
 if problems or setup_go_problems or buildx_problems:
@@ -278,12 +260,10 @@ setup_go_summary = (
     if setup_go_steps
     else f"no step uses {SETUP_GO}"
 )
-pinned = (
-    f"is pinned to a commit SHA but the one admitted call ('{MAIN_CALL}' in {MAIN_CALL_FILE})"
-    if admitted_main_call
-    else "is pinned to a commit SHA"
-)
-clauses = [f"every remote action across {len(targets)} files {pinned}", setup_go_summary]
+clauses = [
+    f"every remote action across {len(targets)} files is pinned to a commit SHA",
+    setup_go_summary,
+]
 # The buildx rule's clause only where the tree holds a buildx step, as the header says.
 if buildx_steps:
     clauses.append(f"all {buildx_steps} {BUILDX} steps set cleanup: false")

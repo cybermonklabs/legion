@@ -100,8 +100,11 @@ GOWORK="$out/replacing-workspace/go.work" refused workspace-directory-replace \
   'replaces 1 module(s) with a directory, which the copy of it cannot carry' \
   '^forced-order.sh: nats-server v[0-9]' -C "$out/replacing-workspace" .
 
-# The failing fixture prints a line shaped like a package's `ok` line.
-# The log must show it once, alongside Go's verdict lines and without an appended summary.
+# The failing fixture prints a line shaped like a package's `ok` line, and one shaped like its own
+# pass. The log must show the first once, alongside Go's verdict lines and without an appended
+# summary, and the events must read the second as output, never as a pass: the events go to the
+# results action as the job's report, and a go test that passes -v gives the test binary
+# -test.v=true after -json's -test.v=test2json, which loses the frame marks.
 fixture="$out/summary-module"
 mkdir -p "$fixture/mixed" "$fixture/pass" "$out/summary-runner" "$out/local"
 printf 'module example.com/summary\n\ngo 1.21\n\nrequire github.com/nats-io/nats-server/v2 v2.15.1\n' >"$fixture/go.mod"
@@ -116,6 +119,7 @@ import (
 func TestForcedOrderPasses(t *testing.T) {}
 func TestForcedOrderFails(t *testing.T) {
 	fmt.Println("ok\tfixture-output")
+	fmt.Println("--- PASS: TestForcedOrderFails (0.00s)")
 	t.Fatal("a fixture failure")
 }
 func TestForcedOrderSkips(t *testing.T) { t.Skip("a fixture skip") }

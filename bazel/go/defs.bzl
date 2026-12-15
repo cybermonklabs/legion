@@ -30,12 +30,14 @@ test, and its runfile is where a test that runs in the checkout finds the checko
 go_test and go_test_part take `tools`, the names of the tools (bazel/tools/defs.bzl) the test runs.
 A target that names tools is a with_tools_test of that name, which runs the go_test `<name>_inner`
 with them: the wrapper holds the tools' data and env and the target's tags, and runs as the target
-(its args, env, env_inherit, flaky, shard_count, size, timeout). `<name>_inner` holds everything
-else and keeps those run attributes too, so it reads as the go_test the target is without tools;
-its one tag is manual, so no wildcard runs it on its own. A go_test_part whose `of` is such a
-target reads its base from `<of>_inner` and its tags from `of`. When data is omitted, a part takes
-the data of its base; an explicit data list replaces it, with all_files and bazel_pins added. Tool
-activation is per target: a part runs only the tools it names.
+(its args, env, env_inherit, flaky, shard_count, size, timeout). It is also tagged wraps-go-test,
+the tag by which .github/actions/bazel-test reads that sh_test's result as a Go test's: the wrapped
+binary writes the wrapper's own test.log. `<name>_inner` holds everything else and keeps those run
+attributes too, so it reads as the go_test the target is without tools; its one tag is manual, so
+no wildcard runs it on its own. A go_test_part whose `of` is such a target reads its base from
+`<of>_inner` and its tags from `of`. When data is omitted, a part takes the data of its base; an
+explicit data list replaces it, with all_files and bazel_pins added. Tool activation is per target:
+a part runs only the tools it names.
 
 go_vet_darwin is the darwin vet of one Go module, a step_test that its job's Bazel unit runs.
 """
@@ -99,6 +101,11 @@ def _wrapped(name):
 # executable only, so the wrapped binary runs with the wrapper's args, given once.
 _RUN_ATTRS = ["args", "env", "env_inherit", "flaky", "shard_count", "size", "timeout", "visibility"]
 
+# The tag of the with_tools_test of a Go test. .github/actions/bazel-test converts the test.log of an
+# sh_test's result into Go test events only where its target carries this tag, since any other
+# sh_test may run anything.
+_WRAPS_GO_TEST = "wraps-go-test"
+
 # go test passes -test.paniconexit0 to each test binary and rules_go's go_test does not, so a test
 # that calls os.Exit(0) before its tests end would pass. It comes first, as go test puts it, since
 # Go stops reading flags at the first argument that is not one.
@@ -106,7 +113,8 @@ _PANIC_ON_EXIT0 = ["-test.paniconexit0"]
 
 def _go_test_with_tools(name, data, tags, tools, cacheable, kwargs):
     """Declares the go_test _wrapped(name), tagged manual alone, and the test name: the
-    with_tools_test that runs it with tools, the tags and the run attributes of kwargs."""
+    with_tools_test that runs it with tools, the tags, _WRAPS_GO_TEST and the run attributes of
+    kwargs."""
     _go_test(name = _wrapped(name), data = data, tags = ["manual"], **kwargs)
     run = {attr: kwargs[attr] for attr in _RUN_ATTRS if attr in kwargs}
 
@@ -118,7 +126,7 @@ def _go_test_with_tools(name, data, tags, tools, cacheable, kwargs):
         name = name,
         test = ":" + _wrapped(name),
         tools = tools,
-        tags = tags,
+        tags = [tag for tag in tags if tag != _WRAPS_GO_TEST] + [_WRAPS_GO_TEST],
         cacheable = cacheable,
         **run
     )
@@ -139,9 +147,13 @@ def anchored(names):
 
 # The attributes a part takes from `of` unless the part gives its own: what its tests read and
 # need from the runner (env, the variables it inherits, x_defs stamps) and how long and where they
-# may run (size, timeout, and tags). A part's tests are some of `of`'s, so each holds for them as
-# it holds for `of`.
+# may run (size, timeout, and tags but _OWN_TAGS). A part's tests are some of `of`'s, so each holds
+# for them as it holds for `of`.
 _PART_INHERITS = ["env", "env_inherit", "x_defs", "gc_goopts", "size", "timeout"]
+
+# The tags a part never takes from `of`: _WRAPS_GO_TEST, which a part has only where it names tools
+# itself.
+_OWN_TAGS = [_WRAPS_GO_TEST]
 
 def _part_base(name, of):
     """The go_test of `of`, and the tags `of` runs with: where `of` names tools, `of` is a
@@ -160,16 +172,16 @@ def go_test_part(name, of, args, data = None, tools = [], cacheable = False, **k
     A test group of a package: `of` passes the complementary `-test.skip`, so a test added later
     lands in `of`. Gazelle writes `of`, and the part follows each change of it with no edit.
 
-    The part inherits `of`'s env, env_inherit, x_defs, gc_goopts, size, timeout and tags unless
-    it gives its own. When data is omitted, it takes the data of `of`'s go_test; explicit data
-    replaces it, with all_files and //:bazel_pins added. Tools are per target: a part that names
-    tools is a with_tools_test, as a go_test that names them is."""
+    The part inherits `of`'s env, env_inherit, x_defs, gc_goopts, size, timeout and tags (but
+    wraps-go-test) unless it gives its own. When data is omitted, it takes the data of `of`'s
+    go_test; explicit data replaces it, with all_files and //:bazel_pins added. Tools are per
+    target: a part that names tools is a with_tools_test, as a go_test that names them is."""
     base, base_tags = _part_base(name, of)
     tags = kwargs.pop("tags", None)
     if tags == None:
         # Opting out is per target, not inherited from `of`: a cacheable part discards its
         # inherited protection, but keeps an external tag supplied on this part itself.
-        tags = [tag for tag in base_tags if not (cacheable and tag == "external")]
+        tags = [tag for tag in base_tags if tag not in _OWN_TAGS and not (cacheable and tag == "external")]
     for attr in _PART_INHERITS:
         if attr not in kwargs and base.get(attr):
             kwargs[attr] = base[attr]

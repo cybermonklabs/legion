@@ -406,6 +406,6 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 
 // brokerResultsWriterPrefix starts a results token's session, the writer its access-log line names
 // (brokerTokenActor): the broker names every run of a result entry's workflow
-// ci-results:<repository>/<workflow> (cipher's exchange.ResultSession). With serviceLoginPrefix it
+// ci-results:<repository>/<workflow> (oauthwire.ResultSession). With serviceLoginPrefix it
 // is how a broker token's writer that names no person is told from a person's login.
 const brokerResultsWriterPrefix = "ci-results:"

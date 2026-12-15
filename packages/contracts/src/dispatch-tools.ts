@@ -2966,11 +2966,13 @@ export const dispatchToolSpecs = [
       "the result was recorded on, and a caller whose credential carries a person. Every other " +
       "caller is 403 RETRACTION_FORBIDDEN. A result retracted already is 409 RESULT_RETRACTED. " +
       "With project, a CI job records its own result of one check of the spec files " +
-      "(.dispatch/spec) at the commit it tested. The job runs the command under agent-secrets " +
-      "result-grant, which gives it the secrets broker's proxy placeholder of its run as " +
-      "DISPATCH_RESULTS_TOKEN; the command presents that placeholder alone and trades nothing, " +
-      "and the airlock proxy puts the run's results token in its place. Dispatch refuses this form " +
-      "from every other credential. The call sends commit, check, verdict and " +
+      "(.dispatch/spec) at the commit it tested. The command takes its credential from " +
+      "DISPATCH_RESULTS_TOKEN alone and trades nothing: the job's own GitHub Actions OIDC " +
+      "token, which .github/actions/dispatch-results asks GitHub for and which goes out as a " +
+      "Bearer token, or the secrets broker's proxy placeholder of its run, which agent-secrets " +
+      "result-grant gives it and which goes out as DPoP <placeholder> while the airlock proxy " +
+      "puts the run's results token in its place. Dispatch refuses this form from every other " +
+      "credential. The call sends commit, check, verdict and " +
       "observed. Dispatch takes the job, the procedure and the recorder from the token, from " +
       "GitHub and from the spec files at the commit. The recorder is the run, and no person. " +
       "Spec files that the graph logic refuses hold no check: 409 SPEC_FILES_REFUSED names the " +
@@ -2989,12 +2991,12 @@ export const dispatchToolSpecs = [
       "proxy gives itself after the write may have left it (Cipher-Proxy-Forwarded: unknown) is " +
       "asked again under the same key and, if no answer settles it, prints " +
       '{"write_outcome_unknown":"<code>"} and exits 1. A call that Dispatch\'s check of the ' +
-      "run's token (429 " +
-      "BROKER_TOKEN_RATE_LIMITED, 503 BROKER_UNAVAILABLE) turns away before anything " +
-      "is stored is asked again after the answer's Retry-After, or a second. The whole call has " +
-      `one bound, ${SPEC_CHECK_RESULT_BOUND_MS / 1000} s from its start, which every write runs ` +
-      "under, and no round starts in its " +
-      "last 7 s; a call turned away until then ends with the last answer, its code named, and " +
+      "job's token turns away before anything is stored (429 BROKER_TOKEN_RATE_LIMITED or 503 " +
+      "BROKER_UNAVAILABLE for the broker's placeholder, 503 ACTIONS_ISSUER_UNAVAILABLE for the " +
+      "job's own token) is asked again after the answer's Retry-After, or a second. The whole " +
+      `call has one bound, ${SPEC_CHECK_RESULT_BOUND_MS / 1000} s from its start, which every ` +
+      "write runs under, and no round starts in its " +
+      "last 22 s; a call turned away until then ends with the last answer, its code named, and " +
       "exits 1. It reads DISPATCH_URL and DISPATCH_RESULTS_TOKEN, and no broker variable. " +
       ISSUE_REFERENCE,
     arguments: (z) => ({

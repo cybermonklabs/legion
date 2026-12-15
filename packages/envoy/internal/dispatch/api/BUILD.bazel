@@ -5,6 +5,7 @@ load(":test_groups.bzl", "GROUPS", "NO_DATABASE")  # keep
 go_library(
     name = "api",
     srcs = [
+        "actions_token.go",
         "agent_artifacts.go",
         "agent_interrupts.go",
         "agent_stream.go",
@@ -800,6 +801,7 @@ go_library(
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/bytelru",
+        "//packages/envoy/internal/dispatch/checkrunjob",
         "//packages/envoy/internal/dispatch/cipher",
         "//packages/envoy/internal/dispatch/cireconcile",
         "//packages/envoy/internal/dispatch/decisionread",
@@ -893,6 +895,11 @@ MODULE_SOURCE_GUARDS = [
     "TestEveryWriterOfAnItemRowIsOnTheOwnerLockCensus",
     "TestNoTableOutsideARouteFileIsKeyedByAV2Route",
 ]
+
+# The test of .github/actions/dispatch-results (dispatch_results_action_test.go), which reads the
+# workflow files and the two action files it runs: in api_results_action_test, which alone holds
+# them, so an edit of a workflow or of either action reaches that part and not api_test.
+RESULTS_ACTION = ["TestTheResultsActionWritesTheChecksOfItsCheckRunsJob"]
 
 go_test(
     name = "api_test",
@@ -1177,6 +1184,14 @@ go_test(
         "deploys_writer_test.go",
         "derived_test.go",
         "direct_messages_test.go",
+        "dispatch_results_action_callers_test.go",
+        "dispatch_results_action_failures_test.go",
+        "dispatch_results_action_fixtures_test.go",
+        "dispatch_results_action_runner_test.go",
+        "dispatch_results_action_stops_test.go",
+        "dispatch_results_action_streams_test.go",
+        "dispatch_results_action_test.go",
+        "dispatch_results_action_writes_test.go",
         "display_trees_test.go",
         "document_delete_asks_test.go",
         "document_precondition_test.go",
@@ -1791,6 +1806,7 @@ go_test(
         "spec_form_test.go",
         "spec_form_visible_test.go",
         "spec_form_workload_test.go",
+        "spec_results_actions_test.go",
         "spec_results_test.go",
         "spec_source_test.go",
         "spec_tie_test.go",
@@ -1881,11 +1897,11 @@ go_test(
         "xid_window_test.go",
     ],
     # The race legs' third group, and every test no group names (test_groups.bzl) but the
-    # repository walks and module-wide source guards (both run by text-checks) and the tests that
-    # need no database (api_no_database_test).
+    # repository walks and module-wide source guards (both run by text-checks), the tests that
+    # need no database (api_no_database_test) and the results action's test (api_results_action_test).
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + REPOSITORY_WALKS + MODULE_SOURCE_GUARDS + NO_DATABASE),
+        anchored(GROUPS[0] + GROUPS[1] + REPOSITORY_WALKS + MODULE_SOURCE_GUARDS + NO_DATABASE + RESULTS_ACTION),
     ],  # keep
     data = glob(["testdata/**"]) + [
         ":commands_go_srcs",  # keep
@@ -1997,6 +2013,7 @@ go_test(
         "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/cputest",
         "//packages/envoy/internal/dispatch/access",
@@ -2012,6 +2029,7 @@ go_test(
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/benchtime",
+        "//packages/envoy/internal/dispatch/checkrunjob",
         "//packages/envoy/internal/dispatch/cireconcile",
         "//packages/envoy/internal/dispatch/decisionread",
         "//packages/envoy/internal/dispatch/delivery",
@@ -2106,10 +2124,12 @@ go_test(
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testtmp",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/testcheckout",
+        "//packages/envoy/testexec",
         "//packages/envoy/testnatsstream",
         "//packages/envoy/testparallel",
         "@com_github_google_uuid//:uuid",
@@ -2123,6 +2143,7 @@ go_test(
         "@com_github_reearth_ygo//persistence",
         "@com_github_reearth_ygo//sync",
         "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
+        "@in_gopkg_yaml_v3//:yaml_v3",
         "@org_golang_x_sync//semaphore",
     ],
 )
@@ -2197,6 +2218,39 @@ go_test_part(
     tools = [
         "bun",
         "bun_checkout",
+    ],
+)
+
+# The results action's test (RESULTS_ACTION) with what it reads and runs: the workflow files and
+# the two action files, the build script the action runs, the report it gives the action, the
+# dispatch command it runs under Bun over the install with-tools.sh publishes, the sources of
+# the commands it builds with the host go, and the spec files and CI's configured populations,
+# which its caller check holds each check's job to.
+# Its spec check names the job envoy-go-race-api, whose legs run it.
+# keep
+go_test_part(
+    name = "api_results_action_test",
+    of = "api_test",
+    args = [
+        "-test.run",
+        anchored(RESULTS_ACTION),
+    ],
+    data = [
+        ":results_action_go_srcs",
+        "//:.github/ci/configurations.json",
+        "//:dispatch_spec",
+        "//.github/actions/bazel-test:action.yml",
+        "//.github/actions/dispatch-results:action.yml",
+        "//.github/scripts:build-envoy-command.sh",
+        "//:github_workflows",
+        "//packages/envoy-client:dispatch_cli",
+        "//packages/envoy-client:srcs",
+        "//packages/envoy/internal/dispatch/specreport:testdata/report.jsonl",
+    ],
+    tools = [
+        "bun",
+        "bun_checkout",
+        "go",
     ],
 )
 
@@ -2395,6 +2449,16 @@ go_srcs(
     deps = [
         "//packages/envoy/cmd/cipher-refgen",
         "//packages/envoy/cmd/dispatch",
+    ],
+)
+
+# The commands api_results_action_test builds with the host go, as their sources.
+# keep
+go_srcs(
+    name = "results_action_go_srcs",
+    deps = [
+        "//packages/envoy/cmd/ci-report",
+        "//packages/envoy/cmd/spec-check",
     ],
 )
 

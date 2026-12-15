@@ -236,7 +236,7 @@ type bootConfig struct {
 	// test hooks, sets it.
 	RateReadingBeforeReset time.Duration
 	// OIDCDiscoveryRetry replaces the first background wait and the spacing between failed
-	// discovery attempts for both issuers. Zero keeps the production defaults. Only
+	// discovery attempts for each issuer. Zero keeps the production defaults. Only
 	// DISPATCH_TEST_OIDC_DISCOVERY_RETRY, under the test hooks, sets it.
 	OIDCDiscoveryRetry time.Duration
 	// ListenerRosterUncached makes every read of the listener's session list ask the listener

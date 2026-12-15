@@ -1508,6 +1508,7 @@
           "patterns": [
             "//packages/envoy/internal/dispatch/api:api_group1_test",
             "//packages/envoy/internal/dispatch/api:api_group2_test",
+            "//packages/envoy/internal/dispatch/api:api_results_action_test",
             "//packages/envoy/internal/dispatch/api:api_test",
             "//.github/ci/jobs:envoy-go-race-api_steps"
           ]
