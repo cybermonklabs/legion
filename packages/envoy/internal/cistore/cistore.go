@@ -328,11 +328,10 @@ type State struct {
 	// its generation nor its SettledHash although the snapshot takes Ext's entries again. It is
 	// never written.
 	restored bool
-	// statusesGiveWay says the write this record is made for gives its commit statuses way at the
-	// record's bound (atBounds), so a write from the head's evidence record leaves out every status
-	// the evidence holds (settlementFrom), as a fold leaves out the statuses it dropped from the
-	// record. It is never written.
-	statusesGiveWay bool
+	// giveWay is how much of its commit statuses the write this record is made for leaves out at
+	// the record's bound (atBounds), so a write from the head's evidence record leaves out as much
+	// of what the evidence holds (settlementFrom). It is never written.
+	giveWay giveWay
 }
 
 // RecordExt is what a pull request's record of this build holds beside the build before's fields,

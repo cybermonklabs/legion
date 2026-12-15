@@ -303,14 +303,18 @@ func (s *Store) restores(value evidenceValue, st State) bool {
 	if derivedExt(st.Ext) == nil {
 		return true
 	}
-	if len(derived.Statuses) > 0 || len(derived.Ext.AllStatuses) > 0 {
+	for _, way := range []giveWay{newestGiveWay, statusesGiveWay} {
+		if len(derived.Statuses) == 0 && len(derived.Ext.AllStatuses) == 0 {
+			break
+		}
 		probe := derived
-		if _, err := sealRecord(Key(st.Owner, st.Repo, st.Number, st.SHA), &probe, true, st.Hash(), st.Generation); errors.Is(err, bus.ErrTooLarge) {
-			derived, stale = st, false
-			derived.Statuses, derived.statusesGiveWay = nil, true
-			if !s.settlementFrom(value, nil, &stale)(&derived) {
-				return stale
-			}
+		if _, err := sealRecord(Key(st.Owner, st.Repo, st.Number, st.SHA), &probe, true, st.Hash(), st.Generation); !errors.Is(err, bus.ErrTooLarge) {
+			break
+		}
+		derived, stale = st, false
+		derived.giveWay = way
+		if !s.settlementFrom(value, nil, &stale)(&derived) {
+			return stale
 		}
 	}
 	return settlementReady(st) != settlementReady(derived) || st.Hash() != derived.Hash() ||
@@ -789,9 +793,9 @@ func heldListing(st State) *Listing {
 //     listing-only suite changes and status metadata changes re-arm nothing. A marked merge-window
 //     run replacing no run or a marked window run re-arms only a settled record, keeping SettledHash:
 //     the snapshot excludes it, so a waiting claim keeps its one request and an already-verified
-//     snapshot needs no new request (resettles). Where the write passes the record's bound and its
-//     statuses give way (atBounds, State.statusesGiveWay), it gives the record none of value's
-//     statuses, terminal or newest, as a fold at the bound leaves the record none.
+//     snapshot needs no new request (resettles). Where the write passes the record's bound, value's
+//     statuses give way as State.giveWay says (atBounds): the newest status of each context
+//     first, which the build before's record never holds, then every status.
 //   - On a record the build before wrote last, which holds no Ext, Ext and schema 2 come back with
 //     no change of an entry: the write re-arms nothing and moves no generation (State.restored),
 //     unless the build before last settled the record (marked, SettledEmitted) and this build's
@@ -823,8 +827,11 @@ func (s *Store) settlementFrom(value evidenceValue, listing *Listing, stale *boo
 		}
 		now := s.clock.Now().UnixMilli()
 		next := value.pullFields(*st, now, s.mergeWindowRun)
-		if st.statusesGiveWay {
-			next.statuses, next.ext.AllStatuses = nil, nil
+		if st.giveWay >= newestGiveWay {
+			next.ext.AllStatuses = nil
+		}
+		if st.giveWay == statusesGiveWay {
+			next.statuses = nil
 		}
 		if len(next.checks) == 0 && len(next.suites) == 0 && len(next.statuses) == 0 && len(next.ext.AllStatuses) == 0 &&
 			held == nil && len(st.Checks) == 0 && len(st.Suites) == 0 && len(st.Statuses) == 0 {

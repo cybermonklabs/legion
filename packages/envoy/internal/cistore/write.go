@@ -229,17 +229,34 @@ type boundWrite struct {
 	// refusedFor the refusal of the batch applied whole, which they gave way to.
 	refusedStatuses []string
 	refusedFor      error
+	// newest is how many contexts' newest statuses in any state (Ext's AllStatuses) a write from the
+	// head's evidence record left out to keep a check within its bound, its terminal statuses
+	// kept, zero where it left out none.
+	newest int
 	// dropped is how many statuses the record held that it dropped to keep a check within its
-	// bound, zero where it dropped none, and droppedFor the refusal they were dropped for.
+	// bound, zero where it dropped none, and droppedFor the refusal they, or the newest statuses,
+	// were dropped for.
 	dropped    int
 	droppedFor error
 }
 
+// giveWay is how much of a record's commit statuses a write past the record's bound leaves out
+// (atBounds), least first: none; the newest status of each context in any state (Ext's
+// AllStatuses), which the build before's record never holds; or every status.
+type giveWay int
+
+const (
+	keepStatuses giveWay = iota
+	newestGiveWay
+	statusesGiveWay
+)
+
 // warn logs what gave way at the bound, each line naming head: one WARN line for each of the
-// batch's statuses that gave way, and one line for the record's own statuses it dropped, with
-// how many. write calls it once the write lands, or at once when there is nothing to write.
+// batch's statuses that gave way, and one line for the newest statuses or the record's own
+// statuses it dropped, with how many. write calls it once the write lands, or at once when there
+// is nothing to write.
 func (w boundWrite) warn(logger *logging.Logger, head State) {
-	if len(w.refusedStatuses) == 0 && w.dropped == 0 {
+	if len(w.refusedStatuses) == 0 && w.newest == 0 && w.dropped == 0 {
 		return
 	}
 	attrs := []slog.Attr{
@@ -251,6 +268,10 @@ func (w boundWrite) warn(logger *logging.Logger, head State) {
 	for _, name := range w.refusedStatuses {
 		logger.Warn("ci record refused a commit status past its bound",
 			append(attrs, slog.String("context", name), slog.String("error", w.refusedFor.Error()))...)
+	}
+	if w.newest > 0 {
+		logger.Warn("ci record dropped the newest commit statuses of its contexts to keep a check within its bound",
+			append(attrs, slog.Int("statuses", w.newest), slog.String("error", w.droppedFor.Error()))...)
 	}
 	if w.dropped > 0 {
 		logger.Warn("ci record dropped its commit statuses to keep a check within its bound",
@@ -266,11 +287,16 @@ func (w boundWrite) warn(logger *logging.Logger, head State) {
 //     record is recorded: each logs one WARN line naming the head and the context, and counts as
 //     no change (batch.answer). With nothing else changed the record stays as it was, not
 //     Overflowed, and where the rest fits it is written without them.
+//   - Where the rest still passes a bound and gives the record the newest status of each context in
+//     any state (Ext's AllStatuses), as a write from the head's evidence record does, the rest is
+//     applied once more leaving those out (newestGiveWay), since the build before's record never
+//     holds them: where that fits it is written so, its terminal statuses kept, with one WARN line
+//     naming the head and how many contexts' newest statuses it left out.
 //   - Where the rest still passes a bound and leaves the record statuses, its own or, for a write
 //     from the head's evidence record, every status the evidence holds (settlementFrom), the rest
 //     is applied once more, to the record without its statuses, giving it none
-//     (State.statusesGiveWay): where that fits it is written so, the record's statuses dropped,
-//     with one WARN line naming the head and how many it dropped.
+//     (statusesGiveWay): where that fits it is written so, the record's statuses dropped, with one
+//     WARN line naming the head and how many it dropped.
 //   - Otherwise the record is written as it was, marked Overflowed, as a record with no status to
 //     give way always was (one already Overflowed is not written again), and the write answers the
 //     refusal.
@@ -281,18 +307,19 @@ func (w boundWrite) warn(logger *logging.Logger, head State) {
 // of the batch that gave way names the refusal of the batch applied whole.
 func (s *Store) atBounds(key string, stored func() (State, error), existing bool, b *batch, refused error) (boundWrite, error) {
 	bounded := boundWrite{refusedStatuses: b.statuses(), refusedFor: refused}
-	// fit applies b, without the statuses it carries, to the record as read, with no status at all
-	// when drop is set: the record's own dropped first, and a write from the head's evidence record
-	// giving it none. It answers the record to write, nil where b then changes nothing, or the
-	// bound's refusal (bus.ErrTooLarge) where the result still passes a bound.
-	fit := func(drop bool) ([]byte, error) {
+	// fit applies b, without the statuses it carries, to the record as read, leaving out what way
+	// says: the newest statuses a write from the head's evidence record gives it, or every status,
+	// the record's own dropped first. It answers the record to write, nil where b then changes
+	// nothing, or the bound's refusal (bus.ErrTooLarge) where the result still passes a bound.
+	fit := func(way giveWay) ([]byte, error) {
 		st, err := stored()
 		if err != nil {
 			return nil, err
 		}
 		hash, generation := st.Hash(), st.Generation
-		if drop {
-			st.Statuses, st.statusesGiveWay = nil, true
+		st.giveWay = way
+		if way == statusesGiveWay {
+			st.Statuses = nil
 		}
 		if !b.apply(&st, false) {
 			return nil, nil
@@ -300,7 +327,7 @@ func (s *Store) atBounds(key string, stored func() (State, error), existing bool
 		return sealRecord(key, &st, existing, hash, generation)
 	}
 	if len(bounded.refusedStatuses) > 0 {
-		buf, err := fit(false)
+		buf, err := fit(keepStatuses)
 		if err == nil {
 			bounded.buf = buf
 			return bounded, nil
@@ -310,19 +337,31 @@ func (s *Store) atBounds(key string, stored func() (State, error), existing bool
 		}
 		refused = err
 	}
-	// held is how many statuses the rest leaves the record: a write from the head's evidence record
-	// gives it the evidence's afresh, Ext's AllStatuses naming every context Statuses does.
+	// rest is the record the rest leaves: a write from the head's evidence record gives it the
+	// evidence's statuses afresh, Ext's AllStatuses naming every context Statuses does.
 	rest, err := stored()
 	if err != nil {
 		return boundWrite{}, err
 	}
 	b.apply(&rest, false)
 	held := len(rest.Statuses)
-	if rest.Ext != nil {
+	if rest.Ext != nil && len(rest.Ext.AllStatuses) > 0 {
 		held = max(held, len(rest.Ext.AllStatuses))
+		buf, err := fit(newestGiveWay)
+		if err == nil {
+			if buf != nil {
+				bounded.newest, bounded.droppedFor = len(rest.Ext.AllStatuses), refused
+			}
+			bounded.buf = buf
+			return bounded, nil
+		}
+		if !errors.Is(err, bus.ErrTooLarge) {
+			return boundWrite{}, err
+		}
+		refused = err
 	}
 	if held > 0 {
-		buf, err := fit(true)
+		buf, err := fit(statusesGiveWay)
 		if err == nil {
 			if buf != nil {
 				bounded.dropped, bounded.droppedFor = held, refused
