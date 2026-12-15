@@ -1480,8 +1480,9 @@ async function compare(args: Args) {
         reading.plainBlocks
       );
       return joined.map(({ asParsedAt, at, caret: pathCaret, path, text }) => {
-        // The typed `Zed` in this path's text, which every word shape holds once.
-        const zed = text.indexOf("Zed");
+        // The typed `Zed` in this path's text, which every word shape holds once, at or after the
+        // caret the words went in at: a text's own words can hold `Zed` before it.
+        const zed = text.indexOf("Zed", caret) === -1 ? text.indexOf("Zed") : text.indexOf("Zed", caret);
         const comparison = judge(
           record,
           reading,

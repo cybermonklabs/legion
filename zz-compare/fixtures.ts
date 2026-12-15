@@ -2326,6 +2326,16 @@ const blankEditor = "* AlZedpha\n* * Bravo\n";
 want("10 a blank at the end of pasted words the editor's paste drops is (9)", classOf({ afterTyping: true, box: blankBox, editor: blankEditor, typing: typedAs(" Zed", "paste") }), "typed-syntax");
 want("10 the same blank typed holds no syntax: differs", classOf({ afterTyping: true, box: blankBox, editor: blankEditor, typing: typedAs(" Zed", "keys") }), "differs");
 want("10 (9) needs typed words", classOf({ box: marked, editor: "* Alpha\n*\n* \\- Zed\n  * Bravo\n* Charlie\n" }), "differs");
+// Plan v250: reviewer-item37 a3 is (9). Its text's own words are `Zed`, so the typed `Zed` is the
+// one at the caret the words went in at (run.ts's `typedAt`), not the first in the text; a lost
+// later item outside the typed words still differs.
+const ownZedBox = "- Zed\n\n- - Zed\n\n  2. \n     kid";
+const ownZedEditor = "* Zed\n* \\- Zed\n\n  2. kid\n";
+want("10 (9) where the text's own words hold Zed, the typed Zed at its caret", [
+  classOf({ afterTyping: true, box: ownZedBox, editor: ownZedEditor, typing: typedAs("- Zed", "keys"), typedAt: ownZedBox.indexOf("Zed", 8) }),
+  classOf({ afterTyping: true, box: ownZedBox, editor: ownZedEditor, typing: typedAs("- Zed", "keys"), typedAt: ownZedBox.indexOf("Zed") }),
+  classOf({ afterTyping: true, box: ownZedBox.replace("kid", "kit"), editor: ownZedEditor, typing: typedAs("- Zed", "keys"), typedAt: ownZedBox.indexOf("Zed", 8) }),
+], ["typed-syntax", "differs", "differs"]);
 const strongBox = "- Alpha\n- \n- **Zed**\n  - Bravo\n- Charlie";
 const strongBefore = "- Alpha\n- \n- \n  - Bravo\n- Charlie";
 // The document lost the typed words, as one insertText of `**Zed**` loses them (section 9), and
