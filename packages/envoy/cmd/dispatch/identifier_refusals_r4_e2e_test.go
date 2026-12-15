@@ -480,7 +480,7 @@ func r4NativeCreateIssue(t *testing.T, stack *identifierRoleStack, title string)
 		Path:       "/api/v1/issues",
 		Body:       string(body),
 		Credential: credPersonalPerson,
-		UserAgent:  "r4-create-issue-" + stack.Role,
+		UserAgent:  stack.nextUserAgent("r4-create-issue-" + stack.Role),
 	})
 	if ans.status != http.StatusCreated {
 		t.Fatalf("%s create issue: status=%d body_sha256=%s", stack.Role, ans.status, sha256HexString(string(ans.body))[:12])
@@ -506,7 +506,7 @@ func r4NativeCreateProjectDoc(t *testing.T, stack *identifierRoleStack, name, co
 		Path:       "/api/v1/projects/" + idRefProjectKey + "/artifacts",
 		Body:       string(body),
 		Credential: credPersonalPerson,
-		UserAgent:  "r4-create-doc-" + stack.Role,
+		UserAgent:  stack.nextUserAgent("r4-create-doc-" + stack.Role),
 	})
 	if ans.status != http.StatusCreated {
 		t.Fatalf("%s create project doc: status=%d body=%s", stack.Role, ans.status, string(ans.body))

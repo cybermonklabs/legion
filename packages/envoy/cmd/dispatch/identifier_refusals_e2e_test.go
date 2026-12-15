@@ -1380,6 +1380,9 @@ type identifierSharedRig struct {
 	protectedMu   sync.Mutex
 	protected     []identifierSideTokenPair
 	protectedSeen map[[2]string]bool
+	// nextUserAgent is the harness's identifierRefusalsHarness.nextUserAgent, for a sender that
+	// holds a stack and not the harness (identifierRoleStack.nextUserAgent).
+	nextUserAgent func(prefix string) string
 }
 
 type identifierDutyHolder struct {
@@ -1680,6 +1683,7 @@ func startIdentifierRoleStackWith(t *testing.T, role string, input identifierRol
 	})
 	proc.waitHealthy(t)
 	identifierServesDatabase(proc.url(""), databaseURL)
+	identifierRecordLaunch(databaseURL, proc.Output.String)
 	binarySHA := verifyRunningProcessExecutable(t, "envoy-dispatch-"+role, proc.Cmd.Process.Pid, input.DispatchBin)
 	health := verifyDispatchProcessHealth(t, role, proc, input.DispatchCommit)
 	alignment := identifierRecordProcessAlignment(t, role, input.DispatchCommit, proc)
@@ -2341,7 +2345,7 @@ func (s *identifierRoleStack) signInAndMintTokens(t *testing.T) identifierCreden
 func (s *identifierRoleStack) ensureSeedProject(t *testing.T, key string) {
 	t.Helper()
 	h := s.credentialHeaders(t, credPersonalPerson, http.MethodPost, "/api/v1/projects")
-	h.Set("User-Agent", "idref-seed-project-"+s.Role)
+	h.Set("User-Agent", s.nextUserAgent("seed-project-"+s.Role))
 	body, _ := json.Marshal(map[string]any{
 		"key":              key,
 		"name":             "Identifier Refusals Seed",
@@ -3424,14 +3428,10 @@ func (s *identifierRoleStack) sendBuiltWitnessed(t *testing.T, req identifierBui
 	s.listenerSessionsMu.Unlock()
 	s.readAroundExchange(t, req, identifierAfterExchange)
 	if req.UserAgent != "" {
-		deadline := time.Now().Add(5 * time.Second)
-		for time.Now().Before(deadline) {
+		identifierAwait(identifierAccessLineBound, func() bool {
 			out := s.Process.Output.String()
-			if beforeLogLen <= len(out) && strings.Contains(out[beforeLogLen:], req.UserAgent) {
-				break
-			}
-			time.Sleep(25 * time.Millisecond)
-		}
+			return beforeLogLen <= len(out) && strings.Contains(out[beforeLogLen:], req.UserAgent)
+		})
 	}
 	out := s.Process.Output.String()
 	var slice string
@@ -3701,6 +3701,13 @@ type identifierRefusalsHarness struct {
 func (h *identifierRefusalsHarness) nextUserAgent(prefix string) string {
 	n := h.caseCounter.Add(1)
 	return fmt.Sprintf("l3242-%s-%d", prefix, n)
+}
+
+// nextUserAgent names a request the stack sends as the harness names each request
+// (identifierRefusalsHarness.nextUserAgent), so its access line is the only one that carries it
+// (identifierAccessOf).
+func (s *identifierRoleStack) nextUserAgent(prefix string) string {
+	return s.Rig.nextUserAgent(prefix)
 }
 
 // caseSeq is the Seq every build of id/form is sent with: the first build takes it, warning-build's
@@ -4431,6 +4438,7 @@ func TestIdentifierRefusalsLive(t *testing.T) {
 		baseOnDB:   map[string]*identifierRoleStack{},
 		hookStacks: map[string]*identifierRoleStack{},
 	}
+	rig.nextUserAgent = h.nextUserAgent
 	t.Cleanup(func() {
 		h.stackMu.Lock()
 		extraBases := make([]*identifierRoleStack, 0, len(h.baseOnDB))
@@ -5383,9 +5391,12 @@ func (s *identifierRoleStack) finishInventoryEffectCapture(c identifierInventory
 	guard := identifierTableGuard(c.before, after)
 	window := identifierTimeWindow{Start: c.before.At, End: time.Now()}
 	presented := identifierPresentedSince(s.DatabaseURL, c.presentedAt)
+	read := func() []identifierAccessLine { return identifierAccessLinesFor(identifierDatabaseKey(s.DatabaseURL)) }
 	for _, table := range tables {
 		if _, compared := after.Rows[table]; compared && identifierOwnRequestTables[table] {
-			guard = append(guard, identifierOwnRequestRowChanges(table, identifierSnapshotRowsOf(c.before, table), identifierSnapshotRowsOf(after, table), presented, window)...)
+			beforeRows := identifierSnapshotRowsOf(c.before, table)
+			lines := identifierAwaitAccessLines(read, presented, beforeRows, identifierAccessLineBound)
+			guard = append(guard, identifierOwnRequestRowChanges(table, beforeRows, identifierSnapshotRowsOf(after, table), presented, lines, window)...)
 		}
 	}
 	if ready := s.listenerReadyReports(); ready != c.readyReports {

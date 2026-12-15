@@ -217,14 +217,10 @@ func famKeyedSendObserved(t *testing.T, stack *identifierRoleStack, method, path
 	ans, te := doHTTPRequestWithTE(t, stack.DirectHTTP, method, stack.Process.url(path), idRefCanonicalHost, h, body)
 	winEnd := time.Now().UTC().Add(identifierWindowMargin)
 	if userAgent != "" {
-		deadline := time.Now().Add(5 * time.Second)
-		for time.Now().Before(deadline) {
+		identifierAwait(identifierAccessLineBound, func() bool {
 			out := stack.Process.Output.String()
-			if beforeLogLen <= len(out) && strings.Contains(out[beforeLogLen:], userAgent) {
-				break
-			}
-			time.Sleep(25 * time.Millisecond)
-		}
+			return beforeLogLen <= len(out) && strings.Contains(out[beforeLogLen:], userAgent)
+		})
 	}
 	out := stack.Process.Output.String()
 	var slice string
@@ -451,7 +447,7 @@ func famKeyedCreateIssue(t *testing.T, stack *identifierRoleStack, project, titl
 		Path:       "/api/v1/issues",
 		Body:       famKeyedJSON(t, payload),
 		Credential: credPersonalPerson,
-		UserAgent:  "fam-keyed-seed-issue-" + project,
+		UserAgent:  stack.nextUserAgent("fam-keyed-seed-issue-" + project),
 	})
 	if ans.status != http.StatusCreated {
 		t.Fatalf("%s create issue in %s: status=%d body=%s", stack.Role, project, ans.status, string(ans.body))
@@ -777,7 +773,7 @@ func famKeyedSettleTokenUse(t *testing.T, label string, stack *identifierRoleSta
 			return "stamped", true
 		case due:
 			ans := doHTTPRequest(t, stack.DirectHTTP, http.MethodGet, stack.Process.url("/api/v1/me/agent-tokens"), idRefCanonicalHost,
-				http.Header{"Authorization": {authorization}, "User-Agent": {"fam-keyed-token-use"}}, "")
+				http.Header{"Authorization": {authorization}, "User-Agent": {stack.nextUserAgent("fam-keyed-token-use")}}, "")
 			readStatus = ans.status
 		}
 		return fmt.Sprintf("fresh=%t due=%t last read status=%d", fresh, due, readStatus), false
@@ -866,8 +862,9 @@ func famKeyedSeedOldPathConflict(t *testing.T, w *identifierRoleStack) {
 func famKeyedLiveRun(t *testing.T, stack *identifierRoleStack) string {
 	t.Helper()
 	const path = "/api/v1/going/requests"
-	ans := doHTTPRequest(t, stack.DirectHTTP, http.MethodPost, stack.Process.url(path), idRefCanonicalHost,
-		stack.credentialHeaders(t, credPersonalPerson, http.MethodPost, path),
+	header := stack.credentialHeaders(t, credPersonalPerson, http.MethodPost, path)
+	header.Set("User-Agent", stack.nextUserAgent("fam-keyed-live-run"))
+	ans := doHTTPRequest(t, stack.DirectHTTP, http.MethodPost, stack.Process.url(path), idRefCanonicalHost, header,
 		famKeyedJSON(t, map[string]any{"words": "Which keyed run is this?", "project": ""}))
 	if ans.status != http.StatusCreated {
 		t.Fatalf("%s record going run: status=%d code=%q", stack.Role, ans.status, ans.code())
@@ -1160,6 +1157,8 @@ func famKeyedSeedRecoveryKeys(t *testing.T, w *identifierRoleStack) {
 			SigningKey: w.Rig.signingKey,
 		})
 		auxW.waitHealthy(t)
+		identifierServesDatabase(auxW.url(""), w.DatabaseURL)
+		identifierRecordLaunch(w.DatabaseURL, auxW.Output.String)
 
 		ctx := context.Background()
 		holder, err := w.Pool.Begin(ctx)
