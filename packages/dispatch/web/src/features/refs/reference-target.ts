@@ -35,6 +35,7 @@ import {
   usersQuery,
 } from "../../api/queries";
 import { owesRefresh } from "../../api/query-refresh";
+import { markGathered } from "../../api/reference-read-route";
 import type {
   ArchitectureComponentRead,
   Artifact,
@@ -343,29 +344,32 @@ function singleRead(
 
 /**
  * `options` with its read sent through `together`, the reads of the page the query is drawn on,
- * where that page gathers them and the query names its single read (`singleRead`): the query
- * keeps its key and every option but how it fetches and, for a read an event announces, when it
- * is fetched again, so the record lands where its single read lands, and the hover card, the
- * Conversation and the event refresh rules share it. Every request the query makes then goes
- * through the page's reads - the first, a retry, an event's refresh, a focus read and the
- * whole-cache refresh after a gap in the feed - so none of them is a request of its own. A read
- * an event announces is fetched again only by those (`EVENT_FRESH`, with a read Dispatch answered
- * with its target's absence not read again on focus, `referenceFocus`), whatever its builder
- * gives other surfaces - a project's architecture among them - so a tab shown again sends the
- * page no read of several records for a link nothing changed. A read whose record no event
- * announces (`SingleReadMarks.unannounced`) keeps its own staleness and focus rule, those
- * `options` give it, since no event would read it again: a focus once it is stale reads it
- * again, still through the page's reads. A fetch of a query that already holds data - an event's
- * refresh, a focus read, the refresh after a gap - is a refresh (`ReadsTogether.read`): it goes
- * at the page's next flush, and no reader's hold keeps it back. A query's very first fetch - no
- * data, no error, no failed attempt, never fetched and not marked stale - takes, with no request,
- * the answer another query holds of the same single read where that query says its answer may
- * stand for its siblings' (`referenceReadAnswersSiblings`: every event that refreshes them
- * refreshes it), so two keys of one read make one member. It takes none with a fetch out, since
- * the scheduler forgives an event's refresh as it starts that fetch, and none whose event refresh
- * is still owed (`owesRefresh`), none an event marked stale and none whose last read failed.
- * Every later fetch reads, whatever drives it - a retry, a caller asking again, an event, which
- * can refetch a query before it marks that query's siblings. Elsewhere, `options` as they are.
+ * where that page gathers them and the query names its single read (`singleRead`): the query keeps
+ * its key and every option but how it fetches and, for a read an event announces, when it is
+ * fetched again, so the record lands where its single read lands, and the hover card, the
+ * Conversation and the event refresh rules share it. The function is marked as the page's
+ * (`markGathered`), and every fetch of the key takes its route at its first attempt and keeps it
+ * for its retries (`api/reference-read-route.ts`): a fetch this reader starts, a retry of it, and
+ * an event's refresh, a focus read or the refresh after a gap in the feed while this reader is
+ * subscribed all go through the page's reads, whichever observer of the key wrote the query's
+ * options last, so none of them is a request of its own. A read an event announces is fetched again
+ * only by those (`EVENT_FRESH`, with a read Dispatch answered with its target's absence not read
+ * again on focus, `referenceFocus`), whatever its builder gives other surfaces - a project's
+ * architecture among them - so a tab shown again sends the page no read of several records for a
+ * link nothing changed. A read whose record no event announces (`SingleReadMarks.unannounced`)
+ * keeps its own staleness and focus rule, those `options` give it, since no event would read it
+ * again: a focus once it is stale reads it again, still through the page's reads. A fetch of a
+ * query that already holds data - an event's refresh, a focus read, the refresh after a gap - is a
+ * refresh (`ReadsTogether.read`): it goes at the page's next flush, and no reader's hold keeps it
+ * back. A query's very first fetch - no data, no error, no failed attempt, never fetched and not
+ * marked stale - takes, with no request, the answer another query holds of the same single read
+ * where that query says its answer may stand for its siblings' (`referenceReadAnswersSiblings`:
+ * every event that refreshes them refreshes it), so two keys of one read make one member. It takes
+ * none with a fetch out, since the scheduler forgives an event's refresh as it starts that fetch,
+ * and none whose event refresh is still owed (`owesRefresh`), none an event marked stale and none
+ * whose last read failed. Every later fetch reads, whatever drives it - a retry, a caller asking
+ * again, an event, which can refetch a query before it marks that query's siblings. Elsewhere,
+ * `options` as they are.
  */
 export function readTogetherOptions<TOptions extends { meta?: QueryMeta | undefined }>(
   options: TOptions,
@@ -381,36 +385,39 @@ export function readTogetherOptions<TOptions extends { meta?: QueryMeta | undefi
   return {
     ...options,
     ...freshness,
-    queryFn: (context: QueryFunctionContext) => {
-      const own = context.client.getQueryState(context.queryKey);
-      const refresh = own?.data !== undefined;
-      const firstFetch =
-        own !== undefined &&
-        !refresh &&
-        own.dataUpdateCount === 0 &&
-        own.errorUpdateCount === 0 &&
-        own.fetchFailureCount === 0 &&
-        !own.isInvalidated;
-      if (firstFetch) {
-        const sibling = context.client
-          .getQueryCache()
-          .getAll()
-          .find(
-            (query) =>
-              query.meta?.referenceRead === read &&
-              query.meta?.referenceReadAnswersSiblings === true &&
-              query.state.status === "success" &&
-              query.state.fetchStatus === "idle" &&
-              !query.state.isInvalidated &&
-              !owesRefresh(context.client, query) &&
-              query.state.data !== undefined
-          );
-        if (sibling !== undefined) return sibling.state.data;
-      }
-      // The member is the single read's own body, the data the query's own function answers: the
-      // route answers it by that read's handler (`GET /api/v1/reference-reads`).
-      return together.read(read, enables, refresh);
-    },
+    queryFn: markGathered(
+      (context: QueryFunctionContext) => {
+        const own = context.client.getQueryState(context.queryKey);
+        const refresh = own?.data !== undefined;
+        const firstFetch =
+          own !== undefined &&
+          !refresh &&
+          own.dataUpdateCount === 0 &&
+          own.errorUpdateCount === 0 &&
+          own.fetchFailureCount === 0 &&
+          !own.isInvalidated;
+        if (firstFetch) {
+          const sibling = context.client
+            .getQueryCache()
+            .getAll()
+            .find(
+              (query) =>
+                query.meta?.referenceRead === read &&
+                query.meta?.referenceReadAnswersSiblings === true &&
+                query.state.status === "success" &&
+                query.state.fetchStatus === "idle" &&
+                !query.state.isInvalidated &&
+                !owesRefresh(context.client, query) &&
+                query.state.data !== undefined
+            );
+          if (sibling !== undefined) return sibling.state.data;
+        }
+        // The member is the single read's own body, the data the query's own function answers: the
+        // route answers it by that read's handler (`GET /api/v1/reference-reads`).
+        return together.read(read, enables, refresh);
+      },
+      { enables, loader: together, path: read }
+    ),
   } as TOptions;
 }
 

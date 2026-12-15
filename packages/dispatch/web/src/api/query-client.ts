@@ -28,6 +28,7 @@ import {
   isRetryableQueryError,
   isSearchTimeout,
 } from "./client";
+import { referenceReadRoute, wrapsGathered } from "./reference-read-route";
 import type { DispatchEvent } from "./types";
 
 /** The wait before a failed read's retry when the server asked for none. */
@@ -215,11 +216,13 @@ export class DispatchQueryClient extends QueryClient {
   /** TanStack's defaults, with the query's function wrapped so that each call of it tells
    *  `onAttempt`'s listeners first, and then waits while a write holds the query's reads
    *  (`holdBackReads`); the wrapper hands the function its context and returns what the function
-   *  returns, and a listener that throws fails no read. `skipToken`, an absent function and a
-   *  wrapped one are left as they are. Each observer's render passes a function of its own, so a
-   *  wrapper is made for each call rather than kept. The query's `refetchOnWindowFocus`,
-   *  `refetchOnReconnect` and `refetchInterval` answer `false` for a search that ran past its
-   *  bound (`heldAfterSearchTimeout`). */
+   *  returns, and a listener that throws fails no read. A drawn reference's read runs the route
+   *  its fetch chose at its first attempt (`referenceReadRoute`), whichever observer wrote the
+   *  query's options since. `skipToken`, an absent function and a wrapped one are left as they
+   *  are. Each observer's render passes a function of its own, so a wrapper is made for each call
+   *  rather than kept. The query's `refetchOnWindowFocus`, `refetchOnReconnect` and
+   *  `refetchInterval` answer `false` for a search that ran past its bound
+   *  (`heldAfterSearchTimeout`). */
   override defaultQueryOptions<
     TQueryFnData = unknown,
     TError = DefaultError,
@@ -256,11 +259,16 @@ export class DispatchQueryClient extends QueryClient {
           });
         }
       }
+      const route = referenceReadRoute(
+        this.getQueryCache().get(queryHash),
+        queryFn as QueryFunction
+      ) as QueryFunction<TQueryFnData, TQueryKey>;
       const holds = readHolds.get(this);
-      if (holds === undefined || !holdsRead(holds, context.queryKey)) return queryFn(context);
-      return holdEnded(holds, context).then(() => queryFn(context));
+      if (holds === undefined || !holdsRead(holds, context.queryKey)) return route(context);
+      return holdEnded(holds, context).then(() => route(context));
     };
     this.#told.add(telling);
+    wrapsGathered(telling, queryFn);
     // A fresh object is the parent's own copy, which no caller holds yet.
     if (defaulted === options) return { ...defaulted, queryFn: telling };
     defaulted.queryFn = telling;
