@@ -98,7 +98,9 @@ const (
 	// ClaudeStart (boot id and /proc stat starttime) and ClaudeVersion; the journal uses none of
 	// these as evidence, and leaves each out when zero.
 	JournalHandover JournalKind = "handover"
-	// JournalTake is a take: ID, UUID, Evidence and RowFound, appended before the answer.
+	// JournalTake is a take: ID, UUID, Evidence and RowFound, appended before the answer, and Row
+	// where the row the take rests on is not the attempt's own: its legacy UUID's row, or the
+	// restored row an unjournaled start matched its card to (takeByLegacyRow, takeByRestoredRow).
 	JournalTake JournalKind = "take"
 	// JournalOutput is output of a turn that holds hand-overs: Handovers, MessageID and
 	// ToolUseIDs, appended before the line is forwarded.
@@ -225,6 +227,7 @@ type JournalRecord struct {
 	ClaudeVersion   string           `json:"claude_version,omitempty"`
 	Evidence        string           `json:"evidence,omitempty"`
 	RowFound        bool             `json:"row_found,omitempty"`
+	Row             string           `json:"row,omitempty"`
 	Handovers       []JournalAttempt `json:"handovers,omitempty"`
 	MessageID       string           `json:"message_id,omitempty"`
 	ToolUseIDs      []string         `json:"tool_use_ids,omitempty"`
