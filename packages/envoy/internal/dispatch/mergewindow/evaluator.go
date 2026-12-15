@@ -1507,9 +1507,14 @@ func (e *Evaluator) post(p *publication, c change) {
 			run, readErr := e.GitHub.CheckRun(ctx, p.token, p.owner, p.name, id)
 			appID := e.GitHub.ConfiguredAppID()
 			if readErr == nil && appID > 0 && run.AppID > 0 && run.AppID != appID {
-				if _, deleteErr := lease.Exec(ctx, `delete from merge_window_verdicts where repo = $1 and head_sha = $2 and check_run_id = $3`, repo, c.verdict.Head, id); deleteErr != nil {
-					log.Error("dispatch: merge window: forget a run owned by another App", "error", deleteErr)
+				tag, deleteErr := lease.Exec(ctx, `delete from merge_window_verdicts where repo = $1 and head_sha = $2 and check_run_id = $3`, repo, c.verdict.Head, id)
+				if deleteErr != nil {
+					log.Error("dispatch: merge window: forget a run owned by another App", "check_run", id, "run_app_id", run.AppID, "app_id", appID, "error", deleteErr)
+				} else if tag.RowsAffected() > 0 {
+					log.Info("dispatch: merge window: forget a run owned by another App", "check_run", id, "run_app_id", run.AppID, "app_id", appID)
 				}
+			} else {
+				log.Info("dispatch: merge window: retain a refused run", "check_run", id, "run_app_id", run.AppID, "app_id", appID, "error", readErr)
 			}
 		case hasStatus && !c.create && (status.Status == 404 || status.Status == 410):
 			// GitHub's answer establishes that the target is gone.
