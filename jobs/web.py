@@ -31,10 +31,8 @@ AGENT_VIEW_FILES = [
 ]
 PROOF_FILES = [
     'task-enter.test.ts', 'list-tab.test.ts', 'list-tab-exit.test.ts', 'empty-list-paragraph.test.ts',
-    'emptied-task-before-a-block.test.ts', 'hard-break-before-html.test.ts', 'trailing-hard-break-run.test.ts',
-    'typing-over-task-words.test.ts', 'span-escape.test.ts',
+    'hard-break-before-html.test.ts', 'typing-over-task-words.test.ts', 'span-escape.test.ts',
 ]
-WRITER_CHANGE_FILES = {'emptied-task-before-a-block.test.ts', 'trailing-hard-break-run.test.ts'}
 WRITER_TESTS = '^(TestTheProofWriterKeepsEveryListItemWhereTheTreeHasIt|TestRenderMatchesMilkdownForFixtures|TestBrowserListSpacingRefusesWhatItCannotRead)$'
 
 
@@ -59,11 +57,6 @@ def body(job):
     proof = src / 'packages/proof-editor'
     job.run('proof-typecheck', ['bun', 'run', 'typecheck'], proof)
     for name in PROOF_FILES:
-        # These two test a Markdown writer change that a checkout of main may not hold, and such a
-        # checkout has neither file; every other named file must exist and pass.
-        if name in WRITER_CHANGE_FILES and not (proof / 'tests' / name).exists():
-            print('ABSENT proof-' + name + ': no such file at the checkout', flush=True)
-            continue
         job.run('proof-' + name, ['bun', 'test', '--timeout', '47000', '--preload',
                                  '@legion/test-fixtures/row-deadline', 'tests/' + name], proof)
     job.run('proof-copies', ['bun', 'run', 'check:copies'], proof)

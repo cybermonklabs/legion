@@ -3879,16 +3879,16 @@ for (const plan of dimensionPlans) {
 console.log(`dimension baselines through the checked HTML reading: ${JSON.stringify(baselineReading)}; baseline-differs ${JSON.stringify(dimensionBaselines)}`);
 console.log(`item 37 family baselines through the checked HTML reading: ${JSON.stringify(item37Reading)}; baseline-differs ${JSON.stringify(item37Baselines)}`);
 // Plan v101 item 33: the 14 bullet and numbered HTML blocks after an empty last item differ only by
-// their first line's indentation. A writer that writes an emptied task's marker alone and its box
-// alone on the next line (LINUX-3425's ejection) carries exactly the seven task texts of that
-// family as that writer path; a writer that keeps the box on its marker line carries none. Any
-// other carried baseline fails.
+// their first line's indentation. The tested base's writer, renderer 10, writes an emptied task's
+// marker alone and its box alone on the next line (LINUX-3425's ejection), so exactly the seven task
+// texts of that family are carried as that writer path (plan v246).
 const ejectedTasks = Array.from({ length: 7 }, (_, index) => `task/dimensions/empty-last/html-${index + 1}`);
 console.log(`dimension baselines carried as a writer ejection: ${JSON.stringify(carriedBaselines)}`);
-want("M every dimension baseline reads as GFM's through the checked HTML reading", [
+want("M every dimension baseline reads as GFM's through the checked HTML reading, the seven task texts carried", [
   dimensionBaselines,
-  carriedBaselines.length === 0 || JSON.stringify([...carriedBaselines].sort()) === JSON.stringify(ejectedTasks),
-], [[], true]);
+  [...carriedBaselines].sort(),
+  baselineReading.carried,
+], [[], ejectedTasks, 7]);
 want("P every item 37 family baseline reads as GFM's through the checked HTML reading", item37Baselines, []);
 want("P no baseline is admitted through plan v129's leading-blank-lines writer path", [baselineReading.leadingBreaks, item37Reading.leadingBreaks], [0, 0]);
 // Plan v137 (architect 7151d363): the joined-link reading covers a hard break that ends a link's
@@ -4405,9 +4405,8 @@ want("H v129 the leading-break loss alone: another stored item's word, mark or d
 ], [leadingAdmitted, leadingAdmitted, leadingRefused, leadingRefused, leadingRefused, leadingRefused, leadingRefused, leadingRefused, leadingRefused]);
 // Plan v101 item 33: an emptied task's HTML that a writer ejects through LINUX-3425's exact path
 // is judged against the editor document. A document that already differs from GFM, or any other
-// writer loss, still fails the comparison. The checkout's writer keeps that HTML in the item (it
-// writes the task's marker without its box, a writer loss the item reading judges), so the exact
-// ejection the comparison carries is the earlier writer's output, `ejectedTask`.
+// writer loss, still fails the comparison. The tested base's writer, renderer 10, writes that exact
+// ejection, `ejectedTask`, which is carried (plan v246).
 const taskHtml = "- [ ] Alpha\n- [x] Bravo\n- [ ] \n\n  <pre>\n  literal\n  </pre>";
 const ejectedTask = "* [ ] Alpha\n* [x] Bravo\n*\n[ ] \n  <pre>\n  literal\n  </pre>\n";
 const taskPlan = adHoc(taskHtml);
@@ -4422,11 +4421,11 @@ const taskCases = [
   ["another writer loss", taskReading(taskDocument.blocks, ejectedTask.replace("\n[ ] \n  <pre>\n  literal\n  </pre>", "\n\n<pre>\nliteral\n</pre>"))],
 ] as const;
 want(
-  "M item 33's task-text reading: the checkout's writer keeps the HTML in the item; only the exact writer ejection is carried",
+  "M item 33's task-text reading: the checkout's writer writes the exact ejection, which alone is carried",
   [taskDocument.stored, taskReading(taskDocument.blocks, taskDocument.stored).reading, ...taskCases.map(([name, { reading }]) => [name, reading])],
   [
-    "* [ ] Alpha\n* [x] Bravo\n*\n  <pre>\n  literal\n  </pre>\n",
-    { admitted: 1, carried: 0, leadingBreaks: 0, notHtmlOnly: 0, roundTripDiffers: 0, valueDiffers: 0 },
+    ejectedTask,
+    { admitted: 1, carried: 1, leadingBreaks: 0, notHtmlOnly: 0, roundTripDiffers: 0, valueDiffers: 0 },
     ["carried writer ejection", { admitted: 1, carried: 1, leadingBreaks: 0, notHtmlOnly: 0, roundTripDiffers: 0, valueDiffers: 0 }],
     ["task document already differs from GFM", { admitted: 0, carried: 0, leadingBreaks: 0, notHtmlOnly: 0, roundTripDiffers: 0, valueDiffers: 1 }],
     ["another writer loss", { admitted: 0, carried: 0, leadingBreaks: 0, notHtmlOnly: 0, roundTripDiffers: 1, valueDiffers: 0 }],
@@ -5232,6 +5231,8 @@ for (const [name, text, caret, operation, form, after, afterCaret] of [
   ["v42 line 37: the line a lift leaves is a run wherever it stands (audit/334)", "      +\n* a\n\t- \n        b\n  - 1.", 31, "O5", 3, "      +\n* a\n\n\t- \n        b\n\n  -\n  1. ", 37],
   ["v42 line 37: the line a lift leaves keeps a tab after a quote's marker", "> 1. A\n>   - - \n>     * b\n>        2. \n>        \t- -\n>       1. -\n>", 52, "O5", 3, "> 1. A\n>   - - \n>     * b\n>\n>        2. \n>        \t-\n>           - \n>       1. -\n>", 67],
   ["v42 line 37: the run an item stands right after holds a lift's place", ">- A\n>    1. -\n>        - -\n>            - - \n>          - [ ] ", 45, "O5", 3, ">- A\n>\n>    1. -\n>        - -\n>            -\n>            - \n>          - [ ] ", 60],
+  ["v41 line 37: the same lift with the caret before the line's last blank (census set 1)", "- A\n   2. \n       - - \n       1. ", 21, "O5", 3, "- A\n\n   2. \n       -\n       - \n       1. ", 30],
+  ["v41 line 37: a quoted lift that form 3 writes, so the indented-code refusal does not apply (census set 1)", ">+ A\n>\t- \n>\t    1. -\n>\t  * \n>\t  \t1. -", 20, "O5", 3, ">+ A\n>\n>\t- \n>\t    1.\n>       - \n>\t  * \n>\t  \t1. -", 31],
 ] as const) {
   const plan = adHoc(text);
   const spec = enterAt(text, caret);
