@@ -377,7 +377,22 @@ func sourceHeads(t *testing.T, database *store.Store) []string {
 	return heads
 }
 
-// A push's successful import covers its source in the import pass: a pass within pushCover of that
+// delivered records that the delivery intake handled a GitHub event at at, as delivery.RecordEventAt
+// stamps delivery_settings.last_event_at after each event it handles, saving the delivery settings
+// that row needs where none are saved.
+func delivered(t *testing.T, database *store.Store, at time.Time) {
+	t.Helper()
+	if _, err := database.Pool.Exec(context.Background(), `
+		insert into delivery_settings (deploy_repo, deploy_workflow_path, production_job_names, pr_checks_workflow_path, updated_by, last_event_at)
+		values ('acme/widgets', '.github/workflows/deploy.yml', array['production / production-apply'], '.github/workflows/pr-checks.yml', '{"kind":"system","id":"test"}', $1)
+		on conflict (singleton) do update set last_event_at = excluded.last_event_at
+	`, at); err != nil {
+		t.Fatalf("record the delivery intake's newest event at %s: %v", at, err)
+	}
+}
+
+// A push's successful import covers its source in the import pass while the delivery intake keeps
+// handling GitHub's events (delivered, just before each pass): a pass within pushCover of that
 // import asks GitHub nothing of the source, in either process that serves the database, since the
 // cover is the source row's and not one process's memory. The same pass still imports every source
 // the push did not import: acme/infra, on another repository, and DEV's source on legion/arch's
@@ -422,6 +437,7 @@ func TestAnImportPassRightAfterAPushAsksGitHubNothingOfThePushedSource(t *testin
 			fake.commit = commitTwo
 			installations, heads := fake.lookups()
 
+			delivered(t, database, clock.Now())
 			syncAllLeased(ctx, timer, leases, clock.Now())
 			if moreInstallations, moreHeads := fake.lookups(); moreInstallations-installations != 2 || moreHeads-heads != 2 {
 				t.Fatalf("the pass right after the push made %d installation and %d head lookups; want 2 and 2, acme/infra's and DEV's, and none of the pushed source",
@@ -437,6 +453,7 @@ func TestAnImportPassRightAfterAPushAsksGitHubNothingOfThePushedSource(t *testin
 			}
 
 			clock.Advance(pushCover)
+			delivered(t, database, clock.Now())
 			syncAllLeased(ctx, timer, leases, clock.Now())
 			want[0] = "CORE legion/arch@main " + commitTwo
 			if got := sourceHeads(t, database); !reflect.DeepEqual(got, want) {
@@ -458,16 +475,22 @@ func saveOnRelease(database *store.Store) error {
 }
 
 // A push covers its source only while its own successful import of the branch and head it named is
-// the source's newest write, so the import pass right after a push still imports a source that push
-// leaves uncovered: one whose push import failed, here on a branch GitHub did not have as the
+// the source's newest write and the delivery intake has handled a GitHub event within one pass
+// (SyncInterval) of the pass, so the import pass right after a push still imports a source that
+// push leaves uncovered: one whose push import failed, here on a branch GitHub did not have as the
 // import ran; one whose push import read another head than the push named, as GitHub can answer a
 // head lookup made just after a push with the head before it; one a refresh found failing after its
-// push import; one saved again on another branch after its push import (saveOnRelease); and one
-// saved on another branch as its push's import began, before the import read the source, so that
-// import read the configured branch, which the push did not name. Each pass looks the source's head
-// up once, and the source then records that head with no error. It fails where a push keeps the
-// pass off a source whose newest write is not that push's successful import of the source's
-// configured branch at the head the push named.
+// push import; one saved again on another branch after its push import (saveOnRelease); one saved
+// on another branch as its push's import began, before the import read the source, so that import
+// read the configured branch, which the push did not name; one whose push import stands where no
+// delivery settings hold the intake's newest event, as where the listener or the intake has never
+// handed Dispatch one; and one whose push import stands while the intake's newest event is older
+// than one pass, as while GitHub cannot reach the listener or no intake delivers. Every other row
+// has the intake handle an event just before it arranges the source (delivered), so the row's own
+// reason alone uncovers the source. Each pass looks the source's head up once, and the source then
+// records that head with no error. It fails where a push keeps the pass off a source whose newest
+// write is not that push's successful import of the source's configured branch at the head the push
+// named, or while nothing shows that GitHub's deliveries still reach Dispatch.
 func TestAnImportPassRightAfterAPushStillImportsWhatThePushNoLongerCovers(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -519,10 +542,25 @@ func TestAnImportPassRightAfterAPushStillImportsWhatThePushNoLongerCovers(t *tes
 			pushMain(t, importer, commitOne)
 			importer.afterCalledAt = nil
 		},
+	}, {
+		name: "a source a push covers where no delivery settings hold the intake's newest event",
+		arrange: func(t *testing.T, importer *Importer, database *store.Store, _ *fakeSource) {
+			pushMain(t, importer, commitOne)
+			if _, err := database.Pool.Exec(context.Background(), `delete from delivery_settings`); err != nil {
+				t.Fatalf("delete the delivery settings: %v", err)
+			}
+		},
+	}, {
+		name: "a source a push covers while the intake's newest event is older than one pass",
+		arrange: func(t *testing.T, importer *Importer, database *store.Store, _ *fakeSource) {
+			pushMain(t, importer, commitOne)
+			delivered(t, database, time.Now().Add(-SyncInterval-time.Minute))
+		},
 	}} {
 		t.Run(row.name, func(t *testing.T) {
 			fake := &fakeSource{t: t, files: validFiles()}
 			importer, database := newImporterFixture(t, fake)
+			delivered(t, database, time.Now())
 			row.arrange(t, importer, database, fake)
 			_, heads := fake.lookups()
 

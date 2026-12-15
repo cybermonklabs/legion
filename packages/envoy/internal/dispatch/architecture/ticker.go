@@ -19,13 +19,15 @@ import (
 const SyncInterval = 5 * time.Minute
 
 // pushCover is the longest the import pass leaves a source to the push whose import last
-// refreshed it (ListEnabled). A later push the intake hands over ends the cover at once, whatever
-// becomes of its import (Importer.Pushed), but nothing proves that each later push of the branch
-// arrives: GitHub sends a delivery once, the webhook redelivery sweep asks again only for a
-// delivery the listener refused and only for the three days GitHub keeps it, and a delivery GitHub
-// never made reaches no sweep. So a source a push imported is looked up again within pushCover and
-// one SyncInterval of that import, whether or not another push came, and a source no push has
-// imported, as every source is where no push reaches an importer, at every pass.
+// refreshed it (ListEnabled), and it leaves it so only while the delivery intake keeps handling
+// GitHub's events, the evidence that a later push would reach Dispatch. A later push the intake
+// hands over ends the cover at once, whatever becomes of its import (Importer.Pushed), but nothing
+// proves that each later push of the branch arrives: GitHub sends a delivery once, the webhook
+// redelivery sweep asks again only for a delivery the listener refused and only for the three days
+// GitHub keeps it, and a delivery GitHub never made reaches no sweep. So a source a push imported
+// is looked up again within pushCover and one SyncInterval of that import, whether or not another
+// push came, and a source no push has imported, as every source is where no push reaches an
+// importer, at every pass.
 const pushCover = time.Hour
 
 // architectureImportLease names the lease one import pass runs under. Every pass re-reads each

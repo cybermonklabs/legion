@@ -123,7 +123,9 @@ func PutSettings(ctx context.Context, pool *store.Pool, settings DeliverySetting
 // intake processes a GitHub envelope. The database's clock, not the calling process's, so server
 // processes whose clocks disagree still stamp one clock. Never moves it backward: now() is the
 // statement's transaction start, so an update that started earlier and commits later cannot make
-// the freshness row look staler than it is.
+// the freshness row look staler than it is. Beside the Delivery page, the architecture import pass
+// reads it as its evidence that GitHub's deliveries, a push's among them, reach the intake
+// (architecture.Importer.ListEnabled).
 func RecordEventAt(ctx context.Context, pool *store.Pool) error {
 	_, err := pool.Exec(ctx, `
 		update delivery_settings set last_event_at = greatest(last_event_at, now())

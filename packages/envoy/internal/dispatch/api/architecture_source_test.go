@@ -1155,17 +1155,18 @@ func treeVouch(t *testing.T, handler http.Handler) (vouched, checked time.Time, 
 }
 
 // A source a push's import covers stays trusted on the Architecture page while the import pass
-// runs: each pass vouches for it on the tree the page reads, at 11, 30 and 55 minutes after the
-// push's import alike, and none asks GitHub anything about it, though its branch has moved since
-// with no push, as when GitHub's delivery of a push is lost. The controls are what the page must
-// still see: with no pass for 11 minutes the tree's newest vouch is 11 minutes old, which the page
-// calls stale; the first pass past the cover's hour reads GitHub, records the head the branch moved
-// to, and vouches for the source only as of that read; and a push whose import fails is vouched for
-// only as of the failure it recorded. Each pass is the import pass's two steps, its work list and a
-// sync of each source on it (architecture's syncAll), because architecture.Run's own pass is due on
-// the wall clock, and a second one inside the lease's period would be refused as served. It fails
-// where the tree vouches for a covered source only as of the push's import, which the page calls
-// stale ten minutes on although the importer is healthy.
+// runs and the delivery intake keeps handling GitHub's events: each pass vouches for it on the tree
+// the page reads, at 11, 30 and 55 minutes after the push's import alike, and none asks GitHub
+// anything about it, though its branch has moved since with no push, as when GitHub's delivery of a
+// push is lost. The controls are what the page must still see: with no pass for 11 minutes the
+// tree's newest vouch is 11 minutes old, which the page calls stale; the first pass past the cover's
+// hour reads GitHub, records the head the branch moved to, and vouches for the source only as of
+// that read; and a push whose import fails is vouched for only as of the failure it recorded. Each
+// pass is the import pass's two steps, its work list and a sync of each source on it
+// (architecture's syncAll), because architecture.Run's own pass is due on the wall clock, and a
+// second one inside the lease's period would be refused as served. It fails where the tree vouches
+// for a covered source only as of the push's import, which the page calls stale ten minutes on
+// although the importer is healthy.
 func TestTheTreeKeepsASourceAPushCoversTrustedWhileTheImportPassRuns(t *testing.T) {
 	t.Parallel()
 	// staleAfter is STALE_AFTER_MS of packages/dispatch/web/src/features/architecture/logic/
@@ -1224,6 +1225,18 @@ func TestTheTreeKeepsASourceAPushCoversTrustedWhileTheImportPassRuns(t *testing.
 		clock.Advance(after - since)
 		since = after
 	}
+	// delivered records that the delivery intake handled a GitHub event now, on the importer's
+	// clock, as delivery.RecordEventAt stamps it after each event the intake handles.
+	delivered := func() {
+		t.Helper()
+		if _, err := database.Pool.Exec(ctx, `
+			insert into delivery_settings (deploy_repo, deploy_workflow_path, production_job_names, pr_checks_workflow_path, updated_by, last_event_at)
+			values ('acme/widgets', '.github/workflows/deploy.yml', array['production / production-apply'], '.github/workflows/pr-checks.yml', '{"kind":"system","id":"test"}', $1)
+			on conflict (singleton) do update set last_event_at = excluded.last_event_at
+		`, clock.Now()); err != nil {
+			t.Fatalf("record the delivery intake's newest event: %v", err)
+		}
+	}
 
 	// The push names the head the source already records, so its import only stamps the source.
 	pushed(shaOne, "push_synced_at = last_sync_at")
@@ -1231,6 +1244,7 @@ func TestTheTreeKeepsASourceAPushCoversTrustedWhileTheImportPassRuns(t *testing.
 	before := reads.Load()
 	for _, after := range []time.Duration{11 * time.Minute, 30 * time.Minute, 55 * time.Minute} {
 		advanceTo(after)
+		delivered()
 		pass()
 		vouched, _, commit, failure := treeVouch(t, handler)
 		if age := clock.Now().Sub(vouched); age > staleAfter {
@@ -1250,6 +1264,7 @@ func TestTheTreeKeepsASourceAPushCoversTrustedWhileTheImportPassRuns(t *testing.
 		t.Fatalf("66 minutes after the push's import, with no pass since the one at 55, the tree vouches for legion/arch as of %s back; want more than %s, so the page shows the source of a stopped importer as stale",
 			clock.Now().Sub(vouched), staleAfter)
 	}
+	delivered()
 	pass()
 	if reads.Load() == before {
 		t.Fatal("the pass past the cover's hour asked GitHub nothing about legion/arch; want its head looked up, which repairs a push GitHub never delivered")

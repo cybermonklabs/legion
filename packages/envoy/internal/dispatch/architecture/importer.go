@@ -53,10 +53,12 @@ const SourceColumns = `project_key, id, repo, branch, enabled, installation_id, 
 // column is the source's trusted_at, the newest moment the importer vouched for its model: its
 // last read of the branch from GitHub (last_sync_at), or, while a push's import covers an enabled
 // source (ListEnabled), the newer of that and the newest import pass that found the cover standing
-// (cover_checked_at). Such a pass asks GitHub nothing about the source, and a later push the
-// intake hands over ends the cover at once (Pushed), so a covered source stays trusted while the
-// pass keeps running and is trusted as of the last pass once it stops. A source no push covers, a
-// disabled one and one whose import failed are trusted as of their last read alone.
+// (cover_checked_at). Such a pass asks GitHub nothing about the source. A pass that finds no recent
+// sign that GitHub's deliveries reach the delivery intake reads the branch instead, which ends the
+// cover, and a later push the intake hands over ends it at once (Pushed), so a covered source stays
+// trusted while the pass keeps running and is trusted as of the last pass once it stops. A source
+// no push covers, a disabled one and one whose import failed are trusted as of their last read
+// alone.
 const TreeSourceColumns = `repo, branch, last_commit, last_sync_at,
 	case when enabled and push_synced_at = last_sync_at and last_error is null
 		then greatest(last_sync_at, cover_checked_at) else last_sync_at end,
@@ -232,6 +234,14 @@ type EnabledSource struct {
 // refresh or a push of another branch made, a recorded failure, the Settings save that clears it),
 // leaves push_synced_at behind it and so ends the cover too.
 //
+// A cover stands only while the delivery intake has handled a GitHub event less than one
+// SyncInterval ago on the importer's clock (delivery_settings.last_event_at, which
+// delivery.RecordEventAt stamps after each event the intake handles): the sign that GitHub's
+// deliveries reach the listener, the stream and the intake now, so that a later push of the branch
+// would have ended the cover. With no such event, as while GitHub cannot reach the listener, while
+// no intake delivers, during a quiet spell or where no delivery settings are saved, the pass
+// imports every source.
+//
 // It stamps each source it leaves out with the moment it judged the cover (cover_checked_at), from
 // which the architecture tree trusts that source's model (TreeSourceColumns), in the statement that
 // reads the list. It takes those sources' row locks in project and id order, as Pushed does, so
@@ -245,6 +255,7 @@ func (i *Importer) ListEnabled(ctx context.Context) ([]EnabledSource, error) {
 			with covered as (
 				select project_key, id from architecture_sources
 				where enabled and push_synced_at = last_sync_at and last_error is null and push_synced_at > $2
+				  and exists (select from delivery_settings where singleton and last_event_at > $3)
 				order by project_key, id
 				for update
 			), checked as (
@@ -257,7 +268,7 @@ func (i *Importer) ListEnabled(ctx context.Context) ([]EnabledSource, error) {
 			where enabled
 			  and not exists (select from checked where checked.project_key = s.project_key and checked.id = s.id)
 			order by project_key, id
-		`, now, now.Add(-pushCover))
+		`, now, now.Add(-pushCover), now.Add(-SyncInterval))
 		if err != nil {
 			return err
 		}
