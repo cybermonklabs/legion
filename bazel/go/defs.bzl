@@ -454,7 +454,9 @@ def go_test_part(name, of, args, data = None, deadline = None, check = None, too
     """A part of of's Go test: its sources, dependencies and embedded library with its own args.
 
     Read build attributes, data and the user's env from the inner of a wrapper, and run
-    attributes from its public test. A deadline is inherited unless this part gives its own.
+    attributes from its public test. A deadline is inherited unless this part gives its own;
+    deadline = 0 gives it none, for a part that is no test run of its own (a rig's executable,
+    which its runner calls with test flags, so it must be the Go test binary, not a wrapper).
     Tools, check and daily-compare are per target. cacheable drops an inherited external tag,
     never an explicitly supplied one, nor one a service owner's public test gives, which keeps no
     sandbox exit to show what the external stands for (service_test_tags). Explicit data replaces
@@ -469,6 +471,8 @@ def go_test_part(name, of, args, data = None, deadline = None, check = None, too
         kwargs["gotags"] = build["gotags"]
     if deadline == None:
         deadline = deadline_of(public)
+    elif deadline == 0:
+        deadline = None
     common = dict(
         srcs = build["srcs"],
         embed = build.get("embed", []),

@@ -465,6 +465,8 @@ go_test_part(
     of = "api_test",
     args = [],
     data = [],
+    # The rig calls the executable with test flags: the Go test binary, not the deadline wrapper.
+    deadline = 0,
     gotags = ["e2e"],
     services = [],
     tags = ["manual"],
