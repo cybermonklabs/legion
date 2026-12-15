@@ -162,7 +162,8 @@ task stands"), to what `step` does with `NewReport t r`:
     task to its target, or stop it if it has no target, then settle the attestations.
 23. On an attesting plan, a failed test, step or rejected review of a non-implementing task that
     attests inputs, where some inputs failed: before settling, the task waits at its place, the tasks
-    that need a failed input are told its failed head, and each failed input that stands passed
+    that need a failed input are told its failed head, and each failed input that may go back
+    (`returnable`: it passed, or it is done with no merge of its own, design row 1 of INFRA-3570)
     returns to its last implementation and is entered there by `Entry`, its last `owe_task` or
     `await_agent` there carrying why it failed, then its counted round's tells (`InputReturns`); the
     run the task left ends unless it already waited for attestation. Other tasks are unchanged, keys
@@ -725,19 +726,22 @@ def failedOf (B : Stepping) (ti : Nat) : List String :=
   let T := B.s.tasks.getD ti default
   failedInputs B.s T T.«at» (entryRun B.s.runs T.id T.«at» (stepAt T T.«at»).1.role).1.entry
 
-/-- doc.go "To record a defect": the failure of the step of `T`, at index `i` of `B`, the report naming the step `rt`
-(0 for none), records a defect where `T` implements nothing, its step attests, and either its run attests no input and
-the report names no step, or each input the failure failed is a task that is done. -/
+/-- A defect of the failure of the step of `T`, at index `i` of `B`, the report naming the step `rt` (0 for none): `T`
+implements nothing, its step attests, and either its run attests no input and the report names no step, or each input
+the failure failed is a task on main, done with its own merge (`onMain`). doc.go:586-588 at f8914bc65563 still says
+"is done"; design row 1 of INFRA-3570 (dispatch://INFRA-3570/artifact/design-2026-12-15-md, LEGION's ruling of 18:08Z;
+ModelRows' rule-2-for-go.md, "The report path (1a)") narrows it to inputs on main, as the copy's `defectOf` reads, and
+`DocGoDiffers.done_no_merge` (`ProofsReturn.lean`) is a report where the two differ. -/
 def DefectAt (B : Stepping) (i : Nat) (rt : Int64) : Prop :=
   let T := B.s.tasks.getD i default
   implements T = false ∧ (stepAt T T.«at»).2 = true ∧ (stepAt T T.«at»).1.attests = true ∧
     (attestedInputs B.s T T.«at» = [] ∧ rt = 0 ∨
-      failedOf B i ≠ [] ∧ ∀ id ∈ failedOf B i, (taskOf B.s.tasks id).2 = true ∧ isDone (taskOf B.s.tasks id).1 = true)
+      failedOf B i ≠ [] ∧ ∀ id ∈ failedOf B i, (taskOf B.s.tasks id).2 = true ∧ onMain (taskOf B.s.tasks id).1 = true)
 
 instance (B : Stepping) (i : Nat) (rt : Int64) : Decidable (DefectAt B i rt) := by unfold DefectAt; infer_instance
 
 /-- The words a recorded defect gives (doc.go "To record a defect"): the step, its role, the failure's Summary as its
-row holds it, and the done inputs it failed, or that its run attests no input. -/
+row holds it, and the inputs on main it failed, or that its run attests no input. -/
 def defectWhy (B : Stepping) (i : Nat) : String :=
   let T := B.s.tasks.getD i default
   let role := (stepAt T T.«at»).1.role
@@ -2055,21 +2059,21 @@ theorem failedInputs_nil {s : State} {t : Task} {p e : Int64} (h : attestedInput
   unfold failedInputs
   simp [h]
 
-/-- The copy's loop over the inputs a failure failed refuses at the first that is not a done task. -/
+/-- The copy's loop over the inputs a failure failed refuses at the first that is not a task on main. -/
 theorem doneLoop (tasks : List Task) : ∀ F : List String,
     (forIn (m := Id) F ((none : Option (String × Bool)), ()) (fun id _ =>
-      if (!(taskOf tasks id).snd || !isDone (taskOf tasks id).fst) = true then
+      if (!(taskOf tasks id).snd || !onMain (taskOf tasks id).fst) = true then
         pure (ForInStep.done (some ("", false), ())) else pure (ForInStep.yield (none, ())))).1 =
-      if ∀ id ∈ F, (taskOf tasks id).2 = true ∧ isDone (taskOf tasks id).1 = true then none else some ("", false)
+      if ∀ id ∈ F, (taskOf tasks id).2 = true ∧ onMain (taskOf tasks id).1 = true then none else some ("", false)
   | [] => rfl
   | id :: F => by
     rw [List.forIn_cons]
-    by_cases h : (taskOf tasks id).2 = true ∧ isDone (taskOf tasks id).1 = true
-    · have hb : (!(taskOf tasks id).snd || !isDone (taskOf tasks id).fst) = false := by simp [h.1, h.2]
+    by_cases h : (taskOf tasks id).2 = true ∧ onMain (taskOf tasks id).1 = true
+    · have hb : (!(taskOf tasks id).snd || !onMain (taskOf tasks id).fst) = false := by simp [h.1, h.2]
       rw [ite_eq_right (by rw [hb]; decide)]
       change (forIn (m := Id) F ((none : Option (String × Bool)), ()) _).1 = _
       rw [doneLoop tasks F]
-      by_cases hall : ∀ x ∈ F, (taskOf tasks x).2 = true ∧ isDone (taskOf tasks x).1 = true
+      by_cases hall : ∀ x ∈ F, (taskOf tasks x).2 = true ∧ onMain (taskOf tasks x).1 = true
       · rw [ite_eq_left hall, ite_eq_left]
         intro x hx
         rcases List.mem_cons.mp hx with rfl | hx
@@ -2077,21 +2081,23 @@ theorem doneLoop (tasks : List Task) : ∀ F : List String,
         · exact hall x hx
       · rw [ite_eq_right hall, ite_eq_right]
         exact fun h' => hall fun x hx => h' x (List.mem_cons_of_mem _ hx)
-    · have hb : (!(taskOf tasks id).snd || !isDone (taskOf tasks id).fst) = true := by
-        cases h1 : (taskOf tasks id).2 <;> cases h2 : isDone (taskOf tasks id).1 <;> simp_all
+    · have hb : (!(taskOf tasks id).snd || !onMain (taskOf tasks id).fst) = true := by
+        cases h1 : (taskOf tasks id).2 <;> cases h2 : onMain (taskOf tasks id).1 <;> simp_all
       rw [ite_eq_left hb]
       rw [ite_eq_right (fun hall => h (hall id List.mem_cons_self))]
       rfl
 
-/-- The copy's `defectOf` reads as doc.go "To record a defect" says: it records one where `T` implements nothing, its
-step attests, and either its run attests no input and the report names no step, or each input the failure failed is
-a task that is done; the words name the step, its role, its Summary and the done inputs. -/
+/-- The copy's `defectOf` reads as design row 1 of INFRA-3570 says (dispatch://INFRA-3570/artifact/design-2026-12-15-md,
+LEGION's ruling of 18:08Z; ModelRows' rule-2-for-go.md, "The report path (1a)"): it records one where `T` implements
+nothing, its step attests, and either its run attests no input and the report names no step, or each input the failure
+failed is a task on main, done with its own merge (`onMain`); the words name the step, its role, its Summary and the
+inputs. doc.go:586-588 at f8914bc65563 still says "is done" (`DocGoDiffers.done_no_merge`, `ProofsReturn.lean`). -/
 theorem defectOf_spec (s : State) (T : Task) (rt : Int64) :
     let role := (stepAt T T.«at»).1.role
     let F := failedInputs s T T.«at» (entryRun s.runs T.id T.«at» role).1.entry
     let C := implements T = false ∧ (stepAt T T.«at»).2 = true ∧ (stepAt T T.«at»).1.attests = true ∧
       (attestedInputs s T T.«at» = [] ∧ rt = 0 ∨
-        F ≠ [] ∧ ∀ id ∈ F, (taskOf s.tasks id).2 = true ∧ isDone (taskOf s.tasks id).1 = true)
+        F ≠ [] ∧ ∀ id ∈ F, (taskOf s.tasks id).2 = true ∧ onMain (taskOf s.tasks id).1 = true)
     (defectOf s T rt).2 = decide C ∧
     (C → (defectOf s T rt).1 =
       if attestedInputs s T T.«at» = [] then
@@ -2121,7 +2127,7 @@ theorem defectOf_spec (s : State) (T : Task) (rt : Int64) :
         rfl
     · rw [ite_eq_right (by simpa using ha)]
       rw [RoundRules.bind_id, doneLoop s.tasks F]
-      by_cases hall : ∀ x ∈ F, (taskOf s.tasks x).2 = true ∧ isDone (taskOf s.tasks x).1 = true
+      by_cases hall : ∀ x ∈ F, (taskOf s.tasks x).2 = true ∧ onMain (taskOf s.tasks x).1 = true
       · rw [ite_eq_left hall]
         by_cases hne : F = []
         · have hC : ¬ C := by
@@ -6223,13 +6229,17 @@ def failedReturnedEnd (s : State) (t : Core.Time) (r : Report) : List Effect :=
   else [endStepOf { worked s t r with result := ResultFailed }]
 
 /--
-The return of the failed input `id` from the stepping `B` (doc.go "To return the inputs"), for the attesting task `t`
-whose row at its place is `row`: an input that does not stand passed, or has no implementing place, stays as it is.
+The return of the failed input `id` from the stepping `B` (design row 1 of INFRA-3570's report path 1a,
+dispatch://INFRA-3570/artifact/design-2026-12-15-md, LEGION's ruling of 18:08Z; ModelRows' rule-2-for-go.md, "The
+report path (1a)"), for the attesting task `t` whose row at its place is `row`: an input that may not go back (not
+`returnable`: it neither passed nor is done with no merge of its own), or has no implementing place, stays as it is.
 Else it moves to its last implementing place, running, its wait cleared and its pass count raised, a review round
-counted on it where `round` (ended at the place it left, read on its own pull request), and that place is entered
-moved back with no notice told (`Entry`, whose cases are the owe, the agent wait, the children wait, the retro hold and
-the merge). Of that entry's effects only the last `owe_task` or `await_agent` of the input changes, to carry why it
-failed (`FailureMark`); then the round's tells. The allocator and the agent waits are left to the effects.
+counted on it where `round` or where it was done (ended at the place it left, read on its own pull request), and that
+place is entered moved back with no notice told (`Entry`, whose cases are the owe, the agent wait, the children wait,
+the retro hold and the merge). Of that entry's effects only the last `owe_task` or `await_agent` of the input
+changes, to carry why it failed (`FailureMark`); then the round's tells. The allocator and the agent waits are left to
+the effects. doc.go:593-596 at f8914bc65563 still moves only an input that stands passed
+(`DocGoDiffers.done_no_merge`, `ProofsReturn.lean`).
 -/
 def InputReturn (B : Stepping) (t : Task) (row : Row) (carried : Handoff) (round : Bool) (id : String)
     (s' : State) (effs : List Effect) : Prop :=
@@ -6237,11 +6247,11 @@ def InputReturn (B : Stepping) (t : Task) (row : Row) (carried : Handoff) (round
   let input := B.s.tasks.getD k default
   let moved := { input with «at» := lastImplementation input, state := TaskRunning, wait := "",
                             pass := input.pass + 1 }
-  let counted := if round then countRound B.s moved (ownPull moved) input.«at» else (moved, [])
+  let counted := if round || isDone input then countRound B.s moved (ownPull moved) input.«at» else (moved, [])
   let why : FailedInput := { task := t.id, place := t.«at», input := id, head := input.passedHead,
                              reviewHead := row.decision.head, reviewBody := row.decision.body }
-  (input.state ≠ TaskPassed ∨ lastImplementation input = 0 → s' = B.s ∧ effs = B.effects) ∧
-  (input.state = TaskPassed → lastImplementation input ≠ 0 →
+  (returnable input = false ∨ lastImplementation input = 0 → s' = B.s ∧ effs = B.effects) ∧
+  (returnable input = true → lastImplementation input ≠ 0 →
     ∃ s1 entered marked tells,
       Entry B k counted.1 true carried "" default [] s1 (B.effects ++ entered) ∧
       FailureMark (B.effects ++ entered) marked B.effects.length id why ∧
@@ -6255,10 +6265,10 @@ def InputReturns (t : Task) (row : Row) (carried : Handoff) (round : Bool) :
   | id :: ids, B, R => ∃ s' effs, InputReturn B t row carried round id s' effs ∧
       InputReturns t row carried round ids { s := s', effects := effs, «at» := B.«at» } R
 
-/-- The inputs return (doc.go "To return the inputs"): `T` waits for its attestation at its place, each failed input
-that passed is back at its last implementing place, every other task as it was. In order: `T` waits, the tasks that
-need a failed input are told its failed head, each failed input is returned (`InputReturns`), and the run `T` left ends
-unless `T` already waited for attestation; then the attestations settle. -/
+/-- The inputs return (design row 1 of INFRA-3570's report path 1a): `T` waits for its attestation at its place, each
+failed input that may go back (`returnable`) is back at its last implementing place, every other task as it was. In
+order: `T` waits, the tasks that need a failed input are told its failed head, each failed input is returned
+(`InputReturns`), and the run `T` left ends unless `T` already waited for attestation; then the attestations settle. -/
 def ReturnsInputs (s : State) (t : Core.Time) (r : Report) (out : State × List Effect) : Prop :=
   let B := failBase s t r
   let i := Case.index s r
@@ -6269,7 +6279,7 @@ def ReturnsInputs (s : State) (t : Core.Time) (r : Report) (out : State × List 
     pre.s.movedAt = t ∧ pre.s.tasks.map (·.id) = s.tasks.map (·.id) ∧
     (pre.s.tasks.getD i default).wait = WaitAttestation ∧ (pre.s.tasks.getD i default).«at» = (s.tasks.getD i default).«at» ∧
     (∀ j, j ≠ i → (∀ id ∈ failed, (B.s.tasks.getD j default).id ≠ id) → pre.s.tasks.getD j default = B.s.tasks.getD j default) ∧
-    (∀ id ∈ failed, (B.s.tasks.getD (taskIndex B.s.tasks id).1 default).state = TaskPassed →
+    (∀ id ∈ failed, returnable (B.s.tasks.getD (taskIndex B.s.tasks id).1 default) = true →
       lastImplementation (B.s.tasks.getD (taskIndex B.s.tasks id).1 default) ≠ 0 →
       (pre.s.tasks.getD (taskIndex B.s.tasks id).1 default).«at» =
         lastImplementation (B.s.tasks.getD (taskIndex B.s.tasks id).1 default)) ∧
@@ -6366,24 +6376,21 @@ theorem waitAttestation_state (st : Stepping) (ti : Nat) :
 theorem inputReturn_step (p : Stepping) (t : Task) (row : Row) (c : Handoff) (round : Bool) (id : String) :
     InputReturn p t row c round id (returnInputStep p t row c round id).s (returnInputStep p t row c round id).effects ∧
       (returnInputStep p t row c round id).«at» = p.«at» := by
-  by_cases hc : ((p.s.tasks.getD (taskIndex p.s.tasks id).1 default).state != TaskPassed ||
+  by_cases hc : (!returnable (p.s.tasks.getD (taskIndex p.s.tasks id).1 default) ||
       lastImplementation (p.s.tasks.getD (taskIndex p.s.tasks id).1 default) == 0) = true
   · rw [returnInputStep_skipped p t row c round id hc]
     refine ⟨⟨fun _ => ⟨rfl, rfl⟩, fun hp hl => ?_⟩, rfl⟩
-    have hc' := hc
-    simp only [Bool.or_eq_true, bne_iff_ne, ne_eq, beq_iff_eq] at hc'
-    rcases hc' with h | h
-    · exact absurd hp h
-    · exact absurd h hl
-  · have hmove : ((p.s.tasks.getD (taskIndex p.s.tasks id).1 default).state != TaskPassed ||
+    simp [hp, hl] at hc
+  · have hmove : (!returnable (p.s.tasks.getD (taskIndex p.s.tasks id).1 default) ||
         lastImplementation (p.s.tasks.getD (taskIndex p.s.tasks id).1 default) == 0) = false := by simpa using hc
-    have hpass : (p.s.tasks.getD (taskIndex p.s.tasks id).1 default).state = TaskPassed := by
-      simp only [Bool.or_eq_false_iff, bne_eq_false_iff_eq] at hmove
-      exact hmove.1
+    have hgoes : returnable (p.s.tasks.getD (taskIndex p.s.tasks id).1 default) = true ∧
+        lastImplementation (p.s.tasks.getD (taskIndex p.s.tasks id).1 default) ≠ 0 := by
+      simpa using hmove
     have hne : p.s.tasks ≠ [] := by
       rintro h
-      rw [h, List.getD_nil] at hpass
-      exact absurd hpass (by decide)
+      have hg := hgoes.1
+      rw [h, List.getD_nil] at hg
+      exact absurd hg (by decide)
     obtain ⟨hti, hlt⟩ := taskIndex_getD_self (id := id) hne
     have hid := returnedInput_id p.s id round
     obtain ⟨-, -, -, hE⟩ := enters (B := p) (i := (taskIndex p.s.tasks id).1) (T' := (returnedInput p.s id round).1)
@@ -6423,9 +6430,9 @@ theorem inputReturn_step (p : Stepping) (t : Task) (row : Row) (c : Handoff) (ro
     obtain ⟨L, ws, hs, ha⟩ := hstate
     refine ⟨⟨fun h => ?_, fun _ _ => ⟨_, entered, marked, tells, hE', hfm, hef, hk, L, ws, hs⟩⟩, ha⟩
     rcases h with h | h
-    · exact absurd hpass h
-    · simp only [Bool.or_eq_false_iff, beq_eq_false_iff_ne] at hmove
-      exact absurd h hmove.2
+    · rw [hgoes.1] at h
+      exact absurd h (by decide)
+    · exact absurd h hgoes.2
 
 /-- The copy's returns of the failed inputs are the returns `InputReturns` describes. -/
 theorem inputReturns_trace (t : Task) (row : Row) (c : Handoff) (round : Bool) (a : Core.Time) :
@@ -6507,13 +6514,6 @@ theorem getD_at_of_noTaskMoves_base {a b : List Task} (h : NoTaskMoves a b) (i :
   simp only [List.getD_eq_getElem?_getD]
   cases hb : b[i]? <;> cases ha : a[i]? <;> simp_all [Function.comp]
 
-theorem getD_state_of_noTaskMoves_base {a b : List Task} (h : NoTaskMoves a b) (i : Nat) :
-    (b.getD i default).state = (a.getD i default).state := by
-  have h' := congrArg (fun m => (m[i]?).map fun p : String × Int64 × String × String × Int64 => p.2.2.1) h
-  simp only [List.getElem?_map, Option.map_map] at h'
-  simp only [List.getD_eq_getElem?_getD]
-  cases hb : b[i]? <;> cases ha : a[i]? <;> simp_all [Function.comp]
-
 /-- A failed attestation that records no defect returns its inputs before the attestations settle. -/
 theorem clause_inputsReturn (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ LateReviewed s r)
     (hF : FailedAttest s t r)
@@ -6531,13 +6531,10 @@ theorem clause_inputsReturn (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ L
     simp only [List.length_map] at this
     rw [this]
     exact hi
-  have hstate : ((failBase s t r).s.tasks.getD (Case.index s r) default).state ≠ TaskPassed := by
-    rw [getD_state_of_noTaskMoves_base k6]
-    exact hv.1.1.1.1.2.2.2
   have hR := returnAttested_returns (failBase s t r) (Case.index s r) (carried s t r) (failRound s r)
-    hlen katt himp hin hf hstate
+    hlen katt himp hin hf
   have hP := returnAttested_places (failBase s t r) (Case.index s r) (carried s t r) (failRound s r)
-    hlen katt himp hin hf hstate
+    hlen katt himp hin hf
   obtain ⟨hr, hap, hmat, hids, hw, hat, hother, m, hm⟩ := hR
   have heq : returnAttested (failBase s t r) (Case.index s r) (carried s t r) (failRound s r) =
       (true, (returnAttested (failBase s t r) (Case.index s r) (carried s t r) (failRound s r)).2) := by
