@@ -200,7 +200,7 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 	// ListInstallationRepositoriesByID and the listings that ask for a token for each page mint
 	// indirectly, and a new method might do the same.
 	nonMinters := map[string]bool{
-		"AppIdentity": true, "ArtifactZip": true, "Branch": true, "CheckRun": true, "ClosePullRequest": true,
+		"AppIdentity": true, "AppJWTCalls": true, "ArtifactZip": true, "Branch": true, "CheckRun": true, "ClosePullRequest": true,
 		"BranchRuleChecks": true, "CommitCheckRuns": true, "CommitCheckSuites": true, "CommitOnBranch": true, "CommitStatuses": true,
 		"CreateCheckRun": true, "CreateIssueComment": true, "DefaultBranch": true, "Deliveries": true, "DeliveryPermissions": true,
 		"Dir": true, "DirFiles": true, "File": true, "GraphQL": true, "HasCommit": true,

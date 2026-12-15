@@ -29,6 +29,7 @@ import {
   recordDeploy,
   retractCheckResult,
 } from "./api";
+import { recordClipboard } from "./clipboard";
 import { tabWalk } from "./focus";
 import { nextFrames } from "./frames";
 import { seedWholeIssue, type WholeIssueSeed } from "./issue-layout-seed";
@@ -810,7 +811,7 @@ test("the Verification view draws a check's links, its agent's role and a child'
 test("the Verification view is worked by the keyboard alone", async ({ browser }) => {
   test.setTimeout(180_000);
   await phase(browser, seedWholeIssue, async (page, seeded) => {
-    await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+    const copied = await recordClipboard(page);
     await recordPass(seeded, "1 passed, a second time");
     const [{ slug: specSlug }, { slug: verificationSlug }, coverage, results] = await Promise.all([
       getArtifact(seeded.specArtifactId),
@@ -934,10 +935,10 @@ test("the Verification view is worked by the keyboard alone", async ({ browser }
     );
     await page.keyboard.press("Enter");
     await expect
-      .poll(() => page.evaluate(() => navigator.clipboard.readText()), {
-        message: "Enter on the copy control does not put check 1's whole command on the clipboard",
+      .poll(copied, {
+        message: "Enter on the copy control does not write check 1's whole command",
       })
-      .toBe(command);
+      .toEqual([command]);
     await walk(
       check1.locator("[data-verification-earlier]"),
       "Tab does not reach check 1's line of earlier results"

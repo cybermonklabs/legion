@@ -13,6 +13,7 @@ import (
 
 	"github.com/google/go-github/v93/github"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/httpoutage"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
@@ -94,8 +95,9 @@ func (c *Client) buildREST() error {
 
 	// From the network out: the request observer and the native receipts, which each record an
 	// answer when its headers arrive, before any body read; the limit classifier and the body
-	// bound (readRESTAnswer); then the rate counter, which reads the bounded answer they leave
-	// (restAnswer.Bytes). Requests without a REST call (GraphQL and artifact storage) share the
+	// bound (readRESTAnswer); the rate counter, which reads the bounded answer they leave
+	// (restAnswer.Bytes); then, in shared, the attempt record, the shared hold and the App's mark
+	// (githubrate.WithApp). Requests without a REST call (GraphQL and artifact storage) share the
 	// observer, the receipts and the counter, and read their own answers.
 	var network http.RoundTripper = requestObserverTransport{client: c, base: base, prefix: strings.TrimSuffix(origin.EscapedPath(), "/")}
 	if c.rate != nil {
@@ -129,7 +131,13 @@ func (c *Client) buildREST() error {
 			githubreads.NoteSent(call.caller)
 		}
 		call.answer = nil // A redirect starts another round trip of the same call.
-		response, err := counted.RoundTrip(req.WithContext(call.bounded))
+		bounded := call.bounded
+		if c.rate != nil && call.scope == c.appScope && req.Header.Get("Authorization") != "" && c.isAPIOrigin(req.URL) {
+			// Mark each authenticated hop, not the whole call: a redirect outside the
+			// API origin must not inherit App attribution after its credential is removed.
+			bounded = githubrate.WithApp(bounded, c.rateApp)
+		}
+		response, err := counted.RoundTrip(req.WithContext(bounded))
 		if call.answer != nil && call.answer.limited != nil {
 			// Note the answer before the ledger write, which can outlive the caller.
 			noteFailure(call.caller, limitNoted(call.request.Method, call.request.URL.String(), call.answer.limited))

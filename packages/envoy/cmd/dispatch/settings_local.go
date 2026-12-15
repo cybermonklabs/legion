@@ -99,6 +99,9 @@ var _ = declareSettingGroup(settingGroup{
 		// kept for one release: decisions-step
 		{Name: "DISPATCH_TEST_HOLD_DECISIONS_STEP", Required: "no",
 			Description: "Set to `1` so a test process runs no phase of the decisions step - the backfill of the asks and ask followers the release before wrote, and the catch-up of what a process of another build writes - at boot or on its tick, so a test driver's own command (`envoy-dispatch backfill-graph-store`) makes the first move. Set only with `DISPATCH_TEST_HOOKS=1`."},
+		// kept for one release: decisions-step
+		{Name: "DISPATCH_TEST_DECISIONS_STEP_INTERVAL", Default: "`30s`", Required: "no",
+			Description: "Pause between decisions step ticks in a test process, instead of the 30 seconds a deployment waits; a positive Go duration. Set only with `DISPATCH_TEST_HOOKS=1`."},
 		{Name: "DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START", Required: "no",
 			Description: "Set to `1` so a test process runs the architecture import's first pass as it starts, rather than at a random moment within its first 5 minutes, for an end-to-end test that must see a pass inside its window. Set only with `DISPATCH_TEST_HOOKS=1`."},
 		{Name: "DISPATCH_TEST_CI_RECONCILE_AT_START", Required: "no",
@@ -113,6 +116,8 @@ var _ = declareSettingGroup(settingGroup{
 			Description: "How often a test process's delivery reconcile pass runs, in place of the five minutes a deployment runs it at; a positive Go duration, for an end-to-end test only and never a real deployment. Set only with `DISPATCH_TEST_HOOKS=1`."},
 		{Name: "DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL", Default: "`1m`", Required: "no",
 			Description: "How often a test process's maintenance sweep runs - the Idempotency-Keys and spent DPoP proofs past their windows, and the deliveries a process that died left owed - in place of the minute a deployment runs it at; a positive Go duration, for an end-to-end test only and never a real deployment. Set only with `DISPATCH_TEST_HOOKS=1`."},
+		{Name: "DISPATCH_TEST_TASK_PROGRESS_MAINTENANCE", Default: "`1m`", Required: "no",
+			Description: "How often a test process's task progress reconciliation runs a round after its boot round, in place of the minute a deployment runs it at; a positive Go duration of at most `1m`, for an end-to-end test that reaches the round of the maintenance tick without a minute's wait, and never a real deployment. The worker's test hook, `GET /api/v1/issues/_test/task-progress-worker`, answers the period in force. Set only with `DISPATCH_TEST_HOOKS=1`."},
 		{Name: "DISPATCH_TEST_PROCESS_HEARTBEAT", Default: "`" + processes.HeartbeatInterval.String() + "`", Required: "no",
 			Description: "How often a test process stamps its row in the registry of live server processes, in place of the heartbeat a deployment runs it at. The live window stays three heartbeat intervals long. A process refused at boot waits that window and one heartbeat for the process that refused it to stop counting as live. A positive Go duration, for an end-to-end test only and never a real deployment. Set only with `DISPATCH_TEST_HOOKS=1`."},
 		{Name: "DISPATCH_TEST_COVERAGE_FILL_TIMEOUT", Required: "no",

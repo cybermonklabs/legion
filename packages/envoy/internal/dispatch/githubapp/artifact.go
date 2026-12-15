@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strconv"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/clock"
 )
 
@@ -84,7 +85,7 @@ func (c *Client) ArtifactZip(ctx context.Context, token, owner, repo string, id,
 // request that carries no Authorization header, with its own call timeout. Only a 200 within
 // the bound is accepted. An error names the artifact and, if available, the status.
 func (c *Client) fromStorage(ctx context.Context, what, location string, limit int64) ([]byte, int, http.Header, error) {
-	bounded, cancel := c.requestDeadline.WithTimeout(clock.Real(), ctx, c.callTimeout())
+	bounded, cancel := c.requestDeadline.WithTimeout(clock.Real(), githubrate.WithoutCounting(ctx), c.callTimeout())
 	defer cancel()
 	request, err := http.NewRequestWithContext(bounded, http.MethodGet, location, nil)
 	if err != nil {

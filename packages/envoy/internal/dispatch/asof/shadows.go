@@ -23,6 +23,7 @@ var shadows = [...]shadow{
 	// before the cut to count a topic in published_destinations.
 	{Table: "events", Definition: createdByTheCut("events")},
 	{Table: "issues", Definition: issuesShadow},
+	{Table: "delivery_rank_issue_revisions", Definition: deliveryRankIssueRevisionsShadow},
 	{Table: "issue_links", Definition: issueLinksShadow},
 	{Table: "issue_external_links", Definition: issueExternalLinksShadow},
 	{Table: "issue_components", Definition: issueComponentsShadow},
@@ -340,6 +341,12 @@ var MachineryTables = map[string]string{
 		"That progress selects the statement of a meaning search, at the present and at a cut " +
 		"(api/search.go, meaningStatementFor and meaningStatementAtACut), and whether the present's issue arm " +
 		"reads the issue vectors the fill has not labelled (api/search.go, searchLabelFillDone). " +
+		"It holds no Dispatch content.",
+	"issue_task_progress_rules": "It holds, for each issue, the version and the rule its present stored task count was read by. " +
+		"That stamp validates the reading rule of the present cached count, at the present and at a cut " +
+		"(docs.TaskProgressDrift, which api's tasksAtTheCutStatement reads), where the shadows of artifacts and artifact_versions " +
+		"and the test of the latest version at the cut still decide which version the cut holds, " +
+		"so a stamp of a later version never makes a cut trust that version's count. " +
 		"It holds no Dispatch content.",
 	"search_text_versions_fill": "It holds the cursor of the keyword table's fill, the time the fill reached and the token its pass's marks carry. " +
 		"That reach decides whether a search at a cut is answered or refused (store.TextVersionsAt), " +
