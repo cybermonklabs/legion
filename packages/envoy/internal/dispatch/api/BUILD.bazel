@@ -2204,8 +2204,7 @@ _API_PART_TAGS = ["resources:memory:7500"]
 # one compiled pattern (testing/internal/testdeps.MatchString), so a -test.skip beside the
 # -test.run makes it compile the group's whole pattern again for every test and subtest it
 # matches. Pairing and tools belong to each target, so the two paired parts give daily-compare
-# explicitly. Both are slow: .github/ci/test-times.json measures them above 600 s uncached
-# (745.8 s and 642.1 s).
+# explicitly. Both are slow: .github/ci/test-times.json measures them above 600 s uncached.
 # keep
 go_test_part(
     name = "api_group1_test",
