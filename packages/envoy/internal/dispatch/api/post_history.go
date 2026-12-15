@@ -127,14 +127,17 @@ var errDeleteContended error = &apiError{
 
 // clearDeletedPostBody plans the clear a delete of either kind makes, under the owner lock the
 // caller already holds, and returns it as one step of the caller's write phase with the
-// reference changes the delete's event carries. The step writes, in order: the history row
-// keeping the body about to go (postBodyHistoryStep); the one update that empties the body and
-// stamps the delete on the row at deletedAt, the transaction's now() the caller read in its read
-// phase; the index of the empty body that update leaves, planned here (planEditedItem), which
-// takes every block out of the post's current revision and every reference out of its edges; and
-// the copies of the body that do not follow the cleared column - each block's stored excerpt,
-// the text each revision recorded of a block and the post's embedding windows - taken out of
-// them (refs.TombstoneItem).
+// reference changes the delete's event carries. The step writes, in order: the take, without
+// waiting, of the post's embedding windows (refs.QueueTakeOwnerWindows), which the caller's hold
+// waited for before its transaction began (refs.OwnerWindowsHold); the history row keeping the
+// body about to go (postBodyHistoryStep); the one update that empties the body and stamps the
+// delete on the row at deletedAt, the transaction's now() the caller read in its read phase; the
+// index of the empty body that update leaves, planned here (planEditedItem), which takes every
+// block out of the post's current revision and every reference out of its edges; and the copies
+// of the body that do not follow the cleared column - each block's stored excerpt, the text each
+// revision recorded of a block and the post's embedding windows - taken out of them
+// (refs.TombstoneItem). A window another transaction holds fails the step's batch with 55P03
+// (store.IsLockNotAvailable), and the caller rolls back and deletes again.
 //
 // A comment clears its suggestion with its body, since the suggestion's replacement text is the
 // comment's text too, and a message carries no suggestion: the kind decides which. quoteIsBody
@@ -197,6 +200,7 @@ func (s *server) clearDeletedPostBody(
 		return model.ReferenceChanges{}, nil, err
 	}
 	return changes, func(b *store.WriteBatch) error {
+		refs.QueueTakeOwnerWindows(b, kind.WindowKind(), kind.WindowOwnerKey(itemID))
 		if err := history(b); err != nil {
 			return err
 		}

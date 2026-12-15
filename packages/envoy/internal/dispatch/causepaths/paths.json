@@ -181,7 +181,7 @@
       "statements": [
         "from\\s+issues\\s+where\\s+key\\s*=\\s*any\\([\\s\\S]*?for\\s+no\\s+key\\s+update"
       ],
-      "frames": ["api.writeIssueAgainOnStale", "store.WaitForOwnerRows", "store.lockOwnerRows"]
+      "frames": ["api.writeIssueAgainOnStale", "docs.Service.publishTaskProgress", "store.WaitForOwnerRows", "store.lockOwnerRows"]
     },
     {
       "id": "room-lock",
@@ -610,6 +610,90 @@
       "kinds": [],
       "statements": ["\\bfrom\\s+duty_holds\\s+where\\s+name\\s*=\\s*\\$1\\s+for\\s+share\\b"],
       "frames": ["outbox.recordCannotKeep", "outbox.recordKeptExpiry"]
+    },
+    {
+      "id": "meaning-owner-key",
+      "role": "moved-wait",
+      "wait": "meaning-owner",
+      "title": "a meaning vector owner's key (store.MeaningVectorOwnerKey: the vector triggers' pg_advisory_xact_lock_shared, migration 20261212052520), which the fill and the owner repair try exclusively; a request holds it last before BEGIN, every other writer tries it in its statement",
+      "kinds": [],
+      "statements": ["\\bhashtextextended\\s*\\(\\s*'meaning_vectors:'"],
+      "frames": [
+        "api.beginOwnerReadHolding",
+        "api.writeIssue",
+        "docs.Service.windowTransactionOnce",
+        "embedqueue.claimSome",
+        "embedqueue.commitEmbeddings",
+        "embedqueue.coverStatement.apply",
+        "embedqueue.retryOwed",
+        "embedqueue.writeOwed",
+        "store.Store.FillMeaningVectorsBatch",
+        "store.Store.fillEmbeddingProjectKeysBatch",
+        "store.repairMeaningVectorOwnerBatch",
+        "store.repairOneMeaningVectorOwner"
+      ]
+    },
+    {
+      "id": "meaning-default-lock",
+      "role": "moved-wait",
+      "wait": "meaning-default",
+      "title": "the meaning vectors' default partition, which a partition attach takes in access exclusive mode NOWAIT (store.attachMeaningVectorPartitionInTx); no write of a project without a partition of its own copies into it (migration 20261216010614); the vector trigger's delete for a source that lost its owner, through the queue's writes, and the owner repair's delete phase for an owner that is gone read it under a 1 ms lock_timeout",
+      "kinds": [],
+      "statements": [
+        "\\block\\s+table\\s+(?:only\\s+)?public\\.meaning_vectors_default\\b",
+        "\\bmeaning_vectors_default\\b"
+      ],
+      "frames": [
+        "embedqueue.claimSome",
+        "embedqueue.commitEmbeddings",
+        "embedqueue.coverStatement.apply",
+        "embedqueue.writeOwed",
+        "store.Store.BuildMeaningVectorIndexes",
+        "store.Store.attachMeaningVectorPartition",
+        "store.repairMeaningVectorOwnerBatch"
+      ]
+    },
+    {
+      "id": "meaning-fill-row",
+      "role": "moved-wait",
+      "wait": "meaning-fill-row",
+      "title": "the meaning vector fill's progress row, which a batch takes FOR UPDATE NOWAIT (meaning_vectors_fill_batch, migration 20261215120225)",
+      "kinds": [],
+      "statements": ["\\bmeaning_vectors_fill_batch\\s*\\("],
+      "frames": ["store.Store.FillMeaningVectorsBatch"]
+    },
+    {
+      "id": "meaning-vector-row",
+      "role": "moved-wait",
+      "wait": "meaning-vector-row",
+      "title": "a meaning vector copy's row, which the fill's insert and the owner repair's take under lock_timeout 1 ms",
+      "kinds": [],
+      "statements": ["\\binsert\\s+into\\s+public\\.meaning_vectors\\b"],
+      "frames": ["store.Store.FillMeaningVectorsBatch", "store.repairMeaningVectorOwnerBatch"]
+    },
+    {
+      "id": "meaning-fill",
+      "title": "the meaning vector fill's batch (store.FillMeaningVectorsBatch, 3.5 s statement bound)",
+      "role": "census",
+      "kinds": [],
+      "statements": ["\\bmeaning_vectors_fill_batch\\s*\\("],
+      "frames": []
+    },
+    {
+      "id": "meaning-attach",
+      "title": "a meaning vector partition attach (store.attachMeaningVectorPartitionInTx)",
+      "role": "census",
+      "kinds": [],
+      "statements": ["\\battach\\s+partition\\b"],
+      "frames": []
+    },
+    {
+      "id": "meaning-repair",
+      "title": "a meaning vector owner repair's batch (store.repairMeaningVectorOwnerBatch), or a whole repair of a build before 20261215130306",
+      "role": "census",
+      "kinds": [],
+      "statements": ["\\bmeaning_vectors_repair_owner(?:_batch)?\\s*\\("],
+      "frames": []
     },
     {
       "id": "counts-lock",

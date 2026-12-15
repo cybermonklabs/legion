@@ -13,6 +13,7 @@ func TestMeaningVectorMoveIsHiddenUntilRepair(t *testing.T) {
 			db := openLabelTestStore(t)
 			ctx := context.Background()
 			execFixture(t, ctx, db, "create destination", `insert into projects(key,name,default_assignee) values ('MVTO','Destination','alice@example.test')`)
+			attachMeaningVectorPartitions(t, db)
 			execFixture(t, ctx, db, "seed source", `insert into embeddings(kind,id,text_snapshot,content_hash,embedded_hash,embedding,model,embedded_at)
 				values('issue','LABL-1','test','v1','v1',('[' || array_to_string(array_fill(0.01::real,array[1536]),',') || ']')::vector,'first',now())`)
 			execFixture(t, ctx, db, "clear fixture queue", `delete from meaning_vectors_owner_repairs`)
@@ -29,7 +30,7 @@ func TestMeaningVectorMoveIsHiddenUntilRepair(t *testing.T) {
 			if oldRaw != 1 || oldVisible != 0 || newRows != 0 {
 				t.Fatalf("before repair: old raw=%d old visible=%d new=%d; want 1,0,0", oldRaw, oldVisible, newRows)
 			}
-			count, err := RepairMeaningVectorOwners(ctx, db.Pool, 20)
+			count, err := RepairMeaningVectorOwners(ctx, db.Pool, 20, DefaultMeaningVectorOwnerRepairCopies)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -70,7 +71,7 @@ func TestMeaningVectorSourceBeforeOwnerIsRepaired(t *testing.T) {
 			if err := db.Pool.QueryRow(ctx, `select count(*) from meaning_vectors_owner_repairs where kind='issue' and owner_id='LABL-2'`).Scan(&queued); err != nil || queued != 1 {
 				t.Fatalf("source miss queued=%d error=%v; want one", queued, err)
 			}
-			if n, err := RepairMeaningVectorOwners(ctx, db.Pool, 20); err != nil || n != 1 {
+			if n, err := RepairMeaningVectorOwners(ctx, db.Pool, 20, DefaultMeaningVectorOwnerRepairCopies); err != nil || n != 1 {
 				t.Fatalf("repair before owner exists: count=%d error=%v", n, err)
 			}
 			if control {
@@ -78,7 +79,7 @@ func TestMeaningVectorSourceBeforeOwnerIsRepaired(t *testing.T) {
 			}
 			execFixture(t, ctx, db, "insert owner", `insert into issues(key,project_key,number,title,created_by,rank)
 				values('LABL-2','LABL',2,'Second','{"kind":"user","id":"alice"}','00000002')`)
-			if n, err := RepairMeaningVectorOwners(ctx, db.Pool, 20); err != nil || n != 1 && !control || n != 0 && control {
+			if n, err := RepairMeaningVectorOwners(ctx, db.Pool, 20, DefaultMeaningVectorOwnerRepairCopies); err != nil || n != 1 && !control || n != 0 && control {
 				t.Fatalf("repair after owner arrives: control=%t count=%d error=%v", control, n, err)
 			}
 			var count int

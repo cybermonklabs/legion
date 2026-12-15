@@ -801,9 +801,12 @@ func readDocumentWindowSource(ctx context.Context, q store.Queryer, artifactID s
 }
 
 // windowPrewriteChunksPerTick is the most prewrite transactions one tick's window arm runs across
-// all its owners, each rewriting one row holding a vector (refs.WindowStatementRows): 32 rows, 64
+// all its owners, each rewriting one row holding a vector (refs.WindowStatementRows): 32 rows, 96
 // HNSW inserts at most, so an owner with more changed vectors than that stays owed and resumes on
-// a later tick.
+// a later tick. A prewrite keeps its row's stale vector, which enters embeddings_cosine and an ask
+// or message window's own index, and the third insert is the label copy: where the prewrite labels
+// a row that held no project, the vector trigger copies the vector into its project's meaning
+// vector partition (refs.WindowHNSWInserts).
 //
 // windowWorkTimeout is the server's bound on a window transaction: the statement_timeout its
 // statements run under, what is left of it from the transaction's start (windowTransaction), and
@@ -835,9 +838,10 @@ type windowPrewriteBudget struct {
 	cut  bool
 }
 
-// writeWindowSet prewrites only changed rows holding vectors. Each costs one HNSW insert, or
-// two for ask and message windows, even though its vector is retained: changing indexed queue
-// columns makes the update non-HOT. The last transaction's one write is finish, the whole-set
+// writeWindowSet prewrites only changed rows holding vectors. Each keeps its vector and still costs
+// one HNSW insert, or two for ask and message windows, since changing indexed queue columns makes
+// the update non-HOT, and one more, the label copy, where it labels a row that held no project
+// (refs.WindowHNSWInserts). The last transaction's one write is finish, the whole-set
 // statement, which itself locks every still-changing row, counts those holding a vector and
 // writes nothing past refs.WindowStatementRows: a vector the queue committed after the
 // preparatory read cannot turn it into an unbounded write. That refusal leaves the owner owed

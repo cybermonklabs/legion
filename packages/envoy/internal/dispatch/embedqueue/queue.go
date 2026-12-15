@@ -28,6 +28,7 @@ import (
 	"math"
 	"math/rand/v2"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -1067,12 +1068,12 @@ func claimOwed(ctx context.Context, deps Deps, limit int, end claimEnd) (owed, b
 // batch's end ($6, $7, $8: claimEnd's pendingAt, pendingKind and pendingID, compared as a row with
 // embeddings_pending's leading columns, so the end is a condition of that index's scan) and none
 // an earlier statement of the same scan passed ($9, $10: claimPasses). head picks its rows without
-// a lock. Each picked row weighs the HNSW inserts its write makes - none for a row it settles or
-// one that holds no vector, else one, or two for a kind with an index of its own ($5,
-// ownIndexKinds; claimWeight) - and the statement takes the oldest rows whose inserts together come
-// to at most $4 (statementInserts), and the oldest row that weighs anything whatever it weighs
-// (through = inserts: nothing before it weighs anything), so a statement that picked any row takes
-// one, and an issue's row, two inserts, is never left behind.
+// a lock. Each picked row weighs the HNSW inserts its write makes (claimWeight, as hnswInserts
+// counts them; $5 is ownIndexKinds) - none for a row it settles or one that holds no vector - and
+// the statement takes the oldest rows whose inserts together come to at most $4
+// (statementInserts), and the oldest row that weighs anything whatever it weighs (through =
+// inserts: nothing before it weighs anything), so a statement that picked any row takes one, and
+// an issue's row, three inserts, is never left behind.
 //
 // locked then locks the taken rows alone, FOR UPDATE SKIP LOCKED, so no row the statement picked
 // past them is locked while a taken row's HNSW insert runs: a window write or a commit of such a
@@ -1085,10 +1086,16 @@ func claimOwed(ctx context.Context, deps Deps, limit int, end claimEnd) (owed, b
 // than it took. PostgreSQL keeps the lock on a row its re-read drops, one another transaction
 // changed and committed since the statement began, until the statement ends.
 //
+// A settle clears the row's vector, which runs the clear trigger, and that takes the row's meaning
+// vector owner key, so owned keeps a locked row that holds a vector only where the statement holds
+// that key too (store.MeaningVectorOwnerTry): the meaning vector fill or an owner repair may hold
+// it, and the statement answers such a row as refused, having written nothing to it.
+//
 // A taken row the lock skipped, because another claim or a write holds it, or that the re-read
 // dropped, the statement answers as passed, having written nothing to it, so the scan's later
-// statements read past it (claimUpTo). The rows it picked past the taken ones it leaves as they
-// were, and its last column says there were such rows, so scanPending runs another statement.
+// statements read past it (claimUpTo), as they read past a refused one. The rows it picked past the
+// taken ones it leaves as they were, and its last column says there were such rows, so scanPending
+// runs another statement.
 var claimStatement = `
 	with head as (
 		select kind, id, nothing, inserts,
@@ -1112,8 +1119,8 @@ var claimStatement = `
 	taken as (
 		select kind, id, inserts from head where through <= $4 or through = inserts
 	),
-	locked as (
-		select kind, id, nothing
+	locked as materialized (
+		select kind, id, nothing, holds_vector
 		from (
 			select e.kind, e.id, t.inserts as weighed, ` + nothingToEmbed("e.text_snapshot") + ` as nothing,
 			       e.embedding is not null as holds_vector
@@ -1127,18 +1134,26 @@ var claimStatement = `
 		) current
 		where ` + claimWeight("nothing", "holds_vector", "kind") + ` <= weighed
 	),
+	owned as materialized (
+		select kind, id, nothing from locked
+		where not (nothing and holds_vector) or kind not in ` + store.MeaningVectorKindList + `
+		   or ` + store.MeaningVectorOwnerTry("kind", "id") + `
+	),
 	settled as (
 		update embeddings e set ` + settledNothingToEmbed("$3") + `
-		from locked where locked.nothing and e.kind = locked.kind and e.id = locked.id
+		from owned where owned.nothing and e.kind = owned.kind and e.id = owned.id
 		returning e.kind, e.id
 	),
 	claimed as (
 		update embeddings e set next_attempt_at = now() + $2
-		from locked where not locked.nothing and e.kind = locked.kind and e.id = locked.id
+		from owned where not owned.nothing and e.kind = owned.kind and e.id = owned.id
 		returning e.kind, e.id, e.text_snapshot, e.content_hash, e.attempt_count, e.confirmed_failures
 	),
 	passed as (
 		select kind, id from taken where (kind, id) not in (select kind, id from locked)
+	),
+	refused as (
+		select kind, id from locked where (kind, id) not in (select kind, id from owned)
 	),
 	bound as (
 		select count(*) > (select count(*) from taken) as cut from head
@@ -1148,21 +1163,27 @@ var claimStatement = `
 	select '` + claimSettled + `', kind, id, '', '', 0, 0, cut from settled, bound
 	union all
 	select '` + claimPassed + `', kind, id, '', '', 0, 0, cut from passed, bound
+	union all
+	select '` + claimRefused + `', kind, id, '', '', 0, 0, cut from refused, bound
 `
 
 // claimWeight renders the HNSW inserts claimStatement weighs a row at, over the row's nothing,
-// holds-a-vector and kind columns: none for a row it settles or one that holds no vector, else one,
-// or two for a kind with an index of its own ($5, ownIndexKinds).
+// holds-a-vector and kind columns, as hnswInserts counts them: none for a row it settles or one
+// that holds no vector, else one, one more for a kind with an index of its own ($5, ownIndexKinds),
+// and one more for a kind meaning_vectors copies (store.MeaningVectorKindList).
 func claimWeight(nothing, holdsVector, kind string) string {
-	return `case when ` + nothing + ` or not ` + holdsVector + ` then 0 when ` + kind + ` = any($5::text[]) then 2 else 1 end`
+	return `case when ` + nothing + ` or not ` + holdsVector + ` then 0 else 1 + (` + kind + ` = any($5::text[]))::int + (` +
+		kind + ` in ` + store.MeaningVectorKindList + `)::int end`
 }
 
-// The outcomes claimStatement answers for each row it took: claimed, settled, or passed with
-// nothing written.
+// The outcomes claimStatement answers for each row it took: claimed, settled, passed with nothing
+// written, or refused, a row it locked whose meaning vector owner key the fill or an owner repair
+// holds, with nothing written.
 const (
 	claimClaimed = "claimed"
 	claimSettled = "settled"
 	claimPassed  = "passed"
+	claimRefused = "refused"
 )
 
 // claimPasses is the keys of the rows a scan's claim statements passed (claimStatement), kinds[i]
@@ -1190,6 +1211,9 @@ func claimSome(ctx context.Context, deps Deps, limit int, end claimEnd, pending 
 			switch outcome {
 			case claimSettled:
 				settled++
+			case claimRefused:
+				slog.Info(store.MeaningVectorOwnerBusy, "site", "claim", "owner", meaningOwner(row.kind, row.id))
+				fallthrough
 			case claimPassed:
 				passedNow.kinds = append(passedNow.kinds, row.kind)
 				passedNow.ids = append(passedNow.ids, row.id)
@@ -1201,10 +1225,16 @@ func claimSome(ctx context.Context, deps Deps, limit int, end claimEnd, pending 
 	}, claimStatement, limit, claimWindow, deps.Embedder.Identity(), statementInserts, ownIndexKinds,
 		end.pendingAt, end.pendingKind, end.pendingID, passes.kinds, passes.ids)
 	if err != nil {
-		if errors.Is(err, errPassedBound) {
+		switch {
+		case errors.Is(err, errPassedBound):
 			// The statement picks its rows itself, so the queue knows none of them to name; it
 			// claimed none, and the next scan takes them.
 			warnRolledBack("claim", "", "")
+		case errors.Is(err, errLockRefused) && ctx.Err() == nil:
+			// It claimed none of the rows it picked, which the next scan picks again; this scan
+			// ends with the rows it claimed before.
+			slog.Info(store.MeaningVectorOwnerBusy, "site", "claim", "owner", "", "error", err)
+			return pending, 0, false, nil
 		}
 		return pending, 0, false, err
 	}
@@ -1216,7 +1246,7 @@ func claimSome(ctx context.Context, deps Deps, limit int, end claimEnd, pending 
 // statementInserts is the most HNSW inserts one statement the queue writes embeddings with may
 // make, but for its first row holding a vector, which a statement takes whatever that row weighs
 // (statementEnd, statementBudget, claimStatement): one, so a statement rewrites one row holding a
-// vector, an issue's row with its two inserts as much as a row with one. Every update the queue
+// vector, an issue's row with its three inserts as much as a row with one. Every update the queue
 // makes to a row of embeddings is a non-HOT update - each changes a column embeddings_pending keys
 // on or tests (next_attempt_at, embedded_hash, dead) - so PostgreSQL inserts the row's new version
 // into every index whose predicate it meets: a row that holds a vector, a commit's new one or the
@@ -1236,12 +1266,18 @@ const statementInserts = 1
 var ownIndexKinds = []string{issueKind, "ask_part", "message_block"}
 
 // hnswInserts is how many HNSW indexes a new version of a row of kind enters when it holds a
-// vector: embeddings_cosine, and the kind's own index where it has one (ownIndexKinds).
+// vector: embeddings_cosine, the kind's own index where it has one (ownIndexKinds), and, for a
+// kind meaning_vectors copies (store.MeaningVectorKinds), the graph of its project's partition,
+// which holds the copy once the fill is done (migration 20261212052520).
 func hnswInserts(kind string) int {
+	inserts := 1
 	if slices.Contains(ownIndexKinds, kind) {
-		return 2
+		inserts++
 	}
-	return 1
+	if slices.Contains(store.MeaningVectorKinds, kind) {
+		inserts++
+	}
+	return inserts
 }
 
 // statementEnd is where the statement that writes rows from start on ends: before the first row
@@ -1249,7 +1285,7 @@ func hnswInserts(kind string) int {
 // statementInserts, else at the end of rows. Each row is counted as holding a vector: every row a
 // commit writes does, and a row a claim's renewal or a retry writes may still hold the vector of
 // an earlier text. The statement holds at least one row, so a loop over rows always moves on, and
-// an issue's row, two inserts, is a statement of its own.
+// an issue's row, three inserts, is a statement of its own.
 func statementEnd(rows []pendingRow, start int) int {
 	inserts := 0
 	for end := start; end < len(rows); end++ {
@@ -1268,6 +1304,13 @@ func statementBudget(kind string) int {
 	return max(statementInserts, hnswInserts(kind))
 }
 
+// meaningOwner names the meaning vector owner of the source of kind and id, as a refusal's line
+// names it (store.MeaningVectorOwnerBusy): its kind, and its id up to the first '#'.
+func meaningOwner(kind, id string) string {
+	owner, _, _ := strings.Cut(id, "#")
+	return kind + "/" + owner
+}
+
 // commitEmbeddings writes the vector of every row whose vector is finite, by unnest rather than
 // one UPDATE per row, in statements of one row holding a vector each (statementEnd), each its own
 // implicit transaction under the server's bound (runBounded), and reports how many rows the
@@ -1284,6 +1327,8 @@ func statementBudget(kind string) int {
 // another transaction's lock of the row: a row another claim, a window write or a coverage change
 // holds is written nothing, keeps its claim as it stands, and is named in a warning
 // (heldRowMessage), and a later claim takes it once the claim lapses, or a later commit writes it.
+// A row whose meaning vector owner key the fill or an owner repair holds is left the same way, and
+// named in store.MeaningVectorOwnerBusy's line.
 //
 // Before each statement it renews renewal's claim once that is due (claimRenewal.renew, needing
 // statementDeadline), and once a statement commits it resolves that statement's row
@@ -1342,14 +1387,19 @@ func commitEmbeddings(ctx context.Context, deps Deps, rows []pendingRow, vectors
 			}
 			defer answered.Close()
 			for answered.Next() {
-				var wrote bool
+				var wrote, refused bool
 				var row pendingRow
-				if err := answered.Scan(&wrote, &row.kind, &row.id); err != nil {
+				if err := answered.Scan(&wrote, &refused, &row.kind, &row.id); err != nil {
 					return err
 				}
-				if wrote {
+				switch {
+				case wrote:
 					written++
-				} else {
+				case refused:
+					slog.Info(store.MeaningVectorOwnerBusy, "site", "commit", "owner", meaningOwner(row.kind, row.id))
+					held = append(held, row)
+				default:
+					slog.Warn(heldRowMessage, "path", "commit", "kind", row.kind, "id", row.id)
 					held = append(held, row)
 				}
 			}
@@ -1362,9 +1412,6 @@ func commitEmbeddings(ctx context.Context, deps Deps, rows []pendingRow, vectors
 				continue
 			}
 			return succeeded, permanent, fmt.Errorf("commit embeddings: %w", err)
-		}
-		for _, row := range held {
-			slog.Warn(heldRowMessage, "path", "commit", "kind", row.kind, "id", row.id)
 		}
 		succeeded += written
 		unraced += len(held)
@@ -1384,30 +1431,40 @@ func commitEmbeddings(ctx context.Context, deps Deps, rows []pendingRow, vectors
 // commitStatement writes each row of unnest($1 kinds, $2 ids, $3 content_hashes, $4 vectors) whose
 // content_hash still matches with its vector, embedded at its text by the configured identity ($5),
 // with a committed row's retry state. locked takes the rows FOR UPDATE SKIP LOCKED, so the
-// statement never waits for another transaction's lock of a row, and the update writes only the
-// rows it locked. It answers true with each row it wrote, and false with each row that still holds
-// its content_hash in the statement's snapshot but that it could not lock: a row another
-// transaction holds, or, rarely, one a write changed or deleted after the snapshot.
-const commitStatement = `
+// statement never waits for another transaction's lock of a row, and owned keeps those of them
+// whose meaning vector owner key it holds too, tried without waiting
+// (store.MeaningVectorOwnerTry), which the vector trigger of the write then takes at once; the
+// update writes only the rows owned keeps. It answers each row it wrote (true, false), each row it
+// locked and was refused the key of (false, true), and each row that still holds its content_hash
+// in the statement's snapshot but that it could not lock (false, false): a row another transaction
+// holds, or, rarely, one a write changed or deleted after the snapshot.
+var commitStatement = `
 	with v as (
 		select * from unnest($1::text[], $2::text[], $3::text[], $4::text[]) as v(kind, id, content_hash, embedding)
 	),
-	locked as (
+	locked as materialized (
 		select e.kind, e.id
 		from v join embeddings e on e.kind = v.kind and e.id = v.id and e.content_hash = v.content_hash
 		for update of e skip locked
+	),
+	owned as materialized (
+		select kind, id from locked
+		where kind not in ` + store.MeaningVectorKindList + ` or ` + store.MeaningVectorOwnerTry("kind", "id") + `
 	),
 	written as (
 		update embeddings e
 		set embedding = v.embedding::vector, embedded_hash = e.content_hash, model = $5,
 		    embedded_at = now(), attempt_count = 0, confirmed_failures = 0, next_attempt_at = now()
-		from v join locked l on l.kind = v.kind and l.id = v.id
+		from v join owned l on l.kind = v.kind and l.id = v.id
 		where e.kind = v.kind and e.id = v.id and e.content_hash = v.content_hash
 		returning e.kind, e.id
 	)
-	select true, kind, id from written
+	select true, false, kind, id from written
 	union all
-	select false, v.kind, v.id from v
+	select false, true, kind, id from locked
+	where (kind, id) not in (select kind, id from owned)
+	union all
+	select false, false, v.kind, v.id from v
 	where (v.kind, v.id) not in (select kind, id from locked)
 	  and exists (select from embeddings e where e.kind = v.kind and e.id = v.id and e.content_hash = v.content_hash)`
 
@@ -1443,6 +1500,14 @@ const heldRowMessage = "dispatch embedqueue: a commit found its row held and lef
 // later claim builds the issue's text again. The update is one non-HOT update of the row, as any
 // write of the queue is. A row is updated or inserted, never both, so the two parts never meet one
 // row.
+//
+// The write runs the vector triggers, which take the issue's meaning vector owner key, and the
+// meaning vector fill or an owner repair may hold it, as a repair of a build before
+// 20261215120225 may hold the issue's row FOR SHARE. So held takes an existing row FOR UPDATE SKIP
+// LOCKED, owned keeps each issue whose row it holds or that had none and whose key it holds too,
+// tried without waiting (store.MeaningVectorOwnerTry), and the write writes only those; the
+// statement waits for neither. It answers the ids of the rows it wrote, and of the live issues it
+// left owed because their row or key was held.
 func owedWrite(columns, names, set, insertColumns, insertValues string) string {
 	return `
 	with v as (
@@ -1455,24 +1520,37 @@ func owedWrite(columns, names, set, insertColumns, insertValues string) string {
 		join v on v.id = o.issue_key
 		for key share of o
 	),
+	held as materialized (
+		select e.id
+		from embeddings e
+		join live l on e.kind = '` + issueKind + `' and e.id = l.issue_key
+		for update of e skip locked
+	),
+	owned as materialized (
+		select v.id from v
+		where v.id in (select issue_key from live)
+		  and (v.seen = '' or v.id in (select id from held))
+		  and ` + store.MeaningVectorOwnerTry(`'`+issueKind+`'`, "v.id") + `
+	),
 	updated as (
 		update embeddings e
 		set text_snapshot = v.text, content_hash = v.hash, project_key = embeddings_owner_project_key(e.kind, e.id),
 		    pending_since = v.owed_at, ` + set + `
 		from v
 		where e.kind = '` + issueKind + `' and e.id = v.id and e.content_hash = v.seen
-		  and v.id in (select issue_key from live)
+		  and v.id in (select id from owned)
 		returning e.id
 	),
 	inserted as (
 		insert into embeddings (kind, id, text_snapshot, content_hash, project_key, pending_since, ` + insertColumns + `)
 		select '` + issueKind + `', v.id, v.text, v.hash, embeddings_owner_project_key('` + issueKind + `', v.id), v.owed_at, ` + insertValues + `
 		from v
-		where v.seen = '' and v.id in (select issue_key from live)
+		where v.seen = '' and v.id in (select id from owned)
 		on conflict (kind, id) do nothing
 		returning id
 	)
-	select array(select id from updated union all select id from inserted)`
+	select array(select id from updated union all select id from inserted),
+	       array(select issue_key from live where issue_key not in (select id from owned))`
 }
 
 // writeOwedStatement writes each owed issue's row (owedWrite) as commitEmbeddings commits a
@@ -1534,6 +1612,14 @@ func rowsWritten(batch []pendingRow, written []string) []pendingRow {
 	return done
 }
 
+// logOwedRefusals writes store.MeaningVectorOwnerBusy's line for each issue an owed write of site
+// left owed because its row or its meaning vector owner key was held (owedWrite).
+func logOwedRefusals(site string, issues []string) {
+	for _, issue := range issues {
+		slog.Info(store.MeaningVectorOwnerBusy, "site", site, "owner", meaningOwner(issueKind, issue))
+	}
+}
+
 // writeOwed writes owed issues' rows of embeddings with their texts, hashes and vectors
 // (writeOwedStatement), literals[i] being rows[i]'s vector, or a null pgtype.Text for a text with
 // nothing to embed, and reports how many it wrote. Each statement carries one row (statementEnd)
@@ -1552,10 +1638,11 @@ func writeOwed(ctx context.Context, deps Deps, rows []pendingRow, literals []pgt
 		batch := rows[start:end]
 		ids, texts, hashes, seen, owedAt := owedColumns(batch)
 		renewal.renew(ctx, statementDeadline)
-		var wrote []string
+		var wrote, refused []string
 		err := runBounded(ctx, deps.Store.Pool, func(results pgx.BatchResults) error {
-			return results.QueryRow().Scan(&wrote)
+			return results.QueryRow().Scan(&wrote, &refused)
 		}, writeOwedStatement, ids, texts, hashes, seen, owedAt, literals[start:end], deps.Embedder.Identity())
+		logOwedRefusals("owed", refused)
 		if err != nil {
 			warnRolledBackRows(err, "owed", batch)
 			if leftToClaim(ctx, err) {
@@ -1675,23 +1762,56 @@ func retryPending(ctx context.Context, deps Deps, rows []pendingRow, permanent b
 	}
 	for start, end := 0, 0; start < len(rows); start = end {
 		end = statementEnd(rows, start)
-		err := runBounded(ctx, deps.Store.Pool, execResult, `
-			update embeddings e
-			set attempt_count = v.attempts, confirmed_failures = v.confirmed_failures,
-			    next_attempt_at = v.next_attempt_at, dead = v.dead,
-			    dead_model = case when v.dead then $8::text end
-			from unnest($1::text[], $2::text[], $3::text[], $4::int[], $5::int[], $6::timestamptz[], $7::bool[])
-			  as v(kind, id, content_hash, attempts, confirmed_failures, next_attempt_at, dead)
-			where e.kind = v.kind and e.id = v.id and e.content_hash = v.content_hash
-		`, kinds[start:end], ids[start:end], hashes[start:end], states.attempts[start:end], states.confirmedFailures[start:end],
+		var heldKinds, heldIDs []string
+		err := runBounded(ctx, deps.Store.Pool, func(results pgx.BatchResults) error {
+			return results.QueryRow().Scan(&heldKinds, &heldIDs)
+		}, `
+			with v as (
+				select * from unnest($1::text[], $2::text[], $3::text[], $4::int[], $5::int[], $6::timestamptz[], $7::bool[])
+				  as v(kind, id, content_hash, attempts, confirmed_failures, next_attempt_at, dead)
+			),
+			locked as materialized (
+				select e.kind, e.id from v join embeddings e on e.kind = v.kind and e.id = v.id and e.content_hash = v.content_hash
+				for update of e skip locked
+			),
+			changed as (
+				update embeddings e
+				set attempt_count = v.attempts, confirmed_failures = v.confirmed_failures,
+				    next_attempt_at = v.next_attempt_at, dead = v.dead,
+				    dead_model = case when v.dead then $8::text end
+				from v join locked l on l.kind = v.kind and l.id = v.id
+				where e.kind = v.kind and e.id = v.id and e.content_hash = v.content_hash
+			)
+			`+heldRows, kinds[start:end], ids[start:end], hashes[start:end], states.attempts[start:end], states.confirmedFailures[start:end],
 			states.nextAttempts[start:end], states.deads[start:end], deps.Embedder.Identity())
+		logHeldRows("retry", heldKinds, heldIDs)
 		if err != nil {
 			warnRolledBackRows(err, "retry", rows[start:end])
+			if errors.Is(err, errLockRefused) && ctx.Err() == nil {
+				continue
+			}
 			slog.Error("dispatch embedqueue: schedule retry", "rows", len(rows)-start, "error", err)
 			return true
 		}
 	}
 	return false
+}
+
+// heldRows ends a statement over v (kind, id, content_hash) that writes only the rows locked takes
+// FOR UPDATE SKIP LOCKED, so it waits for no row another transaction holds (an owner repair of a
+// build before 20261215120225 holds an owner's rows FOR SHARE): it answers, as two arrays, the
+// kinds and ids of v's rows that still hold their content_hash and that another transaction held,
+// which the statement wrote nothing to and leaves for the next pass.
+const heldRows = `select coalesce(array_agg(v.kind order by v.kind, v.id), '{}'), coalesce(array_agg(v.id order by v.kind, v.id), '{}') from v
+	where (v.kind, v.id) not in (select kind, id from locked)
+	  and exists (select from embeddings e where e.kind = v.kind and e.id = v.id and e.content_hash = v.content_hash)`
+
+// logHeldRows writes store.MeaningVectorOwnerBusy's line, with site, for each row a statement found
+// held and left for the next pass (heldRows).
+func logHeldRows(site string, kinds, ids []string) {
+	for index, kind := range kinds {
+		slog.Info(store.MeaningVectorOwnerBusy, "site", site, "owner", meaningOwner(kind, ids[index]))
+	}
 }
 
 // retryOwed is retryRows for owed issues: each statement writes one row (retryOwedStatement), a
@@ -1703,14 +1823,18 @@ func retryOwed(ctx context.Context, deps Deps, rows []pendingRow, permanent bool
 		end = statementEnd(rows, start)
 		batch := rows[start:end]
 		ids, texts, hashes, seen, owedAt := owedColumns(batch)
-		var wrote []string
+		var wrote, refused []string
 		err := runBounded(ctx, deps.Store.Pool, func(results pgx.BatchResults) error {
-			return results.QueryRow().Scan(&wrote)
+			return results.QueryRow().Scan(&wrote, &refused)
 		}, retryOwedStatement, ids, texts, hashes, seen, owedAt,
 			states.attempts[start:end], states.confirmedFailures[start:end], states.nextAttempts[start:end], states.deads[start:end],
 			deps.Embedder.Identity())
+		logOwedRefusals("owed-retry", refused)
 		if err != nil {
 			warnRolledBackRows(err, "retry", batch)
+			if errors.Is(err, errLockRefused) && ctx.Err() == nil {
+				continue
+			}
 		} else {
 			err = clearOwed(ctx, deps, rowsWritten(batch, wrote))
 		}

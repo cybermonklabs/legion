@@ -122,6 +122,9 @@ func resolveBootCore(env settingValues) (bootConfig, error) {
 	if boot.MeaningVectorsFillPacing, err = meaningVectorsFillPacing(env); err != nil {
 		return bootConfig{}, err
 	}
+	if boot.MeaningVectorOwnerRepairCopies, err = meaningVectorOwnerRepairCopies(env); err != nil {
+		return bootConfig{}, err
+	}
 	return boot, nil
 }
 
@@ -358,5 +361,24 @@ func meaningVectorsFillPacing(env settingValues) (api.MeaningVectorsPacing, erro
 		}
 		pacing.WALBytesPerSecond = rate
 	}
+	if raw := strings.TrimSpace(env.get("DISPATCH_MEANING_FILL_BATCH")); raw != "" {
+		size, err := strconv.Atoi(raw)
+		if err != nil || size <= 0 {
+			return api.MeaningVectorsPacing{}, fmt.Errorf("DISPATCH_MEANING_FILL_BATCH=%q (expected a positive whole number of sources, such as 200)", raw)
+		}
+		pacing.Batch = size
+	}
 	return pacing, nil
+}
+
+func meaningVectorOwnerRepairCopies(env settingValues) (int, error) {
+	raw := strings.TrimSpace(env.get("DISPATCH_MEANING_REPAIR_BATCH"))
+	if raw == "" {
+		return store.DefaultMeaningVectorOwnerRepairCopies, nil
+	}
+	copies, err := strconv.Atoi(raw)
+	if err != nil || copies <= 0 {
+		return 0, fmt.Errorf("DISPATCH_MEANING_REPAIR_BATCH=%q (expected a positive whole number of copies, such as 1)", raw)
+	}
+	return copies, nil
 }

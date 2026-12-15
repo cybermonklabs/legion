@@ -149,6 +149,57 @@ var transactionWays = map[string]transactionWay{
 	},
 }
 
+// inventoriedTransaction is one transaction of the server program: the way it opens
+// (transactionWays) and the bound its whole transaction keeps, or none and why.
+type inventoriedTransaction struct {
+	way   string
+	bound transactionBound
+}
+
+// transactions is the inventory of the transactions of the meaning vector work and the task
+// progress beside it, keyed by the function that opens each, as transactionSources keys a
+// function. Each function must be in the server program, its way in transactionWays, and its bound
+// held where it names one.
+var transactions = map[string]inventoriedTransaction{
+	"internal/dispatch/store.nextMeaningVectorOwnerRepair": {way: "Pool.BeginTx", bound: transactionBound{text: "none",
+		why: "statement_timeout 5 s per statement and lock_timeout 1 ms, so each lock is a try (meaningVectorOwnerRepairBounds); it reads, and picks the next entry FOR UPDATE SKIP LOCKED; the 10 s client deadline of RepairMeaningVectorOwners spans its pass"}},
+	"internal/dispatch/store.repairOneMeaningVectorOwner": {way: "a query sent with no begin (Pool.Query)", bound: transactionBound{text: "none",
+		why: "one try of the owner's key, pg_try_advisory_lock, which never waits, on the connection the repair holds for its batches"}},
+	"internal/dispatch/store.meaningVectorOwnerPartition": {way: "a batch sent with no begin (Pool.SendBatch)", bound: transactionBound{
+		function: "internal/dispatch/store.meaningVectorOwnerPartition", text: "meaningVectorOwnerPartitionBounds",
+		why: "one statement, its whole implicit transaction, on the connection the repair holds: it reads the owner's project and records the project on the queue entry where its partition is not attached, under statement_timeout 5 s and lock_timeout 1 ms, so its take of the entry is a try"}},
+	"internal/dispatch/store.repairMeaningVectorOwnerBatch": {way: "Begin on a connection held from Pool.Acquire", bound: transactionBound{
+		function: "internal/dispatch/store.repairMeaningVectorOwnerBatch", text: "meaningVectorOwnerRepairBatchBounds",
+		why: "transaction_timeout 2.5 s ends the whole transaction on the server, statement_timeout 2.5 s each statement and lock_timeout 1 ms each lock; DISPATCH_MEANING_REPAIR_BATCH sets how many copies, each a graph insert pgvector does not interrupt, one batch writes. Its 'delete' phase for an owner whose project is known reads only the attached partitions (meaning_vectors_attached_projects, migration 20261216010614). Accepted: for an owner that is gone it reads every partition of meaning_vectors, the default one among them, since that owner's stale copies can sit in any, in this one short transaction, which can refuse one partition attach's NOWAIT, not every attach"}},
+	"internal/dispatch/store.observeMeaningVectorOwnerRepairs": {way: "Pool.BeginTx", bound: transactionBound{text: "none",
+		why: "the same per-statement bounds as the repair's pick (meaningVectorOwnerRepairBounds); one skip-locked update"}},
+	"internal/dispatch/store.(*Store).attachMeaningVectorPartition": {way: "Pool.Begin", bound: transactionBound{
+		function: "internal/dispatch/store.attachMeaningVectorPartitionInTx", text: "set local transaction_timeout = ",
+		why: "transaction_timeout 2.5 s (meaningVectorsAttachTransactionBound) ends the whole transaction on the server and idle_in_transaction_session_timeout 500 ms ends it where the client stops between statements, set by its first statement; inside them statement_timeout on each statement, 100 ms on each of the six before the move, 900 ms on the move of the project's rows out of the default partition and 900 ms on ATTACH's scan of it; its locks are tries (NOWAIT, then lock_timeout 1 ms); no timeout ends a commit whose flush the storage holds"}},
+	"internal/dispatch/embedqueue.commitEmbeddings": {way: "a batch sent with no begin (Pool.SendBatch)", bound: transactionBound{
+		function: "internal/dispatch/embedqueue.runWithin", text: "writeBoundSetting",
+		why: "each statement is its whole implicit transaction, under statement_timeout statementBound (3.5 s), which its one row's HNSW inserts can run past, and lock_timeout 1 ms. Accepted: its vector trigger's delete for a source whose owner is gone and whose row names no project (meaning_vectors_sync, migration 20261216010614) names no partition, so it reads every partition of meaning_vectors, the default one among them, in this one short transaction, which can refuse one partition attach's NOWAIT, not every attach; no other write of a project with no partition of its own touches the default partition"}},
+	"internal/dispatch/store.(*Store).FillMeaningVectorsBatch": {way: "a batch sent with no begin (Pool.SendBatch)", bound: transactionBound{
+		function: "internal/dispatch/store.(*Store).FillMeaningVectorsBatch", text: "meaningVectorsFillBounds",
+		why: "the batch's statement is its whole implicit transaction, under statement_timeout MeaningVectorsFillStatementBound (3.5 s) and lock_timeout 1 ms"}},
+	"internal/dispatch/store.(*Store).MeaningVectorsFillDone": {way: "a query sent with no begin (Pool.Query)", bound: transactionBound{text: "none",
+		why: "one read of a one-row table by its key"}},
+	"internal/dispatch/store.(*Store).EnsureMeaningVectorPartitions": {way: "a query sent with no begin (Pool.Query)", bound: transactionBound{text: "none",
+		why: "one catalog read"}},
+	"internal/dispatch/store.(*Store).BuildMeaningVectorIndexes": {way: "a query sent with no begin (Pool.Query)", bound: transactionBound{text: "none",
+		why: "the pending read reads catalogs and the default partition's planner estimate, taking no lock of it; the build session's reads have PinSession's lock_timeout; the graph build is the concurrent index build's way"}},
+	"internal/dispatch/store.(*Store).fillEmbeddingProjectKeysBatch": {way: "Pool.Begin", bound: transactionBound{
+		function: "internal/dispatch/store.(*Store).fillEmbeddingProjectKeysBatch", text: "embeddingProjectKeyFillBounds",
+		why: "transaction_timeout 4.5 s (embeddingProjectKeyFillTransactionBound) ends the whole transaction on the server and idle_in_transaction_session_timeout 500 ms ends it where the client stops between its statements; inside them statement_timeout MeaningVectorsFillStatementBound (3.5 s) on each of its two statements, the cursor's read of one row by its key and the batch, which the next batch halves past; lock_timeout 1 ms, and each meaning vector owner key a try of the batch statement; no timeout ends a commit whose flush the storage holds"}},
+	"internal/dispatch/docs.(*Service).runTaskProgressTransaction": {way: "Pool.BeginTx", bound: transactionBound{
+		function: "internal/dispatch/docs.(taskProgressBounds).beginQuery", text: "set local transaction_timeout = ",
+		why: "transaction_timeout 4 s ends the whole transaction's work on the server; the client deadline, 250 ms later (taskProgressClientMargin), ends a commit whose flush no timeout ends; lock_timeout 1 ms makes each lock a try"}},
+	"internal/dispatch/docs.(*Service).SeedStoredVersionForTest": {way: "Pool.Begin", bound: transactionBound{text: "none",
+		why: "a test hook's, mounted only under Deps.TestHooksEnabled, which no deployment sets; its waits are a test's"}},
+	"internal/dispatch/api.(*server).writeBlockCut": {way: "Pool.Begin", bound: transactionBound{text: "none",
+		why: "a test hook's, mounted only under Deps.TestHooksEnabled, which no deployment sets; its waits are a test's"}},
+}
+
 // transactionWatchCases is each case of the transaction log's tests: each test of
 // internal/dispatch/store/transaction_watch_test.go that runs every way of transactionWays, and the
 // cases of the observation contract beside them, in that file and in transaction_observer_test.go.
@@ -359,6 +410,17 @@ func TestEveryConnectionTheDispatchServerOpensIsInTheTransactionInventory(t *tes
 		}
 		if fault := boundFault(program, entry.bound); fault != "" {
 			faults = append(faults, fmt.Sprintf("way %q: %s", way, fault))
+		}
+	}
+	for function, transaction := range transactions {
+		if _, ok := program.functions[function]; !ok {
+			faults = append(faults, fmt.Sprintf("transaction %s: no function of the server program has that name", function))
+		}
+		if _, ok := transactionWays[transaction.way]; !ok {
+			faults = append(faults, fmt.Sprintf("transaction %s opens by %q, which transactionWays does not list", function, transaction.way))
+		}
+		if fault := boundFault(program, transaction.bound); fault != "" {
+			faults = append(faults, fmt.Sprintf("transaction %s: %s", function, fault))
 		}
 	}
 	for _, test := range transactionWatchCases {

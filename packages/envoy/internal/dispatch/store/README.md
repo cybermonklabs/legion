@@ -370,11 +370,24 @@ After changing the parser, configuration or dictionaries, rebuild the BM25 index
 `meaning_vectors` holds current vectors for issues, ask parts, message blocks, comment blocks and document blocks.
 Each row carries its project, owner, author kind, model, a `halfvec(1536)` vector, and `embedding_prefix`, a stored generated column with the vector's first 1,024 dimensions, which the graph indexes.
 The table is list-partitioned by project.
-A background pass creates missing project partitions and moves their rows from the default partition before attaching them; project creation does not run partition DDL.
-`dispatch-seed` runs this pass after creating its projects and before writing vectors, so the seeded rows need no attach-time repairs.
+A background pass, the index pass, creates and attaches each project's partition, at boot and each minute; project creation does not run partition DDL.
+No write copies a vector into the default partition (migration `20261216010614`): the sync and the fill copy a source's vector only where its owner's project has a partition of its own attached, and for a project with none queue an owner repair awaiting that partition in its place, which the maintenance pass runs once the partition is attached; an owner repair leaves such an owner queued until then.
+So a new project's vectors are missing from `meaning_vectors` until the next index pass attaches its partition, which starts a minute after the pass before it ended, that pass's graph builds included, and then for about one maintenance pass, a minute each, per 100 owners queued before the attach (`store.MeaningVectorOwnerRepairBatch`), once the transactions older than their entries end.
+`dispatch-seed` attaches its projects' partitions after creating them and before writing vectors, so the seeded rows are copied as they are written.
 On an older schema without `meaning_vectors`, it skips the pass.
+The default partition holds only rows that a release before `20261216010614` or a writer outside Dispatch wrote; the attach moves a project's rows out of it before `ATTACH PARTITION`, and queues an owner repair for each owner it moved.
+The attach takes the parent's and the default partition's locks NOWAIT and tries again the next minute when either is held.
+Its transaction runs under a 2.5 s `transaction_timeout` and a 500 ms `idle_in_transaction_session_timeout`, and each of its statements under its own `statement_timeout`: 100 ms on each of the six before the move, 900 ms on the move of the project's rows out of the default partition and 900 ms on `ATTACH PARTITION`, which scans the default partition.
+No timeout ends a commit whose flush the storage holds, so `transaction_timeout` bounds the transaction's work on the server, not when its commit returns or its locks go.
+The attach, an owner repair's batch, a project-key fill batch and a task progress batch each set `transaction_timeout` to 0 just before their own value, in the same round trip: PostgreSQL arms the timer at the begin from the session's default, which a role, a database or a connection's options can make positive, leaves that timer running when a positive value replaces it, and arms one anew only from 0 (`textcheck`'s `TestEveryLocalTransactionTimeoutIsSetToZeroFirst`).
+An attach that passes a bound rolls back, leaving the default partition as it was, logs `dispatch: a meaning vector partition attach passed its bound and rolled back` with the project, the statement, the timeout, the SQLSTATE that ended it (`code`: 57014, 25P04 or 25P03), its bound and the rows it was to move, and the next minute's pass tries again.
+An attach that commits logs `dispatch: a meaning vector partition was attached` with the project, the rows it moved and how long it took.
+No Dispatch write of a source locks the default partition, so none waits for an attach or refuses one, with two exceptions, each a read in a short transaction where nothing names the partition of an owner's copies: the sync's delete of the copy of a source whose owner is gone and whose `embeddings` row names no project, and an owner repair's delete phase for an owner that is gone, each read every partition.
+Each can refuse one attach, not every attach.
+An owner repair's delete phase for an owner whose project is known reads only the attached partitions (`meaning_vectors_attached_projects`).
 A project move leaves its vectors in the previous partition until repair, so the new project misses them in the meantime.
 Moves are rare; repair normally runs on the next minute's maintenance pass after older transactions end, but a backlog or busy source can delay it.
+A move into a project with no partition of its own has its stale copies deleted by that pass and its copies written once the partition is attached.
 No search reads this table yet.
 
 A partition's HNSW graph keeps the entry of every row version it was given until a VACUUM index pass removes it; deleting or replacing the table row does not.
@@ -397,9 +410,13 @@ The searchable document, comment, message and ask block kinds are registered as 
 The background fill walks existing embeddings in key order and records its cursor in `meaning_vectors_fill`.
 It locks no source row: a row lock marks the tuple and clears its page's all-frozen bit, which the next vacuum of `embeddings` would then read again.
 Each batch instead tries an exclusive transaction-level advisory lock on each source owner's key (the issue, or the document, comment, message or ask whose window it is; `hashtextextended('meaning_vectors:' || kind || '/' || split_part(id, '#', 1), 0)`).
-The source triggers' sync, and the statement-level delete and clear triggers, take the same key in shared mode before they read.
-A writer that deletes, clears or re-embeds a source while the fill's copy is uncommitted waits for the fill, then removes or replaces the copy.
-A batch that meets a key a writer holds yields without waiting and leaves its cursor unchanged; the leased fill logs `dispatch: meaning vector fill yielded to a writer; retrying` and retries after a jittered 60–66 seconds (`TestMeaningVectorFillRaceLeavesNoStaleCopy`, `TestMeaningVectorFillLeavesEmbeddingsFrozen`).
+The source triggers' sync, and the statement-level delete and clear triggers, take the same key in shared mode before they read (`store.MeaningVectorOwnerKey`).
+No Dispatch writer waits for that key inside its transaction: a comment or message delete and an issue title change hold it before their transaction begins, wait there for the owner's source rows, and take the rows without waiting in the round trip of the write that needs them, since a row lock gives the transaction its xid; the embedding queue's statements, the coverage pass's vector clears, the block index's window writes, the project-key fill and a spec version's trigger try it in their statement and leave a busy owner for their next pass.
+A refusal is logged at INFO as `dispatch: meaning vectors: a try was refused; the write is left for the next pass`, with its `site` and `owner`.
+The trigger's own wait stays for a writer outside Dispatch, which deletes, clears or re-embeds a source while the fill's copy is uncommitted, waits for the fill, then removes or replaces the copy.
+A batch that meets a key a writer holds, its progress row held, or a copy or a partition held past its 1 ms `lock_timeout` yields without waiting and leaves its cursor unchanged; the leased fill logs `dispatch: meaning vector fill yielded to a writer; retrying` and retries after a jittered 60–66 seconds (`TestMeaningVectorFillRaceLeavesNoStaleCopy`, `TestMeaningVectorFillLeavesEmbeddingsFrozen`).
+Each batch runs under a 3.5 s `statement_timeout`, holding each owner's key until it ends; one that passes it rolls back, and the next reads half as many sources.
+`DISPATCH_MEANING_FILL_BATCH` (default `200`) sets the first batch's size, which the fill logs as it begins.
 Writers do not wait on one another through this key: shared locks avoid a deadlock between a document rewrite and an embedding commit that already holds a window's row lock (`TestMeaningVectorWindowRewriteAndEmbedDoNotDeadlock`).
 One key per owner keeps the server's shared lock table small: a transaction that rewrites a document of 200 windows holds one advisory lock, where a key per window would hold 400 (`TestMeaningVectorDocumentRewriteHoldsOneKey`).
 The fill sleeps between batches under `DISPATCH_MEANING_FILL_DUTY` (default `0.25`) and `DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND` (default `2097152` bytes).
@@ -412,13 +429,20 @@ The batch rolls back without advancing its cursor; the fill logs `dispatch: mean
 A recurring `23514` can have another cause and needs investigation.
 
 Project and effective parent-link moves, and owner deletions whose source rows remain, enqueue repair entries in the same transaction.
+A write of a source holding a vector whose owner's project has no partition of its own attached enqueues a repair with the project in `awaiting_partition` in place of a copy; a write enqueues no owner that an entry not yet observed already names, since that entry's repair waits for every transaction older than its observation.
+A fill batch first enqueues such a repair for each owner of its sources whose project has no partition attached, then copies the sources whose project has one, each in a statement of its own; an attach that commits between the two leaves a source both queued and copied, which the upsert and the repair make harmless, and never neither.
 A partition attach also queues one repair for each distinct owner whose vectors it moves from the default partition.
 Normal owner inserts and text or author edits do not enqueue.
 An embedded source without a visible owner, or an owner arriving after such a source, is an exceptional enqueue.
 Enqueue triggers take no owner-row locks and write no vectors.
 The maintenance pass records when it first sees each committed entry.
 It repairs that owner only after earlier transactions of the Dispatch login in this database end and no prepared transactions remain.
-Repair takes source embedding locks without waiting and leaves a busy owner queued.
+Repair tries the owner's key exclusively at session level on a connection it holds, before any transaction, and leaves a busy owner queued.
+Holding the key, it reads the owner's project and runs its delete phase; where the project has no partition of its own attached, it then records the project in `awaiting_partition`, logs `dispatch: meaning vector owner repair waits for its project's partition` at INFO with the owner and the project, and leaves the entry queued; no pass takes an entry whose project's partition is not attached.
+The repair of the release before `20261216010614`, which calls `meaning_vectors_repair_owner`, reads such an owner as busy (55P03) before it writes anything and leaves it queued too.
+It repairs in batches (`meaning_vectors_repair_owner_batch`, migration `20261215130306`), each a transaction of its own under a 2.5 s `transaction_timeout` and a 1 ms `lock_timeout`: first it deletes the stale copies among `DISPATCH_MEANING_REPAIR_BATCH` (default `1`) copies at a time in id order, then it writes the copies of as many sources at a time.
+A batch refused a lock leaves the owner queued, and one PostgreSQL ends at a bound logs `dispatch: a meaning vector owner repair batch passed its bound and rolled back` at WARN with the owner, its project, the phase, the SQLSTATE that ended it (`code`) and the error, and leaves it queued too; the batch sets no idle-in-transaction bound, so a 25P03 there is a role's.
+Each batch records how far it reached in the queue entry, so a pass that stops resumes there, and logs `dispatch: meaning vector owner repair batch committed` at INFO with the owner, its project, the phase, the batch size, the ids it walked (`after`, `through`), the copies it deleted or wrote (`changed`) and its duration: the `insert` phase's lines of a new project's owners, after its attach, are its vectors arriving.
 It takes no owner-row locks and warns rather than repairing if transaction activity is hidden.
 When an observed entry has waited ten minutes, it logs a prepared transaction blocking repairs, or an older transaction blocking the drain when no entry is eligible.
 A busy source lock alone does not produce this warning.
@@ -429,9 +453,9 @@ Per row: an insert of a row of one of the five kinds whose `embedding` is non-nu
 Per statement, over the statement's transition tables: a delete, and an update that leaves rows without a vector (embedded before, `embedding` or `model` null after), such as the coverage pass's removal of another model's vectors.
 PostgreSQL allows no column list on a trigger with transition tables, so the clear trigger runs after every update of `embeddings` and returns at once when the statement cleared no vector.
 The enqueue functions list `project_key` on every text change and keep the vector, so a text edit runs no sync.
-The per-row sync's deletes read only the partitions they name: the owner's current project and the project the source's `project_key` named before the write, and every partition only when neither is known.
+The per-row sync's deletes read only the partitions they name: the owner's current project and the project the source's `project_key` named before the write, each only where it has a partition of its own, and every partition only when neither is known.
 A statement-level trigger takes one advisory lock, in shared mode, for each distinct owner of the rows it removes, then makes one owner lookup to list the partitions to visit and one delete, with its own owner lookup, per partition.
-It visits each owner's current project and each project a removed row's `project_key` names, where an older copy sits when the owner is hidden or has moved: a post soft-deleted and stripped of its windows in one transaction (`api/post_history.go`) loses their copies when that transaction commits.
+It visits each owner's current project and each project a removed row's `project_key` names, each only where it has a partition of its own, where an older copy sits when the owner is hidden or has moved: a post soft-deleted and stripped of its windows in one transaction (`api/post_history.go`) loses their copies when that transaction commits.
 A bulk delete or clear of N windows of one document costs one lock and two owner lookups rather than N per-row syncs.
 A copy in any other partition belongs to an owner whose project changed after its row's `project_key` was written, and the owner repair that change queued removes it; a source with no visible owner and no `project_key` leaves its copy to that repair too.
 A source delete or vector clear planned before an attach can miss a copy moved by that attach; the attach's queued owner repair removes it after the older writer ends.

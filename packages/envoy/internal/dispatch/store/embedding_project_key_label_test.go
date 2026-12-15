@@ -5,10 +5,12 @@ import (
 	"testing"
 )
 
-// openLabelTestStore is a migrated database of its own holding one project and one issue, with
-// the fill recorded finished: the state a deployment is in once the labelling is over and a
-// project-scoped meaning search reads embeddings.project_key alone (api/search.go,
-// meaningProjectScope).
+// openLabelTestStore is a migrated database of its own holding one project, with its meaning vector
+// partition attached, and one issue, with the fill recorded finished: the state a deployment is in
+// once the labelling is over and a project-scoped meaning search reads embeddings.project_key alone
+// (api/search.go, meaningProjectScope), and once the index pass has attached the project's
+// partition, so that a vector of its sources is copied there rather than queued for an owner repair
+// (migration 20261216010614).
 func openLabelTestStore(t *testing.T) *Store {
 	t.Helper()
 	ctx := context.Background()
@@ -28,7 +30,17 @@ func openLabelTestStore(t *testing.T) *Store {
 			t.Fatalf("%s: %v", statement.why, err)
 		}
 	}
+	attachMeaningVectorPartitions(t, database)
 	return database
+}
+
+// attachMeaningVectorPartitions attaches the meaning vector partition of each project of database
+// that has none, as the index pass does within a minute of a project's creation.
+func attachMeaningVectorPartitions(t *testing.T, database *Store) {
+	t.Helper()
+	if err := database.EnsureMeaningVectorPartitions(context.Background()); err != nil {
+		t.Fatalf("attach the meaning vector partitions: %v", err)
+	}
 }
 
 // projectKeyOf is the project a row carries, and whether it carries one at all.

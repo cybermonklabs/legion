@@ -2,6 +2,7 @@ package docs
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -265,20 +266,24 @@ func (s *Service) ReconcileTaskProgress(ctx context.Context) (driftLeft bool) {
 pass:
 	for ctx.Err() == nil {
 		batch, err := s.reconcileTaskProgressBatch(ctx, after, page)
+		if err == nil && len(batch.keys) > 0 {
+			s.log().Info(taskProgressBatchCommitted, "written", len(batch.written), "issues", batch.written,
+				"retry", retries, "after", after, "page", page)
+		}
 		switch {
 		case err != nil:
 			if ctx.Err() != nil {
 				return false
 			}
 			s.log().Error("dispatch: reconcile issue task progress; the batch wrote nothing and is retried smaller",
-				"error", err, "after", after, "page", page, "issues", batch.keys)
+				"code", store.SQLState(err), "error", err, "after", after, "page", page, "issues", batch.keys)
 			page = max(1, page/2)
 		case len(batch.keys) == page:
-			counted += batch.written
+			counted += len(batch.written)
 			after, remaining = batch.keys[len(batch.keys)-1], batch.remaining
 			continue
 		default:
-			counted += batch.written
+			counted += len(batch.written)
 			// A snapshot that found nothing after the first issue found no drift anywhere; one that
 			// found nothing after a later cursor leaves what the last publish read standing.
 			switch {
@@ -309,11 +314,17 @@ pass:
 	return driftLeft
 }
 
-// taskProgressBatchResult is what one batch did: the keys its snapshot read, in key order, how
-// many issues its publish wrote, and whether that publish found drift past them.
+// taskProgressBatchCommitted is the line ReconcileTaskProgress writes, at INFO, once a batch's
+// publish has committed: how many issues it wrote (written) and their keys (issues), at most a
+// page, the pass's retries before it (retry, 0 for its first try), and the cursor and page it read
+// from (after, page). A retry after a failed batch shows here by its retry count.
+const taskProgressBatchCommitted = "dispatch: issue task progress batch committed"
+
+// taskProgressBatchResult is what one batch did: the keys its snapshot read, in key order, the keys
+// of the issues its publish wrote, and whether that publish found drift past them.
 type taskProgressBatchResult struct {
 	keys      []string
-	written   int
+	written   []string
 	remaining bool
 }
 
@@ -343,7 +354,7 @@ func (s *Service) reconcileTaskProgressBatch(ctx context.Context, after string, 
 	if err != nil {
 		return result, err
 	}
-	result.written, result.remaining = len(written), remaining
+	result.written, result.remaining = written, remaining
 	return result, nil
 }
 
@@ -421,8 +432,8 @@ func (s *Service) countTaskProgress(snapshot []taskProgressIssue) []taskProgress
 // primary document's latest version is still that version and whose count is still drift, and
 // stamps each of them (stampTaskProgress), in one statement that answers the keys it wrote. It
 // runs no separate locking select: its update takes the rows' locks under the caller's owner
-// locks, and an update of a row another transaction holds without that lock waits for the row at
-// most the transaction's lock_timeout.
+// locks, and is sent as a try (store.TryWriteRows), so a row another transaction holds without
+// that lock ends it at once.
 const taskProgressPublish = `
 	with batch(key, version, done, total) as (
 		select * from unnest($1::text[], $2::int[], $3::int[], $4::int[])
@@ -447,7 +458,9 @@ const taskProgressRemaining = `select exists(select 1 from issues i where ` + Ta
 // version moved, or whose count another writer recorded, after the snapshot; then reads whether
 // drift remains anywhere (taskProgressRemaining); and commits. After its begin it runs those four
 // statements, and one more where TryLockOwners takes owner rows beside an earlier build. It
-// answers the keys it wrote.
+// answers the keys it wrote. The write is a try (store.TryWriteRows): a lock it would wait for,
+// a row a writer holds without the owner lock or a table a migration holds, rolls the publish
+// back, is logged with the issues, and leaves the batch drift for the next pass.
 func (s *Service) publishTaskProgress(ctx context.Context, counted []taskProgressIssue) (written []string, remaining bool, err error) {
 	err = s.runTaskProgressTransaction(ctx, "publish", len(counted), func(ctx context.Context, tx pgx.Tx) error {
 		owners := make([]store.Owner, len(counted))
@@ -476,11 +489,14 @@ func (s *Service) publishTaskProgress(ctx context.Context, counted []taskProgres
 					total = append(total, issue.progress.Total)
 				}
 			}
-			rows, err := tx.Query(ctx, taskProgressPublish, keys, versions, done, total)
-			if err != nil {
-				return fmt.Errorf("record drifted issues' task progress: %w", err)
-			}
-			if written, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+			if err := store.TryWriteRows(ctx, tx, func(rows pgx.Rows) error {
+				keysWritten, err := pgx.CollectRows(rows, pgx.RowTo[string])
+				written = keysWritten
+				return err
+			}, taskProgressPublish, keys, versions, done, total); err != nil {
+				if errors.Is(err, store.ErrRowsBusy) {
+					s.log().Info(taskProgressPublishRefused, "site", "task-progress", "issues", keys, "error", err)
+				}
 				return fmt.Errorf("record drifted issues' task progress: %w", err)
 			}
 		}
@@ -489,23 +505,34 @@ func (s *Service) publishTaskProgress(ctx context.Context, counted []taskProgres
 		}
 		return nil
 	})
+	if errors.Is(err, store.ErrRowsBusy) {
+		return nil, true, nil
+	}
 	if err != nil {
 		return nil, false, err
 	}
 	return written, remaining, nil
 }
 
+// taskProgressPublishRefused is the line a publish writes, at INFO with its site and issues, when
+// its write was refused a lock (publishTaskProgress).
+const taskProgressPublishRefused = "dispatch: issue task progress: the publish was refused a lock; the batch is left for the next pass"
+
 // The bounds of each transaction a reconciliation batch opens, which keep it inside the five
 // seconds a transaction of Dispatch may last, on the work the server does in it (it cannot end a
 // commit whose flush the storage holds, which no timeout ends):
 //   - taskProgressTransactionTimeout is its transaction_timeout, which ends the whole
-//     transaction's work on the server, and its client deadline, at which pgx closes the
-//     connection (pgconn's DeadlineContextWatcherHandler) and the server rolls the transaction
-//     back once it finds the client gone, at the latest when one of these bounds ends it;
+//     transaction's work on the server;
+//   - taskProgressClientMargin puts its client deadline, at which pgx closes the connection
+//     (pgconn's DeadlineContextWatcherHandler) and the server rolls the transaction back once it
+//     finds the client gone, that far past the transaction bound: the server's timer ends the work
+//     first, so a client waiting for a statement reads the server's FATAL 25P04 and its refusal
+//     line names that code, and the deadline is left for a commit whose flush no timeout ends;
+//     4.25 s in all, inside the five seconds;
 //   - taskProgressStatementTimeout is its statement_timeout (store.StatementTimeoutSetting);
-//   - taskProgressLockTimeout is its lock_timeout, which ends any wait for a lock the owner lock's
-//     try does not prevent: a row another transaction holds without the issue's owner lock, or a
-//     table a migration holds;
+//   - taskProgressLockTimeout is its lock_timeout, 1 ms, a try: it ends any wait for a lock the
+//     owner lock's try does not prevent, a row another transaction holds without the issue's owner
+//     lock or a table a migration holds, and the publish leaves its batch drift for the next pass;
 //   - taskProgressIdleTimeout is its idle_in_transaction_session_timeout, which ends the session
 //     when the client stops between two statements.
 //
@@ -514,8 +541,9 @@ func (s *Service) publishTaskProgress(ctx context.Context, counted []taskProgres
 // back to the pool.
 const (
 	taskProgressTransactionTimeout = 4 * time.Second
+	taskProgressClientMargin       = 250 * time.Millisecond
 	taskProgressStatementTimeout   = time.Second
-	taskProgressLockTimeout        = 200 * time.Millisecond
+	taskProgressLockTimeout        = time.Millisecond
 	taskProgressIdleTimeout        = 500 * time.Millisecond
 	taskProgressRollbackTimeout    = 500 * time.Millisecond
 )
@@ -538,11 +566,14 @@ var taskProgressLimits = taskProgressBounds{
 // beginQuery is the begin of a batch's transaction with every bound armed in it, before any other
 // statement: one query of the simple protocol, which pgx sends for a begin query that carries no
 // argument (pgx.TxOptions.BeginQuery), so the bounds take one round trip and no statement of the
-// transaction runs before they hold.
+// transaction runs before they hold. transaction_timeout is set to 0 first: PostgreSQL leaves
+// running the timer a session default armed at the begin when a positive value replaces it, and
+// arms one anew only from 0.
 func (b taskProgressBounds) beginQuery() string {
 	millis := func(d time.Duration) string { return strconv.FormatInt(d.Milliseconds(), 10) }
 	return strings.Join([]string{
 		"begin isolation level read committed",
+		"set local transaction_timeout = 0",
 		"set local transaction_timeout = " + millis(b.transaction),
 		store.StatementTimeoutSetting(b.statement),
 		"set local lock_timeout = " + millis(b.lock),
@@ -564,15 +595,15 @@ type taskProgressTransaction struct {
 }
 
 // runTaskProgressTransaction runs fn in a transaction of a batch, opened by the bounds' begin query
-// (taskProgressBounds.beginQuery) under a client deadline of the transaction bound, and commits it
-// when fn answers nil. The rollback of a transaction that did not commit runs on a context ctx's
-// end does not end, within taskProgressRollbackTimeout.
+// (taskProgressBounds.beginQuery) under a client deadline taskProgressClientMargin past the
+// transaction bound, and commits it when fn answers nil. The rollback of a transaction that did not
+// commit runs on a context ctx's end does not end, within taskProgressRollbackTimeout.
 func (s *Service) runTaskProgressTransaction(
 	ctx context.Context, phase string, page int, fn func(context.Context, pgx.Tx) error,
 ) (err error) {
 	test := s.taskProgressTest
 	bounds := test.boundsInForce()
-	ctx, cancel := context.WithTimeout(ctx, bounds.transaction)
+	ctx, cancel := context.WithTimeout(ctx, bounds.transaction+taskProgressClientMargin)
 	defer cancel()
 	record := taskProgressTransaction{phase: phase, page: page, began: time.Now()}
 	if test != nil && test.afterTransaction != nil {

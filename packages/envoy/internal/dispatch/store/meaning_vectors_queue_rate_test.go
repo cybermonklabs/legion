@@ -16,6 +16,7 @@ func TestMeaningVectorOwnerWritesQueueOnlyProjectChanges(t *testing.T) {
 		}
 	}
 	exec(`insert into projects(key,name,default_assignee) values ('MVTO','Destination','alice@example.test')`)
+	attachMeaningVectorPartitions(t, db)
 	exec(`insert into issues(key,project_key,number,title,created_by,rank)
 		select 'LABL-'||n,'LABL',n,'new issue','{"kind":"user","id":"alice"}',lpad(n::text,8,'0') from generate_series(2,101) n`)
 	const artifact = "11111111-1111-4111-8111-111111111111"

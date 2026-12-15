@@ -207,6 +207,9 @@ type coverStatement struct {
 	seen     bool
 	// keepsVectors is whether a row change writes still holds its vector.
 	keepsVectors bool
+	// refusals is whether the change answers its count and the ids it was refused the meaning
+	// vector owner key of (vectorClear), rather than a command tag.
+	refusals bool
 }
 
 // coverFind renders a coverStatement's find from its window, a select of the window's rows named
@@ -319,7 +322,11 @@ var insertMissingIssues = coverStatement{
 // newest version of each row (the guard and retainedVectorChange's vector test), so a row a
 // commit changed since the snapshot is skipped rather than written past either, and the issue
 // rows it reads need no lock, since a write of an issue's text with its trigger on rewrites the
-// row's content_hash, and one with its trigger off is the next pass's to repair.
+// row's content_hash, and one with its trigger off is the next pass's to repair. Its update takes
+// its rows without SKIP LOCKED, so it would wait for a row another transaction holds, a worker's
+// commit or a trigger write; the statement's 1 ms lock try (runBounded, writeBoundSetting), which
+// ends every heavyweight lock wait, pgvector's HNSW update page lock included, refuses it instead,
+// and the pass leaves its keys to the next pass (apply).
 var repairStaleIssues = coverStatement{
 	find: coverFind(issuesWindow("$2", "$3", "$4"), `
 		select e.id as key, e.content_hash as seen, e.embedding is not null as vector
@@ -399,23 +406,44 @@ var recordIssueSources = coverStatement{
 // differently never drop each other's vectors in turn, and only once the configured embedder has
 // answered (decideIdentitySteps): a vector dropped for an embedder that cannot embed leaves its
 // item with no vector at all. The row it writes holds no vector, so no HNSW index takes it again.
+// It clears a vector, so it changes only the rows whose meaning vector owner key it holds too
+// (vectorClear).
 var dropForeignVectors = coverStatement{
 	find:     embeddingsWindow("embedding is not null and model is distinct from $2", "$3", "$4", "$5"),
 	findArgs: 2,
-	change: `
-	with picked as (
-		select kind, id from embeddings
+	change: vectorClear(`
+		select kind, id, true as vector from embeddings
 		where kind = $1 and id = any($3::text[]) and embedding is not null and model is distinct from $2
-		for update skip locked
+		for update skip locked`, `
+		embedding = null, model = null, embedded_hash = null, embedded_at = null,
+		attempt_count = case when e.embedded_hash = e.content_hash then 0 else e.attempt_count end,
+		confirmed_failures = case when e.embedded_hash = e.content_hash then 0 else e.confirmed_failures end,
+		next_attempt_at = case when e.embedded_hash = e.content_hash then now() else e.next_attempt_at end,
+		pending_since = case when e.embedded_hash = e.content_hash then now() else e.pending_since end`),
+	refusals: true,
+}
+
+// vectorClear renders a change that can clear vectors, over picked, which selects the rows to
+// change as (kind, id, vector) and locks them FOR UPDATE SKIP LOCKED, and set, the update's SET
+// over e. A cleared vector runs the clear trigger, which takes the row's meaning vector owner key,
+// and the meaning vector fill or an owner repair may hold it, so owned keeps a row that holds a
+// vector only where the statement holds that key too, tried without waiting
+// (store.MeaningVectorOwnerTry), and the update changes only owned's rows. It answers how many
+// rows it changed and the ids of the rows it was refused the key of, which the pass changes again.
+func vectorClear(picked, set string) string {
+	return `
+	with picked as materialized (` + picked + `),
+	owned as materialized (
+		select kind, id from picked
+		where not vector or kind not in ` + store.MeaningVectorKindList + ` or ` + store.MeaningVectorOwnerTry("kind", "id") + `
+	),
+	changed as (
+		update embeddings e set ` + set + `
+		from owned where e.kind = owned.kind and e.id = owned.id
+		returning 1
 	)
-	update embeddings e
-	set embedding = null, model = null, embedded_hash = null, embedded_at = null,
-	    attempt_count = case when e.embedded_hash = e.content_hash then 0 else e.attempt_count end,
-	    confirmed_failures = case when e.embedded_hash = e.content_hash then 0 else e.confirmed_failures end,
-	    next_attempt_at = case when e.embedded_hash = e.content_hash then now() else e.next_attempt_at end,
-	    pending_since = case when e.embedded_hash = e.content_hash then now() else e.pending_since end
-	from picked
-	where e.kind = picked.kind and e.id = picked.id`,
+	select (select count(*) from changed),
+	       array(select id from picked where (kind, id) not in (select kind, id from owned))`
 }
 
 // readmitForeignDead gives each of the window's rows of the kind confirmed dead under another
@@ -450,16 +478,11 @@ var readmitForeignDead = coverStatement{
 var settleDeadNothingToEmbed = coverStatement{
 	find:     embeddingsWindow("dead and "+nothingToEmbed("text_snapshot"), "$2", "$3", "$4"),
 	findArgs: 1,
-	change: `
-	with picked as (
-		select kind, id from embeddings
-		where kind = $1 and id = any($3::text[]) and dead and ` + nothingToEmbed("text_snapshot") + `
-		for update skip locked
-	)
-	update embeddings e
-	set ` + settledNothingToEmbed("$2") + `
-	from picked
-	where e.kind = picked.kind and e.id = picked.id`,
+	change: vectorClear(`
+		select kind, id, embedding is not null as vector from embeddings
+		where kind = $1 and id = any($3::text[]) and dead and `+nothingToEmbed("text_snapshot")+`
+		for update skip locked`, settledNothingToEmbed("$2")),
+	refusals: true,
 }
 
 // foreignRows tells whether any row of the covered kinds (coverageKinds) holds what
@@ -561,10 +584,10 @@ func (step coverStep) run(ctx context.Context, deps Deps, kind string) error {
 // statement changed to step's counter and calling changed after each statement that changed rows.
 // The next window starts after the last key the window before it examined, whatever that window
 // owed or changed, and a window that held fewer keys than its size ends the walk, so each key is
-// read once a walk. A row a change skips (SKIP LOCKED), or finds no longer owed, is left to the
-// next pass. A window's read and a change that writes no row holding a vector each run within
-// statementBound, the queue's work bound for one statement of its own, and a change that keeps
-// vectors runs under the server's bound (apply).
+// read once a walk. A row a change skips (SKIP LOCKED), finds no longer owed, or was refused the
+// lock of (apply), is left to the next pass. A window's read and a change that writes no row
+// holding a vector each run within statementBound, the queue's work bound for one statement of its
+// own, and a change that keeps vectors runs under the server's bound (apply).
 func (step coverStep) walk(ctx context.Context, q querier, changed func(), kind string) error {
 	own, limit := step.args, step.rows
 	var after *string
@@ -659,8 +682,10 @@ func (window coverWindow) changeEnd(start int, kind string) int {
 // apply changes the owed keys of window in [start, end). A change that keeps vectors runs under the
 // server's bound (runBounded) and returns its changed count and the first key past its HNSW insert
 // budget, if any (retainedVectorChange); one PostgreSQL ended at the bound warns of each key it
-// carried (warnRolledBack). Any other change runs within statementBound and consumes all the given
-// keys.
+// carried (warnRolledBack). A change runBounded sends that PostgreSQL refused a lock at its 1 ms
+// try (errLockRefused), such as a row a worker's commit holds, changed nothing: it logs each key it
+// carried (store.MeaningVectorOwnerBusy) and leaves them to the next pass, as a row SKIP LOCKED
+// skips. Any other change runs within statementBound and consumes all the given keys.
 func (s coverStatement) apply(ctx context.Context, q querier, own []any, kind string, window coverWindow, start, end int) (int64, *string, error) {
 	// The largest change has four additional arguments: keys, hashes, budget and weight.
 	args := make([]any, len(own), len(own)+4)
@@ -682,12 +707,26 @@ func (s coverStatement) apply(ctx context.Context, q querier, own []any, kind st
 				warnRolledBack("coverage", kind, key)
 			}
 		}
+	} else if s.refusals {
+		var refused []string
+		err = runBounded(ctx, q, func(results pgx.BatchResults) error {
+			return results.QueryRow().Scan(&n, &refused)
+		}, s.change, args...)
+		for _, id := range refused {
+			slog.Info(store.MeaningVectorOwnerBusy, "site", "coverage", "owner", meaningOwner(kind, id))
+		}
 	} else {
 		bounded, cancel := context.WithTimeout(ctx, statementBound)
 		var tag pgconn.CommandTag
 		tag, err = q.Exec(bounded, s.change, args...)
 		cancel()
 		n = tag.RowsAffected()
+	}
+	if errors.Is(err, errLockRefused) && ctx.Err() == nil {
+		for _, key := range window.keys[start:end] {
+			slog.Info(store.MeaningVectorOwnerBusy, "site", "coverage", "owner", meaningOwner(kind, key), "error", err)
+		}
+		return 0, nil, nil
 	}
 	if err != nil {
 		return 0, nil, fmt.Errorf("change %d keys from %q: %w", end-start, window.keys[start], err)

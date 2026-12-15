@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = declareSettingReaderCases(map[string]func(t *testing.T){
@@ -29,6 +30,30 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		for _, value := range []string{"0", "-1", "2MiB", "1.5", "9223372036854775808"} {
 			refusedWith(t, map[string]string{"DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND": value},
 				`DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND="`+value+`" (expected a positive whole number of bytes`)
+		}
+	},
+	"DISPATCH_MEANING_FILL_BATCH": func(t *testing.T) {
+		for value, want := range map[string]int{"": api.DefaultMeaningVectorsPacing.Batch,
+			" ": api.DefaultMeaningVectorsPacing.Batch, "50": 50, " 1 ": 1} {
+			if boot := resolveWith(t, map[string]string{"DISPATCH_MEANING_FILL_BATCH": value}); boot.MeaningVectorsFillPacing.Batch != want {
+				t.Errorf("DISPATCH_MEANING_FILL_BATCH=%q: got %v, want %v", value, boot.MeaningVectorsFillPacing.Batch, want)
+			}
+		}
+		for _, value := range []string{"0", "-1", "1.5", "two hundred"} {
+			refusedWith(t, map[string]string{"DISPATCH_MEANING_FILL_BATCH": value},
+				`DISPATCH_MEANING_FILL_BATCH="`+value+`" (expected a positive whole number of sources`)
+		}
+	},
+	"DISPATCH_MEANING_REPAIR_BATCH": func(t *testing.T) {
+		for value, want := range map[string]int{"": store.DefaultMeaningVectorOwnerRepairCopies,
+			" ": store.DefaultMeaningVectorOwnerRepairCopies, "8": 8, " 2 ": 2} {
+			if boot := resolveWith(t, map[string]string{"DISPATCH_MEANING_REPAIR_BATCH": value}); boot.MeaningVectorOwnerRepairCopies != want {
+				t.Errorf("DISPATCH_MEANING_REPAIR_BATCH=%q: got %v, want %v", value, boot.MeaningVectorOwnerRepairCopies, want)
+			}
+		}
+		for _, value := range []string{"0", "-1", "1.5", "one"} {
+			refusedWith(t, map[string]string{"DISPATCH_MEANING_REPAIR_BATCH": value},
+				`DISPATCH_MEANING_REPAIR_BATCH="`+value+`" (expected a positive whole number of copies`)
 		}
 	},
 })

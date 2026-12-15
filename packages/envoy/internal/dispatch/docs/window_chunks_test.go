@@ -281,7 +281,7 @@ func TestAWindowWriteOfManyChangedEmbeddedWindowsCommitsInBoundedTransactions(t 
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("split write = %+v, single statement = %+v", got, want)
 	}
-	trace.requireBounded(t, 11)
+	trace.requireBounded(t, 11*refs.WindowHNSWInserts(refs.DocumentWindowKind))
 	if len(trace.inserts) != 12 {
 		t.Errorf("window transactions = %v, want eleven prewrites of a row each and the last statement", trace.inserts)
 	}
@@ -310,7 +310,7 @@ func TestAWindowWriteStopsWhenAVersionLandsBetweenChunks(t *testing.T) {
 			if when == "before the first chunk" {
 				trace.prepared = func() { landWindowVersion(t, database, id) }
 			} else {
-				wantInserts = 1
+				wantInserts = refs.WindowHNSWInserts(refs.DocumentWindowKind)
 				trace.committed = func(n int) {
 					if n == 1 {
 						landWindowVersion(t, database, id)
@@ -362,7 +362,7 @@ func TestAWindowWriteWritesNoWindowForADocumentRemovedBetweenChunks(t *testing.T
 	if got := windowTextsOf(t, database, refs.DocumentWindowKind, id); !reflect.DeepEqual(got, atRemoval) {
 		t.Errorf("windows changed after removal: %v -> %v", atRemoval, got)
 	}
-	trace.requireBounded(t, 1)
+	trace.requireBounded(t, refs.WindowHNSWInserts(refs.DocumentWindowKind))
 }
 
 func TestAHugeWindowWriteResumesAfterTheTicksChunkBudget(t *testing.T) {
@@ -381,7 +381,7 @@ func TestAHugeWindowWriteResumesAfterTheTicksChunkBudget(t *testing.T) {
 	if written, err := service.windowDocument(context.Background(), id, &budget); err != nil || !written {
 		t.Fatalf("resumed windowDocument = %t, %v", written, err)
 	}
-	trace.requireBounded(t, 11)
+	trace.requireBounded(t, 11*refs.WindowHNSWInserts(refs.DocumentWindowKind))
 }
 
 func itemWindowParagraphs(word string) string {
@@ -474,7 +474,7 @@ func TestAnItemWindowWriteStopsWhenItsTextMovesBetweenChunks(t *testing.T) {
 	if written, err := service.windowItem(context.Background(), refs.ItemMessage, id, &budget); err != nil || written {
 		t.Fatalf("windowItem after edit = %t, %v; want false, nil", written, err)
 	}
-	trace.requireBounded(t, 2)
+	trace.requireBounded(t, refs.WindowHNSWInserts(refs.ItemMessage.WindowKind()))
 	var owed, blocksOwed bool
 	if err := database.Pool.QueryRow(context.Background(), `select windows_owed_at is not null, owed_at is not null
 		from message_block_state where message_id = $1`, id).Scan(&owed, &blocksOwed); err != nil || !owed || !blocksOwed {
@@ -506,7 +506,7 @@ func TestAnItemWindowWriteWritesNoWindowForAnItemRemovedBetweenChunks(t *testing
 	if got := windowTextsOf(t, database, kind.WindowKind(), kind.WindowOwnerKey(id)); !reflect.DeepEqual(got, atRemoval) {
 		t.Errorf("windows changed after item removal: %v -> %v", atRemoval, got)
 	}
-	trace.requireBounded(t, 2)
+	trace.requireBounded(t, refs.WindowHNSWInserts(kind.WindowKind()))
 }
 
 func TestAWindowWriteSplitsVectorsThatLandAfterThePreparatoryRead(t *testing.T) {
@@ -541,7 +541,7 @@ func TestAWindowWriteSplitsVectorsThatLandAfterThePreparatoryRead(t *testing.T) 
 	if written, err := service.windowDocument(context.Background(), id, &budget); err != nil || !written {
 		t.Fatalf("windowDocument on the next tick = %t, %v", written, err)
 	}
-	trace.requireBounded(t, 11)
+	trace.requireBounded(t, 11*refs.WindowHNSWInserts(refs.DocumentWindowKind))
 }
 
 // The window arm's last statement rewrites at most one row holding a vector, of a kind with one
@@ -1199,5 +1199,111 @@ func TestAWindowPassBesideAnEarlierBuildsOwnerRowWaitsOutsideBeforeItTriesTheWin
 			}
 			return true
 		})
+	}
+}
+
+// A window pass for an owner whose project has no meaning vector partition of its own copies
+// nothing into the default partition and takes no lock of it (migration 20261216010614): beside a
+// session holding the default partition ACCESS EXCLUSIVE, as a partition attach holds it, the pass
+// writes the owner's windows while the session still holds it, no backend of the pass waits for a
+// lock, and the default partition holds no copy of the owner.
+func TestAWindowPassBesideAHeldDefaultMeaningPartitionTakesNoLockOfIt(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	row := heldDocumentWindowRow(t, "%")
+	service, _ := heldWindowRowService(t, row.database)
+	if before := row.result(t); !before.owed || len(before.rows) == 0 {
+		t.Fatalf("before the pass the owner is owed %t with %d rows, want owed with rows, or this test proves nothing", before.owed, len(before.rows))
+	}
+	var attached bool
+	if err := row.database.Pool.QueryRow(ctx, `select public.meaning_vectors_partition_attached(o.project_key)
+		from public.meaning_vectors_owner($1, $2 || '#') o`, row.kind, row.owner).Scan(&attached); err != nil || attached {
+		t.Fatalf("the owner's project has a meaning vector partition attached %t (%v), want none, or this test proves nothing", attached, err)
+	}
+	holder, err := row.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback(context.Background())
+	if _, err := holder.Exec(ctx, `lock table public.meaning_vectors_default in access exclusive mode`); err != nil {
+		t.Fatalf("hold the default partition: %v", err)
+	}
+	stop := watchWindowPassTransactions(row.database, heldWindowRowApplication)
+	var tick BlockIndexTick
+	_, err = service.windowDrift(ctx, nil, &tick)
+	_, waited, _ := stop()
+	if err != nil {
+		t.Fatalf("the pass beside the held default partition: %v", err)
+	}
+	if tick.Windows != 1 {
+		t.Errorf("the pass beside the held default partition windowed %d owners, want the one", tick.Windows)
+	}
+	if len(waited) > 0 {
+		t.Errorf("backends of the pass waited for locks while the default partition was held: %v", waited)
+	}
+	if got := row.result(t); !reflect.DeepEqual(got, row.want) {
+		t.Errorf("the owner's windows are %+v, want them as one statement writes them, %+v", got, row.want)
+	}
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var copies int
+	if err := row.database.Pool.QueryRow(ctx, `select count(*) from only public.meaning_vectors_default where kind = $1 and owner_id = $2`,
+		row.kind, row.owner).Scan(&copies); err != nil || copies != 0 {
+		t.Fatalf("the default partition holds %d copies of the owner (%v), want none", copies, err)
+	}
+}
+
+// watchWindowPassTransactions samples, every 10 ms until stop, the backends of database named
+// application, and stop answers the longest any of them had a transaction open, every lock wait of
+// theirs, and those of a transaction holding an xid: a wait inside a transaction that has locked or
+// written a row. A hold's own waits run in implicit transactions that lock and write no row.
+func watchWindowPassTransactions(database *store.Store, application string) (stop func() (oldest time.Duration, waited, inside []string)) {
+	done := make(chan struct{})
+	type sample struct {
+		oldest         time.Duration
+		waited, inside []string
+	}
+	seen := make(chan sample, 1)
+	go func() {
+		var all sample
+		read := map[string]bool{}
+		for {
+			var seconds float64
+			var waited, inside []string
+			err := database.Pool.QueryRow(context.Background(), `
+				select coalesce(max(extract(epoch from clock_timestamp() - xact_start)) filter (where state <> 'idle'), 0)::float8,
+				       coalesce(array_agg(pid::text || ': ' || query) filter (where `+lockwaittest.Waiting+`), '{}'),
+				       coalesce(array_agg(pid::text || ': ' || query) filter (where backend_xid is not null and `+lockwaittest.Waiting+`), '{}')
+				from pg_stat_activity
+				where datname = current_database() and application_name = $1 and xact_start is not null`, application).Scan(&seconds, &waited, &inside)
+			if err != nil {
+				inside = append(inside, "a read failed: "+err.Error())
+			}
+			all.oldest = max(all.oldest, time.Duration(seconds*float64(time.Second)))
+			for _, wait := range waited {
+				if !read["waited "+wait] {
+					read["waited "+wait] = true
+					all.waited = append(all.waited, wait)
+				}
+			}
+			for _, wait := range inside {
+				if !read["inside "+wait] {
+					read["inside "+wait] = true
+					all.inside = append(all.inside, wait)
+				}
+			}
+			select {
+			case <-done:
+				seen <- all
+				return
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+	}()
+	return func() (time.Duration, []string, []string) {
+		close(done)
+		all := <-seen
+		return all.oldest, all.waited, all.inside
 	}
 }

@@ -16,6 +16,7 @@ go_test(
         "container_runtime_test.go",
         "environment_reads_test.go",
         "host_picks_test.go",
+        "local_transaction_timeouts_test.go",
         "lock_wait_reads_test.go",
         "parallel_rule_test.go",
         "refusal_codes_test.go",

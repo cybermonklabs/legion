@@ -94,6 +94,16 @@ func TestTheWindowHNSWWeightsNameEveryIndexTheirVectorsEnter(t *testing.T) {
 				inserts++
 			}
 		}
+		// The vector trigger copies a vector of a kind it names into its project's meaning vector
+		// partition, whose graph holds it once the fill is done.
+		var copied bool
+		if err := tx.QueryRow(context.Background(), `select position(quote_literal($1::text) in pg_get_triggerdef(oid)) > 0
+			from pg_trigger where tgname = 'meaning_vectors_insert'`, kind).Scan(&copied); err != nil {
+			t.Fatal(err)
+		}
+		if copied {
+			inserts++
+		}
 		if got := WindowHNSWInserts(kind); got != inserts {
 			t.Errorf("%s weighs %d HNSW inserts, but its vector enters %d indexes", kind, got, inserts)
 		}

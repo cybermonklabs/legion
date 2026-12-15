@@ -20,7 +20,7 @@ func TestMeaningVectorFillAdvancesOneKindAtATime(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	batch, err := db.FillMeaningVectorsBatch(ctx)
+	batch, err := db.FillMeaningVectorsBatch(ctx, 200)
 	if err != nil || batch.Written != 0 || batch.Done {
 		t.Fatalf("empty comment phase: batch=%+v error=%v", batch, err)
 	}
@@ -29,7 +29,7 @@ func TestMeaningVectorFillAdvancesOneKindAtATime(t *testing.T) {
 		t.Fatalf("next phase: kind=%q id=%q error=%v; want document_block and empty cursor", kind, id, err)
 	}
 	for range 10 {
-		batch, err = db.FillMeaningVectorsBatch(ctx)
+		batch, err = db.FillMeaningVectorsBatch(ctx, 200)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -50,7 +50,7 @@ func TestMeaningVectorFillReportsPausedAndMissingProgress(t *testing.T) {
 	if _, err := db.Pool.Exec(ctx, `update meaning_vectors_fill set done = false, paused = true`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.FillMeaningVectorsBatch(ctx); !errors.Is(err, ErrMeaningVectorsFillPaused) {
+	if _, err := db.FillMeaningVectorsBatch(ctx, 200); !errors.Is(err, ErrMeaningVectorsFillPaused) {
 		t.Fatalf("paused batch: %v, want retry sentinel", err)
 	}
 	if done, err := db.MeaningVectorsFillDone(ctx); err != nil || done {
@@ -59,7 +59,7 @@ func TestMeaningVectorFillReportsPausedAndMissingProgress(t *testing.T) {
 	if _, err := db.Pool.Exec(ctx, `delete from meaning_vectors_fill`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.FillMeaningVectorsBatch(ctx); !errors.Is(err, ErrMeaningVectorsFillProgressGone) {
+	if _, err := db.FillMeaningVectorsBatch(ctx, 200); !errors.Is(err, ErrMeaningVectorsFillProgressGone) {
 		t.Fatalf("batch with no progress: %v, want missing-progress sentinel", err)
 	}
 	if _, err := db.MeaningVectorsFillDone(ctx); !errors.Is(err, ErrMeaningVectorsFillProgressGone) {
