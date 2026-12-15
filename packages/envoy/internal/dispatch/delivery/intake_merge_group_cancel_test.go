@@ -329,7 +329,7 @@ func TestMergeGroupCancelIntake(t *testing.T) {
 		}
 	})
 
-	t.Run("a queue branch's run of an entry's workflow is one record, whose first merge_group one wakes its waiting event", func(t *testing.T) {
+	t.Run("a merge group's run of an entry's workflow is one hint, which wakes its waiting event", func(t *testing.T) {
 		t.Parallel()
 		pool, ctx := deliveryTestPool(t)
 		logs := captureIntakeLogs(t)
@@ -352,10 +352,6 @@ func TestMergeGroupCancelIntake(t *testing.T) {
 			return map[string]any{"id": float64(id), "name": "CI", "path": path, "event": event, "head_branch": branch, "head_sha": "h1",
 				"status": "queued", "run_attempt": float64(1)}
 		}
-		completed := func(run map[string]any) map[string]any {
-			run["status"], run["conclusion"] = "completed", "cancelled"
-			return run
-		}
 		const ci = ".github/workflows/ci.yaml"
 		before := time.Now().Truncate(time.Microsecond)
 		route(workflowRunEnvelope(t, "guid-requested", "Acme/Widgets", "requested", runOf(4101, ci, "merge_group", branch)))
@@ -365,11 +361,8 @@ func TestMergeGroupCancelIntake(t *testing.T) {
 		}
 		route(workflowRunEnvelope(t, "guid-in-progress", "acme/widgets", "in_progress", runOf(4101, ci, "merge_group", branch)))
 		route(workflowRunEnvelope(t, "guid-requested", "Acme/Widgets", "requested", runOf(4101, ci, "merge_group", branch)))
-		route(workflowRunEnvelope(t, "guid-completed", "acme/widgets", "completed", completed(runOf(4101, ci, "merge_group", branch))))
-		// A replacement dispatch on the queue branch is recorded, and wakes nothing: it is no asking run.
-		route(workflowRunEnvelope(t, "guid-dispatch", "acme/widgets", "requested", runOf(4106, ci, "workflow_dispatch", branch)))
-		// Runs the cancel records none of: another workflow's, a push's, one off the merge queue and
-		// another repository's.
+		// Runs that name no asking run of the cancel's: another workflow's, a push's, one off the
+		// merge queue and another repository's.
 		route(workflowRunEnvelope(t, "guid-deploy", "acme/widgets", "requested", runOf(4102, ".github/workflows/deploy.yaml", "merge_group", branch)))
 		route(workflowRunEnvelope(t, "guid-push", "acme/widgets", "requested", runOf(4103, ci, "push", branch)))
 		route(workflowRunEnvelope(t, "guid-main", "acme/widgets", "requested", runOf(4104, ci, "merge_group", "main")))
@@ -377,25 +370,21 @@ func TestMergeGroupCancelIntake(t *testing.T) {
 
 		var count int
 		var hints string
-		if err := pool.QueryRow(ctx, `select count(*), coalesce(string_agg(repo || ' ' || workflow || ' ' || head_branch || ' ' || head_sha || ' ' ||
-				run_id || ' ' || event || ' ' || run_attempt || ' ' || status, ',' order by run_id), '')
+		if err := pool.QueryRow(ctx, `select count(*), coalesce(string_agg(repo || ' ' || workflow || ' ' || head_branch || ' ' || head_sha || ' ' || run_id, ','), '')
 			from merge_group_cancel_run_hints`).Scan(&count, &hints); err != nil {
 			t.Fatal(err)
 		}
-		want := "acme/widgets ci.yaml " + branch + " h1 4101 merge_group 1 completed," +
-			"acme/widgets ci.yaml " + branch + " h1 4106 workflow_dispatch 1 queued"
-		if count != 2 || hints != want {
-			t.Fatalf("the cancel's run records = %d: %q, want %q", count, hints, want)
+		if want := "acme/widgets ci.yaml " + branch + " h1 4101"; count != 1 || hints != want {
+			t.Fatalf("the cancel's run hints = %d: %q, want the one hint %q", count, hints, want)
 		}
 		var recorded []string
 		for _, record := range logs() {
 			if record["msg"] == "dispatch delivery: recorded a merge_group run hint for the merge-group cancel" {
-				recorded = append(recorded, fmt.Sprint(record["delivery_guid"], " ", record["record"], " ", record["events_woken"], " ", record["status"]))
+				recorded = append(recorded, fmt.Sprint(record["delivery_guid"], " ", record["record"], " ", record["events_woken"]))
 			}
 		}
-		if got, want := strings.Join(recorded, ", "), "guid-requested inserted 1 queued, guid-in-progress unchanged 0 queued, guid-requested unchanged 0 queued, "+
-			"guid-completed changed 0 completed, guid-dispatch inserted 0 queued"; got != want {
-			t.Fatalf("the intake's record lines = %q, want %q", got, want)
+		if got, want := strings.Join(recorded, ", "), "guid-requested inserted 1, guid-in-progress unchanged 0, guid-requested unchanged 0"; got != want {
+			t.Fatalf("the intake's hint lines = %q, want %q", got, want)
 		}
 	})
 }

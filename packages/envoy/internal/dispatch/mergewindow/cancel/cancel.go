@@ -1,7 +1,7 @@
-// Package cancel stores merge-group events (RecordEvent), the runs on queue branches that
-// workflow_run deliveries name, each a run to read by its ID before anything is decided on it
-// (RecordRunHint), and attempts to cancel obsolete runs (RecordAttempt, RecordAnswer). Each event
-// can retain the confirmed asking run's ID and creation time across worker restarts.
+// Package cancel stores merge-group events (RecordEvent), the workflow run
+// IDs to verify (RecordRunHint), and attempts to cancel obsolete runs
+// (RecordAttempt, RecordAnswer). Each event can retain the confirmed asking
+// run's ID and creation time across worker restarts.
 //
 // Every function but RecordEvent and RecordRunHint is one statement on the pool it is given, so a
 // worker holds no transaction and no connection across a GitHub request. Every time is an argument
@@ -140,48 +140,16 @@ type Delivery struct {
 	IssuedAt time.Time
 }
 
-// RunHint is one run of an entry's workflow on a queue branch as a workflow_run delivery names it,
-// which the delivery intake records (RecordRunHint): a merge_group run, or a workflow_dispatch run
-// such as a replacement. Any NATS user granted GitHub's lane can publish such a delivery, so a
-// hint only chooses which run a pass reads by its ID: the decision takes nothing of it
-// (pass.hintedAsking, pass.recordedRuns).
+// RunHint is one merge_group run of an entry's workflow as a workflow_run delivery names it, which
+// the delivery intake records (RecordRunHint). Any NATS user granted GitHub's lane can publish
+// such a delivery, so a hint only chooses which run a pass reads by its ID: the decision takes
+// nothing of it (pass.hintedAsking).
 type RunHint struct {
 	// Repo and Workflow are the entry's.
 	Repo, Workflow string
 	// HeadBranch is the run's queue branch, without refs/heads/, and HeadSHA its head commit.
 	HeadBranch, HeadSHA string
 	RunID               int64
-	// Event is the run's event, "" for merge_group, as mergegroupcancel.Run's.
-	Event string
-	// Attempt is the run's attempt the delivery names, 0 where it names none, and Status that
-	// attempt's status, "" where it names none.
-	Attempt int
-	Status  string
-}
-
-// RunRecorded is what RecordRunHint did with a run's delivery.
-type RunRecorded int
-
-const (
-	// RunInserted: the run's first record.
-	RunInserted RunRecorded = iota + 1
-	// RunChanged: a later attempt of the run, or the end of the attempt recorded.
-	RunChanged
-	// RunUnchanged: a repeated delivery, or another action of the attempt recorded.
-	RunUnchanged
-)
-
-// String is the word the intake's log line gives r.
-func (r RunRecorded) String() string {
-	switch r {
-	case RunInserted:
-		return "inserted"
-	case RunChanged:
-		return "changed"
-	case RunUnchanged:
-		return "unchanged"
-	}
-	return "unrecorded"
 }
 
 // WorkflowPath is the path GitHub gives a run of an entry's workflow file (workflow_run.path),

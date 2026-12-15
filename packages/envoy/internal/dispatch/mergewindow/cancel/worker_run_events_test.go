@@ -1,6 +1,7 @@
 package cancel_test
 
 import (
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -11,11 +12,11 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-// The worker's lines naming where a decision's unfinished runs came from, and that the listing it
-// meant to take aged past listingFresh during its reads.
+// The worker's lines naming where a decision's unfinished runs came from, and that a decision waits
+// for the worker's next listing.
 const (
 	unfinishedLine = "dispatch: merge group cancel: the unfinished runs"
-	agedLine       = "dispatch: merge group cancel: the recent listing aged past 30 seconds during the pass's reads; the unfinished runs are listed"
+	deferredLine   = "dispatch: merge group cancel: the decision waits for the next listing of the unfinished runs"
 )
 
 // statusListings is the listings of the unfinished runs: the listings of one event and status.
@@ -78,8 +79,8 @@ func (r *rig) decideB(w *cancel.Worker, world twoPullRequests) int64 {
 }
 
 // runEventRows are the rows of the workflow_run deliveries the worker uses in place of GitHub's
-// reads: a hint GitHub refused, the unfinished runs of a recent listing, and hints beside the
-// group's destroyed event.
+// reads, and of the listings a burst of events shares: a hint GitHub refused, a decision that waits
+// for the next listing, and hints beside the group's destroyed event.
 var runEventRows = []traceCase{
 	{"a-refused-hint-is-read-once", func(t *testing.T, r *rig) {
 		// The one hint of b's branch and head names a run GitHub knows none of, and b's run is never
@@ -102,93 +103,262 @@ var runEventRows = []traceCase{
 		r.requirePosts()
 		r.requireOutcome(id, "guid-b", cancel.OutcomeHandedOff)
 	}},
-	{"a-second-event-within-30-s-takes-the-first-listing", func(t *testing.T, r *rig) {
-		// b's event lists the unfinished runs at t0. d's event, 10 s later, takes that listing in
-		// place of listing again: it names c, and GitHub created e and d after it. d's own hint
-		// confirms d by its ID, d's branch and head are listed again, since the listing predates
-		// them, and e's run, recorded since the listing began, is read by its ID, so d's decision
-		// cancels c and e, both of pull request 8 and older than d, with no listing of the
-		// unfinished runs of its own.
+	{"a-second-event-within-30-s-waits-for-the-next-listing", func(t *testing.T, r *rig) {
+		// b's event lists the unfinished runs at t0. d's hint confirms d's run at 10 s, less than 30 s
+		// after that listing began, so d's decision waits for the worker's next listing, at 30 s,
+		// which names e and d, created after b's listing began, and cancels c and e, both of pull
+		// request 8 and older than d. No run is read by its ID but the hinted ones.
 		world := r.twoPullRequests(2300)
 		w := r.worker("a", r.db.Pool)
 		r.decideB(w, world)
 		r.clock.Set(t0.Add(10 * time.Second))
 		id := r.record(startedOf("guid-d", world.d))
 		r.drain(w)
-		if got := moments(r.statusListings()); len(got) != 10 || slices.ContainsFunc(got, func(at time.Duration) bool { return at != 0 }) {
-			t.Fatalf("the unfinished runs were listed at %v, want ten listings, one of each event and status, all by b's pass at 0s", got)
+		if got, want := moments(r.statusListings()), listingsAt(0, 30*time.Second); !slices.Equal(got, want) {
+			t.Fatalf("the unfinished runs were listed at %v, want ten listings at 0s and ten at 30s", got)
 		}
-		if reads := r.runReads("a"); !slices.Equal(reads, []int64{world.b.ID, world.d.ID, world.e.ID}) {
-			t.Fatalf("runs read by ID %v, want b's and d's hinted runs and then e, recorded after the listing began", reads)
+		if reads := r.runReads("a"); !slices.Equal(reads, []int64{world.b.ID, world.d.ID}) {
+			t.Fatalf("runs read by ID %v, want b's and d's hinted runs alone", reads)
 		}
-		if lookups := r.callCount("guid-d", "asking_lookup"); lookups != 1 {
-			t.Fatalf("d's event listed its branch and head %d times, want once", lookups)
+		if waits := r.lines(deferredLine, "guid-d"); len(waits) != 1 || !timeOf(t, waits[0]["next_listing_at"]).Equal(t0.Add(30*time.Second)) {
+			t.Fatalf("d's deferral lines are %v, want one naming the next listing at 30s", waits)
 		}
+		requireListing(t, r, "guid-d", "listing", 30*time.Second)
 		r.requirePosts(world.a.ID, world.c.ID, world.e.ID)
-		r.requireVerdicts("guid-d", map[int64]string{world.a.ID: "keep", world.b.ID: "keep", world.c.ID: "cancel", world.d.ID: "keep", world.e.ID: "cancel"})
 		r.requireOutcome(id, "guid-d", cancel.OutcomeCancelled)
-		line, ok := logtest.LineWhere(r.lines(unfinishedLine, "guid-d"), func(map[string]any) bool { return true })
-		if !ok || line["source"] != "recent_listing" || !timeOf(t, line["listed_at"]).Equal(t0) || line["recorded_reads"] != float64(1) {
-			t.Fatalf("d's unfinished-runs line is %v, want the listing b's pass began at t0, beside one recorded run read", line)
-		}
-		if line, ok := logtest.LineWhere(r.lines(unfinishedLine, "guid-b"), func(map[string]any) bool { return true }); !ok || line["source"] != "listing" {
-			t.Fatalf("b's unfinished-runs line is %v, want its own listing", line)
-		}
 	}},
-	{"a-listing-30-s-old-is-taken-again", func(t *testing.T, r *rig) {
-		// As the row before, but d's event comes 30 s after b's pass began its listing: that
-		// listing is too old to decide on, so d's pass lists the unfinished runs again and reads no
-		// recorded run by its ID.
+	{"a-burst-of-events-within-30-s-shares-one-listing", func(t *testing.T, r *rig) {
+		// As the row before, with pull request 9's older group run g and its asking run x, created
+		// at 9 s and hinted at 11 s, beside d. d's event at 10 s and x's at 12 s both wait for the
+		// next listing at 30 s: the first of them lists, the other takes that listing, and the
+		// burst makes 20 listings of the unfinished runs, where a listing for each event makes 30.
 		world := r.twoPullRequests(2400)
+		g, x := groupRun(2421, 9, 1, 2421, ago(10)), groupRun(2423, 9, 2, 2423, t0.Add(9*time.Second))
+		x.ListedFrom = x.CreatedAt
+		r.gh.add(g, x)
+		w := r.worker("a", r.db.Pool)
+		r.decideB(w, world)
+		r.clock.Set(t0.Add(10 * time.Second))
+		d := r.record(startedOf("guid-d", world.d))
+		r.clock.Set(t0.Add(11 * time.Second))
+		r.hint(x.ID, x, r.clock.Now())
+		r.clock.Set(t0.Add(12 * time.Second))
+		xe := r.record(startedOf("guid-x", x))
+		r.drain(w)
+		if got, want := moments(r.statusListings()), listingsAt(0, 30*time.Second); !slices.Equal(got, want) {
+			t.Fatalf("the unfinished runs were listed at %v, want ten listings at 0s and ten at 30s", got)
+		}
+		sources := map[string]bool{}
+		for _, guid := range []string{"guid-d", "guid-x"} {
+			line, ok := logtest.LineWhere(r.lines(unfinishedLine, guid), func(map[string]any) bool { return true })
+			if !ok || !timeOf(t, line["listed_at"]).Equal(t0.Add(30*time.Second)) {
+				t.Fatalf("%s's unfinished-runs line is %v, want the listing at 30s", guid, line)
+			}
+			sources[line["source"].(string)] = true
+		}
+		if !sources["listing"] || !sources["kept_listing"] {
+			t.Fatalf("the two events took their runs from %v, want one listing and the other its kept copy", sources)
+		}
+		r.requirePosts(world.a.ID, world.c.ID, world.e.ID, g.ID)
+		r.requireOutcome(d, "guid-d", cancel.OutcomeCancelled)
+		r.requireOutcome(xe, "guid-x", cancel.OutcomeCancelled)
+	}},
+	{"a-listing-30-s-old-is-not-waited-for", func(t *testing.T, r *rig) {
+		// As the second-event row, but d's event comes 30 s after b's pass began its listing: d's
+		// pass lists the unfinished runs at once.
+		world := r.twoPullRequests(2500)
 		w := r.worker("a", r.db.Pool)
 		r.decideB(w, world)
 		r.clock.Set(t0.Add(30 * time.Second))
 		id := r.record(startedOf("guid-d", world.d))
 		r.drain(w)
-		listed := moments(r.statusListings())
-		if len(listed) != 20 || slices.Index(listed, 30*time.Second) != 10 {
-			t.Fatalf("the unfinished runs were listed at %v, want ten listings at 0s and ten more at 30s", listed)
+		if got, want := moments(r.statusListings()), listingsAt(0, 30*time.Second); !slices.Equal(got, want) {
+			t.Fatalf("the unfinished runs were listed at %v, want ten listings at 0s and ten at 30s", got)
 		}
-		if reads := r.runReads("a"); !slices.Equal(reads, []int64{world.b.ID, world.d.ID}) {
-			t.Fatalf("runs read by ID %v, want b's and d's hinted runs alone", reads)
+		if waits := r.lines(deferredLine, "guid-d"); len(waits) != 0 {
+			t.Fatalf("d's deferral lines are %v, want none", waits)
 		}
 		r.requirePosts(world.a.ID, world.c.ID, world.e.ID)
 		r.requireOutcome(id, "guid-d", cancel.OutcomeCancelled)
-		if line, ok := logtest.LineWhere(r.lines(unfinishedLine, "guid-d"), func(map[string]any) bool { return true }); !ok || line["source"] != "listing" {
-			t.Fatalf("d's unfinished-runs line is %v, want its own listing", line)
-		}
 	}},
-	{"an-earlier-unrecorded-run-of-the-hinted-branch-and-head-is-the-asking-run", earlierRunIsAsking("in_progress", false)},
-	{"an-earlier-completed-run-of-the-hinted-branch-and-head-is-the-asking-run", earlierRunIsAsking("completed", false)},
-	{"an-earlier-completed-run-stays-the-asking-run-when-the-records-cannot-be-read", earlierRunIsAsking("completed", true)},
-	{"a-delivery-after-a-record-claiming-its-attempt-completed-reads-the-run", func(t *testing.T, r *rig) {
-		// c, pull request 8's older group run, has completed when b's pass lists the unfinished
-		// runs at t0, and a record no one confirmed claims its attempt 2 completed. GitHub reruns c
-		// at attempt 2 at 5 s, and its queued delivery changes neither the attempt nor the status the
-		// record holds, but it is a delivery since the listing: d's pass at 10 s reads c by its ID
-		// and cancels it.
-		world := r.twoPullRequests(3200)
-		world.c.Status = "completed"
-		claimed := cancel.RunHint{HeadBranch: world.c.HeadBranch, HeadSHA: world.c.HeadSHA, RunID: world.c.ID, Attempt: 2, Status: "completed"}
-		if recorded, _ := r.runRecord(claimed, t0.Add(-time.Minute)); recorded != cancel.RunInserted {
-			t.Fatalf("the claim of c's attempt 2: %s, want inserted", recorded)
-		}
+	{"a-deferred-event-lists-for-itself-after-a-restart", func(t *testing.T, r *rig) {
+		// d's decision waits for worker a's next listing at 30 s, and worker a's process stops.
+		// Worker b, which takes d over, keeps no listing, so it lists the unfinished runs for d
+		// itself.
+		world := r.twoPullRequests(2600)
 		w := r.worker("a", r.db.Pool)
 		r.decideB(w, world)
-		r.gh.change(func(*fakeGitHub) { world.c.Status = "in_progress" })
-		rerun := claimed
-		rerun.Status = "queued"
-		if recorded, _ := r.runRecord(rerun, t0.Add(5*time.Second)); recorded != cancel.RunUnchanged {
-			t.Fatalf("c's rerun at attempt 2: %s, want unchanged", recorded)
-		}
 		r.clock.Set(t0.Add(10 * time.Second))
 		id := r.record(startedOf("guid-d", world.d))
-		r.drain(w)
-		if reads := r.runReads("a"); !slices.Equal(reads, []int64{world.b.ID, world.d.ID, world.c.ID, world.e.ID}) {
-			t.Fatalf("runs read by ID %v, want b's and d's hinted runs, then c and e, each delivered since the listing began", reads)
+		if next := w.Pass(t.Context()); !next.Equal(t0.Add(30 * time.Second)) {
+			t.Fatalf("d's first pass answered %s, want the next listing at 30s", next.Sub(t0))
+		}
+		r.clock.Set(t0.Add(30 * time.Second))
+		r.drain(r.worker("b", r.db.Pool))
+		var byB []request
+		for _, req := range r.statusListings() {
+			if req.Worker == "b" {
+				byB = append(byB, req)
+			}
+		}
+		if len(r.statusListings()) != 20 || len(byB) != 10 {
+			t.Fatalf("the unfinished runs were listed %d times, %d of them by worker b, want ten by a and ten by b", len(r.statusListings()), len(byB))
 		}
 		r.requirePosts(world.a.ID, world.c.ID, world.e.ID)
 		r.requireOutcome(id, "guid-d", cancel.OutcomeCancelled)
+	}},
+	{"a-run-found-late-decides-past-the-three-minute-search", func(t *testing.T, r *rig) {
+		// b's event comes at t0 with no hint, and GitHub lists b's run from 165 s. Pull request 9's
+		// event x, hinted, lists the unfinished runs at 160 s. b's lookup finds its run at 165 s, so
+		// b's decision waits for the next listing, at 190 s, past the three minutes the search for
+		// the asking run may take: b decides then, on its own listing, and cancels a.
+		a, b := r.olderAndAsking(3501, 3502)
+		b.ListedFrom = t0.Add(165 * time.Second)
+		g, x := groupRun(3521, 9, 1, 3521, ago(10)), groupRun(3523, 9, 2, 3523, t0.Add(150*time.Second))
+		r.gh.add(g, x)
+		id := r.record(startedOf("guid-b", b))
+		w := r.worker("a", r.db.Pool)
+		for next := w.Pass(t.Context()); next.Before(t0.Add(160 * time.Second)); next = w.Pass(t.Context()) {
+			r.clock.Set(next)
+		}
+		r.clock.Set(t0.Add(160 * time.Second))
+		r.hint(x.ID, x, r.clock.Now())
+		xe := r.record(startedOf("guid-x", x))
+		r.drain(w)
+		if waits := r.lines(deferredLine, "guid-b"); len(waits) != 1 || !timeOf(t, waits[0]["next_listing_at"]).Equal(t0.Add(190*time.Second)) {
+			t.Fatalf("b's deferral lines are %v, want one naming the next listing at 190s", waits)
+		}
+		requireListing(t, r, "guid-b", "listing", 190*time.Second)
+		r.requirePosts(g.ID, a.ID)
+		r.requireOutcome(id, "guid-b", cancel.OutcomeCancelled)
+		r.requireOutcome(xe, "guid-x", cancel.OutcomeCancelled)
+	}},
+	{"a-reopened-event-takes-no-listing-from-before-its-run-was-found-again", func(t *testing.T, r *rig) {
+		// d's decision waits for the next listing at 30 s, and that listing fails, so d is handed
+		// off. x lists the unfinished runs at 40 s, when c's replacement rep has completed; rep runs
+		// again at 45 s, and no delivery names it. d's repeated delivery at 50 s opens it again, and
+		// its hint confirms d's run anew: x's listing began before that, so d waits for the next
+		// listing, at 70 s, which names rep in progress, and cancels it.
+		world := r.twoPullRequests(3600)
+		rep := replacement(3615, world.c, ago(1))
+		rep.Status = "completed"
+		g, x := groupRun(3621, 9, 1, 3621, ago(10)), groupRun(3623, 9, 2, 3623, t0.Add(38*time.Second))
+		r.gh.add(rep, g, x)
+		w := r.worker("a", r.db.Pool)
+		r.decideB(w, world)
+		r.clock.Set(t0.Add(10 * time.Second))
+		d := r.record(startedOf("guid-d", world.d))
+		if next := w.Pass(t.Context()); !next.Equal(t0.Add(30 * time.Second)) {
+			t.Fatalf("d's first pass answered %s, want the next listing at 30s", next.Sub(t0))
+		}
+		r.gh.change(func(f *fakeGitHub) {
+			f.fault = func(req request, _ int) int {
+				if req.Kind == "list" && req.Query.Has("status") && r.clock.Now().Before(t0.Add(35*time.Second)) {
+					return http.StatusBadGateway
+				}
+				return 0
+			}
+		})
+		r.clock.Set(t0.Add(30 * time.Second))
+		w.Pass(t.Context())
+		r.requireOutcome(d, "guid-d", cancel.OutcomeHandedOff)
+		r.clock.Set(t0.Add(39 * time.Second))
+		r.hint(x.ID, x, r.clock.Now())
+		r.clock.Set(t0.Add(40 * time.Second))
+		xe := r.record(startedOf("guid-x", x))
+		w.Pass(t.Context())
+		r.requireOutcome(xe, "guid-x", cancel.OutcomeCancelled)
+		r.clock.Set(t0.Add(45 * time.Second))
+		r.gh.change(func(*fakeGitHub) { rep.Status = "queued" })
+		r.clock.Set(t0.Add(50 * time.Second))
+		r.record(startedOf("guid-d", world.d))
+		r.drain(w)
+		if waits := r.lines(deferredLine, "guid-d"); len(waits) != 2 || !timeOf(t, waits[1]["next_listing_at"]).Equal(t0.Add(70*time.Second)) {
+			t.Fatalf("d's deferral lines are %v, want a second one naming the next listing at 70s", waits)
+		}
+		if posts := r.gh.posts(); !slices.Contains(posts, rep.ID) {
+			t.Fatalf("force-cancels of %v, want c's replacement %d among them", posts, rep.ID)
+		}
+		r.requireOutcome(d, "guid-d", cancel.OutcomeCancelled)
+	}},
+	{"a-deferral-of-an-earlier-claim-binds-no-later-one", func(t *testing.T, r *rig) {
+		// Worker a defers d to 30 s and pauses. Worker b takes d over at 91 s, its listing fails,
+		// and d is handed off. a lists for x at 92 s, when c's replacement rep has completed; rep runs
+		// again at 96 s, and no delivery names it. d's repeated delivery at 100 s goes to b, which
+		// finds d's run again, waits for its next listing at 125 s, and stops. a claims d at 125 s:
+		// its deferral to 30 s was of its earlier claim, so a takes no listing from before d's run
+		// was found again, lists for d itself, and cancels rep.
+		world := r.twoPullRequests(3700)
+		rep := replacement(3715, world.c, ago(1))
+		rep.Status = "completed"
+		g, x := groupRun(3721, 9, 1, 3721, ago(10)), groupRun(3723, 9, 2, 3723, t0.Add(90*time.Second))
+		yo, y := groupRun(3731, 10, 1, 3731, ago(10)), groupRun(3733, 10, 2, 3733, t0.Add(93*time.Second))
+		r.gh.add(rep, g, x, yo, y)
+		a, b := r.worker("a", r.db.Pool), r.worker("b", r.db.Pool)
+		r.decideB(a, world)
+		r.clock.Set(t0.Add(10 * time.Second))
+		d := r.record(startedOf("guid-d", world.d))
+		if next := a.Pass(t.Context()); !next.Equal(t0.Add(30 * time.Second)) {
+			t.Fatalf("d's first pass answered %s, want the next listing at 30s", next.Sub(t0))
+		}
+		r.gh.change(func(f *fakeGitHub) {
+			f.fault = func(req request, _ int) int {
+				if req.Worker == "b" && req.Kind == "list" && req.Query.Has("status") && r.clock.Now().Before(t0.Add(92*time.Second)) {
+					return http.StatusBadGateway
+				}
+				return 0
+			}
+		})
+		r.clock.Set(t0.Add(91 * time.Second))
+		b.Pass(t.Context())
+		r.requireOutcome(d, "guid-d", cancel.OutcomeHandedOff)
+		r.clock.Set(t0.Add(92 * time.Second))
+		r.hint(x.ID, x, r.clock.Now())
+		r.record(startedOf("guid-x", x))
+		a.Pass(t.Context())
+		r.clock.Set(t0.Add(95 * time.Second))
+		r.hint(y.ID, y, r.clock.Now())
+		r.record(startedOf("guid-y", y))
+		b.Pass(t.Context())
+		r.clock.Set(t0.Add(96 * time.Second))
+		r.gh.change(func(*fakeGitHub) { rep.Status = "queued" })
+		r.clock.Set(t0.Add(100 * time.Second))
+		r.record(startedOf("guid-d", world.d))
+		if next := b.Pass(t.Context()); !next.Equal(t0.Add(125 * time.Second)) {
+			t.Fatalf("b's pass of d's repeated delivery answered %s, want b's next listing at 125s", next.Sub(t0))
+		}
+		if released, err := cancel.ReleaseWaiting(t.Context(), r.db.Pool, b.Identity()); err != nil || released != 1 {
+			t.Fatalf("worker b's release = %d, %v; want d", released, err)
+		}
+		r.clock.Set(t0.Add(125 * time.Second))
+		r.drain(a)
+		if posts := r.gh.posts(); !slices.Contains(posts, rep.ID) {
+			t.Fatalf("force-cancels of %v, want c's replacement %d among them", posts, rep.ID)
+		}
+		r.requireOutcome(d, "guid-d", cancel.OutcomeCancelled)
+	}},
+	{"a-takeover-near-the-deadline-lists-at-once", func(t *testing.T, r *rig) {
+		// Worker a defers d, received at 10 s, to 30 s and stops. Worker b, whose last listing began
+		// at 285 s, takes d over at 286 s: waiting for its next listing, at 315 s, would leave d past
+		// its deadline at 310 s, so b lists for d at once and cancels c and e.
+		world := r.twoPullRequests(3800)
+		a := r.worker("a", r.db.Pool)
+		r.decideB(a, world)
+		r.clock.Set(t0.Add(10 * time.Second))
+		d := r.record(startedOf("guid-d", world.d))
+		if next := a.Pass(t.Context()); !next.Equal(t0.Add(30 * time.Second)) {
+			t.Fatalf("d's first pass answered %s, want the next listing at 30s", next.Sub(t0))
+		}
+		b := r.worker("b", r.db.Pool)
+		b.KeepListingAt(cancel.Entry{Repo: testRepo, Workflow: testWorkflow}, t0.Add(285*time.Second))
+		r.clock.Set(t0.Add(286 * time.Second))
+		r.drain(b)
+		if waits := r.lines(deferredLine, "guid-d"); len(waits) != 1 {
+			t.Fatalf("d's deferral lines are %v, want a's alone", waits)
+		}
+		requireListing(t, r, "guid-d", "listing", 286*time.Second)
+		r.requirePosts(world.a.ID, world.c.ID, world.e.ID)
+		r.requireOutcome(d, "guid-d", cancel.OutcomeCancelled)
 	}},
 	{"a-hint-during-a-listing-whose-hint-read-failed-wakes-the-event", func(t *testing.T, r *rig) {
 		// As the acceptance row a-hint-during-the-first-listing-wakes-the-event, but the store
@@ -224,57 +394,6 @@ var runEventRows = []traceCase{
 			t.Fatalf("the store refused %d statements, want the two passes' hint reads", refused)
 		}
 	}},
-	{"a-run-recorded-completed-is-read-by-its-id", func(t *testing.T, r *rig) {
-		// As the second-event row, but a delivery names e's attempt completed at 5 s, though GitHub
-		// holds it in progress. d's pass reads e by its ID all the same, and cancels it.
-		world := r.twoPullRequests(3100)
-		w := r.worker("a", r.db.Pool)
-		r.decideB(w, world)
-		completed := cancel.RunHint{HeadBranch: world.e.HeadBranch, HeadSHA: world.e.HeadSHA, RunID: world.e.ID, Status: "completed"}
-		if recorded, _ := r.runRecord(completed, t0.Add(5*time.Second)); recorded != cancel.RunChanged {
-			t.Fatalf("e's completed delivery: %s, want changed", recorded)
-		}
-		r.clock.Set(t0.Add(10 * time.Second))
-		id := r.record(startedOf("guid-d", world.d))
-		r.drain(w)
-		if reads := r.runReads("a"); !slices.Equal(reads, []int64{world.b.ID, world.d.ID, world.e.ID}) {
-			t.Fatalf("runs read by ID %v, want b's and d's hinted runs and then e", reads)
-		}
-		r.requirePosts(world.a.ID, world.c.ID, world.e.ID)
-		r.requireOutcome(id, "guid-d", cancel.OutcomeCancelled)
-	}},
-	{"a-listing-that-ages-past-30-s-during-the-reads-is-taken-again", func(t *testing.T, r *rig) {
-		// d's event comes 29 s after b's pass began its listing, and GitHub answers d's read of e
-		// at 31 s. The listing is 31 s old once the reads are answered, so d's pass lists the
-		// unfinished runs again before it decides.
-		world := r.twoPullRequests(2900)
-		w := r.worker("a", r.db.Pool)
-		r.decideB(w, world)
-		late := t0.Add(31 * time.Second)
-		r.gh.change(func(f *fakeGitHub) {
-			f.fault = func(req request, _ int) int {
-				if req.Kind == "run" && req.Run == world.e.ID && r.clock.Now().Before(late) {
-					r.clock.Set(late)
-				}
-				return 0
-			}
-		})
-		r.clock.Set(t0.Add(29 * time.Second))
-		id := r.record(startedOf("guid-d", world.d))
-		r.drain(w)
-		listed := moments(r.statusListings())
-		if len(listed) != 20 || slices.Index(listed, 31*time.Second) != 10 {
-			t.Fatalf("the unfinished runs were listed at %v, want ten listings at 0s and ten more at 31s", listed)
-		}
-		if aged := r.lines(agedLine, "guid-d"); len(aged) != 1 {
-			t.Fatalf("d's aged-listing lines are %v, want one", aged)
-		}
-		if line, ok := logtest.LineWhere(r.lines(unfinishedLine, "guid-d"), func(map[string]any) bool { return true }); !ok || line["source"] != "listing" {
-			t.Fatalf("d's unfinished-runs line is %v, want its own listing", line)
-		}
-		r.requirePosts(world.a.ID, world.c.ID, world.e.ID)
-		r.requireOutcome(id, "guid-d", cancel.OutcomeCancelled)
-	}},
 	{"a-lapsed-pass-keeps-its-refused-hint-and-asking-run", func(t *testing.T, r *rig) {
 		// b's branch and head have two hints: b's own run, and run 2999, which GitHub knows none
 		// of. Worker one refuses 2999, confirms b and force-cancels a, and the store refuses the
@@ -301,38 +420,21 @@ var runEventRows = []traceCase{
 		r.requirePosts(a.ID)
 		r.requireOutcome(id, "guid-b", cancel.OutcomeCancelled)
 	}},
-	{"a-rerun-at-attempt-2-recorded-since-the-listing-is-read", func(t *testing.T, r *rig) {
-		// c, pull request 8's older group run, completed its first attempt before b's pass listed
-		// the unfinished runs at t0, so that listing does not name it. GitHub reruns it at 5 s, and
-		// its second attempt is recorded; its first attempt's end, delivered again at 8 s, does not
-		// take the record back. d's event at 10 s takes the listing, reads c by its ID beside e,
-		// and cancels both.
+	{"a-rerun-at-attempt-2-within-30-s-is-in-the-next-listing", func(t *testing.T, r *rig) {
+		// c, pull request 8's older group run, has completed when b's pass lists the unfinished runs
+		// at t0, so that listing does not name it. GitHub reruns it at attempt 2 at 5 s, and no
+		// delivery names the rerun. d's decision waits for the next listing at 30 s, which names c
+		// in progress again, and cancels it beside e, with no read of c by its ID.
 		world := r.twoPullRequests(2700)
 		world.c.Status = "completed"
-		c := cancel.RunHint{HeadBranch: world.c.HeadBranch, HeadSHA: world.c.HeadSHA, RunID: world.c.ID, Attempt: 1, Status: "completed"}
-		if recorded, _ := r.runRecord(c, t0.Add(-time.Minute)); recorded != cancel.RunInserted {
-			t.Fatalf("c's first attempt's end: %s, want inserted", recorded)
-		}
 		w := r.worker("a", r.db.Pool)
 		r.decideB(w, world)
-		r.clock.Set(t0.Add(5 * time.Second))
 		r.gh.change(func(*fakeGitHub) { world.c.Status = "in_progress" })
-		rerun := c
-		rerun.Attempt, rerun.Status = 2, "queued"
-		if recorded, woken := r.runRecord(rerun, r.clock.Now()); recorded != cancel.RunChanged || woken != 0 {
-			t.Fatalf("c's second attempt: %s, woke %d; want changed, waking none", recorded, woken)
-		}
-		if recorded, _ := r.runRecord(c, t0.Add(8*time.Second)); recorded != cancel.RunUnchanged {
-			t.Fatalf("c's first attempt's end delivered again: %s, want unchanged", recorded)
-		}
 		r.clock.Set(t0.Add(10 * time.Second))
 		id := r.record(startedOf("guid-d", world.d))
 		r.drain(w)
-		if got := r.statusListings(); len(got) != 10 {
-			t.Fatalf("%d listings of the unfinished runs, want b's ten alone", len(got))
-		}
-		if reads := r.runReads("a"); !slices.Equal(reads, []int64{world.b.ID, world.d.ID, world.c.ID, world.e.ID}) {
-			t.Fatalf("runs read by ID %v, want b's and d's hinted runs, then c and e, recorded since the listing began", reads)
+		if reads := r.runReads("a"); !slices.Equal(reads, []int64{world.b.ID, world.d.ID}) {
+			t.Fatalf("runs read by ID %v, want b's and d's hinted runs alone", reads)
 		}
 		r.requirePosts(world.a.ID, world.c.ID, world.e.ID)
 		r.requireOutcome(id, "guid-d", cancel.OutcomeCancelled)
@@ -449,38 +551,23 @@ func requireNoHintRead(t *testing.T, r *rig, guid string) {
 	}
 }
 
-// earlierRunIsAsking is the row of the second-event row's world where GitHub also created run f on
-// d's branch and head at 2 s, before e, at status, and no delivery named f. b's listing at t0
-// predates f, so d's pass lists d's branch and head again: f is the asking run, whatever its
-// status, and e, created after f, is kept. A decision on b's listing and d's hint alone would take
-// d as the asking run and cancel e. With recordsFail, the store refuses d's read of the recorded
-// runs, so d's pass lists the unfinished runs again, and f, from the branch and head's listing,
-// is still the asking run.
-func earlierRunIsAsking(status string, recordsFail bool) func(t *testing.T, r *rig) {
-	return func(t *testing.T, r *rig) {
-		world := r.twoPullRequests(2800)
-		f := groupRun(2814, 8, 3, 2813, t0.Add(2*time.Second))
-		f.ListedFrom, f.Status = f.CreatedAt, status
-		r.gh.add(f)
-		db := &failingDB{DB: r.db.Pool, fail: func(sql string) bool {
-			return recordsFail && strings.Contains(sql, "select run_id, head_branch from merge_group_cancel_run_hints")
-		}}
-		w := r.worker("a", db)
-		r.decideB(w, world)
-		r.clock.Set(t0.Add(10 * time.Second))
-		id := r.record(startedOf("guid-d", world.d))
-		r.drain(w)
-		if refused, want := db.refused.Load(), map[bool]int32{false: 0, true: 1}[recordsFail]; refused != want {
-			t.Fatalf("the store refused %d statements, want %d", refused, want)
+// listingsAt is the moments of a listing of the unfinished runs, ten requests, at each of at.
+func listingsAt(at ...time.Duration) []time.Duration {
+	var moments []time.Duration
+	for _, moment := range at {
+		for range 10 {
+			moments = append(moments, moment)
 		}
-		r.requirePosts(world.a.ID, world.c.ID)
-		verdicts := r.verdicts("guid-d")
-		if verdicts[world.c.ID] != "cancel" || verdicts[world.e.ID] != "keep" || verdicts[f.ID] != "keep" || verdicts[world.d.ID] != "keep" {
-			t.Fatalf("d's verdicts are %v, want c cancelled, and d, e and f kept", verdicts)
-		}
-		if found := r.lines("dispatch: merge group cancel: a merge_group run of the group's branch and head created before the hinted one is the asking run", "guid-d"); len(found) != 1 || found[0]["run_id"] != float64(f.ID) {
-			t.Fatalf("d's earlier-run lines are %v, want one naming f", found)
-		}
-		r.requireOutcome(id, "guid-d", cancel.OutcomeCancelled)
+	}
+	return moments
+}
+
+// requireListing fails the row unless guid's decision took its unfinished runs from source, a
+// listing that began at began.
+func requireListing(t *testing.T, r *rig, guid, source string, began time.Duration) {
+	t.Helper()
+	line, ok := logtest.LineWhere(r.lines(unfinishedLine, guid), func(map[string]any) bool { return true })
+	if !ok || line["source"] != source || !timeOf(t, line["listed_at"]).Equal(t0.Add(began)) {
+		t.Fatalf("%s's unfinished-runs line is %v, want source %s, listed at %s", guid, line, source, began)
 	}
 }

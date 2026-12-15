@@ -1,7 +1,6 @@
 package cancel
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -164,27 +163,9 @@ func RecordEvent(ctx context.Context, db DB, d Delivery, receivedAt time.Time) (
 
 const (
 	insertRunHint = `
-		insert into merge_group_cancel_run_hints (repo, workflow, head_branch, head_sha, run_id, event, run_attempt, status,
-			received_at, delivered_at)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9)
+		insert into merge_group_cancel_run_hints (repo, workflow, head_branch, head_sha, run_id, received_at)
+		values ($1, $2, $3, $4, $5, $6)
 		on conflict do nothing`
-	// advanceRunHint records a repeated run $5 of entry $1, $2 at branch $3 and head $4 where the
-	// delivery names a later attempt ($6) than the row holds, or ends ($7) the attempt the row
-	// holds unfinished. No delivery takes the row back an attempt, or reopens an attempt it holds
-	// completed.
-	advanceRunHint = `
-		update merge_group_cancel_run_hints
-		set run_attempt = $6, status = $7
-		where repo = $1 and workflow = $2 and head_branch = $3 and head_sha = $4 and run_id = $5
-			and ($6 > run_attempt or ($6 = run_attempt and $7 = 'completed' and status <> 'completed'))`
-	// deliveredRunHint records that a delivery named run $5 of entry $1, $2 at branch $3 and head
-	// $4 at $6, whatever attempt and status it named: a row's attempt and status come from
-	// deliveries no one confirmed, so they never keep a later delivery from making a pass read
-	// the run (runRecordsSince).
-	deliveredRunHint = `
-		update merge_group_cancel_run_hints
-		set delivered_at = greatest(delivered_at, $6)
-		where repo = $1 and workflow = $2 and head_branch = $3 and head_sha = $4 and run_id = $5`
 	// wakeAskingEvents makes due at $5, where it falls due later, each open checks_requested event
 	// of entry $1, $2 at head ref $3 and head $4 that still needs its asking run, and counts the
 	// wake on each, whether a pass holds it or not.
@@ -195,88 +176,48 @@ const (
 			and decided_at is null and asking_run_id is null`
 )
 
-// RecordRunHint records h, received at receivedAt, in one transaction, and answers what it did and
-// how many events it woke. A run is one row whatever its deliveries: a repeated delivery of the run
-// changes its attempt and status only where it names a later attempt, or the end of the attempt
-// the row holds unfinished (RunChanged), and no delivery takes it back; every delivery moves its
-// delivered_at. A merge_group run's first record wakes each open checks_requested event still
-// looking for a run of its branch and head: it makes each due at receivedAt where it was due later,
-// counts the wake on each, and notifies Channel with its repository at the commit, so a pass reads
-// the run now rather than lists again at the event's due time, and a pass that held the event as
-// the hint was recorded leaves it due at once (Wait). A hint that comes before its event wakes
-// nothing: the event's first pass reads it.
-func RecordRunHint(ctx context.Context, db DB, h RunHint, receivedAt time.Time) (recorded RunRecorded, woken int64, err error) {
-	event := cmp.Or(h.Event, "merge_group")
+// RecordRunHint records h, received at receivedAt, in one transaction, and answers whether it is
+// the run's first hint and how many events it woke. A repeated hint of the run, as each action of
+// the run and each redelivery brings, changes nothing. A first hint wakes each open
+// checks_requested event still looking for a run of its branch and head: it makes each due at
+// receivedAt where it was due later, counts the wake on each, and notifies Channel with its
+// repository at the commit, so a pass reads the run now rather than lists again at the event's due
+// time, and a pass that held the event as the hint was recorded leaves it due at once (Wait). A
+// hint that comes before its event wakes nothing: the event's first pass reads it.
+func RecordRunHint(ctx context.Context, db DB, h RunHint, receivedAt time.Time) (inserted bool, woken int64, err error) {
 	err = pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, insertRunHint, h.Repo, h.Workflow, h.HeadBranch, h.HeadSHA, h.RunID, event, h.Attempt, h.Status, receivedAt)
-		if err != nil {
+		tag, err := tx.Exec(ctx, insertRunHint, h.Repo, h.Workflow, h.HeadBranch, h.HeadSHA, h.RunID, receivedAt)
+		if err != nil || tag.RowsAffected() == 0 {
 			return err
-		}
-		if tag.RowsAffected() == 0 {
-			if tag, err = tx.Exec(ctx, advanceRunHint, h.Repo, h.Workflow, h.HeadBranch, h.HeadSHA, h.RunID, h.Attempt, h.Status); err != nil {
-				return err
-			}
-			recorded = RunUnchanged
-			if tag.RowsAffected() > 0 {
-				recorded = RunChanged
-			}
-			_, err = tx.Exec(ctx, deliveredRunHint, h.Repo, h.Workflow, h.HeadBranch, h.HeadSHA, h.RunID, receivedAt)
-			return err
-		}
-		recorded = RunInserted
-		if event != "merge_group" {
-			return nil
 		}
 		if tag, err = tx.Exec(ctx, wakeAskingEvents, h.Repo, h.Workflow, "refs/heads/"+h.HeadBranch, h.HeadSHA, receivedAt); err != nil {
 			return err
 		}
-		if woken = tag.RowsAffected(); woken == 0 {
+		inserted, woken = true, tag.RowsAffected()
+		if woken == 0 {
 			return nil
 		}
 		_, err = tx.Exec(ctx, `select pg_notify($1, $2)`, Channel, h.Repo)
 		return err
 	})
 	if err != nil {
-		return 0, 0, fmt.Errorf("record the hint of run %d of %s (%s): %w", h.RunID, h.Repo, h.Workflow, err)
+		return false, 0, fmt.Errorf("record the hint of run %d of %s (%s): %w", h.RunID, h.Repo, h.Workflow, err)
 	}
-	return recorded, woken, nil
+	return inserted, woken, nil
 }
 
-// eventHints answers event id's HintWakes and the IDs of the merge_group runs hinted for its entry,
-// branch and head, received at or after since, that the event has not refused, lowest first, in
-// one statement: a hint recorded after it has moved the HintWakes it answers.
+// eventHints answers event id's HintWakes and the IDs of the runs hinted for its entry, branch and
+// head, received at or after since, that the event has not refused, lowest first, in one
+// statement: a hint recorded after it has moved the HintWakes it answers.
 func eventHints(ctx context.Context, db DB, id int64, branch string, since time.Time) (wakes int64, ids []int64, err error) {
 	if err := db.QueryRow(ctx, `select e.hint_wakes, array(select h.run_id from merge_group_cancel_run_hints h
 			where h.repo = e.repo and h.workflow = e.workflow and h.head_branch = $2 and h.head_sha = e.head_sha
-				and h.event = 'merge_group' and h.received_at >= $3 and h.run_id <> all(e.refused_hint_runs)
+				and h.received_at >= $3 and h.run_id <> all(e.refused_hint_runs)
 			order by h.run_id)
 		from merge_group_cancel_events e where e.id = $1`, id, branch, since).Scan(&wakes, &ids); err != nil {
 		return 0, nil, fmt.Errorf("read the run hints of merge group event %d at %s: %w", id, branch, err)
 	}
 	return wakes, ids, nil
-}
-
-// runRecord is a run a delivery recorded (RecordRunHint), as recordedRuns reads it.
-type runRecord struct {
-	ID         int64
-	HeadBranch string
-}
-
-// runRecordsSince answers the runs of repo's workflow that a delivery named at or after since,
-// lowest ID first, whatever attempt and status the record holds: those come from deliveries no one
-// confirmed, so GitHub's read decides them.
-func runRecordsSince(ctx context.Context, db DB, repo, workflow string, since time.Time) ([]runRecord, error) {
-	rows, err := db.Query(ctx, `select run_id, head_branch from merge_group_cancel_run_hints
-		where repo = $1 and workflow = $2 and delivered_at >= $3
-		order by run_id`, repo, workflow, since)
-	if err != nil {
-		return nil, fmt.Errorf("read the runs of %s (%s) recorded since %s: %w", repo, workflow, since.Format(time.RFC3339Nano), err)
-	}
-	records, err := pgx.CollectRows(rows, pgx.RowToStructByPos[runRecord])
-	if err != nil {
-		return nil, fmt.Errorf("read the runs of %s (%s) recorded since %s: %w", repo, workflow, since.Format(time.RFC3339Nano), err)
-	}
-	return records, nil
 }
 
 // NextDue answers the earliest time worker can claim an open event (Claim): the next_due_at of an
@@ -483,10 +424,10 @@ func ownedWrite(what string, id int64, rows int64, err error) error {
 
 // purge deletes, at $1 with $2 the retention's cutoff, every event last received before the
 // cutoff that has no active attempt, every call row whose last attempt and answer are before the
-// cutoff, that is not attempting, and that no event left standing names, and every run hint no
-// delivery named since the cutoff. An event has an active attempt while a pass holds it whose
-// claim or request deadline has not passed, or while a call row it names is attempting. The calls'
-// delete reads the events as the statement found them, so it leaves out the events the first delete
+// cutoff, that is not attempting, and that no event left standing names, and every run hint
+// received before the cutoff. An event has an active attempt while a pass holds it whose claim or
+// request deadline has not passed, or while a call row it names is attempting. The calls' delete
+// reads the events as the statement found them, so it leaves out the events the first delete
 // takes.
 const purge = `
 	with purged as (
@@ -503,7 +444,7 @@ const purge = `
 				where e.source_guid = c.delivery_guid and e.id not in (select id from purged))
 		returning 1
 	), hints as (
-		delete from merge_group_cancel_run_hints where delivered_at < $2
+		delete from merge_group_cancel_run_hints where received_at < $2
 		returning 1
 	)
 	select (select count(*) from purged), (select count(*) from calls), (select count(*) from hints)`
@@ -511,10 +452,10 @@ const purge = `
 // Purge deletes, at now, every event Dispatch last received more than Retention before now that
 // has no active attempt (no pass holding it whose claim or request deadline has not passed, and
 // no call row of its delivery attempting), every call row older than Retention by its last attempt
-// and answer that is not attempting and that no event left standing names, and every run hint no
-// delivery named in the Retention before now, which no pass reads any more (eventHints,
-// runRecordsSince), and answers how many of each it deleted. A replay after that reads the runs as
-// they stand rather than trusting an old event.
+// and answer that is not attempting and that no event left standing names, and every run hint
+// received more than Retention before now, which no pass reads any more (eventHints), and answers
+// how many of each it deleted. A replay after that reads the runs as they stand rather than
+// trusting an old event.
 func Purge(ctx context.Context, db DB, now time.Time) (events, calls, hints int64, err error) {
 	if err := db.QueryRow(ctx, purge, now, now.Add(-Retention)).Scan(&events, &calls, &hints); err != nil {
 		return 0, 0, 0, fmt.Errorf("purge the merge group cancel's records: %w", err)

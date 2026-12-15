@@ -94,8 +94,8 @@ func DecideStarted(asking Asking, runs []Run) Decision {
 	if self == nil {
 		return keepAll(runs, "the asking run is not listed yet, so no listed group is known to be older")
 	}
-	pr, ok := AskingPullRequest(asking.HeadBranch)
-	if !ok {
+	me := queueBranch.FindStringSubmatch(asking.HeadBranch)
+	if me == nil {
 		return keepAll(runs, "the asking branch is not a queue branch")
 	}
 	var decision Decision
@@ -107,7 +107,7 @@ func DecideStarted(asking Asking, runs []Run) Decision {
 				why = "this is the asking run"
 			case run.Status == "completed":
 				why = "the run has completed"
-			case !OfPullRequest(run.HeadBranch, pr):
+			case !ofPullRequest(run.HeadBranch, me[2]):
 				why = "the run is not a queue group of the asking pull request"
 			case run.CreatedAt.Unix() >= self.CreatedAt.Unix():
 				why = "the run was not created strictly before the asking run, at whole-second precision"
@@ -170,19 +170,9 @@ func mergeGroup(run Run) bool {
 	return run.Event == "" || run.Event == "merge_group"
 }
 
-// AskingPullRequest is the pull request whose queue group the asking branch is, and false for a
-// branch that is no queue branch, of whose runs DecideStarted cancels none.
-func AskingPullRequest(askingBranch string) (string, bool) {
-	me := queueBranch.FindStringSubmatch(askingBranch)
-	if me == nil {
-		return "", false
-	}
-	return me[2], true
-}
-
-// OfPullRequest reports whether headBranch is a queue group branch of pull
+// ofPullRequest reports whether headBranch is a queue group branch of pull
 // request pr, read as jq's started parser reads one.
-func OfPullRequest(headBranch, pr string) bool {
+func ofPullRequest(headBranch, pr string) bool {
 	branch := groupBranch.FindStringSubmatch(headBranch)
 	return branch != nil && branch[2] == pr
 }

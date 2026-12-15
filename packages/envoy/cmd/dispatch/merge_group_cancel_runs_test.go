@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -13,13 +12,16 @@ import (
 )
 
 // The groups of TestMergeGroupCancelUsesWorkflowRuns: X0 and X, an older and a newer group of pull
-// request 21; Y0, Y1 and Y, three groups of pull request 22, each newer than the one before.
+// request 21; Y0, Y1 and Y, three groups of pull request 22, each newer than the one before; Z0 and
+// Z, an older and a newer group of pull request 23.
 var (
 	groupX0 = groupCancelGroup{pr: 21, head: strings.Repeat("21", 20), parent: strings.Repeat("20", 20), base: "main"}
 	groupX  = groupCancelGroup{pr: 21, head: strings.Repeat("23", 20), parent: strings.Repeat("22", 20), base: "main"}
 	groupY0 = groupCancelGroup{pr: 22, head: strings.Repeat("31", 20), parent: strings.Repeat("30", 20), base: "main"}
 	groupY1 = groupCancelGroup{pr: 22, head: strings.Repeat("33", 20), parent: strings.Repeat("32", 20), base: "main"}
 	groupY  = groupCancelGroup{pr: 22, head: strings.Repeat("35", 20), parent: strings.Repeat("34", 20), base: "main"}
+	groupZ0 = groupCancelGroup{pr: 23, head: strings.Repeat("41", 20), parent: strings.Repeat("40", 20), base: "main"}
+	groupZ  = groupCancelGroup{pr: 23, head: strings.Repeat("43", 20), parent: strings.Repeat("42", 20), base: "main"}
 )
 
 // publishRun publishes the listener's one envelope of a workflow_run webhook of the repository's
@@ -63,13 +65,12 @@ func (h *groupCancelHarness) awaitRunRecords(t *testing.T, ids ...int64) {
 //     of. The first pass reads the forged run and refuses it for the event, and with no evidence of
 //     X's run reads X's branch and head; GitHub lists the run once that read is answered, so the
 //     second pass, 15 s on, finds it there, with no second read of the forged run. The decision
-//     lists the unfinished runs once and force-cancels the older group's run 21001.
-//   - Y asks checks of a new group of pull request 22 right after, its run's workflow_run envelope
-//     recorded first, as is that of run 22003, a run of the group Y1 that GitHub created after X's
-//     listing. Y's pass takes X's listing, under 30 seconds old, in place of listing again: it
-//     confirms Y's run by its ID, lists Y's branch and head once, since X's listing predates them,
-//     reads run 22003 by its ID, and force-cancels it and the older group's run 22001, which X's
-//     listing named, with no listing of the unfinished runs of its own.
+//     lists the unfinished runs and force-cancels the older group's run 21001.
+//   - Y and Z ask checks of new groups of pull requests 22 and 23 right after, each run's
+//     workflow_run envelope recorded first. GitHub also runs 22003, of pull request 22's group Y1,
+//     whose every delivery is lost. Both decisions wait for the next listing, 30 s after X's
+//     began: the first lists the unfinished runs, the other takes that listing, and they
+//     force-cancel 22001, 22003 and 23001, the older groups' runs, with no read of 22003 by its ID.
 func TestMergeGroupCancelUsesWorkflowRuns(t *testing.T) {
 	t.Parallel()
 	run := startGroupCancelRun(t, true, "p1")
@@ -77,9 +78,11 @@ func TestMergeGroupCancelUsesWorkflowRuns(t *testing.T) {
 	run.github.add(
 		groupCancelRun{ID: 21001, Branch: groupX0.branch(), Head: groupX0.head, Status: "in_progress", Created: time.Now().Add(-10 * time.Minute)},
 		groupCancelRun{ID: 22001, Branch: groupY0.branch(), Head: groupY0.head, Status: "in_progress", Created: time.Now().Add(-10 * time.Minute)},
+		groupCancelRun{ID: 23001, Branch: groupZ0.branch(), Head: groupZ0.head, Status: "in_progress", Created: time.Now().Add(-10 * time.Minute)},
 	)
 	eventX := groupCancelEvent{delivery: "group-cancel-x-checks-requested", action: "checks_requested", group: groupX}
 	eventY := groupCancelEvent{delivery: "group-cancel-y-checks-requested", action: "checks_requested", group: groupY}
+	eventZ := groupCancelEvent{delivery: "group-cancel-z-checks-requested", action: "checks_requested", group: groupZ}
 	lookupsOf := func(group groupCancelGroup) []groupCancelRequest {
 		return run.github.where(func(r groupCancelRequest) bool { return r.Kind == "list" && r.Query.Get("branch") == group.branch() })
 	}
@@ -115,55 +118,61 @@ func TestMergeGroupCancelUsesWorkflowRuns(t *testing.T) {
 	}
 	listedForX := statusListings()
 	if len(listedForX) != 10 {
-		t.Errorf("X's decision listed the unfinished runs in %d requests, want ten, one of each event and status: %v", len(listedForX), listedForX)
+		t.Fatalf("X's decision listed the unfinished runs in %d requests, want ten, one of each event and status: %v", len(listedForX), listedForX)
 	}
 	if posts := postsOf(21001); len(posts) != 1 {
 		t.Errorf("run 21001 was force-cancelled %d times, want once: %v", len(posts), posts)
 	}
 
 	created := time.Now()
-	y1 := groupCancelRun{ID: 22003, Branch: groupY1.branch(), Head: groupY1.head, Status: "in_progress", Created: created.Add(-2 * time.Second)}
-	y := groupCancelRun{ID: 22002, Branch: groupY.branch(), Head: groupY.head, Status: "queued", Created: created}
-	run.github.add(y1, y)
-	run.publishRun(t, "group-cancel-y1-in-progress", "in_progress", y1)
+	y, z := groupCancelRun{ID: 22002, Branch: groupY.branch(), Head: groupY.head, Status: "queued", Created: created},
+		groupCancelRun{ID: 23002, Branch: groupZ.branch(), Head: groupZ.head, Status: "queued", Created: created}
+	run.github.add(
+		groupCancelRun{ID: 22003, Branch: groupY1.branch(), Head: groupY1.head, Status: "in_progress", Created: created.Add(-2 * time.Second)}, y, z)
 	run.publishRun(t, "group-cancel-y-requested", "requested", y)
-	run.awaitRunRecords(t, 22002, 22003)
-	published := time.Now()
+	run.publishRun(t, "group-cancel-z-requested", "requested", z)
+	run.awaitRunRecords(t, 22002, 23002)
 	run.publish(t, eventY)
-	rows := run.awaitEvents(t, "Y decided", func(rows map[string]groupCancelEventRow) bool { return rows[eventY.delivery].decided != nil })
-	if decided := rows[eventY.delivery].decided; decided.Sub(listedForX[0].At) >= 30*time.Second {
-		t.Fatalf("Y was decided %s after X's listing began, past the 30 seconds a listing is taken for", decided.Sub(listedForX[0].At))
-	}
+	run.publish(t, eventZ)
+	run.awaitEvents(t, "Y and Z decided", func(rows map[string]groupCancelEventRow) bool {
+		return rows[eventY.delivery].decided != nil && rows[eventZ.delivery].decided != nil
+	})
 
-	if later := statusListings()[len(listedForX):]; len(later) != 0 {
-		t.Errorf("Y's decision listed the unfinished runs again in %d requests, want none: %v", len(later), later)
+	listed := statusListings()
+	if len(listed) != 20 {
+		t.Fatalf("the unfinished runs were listed in %d requests, want twenty: X's ten and one listing for Y and Z: %v", len(listed), listed)
 	}
-	if lookups := lookupsOf(groupY); len(lookups) != 1 {
-		t.Errorf("Y's branch and head were read %d times, want once, since X's listing predates Y's runs: %v", len(lookups), lookups)
+	if gap := listed[10].At.Sub(listedForX[0].At); gap < 29*time.Second {
+		t.Errorf("the listing for Y and Z began %s after X's, want the 30 s the worker waits", gap)
 	}
-	if reads := readsOf(22002); len(reads) != 1 {
-		t.Errorf("Y's run 22002 was read %d times, want once, by its ID: %v", len(reads), reads)
+	for _, group := range []groupCancelGroup{groupY, groupZ} {
+		if lookups := lookupsOf(group); len(lookups) != 0 {
+			t.Errorf("%s was read %d times by its branch and head, want none: its run's workflow_run envelope named it: %v", group.branch(), len(lookups), lookups)
+		}
 	}
-	if reads := readsOf(22003); len(reads) != 1 || reads[0].At.Before(published) {
-		t.Errorf("run 22003 was read %v, want once, by Y's pass", reads)
+	for id, want := range map[int64]int{22002: 1, 23002: 1, 22003: 0} {
+		if reads := readsOf(id); len(reads) != want {
+			t.Errorf("run %d was read by its ID %d times, want %d: %v", id, len(reads), want, reads)
+		}
 	}
-	for _, id := range []int64{22001, 22003} {
+	for _, id := range []int64{22001, 22003, 23001} {
 		if posts := postsOf(id); len(posts) != 1 {
 			t.Errorf("run %d was force-cancelled %d times, want once: %v", id, len(posts), posts)
 		}
 	}
 	output := run.processes["p1"].Output.String()
-	unfinished := groupCancelLines(output, "dispatch: merge group cancel: the unfinished runs")
 	sources := map[string]string{}
-	for _, line := range unfinished {
-		sources[line["delivery_guid"]] = line["source"] + " " + line["recorded_reads"]
+	for _, line := range groupCancelLines(output, "dispatch: merge group cancel: the unfinished runs") {
+		sources[line["delivery_guid"]] = line["source"]
 	}
-	if want := map[string]string{eventX.delivery: "listing 0", eventY.delivery: "recent_listing 1"}; !maps.Equal(sources, want) {
-		t.Errorf("the unfinished-runs lines are %v, want %v", sources, want)
+	if sources[eventX.delivery] != "listing" || !(sources[eventY.delivery] == "listing" && sources[eventZ.delivery] == "kept_listing" ||
+		sources[eventY.delivery] == "kept_listing" && sources[eventZ.delivery] == "listing") {
+		t.Errorf("the unfinished-runs sources are %v, want X's own listing, and one of Y and Z listing and the other taking it", sources)
 	}
-	if outcomes := groupCancelLines(output, "dispatch: merge group cancel outcome"); !slices.ContainsFunc(outcomes, func(line map[string]string) bool {
-		return line["delivery_guid"] == eventY.delivery && line["outcome"] == "cancelled"
-	}) {
-		t.Errorf("no outcome line decides Y cancelled: %v", outcomes)
+	deferred := groupCancelLines(output, "dispatch: merge group cancel: the decision waits for the next listing of the unfinished runs")
+	for _, event := range []groupCancelEvent{eventY, eventZ} {
+		if !slices.ContainsFunc(deferred, func(line map[string]string) bool { return line["delivery_guid"] == event.delivery }) {
+			t.Errorf("no line of %s waiting for the next listing: %v", event.delivery, deferred)
+		}
 	}
 }
