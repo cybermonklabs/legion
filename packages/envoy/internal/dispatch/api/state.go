@@ -46,7 +46,7 @@ func (s *server) getUserState(w http.ResponseWriter, r *http.Request) {
 		from user_issue_state where login = $1 order by issue_key
 	`, []any{actor.ID}
 	if sees != nil {
-		statement, args = markStatements["issue"].held, []any{actor.ID, nil, access.VisibilityArgument(*sees)}
+		statement, args = issueMarksHeldQuery, []any{actor.ID, nil, access.VisibilityArgument(*sees)}
 	}
 	rows, err := s.deps.Store.Pool.Query(r.Context(), statement, args...)
 	if err != nil {
@@ -328,21 +328,14 @@ const agentStateCutoffSkew = time.Minute
 // of a caller that does not see every row, which binds its viewer at $4: it counts only the
 // replies under a root that viewer may read (access.MessageClause), as the conversation window
 // lists only those roots (listAgentMessages), and answers only the sessions it sees
-// (access.SessionClause).
-var (
-	userAgentStatesQuery     = userAgentStatesStatement("", "")
-	userAgentStatesHeldQuery = userAgentStatesStatement(` where exists (select 1 from messages held_root
-			where held_root.id = unread_direct_replies.root_id and `+access.MessageClause("held_root", "$4")+`)`, `
-	where `+access.SessionClause("coalesce(direct_marks.session_id, unread.session_id, pinned.session_id)", "$4"))
-)
-
-// userAgentStatesStatement is userAgentStatesQuery with counted, which the replies it counts meet,
-// and held, which the sessions it answers meet.
-func userAgentStatesStatement(counted, held string) string {
-	return `
+// (access.SessionClause). Each is its replies, its sessions and its order: the held read tests
+// the replies it counts after the first and the sessions it answers after the second.
+const (
+	userAgentStatesReplies = `
 	with recursive` + unreadDirectRepliesCTE + `,
 	unread as (
-		select session_id, count(*)::int as unread from unread_direct_replies` + counted + ` group by session_id
+		select session_id, count(*)::int as unread from unread_direct_replies`
+	userAgentStatesSessions = ` group by session_id
 	),
 	pinned as (
 		select session_id, pinned_at from user_agent_pin
@@ -353,22 +346,35 @@ func userAgentStatesStatement(counted, held string) string {
 	       coalesce(unread.unread, 0), pinned.pinned_at
 	from direct_marks
 	full join unread on unread.session_id = direct_marks.session_id
-	full join pinned on pinned.session_id = coalesce(direct_marks.session_id, unread.session_id)` + held + `
+	full join pinned on pinned.session_id = coalesce(direct_marks.session_id, unread.session_id)`
+	userAgentStatesOrder = `
 	order by 1
 `
-}
+	userAgentStatesQuery = userAgentStatesReplies + userAgentStatesSessions + userAgentStatesOrder
+)
+
+var userAgentStatesHeldQuery = userAgentStatesReplies + ` where exists (select 1 from messages held_root
+			where held_root.id = unread_direct_replies.root_id and ` + access.MessageClause("held_root", "$4") + `)` +
+	userAgentStatesSessions + `
+	where ` + access.SessionClause("coalesce(direct_marks.session_id, unread.session_id, pinned.session_id)", "$4") +
+	userAgentStatesOrder
 
 // loadUserAgentStates runs userAgentStatesQuery for login, narrowed to sessionID when it is
 // not nil, and userAgentStatesHeldQuery, held to sees, where sees is not nil. The read mark, the
 // pin and the viewer's own direct messages are matched on the canonical login, so one person is
 // one viewer however their identity source spells them; the Clear (user_agent_state, migration
-// 0033) is keyed on the raw actor id.
+// 0033) is keyed on the raw actor id. Each statement is named where it is sent, so the guard over
+// a keyed write's bare statements (TestEveryKeyedWriteCommitsInsideATransactionTheMarkHooks)
+// reads both: PUT /api/v1/me/agents/{session_id}/state answers through this read.
 func (s *server) loadUserAgentStates(ctx context.Context, login string, sessionID *string, sees *model.Viewer) (userAgentStates, error) {
-	statement, args := userAgentStatesQuery, unreadDirectRepliesArgs(login, sessionID)
-	if sees != nil {
-		statement, args = userAgentStatesHeldQuery, append(args, access.VisibilityArgument(*sees))
+	args := unreadDirectRepliesArgs(login, sessionID)
+	var rows pgx.Rows
+	var err error
+	if sees == nil {
+		rows, err = s.deps.Store.Pool.Query(ctx, userAgentStatesQuery, args...)
+	} else {
+		rows, err = s.deps.Store.Pool.Query(ctx, userAgentStatesHeldQuery, append(args, access.VisibilityArgument(*sees))...)
 	}
-	rows, err := s.deps.Store.Pool.Query(ctx, statement, args...)
 	if err != nil {
 		return nil, err
 	}

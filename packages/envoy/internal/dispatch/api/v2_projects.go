@@ -133,13 +133,19 @@ var projectCountHeldQuery = `select count(*) from projects p where ` + access.Pr
 
 // readProjectsV2 is limit projects from offset, by key: every project, or the one key names where
 // it is not nil, each with its default assignee where withDefault says so. Where sees is not nil,
-// the viewer of a caller that does not see every project, they are of the projects it sees.
+// the viewer of a caller that does not see every project, they are of the projects it sees. Each
+// statement is named where it is sent, so the guard over a keyed write's bare statements
+// (TestEveryKeyedWriteCommitsInsideATransactionTheMarkHooks) reads both: PATCH
+// /api/v2/projects/{key} answers through this read.
 func (s *server) readProjectsV2(r *http.Request, key *string, limit, offset int, withDefault bool, sees *model.Viewer) ([]projectV2, error) {
-	statement, arguments := projectV2Query, []any{key, limit, offset}
-	if sees != nil {
-		statement, arguments = projectV2HeldQuery, append(arguments, access.VisibilityArgument(*sees))
+	arguments := []any{key, limit, offset}
+	var rows pgx.Rows
+	var err error
+	if sees == nil {
+		rows, err = s.deps.Store.Pool.Query(r.Context(), projectV2Query, arguments...)
+	} else {
+		rows, err = s.deps.Store.Pool.Query(r.Context(), projectV2HeldQuery, append(arguments, access.VisibilityArgument(*sees))...)
 	}
-	rows, err := s.deps.Store.Pool.Query(r.Context(), statement, arguments...)
 	if err != nil {
 		return nil, err
 	}

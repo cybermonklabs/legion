@@ -118,11 +118,6 @@ const myRepliesCountRest = `
 	)
 	select count(*) from matched`
 
-var (
-	myRepliesCountQuery      = myRepliesCount + myRepliesUnread + myRepliesCountRest
-	myRepliesInboxCountQuery = myRepliesCount + myRepliesInbox + myRepliesCountRest
-)
-
 // myRepliesPage reads the caller's Reply rows in one state, newest reply first, and what a row
 // shows: who wrote the newest write someone else made and its text (last_reply_id: a comment for
 // an ask or a comment thread, a message for a message thread, or the ask itself when that write is
@@ -214,8 +209,8 @@ func askThreadTypeOf(alias string) string {
 // issue of every row, an issue twice where two of its threads are on the page: the terms answer
 // one row per issue whatever they start from, and a distinct here is a sort the planner may put
 // over the page, which no Reply read may make (replies_plan_test.go). An ask's thread carries its
-// ask's type (askThreadTypeOf). It is a variable, as the terms are, so the four page reads below
-// it are too.
+// ask's type (askThreadTypeOf). It is a variable, as the terms are, so the statements built on it
+// are too (myRepliesStatementsOf).
 var myRepliesPageRest = `
 	subjects as (
 		select p.issue_key as key from page p where p.issue_key is not null
@@ -311,16 +306,59 @@ var myRepliesPageRest = `
 	` + refs.IssuePriorityJoin + `
 	left join artifacts ar on ar.id = p.artifact_id`
 
+// myRepliesStatements is every statement a Reply read sends: each state's page and the Inbox's own
+// two states' counts, the Dismissed view's page from its cursor, and that view read forward from an
+// after, below a before where one is given too. The Dismissed view's first page and the page that
+// follows a cursor are two statements for the reason the states are three: a cursor behind a
+// parameter is a filter, not an index condition.
+type myRepliesStatements struct {
+	unreadCount, unreadPage          string
+	inboxCount, inboxPage            string
+	dismissedPage, dismissedFrom     string
+	dismissedAfter, dismissedBetween string
+}
+
+// myRepliesStatementsOf builds myRepliesStatements with each row meeting seen in the step that cuts
+// the page or counts the rows, given the parameter after the statement's own: myRepliesSeenBy for
+// a caller that does not see every row, whose viewer is bound there, and everyRowSeen for one that
+// does. A forward read binds its after behind its other parameters (dismissedAbove), and the
+// viewer behind the after.
+func myRepliesStatementsOf(seen func(param int) string) myRepliesStatements {
+	return myRepliesStatements{
+		unreadCount:   myRepliesCount + myRepliesUnread + seen(4) + myRepliesCountRest,
+		unreadPage:    myRepliesPageOf(myRepliesUnread, seen(5), myRepliesPageCut),
+		inboxCount:    myRepliesCount + myRepliesInbox + seen(4) + myRepliesCountRest,
+		inboxPage:     myRepliesPageOf(myRepliesInbox, seen(5), myRepliesPageCut),
+		dismissedPage: myRepliesPageOf(myRepliesDismissed, seen(5), myRepliesDismissedCut),
+		dismissedFrom: myRepliesPageOf(myRepliesDismissed+myRepliesDismissedCursor, seen(7), myRepliesDismissedCut),
+		dismissedAfter: myRepliesPageOf(myRepliesDismissed+dismissedAbove("u.dismissed_at", "u.thread_id", 5),
+			seen(7), myRepliesDismissedForwardCut),
+		dismissedBetween: myRepliesPageOf(
+			myRepliesDismissed+myRepliesDismissedCursor+dismissedAbove("u.dismissed_at", "u.thread_id", 7),
+			seen(9), myRepliesDismissedForwardCut),
+	}
+}
+
+// myRepliesPageOf is the page of the Reply rows filter keeps, each meeting seen, cut by cut.
+func myRepliesPageOf(filter, seen, cut string) string {
+	return myRepliesPage + filter + seen + cut + myRepliesPageRows + myRepliesPageRest
+}
+
+// myRepliesAll is what a caller that sees every row sends, and myRepliesHeld what one that does
+// not sends (myRepliesQueries).
 var (
-	myRepliesPageQuery      = myRepliesPage + myRepliesUnread + myRepliesPageCut + myRepliesPageRows + myRepliesPageRest
-	myRepliesInboxPageQuery = myRepliesPage + myRepliesInbox + myRepliesPageCut + myRepliesPageRows + myRepliesPageRest
-	// The Dismissed view's first page and the page that follows a cursor, two statements for the
-	// reason the states are three: a cursor behind a parameter is a filter, not an index
-	// condition.
-	myRepliesDismissedPageQuery = myRepliesPage + myRepliesDismissed +
-		myRepliesDismissedCut + myRepliesPageRows + myRepliesPageRest
-	myRepliesDismissedFromQuery = myRepliesPage + myRepliesDismissed + myRepliesDismissedCursor +
-		myRepliesDismissedCut + myRepliesPageRows + myRepliesPageRest
+	myRepliesAll  = myRepliesStatementsOf(everyRowSeen)
+	myRepliesHeld = myRepliesStatementsOf(myRepliesSeenBy)
+)
+
+// The statements of myRepliesAll by the names the plan tests explain them under.
+var (
+	myRepliesCountQuery         = myRepliesAll.unreadCount
+	myRepliesInboxCountQuery    = myRepliesAll.inboxCount
+	myRepliesPageQuery          = myRepliesAll.unreadPage
+	myRepliesInboxPageQuery     = myRepliesAll.inboxPage
+	myRepliesDismissedPageQuery = myRepliesAll.dismissedPage
+	myRepliesDismissedFromQuery = myRepliesAll.dismissedFrom
 )
 
 // The Dismissed view read forward from an after, which /api/v2's GET /me/threads alone names (a
@@ -348,26 +386,8 @@ func dismissedAbove(markColumn, idColumn string, first int) string {
 	  and (%s, %s) > ($%d::text::timestamptz, $%d::uuid)`, markColumn, idColumn, first, first+1)
 }
 
-// myRepliesDismissedForwardQuery is the Reply half's page of the Dismissed view read forward from
-// an after, below before where it is given, with seen (myRepliesSeenQueries) among its tests.
-func myRepliesDismissedForwardQuery(before *myRepliesCursor, seen string) string {
-	query, next := myRepliesPage+myRepliesDismissed, 5
-	if before != nil {
-		query, next = query+myRepliesDismissedCursor, 7
-	}
-	return query + dismissedAbove("u.dismissed_at", "u.thread_id", next) + seen + myRepliesDismissedForwardCut +
-		myRepliesPageRows + myRepliesPageRest
-}
-
-// myAgentDismissedForwardQuery is the Agent half's page of the Dismissed view read forward from an
-// after, below before where it is given, with seen (myAgentSeenPageQuery) among its tests.
-func myAgentDismissedForwardQuery(before *myRepliesCursor, seen string) string {
-	query, next := myAgentDismissedRootsHead, 5
-	if before != nil {
-		query, next = query+myAgentDismissedCursor, 7
-	}
-	return query + dismissedAbove("d.dismissed_at", "d.message_id", next) + seen + myAgentDismissedForwardCut + myAgentRowsSelect
-}
+// everyRowSeen is the test a caller that sees every row holds a row to: none.
+func everyRowSeen(int) string { return "" }
 
 // myRepliesSeenBy holds a Reply read's rows to the viewer bound at param (access.ProjectClause): a
 // Reply row is a thread of the project user_threads.project_key names, which no route moves
@@ -384,58 +404,6 @@ func myRepliesSeenBy(param int) string {
 func myAgentRootSeenBy(root, viewerParam string) string {
 	return `exists (select 1 from messages seen_root where seen_root.id = ` + root + ` and ` +
 		access.MessageClause("seen_root", viewerParam) + `)`
-}
-
-// myRepliesSeenQueries is myRepliesQueries, or the forward read of the Dismissed view where
-// forward, with each Reply row held to the viewer in the step that cuts the page
-// (myRepliesSeenBy): bound after the count's own three parameters, and at pageParam on the page.
-func myRepliesSeenQueries(state string, from *myRepliesCursor, forward bool, pageParam int) (count, page string) {
-	seen := myRepliesSeenBy(pageParam)
-	switch {
-	case forward:
-		return "", myRepliesDismissedForwardQuery(from, seen)
-	case state == myRepliesStateDismissed:
-		filter := myRepliesDismissed
-		if from != nil {
-			filter += myRepliesDismissedCursor
-		}
-		return "", myRepliesPage + filter + seen + myRepliesDismissedCut + myRepliesPageRows + myRepliesPageRest
-	}
-	filter := myRepliesUnread
-	if state == myRepliesStateInbox {
-		filter = myRepliesInbox
-	}
-	return myRepliesCount + filter + myRepliesSeenBy(4) + myRepliesCountRest,
-		myRepliesPage + filter + seen + myRepliesPageCut + myRepliesPageRows + myRepliesPageRest
-}
-
-// myAgentSeenPageQuery is myAgentPageQuery, or the forward read of the Dismissed view where
-// forward, with each root held to the viewer bound at param (myAgentRootSeenBy) before the page is
-// cut: in the step that cuts the Dismissed view's marks, and ahead of the order and the limit of
-// the Inbox's own two states, whose total then counts the roots it keeps.
-func myAgentSeenPageQuery(state string, from *myRepliesCursor, forward, counted bool, param int) string {
-	viewerParam := "$" + strconv.Itoa(param)
-	if state == myRepliesStateDismissed {
-		seen := `
-		  and ` + myAgentRootSeenBy("d.message_id", viewerParam)
-		if forward {
-			return myAgentDismissedForwardQuery(from, seen)
-		}
-		head := myAgentDismissedRootsHead
-		if from != nil {
-			head += myAgentDismissedCursor
-		}
-		return head + seen + myAgentDismissedPageCut + myAgentRowsSelect
-	}
-	roots, rows := myAgentUnreadRoots, myAgentRowsSelect
-	if state == myRepliesStateInbox {
-		roots = myAgentInboxRoots
-	}
-	if counted {
-		rows = myAgentCountedRowsSelect
-	}
-	return roots + rows + `
-	where ` + myAgentRootSeenBy("r.root_id", viewerParam) + myAgentRowsOrder
 }
 
 // myRepliesHidePriorities leaves out of each row of rows a priority its issue takes from an issue
@@ -827,14 +795,10 @@ func (s *server) readMyReplies(ctx context.Context, caller model.Actor, read myR
 		visibility = access.VisibilityArgument(viewer)
 	}
 	if wantReply {
-		countQuery, pageQuery := myRepliesQueries(state, from)
-		if forward {
-			pageQuery = myRepliesDismissedForwardQuery(from, "")
-		}
+		countQuery, pageQuery := myRepliesQueries(state, from, forward, held)
 		countArgs := []any{login, read.issue, read.artifact}
 		pageArgs := withAfter(myRepliesPageArgs(countArgs, reach, from), after)
 		if held {
-			countQuery, pageQuery = myRepliesSeenQueries(state, from, forward, len(pageArgs)+1)
 			countArgs, pageArgs = append(countArgs, visibility), append(pageArgs, visibility)
 		}
 		if counted {
@@ -854,13 +818,9 @@ func (s *server) readMyReplies(ctx context.Context, caller model.Actor, read myR
 		// The Agent half answers its own total beside its rows when the read is counted, rather
 		// than in a second statement: it reads every root the state holds either way.
 		args := unreadDirectRepliesArgs(caller.ID, nil)
-		pageQuery := myAgentPageQuery(state, from, counted)
-		if forward {
-			pageQuery = myAgentDismissedForwardQuery(from, "")
-		}
+		pageQuery := myAgentPageQuery(state, from, forward, counted, held)
 		pageArgs := withAfter(myRepliesPageArgs(args, reach, from), after)
 		if held {
-			pageQuery = myAgentSeenPageQuery(state, from, forward, counted, len(pageArgs)+1)
 			pageArgs = append(pageArgs, visibility)
 		}
 		agentRows, total, err := s.readMyAgentRows(ctx, tx, pageQuery, pageArgs, counted)
@@ -973,23 +933,33 @@ func withAfter(args []any, after *myRepliesCursor) []any {
 	return append(args, after.at, after.thread)
 }
 
-// myRepliesQueries is the statements one state reads its Reply rows through: the page itself,
-// which is the cursor's own query when a Dismissed page resumes from one, and the count the
-// answer's total needs when the read is paged. The Dismissed view has no count - its total is the
-// page it answers on /api/v1 (readMyReplies) and null on /api/v2 (listMyThreadsV2) - so it answers
-// an empty count for that state, which that read never asks for. The Agent half's own statements
-// are myAgentPageQuery's (api/replies_agent.go).
-func myRepliesQueries(state string, from *myRepliesCursor) (count, page string) {
+// myRepliesQueries is the statements one Reply read sends, myRepliesHeld's where held and
+// myRepliesAll's where not: the page itself, which is the cursor's own query when a Dismissed page
+// resumes from one and the forward read where forward, and the count the answer's total needs when
+// the read is paged. The Dismissed view has no count - its total is the page it answers on /api/v1
+// (readMyReplies) and null on /api/v2 (listMyThreadsV2) - so it answers an empty count for that
+// state, which that read never asks for. The Agent half's own statements are myAgentPageQuery's
+// (api/replies_agent.go).
+func myRepliesQueries(state string, from *myRepliesCursor, forward, held bool) (count, page string) {
+	statements := &myRepliesAll
+	if held {
+		statements = &myRepliesHeld
+	}
 	switch state {
 	case myRepliesStateInbox:
-		return myRepliesInboxCountQuery, myRepliesInboxPageQuery
+		return statements.inboxCount, statements.inboxPage
 	case myRepliesStateDismissed:
-		if from != nil {
-			return "", myRepliesDismissedFromQuery
+		switch {
+		case forward && from != nil:
+			return "", statements.dismissedBetween
+		case forward:
+			return "", statements.dismissedAfter
+		case from != nil:
+			return "", statements.dismissedFrom
 		}
-		return "", myRepliesDismissedPageQuery
+		return "", statements.dismissedPage
 	default:
-		return myRepliesCountQuery, myRepliesPageQuery
+		return statements.unreadCount, statements.unreadPage
 	}
 }
 

@@ -531,49 +531,62 @@ func defaultMark(kind, id string) markV2 {
 // document's mark is left out while its delete marks the document, as every list of documents
 // leaves it out, and comes back with its restore, since the delete keeps it; a read or a write of
 // one such mark by its id is refused 410 ARTIFACT_DELETED before this is read (requireMarkTarget).
+//
+// Each kind's statement is its rows, which end where its order begins, and that order. Its held
+// form, which a caller that does not see every row reads (marksOf), binds the viewer at $3 and adds
+// the test of the mark's target between the two (markHeldBy): an issue by its project, a document
+// or a conversation's file by its project or its conversation, a thread as markThreadSight reads
+// it, a direct conversation's root as a message, and an ask by its issue, its document or the
+// conversation of its file.
 const (
-	issueMarksQuery = `select issue_key, pinned, last_read_seq, dismissed, seq from user_issue_state
-		where login = $1 and ($2::text is null or issue_key = $2) order by issue_key`
-	documentMarksQuery = `select r.artifact_id::text, r.version, r.read_at from user_document_reads r
+	issueMarksRows = `select issue_key, pinned, last_read_seq, dismissed, seq from user_issue_state
+		where login = $1 and ($2::text is null or issue_key = $2) `
+	issueMarksOrder = `order by issue_key`
+	issueMarksQuery = issueMarksRows + issueMarksOrder
+
+	documentMarksRows = `select r.artifact_id::text, r.version, r.read_at from user_document_reads r
 		where r.login = $1 and ($2::text is null or r.artifact_id::text = $2)
 		  and not exists (select 1 from artifact_deletions d where d.artifact_id = r.artifact_id and d.deleted_at is not null)
-		order by r.artifact_id`
-	threadMarksQuery = `select thread_id::text, read_through, dismissed_at, version from user_threads
-		where login = $1 and ($2::text is null or thread_id::text = $2) order by thread_id`
-	messageMarksQuery = `select message_id::text, dismissed_at from user_agent_thread_dismissed
-		where login = $1 and ($2::text is null or message_id::text = $2) order by message_id`
-	askMarksQuery = `select ask_id::text, snoozed_until from user_ask_snooze
-		where login = $1 and ($2::text is null or ask_id::text = $2) order by ask_id`
+		`
+	documentMarksOrder = `order by r.artifact_id`
+	documentMarksQuery = documentMarksRows + documentMarksOrder
+
+	threadMarksRows = `select thread_id::text, read_through, dismissed_at, version from user_threads
+		where login = $1 and ($2::text is null or thread_id::text = $2) `
+	threadMarksOrder = `order by thread_id`
+	threadMarksQuery = threadMarksRows + threadMarksOrder
+
+	messageMarksRows = `select message_id::text, dismissed_at from user_agent_thread_dismissed
+		where login = $1 and ($2::text is null or message_id::text = $2) `
+	messageMarksOrder = `order by message_id`
+	messageMarksQuery = messageMarksRows + messageMarksOrder
+
+	askMarksRows = `select ask_id::text, snoozed_until from user_ask_snooze
+		where login = $1 and ($2::text is null or ask_id::text = $2) `
+	askMarksOrder = `order by ask_id`
+	askMarksQuery = askMarksRows + askMarksOrder
 )
 
-// markStatement is the statement of the caller's stored marks of one kind but agent's: all, which
-// reads every mark, and held, which binds the viewer at $3 and reads only the marks whose target
-// that viewer sees, the one a caller that does not see every row reads (marksOf).
-type markStatement struct {
-	all, held string
-}
+var (
+	issueMarksHeldQuery = issueMarksRows +
+		markHeldBy(access.IssueProjectClause("user_issue_state.issue_key", "$3")) + issueMarksOrder
+	documentMarksHeldQuery = documentMarksRows + markHeldBy(`exists (select 1 from artifacts mark_document
+			where mark_document.id = r.artifact_id and `+access.DocumentClause("mark_document", "$3")+`)`) +
+		documentMarksOrder
+	threadMarksHeldQuery = threadMarksRows + markHeldBy(`coalesce((`+markThreadSight("user_threads.thread_id", "$3")+`
+			limit 1), false)`) + threadMarksOrder
+	messageMarksHeldQuery = messageMarksRows + markHeldBy(`exists (select 1 from messages mark_message
+			where mark_message.id = user_agent_thread_dismissed.message_id and `+access.MessageClause("mark_message", "$3")+`)`) +
+		messageMarksOrder
+	askMarksHeldQuery = askMarksRows + markHeldBy(`exists (select 1 from asks mark_ask
+			where mark_ask.id = user_ask_snooze.ask_id and `+access.ItemOwnerClause("mark_ask.issue_key", "mark_ask.artifact_id", "$3")+`)`) +
+		askMarksOrder
+)
 
-// markStatementOf is the statement all, which ends in its order by, with held reading target, a
-// clause over all's row, before that order by.
-func markStatementOf(all, target string) markStatement {
-	at := strings.LastIndex(all, "order by")
-	return markStatement{all: all, held: all[:at] + "and " + target + "\n\t\t" + all[at:]}
-}
-
-// markStatements are the statements of each kind's marks but agent's, each target held by the
-// clause of its own kind: an issue by its project, a document or a conversation's file by its
-// project or its conversation, a thread as markThreadSight reads it, a direct conversation's root
-// as a message, and an ask by its issue, its document or the conversation of its file.
-var markStatements = map[string]markStatement{
-	"issue": markStatementOf(issueMarksQuery, access.IssueProjectClause("user_issue_state.issue_key", "$3")),
-	"document": markStatementOf(documentMarksQuery, `exists (select 1 from artifacts mark_document
-			where mark_document.id = r.artifact_id and `+access.DocumentClause("mark_document", "$3")+`)`),
-	"thread": markStatementOf(threadMarksQuery, `coalesce((`+markThreadSight("user_threads.thread_id", "$3")+`
-			limit 1), false)`),
-	"message": markStatementOf(messageMarksQuery, `exists (select 1 from messages mark_message
-			where mark_message.id = user_agent_thread_dismissed.message_id and `+access.MessageClause("mark_message", "$3")+`)`),
-	"ask": markStatementOf(askMarksQuery, `exists (select 1 from asks mark_ask
-			where mark_ask.id = user_ask_snooze.ask_id and `+access.ItemOwnerClause("mark_ask.issue_key", "mark_ask.artifact_id", "$3")+`)`),
+// markHeldBy is target, a test of a mark's row, as a held statement of marks adds it after its
+// rows' own tests and before its order.
+func markHeldBy(target string) string {
+	return "and " + target + "\n\t\t"
 }
 
 // markThreadSight is one row for the thread threadExpr names, of whether the viewer bound at
@@ -665,27 +678,65 @@ func (s *server) marksOf(ctx context.Context, actor model.Actor, sees *model.Vie
 		}
 		return marks, nil
 	}
-	statement, known := markStatements[kind]
-	if !known {
-		return nil, fmt.Errorf("no mark has the kind %q", kind)
-	}
 	login := model.CanonicalLogin(actor.ID)
 	if kind == "issue" {
 		login = actor.ID
 	}
-	text, args := statement.all, []any{login, only}
-	if sees != nil {
-		text, args = statement.held, append(args, access.VisibilityArgument(*sees))
-	}
-	rows, err := s.deps.Store.Pool.Query(ctx, text, args...)
+	rows, err := s.markRows(ctx, kind, login, only, sees)
 	if err != nil {
-		return nil, fmt.Errorf("read the %s marks: %w", kind, err)
+		return nil, err
 	}
 	marks, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (markV2, error) { return scanMark(kind, row) })
 	if err != nil {
 		return nil, fmt.Errorf("read the %s marks: %w", kind, err)
 	}
 	return marks, nil
+}
+
+// markRows sends the statement of kind's marks for login, on the one target only names or on every
+// target where it is nil, in its held form where sees is not nil. Each statement is named where it
+// is sent, rather than looked up by kind, so the guard over a keyed write's bare statements
+// (TestEveryKeyedWriteCommitsInsideATransactionTheMarkHooks) reads every one of them.
+func (s *server) markRows(ctx context.Context, kind, login string, only *string, sees *model.Viewer) (pgx.Rows, error) {
+	pool := s.deps.Store.Pool
+	var rows pgx.Rows
+	var err error
+	if sees == nil {
+		switch kind {
+		case "issue":
+			rows, err = pool.Query(ctx, issueMarksQuery, login, only)
+		case "document":
+			rows, err = pool.Query(ctx, documentMarksQuery, login, only)
+		case "thread":
+			rows, err = pool.Query(ctx, threadMarksQuery, login, only)
+		case "message":
+			rows, err = pool.Query(ctx, messageMarksQuery, login, only)
+		case "ask":
+			rows, err = pool.Query(ctx, askMarksQuery, login, only)
+		default:
+			return nil, fmt.Errorf("no mark has the kind %q", kind)
+		}
+	} else {
+		viewer := access.VisibilityArgument(*sees)
+		switch kind {
+		case "issue":
+			rows, err = pool.Query(ctx, issueMarksHeldQuery, login, only, viewer)
+		case "document":
+			rows, err = pool.Query(ctx, documentMarksHeldQuery, login, only, viewer)
+		case "thread":
+			rows, err = pool.Query(ctx, threadMarksHeldQuery, login, only, viewer)
+		case "message":
+			rows, err = pool.Query(ctx, messageMarksHeldQuery, login, only, viewer)
+		case "ask":
+			rows, err = pool.Query(ctx, askMarksHeldQuery, login, only, viewer)
+		default:
+			return nil, fmt.Errorf("no mark has the kind %q", kind)
+		}
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the %s marks: %w", kind, err)
+	}
+	return rows, nil
 }
 
 // scanMark reads one row of the statement of kind's marks.
