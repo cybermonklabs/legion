@@ -1758,35 +1758,55 @@ describe("the live view's stop", () => {
     expect(relayAnswers("ordered-stop-claim")).toEqual(["received", "done"]);
   });
 
-  test("a Send whose accept Dispatch has not answered when Stop arrives is not withdrawn: Stop's answer names nothing, and the Send reaches the host after the stop", async () => {
-    const host = createQueuedInputHost();
-    const answer = Promise.withResolvers<AcceptAnswer>();
-    const { accepts, agent, delivered, emit, fixture, inputs, replies } = await bootStop(
-      "open-accept",
-      { ...host, accept: () => answer.promise, idle: () => false }
-    );
-    await watch();
-    await emit("agent_start");
-    const turnId = running();
-    agent.push(directDispatchEnvelope("steer", "open-accept"), "open-accept-claim");
-    // The request alone: Dispatch holds its answer, so the Send is not accepted (`accepted` would
-    // say it is).
-    await until("the Send's accept to reach Dispatch", () => accepts.length === 1);
-    await interrupt(turnId, "open-accept-stop");
-    expect(host.calls).toEqual([
-      { kind: "withdraw", tags: [], options: { forInterrupt: true }, sessionID: session },
-      { kind: "abort" },
-      { kind: "after-withdraw" },
-    ]);
-    await emit("agent_end", { messages: [{ role: "assistant", stopReason: "aborted" }] });
-    expect(answers("open-accept-stop")).toEqual([stopped]);
-    expect(inputs).toEqual([]);
-    answer.resolve({ accepted: true });
-    await settled("the Send to reach the host after the stop", delivered(1));
-    expect(host.queued.map((input) => input.tag)).toEqual([DIRECT_MESSAGE_ID]);
-    expect(stopEntries(fixture)).toEqual([]);
-    expect(replies).toEqual([]);
-  });
+  // A Stop withdraws a Send whose accept is still open and records the withdrawal before the
+  // accept answers (`withdrawHeldSends`), so its `stopped` answer names the Send and the accept's
+  // later answer reads the withdrawal as its action on the attempt: an accepted Send is not handed
+  // to Oh My Pi, and a refused one shows no card.
+  test.each([
+    ["accepts", { accepted: true }],
+    ["refuses", { status: 409, code: "ACCEPT_NOT_WRITTEN_BY_PERSON" }],
+  ] as const)(
+    "a Send whose accept Dispatch has not answered when Stop arrives is withdrawn: Stop's answer names it, and where Dispatch then %s the accept the Send never reaches the host and shows no card",
+    async (outcome, accepted: AcceptAnswer) => {
+      const host = createQueuedInputHost();
+      const answer = Promise.withResolvers<AcceptAnswer>();
+      const slug = `open-accept-${outcome}`;
+      const { accepts, agent, emit, fixture, inputs, replies, sends } = await bootStop(slug, {
+        ...host,
+        accept: () => answer.promise,
+        idle: () => false,
+      });
+      await watch();
+      await emit("agent_start");
+      const turnId = running();
+      agent.push(directDispatchEnvelope("steer", slug), `${slug}-claim`);
+      // The request alone: Dispatch holds its answer, so the Send is not accepted (`accepted` would
+      // say it is).
+      await until("the Send's accept to reach Dispatch", () => accepts.length === 1);
+      await interrupt(turnId, `${slug}-stop`);
+      expect(host.calls).toEqual([
+        { kind: "withdraw", tags: [], options: { forInterrupt: true }, sessionID: session },
+        { kind: "abort" },
+        { kind: "after-withdraw" },
+      ]);
+      await emit("agent_end", { messages: [{ role: "assistant", stopReason: "aborted" }] });
+      expect(answers(`${slug}-stop`)).toEqual([stoppedWith([DIRECT_MESSAGE_ID])]);
+      expect(stopEntries(fixture)).toEqual([
+        expect.objectContaining({
+          data: { turnId, messageIds: [DIRECT_MESSAGE_ID], attempts: [1], at: expect.any(Number) },
+        }),
+      ]);
+      answer.resolve(accepted);
+      await until("the withdrawn Send's frame to settle", () =>
+        relayAnswers(`${slug}-claim`).includes("done")
+      );
+      expect(JSON.parse(readFileSync(sendRecord(), "utf8")).state).toBe("withdrawn");
+      expect(inputs).toEqual([]);
+      expect(sends).toEqual([]);
+      expect(host.queued).toEqual([]);
+      expect(replies).toEqual([]);
+    }
+  );
 
   test("an old host keeps accepted Sends waiting for pictures and ordered handoff after Stop", async () => {
     const host = createQueuedInputHost();
