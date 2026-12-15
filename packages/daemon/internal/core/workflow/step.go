@@ -24,6 +24,8 @@ func Step(s State, e Event) (State, []Effect) {
 		return agentAvailable(s, e.At, e.AgentGeneration, nil)
 	case EventAgentWaitsWithdrawn:
 		return agentWaitsWithdrawn(s, e.At, e.AgentGeneration, e.AgentWithdrawal)
+	case EventSettle:
+		return settle(s, e.At)
 	case EventWorkPoint:
 		if e.Point.Kind == "start" {
 			return agentAvailable(s, e.At, s.Generation, &e.Point)
