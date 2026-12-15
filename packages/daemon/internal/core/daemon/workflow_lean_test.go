@@ -142,8 +142,8 @@ func wfFirstDifference(path string, g, l reflect.Value) (wfDisagreement, bool) {
 // tasks stand at a place they reached, with the table holding the obligation of each task they owe,
 // and events drawn against the state Go's step leaves: reports of the steps' workers (most of them
 // taken, some broken in one field), deliveries, point events of the table's entries at and around
-// their points, carried notices, restarts of the table and of a core, and the events the route
-// refuses or holds no part for.
+// their points, restarts of a core, and the events the route refuses or holds no part for, the words
+// of a carried notice and of a table restart among them.
 
 var (
 	wfIssueKeys = []string{"LEG-7", "LEG-8", "LEG-9"}
@@ -364,12 +364,12 @@ func (g *wfGen) event() daemon.WorkflowEvent {
 		return g.point()
 	case k < 77:
 		id, _ := g.ref()
-		return daemon.WorkflowTableEvent(daemon.NoticeCarriedEvent(g.at, id))
+		return daemon.WorkflowTableEvent(daemon.TableEvent{Kind: "notice_carried", At: g.at, Ref: id})
 	case k < 80:
 		if r.IntN(3) == 0 {
 			g.at += core.Time(r.Int64N(10_000_000))
 		}
-		return daemon.WorkflowTableEvent(daemon.RestartEvent(g.at))
+		return daemon.WorkflowTableEvent(daemon.TableEvent{Kind: "restart", At: g.at})
 	case k < 83:
 		return daemon.WorkflowCoreEvent(is.Issue, workflow.NewRestart(g.at))
 	case k < 85:
@@ -523,7 +523,8 @@ var wfRules = []string{
 	"table outage_end",
 	"work point of a step obligation",
 	"work point of another core's obligation", "work point of an issue not held",
-	"work point whose owner is told", "notice carried ends its entry", "restart of the table",
+	"work point whose owner is told", "a carried notice's word of a held entry, which the runner does not send",
+	"a restart's word, which the runner does not send",
 	"restart of a core", "work point sent to a core", "table event the runner does not send",
 	"event of an issue not held", "event of no part", "core effect passed",
 	"pull request event whose open makes its entry",
@@ -593,14 +594,6 @@ func wfReached(seen map[string]bool) func(daemon.WorkflowState, daemon.WorkflowE
 			}
 		case daemon.PartTable:
 			switch e.Table.Kind {
-			case daemon.TableRestart:
-				seen["restart of the table"] = true
-			case daemon.TableNoticeCarried:
-				if _, held := wfFind(before.Table, e.Table.Ref); held {
-					if _, still := wfFind(after.Table, e.Table.Ref); !still {
-						seen["notice carried ends its entry"] = true
-					}
-				}
 			case daemon.TablePoint:
 				entry, held := wfFind(before.Table, e.Table.Ref)
 				if !held || e.Table.Point != daemon.PointWork || entry.WorkDue || e.Table.At < entry.WorkPoint {
@@ -616,6 +609,12 @@ func wfReached(seen map[string]bool) func(daemon.WorkflowState, daemon.WorkflowE
 				}
 			default:
 				seen["table event the runner does not send"] = true
+				if _, held := wfFind(before.Table, e.Table.Ref); held && e.Table.Kind == "notice_carried" {
+					seen["a carried notice's word of a held entry, which the runner does not send"] = true
+				}
+				if e.Table.Kind == "restart" {
+					seen["a restart's word, which the runner does not send"] = true
+				}
 			}
 		default:
 			seen["event of no part"] = true

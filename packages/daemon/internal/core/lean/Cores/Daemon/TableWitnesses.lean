@@ -3,11 +3,12 @@ import Cores.Daemon.TableSpec
 /-!
 Reachable sequences of the obligation table under `defaultLimits`, each evaluated by `decide`: one
 reaches every point and the owner check, one is a wait its core ends at its work point, one ends
-entries by withdrawal and by a carried notice beside a replayed Open, a refused Open, a restart, a
-refused Close of an episode never opened and a late Close, and one runs past the runner allowance,
-where `deadline_met`'s conclusion fails. For `outage_item_holds`: an item whose last entry leaves
-ends with `outage_end`, and the next join opens a new item; a restart keeps an entry in its item.
-For `obligation_kept`: a Close by each work outcome of each kind a core opens ends its entry. For
+entries by withdrawal and by a work outcome beside a replayed Open, a refused Open, two events the
+table does not take, a refused Close of an episode never opened and a late Close, and one runs past
+the runner allowance, where `deadline_met`'s conclusion fails. For `outage_item_holds`: an item
+whose last entry leaves ends with `outage_end`, and the next join opens a new item; an event the
+table does not take keeps an entry in its item. For `obligation_kept`: a Close by each work outcome
+of each kind a core opens ends its entry, and a notice ends by a withdrawal. For
 `deadline_met_int64`: an ask past its bound has an empty allowance window. The planted faults reuse
 these events.
 -/
@@ -23,6 +24,15 @@ def wait : ID := ⟨"wait", "w1", 1⟩
 
 /-- The Open of `id`, a deliver obligation of the architect. -/
 def deliver (id : ID) : Core.Open := ⟨id.kind, id.subject, id.episode, architect, DeliverBound, 0⟩
+
+/-- An event of the word of the runner's restart, which the table does not take
+(`table.go:33-34`). -/
+def restartWord (at_ : Time) : TableEvent := { kind := "restart", at_ := at_ }
+
+/-- An event of the word of a carried notice, which the table does not take (`table.go:27-30`: no
+event carries a notice in this slice). -/
+def carriedWord (at_ : Time) (ref : ID) : TableEvent :=
+  { kind := "notice_carried", at_ := at_, ref := ref }
 
 /-! Under `defaultLimits` an obligation of `task` opened at 1000 has its work point at 121000, its
 controller point at 2001000, its outage point at 3881000 and its deadline at 3891000. -/
@@ -60,13 +70,16 @@ theorem wakeAtWorkPoint_tells_no_one :
       some 50000 := by
   decide
 
+/-- `other`'s owner is told, and the two words the table does not take leave it held; its Close at
+a work outcome then ends it. -/
 def endings : List TableEvent :=
   [openEvent 1000 (deliver task), openEvent 2000 (deliver task),
    mootEvent 3000 ⟨"step", "LEG-7", 3, "the reviewer answered"⟩,
    mootEvent 4000 ⟨"step", "LEG-7", 3, "backlog"⟩,
    openEvent 5000 ⟨"wait", "w2", 1, architect, "", 0⟩,
    openEvent 6000 (deliver other), pointEvent 126000 other pointWork,
-   ownerCheckEvent 126000 other, noticeCarriedEvent 130000 other, restartEvent 140000,
+   ownerCheckEvent 126000 other, carriedWord 130000 other, restartWord 140000,
+   closeEvent 145000 ⟨"step", "LEG-7", 4, "delivered"⟩,
    closeEvent 150000 ⟨"step", "LEG-7", 5, "delivered"⟩,
    closeEvent 160000 ⟨"step", "LEG-7", 3, "delivered"⟩]
 
@@ -74,20 +87,23 @@ theorem endings_reached :
     (List.range endings.length).map
         (fun i => (effectsAt stepTable defaultLimits endings i).map (·.kind)) =
       [["ask_point", "ask_point", "ask_point"], [], ["refuse_moot"], [], ["refuse_open"],
-       ["ask_point", "ask_point", "ask_point"], ["work_point"], ["owner_notice"], [], [],
+       ["ask_point", "ask_point", "ask_point"], ["work_point"], ["owner_notice"], [], [], [],
        ["refuse_end"], []] ∧
-    (stateAt stepTable defaultLimits endings 12).entries = [] ∧
-    (stateAt stepTable defaultLimits endings 12).highest = [⟨"step", "LEG-7", 4⟩] := by
+    stateAt stepTable defaultLimits endings 10 = stateAt stepTable defaultLimits endings 8 ∧
+    (stateAt stepTable defaultLimits endings 10).entries.map (·.id) = [other] ∧
+    (stateAt stepTable defaultLimits endings 13).entries = [] ∧
+    (stateAt stepTable defaultLimits endings 13).highest = [⟨"step", "LEG-7", 4⟩] := by
   decide
 
-/-- Past the allowance: the outage point event comes r + 1 after the deadline, so at the deadline
-(a restart at 3891000) the entry has no outcome and no outage item, which `deadline_met` excludes
-for a runner that keeps its allowance. -/
+/-- Past the allowance: the runner is down from before the outage point to past the deadline, and
+its outage point event comes r + 1 after the deadline, so up to that event, the deadline included,
+the entry has no outcome and no outage item, which `deadline_met` excludes for a runner that keeps
+its allowance. -/
 def pastAllowance : List TableEvent :=
-  [openEvent 1000 (deliver task), restartEvent 3891000, pointEvent 3901001 task pointOutage]
+  [openEvent 1000 (deliver task), pointEvent 3901001 task pointOutage]
 
 theorem pastAllowance_breaks_deadline :
-    (find? task (stateAt stepTable defaultLimits pastAllowance 2).entries).map
+    (find? task (stateAt stepTable defaultLimits pastAllowance 1).entries).map
         (fun x => (x.deadline, x.outage)) = some (3891000, 0) ∧
     (3881000 : Time) + defaultLimits.runner < 3901001 := by
   decide
@@ -124,9 +140,10 @@ theorem itemThenNew_reached :
       some 2 := by
   decide
 
-/-- An entry joins item 1 at its outage point, then the runner restarts. -/
+/-- An entry joins item 1 at its outage point, then an event of the restart's word comes, which the
+table does not take. -/
 def restartInItem : List TableEvent :=
-  [openEvent 1000 (deliver task), pointEvent 3881000 task pointOutage, restartEvent 3881500]
+  [openEvent 1000 (deliver task), pointEvent 3881000 task pointOutage, restartWord 3881500]
 
 theorem restartInItem_kept :
     effectsAt stepTable defaultLimits restartInItem 2 = [] ∧
@@ -156,10 +173,10 @@ def eachKindCloses : List Core.Close :=
    ⟨"wait", "w4", 1, "new_wait"⟩, ⟨"deliver", "d1", 1, "started"⟩]
 
 /-- The opens, each Close at 2000, then a Close of the notice, which has no work outcome, and its
-carry. -/
+withdrawal. -/
 def eachKindEnds : List TableEvent :=
   eachKindOpens ++ eachKindCloses.map (closeEvent 2000) ++
-    [closeEvent 2000 ⟨"notice", "n1", 1, "carried"⟩, noticeCarriedEvent 2000 ⟨"notice", "n1", 1⟩]
+    [closeEvent 2000 ⟨"notice", "n1", 1, "carried"⟩, mootEvent 2000 ⟨"notice", "n1", 1, "run_end"⟩]
 
 theorem eachKind_closed :
     (∀ c ∈ eachKindCloses, OpenedKind c.kind ∧ R7Outcome c.kind c.outcome) ∧

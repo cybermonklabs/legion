@@ -149,8 +149,8 @@ func tableCases() []tableCase {
 			},
 		},
 		{
-			name:    "notice close is refused and its carry ends it without escalation",
-			control: "a notice close that prunes it, or a carry that requires an escalation flag",
+			name:    "a notice's close is refused and no other event ends it, so it ends only by withdrawal",
+			control: "a notice close that prunes it, or an event the table does not take that ends it",
 			start:   Table{Entries: []Entry{entryAt(notice)}, Highest: highest(notice), LastEffect: 3},
 			steps: []tableStep{
 				{closing(2_000, notice, "published"),
@@ -158,7 +158,8 @@ func tableCases() []tableCase {
 					[]TableEffect{{ID: 4, Kind: "refuse_close", Ref: notice}}},
 				{TableEvent{Kind: "publish_result", At: 2_500, Ref: notice},
 					Table{Entries: []Entry{entryAt(notice)}, Highest: highest(notice), LastEffect: 4}, nil},
-				{NoticeCarriedEvent(3_000, notice), Table{Highest: highest(notice), LastEffect: 4}, nil},
+				{TableEvent{Kind: "notice_carried", At: 3_000, Ref: notice},
+					Table{Entries: []Entry{entryAt(notice)}, Highest: highest(notice), LastEffect: 4}, nil},
 			},
 		},
 		{
@@ -219,23 +220,24 @@ func tableCases() []tableCase {
 			},
 		},
 		{
-			name:    "a carried notice ends its entry only once a notice went",
-			control: "a carried notice that ends an entry nobody was told of",
+			name:    "an event the table does not take changes nothing, also after the owner was told",
+			control: "an event the table does not take that ends an entry, told or not",
 			start:   open,
 			steps: []tableStep{
-				{NoticeCarriedEvent(2_000, task), open, nil},
+				{TableEvent{Kind: "notice_carried", At: 2_000, Ref: task}, open, nil},
 				{PointEvent(workPoint, task, PointWork), Table{Entries: []Entry{due}, Highest: hi, LastEffect: 4},
 					[]TableEffect{{ID: 4, Kind: AtWorkPoint, Ref: task}}},
 				{OwnerCheckEvent(workPoint, task), Table{Entries: []Entry{told}, Highest: hi, LastEffect: 5},
 					[]TableEffect{{ID: 5, Kind: OwnerNotice, Ref: task, To: architect}}},
-				{NoticeCarriedEvent(workPoint+60_000, task), Table{Highest: hi, LastEffect: 5}, nil},
+				{TableEvent{Kind: "notice_carried", At: workPoint + 60_000, Ref: task},
+					Table{Entries: []Entry{told}, Highest: hi, LastEffect: 5}, nil},
 			},
 		},
 		{
-			name:    "a restart keeps every entry",
-			control: "a restart that drops or changes an entry",
+			name:    "a restart reaches no table: an event of that word keeps every entry",
+			control: "an event of a restart's word that drops or changes an entry",
 			start:   open,
-			steps:   []tableStep{{RestartEvent(9_000), open, nil}},
+			steps:   []tableStep{{TableEvent{Kind: "restart", At: 9_000}, open, nil}},
 		},
 		{
 			name:    "a point of an entry that ended does nothing",

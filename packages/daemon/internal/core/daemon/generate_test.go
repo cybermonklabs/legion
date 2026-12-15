@@ -62,9 +62,9 @@ func genLimits(r *rand.Rand) daemon.Limits {
 // genEvents draws n events: opens of every bound, of an Until (past ones too), of no work limit and
 // of episodes at or below their Highest; closes and moots of open entries, of episodes that ended and
 // of ones never opened, by withdrawing events and others; point events of each point before, at and
-// after it; owner checks before and after a work point and of identities with no entry; carried
-// notices before and after a notice; restarts, some after downtime past many points; and events no
-// rule names. Runner time never goes back.
+// after it; owner checks before and after a work point and of identities with no entry; and events
+// the table does not take, the words of a carried notice and of a restart among them (some after
+// downtime past many points). Runner time never goes back.
 func genEvents(r *rand.Rand, l daemon.Limits, start daemon.Table, n int) []daemon.TableEvent {
 	t := start
 	at := core.Time(1_700_000_000_000 + r.Int64N(1_000_000))
@@ -109,12 +109,12 @@ func genEvent(r *rand.Rand, t daemon.Table, at *core.Time) daemon.TableEvent {
 		return daemon.OwnerCheckEvent(*at, id)
 	case 16, 17:
 		id, _ := genRef(r, t)
-		return daemon.NoticeCarriedEvent(*at, id)
+		return daemon.TableEvent{Kind: "notice_carried", At: *at, Ref: id}
 	case 18:
 		if r.IntN(3) == 0 {
 			*at += core.Time(r.Int64N(10_000_000))
 		}
-		return daemon.RestartEvent(*at)
+		return daemon.TableEvent{Kind: "restart", At: *at}
 	default:
 		id, _ := genRef(r, t)
 		return daemon.TableEvent{Kind: "an event no rule names", At: *at, Ref: id}
@@ -199,8 +199,8 @@ var everyInput = []string{
 	"moot by a withdrawing event", "moot by another event", "moot of an episode never opened",
 	"early point", "point of an identity with no entry", "late outage point",
 	"owner check before the work point", "owner check of an identity with no entry",
-	"notice carried before any notice", "notice carried after a notice",
-	"restart with entries", "event no rule names", "outage item count skips 0",
+	"a carried notice's word of an entry before any notice", "a carried notice's word of an entry after a notice",
+	"a restart's word with entries", "event no rule names", "outage item count skips 0",
 	"outage item count wraps past the last int64",
 	"effect ask_point", "effect work_point", "effect owner_notice", "effect controller_notice",
 	"effect outage_join", "effect outage_end", "effect refuse_open", "effect refuse_end", "effect refuse_moot", "effect refuse_close",
@@ -245,12 +245,14 @@ func casesOf(l daemon.Limits, tab daemon.Table, e daemon.TableEvent) []string {
 	case daemon.TableOwnerCheck:
 		add(held && !entry.WorkDue, "owner check before the work point")
 		add(!held, "owner check of an identity with no entry")
-	case daemon.TableNoticeCarried:
-		add(held && !entry.OwnerTold && !entry.ControllerTold, "notice carried before any notice")
-		add(held && (entry.OwnerTold || entry.ControllerTold), "notice carried after a notice")
-	case daemon.TableRestart:
-		add(len(tab.Entries) > 0, "restart with entries")
 	default:
+		// The table takes neither a carried notice nor a restart; their words are reached with
+		// entries in every state the removed rules distinguished, so both copies ignore them there.
+		add(e.Kind == "notice_carried" && held && !entry.OwnerTold && !entry.ControllerTold,
+			"a carried notice's word of an entry before any notice")
+		add(e.Kind == "notice_carried" && held && (entry.OwnerTold || entry.ControllerTold),
+			"a carried notice's word of an entry after a notice")
+		add(e.Kind == "restart" && len(tab.Entries) > 0, "a restart's word with entries")
 		add(true, "event no rule names")
 	}
 	return cases

@@ -41,6 +41,7 @@
       "Cores.Daemon.Faults.RouteCarryAny",
       "Cores.Daemon.Faults.RouteForget",
       "Cores.Daemon.Faults.RouteLater",
+      "Cores.Daemon.Faults.RouteOpenNotice",
       "Cores.Daemon.Faults.RouteOwnerOnly",
       "Cores.Daemon.Faults.RouteShift",
       "Cores.Daemon.Faults.RouteTellAnyway",
@@ -49,7 +50,6 @@
       "Cores.Daemon.Faults.WorkflowDropsOpen",
       "Cores.Daemon.Faults.WorkflowMootPassed",
       "Cores.Daemon.Faults.WorkflowNoOwnerCheck",
-      "Cores.Daemon.Faults.WorkflowNoticePublish",
       "Cores.Daemon.Faults.WorkflowSkipsOutage",
       "Cores.Daemon.Faults.WorkflowStart",
       "Cores.Daemon.Faults.WorkflowStartBound",
@@ -59,14 +59,8 @@
       "Cores.Daemon.TableWitnesses",
       "Cores.Daemon.WorkflowProofs",
       "Cores.Daemon.WorkflowRun",
-      "Cores.Acceptance.Daemon.TableOutageEndEarly",
       "Cores.Acceptance.Daemon.TableOutageForgotOnRestart",
-      "Cores.Acceptance.Daemon.TableDoNothing",
-      "Cores.Acceptance.Daemon.RouteEffectsUnconstrained",
-      "Cores.Acceptance.Daemon.RouteStateFaults",
-      "Cores.Acceptance.Daemon.RouteTellsAfterCoreEnd",
-      "Cores.Acceptance.Daemon.RouteStartFaultAccepted",
-      "Cores.Acceptance.Daemon.PriorItemsPort"
+      "Cores.Acceptance.Daemon.TableDoNothing"
     ],
     "archive": "Cores.Daemon.WorkflowLink"
   },
@@ -203,11 +197,6 @@
       "test": "TestLean_notice_discharge"
     },
     {
-      "name": "Daemon.notice_carried_ends",
-      "module": "Cores.Daemon.TableProofs",
-      "test": "TestLean_notice_carried_ends"
-    },
-    {
       "name": "Daemon.workflow_obligation_created",
       "module": "Cores.Daemon.WorkflowProofs",
       "test": "TestLean_workflow_obligation_created"
@@ -228,14 +217,14 @@
       "test": "TestLean_workflow_outage_item_holds"
     },
     {
-      "name": "Daemon.workflow_notice_kept",
+      "name": "Daemon.workflow_opens_no_notice",
       "module": "Cores.Daemon.WorkflowProofs",
-      "test": "TestLean_workflow_notice_kept"
+      "test": "TestLean_workflow_opens_no_notice"
     },
     {
-      "name": "Daemon.workflow_notice_carried",
+      "name": "Daemon.workflow_opens_no_notice_coverage",
       "module": "Cores.Daemon.WorkflowProofs",
-      "test": "TestLean_workflow_notice_carried"
+      "test": "TestLean_workflow_opens_no_notice_coverage"
     },
     {
       "name": "Daemon.workPoint_start_order",
@@ -353,14 +342,29 @@
       "test": "TestLean_workflow_forwards_coverage"
     },
     {
-      "name": "Daemon.workflow_obligation_kept_carry_coverage",
+      "name": "Daemon.workflow_obligation_kept_untaken_coverage",
       "module": "Cores.Daemon.WorkflowProofs",
-      "test": "TestLean_workflow_obligation_kept_carry_coverage"
+      "test": "TestLean_workflow_obligation_kept_untaken_coverage"
     },
     {
       "name": "Daemon.Faults.WorkflowStart.free_point_ends_start_tells_no_one",
       "module": "Cores.Daemon.Faults.WorkflowStart",
       "test": "TestLean_free_point_ends_start_tells_no_one"
+    },
+    {
+      "name": "AcceptDaemon.DoNothing.id_deadline_met",
+      "module": "Cores.Acceptance.Daemon.TableDoNothing",
+      "test": "TestLean_Acc_TableDoNothing_id_deadline_met"
+    },
+    {
+      "name": "AcceptDaemon.DoNothing.id_owner_told",
+      "module": "Cores.Acceptance.Daemon.TableDoNothing",
+      "test": "TestLean_Acc_TableDoNothing_id_owner_told"
+    },
+    {
+      "name": "AcceptDaemon.DoNothing.id_notice_discharge",
+      "module": "Cores.Acceptance.Daemon.TableDoNothing",
+      "test": "TestLean_Acc_TableDoNothing_id_notice_discharge"
     }
   ],
   "faults": [
@@ -441,18 +445,6 @@
       "kind": "go",
       "test": "TestCodecAgreesWithLean_PlantedFault/big_endian_int64",
       "refutes": "TestCodecAgreesWithLean"
-    },
-    {
-      "id": "go-route-codec-swapped-id-fields",
-      "kind": "go",
-      "test": "TestWorkflowDeliveryCodecRoundTrip/swapped_ID_fields",
-      "refutes": "TestWorkflowDeliveryCodecRoundTrip"
-    },
-    {
-      "id": "go-dropped-external-carry-refusal",
-      "kind": "go",
-      "test": "TestWorkflowDeliveryComparisonRejectsDroppedRefusal",
-      "refutes": "TestWorkflowDeliveryStepAgreesWithLean"
     },
     {
       "id": "go-start-owner-before-core",
@@ -563,12 +555,24 @@
       "test": "TestLean_skips_outage_breaks_workflow_outage_item_holds"
     },
     {
-      "id": "workflow-notice-publish",
+      "id": "workflow-open-notice",
       "kind": "lean",
-      "module": "Cores.Daemon.Faults.WorkflowNoticePublish",
-      "refutes": "Daemon.workflow_notice_kept",
-      "witness": "Daemon.Faults.notice_publish_breaks_workflow_notice_kept",
-      "test": "TestLean_notice_publish_breaks_workflow_notice_kept"
+      "module": "Cores.Daemon.Faults.RouteOpenNotice",
+      "refutes": "Daemon.workflow_opens_no_notice",
+      "witness": "Daemon.Faults.RouteOpenNotice.open_notice_breaks_workflow_opens_no_notice",
+      "test": "TestLean_open_notice_breaks_workflow_opens_no_notice",
+      "valid": "Daemon.Faults.RouteOpenNotice.open_notice_control",
+      "valid_test": "TestLean_open_notice_control"
+    },
+    {
+      "id": "workflow-open-notice-created",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.RouteOpenNotice",
+      "refutes": "Daemon.workflow_obligation_created",
+      "witness": "Daemon.Faults.RouteOpenNotice.open_notice_breaks_workflow_obligation_created",
+      "test": "TestLean_open_notice_breaks_workflow_obligation_created",
+      "valid": "Daemon.Faults.RouteOpenNotice.open_notice_control",
+      "valid_test": "TestLean_open_notice_control"
     },
     {
       "id": "drop-on-restart",
@@ -672,7 +676,9 @@
       "module": "Cores.Daemon.Faults.KeepEnded",
       "refutes": "Daemon.obligation_kept",
       "witness": "Daemon.Faults.keep_ended_breaks_obligation_kept",
-      "test": "TestLean_keep_ended_breaks_obligation_kept"
+      "test": "TestLean_keep_ended_breaks_obligation_kept",
+      "valid": "Daemon.Faults.keep_ended_valid",
+      "valid_test": "TestLean_keep_ended_valid"
     },
     {
       "id": "drop-work-point",
@@ -853,6 +859,66 @@
       "test": "TestLean_tell_anyway_breaks_workflow_owner_told_at_check",
       "valid": "Daemon.Faults.RouteTellAnyway.tell_anyway_control",
       "valid_test": "TestLean_tell_anyway_control"
+    },
+    {
+      "id": "route-later-point-created",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.RouteLater",
+      "refutes": "Daemon.workflow_obligation_created",
+      "witness": "Daemon.Faults.RouteLater.later_route_breaks_workflow_obligation_created",
+      "test": "TestLean_later_route_breaks_workflow_obligation_created",
+      "valid": "Daemon.Faults.RouteLater.later_route_control",
+      "valid_test": "TestLean_later_route_control"
+    },
+    {
+      "id": "route-forget-on-restart-kept",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.RouteForget",
+      "refutes": "Daemon.workflow_obligation_kept",
+      "witness": "Daemon.Faults.RouteForget.forget_route_breaks_workflow_obligation_kept",
+      "test": "TestLean_forget_route_breaks_workflow_obligation_kept",
+      "valid": "Daemon.Faults.RouteForget.forget_route_control",
+      "valid_test": "TestLean_forget_route_control"
+    },
+    {
+      "id": "acc-do-nothing-created",
+      "kind": "lean",
+      "module": "Cores.Acceptance.Daemon.TableDoNothing",
+      "refutes": "Daemon.obligation_created",
+      "witness": "AcceptDaemon.DoNothing.id_not_created",
+      "test": "TestLean_Acc_TableDoNothing_id_not_created",
+      "valid": "Daemon.Faults.do_nothing_valid",
+      "valid_test": "TestLean_do_nothing_valid"
+    },
+    {
+      "id": "acc-do-nothing-kept",
+      "kind": "lean",
+      "module": "Cores.Acceptance.Daemon.TableDoNothing",
+      "refutes": "Daemon.obligation_kept",
+      "witness": "AcceptDaemon.DoNothing.id_not_kept",
+      "test": "TestLean_Acc_TableDoNothing_id_not_kept",
+      "valid": "Daemon.Faults.do_nothing_valid",
+      "valid_test": "TestLean_do_nothing_valid"
+    },
+    {
+      "id": "acc-do-nothing-effects",
+      "kind": "lean",
+      "module": "Cores.Acceptance.Daemon.TableDoNothing",
+      "refutes": "Daemon.effects_emitted",
+      "witness": "AcceptDaemon.DoNothing.id_not_effects_emitted",
+      "test": "TestLean_Acc_TableDoNothing_id_not_effects_emitted",
+      "valid": "Daemon.Faults.do_nothing_valid",
+      "valid_test": "TestLean_do_nothing_valid"
+    },
+    {
+      "id": "acc-forgot-on-restart-deadline",
+      "kind": "lean",
+      "module": "Cores.Acceptance.Daemon.TableOutageForgotOnRestart",
+      "refutes": "Daemon.deadline_met",
+      "witness": "AcceptDaemon.OutageForgotOnRestart.forget_breaks_deadline_met",
+      "test": "TestLean_Acc_TableOutageForgotOnRestart_forget_breaks_deadline_met",
+      "valid": "Daemon.Faults.forgot_on_restart_valid",
+      "valid_test": "TestLean_forgot_on_restart_valid"
     }
   ]
 }

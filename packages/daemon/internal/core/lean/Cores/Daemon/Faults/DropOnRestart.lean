@@ -1,6 +1,7 @@
 import Cores.Daemon.TableWitnesses
 
-/-! Planted fault: a restart drops the last entry, as if it lived only in memory. -/
+/-! Planted fault: an event of the restart's word, which the table does not take
+(`table.go:33-34`), drops the last entry, as if it lived only in memory. -/
 
 namespace Daemon.Faults
 
@@ -9,15 +10,15 @@ open Daemon.Witness
 def stepDropOnRestart (l : Limits) (t : Table) (e : TableEvent) : Table × List TableEffect :=
   if e.kind = "restart" then ({ t with entries := t.entries.dropLast }, []) else stepTable l t e
 
-def dropOnRestartRun : List TableEvent := [openEvent 1000 (deliver task), restartEvent 2000]
+def dropOnRestartRun : List TableEvent := [openEvent 1000 (deliver task), restartWord 2000]
 
 theorem drop_on_restart_breaks_obligation_kept : ¬ Kept stepDropOnRestart := by
   rintro ⟨hkept, -⟩
   have hx : find? task (stateAt stepDropOnRestart defaultLimits dropOnRestartRun 1).entries =
       some (newEntry defaultLimits 1000 121000 (deliver task)) := by decide
-  rcases (hkept defaultLimits _ (restartEvent 2000) task _ hx).1 with ⟨x', hx', -⟩ | ⟨-, hend⟩
+  rcases (hkept defaultLimits _ (restartWord 2000) task _ hx).1 with ⟨x', hx', -⟩ | ⟨-, hend⟩
   · have hgone : find? task (stepDropOnRestart defaultLimits (stateAt stepDropOnRestart
-        defaultLimits dropOnRestartRun 1) (restartEvent 2000)).1.entries = none := by decide
+        defaultLimits dropOnRestartRun 1) (restartWord 2000)).1.entries = none := by decide
     rw [hgone] at hx'
     cases hx'
   · revert hend

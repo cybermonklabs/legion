@@ -10,8 +10,7 @@ import (
 
 var proofs = &leanlink.Theorems{Project: "../../lean", Module: "Cores.Daemon.TableProofs", Names: []string{
 	"Daemon.obligation_created", "Daemon.obligation_kept", "Daemon.outage_item_holds", "Daemon.deadline_met",
-	"Daemon.owner_told_at_check", "Daemon.effects_emitted", "Daemon.notice_discharge", "Daemon.notice_carried_ends",
-	"Daemon.deadline_met_int64",
+	"Daemon.owner_told_at_check", "Daemon.effects_emitted", "Daemon.notice_discharge", "Daemon.deadline_met_int64",
 }}
 
 func TestLean_obligation_created(t *testing.T)  { proofs.Check(t, "Daemon.obligation_created") }
@@ -21,7 +20,6 @@ func TestLean_deadline_met(t *testing.T)        { proofs.Check(t, "Daemon.deadli
 func TestLean_owner_told_at_check(t *testing.T) { proofs.Check(t, "Daemon.owner_told_at_check") }
 func TestLean_effects_emitted(t *testing.T)     { proofs.Check(t, "Daemon.effects_emitted") }
 func TestLean_notice_discharge(t *testing.T)    { proofs.Check(t, "Daemon.notice_discharge") }
-func TestLean_notice_carried_ends(t *testing.T) { proofs.Check(t, "Daemon.notice_carried_ends") }
 func TestLean_deadline_met_int64(t *testing.T)  { proofs.Check(t, "Daemon.deadline_met_int64") }
 
 var witnesses = &leanlink.Theorems{Project: "../../lean", Module: "Cores.Daemon.TableWitnesses", Names: []string{
@@ -82,6 +80,7 @@ var (
 	_ = fault("PruneUnended", "prune_unended_breaks_obligation_kept")
 	_ = fault("AcceptCloseNeverOpened", "accept_close_never_opened_breaks_obligation_kept")
 	_ = fault("KeepEnded", "keep_ended_breaks_obligation_kept")
+	_ = fault("KeepEnded", "keep_ended_valid")
 	_ = fault("RepeatOpen", "repeat_open_breaks_obligation_created")
 	_ = fault("AcceptInvalidOpen", "accept_invalid_open_breaks_obligation_created")
 	_ = fault("DropPointRequests", "drop_point_requests_breaks_obligation_created")
@@ -140,6 +139,10 @@ func TestLean_accept_close_never_opened_breaks_obligation_kept(t *testing.T) {
 
 func TestLean_keep_ended_breaks_obligation_kept(t *testing.T) {
 	checkFault(t, "keep_ended_breaks_obligation_kept")
+}
+
+func TestLean_keep_ended_valid(t *testing.T) {
+	checkFault(t, "keep_ended_valid")
 }
 
 func TestLean_repeat_open_breaks_obligation_created(t *testing.T) {

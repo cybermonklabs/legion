@@ -114,7 +114,7 @@ def ownerFirstEffect (l : Limits) (at_ : Time) (st : WorkflowRouting) (f : Table
   else { st with effects := st.effects ++ [ofTable f] }
 
 def ownerFirst (l : Limits) (s : WorkflowState) (e : WorkflowEvent) : WorkflowState × List WorkflowEffect :=
-  if e.part = partTable ∧ (e.table.kind = "point" ∨ e.table.kind = "notice_carried" ∨ e.table.kind = "restart") then
+  if e.part = partTable ∧ e.table.kind = "point" then
     let r := stepTable l s.table e.table
     let st := r.2.foldl (ownerFirstEffect l e.table.at_) { s := { s with table := r.1 }, effects := [] }
     (st.s, st.effects)

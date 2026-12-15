@@ -282,7 +282,7 @@ func TestStepWorkflow(t *testing.T) {
 		}
 	})
 
-	t.Run("the runner gives the table only point events, carried notices and restarts", func(t *testing.T) {
+	t.Run("the runner gives the table only point events", func(t *testing.T) {
 		t.Parallel()
 		issue := wfAt(2, wfLine())
 		s := wfOpened(l, issue)
@@ -302,9 +302,16 @@ func TestStepWorkflow(t *testing.T) {
 					e.Kind, wfKinds(effects))
 			}
 		}
-		next, effects := daemon.StepWorkflow(l, s, daemon.WorkflowTableEvent(daemon.RestartEvent(5_000)))
-		if effects != nil || !reflect.DeepEqual(next, s) {
-			t.Fatalf("a restart changed the state or answered %v", wfKinds(effects))
+		// The words of a carried notice and of a restart are events the table no longer takes, so
+		// even an entry whose owner was told stays.
+		told := s
+		told.Table.Entries = slices.Clone(s.Table.Entries)
+		told.Table.Entries[0].OwnerTold = true
+		for _, e := range []daemon.TableEvent{{Kind: "notice_carried", At: 5_000, Ref: id}, {Kind: "restart", At: 5_000}} {
+			next, effects := daemon.StepWorkflow(l, told, daemon.WorkflowTableEvent(e))
+			if effects != nil || !reflect.DeepEqual(next, told) {
+				t.Fatalf("the runner's %s changed the state or answered %v", e.Kind, wfKinds(effects))
+			}
 		}
 	})
 

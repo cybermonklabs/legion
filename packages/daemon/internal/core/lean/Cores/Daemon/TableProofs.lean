@@ -486,29 +486,17 @@ theorem step_cases (l : Limits) (t : Table) (e : TableEvent) :
       split at hs
       · rename_i x hx
         exact Or.inr (Or.inr (Or.inl ⟨_, x, hx,
-          Or.inr (Or.inl ⟨hmoot, (find?_id hx).symm, hw⟩), hs⟩))
+          Or.inr ⟨hmoot, (find?_id hx).symm, hw⟩, hs⟩))
       · rename_i hx
         exact Or.inr (Or.inr (Or.inr (Or.inl ⟨_, hx, Or.inr ⟨hmoot, rfl, hw⟩, hs⟩)))
     · simp only [hw] at hs
       exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨hmoot, by simpa using hw, hs⟩))))))
-  by_cases hcarried : e.kind = "notice_carried"
-  · have hs : stepTable l t e = stepCarried t e.ref := by simp [stepTable, hcarried]
-    unfold stepCarried at hs
-    split at hs
-    · rename_i y hy
-      by_cases htold : (e.ref.kind = noticeKind || y.ownerTold || y.controllerTold) = true
-      · simp only [htold, ↓reduceIte] at hs
-        exact Or.inr (Or.inr (Or.inl ⟨_, y, hy, Or.inr (Or.inr ⟨hcarried, (find?_id hy).symm,
-          by simpa [Bool.or_eq_true, or_assoc, find?_id hy] using htold⟩), hs⟩))
-      · simp only [htold] at hs
-        exact Or.inl hs
-    · exact Or.inl hs
   by_cases hpoint : e.kind = "point"
   · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨hpoint, by simp [stepTable, hpoint]⟩))))
   by_cases hcheck : e.kind = "owner_check"
   · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨hcheck,
       by simp [stepTable, hcheck]⟩)))))
-  exact Or.inl (by simp [stepTable, hopen, hclose, hmoot, hcarried, hpoint, hcheck])
+  exact Or.inl (by simp [stepTable, hopen, hclose, hmoot, hpoint, hcheck])
 
 theorem stepTable_open (l : Limits) (t : Table) (e : TableEvent) (h : e.kind = "open") :
     stepTable l t e = stepOpen l t e.at_ e.open_ := by
@@ -691,16 +679,12 @@ theorem permitted_prunes (l : Limits) (t : Table) (e : TableEvent) (id : ID) (x 
     find? id (stepTable l t e).1.entries = none := by
   have hid := find?_id hx
   have hs : stepTable l t e = prune t id := by
-    rcases hp with ⟨hk, hc, hn⟩ | ⟨hk, hm, hw⟩ | ⟨hk, hr, htold⟩
+    rcases hp with ⟨hk, hc, hn⟩ | ⟨hk, hm, hw⟩
     · rw [hid] at hc hn; subst hc
       have hn' : validOutcome e.close.kind e.close.outcome = true := by simpa [closeID] using hn
       simp [stepTable, hk, stepClose, hx, hn']
     · rw [hid] at hm; subst hm
       simp [stepTable, hk, stepMoot, hx, hw]
-    · rw [hid] at hr; subst hr
-      have ht : (e.ref.kind = noticeKind || x.ownerTold || x.controllerTold) = true := by
-        simpa [Bool.or_eq_true, or_assoc, hid] using htold
-      simp [stepTable, hk, stepCarried, hx, ht]
   rw [hs, prune_entries]
   exact find?_removeAll_same _ _
 
@@ -716,10 +700,13 @@ theorem invalid_close_refused : ∀ (l : Limits) (t : Table) (e : TableEvent), e
   rw [hs]
   exact ⟨rfl, rfl, rfl⟩
 
-/-- A restart changes nothing at all. -/
-theorem restart_keeps (l : Limits) (t : Table) (e : TableEvent) (h : e.kind = "restart") :
+/-- An event of a kind the table does not take changes nothing at all. -/
+theorem untaken_keeps (l : Limits) (t : Table) (e : TableEvent) (h : ¬ TableTakes e.kind) :
     stepTable l t e = (t, []) := by
-  simp [stepTable, h]
+  unfold TableTakes at h
+  simp only [not_or] at h
+  obtain ⟨h1, h2, h3, h4, h5⟩ := h
+  simp [stepTable, h1, h2, h3, h4, h5]
 
 /-- A work outcome of R7's table names a kind a core opens. -/
 theorem r7Outcome_opened {k : String} {o : Outcome} (h : R7Outcome k o) : OpenedKind k := by
@@ -731,24 +718,22 @@ theorem r7Outcome_valid {k : String} {o : Outcome} (h : R7Outcome k o) : validOu
   (validOutcome_iff_r7 k o (r7Outcome_opened h)).mpr h
 
 theorem ruleEnd_permitted {x : Entry} {e : TableEvent} (h : RuleEnd x e) : PermittedEnd x e := by
-  rcases h with ⟨hk, hc, ho⟩ | ⟨hk, hm, hw⟩ | hc
+  rcases h with ⟨hk, hc, ho⟩ | ⟨hk, hm, hw⟩
   · exact Or.inl ⟨hk, hc, r7Outcome_valid ho⟩
-  · exact Or.inr (Or.inl ⟨hk, hm, (withdrawing_iff_leaf _).mpr hw⟩)
-  · exact Or.inr (Or.inr hc)
+  · exact Or.inr ⟨hk, hm, (withdrawing_iff_leaf _).mpr hw⟩
 
 /-- The copy's permitted end is R7's, or a Close of a kind no core opens. -/
 theorem permitted_ruleEnd {x : Entry} {e : TableEvent} (h : PermittedEnd x e) :
     RuleEnd x e ∨ (¬ OpenedKind x.id.kind ∧ e.kind = "close" ∧ closeID e.close = x.id) := by
-  rcases h with ⟨hk, hc, hv⟩ | ⟨hk, hm, hw⟩ | hc
+  rcases h with ⟨hk, hc, hv⟩ | ⟨hk, hm, hw⟩
   · by_cases ho : OpenedKind x.id.kind
     · exact Or.inl (Or.inl ⟨hk, hc, (validOutcome_iff_r7 _ _ ho).mp hv⟩)
     · exact Or.inr ⟨ho, hk, hc⟩
-  · exact Or.inl (Or.inr (Or.inl ⟨hk, hm, (withdrawing_iff_leaf _).mp hw⟩))
-  · exact Or.inl (Or.inr (Or.inr hc))
+  · exact Or.inl (Or.inr ⟨hk, hm, (withdrawing_iff_leaf _).mp hw⟩)
 
 theorem obligation_kept : Kept stepTable := by
   refine ⟨?_, step_highestKept, ?_, ?_, ?_, fun l evs => (inv_run l evs Table.empty inv_empty).2,
-    fun l t e h => by rw [restart_keeps l t e h]⟩
+    fun l t e h => by rw [untaken_keeps l t e h]⟩
   · intro l t e id x hx
     refine ⟨?_, fun h => permitted_prunes l t e id x hx (ruleEnd_permitted h)⟩
     rcases kept_step l t e id x hx with ⟨x', hx', hfix, -, -⟩ | ⟨hn, hp⟩
@@ -2031,24 +2016,13 @@ theorem notice_discharge : NoticeDischarge stepTable := by
   · rw [hgone] at hx'
     cases hx'
   · have hid := find?_id hx
-    rcases hp with ⟨_, _, hvalid⟩ | ⟨hk, hm, hw⟩ | ⟨hk, hr, _⟩
+    rcases hp with ⟨_, _, hvalid⟩ | ⟨hk, hm, hw⟩
     · rw [hid, hn] at hvalid
-      simp [validOutcome, noticeKind] at hvalid
-    · exact Or.inr ⟨hk, by simpa [hid] using hm, (withdrawing_iff_leaf _).mp hw⟩
-    · exact Or.inl ⟨hk, by simpa [hid] using hr⟩
-
-theorem notice_carried_ends (l : Limits) (t : Table) (id : ID) (x : Entry) (at_ : Time)
-    (hn : id.kind = noticeKind) (hx : find? id t.entries = some x) :
-    find? id (stepTable l t (noticeCarriedEvent at_ id)).1.entries = none := by
-  have hs : stepTable l t (noticeCarriedEvent at_ id) = prune t id := by
-    simp [stepTable, noticeCarriedEvent, stepCarried, hx, hn]
-  rw [hs, prune_entries]
-  exact find?_removeAll_same _ _
+      simp [validOutcome] at hvalid
+    · exact ⟨hk, by simpa [hid] using hm, (withdrawing_iff_leaf _).mp hw⟩
 
 /-- info: 'Daemon.notice_discharge' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms notice_discharge
-/-- info: 'Daemon.notice_carried_ends' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms notice_carried_ends
 
 /-! ## The axioms check: `lake build` fails when a theorem rests on any other axiom -/
 
@@ -2069,5 +2043,16 @@ info: 'Daemon.deadline_met_int64' depends on axioms: [propext, Classical.choice,
 
 /-- info: 'Daemon.effects_emitted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms effects_emitted
+
+/-- info: 'Daemon.step_cases' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms step_cases
+/-- info: 'Daemon.permitted_prunes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms permitted_prunes
+/-- info: 'Daemon.untaken_keeps' depends on axioms: [propext] -/
+#guard_msgs in #print axioms untaken_keeps
+/-- info: 'Daemon.ruleEnd_permitted' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms ruleEnd_permitted
+/-- info: 'Daemon.permitted_ruleEnd' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms permitted_ruleEnd
 
 end Daemon

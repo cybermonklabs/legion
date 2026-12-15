@@ -1,10 +1,10 @@
 import Cores.Daemon.WorkflowProofs
 
 /-!
-Planted fault (acceptance D6, `Cores/Acceptance/Daemon/RouteStateFaults.lean`): a runner's
-`notice_carried` removes the entry it names, told or not. `workflow_obligation_kept` refutes it: R7
-lets a carry end a step obligation only once its owner or controller was told, and the implementer's
-obligation, told to no one, leaves the table at a carry of it.
+Planted fault (acceptance D6, `Cores/Acceptance/Daemon/RouteStateFaults.lean`): a table event of a
+carried notice's word, which the runner does not send and the route does not give the table, removes
+the entry it names. `workflow_obligation_kept` refutes it: R7 permits no end there ("No other event
+removes an obligation"), and the implementer's obligation leaves the table at it.
 -/
 
 namespace Daemon.Faults.RouteCarryAny
@@ -25,25 +25,14 @@ theorem carry_any_breaks_workflow_obligation_kept : ¬ WorkflowKept carryAny := 
   intro h
   have hx : find? owedID delivering.table.entries ≠ none := by decide
   obtain ⟨x, hx⟩ := Option.ne_none_iff_exists'.mp hx
-  obtain ⟨hk1, ho1, hc1⟩ : x.id.kind = "step" ∧ x.ownerTold = false ∧ x.controllerTold = false := by
-    have hm : (find? owedID delivering.table.entries).map
-        (fun y => (y.id.kind, y.ownerTold, y.controllerTold)) = some ("step", false, false) := by
-      decide
-    rw [hx] at hm
-    simpa using hm
-  rcases (h defaultLimits delivering carryOwed owedTable_inv owedID x hx).2.2 with
-    ⟨x', hx', -⟩ | hend | ⟨-, -, -, hkind⟩
+  rcases (h defaultLimits delivering carryOwed owedTable_inv owedID x hx).2 with ⟨x', hx', -⟩ | hend
   · have hn : find? owedID (carryAny defaultLimits delivering carryOwed).1.table.entries = none := by
       decide
     rw [hn] at hx'
     cases hx'
   · exact absurd hend (by decide)
-  · rcases hkind with h1 | h1 | h1
-    · rw [hk1] at h1; exact absurd h1 (by decide)
-    · rw [ho1] at h1; cases h1
-    · rw [hc1] at h1; cases h1
 
-/-- Control: at the carry of the implementer's obligation, told to no one, the copy keeps it and
+/-- Control: at the event of a carried notice's word the copy keeps the implementer's obligation and
 `carryAny` removes it. -/
 theorem carry_any_control :
     (find? owedID (stepWorkflow defaultLimits delivering carryOwed).1.table.entries).isSome = true ∧

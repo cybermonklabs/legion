@@ -43,7 +43,8 @@ closes at one of its work outcomes"):
   its worker, so the report shows the delivery at least as well as the delivered event does.
 - `start`: `started`, the held start's agent became free and its entry was raised
   (`doc.go:308-310`).
-- `notice`: none. R7: "only telling closes it"; a notice ends at its carried turn or a withdrawal.
+- `notice`: none. R7: "only telling closes it"; no event of this slice carries a notice, so a notice
+  ends only by a withdrawal (`table.go:27-30`).
 - `wait`: INFRA-2040 R3's ending events that end it in its work, as the sessions core says them:
   `woken` (the wait's time came), `task` (the daemon sent new work), `news` (news reached the
   session), `new_wait` (a new wait was declared) (`sessions/waits.go:37-38,84-87,149`). The claim's

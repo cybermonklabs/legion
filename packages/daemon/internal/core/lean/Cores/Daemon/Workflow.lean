@@ -108,7 +108,7 @@ def tableEffect (l : Limits) (at_ : Time) (st : WorkflowRouting) (f : TableEffec
 
 /-- `table`. -/
 def table (l : Limits) (st : WorkflowRouting) (e : TableEvent) : WorkflowRouting :=
-  if e.kind = "point" ∨ e.kind = "notice_carried" ∨ e.kind = "restart" then
+  if e.kind = "point" then
     let r := stepTable l st.s.table e
     r.2.foldl (tableEffect l e.at_) { st with s := { st.s with table := r.1 } }
   else st

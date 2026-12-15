@@ -1,3 +1,4 @@
+import Cores.Core.Link
 import Cores.Daemon.TableLink
 import Cores.Workflow.Link
 import Cores.Daemon.Faults.WorkflowCompare
@@ -12,8 +13,8 @@ encoded `WorkflowEvent` with `stepWorkflow` and answers the next state followed 
 fault export is `step` over the planted comparison fault of `Faults/WorkflowCompare.lean`, and
 `roundtrip` decodes, marks and encodes one value of the routed step's types.
 
-The module imports the table's link and the workflow core's link, so its archive holds every symbol
-the daemon package's test binary names.
+The module imports the shared leaf's link, the table's link and the workflow core's link: its
+archive is the entry's one archive, so it holds every symbol the entry's test binaries name.
 -/
 
 namespace Daemon

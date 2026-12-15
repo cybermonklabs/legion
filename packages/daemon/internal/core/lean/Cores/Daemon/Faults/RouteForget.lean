@@ -1,10 +1,11 @@
 import Cores.Daemon.WorkflowProofs
 
 /-!
-Planted fault (acceptance D4, `Cores/Acceptance/Daemon/RouteStateFaults.lean`): a restart takes
+Planted fault (acceptance D4, `Cores/Acceptance/Daemon/RouteStateFaults.lean`): a table event of
+the restart's word, which the runner does not send and the route does not give the table, takes
 every entry out of its outage item and closes the item, with no `outage_end`.
-`workflow_outage_item_holds` refutes it: the implementer's obligation, in item 1, is open after the
-restart in no item.
+`workflow_outage_item_holds` refutes it: the implementer's obligation, in item 1, is open after that
+event in no item.
 -/
 
 namespace Daemon.Faults.RouteForget
@@ -46,7 +47,7 @@ theorem forget_route_breaks_workflow_outage_item_holds : ¬ WorkflowOutageHolds 
     rw [hout, h1] at h0
     exact absurd h0 (by decide)
 
-/-- `workflow_obligation_kept` rejects it too: the restart takes the implementer's obligation out of
+/-- `workflow_obligation_kept` rejects it too: the event takes the implementer's obligation out of
 item 1 while nothing ends it. -/
 theorem forget_route_breaks_workflow_obligation_kept : ¬ WorkflowKept forgetRoute := by
   intro h
@@ -57,8 +58,8 @@ theorem forget_route_breaks_workflow_obligation_kept : ¬ WorkflowKept forgetRou
     have hm : (find? owedID outageJoined.table.entries).map (·.outage) = some 1 := by decide
     rw [hx] at hm
     exact Option.some.inj hm
-  rcases (h defaultLimits outageJoined restartLater hinv owedID x hx).2.2 with
-    ⟨x', hx', -, hout⟩ | hend | ⟨-, hk, -⟩
+  rcases (h defaultLimits outageJoined restartLater hinv owedID x hx).2 with
+    ⟨x', hx', -, hout⟩ | hend
   · have hm : (find? owedID (forgetRoute defaultLimits outageJoined restartLater).1.table.entries).map
         (·.outage) = some 0 := by decide
     rw [hx'] at hm
@@ -66,10 +67,9 @@ theorem forget_route_breaks_workflow_obligation_kept : ¬ WorkflowKept forgetRou
     rw [hout (by rw [h1]; decide), h1] at h0
     exact absurd h0 (by decide)
   · exact absurd hend (by decide)
-  · exact absurd hk (by decide)
 
-/-- Control: after the restart the copy keeps the implementer's obligation in item 1, and
-`forgetRoute` leaves it in none. -/
+/-- Control: after the event of the restart's word the copy keeps the implementer's obligation in
+item 1, and `forgetRoute` leaves it in none. -/
 theorem forget_route_control :
     (find? owedID (stepWorkflow defaultLimits outageJoined restartLater).1.table.entries).map
         (·.outage) = some 1 ∧

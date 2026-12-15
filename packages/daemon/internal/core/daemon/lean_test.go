@@ -135,7 +135,7 @@ type plantedFault struct {
 func plantedFaults() []plantedFault {
 	return []plantedFault{
 		{"a restart drops an entry", func(l daemon.Limits, tab daemon.Table, e daemon.TableEvent) (daemon.Table, []daemon.TableEffect) {
-			if e.Kind == daemon.TableRestart && len(tab.Entries) > 0 {
+			if e.Kind == "restart" && len(tab.Entries) > 0 {
 				tab.Entries = slices.Clone(tab.Entries[:len(tab.Entries)-1])
 				if len(tab.Entries) == 0 {
 					tab.Entries = nil
