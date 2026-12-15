@@ -48,7 +48,9 @@ type deliveryPipelinePRChecks struct {
 // days, today included past at. The PR checks are the pull_request runs; the deploy jobs are read
 // from the push runs on main (decision 6); the lead times are every population pull request merged
 // in the shown days, before any facet, since the Pipeline page follows neither the timeline's
-// window nor its facets.
+// window nor its facets. It answers every caller the sight gate serves alike: it names no issue
+// and no session, only the repositories' runs and jobs and the times of their pull requests, which
+// GitHub guards and no project does, so it holds no project's row to keep from a caller.
 func (s *server) getDeliveryPipeline(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return

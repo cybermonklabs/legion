@@ -1098,7 +1098,8 @@ func (s *server) listIssueReferencesV2(w http.ResponseWriter, r *http.Request) {
 // want of anything to compare with naming which of the cases stopped it
 // (comparedNothingV2), and no result answering /api/v1's compatibility currency.
 func (s *server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	_, viewer, ok := s.actingViewer(w, r)
+	if !ok {
 		return
 	}
 	key := r.PathValue("key")
@@ -1111,7 +1112,7 @@ func (s *server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	read, reader, err := s.readIssueChecks(r.Context(), key, query.At, trees)
+	read, reader, err := s.readIssueChecks(r.Context(), viewer, key, query.At, trees)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
