@@ -19,10 +19,10 @@ func TestStagingNonHoldReadinessIsJudgedAtConclusion(t *testing.T) {
 			pr := &r.readiness.Snapshot.PullRequests[0]
 			pr.Rank.HasIssue, pr.Rank.IssueKey = true, "TEST-1"
 			failed, unread, readErr, reads := false, false, false, 0
-			r.b.Results = func(_ context.Context, issue, head, repo, base string) (mergebot.IssueResults, error) {
+			r.b.Results = func(_ context.Context, issue, head, repo, base string, number int) (mergebot.IssueResults, error) {
 				reads++
-				if issue != "TEST-1" || head != "head-1" || repo != stagingRepo || base != "base" {
-					t.Errorf("readiness was not read at the staged head and base: %s %s %s %s", issue, head, repo, base)
+				if issue != "TEST-1" || head != "head-1" || repo != stagingRepo || base != "base" || number != 1 {
+					t.Errorf("readiness was not read at the staged pull request, head and base: %s #%d %s %s %s", issue, number, head, repo, base)
 				}
 				if readErr {
 					return mergebot.IssueResults{}, errors.New("gate read unavailable")
@@ -112,7 +112,7 @@ func TestStagingMovedHeadAtConclusionKeepsItsExistingVerdict(t *testing.T) {
 	pr.Head = "head-1-new"
 	pr.Rank.HasIssue = true
 	pr.Unread = []string{mergewindow.UnreadChecks}
-	r.b.Results = func(context.Context, string, string, string, string) (mergebot.IssueResults, error) {
+	r.b.Results = func(context.Context, string, string, string, string, int) (mergebot.IssueResults, error) {
 		t.Error("a moved head was treated as a still-current staging readiness case")
 		return mergebot.IssueResults{}, errors.New("new head has no staged readiness")
 	}

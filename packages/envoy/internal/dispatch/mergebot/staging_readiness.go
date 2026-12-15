@@ -59,7 +59,7 @@ func (b *Bot) stagingReadyAtConclusion(ctx context.Context, s Staging) (ready, j
 			if bases == nil {
 				bases = mergewindow.BaseHeads(seen.snapshot)
 			}
-			results, err = b.Results(githubrate.WithCaller(ctx, GitHubCaller), pr.Rank.IssueKey, member.Head, s.Repo, bases[pr.BaseRef])
+			results, err = b.Results(githubrate.WithCaller(ctx, GitHubCaller), pr.Rank.IssueKey, member.Head, s.Repo, bases[pr.BaseRef], member.Number)
 			if err != nil {
 				b.log().Warn("dispatch: merge bot: read readiness at staging conclusion", "repo", s.Repo, "number", member.Number, "head", member.Head, "error", err)
 				return false, true

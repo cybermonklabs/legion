@@ -152,28 +152,27 @@ that the App is installed.
 ## The GitHub Apps
 
 Legion uses three GitHub Apps, each installed on the owner of every repository Legion works: an
-implement App, a review App and an Envoy App. The daemon mints each agent's token from its role's
-App, on one owner's installation and with the permissions its work needs. A token reaches every
-repository that installation holds, which the account chooses when it installs the App, so the
-installation decides what Legion's agents reach and the implement and review Apps' permissions
-decide what they may do there:
+implement App, a review App and an Envoy App. With App keys, the daemon mints each agent's token
+on one owner's installation, narrowed to its role's set. A token reaches every repository that
+installation holds, which the account chooses when it installs the App. The role token sets are:
 
-| App | Write | Read |
+| App for role | Write | Read |
 | --- | --- | --- |
-| **review** (planner, tester, reviewer, architect, each role of `roles` whose `github_app` is `review` or unset and that the issue's plan does not define, and each role of an issue's plan of another type or of none) | contents, pull requests, checks, actions, issues, code scanning alerts, workflows | metadata, packages, statuses, attestations |
-| **implement** (implementer, merger, each role of `roles` whose `github_app` is `implement` and that the issue's plan does not define, and each role of an issue's plan of the type implementation) | contents, pull requests, issues, actions, statuses, workflows | checks, metadata, packages, code scanning alerts, attestations |
+| **review** (planner, tester, reviewer, architect, each role of `roles` whose `github_app` is `review` or unset and that the issue's plan does not define, and each role of an issue's plan of another type or of none) | contents, pull requests, actions, issues, code scanning alerts, workflows | checks, metadata, statuses, attestations |
+| **implement** (implementer, merger, each role of `roles` whose `github_app` is `implement` and that the issue's plan does not define, and each role of an issue's plan of the type implementation) | contents, pull requests, issues, actions, workflows | checks, metadata, code scanning alerts, statuses, attestations |
 
 A plan cannot define a name the deployment already defines; where the deployment defines that
 name later, the issue keeps its plan's role, and that role's App, until a version of its plan
 changes it.
 
-The implement App cannot create a check run, and a review never comes from the App that wrote the
-change. `gh api /apps/<app slug> --jq .permissions` shows what an App asks accounts for, and
-`gh api /app/installations/<id> --jq .permissions`, under the App's own JWT, shows what one
-account granted it. The mint reads that second set before each token and asks for the role's
-permissions cut down to it: a permission the account has not approved is left out of the
-request, and the daemon says so once on its stderr, naming the App, the owner and the
-permission. An App registered before a permission joined its manifest lacks that permission
+With the daemon's key-mode mint sets, no role token can create a check run or a commit status.
+A deployment using `token_command` must narrow its broker profiles to enforce the same limit.
+A review never comes from the App that wrote the change. `gh api /apps/<app slug> --jq .permissions`
+shows what an App asks accounts for, and `gh api /app/installations/<id> --jq .permissions`, under
+the App's own JWT, shows what one account granted it. The mint reads that second set before each
+token and asks for the role's permissions cut down to it: a permission the account has not approved
+is left out of the request, and the daemon says so once on its stderr, naming the App, the owner
+and the permission. An App registered before a permission joined its manifest lacks that permission
 until you add it in the App's settings on GitHub and each account that installed the App
 approves it. The controller, which works no repository, holds a read lease of the review App on
 each account instead: read access to contents, metadata, pull requests, issues, Actions, checks,
@@ -411,9 +410,11 @@ remain `UNKNOWN`. `packages/envoy/githubrate/native-cost.md` holds the full vers
 result fields and the shared fixtures that the emitters' tests and the command use.
 
 `scripts/github-apps/create.ts` registers all three from the manifests beside it:
-`scripts/github-apps/implement.json` and `review.json` hold the permissions above and carry no
-webhook, and `scripts/github-apps/envoy.json` is the App whose webhook carries GitHub's events to
-Envoy. Its manifest grants read access to checks.
+`scripts/github-apps/implement.json` and `review.json` carry no webhook. The implement App
+declares checks and statuses at write for Dispatch's verification writer, while key-mode role
+tokens request read. The review App declares those permissions at read.
+`scripts/github-apps/envoy.json` is the App whose webhook carries GitHub's events to Envoy; its
+manifest grants read access to checks.
 To run the merge window, the deployment needs separate approval for Checks write, Merge queues
 read and the `merge_group` event on the App that serves the window.
 The script serves a page on this machine's loopback address with one Create button per App.
@@ -694,9 +695,10 @@ What each part is for:
   opened before this release keeps the implementer.
 
   The checking agent names its own next look, with `wake_at` on each `pending` report but the
-  check's last, and nothing else wakes a check. `projects.<KEY>.deploys` is still accepted and
-  read for nothing: the loader warns once per project that sets it, `legion start` logs each
-  warning as it boots, and `legion config check` prints each after its `Config OK` line
+  check's last, and nothing else starts a look of a check. Between looks a message to the checking
+  role still reaches its saved session, and it starts no look. `projects.<KEY>.deploys` is still
+  accepted and read for nothing: the loader warns once per project that sets it, `legion start`
+  logs each warning as it boots, and `legion config check` prints each after its `Config OK` line
   and exits 0. Remove the key.
 - **`projects.<KEY>.role_profile`** is refused as an unknown key of the project: remove it before you upgrade.
   Every project runs the current role prompts, skill rows, task agents and controller input policy.
@@ -1813,8 +1815,7 @@ Closing the terminal leaves the project without one, and the daemon logs
    In `awaiting_children`, or in a tree that lingers, it tells nobody.
    Each decides whether to re-run it, wait for it or fix the code.
    The implementation-step agent answers each bot thread and pushes, and the bot runs again.
-   Where the task has a review step, that agent resolves the threads its review agent accepts.
-   Without a review step, it resolves each thread it fixed or declined.
+   It resolves each thread it answered and each thread its review agent names.
    A review-step agent also answers each bot thread, and a finding it cannot accept becomes its own.
    Where the bot's threads must be closed before a merge, make that the repository's own rule (a
    ruleset's "Require conversation resolution before merging").
@@ -2517,6 +2518,79 @@ legion issue confirm-pod-release WIDGETS-12 --pod-uid <pod uid> --reason 'its wo
 `--pod-uid` and `--reason` are required. `--confirmed-by` names the person whose word it is, and
 without it the record names `operator`. `--source` is the reference to that word, such as the
 answered ask.
+
+## Save the pods' unpushed work before a project moves
+
+Before a project moves to another database or another release, pause it and push the commits its
+issue pods hold and GitHub lacks.
+The project must be paused, and its pause must wait on no claim, or an agent can still change a
+working copy while it is read:
+
+```sh
+kubectl -n legion port-forward deploy/legion-widgets-daemon 13370:13370 &
+legion project pause --reason 'the move to the new engine' --port 13370 --operator-token-file operator-token
+legion state --port 13370 --operator-token-file operator-token
+legion project save-workspaces --work-dir ~/legion-cutover --port 13370
+```
+
+`save-workspaces` reads the pause from the daemon's state route, which takes no bearer, so it takes
+no `--operator-token-file`; it finds the daemon through `--port`, `--config` or `LEGION_DAEMON_URL`
+as `legion state` does.
+A pause that waits on no claim does not prove every agent stopped, so the run lists each pod's
+disk again once it has read it, and reports a pod whose disk changed meanwhile
+as not read; once every pod is read it reads the pause again, and its last line says whether the
+same pause still stands and waits on no claim.
+
+For each working copy of each issue pod, the commits under its HEAD that no branch, tag or pull
+request head on GitHub holds go to `legion/<KEY>.cutover-<YYYYMMDD>`, with a task's own part after
+it for a task's copy.
+Where the copy is a jj workspace whose working-copy commit holds an edit or a description, the
+run pushes that commit in the place of HEAD, so what jj snapshotted is saved too.
+That name can also be a task's branch, so the run creates such a branch, or takes one only where a
+run in the same `--work-dir` pushed its tip, and then moves it only by a fast-forward; any other
+branch of that name refuses the copy, even one that holds its commits.
+A push goes only to the repository the daemon's record of the pod's issue names, never to one a directory of the pod's disk names, and it names its commit by id once the leak guard has cleared it.
+Where the pod records a checker digest, the guard holds the shared check to that digest and
+withholds the push if it cannot resolve a matching check on the operator's machine.
+Where the pod records no checker digest, the guard runs any shared check the operator's machine
+resolves, without a digest comparison, and the report says the digest was not recorded.
+The run withholds a pod's pushes if its template records no checker digest and its Sandbox's push
+record names another pod.
+The guard also reads the private-name rules of `LEGION_PRIVATE_NAME_RULES_FILE`, or of the daemon's `private_name_rules_file` where you name none.
+
+The run saves commits alone.
+Each tracked file that matches neither the copy's HEAD, nor its own bookmark's child of HEAD on
+origin, nor the jj working-copy commit that origin holds, is listed with
+its status, not saved: `M`, `D`, `T`, `A` (in the index and in no tree), `U` (unmerged), or `?` and
+why for a path the run could not compare, such as a submodule, which counts as not read.
+A file whose bytes differ only in line endings is listed as `M`, even where git normalizes them.
+A file holding the Git LFS object its pointer names is clean.
+A git worktree outside the workspaces, such as a pre-push check's scratch checkout, is no working
+copy: nothing of it is pushed, and its HEAD and its tracked files
+are compared as a ref's and a copy's are.
+A new file jj has not snapshotted yet is in no commit and no index, and is neither saved nor listed:
+to keep a pod's edits, carry them out by hand as
+[Carrying unpushed work out of an issue's pod](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes.md#carrying-unpushed-work-out-of-an-issues-pod)
+says.
+
+Also listed and not pushed: each commit a clone's `HEAD`, a ref it keeps but a remote-tracking or
+jj ref (`refs/remotes/*`, `refs/jj/*`) — a branch, a tag, `refs/stash` and the stashes before it,
+`refs/notes`, a ref of any other name, a git worktree's own — or a head jj shows holds that
+origin lacks and no saved copy holds, where one of its commits has a change or a description; each
+commit that changes a file under `.github/workflows/`; each commit the leak guard refuses; and the
+working copies and refs of a clone of another repository than the issue's.
+A clone whose origin could not be fetched or whose jj view could not be read, a directory with a
+`.git` or a `.jj` that
+no git worktree names, and a kept volume no running pod mounts are reported as not read.
+The run changes nothing in the pods, and it exits 1 when it could not read something, did not save a
+commit that origin lacks, or the pause did not hold until the last pod was read.
+
+The machine it runs on needs `kubectl` with an operator's context that may list the namespace's
+persistent volume claims and Sandboxes, `docker`, and a `git` whose credential may push the repositories the
+daemon's records of the issues name; that git stores a pod's objects only once
+`git index-pack --strict` has checked each.
+[Saving every issue pod's unpushed work before a project moves](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes.md#saving-every-issue-pods-unpushed-work-before-a-project-moves)
+says what it runs in a pod and why, how it reads jj's heads, and what `--work-dir` holds.
 
 ## Replay or discard a message the intake gave up
 

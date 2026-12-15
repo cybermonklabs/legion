@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -90,6 +91,47 @@ func TestMeaningScanKeepsCachedStatementsValueAware(t *testing.T) {
 	}
 }
 
+// The same prepared origin read takes its tree policy and cut from its arguments, with no
+// transaction setup. Both search argument builders bind them after the credential and the
+// caller's viewer, which q binds here as a search's own q does.
+func TestSearchSnippetOriginsAreStatementArguments(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	const text = "- [ ] <!-- -->"
+	statement := `with q as (select $1::jsonb as viewer),
+r as (select 'document'::text as kind, '00000000-0000-4000-8000-000000000001'::text as id),
+txt as (select '` + text + `'::text as text),
+src as (select txt.text from txt)
+select origin.text, $3::timestamptz from q cross join r cross join txt cross join src
+` + searchOriginLateral(0)
+	cut := asof.CutAt(time.Unix(1700000000, 0))
+	for _, atCut := range []bool{false, true} {
+		ctx := t.Context()
+		if atCut {
+			ctx = asof.WithCut(ctx, cut)
+		}
+		for _, trees := range []bool{false, true} {
+			parameters := searchParameters{trees: trees, viewer: everyProjectViewer}
+			keyword := searchQueryArguments(ctx, parameters)
+			meaning := searchMeaningQueryArguments(ctx, parameters, queryVector(), "origin-test")
+			// Each from the viewer, the parameter after the credential, on.
+			for _, arguments := range [][]any{keyword[searchSeenParam:], meaning[searchMeaningSeenParam:]} {
+				var source *string
+				var readCut *time.Time
+				if err := database.Pool.QueryRow(t.Context(), statement, arguments...).Scan(&source, &readCut); err != nil {
+					t.Fatalf("trees=%t, atCut=%t: %v", trees, atCut, err)
+				}
+				if trees && (source == nil || *source != text) || !trees && source != nil {
+					t.Errorf("trees=%t: origin = %v, want the source only for trees", trees, source)
+				}
+				if atCut && (readCut == nil || !readCut.Equal(cut.Time())) || !atCut && readCut != nil {
+					t.Errorf("atCut=%t: cut = %v, want the request's cut or null", atCut, readCut)
+				}
+			}
+		}
+	}
+}
+
 // A large project among small ones must retain the message HNSW walk without the
 // artificial planner switches the one-row index-shape test below needs.
 func TestMeaningMessageArmUsesItsKindIndexForALargeProject(t *testing.T) {
@@ -109,53 +151,60 @@ func TestMeaningMessageArmUsesItsKindIndexForALargeProject(t *testing.T) {
 		vectors[index] = embed.Literal(vector)
 	}
 	identity := (&fakeEmbedder{}).Identity()
-	for _, step := range []struct {
-		sql  string
-		args []any
-		want int64
-	}{
-		{`insert into projects (key, name, default_assignee)
-		  select key, key, 'alice' from (
-		    select 'CACHE' as key union all
-		    select 'CACHES' || n from generate_series(1, 100) n
-		  ) p`, nil, 101},
-		{`insert into issues (key, project_key, number, title, created_by, rank)
-		  select key || '-1', key, 1, 'A cache-plan owner', '{"kind":"user","id":"alice"}', 'A'
-		  from projects where key = 'CACHE' or key like 'CACHES%'`, nil, 101},
-		{`insert into messages (issue_key, author, body)
-		  select 'CACHE-1', '{"kind":"user","id":"alice"}'::jsonb, 'A cached window ' || n
-		  from generate_series(1, 5000) n
-		  union all
-		  select key || '-1', '{"kind":"user","id":"alice"}', 'A small scope'
-		  from projects where key like 'CACHES%'`, nil, 5100},
-		{`insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
-		  select 'message_block', 'message/' || m.id || '#b1', m.body, md5(m.body), md5(m.body),
-		         $1, ($2::text[])[(row_number() over (order by m.issue_key, m.body))::int]::vector, now(), array['b1']
-		  from messages m join issues i on i.key = m.issue_key
-		  where i.project_key = 'CACHE' or i.project_key like 'CACHES%'
-		  order by m.issue_key, m.body`, []any{identity, vectors[:5100]}, 5100},
-		{`update embeddings e set embedding = v.embedding::vector, model = $1,
-		         embedded_hash = e.content_hash, embedded_at = now()
-		  from (select id, ($2::text[])[(row_number() over (order by id))::int] as embedding
-		          from embeddings where kind = 'issue' and (id = 'CACHE-1' or id like 'CACHES%')) v
-		  where e.kind = 'issue' and e.id = v.id`, []any{identity, vectors[5100:5201]}, 101},
-		{`insert into comments (issue_key, author, body)
-		  select 'CACHE-1', '{"kind":"user","id":"alice"}', 'Another vector kind ' || n
-		  from generate_series(1, 20000) n`, nil, 20000},
-		{`insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
-		  select 'comment_block', 'comment/' || c.id || '#b1', c.body, md5(c.body), md5(c.body),
-		         $1, ($2::text[])[(row_number() over (order by c.body))::int]::vector, now(), array['b1']
-		  from comments c where c.issue_key = 'CACHE-1'
-		  order by c.body`, []any{identity, vectors[5201:]}, 20000},
-	} {
-		tag, err := database.Pool.Exec(ctx, step.sql, step.args...)
-		if err != nil {
-			t.Fatal(err)
+	withEmbeddingsGraphsBuiltAfter(t, ctx, database, func() {
+		for _, step := range []struct {
+			sql  string
+			args []any
+			want int64
+		}{
+			{`insert into projects (key, name, default_assignee)
+			  select key, key, 'alice' from (
+			    select 'CACHE' as key union all
+			    select 'CACHES' || n from generate_series(1, 100) n
+			  ) p`, nil, 101},
+			{`insert into issues (key, project_key, number, title, created_by, rank)
+			  select key || '-1', key, 1, 'A cache-plan owner', '{"kind":"user","id":"alice"}', 'A'
+			  from projects where key = 'CACHE' or key like 'CACHES%'`, nil, 101},
+			{`insert into messages (issue_key, author, body)
+			  select 'CACHE-1', '{"kind":"user","id":"alice"}'::jsonb, 'A cached window ' || n
+			  from generate_series(1, 5000) n
+			  union all
+			  select key || '-1', '{"kind":"user","id":"alice"}', 'A small scope'
+			  from projects where key like 'CACHES%'`, nil, 5100},
+			// A subscript of the array parameter walks the array to its element for each row,
+			// which doubled the time the twenty thousand comment vectors took to write.
+			{`insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
+			  select 'message_block', 'message/' || m.id || '#b1', m.body, md5(m.body), md5(m.body),
+			         $1, v.embedding::vector, now(), array['b1']
+			  from (select m.*, row_number() over (order by m.issue_key, m.body) as n
+			          from messages m join issues i on i.key = m.issue_key
+			         where i.project_key = 'CACHE' or i.project_key like 'CACHES%') m
+			  join unnest($2::text[]) with ordinality v(embedding, n) using (n)
+			  order by m.issue_key, m.body`, []any{identity, vectors[:5100]}, 5100},
+			{`update embeddings e set embedding = v.embedding::vector, model = $1,
+			         embedded_hash = e.content_hash, embedded_at = now()
+			  from (select id, ($2::text[])[(row_number() over (order by id))::int] as embedding
+			          from embeddings where kind = 'issue' and (id = 'CACHE-1' or id like 'CACHES%')) v
+			  where e.kind = 'issue' and e.id = v.id`, []any{identity, vectors[5100:5201]}, 101},
+			{`insert into comments (issue_key, author, body)
+			  select 'CACHE-1', '{"kind":"user","id":"alice"}', 'Another vector kind ' || n
+			  from generate_series(1, 20000) n`, nil, 20000},
+			{`insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers)
+			  select 'comment_block', 'comment/' || c.id || '#b1', c.body, md5(c.body), md5(c.body),
+			         $1, v.embedding::vector, now(), array['b1']
+			  from (select c.*, row_number() over (order by c.body) as n from comments c where c.issue_key = 'CACHE-1') c
+			  join unnest($2::text[]) with ordinality v(embedding, n) using (n)
+			  order by c.body`, []any{identity, vectors[5201:]}, 20000},
+		} {
+			tag, err := database.Pool.Exec(ctx, step.sql, step.args...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tag.RowsAffected() != step.want {
+				t.Fatalf("fixture wrote %d rows, want %d", tag.RowsAffected(), step.want)
+			}
 		}
-		if tag.RowsAffected() != step.want {
-			t.Fatalf("fixture wrote %d rows, want %d", tag.RowsAffected(), step.want)
-		}
-	}
+	})
 	if _, err := database.Pool.Exec(ctx, "analyze"); err != nil {
 		t.Fatal(err)
 	}
@@ -215,6 +264,59 @@ func TestMeaningMessageArmUsesItsKindIndexForALargeProject(t *testing.T) {
 		if !found {
 			t.Errorf("%s: the large project's message arm never walked embeddings_cosine_message_block:\n%s", candidate.name, candidate.plan)
 		}
+	}
+}
+
+// withEmbeddingsGraphsBuiltAfter runs write with each HNSW index of embeddings dropped, then
+// builds each again from the definition the catalog held for it. pgvector inserts a row into a
+// live graph by searching the graph's pages for the row's neighbours, which is most of what
+// writing a fixture of thousands of vectors costs; a build links the same rows in memory.
+// maintenance_work_mem holds such a fixture's whole graph, and one process builds it: a parallel
+// build keeps its graph in shared memory, of which the CI Postgres service has one gigabyte for
+// every test beside this one.
+func withEmbeddingsGraphsBuiltAfter(t *testing.T, ctx context.Context, database *store.Store, write func()) {
+	t.Helper()
+	rows, err := database.Pool.Query(ctx, `
+		select c.relname, pg_get_indexdef(c.oid)
+		  from pg_index i join pg_class c on c.oid = i.indexrelid join pg_am a on a.oid = c.relam
+		 where i.indrelid = 'embeddings'::regclass and a.amname = 'hnsw'
+		 order by c.relname`)
+	if err != nil {
+		t.Fatalf("read the HNSW indexes of embeddings: %v", err)
+	}
+	indexes, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) ([2]string, error) {
+		var index [2]string
+		return index, row.Scan(&index[0], &index[1])
+	})
+	if err != nil {
+		t.Fatalf("read the HNSW indexes of embeddings: %v", err)
+	}
+	if len(indexes) == 0 {
+		t.Fatal("embeddings has no HNSW index to build after the write")
+	}
+	for _, index := range indexes {
+		if _, err := database.Pool.Exec(ctx, "drop index "+pgx.Identifier{index[0]}.Sanitize()); err != nil {
+			t.Fatalf("drop %s: %v", index[0], err)
+		}
+	}
+	write()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the build of the HNSW indexes: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	for _, statement := range []string{"set local maintenance_work_mem = '1GB'", "set local max_parallel_maintenance_workers = 0"} {
+		if _, err := tx.Exec(ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	for _, index := range indexes {
+		if _, err := tx.Exec(ctx, index[1]); err != nil {
+			t.Fatalf("build %s again: %v", index[0], err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the build of the HNSW indexes: %v", err)
 	}
 }
 
@@ -545,7 +647,7 @@ func meaningStatementAsSearchPicksIt(t *testing.T, database *store.Store, projec
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	// The statements of a search naming no kind, which is what this helper's callers run.
-	statement, _ := meaningStatementFor(searchKinds(0).statements(), project, embeddingProjectKeysFilled(ctx, tx), false)
+	statement, _ := meaningStatementFor(searchKinds(0).statements(), project, (&server{}).embeddingProjectKeysFilled(ctx, tx), false)
 	return statement
 }
 
@@ -563,7 +665,7 @@ func TestSearchMeaningCommentArmTakesItsWindowsBeforeItsJoins(t *testing.T) {
 	embedWindowsAs(t, database, embedder, "comment_block", "comment/"+comment.ID, angledVector(0.8, 3))
 	processAllPending(t, database, embedder)
 	statement := fullMeaningArmStatement(meaningEveryProject, 0)
-	arguments := searchMeaningQueryArguments(searchParameters{text: "index test", limit: searchDefaultLimit, viewer: everyProjectViewer}, queryVector(), embedder.Identity())
+	arguments := searchMeaningQueryArguments(t.Context(), searchParameters{text: "index test", limit: searchDefaultLimit, viewer: everyProjectViewer}, queryVector(), embedder.Identity())
 	root, planJSON := planTreeOf(t, database, statement, arguments, "set local enable_seqscan = off", "set local enable_sort = off")
 	path := root.pathTo(func(node planNode) bool {
 		return node.IndexName == "embeddings_cosine" && strings.Contains(node.Filter+node.IndexCond, "comment_block")
@@ -648,7 +750,7 @@ func TestASearchAtACutWalksEachArmThroughTheHNSWIndex(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	statement := explaintest.Statement{SQL: bound, Args: searchMeaningQueryArguments(
+	statement := explaintest.Statement{SQL: bound, Args: searchMeaningQueryArguments(t.Context(),
 		searchParameters{text: "index test", limit: searchDefaultLimit, viewer: everyProjectViewer}, queryVector(), embedder.Identity())}
 	plan := explainSearch(t, database, statement,
 		append(slices.Clone(searchMeaningScan), "set local enable_seqscan = off", "set local enable_sort = off"), "analyze", "search at the cut", 1)
@@ -750,9 +852,7 @@ func seesEveryRow(nodeType string) bool {
 // bitmap heap scan makes, or a filter - and the issue arm's test below asks which, so all three
 // are read, with the join filter a node that names no relation of its own carries. Relation is
 // the table a scan reads, which is how a test asks what stands inside an arm's own limit
-// (TestTheScopedMeaningStatementReadsTheProjectIndex) rather than above it. Rows is the planner's
-// estimate of the rows the node answers, which TestTheDeletedPostProbeLeavesTheCountsEstimateAsItIs
-// reads of the count's scan.
+// (TestTheScopedMeaningStatementReadsTheProjectIndex) rather than above it.
 type planNode struct {
 	NodeType    string     `json:"Node Type"`
 	Alias       string     `json:"Alias,omitempty"`
@@ -763,7 +863,6 @@ type planNode struct {
 	Filter      string     `json:"Filter,omitempty"`
 	JoinFilter  string     `json:"Join Filter,omitempty"`
 	SubplanName string     `json:"Subplan Name,omitempty"`
-	Rows        float64    `json:"Plan Rows,omitempty"`
 	Plans       []planNode `json:"Plans,omitempty"`
 }
 
@@ -1191,7 +1290,7 @@ func (f documentSearchFixture) meaningStatementPairs(t *testing.T) []meaningStat
 				scope = meaningOneProjectJoined
 			}
 			parameters := searchParameters{text: documentSearchWord, project: project, limit: searchDefaultLimit, kinds: set, viewer: everyProjectViewer}
-			arguments := searchMeaningQueryArguments(parameters, queryVector(), f.embedder.Identity())
+			arguments := searchMeaningQueryArguments(t.Context(), parameters, queryVector(), f.embedder.Identity())
 			pairs = append(pairs, meaningStatementPair{
 				searchSetStatementName(set, field.name), fullMeaningArmStatement(scope, set), main[i].text,
 				arguments, mainAt4975Arguments(arguments, true),
@@ -1211,7 +1310,7 @@ func (f documentSearchFixture) meaningStatementPairs(t *testing.T) []meaningStat
 	}...)
 	for at := range pairs {
 		if pairs[at].mainArguments == nil {
-			pairs[at].mainArguments = withoutViewer(pairs[at].arguments)
+			pairs[at].mainArguments = withoutViewer(searchArgumentsWithoutOrigins(pairs[at].arguments))
 		}
 	}
 	return pairs
@@ -1364,7 +1463,7 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 		}
 		parameters := searchParameters{text: documentSearchWord, limit: searchDefaultLimit, viewer: everyProjectViewer}
 		arguments := presentSearchArguments(t, ctx, fixture.database, parameters,
-			searchMeaningQueryArguments(parameters, queryVector(), fixture.embedder.Identity()))
+			searchMeaningQueryArguments(ctx, parameters, queryVector(), fixture.embedder.Identity()))
 		for _, plan := range searchStatementPlans(t, connection, "growing_reads_control", control, arguments) {
 			tree := newSearchPlanTree(t, plan.plan)
 			explaintest.RequireControlFails(t, "set 0 meaningEvery without its issue arm, "+plan.mode+" plan", "the control",
@@ -1386,9 +1485,9 @@ func TestEverySearchStatementReadsEachGrowingTableThroughAnIndex(t *testing.T) {
 		run := func(field searchStatementField, form, project string, meaning bool) {
 			name := searchSetStatementName(set, field.name) + form
 			parameters := searchParameters{text: documentSearchWord, project: project, limit: searchDefaultLimit, kinds: set, viewer: everyProjectViewer}
-			arguments := searchQueryArguments(parameters)
+			arguments := searchQueryArguments(ctx, parameters)
 			if meaning {
-				arguments = searchMeaningQueryArguments(parameters, queryVector(), fixture.embedder.Identity())
+				arguments = searchMeaningQueryArguments(ctx, parameters, queryVector(), fixture.embedder.Identity())
 			}
 			arguments = presentSearchArguments(t, ctx, fixture.database, parameters, arguments)
 			t.Run(name, func(t *testing.T) {

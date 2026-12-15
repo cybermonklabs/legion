@@ -1048,7 +1048,7 @@ describe("the Dispatch command surface", () => {
     expect(driven).toEqual([...dispatchToolSpecs.map((spec) => spec.name)].sort());
   });
 
-  test("holds one refusal run for each refusal a command can give", () => {
+  test("refuses each refusal run before any request, naming one problem", () => {
     const golden = JSON.parse(readFileSync(GOLDEN, "utf8")) as {
       runs: RecordedRun[];
     };

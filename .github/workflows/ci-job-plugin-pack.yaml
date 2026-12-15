@@ -64,6 +64,14 @@ on:
         required: false
       LEGION_CACHE_WRITER_ROLE:
         required: false
+      LEGION_CACHE_R2_ENDPOINT:
+        required: false
+      LEGION_CACHE_R2_BUCKET:
+        required: false
+      LEGION_CACHE_R2_ACCESS_KEY_ID:
+        required: false
+      LEGION_CACHE_R2_SECRET_ACCESS_KEY:
+        required: false
     inputs:
       job:
         description: >-
@@ -132,6 +140,10 @@ jobs:
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
+          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
           export-go-env: 'true'
 
       # The three tests, by name, in //packages/daemon/internal/daemon:daemon_plugin_pack_test
@@ -172,9 +184,9 @@ jobs:
   #     test starts, and a step checks it, as every lane that starts one checks its own.
   #
   # The step runs the daemon's e2e tag, which no other job of ci.yaml runs, and selects with
-  # -run. So internal/daemon's untagged tests run in "Test internal/daemon under the race
-  # detector", the step of the daemon-go-race-legs matrix, whose legs ci-ok reads through ci.yaml's
-  # daemon-go.
+  # -run. So internal/daemon's untagged tests run in "Test internal/daemon and cmd/legion under
+  # the race detector", the step of the daemon-go-race-legs matrix, whose legs ci-ok reads through
+  # ci.yaml's daemon-go.
   step-models-chain:
     if: inputs.job == 'step-models-chain'
     # ubuntu-24.04, not arm64: the pinned Oh My Pi this job installs is built for linux-x64 alone.
@@ -188,7 +200,7 @@ jobs:
     services:
       postgres:
         # pgvector with pg_textsearch 1.5.1 preloaded (.github/ci-images.yaml's pgvector-textsearch row).
-        image: ghcr.io/cybermonklabs/legion/ci@sha256:769c2693efe456e6c27ad4f1a587a09b0bb921263051fbab0bfacced217425e7
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
         env:
           POSTGRES_PASSWORD: ci
         ports:
@@ -291,6 +303,10 @@ jobs:
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-role: ${{ secrets.LEGION_CACHE_WRITER_ROLE }}
+          cache-r2-endpoint: ${{ secrets.LEGION_CACHE_R2_ENDPOINT }}
+          cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
+          cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
+          cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
           export-go-env: 'true'
 
       # The e2e-tagged tests of internal/daemon in

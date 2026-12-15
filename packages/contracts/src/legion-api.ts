@@ -251,6 +251,7 @@ export const LEGION_FAILURE_CAUSES = [
   "prompt_retires_exhausted",
   "provider_error",
   "cyber_policy",
+  "assigned_head_moved",
   "unrecorded",
 ] as const;
 
@@ -2492,9 +2493,11 @@ export type LegionActivityRequestBody = z.output<typeof LegionActivityRequest>;
  * `claims/activity` carries — the claim, the session the claim records, and the registration's
  * secret — and no generation, since the question changes nothing. A token the daemon does not
  * hold, a wrong secret and a session the claim does not record are each refused 403 with
- * `Invalid session secret`, with one exception: a claim the daemon holds failed, asked from the
- * session the claim records (from any session when it records none), is answered 200 with
- * `owes` false whatever the secret, since a failed claim holds no secret any more. */
+ * `Invalid session secret`, with two exceptions, each answered 200 with `owes` false whatever the
+ * secret, since neither claim holds a secret any more: a claim the daemon holds failed, asked from
+ * the session the claim records (from any session when it records none), and a retired claim of
+ * the daemon's project, asked from the session it records, whether or not the daemon still holds
+ * its machine (contract entry 20261211144214). */
 export const LegionOwedRequest = z.strictObject({
   claimToken: nonEmptyString,
   sessionId: nonEmptyString,
@@ -2519,8 +2522,8 @@ export type LegionOwedRequestBody = z.output<typeof LegionOwedRequest>;
  * daemon's own notices of the issue take: the issue's own architect while its claim holds its
  * role, else the nearest one above it that does, else the tree root's. It is named for a phase
  * worker whose issue the daemon records, owed or not, and absent for an architect, the
- * controller, a failed claim and an unrecorded issue; the reminder's architect notice and the
- * stall watch's notice go to it. */
+ * controller, a failed claim, a retired claim and an unrecorded issue; the reminder's architect
+ * notice and the stall watch's notice go to it. */
 export const LegionOwedResponse = z
   .object({
     owes: z.boolean(),
@@ -2857,9 +2860,8 @@ export const LegionControllerNoticeRequest = z.strictObject({
 
 /** `api.ControllerNoticeResponse`, the notice the daemon published under the key, as it published
  * it (`origin`, `class` and `key` beside the notice's own fields), and the issue it is of: a
- * project key for a notice of no one issue. The controller's plugin shows the session this notice
- * in place of the Envoy delivery that named the key (pi-envoy's `controllerInbound`), so it reads
- * both fields (`LEGION_ANSWER_READS`). */
+ * project key for a notice of no one issue. No plugin code reads it; `LEGION_ANSWER_READS` names
+ * both fields, which the daemon always writes, so the reader keeps them required. */
 export const LegionControllerNoticeResponse = z.object({
   issue: nonEmptyString,
   notice: z.record(z.string(), z.unknown()),
@@ -3636,6 +3638,31 @@ export const LegionChildRequest = z.strictObject({
   issue: nonEmptyString,
 });
 
+/** `api.ReviewAssignRequest`, an architect's assignment of a pull request to the reviewer of an
+ * issue of its tree (`POST /legion/v1/reviews/assign`, entry 20261213110235, review-assignment): its
+ * grant; `issue`, the reviewer's issue; `repo`, that issue's own repository; `pullRequest`, the
+ * number; and `head`, the full commit ID the reviewer reviews. The daemon records it in place of
+ * the issue's last one, at the issue's generation and its tree's run, and while the issue's own pull
+ * request is not open, its reviewer launches at that head; a push to the pull request needs another
+ * assignment, which also retries a reviewer that failed on the moved head (cause
+ * `assigned_head_moved`), answering 503 `DAEMON_STOPPING`, the assignment recorded, where the
+ * daemon's stop refused that retry. It takes an architect of the issue's tree alone
+ * (`ARCHITECT_REQUIRED`, `ISSUE_OUTSIDE_TREE`), and refuses, among others, a
+ * head that is no full commit ID (`INVALID_HEAD`), a repository other than the issue's
+ * (`REVIEW_REPOSITORY_MISMATCH`), an issue whose own pull request is open (`OWN_PULL_REQUEST_OPEN`),
+ * a pull request an issue records or links (`PULL_REQUEST_RECORDED`), one GitHub does not know
+ * (`PULL_REQUEST_NOT_FOUND`), one from a fork (`PULL_REQUEST_FROM_FORK`) or that GitHub answers at
+ * another head (`HEAD_NOT_CURRENT`), a failed GitHub read (`GITHUB_UNREAD`), and an issue that left
+ * its generation, or whose tree left its run, during that read (`REVIEW_ASSIGNMENT_STALE`). It
+ * answers the empty object. */
+export const LegionReviewAssignRequest = z.strictObject({
+  grantId: nonEmptyString,
+  issue: nonEmptyString,
+  repo: nonEmptyString,
+  pullRequest: z.number().int().positive(),
+  head: z.string().regex(/^[0-9a-f]{40}$/),
+});
+
 /** `api.PlanRegisterRequest`, register_plan (contract 219): the owner of an issue, an architect of
  * the issue's tree, gives Legion the plan in version `version` of the document
  * `artifactId` of the issue, which the daemon reads from Dispatch at that version. The issue may be
@@ -3950,8 +3977,9 @@ export const LEGION_ANSWER_READS: Readonly<Record<string, readonly string[]>> = 
     "repositorySkills[].executable",
   ],
   LegionGrantResponse: ["grantId"],
-  // `controller-notice-reader.ts` hands the notice it read back to pi-envoy, which shows the
-  // controller that notice under a summary naming its issue.
+  // The client parses the controller notice answer of the route the daemon serves, and no plugin
+  // code reads it; the set names both fields, which the daemon always writes, so the reader keeps
+  // them required.
   LegionControllerNoticeResponse: ["issue", "notice"],
   // `daemon-client.ts` reads both fields of a refusal: the code is the refusal's stable name, which
   // its message carries and the record read decides by, and the sentence is what the role is

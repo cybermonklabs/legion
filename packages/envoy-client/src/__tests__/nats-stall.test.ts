@@ -25,7 +25,7 @@ const codec = StringCodec();
 const seconds = (ms: number): string => `${(ms / 1000).toFixed(1)} s`;
 
 // Reserved here, at the file's module scope. Once the `describe` below has stopped the stack, the
-// file's `afterAll` hands the directory to a removal it does not wait for (`useEnvoyStackDirectory`).
+// file's `afterAll` removes the directory and waits for the removal (`useEnvoyStackDirectory`).
 const stackDirectory = useEnvoyStackDirectory();
 
 describe.skipIf(!envoyStackEnabled)("a NATS connection whose path freezes", () => {
