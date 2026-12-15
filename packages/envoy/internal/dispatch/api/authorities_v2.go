@@ -106,7 +106,7 @@ func (s *server) gateV2Authorities(route apiRoute, handler http.HandlerFunc) htt
 			// register wraps this gate inside the decoder's layers alone, so a request that
 			// reaches it undecoded is the server's own fault, and it is refused rather than let
 			// past rules nothing could judge.
-			s.writeHandlerError(w, r, fmt.Errorf("%s %s: the authority gate holds no decoded request", route.Method, route.Pattern))
+			s.writeHandlerError(w, r, fmt.Errorf("%s %s: the authority gate holds no decoded request", method, pattern))
 			return
 		}
 		// The caller is the one the route's caller gate admitted and carries on the request

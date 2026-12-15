@@ -1194,9 +1194,9 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 // real one meets, and a test that walks the table with each row's handler replaced
 // (read_only_token_test.go) build the same chain. A layer whose closure holds its apiRoute
 // parameter moves that kilobyte to the heap on every call, a call that answers the handler
-// unwrapped included, so refuseLimitedToken and the two parts of the caller gate (gateCallerRule,
-// gateCallerRuleLate), which wrap every route, and the state gates, which wrap few, hold the facts
-// their closures read instead.
+// unwrapped included, so refuseLimitedToken and the early part of the caller gate
+// (gateCallerRule), which wrap every route, and the late part (gateCallerRuleLate) and the state
+// gates, which wrap few, hold the facts their closures read instead.
 func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 	// The route itself rides the request too, for the code behind the layers
 	// that reads a fact of it.

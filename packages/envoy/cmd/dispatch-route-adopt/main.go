@@ -95,12 +95,12 @@
 //
 //	go run ./cmd/dispatch-route-adopt split -rev <commit> -out <dir>
 //
-// writes the route files the old layout at <commit> splits into, and nothing else, into <dir>. It
-// is how main's route files were first made. A route file main holds differs from its split where
-// main's file states what the old row does not, among them a field the old layout has no column
-// for (Successor), the Refusal of a callerBearer rule, a rule stated by hand (above) where the
-// split writes callerSignedIn, and a comment written by hand where the split writes a comment of
-// the old maps above a group of entries on the group's first route alone, where it says nothing.
+// writes the route files the old layout at <commit> splits into, and nothing else, into <dir>. A
+// route file main holds differs from its split where main's file states what the old row does
+// not, among them a field the old layout has no column for (Successor), the Refusal of a
+// callerBearer rule, a rule stated by hand (above) where the split writes callerSignedIn, and a
+// comment written by hand where the split writes a comment of the old maps above a group of
+// entries on the group's first route alone, where it says nothing.
 // The adopt step writes a route the branch changed whole only where main's file is the merge
 // base's split byte for byte, and merges it three ways everywhere else, so a line of main's that
 // the branch's change does not reach stands, and a change of the branch's on that line or the line

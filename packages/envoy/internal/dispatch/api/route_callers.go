@@ -204,10 +204,12 @@ func (rule callerRule) scopes() routeScopeSet {
 // neither callerOwnSession, which holds that session to the one the credential proved, nor
 // callerPerson or callerPersonApprove, the person's own writes into another session. It also
 // names a rule whose gate reads a path value the route's pattern does not hold (a Legion daemon's
-// rule, which reads the issue's {key}, and the follower rule, which reads {session_id}), and a
-// route that admits no credential and still states an authority rule, which reads the caller the
-// gate admitted where no gate runs. register refuses to mount a table this names anything for, so
-// a route or a socket added later is mounted only once its declaration says who may call it.
+// rule, which reads the issue's {key}, and the follower rule, which reads {session_id}), a
+// callerOwnSession rule on a route that writes into no one session its path names, which would
+// hold no session, and a route that admits no credential and still states an authority rule or
+// takes an idempotency key, each of which reads the caller the gate admitted where no gate runs.
+// register refuses to mount a table this names anything for, so a route or a socket added later
+// is mounted only once its declaration says who may call it.
 func callerRuleRefusals(routes []apiRoute, sockets []routeDecl) []string {
 	var refused []string
 	refuse := func(name string, rule callerRule, row bool) {
@@ -241,8 +243,10 @@ func callerRuleRefusals(routes []apiRoute, sockets []routeDecl) []string {
 			refused = append(refused, name+": its caller rule is "+kind.String()+", which reads the issue's {key}, and its path names none")
 		case kind == callerFollower && !strings.Contains(route.Pattern, "{session_id}"):
 			refused = append(refused, name+": its caller rule is callerFollower, which reads {session_id}, and its path names none")
-		case kind == callerNone && len(route.Authorities) > 0:
-			refused = append(refused, name+": its caller rule is callerNone, which admits no credential, and it states an authority rule, which reads the caller")
+		case kind == callerOwnSession && !addressesOneSession(route):
+			refused = append(refused, name+": its caller rule is callerOwnSession, and it writes into no one session its path names, so the rule holds no session")
+		case kind == callerNone && (len(route.Authorities) > 0 || keyedMethod(route)):
+			refused = append(refused, name+": its caller rule is callerNone, which admits no credential, and it states an authority rule or takes an idempotency key, which read the caller")
 		}
 	}
 	for _, socket := range sockets {

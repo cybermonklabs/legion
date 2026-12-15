@@ -284,8 +284,8 @@ func TestTheAsOfKindsAreThePlansTable(t *testing.T) {
 
 // TestEveryRowThatDoesNotAnswerAsOfRefusesIt builds every row's own chain as register does
 // (routeHandler), test hooks in, with the row's handler replaced by a recorder, and sends each a
-// request with as_of, its probe body and a valid Idempotency-Key from a person whose credential
-// holds every scope. Every row that does not answer as_of, every method, answers 400
+// request with as_of, its probe body and a valid Idempotency-Key from a caller the row's own caller
+// rule admits (asOfProbe). Every row that does not answer as_of, every method, answers 400
 // AS_OF_NOT_SERVED naming the row, and its handler never runs. So does each request whose as_of
 // pair does not decode (a % that escapes nothing, an escape that is no hex, a semicolon), which
 // url.ParseQuery drops: such a row refuses every as_of, whatever its value. A row whose query the
@@ -295,10 +295,10 @@ func TestTheAsOfKindsAreThePlansTable(t *testing.T) {
 // runs. Every row of kind answers runs its handler once, with the cut on its context, rounded down
 // to the microsecond; sent again with no as_of, it runs its handler with no cut. The test identity
 // records the person it resolves, a write, and the store refuses every write under a cut, so a row
-// whose own scopes resolve the caller behind the gate (GET /api/v1/inbox) runs its handler only
-// when the gate resolved the caller before it put the cut on the context. Each row is counted
-// once its assertions have run, and the count is held to the rows the registered server mounts at
-// both versions, so a walk that skipped a row fails.
+// whose caller rule implies a scope (GET /api/v1/inbox) runs its handler only when the caller gate
+// resolved the caller before the as_of gate put the cut on the context. Each row is counted once
+// its assertions have run, and the count is held to the rows the registered server mounts at both
+// versions, so a walk that skipped a row fails.
 func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 	t.Parallel()
 	_, _, _, served := newRegisteredTestServer(t, testServerOptions{testHooks: true})

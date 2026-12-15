@@ -99,6 +99,12 @@ func TestRegisterRefusesARouteWithNoCallerRule(t *testing.T) {
 		{"a follower's rule on a path that names no session", "GET /api/v1/limits", func(route *routeDecl) {
 			route.Caller = callerRule{Kind: callerFollower, Refusal: apicode.FollowerForbidden}
 		}},
+		{"an own-session rule on a route that writes into no session", "GET /api/v1/limits", func(route *routeDecl) {
+			route.Caller = callerRule{Kind: callerOwnSession}
+		}},
+		{"a keyed write that admits no credential", "POST /api/v1/going/requests", func(route *routeDecl) {
+			route.Caller = callerRule{Kind: callerNone}
+		}},
 	}
 	for _, plant := range plants {
 		t.Run(plant.why, func(t *testing.T) {
