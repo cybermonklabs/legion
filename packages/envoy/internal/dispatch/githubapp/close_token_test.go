@@ -197,7 +197,7 @@ func TestDispatchMintsOnlyItsTokenSet(t *testing.T) {
 		"ReadInstallations": true, "ReadPastHold": true, "ReadWithin": true, "Redeliver": true,
 		"Ref": true, "RepositoryInstallation": true, "RequestDeadline": true, "SecondaryUntil": true,
 		"TokenScope": true, "UpdateCheckRunOutput": true,
-		"CommitTree": true, "CompleteCheckRun": true, "CheckRunsAt": true, "DispatchWorkflow": true,
+		"CommitTree": true, "CompleteCheckRun": true, "CheckRunsAt": true, "DispatchWorkflow": true, "MergeBase": true,
 		"DispatchStagingWorkflow": true, "CancelWorkflowRun": true, "CheckRunAnnotationMessages": true,
 	}
 	minting := []struct {

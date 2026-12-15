@@ -49,6 +49,10 @@ func (g *countingTreeReads) CommitTree(ctx context.Context, repo, sha string) (s
 	g.reads++
 	return g.TreeCheckReads.CommitTree(ctx, repo, sha)
 }
+func (g *countingTreeReads) MergeBase(ctx context.Context, repo, head string) (string, error) {
+	g.reads++
+	return g.TreeCheckReads.MergeBase(ctx, repo, head)
+}
 func (g *countingTreeReads) RunJobs(ctx context.Context, repo string, run int64) ([]mergebot.RunJob, error) {
 	g.reads++
 	return g.TreeCheckReads.RunJobs(ctx, repo, run)

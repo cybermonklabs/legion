@@ -31,7 +31,9 @@
 #     `HEADGREEN` grouping, the queue merges the entries ahead of a passing group whose own groups
 #     failed, and this is what makes that safe. Once the group ahead has
 #     merged, main's tip is that group's head, and that is the base.
-#   * a workflow_dispatch that names migration-base: that commit. The bypass check
+#   * a workflow_dispatch on a merge-group ref: the merge base of HEAD with main, as for a
+#     merge_group event. A supplied migration-base must equal that base.
+#   * another workflow_dispatch that names migration-base: that commit. The bypass check
 #     (main-bypass-check.yaml) dispatches ci.yaml at main's tip after a push the queue never
 #     tested, which can carry several commits, and passes the commit main pointed at before
 #     that push.
@@ -117,8 +119,9 @@ if [ "$event" != workflow_dispatch ] && [ "$event" != merge_group ]; then
   exit 0
 fi
 
-# A merge group, and a dispatch of a branch that names no migration-base, take the merge base of
-# HEAD with main, below; run, why and remedy name the run in what the script prints there.
+# Merge groups, dispatches of merge-group refs, and branch dispatches without migration-base take
+# the merge base of HEAD with main below; run, why and remedy name the run in its messages.
+queue_dispatch=false
 if [ "$event" = merge_group ]; then
   run="this merge_group run"
   why="a merge group lands onto main, and from there it checks every entry ahead of it in the queue too"
@@ -128,8 +131,15 @@ else
   run="this workflow_dispatch run on $ref"
   why="$run names no migration-base, and a branch lands onto main"
   remedy="; name one with -f migration-base=<commit>"
+  case "$ref" in
+    refs/heads/gh-readonly-queue/*)
+      queue_dispatch=true
+      why="a merge-group dispatch checks every entry it can land"
+      remedy=
+      ;;
+  esac
 fi
-if [ "$event" = workflow_dispatch ] && [ -n "${MIGRATION_BASE:-}" ]; then
+if [ "$event" = workflow_dispatch ] && [ "$queue_dispatch" = false ] && [ -n "${MIGRATION_BASE:-}" ]; then
   "$script_dir/fetch-depth-if-shallow.sh" --depth=1 --no-tags origin "$MIGRATION_BASE" >&2
   if [ "${1:-}" = --require-ancestor ]; then
     explicit_ancestor_ready() {
@@ -218,5 +228,9 @@ branch_base_ready() {
   return 1
 }
 deepen_until branch_base_ready "$((depth * 4))" "$sha" "$main_sha"
+if [ "$queue_dispatch" = true ] && [ -n "${MIGRATION_BASE:-}" ] && [ "$MIGRATION_BASE" != "$base" ]; then
+  echo "::error::migration-base $MIGRATION_BASE does not equal the merge-group base $base" >&2
+  exit 2
+fi
 echo "edited-migrations base: $base, the merge base of HEAD $sha with main $main_sha: $why" >&2
 echo "$base"

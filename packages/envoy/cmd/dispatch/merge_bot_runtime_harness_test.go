@@ -244,9 +244,7 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario, f
 		t.Fatal(err)
 	}
 	h.base = h.origin.Commit(t, h.work, h.origin.SHA("main"), "runtime base", map[string]string{"pkg/one.go": "one\n", "pkg/two.go": "two\n", "pkg/three.go": "three\n", "pkg/unrelated.go": "unchanged\n", "pkg/BUILD.bazel": "# fixture package\n"})
-	if scenario.Name == "held-unit" {
-		h.origin.Git(t, h.bare, "update-ref", "refs/heads/main", h.base)
-	}
+	h.origin.Git(t, h.bare, "update-ref", "refs/heads/main", h.base)
 	for i, file := range []string{"pkg/one.go", "pkg/two.go", "pkg/three.go"} {
 		parent, baseRef := h.base, "main"
 		if scenario.Stacked && i == 1 {
@@ -649,4 +647,3 @@ func (h *mergeBotRuntime) overlayFlags(component string) []string {
 	runtimeWrite(h.t, overlay, runtimeJSON(h.t, map[string]any{"Replace": replacements}))
 	return []string{"-overlay", overlay}
 }
-

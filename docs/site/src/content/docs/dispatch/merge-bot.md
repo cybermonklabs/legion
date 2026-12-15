@@ -333,8 +333,9 @@ An applicable earlier prefix of a tested group receives a failing `merge-bot` ch
 and starts no CI. A different or unproven final tree receives an in-progress check and its own
 CI run. In staging CI mode, that run is `ci.yaml`'s workflow dispatch with the check's intent. In
 dispatch CI mode, it is the staging route's dispatch of `ci.yaml` on the merge-group ref, with
-`merge-bot-staging: true`, the group's base as `migration-base`, and the check's durable dispatch
-identity. GitHub answers that run's ID, which the claimed send records at once. Missing group
+`merge-bot-staging: true`, the group's merge base with main as `migration-base`, and the check's
+durable dispatch identity. This checks the histories of every queued entry the group can land.
+GitHub answers that run's ID, which the claimed send records at once. Missing group
 membership can wait **10 minutes** before the decision. For a dispatched final-tree run, only the
 canonical run's completed attempt-1 `ci-ok (dispatch)` success at the group's commit passes.
 

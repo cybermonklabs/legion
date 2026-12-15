@@ -267,6 +267,7 @@ func treeCheckPost(c TreeCheck) githubapp.CheckRunPost {
 func (b *treePass) resumeTreeCheck(ctx context.Context, c TreeCheck, now time.Time) error {
 	for range 12 {
 		from, to := c.State, c
+		var dispatchBase string
 		switch from {
 		case TreeBinding:
 			next, ready, err := b.bindTreeCheck(ctx, c, now)
@@ -283,6 +284,16 @@ func (b *treePass) resumeTreeCheck(ctx context.Context, c TreeCheck, now time.Ti
 				to.Conclusion = treeCheckPost(c).Conclusion
 			}
 		case TreeCIIntended:
+			readCtx, cancel := context.WithTimeout(ctx, OutcomeReadTimeout)
+			var err error
+			dispatchBase, err = b.TreeGitHub.MergeBase(readCtx, c.Repo, c.HeadSHA)
+			cancel()
+			if err != nil {
+				return err
+			}
+			if dispatchBase == "" {
+				return errors.New("merge-group comparison answered no base")
+			}
 			// Persist the send before making the request. A stopped sender resumes by lookup.
 			to.State = TreeCISending
 		case TreeCISending, TreeCIDispatched:
@@ -368,7 +379,7 @@ func (b *treePass) resumeTreeCheck(ctx context.Context, c TreeCheck, now time.Ti
 			if b.CIMode == "dispatch" {
 				// The staging route answers the run it started, so the claim binds it at once.
 				// A stop before this write leaves the claim, and the lookup above binds that run.
-				run, err := b.StagingDispatch.Start(ctx, c.Repo, c.HeadRef, c.BaseSHA, c.ID.String())
+				run, err := b.StagingDispatch.Start(ctx, c.Repo, c.HeadRef, dispatchBase, c.ID.String())
 				if err != nil {
 					return err
 				}
@@ -377,7 +388,7 @@ func (b *treePass) resumeTreeCheck(ctx context.Context, c TreeCheck, now time.Ti
 				}
 				to.CIRun, to.State = run, TreeCIRunning
 			} else {
-				if err := b.Writes.StartCI(ctx, c.Repo, c.HeadRef, c.BaseSHA, c.ID.String()); err != nil {
+				if err := b.Writes.StartCI(ctx, c.Repo, c.HeadRef, dispatchBase, c.ID.String()); err != nil {
 					return err
 				}
 				to.State = TreeCIDispatched

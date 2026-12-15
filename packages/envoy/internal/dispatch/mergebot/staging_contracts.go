@@ -62,6 +62,7 @@ type TreeCheckReads interface {
 	PullRequest(context.Context, string, int) (PullRequestState, error)
 	RunJobs(context.Context, string, int64) ([]RunJob, error)
 	CommitTree(context.Context, string, string) (string, error)
+	MergeBase(context.Context, string, string) (string, error)
 	IntentRuns(context.Context, string, string, string) ([]StagingRun, error)
 	CheckRunsByExternalID(context.Context, string, string, string) ([]int64, error)
 	TreeCheckRuns(context.Context, string, string, string, string) ([]githubapp.CheckRun, error)

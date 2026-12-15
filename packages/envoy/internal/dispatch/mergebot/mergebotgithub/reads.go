@@ -385,6 +385,19 @@ func (r Reads) CommitTree(ctx context.Context, repo, sha string) (string, error)
 	return r.client.CommitTree(ctx, token, owner, name, sha)
 }
 
+// MergeBase reads the head's merge base with main.
+func (r Reads) MergeBase(ctx context.Context, repo, head string) (string, error) {
+	ctx, owner, name, err := botRepo(ctx, repo)
+	if err != nil {
+		return "", err
+	}
+	token, err := r.client.RepositoryToken(ctx, owner, name)
+	if err != nil {
+		return "", err
+	}
+	return r.client.MergeBase(ctx, token, owner, name, head)
+}
+
 func (r Reads) DispatchRuns(ctx context.Context, repo, sha string) ([]mergebot.StagingRun, error) {
 	ctx, owner, name, err := botRepo(ctx, repo)
 	if err != nil {

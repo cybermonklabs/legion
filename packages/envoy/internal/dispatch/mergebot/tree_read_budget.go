@@ -51,6 +51,12 @@ func (r budgetedTreeReads) CommitTree(ctx context.Context, repo, sha string) (st
 	}
 	return r.inner.CommitTree(ctx, repo, sha)
 }
+func (r budgetedTreeReads) MergeBase(ctx context.Context, repo, head string) (string, error) {
+	if err := r.reads.take(); err != nil {
+		return "", err
+	}
+	return r.inner.MergeBase(ctx, repo, head)
+}
 func (r budgetedTreeReads) IntentRuns(ctx context.Context, repo, sha, intent string) ([]StagingRun, error) {
 	if err := r.reads.take(); err != nil {
 		return nil, err

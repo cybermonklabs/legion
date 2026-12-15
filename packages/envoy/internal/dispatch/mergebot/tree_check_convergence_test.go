@@ -483,6 +483,9 @@ func TestMergeBotGroupCheckHistoricalPrefixCannotOverrideCurrentQueueStay(t *tes
 			} else {
 				h.group(treeQueue())
 			}
+			// The two passed stagings' head checks spend the first pass's read budget before the
+			// merge-group base comparison; the dispatch follows on the next pass.
+			h.step()
 			h.step()
 			h.assertVerdict("runs_ci", 1)
 		})

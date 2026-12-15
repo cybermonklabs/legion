@@ -80,7 +80,7 @@ var runtimeControls = map[string]runtimeControl{
 		{runtimeBot + "staging.go", "if mode := b.Modes.Of(repo); mode != ModeStage && mode != ModeLand {", "if mode := b.Modes.Of(repo); mode != ModeStage && mode != ModeLand && b.CIMode != \"dispatch\" {"},
 	}},
 	"attempt-start-moved": {"red", "attempt-one", "server", []runtimeMutation{{runtimeBot + "mergebotgithub/staging_reads.go", "owner, name, run, attempt)", "owner, name, run, 2)"}}},
-	"recovery-stops-ci":   {"recovery", "merge-group-ci", "server", []runtimeMutation{{runtimeBot + "tree_check.go", "if err := b.Writes.StartCI(ctx, c.Repo, c.HeadRef, c.BaseSHA, c.ID.String()); err != nil {", "if err := error(nil); err != nil {"}}},
+	"recovery-stops-ci":   {"recovery", "merge-group-ci", "server", []runtimeMutation{{runtimeBot + "tree_check.go", "if err := b.Writes.StartCI(ctx, c.Repo, c.HeadRef, dispatchBase, c.ID.String()); err != nil {", "if err := error(nil); err != nil {"}}},
 }
 
 func runtimeInactiveFault(action string, journalled bool) runtimeControl {
@@ -785,7 +785,7 @@ func runtimeTree(t *testing.T) {
 				if err := h.database.Pool.QueryRow(t.Context(), `select id::text from merge_bot_tree_checks where repo=$1 and kind='merge_group' and head_sha=$2`, runtimeRepo, target).Scan(&dispatchIntent); err != nil {
 					t.Fatal(err)
 				}
-				routed := false
+				routed, dispatchBase := false, ""
 				for _, r := range h.recorder.all() {
 					var body struct {
 						Ref    string            `json:"ref"`
@@ -795,9 +795,33 @@ func runtimeTree(t *testing.T) {
 						strings.Contains(body.Ref, "gh-readonly-queue/main/pr-") && r.Status == http.StatusOK &&
 						len(body.Inputs) == 3 && body.Inputs["merge-bot-staging"] == "true" && body.Inputs["migration-base"] == h.base && body.Inputs["merge-bot-intent"] == dispatchIntent {
 						routed = true
+						dispatchBase = body.Inputs["migration-base"]
 					}
 				}
 				h.assert("dispatch-tree-ci-uses-the-staging-route", "c-tree", nil, routed, h.recorder.all())
+				oracle := h.origin.Clone(t)
+				h.origin.Git(t, oracle, "checkout", "--quiet", "--detach", target)
+				entries := exec.CommandContext(t.Context(), "bash", filepath.Join(h.root, ".github/scripts/merge-group-entries.sh"), "--staging")
+				entries.Dir = oracle
+				entries.Env = append(h.origin.Environment(),
+					"GITHUB_WORKSPACE="+oracle,
+					"GITHUB_EVENT_NAME=workflow_dispatch",
+					"GITHUB_REF=refs/heads/gh-readonly-queue/main/pr-"+strconv.Itoa(last.Number)+"-"+groups[len(groups)-2].Group,
+					"GITHUB_SHA="+target,
+					"GITHUB_BASE_REF=main",
+					"BOT_STAGING=true",
+					"MIGRATION_BASE="+dispatchBase,
+				)
+				var found, diagnostics bytes.Buffer
+				entries.Stdout, entries.Stderr = &found, &diagnostics
+				err := entries.Run()
+				wantEntries := make([]string, 0, len(groups))
+				for _, g := range groups {
+					wantEntries = append(wantEntries, fmt.Sprintf("%s %d", g.Group, g.Number))
+				}
+				h.assert("staging-dispatch-checks-every-group-entry", "c-tree", nil,
+					err == nil && strings.TrimSpace(found.String()) == strings.Join(wantEntries, "\n"),
+					map[string]any{"stdout": found.String(), "stderr": diagnostics.String(), "error": fmt.Sprint(err)})
 			}
 			headReads, badHeads := 0, []string{}
 			for _, r := range h.recorder.all() {
@@ -870,7 +894,7 @@ func (h *mergeBotRuntime) makeMergeGroups(different bool) []runtimeQueueEntry {
 			h.origin.Git(h.t, oracle, "add", "extra.txt")
 		}
 		tree := h.origin.Git(h.t, oracle, "write-tree")
-		command := exec.Command("git", "-c", "user.name=Runtime", "-c", "user.email=runtime@example.com", "commit-tree", tree, "-p", parent, "-m", fmt.Sprintf("merge group %d", p.Number))
+		command := exec.Command("git", "-c", "user.name=Runtime", "-c", "user.email=runtime@example.com", "commit-tree", tree, "-p", parent, "-m", fmt.Sprintf("merge group %d (#%d)", p.Number, p.Number))
 		command.Dir = oracle
 		command.Env = h.origin.Environment()
 		out, err := command.Output()
@@ -917,7 +941,7 @@ func (h *mergeBotRuntime) publishMergeGroups(groups []runtimeQueueEntry) {
 		h.publish("merge_group", map[string]any{
 			"action":      "checks_requested",
 			"repository":  map[string]any{"full_name": runtimeRepo, "name": runtimeName, "owner": map[string]any{"login": runtimeOwner}},
-			"merge_group": map[string]any{"head_sha": g.Group, "head_ref": fmt.Sprintf("refs/heads/gh-readonly-queue/main/pr-%d-%s", g.Number, parent), "base_sha": h.base, "base_ref": "refs/heads/main"},
+			"merge_group": map[string]any{"head_sha": g.Group, "head_ref": fmt.Sprintf("refs/heads/gh-readonly-queue/main/pr-%d-%s", g.Number, parent), "base_sha": parent, "base_ref": "refs/heads/main"},
 		})
 	}
 }

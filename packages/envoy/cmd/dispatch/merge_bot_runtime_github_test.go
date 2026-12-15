@@ -241,6 +241,15 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 		return h.graphQL(body)
 	case path == runtimeRepoPath+"/rules/branches/main":
 		return encode([]any{map[string]any{"type": "required_status_checks", "parameters": map[string]any{"required_status_checks": []any{map[string]any{"context": "ci-ok"}}}}})
+	case method == http.MethodGet && strings.HasPrefix(path, runtimeRepoPath+"/compare/main..."):
+		head := strings.TrimPrefix(path, runtimeRepoPath+"/compare/main...")
+		command := exec.CommandContext(r.Context(), "git", "--git-dir="+h.bare, "merge-base", "--", "refs/heads/main", head)
+		command.Env = h.origin.Environment()
+		base, err := command.Output()
+		if err != nil {
+			return http.StatusNotFound, []byte(`{"message":"cannot compare commits"}`)
+		}
+		return encode(map[string]any{"merge_base_commit": map[string]string{"sha": strings.TrimSpace(string(base))}})
 	case strings.HasPrefix(path, runtimeRepoPath+"/git/commits/"):
 		sha := strings.TrimPrefix(path, runtimeRepoPath+"/git/commits/")
 		command := exec.Command("git", "--git-dir="+h.bare, "rev-parse", sha+"^{tree}")

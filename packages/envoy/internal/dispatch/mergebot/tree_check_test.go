@@ -43,6 +43,7 @@ func (g *treeGitHub) PullRequest(_ context.Context, _ string, number int) (merge
 	return mergebot.PullRequestState{Head: g.heads[number], Closed: g.closed[number]}, nil
 }
 func (g *treeGitHub) CommitTree(context.Context, string, string) (string, error) { return g.tree, nil }
+func (g *treeGitHub) MergeBase(context.Context, string, string) (string, error)  { return "base", nil }
 func (g *treeGitHub) CheckRunsByExternalID(_ context.Context, _, _, id string) ([]int64, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
