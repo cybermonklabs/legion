@@ -760,6 +760,13 @@ func TestTaskMergeWaitUsesOnlyItsOwnJoinedReview(t *testing.T) {
 				return err
 			}
 		}
+		stored, err := records.Plan(ctx, tx, key, 1)
+		if err != nil {
+			return err
+		}
+		for i := range tasks {
+			tasks[i], _ = stored.TaskOf(tasks[i].Task)
+		}
 		for _, task := range tasks {
 			run, err := records.StartRun(ctx, tx, storedTaskID(t, tx, records, key, 1, task.Task), stepAt(2), record.RunStart{
 				Claim: claim.Token("legion-legion-legion-701-reviewer-" + task.Task), StartedAt: now,
