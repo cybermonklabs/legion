@@ -1069,6 +1069,37 @@ theorem finishRounds_tasks (s : State) :
 theorem finishAttested_tasks (st : Stepping) : (finishAttested st).s.tasks = finishedTasks st.s :=
   finishRounds_tasks st.s _ st (Keeps3.refl _)
 
+theorem roundsOf_keeps {s a : State} (h : Keeps3 s a) : ∀ (n : Nat) (ts : List Task), roundsOf a n ts = roundsOf s n ts
+  | 0, _ => rfl
+  | n + 1, ts => by
+    have hr : roundOf a ts = roundOf s ts := by
+      unfold roundOf
+      have hk : Rest s { a with tasks := ts } := ⟨a.told, a.lastEffect, by unfold Keeps3 at h; conv => lhs; rw [h]⟩
+      rw [finished_rest hk]
+    simp only [roundsOf, hr, roundsOf_keeps h n]
+
+/-- The gate read on a stepping `X` that is the input `st` but for its tasks, told messages and effect ids: the rounds
+on `X`'s tasks, the rest `st`'s. -/
+theorem gateOpensAt_iff {st X : Stepping} (h : Keeps3 st.s X.s) (k : Nat) :
+    GateOpensAt X k ↔
+      GateOpen { st.s with tasks := roundsOf st.s (X.s.tasks.length + 1) X.s.tasks }
+        ((roundsOf st.s (X.s.tasks.length + 1) X.s.tasks).getD k default) := by
+  have hT : (finishAttested X).s.tasks = roundsOf st.s (X.s.tasks.length + 1) X.s.tasks := by
+    rw [show finishAttested X = finishRounds (X.s.tasks.length + 1) X from rfl,
+      finishRounds_tasks X.s _ X (Keeps3.refl _), roundsOf_keeps h]
+  have hK : Keeps3 st.s (finishAttested X).s :=
+    h.trans (finishRounds_inv (fun y => Keeps3 X.s y.s) (fun y hy => hy.trans (keeps3_finishPass y)) _ _
+      (Keeps3.refl _))
+  unfold GateOpensAt GateOpen
+  generalize (finishAttested X).s = F at hT hK ⊢
+  generalize roundsOf st.s (X.s.tasks.length + 1) X.s.tasks = R at hT ⊢
+  have hc : ∀ t, AttestationComplete F t ↔ AttestationComplete { st.s with tasks := R } t := fun t => by
+    unfold Keeps3 at hK
+    rw [hK, hT]
+    exact complete_upd st.s R F.told F.lastEffect t
+  rw [hT]
+  exact ⟨fun ⟨h1, h2⟩ => ⟨h1, (hc _).mp h2⟩, fun ⟨h1, h2⟩ => ⟨h1, (hc _).mpr h2⟩⟩
+
 /-! ## The stepping at a task's move -/
 
 /-- The body of `settleAttestations`'s loop, in the copy's own words, for the task `t` of the list `settled` that
@@ -2126,32 +2157,33 @@ def AttestRule (st : Stepping) (j : Nat) (outT : Task) (m : List Effect) : Prop 
   (((finishedTasks s).getD j default).state = TaskDone → outT = (finishedTasks s).getD j default) ∧
   (T.state = TaskPassed → ReadDue s T → AsksRead s T (st.effects ++ m))
 
-/-- The settle of the attestations as a chain of steppings: it starts from the input with the tasks the rounds of
-doc.go lines 651-652 leave (the rest kept but for told messages and effect ids), each task of that list, in order,
-settled by its step (`SettleStep`), and ends at the copy's output. -/
+/-- The settle of the attestations from `st` to `A` as a chain of steppings: it starts from the input with the tasks
+the rounds of doc.go lines 651-652 leave, the rest kept but for told messages and effect ids, having emitted only the
+tells and reads the rounds emit (`AttestFrame`); each task of that list, in order, is settled by its step
+(`SettleStep`); and it ends at `A`. -/
+def SettleChain (st A : Stepping) : Prop :=
+  ∃ X : Nat → Stepping, Keeps3 st.s (X 0).s ∧ AttestFrame st (X 0) ∧ (X 0).s.tasks = finishedTasks st.s ∧
+    X (finishedTasks st.s).length = A ∧
+    ∀ k, k < (finishedTasks st.s).length → SettleStep st k (X k) (X (k + 1))
+
+/-- The copy's settle of the attestations is such a chain. -/
 theorem settle_chain (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : st.s.attests = true)
-    (hlin : st.s.lingers = false) :
-    ∃ X : Nat → Stepping, Keeps3 st.s (X 0).s ∧ (X 0).s.tasks = finishedTasks st.s ∧
-      X (finishedTasks st.s).length = settleAttestations st ∧
-      ∀ k, k < (finishedTasks st.s).length → SettleStep st k (X k) (X (k + 1)) := by
+    (hlin : st.s.lingers = false) : SettleChain st (settleAttestations st) := by
   have hL := settle_loop st hN ha hlin
   rw [finishAttested_tasks] at hL
-  refine ⟨settleAt st, ?_, ?_, hL.2.2.2.2.1.symm, hL.2.2.2.2.2⟩
+  refine ⟨settleAt st, ?_, finishAttested_frame st, ?_, hL.2.2.2.2.1.symm, hL.2.2.2.2.2⟩
   · exact finishRounds_inv (fun x => Keeps3 st.s x.s) (fun x hx => hx.trans (keeps3_finishPass x)) _ _
       (Keeps3.refl _)
   · exact finishAttested_tasks st
 
 /-- Where no task of the input rejoins or moves on by the rule, a chain of the pass's steps leaves every task as the
-rounds left it. -/
-theorem chain_left {st A : Stepping}
-    (hC : ∃ X : Nat → Stepping, Keeps3 st.s (X 0).s ∧ (X 0).s.tasks = finishedTasks st.s ∧
-      X (finishedTasks st.s).length = A ∧
-      ∀ k, k < (finishedTasks st.s).length → SettleStep st k (X k) (X (k + 1)))
+rounds left it, and emits only the rounds' tells and reads. -/
+theorem chain_left {st A : Stepping} (hC : SettleChain st A)
     (hL : ∀ k, k < (finishedTasks st.s).length →
       ¬ (RejoinsIdle st.s (st.s.tasks.getD k default) ∨ RejoinsWaiting st.s (st.s.tasks.getD k default)) ∧
         ¬ MovesOn st.s (st.s.tasks.getD k default)) :
-    A.s.tasks = finishedTasks st.s := by
-  obtain ⟨X, -, ht, hend, hs⟩ := hC
+    A.s.tasks = finishedTasks st.s ∧ AttestFrame st A := by
+  obtain ⟨X, -, hAF, ht, hend, hs⟩ := hC
   have hX : ∀ k, k ≤ (finishedTasks st.s).length → X k = X 0 := by
     intro k
     induction k with
@@ -2162,10 +2194,13 @@ theorem chain_left {st A : Stepping}
       unfold SettleStep at h
       dsimp only at h
       rw [h.2.2 (hL k (by omega)).1 (hL k (by omega)).2, ih (by omega)]
-  rw [← hend, hX _ (Nat.le_refl _), ht]
+  rw [← hend, hX _ (Nat.le_refl _)]
+  exact ⟨ht, hAF⟩
 
 /-- info: 'Workflow.SettleAttest.chain_left' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms chain_left
+/-- info: 'Workflow.SettleAttest.gateOpensAt_iff' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms gateOpensAt_iff
 
 theorem settle_rule (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : st.s.attests = true)
     (hlin : st.s.lingers = false) :
@@ -2277,6 +2312,64 @@ theorem movedOn_last_wait {st : Stepping} {j : Nat} {outT : Task} {effs : List E
   · rw [h6]; exact hw
   · rw [h6]
 
+/-- An entry leaves the entered task at the place it enters. -/
+theorem entry_task_at {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handoff} {reason : String}
+    {ended : Notice} {suffix : List Effect} {s' : State} {effs : List Effect}
+    (h : Entry B i T' mb c reason ended suffix s' effs) (hi : i < B.s.tasks.length) :
+    (s'.tasks.getD i default).«at» = T'.«at» := by
+  have hw : ∀ X : Task, X.«at» = T'.«at» → ((B.s.tasks.set i X).getD i default).«at» = T'.«at» := fun X hX => by
+    rw [getD_set_self hi]; exact hX
+  have hwait : (if HoldPoint T' then { T' with retroHeldTold := [] } else T').«at» = T'.«at» := by split <;> rfl
+  have hout : ∀ {next : State} {pre suf : List Effect}, EntryOutput next pre suf s' effs → s'.tasks = next.tasks :=
+    fun ⟨⟨_, _, _, he⟩, _⟩ => by rw [he]
+  unfold Entry at h
+  dsimp only at h
+  obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := h
+  cases hh : (retroHoldOf B.s T').2
+  · cases hc : childrenHold B T' ended.phase
+    · by_cases ha : (stepAt T' T'.«at»).1.phase = Accepting
+      · rw [(h3 hh hc ha).1]; exact hw _ rfl
+      · refine by_prop (h4 hh hc ha)
+          (fun hb => And.intro (h5 hh hc ha hb) (And.intro (h6 hh hc ha hb) (h7 hh hc ha hb)))
+          (fun ho => by rw [hout ho]; exact hw _ hwait) (fun hr => ?_)
+        obtain ⟨i5, i6, i7⟩ := hr
+        refine by_bool i5 (fun ht => And.intro (i6 ht) (i7 ht)) (fun ho => by rw [hout ho]; exact hw _ hwait)
+          (fun hr => ?_)
+        obtain ⟨j6, j7⟩ := hr
+        exact by_bool j6 j7 (fun ho => by rw [hout ho]; exact hw _ hwait) (fun ho => by rw [hout ho]; exact hw _ hwait)
+    · rw [(h2 hh hc).1]; exact hw _ rfl
+  · rw [(h1 hh).1]; exact hw _ rfl
+
+/-- A move from `B` of the task at index `k`, its pass `T` with its wait left: past the last place it waits for
+nothing; else, its next step not lost, it stands at the next place. -/
+theorem movesFrom_task {B : Stepping} {k : Nat} {c : Handoff} {e : Notice} {w : StepRecord} {s' : State}
+    {effs : List Effect} {T : Task} (h : MovesFrom B k c e w s' effs) (hB : B.s.tasks.getD k default = { T with wait := "" })
+    (hk : k < B.s.tasks.length) :
+    (T.«at» + 1 > Int64.ofNat T.line.length → (s'.tasks.getD k default).wait = "") ∧
+    (¬ T.«at» + 1 > Int64.ofNat T.line.length → (stepAt T (T.«at» + 1)).1.lost = "" →
+      (s'.tasks.getD k default).«at» = T.«at» + 1) := by
+  unfold MovesFrom at h
+  dsimp only at h
+  rw [hB] at h
+  refine ⟨fun hl => ?_, fun hl hlost => ?_⟩
+  · rw [(h.1 hl).1, getD_set_self hk]
+  · exact entry_task_at (h.2.2 hl hlost) hk
+
+/-- Past the last place a move leaves the task passed or done (doc.go line 551). -/
+theorem movesFrom_last_state {B : Stepping} {k : Nat} {c : Handoff} {e : Notice} {w : StepRecord} {s' : State}
+    {effs : List Effect} {T : Task} (h : MovesFrom B k c e w s' effs)
+    (hB : B.s.tasks.getD k default = { T with wait := "" }) (hk : k < B.s.tasks.length)
+    (hl : T.«at» + 1 > Int64.ofNat T.line.length) :
+    (s'.tasks.getD k default).state = TaskPassed ∨ (s'.tasks.getD k default).state = TaskDone := by
+  unfold MovesFrom at h
+  dsimp only at h
+  rw [hB] at h
+  rw [(h.1 hl).1, getD_set_self hk]
+  unfold doneState
+  split
+  · exact Or.inl rfl
+  · exact Or.inr rfl
+
 end SettleAttest
 
 open SettleFrame SettleAttest
@@ -2308,9 +2401,7 @@ theorem settle_moves (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
                       (f.kind = EffectJoin ∧ f.join.task = (st.s.tasks.getD j default).id)))) ∧
       (st.s.attests = true → st.s.lingers = false →
         (∀ j, j < st.s.tasks.length → AttestRule st j (out.s.tasks.getD j default) m) ∧
-        ∃ X : Nat → Stepping, Keeps3 st.s (X 0).s ∧ (X 0).s.tasks = finishedTasks st.s ∧
-          X (finishedTasks st.s).length = out ∧
-          ∀ k, k < (finishedTasks st.s).length → SettleStep st k (X k) (X (k + 1))) := by
+        SettleChain st out) := by
   intro out
   obtain ⟨h1, h2, h3, h4, m, hm, hall⟩ := settle_moves_frame st hN
   refine ⟨h1, h2, h3, h4, m, hm, hall, fun ha hl => ⟨fun j hj => ?_, settle_chain st hN ha hl⟩⟩

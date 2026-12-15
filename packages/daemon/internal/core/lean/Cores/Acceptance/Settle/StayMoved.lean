@@ -77,12 +77,10 @@ theorem notReadyOut_is_not_a_settle :
       ¬ SettleAttest.MovesOn notReadyCase.s (notReadyCase.s.tasks.getD k default) := by decide +kernel
   have hne : notReadyOut.s.tasks ≠ finishedTasks notReadyCase.s := by decide +kernel
   have key : ∀ A : Stepping, A = notReadyOut → (notReadyCase.s.attests = true → notReadyCase.s.lingers = false →
-      ∃ X : Nat → Stepping, Keeps3 notReadyCase.s (X 0).s ∧ (X 0).s.tasks = finishedTasks notReadyCase.s ∧
-        X (finishedTasks notReadyCase.s).length = A ∧
-        ∀ k, k < (finishedTasks notReadyCase.s).length → SettleStep notReadyCase k (X k) (X (k + 1))) → False := by
+      SettleChain notReadyCase A) → False := by
     intro A hA hc
     subst hA
-    exact hne (chain_left (hc rfl rfl) (fun k hk => hL2 k (by rw [hlen] at hk; exact hk)))
+    exact hne (chain_left (hc rfl rfl) (fun k hk => hL2 k (by rw [hlen] at hk; exact hk))).1
   refine ⟨?_, fun h => ?_⟩
   · rintro ⟨-, -, -, -, -, m, -, -, hr⟩
     exact key _ rfl (fun h1 h2 => (hr h1 h2).2)
@@ -101,12 +99,10 @@ theorem reviewOut_is_not_a_settle :
       ¬ SettleAttest.MovesOn reviewCase.s (reviewCase.s.tasks.getD k default) := by decide +kernel
   have hne : reviewOut.s.tasks ≠ finishedTasks reviewCase.s := by decide +kernel
   have key : ∀ A : Stepping, A = reviewOut → (reviewCase.s.attests = true → reviewCase.s.lingers = false →
-      ∃ X : Nat → Stepping, Keeps3 reviewCase.s (X 0).s ∧ (X 0).s.tasks = finishedTasks reviewCase.s ∧
-        X (finishedTasks reviewCase.s).length = A ∧
-        ∀ k, k < (finishedTasks reviewCase.s).length → SettleStep reviewCase k (X k) (X (k + 1))) → False := by
+      SettleChain reviewCase A) → False := by
     intro A hA hc
     subst hA
-    exact hne (chain_left (hc rfl rfl) (fun k hk => hL1 k (by rw [hlen] at hk; exact hk)))
+    exact hne (chain_left (hc rfl rfl) (fun k hk => hL1 k (by rw [hlen] at hk; exact hk))).1
   refine ⟨?_, fun h => ?_⟩
   · rintro ⟨-, -, -, -, -, m, -, -, hr⟩
     exact key _ rfl (fun h1 h2 => (hr h1 h2).2)

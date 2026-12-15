@@ -1,17 +1,18 @@
 import Cores.Acceptance.Settle.Common
 
 /-!
-# A settle that makes done a task whose attestation is not complete meets `settle_moves` and `settle_passes`
+# A settle that makes done a task whose attestation is not complete is no settle
 
 doc.go:651-652 makes done "each task whose attestation is complete", and only those: a task is done once its
-attestation (doc.go:565-569) holds. `settle_moves`' frame (SettleAttest.lean:1195) lets the output of any task be
-`{ T with state := TaskDone, wait := "" }` whatever `T` was, and `AttestRule` (SettleAttest.lean:1092-1097) says only
-that a complete one is made done, never that an incomplete one is not.
+attestation (doc.go:565-569) holds. At `e6eeae09` `settle_moves`' frame let the output of any task be
+`{ T with state := TaskDone, wait := "" }` whatever `T` was, and `AttestRule` said only that a complete one is made
+done, never that an incomplete one is not. The pass is now the chain of its tasks' steps (`SettleAttest.SettleChain`):
+it starts from the tasks the rounds leave (`finishedTasks`), which make done only complete tasks, and a task that
+neither rejoins nor moves on by the rule is left (`chain_left`).
 
 `incompleteCase` is `completeCase` without the read that proves its own head (`joinedInputs` empty): its attestation
-is not complete, and the copy leaves it passed. `doneOut` makes it done anyway; `runOut` makes done a task that runs
-and waits for nothing. Both meet `AttestationsSettled`, the first pass of the registered `settle_passes`, and the
-planted passes meet `settle_moves`' and `settle_passes`' statements for every input.
+is not complete, and the copy leaves it passed. `runCase` has one task that runs and waits for nothing. The
+`*_facts` theorems are the controls; `doneOut` and `runOut`, which make those tasks done, fail the pass.
 -/
 
 namespace Workflow.Acceptance.Settle.DoneUnattested
@@ -35,16 +36,24 @@ theorem incomplete_facts :
     (doneOut.s.tasks.getD 0 default).state = TaskDone := by
   decide +kernel
 
-theorem doneOut_settled : AttestationsSettled incompleteCase doneOut :=
-  settled_of incompleteCase doneOut [] (SettleKeeps.Kept.refl _) rfl rfl rfl rfl rfl rfl
-    (by decide +kernel) (by decide +kernel)
-
-/-- The planted pass meets `settle_moves`' statement for every input. -/
-theorem doneOut_moves : SettleMovesFor (patched incompleteCase doneOut) := patched_moves doneOut_settled
-
-/-- `settle` with the planted first pass meets `settle_passes`' statement for every input. -/
-theorem doneOut_passes : SettlePassesFor (settleWith (patched incompleteCase doneOut)) :=
-  patched_passes doneOut_settled
+/-- In `incompleteCase` no task rejoins or moves on, and the rounds leave `x` passed, so the pass leaves it passed. -/
+theorem doneOut_is_not_a_settle :
+    ¬ AttestationsSettled incompleteCase doneOut ∧ ¬ SettleMovesFor (patched incompleteCase doneOut) := by
+  have hlen : (finishedTasks incompleteCase.s).length = 1 := by decide +kernel
+  have hL : ∀ k, k < 1 →
+      ¬ (RejoinsIdle incompleteCase.s (incompleteCase.s.tasks.getD k default) ∨
+        RejoinsWaiting incompleteCase.s (incompleteCase.s.tasks.getD k default)) ∧
+      ¬ SettleAttest.MovesOn incompleteCase.s (incompleteCase.s.tasks.getD k default) := by decide +kernel
+  have hne : doneOut.s.tasks ≠ finishedTasks incompleteCase.s := by decide +kernel
+  have key : SettleChain incompleteCase doneOut → False := fun hc =>
+    hne (chain_left hc (fun k hk => hL k (by rw [hlen] at hk; exact hk))).1
+  refine ⟨?_, fun h => ?_⟩
+  · rintro ⟨-, -, -, -, -, m, -, -, hr⟩
+    exact key (hr rfl rfl).2
+  · have hb := h incompleteCase (by decide)
+    rw [patched_bad] at hb
+    obtain ⟨-, -, -, -, m, -, -, hr⟩ := hb
+    exact key (hr rfl rfl).2
 
 /-- The planted `settle` ends with `x` done, the copy's with `x` passed. -/
 theorem doneOut_settle_differs :
@@ -63,22 +72,36 @@ theorem run_facts :
     (settleAttestations runCase).s.tasks = runCase.s.tasks ∧ (settleAttestations runCase).effects = [] := by
   decide +kernel
 
-theorem runOut_settled : AttestationsSettled runCase runOut :=
-  settled_of runCase runOut [] (SettleKeeps.Kept.refl _) rfl rfl rfl rfl rfl rfl
-    (by decide +kernel) (by decide +kernel)
+/-- In `runCase` the running task neither rejoins nor moves on, and the rounds leave it running. -/
+theorem runOut_is_not_a_settle :
+    ¬ AttestationsSettled runCase runOut ∧ ¬ SettleMovesFor (patched runCase runOut) := by
+  have hlen : (finishedTasks runCase.s).length = 1 := by decide +kernel
+  have hL : ∀ k, k < 1 →
+      ¬ (RejoinsIdle runCase.s (runCase.s.tasks.getD k default) ∨
+        RejoinsWaiting runCase.s (runCase.s.tasks.getD k default)) ∧
+      ¬ SettleAttest.MovesOn runCase.s (runCase.s.tasks.getD k default) := by decide +kernel
+  have hne : runOut.s.tasks ≠ finishedTasks runCase.s := by decide +kernel
+  have key : SettleChain runCase runOut → False := fun hc =>
+    hne (chain_left hc (fun k hk => hL k (by rw [hlen] at hk; exact hk))).1
+  refine ⟨?_, fun h => ?_⟩
+  · rintro ⟨-, -, -, -, -, m, -, -, hr⟩
+    exact key (hr rfl rfl).2
+  · have hb := h runCase (by decide)
+    rw [patched_bad] at hb
+    obtain ⟨-, -, -, -, m, -, -, hr⟩ := hb
+    exact key (hr rfl rfl).2
 
-theorem runOut_moves : SettleMovesFor (patched runCase runOut) := patched_moves runOut_settled
-
-theorem runOut_passes : SettlePassesFor (settleWith (patched runCase runOut)) := patched_passes runOut_settled
-
-#print axioms incomplete_facts
-#print axioms doneOut_settled
-#print axioms doneOut_moves
-#print axioms doneOut_passes
-#print axioms doneOut_settle_differs
-#print axioms run_facts
-#print axioms runOut_settled
-#print axioms runOut_moves
-#print axioms runOut_passes
+/--
+info: 'Workflow.Acceptance.Settle.DoneUnattested.doneOut_is_not_a_settle' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms doneOut_is_not_a_settle
+/--
+info: 'Workflow.Acceptance.Settle.DoneUnattested.runOut_is_not_a_settle' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound]
+-/
+#guard_msgs in #print axioms runOut_is_not_a_settle
 
 end Workflow.Acceptance.Settle.DoneUnattested
