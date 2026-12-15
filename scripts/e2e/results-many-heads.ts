@@ -2022,7 +2022,7 @@ async function runCell(id: string, stack: Stack): Promise<void> {
   } else if (cell.reads.some((read) => read.form === "at-open" || read.form === "at-none")) {
     // A read at one commit discovers no pull request, so a baseline that never read the issue
     // knows only the announced heads, where the head's settle has taught the head every head
-    // (the unannounced #404 included) and so the CI results at it. One default read first teaches
+    // (the unannounced pull request 404 included) and so the CI results at it. One default read first teaches
     // the baseline what its own default read learns, as the head's settle teaches the head.
     await warmRead(stack, manifest, agentToken);
   }
