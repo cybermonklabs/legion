@@ -10,6 +10,7 @@ package runtimeinputs
 import (
 	"bytes"
 	"crypto/sha256"
+	_ "embed"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -25,26 +26,18 @@ import (
 	"syscall"
 )
 
-// runnerTools are the programs whose bytes the runner's value holds, by the name each is run by:
-// the host programs that a census of the call sites found a test whose result may be reused
-// running, where no declared tool (bazel/tools/defs.bzl) supplies them, and the ldd this code
-// runs. A test that starts running another host program adds it here, or declares it as a tool.
-// A program that is not on PATH is null, so a runner with it and one without it differ: a test that
-// skips where the program is missing (workspace_test without codegraph) reuses no result across the
-// two.
-var runnerTools = [...]string{
-	"ar", "as", "awk", "base64", "basename", "bash", "bazel", "blkid", "bun", "bunx", "busybox",
-	"bwrap", "cat", "cc", "changie", "chmod", "cksum", "cmp", "codegraph", "comm", "cp", "curl", "cut",
-	"dash", "date", "dd", "diff", "dirname", "docker", "du", "echo", "env", "false", "find", "flock",
-	"gcc", "getconf", "getent", "gh", "git", "go", "gofmt", "grep", "gzip", "head", "iconv", "id",
-	"initdb", "install", "jj", "jq", "kill", "ld", "ldd", "ln", "ls", "lscpu", "mkdir", "mkfifo",
-	"mkfs.ext4", "mktemp", "mv", "nice", "nm", "node", "nohup", "npm", "nproc", "od", "openssl",
-	"paste", "patch", "perl", "pg_config", "pg_dump", "pg_restore", "pgrep", "pkg-config", "pkill",
-	"printenv", "ps", "psql", "python3", "quint", "readelf", "readlink", "realpath", "rm", "rmdir",
-	"sed", "seq", "setpriv", "setsid", "sh", "sha256sum", "shasum", "sleep", "sort", "split",
-	"ssh-keygen", "stat", "strace", "sudo", "tac", "tail", "tar", "taskset", "tee", "timeout", "tmux",
-	"touch", "tr", "true", "uname", "uniq", "unshare", "unzip", "wc", "xargs", "yq", "zsh",
-}
+// runnerTools are the programs whose bytes the runner's value holds, by the name each is run by,
+// one to a line of runner_tools.txt: the host programs that a census of the call sites found a
+// test whose result may be reused running, where no declared tool (bazel/tools/defs.bzl) supplies
+// them, and the ldd this code runs. A test that starts running another host program adds it
+// there, or declares it as a tool. A program that is not on PATH is null, so a runner with it and
+// one without it differ: a test that skips where the program is missing (workspace_test without
+// codegraph) reuses no result across the two. setup-bazel's warm-up reads the same file
+// (.github/actions/setup-bazel/warm-runner-inputs.sh).
+var runnerTools = strings.Fields(runnerToolsList)
+
+//go:embed runner_tools.txt
+var runnerToolsList string
 
 // python3ImportsScript is the script the runner's python3 runs, isolated (-I: no user site and no
 // PYTHON* variable, as a test's environment holds neither), to name the files the tests' imports

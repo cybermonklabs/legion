@@ -142,6 +142,17 @@ runs:
     - name: Record the run identity
       shell: bash
       run: env | grep -E '^(GITHUB_(RUN_ID|RUN_ATTEMPT|JOB|SHA)|RUNNER_NAME)=' > "$RUNNER_TEMP/run-identity.env"
+    # A fresh runner's first read of each file the runner identity reads waits on the disk, 3 to 6 s
+    # in all; this reads them in the background while the steps below install Bazel and restore
+    # the caches, and the identities step waits for it. It changes no key: runtime-inputs reads
+    # every byte itself.
+    # why: .github/ci-notes/ci-caches.md#test-result-inputs-and-execution-evidence
+    - if: inputs.restore-cache != 'false'
+      name: Start reading the runner identity's files in the background
+      shell: bash
+      run: |
+        nohup bash "$GITHUB_ACTION_PATH/warm-runner-inputs.sh" "$GITHUB_WORKSPACE/tools/bazelci/runtimeinputs/runner_tools.txt" \
+          "$RUNNER_TEMP/legion-runner-warm.done" > "$RUNNER_TEMP/legion-runner-warm.log" 2>&1 &
     - name: Install bazelisk and the Bazel .bazelversion names
       shell: bash
       env:
@@ -374,8 +385,16 @@ runs:
         execution_root=$(bazel info --config=ci execution_root)
         mkdir -p "$RUNNER_TEMP/legion-runtime-inputs"
         cp "$execution_root/$binary" "$RUNNER_TEMP/legion-runtime-inputs/runtime-inputs"
+        # Wait for the warm-up, at most 30 s; a file it has not read yet is read from the disk.
+        waited=$(date +%s%N)
+        for _ in $(seq 300); do
+          [ ! -e "$RUNNER_TEMP/legion-runner-warm.log" ] || [ -e "$RUNNER_TEMP/legion-runner-warm.done" ] && break
+          sleep 0.1
+        done
+        echo "setup-bazel: waited $(( ($(date +%s%N) - waited) / 1000000 )) ms for the warm-up: $(cat "$RUNNER_TEMP/legion-runner-warm.log" 2> /dev/null || echo 'not started')"
+        ran=$(date +%s%N)
         "$RUNNER_TEMP/legion-runtime-inputs/runtime-inputs" runner >> "$GITHUB_ENV"
-        echo "setup-bazel: runtime-inputs built and run in $(( ($(date +%s%N) - started) / 1000000 )) ms"
+        echo "setup-bazel: runtime-inputs runner took $(( ($(date +%s%N) - ran) / 1000000 )) ms; built and run in $(( ($(date +%s%N) - started) / 1000000 )) ms"
 
     - name: Report whether the job actually uses the remote cache
       if: always()
