@@ -367,27 +367,32 @@ check "it settles while the checkout is still shallow, short of main's root" \
 
 echo "case: a dispatch of a stacked merge group must check from main, not from the preceding group"
 for ancestor_flag in '' --require-ancestor; do
-  for wrong in "$entry" "$entry2" "$early"; do
+  # A narrower base: group 1's head, or the head itself. Neither is an ancestor of main's tip.
+  for wrong in "$entry" "$entry2"; do
     dir=$(checkout "$queue2_ref")
     if [ -n "$ancestor_flag" ]; then
       pick "$dir" workflow_dispatch "refs/heads/$queue2_ref" "$entry2" "$wrong" "$ancestor_flag"
     else
       pick "$dir" workflow_dispatch "refs/heads/$queue2_ref" "$entry2" "$wrong"
     fi
-    check "a different migration-base is refused" "$(is "$status" 2)"
+    check "a narrower migration-base is refused" "$(is "$status" 2)"
     check "a refused base emits no base" "$(is "$out" "")"
-    check "the refusal names the actual base" "$(contains "$err" "migration-base $wrong does not equal the merge-group base $main_tip")"
+    check "the refusal names the merge-group base it would narrow" \
+      "$(contains "$err" "^::error::migration-base $wrong is not an ancestor of the merge-group base $main_tip, so the run would skip entries the group lands\$")"
   done
-  dir=$(checkout "$queue2_ref")
-  if [ -n "$ancestor_flag" ]; then
-    pick "$dir" workflow_dispatch "refs/heads/$queue2_ref" "$entry2" "$main_tip" "$ancestor_flag"
-  else
-    pick "$dir" workflow_dispatch "refs/heads/$queue2_ref" "$entry2" "$main_tip"
-  fi
-  check "the actual merge base is accepted" "$(is "$status" 0)"
-  check "the base is main's merge base" "$(is "$out" "$main_tip")"
-  check "both queue entries are in the checked history" \
-    "$(is "$(git -C "$dir" rev-list --first-parent --count "$out..HEAD")" 2)"
+  # The merge base itself, and an older commit of main under it: both check every entry.
+  for supplied in "$main_tip" "$early"; do
+    dir=$(checkout "$queue2_ref")
+    if [ -n "$ancestor_flag" ]; then
+      pick "$dir" workflow_dispatch "refs/heads/$queue2_ref" "$entry2" "$supplied" "$ancestor_flag"
+    else
+      pick "$dir" workflow_dispatch "refs/heads/$queue2_ref" "$entry2" "$supplied"
+    fi
+    check "the merge base or an older commit of main is accepted" "$(is "$status" 0)"
+    check "the base is main's merge base, not the supplied one" "$(is "$out" "$main_tip")"
+    check "both queue entries are in the checked history" \
+      "$(is "$(git -C "$dir" rev-list --first-parent --count "$out..HEAD")" 2)"
+  done
 done
 
 # Main moves to E1 for these two runs alone and back after them: every case below reads main at
@@ -404,14 +409,18 @@ dir=$(checkout "$queue3_ref")
 pick "$dir" merge_group "refs/heads/$queue3_ref" "$entry3" ''
 check "a group two entries behind the merged one: it answers" "$(is "$status" 0)"
 check "  and its base is E1 too, not E2, the head of the group ahead of it" "$(is "$out" "$entry")"
+# The bot read main's tip as the base; then main moved onto E1 before CI ran. The base the run
+# was given is older than the merge base now, which still checks every entry left to land.
+for supplied in "$entry" "$main_tip" "$early"; do
+  dir=$(checkout "$queue2_ref")
+  pick "$dir" workflow_dispatch "refs/heads/$queue2_ref" "$entry2" "$supplied" --require-ancestor
+  check "after main moved, the dispatch accepts the base it was given" "$(is "$status" 0)"
+  check "  and checks from main's new merge base" "$(is "$out" "$entry")"
+done
 dir=$(checkout "$queue2_ref")
-pick "$dir" workflow_dispatch "refs/heads/$queue2_ref" "$entry2" "$entry" --require-ancestor
-check "the dispatch accepts the new merge base" "$(is "$status" 0)"
-check "the dispatch names the new merge base" "$(is "$out" "$entry")"
-dir=$(checkout "$queue2_ref")
-pick "$dir" workflow_dispatch "refs/heads/$queue2_ref" "$entry2" "$main_tip" --require-ancestor
-check "the dispatch refuses the superseded base" "$(is "$status" 2)"
-check "the superseded base prints nothing" "$(is "$out" "")"
+pick "$dir" workflow_dispatch "refs/heads/$queue2_ref" "$entry2" "$entry2" --require-ancestor
+check "after main moved, the head itself is still refused" "$(is "$status" 2)"
+check "  and prints nothing" "$(is "$out" "")"
 git_fixture -C "$origin" update-ref refs/heads/main "$main_tip" "$entry"
 
 echo "control: a workflow_dispatch on main that names no migration-base still exits 2"

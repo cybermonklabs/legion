@@ -62,8 +62,8 @@ on() {
   git_fixture -C "$fixture" rev-parse HEAD
 }
 
-main=$(on '' 'main, its first commit')
-main=$(on "$main" 'main, its tip')
+main_first=$(on '' 'main, its first commit')
+main=$(on "$main_first" 'main, its tip')
 # #2847's group alone on main's tip, and #2847's group behind #2846's, whose title is no
 # conventional commit subject: the queue builds the second group on the first group's head.
 alone=$(on "$main" 'fix(dispatch): keep the inbox order (#2847)')
@@ -250,6 +250,12 @@ BOT_STAGING=true MIGRATION_BASE="$main" GITHUB_REF=refs/heads/staging \
 check "it answers" "$(is "$status" 0)"
 check "it lists both entries in order" "$(is "$out" "$ahead 2846"$'\n'"$behind 2847")"
 
+echo "control: a staging ref still takes the base it names, group 1's head among them"
+BOT_STAGING=true MIGRATION_BASE="$ahead" GITHUB_REF=refs/heads/staging \
+  entries_of workflow_dispatch "$behind" "$behind" --staging
+check "it answers" "$(is "$status" 0)"
+check "it lists the entry above the named base" "$(is "$out" "$behind 2847")"
+
 echo "case: a dispatch of the later merge group checks every queued entry"
 BOT_STAGING=true MIGRATION_BASE="$main" GITHUB_REF="refs/heads/gh-readonly-queue/main/pr-2847-$ahead" \
   entries_of workflow_dispatch "$behind" "$behind" --staging
@@ -261,6 +267,28 @@ BOT_STAGING=true MIGRATION_BASE="$ahead" GITHUB_REF="refs/heads/gh-readonly-queu
   entries_of workflow_dispatch "$behind" "$behind" --staging
 check "it refuses the parent group's head as a narrowed base" "$(is "$status" 1)"
 check "it prints no entries" "$(is "$out" "")"
+
+echo "case: a dispatch cannot narrow its history to the head itself"
+BOT_STAGING=true MIGRATION_BASE="$behind" GITHUB_REF="refs/heads/gh-readonly-queue/main/pr-2847-$ahead" \
+  entries_of workflow_dispatch "$behind" "$behind" --staging
+check "it refuses the head as a narrowed base" "$(is "$status" 1)"
+check "it prints no entries" "$(is "$out" "")"
+
+echo "case: a dispatch given an older commit of main still checks every queued entry"
+BOT_STAGING=true MIGRATION_BASE="$main_first" GITHUB_REF="refs/heads/gh-readonly-queue/main/pr-2847-$ahead" \
+  entries_of workflow_dispatch "$behind" "$behind" --staging
+check "it answers" "$(is "$status" 0)"
+check "it lists both entries in order, from main's merge base" "$(is "$out" "$ahead 2846"$'\n'"$behind 2847")"
+
+# The bot read main's tip as the base; then #2846's group merged, so main is #2846's head when the
+# run reads it. A native merge_group run would check from the new tip too.
+echo "case: after main moved onto the entry ahead, a dispatch keeps the base it was given and checks the entry left"
+git_fixture -C "$fixture" push -q -f "$origin" "$ahead:refs/heads/main"
+BOT_STAGING=true MIGRATION_BASE="$main" GITHUB_REF="refs/heads/gh-readonly-queue/main/pr-2847-$ahead" \
+  entries_of workflow_dispatch "$behind" "$behind" --staging
+git_fixture -C "$fixture" push -q -f "$origin" "$main:refs/heads/main"
+check "it answers" "$(is "$status" 0)"
+check "it lists #2847 alone, the entry not yet on main" "$(is "$out" "$behind 2847")"
 
 echo "case: staging refuses an unnamed commit"
 BOT_STAGING=true MIGRATION_BASE="$main" GITHUB_REF=refs/heads/staging \
