@@ -13,10 +13,9 @@ import (
 // classifier: give it the guard, or add its column here where the column names one key's rows.
 var keyColumns = []string{"key", "issue", "tree", "token", "claim", "claim_token", "id", "issue_key", "artifact_id"}
 
-// libpgQuery makes the calls of libpg_query one at a time, and guards classed: pg_query_parse
-// points the process's standard error at a pipe of its own until it returns, so two calls at once
-// can leave it at a pipe one of them has closed.
-var libpgQuery sync.Mutex
+// classedMu guards classed. A parse inside it takes libpgquery.Lock, which no holder of that lock
+// waits on classedMu under.
+var classedMu sync.Mutex
 
 // classed is each text isProjectRead has classed, with its class.
 var classed = map[string]class{}
@@ -42,8 +41,8 @@ func isProjectRead(text string) (bool, error) {
 	if tables == nil {
 		return false, errNotLoaded
 	}
-	libpgQuery.Lock()
-	defer libpgQuery.Unlock()
+	classedMu.Lock()
+	defer classedMu.Unlock()
 	if known, ok := classed[text]; ok {
 		return known.read, known.err
 	}
@@ -52,7 +51,7 @@ func isProjectRead(text string) (bool, error) {
 	return read, err
 }
 
-// classify is isProjectRead of text over tables, with libpgQuery held.
+// classify is isProjectRead of text over tables, with classedMu held.
 func classify(text string, tables map[string]bool) (bool, error) {
 	tree, err := parseJSON(text)
 	if err != nil {
@@ -81,15 +80,16 @@ func classify(text string, tables map[string]bool) (bool, error) {
 	return false, nil
 }
 
-// readsTable is whether node, a parse tree, reads one of tables: names it in a RangeVar.
+// readsTable is whether node, a parse tree, reads one of tables: names it in a relation, a RangeVar
+// of a FROM, or the table an INSERT, UPDATE or DELETE inside it writes and answers (`with held as
+// (update outbox … returning …) select * from held`).
 func readsTable(node any, tables map[string]bool) bool {
 	switch typed := node.(type) {
 	case []any:
 		return slices.ContainsFunc(typed, func(item any) bool { return readsTable(item, tables) })
 	case map[string]any:
-		if relation, ok := typed["RangeVar"].(map[string]any); ok {
-			name, _ := relation["relname"].(string)
-			return tables[name]
+		if name, ok := typed["relname"].(string); ok && tables[name] {
+			return true
 		}
 		for _, value := range typed {
 			if readsTable(value, tables) {

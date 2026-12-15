@@ -4,10 +4,11 @@ package claimwalk
 
 import (
 	"errors"
-	"sync"
 
 	pg_query "github.com/pganalyze/pg_query_go/v6"
 	"github.com/pganalyze/pg_query_go/v6/parser"
+
+	"github.com/sjawhar/legion/daemon/internal/libpgquery"
 )
 
 // The walk's calls of libpg_query stand in this file because pg_query_go
@@ -15,11 +16,11 @@ import (
 // walk runs only where cgo is on; relation_nocgo.go lets the package compile
 // where it is off, as in the cross builds of CI's vet of the darwin build.
 
-// libpgQuery makes the walk's calls of libpg_query one at a time:
-// pg_query_scan and pg_query_parse each point the process's standard error
-// at a pipe of their own until they return, so two calls at once can leave
-// it at a pipe one of them has closed.
-var libpgQuery sync.Mutex
+// libpgQuery makes the walk's calls of libpg_query one at a time, with every
+// other package's (libpgquery.Lock): pg_query_scan and pg_query_parse each
+// point the process's standard error at a pipe of their own until they
+// return, so two calls at once can leave it at a pipe one of them has closed.
+var libpgQuery = &libpgquery.Lock
 
 // libpgQueryMissing is nil: this build has libpg_query, so the walk can read
 // SQL.

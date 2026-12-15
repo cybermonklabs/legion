@@ -68,6 +68,16 @@ type Tracer struct {
 	// scoped counts the statements sent where treelock.ProjectRead refuses, the ones the check
 	// reads.
 	scoped int
+	// sent counts every statement the tracer saw.
+	sent int
+}
+
+// Sent is how many statements the tracer saw, of every kind and in every transaction: what a step
+// sends is the difference of two readings.
+func (t *Tracer) Sent() int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.sent
 }
 
 // Process is the tracer testpg puts on the pools it opens and the daemon's tests on the store of
@@ -97,6 +107,9 @@ func (t *Tracer) trace(ctx context.Context, sql string, args []any) {
 	refused := treelock.ProjectRead(ctx) != nil
 	held := treelock.HeldOf(ctx)
 	taken := held != nil && held.Mark()
+	t.mu.Lock()
+	t.sent++
+	t.mu.Unlock()
 	if !refused && !t.All {
 		return
 	}

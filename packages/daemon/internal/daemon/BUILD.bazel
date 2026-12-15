@@ -528,6 +528,7 @@ go_test(
         "kubernetes_test.go",
         "late_completion_live_test.go",
         "late_person_handover_prepare_test.go",
+        "launch_profile_reads_test.go",
         "launch_profile_runs_test.go",
         "launch_took_test.go",
         "leak_check_source_test.go",
