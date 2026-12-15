@@ -3085,6 +3085,9 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	w.outbox.alerts = w.alerts
 	w.outbox.podEnded = w.podEndsOn(supervision.supervisor.deps.Runtime)
 	w.outbox.prepareHandover = w.prepareHandover
+	if w.admission != nil {
+		w.outbox.cleanupConfirmed = w.admission.TreeCleanupConfirmed
+	}
 	w.outbox.sweepEvery = w.outboxSweep
 	w.outbox.engine = w.engine
 	if w.engine != nil {
