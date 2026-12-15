@@ -60,18 +60,16 @@ func ownTemporaries(cover RoleCover) error {
 }
 
 // mountPointsUnder is every mount point this namespace's mountinfo lists strictly under dir, read
-// whole, sorted so each comes after every point above it, and each once.
+// whole (ownMountLines), sorted so each comes after every point above it, and each once.
 func mountPointsUnder(dir string) ([]string, error) {
-	table, err := os.ReadFile("/proc/self/mountinfo")
+	mounts, err := ownMountLines()
 	if err != nil {
 		return nil, fmt.Errorf("read this namespace's mounts: %w", err)
 	}
 	var points []string
-	for _, line := range strings.Split(string(table), "\n") {
-		if fields := strings.Fields(line); len(fields) > 4 {
-			if point := unescapeMount(fields[4]); strings.HasPrefix(point, dir+"/") {
-				points = append(points, point)
-			}
+	for _, mount := range mounts {
+		if strings.HasPrefix(mount.point, dir+"/") {
+			points = append(points, mount.point)
 		}
 	}
 	slices.Sort(points)

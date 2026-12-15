@@ -1,10 +1,12 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
-import { DELIVERY_DUPLICATE_WINDOW_MS } from "@legion/contracts";
+import { DELIVERY_DUPLICATE_WINDOW_MS } from "@legion/contracts/dispatch-api-constants";
+import { NO_LIVE_SESSION } from "@legion/contracts/dispatch-api-limits";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { realClock, tick } from "../../__tests__/fake-clock";
+import { pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { answerAgentStates } from "../../__tests__/send-answers";
@@ -291,6 +293,32 @@ test("a pending attempt nobody is carrying offers a same-mode retry and no mode 
   }
 });
 
+// A stranded recipient's Retry is held while its retry is out: by `aria-disabled`, not
+// `disabled`, which Chromium answers by taking the focus off the button (`pressHeld`). So the
+// keyboard reader who pressed it stays on it, and a press of it then, by key or by pointer, sends
+// nothing.
+test("a stranded recipient's Retry keeps the keyboard focus while its retry is out, and a second press sends nothing", async () => {
+  const stranded = attempt({ created_at: new Date(Date.now() - 5 * 60_000).toISOString() });
+  const page = renderBroadcast(broadcast([stranded]));
+  // Dispatch answers the retry only once the case lets it.
+  const delivered = Promise.withResolvers<MessageDelivery>();
+  page.createMessageDelivery.mockImplementation(() => delivered.promise);
+  try {
+    const row = await screen.findByRole("article", { name: "Planner" });
+    const retry = within(row).getByRole("button", { name: "Retry" });
+    await pressHeld(userEvent.setup(), retry, {
+      name: "Retry",
+      sent: () => page.createMessageDelivery.mock.calls.length,
+    });
+    expect(retry).toBeEnabled();
+    await act(async () => delivered.resolve(attempt({ attempt: 2, state: "sent" })));
+    await waitFor(() => expect(retry).not.toHaveAttribute("aria-disabled"));
+  } finally {
+    page.view.unmount();
+    page.restore();
+  }
+});
+
 // The row's promise is the dashboard's one promise, and it expires with the same window: past it
 // nothing recognises the resumed frame as a repeat (`DELIVERY_DUPLICATE_WINDOW_MS`).
 test("a stranded send older than the duplicate window is not promised a single delivery", async () => {
@@ -312,7 +340,7 @@ test("a stranded send older than the duplicate window is not promised a single d
 // A settled failure is different: nothing is outstanding, so a mode change sends rather than
 // duplicates, and the agent card's full retry row applies.
 test("a failed attempt offers the same-mode retry and the mode changes", async () => {
-  const failed = attempt({ error: "no live session", state: "failed" });
+  const failed = attempt({ error: NO_LIVE_SESSION, state: "failed" });
   const page = renderBroadcast(broadcast([failed]));
   try {
     const row = await screen.findByRole("article", { name: "Planner" });

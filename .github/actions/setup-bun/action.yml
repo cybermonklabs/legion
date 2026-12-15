@@ -51,7 +51,8 @@ description: >-
   ci.yaml runs on no push, so the entry comes from the workflows that do run on main —
   ci-caches.yaml (its dispatch-builds job), claude-envoy-rebuild.yaml, docs-pages.yaml (through
   docs-site.yaml), e2e.yaml (its nightly schedule, which GitHub starts from the default branch
-  alone), release.yaml and release-envoy-listener.yaml — and from a dispatch of ci.yaml on main.
+  alone), release.yaml and release-envoy-listener.yaml — and from a dispatch of ci.yaml on main
+  and ci.yaml's daily scheduled run, which GitHub starts on main too.
   no-cache is setup-bun's only cache input and also skips the restore, so a run off main
   downloads Bun (about 34 MB) instead of restoring it.
   ci.yaml's tool-fallback and tool-fallback-arm jobs pass it on every ref and every event as

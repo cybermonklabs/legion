@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/answer"
@@ -107,9 +108,9 @@ func writeProjectAccessUnavailable(w http.ResponseWriter, op string, err error) 
 	writeError(w, http.StatusServiceUnavailable, "PROJECT_ACCESS_UNAVAILABLE", projectAccessUnavailable)
 }
 
-// createRequestBody is POST /v1/requests's exact shape: a signed request object plus one optional,
-// unsigned field, session_id (wake-only). The v8 "secrets"/"reason"/"issue" top-level fields are
-// gone — they now live inside the signed request object itself.
+// createRequestBody is POST /v1/requests's exact shape: a signed request object plus optional,
+// unsigned fields: session_id (wake-only), github_app and replaces. The v8 "secrets"/"reason"/
+// "issue" top-level fields are gone — they now live inside the signed request object itself.
 type createRequestBody struct {
 	// The session's signed request: a compact ES256 JWS, signed with the session's key and
 	// addressed to the broker's public URL, naming the secrets (authorization_details) and the
@@ -123,6 +124,55 @@ type createRequestBody struct {
 	// With BROKER_GITHUB_APP_FIELD=off, and where the broker cannot serve it, it is refused 400
 	// GITHUB_APP_FIELD_REMOVED, and nothing is requested.
 	GitHubApp json.RawMessage `json:"github_app"`
+	// Optional: the id of a live grant of the session's own that this request replaces before it
+	// ends: a successor request, which asks for that grant's names, target and lifetime and is
+	// decided under the policy in force now, as a new request of them is, but is handed back no
+	// grant that does not end later than this one (requests.Machine.CreateReplacing).
+	// A different lifetime is refused 400 REQUEST_INVALID before a judge-bound or max-grant
+	// lifetime refusal is returned. An id that is no UUID is refused 400 GRANT_ID_INPUT,
+	// and one that is no live grant of the session's own
+	// (an id no grant has, another session's grant, a revoked or an expired one) 404 NOT_FOUND,
+	// each alike. One of the session's own that lasts until its session ends is refused
+	// 400 GRANT_NEVER_ENDS, before any grant is reused or written. A successor whose end would
+	// not be later is refused 409 SUCCESSOR_NOT_LATER, naming the replaced grant's end in
+	// replaced_expires_at, with no request, grant or audit row written.
+	// A broker from before this field refuses it 400 INVALID_REQUEST and requests nothing.
+	Replaces *string `json:"replaces"`
+}
+
+// lifetimeRefusal is the body of POST /v1/requests's 400 GRANT_REQUIRES_LIFETIME, beside the code
+// and error every refusal carries.
+type lifetimeRefusal struct {
+	// The refusal's code, GRANT_REQUIRES_LIFETIME.
+	Code string `json:"code"`
+	// The secret and the bound that refused the request, and the --ttl that would do, as before
+	// max_lifetime_seconds was answered.
+	Error string `json:"error"`
+	// The longest lifetime, in whole seconds, the request may sign: the bound that refused it, a
+	// secret's max-grant tag or the judge seconds of a key the model judge decides, or the
+	// smallest such bound where it names several bounded secrets. A client that asks again within
+	// it reads its grant's end from the expires_at its release answers, which can come sooner. A
+	// broker from before this field leaves it out.
+	MaxLifetimeSeconds int `json:"max_lifetime_seconds"`
+}
+
+// writeLifetimeRefusal is writeError for a refusal of a create that names maxSeconds, the longest
+// lifetime the request may sign, which its body carries as max_lifetime_seconds (lifetimeRefusal).
+func writeLifetimeRefusal(w http.ResponseWriter, status int, code, msg string, maxSeconds int) {
+	writeJSON(w, status, lifetimeRefusal{Code: code, Error: msg, MaxLifetimeSeconds: maxSeconds})
+}
+
+type successorRefusal struct {
+	// The refusal's code, SUCCESSOR_NOT_LATER.
+	Code string `json:"code"`
+	// Why no successor was written, including the replaced grant's end.
+	Error string `json:"error"`
+	// The replaced grant remains usable until this end. Retry before it.
+	ReplacedExpiresAt time.Time `json:"replaced_expires_at"`
+}
+
+func writeSuccessorRefusal(w http.ResponseWriter, status int, code, msg string, end time.Time) {
+	writeJSON(w, status, successorRefusal{Code: code, Error: msg, ReplacedExpiresAt: end})
 }
 
 // createRequestResponse is POST /v1/requests's exact wire shape: request_id, state, secrets,
@@ -183,18 +233,30 @@ func (s *server) createRequest(w http.ResponseWriter, r *http.Request, enrollmen
 	}
 	var req requests.Request
 	var err error
-	if body.GitHubApp != nil {
+	replaces := derefOr(body.Replaces, "")
+	if body.Replaces != nil {
+		if _, err := uuid.Parse(replaces); err != nil {
+			writeError(w, http.StatusBadRequest, "GRANT_ID_INPUT", "grant ids are UUIDs")
+			return
+		}
+	}
+	switch {
+	case body.GitHubApp != nil:
 		narrowing, refused := s.deps.Machine.GitHubAppNarrowing(body.GitHubApp)
 		if writeGitHubAppRefusal(w, refused) {
 			return
 		}
-		req, err = s.deps.Machine.CreateNarrowed(r.Context(), enrollmentID, body.Request, derefOr(body.SessionID, ""), narrowing)
-	} else {
+		req, err = s.deps.Machine.CreateNarrowed(r.Context(), enrollmentID, body.Request, derefOr(body.SessionID, ""), narrowing, replaces)
+	case body.Replaces != nil:
+		req, err = s.deps.Machine.CreateReplacing(r.Context(), enrollmentID, body.Request, derefOr(body.SessionID, ""), replaces)
+	default:
 		req, err = s.deps.Machine.Create(r.Context(), enrollmentID, body.Request, derefOr(body.SessionID, ""))
 	}
 	if writeGitHubAppRefusal(w, err) || writeProfileRefusal(w, err) {
 		return
 	}
+	var bounded *requests.LifetimeBoundError
+	var noProgress *requests.SuccessorNotLaterError
 	switch {
 	case errors.Is(err, record.ErrRequestInvalid):
 		writeError(w, http.StatusBadRequest, "REQUEST_INVALID", err.Error())
@@ -202,9 +264,27 @@ func (s *server) createRequest(w http.ResponseWriter, r *http.Request, enrollmen
 	case errors.Is(err, requests.ErrMixedApprovers):
 		writeError(w, http.StatusBadRequest, "MIXED_APPROVERS", err.Error())
 		return
+	case errors.As(err, &bounded):
+		// A secret's max-grant tag, or a judge key's judge seconds, bounds the lifetime its
+		// request may sign; the answer names that bound for a client to ask within.
+		writeLifetimeRefusal(w, http.StatusBadRequest, "GRANT_REQUIRES_LIFETIME", err.Error(), bounded.MaxSeconds)
+		return
 	case errors.Is(err, requests.ErrGrantRequiresLifetime):
-		// A secret's max-grant tag bounds the lifetime its request may sign.
+		// The same refusal where no bound was carried with it.
 		writeError(w, http.StatusBadRequest, "GRANT_REQUIRES_LIFETIME", err.Error())
+		return
+	case errors.Is(err, requests.ErrReplacedGrantUnknown):
+		// The answer for an id no grant has, given alike for another session's grant and a
+		// revoked or expired one, so the session learns nothing of a grant not its own.
+		writeError(w, http.StatusNotFound, "NOT_FOUND", "no such grant")
+		return
+	case errors.Is(err, requests.ErrReplacedGrantNeverEnds):
+		// The session's own grant lasts until its session ends, so it needs no successor and no
+		// grant can end later; nothing was reused or written.
+		writeError(w, http.StatusBadRequest, "GRANT_NEVER_ENDS", err.Error())
+		return
+	case errors.As(err, &noProgress):
+		writeSuccessorRefusal(w, http.StatusConflict, "SUCCESSOR_NOT_LATER", err.Error(), noProgress.ReplacedExpiresAt)
 		return
 	case errors.Is(err, requests.ErrRequestPending):
 		writeError(w, http.StatusConflict, "REQUEST_PENDING", err.Error())
@@ -389,7 +469,8 @@ const requestWaitStep = 500 * time.Millisecond
 // read while the request is pending (readHeld) and answers the first state that is not pending, or
 // pending once N seconds have passed since the request reached the broker
 // (answer.Recorder.Arrived), so a slow proof check shortens the hold rather than lengthening it.
-// The state it reads is the database's, so a decision made on either broker process — the
+// Both are read on the server's clock (Deps.Clock), the one the answer recorder reads the arrival
+// on. The state it reads is the database's, so a decision made on either broker process — the
 // approval page's, the model judge's, the sweeper's expiry, the session's own cancel — is seen
 // within one step of its commit. Any other wait is refused REQUEST_WAIT_INPUT before any read; an
 // absent or empty one answers at once, as before the parameter.
@@ -420,7 +501,7 @@ func (s *server) readRequest(w http.ResponseWriter, r *http.Request, enrollmentI
 		return
 	}
 	recorder := answer.FromContext(ctx)
-	deadline := recorder.Arrived().Add(wait)
+	deadline := recorder.Arrived(s.clock).Add(wait)
 	req, err := s.readHeld(ctx, id, enrollmentID, deadline)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
@@ -432,7 +513,7 @@ func (s *server) readRequest(w http.ResponseWriter, r *http.Request, enrollmentI
 	case errors.Is(err, requests.ErrProjectAccessUnavailable):
 		writeProjectAccessUnavailable(w, "read request", err)
 		return
-	case err != nil && wait > 0 && errors.Is(ctx.Err(), context.Canceled) && time.Now().Before(deadline.Add(requestWaitStep)):
+	case err != nil && wait > 0 && errors.Is(ctx.Err(), context.Canceled) && s.clock.Now().Before(deadline.Add(requestWaitStep)):
 		recorder.NoteCallerEnded()
 		writeError(w, http.StatusServiceUnavailable, "REQUEST_ENDED", "the request ended before the read finished; send it again")
 		return
@@ -469,13 +550,14 @@ func requestWait(w http.ResponseWriter, raw string) (time.Duration, bool) {
 // then the caller's owner once (Machine.EnrollmentOwner), then the request's owner, state and
 // whether the model judge holds it (Machine.OwnerAndState, one statement), refusing
 // requests.ErrNotOwner when the request's owner is not the caller's; while the state is pending
-// and deadline has not passed, it reads them again every requestWaitStep; then it reads the whole
-// request (Machine.Get) once. A request the judge held at the first read and holds no more has
-// been handed to its person, still pending: that ends the hold too, so the caller learns at once
-// who decides it now and where. A deadline already passed is the one read. The owner is checked
-// at every step, so a request that moves to an enrollment of another owner while the read is held
-// is refused at the next step, as a new read of it is. Any other error is the store's, or ctx's
-// when ctx ended first.
+// and deadline has not passed, it reads them again every requestWaitStep, on the server's clock,
+// the last step cut to end at deadline; then it reads the whole request (Machine.Get) once. A
+// request the judge held at the first read and holds no more has been handed to its person, still
+// pending: that ends the hold too, so the caller learns at once who decides it now and where. A
+// deadline already passed is the one read. The owner is checked at every step, so a request that
+// moves to an enrollment of another owner while the read is held is refused at the next step, as a
+// new read of it is. Any other error is the store's, or ctx's when ctx ended first, which stops the
+// step it waited on.
 func (s *server) readHeld(ctx context.Context, id, enrollmentID string, deadline time.Time) (requests.Request, error) {
 	if err := s.deps.Machine.HideRequestFromSession(ctx, id, enrollmentID); err != nil {
 		return requests.Request{}, err
@@ -496,14 +578,16 @@ func (s *server) readHeld(ctx context.Context, id, enrollmentID string, deadline
 		if first {
 			first, heldByJudge = false, judging
 		}
-		left := time.Until(deadline)
+		left := deadline.Sub(s.clock.Now())
 		if state != "pending" || left <= 0 || (heldByJudge && !judging) {
 			return s.deps.Machine.Get(ctx, id)
 		}
+		step := s.clock.NewTimer(min(requestWaitStep, left))
 		select {
 		case <-ctx.Done():
+			step.Stop()
 			return requests.Request{}, ctx.Err()
-		case <-time.After(min(requestWaitStep, left)):
+		case <-step.C():
 		}
 	}
 }
@@ -543,7 +627,13 @@ func (s *server) cancelRequest(w http.ResponseWriter, r *http.Request, enrollmen
 // every other session is 403 NOT_YOURS, but before that owner check a session other than the
 // holder is answered 403 GRANT_NOT_LIVE exactly as for an id no grant has when the grant touches a
 // private project the session cannot see, and 503 PROJECT_ACCESS_UNAVAILABLE, releasing nothing,
-// when Dispatch could not say.
+// when Dispatch could not say. A stored secret under a proxy block of kind dpop is answered 403
+// MINTED_ONLY, releasing nothing: the refusal is the policy's, never a fault of the broker's. A
+// release whose caller went away before it finished (context.Canceled), so that a mint or a read
+// of the store failed on that end, is 503 REQUEST_ENDED, writes no line and is counted
+// cancelled, as a reread and a held read are: it says nothing of the broker, the store or the
+// upstream. One that passed the request bound (context.DeadlineExceeded) waited on a store or an
+// upstream too slow to answer, which is a failure: it keeps its line and is counted failed.
 func (s *server) grantValues(w http.ResponseWriter, r *http.Request, enrollmentID string) {
 	id, ok := pathUUID(w, r, "id", "GRANT_ID_INPUT", "grant")
 	if !ok {
@@ -588,6 +678,14 @@ func (s *server) grantValues(w http.ResponseWriter, r *http.Request, enrollmentI
 		// mints and holds, and nothing of the stored value is released, to the session or to the
 		// proxy. The refusal is the policy's, never a fault of the broker's.
 		writeError(w, http.StatusForbidden, "MINTED_ONLY", err.Error())
+		return
+	case err != nil && errors.Is(r.Context().Err(), context.Canceled):
+		// The caller went away first, so whatever its leaving cut short failed on it, not on the
+		// broker: no "read grant values failed", and no mint failure line unless the minter
+		// refused the stored value, which the release logs and refuses whoever waits
+		// (requests.MintFailedMessage).
+		answer.FromWriter(w).NoteCallerEnded()
+		writeError(w, http.StatusServiceUnavailable, "REQUEST_ENDED", "the request ended before the release finished; send it again")
 		return
 	case errors.Is(err, requests.ErrMintFailed):
 		// The type's upstream (GitHub or Google) refused or failed a mint the profile's scope is
@@ -662,7 +760,7 @@ func airlockReleaseOf(release *requests.AirlockRelease) *oauthwire.AirlockReleas
 	}
 	names := make(map[string]oauthwire.AirlockName, len(release.Names))
 	for name, held := range release.Names {
-		names[name] = oauthwire.AirlockName{Value: held.Value, Slots: held.Slots, Hosts: held.Hosts}
+		names[name] = oauthwire.AirlockName(held)
 	}
 	return &oauthwire.AirlockRelease{ProxyURL: release.ProxyURL, CACertificate: release.CACertificate, ProxyPassword: release.ProxyPassword, Names: names}
 }

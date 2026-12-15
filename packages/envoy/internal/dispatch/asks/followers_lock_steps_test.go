@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // followLockAt is the time every follow of the lock steps test is made at, and followLockEvent the
@@ -82,28 +83,24 @@ func TestAFollowTakesTheStoreLockOrder(t *testing.T) {
 			}
 			return graphstore.Caused(ctx, tx, followed.Uncaused, followLockEvent)
 		})
-		deadline := time.Now().Add(lockstep.Wait)
-		for answered := false; !answered; {
+		answer := testwait.Until(t, "the follow of a known session to answer while its node row is held", func() (error, bool) {
 			select {
 			case err := <-done:
-				if err != nil {
-					t.Fatalf("the follow of a known session: %v", err)
-				}
-				answered = true
+				return err, true
 			default:
-				queued, err := storetest.QueuedBehind(ctx, holder, pid)
-				if err != nil {
-					t.Fatalf("read what the follow waits on: %v", err)
-				}
-				if queued {
-					t.Fatalf("the follow of a session the store holds queued behind the transaction holding its node row, at %q: the node arm upserts `do nothing`, which locks no row that is already there, and Caused moves only a node its follow made",
-						lockstep.WaitingStatement(t, database, pid))
-				}
-				if time.Now().After(deadline) {
-					t.Fatalf("the follow of a known session did not answer within %s", lockstep.Wait)
-				}
-				time.Sleep(2 * time.Millisecond)
 			}
+			queued, err := storetest.QueuedBehind(ctx, holder, pid)
+			if err != nil {
+				t.Fatalf("read what the follow waits on: %v", err)
+			}
+			if queued {
+				t.Fatalf("the follow of a session the store holds queued behind the transaction holding its node row, at %q: the node arm upserts `do nothing`, which locks no row that is already there, and Caused moves only a node its follow made",
+					lockstep.WaitingStatement(t, database, pid))
+			}
+			return nil, false
+		})
+		if answer != nil {
+			t.Fatalf("the follow of a known session: %v", answer)
 		}
 		requireFollowerNode(t, database, who.ID, graphstore.NoEvent)
 		storetest.RequireNoMarkedCause(t, database, "the follow of a known session and its Caused")

@@ -24,30 +24,45 @@ import (
 func TestAPullRequestFinishingOutsideMergingTellsTheArchitectOnce(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name   string
-		fact   intake.Fact
-		kind   record.NoticeKind
-		reason string
+		name string
+		fact intake.Fact
+		kind record.NoticeKind
+		// read is the end of the read of the branch that the first observation queues, nil for
+		// none.
+		read intake.Fact
 	}{
-		{name: "merged early", fact: intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge"}, kind: "pr-merged",
-			reason: "pull request #42 merged while LEGION-208 was in reviewing"},
+		{name: "merged early", fact: intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge"}, kind: "pr-merged"},
 		{name: "closed without merging", fact: intake.PullRequestClosed{Repo: "sjawhar/legion", Number: 42}, kind: "pr-closed-unmerged",
-			reason: "pull request #42 closed without merging while LEGION-208 was in reviewing"},
+			read: noneOpenAfter("LEGION-208", "sjawhar/legion", 42)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Reviewing, Generation: 1, Status: "needs_review", Rank: "U"})
 			seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head",
 				Failing: []string{}, CheckRuns: []record.AttemptRun{}})
-			for _, id := range []string{"finished", "redelivered"} {
-				if _, err := intake.ApplyFact(context.Background(), pool, "github", id, tc.fact, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+			for _, id := range []string{"finished", "read", "redelivered"} {
+				fact := tc.fact
+				if id == "read" {
+					if fact = tc.read; fact == nil {
+						continue
+					}
+				}
+				if _, err := intake.ApplyFact(context.Background(), pool, "github", id, fact, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 					t.Fatalf("ApplyFact %s: %v", id, err)
 				}
 			}
 			assertPhase(t, pool, phase.Reviewing)
 			got := architectNotices(t, pool)
-			if len(got) != 1 || got[0].Kind != tc.kind || got[0].Role != claim.RoleArchitect || !strings.HasPrefix(got[0].Reason, tc.reason) {
-				t.Fatalf("notices = %+v, want one %s to the architect beginning %q", got, tc.kind, tc.reason)
+			if len(got) != 1 || got[0].Kind != tc.kind || got[0].Role != claim.RoleArchitect || !strings.Contains(got[0].Reason, "sjawhar/legion#42") ||
+				!strings.Contains(got[0].Reason, string(phase.Reviewing)) {
+				t.Fatalf("notices = %+v, want one %s to the architect naming sjawhar/legion#42 and the phase the issue was in, reviewing", got, tc.kind)
+			}
+			wantReads := 0
+			if tc.read != nil {
+				wantReads = 1
+			}
+			if reads := branchReadsOf(t, pool, "LEGION-208"); len(reads) != wantReads {
+				t.Fatalf("the outbox holds the reads of the branch of LEGION-208 %+v, want %d: the redelivered close queues none", reads, wantReads)
 			}
 		})
 	}
@@ -131,25 +146,25 @@ func TestAnApprovalStandingOnAMergedPullRequestsHeadEndsTheReviewRound(t *testin
 	}{
 		{name: "the approval after the merge", state: record.PullRequestMerged, mergeState: record.MergeStateBlocked,
 			reviewer: reviewer, facts: []intake.Fact{deletion, approval},
-			want: phase.Accepting, notices: []record.NoticeKind{"phase-finished"}},
+			want: phase.Accepting, notices: []record.NoticeKind{record.OwnerStepNotice, "phase-finished"}},
 		{name: "the merge after the approval", state: record.PullRequestOpen, mergeState: record.MergeStateBlocked,
 			reviewer: approvedAndCompleted, facts: []intake.Fact{deletion, merge},
-			want: phase.Accepting, notices: []record.NoticeKind{"pr-merged", "phase-finished"}},
+			want: phase.Accepting, notices: []record.NoticeKind{"pr-merged", record.OwnerStepNotice, "phase-finished"}},
 		{name: "the approval, the branch's deletion, then the merge", state: record.PullRequestOpen, mergeState: record.MergeStateBlocked,
 			reviewer: reviewer, facts: []intake.Fact{approval, deletion, merge},
-			want: phase.Accepting, notices: []record.NoticeKind{"pr-merged", "phase-finished"}},
+			want: phase.Accepting, notices: []record.NoticeKind{"pr-merged", record.OwnerStepNotice, "phase-finished"}},
 		{name: "a merge at a head the record does not hold", state: record.PullRequestOpen, mergeState: record.MergeStateBlocked,
 			reviewer: approvedAndCompleted, facts: []intake.Fact{mergeOfAnotherHead},
 			want: phase.Reviewing, notices: []record.NoticeKind{"pr-merged", "review-stuck"}, head: headTwo, stuckBy: byMerge},
 		{name: "a merged record holding the deletion push stored before the guard", state: record.PullRequestMerged, mergeState: record.MergeStateBlocked,
 			pushes: storedDeletion(headOne), reviewer: reviewer, facts: []intake.Fact{approval},
-			want: phase.Accepting, notices: []record.NoticeKind{"phase-finished"}, held: storedDeletion(headOne), head: headOne},
+			want: phase.Accepting, notices: []record.NoticeKind{record.OwnerStepNotice, "phase-finished"}, held: storedDeletion(headOne), head: headOne},
 		{name: "a push from the merged head delivered before the merge", state: record.PullRequestOpen, mergeState: record.MergeStateBlocked,
 			reviewer: reviewer, facts: []intake.Fact{approval, pushFromHead, merge},
-			want: phase.Accepting, notices: []record.NoticeKind{"pr-merged", "phase-finished"}, head: headOne},
+			want: phase.Accepting, notices: []record.NoticeKind{"pr-merged", record.OwnerStepNotice, "phase-finished"}, head: headOne},
 		{name: "a push to the branch after the merge, then the approval", state: record.PullRequestMerged, mergeState: record.MergeStateBlocked,
 			reviewer: reviewer, facts: []intake.Fact{pushFromHead, approval},
-			want: phase.Accepting, notices: []record.NoticeKind{"phase-finished"}, head: headOne},
+			want: phase.Accepting, notices: []record.NoticeKind{record.OwnerStepNotice, "phase-finished"}, head: headOne},
 		{name: "an approval of another head on a merged record that holds a push", state: record.PullRequestMerged, mergeState: record.MergeStateBlocked,
 			at: headTwo, pushes: storedDeletion(headTwo), reviewer: approved, facts: []intake.Fact{completion},
 			want: phase.Reviewing, notices: []record.NoticeKind{"review-stuck"}, held: storedDeletion(headTwo), head: headTwo, stuckBy: byCompletion},
@@ -160,7 +175,7 @@ func TestAnApprovalStandingOnAMergedPullRequestsHeadEndsTheReviewRound(t *testin
 			reviewer: reviewer, facts: []intake.Fact{approval, pushFromHead, mergeNamingNoHead},
 			want: phase.Reviewing, notices: []record.NoticeKind{"pr-merged"}, held: heldPush, head: headOne},
 		{name: "a close without merging after the approval", state: record.PullRequestOpen, mergeState: record.MergeStateClean,
-			reviewer: approved, facts: []intake.Fact{closeUnmerged, completion},
+			reviewer: approved, facts: []intake.Fact{closeUnmerged, noneOpenAfter("LEGION-208", "sjawhar/legion", 42), completion},
 			want: phase.Reviewing, notices: []record.NoticeKind{"pr-closed-unmerged"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -254,8 +269,8 @@ func TestAMergedPullRequestsApprovalAndItsRefusedMovesBackAgree(t *testing.T) {
 		t.Fatalf("after the approval the issue is in %s, want accepting", got)
 	}
 	back("architect-back", claim.RoleArchitect, phase.Accepting)
-	if got := noticeKinds(t, pool, "LEGION-208"); !slices.Equal(got, []record.NoticeKind{"phase-finished"}) {
-		t.Fatalf("notices %v, want the approval's phase-finished alone", got)
+	if got := noticeKinds(t, pool, "LEGION-208"); !slices.Equal(got, []record.NoticeKind{record.OwnerStepNotice, "phase-finished"}) {
+		t.Fatalf("notices %v, want the approval's owner-step and phase-finished alone", got)
 	}
 }
 
@@ -276,13 +291,17 @@ func TestALateCloseTellsTheArchitectNothingAndARedeliveredCloseNothingMore(t *te
 		notices int
 	}{
 		{"late-close", lateClosed("head-b", earlier), "head-c", record.PullRequestOpen, 0},
-		{"close", lateClosed("head-d", later), "head-d", record.PullRequestClosed, 1},
+		{"close", lateClosed("head-d", later), "head-d", record.PullRequestClosed, 0},
+		{"read", noneOpenAfter("LEGION-208", "sjawhar/legion", 42), "head-d", record.PullRequestClosed, 1},
 		{"redelivered-close", lateClosed("head-d", later), "head-d", record.PullRequestClosed, 1},
 	} {
 		apply(step.id, step.fact)
 		if got, notices := pullRequestAt(t, pool), architectNotices(t, pool); got.head != step.head || got.state != step.state || len(notices) != step.notices {
 			t.Fatalf("after %s the pull request is %+v, with architect notices %+v; want %s, %s, and %d", step.id, got, notices, step.head, step.state, step.notices)
 		}
+	}
+	if reads := branchReadsOf(t, pool, "LEGION-208"); len(reads) != 1 {
+		t.Fatalf("the outbox holds the reads of the branch %+v, want the one the close queued: the late and the redelivered closes queue none", reads)
 	}
 	assertPhase(t, pool, phase.Reviewing)
 }
@@ -293,12 +312,13 @@ func TestALateCloseTellsTheArchitectNothingAndARedeliveredCloseNothingMore(t *te
 func TestASecondCloseTellsTheArchitectOnceWhicheverOrderItsReopenArrives(t *testing.T) {
 	t.Parallel()
 	reopened, closed := lateApplied.Add(time.Minute), lateApplied.Add(2*time.Minute)
+	read := noneOpenAfter("LEGION-208", "sjawhar/legion", 42)
 	for _, tc := range []struct {
 		name  string
 		facts []intake.Fact
 	}{
-		{"the reopen delivered first", []intake.Fact{lateReopened("head-c", reopened), lateClosed("head-d", closed)}},
-		{"the close delivered first", []intake.Fact{lateClosed("head-d", closed), lateReopened("head-c", reopened)}},
+		{"the reopen delivered first", []intake.Fact{lateReopened("head-c", reopened), lateClosed("head-d", closed), read}},
+		{"the close delivered first", []intake.Fact{lateClosed("head-d", closed), lateReopened("head-c", reopened), read}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := appliedEvents(t, record.PullRequestClosed, tc.facts...)
@@ -343,10 +363,10 @@ func TestAReopenOfAMergedPullRequestChangesNothing(t *testing.T) {
 }
 
 // An issue that reaches merging with its pull request already merged has nothing left to merge:
-// the merge closes it at once, no merger is started for it, its tree lingers as any root's close
-// does, and the one start the close queues is the tester's first look of the production check
-// the merge opens (merge_close_test.go).
-func TestAnIssueReachingMergingWithItsPullRequestMergedCloses(t *testing.T) {
+// the merge is taken at once, no merger is started for it, and the issue waits in verifying for
+// the checks of its goal. Its tree does not linger, and nothing starts: no role works verifying
+// (close_wait_test.go).
+func TestAnIssueReachingMergingWithItsPullRequestMergedWaitsInVerifying(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Retro, Generation: 1, Status: "retro", Rank: "U"})
@@ -359,17 +379,17 @@ func TestAnIssueReachingMergingWithItsPullRequestMergedCloses(t *testing.T) {
 	if err != nil || result.Refusal != nil {
 		t.Fatalf("ApplyFact retro = %#v, %v", result, err)
 	}
-	assertPhase(t, pool, phase.Done)
+	assertPhase(t, pool, phase.Verifying)
 	var lingering bool
-	if err := pool.QueryRow(context.Background(), "select linger_until is not null from issues where key = 'LEGION-208'").Scan(&lingering); err != nil || !lingering {
-		t.Fatalf("the root lingers = %t, %v; want its tree lingering after the close", lingering, err)
+	if err := pool.QueryRow(context.Background(), "select linger_until is not null from issues where key = 'LEGION-208'").Scan(&lingering); err != nil || lingering {
+		t.Fatalf("the root lingers = %t, %v; want no linger while it waits", lingering, err)
 	}
-	assertOutboxCount(t, pool, "linger_close", 1)
-	if started := superviseRequests(t, pool, "start"); len(started) != 1 || started["LEGION-208/tester"] != 1 {
-		t.Fatalf("the close started %v, want the tester's check look alone and no merger", started)
+	assertOutboxCount(t, pool, "linger_close", 0)
+	if started := superviseRequests(t, pool, "start"); len(started) != 0 {
+		t.Fatalf("the move started %v, want nobody: no merger, and no role works verifying", started)
 	}
-	if check := productionCheck(t, pool, "LEGION-208"); check == nil || !check.Open() || check.MergeSHA != "merge" || check.Looks != 1 {
-		t.Fatalf("the production check = %+v, want it open on merge commit merge at look 1", check)
+	if check := productionCheck(t, pool, "LEGION-208"); check != nil {
+		t.Fatalf("the production check = %+v, want none at the merge", check)
 	}
 	if got := messageBodies(t, pool); len(got) != 0 {
 		t.Fatalf("Dispatch messages = %q, want none: the daemon posts no packet", got)

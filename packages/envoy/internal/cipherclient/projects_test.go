@@ -4,6 +4,7 @@ package cipherclient
 
 import (
 	"context"
+	"net/http"
 	"net/url"
 	"reflect"
 	"strings"
@@ -18,6 +19,7 @@ import (
 // none, and a value that is no list is an error naming the variable rather than a trade that
 // quietly names fewer projects than its session asked for.
 func TestTradeProjectsReadsAgentSecretsProjects(t *testing.T) {
+	t.Parallel()
 	// The spelling a deployment sets, written out rather than read off ProjectsVar, so a renamed
 	// constant fails here instead of reading a variable nobody sets.
 	const variable = "AGENT_SECRETS_PROJECTS"
@@ -46,6 +48,7 @@ func TestTradeProjectsReadsAgentSecretsProjects(t *testing.T) {
 // reads them, and a client given none sends no projects parameter at all, so every trade that
 // names none reads exactly as it did before the parameter existed.
 func TestATradeSendsTheProjectsItWasGiven(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		projects []string
 		want     []string
@@ -61,6 +64,7 @@ func TestATradeSendsTheProjectsItWasGiven(t *testing.T) {
 		client, err := New(Config{
 			BrokerURL: cipheraddr.New(broker.URL()), Key: testKey(t), Session: "ada-box-1", Projects: c.projects,
 			Subject: &scriptedSource{token: "person.token", tokenType: oauthwire.SubjectTokenTypePerson, describe: "a person's sign-in"},
+			HTTP:    &http.Client{Transport: ownTransport(t)},
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -78,6 +82,7 @@ func TestATradeSendsTheProjectsItWasGiven(t *testing.T) {
 // so a caller that built one from somewhere other than TradeProjects cannot send it a list it
 // refuses at every trade.
 func TestNewRefusesProjectsThatAreNoList(t *testing.T) {
+	t.Parallel()
 	_, err := New(Config{
 		BrokerURL: cipheraddr.New("http://broker.test"), Key: testKey(t), Projects: []string{"PUB", "PRIV"},
 		Subject: &scriptedSource{token: "t", tokenType: oauthwire.SubjectTokenTypePerson, describe: "a person's sign-in"},

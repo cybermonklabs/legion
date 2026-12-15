@@ -20,8 +20,8 @@ import (
 // JSON. On production's profiles of 2026-11-19 and 2026-11-20 the trees alone held 63.9 MB at the
 // window's start and 73.9 MB at its end, and the cache's entries 6.9 MB and 5.4 MB more, against
 // a bound of 67.1 MB. Half the trees go in each way a tree enters the cache: read here
-// (DisplayJSONOf), and handed over as a stored tree, copied by append as texttrees.Read copies a
-// row (PutStoredDisplayTree).
+// (DisplayJSONOf), and handed over as a stored tree, copied by append as texttrees.Table.ReadKeys
+// copies a row (PutStoredDisplayTree).
 func TestTheDisplayCacheHoldsNoMoreLiveHeapThanItsBound(t *testing.T) {
 	useEmptyDisplayCache(t, DisplayCacheBytes)
 
@@ -44,10 +44,10 @@ func TestTheDisplayCacheHoldsNoMoreLiveHeapThanItsBound(t *testing.T) {
 	after := liveHeap()
 	holding := after - before
 	t.Logf("%d trees read, %d bytes of JSON among them; the cache charges %d bytes of its %d bound, and the live heap rose %d bytes",
-		built, charged, displayCache.Held(), int64(DisplayCacheBytes), holding)
+		built, charged, displayCache().Held(), int64(DisplayCacheBytes), holding)
 	if holding > DisplayCacheBytes {
 		t.Errorf("the display-tree cache, full, holds %d bytes of live heap, over its bound of %d bytes (DisplayCacheBytes): it charges the bytes of each tree's JSON, %d, and not what holding the tree and its entry costs the heap",
-			holding, int64(DisplayCacheBytes), displayCache.Held())
+			holding, int64(DisplayCacheBytes), displayCache().Held())
 	}
 }
 
@@ -87,7 +87,7 @@ func TestTheDisplayCacheTurnedOver60TimesHoldsNoMoreLiveHeapThanItsBound(t *test
 			before := liveHeap()
 			puts := 0
 			put := func() int64 {
-				// Copied by append, as texttrees.Read copies a stored row.
+				// Copied by append, as texttrees.Table.ReadKeys copies a stored row.
 				tree := append(json.RawMessage(nil), source[:length+puts%200]...)
 				PutStoredDisplayTree(TextSum(strconv.Itoa(puts)), DisplayLatest, tree)
 				charge := displayCacheEntrySize(tree)
@@ -103,7 +103,7 @@ func TestTheDisplayCacheTurnedOver60TimesHoldsNoMoreLiveHeapThanItsBound(t *test
 				put()
 			}
 			holding := liveHeap() - before
-			held := displayCache.Held()
+			held := displayCache().Held()
 			entries, arrays := 0, int64(0)
 			for sum := int64(0); sum < held; entries++ {
 				charge := charges[(puts-1-entries)%len(charges)]
@@ -147,7 +147,7 @@ func TestEachWayIntoTheDisplayCacheChargesATreeItsArrayItsKeyAndItsEntry(t *test
 			useEmptyDisplayCache(t, DisplayCacheBytes)
 			tree := way.put()
 			want := int64(cap(tree)) + int64(unsafe.Sizeof(displayCacheKey{})) + displayCacheEntryBytes
-			if got := displayCache.Held(); got != want {
+			if got := displayCache().Held(); got != want {
 				t.Errorf("the cache charges %d bytes for a tree of %d bytes in an array of %d, want %d: the array, the key's %d bytes and the entry's %d",
 					got, len(tree), cap(tree), want, unsafe.Sizeof(displayCacheKey{}), displayCacheEntryBytes)
 			}
@@ -159,9 +159,13 @@ func TestEachWayIntoTheDisplayCacheChargesATreeItsArrayItsKeyAndItsEntry(t *test
 // until the test ends.
 func useEmptyDisplayCache(t *testing.T, limit int64) {
 	t.Helper()
-	held := displayCache
-	displayCache = bytelru.New[displayCacheKey, json.RawMessage](limit)
-	t.Cleanup(func() { displayCache = held })
+	held, heldBound := displayCache, displayCacheBound
+	cache := bytelru.New[displayCacheKey, json.RawMessage](limit)
+	displayCache = func() *bytelru.Cache[displayCacheKey, json.RawMessage] { return cache }
+	displayCacheBound = func() int64 { return limit }
+	t.Cleanup(func() {
+		displayCache, displayCacheBound = held, heldBound
+	})
 }
 
 // liveHeap is the bytes of heap still live after two collections.

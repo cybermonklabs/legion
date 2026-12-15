@@ -10,3 +10,12 @@ export const READING_PANE_WIDTH = 1280;
 export function hasReadingPane(page: Page): boolean {
   return (page.viewportSize()?.width ?? 0) >= READING_PANE_WIDTH;
 }
+
+/** The width below which the Inbox draws a phone's layout (`PHONE_VIEWPORT_QUERY`): the page's
+ *  one bar, and a reading view under one strip. */
+export const PHONE_WIDTH = 768;
+
+/** Whether this page is a phone's, for the Inbox's phone layout. */
+export function isPhone(page: Page): boolean {
+  return (page.viewportSize()?.width ?? PHONE_WIDTH) < PHONE_WIDTH;
+}

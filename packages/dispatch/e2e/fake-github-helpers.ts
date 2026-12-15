@@ -17,8 +17,15 @@ interface FakeGithubRepo {
       title: string;
       body?: string;
       head_ref?: string;
+      head_repo?: string;
       base_ref?: string;
       updated_at?: string;
+      merged_at?: string;
+      merge_commit_sha?: string;
+      author?: string;
+      created_at?: string;
+      labels?: readonly string[];
+      messages?: readonly string[];
     }
   >;
   readonly check_runs?: Record<
@@ -53,7 +60,9 @@ interface FakeGithubRepo {
  * derives the branch commit from their content, so a re-seed with different
  * files moves the commit exactly like a push. `pulls` (keyed by number), and
  * `check_runs` and `workflow_runs` (keyed by commit sha), answer the issue
- * header's GitHub link; `check_runs` also answers the results read of a check
+ * header's GitHub link; `pulls` also answers GitHub's issues read of the same
+ * number, which a reference card makes for a pull request's address, with its
+ * `title` and `body`; `check_runs` also answers the results read of a check
  * CI proves, which takes a run's `completed_at`, `html_url` and `output` (each
  * answered as GitHub answers a run that has none when unset), and
  * `check_run_faults` (keyed by commit sha) makes that commit's check-runs read
@@ -71,11 +80,12 @@ export async function seedFakeGithub(repos: Record<string, FakeGithubRepo>): Pro
   await putFakeGithubRepos(repos);
 }
 
-/** How many times the server read each commit's check runs from the fake GitHub since the last
- * seed, keyed by "owner/repo" and then by commit sha, from `GET /__fixture/requests`, whose
- * answer is `{check_runs: {"owner/repo": {"<sha>": <count>}}}`. Each page is one read, a
- * faulted read is counted as well, and every seed (`seedFakeGithub`, `resetFakeGithub`) starts
- * the counts again from none. Only a row that seeded the fake reads it. */
+/** Reads the check_runs field from `GET /__fixture/requests`: check-runs reads since the last
+ * seed, keyed by "owner/repo" and then by commit sha. The full answer is
+ * `{check_runs: {"owner/repo": {"<sha>": <count>}}, paths: {"<pathname>": <count>}}`.
+ * Each check-runs page is one read, faulted reads included; paths counts only non-fixture GETs.
+ * Every seed (`seedFakeGithub`, `resetFakeGithub`) clears both counters.
+ * Only a row that seeded the fake reads them. */
 export async function fakeGithubCheckRunReads(): Promise<Record<string, Record<string, number>>> {
   const response = await fetch(
     `http://127.0.0.1:${harnessPorts().fakeGithub.port}/__fixture/requests`

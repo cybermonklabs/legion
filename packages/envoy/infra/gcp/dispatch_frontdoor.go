@@ -64,10 +64,11 @@ const (
 	dispatchServeMount  = "/etc/tailscale"
 	dispatchServeConfig = dispatchServeMount + "/serve.json"
 
-	// dispatchFrontDoorUID is the one uid every container of a front-door pod runs as: the envoy
-	// image's own user (`envoy`, uid 999 in its /etc/passwd), which cert-publish, on
-	// frontDoorToolsImage, runs as. tailscaled writes its certificate cache owner-only, so cert-seed,
-	// tailscaled, the advertiser and cert-publish must share it (tailnetPodSecurity).
+	// dispatchFrontDoorUID is the one uid every container of a front-door pod runs as
+	// (restrictedPodSecurity): the envoy image's own user (`envoy`, uid 999 in its /etc/passwd),
+	// which cert-publish, on frontDoorToolsImage, runs as. tailscaled writes its certificate cache
+	// owner-only, so cert-seed, tailscaled, the advertiser and cert-publish must share it
+	// (clusteredHubTailnetUID gives tailscaled's reasons in full).
 	dispatchFrontDoorUID = 999
 
 	// dispatchFrontDoorGraceSeconds is the front-door pod's terminationGracePeriodSeconds: the
@@ -522,8 +523,9 @@ func newDispatchTailscaleService(ctx *pulumi.Context, comp *Dispatch, s dispatch
 // write it, and ConfigMap <hostname>-serve. It returns the pod and the options that Deployment
 // registers with. service is the Tailscale Service newDispatchTailscaleService declared and
 // waitFor the Cloud SQL instance the component makes, none for one existingDatabaseInstance names,
-// all of which that Deployment waits for; authKeySecret names the Secret holding TS_AUTHKEY.
-func newDispatchFrontDoor(ctx *pulumi.Context, s dispatchSettings, service *tailscale.Service, waitFor []pulumi.Resource, authKeySecret string, metadata func(string) *metav1.ObjectMetaArgs, child []pulumi.ResourceOption) (corev1.PodSpecArgs, []pulumi.ResourceOption, error) {
+// all of which that Deployment waits for. With identity set, GKE gets the Google account's token
+// for the tailscale container. Otherwise the container reads TS_AUTHKEY from the auth-key Secret.
+func newDispatchFrontDoor(ctx *pulumi.Context, s dispatchSettings, service *tailscale.Service, waitFor []pulumi.Resource, identity *TailnetIdentityArgs, metadata func(string) *metav1.ObjectMetaArgs, child []pulumi.ResourceOption) (corev1.PodSpecArgs, []pulumi.ResourceOption, error) {
 	name := s.hostname + "-tailnet"
 	tlsName := name + "-tls"
 	serveName := s.hostname + "-serve"
@@ -533,7 +535,8 @@ func newDispatchFrontDoor(ctx *pulumi.Context, s dispatchSettings, service *tail
 	// The front door's pods run as an account of their own, so the one write they need, to the
 	// TLS Secret, is granted to them and to neither the app nor the listener, and the account the
 	// app's federation trusts (serviceAccountSubject) holds no such grant.
-	if _, err := corev1.NewServiceAccount(ctx, name, &corev1.ServiceAccountArgs{Metadata: metadata(name)}, child...); err != nil {
+	account, err := corev1.NewServiceAccount(ctx, name, &corev1.ServiceAccountArgs{Metadata: tailnetIdentityAccountMeta(metadata(name), identity)}, child...)
+	if err != nil {
 		return corev1.PodSpecArgs{}, nil, err
 	}
 	// The certificate Secret, keys tls.crt, tls.key and acme-account.key.pem: declared with no data,
@@ -581,12 +584,14 @@ func newDispatchFrontDoor(ctx *pulumi.Context, s dispatchSettings, service *tail
 		socks5Server = "0.0.0.0:" + strconv.Itoa(dispatchSOCKS5Port)
 	}
 	host := tailnetServiceHost{
-		paths: paths.service, name: s.hostname,
-		authKeySecret: authKeySecret, authKeyKey: "TS_AUTHKEY",
+		paths: paths.service, name: s.hostname, identity: identity,
 		tags: s.tags, serveConfig: dispatchServeConfig,
 		socks5Server: socks5Server,
 		graceSeconds: dispatchFrontDoorGraceSeconds,
 		certificate:  fqdn,
+	}
+	if identity == nil {
+		host.authKeySecret, host.authKeyKey = s.hostname+tailnetAuthKeySuffix, "TS_AUTHKEY"
 	}
 
 	// The serve config is rendered from the component's own names alone. It still waits for the
@@ -615,7 +620,7 @@ func newDispatchFrontDoor(ctx *pulumi.Context, s dispatchSettings, service *tail
 	// the namespace), so tailscaled, the advertiser and cert-seed hold no credential to the cluster.
 	pod := corev1.PodSpecArgs{
 		ServiceAccountName: pulumi.String(name), AutomountServiceAccountToken: pulumi.Bool(false), EnableServiceLinks: pulumi.Bool(false),
-		SecurityContext:               tailnetPodSecurity(dispatchFrontDoorUID),
+		SecurityContext:               restrictedPodSecurity(dispatchFrontDoorUID),
 		TerminationGracePeriodSeconds: pulumi.Int(dispatchFrontDoorGraceSeconds),
 		InitContainers: corev1.ContainerArray{
 			// Runs to completion before tailscaled starts (not a sidecar), as the pod's uid, so the
@@ -623,7 +628,7 @@ func newDispatchFrontDoor(ctx *pulumi.Context, s dispatchSettings, service *tail
 			corev1.ContainerArgs{
 				Name: pulumi.String("cert-seed"), Image: pulumi.String(s.images.tailscale), Command: seedCommand, Args: seedArgs,
 				VolumeMounts: corev1.VolumeMountArray{stateMount, tlsMount},
-				Resources:    resources("100m", "128Mi"), SecurityContext: tailnetContainerSecurity(),
+				Resources:    resources("100m", "128Mi"), SecurityContext: restrictedContainerSecurity(),
 			},
 		},
 		Containers: corev1.ContainerArray{
@@ -639,7 +644,7 @@ func newDispatchFrontDoor(ctx *pulumi.Context, s dispatchSettings, service *tail
 				},
 				StartupProbe: tailnetServiceStartup(host), ReadinessProbe: tailnetServiceReadiness(host), LivenessProbe: tailnetServiceLiveness(host),
 				Lifecycle: tailnetPreStop(host),
-				Resources: resources("500m", "512Mi"), SecurityContext: tailnetContainerSecurity(),
+				Resources: resources("500m", "512Mi"), SecurityContext: restrictedContainerSecurity(),
 			},
 			// The claim gate in the background, then the publishing loop. HOSTNAME is the pod's name
 			// from the API, not the container's hostname: the gate keys its claims and registry
@@ -652,7 +657,7 @@ func newDispatchFrontDoor(ctx *pulumi.Context, s dispatchSettings, service *tail
 				VolumeMounts: corev1.VolumeMountArray{stateMount, tlsMount,
 					corev1.VolumeMountArgs{Name: pulumi.String("token"), MountPath: pulumi.String(dispatchServiceAccountTokenDir), ReadOnly: pulumi.Bool(true)},
 				},
-				Resources: resources("100m", "128Mi"), SecurityContext: tailnetContainerSecurity(),
+				Resources: resources("100m", "128Mi"), SecurityContext: restrictedContainerSecurity(),
 			},
 			// The advertiser (tailnetAdvertiserScript, with the Service's name as its certificate):
 			// it advertises the Service once the gate's flag names this pod's node, orders the name's
@@ -662,7 +667,7 @@ func newDispatchFrontDoor(ctx *pulumi.Context, s dispatchSettings, service *tail
 			corev1.ContainerArgs{
 				Name: pulumi.String("advertiser"), Image: pulumi.String(s.images.tailscale), Command: advertiserCommand, Args: advertiserArgs,
 				VolumeMounts: corev1.VolumeMountArray{stateMount},
-				Resources:    resources("100m", "128Mi"), SecurityContext: tailnetContainerSecurity(),
+				Resources:    resources("100m", "128Mi"), SecurityContext: restrictedContainerSecurity(),
 			},
 		},
 		Volumes: corev1.VolumeArray{
@@ -695,7 +700,14 @@ func newDispatchFrontDoor(ctx *pulumi.Context, s dispatchSettings, service *tail
 	// Cloud SQL instance the component makes because an availability-type change updates that
 	// instance in place and restarts it: the name must come back only once the database it fronts
 	// is back. An instance existingDatabaseInstance names is one the component never restarts, and
-	// waitFor holds nothing for it.
-	opts := []pulumi.ResourceOption{pulumi.DependsOn(append([]pulumi.Resource{serve, tlsSecret, service}, waitFor...))}
+	// waitFor holds nothing for it. With identity it waits for the ServiceAccount too: GKE gives a
+	// pod the Google account's token only once the account carries the annotation, so a pod started
+	// before it, on the update that moves a front door from the key to the identity, could not log
+	// in.
+	deps := []pulumi.Resource{serve, tlsSecret, service}
+	if identity != nil {
+		deps = append(deps, account)
+	}
+	opts := []pulumi.ResourceOption{pulumi.DependsOn(append(deps, waitFor...))}
 	return pod, opts, nil
 }

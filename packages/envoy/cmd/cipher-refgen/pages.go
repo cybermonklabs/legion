@@ -1,9 +1,11 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"go/ast"
 	"go/token"
+	"io"
 	"regexp"
 	"sort"
 	"strconv"
@@ -15,6 +17,8 @@ import (
 const (
 	helperDir = envoyDir + "/internal/cipher/helper"
 	cliDir    = envoyDir + "/cmd/cipher"
+	// storesDir holds the secret stores' packages, each of which checkExitCodes holds to no os.Exit.
+	storesDir = envoyDir + "/internal/cipher/secretstore"
 )
 
 func frontMatter(title, description, from string) string {
@@ -51,6 +55,60 @@ func readAPI(root string) (*api, error) {
 		}
 	}
 	return &api{g: g, routes: routes, classes: classes, outcomes: outcomes}, nil
+}
+
+// writeRefusals prints the coded refusals from the route and authentication tables.
+// Bodies lists the top-level JSON fields of each documented refusal body.
+func writeRefusals(w io.Writer, a *api) error {
+	auth := make(map[string][]outcome, len(a.classes))
+	for _, class := range a.classes {
+		auth[class.Wrapper] = class.Refusals
+	}
+	type body struct{ code, typ string }
+	bodyTypes := map[body]struct{}{}
+	routes := make(map[string][]string, len(a.routes))
+	for i, r := range a.routes {
+		codes := map[string]struct{}{}
+		for _, outcomes := range [2][]outcome{auth[r.Wrapper], a.outcomes[i]} {
+			for _, o := range outcomes {
+				if o.Code == "" {
+					continue
+				}
+				codes[strconv.Itoa(o.Status)+" "+o.Code] = struct{}{}
+				if o.RespType != "" {
+					bodyTypes[body{o.Code, o.RespType}] = struct{}{}
+				}
+			}
+		}
+		routes[r.Method+" "+r.Pattern] = sortedKeys(codes)
+	}
+	fieldsByCode := map[string]map[string]struct{}{}
+	for body := range bodyTypes {
+		ref, err := a.g.localStruct(body.typ)
+		if err != nil {
+			return err
+		}
+		fields, err := a.g.fields(ref)
+		if err != nil {
+			return err
+		}
+		names := fieldsByCode[body.code]
+		if names == nil {
+			names = make(map[string]struct{}, len(fields))
+			fieldsByCode[body.code] = names
+		}
+		for _, field := range fields {
+			names[field.Name] = struct{}{}
+		}
+	}
+	bodies := make(map[string][]string, len(fieldsByCode))
+	for code, fields := range fieldsByCode {
+		bodies[code] = sortedKeys(fields)
+	}
+	return json.NewEncoder(w).Encode(struct {
+		Routes map[string][]string `json:"routes"`
+		Bodies map[string][]string `json:"bodies"`
+	}{Routes: routes, Bodies: bodies})
 }
 
 // apiPage is the HTTP API reference: the credentials routes take, then every route with its
@@ -163,7 +221,7 @@ func apiPage(a *api) (string, error) {
 				}
 				doc := ref.doc()
 				if doc == "" {
-					return "", fmt.Errorf("%s: %s is one of several answers of %s %s, so it needs a doc comment saying when", g.src.at(ref.spec), typeName, r.Method, r.Pattern)
+					return "", fmt.Errorf("%s: %s is one of several answers of %s %s, so it needs a doc comment saying when", ref.src.at(ref.spec), typeName, r.Method, r.Pattern)
 				}
 				fmt.Fprintf(&b, "\n%s:\n\n", strings.TrimSuffix(lead(typeName, doc), "."))
 				if err := g.writeFields(&b, ref, ""); err != nil {

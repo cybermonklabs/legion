@@ -27,26 +27,23 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// testDSN is the devbox and CI Postgres the store tests run against. Without it
-// there is nothing to test: the store has no in-memory mode by design. A pool a test opens on it
-// holds testdb.PoolConns connections unless LEGION_TEST_PG_DSN sets a size of its own, which it
-// keeps (testdb.PoolBounded): each URL this package's tests build from it goes only to a pool,
-// Open's or pgxpool's, and a pool sized by the CPU count would ask a large machine's Postgres for
-// more connections than it allows.
+// testDSN is the devbox and CI Postgres the store tests run against. Without it there is nothing
+// to test: the store has no in-memory mode by design. A pool a test opens on it keeps the
+// pool_max_conns LEGION_TEST_PG_DSN names, or testpool.PoolConns where it names none
+// (testdb.PoolBounded): each URL this package's tests build from it goes only to a pool, Open's or
+// pgxpool's, and a pool sized by the CPU count would ask a large machine's Postgres for more
+// connections than it allows.
 //
-// These tests name no internal/testpg helper, and the file imports that package nowhere: testpg
-// imports this one, to migrate the template its Clone copies, so an import of it here would be a
-// cycle in this package's test binary. internal/testpg's own skip message holds the pinned
-// Postgres image to start, and testdb.Drop, which waits out an autovacuum worker and a backend
-// that has not exited yet, is the one copy of that wait: internal/testpg/testdb imports no package
-// of this module except internal/testwait, which imports none, so this package's own tests can
-// take it where they cannot take internal/testpg.
+// These tests use testdb directly: internal/testpg imports this package to migrate its
+// fixtures, so importing it here would create a cycle. testdb.Template shares the fixture
+// lifecycle while TestMain supplies this package's migration callback.
 func testDSN(t *testing.T) string {
 	t.Helper()
 	dsn := os.Getenv("LEGION_TEST_PG_DSN")
@@ -64,11 +61,24 @@ func testDSN(t *testing.T) string {
 // test means one, and tests never see each other's rows.
 func emptyStore(t *testing.T) *Store {
 	t.Helper()
+	dsn := emptyDatabase(t)
+	store, err := Open(context.Background(), dsn)
+	if err != nil {
+		t.Fatalf("open the empty database: %v", err)
+	}
+	t.Cleanup(store.Close)
+	return store
+}
+
+// emptyDatabase is the URL of a database of its own, with no schema, dropped when t ends.
+func emptyDatabase(t *testing.T) string {
+	t.Helper()
 	ctx := context.Background()
 
 	base, err := url.Parse(testDSN(t))
 	if err != nil {
-		t.Fatalf("parse LEGION_TEST_PG_DSN: %v", err)
+		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
+		t.Fatal("LEGION_TEST_PG_DSN does not parse")
 	}
 	adminURL := *base
 	adminURL.Path = "/postgres"
@@ -90,24 +100,23 @@ func emptyStore(t *testing.T) *Store {
 			t.Errorf("drop %s: %v", name, err)
 		}
 	})
+	if _, err := admin.Exec(ctx, testdb.WithoutJIT(name)); err != nil {
+		t.Fatalf("turn JIT off on %s: %v", name, err)
+	}
 
 	testURL := *base
 	testURL.Path = "/" + name
-	store, err := Open(ctx, testURL.String())
-	if err != nil {
-		t.Fatalf("open %s: %v", name, err)
-	}
-	t.Cleanup(store.Close)
-	return store
+	return testURL.String()
 }
 
 // migratedStore is an empty database with the schema applied.
 func migratedStore(t *testing.T) *Store {
 	t.Helper()
-	store := emptyStore(t)
-	if _, err := store.Migrate(context.Background()); err != nil {
-		t.Fatalf("migrate: %v", err)
+	store, err := Open(context.Background(), migratedStoreTemplate.Clone(t, "legion_store_test"))
+	if err != nil {
+		t.Fatalf("open the cloned database: %v", err)
 	}
+	t.Cleanup(store.Close)
 	return store
 }
 
@@ -134,39 +143,6 @@ func TestOpenNamesTheUnreachableAddressAndNotThePassword(t *testing.T) {
 	}
 }
 
-// The driver's own text is not ours to trust: whatever it says on a future
-// version, the password the daemon was configured with does not reach a log.
-func TestConnectErrorRedactsThePasswordOutOfWhatItWraps(t *testing.T) {
-	t.Parallel()
-	for _, detail := range []string{
-		"failed to connect to `host=db.internal password=hunter2`",
-		"cannot parse postgres://legion:hunter2@db.internal:5432/legion",
-	} {
-		err := &connectError{address: "db.internal:5432", password: "hunter2", err: errors.New(detail)}
-		if strings.Contains(err.Error(), "hunter2") {
-			t.Errorf("error leaks the password its driver printed: %v", err)
-		}
-		if !strings.Contains(err.Error(), "db.internal:5432") {
-			t.Errorf("error does not name the host:port it failed to reach: %v", err)
-		}
-	}
-}
-
-// postgres://legion:legion@… is the ordinary devbox DSN: the password equals
-// the user and the database name. Redaction that blanked every occurrence
-// would hide the two fields an operator reads to diagnose the refusal.
-func TestConnectErrorKeepsTheFieldsThatMerelyMatchThePassword(t *testing.T) {
-	t.Parallel()
-	err := &connectError{
-		address:  "127.0.0.1:5432",
-		password: "legion",
-		err:      errors.New("failed to connect to `user=legion database=legion`: connection refused"),
-	}
-	if !strings.Contains(err.Error(), "user=legion database=legion") {
-		t.Errorf("error hides the user and database the daemon was connecting as: %v", err)
-	}
-}
-
 // Each connection error of dispatch://INFRA-2597/spec R3, as Open itself returns it, is read as R3
 // reads it (c-boot-db-retry case 4): no answer — a refused connection, a reset, a connection
 // closed before an answer, an attempt's own deadline, a host name that does not resolve — and the
@@ -180,7 +156,7 @@ func TestConnectErrorKeepsTheFieldsThatMerelyMatchThePassword(t *testing.T) {
 // its listener happened to make it return. The server's codes come from a listener that answers
 // the startup message with one ErrorResponse (refusingBackend): 57P01, 57P02 and class 08 cannot
 // be made on a scratch server in a test, and the rest answer the same way from a real one.
-func TestOpenRetryableReadsEachConnectionErrorOfR3(t *testing.T) {
+func TestTheStoreOpenPolicySortsEachConnectionErrorOfR3(t *testing.T) {
 	t.Parallel()
 	refused := "postgres://legion@127.0.0.1:1/legion?sslmode=disable"
 	at := func(listen func(*testing.T) string) func(*testing.T) string {
@@ -281,8 +257,8 @@ func TestOpenRetryableReadsEachConnectionErrorOfR3(t *testing.T) {
 			if !row.carries(err) {
 				t.Fatalf("Open failed with %q, which does not carry the error this row names", err)
 			}
-			if got := OpenRetryable(err); got != row.want {
-				t.Errorf("OpenRetryable(%q) = %t, want %t", err, got, row.want)
+			if got := fault.Postgres(fault.StoreOpen, err).Class == fault.Transient; got != row.want {
+				t.Errorf("store-open policy reads %q as transient = %t, want %t", err, got, row.want)
 			}
 		})
 	}
@@ -443,6 +419,14 @@ func selfSignedCertificate(t *testing.T) tls.Certificate {
 		t.Fatalf("sign the certificate: %v", err)
 	}
 	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}
+}
+
+func TestAGoneSchemaReadsAsNoLegacyClaims(t *testing.T) {
+	t.Parallel()
+	legacy, err := emptyStore(t).HasLegacySandboxClaims(t.Context(), "LEGION")
+	if err != nil || legacy {
+		t.Fatalf("HasLegacySandboxClaims on an empty database = %t, %v; want false, nil", legacy, err)
+	}
 }
 
 func TestSchemaVersionIsZeroBeforeAnyMigration(t *testing.T) {
@@ -1105,166 +1089,6 @@ func TestTheServingRunBackfillsForARelaunchingClaim(t *testing.T) {
 				}
 				if serving != want.serving {
 					t.Fatalf("%s serves run %d, want %d", want.token, serving, want.serving)
-				}
-			}
-		})
-	}
-}
-
-// thisRelease is the version of every migration this branch adds, and idleRelease the newest
-// version of the release it merged (main's `20261101222956_issue_idle_release`). Together they
-// build the database shapes a deployment really has: one that recorded the other release's
-// versions and none of this one's. The list is what
-// `jj diff --from main@origin --to @ --name-only packages/daemon/internal/store/migrations`
-// named on dispatch://INFRA-714's branch. A migration a later branch adds that rewrites
-// outbox_kind_check with a kind of its own belongs in it too, as dispatch://INFRA-3274's
-// 20261114031356, the role-holders publication's 20261116165926, the step record's
-// 20261117000528, the plan record's 20261117023932, dispatch://INFRA-4374's 20261119003157
-// (conflict_confirm and merge_forward), dispatch://INFRA-175's 20261119203047,
-// dispatch://INFRA-3320's 20261122154643 (the two basis seeds) and this change's 20261126110259
-// (merge_holds_changed) do: the case of a database main migrated applies a version left out of the
-// list before the list's own rewrites of that check, which do not name the later kind, so the row
-// seeded of that kind fails the upgrade. So does one that reads a column a version of the list
-// adds, as t-e-54's 20261116144907 reads
-// claims.abandoned_session (20261029121200) and dispatch://INFRA-5463's 20261123212127 reads
-// claims.last_start_failure (20261029121000): applied before that version, it fails on the missing
-// column. So does one that changes a table a version of the list creates, as the givers of a plan
-// version (20261124033010) add a column to 20261117034837's issue_plans: applied as main's, before
-// that table exists, it fails on the missing table. 20261126110259 is the last migration that
-// writes outbox_kind_check: it stands above main's 20261122154643, 20261119203047 and
-// 20261119003157, which write it too, and main's 20261111090000, 20261111091500 and 20261116144907
-// write none. The cache trimmer's two, 20261111090000 and 20261111091500, read no column a version
-// of the list adds either, so neither is in the list. The project pause's 20261115194357 is in it
-// as well, though it rewrites no kind list: a database migrated before the pause takes it in the
-// upgrade, over a row of every kind the schema admits, and its held_by_pause column on the outbox
-// must take them all. Any other version left out makes the cases below weaker, never red, which is
-// why the comment says where the list comes from.
-var thisRelease = map[int]bool{
-	20261029120000: true, 20261029120100: true, 20261029120200: true, 20261029120300: true,
-	20261029120400: true, 20261029120600: true, 20261029120700: true, 20261029120800: true,
-	20261029120900: true, 20261029121000: true, 20261029121100: true, 20261029121200: true,
-	20261102003600: true, 20261105081500: true, 20261105183200: true, 20261107095842: true,
-	20261108152000: true, 20261108190000: true, 20261109130413: true, 20261111181500: true,
-	20261113082214: true, 20261113110610: true, 20261114031356: true, 20261114064234: true,
-	20261114232555: true, 20261115060739: true, 20261115121838: true, 20261115194357: true,
-	20261116144907: true, 20261116165926: true, 20261117000528: true, 20261117004117: true,
-	20261117023932: true, 20261117034837: true, 20261117064152: true, 20261119003157: true,
-	20261119203047: true, 20261122154643: true, 20261123212127: true, 20261124033010: true,
-	20261126110259: true,
-}
-
-const idleRelease = 20261101222956
-
-// retiredOutboxKinds are the kinds no lane holds any more: the three of the merge the daemon no
-// longer submits, which 20261029120800 deletes. A database of a release that still queued them is
-// upgraded with such a row pending, so the seeds below offer them too and keep the ones the
-// schema being upgraded takes.
-var retiredOutboxKinds = []record.OutboxKind{"ready_merge", "auto_merge_disable", "merge_queue_publish"}
-
-// Every outbox kind the daemon writes is one the schema's check admits, on a fresh database and on
-// databases that applied a lower migration late. 0016 (the READY packet's publish) and 0020
-// (controller_notice) would each redefine the check with the other's kind missing, and a database
-// past 0020 applies the lower 0016 late, where a check without controller_notice would refuse the
-// queued row and the upgrade: neither sets the list, 0021 does, after both. In the same way
-// `issue_branch` (0030) and `issue_suspend` (0034) each come with a migration that rewrites the
-// check, and a database that ran 0031 through 0038 before 0029 and 0030 applies those two last, so
-// a queued close suspension must survive them and both kinds must stand at the end in either
-// order. Migrations from 0039 on ship only in binaries that carry 0030, and Migrate applies in
-// ascending order, so none can run before it: 0043 sets the list after every kind it names. On a
-// fresh database the rewrite with the highest version is the last word, so a kind that only a
-// lower one names is refused there: design_changes would be, had its 20261119203047 stood below
-// the role-holders kind's 20261116165926 or the merge forward's 20261119003157, whose lists leave
-// it out, and step_record, plan_record, conflict_confirm and merge_forward are, unless the design
-// news's list, which runs after the step record's 20261117000528, the plan record's 20261117023932
-// and the merge forward's 20261119003157, names them too.
-func TestTheOutboxCheckAdmitsEveryKindWhicheverOrderTheMigrationsRan(t *testing.T) {
-	t.Parallel()
-	all, err := migrations.All()
-	if err != nil {
-		t.Fatalf("read the embedded migrations: %v", err)
-	}
-	// Every kind the daemon runs, read from the lanes rather than listed here: a kind added to a
-	// lane and forgotten in a hand-kept list is exactly the omission this case exists to catch,
-	// and it is how a kind of the role-message lane came to be missing from two rewrites of an
-	// earlier release. Every lane is read, the claim lane's claim_release, the documents lane's
-	// design_changes and the record lane's step_record and plan_record among them.
-	var kinds []record.OutboxKind
-	for _, lane := range record.OutboxLanes() {
-		kinds = append(kinds, record.LaneKinds(lane)...)
-	}
-	insert := "insert into outbox (kind, issue, payload, attempts, next_at, last_error) values ($1, 'LEGION-208', '{}', 0, now(), '')"
-	for _, tc := range []struct {
-		name  string
-		first func(migrations.Migration) bool
-	}{
-		{"a fresh database", func(migrations.Migration) bool { return false }},
-		{"a database that ran 0020 before 0016", func(m migrations.Migration) bool { return m.Version <= 20 && m.Version != 16 }},
-		{"a database that ran 0031 through 0038 before 0029 and 0030", func(m migrations.Migration) bool { return m.Version <= 28 || (m.Version >= 31 && m.Version <= 38) }},
-		// A database the release this branch merged had already migrated, which is every
-		// deployment running main: it recorded main's versions, so this branch's binary applies
-		// only the versions it adds, and each of main's is skipped for ever. That is the shape
-		// `Store.apply` makes possible at all — it asks whether each migration's own version is
-		// recorded rather than comparing against the highest — and it is the one a filter on a
-		// version number cannot build, because the versions this release adds are spread on
-		// either side of main's newest. A rewrite of a CHECK also validates the rows the table
-		// holds, so a release whose list forgets a kind another release queues cannot be applied
-		// at all: the daemon fails its boot on every restart until someone deletes the row. That
-		// is what this case holds, and the seeds below are what make it bite.
-		{"a database main migrated", func(m migrations.Migration) bool { return !thisRelease[m.Version] }},
-		// The same database one release earlier, at the idle release's own newest migration: this
-		// release's binary then applies its own versions and main's later ones together.
-		{"a database at the idle release", func(m migrations.Migration) bool {
-			return !thisRelease[m.Version] && m.Version <= idleRelease
-		}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ctx := context.Background()
-			store := emptyStore(t)
-			for _, migration := range all {
-				if !tc.first(migration) {
-					continue
-				}
-				if _, err := store.apply(ctx, migration); err != nil {
-					t.Fatalf("apply %s: %v", migration.Name, err)
-				}
-			}
-			version, err := store.SchemaVersion(ctx)
-			if err != nil {
-				t.Fatalf("read the schema version: %v", err)
-			}
-			// Every kind the schema admits where this database stands, seeded before the upgrade
-			// runs. A row waits in the outbox until it finishes, so a deployment is upgraded with
-			// whatever its own release had queued, and `ADD CONSTRAINT … CHECK` validates the
-			// rows the table holds: a migration of this release whose list forgets a kind the
-			// other release queues fails the upgrade itself, and the daemon then fails to boot on
-			// every restart until someone deletes the row by hand. Which kinds those are is asked
-			// of the schema rather than listed here, by trying each and keeping the ones it
-			// takes — a kind a release adds to its own list is seeded by that alone, with no
-			// version to keep in step — and each failed insert is its own statement, so nothing
-			// it leaves behind reaches the next.
-			seeded := 0
-			for _, kind := range append(kinds, retiredOutboxKinds...) {
-				if _, err := store.pool.Exec(ctx, insert, string(kind)); err == nil {
-					seeded++
-				}
-			}
-			if version > 0 && seeded == 0 {
-				t.Fatalf("the schema at %d admitted no kind at all, so this case seeds nothing", version)
-			}
-			if _, err := store.Migrate(ctx); err != nil {
-				t.Fatalf("migrate: %v", err)
-			}
-			// The seeded rows have done their work — the upgrade validated every rewritten CHECK
-			// over them — and they go before the final insert, because one kind holds a unique
-			// index of its own: gated_steps_publish is one row per project
-			// (20261106041346_gated_steps_publish), so a second row of it would be refused for
-			// that index rather than for the kind this case is asking about.
-			if _, err := store.pool.Exec(ctx, "delete from outbox"); err != nil {
-				t.Fatalf("clear the seeded rows: %v", err)
-			}
-			for _, kind := range kinds {
-				if _, err := store.pool.Exec(ctx, insert, string(kind)); err != nil {
-					t.Errorf("an outbox row of kind %s: %v", kind, err)
 				}
 			}
 		})

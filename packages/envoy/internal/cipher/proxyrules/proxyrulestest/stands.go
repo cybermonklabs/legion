@@ -28,9 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 )
 
-// GoogleOptions is what a GoogleStand answers with.
 type GoogleOptions struct {
-	// AccessToken is the token each exchange answers, and "" is a stand-in token of its own.
 	AccessToken string
 	// Lifetime is the answer's expires_in, and zero is an hour. A check that drives a minted
 	// value to within the proxy's five-minute margin names a lifetime of minutes here.
@@ -47,10 +45,8 @@ type GoogleStand struct {
 	refreshes atomic.Int64
 }
 
-// NewGoogleStand builds one. Install it with Service.AnswerWith(stand.Answer).
 func NewGoogleStand(o GoogleOptions) *GoogleStand { return &GoogleStand{options: o} }
 
-// Answer is Google's answer to one refresh.
 func (g *GoogleStand) Answer(w http.ResponseWriter, _ *http.Request, seen Request) bool {
 	if seen.Method != http.MethodPost {
 		http.Error(w, "the Google stand-in token endpoint takes POST, not "+seen.Method, http.StatusMethodNotAllowed)
@@ -84,10 +80,7 @@ func (g *GoogleStand) Answer(w http.ResponseWriter, _ *http.Request, seen Reques
 	return true
 }
 
-// MicrosoftOptions is what a MicrosoftStand answers with.
 type MicrosoftOptions struct {
-	// Tokens is the access token each exchange answers in turn; the last one answers every
-	// exchange after it. None is one stand-in token for every exchange.
 	Tokens []string
 	// IDToken is the id_token the answer carries beside the access token, so a row can pin
 	// that the proxy hands the command no token but the access one. None leaves the field out

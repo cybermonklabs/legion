@@ -14,16 +14,20 @@ import {
 
 import { ApiError, api } from "../../../api/client";
 import type { IssueDetails } from "../../../api/types";
+import { KEY } from "../../decision-card/decision-fixture";
 import { MarginProvider } from "../../margin/margin-context";
+import { DESKTOP_WIDTH, stubViewport } from "../../margin/margin-fixture";
+import { parseIssuePath } from "../../refs/page-routes";
 import { ReferenceNamesProvider } from "../../refs/reference-names";
-import { parseIssuePath } from "../../refs/routes";
 import { KeymapProvider } from "../../shell/KeymapProvider";
-import { issueDetails, KEY } from "../decisions-filter/decisions-fixtures";
+import { decisionsRead, issueDetails } from "../decisions-filter/decisions-fixtures";
 import { presetPath } from "../issue-address";
 import type { Preset } from "../page-words";
-import { FAILED_READ_RETRY } from "./failed-read-line";
+import { FollowingReaderActsProvider } from "../reader-acts";
+import { FAILED_READ_RETRY } from "../tree-focus";
 import { ProvidersSlot } from "./providers";
 import { type SlotsFilled, StageSlot, type ViewSlots } from "./stage";
+import { ViewRowSlot } from "./view-row";
 
 /**
  * What the stage's unit tests share (`stage.test.tsx`, `view-decisions-slot.test.tsx`,
@@ -32,7 +36,9 @@ import { type SlotsFilled, StageSlot, type ViewSlots } from "./stage";
  * provides above the page (`AppProviders`) is what the stage's tests, the Decisions body's
  * drawn test (`DecisionsFilterBody.drawn.test.tsx`) and the outline's reads test
  * (`outline-reads.test.tsx`) draw in; the outline's own tests and the Plan view's
- * (`IssueTree.test.tsx`, `PlanFilterBody.test.tsx`) draw that stack by hand.
+ * (`IssueTree.test.tsx`, `PlanFilterBody.test.tsx`) draw that stack by hand. Details' tests
+ * (`details-more.test.tsx`) draw what they test under the location the browser makes for an
+ * address (`renderAtBrowserEntry`), as the stage's tests do.
  */
 
 /** A navigator that goes nowhere, for a router whose location the case sets itself. */
@@ -61,7 +67,7 @@ interface StageProps extends StageViews {
  *  page's root draws it (`IssueOutlinePage.tsx`): the route read from the address at every
  *  render, and the slots `filled` and `views` give where the case gives them. `held.navigate`
  *  moves the router, as a press of a view's control does. */
-function AddressedStage({ filled, held, issue, views }: StageProps): ReactNode {
+export function AddressedStage({ filled, held, issue, views }: StageProps): ReactNode {
   const { pathname, search } = useLocation();
   held.navigate = useNavigate();
   const route = parseIssuePath(pathname, search);
@@ -73,10 +79,75 @@ function AddressedStage({ filled, held, issue, views }: StageProps): ReactNode {
   );
 }
 
+/** The page's view row and stage at the address the router holds, under the page's own
+ *  providers, as the page's root draws them (`IssueOutlinePage.tsx`), with the route read from the
+ *  address at each draw. Like the shell and every other reader of the address, the root draws
+ *  again whenever the address changes. It logs each draw's address to `located` when supplied.
+ *  The stage draws `views`, followed by `children` under the same page providers. */
+export function ViewRowAndStage({
+  children,
+  issue,
+  located,
+  views,
+}: {
+  readonly children?: ReactNode;
+  readonly issue: IssueDetails;
+  readonly located?: string[];
+  readonly views?: ViewSlots;
+}): ReactNode {
+  const { pathname, search } = useLocation();
+  located?.push(pathname);
+  const route = parseIssuePath(pathname, search);
+  if (route === undefined) throw new Error(`${pathname} names no route`);
+  return (
+    <ProvidersSlot issue={issue} route={route}>
+      <ViewRowSlot issue={issue} route={route} />
+      <StageSlot issue={issue} route={route} views={views} />
+      {children}
+    </ProvidersSlot>
+  );
+}
+
+/** The stage reads, replies read and desktop viewport the view row and stage draw from, stubbed.
+ *  Answers what puts each back in reverse order. `reads` supplies the stage stubs instead of
+ *  installing them. Pass `[]` to leave a caller's stage reads installed. */
+export function stubViewRowReads(reads: { mockRestore(): void }[] = stubReads()): () => void {
+  let restoreReplies: (() => void) | undefined;
+  let restoreViewport: (() => void) | undefined;
+  const restore = () => {
+    try {
+      restoreViewport?.();
+    } finally {
+      try {
+        restoreReplies?.();
+      } finally {
+        for (const read of reads) read.mockRestore();
+      }
+    }
+  };
+  try {
+    const replies = spyOn(api, "listMyReplies").mockResolvedValue({
+      as_of: "2026-10-12T00:00:00Z",
+      limit: 0,
+      offset: 0,
+      rows: [],
+      total: 0,
+    });
+    restoreReplies = () => replies.mockRestore();
+    restoreViewport = stubViewport(DESKTOP_WIDTH);
+    return restore;
+  } catch (error) {
+    restore();
+    throw error;
+  }
+}
+
 /** What the app provides above the page, around `children`: the query client, here `client`,
  *  the keymap, the margin and the names store the page publishes its references' names to, as
- *  the app's shell holds it (`app.tsx`'s `ShellProviders`). Each caller puts its own router
- *  around it. */
+ *  the app's shell holds it (`app.tsx`'s `ShellProviders`), and the watch of the reader's acts
+ *  since the address was followed that the issue page's root starts above its read
+ *  (`IssueOutlinePage.tsx`'s `FollowingReaderActsProvider`). That watch reads the router's
+ *  location, so each caller puts its own router around it. */
 export function AppProviders({
   children,
   client,
@@ -88,7 +159,9 @@ export function AppProviders({
     <QueryClientProvider client={client}>
       <KeymapProvider>
         <MarginProvider>
-          <ReferenceNamesProvider>{children}</ReferenceNamesProvider>
+          <FollowingReaderActsProvider>
+            <ReferenceNamesProvider>{children}</ReferenceNamesProvider>
+          </FollowingReaderActsProvider>
         </MarginProvider>
       </KeymapProvider>
     </QueryClientProvider>
@@ -134,34 +207,47 @@ export function drawStage(
   );
 }
 
-/** The page's stage at `address` under the location the browser makes for it, as a load does or
+/** Draws `children` at `address` under the location the browser makes for it, as a load does or
  *  a fragment typed in the address bar: its key is "default", the one key the router gives every
- *  entry it did not make itself. `follow` draws the stage at another address under that same key,
- *  as the browser changes the fragment alone, with no load. `stage` gives the stage its own slots
- *  (`AddressedStage`). */
-export function drawAtBrowserEntry(
+ *  entry it did not make itself. `follow` draws them at another address under that same key, as
+ *  the browser changes the fragment alone, with no load. */
+export function renderAtBrowserEntry(
   address: string,
-  issue: IssueDetails,
-  stage: StageViews = {}
+  children: ReactNode
 ): RenderResult & { readonly follow: (to: string) => void } {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const draw = (at: string): ReactNode => (
     <Router location={at} navigator={NO_NAVIGATION}>
-      <ProvidedStage {...stage} client={client} held={{}} issue={issue} />
+      {children}
     </Router>
   );
   const view = render(draw(address));
   return { ...view, follow: (to) => view.rerender(draw(to)) };
 }
 
+/** The page's stage at `address` under the location the browser makes for it, as a load does or
+ *  a fragment typed in the address bar (`renderAtBrowserEntry`): `follow` draws the stage at
+ *  another address under the same key, as the browser changes the fragment alone, with no load.
+ *  `stage` gives the stage its own slots (`AddressedStage`). */
+export function drawAtBrowserEntry(
+  address: string,
+  issue: IssueDetails,
+  stage: StageViews = {}
+): RenderResult & { readonly follow: (to: string) => void } {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return renderAtBrowserEntry(
+    address,
+    <ProvidedStage {...stage} client={client} held={{}} issue={issue} />
+  );
+}
+
 /** Which slot the stage drew, by each slot's own mark: a view's body - the Decisions view's, the
- *  Plan view's or the Verification view's - or a case's stand-in view (`data-stand-in-view`), or
- *  the body that draws the outline or a line in its place. */
+ *  Plan view's, the Spec view's or the Verification view's - or a case's stand-in view
+ *  (`data-stand-in-view`), or the body that draws the outline or a line in its place. */
 export function drawnSlot(view: RenderResult): string {
   const { container } = view;
   if (container.querySelector("[data-issue-body]") !== null) return "the body";
   const drawn = container.querySelector(
-    "[data-decisions-body], [data-plan-body], [data-verification-body], [data-stand-in-view]"
+    "[data-decisions-body], [data-plan-body], [data-spec-body], [data-verification-body], [data-stand-in-view]"
   );
   return drawn === null ? "nothing" : "the view";
 }
@@ -245,11 +331,7 @@ export function stubReads(): { mockRestore(): void }[] {
       requirements: [],
       spec_artifact_id: "",
     }),
-    spyOn(api, "getIssueDecisions").mockResolvedValue({
-      decisions: [],
-      document: null,
-      open_questions: [],
-    }),
+    spyOn(api, "getIssueDecisions").mockResolvedValue(decisionsRead([])),
     spyOn(api, "getIssueResults").mockResolvedValue({
       checks: [],
       issue: KEY,

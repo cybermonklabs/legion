@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
+	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"golang.org/x/sys/unix"
 )
 
@@ -27,8 +28,9 @@ import (
 // resume the next pod would refuse.
 const SavedMarkerSuffix = ".legion-saved"
 
-// saveInterval is how often the keeper looks for what a Claude Code session's files gained: a file
-// is saved at most this often, and a hard kill loses at most what was written since.
+// saveInterval is the ticker interval for periodic saves of a Claude Code session's files.
+// It is not a maximum loss interval: saves run synchronously and can fail.
+// A hard kill can lose data written after the last committed save.
 const saveInterval = 2 * time.Second
 
 // saveTimeout bounds one periodic save, its reconnection included, so a session database that hangs
@@ -42,12 +44,15 @@ const saveTimeout = 10 * time.Second
 const tailWindow = 4096
 
 // resumeLookupTimeout bounds the session table lookup a resume's start waits on, retries included;
-// a test shortens it. A start's whole budget is the proof dial, at most proofTimeout (StopGrace/2),
-// then this lookup: 35 s at the daemon's defaults, inside its wait on the start, its boot timeout
-// plus its stop grace (120 s + 10 s: runtime/sandbox's relaunch), whenever the launcher is connected
-// as that wait begins, which is every relaunch into a running pod. Only a launcher that connects late
-// in a new pod's boot window has less: at least the grace remains, and the proof's half of it is
-// still inside.
+// a test shortens it. A start spends the proof dial, at most proofTimeout (StopGrace/2), and this
+// lookup, 35 s together at the daemon's defaults. The daemon's wait on the start bounds both: its
+// boot timeout plus its stop grace (120 s + 10 s: runtime/sandbox's relaunch), whenever the
+// launcher is connected as that wait begins, which is every relaunch into a running pod. Only a
+// launcher that connects late in a new pod's boot window has less: at least the grace remains, and
+// the proof's half of it is still inside. A start that names the credential its role's gh files
+// must hold also waits for them to hold it (awaitGitHubCredential), and the start itself bounds
+// that wait: it ends at the bound the start names, which its sender must set to end before its own
+// wait on the start does, at a stop of the start's generation, or at the end of its connection.
 var resumeLookupTimeout = 30 * time.Second
 
 // resumeLookupBackoff is the wait before each retry of a session table lookup that could not reach
@@ -67,7 +72,7 @@ func newSessionDial(env []string, clientURL string) (sessionDial, error) {
 	if clientURL != "" {
 		return sessionDial{clientURL: clientURL}, nil
 	}
-	if file := strings.TrimSpace(envValue(env, ompsessions.DSNFileVariable)); file != "" {
+	if file := strings.TrimSpace(shimwire.EnvValue(env, ompsessions.DSNFileVariable)); file != "" {
 		return sessionDial{dsnFile: file}, nil
 	}
 	return sessionDial{}, fmt.Errorf("%s names no file", ompsessions.DSNFileVariable)
@@ -209,14 +214,14 @@ type keptState struct {
 // resume, which must be `<CLAUDE_CONFIG_DIR>/projects/<dir>/<id>.jsonl` for the session's own id
 // (claudelaunch.ResumeSession), and a fresh one is found once Claude Code writes it (find).
 func newClaudeKeeper(env []string, resume, clientURL string, log io.Writer) (*claudeKeeper, error) {
-	session := envValue(env, claudelaunch.SessionVariable)
-	if session == "" || envValue(env, ompsessions.StorageVariable) != ompsessions.SQLStorage {
+	session := shimwire.EnvValue(env, claudelaunch.SessionVariable)
+	if session == "" || shimwire.EnvValue(env, ompsessions.StorageVariable) != ompsessions.SQLStorage {
 		return nil, nil
 	}
 	refuse := func(format string, args ...any) error {
 		return fmt.Errorf("keep Claude Code session %s: "+format, append([]any{session}, args...)...)
 	}
-	configDir := envValue(env, "CLAUDE_CONFIG_DIR")
+	configDir := shimwire.EnvValue(env, "CLAUDE_CONFIG_DIR")
 	if !filepath.IsAbs(configDir) {
 		return nil, refuse("CLAUDE_CONFIG_DIR %q is no absolute directory", configDir)
 	}
@@ -516,8 +521,8 @@ func (k *claudeKeeper) saveChanges(ctx context.Context, f *keptFile) error {
 }
 
 // saveRow writes content as f's row, appended to what f last saved or as the whole of it, and
-// takes the outcome: committed, f holds state; unanswered by anything but a refusal that the row
-// moved, the save may have landed and is pending until a save commits (adopt).
+// takes the outcome: committed, f holds state; refused before SQL, nothing may have landed;
+// otherwise unanswered by anything but a moved row, the save may have landed and is pending.
 func (k *claudeKeeper) saveRow(ctx context.Context, f *keptFile, state keptState, appended bool, content []byte) error {
 	write, from := k.replaceRow, int64(0)
 	if appended {
@@ -528,6 +533,10 @@ func (k *claudeKeeper) saveRow(ctx context.Context, f *keptFile, state keptState
 	switch {
 	case err == nil:
 		k.commit(f, state)
+	case errors.Is(err, ompsessions.ErrOpeningMetadata):
+		// No Query was sent on the refusing physical connection. Any earlier tries failed before COMMIT,
+		// so this save cannot have landed.
+		return err
 	case !errors.As(err, &moved):
 		pending := pendingSave{saved: state.saved, from: from, sum: sha256.Sum256(content), dev: state.dev, ino: state.ino}
 		if !slices.Contains(f.pending, pending) {

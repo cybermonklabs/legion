@@ -1,3 +1,7 @@
+/** @stack real every row draws the document in its live room; another session's edit, a reply and
+ *  an event committed elsewhere must reach the open page, and a resumed socket's gap must refresh
+ *  the reads it holds; an approval row reads the version the server names latest against the
+ *  approval it is marked against */
 import { type Browser, expect, test } from "@playwright/test";
 
 import { createArtifactComment, editArtifact } from "./api";
@@ -50,7 +54,7 @@ import {
 } from "./inbox-pane-scroll";
 import { holdReadMarks } from "./inbox-threads";
 import { holdMermaidWorkers } from "./mermaid-helpers";
-import { resetDatabase } from "./seed";
+import { resetDatabase } from "./reset";
 import { serveWithoutDisplayTrees } from "./strip-trees";
 import { asUser } from "./users";
 
@@ -488,7 +492,6 @@ test("a second thread anchored to the same block opens at that block's section",
   }
 });
 
-// SLOW(>=2s): two versions seeded and the marked one drawn before the step is read.
 test("Next change moves the column to the next changed block", async ({ browser }) => {
   const seed = await seedApprovalWithMarks();
   const alice = await asUser(browser, "alice");

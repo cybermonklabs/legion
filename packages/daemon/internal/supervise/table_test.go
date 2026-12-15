@@ -3,13 +3,10 @@ package supervise
 import (
 	"context"
 	"errors"
-	"fmt"
-	"go/ast"
 	"go/importer"
-	"go/parser"
 	"go/token"
 	"go/types"
-	"os"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -19,6 +16,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/testtypes"
 )
 
 // sealed reads the package's own source for what the table has to cover: every type that
@@ -41,31 +39,18 @@ func sealed(t *testing.T) (events []string, states []ClaimState, timers []TimerK
 	return events, states, timers
 }
 
-// sealedSource parses every file of the package but its tests, and reads the sealed set from
-// them (sealedSet).
+// sealedSource is the sealed set read from the package's own source as the build compiles it
+// (checkedSealedSet).
 func sealedSource(t *testing.T) sealedSets {
 	t.Helper()
-	entries, err := os.ReadDir(".")
+	set, err := checkedSealedSet()
 	if err != nil {
 		t.Fatal(err)
 	}
-	files := token.NewFileSet()
-	var parsed []*ast.File
-	for _, entry := range entries {
-		name := entry.Name()
-		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
-			continue
-		}
-		file, err := parser.ParseFile(files, name, nil, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		parsed = append(parsed, file)
-	}
-	return sealedSet(t, files, parsed)
+	return set
 }
 
-// sealedSet is what the compiler sees of this package: every type that implements Event, and the
+// sealedSets is what the compiler sees of this package: every type that implements Event, and the
 // value of every ClaimState, TimerKind and SuspendSource constant. It is read as the compiler
 // sees it rather than as the source spells it — a type that inherits isEvent by embedding, or
 // declares it on a pointer receiver, is an event a scan of isEvent declarations would not see,
@@ -78,38 +63,19 @@ type sealedSets struct {
 	sources []string
 }
 
-func sealedSet(t *testing.T, files *token.FileSet, parsed []*ast.File) sealedSets {
-	t.Helper()
-	set, err := checkedSealedSet(files, parsed)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return set
-}
-
 // checkedSealedSet type-checks this package once per test binary — the check reads the standard
 // library from source, which is seconds, and five tests ask for the sealed set.
-var checkedSealedSet = func() func(*token.FileSet, []*ast.File) (sealedSets, error) {
-	once := sync.OnceValues(func() (sealedSets, error) {
-		return sealedSets{}, errors.New("the sealed set was asked for before any file was parsed")
-	})
-	var files *token.FileSet
-	var parsed []*ast.File
-	return func(f *token.FileSet, p []*ast.File) (sealedSets, error) {
-		if files == nil {
-			files, parsed = f, p
-			once = sync.OnceValues(func() (sealedSets, error) { return readSealedSet(files, parsed) })
-		}
-		return once()
-	}
-}()
+var checkedSealedSet = sync.OnceValues(readSealedSet)
 
-func readSealedSet(files *token.FileSet, parsed []*ast.File) (sealedSets, error) {
-	config := types.Config{Importer: importer.ForCompiler(files, "source", nil)}
-	pkg, err := config.Check("github.com/sjawhar/legion/daemon/internal/supervise", files, parsed, nil)
+// readSealedSet reads the sealed set from the package's own source as the build compiles it
+// (testtypes.CheckPackage).
+func readSealedSet() (sealedSets, error) {
+	files := token.NewFileSet()
+	checked, err := testtypes.CheckPackage(files, importer.ForCompiler(files, "source", nil), supervisePath, ".")
 	if err != nil {
-		return sealedSets{}, fmt.Errorf("type-check the package: %w", err)
+		return sealedSets{}, err
 	}
+	pkg := checked.Types
 	event, ok := pkg.Scope().Lookup("Event").Type().Underlying().(*types.Interface)
 	if !ok {
 		return sealedSets{}, errors.New("Event is not an interface")
@@ -169,6 +135,7 @@ func samples(t *testing.T) map[string][]Event {
 		"StalePlugin":          {StalePlugin{}},
 		"RecordedDeath":        {RecordedDeath{}},
 		"StallBackstop":        {StallBackstop{}},
+		"ReviewHeadMoved":      {ReviewHeadMoved{}},
 		"TurnPastBound":        {TurnPastBound{}},
 		"PodUpdateSignalled":   {PodUpdateSignalled{}},
 		"RequestSpawn":         {RequestSpawn{}},
@@ -179,6 +146,7 @@ func samples(t *testing.T) map[string][]Event {
 		"RequestRuleResume":    {RequestRuleResume{}},
 		"RequestStop":          {RequestStop{}},
 		"RequestTreeClose":     {RequestTreeClose{}},
+		"RequestSpawnRetire":   {RequestSpawnRetire{}},
 		"RequestIssueClose":    {RequestIssueClose{}},
 		"RequestOperatorClose": {RequestOperatorClose{}},
 		"RequestRetry":         {RequestRetry{}},
@@ -191,6 +159,8 @@ func samples(t *testing.T) map[string][]Event {
 		"ResumePause":          {ResumePause{}},
 		"CompactEnded":         {CompactEnded{}},
 		"MessageMarked":        {MessageMarked{}},
+		"SignOffMarked":        {SignOffMarked{}},
+		"PodSessionTaken":      {PodSessionTaken{}},
 	}
 	for _, kind := range timers {
 		byType["Timer"] = append(byType["Timer"], Timer{Kind: kind})
@@ -201,6 +171,55 @@ func samples(t *testing.T) map[string][]Event {
 		}
 	}
 	return byType
+}
+
+// A refused spawn can release and retire its own unlaunched claim, but cannot release a claim
+// with a locator or one that has left the queue.
+func TestASpawnRetireReleasesOnlyAQueuedClaimWithoutALocator(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		state       ClaimState
+		withLocator bool
+	}{
+		{name: "queued without a locator", state: StateQueued},
+		{name: "queued with a locator", state: StateQueued, withLocator: true},
+		{name: "launching", state: StateLaunching},
+		{name: "ready", state: StateReady},
+		{name: "idle", state: StateIdle},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := queuedClaim()
+			if tc.withLocator {
+				c.Locator = &runtime.Locator{Claim: c.Token, Runtime: "fake", Incarnation: "existing-process"}
+			}
+			h := newHarnessOf(t, c)
+			h.reach(tc.state)
+			before, stored := h.claim(), h.store.load(c.Token)
+			err := h.handle(RequestSpawnRetire{Claim: c.Token})
+			if tc.state == StateQueued && !tc.withLocator {
+				if err != nil {
+					t.Fatal(err)
+				}
+				h.wantState(StateRetired)
+				wantReleasedWithNoLocator(t, h, c.Token)
+				if got := h.store.load(c.Token).State; got != StateRetired {
+					t.Fatalf("stored state = %s, want retired", got)
+				}
+				return
+			}
+			var refused *RefusedError
+			if !errors.As(err, &refused) || refused.State != tc.state {
+				t.Fatalf("the spawn retire returned %v, want RefusedError in %s", err, tc.state)
+			}
+			h.wantCalls("Release", 0)
+			if after := h.claim(); !reflect.DeepEqual(after, before) {
+				t.Fatalf("the refused retire changed the claim from %+v to %+v", before, after)
+			}
+			if after := h.store.load(c.Token); !reflect.DeepEqual(after, stored) {
+				t.Fatalf("the refused retire changed the stored claim from %+v to %+v", stored, after)
+			}
+		})
+	}
 }
 
 func TestTheTableHasARowOrANamedIgnoreForEveryEventInEveryState(t *testing.T) {
@@ -365,6 +384,8 @@ func fenced(ev Event, c Claim) Event {
 		return RecordedDeath{Claim: c.Token, Generation: c.Generation}
 	case StallBackstop:
 		return StallBackstop{Claim: c.Token, Bound: time.Hour, Deadline: epoch.Add(-time.Hour)}
+	case ReviewHeadMoved:
+		return ReviewHeadMoved{Claim: c.Token, Generation: c.Generation, Head: "head-2"}
 	case TurnPastBound:
 		return TurnPastBound{Claim: c.Token, Bound: time.Hour, TurnStart: c.LastTurnStart}
 	case PodUpdateSignalled:
@@ -375,6 +396,8 @@ func fenced(ev Event, c Claim) Event {
 		return PodUpdateEnded{Claim: c.Token}
 	case RequestSpawn:
 		return RequestSpawn{Claim: c.Token}
+	case RequestSpawnRetire:
+		return RequestSpawnRetire{Claim: c.Token}
 	case RequestRegister:
 		return RequestRegister{Claim: c.Token, Generation: c.Generation, Session: session, SessionFile: sessionFile}
 	case RequestReady:
@@ -484,7 +507,8 @@ func TestEveryNamedIgnoreChangesNothingAndRefusesARequest(t *testing.T) {
 }
 
 // The machine holds an action to its row: a row that names where it may leave the claim cannot
-// leave it anywhere else.
+// leave it anywhere else, and the error that says so names the row and carries errOutsideRow, by
+// which a reader tells that fault from the decision's own answer.
 func TestARowCannotMoveTheClaimOutsideTheStatesItNames(t *testing.T) {
 	h := newHarness(t)
 	k := key{StateQueued, kindOf(RequestSpawn{})}
@@ -496,8 +520,8 @@ func TestARowCannotMoveTheClaimOutsideTheStatesItNames(t *testing.T) {
 	}}
 
 	err := h.handle(RequestSpawn{Claim: testToken})
-	if err == nil || !strings.Contains(err.Error(), "a rogue row") {
-		t.Fatalf("a row that moved the claim to working, outside [launching], returned %v", err)
+	if !errors.Is(err, errOutsideRow) || !strings.Contains(err.Error(), "a rogue row") {
+		t.Fatalf("a row that moved the claim to working, outside [launching], returned %v, want errOutsideRow naming the row", err)
 	}
 }
 
@@ -523,6 +547,7 @@ func wantsRefusal(ev Event) bool {
 	switch ev.(type) {
 	case RequestSpawn, RequestRegister, RequestReady, RequestSuspend, RequestResume, RequestStop,
 		RequestRetry, RequestAskedRetry, RequestForgetSession, RequestDeliver, RequestExit, RequestCompact,
+		RequestSpawnRetire,
 		RequestTurnOutcome, PodUpdateSignalled:
 		return true
 	}

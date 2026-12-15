@@ -151,15 +151,18 @@ func TestABootAnswersHealthzBeforeItRelaunchesAnUnfinishedLaunchAndTheRelaunchRe
 	}
 	var record built
 
-	d := startDaemonWithin(t, cfg, fakeRuntime(rt, &record), quietLogger(), launcherWait)
+	d := startDaemonLogging(t, cfg, fakeRuntime(rt, &record), quietLogger())
 
 	if failed := rt.timedOut.Load(); failed != 0 {
 		t.Fatalf("the daemon answered /healthz only after %d relaunch attempts timed out waiting for it", failed)
 	}
+	// The relaunch is reported once the daemon answers /healthz and its launch returns, which takes
+	// what the machine's load makes it take, so the wait has no span of its own: it ends at the
+	// report, or at its share of the test binary's deadline (testwait.Remaining).
 	var spec runtime.SpawnSpec
 	select {
 	case spec = <-rt.started:
-	case <-time.After(2 * launcherWait):
+	case <-time.After(testwait.Remaining(t)):
 		t.Fatalf("the unfinished launch was never relaunched; the runtime saw %v", rt.Methods())
 	}
 	if spec.Claim != token || spec.Generation != 2 {
@@ -176,17 +179,20 @@ func TestABootAnswersHealthzBeforeItRelaunchesAnUnfinishedLaunchAndTheRelaunchRe
 // coldStartRuntime is the fake runtime whose launches each wait in the runtime, as an Agent Sandbox
 // relaunch waits minutes for a cold pod (the previous pod to go, workspace-init, the new pod), until
 // the test lets them through by closing warm. Each launch reports its spec on entered as its wait
-// begins, boot token included, so the test can play the worker its launcher starts.
+// begins, boot token included, so the test can play the worker its launcher starts. left counts the
+// launches that left the runtime before warm, because their context ended.
 type coldStartRuntime struct {
 	*fake.Runtime
 	entered chan runtime.SpawnSpec
 	warm    chan struct{}
+	left    atomic.Int32
 }
 
 func (r *coldStartRuntime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
 	r.entered <- spec
 	select {
 	case <-ctx.Done():
+		r.left.Add(1)
 		return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim, ctx.Err())
 	case <-r.warm:
 	}
@@ -213,10 +219,15 @@ func TestABootWaitsForNoneOfItsUnfinishedLaunches(t *testing.T) {
 	t.Cleanup(letThrough)
 	var record built
 
-	d := startDaemonWithin(t, cfg, fakeRuntime(rt, &record), quietLogger(), 10*time.Second)
+	d := startDaemonLogging(t, cfg, fakeRuntime(rt, &record), quietLogger())
 
 	waiting := map[claim.Token]runtime.SpawnSpec{}
-	deadline := time.After(10 * time.Second)
+	// Every relaunch waits in the runtime until the test lets them through, which it does only after
+	// this wait, so the wait has no span of its own: it ends once every relaunch has entered, or at
+	// its share of the test binary's deadline (testwait.Remaining). Relaunches run one after
+	// another still fail by name: the second enters only once the first's launch has ended and left
+	// the runtime (rt.left), or never.
+	deadline := time.After(testwait.Remaining(t))
 	for len(waiting) < len(tokens) {
 		select {
 		case spec := <-rt.entered:
@@ -226,8 +237,8 @@ func TestABootWaitsForNoneOfItsUnfinishedLaunches(t *testing.T) {
 				len(waiting), len(tokens))
 		}
 	}
-	if spawns := rt.CallsOf("Spawn"); len(spawns) != 0 {
-		t.Fatalf("%d relaunches left the runtime before it let them through", len(spawns))
+	if left := rt.left.Load(); left != 0 {
+		t.Fatalf("%d relaunches left the runtime, their launch ended, before every relaunch waited in it: they are run one after another", left)
 	}
 	// The first relaunch's worker says hello while both relaunches still wait: its hello is not
 	// held behind the other's cold start.
@@ -272,20 +283,28 @@ func (r *stopsEarlierRuntime) Spawn(ctx context.Context, spec runtime.SpawnSpec)
 // dialShimUntilAcked dials as worker-shim does, again after a refused hello until one is acked,
 // and returns the acknowledged connection: a claim's stream slot is free again once the listener
 // has read its previous connection's close. It fails the test naming the boot token and the last
-// refusal once no hello is acked within 10 s (ackedShim).
+// refusal once no hello is acked within 10 s (ackedHello).
 func dialShimUntilAcked(t *testing.T, address, bootToken string) *shim {
 	t.Helper()
-	acked, err := ackedShim(t, address, bootToken)
+	return dialHelloUntilAcked(t, address, shimwire.Hello2{BootToken: bootToken})
+}
+
+// dialHelloUntilAcked dials the worker stream at address and sends hello, again after a refused
+// hello until one is acked, and returns the acknowledged connection (dialShimUntilAcked). It fails
+// the test naming the boot token and the last refusal (ackedHello).
+func dialHelloUntilAcked(t *testing.T, address string, hello shimwire.Hello2) *shim {
+	t.Helper()
+	acked, err := ackedHello(t, address, hello)
 	if err != nil {
-		t.Fatalf("no hello with %s was acked: %v", bootToken, err)
+		t.Fatalf("no hello with %s was acked: %v", hello.BootToken, err)
 	}
 	return acked
 }
 
-// ackedShim is dialShimUntilAcked's dialing, answering the shim's last refusal rather than failing
-// the test, for a caller that can say more of why the daemon refused the boot token than the
-// refusal does: the worker stream closes a refused hello with no frame, which reads here as an EOF.
-func ackedShim(t *testing.T, address, bootToken string) (*shim, error) {
+// ackedHello is dialHelloUntilAcked's dialing, answering the last refusal rather than failing the
+// test, for a caller that can say more of why the daemon refused the boot token than the refusal
+// does: the worker stream closes a refused hello with no frame, which reads here as an EOF.
+func ackedHello(t *testing.T, address string, hello shimwire.Hello2) (*shim, error) {
 	t.Helper()
 	var last error
 	var acked *shim
@@ -296,7 +315,7 @@ func ackedShim(t *testing.T, address, bootToken string) (*shim, error) {
 			return false
 		}
 		s := newTestShim(t, conn)
-		if err := s.writer.WriteFrame(shimwire.Hello2{BootToken: bootToken}); err != nil {
+		if err := s.writer.WriteFrame(hello); err != nil {
 			conn.Close()
 			last = err
 			return false

@@ -20,11 +20,12 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/testpool"
 )
 
 func newStore(t *testing.T) (*oauthstore.Store, *pgxpool.Pool) {
 	t.Helper()
-	pool, err := pgxpool.New(context.Background(), storetest.URL(t))
+	pool, err := testpool.NewPool(context.Background(), storetest.URL(t))
 	if err != nil {
 		t.Fatalf("open pool: %v", err)
 	}
@@ -721,6 +722,12 @@ func TestTheProviderHasThreeClientsAndNoOther(t *testing.T) {
 func TestTheExchangeClientIsConfidentialAndNarrow(t *testing.T) {
 	ctx := context.Background()
 	s, _ := newStore(t)
+	// What the provider sets from its identity registry (identity.Registry.TokenTypeNames), as
+	// oauth.New does before the exchange serves.
+	s.ExchangeTypes([]string{
+		oauthwire.SubjectTokenTypeKubernetes, oauthwire.SubjectTokenTypeGitHub,
+		oauthwire.SubjectTokenTypeGoogle, oauthwire.SubjectTokenTypePerson,
+	}, []string{oauthwire.ActorTokenTypeMachine})
 	client, err := s.GetClient(ctx, oauthwire.ExchangeClientID)
 	if err != nil {
 		t.Fatalf("GetClient: %v", err)

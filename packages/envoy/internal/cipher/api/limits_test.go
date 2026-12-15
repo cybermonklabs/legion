@@ -6,6 +6,7 @@ package api
 import (
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
 
@@ -20,7 +21,7 @@ var mountedRereadBuckets = []struct {
 	overall ratelimit.Limit
 }{
 	{"DefaultRereadOverallLimit", DefaultRereadOverallLimit},
-	{"GCPRereadOverallLimit", GCPRereadOverallLimit},
+	{"the GCP store's budget at MinReplicas", RereadOverallFor(gcp.RereadBudget, MinReplicas)},
 }
 
 // TestOneAddressNeverSustainsMoreThanHalfTheMountedRereadBucket asserts the safety property on
@@ -39,6 +40,7 @@ var mountedRereadBuckets = []struct {
 // half, that Register actually mounts this derivation; this row is about the derivation's own
 // output.
 func TestOneAddressNeverSustainsMoreThanHalfTheMountedRereadBucket(t *testing.T) {
+	t.Parallel()
 	for _, mounted := range mountedRereadBuckets {
 		t.Run(mounted.name, func(t *testing.T) {
 			address := RereadLimitFor(mounted.overall)
@@ -60,6 +62,7 @@ func TestOneAddressNeverSustainsMoreThanHalfTheMountedRereadBucket(t *testing.T)
 // bucket ever go sub-second. The behavioural row reads the header, which is right for what it
 // proves; an exact duration has to be read where it is computed.
 func TestRereadLimitForDerivesTheAddressBucketFromTheMountedOne(t *testing.T) {
+	t.Parallel()
 	for _, mounted := range mountedRereadBuckets {
 		t.Run(mounted.name, func(t *testing.T) {
 			address := RereadLimitFor(mounted.overall)

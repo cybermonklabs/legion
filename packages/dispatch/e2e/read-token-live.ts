@@ -1,9 +1,11 @@
 /** `bun e2e/read-token-live.ts`: the live proof that the read-only tokens a running secrets broker
  *  mints read a running Dispatch and write nothing. Dispatch serves a read-only token on every GET
- *  route it classes as a read (`readClasses`, packages/envoy/internal/dispatch/api/read_classes.go)
- *  and answers it 403 READ_ONLY_TOKEN on every other route and on GET /ws/live. It answers one
- *  that carries a cut 403 AS_OF_TOKEN_NOT_SERVED on every read but GET /api/v1/whoami. Four tokens
- *  show it:
+ *  route it classes as a read (each route's Read, in its file under
+ *  packages/envoy/internal/dispatch/api) and on caller-introspection routes, currently
+ *  GET /api/v2/openapi. Other routes and GET /ws/live answer 403 READ_ONLY_TOKEN. A token that
+ *  carries a cut reads at the cut on every read that answers `as_of`; GET /api/v1/whoami and
+ *  GET /api/v2/me name the cut, and caller-introspection routes answer with no cut. Other reads
+ *  and GET /ws/live answer it 403 AS_OF_TOKEN_NOT_SERVED. Four tokens show it:
  *
  *  - The read entry's (BROKER_EXCHANGE_READ_ACCOUNTS). Its pod's trade asks for no scope and gets
  *    the scope `read` alone, with no person and no project. It reads the issue and is refused a
@@ -18,7 +20,8 @@
  *    dev-broker.sh's approver. The machine's key holds the login's launcher credential, so it
  *    signs the trade alone, and the token is bound to a key made for its holder, which signs a
  *    second proof of the trade (`DPoP-Holder`).
- *  - The same machine login's, traded asking for `read` with a cut.
+ *  - The same machine login's, traded asking for `read` with a cut. The issue, made after the cut,
+ *    is not found at the cut, and the issue's references and GET /ws/live refuse the token.
  *
  *  The broker's introspection answer for each of the two machine login tokens must be the one
  *  packages/envoy/internal/ciphertoken/testdata/narrowed-answers.json holds for that kind, and the
@@ -51,6 +54,11 @@ import { createHash, generateKeyPairSync, randomUUID, sign } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { type DpopKey, importDpopKey, newDpopKey } from "@legion/cipher-client/dpop";
+import type { ReadTrade } from "@legion/cipher-client/environment";
+import type { TokenSource } from "@legion/cipher-client/source";
+import { type BrokerToken, BrokerTokenClient } from "@legion/cipher-client/token-client";
+import { SCOPE_READ } from "@legion/cipher-client/wire";
 import {
   DISPATCH_AS_OF_TOKEN_NOT_SERVED,
   DISPATCH_READ_ONLY_TOKEN,
@@ -58,13 +66,6 @@ import {
 } from "@legion/contracts";
 import { credentialDeadline } from "@legion/envoy-client/bearer";
 import { brokerCredential } from "@legion/envoy-client/broker-credential";
-// packages/dispatch does not depend on @legion/cipher-client, so the client the `dispatch` command
-// trades with is read from its source.
-import { type DpopKey, importDpopKey, newDpopKey } from "../../cipher-client/src/dpop";
-import type { ReadTrade } from "../../cipher-client/src/environment";
-import type { TokenSource } from "../../cipher-client/src/source";
-import { type BrokerToken, BrokerTokenClient } from "../../cipher-client/src/token-client";
-import { SCOPE_READ } from "../../cipher-client/src/wire";
 import { baseUrl, createIssue, createProject, listComments } from "./api";
 import { harnessPorts } from "./harness-ports";
 
@@ -103,6 +104,8 @@ const accessTokenType = "urn:ietf:params:oauth:token-type:access_token";
 /** How far the introspection answer's `exp` may be from the expiry the trade's answer gave: the
  *  client counts `expires_in` from its own clock, once the answer is read. */
 const expirySlackS = 5;
+/** How far a machine login's credential creation time may be from the script's clock, in seconds. */
+const credentialTimeSlackS = 60;
 
 /** `name`'s value, trimmed, or a refusal that says where it comes from. */
 function required(name: string, from: string): string {
@@ -210,10 +213,12 @@ async function present(
   return { body: answer, code, status: response.status };
 }
 
-/** The answer a request must get: a status, or any 2xx, and the code where one is wanted. */
+/** The answer a request must get: a status, or any 2xx, the code where one is wanted, and words
+ *  its error message must hold where some are wanted. */
 interface Want {
   readonly status: number | "2xx";
   readonly code?: string;
+  readonly says?: string;
 }
 
 let mismatches = 0;
@@ -231,11 +236,13 @@ function answered(what: string, answer: Answer, want: Want): void {
     want.status === "2xx"
       ? answer.status >= 200 && answer.status < 300
       : answer.status === want.status;
+  const message = typeof answer.body.error === "string" ? answer.body.error : "";
+  const saysOk = want.says === undefined || message.includes(want.says);
   report(
     what,
-    statusOk && (want.code === undefined || answer.code === want.code),
-    `${answer.status} ${answer.code || "-"}`,
-    `${want.status}${want.code === undefined ? "" : ` ${want.code}`}`
+    statusOk && (want.code === undefined || answer.code === want.code) && saysOk,
+    `${answer.status} ${answer.code || "-"}${want.says === undefined ? "" : ` "${message}"`}`,
+    `${want.status}${want.code === undefined ? "" : ` ${want.code}`}${want.says === undefined ? "" : ` saying "${want.says}"`}`
   );
 }
 
@@ -401,7 +408,10 @@ async function machineReadToken(
 
 /** Introspects `token` at the broker as the caller "dispatch" does, and reports the answer against
  *  the golden answer `kind`, its placeholders filled in with the holder key's thumbprint, this
- *  run's session and the expiry the trade answered. */
+ *  run's session and the expiry the trade answered. Also reports `valid_for` against the earliest
+ *  of eight seconds, the expiry less a second and any not-held deadline, rounded down on the
+ *  script's clock. For a machine login, `credential_created_at` must be a whole number within a
+ *  minute of now before it is put into the wanted answer. */
 async function introspects(
   what: string,
   brokerUrl: string,
@@ -410,6 +420,7 @@ async function introspects(
   kind: string
 ): Promise<void> {
   const accountToken = readFileSync(join(brokerDir, "account-token"), "utf8").trim();
+  const sent = Date.now();
   const answer = await brokerJson(
     "POST /v1/oauth/introspect",
     await fetch(`${brokerUrl}/v1/oauth/introspect`, {
@@ -418,6 +429,27 @@ async function introspects(
       method: "POST",
       signal: AbortSignal.timeout(REQUEST_DEADLINE_MS),
     })
+  );
+  const received = Date.now() + 1;
+  // Allow the millisecond precision of Date.now(), but never round validity upwards.
+  // These are test expectations, independent of the producer's shared Go constant.
+  const validityAt = (now: number): number => {
+    if (typeof answer.exp !== "number" || !Number.isInteger(answer.exp)) return 0;
+    const until =
+      typeof answer.not_held_until === "number" ? answer.not_held_until - now / 1000 : Infinity;
+    return Math.max(0, Math.floor(Math.min(8, answer.exp - 1 - now / 1000, until)));
+  };
+  const validFor = answer.valid_for;
+  const validityMatches =
+    typeof validFor === "number" &&
+    Number.isInteger(validFor) &&
+    validFor >= validityAt(received) &&
+    validFor <= validityAt(sent);
+  report(
+    `POST /v1/oauth/introspect [${what}] validity`,
+    validityMatches,
+    `valid_for=${String(validFor)}`,
+    `${validityAt(received)} to ${validityAt(sent)} whole seconds`
   );
   const golden = asObject(asObject(jsonObject(readFileSync(goldenFile, "utf8"))?.answers)?.[kind]);
   if (golden === undefined) throw new Error(`${goldenFile} holds no answer ${kind}`);
@@ -436,6 +468,22 @@ async function introspects(
       return [name, placeholder === null ? value : values[placeholder[1] ?? ""]];
     })
   );
+  if (validityMatches) want.valid_for = validFor;
+  if (kind === "machine-login" || kind === "machine-login-with-a-cut") {
+    // credential_created_at is this run's own, held to a minute of now as the Go fixture holds it.
+    const made = answer.credential_created_at;
+    const madeMatches =
+      typeof made === "number" &&
+      Number.isInteger(made) &&
+      Math.abs(made - Date.now() / 1000) <= credentialTimeSlackS;
+    report(
+      `POST /v1/oauth/introspect [${what}] credential time`,
+      madeMatches,
+      `credential_created_at=${String(made)}`,
+      `an integer within ${credentialTimeSlackS} seconds of now`
+    );
+    if (madeMatches) want.credential_created_at = made;
+  }
   const differ = [...new Set([...Object.keys(want), ...Object.keys(answer)])]
     .filter((name) => JSON.stringify(want[name]) !== JSON.stringify(answer[name]))
     .sort();
@@ -543,11 +591,29 @@ async function main(): Promise<void> {
     `${whoami.status} cut ${typeof named === "string" ? named : "none"}`,
     `200 cut ${goldenCut}`
   );
+  // The token with a cut reads Dispatch as of its cut. The issue, made after the cut, is not
+  // found then: the issue read's own 404 NOT_FOUND, which a gateway's page does not carry. A read
+  // that holds no past answer and the live socket refuse the token, naming its cut.
   answered(`GET ${issuePath} [${cutWhat}]`, await present(cutPresents, "GET", issuePath), {
+    status: 404,
+    code: "NOT_FOUND",
+  });
+  const references = `${issuePath}/references`;
+  const noPastAnswer: Want = {
     code: DISPATCH_AS_OF_TOKEN_NOT_SERVED,
     status: 403,
-  });
-  answered(`GET /ws/live [${cutWhat}]`, await present(cutPresents, "GET", "/ws/live"), readOnly);
+    says: `as of ${goldenCut}`,
+  };
+  answered(
+    `GET ${references} [${cutWhat}]`,
+    await present(cutPresents, "GET", references),
+    noPastAnswer
+  );
+  answered(
+    `GET /ws/live [${cutWhat}]`,
+    await present(cutPresents, "GET", "/ws/live"),
+    noPastAnswer
+  );
 }
 
 let exitCode = 0;

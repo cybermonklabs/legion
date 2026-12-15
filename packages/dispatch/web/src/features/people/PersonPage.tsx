@@ -1,27 +1,27 @@
 import { useInfiniteQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { Link, useParams } from "react-router-dom";
-
 import { api } from "../../api/client";
 import { nextOffsetPage } from "../../api/queries";
 import { EmptyState } from "../../components/EmptyState";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { LabelPill } from "../../components/Pill";
 import { ShowMore } from "../../components/ShowMore";
+import { textMutedOnCanvas } from "../../theme/classes";
 import {
   borderDefault,
   card,
   dangerText,
   linkHoverText,
   linkText,
-  textMutedOnCanvas,
   textPrimaryOnCanvas,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { PostPreview } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
+import { parseIssuePath, unknownToShell } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
-import { parseIssuePath } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
+import { EMPTY_CUT } from "../refs/task-comments";
 import { textSourceKind, textSourceOf } from "../refs/text-references";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 
@@ -95,9 +95,9 @@ export function PersonPage(): ReactNode {
                     <LabelPill key={relation}>{RELATION_LABELS[relation] ?? relation}</LabelPill>
                   ))}
                 </div>
-                {/* The line reaches the page with no tree: the person nodes read sends none, so
-                    the preview parses it (`UNTREED_ROWS` in `refs/surface-lists.test.ts`). */}
                 <PostPreview
+                  // api/person_nodes.go reads refs.FirstLineWithin, not the stored text whole.
+                  taskComments={EMPTY_CUT}
                   className="mt-2 text-sm"
                   deleted={deleted}
                   fullTitle
@@ -108,9 +108,13 @@ export function PersonPage(): ReactNode {
                     row.id,
                     // The row carries no issue key; a comment on an issue links to that issue's
                     // conversation, so a role reference in its line is read by that issue.
-                    parseIssuePath(row.href)?.key
+                    // An address of the new issue page alone, which no row's link is, names no
+                    // issue here, as on `main` (`unknownToShell`).
+                    unknownToShell(row.href) ? undefined : parseIssuePath(row.href)?.key
                   )}
                   surface="person-node-title"
+                  tree={row.title_tree}
+                  wholeText
                 />
                 <Link
                   className={`mt-2 inline-block min-h-11 py-2 text-sm ${linkText} ${linkHoverText}`}

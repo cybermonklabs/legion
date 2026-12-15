@@ -47,7 +47,7 @@ func (s *server) listPersonSignIns(w http.ResponseWriter, r *http.Request, _ str
 	for i, in := range rows {
 		out[i] = wire.PersonSignInResp{
 			SignInID: in.ID, Machine: in.MachineAccount, Thumbprint: in.Thumbprint,
-			CreatedAt: in.CreatedAt, LastUsedAt: in.LastUsedAt,
+			CreatedAt: in.CreatedAt, LastUsedAt: in.LastUsedAt, Approve: in.Approve,
 		}
 	}
 	writeJSON(w, http.StatusOK, personSignInsResponse{SignIns: out})

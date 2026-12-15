@@ -82,15 +82,13 @@ func TestAStoppedStepsRoleStaysStoppedWhenItsIssueLeavesItsTree(t *testing.T) {
 		dispatch: &outboxDispatch{issue: dispatch.Issue{Key: childKey, Status: "todo", HandedOver: true, Labels: []string{"legion"}}},
 		handlers: []intake.Handler{engine, admission}, now: func() time.Time { return clock },
 		log: quietLogger(),
-		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+		acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + childKey}, nil
-		},
+		}},
 	}
 	apply := func(id string, fact intake.Fact) {
 		t.Helper()
-		if result, err := intake.ApplyFact(ctx, pool, "dispatch", id, fact, engine, admission); err != nil || result.Refusal != nil {
-			t.Fatalf("apply %s = %+v, %v; want it taken", id, result.Refusal, err)
-		}
+		applyFact(t, pool, "dispatch", id, fact, engine, admission)
 	}
 
 	// The child's implementer runs the first step of task a, in the root's tree.
@@ -151,12 +149,16 @@ func TestAStoppedStepsRoleStaysStoppedWhenItsIssueLeavesItsTree(t *testing.T) {
 	}
 	apply("handover:"+childKey, intake.Handover{Issue: childKey, Tree: rootKey, Generation: 1})
 	var carried *record.Issue
+	var stopped claim.Role
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		carried, err = records.Issue(ctx, tx, childKey)
+		if carried, err = records.Issue(ctx, tx, childKey); err != nil || carried == nil {
+			return err
+		}
+		stopped, err = workflow.StoppedStepRole(ctx, records, tx, *carried)
 		return err
-	}); err != nil || carried == nil || carried.Tree != childKey || carried.Generation != 2 || workflow.StoppedStepRole(*carried) != claim.RoleImplementer {
-		t.Fatalf("the handed-over child = %+v, %v; want its own tree at generation 2, held for its stopped task", carried, err)
+	}); err != nil || carried == nil || carried.Tree != childKey || carried.Generation != 2 || stopped != claim.RoleImplementer {
+		t.Fatalf("the handed-over child = %+v (its stopped step's role %q), %v; want its own tree at generation 2, held for its stopped task", carried, stopped, err)
 	}
 	// The promotion brings back the held member's roles that have run, the stopped step's among them.
 	var restarts int

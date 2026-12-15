@@ -1,14 +1,6 @@
-// The inbound connection a channel server holds for its session, over the session's life: NATS,
-// dialed with the session's credential and redialed until it opens (`dialChannelNats`), or the
-// listener's relay socket where the settings say `ENVOY_INBOUND=listener` (`dialChannelInbound`);
-// admitted as one session id at a time where it presents the session's broker token
-// (`sessionAdmission`, `admittingMoves`), replaced once it closes for good (`channelReopener`),
-// and closed with a bound where no session took it (`closeUnstartedConnection`). Both channel
-// servers take theirs from here: Claude Code's (`./envoy-channel-server`) and Codex's
-// (`./codex/codex-server`).
 import type { RequestCredential } from "@legion/envoy-client/bearer"
-import { inboundUnavailable } from "@legion/envoy-client/consumer-delivery"
 import { LoggableError } from "@legion/envoy-client/errors"
+import { inboundUnavailable } from "@legion/envoy-client/inbound-outage"
 import { connectListenerRelay, type RelayOutage } from "@legion/envoy-client/listener-relay"
 import {
   connectNats,
@@ -29,15 +21,10 @@ import { type ConnectionOptions, connect, type NatsConnection } from "nats"
 import type { ChannelConnection } from "./channel-topics"
 import type { SessionIdentity } from "./session-identity"
 
-/** Why a dial or a start a stop ended did not come up: the process is stopping (`dialChannelNats`,
- *  and the start's own flush, `startChannelSession`). */
 export const START_STOPPING =
   "the channel server stopped before its NATS subscriptions reached the server"
 
-/** Which session id a connection that presents a broker token is admitted as: one at a time, the
- *  dial's first, then each `/clear`'s once its move lands (`followSession`). */
 export interface SessionAdmission {
-  /** Records that the connection is admitted as `session` now. */
   readonly admit: (session: string) => void
   /** Settles once the connection is admitted as `session`: at once where it is now, else when a
    *  later `admit` names it. Only the latest id asked about is waited for: a wait for an id asked
@@ -47,7 +34,6 @@ export interface SessionAdmission {
   readonly admitted: (session: string) => Promise<void>
 }
 
-/** A {@link SessionAdmission} admitted as `first`. */
 export function sessionAdmission(first: string): SessionAdmission {
   let current = first
   let pending: { readonly session: string; readonly wait: PromiseWithResolvers<void> } | undefined
@@ -68,8 +54,6 @@ export function sessionAdmission(first: string): SessionAdmission {
   }
 }
 
-/** A connection's credential move (`followSession`), wrapped so that it records, once it lands,
- *  the id it admitted the connection as (`admittingMoves`). */
 export type AdmittingMove = (
   follow: (() => Promise<void>) | undefined,
 ) => (() => Promise<void>) | undefined
@@ -95,45 +79,36 @@ export function admittingMoves(
         }
 }
 
-/** The channel server's NATS connection, as `dialChannelNats` opened it. */
 export interface ChannelNats {
   readonly connection: NatsConnection
-  /** Stops the keeper of the connection's broker token; nothing where it presents none. */
   readonly stop: () => void
   /** The move a `/clear` runs before the new id's relay subject opens (`followNatsCredential`),
    *  where the connection presents the session's broker token. */
   readonly followSession?: () => Promise<void>
 }
 
-/** How a failed dial names the credential it presented. */
 const CREDENTIAL_NAMES: Record<NatsCredential["kind"], string> = {
   broker: "the session's broker token",
   seed: "an nkey seed",
   none: "no credential",
 }
 
-/** The channel server's dials: every plugin's waits, for the server's life. */
 export const CHANNEL_DIAL_PLAN: NatsDialPlan = {
   ...NATS_DIAL_PLAN,
   budgetMs: Number.POSITIVE_INFINITY,
 }
 
-/** What `dialChannelNats` dials: the session's NATS servers, the setting that names them, and the
- *  credential the connection presents (`EnvoyInbound` where inbound messages are on). */
 export interface ChannelNatsSettings {
   readonly natsUrls: readonly string[]
   readonly natsServersSetting: string
   readonly natsCredential: NatsCredential
 }
 
-/** What `dialChannelInbound` opens the listener's relay socket with (`EnvoyInbound` where
- *  `ENVOY_INBOUND=listener`): the setting that chose it, and the session's broker credential. */
 export interface ChannelRelaySettings {
   readonly relaySetting: string
   readonly relayCredential: RequestCredential
 }
 
-/** How a server takes its session's inbound messages (`EnvoyInbound` where they are on). */
 export type ChannelInboundSettings = ChannelNatsSettings | ChannelRelaySettings
 
 /**
@@ -173,8 +148,6 @@ export async function dialChannelNats(
   const onAbort = (): void => stopped.resolve("stopping")
   if (signal?.aborted === true) onAbort()
   signal?.addEventListener("abort", onAbort)
-  /** `waited`, or `START_STOPPING` the moment `signal` aborts. A rejection that lands after the
-   *  stop won is settled here, never left unhandled. */
   const unlessStopped = async <T>(waited: Promise<T>): Promise<T> => {
     const outcome = await Promise.race([
       waited.then(
@@ -246,11 +219,8 @@ export async function dialChannelNats(
   }
 }
 
-/** The channel server's inbound connection, over NATS or the listener's relay socket
- *  (`dialChannelInbound`). */
 export interface ChannelInbound {
   readonly connection: ChannelConnection
-  /** Stops the keeper of a NATS connection's broker token; nothing for the others. */
   readonly stop: () => void
   /** The move a `/clear` or a `/new` runs before the new id's relay subject opens, where the
    *  connection is admitted as one session at a time: a NATS connection presenting the session's
@@ -274,6 +244,9 @@ export interface ChannelInbound {
  * why an open failed; a token the broker refused is told on `warn` until the session holds the
  * socket and tells its own outage (`ListenerRelay.reportOutagesTo`), which the session's first
  * accepted registration ends. `signal` aborting (the process is stopping) ends either wait at once.
+ * `stopping` is the session's stop reading (R24 of dispatch://INFRA-3589): once it answers true,
+ * the relay socket opens no socket again and closes for good instead (`ListenerRelayOptions`).
+ * Unset, the session never reads as stopping.
  */
 export async function dialChannelInbound(
   inbound: ChannelInboundSettings,
@@ -283,6 +256,7 @@ export async function dialChannelInbound(
   warn: (text: string, dialError?: unknown) => void,
   dial: (options: ConnectionOptions) => Promise<NatsConnection> = connect,
   signal?: AbortSignal,
+  stopping?: () => boolean,
 ): Promise<ChannelInbound> {
   if ("natsUrls" in inbound) {
     return { ...(await dialChannelNats(inbound, name, warn, dial, signal)), liveView: true }
@@ -297,14 +271,15 @@ export async function dialChannelInbound(
       // (`inboundUnavailable`), however many trades fail. The socket tries the trade again on its
       // own, 1 s doubling to a minute; once one succeeds the socket opens and the session starts,
       // and nothing tells the session of the refusals before.
-      outage: inboundUnavailable(
-        (why) =>
-          warn(
-            `this session's relay socket has no token: ${why}; the session starts once a trade succeeds`,
-          ),
-        () => undefined,
+      outage: inboundUnavailable(({ why }) =>
+        warn(
+          `this session's relay socket has no token: ${why}; the session starts once a trade succeeds`,
+        ),
       ),
       log: (line) => warn(line),
+      // A socket that closes once the stop has begun is not opened again: the stop closes the
+      // session's relay and drains its connection itself, and deregisters the session after that.
+      ...(stopping === undefined ? {} : { stopping }),
     },
     signal,
   )
@@ -317,7 +292,6 @@ export async function dialChannelInbound(
   }
 }
 
-/** How long a start that failed waits for its connection to drain before closing it. */
 const START_DRAIN_BOUND_MS = 2_000
 
 /**
@@ -332,44 +306,37 @@ export async function closeUnstartedConnection(connection: ChannelConnection): P
   await connection.close().catch(() => undefined)
 }
 
-/** A connection `ChannelSessionOptions.reopen` opened in place of one closed for good. */
 export interface ReopenedConnection {
   readonly connection: ChannelConnection
-  /** `ChannelSessionOptions.followSession`, for this connection. */
   readonly followSession?: () => Promise<void>
-  /** `ChannelSessionOptions.reportOutagesTo`, for this connection. */
   readonly reportOutagesTo?: (outage: RelayOutage) => void
 }
 
-/** Opens a new inbound connection in place of one closed for good
- *  (`ChannelSessionOptions.reopen`). */
 export type ReopenConnection = (failed: (dialError: unknown) => void) => Promise<ReopenedConnection>
 
-/** What a server hands `channelReopener`. */
 export interface ChannelReopenerOptions {
-  /** What the server's first connection was opened with. */
   readonly inbound: ChannelInboundSettings
-  /** The listener a relay socket is opened at (`EnabledEnvoySettings.url`). */
   readonly listenerUrl: string
   /** The session id the server holds now, which a relay socket is opened for. */
   readonly session: () => string
-  /** The connection name every connection of the server presents. */
   readonly name: string
   /** Aborts when the server stops: it ends a dial's waits and its redials, and closes a connection
    *  a dial opened after it. */
   readonly signal: AbortSignal
-  /** Stops the token keeper the server holds now and holds `stop` in its place: the one the
-   *  server's teardown stops. */
+  /** The session's stop reading (`dialChannelInbound`): a relay socket opens no socket again
+   *  once it answers true. */
+  readonly stopping: () => boolean
+  /** Writes one warning of a dial on the server's stderr, through the server's tell gate
+   *  (`./stop-gates`): a relay socket's lines come here for its whole life. */
+  readonly warn: (text: string) => void
   readonly swapKeeper: (stop: () => void) => void
-  /** The server's wrapper of a connection's credential move (`admittingMoves`). */
   readonly admitting: AdmittingMove
-  /** Moves what else the server holds on its connection, its live view, to `connection`. */
   readonly useConnection: (connection: ChannelConnection) => void
 }
 
 /**
  * A server's `ChannelSessionOptions.reopen`: a new connection once the session's closed for good,
- * opened as the server's first one was (`dialChannelInbound`), warning of each redial on stderr,
+ * opened as the server's first one was (`dialChannelInbound`), warning of each redial on `warn`,
  * until one opens or the server stops. A relay socket opens again on its own after every close, so
  * it closes for good only as the server closes it; a NATS connection is what this replaces in a
  * running session. The closed connection's token keeper stops before the dial, and the new one's is
@@ -393,11 +360,12 @@ export function channelReopener(options: ChannelReopenerOptions): ReopenConnecti
       options.session,
       options.name,
       (text, dialError) => {
-        process.stderr.write(`envoy-channel: ${text}\n`)
+        options.warn(text)
         if (dialError !== undefined) failed(dialError)
       },
       connect,
       options.signal,
+      options.stopping,
     )
     if (options.signal.aborted) {
       next.stop()

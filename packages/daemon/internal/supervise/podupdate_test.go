@@ -37,6 +37,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
@@ -107,7 +108,7 @@ func (h *harness) unsentAsk(round string) Delivery {
 func (h *harness) olderDaemonsAsk(round string, sent bool, set ...func(*Delivery)) Delivery {
 	h.t.Helper()
 	h.markAsked(round)
-	ask := Delivery{ID: updateTaskID(round), Task: UpdateTask(claim.RoleImplementer, round, testReasons, epoch.Add(time.Hour)),
+	ask := Delivery{ID: updateTaskID(round), Task: UpdateTask(round, testReasons, epoch.Add(time.Hour)),
 		QueuedAt: h.clock.Now()}
 	if sent {
 		if err := h.conn.Prompt(h.ctx, ask.ID, ask.Task); err != nil {
@@ -259,6 +260,85 @@ func TestPodUpdateALaterOpenOfTheSameRoundKeepsTheTermsItOpenedWith(t *testing.T
 		t.Errorf("stored reasons = %q, want the %q the round opened with", stored.UpdateReasons, testReasons)
 	}
 	h.wantPrompts(0)
+}
+
+// The one exception to the fixed terms: the daemon's first reading since its boot of a round an
+// older daemon opened, which goes on over drift that breaks the pod, writes that round's reasons
+// again (PodUpdateOpen.Restate, dispatch://INFRA-4754 R1), so they carry the marker of a drift that
+// breaks. Only the reasons move: the round, its clock and its ask's mark stay, the claim is written
+// once, and the worker is sent nothing. A restate of a round the claim is not in opens nothing.
+func TestPodUpdateARestateWritesTheOpenRoundsReasonsAgain(t *testing.T) {
+	h := updateHarness(t, PodUpdateContract)
+	h.reach(StateReady)
+	h.openUpdate(testRound, testReasons)
+	settled := len(h.store.history())
+	marked := runtime.BreakingDrift + testReasons
+
+	h.advance(time.Minute)
+	h.must(PodUpdateOpen{Claim: h.token, Round: testRound, Reasons: marked, Restate: true})
+	h.must(PodUpdateOpen{Claim: h.token, Round: testRound, Reasons: marked, Restate: true})
+
+	c := h.wantRound(testRound)
+	if c.UpdateReasons != marked {
+		t.Errorf("UpdateReasons = %q, want them written again as %q", c.UpdateReasons, marked)
+	}
+	if c.UpdateOpenedAt == nil || !c.UpdateOpenedAt.Equal(epoch) {
+		t.Errorf("UpdateOpenedAt = %v, want the first post's %v: a restate keeps the round's clock", c.UpdateOpenedAt, epoch)
+	}
+	if got := len(h.store.history()); got != settled+1 {
+		t.Errorf("two restates of the open round wrote the claim %d times, want once", got-settled)
+	}
+	if stored := h.store.load(h.token); stored.UpdateReasons != marked {
+		t.Errorf("stored reasons = %q, want %q", stored.UpdateReasons, marked)
+	}
+	h.wantPrompts(0)
+
+	h.must(PodUpdateOpen{Claim: h.token, Round: "pod:another", Reasons: marked, Restate: true})
+	if c := h.wantRound(testRound); c.UpdateReasons != marked {
+		t.Errorf("a restate of another round moved this claim to round %q for %q, want it left in %q", c.UpdateRound, c.UpdateReasons, testRound)
+	}
+}
+
+// A round records the repository its pod was built from beside its reasons, as its first post
+// carries it, and keeps it as it keeps them: a later post of the same round that carries another
+// repository, or none, writes nothing. A round that replaces it records only its own, here none,
+// and the end of a round clears it in the claim and in the store. So no round of the claim reads
+// a repository that it was not opened with.
+func TestPodUpdateKeepsTheRepositoryItsRoundOpenedWithUntilTheRoundEnds(t *testing.T) {
+	const second = "pod:1f0b4c8d-7e21-4a55-8c3b-9d2e6f0a4b13"
+	const third = "pod:6a2d9e14-0b57-4c83-b1f6-3e8a5c7d2f90"
+	built := ghrepo.MustParse("acme/widgets")
+	h := updateHarness(t, PodUpdateContract)
+	h.reach(StateReady)
+
+	h.must(PodUpdateOpen{Claim: h.token, Round: testRound, Reasons: testReasons, Repository: built})
+	settled := len(h.store.history())
+	h.must(PodUpdateOpen{Claim: h.token, Round: testRound, Reasons: testReasons, Repository: ghrepo.MustParse("zeta/tools")})
+	h.openUpdate(testRound, testReasons)
+
+	if c := h.wantRound(testRound); c.UpdateRepository != built {
+		t.Errorf("UpdateRepository = %q, want %q, the repository the round opened with", c.UpdateRepository, built)
+	}
+	if stored := h.store.load(h.token); stored.UpdateRepository != built {
+		t.Errorf("stored repository = %q, want %q", stored.UpdateRepository, built)
+	}
+	if got := len(h.store.history()); got != settled {
+		t.Errorf("two later posts of the open round wrote the claim %d times, want none", got-settled)
+	}
+
+	h.openUpdate(second, testReasons)
+	if c := h.wantRound(second); !c.UpdateRepository.IsZero() {
+		t.Errorf("the round that replaced it records the repository %q, want none: its post carried none", c.UpdateRepository)
+	}
+
+	h.must(PodUpdateOpen{Claim: h.token, Round: third, Reasons: testReasons, Repository: built})
+	h.must(PodUpdateEnded{Claim: h.token, Round: third})
+	if c := h.wantRound(""); !c.UpdateRepository.IsZero() {
+		t.Errorf("the claim after the round's end records the repository %q, want none", c.UpdateRepository)
+	}
+	if stored := h.store.load(h.token); !stored.UpdateRepository.IsZero() {
+		t.Errorf("the stored claim after the round's end records the repository %q, want none", stored.UpdateRepository)
+	}
 }
 
 // A claim working a phase task keeps it: the round records itself, and the task in the worker's
@@ -801,8 +881,9 @@ func TestPodUpdateARestartLeavesTheHeldTaskToNoTurnButItsOwn(t *testing.T) {
 // and that no answer delays it, and names what goes with the pod then, each subagent, each
 // background job and each named service that still runs included. It names the five steps in
 // their order (dispatch://INFRA-4203 R2): push every commit to keep, let each subagent and each
-// background job finish or stop it and push what it made, put a scratch file needed as evidence
-// on Dispatch, answer, and end the turn. It says the four things beside the steps: the round does
+// background job finish or stop it and push what it made, put code and scripts on the issue's
+// branch and logs and evidence files in the storage the deployment names, linked from Dispatch,
+// answer, and end the turn. It says the four things beside the steps: the round does
 // not end early while a role reports background work, a service started with a name is in no
 // report and goes with the pod, a pod the daemon replaces goes whatever runs in it, and work that
 // finishes after the answer is pushed and answered again with the same round. It says that only
@@ -817,7 +898,7 @@ func TestPodUpdateARestartLeavesTheHeldTaskToNoTurnButItsOwn(t *testing.T) {
 // turn, or that only the background jobs of the turn in progress go with the pod.
 func TestUpdateTaskNamesTheMomentThePodGoesAndWhatGoesWithIt(t *testing.T) {
 	endsAt := time.Date(2026, 11, 13, 14, 30, 0, 0, time.FixedZone("UTC+2", 2*60*60))
-	text := UpdateTask(claim.RoleImplementer, testRound, `image "sha256:1"`, endsAt)
+	text := UpdateTask(testRound, `image "sha256:1"`, endsAt)
 	for _, want := range []string{
 		"The round is " + testRound + ".",
 		`The reasons are: image "sha256:1".`,
@@ -859,7 +940,7 @@ func TestUpdateTaskNamesTheMomentThePodGoesAndWhatGoesWithIt(t *testing.T) {
 		"Do these five steps, in this order:\n",
 		"\n1. Push every commit that you want to keep to this issue's branch.\n",
 		"\n2. Let each subagent and each background job that you started finish. Stop one that cannot finish before 2026-11-13T12:30:00Z. Then commit and push what it made.\n",
-		"\n3. If you need a scratch file as evidence, put it on Dispatch.\n",
+		"\n3. Put code and scripts on this issue's branch. Put logs and evidence files in the storage that the deployment names, and link them from Dispatch.\n",
 		"\n4. Call the `legion` tool with op: \"ready_for_update\" and round: \"" + testRound + "\".\n",
 		"\n5. End your turn.\n",
 	} {
@@ -893,7 +974,7 @@ func TestUpdateTaskNamesTheMomentThePodGoesAndWhatGoesWithIt(t *testing.T) {
 // mounts keeps the work on the disk. GPT-6.1 Sol's non-blocking point on #5285 at 0259f8af.
 func TestUpdateTaskOfARoundThatBreaksThePodPromisesNoKeep(t *testing.T) {
 	endsAt := time.Date(2026, 11, 13, 14, 30, 0, 0, time.UTC)
-	text := UpdateTask(claim.RoleImplementer, testRound, runtime.BreakingDrift+"account default, now legion-worker", endsAt)
+	text := UpdateTask(testRound, runtime.BreakingDrift+"account default, now legion-worker", endsAt)
 	for _, want := range []string{
 		"The round is " + testRound + ".",
 		"This round is over a change that stops each role from working in this pod. So when the round ends, the daemon replaces the pod whatever the workspace holds.",
@@ -1615,7 +1696,10 @@ func TestPodUpdateAnAskKeepsItsRoundWhenItsIdRotates(t *testing.T) {
 // is gone by the time the end is posted — this round replaced it, or something else did — so the
 // worker comes back on a new session and a new disk, where the launch is what starts it, and a
 // task telling it to continue would lift the ask's "start no new work" over a workspace that
-// holds none of its work.
+// holds none of its work. The older daemon's ask here was confirmed by the restart's question on a
+// turn that named no delivery, so that confirmation rests on no result and waits for one; with
+// none, the bound takes the ask back and the send drops it, as it drops every older daemon's ask,
+// so nothing is queued and nothing is sent.
 func TestPodUpdateARoundThatReplacedThePodTellsItsWorkerNothing(t *testing.T) {
 	h := updateHarness(t, PodUpdateContract)
 	h.reach(StateReady)
@@ -1627,6 +1711,7 @@ func TestPodUpdateARoundThatReplacedThePodTellsItsWorkerNothing(t *testing.T) {
 	h.must(StreamTurnEnd{Claim: h.token})
 
 	h.must(PodUpdateEnded{Claim: h.token, Round: h.claim().UpdateRound})
+	h.advance(pastARestartsBound)
 
 	h.wantRound("")
 	h.wantPrompts(1)

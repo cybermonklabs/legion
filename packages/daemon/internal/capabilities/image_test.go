@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -16,7 +17,9 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/capabilities/capabilitiestest"
+	"github.com/sjawhar/legion/daemon/internal/omplaunch"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
 // fakeOmp answers the two Oh My Pi commands the checks run as this pod's omp answers them, by
@@ -92,7 +95,7 @@ func (s stubs) writeLock(content string) {
 // variables extra adds.
 func (s stubs) image(extra ...string) Image {
 	return Image{
-		Launch:        s.omp,
+		Launch:        shellprefix.Literal(s.omp),
 		Env:           append([]string{"PATH=" + s.bin, "HOME=" + s.home, "OMP_PROFILE=legion"}, extra...),
 		WorkDir:       s.t.TempDir(),
 		ClaudeRoot:    s.claude,
@@ -150,7 +153,7 @@ func TestCheckImageRendersEveryRowWhenEveryImageRowIsPresent(t *testing.T) {
 		LSP:        s.onPATH("gopls", "typescript-language-server", "pyright-langserver"),
 		CodeGraph:  filepath.Join(s.bin, "codegraph") + " on PATH; @bopstack/pi-codegraph enabled in " + s.lock(),
 		Toolchain:  s.onPATH("go", "gcc", "curl", "wget", "python3", "node", "bun", "uv", "kubectl", "jq", "ssh-keygen", "flock", "psql", "redis-cli", "sqlite3", "nc", "dig") + "; go version go1.27.3 linux/amd64",
-		ClaudeCode: s.claude + " holds dist/envoy-channel.js and legion/.claude-plugin/plugin.json; " +
+		ClaudeCode: s.claude + " holds dist/envoy-channel.js and legion/roles/<role>/<plugin>/.claude-plugin/plugin.json for every rebuilt role plugin; " +
 			s.pin + " pins @anthropic-ai/claude-code " + capabilitiestest.ClaudeCodeVersion + " with the sha512 integrity of @anthropic-ai/claude-code-linux-x64; " +
 			s.onPATH("npm", "node"),
 		RepositoryExtensions: "a claimed session reports it while it runs, so the probe cannot check it; `legion state` renders it: loads the Oh My Pi extensions the repository it works carries",
@@ -326,7 +329,7 @@ func TestCheckImageSkipBrowserLeavesTheBrowserRowUnchecked(t *testing.T) {
 	t.Run("a chromium on PATH is not run", func(t *testing.T) {
 		s := newStubs(t)
 		ran := filepath.Join(t.TempDir(), "ran")
-		s.install("chromium", "#!/bin/sh\ntouch "+ran+"\nexit 1\n")
+		s.install("chromium", "#!/bin/sh\ntouch "+shellprefix.Literal(ran)+"\nexit 1\n")
 		img := s.image()
 		img.SkipBrowser = true
 
@@ -402,15 +405,15 @@ func TestCheckImageNeedsTheClaudePluginThePinAndWhatInstallsFromIt(t *testing.T)
 		"npm off PATH":  {func(s *stubs) { s.remove("npm") }, "npm is not on PATH"},
 		"no channel server": {func(s *stubs) {
 			os.Remove(filepath.Join(s.claude, "dist", "envoy-channel.js"))
-		}, "holds no envoy-channel.js"},
+		}, "holds no dist/envoy-channel.js"},
 		"no lockfile": {func(s *stubs) {
 			os.Remove(filepath.Join(s.pin, "package-lock.json"))
 		}, "the Claude Code pin cannot be read: open "},
 		"all three at once": {func(s *stubs) {
-			os.Remove(filepath.Join(s.claude, "legion", ".claude-plugin", "plugin.json"))
+			os.Remove(filepath.Join(s.claude, "legion", "roles", "architect", "superpowers", ".claude-plugin", "plugin.json"))
 			os.Remove(filepath.Join(s.pin, "package.json"))
 			s.remove("node")
-		}, "holds no plugin.json"},
+		}, "holds no legion/roles/architect/superpowers/.claude-plugin/plugin.json"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := newStubs(t)
@@ -429,6 +432,26 @@ func TestCheckImageNeedsTheClaudePluginThePinAndWhatInstallsFromIt(t *testing.T)
 				t.Errorf("CheckImage = %v, want it to name claude-code", err)
 			}
 		})
+	}
+}
+
+func TestCheckClaudePluginStillRequiresTheCurrentLayout(t *testing.T) {
+	root := capabilitiestest.ClaudeRoot(t, "1")
+	if err := CheckClaudePlugin(root); err != nil {
+		t.Fatalf("current plugin layout: %v", err)
+	}
+	if err := os.RemoveAll(filepath.Join(root, "legion", "roles")); err != nil {
+		t.Fatal(err)
+	}
+	legacy := filepath.Join(root, "legion", ".claude-plugin", "plugin.json")
+	if err := os.MkdirAll(filepath.Dir(legacy), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(legacy, []byte(`{"name":"legion"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckClaudePlugin(root); err == nil || !strings.Contains(err.Error(), "holds no legion/roles/") {
+		t.Errorf("legacy-only plugin layout = %v, want the missing current role plugin named", err)
 	}
 }
 
@@ -522,12 +545,12 @@ func TestEveryImageRowHasACheck(t *testing.T) {
 func TestCheckImageMarksEveryImageRowUnansweredUnderAnEndedContext(t *testing.T) {
 	s := newStubs(t)
 	ran := filepath.Join(t.TempDir(), "ran")
-	record := "#!/bin/sh\n: >'" + ran + "'\n"
+	record := "#!/bin/sh\n: >" + shellprefix.Literal(ran) + "\n"
 	for _, name := range []string{"chromium", "go"} {
 		s.install(name, record)
 	}
 	img := s.image()
-	img.Launch = "sh -c ': >\"$0\"' " + ran
+	img.Launch = "sh -c ': >\"$0\"' " + shellprefix.Literal(ran)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
@@ -602,7 +625,7 @@ func TestCheckImageKeepsARowItsOwnTimeoutEndedMissingThoughItsStopOutlastsTheDea
 	limit := commandTimeout
 	s := newStubs(t)
 	marker := filepath.Join(t.TempDir(), "started")
-	s.install("chromium", "#!/bin/sh\n: >'"+marker+"'\ntrap '/bin/sleep 0.9; exit 1' TERM\n/bin/sleep 30 & wait\n")
+	s.install("chromium", "#!/bin/sh\n: >"+shellprefix.Literal(marker)+"\ntrap '/bin/sleep 0.9; exit 1' TERM\n/bin/sleep 30 & wait\n")
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	// seen says whether the marker appeared; once it has, the context ends 0.4 s after the timeout
@@ -776,7 +799,7 @@ func TestReadModelFallback(t *testing.T) {
 	}{
 		"off by default":                 {s.image(), bootprobe.ModelFallbackOff},
 		"on":                             {s.image("LEGION_TEST_FALLBACK_ON=1"), bootprobe.ModelFallbackOn},
-		"the launch is a shell fragment": {Image{Launch: "/usr/bin/env LEGION_TEST_FALLBACK_ON=1 " + s.omp, Env: s.image().Env, WorkDir: t.TempDir()}, bootprobe.ModelFallbackOn},
+		"the launch is a shell fragment": {Image{Launch: "/usr/bin/env LEGION_TEST_FALLBACK_ON=1 " + shellprefix.Literal(s.omp), Env: s.image().Env, WorkDir: t.TempDir()}, bootprobe.ModelFallbackOn},
 	} {
 		t.Run(name, func(t *testing.T) {
 			got, err := ReadModelFallback(context.Background(), testCase.img)
@@ -787,9 +810,9 @@ func TestReadModelFallback(t *testing.T) {
 	}
 	t.Run("a failing command", func(t *testing.T) {
 		img := s.image()
-		img.Launch = s.omp + " --bogus"
+		img.Launch = shellprefix.Literal(s.omp) + " --bogus"
 		_, err := ReadModelFallback(context.Background(), img)
-		want := s.omp + " --bogus config get retry.modelFallback --json exited 64: fake omp: unexpected argv: --bogus config get retry.modelFallback --json"
+		want := shellprefix.Literal(s.omp) + " --bogus config get retry.modelFallback --json exited 64: fake omp: unexpected argv: --bogus config get retry.modelFallback --json"
 		if err == nil || err.Error() != want {
 			t.Errorf("ReadModelFallback = %v, want %q", err, want)
 		}
@@ -800,7 +823,7 @@ func TestReadModelFallback(t *testing.T) {
 			t.Fatal(err)
 		}
 		img := s.image()
-		img.Launch = omp
+		img.Launch = shellprefix.Literal(omp)
 		_, err := ReadModelFallback(context.Background(), img)
 		if err == nil || !strings.Contains(err.Error(), "printed no JSON object with a boolean value: {\"key\":\"retry.modelFallback\",\"value\":null}") {
 			t.Errorf("ReadModelFallback = %v, want an error quoting the output", err)
@@ -818,19 +841,19 @@ func TestReadModelFallback(t *testing.T) {
 
 // scriptedOmp is an omp that answers `--version` and `--help` by printing version and help, and
 // exits code on either; any other argv is refused as the fake omp refuses one. It prints with the
-// shell's own printf, since the stubs' PATH holds no cat.
+// shell's own printf, since the stubs' PATH holds no cat. Its path comes back as one shell word,
+// since every caller makes it an Image's Launch, which a check runs through sh.
 func scriptedOmp(t *testing.T, version, help string, code int) string {
 	t.Helper()
-	quoted := func(text string) string { return "'" + strings.ReplaceAll(text, "'", `'\''`) + "'" }
 	omp := filepath.Join(t.TempDir(), "omp")
 	script := "#!/bin/sh\ncase \"$*\" in\n" +
-		"--version) printf '%s\\n' " + quoted(version) + "; exit " + strconv.Itoa(code) + " ;;\n" +
-		"--help) printf '%s\\n' " + quoted(help) + "; exit " + strconv.Itoa(code) + " ;;\n" +
+		"--version) printf '%s\\n' " + shellprefix.Literal(version) + "; exit " + strconv.Itoa(code) + " ;;\n" +
+		"--help) printf '%s\\n' " + shellprefix.Literal(help) + "; exit " + strconv.Itoa(code) + " ;;\n" +
 		"*) echo \"fake omp: unexpected argv: $*\" >&2; exit 64 ;;\nesac\n"
 	if err := os.WriteFile(omp, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	return omp
+	return shellprefix.Literal(omp)
 }
 
 // withoutSessionID is the flags table of a fork release before the flag
@@ -848,35 +871,59 @@ FLAGS
 Plugin Options:
   --plugin-dir <path>        Load plugin from directory (repeatable)`
 
-// ReadSessionIDFlag is taken when a line of Oh My Pi's help names --session-id in its flag column
-// — with its value, after a short flag, or alone at the line's end — and absent when the help
-// lists no such flag, though a description mentions the words or a longer flag begins with them.
-func TestReadSessionIDFlagReadsTheFlagColumnOfTheHelp(t *testing.T) {
+// The one help read recognizes each session flag only where its own line of the flags table
+// defines it — with its value, after a short flag, or alone at the line's end — and reads it
+// absent where the help lists no such flag, though a description mentions the words or a longer
+// flag begins with them.
+func TestReadOmpSessionFlagsRecognizesTheDefinedFlags(t *testing.T) {
 	s := newStubs(t)
 	for name, testCase := range map[string]struct {
-		help, want string
+		help string
+		want OmpSessionFlags
 	}{
-		"the first release with the flag": {withoutSessionID + "\n      --session-id=<value>              Start a new session under this id (a lowercase UUID); refused when a stored session already holds it", bootprobe.SessionIDFlagTaken},
-		"after a short flag":              {withoutSessionID + "\n  -s, --session-id=<value>  Start a new session under this id", bootprobe.SessionIDFlagTaken},
-		"alone at the line's end":         {"FLAGS\n      --session-id", bootprobe.SessionIDFlagTaken},
-		"a release before the flag":       {withoutSessionID, bootprobe.SessionIDFlagAbsent},
-		"the words in a description":      {withoutSessionID + "\n      --fork=<value>   Start a session under a new id, as --session-id does", bootprobe.SessionIDFlagAbsent},
-		"a longer flag":                   {withoutSessionID + "\n      --session-id-file=<value>   Read the session id from a file", bootprobe.SessionIDFlagAbsent},
+		"the first release with --session-id": {
+			withoutSessionID + "\n      --session-id=<value>              Start a new session under this id (a lowercase UUID); refused when a stored session already holds it",
+			OmpSessionFlags{SessionID: bootprobe.OmpFlagTaken, ResumeInCWD: bootprobe.OmpFlagAbsent},
+		},
+		"both flags": {
+			withoutSessionID + "\n      --session-id=<value> Start a session\n      --resume-in-cwd Resume in the current working directory",
+			OmpSessionFlags{SessionID: bootprobe.OmpFlagTaken, ResumeInCWD: bootprobe.OmpFlagTaken},
+		},
+		"both after short flags": {
+			withoutSessionID + "\n  -s, --session-id=<value> Start a session\n  -C, --resume-in-cwd Resume in the current working directory",
+			OmpSessionFlags{SessionID: bootprobe.OmpFlagTaken, ResumeInCWD: bootprobe.OmpFlagTaken},
+		},
+		"only --resume-in-cwd, alone at the line's end": {
+			"FLAGS\n      --resume-in-cwd",
+			OmpSessionFlags{SessionID: bootprobe.OmpFlagAbsent, ResumeInCWD: bootprobe.OmpFlagTaken},
+		},
+		"neither on a release before both": {
+			withoutSessionID,
+			OmpSessionFlags{SessionID: bootprobe.OmpFlagAbsent, ResumeInCWD: bootprobe.OmpFlagAbsent},
+		},
+		"descriptions that mention both": {
+			withoutSessionID + "\n      --fork=<value> Start a session as --session-id does\n      --continue Resume as --resume-in-cwd does",
+			OmpSessionFlags{SessionID: bootprobe.OmpFlagAbsent, ResumeInCWD: bootprobe.OmpFlagAbsent},
+		},
+		"longer flags": {
+			withoutSessionID + "\n      --session-id-file=<value> Read a session ID\n      --resume-in-cwd-file=<value> Read a launch directory",
+			OmpSessionFlags{SessionID: bootprobe.OmpFlagAbsent, ResumeInCWD: bootprobe.OmpFlagAbsent},
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			img := s.image()
 			img.Launch = scriptedOmp(t, "omp/18.18.6", testCase.help, 0)
-			got, err := ReadSessionIDFlag(context.Background(), img)
-			if err != nil || got != testCase.want {
-				t.Errorf("ReadSessionIDFlag = %q, %v, want %q", got, err, testCase.want)
+			if got, err := ReadOmpSessionFlags(context.Background(), img); err != nil || got != testCase.want {
+				t.Errorf("ReadOmpSessionFlags = %+v, %v, want %+v", got, err, testCase.want)
 			}
 		})
 	}
 }
 
 // A help Oh My Pi did not give — a run that fails, prints nothing, or cannot start — is an error
-// naming the command and what it printed, never a state: the probe writes it as unread.
-func TestReadSessionIDFlagIsAnErrorWhenTheHelpIsNotRead(t *testing.T) {
+// naming the command and what it printed, never a state: the probe writes it as unread, and the
+// tmux boot gate refuses the deployment.
+func TestReadOmpSessionFlagsIsAnErrorWhenTheHelpIsNotRead(t *testing.T) {
 	s := newStubs(t)
 	for name, testCase := range map[string]struct {
 		launch func(t *testing.T) string
@@ -898,9 +945,9 @@ func TestReadSessionIDFlagIsAnErrorWhenTheHelpIsNotRead(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			img := s.image()
 			img.Launch = testCase.launch(t)
-			got, err := ReadSessionIDFlag(context.Background(), img)
-			if want := testCase.want(img.Launch); err == nil || got != "" || !strings.HasPrefix(err.Error(), want) {
-				t.Errorf("ReadSessionIDFlag = %q, %v, want no state and an error beginning %q", got, err, want)
+			got, err := ReadOmpSessionFlags(context.Background(), img)
+			if want := testCase.want(img.Launch); err == nil || got != (OmpSessionFlags{}) || !strings.HasPrefix(err.Error(), want) {
+				t.Errorf("ReadOmpSessionFlags = %+v, %v, want no state and an error beginning %q", got, err, want)
 			}
 		})
 	}
@@ -971,5 +1018,55 @@ func TestStateStringIsTheProbeLine(t *testing.T) {
 	state := State{Name: Browser, Status: StatusPresent, Detail: "x"}
 	if want := "probe-image: capability browser: present (x)"; state.String() != want {
 		t.Errorf("State.String() = %q, want %q", state.String(), want)
+	}
+}
+
+// A check's output is quoted without the words of the daemon's launch prefix, nor the value of a
+// NAME=value word (omplaunch.PrefixMasked): a prefix that fails can echo the credential it carries.
+// The token is made up; the command echoes the word and the value as such a prefix would.
+func TestACheckQuotesNoWordOfTheLaunchPrefix(t *testing.T) {
+	const value = "madeUpPrefixToken0123456789"
+	img := Image{Prefix: []string{"env", "OMP_TOKEN=" + value}, Env: []string{"PATH=" + os.Getenv("PATH")}, WorkDir: t.TempDir()}
+	r := img.run(context.Background(), "sh", "-c", `echo "OMP_TOKEN=`+value+` refused: `+value+`" >&2; exit 1`)
+	if got := r.failure(); strings.Contains(got, value[:10]) || !strings.Contains(got, "<prefix word 1> refused: <prefix word 1>") {
+		t.Fatalf("the check quoted %q, want the prefix's word and value as <prefix word 1>", got)
+	}
+}
+
+// ReadModelFallback's and CheckOverlays' refusals, which run the daemon's own launch under tmux,
+// and ReadOmpVersion's and ReadOmpSessionFlags', which `legion probe-image` and the tmux boot gate
+// run, name the launch as Image.Shown and quote a failing launch prefix's output without its
+// words: a wrapper handed a made-up token as `--token=<token>` that echoes its argument and exits
+// 3, as a refusing proxy would, and one that echoes it and exits 0 having printed nothing on
+// stdout, which each of the three reads refuses as no answer.
+func TestTheLaunchChecksQuoteNoWordOfTheLaunchPrefix(t *testing.T) {
+	const token = "madeUpPrefixToken0123456789"
+	dir := t.TempDir()
+	overlay := filepath.Join(dir, "overlay.yml")
+	if err := os.WriteFile(overlay, []byte("{}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, exit := range []int{3, 0} {
+		wrapper := filepath.Join(dir, fmt.Sprintf("madeup-wrapper-%d", exit))
+		if err := os.WriteFile(wrapper, []byte(fmt.Sprintf("#!/bin/sh\necho \"wrapper: refusing $1\" >&2\nexit %d\n", exit)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		prefix := []string{wrapper, "--token=" + token}
+		img := Image{Launch: omplaunch.WithPrefix(prefix, "omp"), Shown: omplaunch.WithPrefixShown(prefix, "omp"), Prefix: prefix,
+			Env: []string{"PATH=" + os.Getenv("PATH")}, WorkDir: dir}
+		_, fallbackErr := ReadModelFallback(context.Background(), img)
+		_, versionErr := ReadOmpVersion(context.Background(), img)
+		_, flagErr := ReadOmpSessionFlags(context.Background(), img)
+		printed := map[string]string{"ReadModelFallback": fmt.Sprint(fallbackErr), "ReadOmpVersion": fmt.Sprint(versionErr),
+			"ReadOmpSessionFlags": fmt.Sprint(flagErr)}
+		if exit != 0 {
+			refused, overlaysErr := CheckOverlays(context.Background(), img, []string{overlay}, []string{overlay})
+			printed["CheckOverlays"] = refused + fmt.Sprint(overlaysErr)
+		}
+		for name, got := range printed {
+			if strings.Contains(got, token[:10]) || !strings.Contains(got, "wrapper: refusing <prefix word 1>") {
+				t.Errorf("a wrapper that exits %d: %s quoted %q, want the prefix's argument as <prefix word 1>", exit, name, got)
+			}
+		}
 	}
 }

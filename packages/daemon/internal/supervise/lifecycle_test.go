@@ -45,7 +45,7 @@ func (s *epochStore) CheckLaunch(_ context.Context, c Claim) error {
 		return treelifecycle.ErrCleanupReserved
 	}
 	if c.TreeEpoch != s.epoch {
-		return fmt.Errorf("bound epoch %d is stale; current is %d", c.TreeEpoch, s.epoch)
+		return fmt.Errorf("bound epoch %d is stale; current is %d: %w", c.TreeEpoch, s.epoch, treelifecycle.ErrEpochStale)
 	}
 	return nil
 }
@@ -212,7 +212,7 @@ func TestARetirementWhoseRelaunchTheTreeLifecycleRefusesLeavesNoLiveClaimWithout
 				}
 			},
 			retire: func(h *harness) {
-				if err := refuseLate(h); err != nil && strings.Contains(err.Error(), "outside") {
+				if err := refuseLate(h); errors.Is(err, errOutsideRow) {
 					h.t.Errorf("the late refusal's retirement: %v", err)
 				}
 			},
@@ -258,7 +258,7 @@ func TestARetirementWhoseRelaunchTheTreeLifecycleRefusesLeavesNoLiveClaimWithout
 					launched := h.locator()
 					refusal.refuse(h, store)
 					retirement.retire(h)
-					if lines := h.logs.lines("moved", "outside"); len(lines) != 0 {
+					if lines := h.logs.lines(errOutsideRow.Error()); len(lines) != 0 {
 						t.Errorf("the retirement moved the claim outside its row's states: %v", lines)
 					}
 					left := h.claim()

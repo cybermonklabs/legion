@@ -4,22 +4,27 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 
+	"github.com/sjawhar/envoy/infra/internal/natschart"
 	"github.com/sjawhar/envoy/infra/provider"
 )
 
 var version = "0.0.0-dev" // -ldflags "-X main.version=<X.Y.Z>" in release-envoy-infra.yaml's build job
 
 func main() {
+	if err := errors.Join(run(), natschart.Close()); err != nil {
+		fmt.Fprintf(os.Stderr, "envoy-infra: %v\n", err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
 	prov, err := provider.New()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "envoy-infra: %v\n", err)
-		os.Exit(1)
+		return err
 	}
-	if err := prov.Run(context.Background(), "envoy-infra", version); err != nil {
-		fmt.Fprintf(os.Stderr, "envoy-infra: %v\n", err)
-		os.Exit(1)
-	}
+	return prov.Run(context.Background(), "envoy-infra", version)
 }

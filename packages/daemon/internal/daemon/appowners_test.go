@@ -164,9 +164,9 @@ func TestAppOwnersAreTheInstalledOwnersTheRolesContainerHoldsADirectoryFor(t *te
 			}
 			// Each bundle is built as a runtime builds it, over the plan's own two records, so
 			// what a row reads is what a real mint recorded.
-			credential := appauth.GitHubCredential(tc.source, p.repositories.servesRepository, p.repositories.renames, p.installed, p.left, quietLogger())
+			credential := appauth.GitHubCredential(tc.source, p.repositories.servesRepository, p.repositories.renames, p.installed, p.left, appauth.RoleApps{}, quietLogger())
 			for _, role := range tc.built {
-				if _, err := credential(context.Background(), role, ghrepo.MustParse(tc.repo)); err != nil {
+				if _, err := credential(context.Background(), "", role, ghrepo.MustParse(tc.repo)); err != nil {
 					t.Fatalf("build the %s's bundle for %s: %v", role, tc.repo, err)
 				}
 			}
@@ -175,12 +175,44 @@ func TestAppOwnersAreTheInstalledOwnersTheRolesContainerHoldsADirectoryFor(t *te
 				for role, want := range map[claim.Role][]string{
 					claim.RoleImplementer: want.implementer, claim.RoleReviewer: want.reviewer, claim.RoleController: want.controller,
 				} {
-					if got := owners(role); !slices.Equal(got, want) {
+					app, err := appauth.AppRoleFor(role, nil, appauth.Planned{})
+					if err != nil {
+						t.Fatal(err)
+					}
+					if got := owners(app, role); !slices.Equal(got, want) {
 						t.Errorf("under %s, appOwners(%s) = %q, want %q: the installed owners the %s's container holds a directory for",
 							runtimeName, role, got, want, role)
 					}
 				}
 			}
 		})
+	}
+}
+
+// A role the deployment defines is named the owners of the App its github_app setting names, read
+// from the plan's one map of the deployment's roles (plan.deploymentApps): in a pane, which holds
+// its role's own App's bundle, the checker, set to implement, is named the implement App's owners
+// and the critic, set to review, the review App's. A role nothing defines holds no bundle, so its
+// addressing names no owner.
+func TestAppOwnersOfADeploymentRoleAreItsAppsOwners(t *testing.T) {
+	t.Parallel()
+	source := appOwnersSource{installed: map[appauth.AppRole][]string{appauth.Implement: {"acme", "globex"}, appauth.Review: {"acme"}}}
+	p := plan{repositories: newRepositories("LEGION", ghrepo.Renames{}), installed: appauth.NewInstalled(), left: appauth.NewLeftOut(),
+		deploymentApps: appauth.DeploymentApps{"checker": appauth.Implement, "critic": appauth.Review}}
+	p.repositories.fill(ghrepo.MustParse("acme/widgets"))
+	for _, app := range appauth.Roles {
+		p.installed.RecordProof(app, source.installed[app])
+	}
+	owners := p.appOwners("tmux")
+	for role, want := range map[claim.Role][]string{"checker": {"acme", "globex"}, "critic": {"acme"}, "ghost": nil} {
+		// The App each launch resolves its role to (resolveClaimRole); ghost resolves to none, the
+		// empty App, which holds no bundle.
+		app, err := appauth.AppRoleFor(role, p.deploymentApps, appauth.Planned{})
+		if (err != nil) != (role == "ghost") {
+			t.Fatalf("appauth.AppRoleFor(%s) = %q, %v; want an error for ghost alone", role, app, err)
+		}
+		if got := owners(app, role); !slices.Equal(got, want) {
+			t.Errorf("appOwners(%s) = %q, want %q", role, got, want)
+		}
 	}
 }

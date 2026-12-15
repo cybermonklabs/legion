@@ -27,6 +27,7 @@ import (
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -36,6 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testpg"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 const (
@@ -60,6 +62,7 @@ const (
 )
 
 func TestDispatchPermissionsOnRealServers(t *testing.T) {
+	t.Parallel()
 	dispatch := buildEnvoyCommand(t, "dispatch")
 	for _, image := range testnats.Images {
 		t.Run(image.Name, func(t *testing.T) {
@@ -70,6 +73,7 @@ func TestDispatchPermissionsOnRealServers(t *testing.T) {
 
 				requireConsumerPushBound(t, live.js, bus.DispatchDeliveryDurable)
 				requireConsumerPushBound(t, live.js, bus.DispatchJobDurable)
+				requireConsumerPushBound(t, live.js, bus.DispatchLegionStateDurable)
 				requireDurablesAcknowledge(t, live.js)
 				requireIssueEventPublished(t, live.process, live.conn, live.port)
 				requireCommentQuietPublished(t, live.process, live.conn, live.port)
@@ -131,6 +135,7 @@ func TestDispatchPermissionsOnRealServers(t *testing.T) {
 
 				requireConsumerMissing(t, live.js, bus.DispatchDeliveryDurable)
 				requireConsumerPushBound(t, live.js, bus.DispatchJobDurable)
+				requireConsumerPushBound(t, live.js, bus.DispatchLegionStateDurable)
 				want := strings.TrimSuffix(deliveryCreate, ">") + "notifications.github.>"
 				for _, violation := range violationsOnceLogged(t, live.server, want) {
 					require.Equal(t, []string{"Publish", want}, violation[1:], "the server refused something else: %s", violation[0])
@@ -166,14 +171,16 @@ type liveDispatch struct {
 	dispatchErrs <-chan error
 }
 
-// startLiveDispatch starts a NATS server whose authorization holds Dispatch's user (grant), the
-// test client's (testClientPermissions) and the session's (core.SessionPermissions), seeds the
-// delivery settings in a fresh Postgres, starts envoy-dispatch against both, waits for it to
-// answer healthy, and connects the test client as its own user, the session as its own, and a
-// second connection as Dispatch's.
+// startLiveDispatch starts a NATS server and provisions the notification stream as the listener.
+// It seeds the delivery settings in a fresh Postgres, starts envoy-dispatch against both, waits
+// for it to answer healthy, and connects the test client as its own user, the session as its own,
+// and a second connection as Dispatch's.
 func startLiveDispatch(t *testing.T, binary, image string, grant core.Permissions) liveDispatch {
 	t.Helper()
 	seeds, server, uri := startDispatchServer(t, image, grant)
+	bustest.ProvisionStream(t, []string{uri}, testnatsstream.Settings{
+		Environment: testnats.SeedOnly(seeds.listener),
+	})
 	databaseURL := testpg.URL(t)
 	seedDispatchDeliverySettings(t, databaseURL)
 	github := newDispatchGitHub(t)
@@ -189,28 +196,30 @@ func startLiveDispatch(t *testing.T, binary, image string, grant core.Permission
 		dispatchConn: dispatchConn, dispatchErrs: dispatchErrs}
 }
 
-// dispatchSeeds are the nkey seeds of the three users the live server holds: Dispatch's own, the
-// test client's and the session's.
-type dispatchSeeds struct{ dispatch, client, session string }
+// dispatchSeeds are the nkey seeds of the four users the live server holds.
+type dispatchSeeds struct{ dispatch, client, session, listener string }
 
-// startDispatchServer runs image with three users: Dispatch's, holding grant with its seed, the
-// test client's, holding testClientPermissions with a seed of its own, and the session's, holding
-// SessionPermissions with a third, as a session on a deployment holds it. It returns the three
-// seeds, the server and its client URL.
+// startDispatchServer runs image with separate users for Dispatch, the test client, the session
+// and the listener. Only the listener's user provisions the notification stream. It returns the
+// four seeds, the server and its client URL.
 func startDispatchServer(t *testing.T, image string, grant core.Permissions) (dispatchSeeds, natsServer, string) {
 	t.Helper()
 	dispatchSeed, dispatchKey := testnats.User(t)
 	clientSeed, clientKey := testnats.User(t)
 	sessionSeed, sessionKey := testnats.User(t)
 	client, session := testClientPermissions(), core.SessionPermissions()
+	const listenerMachineID = "example-dispatch-test-listener"
+	listenerSeed, listenerKey := testnats.User(t)
+	listener := core.ListenerPermissions(listenerMachineID)
 	config, err := core.Authorization{Users: []core.User{
 		{Name: dispatchMachineID, NKey: dispatchKey, Publish: &grant.Publish, Subscribe: &grant.Subscribe, HasSeed: true},
 		{Name: testClientMachineID, NKey: clientKey, Publish: &client.Publish, Subscribe: &client.Subscribe, HasSeed: true},
 		{Name: dispatchSessionUser, NKey: sessionKey, Publish: &session.Publish, Subscribe: &session.Subscribe, HasSeed: true},
+		{Name: listenerMachineID, NKey: listenerKey, Publish: &listener.Publish, Subscribe: &listener.Subscribe, HasSeed: true},
 	}}.Render(nil)
 	require.NoError(t, err)
 	server, uri := testnats.StartImageConfig(t, image, config, hubServerArgs, false)
-	return dispatchSeeds{dispatch: dispatchSeed, client: clientSeed, session: sessionSeed}, server, uri
+	return dispatchSeeds{dispatch: dispatchSeed, client: clientSeed, session: sessionSeed, listener: listenerSeed}, server, uri
 }
 
 // testClientPermissions is the grant of the live test's own NATS user: HostPermissions for a
@@ -224,13 +233,17 @@ func startDispatchServer(t *testing.T, image string, grant core.Permissions) (di
 // own entry and it can create or delete none of the consumers it inspects. Added to the host's
 // set are the exact calls its checks make, so it leans on nothing of Dispatch's grant: each
 // Dispatch durable's consumer info and the redelivery bucket's reads, writes and watch — not the
-// bucket's create or the update that raises its copies, which are Dispatch's to make.
+// bucket's create or the update that raises its copies, which are Dispatch's to make. It also
+// plays the listener that receives GitHub's webhook, since requireDurablesAcknowledge publishes a
+// GitHub event, so GitHub's lane is taken off the host set's publish deny.
 func testClientPermissions() core.Permissions {
 	client := core.HostPermissions(testClientMachineID)
+	client.Publish.Deny = slices.DeleteFunc(client.Publish.Deny, func(lane string) bool { return lane == contracts.GithubTopicPrefix+">" })
 	redelivery := "KV_" + bus.WebhookRedeliveryBucket
 	client.Publish.Allow = append(client.Publish.Allow,
 		"$JS.API.CONSUMER.INFO."+bus.Stream+"."+bus.DispatchDeliveryDurable,
 		"$JS.API.CONSUMER.INFO."+bus.Stream+"."+bus.DispatchJobDurable,
+		"$JS.API.CONSUMER.INFO."+bus.Stream+"."+bus.DispatchLegionStateDurable,
 		"$JS.API.STREAM.INFO."+redelivery,
 		"$JS.API.DIRECT.GET."+redelivery+".>",
 		"$JS.API.STREAM.MSG.GET."+redelivery,
@@ -315,20 +328,28 @@ func requireConsumerMissing(t *testing.T, js natsgo.JetStreamContext, durable st
 		"consumer %s was created despite its missing permission, or its read failed", durable)
 }
 
-// requireDurablesAcknowledge publishes one message that both Dispatch durables' filters match and
-// waits until each has acknowledged it: an envelope that does not decode, which the delivery
-// intake acknowledges without calling GitHub and the job intake acknowledges on receipt. So each
-// durable's $JS.ACK grant is exercised, and a missing one leaves the message pending.
+// requireDurablesAcknowledge publishes one message that both delivery durables' filters match,
+// and one on a Legion daemon's state lane that the Legion state durable's filter matches, and
+// waits until each durable has acknowledged the message it takes: envelopes that do not decode,
+// which the delivery intake acknowledges without calling GitHub, the job intake acknowledges on
+// receipt, and the Legion state intake acknowledges once it has logged that it could not decode
+// it. So each durable's $JS.ACK grant is exercised, and a missing one leaves its message pending.
 func requireDurablesAcknowledge(t *testing.T, js natsgo.JetStreamContext) {
 	t.Helper()
-	ack, err := js.Publish("notifications.github.acme.widgets.job.1.completed", []byte("not an envelope"))
+	jobAck, err := js.Publish("notifications.github.acme.widgets.job.1.completed", []byte("not an envelope"))
 	require.NoError(t, err)
-	for _, durable := range []string{bus.DispatchDeliveryDurable, bus.DispatchJobDurable} {
+	stateAck, err := js.Publish(contracts.LegionStateSubject("example"), []byte("not an envelope"))
+	require.NoError(t, err)
+	for durable, sequence := range map[string]uint64{
+		bus.DispatchDeliveryDurable:    jobAck.Sequence,
+		bus.DispatchJobDurable:         jobAck.Sequence,
+		bus.DispatchLegionStateDurable: stateAck.Sequence,
+	} {
 		require.Eventuallyf(t, func() bool {
 			info, err := js.ConsumerInfo(bus.Stream, durable)
-			return err == nil && info.AckFloor.Stream >= ack.Sequence && info.NumAckPending == 0
+			return err == nil && info.AckFloor.Stream >= sequence && info.NumAckPending == 0
 		}, 20*time.Second, 100*time.Millisecond,
-			"consumer %s did not acknowledge stream sequence %d", durable, ack.Sequence)
+			"consumer %s did not acknowledge stream sequence %d", durable, sequence)
 	}
 }
 
@@ -434,7 +455,7 @@ func requireAgentStreamRelayed(t *testing.T, session *natsgo.Conn, port int) {
 	jar := signInDispatchPerson(t, port)
 
 	dialer := websocket.Dialer{Jar: jar, HandshakeTimeout: 10 * time.Second}
-	socket, _, err := dialer.DialContext(t.Context(), "ws://127.0.0.1:"+strconv.Itoa(port)+"/ws/live", nil)
+	socket, _, err := dialer.DialContext(t.Context(), "ws://127.0.0.1:"+strconv.Itoa(port)+"/ws/live?"+contracts.LiveSocketWebBuildParam+"=dev", nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = socket.Close() })
 	require.NoError(t, socket.SetReadDeadline(time.Now().Add(10*time.Second)))
@@ -565,6 +586,19 @@ func newDispatchGitHub(t *testing.T) *dispatchGitHub {
 				_, _ = fmt.Fprint(w, `{"total_count":1,"repositories":[{"full_name":"acme/widgets"}]}`)
 			case path == "POST /graphql":
 				_, _ = fmt.Fprint(w, `{"data":{"search":{"issueCount":0,"pageInfo":{"hasNextPage":false,"endCursor":""},"nodes":[]}}}`)
+			// The GitHub rate reading's two counter reads (cmd/dispatch/ratereading.go), which
+			// Dispatch makes for each installation at start: the core counter from the headers of
+			// a workflows read, and the GraphQL counter from GET /rate_limit.
+			case path == "GET /repos/acme/widgets/actions/workflows":
+				header := w.Header()
+				header.Set("X-RateLimit-Resource", "core")
+				header.Set("X-RateLimit-Used", "1")
+				header.Set("X-RateLimit-Limit", "5000")
+				header.Set("X-RateLimit-Remaining", "4999")
+				header.Set("X-RateLimit-Reset", strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10))
+				_, _ = fmt.Fprint(w, `{"total_count":0,"workflows":[]}`)
+			case path == "GET /rate_limit":
+				_, _ = fmt.Fprintf(w, `{"resources":{"graphql":{"limit":5000,"used":0,"remaining":5000,"reset":%d}}}`, time.Now().Add(time.Hour).Unix())
 			case strings.HasPrefix(path, "GET /repos/acme/widgets/actions/workflows/"):
 				_, _ = fmt.Fprint(w, `{"total_count":0,"workflow_runs":[]}`)
 			case path == "GET /app/hook/deliveries":

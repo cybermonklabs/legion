@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/envlisting"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -71,7 +72,7 @@ esac
 	if err := os.WriteFile(command, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	return fakeBroker{dir: dir, command: command, calls: calls}
+	return fakeBroker{dir: dir, command: shellprefix.Literal(command), calls: calls}
 }
 
 func (b fakeBroker) runs(t *testing.T) []string {
@@ -172,7 +173,7 @@ func (g *fakeTokenGitHub) serve(t *testing.T) *httptest.Server {
 		case r.URL.Path == "/apps/"+g.slug:
 			fmt.Fprintf(w, `{"id":%s,"slug":%q}`, g.appID, g.slug)
 		case r.URL.Path == "/users/"+g.slug+"[bot]":
-			fmt.Fprint(w, `{"id":271566630}`)
+			fmt.Fprint(w, `{"id":100000001}`)
 		case r.URL.Path == "/installation/repositories":
 			if g.listErr != 0 {
 				w.WriteHeader(g.listErr)
@@ -213,7 +214,7 @@ func TestTokenModeMintsTheOwnersEntryAndRefreshes(t *testing.T) {
 		t.Fatalf("Token: %v", err)
 	}
 	if lease.Token != "ghs_sjawhar_write" || !lease.ExpiresAt.Equal(now.Add(time.Hour)) ||
-		lease.Identity.Name != "legion-implementer[bot]" || lease.Identity.Email != "271566630+legion-implementer[bot]@users.noreply.github.com" {
+		lease.Identity.Name != "legion-implementer[bot]" || lease.Identity.Email != "100000001+legion-implementer[bot]@users.noreply.github.com" {
 		t.Fatalf("lease = %+v", lease)
 	}
 	if _, err := tokens.Token(context.Background(), Implement, "sjawhar"); err != nil {
@@ -1034,7 +1035,7 @@ func TestTokenModeACommandSeesNoLegionGitHubVariableButTheTwoItIsTold(t *testing
 	// Each run writes a line that opens it and then its whole environment, and answers as the
 	// broker does.
 	const opened = "==== a run of the token command ===="
-	broker.command = fmt.Sprintf(`{ printf '%%s\n' %q; env; } >>%q; exec %q`, opened, seen, broker.command)
+	broker.command = fmt.Sprintf(`{ printf '%%s\n' %q; env; } >>%q; exec %s`, opened, seen, broker.command)
 	github := &fakeTokenGitHub{slug: "legion-implementer", appID: "12345"}
 	var stderr bytes.Buffer
 	tokens := tokenModeManager(github.serve(t), broker, &now, &stderr)

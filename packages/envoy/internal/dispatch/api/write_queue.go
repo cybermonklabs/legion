@@ -74,7 +74,7 @@ func (s *server) queueLoggedEvent(ledger *docs.Ledger, event model.Event, logins
 }
 
 // queueLoggedEventOn is queueLoggedEvent's step on b itself, for a route that runs its write
-// phase as a batch of its own (store.RunWrite: createStoredMessage, editMessage, deleteMessage):
+// phase as a batch of its own (store.RunWrite: createStoredMessage, editMessageAs, deleteMessageAs):
 // the event's insert with the thread_logins it reads, then the stamp of fromKind/fromID's new
 // reference edges with the event's id, none for an empty fromKind. appended receives the event
 // once the batch has run it, for the route to publish after its commit.
@@ -106,7 +106,7 @@ func (s *server) queueLoggedEventOn(
 func (s *server) queueNewAskReferences(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, ask model.Ask) (model.ReferenceChanges, error) {
 	ctx = ledger.ReadContext(ctx)
 	document := refs.PendingAskDocument(ask)
-	located := refs.NewReaderInScope(ctx, tx, ask.Author, "ask", ask.ID, s.deps.ServerURL, document).Mentions(ask.Question)
+	located := refs.NewReaderInScope(ctx, tx, ask.Author, "ask", ask.ID, s.deps.Origins, document).Mentions(ask.Question)
 	replacement, changes, err := planFoundReferences(ctx, tx, "ask", ask.ID, text.Refs(located), nil)
 	if err != nil {
 		return model.ReferenceChanges{}, err
@@ -129,8 +129,8 @@ func (s *server) queueNewAskReferences(ctx context.Context, tx pgx.Tx, ledger *d
 // question block.
 func (s *server) queueEditedReferences(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, writer model.Actor, fromKind, fromID, previous, body string) (model.ReferenceChanges, error) {
 	ctx = ledger.ReadContext(ctx)
-	found := text.Refs(refs.NewReader(ctx, tx, writer, fromKind, fromID, s.deps.ServerURL).Mentions(body))
-	replacement, changes, err := planFoundReferences(ctx, tx, fromKind, fromID, found, refs.EditedTargets(previous, body, s.deps.ServerURL, found))
+	found := text.Refs(refs.NewReader(ctx, tx, writer, fromKind, fromID, s.deps.Origins).Mentions(body))
+	replacement, changes, err := planFoundReferences(ctx, tx, fromKind, fromID, found, refs.EditedTargets(previous, body, s.deps.Origins, found))
 	if err != nil {
 		return model.ReferenceChanges{}, err
 	}
@@ -143,10 +143,11 @@ func (s *server) queueEditedReferences(ctx context.Context, tx pgx.Tx, ledger *d
 // reconciliation's, in that order, in tx's write phase. A direct message (cites false) writes no
 // mention, so its blocks hold none either: its blocks alone are indexed, and it moves nothing.
 // Every read below runs under the ledger the write queues on, whatever context the route passed
-// (docs.Ledger.ReadContext).
-func (s *server) queueItemReferences(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, writer model.Actor, kind refs.ItemKind, itemID, body string, source refs.PendingSource, at time.Time, cites bool) (model.ReferenceChanges, error) {
+// (docs.Ledger.ReadContext). read is the item's index and held references where its caller read
+// them in a batch of its own (readNewComment), and nil to read them here.
+func (s *server) queueItemReferences(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, writer model.Actor, kind refs.ItemKind, itemID, body string, source refs.PendingSource, at time.Time, cites bool, read *itemReads) (model.ReferenceChanges, error) {
 	ctx = ledger.ReadContext(ctx)
-	changes, write, err := s.planPendingItem(ctx, tx, writer, kind, itemID, body, source, at, cites)
+	changes, write, err := s.planPendingItem(ctx, tx, writer, kind, itemID, body, source, at, cites, read)
 	if err != nil {
 		return model.ReferenceChanges{}, err
 	}
@@ -164,12 +165,12 @@ func (s *server) queueItemReferences(ctx context.Context, tx pgx.Tx, ledger *doc
 // (queueItemReferences), the one whose insert is queued on a batch it runs itself
 // (createStoredMessage), and the two delivery replies, which have not made the insert at all
 // when they plan and run the planned step where they make their write (planCommentReply,
-// planMessageReply).
+// planMessageReply). read is what planItemWrite takes.
 func (s *server) planPendingItem(
 	ctx context.Context, tx pgx.Tx, writer model.Actor, kind refs.ItemKind, itemID, body string,
-	source refs.PendingSource, at time.Time, cites bool,
+	source refs.PendingSource, at time.Time, cites bool, read *itemReads,
 ) (model.ReferenceChanges, docs.WriteStep, error) {
-	return s.planItemWrite(ctx, tx, writer, kind, itemID, body, refs.NewPendingDocument(string(kind), source), at, cites, nil, nil)
+	return s.planItemWrite(ctx, tx, writer, kind, itemID, body, refs.NewPendingDocument(string(kind), source), at, cites, nil, nil, read)
 }
 
 // queueEditedItemReferences is queueItemReferences for an edit of a comment from previous to
@@ -194,14 +195,14 @@ func (s *server) queueEditedItemReferences(ctx context.Context, tx pgx.Tx, ledge
 // text, which each of its edges shows (refs.EditedTargets, which reads both texts with the shared
 // grammar against this server's deployment). It is the one plan of every such rewrite, which its
 // caller queues where it makes the write: on a comment's ledger (queueEditedItemReferences, and
-// deleteComment's through clearDeletedPostBody) or on the batch a message's route runs itself
-// (editMessage, and deleteMessage's through clearDeletedPostBody).
+// deleteCommentAs's through clearDeletedPostBody) or on the batch a message's route runs itself
+// (editMessageAs, and deleteMessageAs's through clearDeletedPostBody).
 func (s *server) planEditedItem(
 	ctx context.Context, tx pgx.Tx, writer model.Actor, kind refs.ItemKind, itemID, previous, body string, at time.Time, carried *refs.CarriedEdit,
 ) (model.ReferenceChanges, docs.WriteStep, error) {
 	return s.planItemWrite(ctx, tx, writer, kind, itemID, body, nil, at, true, carried, func(found []text.Ref) []refs.Target {
-		return refs.EditedTargets(previous, body, s.deps.ServerURL, found)
-	})
+		return refs.EditedTargets(previous, body, s.deps.Origins, found)
+	}, nil)
 }
 
 // planItemWrite plans the item's index and, when the item cites its mentions, the reconciliation
@@ -226,6 +227,9 @@ func (s *server) planEditedItem(
 // (refs.NewReaderInScope, planPendingItem). It is nil for a write of an item already stored,
 // which ScopeOf answers for itself. writer is the author the item's row records, or will record
 // for a row only queued, whom its short ids resolve for (refs.NewReader).
+//
+// read is the item's index and the targets of its own references, where its caller read both
+// already (itemReads); nil reads each here, where the plan needs it.
 func (s *server) planItemWrite(
 	ctx context.Context,
 	tx pgx.Tx,
@@ -237,8 +241,9 @@ func (s *server) planItemWrite(
 	cites bool,
 	carried *refs.CarriedEdit,
 	edited func(found []text.Ref) []refs.Target,
+	read *itemReads,
 ) (model.ReferenceChanges, docs.WriteStep, error) {
-	index, err := refs.ReadItemIndex(ctx, tx, kind, itemID)
+	index, err := read.itemIndex(ctx, tx, kind, itemID)
 	if err != nil {
 		return model.ReferenceChanges{}, nil, err
 	}
@@ -248,9 +253,9 @@ func (s *server) planItemWrite(
 	}
 	var located []text.Located
 	if cites {
-		located = refs.NewReaderInScope(ctx, tx, writer, string(kind), itemID, s.deps.ServerURL, document).Mentions(body)
+		located = refs.NewReaderInScope(ctx, tx, writer, string(kind), itemID, s.deps.Origins, document).Mentions(body)
 	}
-	indexing, err := refs.PlanItemIndex(index, kind, itemID, body, s.deps.ServerURL, at, located, carried)
+	indexing, err := refs.PlanItemIndex(index, kind, itemID, body, s.deps.Origins, at, located, carried)
 	if err != nil {
 		return model.ReferenceChanges{}, nil, err
 	}
@@ -262,7 +267,11 @@ func (s *server) planItemWrite(
 		if edited != nil {
 			moved = slices.Concat(moved, edited(found))
 		}
-		if replacement, changes, err = planFoundReferences(ctx, tx, string(kind), itemID, found, moved); err != nil {
+		held, err := read.heldTargets(ctx, tx, string(kind), itemID)
+		if err != nil {
+			return model.ReferenceChanges{}, nil, err
+		}
+		if replacement, changes, err = planHeldReferences(ctx, tx, held, string(kind), itemID, found, moved); err != nil {
 			return model.ReferenceChanges{}, nil, err
 		}
 		replacement = replacement.SettlingForms()
@@ -274,6 +283,32 @@ func (s *server) planItemWrite(
 		}
 		return nil
 	}, nil
+}
+
+// itemReads is what planItemWrite reads of the item before it plans: its block index
+// (refs.ReadItemIndex) and the targets of its own references (refs.HeldTargets). A caller that
+// read both with its other reads, in one round trip, hands them over (readNewComment); a nil
+// *itemReads reads each in place.
+type itemReads struct {
+	index refs.ItemIndex
+	held  []refs.Target
+}
+
+// itemIndex is the item's block index: the one read handed over, or else read now.
+func (r *itemReads) itemIndex(ctx context.Context, tx pgx.Tx, kind refs.ItemKind, itemID string) (refs.ItemIndex, error) {
+	if r != nil {
+		return r.index, nil
+	}
+	return refs.ReadItemIndex(ctx, tx, kind, itemID)
+}
+
+// heldTargets is the targets of the item's own references: the ones handed over, or else read
+// now.
+func (r *itemReads) heldTargets(ctx context.Context, tx pgx.Tx, fromKind, fromID string) ([]refs.Target, error) {
+	if r != nil {
+		return r.held, nil
+	}
+	return refs.HeldTargets(ctx, tx, fromKind, fromID)
 }
 
 // queueReplacement queues replacement's delete and insert in the transaction's write phase.
@@ -290,10 +325,17 @@ func queueReplacement(ledger *docs.Ledger, replacement refs.Replacement) error {
 // No document operation reconciles a comment's, an ask's or a message's references, so the
 // source's held edges are the stored ones.
 func planFoundReferences(ctx context.Context, tx pgx.Tx, fromKind, fromID string, found []text.Ref, moved []refs.Target) (refs.Replacement, model.ReferenceChanges, error) {
-	replacement, err := refs.PlanReplace(ctx, tx, fromKind, fromID, found, nil)
+	held, err := refs.HeldTargets(ctx, tx, fromKind, fromID)
 	if err != nil {
 		return refs.Replacement{}, model.ReferenceChanges{}, err
 	}
+	return planHeldReferences(ctx, tx, held, fromKind, fromID, found, moved)
+}
+
+// planHeldReferences is planFoundReferences against held, the targets of the edges the source
+// holds, which its caller has read (refs.HeldTargets).
+func planHeldReferences(ctx context.Context, tx pgx.Tx, held []refs.Target, fromKind, fromID string, found []text.Ref, moved []refs.Target) (refs.Replacement, model.ReferenceChanges, error) {
+	replacement := refs.PlanReplaceFrom(held, fromKind, fromID, found, nil)
 	changes, err := refs.CountedChanges(ctx, tx, slices.Concat(replacement.Changed(), moved))
 	if err != nil {
 		return refs.Replacement{}, model.ReferenceChanges{}, err

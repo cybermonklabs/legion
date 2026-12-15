@@ -17,7 +17,7 @@
 // shows by failing at that step.
 //
 // The daemon is the whole daemon: run, the function `legion start` calls, through this package's
-// own whole-daemon harness (startDaemonWithin), so the proof exercises the real configuration, the
+// own whole-daemon harness (startDaemonLogging), so the proof exercises the real configuration, the
 // real store and its migrations, the real HTTP API, the real intake consumers, the real review
 // round and its stuck notice, the real merge-state ladder (daemon's readMergeStates) and the real
 // state build. Facts enter only as production's do: GitHub envelopes on the ENVOY_NOTIFICATIONS
@@ -65,7 +65,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -74,6 +73,11 @@ import (
 // default: the branch a push onto it asks the daemon to read every open pull request's head again
 // (workflow's basePush), which is how a step asks for a read without changing what the round is.
 const mergeWaitBase = "main"
+
+// mergeWaitBaseTip is the commit mergeWaitBase stands at, which GitHub's answer of every pull
+// request names as its base: a full commit SHA, as GitHub's is, since a reviewer's launch reads
+// its base from that answer and refuses any shorter spelling (readReviewBase).
+const mergeWaitBaseTip = "5a0c3e1f7b9d2468ace013579bdf2468ace13579"
 
 // The two heads the proof drives: the head the round is approved at, and the head a push moves it
 // to. They are full commit SHAs because a review the review App submits decides a round only when
@@ -129,6 +133,9 @@ type mergeWaitReadableLive struct {
 // approval that follows it, the two issues the same state carries no wait for at all, and the
 // answer that ends the wait.
 func TestTheMergeWaitSaysWhatAReviewRoundWaitsOnFromGitHubLive(t *testing.T) {
+	// Not parallel: a live proof on the one NATS server LEGION_E2E_NATS_URL names: it creates the stream
+	// ENVOY_NOTIFICATIONS there and writes the file LEGION_E2E_DAEMON_LOG names, which a proof beside it
+	// would share, and its steps watch liveSettle's 3 s for what must not happen.
 	r := newMergeWaitReadableLive(t)
 	r.step("merge-wait-appears", r.mergeWaitAppears)
 	r.step("a-confirming-read-moves-the-stamp", r.aConfirmingReadMovesTheStamp)
@@ -172,7 +179,7 @@ func newMergeWaitReadableLive(t *testing.T) *mergeWaitReadableLive {
 	o := fakeRuntime(r.rt, &built{})
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = r.github.url
-	r.d = startDaemonWithin(t, r.cfg, o, r.log(), 60*time.Second)
+	r.d = startDaemonLogging(t, r.cfg, o, r.log())
 	return r
 }
 
@@ -242,15 +249,7 @@ func (r *mergeWaitReadableLive) seed() {
 		if key == r.closed {
 			continue
 		}
-		token := r.token(key, claim.RoleReviewer)
-		if _, err := r.st.AdmitClaim(ctx, supervise.Claim{
-			Token: token, Project: r.project, Tree: key, Issue: key, Role: claim.RoleReviewer,
-			Generation: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByReleased,
-			Session: mergeWaitReviewerSession, SessionFile: t.TempDir() + "/" + mergeWaitReviewerSession + ".jsonl",
-			BootTokenHash: supervise.HashBootToken("seeded-" + randomSuffix(t)), ServingGeneration: 1,
-		}); err != nil {
-			t.Fatalf("record the reviewer's claim %s: %v", token, err)
-		}
+		r.admitReleased(r.token(key, claim.RoleReviewer), key, claim.RoleReviewer, mergeWaitReviewerSession)
 	}
 	r.note("seeded: %s in reviewing on open pull request #%d at %s, %s in reviewing on open #%d at %s, and %s in reviewing with #%d recorded closed at %s, its reviewer's approval standing there; the reviewer's claim of %s and of %s released with session %s kept; base %s, GitHub's clock %s",
 		r.stuck, r.stuckNumber, mergeWaitShort(mergeWaitFirstHead), r.moving, r.movingNumber, mergeWaitShort(mergeWaitMovingHead),
@@ -677,7 +676,7 @@ func (r *mergeWaitReadableLive) publishBasePush() {
 	if err != nil {
 		r.t.Fatalf("encode the base push payload: %v", err)
 	}
-	subject := fmt.Sprintf("notifications.github.%s.push.branch.%s", r.subjectRepo(), mergeWaitBase)
+	subject := fmt.Sprintf("%s.push.branch.%s", r.githubSubjectPrefix(), mergeWaitBase)
 	r.waitProcessed(r.publish(subject, "github", fmt.Sprintf("base-push-%d", r.seq), string(payload)))
 }
 
@@ -712,9 +711,12 @@ func mergeWaitShort(sha string) string {
 // GraphQL endpoint answers a batch's query of pull requests by number (the daemon's chunkQuery)
 // with each it serves, as GraphQL spells the same answer and counted as answered, or 503 while any
 // of them is withheld, since GitHub answers a query whole or not at all; every other query it
-// answers as knowing no pull request. It also answers what a launch
-// reads: any repository, with default branch main. Anything else is answered 404, so a read this
-// proof did not foresee fails the step that waited on it rather than reaching github.com.
+// answers as knowing no pull request. It also answers what a launch reads: any repository, with
+// default branch main, and, after its own answers, the reads of the repository's role file each
+// launch of one of Legion's roles makes before it starts (repositoryRoles.fetch), as
+// answerRoleFileRead answers them; step 5's request for changes starts such a launch, an
+// implementer. Anything else is answered 404, so a read this proof did not foresee fails the step
+// that waited on it rather than reaching github.com.
 //
 // Every field a step sets is set under this mutex, which the answer is written under too, so a
 // step that sets a head and a state sets them for every read after it and none before it.
@@ -823,7 +825,7 @@ func (g *mergeWaitGitHub) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		_, _ = io.WriteString(w, `{"data":{"repository":{"pullRequest":null}}}`)
 		return
 	}
-	if req.Method == http.MethodGet && g.answer(w, req.URL.Path) {
+	if (req.Method == http.MethodGet && g.answer(w, req.URL.Path)) || answerRoleFileRead(w, req) {
 		return
 	}
 
@@ -896,7 +898,7 @@ func (g *mergeWaitGitHub) answer(w http.ResponseWriter, path string) bool {
 			g.write(w, map[string]any{
 				"number": number, "state": "open", "mergeable": pull.mergeable, "mergeable_state": pull.state,
 				"updated_at": pull.updatedAt.UTC().Format(time.RFC3339),
-				"base":       map[string]string{"ref": mergeWaitBase},
+				"base":       map[string]string{"ref": mergeWaitBase, "sha": mergeWaitBaseTip},
 				"head":       map[string]string{"ref": pull.branch, "sha": pull.sha},
 			})
 			return true

@@ -93,13 +93,10 @@ var checkStateTie = []string{
 type checkCase struct {
 	t *testing.T
 	Input
-	check   string                // the id of C
-	files   map[string][]specNode // the nodes of each spec file, in their order
+	check   string            // the id of C
+	files   map[string][]Node // the nodes of each spec file, in their order
 	history *FixtureHistory
 }
-
-// specNode is a statement or a check of a checkCase.
-type specNode interface{ Print() (string, error) }
 
 // newCheckCase is the base of TestCheckState.
 func newCheckCase(t *testing.T) *checkCase {
@@ -116,7 +113,7 @@ func newCheckCase(t *testing.T) *checkCase {
 	}}}}}
 	s.History = s.history
 	s.Approved = Approved{Nodes: map[string]ApprovedNode{}}
-	s.files = map[string][]specNode{"spec.md": {checkStateTop, checkStateLeaf, checkStateCheck}}
+	s.files = map[string][]Node{"spec.yaml": {checkStateTop, checkStateLeaf, checkStateCheck}}
 	s.approve(checkStateApproved, checkStateTop, checkStateLeaf, checkStateCheck)
 	if problems := Validate(s.parse(), Options{}); len(problems) != 0 {
 		t.Fatalf("the base is not a valid tree: %+v", problems)
@@ -168,11 +165,13 @@ func (s *checkCase) input() Input {
 	return in
 }
 
-// parse is the tree of the case's spec files.
+// parse is the tree of the case's spec files. A row can plant a fault of the shape of a node, which
+// the schema finds; the derivation judges the tree by the same schema (refusals), so the case reads
+// the tree all the same.
 func (s *checkCase) parse() Tree {
 	s.t.Helper()
 	tree, problems := Parse(s.specFiles())
-	if len(problems) != 0 {
+	if problems = slices.DeleteFunc(problems, func(p Problem) bool { return p.Rule == "schema" }); len(problems) != 0 {
 		s.t.Fatalf("the files of the case: %+v", problems)
 	}
 	return tree
@@ -183,43 +182,43 @@ func (s *checkCase) specFiles() map[string][]byte {
 	s.t.Helper()
 	files := map[string][]byte{}
 	for name, nodes := range s.files {
-		var blocks []string
+		var documents []string
 		for _, n := range nodes {
-			block, err := n.Print()
+			document, err := n.Print()
 			if err != nil {
 				s.t.Fatal(err)
 			}
-			blocks = append(blocks, block)
+			documents = append(documents, document)
 		}
-		files[name] = []byte(strings.Join(blocks, "\n"))
+		files[name] = []byte(strings.Join(documents, ""))
 	}
 	return files
 }
 
 // approve adds a version of each node to the approved spec, approved at at; a node that it adds
 // the approved spec keeps, and its checks decide all of it.
-func (s *checkCase) approve(at time.Time, nodes ...specNode) {
+func (s *checkCase) approve(at time.Time, nodes ...Node) {
 	s.t.Helper()
 	for _, n := range nodes {
 		block, err := n.Print()
 		if err != nil {
 			s.t.Fatal(err)
 		}
-		id := specNodeID(n)
+		id := n.NodeID()
 		node, held := s.Approved.Nodes[id]
 		if !held {
 			node = ApprovedNode{ID: id}
 		}
-		node.Versions = append(node.Versions, ApprovedVersion{Version: len(node.Versions) + 1, At: at, Block: block})
+		node.Versions = append(node.Versions, ApprovedVersion{Version: len(node.Versions) + 1, At: at, Document: block})
 		s.Approved.Nodes[id] = node
 	}
 }
 
 // approveEarlier puts an earlier text of a node before each version that the approved spec holds
 // of it, approved at at.
-func (s *checkCase) approveEarlier(at time.Time, earlier specNode) {
+func (s *checkCase) approveEarlier(at time.Time, earlier Node) {
 	s.t.Helper()
-	id := specNodeID(earlier)
+	id := earlier.NodeID()
 	later := s.Approved.Nodes[id].Versions
 	delete(s.Approved.Nodes, id)
 	s.approve(at, earlier)
@@ -232,7 +231,7 @@ func (s *checkCase) approveEarlier(at time.Time, earlier specNode) {
 }
 
 // reapprove approves a new text of a node at at, and the files hold it in the place of the old one.
-func (s *checkCase) reapprove(at time.Time, n specNode) {
+func (s *checkCase) reapprove(at time.Time, n Node) {
 	s.t.Helper()
 	s.approve(at, n)
 	s.swap(n)
@@ -240,9 +239,9 @@ func (s *checkCase) reapprove(at time.Time, n specNode) {
 
 // replace makes n the only approved text of its node, approved when its node was, and the files
 // hold it in the place of the old one.
-func (s *checkCase) replace(n specNode) {
+func (s *checkCase) replace(n Node) {
 	s.t.Helper()
-	id := specNodeID(n)
+	id := n.NodeID()
 	at := s.Approved.Nodes[id].Versions[0].At
 	delete(s.Approved.Nodes, id)
 	s.approve(at, n)
@@ -271,10 +270,10 @@ func (s *checkCase) refuse(change func(c *Check)) {
 }
 
 // swap puts n in the files in the place of the node with its id.
-func (s *checkCase) swap(n specNode) {
+func (s *checkCase) swap(n Node) {
 	for name, nodes := range s.files {
 		for i, old := range nodes {
-			if specNodeID(old) == specNodeID(n) {
+			if old.NodeID() == n.NodeID() {
 				s.files[name] = slices.Clone(nodes)
 				s.files[name][i] = n
 			}
@@ -282,11 +281,11 @@ func (s *checkCase) swap(n specNode) {
 	}
 }
 
-// add approves a check with the base's nodes and writes it at the end of spec.md.
+// add approves a check with the base's nodes and writes it at the end of spec.yaml.
 func (s *checkCase) add(c Check) {
 	s.t.Helper()
 	s.approve(checkStateApproved, c)
-	s.files["spec.md"] = append(slices.Clone(s.files["spec.md"]), c)
+	s.files["spec.yaml"] = append(slices.Clone(s.files["spec.yaml"]), c)
 }
 
 // commit adds commit id to the history, with the tree of commit from and each path of changed given
@@ -320,8 +319,9 @@ func (s *checkCase) tieLikeC(id string) {
 }
 
 // codeResults is the case of k, a query or an agent of the code, with C's tie: a pass at runCommit,
-// c1 or c2, and a failing example at c1 that failed, as it must; subject c2, which differs from c1
-// outside the tie.
+// c1 or c2, and a failing example at c2 that failed, as it must; subject c2, which differs from c1
+// outside the tie. The failing example is at the subject because none counts at another commit
+// (R9), so the case asks only where the run counts.
 func (s *checkCase) codeResults(k Check, runCommit string) {
 	s.t.Helper()
 	s.add(k)
@@ -329,13 +329,12 @@ func (s *checkCase) codeResults(k Check, runCommit string) {
 	s.commit("c2", "c1", "docs/x.md")
 	s.Subject.Commit = "c2"
 	s.Results = append(s.Results, Result{Check: k.ID, Kind: ResultRun, Outcome: OutcomePass, Commit: runCommit, At: checkStateRun},
-		Result{Check: k.ID, Kind: ResultFailingExample, Outcome: OutcomeFail, Commit: "c1", At: checkStateRun.Add(5 * time.Minute)})
+		Result{Check: k.ID, Kind: ResultFailingExample, Outcome: OutcomeFail, Commit: "c2", At: checkStateRun.Add(5 * time.Minute)})
 }
 
-// runsAgainAt adds, for each run of the case at a commit, the same run at commit an hour later: CI
-// runs a check's job again at a new commit, and a run of a check of the code counts only at its own
-// commit, while a failing example that the test caught counts there too while no file of the
-// check's tie changed.
+// runsAgainAt adds, for each run of the case at a commit, the same run at commit an hour later,
+// and the fault of each failing example planted again there (faultAgainAt): CI runs a check's job
+// again at a new commit, and nothing of the commit before counts there (R8, R9).
 func (s *checkCase) runsAgainAt(commit string) {
 	for _, r := range slices.Clone(s.Results) {
 		if r.Kind == ResultRun && r.Commit != "" {
@@ -343,17 +342,32 @@ func (s *checkCase) runsAgainAt(commit string) {
 			s.Results = append(s.Results, r)
 		}
 	}
+	s.faultAgainAt(commit)
 }
 
-// specNodeID is the id of a statement or a check.
-func specNodeID(n specNode) string {
-	switch n := n.(type) {
-	case Statement:
-		return n.ID
-	case Check:
-		return n.ID
+// faultAgainAt adds, for each failing example of the case, the same record at commit an hour
+// later: at each new commit the step plants the fault again, the test runs on it, and only what
+// it finds there counts (R9: "Dispatch carries no failing example to another commit, as it
+// carries no result (R8)"). A row whose subject is a new commit needs it for a check to read true
+// there. A record of a program check of the code moves by its planted_on, one of a program check
+// of production or of the graph by the commit of its test, and one of a query or an agent of the
+// code by its own commit.
+func (s *checkCase) faultAgainAt(commit string) {
+	for _, r := range slices.Clone(s.Results) {
+		if r.Kind != ResultFailingExample {
+			continue
+		}
+		r.At = r.At.Add(time.Hour)
+		switch {
+		case r.PlantedOn != "":
+			r = plantedOn(r, commit)
+		case r.TestCommit != "":
+			r.TestCommit = commit
+		case r.Commit != "":
+			r.Commit = commit
+		}
+		s.Results = append(s.Results, r)
 	}
-	panic("specNodeID of a node that is no statement and no check")
 }
 
 // withTimeLimit is c with a time limit.

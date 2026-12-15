@@ -21,6 +21,9 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/shellword"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // printedRenewCommand is the command the enrolment named, taken out of its stderr line.
@@ -37,7 +40,7 @@ func TestThePrintedRenewalCommandRunsFromAnOutDirectory(t *testing.T) {
 	tokenFile := writePodToken(t, token)
 	broker, calls := servePodBroker(t, "enrollment-of-the-pod")
 	// A directory a shell would split without quoting, and whose apostrophe a single-quoted
-	// word has to close, escape and reopen (shellWord): a command that pasted the path raw, or
+	// word has to close, escape and reopen (shellword.Word): a command that pasted the path raw, or
 	// quoted it naively, names another directory and finds no key.
 	out := filepath.Join(t.TempDir(), "key d'ir")
 
@@ -105,9 +108,9 @@ func TestThePrintedRenewalCommandRunsFromAnOutDirectory(t *testing.T) {
 	// under a deadline, the moment the waits of these tests give up, because an identity leaking
 	// in from the environment would make it a renewal loop instead, and a loop that retried
 	// forever would hang the package rather than name what went wrong.
-	bareCtx, cancelBare := context.WithTimeout(context.Background(), untilGiveUp(t))
+	bareCtx, cancelBare := context.WithTimeout(context.Background(), testwait.UntilGiveUp(t))
 	defer cancelBare()
-	bare := exec.CommandContext(bareCtx, "/bin/sh", "-c", "agent-secrets renew --pod-token-file "+shellWord(tokenFile))
+	bare := exec.CommandContext(bareCtx, "/bin/sh", "-c", "agent-secrets renew --pod-token-file "+shellword.Word(tokenFile))
 	bare.Env = environment()
 	bare.Cancel = func() error { return syscall.Kill(-bare.Process.Pid, syscall.SIGKILL) }
 	bare.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}

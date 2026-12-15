@@ -71,8 +71,6 @@ func Align(stored []Stored, next []Block, counter int, replaced []string) ([]str
 	return ids, counter
 }
 
-// keptBounds is, for each block of next, the stored positions of the nearest blocks before and
-// after it that kept their ids by rule 1: -1 for the start, and the largest int for the end.
 func keptBounds(kept []int) (lower, upper []int) {
 	lower, upper = make([]int, len(kept)), make([]int, len(kept))
 	bound := -1
@@ -92,8 +90,6 @@ func keptBounds(kept []int) (lower, upper []int) {
 	return lower, upper
 }
 
-// reworded is the untaken live stored block of nodeType nearest the lower bound strictly between
-// the bounds, or -1.
 func reworded(stored []Stored, taken []bool, nodeType string, lower, upper int) int {
 	match := -1
 	for index, block := range stored {
@@ -107,17 +103,13 @@ func reworded(stored []Stored, taken []bool, nodeType string, lower, upper int) 
 	return match
 }
 
-// matchKey is what rules 1 and 2 match a stored block by: whether it is live, and its hash.
 type matchKey struct {
 	live bool
 	hash string
 }
 
-// untakenMatches lists the indexes of the untaken stored blocks under their matchKey, each list in
-// stored's order, so the front of a list is the first untaken match.
 type untakenMatches map[matchKey][]int
 
-// indexUntaken lists the stored blocks taken does not mark.
 func indexUntaken(stored []Stored, taken []bool) untakenMatches {
 	matches := make(untakenMatches, len(stored))
 	for index, block := range stored {
@@ -129,8 +121,6 @@ func indexUntaken(stored []Stored, taken []bool) untakenMatches {
 	return matches
 }
 
-// take removes and returns the first untaken stored block, live or removed as live says, whose
-// hash is hash, or -1. The caller marks it taken.
 func (matches untakenMatches) take(live bool, hash string) int {
 	key := matchKey{live: live, hash: hash}
 	list := matches[key]
@@ -141,7 +131,6 @@ func (matches untakenMatches) take(live bool, hash string) int {
 	return list[0]
 }
 
-// mint is the id b<counter> and the counter after it.
 func mint(counter int) (string, int) {
 	return "b" + strconv.Itoa(counter), counter + 1
 }
@@ -205,8 +194,6 @@ func Carry(stored []Stored, next []Block, carried []Carried, counter int) ([]str
 	return ids, counter
 }
 
-// CarriedError names the field of an edit's carried blocks that is wrong, as blocks[<index>].id or
-// blocks[<index>].from, for the route's 400 to name.
 type CarriedError struct {
 	Field  string
 	Reason string

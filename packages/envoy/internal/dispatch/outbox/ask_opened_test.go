@@ -24,14 +24,14 @@ func TestRunPublishesPersistedAskOpenedEventID(t *testing.T) {
 			IssueKey: new("T-1"),
 			Question: "Which option?",
 			State:    "open",
-		}, model.ReferenceChanges{}),
+		}, model.ReferenceChanges{}, ""),
 	})
 	publisher := &recordingPublisher{}
 	stop := run(t, database, publisher, broker)
 	defer stop()
 
 	waitFor(t, "ask opening publication", func() bool {
-		return len(publisher.all()) == 1 && publishedAt(t, database, event.ID) != nil
+		return len(publisher.all()) == 2 && publishedAt(t, database, event.ID) != nil
 	})
 	var stored struct {
 		OpenedEventID int64 `json:"opened_event_id"`

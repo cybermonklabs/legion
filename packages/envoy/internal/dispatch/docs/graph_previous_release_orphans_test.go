@@ -21,6 +21,7 @@ import (
 // Its control is the tick's sweep taken out of writeObjectNodesAnotherBuildWrote: the node then
 // stays live, and the census names it orphaned.
 func TestARollTickStatesGoneTheNodeOfADocumentThePreviousReleaseRemoved(t *testing.T) {
+	t.Parallel()
 	database, service := blockIndexService(t)
 	ctx := context.Background()
 	registerProcess(t, database, previousReleaseCommit)
@@ -33,7 +34,7 @@ func TestARollTickStatesGoneTheNodeOfADocumentThePreviousReleaseRemoved(t *testi
 	if tick := awaitedBlockIndexTick(t, service); tick.OrphansGone != 1 {
 		t.Errorf("the roll's next tick stated %d orphaned node(s) gone, want the removed document's", tick.OrphansGone)
 	}
-	node, held, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindArtifact, ref)
+	node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindArtifact, ref)
 	if err != nil || !held || node.State != graphstore.StateGone {
 		t.Errorf("after the tick the node of %s is %+v (held %t, %v), want it gone", ref, node, held, err)
 	}
@@ -50,6 +51,7 @@ func TestARollTickStatesGoneTheNodeOfADocumentThePreviousReleaseRemoved(t *testi
 // Its control is the debt cleared whatever the pass left: the second process's tick then runs no
 // pass, and the 5 stay orphaned.
 func TestTheObjectPassDebtCrossesProcessesAndClearsOnceThePassFinishes(t *testing.T) {
+	t.Parallel()
 	database, first := blockIndexService(t)
 	for n := range orphanedNodesSwept + 5 {
 		writeDocumentWithItsNode(t, database, fmt.Sprintf("orphan-%02d-md", n))
@@ -92,6 +94,7 @@ func TestTheObjectPassDebtCrossesProcessesAndClearsOnceThePassFinishes(t *testin
 // a proven horizon then runs no pass, and the removed document's node stays live for up to
 // objectPassInterval.
 func TestTheFirstTickWithAProvenHorizonOwesTheObjectPassThoughATickBeforeAnyHorizonRanIt(t *testing.T) {
+	t.Parallel()
 	database, service := blockIndexService(t)
 	ctx := context.Background()
 	stopped := time.Now()
@@ -111,7 +114,7 @@ func TestTheFirstTickWithAProvenHorizonOwesTheObjectPassThoughATickBeforeAnyHori
 		t.Fatalf("after the tick before any horizon is proven this build holds a cursor row %t (%v), want none: the tick did not take the path before a horizon, and this test proves nothing",
 			cursorRow, err)
 	}
-	if node, held, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindArtifact, ref); err != nil || !held || node.State != graphstore.StateLive {
+	if node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindArtifact, ref); err != nil || !held || node.State != graphstore.StateLive {
 		t.Fatalf("after the tick before any horizon is proven the node of %s is %+v (held %t, %v), want it live", ref, node, held, err)
 	}
 
@@ -131,7 +134,7 @@ func TestTheFirstTickWithAProvenHorizonOwesTheObjectPassThoughATickBeforeAnyHori
 	if proven.OrphansGone != 1 {
 		t.Errorf("the first tick with a proven horizon stated %d orphaned node(s) gone, want the removed document's", proven.OrphansGone)
 	}
-	if node, held, err := graphstore.ReadNode(ctx, database.Pool, graphstore.KindArtifact, ref); err != nil || !held || node.State != graphstore.StateGone {
+	if node, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindArtifact, ref); err != nil || !held || node.State != graphstore.StateGone {
 		t.Errorf("after the first tick with a proven horizon the node of %s is %+v (held %t, %v), want it gone", ref, node, held, err)
 	}
 	requireProjectComplete(t, database, nil, "after the first tick with a proven horizon stated the orphan gone")

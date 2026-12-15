@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -358,9 +359,10 @@ func valueStripCases() map[string]valueStripCase {
 		// A pod recording 51 and 59 is served the report of claims nothing will wake without its
 		// retired entries, since the pod's 51 process parses `strandedClaims[].state` with an
 		// enum of `suspended` and `failed` and refuses the whole body for the `retired` of
-		// version.go's 56. Every entry whose state that process knows stays, in the order the
-		// report named it. The field is older than the floor, so the case names no value that
-		// arrived with it.
+		// version.go's 56. Every entry of Legion's roles whose state that process knows stays, in
+		// the order the report named it. A pod this far back is below deploymentRolesContract too,
+		// so an entry of a role of the deployment goes. The field is older than the floor, so the
+		// case names no value that arrived with it.
 		droppedStrandedState: {
 			state: populatedState, low: treeContract, high: fixAttemptsContract,
 			carries: func(t *testing.T, body []byte) bool {
@@ -373,7 +375,10 @@ func valueStripCases() map[string]valueStripCase {
 				every, _ := strandedServed(t, whole)
 				var kept []map[string]string
 				for _, entry := range every {
-					if entry["state"] != string(supervise.StateRetired) {
+					// The pod is below deploymentRolesContract too, so a claim of a role outside
+					// Legion's six is no entry of its body either (shaping.go's
+					// withoutDeploymentRoleClaims).
+					if entry["state"] != string(supervise.StateRetired) && claim.IsBuiltin(claim.Role(entry["role"])) {
 						kept = append(kept, entry)
 					}
 				}
@@ -469,11 +474,16 @@ func valueStripCases() map[string]valueStripCase {
 						quietTimeContract, mergeWaitContract, served, waits)
 				}
 				served := waitingLineFieldsServed(t, mixed)
+				fixture := narrowingState(t)
 				for key, member := range waitingLineFieldsServed(t, whole) {
 					// The band of priorityContract follows the pod's highest contract too, and
 					// 133 is below it, so no member is served the priority that placed it.
 					want := maps.Clone(member)
 					delete(want, "priority")
+					// This pod predates deliveryRankContract and is still served the root's board place.
+					if line := fixture.Issues[key].WaitingLine; line != nil && line.LegacyRootRank != "" {
+						want["rootRank"] = strconv.Quote(line.LegacyRootRank)
+					}
 					if member["kind"] == waitingOnIssue {
 						delete(want, "kind")
 					}
@@ -574,7 +584,9 @@ func valueStripCases() map[string]valueStripCase {
 		// An issue in `awaiting_children`, and the word at `heldFrom` and at a held task's `phase`,
 		// which no reader below gateBasisContract admits: the pod is served the issue's `phase` as
 		// `admitted` and neither other key where it names the word, and every other phase word as
-		// the body at gateBasisContract serves it.
+		// the body at gateBasisContract serves it. The word `step` is no word of this strip: the
+		// band of deploymentRolesContract, above this pod, serves an issue at step, its hold from
+		// step and a pending task at step as at `implementing` first (withoutDeploymentRoles).
 		droppedPhase: {
 			state: stateCarryingEveryDeclaredValue, low: pauseContract, high: entryNumber(gateBasisContract),
 			carries: func(t *testing.T, body []byte) bool {
@@ -590,6 +602,10 @@ func valueStripCases() map[string]valueStripCase {
 				for place, word := range phaseWordsServed(t, whole) {
 					got, carried := served[place]
 					switch {
+					case word == string(phase.Step) && got != string(phase.Implementing):
+						t.Errorf("the {%d, %d} pod is served %s as %q, want implementing: the band of deploymentRolesContract serves step as implementing below it",
+							pauseContract, entryNumber(gateBasisContract), place, got)
+					case word == string(phase.Step):
 					case word != string(phase.AwaitingChildren) && got != word:
 						t.Errorf("the {%d, %d} pod is served %s as %q, want %q: the strip takes only the word its process refuses",
 							pauseContract, entryNumber(gateBasisContract), place, got, word)
@@ -610,7 +626,8 @@ func valueStripCases() map[string]valueStripCase {
 		// A pod recording the contract before shapedAnswersContract is served every issue held for
 		// `task-stopped` or `children` without its `holdReason`: the two arrived at
 		// OwnerPlanContract, and the pod's process reads the key with `z.literal("escalated")`.
-		// The hold's `heldFrom` stays, and so does every escalated hold. No pod's reckoning holds
+		// The hold's `heldFrom` stays, served as implementing where it is step, since such a pod is
+		// below deploymentRolesContract too, and so does every escalated hold. No pod's reckoning holds
 		// a claim at or above shapedAnswersContract, since a build from that contract on states
 		// its own (podContracts), so the pod's claim at OwnerPlanContract moves neither half and
 		// the pod alone at it is served this daemon's own body, as production serves it. The
@@ -631,6 +648,11 @@ func valueStripCases() map[string]valueStripCase {
 					want := hold
 					if hold[0] == string(record.HoldTaskStopped) || hold[0] == string(record.HoldForChildren) {
 						want[0] = ""
+					}
+					// The pod is below deploymentRolesContract too, so a hold from step is served as
+					// one from implementing (shaping.go's withoutDeploymentRoles).
+					if hold[1] == string(phase.Step) {
+						want[1] = string(phase.Implementing)
 					}
 					if served[key] != want {
 						t.Errorf("the {%d, %d} pod is served %s held %q, want %q: the strip takes the reason the pod's %d process refuses and nothing else",
@@ -684,10 +706,11 @@ func valueStripCases() map[string]valueStripCase {
 		},
 		// A pod recording the contract before shapedAnswersContract and the cyber-policy entry's
 		// number is served every claim view whose failure cause or pending cause is `cyber_policy`
-		// with `provider_error` in its place: the word arrived at that entry, after the field, and
-		// the pod's older process reads both with a `z.enum` of the seven words before it. The
-		// failure record's other keys stay, its `detail` naming cyber_policy among them, and so
-		// does every view naming another word. The pod's claim at the entry's number states its
+		// with `provider_error` in its place, and every one whose cause is `assigned_head_moved`
+		// (reviewAssignmentContract) with `launch_refused`: each word arrived at its entry, after the
+		// field, and the pod's older process reads both fields with a `z.enum` of the seven words
+		// before. The failure record's other keys stay, its `detail` naming the word among them, and
+		// so does every view naming another word. The pod's claim at the entry's number states its
 		// own contract and is in no pod's reckoning (podContracts), so the pod alone at it is
 		// served this daemon's own body. The field is older than the floor's records of it only
 		// through recordFieldsContract's band, which the low contract is above, so the case names
@@ -706,8 +729,11 @@ func valueStripCases() map[string]valueStripCase {
 				served := failureCausesServed(t, mixed)
 				for at, cause := range failureCausesServed(t, whole) {
 					want := cause
-					if cause == string(supervise.CauseCyberPolicy) {
+					switch cause {
+					case string(supervise.CauseCyberPolicy):
 						want = string(supervise.CauseProviderError)
+					case string(supervise.CauseAssignedHeadMoved):
+						want = string(supervise.CauseLaunchRefused)
 					}
 					if served[at] != want {
 						t.Errorf("the {%d, %d} pod is served %s as %q, want %q: the strip rewrites the word the pod's %d process refuses and nothing else",
@@ -1302,10 +1328,10 @@ func TestTheServedContractsOfACallerBelowTheFloor(t *testing.T) {
 // its own is an answer this names and that does not, which is a programming error rather than a
 // body served unshaped.
 //
-// Each row is handed a body its own route could write, because the four rows whose shape has
-// moved shape a State, an Issue, the release records and a refusal and panic on anything else: a
-// row handed the wrong type would fail here as an answer with no row does, and never serve that
-// body unshaped.
+// Each row is handed a body its own route could write, because the six rows whose shape has
+// moved shape a State, an Issue, the release records, a refusal and the two registrations and
+// panic on anything else: a row handed the wrong type would fail here as an answer with no row
+// does, and never serve that body unshaped.
 func TestShapeAnswerShapesEveryAnswer(t *testing.T) {
 	state := populatedState(t)
 	for _, answer := range Answers() {
@@ -1360,6 +1386,49 @@ func TestShapeAnswerShapesEveryAnswer(t *testing.T) {
 				if shaped, _ := shapeAnswer(AnswerRefusal, refused, ServingFloor, ServingFloor); shaped != any(refused.Failure) {
 					t.Errorf("a PauseFailure was shaped to %+v at the floor, want its Failure alone", shaped)
 				}
+			case AnswerPlanRegister:
+				// A task that runs carries `running` from the running-step entry on, and a caller
+				// below it is served the task without it, on a copy: the body the route built
+				// keeps it.
+				taken := PlanRegisterResponse{Plan: RegisteredPlan{Version: 2, Tasks: []RegisteredTask{
+					{ID: "a", Steps: []string{"implementer"}, Running: []RunningStep{{Kind: "step", Place: 1, Role: "implementer"}}}}}}
+				below, _ := shapeAnswer(AnswerPlanRegister, taken, entryNumber(runningStepContract)-1, entryNumber(runningStepContract)-1)
+				if shaped, isTaken := below.(PlanRegisterResponse); !isTaken || shaped.Plan.Tasks[0].Running != nil {
+					t.Errorf("register_plan's answer served below the running-step entry = %+v, want its task without `running`", below)
+				}
+				if taken.Plan.Tasks[0].Running == nil {
+					t.Error("the shaping wrote the task of the body the route built: the tasks are copied before one is written")
+				}
+				at, _ := shapeAnswer(AnswerPlanRegister, taken, entryNumber(runningStepContract), entryNumber(runningStepContract))
+				if shaped, isTaken := at.(PlanRegisterResponse); !isTaken || shaped.Plan.Tasks[0].Running == nil {
+					t.Errorf("register_plan's answer served at the running-step entry = %+v, want its task with `running`", at)
+				}
+			case AnswerRegister:
+				registration := claim.RegisterResponse{ClaimToken: "legion-legion-legion-208-architect", PromptAgents: []string{"oracle"}, Replaces: "ses_before"}
+				older := claim.RegisterResponse{ClaimToken: registration.ClaimToken, PromptAgents: registration.PromptAgents}
+				if shaped, _ := shapeAnswer(AnswerRegister, registration, ServingFloor, ServingFloor); !reflect.DeepEqual(shaped, any(older)) {
+					t.Errorf("a registration was shaped to %+v at the floor, want it without `replaces`, which replacesContract added", shaped)
+				}
+				if shaped, _ := shapeAnswer(AnswerRegister, registration, entryNumber(replacesContract), entryNumber(replacesContract)); !reflect.DeepEqual(shaped, any(registration)) {
+					t.Errorf("a registration was shaped to %+v at the replaces entry's number, want the body it was given", shaped)
+				}
+			case AnswerRegisterController:
+				registration := ControllerRegisterResponse{ClaimToken: "legion-legion-controller", Replaces: "ses_before"}
+				if shaped, _ := shapeAnswer(AnswerRegisterController, registration, ServingFloor, ServingFloor); !reflect.DeepEqual(shaped, any(ControllerRegisterResponse{ClaimToken: registration.ClaimToken})) {
+					t.Errorf("a controller's registration was shaped to %+v at the floor, want it without `replaces`, which replacesContract added", shaped)
+				}
+				if shaped, _ := shapeAnswer(AnswerRegisterController, registration, entryNumber(replacesContract), entryNumber(replacesContract)); !reflect.DeepEqual(shaped, any(registration)) {
+					t.Errorf("a controller's registration was shaped to %+v at the replaces entry's number, want the body it was given", shaped)
+				}
+			case AnswerAgentAction:
+				action := AgentActionResponse{State: "failed", PhaseNotRestarted: "LEGION-209's start waits for its slot"}
+				below := entryNumber(claimStartContract) - 1
+				if shaped, _ := shapeAnswer(AnswerAgentAction, action, below, below); shaped != any(AgentActionResponse{State: action.State}) {
+					t.Errorf("an agent action's answer was shaped to %+v below the claim start entry, want it without `phaseNotRestarted`, which claimStartContract added", shaped)
+				}
+				if shaped, _ := shapeAnswer(AnswerAgentAction, action, entryNumber(claimStartContract), entryNumber(claimStartContract)); shaped != any(action) {
+					t.Errorf("an agent action's answer was shaped to %+v at the claim start entry's number, want the body it was given", shaped)
+				}
 			default:
 				body := map[string]string{"shape": "unmoved"}
 				if shaped, _ := shapeAnswer(answer.ID, body, ServingFloor, ServingFloor); !reflectEqualBody(shaped, body) {
@@ -1370,11 +1439,11 @@ func TestShapeAnswerShapesEveryAnswer(t *testing.T) {
 	}
 }
 
-// The four rows that shape a body of their own panic on a body of another type, as a row that
+// The seven rows that shape a body of their own panic on a body of another type, as a row that
 // does not exist panics: a route that wrote a State under AnswerIssueRecord would otherwise
 // have it served unshaped and in silence.
 func TestShapeAnswerPanicsOnABodyItsRowCannotShape(t *testing.T) {
-	for _, id := range []AnswerID{AnswerState, AnswerIssueRecord, AnswerReleaseRecords, AnswerRefusal} {
+	for _, id := range []AnswerID{AnswerState, AnswerIssueRecord, AnswerReleaseRecords, AnswerRefusal, AnswerRegister, AnswerRegisterController, AnswerAgentAction} {
 		t.Run(string(id), func(t *testing.T) {
 			defer func() {
 				if recover() == nil {
@@ -1440,7 +1509,7 @@ func TestTheExemptionsFromTheStaleRefusalStandWithAHeader(t *testing.T) {
 		{
 			name: "a claim whose launch installs no plugin",
 			harness: func(t *testing.T) *harness {
-				return newNoInstallHarness(t, func(c supervise.Claim) bool { return c.Role == claim.RoleImplementer })
+				return newNoInstallHarness(t, func(_ context.Context, c supervise.Claim) (bool, error) { return c.Role == claim.RoleImplementer, nil })
 			},
 		},
 		{

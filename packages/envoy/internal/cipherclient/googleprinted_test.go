@@ -21,6 +21,7 @@ import (
 // configured URL's credential. A configured service URL prints only as internal/redact's
 // allow-list does, whole for a plain one (the control: the check sees a URL where one prints).
 func TestAGoogleRefusalPrintsItsStatusAndCodeAlone(t *testing.T) {
+	t.Parallel()
 	const external = "external-hunter2pwSUBJECT"
 	const federated = "federated-hunter2pwACCESS"
 	sts := newRawServer(t, func(w http.ResponseWriter, r *http.Request) {
@@ -44,7 +45,7 @@ func TestAGoogleRefusalPrintsItsStatusAndCodeAlone(t *testing.T) {
 		return &PoolIdentity{
 			Subject: NewProjectedToken(file), Audience: "//iam.googleapis.com/example",
 			ServiceAccount: "example-fleet@example-project.iam.gserviceaccount.com", TokenAudience: "example-client",
-			SecurityTokenServiceURL: stsURL, IAMCredentialsURL: iam,
+			SecurityTokenServiceURL: stsURL, IAMCredentialsURL: iam, HTTP: &http.Client{Transport: ownTransport(t)},
 		}
 	}
 	holds := func(t *testing.T, what, text string, want ...string) {
@@ -88,6 +89,7 @@ func TestAGoogleRefusalPrintsItsStatusAndCodeAlone(t *testing.T) {
 // service's refusal of the exchange it describes, whose body x/oauth2 quotes. Each names the
 // variable.
 func TestACredentialsFilePrintsItsSettingAndNeverItsPathOrContent(t *testing.T) {
+	// Not parallel: t.Setenv of credentialsFileVar
 	const secret = "hunter2pwCREDFILE"
 	check := func(t *testing.T, what, text string) {
 		t.Helper()

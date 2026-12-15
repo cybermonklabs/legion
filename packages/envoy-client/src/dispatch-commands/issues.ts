@@ -1,6 +1,5 @@
 import type {
   Advised,
-  CheckResultRecorded,
   ClaimedIssue,
   DuplicateCandidate,
   Issue,
@@ -8,12 +7,13 @@ import type {
   IssueComponentsInput,
   IssueDetails,
   IssueRouteStatus,
+  IssueSummary,
   SearchResultKind,
 } from "@legion/contracts";
 import { DEFAULT_ISSUE_PAGE_LIMIT, issueStatusOptionsOf } from "@legion/contracts";
-import { actorText } from "../actor-text";
 import { commandLine, fieldFlag } from "../dispatch-command";
 import {
+  AnswerCut,
   type DispatchClient,
   DispatchServiceError,
   DispatchWriteLandedError,
@@ -24,6 +24,8 @@ import { messageFor } from "../errors";
 import { relatedCheckLines } from "../related-check";
 import { pageSummaryText, searchAnswer } from "../search-answer";
 import { otherAdviceLines, renderAdvice } from "./advice";
+import { printsJson } from "./as-of";
+
 import {
   type CommandContext,
   type DispatchToolResult,
@@ -36,6 +38,7 @@ import {
   optionalPriorityFilter,
   optionalString,
   optionalStringArray,
+  type ReadingContext,
   stringArg,
 } from "./context";
 import {
@@ -43,13 +46,28 @@ import {
   closeAccount,
   dispatchAnswered,
   refusalWithCode,
+  searchNotRun,
+  unsettledWithAccount,
   withAccount,
   writeMayHaveLanded,
 } from "./failures";
 import { linkFor } from "./links";
-import { claimText, holdsSession, liveAgents, progressText, routeText } from "./render-issue";
-import { formatCheckResults } from "./render-results";
-import { notSubscribed } from "./results";
+import {
+  refuseServerWithoutAdvances,
+  refuseServerWithoutDueDate,
+  refuseUnsavedDueDate,
+  refuseUnsavedRepository,
+} from "./older-server";
+import {
+  claimText,
+  holdsSession,
+  type LiveAgents,
+  liveAgents,
+  priorityText,
+  progressText,
+  routeText,
+} from "./render-issue";
+import { notSubscribed, withWriteRecipients } from "./results";
 import { issuesBeforeStatusChange, statusChangeCommand } from "./status-change";
 
 /** The change line after a components write: what the issue's own attachment became. */
@@ -66,14 +84,38 @@ function componentsChange(input: IssueComponentsInput, after: IssueComponents): 
   }
 }
 
+/** The issue's links without `url`, each other link object kept whole and in its place. A URL the
+ *  issue does not link is refused before any write. */
+function linksWithout<Link extends { readonly url: string }>(
+  issueKey: string,
+  links: readonly Link[],
+  url: string
+): Link[] {
+  const remaining = links.filter((link) => link.url !== url);
+  if (remaining.length === links.length) {
+    throw new Error(`${url} is not linked from ${issueKey}. Nothing was sent.`);
+  }
+  return remaining;
+}
+
+/** The last_seq of the read a link removal computes its remaining set from, which fences the
+ *  removal's PATCH when the caller gave no sequence. A read without a valid one is refused before
+ *  any write, so a removal is never sent unfenced. */
+function removalFence(issueKey: string, before: IssueDetails): number {
+  if (Number.isSafeInteger(before.last_seq) && before.last_seq >= 1) return before.last_seq;
+  throw new Error(
+    `Dispatch read ${issueKey} without a valid last_seq. Nothing was sent. Upgrade the server or use ${fieldFlag("dispatch_issue_update", "expected_sequence")} from your own read.`
+  );
+}
+
 const architectureComponentsAction =
-  'Review the `dispatch` skill, "Architecture components", to attach it to the parts it changes or mark it as non-architectural with a reason.';
+  "Review the `using-dispatch` skill to attach it to the parts it changes or mark it as non-architectural with a reason.";
 
 /** What both claim results say when the server answers `legion_managed_status`: on an issue
  *  Legion runs, its daemon owns the status. One copy, since the claim and the release
  *  must say the same thing. */
 const LEGION_OWNS_STATUS =
-  "Legion's daemon moves this issue's status on an issue it runs, so leave it alone — where Dispatch runs with DISPATCH_LEGION_STATUS_SCOPE on, it refuses a status written here from a credential without the person or legion-status scope (403 LEGION_STATUS_SCOPE_REQUIRED), but for done, backlog, icebox or triage from an architect of an issue above with its own broker token, and otherwise the daemon undoes it.";
+  "Legion's daemon moves this issue's status on an issue it runs, so leave it alone: the daemon undoes a status anyone else writes.";
 
 /**
  * Guidance only: creation already succeeded, so an unavailable source lookup must not turn this
@@ -119,30 +161,6 @@ function duplicateCandidates(error: DispatchServiceError): DuplicateCandidate[] 
   if (error.candidates === undefined || !error.candidates.every(isDuplicateCandidate)) throw error;
   return error.candidates;
 }
-/** A Dispatch server from before the repository fields that takes a write naming `repo` answers
- *  without the field: it did not save the repository, and that must not pass as a success. The
- *  error says what the server did do, so the agent does not repeat the rest of the write. */
-function refuseUnsavedRepository(
-  verb: "created" | "updated" | "already holds",
-  issue: { readonly key: string; readonly repo?: string | null },
-  repo: string | undefined
-): void {
-  if (repo === undefined || issue.repo !== undefined) return;
-  const lost = repo === "" ? "the repository was not cleared" : `${repo} was not saved`;
-  throw new Error(
-    `Dispatch ${verb} ${issue.key} without its repository: this Dispatch server predates repository fields, so ${lost}; upgrade the server`
-  );
-}
-
-/** A Dispatch server from before priorities answers a read without `advances_revision` and
- *  refuses a write naming `advances`, so a call that names `advances` says so and sends nothing,
- *  the closing reason included. */
-function refuseServerWithoutAdvances(issue: IssueDetails): void {
-  if (issue.advances_revision !== undefined) return;
-  throw new Error(
-    `Dispatch read ${issue.key} without its advances: this Dispatch server predates priorities, so nothing was sent; upgrade the server`
-  );
-}
 
 /** The clause a 409 ADVANCES_REVISION adds to the refusal: how the caller answers it, since the
  *  server's sentence speaks of the API's field and not of this command's flags. In both of the
@@ -168,15 +186,16 @@ export async function issueCommand(context: CommandContext): Promise<DispatchToo
   const assignee = optionalString(args, "assignee");
   const components = optionalComponents(args, "components");
   const repo = optionalString(args, "repo");
+  const dueDate = optionalNullableString(args, "due_date");
   const labels = args.labels;
-  const blockedBy = args.blocked_by;
+  const blockedBy = optionalStringArray(args, "blocked_by");
   const advances = optionalStringArray(args, "advances");
   try {
     const created = await client.issue({
       project,
       title,
       ...(parent === undefined ? {} : { parent }),
-      ...(Array.isArray(blockedBy) ? { blocked_by: blockedBy as string[] } : {}),
+      ...(blockedBy === undefined ? {} : { needs: blockedBy, blocked_by: blockedBy }),
       ...(advances === undefined ? {} : { advances }),
       ...(external === undefined ? {} : { external }),
       ...(force === undefined ? {} : { force }),
@@ -185,10 +204,12 @@ export async function issueCommand(context: CommandContext): Promise<DispatchToo
       ...(assignee === undefined ? {} : { assignee }),
       ...(components === undefined ? {} : { components }),
       ...(repo === undefined ? {} : { repo }),
+      ...(dueDate === undefined ? {} : { due_date: dueDate }),
       ...(Array.isArray(labels) ? { labels: labels as string[] } : {}),
       actor,
     });
     refuseUnsavedRepository(created.created ? "created" : "already holds", created, repo);
+    refuseUnsavedDueDate(created.created ? "created" : "already holds", created, dueDate);
     const adviceLines = await otherAdviceLines(async () => {
       const componentGuidance = await architectureGuidance(
         client,
@@ -216,7 +237,7 @@ export async function issueCommand(context: CommandContext): Promise<DispatchToo
     // Dispatch answers an `external` reference it already holds with that issue and nothing
     // new, so no related-item check was made and "search before you rely on this being new"
     // does not apply: the first line says so instead.
-    return {
+    const result: DispatchToolResult = {
       text: [
         created.created
           ? `Created ${created.key}: ${created.title} → ${href}${suffixes}`
@@ -235,6 +256,7 @@ export async function issueCommand(context: CommandContext): Promise<DispatchToo
         ...(created.advice === undefined ? {} : { advice: created.advice }),
       },
     };
+    return withWriteRecipients(result, created);
   } catch (error) {
     if (!(error instanceof DispatchServiceError) || error.code !== "POSSIBLE_DUPLICATE") {
       throw error;
@@ -247,7 +269,7 @@ export async function issueCommand(context: CommandContext): Promise<DispatchToo
           const href = linkFor(candidate.href, linkBase);
           return `${candidate.key} [${candidate.status}] ${candidate.title} → ${href}`;
         }),
-        "Read each issue above. If one is the same work, fold this into it by the duplicate rule of skill://dispatch-first.",
+        "Read each issue above. If one is the same work, fold this into it by the duplicate rule of skill://using-dispatch.",
         "If none is, run dispatch issue again with --force, and write in the new issue's spec why it is not each issue named here.",
       ].join("\n"),
       details: { duplicates: candidates },
@@ -266,23 +288,28 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
   const reason = optionalString(args, "reason");
   const title = optionalString(args, "title");
   const route = optionalString(args, "route");
-  const parent = optionalString(args, "parent");
+  const parent = optionalNullableString(args, "parent");
   const components = optionalComponents(args, "components");
   const repo = optionalString(args, "repo");
+  const dueDate = optionalNullableString(args, "due_date");
   const rankBefore = optionalString(args, "before");
   const rankAfter = optionalString(args, "after");
   const priority = optionalPriority(args, "priority");
   const assignee = optionalNullableString(args, "assignee");
   const labels = Array.isArray(args.labels) ? (args.labels as string[]) : undefined;
   const labelsAdd = optionalStringArray(args, "labels_add");
-  const blockedBy = Array.isArray(args.blocked_by) ? (args.blocked_by as string[]) : undefined;
   const advances = optionalStringArray(args, "advances");
   const advancesRevision = optionalNumber(args, "advances_revision");
+  // The sequence is the caller's own read of the issue, never this command's: the read below comes
+  // after the caller decided, so a write fenced on it would still overwrite what another session
+  // changed in between. A link removal is the exception (`fence` below).
+  const expectedSequence = optionalNumber(args, "expected_sequence");
   const requestedLinks = Array.isArray(args.external_links)
     ? [...new Set(args.external_links as string[])]
     : undefined;
-  // The schema refused an option beside any field but status and reason, include_children beside
-  // unlink_children, and include_children with done.
+  const removeExternalLink = optionalString(args, "remove_external_link");
+  // The schema refused an option beside any field but status, reason and expected_sequence, and
+  // include_children beside unlink_children.
   const options = issueStatusOptionsOf(args);
   let before: IssueDetails;
   try {
@@ -291,6 +318,20 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
     throw refusalWithCode(error);
   }
   if (advances !== undefined) refuseServerWithoutAdvances(before);
+  if (dueDate !== undefined) refuseServerWithoutDueDate(before);
+  const existingLinks = before.external_links ?? [];
+  // A removal writes the set this read holds less one URL, so the PATCH is fenced on this read's
+  // last_seq unless the caller gave a sequence: a write another session makes in between is
+  // refused 409 ISSUE_CHANGED rather than undone. The schema keeps it from external_links and a
+  // close, whose reason would move the sequence first.
+  const remainingLinks =
+    removeExternalLink === undefined
+      ? undefined
+      : linksWithout(issueKey, existingLinks, removeExternalLink);
+  const fence =
+    removeExternalLink === undefined
+      ? expectedSequence
+      : (expectedSequence ?? removalFence(issueKey, before));
   // The command replaces the issue's own set. The revision it carries is the caller's alone: a
   // revision says which read the whole set answers, and only a read the caller saw can be that
   // read. The revision of this command's own read would let the set retract a relation another
@@ -321,6 +362,7 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
       closingNote = {
         id: message.id,
         ref: dispatchChildRef(dispatchIssueRef(issueKey), "message", message.id),
+        answer: message,
       };
     } catch (error) {
       if (error instanceof DispatchWriteLandedError) {
@@ -330,11 +372,13 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
         );
       }
       // The close's PATCH below follows the same rule: only an answer sent before the reason
-      // could be stored proves it was not posted.
+      // could be stored proves it was not posted. An unsettled post is told in these words alone,
+      // which say what it was.
       const told = writeMayHaveLanded(error)
         ? "the reason may or may not have been posted, and the close was not sent: read the issue's messages before retrying, since retrying this call posts its reason again"
         : "the reason was not posted, so the close was not sent";
       if (error instanceof DispatchServiceError) throw refusalWithCode(error, told);
+      if (error instanceof DispatchWriteUnsettledError) throw unsettledWithAccount(error, told);
       throw withAccount(error, told);
     }
   }
@@ -346,15 +390,15 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
   // An explicit empty list (only `--clear-external-links` sends one) is a genuine clear: it
   // replaces the set with nothing rather than merging in zero new links, which would just
   // re-send the issue's current links unchanged.
-  const existingLinks = before.external_links ?? [];
   const linked = existingLinks.map((link) => link.url);
   const newLinks = requestedLinks?.filter((url) => !linked.includes(url)) ?? [];
   const sentLinks =
-    requestedLinks === undefined
+    remainingLinks ??
+    (requestedLinks === undefined
       ? undefined
       : requestedLinks.length === 0
         ? []
-        : [...existingLinks, ...newLinks.map((url) => ({ url }))];
+        : [...existingLinks, ...newLinks.map((url) => ({ url }))]);
   // A rank with neither neighbour is not a no-op: the server ranks the issue last in its
   // project. So an ordinary update sends no rank key at all.
   const rank =
@@ -374,13 +418,19 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
       ...(priority === undefined ? {} : { priority }),
       ...(assignee === undefined ? {} : { assignee }),
       ...(route === undefined ? {} : { route }),
+      // `--parent ''` clears as `--clear-parent` does: the server clears a parent on JSON null and
+      // refuses a blank one (400 PARENT_INPUT), so an empty value goes out as null. The tool's
+      // description names only null, since the going catalogue sends `""` as given.
       ...(parent === undefined ? {} : { parent: parent === "" ? null : parent }),
-      ...(blockedBy === undefined ? {} : { blocked_by: blockedBy }),
       ...advancesWrite,
       ...(components === undefined ? {} : { components }),
       ...(repo === undefined ? {} : { repo: repo === "" ? null : repo }),
+      // `--due-date ''` clears as `--clear-due-date` does, as an empty `--parent` does: the server
+      // clears the day on JSON null and refuses a blank one (400 DUE_DATE_INPUT).
+      ...(dueDate === undefined ? {} : { due_date: dueDate === "" ? null : dueDate }),
       ...(sentLinks === undefined ? {} : { external_links: sentLinks }),
       ...(rank === undefined ? {} : { rank }),
+      ...defined("expected_sequence", fence),
       actor,
     });
   } catch (error) {
@@ -410,9 +460,13 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
     if (error instanceof DispatchServiceError) {
       throw refusalWithCode(error, taken, revisionClause, landed);
     }
+    if (error instanceof DispatchWriteUnsettledError) {
+      throw unsettledWithAccount(error, taken, landed);
+    }
     throw withAccount(error, [taken, landed].filter((clause) => clause !== "").join("; "));
   }
   refuseUnsavedRepository("updated", after, repo);
+  refuseUnsavedDueDate("updated", after, dueDate);
   const links = after.external_links ?? [];
   const linkCount = `(${links.length} ${links.length === 1 ? "link" : "links"})`;
   // What the issue states itself after the write: the answer carries the inherited ones beside
@@ -458,19 +512,13 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
               ? `already linked ${requestedLinks.join(", ")} ${linkCount}`
               : `linked ${newLinks.join(", ")} ${linkCount}`,
         ]),
+    ...(removeExternalLink === undefined ? [] : [`unlinked ${removeExternalLink} ${linkCount}`]),
     ...(route === undefined
       ? []
       : [after.route === null ? "route cleared" : `route ${after.route}`]),
     ...(parent === undefined
       ? []
       : [after.parent === null ? "parent cleared" : `parent -> ${after.parent}`]),
-    ...(blockedBy === undefined
-      ? []
-      : [
-          (after.blocked_by ?? []).length === 0
-            ? "blocked_by cleared"
-            : `blocked by ${(after.blocked_by ?? []).join(", ")}`,
-        ]),
     ...(advances === undefined
       ? []
       : [stated.length === 0 ? "advances cleared" : `advances ${stated.join(", ")}`]),
@@ -482,11 +530,14 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
             ? `repo cleared (resolves to ${after.resolved_repo ?? "none"})`
             : `repo -> ${after.repo}`,
         ]),
+    ...(dueDate === undefined
+      ? []
+      : [after.due_date === null ? "due date cleared" : `due date -> ${after.due_date}`]),
   ];
   const adviceLines = renderAdvice(input.tool, after.key, after.advice, {
     setsStatus: status !== undefined,
   });
-  return {
+  const result: DispatchToolResult = {
     text: [
       `${after.key}: ${changes.join("; ")}${await notSubscribed(issueTopic(after.key), input.subscriptions)}`,
       ...adviceLines,
@@ -499,6 +550,9 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
       ...(after.advice === undefined ? {} : { advice: after.advice }),
     },
   };
+  return withWriteRecipients(result, after, {
+    additional: closingNote ? [closingNote.answer] : [],
+  });
 }
 
 /** `dispatch claim`: take the issue's claim for this session, or release the one it holds. */
@@ -546,15 +600,19 @@ export async function claimCommand(context: CommandContext): Promise<DispatchToo
       ? `${claimed}; ${LEGION_OWNS_STATUS} Release the claim when you stop. ${reaches}`
       : `${claimed}; a claim moves nothing, so move it to in_progress with dispatch issue-update when you start, and release the claim when you stop. ${reaches}`;
   }
-  return {
+  const result: DispatchToolResult = {
     text: `${text}${await notSubscribed(issueTopic(issueKey), input.subscriptions)}`,
     details: { issue: issueKey, status: after.status, claim: held },
   };
+  return withWriteRecipients(result, after);
 }
 
-/** `dispatch search`: the issues, documents and items matching one query. */
-export async function searchCommand(context: CommandContext): Promise<DispatchToolResult> {
-  const { args, client, linkBase } = context;
+/** `dispatch search`: the issues, documents and items matching one query; at a cut, the text each
+ *  item had then. */
+export async function searchCommand(
+  context: ReadingContext<CommandContext>
+): Promise<DispatchToolResult> {
+  const { args, client, linkBase, reading } = context;
   const query = stringArg(args, "query");
   const project = optionalString(args, "project");
   const limit = optionalNumber(args, "limit");
@@ -562,13 +620,21 @@ export async function searchCommand(context: CommandContext): Promise<DispatchTo
   // The schema holds the vocabulary (`SEARCH_KINDS`), and Dispatch refuses a kind outside it,
   // so the values are passed on as they were written rather than checked twice.
   const kind = optionalStringArray(args, "kind") as SearchResultKind[] | undefined;
-  const search = await client.search(query, {
-    ...(project === undefined ? {} : { project }),
-    ...(limit === undefined ? {} : { limit }),
-    ...(offset === undefined ? {} : { offset }),
-    ...(kind === undefined ? {} : { kind }),
-  });
-  return searchAnswer(search, query, offset, linkBase);
+  const search = await client
+    .search(
+      query,
+      {
+        ...(project === undefined ? {} : { project }),
+        ...(limit === undefined ? {} : { limit }),
+        ...(offset === undefined ? {} : { offset }),
+        ...(kind === undefined ? {} : { kind }),
+      },
+      reading.cut
+    )
+    .catch((error: unknown) => {
+      throw searchNotRun(error);
+    });
+  return searchAnswer(search, query, offset, linkBase, reading.cut?.asOf);
 }
 
 /** `dispatch related`: the issues a title and text look like, before one more is opened. */
@@ -632,18 +698,92 @@ function rowPart(value: string): string {
   );
 }
 
-/** Whether the whole output of a call is one JSON object a program reads: `dispatch issues
- *  --json`. The CLI prints such an output whole, also on a host that cuts long output, since a cut
- *  object is no JSON object, and prints its own notes on standard error. */
-export function printsJson(tool: string, args: Readonly<Record<string, unknown>>): boolean {
-  const { json } = args;
-  return tool === "dispatch_issues" && json === true;
+/** A member of a `dispatch issues` row's details: `{ [name]: value }`, null where Dispatch
+ *  answered none, or nothing at all where a listing at a cut left the member out, since its null
+ *  says something of the present (no route, nobody holds it, no reason) that the cut does not. */
+function listedMember<K extends string>(
+  name: K,
+  value: string | null | undefined,
+  atCut: boolean
+): Partial<Record<K, string | null>> {
+  if (value === undefined && atCut) return {};
+  return { [name]: value ?? null } as Record<K, string | null>;
+}
+
+/** One issue of `dispatch issues` as the call's details carry it. A listing Dispatch answered at a
+ *  cut (`atCut`), as it answers a token that carries one, leaves out where each route reaches
+ *  (`Dispatch-As-Of-Absent`), and the row leaves those members out too (`listedMember`). */
+function issueListingRow(row: IssueSummary, atCut: boolean) {
+  return {
+    key: row.key,
+    title: row.title,
+    status: row.status,
+    priority: row.priority,
+    // The priority the issue works at and the issue it takes it from, as Dispatch served them: a
+    // Dispatch release that sends no `resolved_priority` sends no `priority_from` either, and the
+    // JSON row then carries neither.
+    resolved_priority: row.resolved_priority,
+    priority_from: row.priority_from,
+    parent: row.parent,
+    labels: row.labels ?? [],
+    open_asks: row.open_asks,
+    claim: row.claim ?? null,
+    route: row.route ?? null,
+    ...listedMember("route_status", row.route_status, atCut),
+    ...listedMember("route_holder", row.route_holder, atCut),
+    ...listedMember("route_status_reason", row.route_status_reason, atCut),
+    updated_at: row.updated_at,
+    progress: row.progress,
+  };
+}
+
+/**
+ * What a line of `dispatch issues` says of the issue's route. A route that reaches a live session
+ * changes nothing about the line; one that reaches nobody, or cannot be judged, is what the owner
+ * audit reads. A listing read with a token that carries a cut answers as of that cut, and leaves
+ * out where each route reaches (`Dispatch-As-Of-Absent`): its state is then absent, not null, and
+ * the line names the route and says that the listing does not say whether it reaches anyone, so
+ * it never reads as a route that reaches a live session.
+ */
+function listingRouteText(row: IssueSummary): string {
+  const route = row.route ?? null;
+  const status: string | null | undefined = row.route_status;
+  if (route === null || status === "live" || status === null) return "";
+  if (status === undefined) {
+    return ` · route ${route} (the listing does not say whether it reaches anyone)`;
+  }
+  return ` · route ${routeText(row, { name: rowPart })}`;
+}
+
+/** One issue of `dispatch issues` as a line: its key, status, priority (`priorityText`) and
+ *  title, its parent and labels, its open asks, its claim, its progress, and its route
+ *  (`listingRouteText`). Each title, label and holder that could split the row is quoted
+ *  (`rowPart`). */
+function issueListingLine(row: IssueSummary, agents: LiveAgents | undefined): string {
+  const claim = row.claim ?? null;
+  const progress = progressText(row.progress, " · ");
+  const labels = row.labels ?? [];
+  const priority = priorityText(row);
+  return (
+    `${row.key} [${row.status}]${priority === undefined ? "" : ` ${priority}`} ` +
+    rowPart(row.title) +
+    // The help says each row carries its parent and labels: a root names no parent, so a reader
+    // of the text tells the open roots from their children.
+    (row.parent ? ` · child of ${row.parent}` : "") +
+    (labels.length === 0 ? "" : ` · labels ${labels.map(rowPart).join(", ")}`) +
+    (row.open_asks === 0
+      ? ""
+      : ` · ${row.open_asks} open ${row.open_asks === 1 ? "ask" : "asks"}`) +
+    (claim === null ? "" : ` · claimed by ${claimText(claim, agents, { name: rowPart })}`) +
+    (progress === "" ? "" : ` · ${progress}`) +
+    listingRouteText(row)
+  );
 }
 
 /** `dispatch issues`: one project's issues, filtered and paged as the arguments ask, as lines or,
  *  with `--json`, as one JSON object. */
 export async function issuesCommand(context: CommandContext): Promise<DispatchToolResult> {
-  const { args, client, input } = context;
+  const { args, client } = context;
   const project = stringArg(args, "project");
   const status = optionalString(args, "status");
   const parent = optionalString(args, "parent");
@@ -665,188 +805,56 @@ export async function issuesCommand(context: CommandContext): Promise<DispatchTo
   // array; argumentProblems has already refused it beside --limit or --offset. Everything
   // else pages exactly as before, the tool's schema having refused a limit outside
   // 1..MAX_ISSUE_PAGE_LIMIT and a negative or fractional offset.
+  // A token that carries a cut is answered at its cut whatever this read sends, and the listing
+  // learns that cut from the answer (`AnswerCut`).
+  const cut = new AnswerCut();
   const page =
     optionalBoolean(args, "all") === true
-      ? await client.listAllIssues(filters).then((issues) => ({
+      ? await client.listAllIssues(filters, cut).then((issues) => ({
           issues,
           total: issues.length,
           limit: issues.length,
           offset: 0,
         }))
-      : await client.listIssuePage(filters, {
-          limit: optionalNumber(args, "limit") ?? DEFAULT_ISSUE_PAGE_LIMIT,
-          offset: optionalNumber(args, "offset") ?? 0,
-        });
+      : await client.listIssuePage(
+          filters,
+          {
+            limit: optionalNumber(args, "limit") ?? DEFAULT_ISSUE_PAGE_LIMIT,
+            offset: optionalNumber(args, "offset") ?? 0,
+          },
+          cut
+        );
   const { total, limit, offset } = page;
-  const rows = (page.issues ?? []).map((row) => ({
-    key: row.key,
-    title: row.title,
-    status: row.status,
-    priority: row.priority,
-    parent: row.parent,
-    labels: row.labels ?? [],
-    open_asks: row.open_asks,
-    claim: row.claim ?? null,
-    route: row.route ?? null,
-    route_status: row.route_status ?? null,
-    route_holder: row.route_holder ?? null,
-    route_status_reason: row.route_status_reason ?? null,
-    updated_at: row.updated_at,
-    progress: row.progress,
-  }));
-  const listing = { issues: rows, total, offset, limit };
-  if (printsJson(input.tool, args)) {
+  const issues = page.issues ?? [];
+  const atCut = cut.cut !== undefined;
+  const listing = {
+    issues: issues.map((row) => issueListingRow(row, atCut)),
+    total,
+    offset,
+    limit,
+  };
+  if (printsJson(args)) {
     return { text: JSON.stringify(listing), details: listing };
   }
   const agents = await liveAgents(
     client,
-    rows.some((row) => holdsSession(row.claim))
+    issues.some((row) => holdsSession(row.claim))
   );
-  const isPartial = offset !== 0 || rows.length !== total;
+  const isPartial = offset !== 0 || issues.length !== total;
   const showing = !isPartial
     ? ""
-    : rows.length === 0
+    : issues.length === 0
       ? `showing 0-0 of ${total}`
-      : pageSummaryText(offset, rows.length, total);
+      : pageSummaryText(offset, issues.length, total);
   return {
     text:
-      rows.length === 0
+      issues.length === 0
         ? `No issues in ${project}.${isPartial ? ` (${showing})` : ""}`
         : [
-            `${rows.length} ${rows.length === 1 ? "issue" : "issues"} in ${project}` +
+            `${issues.length} ${issues.length === 1 ? "issue" : "issues"} in ${project}` +
               (isPartial ? ` (${showing})` : ""),
-            ...rows.map((row) => {
-              const progress = progressText(row.progress, " · ");
-              return (
-                `${row.key} [${row.status}]${row.priority === null ? "" : ` P${row.priority}`} ` +
-                rowPart(row.title) +
-                // The help says each row carries its parent and labels: a root names no parent, so
-                // a reader of the text tells the open roots from their children.
-                (row.parent ? ` · child of ${row.parent}` : "") +
-                (row.labels.length === 0 ? "" : ` · labels ${row.labels.map(rowPart).join(", ")}`) +
-                (row.open_asks === 0
-                  ? ""
-                  : ` · ${row.open_asks} open ${row.open_asks === 1 ? "ask" : "asks"}`) +
-                (row.claim === null
-                  ? ""
-                  : ` · claimed by ${claimText(row.claim, agents, {}, rowPart)}`) +
-                (progress === "" ? "" : ` · ${progress}`) +
-                // A route that reaches a live session changes nothing about the row; one
-                // that reaches nobody, or cannot be judged, is what the owner audit reads.
-                (row.route === null || row.route_status === "live" || row.route_status === null
-                  ? ""
-                  : ` · route ${routeText(row, undefined, rowPart)}`)
-              );
-            }),
+            ...issues.map((row) => issueListingLine(row, agents)),
           ].join("\n"),
     details: listing,
-  };
-}
-
-/** Whether the CLI's `--dry-run` of a call asks Dispatch what the call's write would answer: a
- *  `dispatch result` record, whose dry run prints the pull-request body line the record would
- *  print, since that line is Dispatch's to write and a copy written here would be a second
- *  grammar. Every other dry run, a retraction's included, prints the arguments and writes nothing;
- *  one whose call asks Dispatch something before it writes asks that too, through its step in the
- *  command table (`DispatchCommand.dryRun`): `dispatch artifact`, how Dispatch would store its text. */
-export function dryRunAsksDispatch(tool: string, args: Readonly<Record<string, unknown>>): boolean {
-  const { retract } = args;
-  return tool === "dispatch_result" && retract === undefined;
-}
-
-/** `dispatch result`: record one result of one check of an issue's Verification document, or, as
- *  the CLI's dry run, ask Dispatch for the pull-request body line the record would print. */
-export async function resultCommand(context: CommandContext): Promise<DispatchToolResult> {
-  const { args, client, actor } = context;
-  const retract = optionalString(args, "retract");
-  if (retract !== undefined) {
-    const retraction = await client.retractResult(retract, {
-      actor,
-      reason: stringArg(args, "reason"),
-    });
-    return {
-      text: `Retracted result ${retraction.result_id}. ${actorText(retraction.actor)} retracted it at ${retraction.created_at}. The reason: ${retraction.reason}\n\nThe result stays readable, and it proves nothing from now on. Record a new result where the check still needs one.`,
-      details: {
-        result: retraction.result_id,
-        reason: retraction.reason,
-        created_at: retraction.created_at,
-      },
-    };
-  }
-  const issue = stringArg(args, "issue");
-  // Each optional field is omitted rather than passed as `undefined`: the input's optional
-  // properties are exact (`exactOptionalPropertyTypes`, which claude-envoy compiles this
-  // file under), so `{ surface: undefined }` is not the same shape as `{}`.
-  const optional = {
-    ...defined("surface", optionalString(args, "surface")),
-    ...defined("run", optionalString(args, "run")),
-    ...defined("observed", optionalString(args, "observed")),
-    ...defined("negative_control", optionalString(args, "negative_control")),
-    ...defined("failed", optionalNumber(args, "failed")),
-    ...defined("skipped", optionalNumber(args, "skipped")),
-    ...defined("excluded", optionalNumber(args, "excluded")),
-    ...defined("screenshots", optionalStringArray(args, "screenshots")),
-  };
-  const input = {
-    actor,
-    check: stringArg(args, "check"),
-    role: stringArg(args, "role"),
-    verdict: stringArg(args, "verdict") as "pass" | "fail",
-    commit: stringArg(args, "commit"),
-    ...optional,
-  };
-  if (context.input.dryRun === true) {
-    const dry = await client.dryRunResult(issue, input);
-    return {
-      text: `Nothing was recorded: this is a dry run.\n\nPull request body line:\n${dry.line}`,
-      details: { issue, check: input.check, verdict: input.verdict, line: dry.line },
-    };
-  }
-  let recorded: CheckResultRecorded;
-  try {
-    recorded = await client.recordResult(issue, input);
-  } catch (error) {
-    // CHECK_CONTENDED is the one refusal of this route that asks for nothing but the same
-    // call again: a document version reworded the check at both of the write's attempts, so
-    // nothing was recorded and the next call resolves the check afresh. Every other refusal
-    // it can give asks the caller to change something first, and reaches them as Dispatch
-    // wrote it. Untouched, this one reaches them as prose with its code hidden, which reads
-    // as a failure to work out rather than a write to repeat.
-    if (dispatchAnswered(error, 409) && error.code === "CHECK_CONTENDED") {
-      throw refusalWithCode(
-        error,
-        "the check moved twice while this result was being written, and nothing was recorded: run the same dispatch result command again"
-      );
-    }
-    throw error;
-  }
-  return {
-    text: `Recorded ${recorded.result.verdict} for check ${recorded.result.check_block_id} of ${recorded.result.check_issue_key} at ${recorded.result.commit_sha}, as ${recorded.result.role}.\n\nPull request body line:\n${recorded.line}`,
-    details: {
-      issue,
-      result: recorded.result.id,
-      check: recorded.result.check_block_id,
-      verdict: recorded.result.verdict,
-      line: recorded.line,
-    },
-  };
-}
-
-/** `dispatch results`: each check of an issue's Verification document with every result recorded
- *  against it. */
-export async function resultsCommand(context: CommandContext): Promise<DispatchToolResult> {
-  const { args, client } = context;
-  const issue = stringArg(args, "issue");
-  const at = optionalString(args, "at");
-  const brief = optionalBoolean(args, "brief") === true;
-  const results = await client.issueResults(issue, at);
-  const checks = results.checks ?? [];
-  return {
-    text: formatCheckResults(results, brief),
-    details: {
-      issue,
-      checks: checks.length,
-      results: checks.reduce((total, check) => total + (check.results ?? []).length, 0),
-    },
   };
 }

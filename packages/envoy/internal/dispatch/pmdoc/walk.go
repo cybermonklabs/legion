@@ -42,9 +42,6 @@ func walk(doc *Node, visit func(n *Node, path []int, pos, end int) bool) {
 	walkNode(doc, nil, 0, sizes, 0, visit)
 }
 
-// walkNode visits node, the index'th node of the walk in pre-order, and its subtree. sizes holds
-// every visited node's size by its pre-order index, as measure records them. It returns the index of
-// the node after node's subtree, and false once a visitor has stopped the walk.
 func walkNode(node *Node, path []int, pos int, sizes []int, index int, visit func(n *Node, path []int, pos, end int) bool) (int, bool) {
 	end := pos + sizes[index]
 	if !visit(node, path, pos, end) {
@@ -118,8 +115,6 @@ func isOpaqueNodeType(nodeType string) bool {
 	return nodeType == "text" || isLeafNodeType(nodeType)
 }
 
-// opaqueNodeSize is the size of an opaque node (isOpaqueNodeType) of nodeType holding text: a text
-// run is its text's UTF-16 length, counted without copying it (len16), a leaf one position.
 func opaqueNodeSize(nodeType, text string) int {
 	if nodeType == "text" {
 		return len16(text)

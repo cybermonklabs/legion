@@ -88,7 +88,7 @@ func dnsName(host string) bool {
 // socks5Dialer is the dialer a proxied connect's severableDialer dials through. Each dial is bounded
 // by timeout: the bus's connect timeout, or what remains of a connect's deadline when that is
 // shorter (bounded), since nats.go applies a connect's own timeout only to its default dialer. It
-// records the last error a dial returned, which connectWithContext names when nats.go reports only
+// records the last error a dial returned, which connectTrying names when nats.go reports only
 // ErrNoServers (nats.go discards "connection refused"). The record is shared by every copy bounded
 // makes and is safe for concurrent use: nats.go dials from its own reconnect goroutine
 // (nats.go@v1.55.0:3562-3565, doReconnect → createConn), and a client's background recovery and a
@@ -146,7 +146,7 @@ func (d *socks5Dialer) Address() string {
 
 // socks5Proxy reads SOCKS5ProxyEnvVar through lookup. Unset is (nil, nil): a direct dial. Set, the
 // value must be host:port (CheckSOCKS5Proxy); anything else is an error naming the variable, before
-// anything dials. The *socks5Dialer it returns is the one value connectWithContext takes as its
+// anything dials. The *socks5Dialer it returns is the one value connectTrying takes as its
 // dialer, so the connect reads the address and the last error from it and never reads the lookup
 // itself.
 func socks5Proxy(lookup func(string) (string, bool)) (*socks5Dialer, error) {

@@ -2,13 +2,14 @@ import { afterEach, expect, test } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import * as path from "node:path";
-import type { LegionState } from "@legion/contracts/legion-api";
 import {
   type Block,
+  bunOptionsPath,
   type Cleanup,
   call,
   deleteRelayCapturingStreams,
   deliveryFor,
+  isRequestOf,
   isSelfCheck,
   messageStream,
   newestMessage,
@@ -20,6 +21,7 @@ import {
   spawnRpc,
   writeStandinProfile,
 } from "@legion/pi-shared/test/omp-harness";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import {
   markIndex,
@@ -55,7 +57,7 @@ import { timeLeft, until } from "@legion/test-fixtures/wait";
 // keeps this case green in a run that loads them.
 const { skip, setup } = ompNatsGuard();
 
-/** The pane's role, tree and issue; the daemon's state below moves the issue past this phase. */
+/** The pane's role, tree and issue; the stand-in daemon answers that this claim owes nothing. */
 const ROLE = "implementer";
 const TREE = "BGSUB-1";
 const ISSUE = "BGSUB-2";
@@ -70,14 +72,6 @@ const BOOT_TOKEN = fixtureSecret("boot");
  * from the subagent's turn and from a side request.
  */
 const ASSIGNMENT = `Implement ${ISSUE}. BGSUB-ROLE-ASSIGNMENT.`;
-
-/**
- * The first line of agents/deep-worker.md's body, which Oh My Pi puts in the subagent's system
- * prompt. The subagent's own Messages request is told by this, never by its place in the order:
- * the pane also sends side requests the host answers at once (the task label, the run-end
- * self-check, a skill's routing-hint compression), and those arrive among the turns.
- */
-const DEEP_WORKER_SYSTEM = "You are an autonomous coding worker";
 
 /** The spec's bound on a message the role is sent while its worker runs: it is in the role's
  *  context at a model turn within 30 s of reaching the session. */
@@ -100,20 +94,32 @@ const SUBAGENT_REPORT = "BGSUB-SUBAGENT-REPORT: the scratch check passed.";
 /** What the message published while the subagent runs says. */
 const MESSAGE_SUMMARY = "BGSUB-MESSAGE: answer the reviewer's question about the retry bound.";
 
+// The one row of this file starts a cold role pane (a pinned Oh My Pi binary spawning and
+// registering over NATS), which reads 5-6 s, more than Bun's 5000 ms default. It takes a guard of
+// its own, in every mode (`bun test`, `--parallel`, `bun run test`): the row body calls
+// `useRowGuard` for the shared wait's deadline and passes the same value as `test`'s third argument
+// for Bun's row kill, and the afterEach passes it as its own hook timeout, because the cleanup's
+// raw awaits (killing omp, stopping the stub server) also outlast 5000 ms under load. See
+// packages/pi-legion/package.json's "//" note for the reading and its run.
+const COLD_PANE_GUARD_MS = 300_000;
 const cleanup: Cleanup = [];
 afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step();
-});
+}, COLD_PANE_GUARD_MS);
 
 /** A Messages request's whole conversation, as one string to find texts in. */
 function conversation(request: Request): string {
   return JSON.stringify(request.body.messages ?? null);
 }
 
-/** Whether a Messages request is the subagent's own: only its system prompt is deep-worker's. */
-function isSubagentRequest(request: Request): boolean {
-  return JSON.stringify(request.body.system ?? null).includes(DEEP_WORKER_SYSTEM);
-}
+/** Whether a Messages request is the subagent's own: only its system prompt carries the body of
+ *  agents/deep-worker.md, which the pane loads from this package's root. The body tells it, never
+ *  its place in the order: the pane also sends side requests the host answers at once (the task
+ *  label, the run-end self-check, a skill's routing-hint compression), and those arrive among the
+ *  turns. */
+const isSubagentRequest = isRequestOf(
+  path.resolve(import.meta.dir, "..", "agents", "deep-worker.md")
+);
 
 /**
  * Whether a Messages request is a turn of the role's own conversation: it carries the daemon's
@@ -160,9 +166,8 @@ interface Held {
 /**
  * A role-lane message as the Envoy listener forwards it to the role holder's agent subject: the
  * envelope keeps the role topic. The listener forwards each role message once from one shared
- * role-lane queue group, stored only, with no receipt
- * (.dispatch/architecture/envoy-listener.md), so this one is published with no reply inbox and
- * the case's stamp is the publish, under a dedupe key minted per label as pi-envoy's
+ * role-lane queue group, stored only, with no receipt, so this one is published with no reply
+ * inbox and the case's stamp is the publish, under a dedupe key minted per label as pi-envoy's
  * card-delivery-omp.test.ts builds it.
  */
 function forwardedRoleEnvelope(summary: string, label: string): string {
@@ -190,10 +195,10 @@ function forwardedRoleEnvelope(summary: string, label: string): string {
  * deadline, and the refusal by name of a `nak` or any other word that is no take. A rig that
  * read the arrival of any reply as a take would read a closed session's refusal as one.
  *
- * A session takes its messages from that relay alone now (INFRA-771), so nothing reaches it on
- * its agent subject. The stamp returned is the moment the answered send went out, which is the
- * message's arrival: it is earlier than the session's own reply, so measuring the role's next
- * turn against it is the stronger of the two readings.
+ * A session takes its messages from that relay alone, so nothing reaches it on its agent subject.
+ * The stamp returned is the moment the answered send went out, which is the message's arrival: it
+ * is earlier than the session's own reply, so measuring the role's next turn against it is the
+ * stronger of the two readings.
  */
 async function natsRelay(
   url: string,
@@ -375,12 +380,12 @@ interface RolePane {
 /**
  * Starts one Legion role pane on the real Oh My Pi: pi-envoy's extension and this package's root,
  * the role's LEGION_* environment against a stand-in that is the model gateway, the daemon's
- * claim, grant and state routes and the Envoy listener, and the real NATS server. The daemon's
- * state reports the issue past this role's phase, so the phase-stall follow-up (src/phase-stall.ts)
- * puts no reminder in front of the pane and adds no turn of its own. Every Messages request is
- * held for the case except a side request — the task label, a self-check, a skill's routing-hint
- * compression — which is answered at once with one word, since none of them is a turn and a held
- * one would stall the host inside the work the case is timing.
+ * claim and grant routes and the Envoy listener, and the real NATS server. The daemon answers that
+ * the claim owes nothing (`POST /legion/v1/claims/owed`), so the phase reminder
+ * (src/phase-reminder.ts) puts no reminder in front of the pane and adds no turn of its own. Every
+ * Messages request is held for the case except a side request — the task label, a self-check, a
+ * skill's routing-hint compression — which is answered at once with one word, since none of them
+ * is a turn and a held one would stall the host inside the work the case is timing.
  */
 async function startRolePane(): Promise<RolePane> {
   const { binary, nats } = setup();
@@ -442,18 +447,15 @@ async function startRolePane(): Promise<RolePane> {
         expiresAt: "2099-01-01T00:00:00Z",
       });
     }
-    // The reminder's record check reads one issue's record (dispatch://INFRA-2694).
-    if (url.pathname === `/legion/v1/issues/${ISSUE}/record`) {
-      return Response.json(MOVED_ON.issues[ISSUE]);
-    }
+    if (url.pathname === "/legion/v1/claims/owed") return Response.json({ owes: false, work: "" });
     if (url.pathname.startsWith("/legion/")) {
       return Response.json({ error: `no stand-in route ${url.pathname}` }, { status: 404 });
     }
     // The Envoy listener, which serves `/v1/` and nothing else: registration, the role claim, and
     // any other `/v1/` read answer with an interest. A path outside it is a route this stand-in
     // does not serve, and it is refused. A registration is answered a consumer on the session's
-    // own relay subject, the one path a message reaches a session by (INFRA-771); an answer
-    // without one leaves the pane deaf and its claim boot fails.
+    // own relay subject, the one path a message reaches a session by; an answer without one leaves
+    // the pane deaf and its claim boot fails.
     if (!url.pathname.startsWith("/v1/")) {
       return Response.json({ error: `no stand-in route ${url.pathname}` }, { status: 404 });
     }
@@ -484,13 +486,9 @@ async function startRolePane(): Promise<RolePane> {
   // it first loads: loaded as an extension, the record came after the host had loaded it, and a
   // plugin's timer armed through it never reached the record. A module of no effect but the
   // record, which only this case hands the pane.
-  const timerRecordPreload = Bun.resolveSync(
-    "@legion/test-fixtures/timer-record-preload",
-    import.meta.dir
+  const timerRecordPreload = bunOptionsPath(
+    Bun.resolveSync("@legion/test-fixtures/timer-record-preload", import.meta.dir)
   );
-  if (/\s/.test(timerRecordPreload)) {
-    throw new Error(`BUN_OPTIONS cannot carry the preload's path ${timerRecordPreload}`);
-  }
   const rpc = spawnRpc(
     binary,
     {
@@ -614,47 +612,10 @@ async function startRolePane(): Promise<RolePane> {
   };
 }
 
-/**
- * The daemon's state with the issue past this pane's phase: the reviewer works it now, so the
- * phase-stall follow-up has no reminder for this role and the case's turns are its own.
- */
-const MOVED_ON = {
-  daemon: {
-    project: "BGSUB",
-    schemaVersion: 1,
-    boots: 1,
-    firstBootAt: "2026-10-30T14:03:27Z",
-    startedAt: "2026-10-31T09:15:02Z",
-  },
-  admission: { cap: 1, active: [TREE], waiting: [], trees: [TREE], blocked: [] },
-  issues: {
-    [ISSUE]: {
-      key: ISSUE,
-      generation: 1,
-      phase: "reviewing",
-      status: "in_progress",
-      repo: "acme/widgets",
-      defaultBranch: "main",
-      workers: {},
-    },
-  },
-  pendingStatusWrites: [],
-  heldOutboxRows: [],
-  strandedClaims: [],
-  wakesWaiting: [],
-  capabilities: [],
-  repositories: {
-    live: [{ repo: "acme/widgets", apps: { implement: true, review: true } }],
-    withoutWebhookApp: [],
-    caches: [],
-  },
-  settings: { review_round_cap: 3, worker_boot_timeout_seconds: 120 },
-  consumers: [],
-} satisfies LegionState;
-
 test.skipIf(skip)(
   "a role's deep-worker runs in the background: the task call returns before it ends, a message sent meanwhile is read, and the job's result wakes the role",
   async () => {
+    useRowGuard(COLD_PANE_GUARD_MS);
     const pane = await startRolePane();
 
     // The assignment's turn dispatches the worker. `solutionSpace` rides the child's first prompt
@@ -766,5 +727,6 @@ test.skipIf(skip)(
         `the message was read ${read.arrived.at - published.at} ms after it was published; ` +
         `the job woke the role ${woken.arrived.at - released.at} ms after the release`
     );
-  }
+  },
+  COLD_PANE_GUARD_MS
 );

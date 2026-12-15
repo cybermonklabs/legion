@@ -23,7 +23,7 @@
 // whole-daemon live proof.
 //
 // The daemon is the whole daemon: run, the function `legion start` calls, through this package's
-// whole-daemon harness (startDaemonWithin), so the proof exercises the real configuration load,
+// whole-daemon harness (startDaemonLogging), so the proof exercises the real configuration load,
 // the real store and its migrations, the real HTTP API, the real claim supervision, the real
 // openWorkflow, the real JetStream consumers and the real outbox lanes. Facts enter only by the
 // transports production has: the Dispatch envelopes of the ENVOY_NOTIFICATIONS stream and the
@@ -122,6 +122,7 @@ type childAdoptionLive struct {
 // TestAQueuedRootUnderALiveTreeJoinsItLive drives the eleven steps of the proof against one booted
 // daemon.
 func TestAQueuedRootUnderALiveTreeJoinsItLive(t *testing.T) {
+	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
 	r := newChildAdoptionLive(t)
 	r.step("queued-root-leaves-the-line", r.queuedRootLeavesTheLine)
@@ -151,10 +152,11 @@ func newChildAdoptionLive(t *testing.T) *childAdoptionLive {
 		tree: proof.cfg.Project + "-1", filler: proof.cfg.Project + "-2", spare: proof.cfg.Project + "-24", seq: 1,
 	}
 	r.seedTrees()
+	proof.board.approve(childAdoptionGate, 1, 1)
 	o := fakeRuntime(r.rt, r.built)
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = childAdoptionGitHub(t)
-	r.d = startDaemonWithin(t, r.cfg, o, r.log(), 60*time.Second)
+	r.d = startDaemonLogging(t, r.cfg, o, r.log())
 	r.architect = r.registerArchitect()
 	return r
 }
@@ -218,13 +220,15 @@ func (r *childAdoptionLive) seedTrees() {
 		if err := r.records.PutGate(ctx, tx, record.DesignGate{Issue: r.tree, ArtifactID: childAdoptionGate, LatestVersion: 1, ApprovedVersion: &approved}); err != nil {
 			return err
 		}
-		for _, audience := range []record.DesignAudience{record.AudienceHolder, record.AudienceArchitect} {
-			if err := r.records.BaselineTold(ctx, tx, r.tree, audience, r.tree, time.Now()); err != nil {
-				return err
-			}
+		if err := r.records.BaselineAgentTold(ctx, tx, r.tree, record.ToldAgent{}, r.tree, time.Now()); err != nil {
+			return err
+		}
+		if err := r.records.BaselineTold(ctx, tx, r.tree, r.tree, time.Now()); err != nil {
+			return err
 		}
 		return nil
 	})
+	r.board.approve(childAdoptionGate, approved, 1)
 	for _, key := range trees {
 		if _, err := r.st.OpenTreeLifecycle(ctx, r.project, key, treelifecycle.AuthorityWorkflow); err != nil {
 			t.Fatalf("open the lifecycle of %s: %v", key, err)
@@ -1145,7 +1149,7 @@ func (r *childAdoptionLive) publishIssue(key, status, parent string, handed, dae
 
 // publishIssueBy is publishIssue with the event's actor given: a session's own write carries
 // {"kind": "session", "id": <its session>}. The event stands for a write already on Dispatch's
-// board, so the board shows it first.
+// board, so the board shows it first, and stores the event (publishDispatch).
 func (r *childAdoptionLive) publishIssueBy(actor map[string]string, key, status, parent string, handed bool) {
 	r.t.Helper()
 	r.board.place(key, status, parent, handed)
@@ -1154,16 +1158,12 @@ func (r *childAdoptionLive) publishIssueBy(actor map[string]string, key, status,
 	if parent != "" {
 		parentKey = parent
 	}
-	payload, err := json.Marshal(map[string]any{
-		"id": r.seq, "issue_key": key, "project": r.cfg.Project, "seq": r.seq, "type": "issue.updated",
+	r.publishDispatch("notifications.dispatch.issue."+key+".issue.updated", map[string]any{
+		"issue_key": key, "project": r.cfg.Project, "seq": r.seq, "type": "issue.updated",
 		"actor": actor, "notify": true, "created_at": time.Now().UTC().Format(time.RFC3339Nano),
 		"payload": map[string]any{
 			"key": key, "status": status, "title": key, "parent": parentKey, "rank": "M",
 			"labels": liveDispatchLabels(handed), "last_seq": r.seq, "project": r.cfg.Project, "resolved_repo": liveRepo,
 		},
 	})
-	if err != nil {
-		r.t.Fatalf("encode the Dispatch event: %v", err)
-	}
-	r.publish("notifications.dispatch.issue."+key+".issue.updated", "dispatch", fmt.Sprintf("%s-%s-%d", key, status, r.seq), string(payload))
 }

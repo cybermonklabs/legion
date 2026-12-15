@@ -1,15 +1,3 @@
--- Every person's comment created from the from variable (inclusive) to the to variable (exclusive)
--- with each agent session or role it was owed or addressed to, one row per (comment, target).
--- Read-only: one select, no temporary tables.
--- README.md holds the column contract and how to run it (psql --csv -v from=... -v to=...).
---
--- A target is session:<id> or role:<token>. A comment's targets are the union of the ones it was
--- owed and every notifications.agent.* or notifications.role.* subject its comment.created event's
--- published_destinations records. Owed is: the issue's route when it has one, else its claimant
--- when that is a session; for a reply on an ask thread the ask's asker and every session that
--- followed the ask then; and every target a mention named (comment_mentions.target, session:<id>
--- or role:<token>). Route, claim and followers are read as they stood when the outbox published
--- the event (its published_at, or its created_at while it is unpublished).
 with window_comments as (
     select c.id, c.author, c.anchor, c.reply_to, c.ask_id, c.created_at,
            coalesce(c.issue_key, ar.issue_key) as owner_issue,
@@ -21,8 +9,6 @@ with window_comments as (
       and c.created_at >= :'from'::timestamptz
       and c.created_at < :'to'::timestamptz
 ),
--- The comment.created event each comment's write appended (comment_create.go), found by the
--- comment id its payload carries.
 created_events as (
     select distinct on (e.payload ->> 'id')
            e.payload ->> 'id' as comment_id, e.id, e.seq, e.issue_key, e.artifact_id, e.project_key,
@@ -88,7 +74,7 @@ state as (
 ),
 -- Every change to who follows an ask, read from the records that make one: the asker follows
 -- from the ask's creation, a session follows from each reply it posts on the ask (both through
--- asks.QueueFollowAuthor, which appends no event), and ask.follower_added / ask.follower_removed
+-- asks.PlanFollowAuthor, which appends no event), and ask.follower_added / ask.follower_removed
 -- add and remove one.
 follower_events as materialized (
     select f.payload ->> 'ask_id' as ask_id, f.payload ->> 'session_id' as session_id,
@@ -122,7 +108,6 @@ followers as (
     order by comment_id, session_id, at desc, event_id desc
 ),
 owed as (
-    -- The route as Dispatch stores it, when it names a session or a role.
     select s.id as comment_id, s.route_value as target, 'route' as reason
     from state s
     where s.route_value ~ '^role:[a-z0-9-]+$' or s.route_value ~ '^session:[A-Za-z0-9_-]+$'
@@ -142,7 +127,6 @@ owed as (
     from followers f
     where f.joined
     union all
-    -- Every mention, resolved or not: its target is already session:<id> or role:<token>.
     select b.id, m.target, 'mention'
     from base b
     join comment_mentions m on m.comment_id = b.id
@@ -205,12 +189,16 @@ select s.id::text as comment_id,
            when not s.has_issue then ''
            when s.route_from = s.claim_from then s.route_from
            else s.route_from || ';claim=' || s.claim_from
-       end as route_source
+       end as route_source,
+       -- Last, so a reader of the earlier columns by place reads them where they were.
+       coalesce(attempts.session_id, '') as mention_attempt_session_id
 from state s
 left join targets t on t.comment_id = s.id
 -- The mention whose target is this pair's target, and every delivery attempt of it. Envelope ids
 -- and modes are both listed by attempt, one element per attempt, so the nth envelope id (empty
--- for an attempt the listener minted none for) belongs to the nth mode.
+-- for an attempt the listener minted none for) belongs to the nth mode. The state, error and
+-- session are the newest attempt's: an attempt Dispatch published for a role's first holder names
+-- no session, whatever the mention resolved to when the comment was created.
 left join comment_mentions m on m.comment_id = s.id and m.target = t.target
 left join lateral (
     select string_agg(coalesce(cd.envelope_id, ''), ',' order by cd.attempt) as envelope_ids,
@@ -218,7 +206,8 @@ left join lateral (
            (array_agg(cd.reply_id::text order by cd.attempt desc)
                filter (where cd.delivery = 'btw' and cd.reply_id is not null))[1] as btw_reply_id,
            (array_agg(cd.state order by cd.attempt desc))[1] as state,
-           (array_agg(coalesce(cd.error, cd.resolve_error) order by cd.attempt desc))[1] as error
+           (array_agg(coalesce(cd.error, cd.resolve_error) order by cd.attempt desc))[1] as error,
+           (array_agg(cd.session_id order by cd.attempt desc))[1] as session_id
     from comment_deliveries cd
     where cd.comment_id = s.id and cd.target = m.target
 ) attempts on true

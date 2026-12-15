@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"encoding/json"
 	"math"
 	"net/http"
@@ -170,27 +169,30 @@ func TestCreateIssueForcedPastNothingRecordsNothing(t *testing.T) {
 	}
 }
 
+// spentGateBound is the near-copy gate's bound in a row whose outcome is that no near-copy check
+// was made. The bound is spent before the read starts: context.WithTimeout given a duration of
+// zero or less answers a context already ended (duplicateGate), so the gate's read fails at its
+// first step with context.DeadlineExceeded, no timer is armed and no statement reaches Postgres.
+// The create then goes in unchecked whatever the machine does. That the bound's end leaves a
+// create unchecked is proven by TestCreateIssueGoesInUncheckedWhenTheGateRunsPastItsBound
+// (duplicates_test.go), which holds the read until its context ends, and that a read Postgres ends
+// mid-statement (SQLSTATE 57014) counts as the bound's end by
+// TestNearCopyChecksRecordTheStepAReadWaitedAt (near_copy_checks_test.go).
+const spentGateBound = -time.Nanosecond
+
 func TestCreateIssueForcedWithNoAnswerRecordsAnEmptyList(t *testing.T) {
 	t.Parallel()
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{})
 	createDuplicateTestProject(t, handler, "FORCED")
 	requireCreatedIssue(t, createIssueRequest(t, handler, map[string]any{
 		"project": "FORCED", "title": "Astrolabe calibration drifts after a reseat",
 		"spec": duplicateSpecAstrolabe,
 	}))
 
-	// The gate reads the project's term statistics first, so a lock on that table holds its read
-	// until the bound ends; the create goes in all the same, recording that the check did not
+	// A gate that cannot read at all (spentGateBound): the create below, an exact copy of the
+	// issue above, which an answering gate would name, goes in recording that the check did not
 	// answer.
-	served.duplicateBound = 200 * time.Millisecond
-	lockTx, err := database.Pool.Begin(context.Background())
-	if err != nil {
-		t.Fatalf("begin the lock transaction: %v", err)
-	}
-	t.Cleanup(func() { _ = lockTx.Rollback(context.Background()) })
-	if _, err := lockTx.Exec(context.Background(), "lock table search_term_stats in access exclusive mode"); err != nil {
-		t.Fatalf("lock search_term_stats: %v", err)
-	}
+	served.duplicateBound = spentGateBound
 
 	forced := requireCreatedIssue(t, createIssueRequest(t, handler, map[string]any{
 		"project": "FORCED", "title": "Astrolabe calibration drifts after a reseat",
@@ -250,22 +252,17 @@ func TestCreateIssueForcedExternalRecordsNoCheckThatNeverRan(t *testing.T) {
 // can write to.
 func TestCreateIssueNudgeIsAbsentWhenTheGateDoesNotAnswer(t *testing.T) {
 	t.Parallel()
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{})
 	createDuplicateTestProject(t, handler, "NUDGE")
 	requireCreatedIssue(t, createIssueRequest(t, handler, map[string]any{
 		"project": "NUDGE", "title": "Astrolabe calibration drifts after a reseat",
 		"spec": duplicateSpecAstrolabe,
 	}))
 
-	served.duplicateBound = 200 * time.Millisecond
-	lockTx, err := database.Pool.Begin(context.Background())
-	if err != nil {
-		t.Fatalf("begin the lock transaction: %v", err)
-	}
-	t.Cleanup(func() { _ = lockTx.Rollback(context.Background()) })
-	if _, err := lockTx.Exec(context.Background(), "lock table search_term_stats in access exclusive mode"); err != nil {
-		t.Fatalf("lock search_term_stats: %v", err)
-	}
+	// A gate that cannot read at all (spentGateBound). The create below is an exact copy of the
+	// issue above, which an answering gate refuses, so the 201 and the note below are the gate's
+	// silence and nothing else.
+	served.duplicateBound = spentGateBound
 
 	response := createIssueRequest(t, handler, map[string]any{
 		"project": "NUDGE", "title": "Astrolabe calibration drifts after a reseat",
@@ -277,8 +274,9 @@ func TestCreateIssueNudgeIsAbsentWhenTheGateDoesNotAnswer(t *testing.T) {
 			Suggestions model.Suggestions `json:"suggestions"`
 		} `json:"advice"`
 	}](t, response).Advice.Suggestions
-	if suggestions.NearCopyCheck == "" {
-		t.Fatalf("create %s says nothing about the check that did not answer: %s", created.Key, response.Body.String())
+	if want := nearCopyCheckNotMade(spentGateBound); suggestions.NearCopyCheck != want {
+		t.Fatalf("create %s says %q about the check that did not answer, want %q: a gate whose bound "+
+			"ended is not a gate that failed", created.Key, suggestions.NearCopyCheck, want)
 	}
 	if suggestions.LikelyDuplicate != nil || len(suggestions.TitleMatches) != 0 {
 		t.Fatalf("a create the gate could not check named issues: %#v %#v",

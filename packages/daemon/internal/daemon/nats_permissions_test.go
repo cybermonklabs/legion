@@ -1,14 +1,10 @@
 package daemon
 
-//ci:reads packages/daemon/internal/intake/testdata/dispatch/issue-updated.json TestDaemonPermissionsOnRealServers
-//ci:reads packages/daemon/internal/intake/testdata/github/pr-opened.json TestDaemonPermissionsOnRealServers
-
 import (
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"os"
 	"slices"
@@ -20,7 +16,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
-	tcnats "github.com/testcontainers/testcontainers-go/modules/nats"
 
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/testnatsimages"
@@ -43,11 +38,24 @@ const (
 	// wakeGrantSubject is intake's legionWakeSubject, the third durable's whole filter, which
 	// this package cannot read from there.
 	wakeGrantSubject = "notifications.legion.wake"
+	// earlierGrantConsumer is the consumer earlier releases made for the project (intake's
+	// previousConsumerNames, which this package cannot read from there), and
+	// earlierDeleteGrantSubject the delete each start sends for it. natsgrant.Daemon() does not
+	// hold that delete, so the server refuses it at every start, and the daemon logs that and
+	// starts.
+	earlierGrantConsumer      = "legion-go-CAPTURE-dispatch-server"
+	earlierDeleteGrantSubject = "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS." + earlierGrantConsumer
 )
+
+func withoutEarlierDelete(lines []string) []string {
+	return slices.DeleteFunc(lines, func(line string) bool { return strings.Contains(line, earlierDeleteGrantSubject) })
+}
 
 // The deployment and this proof share natsgrant.Daemon: core wraps the same values as the
 // NATS server grant, while this test drives the daemon's real connection, durable consumers,
-// acknowledgements, and exceptions subscription through it.
+// acknowledgements, and exceptions subscription through it. The one call the grant refuses is
+// each start's delete of the consumer earlier releases made (earlierDeleteGrantSubject): the
+// daemon logs it at warn and starts.
 func TestDaemonPermissionsOnRealServers(t *testing.T) {
 	t.Parallel()
 	for _, image := range testnatsimages.Images {
@@ -81,7 +89,7 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 					t.Fatalf("flush the exceptions subscription: %v", err)
 				}
 
-				publishDaemonGrantFixture(t, js, "../intake/testdata/dispatch/issue-updated.json")
+				publishDaemonGrantFixture(t, js, grantDispatchFixture)
 				publishDaemonGrantFixture(t, js, "../intake/testdata/github/pr-opened.json")
 				publishDaemonGrantEnvelope(t, js, wakeGrantSubject, "envoy", "listener-wake-grant",
 					fmt.Sprintf(`{"kind":"listener_ready","at":%d}`, time.Now().UnixMilli()))
@@ -126,13 +134,17 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 					return handler.calls.Load() >= 4
 				})
 				requireDaemonGrantAcknowledged(t, stream, dispatchGrantConsumer, githubGrantConsumer, wakeGrantConsumer)
-				if strings.Contains(logs.String(), "NATS refused the daemon a permission") {
-					t.Fatalf("the daemon logged a permission refusal:\n%s", logs.String())
+				if lines := withoutEarlierDelete(linesNaming(logs.String(), "NATS refused the daemon a permission")); len(lines) > 0 {
+					t.Fatalf("the daemon logged a permission refusal other than its earlier consumer's delete:\n%s", strings.Join(lines, "\n"))
 				}
-				if serverLog := daemonGrantServerLogs(t, server); strings.Contains(serverLog, "Permissions Violation") {
-					t.Fatalf("the server logged a permissions violation:\n%s", serverLog)
+				serverLog := daemonGrantServerLogs(t, server)
+				if lines := withoutEarlierDelete(slices.Concat(linesNaming(serverLog, "Publish Violation"), linesNaming(serverLog, "Subscription Violation"))); len(lines) > 0 {
+					t.Fatalf("the server refused a permission other than the earlier consumer's delete:\n%s", strings.Join(lines, "\n"))
 				}
-				t.Log("restarted daemon created the three consumers, read their lag, NAKed then acknowledged every event kind, and received the role-lane exception without a permission refusal")
+				if matchingLogLine(logs.String(), "level=WARN", "an earlier release's durable consumer's delete was not answered in time", earlierDeleteGrantSubject) == "" {
+					t.Fatalf("the daemon logged no warn line naming its refused delete of its earlier consumer:\n%s", logs.String())
+				}
+				t.Log("restarted daemon created the three consumers, read their lag, NAKed then acknowledged every event kind, and received the role-lane exception with no permission refused but its earlier consumer's delete, which it logged and started past")
 			})
 
 			t.Run("without the dispatch consumer-create permission, the daemon and server report it", func(t *testing.T) {
@@ -166,7 +178,7 @@ func TestDaemonPermissionsOnRealServers(t *testing.T) {
 				var serverLogErr error
 				testwait.Eventually(t, "the server log naming the refused JetStream API publish", func() bool {
 					var serverLog string
-					serverLog, serverLogErr = readDaemonGrantServerLogs(server)
+					serverLog, serverLogErr = server.Logs(context.Background())
 					serverLine = matchingLogLine(serverLog, "Publish Violation", denied)
 					return serverLine != ""
 				})
@@ -195,14 +207,16 @@ func daemonGrantConfig(uri string) config.Config {
 // grantWorkflow is the workflow the grant tests connect: a record of its project names
 // sjawhar/legion, the repository the fixtures' events name, so GitHub intake hears it from the
 // boot's read of the records (heardAtBoot), and a stand-in GitHub names it, as preparing the
-// Dispatch fixture's todo issue reads it.
+// Dispatch fixture's todo issue reads it. Its Dispatch (grantDispatch) stores the event of that
+// fixture, which the daemon reads back before it applies it.
 func grantWorkflow(t *testing.T, logs *syncBuffer) *workflowRuntime {
 	t.Helper()
 	repos := newRepositories("CAPTURE", ghrepo.Renames{})
 	repos.fill(ghrepo.MustParse("sjawhar/legion"))
 	github := newNamedGitHub(t, map[string]string{"sjawhar/legion": "sjawhar/legion@main"})
 	w := &workflowRuntime{pool: isolatedOutboxPool(t), records: projectRecords{Store: record.NewStore(), project: "CAPTURE"},
-		repositories: repos, defaultBranches: newDefaultBranches(roleTokens{}, repos, github.url, defaultBranchTTL, time.Now), log: grantLogger(logs)}
+		repositories: repos, defaultBranches: newDefaultBranches(roleTokens{}, repos, github.url, defaultBranchTTL, time.Now), log: grantLogger(logs),
+		dispatch: newGrantDispatch(t)}
 	if err := store.Transact(t.Context(), w.pool, func(ctx context.Context, tx pgx.Tx) error {
 		return w.records.PutIssue(ctx, tx, record.Issue{Key: "CAPTURE-90", Tree: "CAPTURE-90", Project: "CAPTURE", Title: "a tree on sjawhar/legion",
 			Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "A", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion"})
@@ -210,6 +224,34 @@ func grantWorkflow(t *testing.T, logs *syncBuffer) *workflowRuntime {
 		t.Fatalf("record the tree whose repository GitHub intake hears: %v", err)
 	}
 	return w
+}
+
+// grantDispatchFixture is the Dispatch fixture the grant tests publish, whose event their Dispatch
+// stores.
+const grantDispatchFixture = "../intake/testdata/dispatch/issue-updated.json"
+
+// grantDispatch is the grant tests' Dispatch: it stores the event of grantDispatchFixture, as
+// Dispatch stores an event before it publishes it, and answers the daemon's read-back of it; any
+// other read-back fails the test, as outboxDispatch's does, and every other call is
+// outboxDispatch's.
+type grantDispatch struct {
+	outboxDispatch
+	events shelvedEvents
+}
+
+func newGrantDispatch(t *testing.T) *grantDispatch {
+	t.Helper()
+	envelope, err := os.ReadFile(grantDispatchFixture)
+	if err != nil {
+		t.Fatalf("read %s: %v", grantDispatchFixture, err)
+	}
+	d := &grantDispatch{outboxDispatch: outboxDispatch{t: t}}
+	d.events.shelve(t, envelope)
+	return d
+}
+
+func (d *grantDispatch) IssueEvent(ctx context.Context, key string, id int64) (json.RawMessage, bool, error) {
+	return d.events.readOr(ctx, key, id, d.outboxDispatch.IssueEvent)
 }
 
 func connectDaemonGrant(t *testing.T, uri, seed string, logs *syncBuffer) *workflowRuntime {
@@ -262,9 +304,9 @@ func publishDaemonGrantFixture(t *testing.T, js jetstream.JetStream, path string
 }
 
 // publishDaemonGrantEnvelope publishes an Envoy envelope from source on subject, eventID its id
-// and payload its payload: the listener's wake report, which no captured fixture carries. Each
-// subject's decoder refuses an envelope from another source, so the caller names the one its
-// subject takes.
+// and payload its payload, for an event whose payload the test builds because no captured fixture
+// carries it. Each subject's decoder refuses an envelope from another source, so the caller names
+// the one its subject takes.
 func publishDaemonGrantEnvelope(t *testing.T, js jetstream.JetStream, subject, source, eventID, payload string) {
 	t.Helper()
 	data, err := json.Marshal(map[string]any{
@@ -337,7 +379,7 @@ func awaitWaiting(t *testing.T, stream jetstream.Stream, name string, n uint64) 
 	t.Fatalf("the server counts %d message(s) waiting for %s at the row's hang guard, want %d", waiting, name, n)
 }
 
-func startDaemonGrantServer(t *testing.T, image string, grant natsgrant.Permissions) (string, *nats.Conn, jetstream.JetStream, *tcnats.NATSContainer, string) {
+func startDaemonGrantServer(t *testing.T, image string, grant natsgrant.Permissions) (string, *nats.Conn, jetstream.JetStream, *testnats.Container, string) {
 	t.Helper()
 	daemonSeed, daemonPublic := testnkeys.User(t)
 	adminSeed, adminPublic := testnkeys.User(t)
@@ -365,23 +407,13 @@ func startDaemonGrantServer(t *testing.T, image string, grant natsgrant.Permissi
 	return daemonSeed, admin, js, server, uri
 }
 
-func daemonGrantServerLogs(t *testing.T, server *tcnats.NATSContainer) string {
+func daemonGrantServerLogs(t *testing.T, server *testnats.Container) string {
 	t.Helper()
-	text, err := readDaemonGrantServerLogs(server)
+	text, err := server.Logs(context.Background())
 	if err != nil {
 		t.Fatalf("read the server log: %v", err)
 	}
 	return text
-}
-
-func readDaemonGrantServerLogs(server *tcnats.NATSContainer) (string, error) {
-	logs, err := server.Logs(context.Background())
-	if err != nil {
-		return "", err
-	}
-	defer logs.Close()
-	text, err := io.ReadAll(logs)
-	return string(text), err
 }
 
 func matchingLogLine(text string, terms ...string) string {

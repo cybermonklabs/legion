@@ -1,37 +1,25 @@
-# ci-ok's one reading of whether `changes` selected a job, so no reading of it disagrees with
-# another.
-#
-# `selection` is read by ci-ok.sh, the verdict ci.yaml's ci-ok job reaches over every job's result
-# and ci-ok-report.sh posts at once on a merge-group run one job's failure has decided. $map is
-# SELECTED_BY (job to the `changes` output its `if:` tests), $out is `changes`' outputs, $pr is
-# PULL_REQUEST_ONLY and $event is `github.event_name`. A job is selected when its output is 'true'
-# and, for a PULL_REQUEST_ONLY job, the run is a pull_request run; `why` says which. ci-ok.sh
-# reads this file with `jq -L .github/scripts 'include "ci-ok"; …'`.
-#
-# `$out.filter_verdicts` is the paths filter's own answer for every filter, which the `changes`
-# job publishes beside the outputs
-# (.github/ci-notes/ci.md#the-paths-filters-own-verdict-for-every-filter-before-the-full-ci-term
-# says why). It is what tells a job a pull request held back from one its paths never selected:
-# a slow suite's output is written `false` on a pull request without the label full-ci or the
-# job's own lane:<output> label whether the filter said yes or no, so the output alone reads the
-# same in both cases. Only a pull request can hold a job back that way - on every other event the
-# label term of those expressions is already true, so the output is the filter's verdict and this
-# reading never fires. The verdict itself does not move: such a job was not selected, and ci-ok
-# accepts its skip exactly as before. `gated` marks it, so ci-ok.sh can name it apart from the
-# jobs that ran: its paths chose it and it did not run at this head.
-def selection($job; $map; $out; $pr; $event):
+# The configured planner's validated held projection distinguishes measured held work from
+# unrelated work. Mixed callers still must succeed for every admitted producer and receipt.
+# PULL_REQUEST_ON_SCHEDULE admits the centrally classified exception to the pull-request gate.
+def queue_runs:
+  "the merge group requests every required eligible target; native Bazel caches decide reuse";
+def selection($job; $map; $out; $pr; $pr_schedule; $mg; $event):
   $map[$job] as $output
   | ($out[$output] // "unset") as $value
   | ($pr | any(. == $job)) as $pr_only
-  | (($out.filter_verdicts | try (fromjson | objects) catch empty) // {}) as $verdicts
+  | ($pr_schedule | any(. == $job)) as $on_schedule
+  | ($mg | any(. == $job)) as $mg_only
+  | (($out.held_back | try (fromjson | objects) catch empty) // {}) as $held
   | if $value != "true" then
-      if $event == "pull_request" and $verdicts[$output] == "true" then
-        {selected: false, gated: true,
-         why: "selected by paths, held back on a pull request without full-ci or lane:\($output): runs in the merge queue"}
+      if $event == "pull_request" and ($held | has($job)) then
+        {selected: false,
+         why: "reached by the tool, held back on a pull request: \(queue_runs)"}
       else {selected: false, why: "needs.changes.outputs.\($output) is \($value)"}
       end
-    elif $pr_only and $event != "pull_request" then
-      {selected: false, why: "it runs only on pull_request, and this run is \($event)"}
+    elif $pr_only and $event != "pull_request" and ($event != "schedule" or ($on_schedule | not)) then
+      {selected: false, why: "it runs only on pull_request\(if $on_schedule then " or schedule" else "" end), and this run is \($event)"}
+    elif $mg_only and $event != "merge_group" and $event != "schedule" and $event != "merge_bot_staging" then
+      {selected: false, why: "it runs on merge_group, schedule or a staging dispatch, and this run is \($event)"}
     else {selected: true,
-          why: "needs.changes.outputs.\($output) is true\(if $pr_only then " on a \($event)" else "" end)"}
+          why: "needs.changes.outputs.\($output) is true\(if $pr_only or $mg_only then " on a \($event)" else "" end)"}
     end;

@@ -6,8 +6,6 @@
 
 package api
 
-//ci:builds packages/envoy ./cmd/dispatch buildCopyLockGraph go list -deps -export ./cmd/dispatch in packages/envoy
-
 import (
 	"bytes"
 	"encoding/json"
@@ -28,6 +26,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // lockEffect is a lock a function's own statements, or the functions it calls, take in the
@@ -72,6 +72,17 @@ var ownTransactionFunctions = []string{
 	"main.repairIssueAsks",
 }
 
+// afterFuncPackages are the packages whose AfterFunc runs the function it is passed on a goroutine
+// of its own, never at the call (see TestCopyLockComesBeforeEveryPendingRowAndEvent): the standard
+// library's time, this module's clock (the Clock interface, and the real clock, whose AfterFunc is
+// time.AfterFunc) and clocktest (the fake, which starts the function on a goroutine of its own when
+// a move reaches its moment, or as it is armed for a moment already reached).
+var afterFuncPackages = []string{
+	"time",
+	"github.com/sjawhar/envoy/internal/clock",
+	"github.com/sjawhar/envoy/internal/clock/clocktest",
+}
+
 // TestCopyLockComesBeforeEveryPendingRowAndEvent enforces the order the copy lock's deadlock
 // freedom rests on (docs.lockProjectCopies): no transaction takes a project's copy lock after it
 // has written a doc_settlements_pending row or appended an event. A holder of the copy lock goes
@@ -93,8 +104,9 @@ var ownTransactionFunctions = []string{
 // module's types that implements an interface method it calls (s.deps.Docs.SettleCopiesOf reaches
 // docs.Service's), and, for a call through a variable or a struct field (transition.Apply,
 // options.WriteBlock), every function this module stores in that variable or field. A function
-// passed as an argument runs at the call, except to time.AfterFunc or a Go method, which run it on
-// a goroutine of its own and so in a transaction of its own; go statements are skipped for the
+// passed as an argument runs at the call, except to the AfterFunc of a package afterFuncPackages
+// lists (time.AfterFunc, clock.Clock's and clocktest.Fake's) or a Go method, which run it on a
+// goroutine of its own and so in a transaction of its own; go statements are skipped for the
 // same reason, and deferred calls count toward what a function takes but not toward its order. A
 // branch that ends in a return or a panic carries nothing past its if.
 //
@@ -204,8 +216,11 @@ type lockGraph struct {
 	constants map[string]string
 	functions []*lockFunction
 	named     map[string]*lockFunction
-	declared  map[*types.Func]*lockFunction
-	literals  map[*ast.FuncLit]*lockFunction
+	// sources are the parsed files the graph was built from, which the route guards read every
+	// route declaration off (keyedRouteHandlers).
+	sources  []moduleSource
+	declared map[*types.Func]*lockFunction
+	literals map[*ast.FuncLit]*lockFunction
 	// stored are the functions this module assigns to each variable or struct field, which a
 	// call through it runs.
 	stored map[*types.Var][]*lockFunction
@@ -215,13 +230,15 @@ type lockGraph struct {
 	implementations map[*types.Func][]*lockFunction
 }
 
-// listedPackage is the part of `go list -json` the guard reads.
+// listedPackage is the part of `go list -json` the guards read. DepOnly marks a package go list
+// read only as a dependency of the patterns it was given.
 type listedPackage struct {
 	ImportPath string
 	Dir        string
 	GoFiles    []string
 	Export     string
 	Module     *struct{ Main bool }
+	DepOnly    bool
 }
 
 // moduleImporter type-checks this module's packages from source, recording their syntax and type
@@ -276,46 +293,13 @@ func copyLockGraph(t *testing.T) *lockGraph {
 // buildCopyLockGraph reads the packages from its own go list and the files on disk, which
 // `go test -overlay` does not reach: a mutation probe of the guard edits the file itself.
 func buildCopyLockGraph() (*lockGraph, error) {
-	root, err := filepath.Abs("../../..")
+	root, modules, err := listModule(&types.Info{
+		Defs:       map[*ast.Ident]types.Object{},
+		Uses:       map[*ast.Ident]types.Object{},
+		Selections: map[*ast.SelectorExpr]*types.Selection{},
+	}, "./cmd/dispatch")
 	if err != nil {
 		return nil, err
-	}
-	command := exec.Command("go", "list", "-deps", "-export", "-json=ImportPath,Dir,GoFiles,Export,Module", "./cmd/dispatch")
-	command.Dir = root
-	var stderr strings.Builder
-	command.Stderr = &stderr
-	output, err := command.Output()
-	if err != nil {
-		return nil, fmt.Errorf("list the Dispatch server's packages: %w\n%s", err, stderr.String())
-	}
-	listed := map[string]listedPackage{}
-	decoder := json.NewDecoder(bytes.NewReader(output))
-	for {
-		var pkg listedPackage
-		if err := decoder.Decode(&pkg); errors.Is(err, io.EOF) {
-			break
-		} else if err != nil {
-			return nil, fmt.Errorf("decode go list: %w", err)
-		}
-		listed[pkg.ImportPath] = pkg
-	}
-	fset := token.NewFileSet()
-	modules := &moduleImporter{
-		fset:   fset,
-		listed: listed,
-		exported: importer.ForCompiler(fset, "gc", func(path string) (io.ReadCloser, error) {
-			pkg, ok := listed[path]
-			if !ok || pkg.Export == "" {
-				return nil, fmt.Errorf("no export data for %s", path)
-			}
-			return os.Open(pkg.Export)
-		}),
-		checked: map[string]*types.Package{},
-		info: &types.Info{
-			Defs:       map[*ast.Ident]types.Object{},
-			Uses:       map[*ast.Ident]types.Object{},
-			Selections: map[*ast.SelectorExpr]*types.Selection{},
-		},
 	}
 	if _, err := modules.Import("github.com/sjawhar/envoy/cmd/dispatch"); err != nil {
 		return nil, fmt.Errorf("type-check the Dispatch server: %w", err)
@@ -362,16 +346,64 @@ func buildCopyLockGraph() (*lockGraph, error) {
 	return graph, nil
 }
 
+// listModule runs `go list -deps -export` over patterns in the envoy module's root in the checkout
+// and returns that root with the importer of what it listed: each package of the module is
+// type-checked from its source when imported, recording into info, and every other package is
+// imported from its export data. Nothing is checked until a caller imports a package.
+func listModule(info *types.Info, patterns ...string) (string, *moduleImporter, error) {
+	dir, err := testcheckout.Find()
+	if err != nil {
+		return "", nil, err
+	}
+	root, err := filepath.Abs(filepath.Join(dir, "../../.."))
+	if err != nil {
+		return "", nil, err
+	}
+	command := exec.Command("go", append([]string{"list", "-deps", "-export", "-json=ImportPath,Dir,GoFiles,Export,Module,DepOnly"}, patterns...)...)
+	command.Dir = root
+	var stderr strings.Builder
+	command.Stderr = &stderr
+	output, err := command.Output()
+	if err != nil {
+		return "", nil, fmt.Errorf("list %s: %w\n%s", strings.Join(patterns, " "), err, stderr.String())
+	}
+	listed := map[string]listedPackage{}
+	decoder := json.NewDecoder(bytes.NewReader(output))
+	for {
+		var pkg listedPackage
+		if err := decoder.Decode(&pkg); errors.Is(err, io.EOF) {
+			break
+		} else if err != nil {
+			return "", nil, fmt.Errorf("decode go list: %w", err)
+		}
+		listed[pkg.ImportPath] = pkg
+	}
+	fset := token.NewFileSet()
+	return root, &moduleImporter{
+		fset:   fset,
+		listed: listed,
+		exported: importer.ForCompiler(fset, "gc", func(path string) (io.ReadCloser, error) {
+			pkg, ok := listed[path]
+			if !ok || pkg.Export == "" {
+				return nil, fmt.Errorf("no export data for %s", path)
+			}
+			return os.Open(pkg.Export)
+		}),
+		checked: map[string]*types.Package{},
+		info:    info,
+	}, nil
+}
+
 // newLockGraph builds the call graph over the packages modules type-checked from source, as the
-// copy-lock guard (buildCopyLockGraph) and the spec-writer guard's planted module
-// (plantedSpecWriterGraph) both read it: the module's concrete types, the candidates for an
-// interface method call; every function, method and function literal (addFile); and the
+// copy-lock guard (buildCopyLockGraph) reads it: the module's concrete types, the candidates for
+// an interface method call; every function, method and function literal (addFile); and the
 // functions each variable and struct field stores (addStored). It reads no lock: what each
 // function takes is the copy-lock guard's own pass over the graph.
 func newLockGraph(root string, modules *moduleImporter, constants map[string]string) *lockGraph {
 	graph := &lockGraph{
 		root:            root,
 		info:            modules.info,
+		sources:         modules.sources,
 		constants:       constants,
 		named:           map[string]*lockFunction{},
 		declared:        map[*types.Func]*lockFunction{},
@@ -672,7 +704,8 @@ func (g *lockGraph) callees(call *ast.CallExpr) []*lockFunction {
 	async := false
 	if named != nil {
 		callees = append(callees, g.funcTargets(named)...)
-		async = named.Name() == "Go" || (named.Pkg() != nil && named.Pkg().Path() == "time" && named.Name() == "AfterFunc")
+		async = named.Name() == "Go" ||
+			(named.Name() == "AfterFunc" && named.Pkg() != nil && slices.Contains(afterFuncPackages, named.Pkg().Path()))
 	}
 	if !async {
 		for _, argument := range call.Args {
@@ -683,9 +716,9 @@ func (g *lockGraph) callees(call *ast.CallExpr) []*lockFunction {
 }
 
 // calleesAndPassed is what call runs as callees resolves it, and every function call is passed,
-// whatever call does with it: a function handed to a Go method or time.AfterFunc too, which
-// callees leaves out as another goroutine's. The keyed-write guard (keyedWriteGuard.callees) and
-// the spec-writer guard (specWriterWalk.step) follow a call this way.
+// whatever call does with it: a function handed to a Go method or to an AfterFunc of
+// afterFuncPackages too, which callees leaves out as another goroutine's. The keyed-write guard
+// (keyedWriteGuard.callees) follows a call this way.
 func (g *lockGraph) calleesAndPassed(call *ast.CallExpr) []*lockFunction {
 	callees := g.callees(call)
 	for _, argument := range call.Args {

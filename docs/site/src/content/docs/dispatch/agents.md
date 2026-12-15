@@ -95,6 +95,9 @@ on an open issue instead; it is then posted on that issue as a comment that ment
 
 Press `Ctrl+Enter` (`⌘Enter` on a Mac) to send.
 
+Select words of a message in the row and choose **Quote reply** on the bar that appears over them, or press `q`.
+The message box then replies to that message, with the words quoted at the end of what it holds.
+
 A message straight to the agent that Dispatch has not confirmed after 30 seconds says **Still
 sending — Dispatch has not confirmed it yet. It keeps trying, and the message is delivered once.**
 The page keeps sending it under one key, so however many tries reach Dispatch, the agent gets the
@@ -120,11 +123,12 @@ If your sign-in lapses, nothing is lost: the page stops trying, keeps every mess
 the sign-in page, and sends them on once you sign in again. Signing out asks first — **Sign out and
 discard 2 unsent changes?**, each one listed, your other Dispatch tabs' among them — and drops them
 in every tab only once you confirm and Dispatch has signed you out; nothing is sent meanwhile, and a
-sign-out that fails leaves every message where it was. And a tab reopened more than five
-minutes later does not send it behind your back — it comes back as **Not sent: this page was closed
-before Dispatch confirmed it. Retry asks again under the same key, so it is delivered at most once
-if you retry within 24 hours of the first try. After that Dispatch no longer knows the key: a Retry
-is a new write and may be delivered twice.**, with **Retry** and **Discard**.
+sign-out that fails leaves every message where it was. And a tab reopened more than five minutes
+later does not send it behind your back. One whose request went out comes back as **Dispatch has
+not confirmed your message: it may have been delivered.**, and one that never went out as **Not
+sent: this page was closed before your message went out.** Each is followed by **Retry sends it
+again. If you retry within 24 hours of the first try, Dispatch keeps it only once. After 24 hours, a
+Retry is a new write, and it can be delivered twice.**, and comes with **Retry** and **Discard**.
 
 ### Send, Aside, and BTW
 
@@ -180,8 +184,9 @@ On a Claude Code session, one that waits for the turn in progress or for an answ
 replies after ten seconds that it is still running, and its output follows in another reply.
 On a Codex CLI session, a Send or Aside that starts with `/` is not run, and the reply says so:
 Codex runs only the commands typed at its own terminal.
-On an Oh My Pi session, a Send or Aside that starts with `!` is not a prompt at all: the session
+On an Oh My Pi session that supports shell input, a Send or Aside that starts with `!`
 runs the rest of the line as a [shell command](#the-live-view).
+Through the Claude Code bridge, a line that starts with `!` reaches the session as text.
 Watch any of these results in the [live view](#the-live-view).
 
 A picture in your message reaches an Oh My Pi session and a Claude Code session in a Legion pane.
@@ -233,10 +238,13 @@ offers **Retry**, which tries the same request again under the same key, and **R
 a refused one does. Broadcasts go out in the order you sent them: one still being tried holds back
 the ones you send after it, and one refused or stopped does not. A kept broadcast follows the same
 two rules a message to one agent does: it comes back for the person who pressed it and for nobody
-else, and one reopened more than five minutes later comes back as `Not sent: this page was closed
-before Dispatch confirmed it.` with the same note on a Retry within 24 hours, rather than going out on its
-own. A recipient Dispatch had not reached when it restarted or was deployed is reached by
-Dispatch itself within a few minutes, so every agent gets it exactly once.
+else, and one reopened more than five minutes later does not go out on its own. If its request went
+out, its row reads `Stopped sending to N agents: Dispatch has not confirmed your message: it may
+have been delivered.`; if nothing of it went out, `Not sent: this page was closed before your
+message went out.` Each is followed by the same Retry sentence a message to one agent gets, and the
+row offers **Retry**, **Restore draft** and **Discard**. A recipient Dispatch had not reached when
+it restarted or was deployed is reached by Dispatch itself within a few minutes, so every agent
+gets it exactly once.
 
 ![A broadcast page listing each recipient, its delivery state, and its reply](/legion/media/dispatch/broadcast.png)
 
@@ -258,6 +266,76 @@ at the end of the page, so you can still read what it said: its name opens its l
 
 An agent's name, on its Agents row (**↗** beside the title) and everywhere else Dispatch names it,
 links to its conversation as it happens, at `/agents/<session>/live`.
+
+### Open agents
+
+The **Open agents** column lists the conversations open in this browser tab.
+It is separate from the sidebar's pinned agents: closing an open conversation does not unpin it.
+Drag a row to reorder the list.
+Drag the column's left edge to change its width, or double-click it to restore the default.
+When two panes are open, the column stops growing before either pane would be narrower than 390 pixels.
+When you collapse or expand the column with the keyboard, focus moves to the control that reverses the change.
+On a narrow screen, **Open agents** in the header opens the list as a sheet.
+Press **Escape**, use **Close open agents**, or click outside the sheet to close it and return focus to **Open agents** in the header.
+Opening a conversation in this tab from the sheet closes it and moves focus to that conversation's pane instead.
+
+If a row holds focus when you use its **Close** button, by keyboard or pointer, focus moves to the next row.
+If there is no next row, focus moves to the previous row.
+If no rows remain, focus moves to the line in the list that tells you where to open an agent.
+On a narrow screen, the sheet stays open and keeps keyboard focus.
+
+Choose **Open to the side** to read two conversations at once.
+With both panes open, using **Open to the side** on the active conversation swaps the panes.
+The active pane is the one that last held keyboard focus.
+Choose a visible conversation in the open list, on the Agents page, in the sidebar or from a live link to focus its pane.
+Choosing another conversation replaces the active pane and keeps the other.
+The same rule applies when you follow a live link from a page you visited after leaving the split.
+Click or press **Enter** on a link to the conversation in the other pane to make that pane active and give it focus.
+Both conversations stay open and the address stays the same.
+If the link opens a different conversation, its pane takes focus unless another control already has focus and stays visible.
+Drag the divider to change the panes' widths, or double-click it to make their widths equal.
+Each open conversation keeps its own unsent draft and reading place when it moves to the other pane or sleeps.
+Only visible panes mark replies read.
+
+Two panes need room for at least 390 pixels each.
+If the window gets too narrow, the second pane closes and its conversation stays in the open list.
+If focus was inside the right pane or on the divider, it moves to the left pane.
+If the window switches to the sheet layout, **Open agents** takes focus from the row or its control once the button appears in the header.
+If the window widens while an agent's row in the sheet holds focus, focus moves to the desktop row for the same agent if it is visible.
+Otherwise, or if **Open agents** in the header held focus, focus moves to the first visible desktop row.
+If no row is visible, focus moves to the pane area.
+If you close a pane that holds focus, using its **Close** button or `w`, focus moves to the pane that remains.
+If that was the only pane, Dispatch opens and focuses the first remaining row's conversation.
+If no rows remain, focus moves to the pane area.
+A narrower window can disable **Open to the side** even while the column stays visible.
+If another focused control in the panes or desktop column disappears or becomes disabled, focus returns to the last pane that held focus if it is still visible.
+Otherwise focus moves to the first visible row, or to the pane area if no row is visible.
+When the window has enough room again, open the second pane when you need it.
+With two panes visible, the other conversations in the open list sleep.
+With one pane visible, the conversation you just left can stay live for 30 seconds.
+When you leave a split, both conversations stay live for up to 30 seconds without marking replies read.
+At most two conversations stay live.
+If you open a third conversation alone during that window, the pane that did not last hold keyboard focus sleeps first.
+
+Reloading the tab restores the open order and the divider's share.
+Choose **Agent workspace** in the sidebar to return to the panes you last had open in this tab.
+If the tab has no saved pane assignment, Dispatch opens the first row in the list.
+If no rows remain, Dispatch shows where to open an agent in the list, or in the pane area if the list is hidden.
+A fresh tab without an opener starts without the first tab's open list.
+A same-origin tab with an opener can start with a copy of the opener's list.
+After that, each tab keeps its own open list and still shows the same pins.
+The address names the left pane in its path and the right pane in `?beside=<session>`.
+Use that address to open the same two conversations in another tab that has room for them.
+Press `?` outside the message box to see the workspace shortcuts.
+Press `j` or `k` to reach a row. While the list is visible, its open and reorder shortcuts
+act only on a row that holds focus. They do not act on the row you left when you focus a conversation.
+Press `o` to open the focused row's conversation.
+Press `w` to close the active pane's conversation and remove its row.
+On an invalid live address there is no conversation to close, so `w` does nothing.
+If that row still holds focus, `w` moves focus just like the row's **Close** button.
+If a different row holds focus, it keeps focus.
+
+### Read and send
 
 - The header holds a link back to **Agents**, the session's name with its
   [running mark](#how-dispatch-shows-an-agent), a pin, and a word on the session: whether this
@@ -285,10 +363,16 @@ links to its conversation as it happens, at `/agents/<session>/live`.
   on, its directory, the model and thinking level, a ring showing how full the session's context
   window is, and a **?**. On a phone that row scrolls sideways, with the ring and the **?** keeping
   the right edge of the box.
-- The **?** says what the message box does: `!` at the start of a message runs the rest as a shell
-  command in the session; `/` at the start runs one of the session's own commands, at the session
-  itself; and the session's turns are relayed while the page is open and are not stored, while the
-  messages you send through Dispatch and its Dispatch replies are kept.
+- On a phone, while the keyboard is up, the page shows only the header, the conversation and the
+  message box, which sits just above the keyboard. The row under the message box comes back when
+  the keyboard goes down. The button beside **Send** puts the keyboard away and keeps what you
+  wrote, and so does a tap on the conversation. A tap on the message box brings the keyboard back.
+  While the box holds what you wrote, the same button also brings the keyboard back.
+- Choose **?** to see what the message box can do for this session.
+  The message box offers `!` for **Send** and **Aside** when the session advertises shell input.
+  A `/` at the start can run a command the session supports.
+  Dispatch relays the session's turns while the page is open and does not store them.
+  It keeps the messages you send through Dispatch and the replies to them.
 - The ring shows the share of its context window the session's conversation now fills; choosing it
   gives the tokens and the window in figures and says what a nearly full window means. From 80 per
   cent the ring and the share turn amber. The figures move while the session works: after each
@@ -346,9 +430,9 @@ links to its conversation as it happens, at `/agents/<session>/live`.
   sentence writes the bare name, `asd-ste100`, since naming a skill to the agent runs nothing.
   Use the arrow keys to choose, **Tab** or **Enter** to pick, and **Escape** to close the list.
   BTW offers no commands.
-- On an Oh My Pi session, a **Send** or an **Aside** whose first character is `!` runs the rest of
-  the line as a shell command: the shell Oh My Pi resolved, the environment it gives a shell
-  command of its own, and the session's working directory.
+- On an Oh My Pi session that supports shell input, start a **Send** or an **Aside** with `!`
+  to run the rest of the line as a shell command.
+  Oh My Pi uses the shell and environment it gives its own commands, in the session's working directory.
   A few things differ from typing the same `!` line into Oh My Pi's own window.
   None of your own shell setup runs before your command: no login profile, no `~/.bashrc`, no
   file `BASH_ENV` or `ENV` names and no `~/.zshenv`.
@@ -378,10 +462,47 @@ links to its conversation as it happens, at `/agents/<session>/live`.
   session takes it as its mode says ([Send, Aside, and BTW](#send-aside-and-btw)). **Enter** sends
   and **Shift+Enter** starts a new line. With an empty box, Send cannot be pressed, and the line
   under the box says "Type a message first."
+- **Stop**, beside Send, ends the running turn without closing the session. It appears only when
+  the session reports that the turn is running and can be stopped. Send still works while Stop
+  waits for the session. The result stays visible until your next send or Stop press, even if a
+  queued message starts another turn in the meantime. If you select **Stop trying** for the stop
+  itself in **Pending changes**, the result says `Dispatch has not confirmed the stop of this
+  turn: it may have been made. Pressing Stop again sends a new stop.` A second stop of the same
+  turn has nothing more to do, so pressing **Stop** again is safe.
+
+  When no session listened for the stop, the result says "The stop reached no session. Nothing
+  stopped."
+  When the session did not answer in time or its answer could not be read, the result says "The
+  session did not answer. The turn may still stop."
+  An older Dispatch build that does not say why it got no answer shows that same uncertain result.
+  The uncertain result changes to "The turn has ended." when the session reports that the pressed turn ended.
+- **Not run** means a stop removed a queued message before the session ran it. The message keeps
+  that mark when anyone opens the conversation again. **Send again** sends its text as a new
+  message in the current **Send as** mode.
 - Each message you sent that Dispatch has not made yet shows as its own turn at the end of the
   thread: **Sending…**, then, past 30 seconds, **Still sending** with **Stop trying**. A refused or
   stopped one shows the reason with **Retry** and **Discard**. Once Dispatch makes it, the stored
   message takes its place. The agent's row on the Agents page shows the same turns.
+- The live view starts with the newest turns the session can replay.
+  If the session's transcript starts earlier, choose **Load earlier turns** above the first turn.
+  Each press adds one page above the turns shown and keeps your place.
+  If a request fails, choose **Load earlier turns** again.
+  You can read turns from before a compaction if the host still has them.
+  The control goes away at the first turn.
+  While the view is open, reconnecting to the same conversation keeps the turns it showed.
+  If turns are missing between those turns and the latest replay, the view loads them from the host.
+  If the session restarts and writes turns before it can stream them, the open view requests a new replay.
+  If a live turn arrives before the first replay, **Load earlier turns** waits for the session's reply.
+  If a replay has no turns, the next live turn or page can reveal a gap.
+  If a page fails, choose **Retry missing turns** at the gap, just above the first turn after it.
+  The view removes the notice as soon as any page shows there are no more missing turns there,
+  even a page you read with **Load earlier turns** at the top.
+  If the reconnecting session cannot send those turns, the view marks the possible gap in the
+  same place without a load button.
+  If Oh My Pi clears the conversation or switches branches, the view replaces the old streamed turns.
+  Messages sent through Dispatch and any unsent text stay in the view.
+  If the session runs an older plugin, the view says it cannot send earlier turns.
+  You can still send messages and see new replies.
 - The live views you open stay open behind you. The one you are looking at is live; the one you
   left stays live for 30 seconds, in case you come straight back; the rest sleep, holding nothing
   — no connection to the session, and no conversation drawn. Each keeps the text you have not sent
@@ -389,6 +510,17 @@ links to its conversation as it happens, at `/agents/<session>/live`.
   left them. Only the view you are looking at names the browser tab and marks the session's
   replies read. A sleeping view is dropped altogether unless you pinned its session or left text
   unsent in it, and opening it again builds it from what the session replays.
+- An Oh My Pi session that starts again on the same conversation, such as an agent whose pod
+  restarted or a session resumed with `omp --continue`, shows the turns it had before, up to its
+  newest 200 messages. The newer of its last summary and its last `/clear` decides where they
+  start: after a summary, the turns that summary kept and those after it; after a `/clear`, only
+  the turns after it. Where a summary kept only the end of a turn, the live view shows that part;
+  the terminal hides it when another user turn starts before the summary. A session that
+  summarised inside its last 200 messages can show fewer turns than it did before the restart. A
+  tool result the session pruned before the restart, to keep its context small, shows the note
+  that replaced it, such as `[Superseded by a newer read of this file]`, where it showed the
+  output before. A `!` command run before the restart shows as your message and the session's
+  reply.
 
 A session whose plugin does not stream its conversation shows none of it here.
 The live view says so, and still shows your messages and their replies.
@@ -398,6 +530,28 @@ The live view says so, and still shows your messages and their replies.
 A Claude Code session on Claude Code 2.1.310 or newer streams its conversation here, like any
 other session: each prompt, the agent's text as it is written, its thinking where Claude Code
 keeps it, and each tool call with its arguments and its result, a failed one marked failed.
+
+The live view shows **Stop** during a turn if the session's Legion bridge supports Stop or the plugin verifies its interactive tmux pane.
+The bridge takes precedence if the session uses both.
+If the bridge does not support Stop or the terminal session has no verified pane, the live view gives the reason instead.
+For terminal sessions, Stop refuses if a sandbox cannot report Claude Code's foreground process group.
+The live view shows the reason.
+After a successful stop, you can send another message to the same session.
+
+In tmux, the first slash command sent from Dispatch after Stop uses an internal recovery marker.
+Claude Code shows `Prompt dropped by a hook: Dispatch is submitting your command.`
+Only the marker is dropped.
+The plugin then submits your original command through Claude Code's command API, which resolves aliases.
+This notice does not confirm that the command finished.
+A command that opens a panel still waits for input at the terminal.
+
+When Stop withdraws one of your messages before Claude Code takes it, Dispatch marks the message **Not run**.
+Select **Send again** to send its text as a new message.
+
+In tmux, an agent's message waits for your next input after a stop.
+Stop does not clear input you queued at the terminal.
+Claude Code can start a turn from that input before the plugin adds the note about which Dispatch messages it must not act on.
+
 Ten things it shows differently, or cannot show at all:
 
 - **Thinking text at a terminal.**
@@ -440,10 +594,10 @@ Ten things it shows differently, or cannot show at all:
   It shows as `[image]`, as it does for an Oh My Pi session.
 
 - **A resumed session.**
-  The view holds the conversation since the session's process started, as an Oh My Pi session's
-  does.
-  Claude Code hands a mod no row ids for anything before that, so `claude --resume` starts the
-  view empty and it fills from the next turn on.
+  A Claude Code session that restarts with `claude --resume` replays the newest turns from its own transcript.
+  Use **Load earlier turns** to read the rest of the conversation that the host keeps.
+  Dispatch does not store either the replay or the earlier pages.
+  It still keeps messages and replies sent through Dispatch.
 
 ## How Dispatch shows an agent
 

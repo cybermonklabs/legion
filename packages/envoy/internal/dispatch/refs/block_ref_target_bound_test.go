@@ -21,6 +21,7 @@ import (
 // version write goes on: the block's node and its in_document tuple are written, the row keeps
 // its null node columns for the old `block_refs` arm, and no mention tuple is appended.
 func TestAMentionWhoseFarEndIsPastTheBoundLeavesOutItsTuple(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	tx, err := database.Pool.Begin(ctx)
@@ -34,7 +35,7 @@ func TestAMentionWhoseFarEndIsPastTheBoundLeavesOutItsTuple(t *testing.T) {
 	// far end a mention can hold.
 	target := randText(text.MaxTargetBytes - len("CORE-1/#x"))
 	markdown := "See dispatch://CORE-1/artifact/" + target + "#b-x.\n"
-	located := text.ExtractAt(markdown, server)
+	located := text.ExtractAt(markdown, text.NewOrigins(server))
 	if len(located) != 1 || located[0].Kind != "block" {
 		t.Fatalf("the reference at the bound parsed as %#v, want one block", located)
 	}
@@ -56,7 +57,7 @@ func TestAMentionWhoseFarEndIsPastTheBoundLeavesOutItsTuple(t *testing.T) {
 	}
 
 	blocks := []model.ArtifactBlock{{ID: blockID, Type: "paragraph", From: 0, To: len(markdown)}}
-	_, won, write, err := IndexBlocks(ctx, tx, citer, 1, time.Now(), markdown, blocks, located, nil, "")
+	_, won, write, err := IndexBlocks(ctx, tx, citer, 1, time.Now(), markdown, blocks, located, nil, text.Origins{}, TypedFacts{})
 	if err != nil || !won {
 		t.Fatalf("index the version (won %v): %v", won, err)
 	}
@@ -67,7 +68,7 @@ func TestAMentionWhoseFarEndIsPastTheBoundLeavesOutItsTuple(t *testing.T) {
 	}
 
 	// The block's node is written: its address fits on its own.
-	if _, held, err := graphstore.ReadNode(ctx, tx, BlockNodeKind, address); err != nil || !held {
+	if _, held, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, tx, BlockNodeKind, address); err != nil || !held {
 		t.Fatalf("the store holds the citing block's node %t (err %v), want it", held, err)
 	}
 	// The in_document tuple is written; the mention tuple to the over-bound target is not.

@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  The spec files take a second runner beside `go`: `models`. Its selector names a model and one of its properties (`<model id> <property>`). The manifest `tests/models/manifest.json` lists the models, and `go -C tools run ./models/cmd/models` runs them. The report uses `go test -json` format, with one test per property in package `models:<model id>`. `ReadGoTestJSON` reads it as it reads any other report in that format. `spec-check tree` and `spec-check print` refuse a program check with a `models` selector if the selector is malformed, the manifest cannot be found or read, or the manifest does not list the model and property. They read no manifest unless a program check has a well-formed `models` selector. `ci-report` records a `models` check's result from the report as it does for a `go` check.
+time: 2026-11-29T10:08:50Z
+custom:
+  Issue: formal-models-runner

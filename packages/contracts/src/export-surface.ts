@@ -20,8 +20,6 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import ts from "typescript";
 
-/** What an exported name is: a zod schema with its reading of an undeclared key, a callable, a
- *  value that is neither, or a name with no value behind it at all. */
 export type ExportKind = "schema:strict" | "schema:tolerant" | "function" | "constant" | "type";
 
 /** One entry's names, and the entries of the package: `index.ts` is everything
@@ -62,7 +60,6 @@ interface Parser {
 function parserOf(value: unknown): Parser | null {
   if (typeof value !== "object" || value === null) return null;
   if (!("safeParse" in value) || typeof value.safeParse !== "function") return null;
-  // Structural: the call above is the whole contract, and its answer is validated as it is read.
   return value as Parser;
 }
 
@@ -189,7 +186,6 @@ function exportedNames(entry: string): { readonly names: string[]; readonly valu
   return { names: names.sort(), values };
 }
 
-/** Reads one entry: its names from the type checker, its values from the module itself. */
 async function readEntry(entry: string): Promise<EntrySurface> {
   const { names, values } = exportedNames(entry);
   // The entry is chosen at runtime - this module reads the working tree and a copy of another
@@ -210,7 +206,6 @@ async function readEntry(entry: string): Promise<EntrySurface> {
   return surface;
 }
 
-/** The surface of the package whose `src` directory is `srcDir`. */
 export async function readExportSurface(srcDir: string): Promise<ExportSurface> {
   const surface: Record<string, EntrySurface> = {};
   for (const entry of SURFACE_ENTRIES) {
@@ -219,7 +214,6 @@ export async function readExportSurface(srcDir: string): Promise<ExportSurface> 
   return surface;
 }
 
-/** Runs a command that must succeed, and answers what it wrote. */
 function run(command: string[], cwd: string): string {
   const answer = Bun.spawnSync(command, { cwd, stdout: "pipe", stderr: "pipe" });
   if (answer.exitCode !== 0) {

@@ -57,7 +57,7 @@ func newLeftPodRig(t *testing.T, parked bool) *idleRig {
 	putOutboxIssue(t, pool, records, child)
 	st := outboxTreeStore(t, pool, root.Key)
 
-	rt := &releaseRuntime{Runtime: fake.NewRuntime(), onImage: true}
+	rt := &releaseRuntime{Runtime: fake.NewRuntime(), image: runtime.PodImageConfigured}
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	sup.deps.Runtime, sup.deps.Store, sup.deps.PluginContract = rt, st, api.DaemonAPIVersion()
 	// The planner's machine reads its clock from here, so a test can stamp a turn at a moment of its
@@ -388,6 +388,46 @@ func TestAPodHeldTreeNotLiveIsTakenOnceItsCloseHasNothingLeftToStop(t *testing.T
 	}
 }
 
+// The close pass reads the issue's Sandbox before its transaction (closeLeftPods), and a close of
+// the same pod that was still running on the lane at that read can finish before the transaction
+// reads the view. A close of a pod with no live claim stops no role and changes no claim, and once
+// its Sandbox suspension has run no row of it is left, so nothing in the view says the pod is
+// gone. The pass asks the runtime again under the transaction's lock, before it writes anything,
+// and passes over a pod whose Sandbox is gone, as it passes over one gone at its first read.
+//
+// The test queues the close of TestAPodHeldTreeNotLiveIsTakenOnceItsCloseHasNothingLeftToStop,
+// then runs a second pass whose first read answers present and, before that answer reaches the
+// pass, runs the lane to the end of the close, after which the runtime answers the Sandbox it
+// deleted absent.
+func TestAPodClosedBetweenThePassReadsIsNotClosedAgain(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	rig := newLeftPodRig(t, true)
+	if queued := rig.queuedBy(t, func() { rig.w.closeLeftPods(ctx) }); !slices.Equal(queued, []string{"issue_bundle"}) {
+		t.Fatalf("the pass queued %v, want the first close's workspace check", queued)
+	}
+
+	rig.w.idleRuntime = &releasedBetweenReads{issuePods: rig.rt, finish: func() {
+		rig.drain(t)
+		leftPodGone(rig)
+		if left := rig.rows(t); len(left) != 0 {
+			t.Fatalf("rows after the first close's lane ran = %v, want none: that close finished between the pass's reads", left)
+		}
+	}}
+	rig.w.closeLeftPods(ctx)
+
+	if left := rig.rows(t); len(left) != 0 {
+		t.Fatalf("rows after the second pass = %v, want none: the pod is gone", left)
+	}
+	if holds := rig.records(t).Holds; len(holds) != 0 {
+		t.Fatalf("holds recorded = %+v, want none: a pod that is gone is no pod the close kept", holds)
+	}
+	rig.drain(t)
+	if asked := rig.rt.teardownsAsked(); !slices.Equal(asked, []string{"SuspendIssue"}) {
+		t.Fatalf("teardowns asked = %v, want the first close's alone", asked)
+	}
+}
+
 // The close of a left pod with a live role deletes a disk that role worked on, so it reads that
 // disk first, as the idle release does (workflow.LeftPodClose). The test stands the parked child
 // whose planner an operator's resume brought back, live and idle, in a pod built again, with one
@@ -461,6 +501,47 @@ func TestALeftPodWithALiveRoleIsReadBeforeItsClose(t *testing.T) {
 	}
 	if got := rig.machine.Claim(); got.State == supervise.StateSuspended {
 		t.Fatalf("the planner after the passes = %s, want it still live", got.State)
+	}
+}
+
+// A close's check whose read finds nothing finishes its own row in the transaction that forgets
+// the decline on record and queues the close's stops (store.Store.ReleaseIdleIssueTx), fenced on
+// the lease this run holds (record's FinishLeasedOutbox), as on main; the lane's own finish after
+// the check (outbox.finish) then deletes nothing. The test runs the check directly under such a
+// lease, so no lane's finish runs after it, and only the check's own finish can delete its row:
+// after the check no decline stands, the planner's stop and the Sandbox suspension are queued,
+// and the check's row is gone. The control is the same check whose transaction ends without
+// finishing its row (checkLeftPodWorkspace's last FinishLeasedOutbox replaced by a nil answer),
+// whose row stands after it, so the test fails on that row. The fenced half, a check whose lease
+// another lane holds, is TestALeftPodCloseCheckWhoseLeaseWasLostWritesNothing.
+func TestACleanLeftPodCloseCheckFinishesItsLeasedRowInItsOwnTransaction(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	rig := newLeftPodRig(t, false)
+	row, check := queuedLeftPodCheck(t, rig)
+	if _, err := rig.st.DeclineLeftPodClose(ctx, "legion", rig.issue.Key, store.IdleReleaseDecline{
+		At: time.Now().UTC(), Role: claim.RolePlanner, Reason: pods.DeclineWorkspaceUnread}); err != nil {
+		t.Fatalf("record the decline the clean read forgets: %v", err)
+	}
+	row.LeaseToken = "this-run"
+	if _, err := rig.pool.Exec(ctx, `update outbox set lease_token = $2,
+		lease_until = now() + interval '5 minutes' where id = $1`, row.ID, row.LeaseToken); err != nil {
+		t.Fatalf("give the check's row a lease this run holds: %v", err)
+	}
+
+	var err error
+	queued := rig.queuedBy(t, func() { err = rig.runner.checkIssueWorkspace(ctx, row, check) })
+	if err != nil {
+		t.Fatalf("the clean check under this run's lease = %v, want nil", err)
+	}
+	if rig.declined(t) {
+		t.Error("the decline stands after a read that found nothing origin does not hold")
+	}
+	if !slices.Equal(queued, []string{"supervise:suspend", "issue_suspend"}) {
+		t.Errorf("the check queued %v, want the close's stop of the planner and its Sandbox suspension", queued)
+	}
+	if slices.ContainsFunc(rig.outboxRows(t), func(left idleRigRow) bool { return left.id == row.ID }) {
+		t.Errorf("rows after the check = %v, want the check's own row %d finished in the check's transaction", rig.rows(t), row.ID)
 	}
 }
 

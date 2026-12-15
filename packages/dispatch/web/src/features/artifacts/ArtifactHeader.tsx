@@ -1,38 +1,34 @@
 import type { ReactNode } from "react";
 import { useEffect, useRef, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link } from "react-router-dom";
 
 import type { Artifact, Version } from "../../api/types";
+import { heldPress } from "../../components/held-press";
+import { MultiSelect } from "../../components/MultiSelect";
+import { useAddressNavigate } from "../../lib/page-address";
+import { highlightRing, textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
 import {
   borderDefault,
   card,
   dangerText,
-  highlightRing,
   inputClasses,
   linkHoverText,
   linkText,
   secondaryButtonBorder,
   secondaryButtonHoverBorder,
   secondaryButtonText,
-  textMutedOnCanvas,
   textPrimaryOnCanvas,
-  textPrimaryOnSurface,
   textSecondaryOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { ConnectionDot } from "../doc/ConnectionDot";
 import type { DocumentToolbar } from "../doc/ProofDocument";
 import { AgentName } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
-import {
-  buildIssuePath,
-  buildProjectPath,
-  buildReferencePath,
-  documentRoute,
-} from "../refs/routes";
+import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
+import { buildReferencePath, documentRoute } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 import {
-  CLOSED_ISSUE_REMOVE_REFUSAL,
   CLOSED_ISSUE_RENAME_REFUSAL,
   CorrectTitle,
   correctionIsOffered,
@@ -96,20 +92,20 @@ export function ArtifactHeader({
   version: number | undefined;
 }): ReactNode {
   const [highlighted, setHighlighted] = useState(highlight);
-  const navigate = useNavigate();
+  const navigate = useAddressNavigate();
   const versions = versionsNewestFirst(toolbar?.versions ?? artifact.versions);
+  const versionLabels = new Map(versions.map((item) => [String(item.number), versionLabel(item)]));
+  // The list's value for the version shown: `""` is the current document, as the route says.
+  const shown = version === undefined ? "" : String(version);
+  const [versionsOpen, setVersionsOpen] = useState(false);
   // An artifact of an agent's conversation (a picture sent in a direct message) belongs to no
   // issue or project; its page is under the agent's session.
   const agentRoute = documentRoute(artifact);
   const agentSession = agentRoute.kind === "agent-artifact" ? agentRoute.session : undefined;
-  // A project's document is not removed, and an agent's conversation holds files rather than
-  // documents: the removal is the issue document's alone. A `const` keeps the narrowing inside
-  // the callback below.
-  const issueKey = artifact.issue_key;
-  // The document the route names, or `undefined` once the header is gone: the issue's page draws
-  // this header for the document its route names, and none while the route names no document. A
-  // removal lands when Dispatch answers it, by when the reader may have moved on, so its way back
-  // reads this rather than the document the header drew when Remove was pressed (`onRemoved`).
+  // The document the route names, or `undefined` once the header is gone: the issue's page and a
+  // project document's page draw this header for the document their route names. A delete lands
+  // when Dispatch answers it, by when the reader may have moved on, so its way back reads this
+  // rather than the document the header drew when Delete was pressed (`onRemoved`).
   const drawn = useRef<string | undefined>(undefined);
 
   useEffect(() => {
@@ -130,13 +126,16 @@ export function ArtifactHeader({
   }, [highlight]);
 
   // One button, placed by the branch below: it leads the row's non-wrapping box where there is
-  // no version to diff, and sits before that box where there is one.
+  // no version to diff, and sits before that box where there is one. It is held, not disabled,
+  // while the version it names is saving: the naming dialog gives the focus back to it as it
+  // closes, in the commit before the page learns that the save has ended (`isNamingVersion`), and
+  // a disabled button there would drop that focus onto the page's body.
   const nameVersion =
     toolbar === undefined ? null : (
       <button
         className={`shrink-0 rounded-lg px-3 py-2 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`}
-        disabled={isClosed || toolbar.isNamingVersion}
-        onClick={toolbar.requestNamedVersion}
+        disabled={isClosed}
+        {...heldPress(toolbar.isNamingVersion, toolbar.requestNamedVersion)}
         type="button"
       >
         Name version
@@ -195,17 +194,27 @@ export function ArtifactHeader({
         {showVersionPicker || toolbar !== undefined ? (
           <div className="flex min-w-0 flex-wrap items-center gap-3">
             {showVersionPicker ? (
-              <label
+              // The words beside the list are its trigger's name, which a screen reader hears
+              // from the trigger itself.
+              <div
                 className={`flex min-h-11 min-w-0 items-center gap-2 text-sm font-medium ${textSecondaryOnSurface}`}
               >
-                Version
-                <select
-                  aria-label="Version"
-                  className={`min-h-11 min-w-0 max-w-56 truncate rounded border px-2 py-2 font-normal ${inputClasses(true)}`}
-                  onChange={(event) => {
+                <span aria-hidden="true">Version</span>
+                <MultiSelect
+                  emptyMessage="No version matches that."
+                  label="Version"
+                  mode="single"
+                  onOpenChange={setVersionsOpen}
+                  onPick={(value) => {
+                    // The version shown already is no move, as a `<select>` set to the value it
+                    // holds fires nothing.
+                    if (value === shown) return;
                     // Both path builders read `version: undefined` as the unversioned route.
-                    const picked =
-                      event.target.value === "" ? undefined : Number(event.target.value);
+                    const picked = value === "" ? undefined : Number(value);
+                    // Pushed rather than replaced, as picking a version always has been: Back
+                    // returns the reader to the version they came from. The list put the focus
+                    // on its trigger before this pick, and the header the new route draws is the
+                    // same one, so the focus is on the trigger at the version picked.
                     navigate(
                       agentSession !== undefined
                         ? buildReferencePath(documentRoute(artifact, picked))
@@ -221,19 +230,20 @@ export function ArtifactHeader({
                               kind: "artifact",
                               slug: artifact.slug,
                               version: picked,
-                            })
+                            }),
+                      { replace: false }
                     );
                   }}
-                  value={version ?? ""}
-                >
-                  <option value="">Current</option>
-                  {versions.map((item) => (
-                    <option key={item.number} value={item.number}>
-                      {versionLabel(item)}
-                    </option>
-                  ))}
-                </select>
-              </label>
+                  open={versionsOpen}
+                  optionLabel={(value) =>
+                    value === "" ? "Current" : (versionLabels.get(value) ?? `Version ${value}`)
+                  }
+                  options={["", ...versions.map((item) => String(item.number))]}
+                  searchLabel="Search versions"
+                  triggerClassName={`min-h-11 min-w-0 max-w-56 rounded border px-2 py-2 text-left font-normal ${inputClasses(true)}`}
+                  value={shown}
+                />
+              </div>
             ) : null}
             {toolbar === undefined ? null : (
               // Two boxes. The outer one wraps, because at 320 px the actions are wider than the
@@ -243,9 +253,9 @@ export function ArtifactHeader({
               // — and travels with it instead of wrapping onto a line of its own.
               <div className="flex flex-wrap items-center gap-3">
                 {!correctionIsOffered(artifact) ? null : (
-                  // Keyed by the document, as Remove is below: the form holds the title typed
+                  // Keyed by the document, as Delete is below: the form holds the title typed
                   // into it and what became of its last Save, both that document's alone. The
-                  // key names the control too: Remove beside it is keyed by the same document,
+                  // key names the control too: Delete beside it is keyed by the same document,
                   // and siblings are told apart by their keys.
                   <CorrectTitle
                     artifact={artifact}
@@ -253,29 +263,27 @@ export function ArtifactHeader({
                     refusal={isClosed ? CLOSED_ISSUE_RENAME_REFUSAL : null}
                   />
                 )}
-                {issueKey === null || !removalIsOffered(artifact) ? null : (
-                  // Keyed by the document: the issue's page draws this header for one document
-                  // after another as its route moves, and the control holds the removal it
-                  // made - `Removing…`, a refusal and its Retry - so each document is drawn
-                  // with a Remove of its own, never under another document's refusal with that
-                  // document's removal as its Retry.
+                {!removalIsOffered(artifact) ? null : (
+                  // Keyed by the document: a page draws this header for one document after
+                  // another as its route moves, and the control holds the delete it made -
+                  // `Deleting…`, a refusal and its Retry - so each document is drawn with a
+                  // Delete of its own, never under another document's refusal with that
+                  // document's delete as its Retry.
                   <RemoveDocument
                     artifact={artifact}
                     key={artifact.id}
                     onRemoved={(removed) => {
-                      // The route stays on the document the issue no longer holds, so the
-                      // artifacts panel's own branch says it is gone rather than failing to
-                      // load. A version route is normalised away first: the version the person
-                      // was reading went with the document. That is the way back only while the
-                      // route is still the removed document's (`drawn`): a removal that lands
-                      // after the reader moved on leaves them on the page they moved to.
+                      // The route stays on the document's own address, where its owner's read no
+                      // longer holds it, so the page draws its deleted page in its place. A
+                      // version route is normalised away first: no version of a deleted document
+                      // is read. That is the way back only while the route is still the deleted
+                      // document's (`drawn`): a delete that lands after the reader moved on leaves
+                      // them on the page they moved to. Pushed, as this move always was, so Back
+                      // returns to the address the reader deleted the document from.
                       if (drawn.current === removed.id) {
-                        navigate(
-                          buildIssuePath({ key: issueKey, kind: "artifact", slug: removed.slug })
-                        );
+                        navigate(buildReferencePath(documentRoute(removed)), { replace: false });
                       }
                     }}
-                    refusal={isClosed ? CLOSED_ISSUE_REMOVE_REFUSAL : null}
                   />
                 )}
                 {version === undefined ? null : nameVersion}

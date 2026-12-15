@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan" // the package's own `plan` type holds the bare name
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -28,7 +29,10 @@ import (
 // working plugin always finishes first.
 //
 // Three claims are passed over. A role whose bound is 0 is switched off by the deployment and is
-// never read again. A claim in no turn has no turn to end: a claim's record is never cleared, so
+// never read again. A role the plan in force of the claim's issue defines takes none of the
+// settings the deployment keys by its name, so it runs under the bound of a role the file names
+// none for, whatever the file names for a deployment role of that name (stallBackstopOf). A
+// claim in no turn has no turn to end: a claim's record is never cleared, so
 // the step of a turn that ended hours ago still stands on an idle claim, and reading it would end
 // a turn nobody is in. A claim in an update round is the round's to carry: the round replaces
 // that process with its pod once every worker of the pod has answered, no turn runs and no
@@ -57,16 +61,61 @@ func (s *supervision) backstopStalledTurns(ctx context.Context, claims []supervi
 		if ctx.Err() != nil {
 			return
 		}
-		bound := s.cfg.StallBackstopFor(c.Role)
-		if bound <= 0 || c.State != supervise.StateWorking || c.UpdateRound != "" {
+		if c.State != supervise.StateWorking || c.UpdateRound != "" {
 			continue
 		}
 		last := c.Step.LastStep()
-		if last.IsZero() || !last.Add(bound).Before(now) {
+		if last.IsZero() {
+			continue
+		}
+		// Either the deployment's named bound or the unnamed bound can apply. A claim still
+		// within every positive candidate needs no plan read; a disabled candidate stalls none.
+		named := s.cfg.StallBackstopFor(c.Role)
+		unnamed := s.cfg.UnnamedStallBackstopFor(c.Role)
+		if (named <= 0 || !last.Add(named).Before(now)) && (unnamed <= 0 || !last.Add(unnamed).Before(now)) {
+			continue
+		}
+		bound, err := s.stallBackstopOf(ctx, c)
+		if err != nil {
+			// A read that fails because ctx ended, the daemon stopping, says nothing of the store,
+			// and the sweep ends at the next claim.
+			if ctx.Err() == nil {
+				s.log.Warn("supervision: the stall backstop could not read the plan of the claim's issue, so the claim is judged again at the next sweep",
+					"claim", c.Token, "error", err)
+			}
+			continue
+		}
+		if bound <= 0 {
+			continue
+		}
+		if !last.Add(bound).Before(now) {
 			continue
 		}
 		s.supervisor.post(c.Token, supervise.StallBackstop{Claim: c.Token, Bound: bound, Deadline: last.Add(bound), Step: c.Step})
 	}
+}
+
+// stallBackstopOf is the backstop bound of c's role (config.Config.StallBackstopFor). A role the
+// plan in force of c's issue defines takes none of the settings the deployment keys by its name
+// (stepplan.Overrides, of the one rule every reader of a role asks), so where
+// `worker_stall_backstop_hours` names a bound for a deployment role of that name, such a claim runs
+// under the bound of a role the file names none for (config.Config.UnnamedStallBackstopFor). The
+// plan is read for such a name alone: a role of Legion's, a role the file names no bound for and a
+// claim of no issue read none, and neither does a supervision with no reader of the plan (planRole
+// nil). A read that fails is the error.
+func (s *supervision) stallBackstopOf(ctx context.Context, c supervise.Claim) (time.Duration, error) {
+	bound, named := s.cfg.WorkerStallBackstops[c.Role]
+	if !named {
+		return s.cfg.UnnamedStallBackstopFor(c.Role), nil
+	}
+	_, planned, err := s.planRole.of(ctx, c.Issue, c.Role)
+	if err != nil {
+		return 0, err
+	}
+	if stepplan.Overrides(string(c.Role), planned) {
+		return s.cfg.UnnamedStallBackstopFor(c.Role), nil
+	}
+	return bound, nil
 }
 
 // stallNoticeBudget bounds the write of one owner's notice, which is made outside the sweep on a
@@ -172,7 +221,7 @@ type stallNoticeOwed struct {
 // claim has no issue and so no owner to tell; the line it logs is the whole of its telling, and
 // the record is in it. So is the line of a claim of another project's issue, which the operator's
 // spawn makes: its owner's notice would be a row keyed by that issue, which only that project's
-// daemon runs, so none is written (supervision.enqueue), and the line says so.
+// daemon runs, so none is written (plan.enqueue), and the line says so.
 func (s *supervision) tellStallBackstopped(ctx context.Context, c supervise.Claim, stop supervise.StallBackstopStop) bool {
 	found := stallBackstopRecord(c, stop, s.plan.clock.Now().Sub(stop.LastStep))
 	if c.Issue == "" {
@@ -180,7 +229,7 @@ func (s *supervision) tellStallBackstopped(ctx context.Context, c supervise.Clai
 			"claim", c.Token, "role", c.Role, "record", found)
 		return true
 	}
-	if s.enqueue == nil {
+	if s.plan.enqueue == nil {
 		s.log.Warn("supervise: the daemon's stall backstop acted on a stalled turn, and this deployment has no workflow to tell the owner through",
 			"claim", c.Token, "issue", c.Issue, "record", found)
 		return true
@@ -205,7 +254,7 @@ func (s *supervision) tellStallBackstopped(ctx context.Context, c supervise.Clai
 
 // enqueueStallNotice writes the owner's notice rows, both in one call so a stall told to one
 // side and not the other is never told again at the next sweep (tellUpdateStalled's own reason
-// for one call), and answers whether it wrote them (supervision.enqueue). A phase worker's stall
+// for one call), and answers whether it wrote them (plan.enqueue). A phase worker's stall
 // is read by the architect that owns its issue, and a child's own architect's stall by the
 // architect above that child, as each one's death is. A tree architect's own stall whose end
 // failed its claim over a stop the runtime did not confirm
@@ -224,7 +273,7 @@ func (s *supervision) enqueueStallNotice(ctx context.Context, c supervise.Claim,
 	if claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) && stop.End == supervise.EndFailed && stop.StopUnconfirmed {
 		rows = append(rows, record.ControllerNotice(notice))
 	}
-	return s.enqueue(ctx, c.Issue, rows...)
+	return s.plan.enqueue(ctx, c.Issue, rows...)
 }
 
 // stallBackstopNotice is the kind of the notice above (record's validNoticeKind), beside

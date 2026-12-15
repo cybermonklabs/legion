@@ -16,8 +16,9 @@ import (
 // is the replacement pod's lag to Ready behind its /v1 open plus that grace. For the clustered
 // hub's listener that lag is its startup probe's, at most one 10 s period, since the probe passes
 // only once /v1 serves. gcp:Dispatch's listener turns Ready on /healthz, which the listener
-// answers 200 "starting" from its first answer, before /v1 opens, so that pod is Ready before its
-// bind's clock starts and has no such lag.
+// answers 200 "starting" from its first answer, before /v1 opens (and 503 "waiting" once its start
+// has read a required copied bucket as missing, until the bucket exists), so that pod is Ready
+// before its bind's clock starts and has no such lag.
 const listenerDurableBindDeadlineSeconds = 135.0
 
 // One assertion spans two components here because the clustered hub's listener pod and
@@ -26,10 +27,11 @@ const listenerDurableBindDeadlineSeconds = 135.0
 // would be the other way to hold them equal, and it is the wrong one: naming
 // clusteredHubListenerGraceSeconds in gcp:Dispatch's code would couple the Dispatch listener to
 // the hub's name, and a reader of either pod would have to look the other component up. This
-// test holds them equal instead. It reads the app pod too, which keeps its own 35 s, coupled to
-// stopGrace in packages/envoy/cmd/dispatch/shutdown.go, so a change that moves every grace at
-// once fails here.
+// test holds them equal instead. It reads the app pod too, which keeps its own 35 s by default
+// (terminationGracePeriodSeconds unset), coupled to stopGrace in
+// packages/envoy/cmd/dispatch/shutdown.go, so a change that moves every grace at once fails here.
 func TestDispatchAndClusteredHubListenerPodsStopInsideTheirGrace(t *testing.T) {
+	t.Parallel()
 	hub := runClusteredHub(t, clusteredArgs())
 	dispatch, err := runDispatch(t, dispatchArgs(), true)
 	require.NoError(t, err)

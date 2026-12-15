@@ -1,6 +1,12 @@
 import { basename } from "node:path";
-import { SHELL_COMMAND_REPORT_SEPARATOR } from "@legion/contracts";
+import {
+  MOVED_SESSION_REASON,
+  SHELL_COMMAND_REPORT_SEPARATOR,
+  SHELL_COMMAND_REPORT_TEXT,
+  SHELL_OUTPUT_MAX,
+} from "@legion/contracts/agent-stream";
 import { messageFor } from "@legion/envoy-client/errors";
+import { jsonLineRecord } from "@legion/envoy-client/json-line-record";
 import { killGroup, spawnWatched } from "@legion/envoy-client/process-group";
 import { procmgr } from "@oh-my-pi/pi-utils";
 
@@ -48,11 +54,6 @@ import { procmgr } from "@oh-my-pi/pi-utils";
  * session's own terminal never reaches here, so it keeps the host's own shell mode.
  */
 
-/** Characters of a command's output each of the three texts carries; past it the text is cut and
- *  says so. The CLI keeps a head of a command's output and saves the rest as an artifact; this
- *  bound is the one answering through a Dispatch reply needs, whose body is bounded. */
-export const SHELL_OUTPUT_MAX = 8_000;
-
 /** Bytes of a command's output this module keeps, for the same reason the character cut has. Four
  *  times the character cut, so what is kept always holds more characters than the cut keeps,
  *  whatever the encoding costs. Past it every byte is read and thrown away, so a command that
@@ -64,8 +65,6 @@ const SHELL_OUTPUT_BYTES = 4 * SHELL_OUTPUT_MAX;
  *  group is killed. They end as the pipes close, in milliseconds; this only stops a stream some
  *  process the command left behind still holds from holding the person's reply. */
 const SHELL_DRAIN_GRACE_MS = 1_000;
-
-const NOTHING_PRINTED = "The command printed nothing.";
 
 /** What the agent is told before the command and its output: it is the person's command, not a
  *  request of its own. */
@@ -82,18 +81,34 @@ export interface ShellCommandResult {
   /** One sentence naming the exit status of a command that failed, was killed or was stopped;
    *  undefined for one that exited 0. */
   readonly status: string | undefined;
+  /** Bytes of what the command printed this module held when it ended, which is the most it held
+   *  at any moment: what it keeps only grows, and stops at `SHELL_OUTPUT_BYTES`. The module's own
+   *  count of what a command cost the session, which nothing here decides on. */
+  readonly keptBytes: number;
 }
 
-/** The command a person's message says to run, or undefined for a message that is no command: the
- *  body whose first character is `!`, without that one character and trimmed, as the CLI's own
- *  bang handler trims it. A body that is a bare `!`, or a `!` and blank space, leaves no command
- *  at all: it is no command, and reaches the model as the prompt it is rather than starting an
- *  empty shell. */
-export function shellCommandFrom(body: string): string | undefined {
-  if (!body.startsWith("!")) return undefined;
-  const command = body.slice(1).trim();
-  return command === "" ? undefined : command;
+/** Tests only: the file `runShellCommand` appends one `ShellCommandRecord` to as each command it
+ *  started ends, one JSON line each, so a test across the process boundary reads the limit the
+ *  session armed for a command and what ended it rather than timing the reply. Unset, as every
+ *  deployment runs, nothing is written. */
+export const SHELL_RECORD_FILE = "ENVOY_SHELL_RECORD_FILE";
+
+/** One command's line in `SHELL_RECORD_FILE`: which command of this process it was (`index`, 0 for
+ *  the first `runShellCommand` started), the delay its limit was armed for, and what ended it: the
+ *  limit's timer (`limit`), a stop before it (`stop`), or its own end (`exit`). It holds no text
+ *  of the command, which a person typed and may carry a credential: a test finds its command's
+ *  line by that order. */
+export interface ShellCommandRecord {
+  readonly index: number;
+  readonly armedMs: number;
+  readonly endedBy: "limit" | "stop" | "exit";
 }
+
+/** How many commands `runShellCommand` has started in this process: the next one's `index`. */
+let commandsStarted = 0;
+
+/** Appends each command's line to the file `SHELL_RECORD_FILE` names, where it names one. */
+const recordShellCommand = jsonLineRecord<ShellCommandRecord>(process.env, SHELL_RECORD_FILE);
 
 /** What the host would spawn for a shell command of its own, with this caller's own `-c` in
  *  place of the host's args. `procmgr.getShellConfig()` is the host's own configuration, built
@@ -163,6 +178,11 @@ class BoundedOutput {
     const keep = chunk.length <= room ? chunk : chunk.subarray(0, room);
     this.#kept.set(keep, this.#length);
     this.#length += keep.length;
+  }
+
+  /** How many bytes are kept. */
+  get bytes(): number {
+    return this.#length;
   }
 
   text(): string {
@@ -278,9 +298,12 @@ export async function runShellCommand(
     return {
       cut: false,
       output: "",
-      status: `The command could not start: ${messageFor(error)}.`,
+      status: SHELL_COMMAND_REPORT_TEXT.spawnFailure(messageFor(error)),
+      keptBytes: 0,
     };
   }
+  const index = commandsStarted;
+  commandsStarted += 1;
   // The reads start before the wait: a pipe nobody empties fills, and a command blocked on a
   // full one would never reach its own end.
   const printed = new BoundedOutput();
@@ -306,6 +329,7 @@ export async function runShellCommand(
     // the last process holding them, which is what ends the reads.
     endGroup();
   }
+  recordShellCommand?.({ index, armedMs: options.limitMs, endedBy: ended ?? "exit" });
   await drained(reads);
   const output = printable(printed.text());
   const cut = output.length > SHELL_OUTPUT_MAX;
@@ -313,6 +337,7 @@ export async function runShellCommand(
     cut,
     output: output.slice(0, SHELL_OUTPUT_MAX).trimEnd(),
     status: statusOf(child, ended, options.limitMs),
+    keptBytes: printed.bytes,
   };
 }
 
@@ -337,10 +362,10 @@ function statusOf(
   ended: "limit" | "stop" | undefined,
   limitMs: number
 ): string | undefined {
-  if (ended === "limit") return `The command was stopped after ${limitMs} ms.`;
-  if (ended === "stop") return "The command was stopped.";
-  if (child.signalCode !== null) return `The command was killed by ${child.signalCode}.`;
-  if (child.exitCode !== 0) return `The command ended with exit status ${child.exitCode}.`;
+  if (ended === "limit") return SHELL_COMMAND_REPORT_TEXT.timeout(limitMs);
+  if (ended === "stop") return SHELL_COMMAND_REPORT_TEXT.stopped;
+  if (child.signalCode !== null) return SHELL_COMMAND_REPORT_TEXT.signal(child.signalCode);
+  if (child.exitCode !== 0) return SHELL_COMMAND_REPORT_TEXT.exitStatus(child.exitCode);
   return undefined;
 }
 
@@ -366,7 +391,7 @@ function fenced(output: string): string {
  * reply on Dispatch and the agent's transcript all carry. A command that printed nothing says so,
  * so every `!` message has an answer. The person's line is the first paragraph and the separator
  * follows it, which is the rule the Agents page reads this text back by
- * (`isShellCommandReport`, `@legion/contracts`).
+ * (`completedShellOutput`, `@legion/contracts/agent-stream`).
  *
  * `line` is that message as the person sent it and as Dispatch stored it, the mark and every
  * space around it kept: `! ls` opens with `! ls` and `!ls\t` with `!ls\t`, while `ls` is what
@@ -375,27 +400,21 @@ function fenced(output: string): string {
  * and the view draws the person's line twice.
  */
 export function shellCommandReport(line: string, result: ShellCommandResult): string {
-  const parts = [line, result.output === "" ? NOTHING_PRINTED : fenced(result.output)];
-  if (result.cut) parts.push(`The output was cut at ${SHELL_OUTPUT_MAX} characters.`);
+  const output = result.output === "" ? SHELL_COMMAND_REPORT_TEXT.empty : fenced(result.output);
+  const parts = [line, output];
+  if (result.cut) parts.push(SHELL_COMMAND_REPORT_TEXT.cut);
   if (result.status !== undefined) parts.push(result.status);
   return parts.join(SHELL_COMMAND_REPORT_SEPARATOR);
 }
-
-/** Why nothing was done for a person's message: the session it named is not the one open here,
- *  because a `/new`, a `/resume`, or a move the host made with no event for it put the host on
- *  another conversation. Every text that stops for this ends with this sentence - the two
- *  reports below and the delivery path's own refusal (`MOVED_SESSION_REFUSAL` in
- *  `extensions/envoy.ts`, built from this) - so the words a person reads exist once. */
-export const MOVED_SESSION_REASON = "this session is no longer the one open here.";
 
 /** The report with one sentence more, for a command whose session is not the one open here by
  *  the time it ends: the agent of that session was handed no copy (the `sessionOpen` guard in
  *  `runShellCommandTurn`), so the person reading the reply, and the live view of the session
  *  that ran the command, are told that rather than left to assume the agent read it. The
  *  sentence goes last, so the text still opens with the person's line and the live view still
- *  reads it back (`isShellCommandReport`, `@legion/contracts`). */
+ *  reads it back (`completedShellOutput`, `@legion/contracts/agent-stream`). */
 export function shellCommandWithheldReport(report: string): string {
-  return `${report}${SHELL_COMMAND_REPORT_SEPARATOR}The agent was not handed this output: ${MOVED_SESSION_REASON}`;
+  return `${report}${SHELL_COMMAND_REPORT_SEPARATOR}${SHELL_COMMAND_REPORT_TEXT.withheld}`;
 }
 
 /** The report as the agent reads it in its transcript, under the line that says whose command it
@@ -407,8 +426,7 @@ export function shellCommandMessage(report: string): string {
 }
 
 /** The answer a `!` nothing ran for: the person's line as they sent it, the separator, and the
- *  one sentence saying why nothing ran. The three refusals below are this text and a reason, so
- *  the shape a refusal has is written here alone. */
+ *  one sentence saying why nothing ran. */
 function shellCommandRefusal(line: string, why: string): string {
   return `${line}${SHELL_COMMAND_REPORT_SEPARATOR}The command was not run: ${why}`;
 }
@@ -433,3 +451,6 @@ export function shellCommandShutdownReport(line: string): string {
 export function shellCommandMovedReport(line: string): string {
   return shellCommandRefusal(line, MOVED_SESSION_REASON);
 }
+
+export const SHELL_COMMAND_LATE_REPLY =
+  "The command was not run: it did not return to this session before the 60-second deadline.";

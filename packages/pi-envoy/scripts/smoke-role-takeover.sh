@@ -6,10 +6,12 @@
 # dispatch://INFRA-404/spec); and that once a session holding a role restarts, the role lookup
 # and the session listing name the same holder (INFRA-2747).
 #
-# It builds natsd (packages/envoy/internal/testnats/cmd/natsd) and the listener
-# (packages/envoy/cmd/listener) from this checkout with `go build` and runs both on loopback ports
-# of its own, exactly as packages/envoy-client/test/envoy-stack.ts does, and then drives each row
-# with real client processes:
+# It builds natsd, fixturebuckets and the listener from this checkout, or uses binaries from the
+# directory LEGION_ENVOY_STACK_BIN names. --base-rev and --listener-bin still choose the listener.
+# It starts natsd on loopback, provisions its buckets with fixturebuckets, then starts the listener
+# on loopback, as packages/envoy-client/test/envoy-stack.ts does. natsd listens on a loopback
+# address it claims for itself (127.0.0.1 off Linux), which the smoke reads from its log.
+# Real client processes drive each row:
 #
 #   - one Bun process per Oh My Pi Envoy extension instance (scripts/role-takeover/omp-client.ts),
 #     each loading this checkout's extensions/envoy.ts against the stand-in host the package's own
@@ -88,8 +90,9 @@
 # run waits out the 90 s and refuses with "the listener reported no address it serves on".
 #
 # `--listener-bin <path>` runs that built listener in place of building one, so a control can run
-# a scratch build; natsd is still built from this checkout. A path that is not an executable file
-# is refused, and so is `--listener-bin` beside `--base-rev`, since each chooses the listener.
+# a scratch build; natsd and fixturebuckets still come from this checkout or the directory
+# LEGION_ENVOY_STACK_BIN names. A path that is not an executable file is refused, and so is
+# `--listener-bin` beside `--base-rev`, since each chooses the listener.
 #
 # SMOKE_DROP_ROLE_FROM_COPY=1 turns the INFRA-2747 row into its own control (c-live-restart of
 # dispatch://INFRA-2747/verification): once the restarted process's claim is granted, the row asks
@@ -185,8 +188,8 @@ readonly repo_root
 readonly drivers="${script_dir}/role-takeover"
 readonly channel_server="${repo_root}/packages/claude-envoy/bin/envoy-channel.ts"
 
-# The loopback stack this smoke shares with smoke-registration-stall.sh (--local-stack): the two
-# builds, what each service is run as, when it is up and the ports it reports it bound.
+# The loopback stack this smoke shares with smoke-registration-stall.sh (--local-stack): how it
+# builds the binaries, provisions natsd, starts the services and reads their bound ports.
 # shellcheck source=packages/pi-envoy/scripts/local-stack.sh
 source "${script_dir}/local-stack.sh"
 
@@ -225,6 +228,21 @@ if [[ -n "$listener_bin" ]]; then
 fi
 readonly listener_bin
 
+readonly stack_bin="${LEGION_ENVOY_STACK_BIN:-}"
+if [[ -n "$stack_bin" ]]; then
+  [[ "$stack_bin" == /* ]] ||
+    refuse "LEGION_ENVOY_STACK_BIN must name an absolute directory: ${stack_bin}"
+  missing_stack_bins=()
+  for binary in natsd fixturebuckets listener; do
+    if [[ ! -f "${stack_bin}/${binary}" || ! -x "${stack_bin}/${binary}" ]]; then
+      missing_stack_bins+=("$binary")
+    fi
+  done
+  if ((${#missing_stack_bins[@]} > 0)); then
+    refuse "LEGION_ENVOY_STACK_BIN=${stack_bin} lacks executable regular files: ${missing_stack_bins[*]}"
+  fi
+fi
+
 # SMOKE_DROP_ROLE_FROM_COPY=1 makes the live restart row its own control (row10_live_restart).
 case "${SMOKE_DROP_ROLE_FROM_COPY:-}" in
   "" | 0) drop_role_from_copy=0 ;;
@@ -235,7 +253,8 @@ readonly drop_role_from_copy
 
 [[ -n "${EPOCHREALTIME:-}" ]] || refuse "bash 5 or later is required (EPOCHREALTIME)"
 
-required=(go bun curl jq)
+required=(bun curl jq)
+[[ -n "$stack_bin" && -z "$base_rev" ]] || required=(go "${required[@]}")
 [[ -z "$base_rev" ]] || required+=(jj git tar)
 for tool in "${required[@]}"; do
   command -v "$tool" >/dev/null 2>&1 || refuse "${tool} is required"
@@ -295,6 +314,30 @@ cleanup() {
   for pid in "${service_pids[@]:-}"; do stop_pid "$pid"; done
   if ((passed == 1)); then
     rm -rf "$work"
+  elif [[ -n "${TEST_UNDECLARED_OUTPUTS_DIR:-}" ]]; then
+    local destination file relative retained=1
+    destination="$(mktemp -d "${TEST_UNDECLARED_OUTPUTS_DIR}/role-takeover.XXXXXX")"
+    if [[ -n "$destination" ]]; then
+      # Only regular diagnostics survive Bazel's removal of TMPDIR: no FIFOs, binaries or homes.
+      while IFS= read -r -d '' file; do
+        relative="${file#"$work"/}"
+        if ! mkdir -p "${destination}/$(dirname -- "$relative")" ||
+          ! cp -- "$file" "${destination}/${relative}"; then
+          printf 'smoke-role-takeover: could not retain %s\n' "$file" >&2
+          retained=0
+        fi
+      done < <(
+        find "$work" -maxdepth 1 -type f -name '*.out' -print0
+        find "${work}/logs" "${work}/proxies" -type f -print0
+      )
+      if ((retained == 1)); then
+        printf 'smoke-role-takeover: diagnostics copied to %s\n' "$destination"
+      else
+        printf 'smoke-role-takeover: some diagnostics could not be copied to %s\n' "$destination" >&2
+      fi
+    else
+      printf 'smoke-role-takeover: could not retain diagnostics outside %s\n' "$work" >&2
+    fi
   else
     printf 'smoke-role-takeover: kept %s (each client'"'"'s stdout, the listener and natsd logs, and every proxy'"'"'s request log)\n' "$work"
   fi
@@ -315,9 +358,8 @@ wait_for() {
 # ---- the results -------------------------------------------------------------------------------
 # One row of R8's table (or one of A5's own claims), its outcome and the evidence for it. A failed
 # check never stops the run: every row is driven, so one run says which rows hold and which do not.
-row_names=()
-row_outcomes=()
-row_details=()
+row_count=0
+failed_rows=()
 current_row=""
 current_failure=""
 current_evidence=""
@@ -355,21 +397,27 @@ evidence() {
   current_evidence="$1"
 }
 
+# end_row: prints the row's verdict line, `PASS: <row> — <evidence>` or `FAIL: <row> — <its first
+# failure>`, as the row ends. The end of the run lists each failed row again.
 end_row() {
-  row_names+=("$current_row")
+  local outcome=PASS detail="$current_evidence"
   if [[ -n "$current_failure" ]]; then
-    row_outcomes+=("FAIL")
-    row_details+=("$current_failure")
-  else
-    row_outcomes+=("PASS")
-    row_details+=("$current_evidence")
+    outcome=FAIL
+    detail="$current_failure"
+    failed_rows+=("${current_row} — ${current_failure}")
   fi
+  row_count=$((row_count + 1))
+  printf '%s: %s — %s\n' "$outcome" "$current_row" "$detail"
   current_row=""
 }
 
 # ---- the services ------------------------------------------------------------------------------
 note "scratch ${work}"
-note "bun $(bun --version), $(go version)"
+if command -v go >/dev/null 2>&1; then
+  note "bun $(bun --version), $(go version)"
+else
+  note "bun $(bun --version)"
+fi
 
 listener_source="${repo_root}/packages/envoy"
 listener_under_test="the listener built from this working copy"
@@ -388,41 +436,55 @@ if [[ -n "$base_rev" ]]; then
 fi
 readonly listener_source
 
-note "building natsd from ${repo_root}/packages/envoy"
-build_natsd "${repo_root}/packages/envoy" "${work}/bin/natsd" ||
-  refuse "go build of natsd failed (the reason is above)"
+if [[ -n "$stack_bin" ]]; then
+  natsd_exe="${stack_bin}/natsd"
+  fixturebuckets_exe="${stack_bin}/fixturebuckets"
+  note "natsd and fixturebuckets are in ${stack_bin} (LEGION_ENVOY_STACK_BIN)"
+else
+  natsd_exe="${work}/bin/natsd"
+  fixturebuckets_exe="${work}/bin/fixturebuckets"
+  note "building natsd and fixturebuckets from ${repo_root}/packages/envoy"
+  build_natsd "${repo_root}/packages/envoy" "$natsd_exe" &&
+    build_fixturebuckets "${repo_root}/packages/envoy" "$fixturebuckets_exe" ||
+    refuse "go build of natsd or fixturebuckets failed (the reason is above)"
+fi
 if [[ -n "$listener_bin" ]]; then
   # A build made elsewhere, such as a control's scratch tree, run as it is: nothing here builds
   # or copies it.
   listener_exe="$listener_bin"
   listener_under_test="the listener at ${listener_bin}"
   note "the listener is ${listener_bin} (--listener-bin); every client is this working copy's"
+elif [[ -n "$stack_bin" && -z "$base_rev" ]]; then
+  listener_exe="${stack_bin}/listener"
+  listener_under_test="the listener at ${listener_exe}"
+  note "the listener is ${listener_exe} (LEGION_ENVOY_STACK_BIN)"
 else
   listener_exe="${work}/bin/listener"
   note "building the listener from ${listener_source}"
   build_listener "$listener_source" "$listener_exe" ||
     refuse "go build of the listener failed (the reason is above)"
 fi
-readonly listener_exe listener_under_test
+readonly natsd_exe fixturebuckets_exe listener_exe listener_under_test
 ((drop_role_from_copy == 0)) ||
   note "SMOKE_DROP_ROLE_FROM_COPY=1: the live restart row drops its role from the listener's copy of the role claims"
 
 # natsd and the listener each bind ports the kernel chooses and report them, so no port of theirs
 # is one this script picked and another process could have taken first.
-set_natsd_argv "${work}/bin/natsd" "${work}/nats-store" monitor
+set_natsd_argv "$natsd_exe" "${work}/nats-store" monitor
 (exec env -i PATH="$PATH" HOME="${work}/nats-home" "${natsd_argv[@]}") \
   >"${work}/logs/natsd.log" 2>&1 &
 service_pids+=($!)
 wait_for 60 natsd_serving "${work}/logs/natsd.log" ||
   refuse "natsd did not start: $(tail -n 5 "${work}/logs/natsd.log")"
-nats_port="" monitor_port=""
-if ! natsd_port "${work}/logs/natsd.log" client nats_port ||
-  ! natsd_port "${work}/logs/natsd.log" monitor monitor_port; then
-  refuse "natsd is serving but reported no client or monitoring port: $(tail -n 5 "${work}/logs/natsd.log")"
-fi
-readonly nats_port monitor_port
-readonly nats_url="nats://127.0.0.1:${nats_port}"
-note "natsd serves ${nats_url} (monitoring 127.0.0.1:${monitor_port})"
+natsd_address "${work}/logs/natsd.log" client nats_address ||
+  refuse "natsd named no client address: $(tail -n 5 "${work}/logs/natsd.log")"
+natsd_address "${work}/logs/natsd.log" monitor monitor_address ||
+  refuse "natsd named no monitor address: $(tail -n 5 "${work}/logs/natsd.log")"
+readonly nats_address monitor_address
+readonly nats_url="nats://${nats_address}"
+note "natsd serves ${nats_url} (monitoring ${monitor_address})"
+provision_natsd "$fixturebuckets_exe" "$nats_url" "${work}/logs/fixturebuckets.log" ||
+  refuse "fixturebuckets could not provision natsd: $(tail -n 5 "${work}/logs/fixturebuckets.log")"
 
 # The two windows this run's listener carries are appended to the assignments local-stack.sh
 # hands out, so the two smokes that share that file are run exactly as they were.
@@ -1113,17 +1175,13 @@ row10_live_restart
 note "every row is driven; the rows took $((SECONDS - started_at))s"
 
 printf '\n'
-failures=0
-for index in "${!row_names[@]}"; do
-  printf '%s: %s — %s\n' "${row_outcomes[$index]}" "${row_names[$index]}" "${row_details[$index]}"
-  [[ "${row_outcomes[$index]}" == PASS ]] || failures=$((failures + 1))
-done
-printf '\n'
-if ((failures > 0)); then
+if ((${#failed_rows[@]} > 0)); then
+  printf 'did not hold: %s\n' "${failed_rows[@]}"
+  printf '\n'
   printf 'SMOKE ROLE TAKEOVER FAIL: %d of %d rows did not hold against %s\n' \
-    "$failures" "${#row_names[@]}" "$listener_under_test"
+    "${#failed_rows[@]}" "$row_count" "$listener_under_test"
   exit 1
 fi
 passed=1
 printf 'SMOKE ROLE TAKEOVER PASS: all %d rows held against %s\n' \
-  "${#row_names[@]}" "$listener_under_test"
+  "$row_count" "$listener_under_test"

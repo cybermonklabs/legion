@@ -1,5 +1,11 @@
 package gcp
 
+import (
+	"testing"
+
+	corev1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/core/v1"
+)
+
 // CloudConfig is the hub VM's cloud-config document, for the tests outside the package.
 type CloudConfig = cloudConfig
 
@@ -13,6 +19,23 @@ var (
 	ScriptContext                    = scriptContext
 	UntilTheTestDeadline             = untilTheTestDeadline
 )
+
+// ScriptTests are the tests inside the package whose stand-ins and scripts take a path under the
+// test's own directory as shell text, the tailnet service's (tailnet_service_test.go), each by its
+// name, for the test outside the package that runs them again under GOTMPDIRs and TMPDIRs whose
+// names a script reads (quoted_paths_test.go).
+var ScriptTests = map[string]func(*testing.T){
+	"TestTailnetServiceAdvertiserExitsOnSIGTERM":                        TestTailnetServiceAdvertiserExitsOnSIGTERM,
+	"TestTailnetServiceIsReadyOnlyOnceApproved":                         TestTailnetServiceIsReadyOnlyOnceApproved,
+	"TestTailnetServiceRecoversAStuckAdvertisement":                     TestTailnetServiceRecoversAStuckAdvertisement,
+	"TestTailnetServiceStaysQuietWhileDraining":                         TestTailnetServiceStaysQuietWhileDraining,
+	"TestTailnetServiceFollowsANewNode":                                 TestTailnetServiceFollowsANewNode,
+	"TestTailnetServiceWithACertificateAdvertisesOnlyTheFlaggedNode":    TestTailnetServiceWithACertificateAdvertisesOnlyTheFlaggedNode,
+	"TestTailnetServiceWithACertificateIsReadyOnlyApprovedAndHoldingIt": TestTailnetServiceWithACertificateIsReadyOnlyApprovedAndHoldingIt,
+	"TestTailnetServiceWithACertificateBoundsItsOrders":                 TestTailnetServiceWithACertificateBoundsItsOrders,
+	"TestTailnetServicePreStopDrainsThenLogsOut":                        TestTailnetServicePreStopDrainsThenLogsOut,
+	"TestTailnetServiceProbes":                                          TestTailnetServiceProbes,
+}
 
 // ResolveNatsHub is newSettings' refusal, for gcp_test's refusal table, which needs no engine.
 func ResolveNatsHub(args *NatsHubArgs) error {
@@ -236,9 +259,9 @@ func DispatchKubeconfig(endpoint, ca, name string) string {
 }
 
 // DispatchListenerEnvError resolves the listener container's environment from the one NATS URL,
-// for the refusal tests, with the front door's proxy in the default namespace: nil when the URL
-// renders an environment.
+// for the refusal tests, with the front door's proxy in the default namespace and no NATS
+// credential, which no refusal of the URL reads: nil when the URL renders an environment.
 func DispatchListenerEnvError(hostname, url string) error {
-	_, err := dispatchListenerEnv(dispatchSettings{hostname: hostname, namespace: defaultDispatchNamespace}, hostname+"-listener", url)
+	_, err := dispatchListenerEnv(dispatchSettings{hostname: hostname, namespace: defaultDispatchNamespace}, corev1.EnvVarArgs{}, hostname+"-listener", url)
 	return err
 }

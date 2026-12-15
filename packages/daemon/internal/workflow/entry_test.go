@@ -37,7 +37,7 @@ var seededRaisedAt = time.Date(2026, 9, 20, 0, 0, 0, 0, time.UTC)
 // number on the start's payload, all in the transition's own transaction. The issue's run cannot
 // do this work: one run holds every phase entry, so the testing phase the tester is given after a
 // failed round and an implementing pass has to be told from the testing phase before it by
-// something the run does not carry (api/handoff.go).
+// something the run does not carry (intake.EntryFence).
 //
 // Entering one phase twice is the case that proves the number is raised rather than set: the
 // implementer is started in implementing, completes, and is started there again, which leaves its
@@ -163,8 +163,8 @@ func TestTheBootsResumeRaisesNoEntry(t *testing.T) {
 	if len(starts) != 1 || !starts[0].ResumeTask {
 		t.Fatalf("the boot queued %+v, want the one resume start", starts)
 	}
-	if starts[0].Entry != 0 {
-		t.Fatalf("the resume start is of entry %d, want none: it hands the worker no new task", starts[0].Entry)
+	if starts[0].Entry != seededEntry || !starts[0].ResendEntry {
+		t.Fatalf("the resume start is %+v, want the existing entry %d as its fence", starts[0], seededEntry)
 	}
 	assertEntryUntouched(t, pool, claim.RoleImplementer, "the resume")
 }
@@ -219,7 +219,7 @@ func TestAProductionChecksLookRaisesNoEntry(t *testing.T) {
 // A re-admitted tree's promotion hands its mid-phase member's role the work of its phase again,
 // so it raises that role's entry and writes the resume task as the work of the new entry. The
 // re-admission cleared the task the earlier entry named with the rest of the generation
-// (record.Store.ClearTreeGeneration), so the record would otherwise name an entry whose work
+// (Engine.ClearTreeGeneration), so the record would otherwise name an entry whose work
 // nothing could send again.
 func TestThePromotionsStartRaisesTheEntryAndWritesItsTask(t *testing.T) {
 	t.Parallel()
@@ -235,7 +235,11 @@ func TestThePromotionsStartRaisesTheEntryAndWritesItsTask(t *testing.T) {
 	engine := testEngine(config.DesignGateRootIssues, nil)
 
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := engine.StartPromotedWorker(ctx, tx, issue, claim.RoleImplementer, false)
+		s, err := engine.PromotedScope(ctx, tx, issue, claim.RoleImplementer)
+		if err != nil {
+			return err
+		}
+		_, err = engine.StartPromotedWorker(ctx, tx, s, claim.RoleImplementer, false, nil)
 		return err
 	})
 
@@ -257,9 +261,9 @@ func TestThePromotionsStartRaisesTheEntryAndWritesItsTask(t *testing.T) {
 }
 
 // The entry a start raises carries the move that raised it: whether that start was a move back
-// to an earlier phase. One rule reads it, the completion route's entry fence
-// (record.PhaseRow.EntryMovedBack, api/handoff.go), and nothing else of the record can answer
-// it (record.PhaseRow.EntryMovedBack says why no count can).
+// to an earlier phase. One rule reads it, the entry fence (intake.EntryFence), which the
+// completion route judges and the workflow's handoff again (record.PhaseRow.EntryMovedBack), and
+// nothing else of the record can answer it (record.PhaseRow.EntryMovedBack says why no count can).
 //
 // Both readings are written, never only the true one: a row whose standing entry a move back
 // raised is handed a forward move's entry next, and a value left behind would make the fence
@@ -335,7 +339,11 @@ func TestTheWorkAnEntryNamesIsSentOnce(t *testing.T) {
 			seedPhase(t, pool, merger)
 
 			seedRecord(t, pool, func(tx pgx.Tx) error {
-				return engine.SendOwedEntry(t.Context(), tx, issue, claim.RoleMerger, merger)
+				s, err := engine.PromotedScope(t.Context(), tx, issue, claim.RoleMerger)
+				if err != nil {
+					return err
+				}
+				return engine.SendOwedEntry(t.Context(), tx, s, claim.RoleMerger, merger)
 			})
 
 			starts := superviseRowsOf(t, pool, entryIssue, "start")
@@ -370,15 +378,14 @@ func TestTheReadyOfAWorkerBehindItsEntrySendsThatEntrysWork(t *testing.T) {
 		name string
 		// given is the entry the claim was last queued a task of (record.RoleClaim.GivenEntry).
 		given int64
-		// want is the task the ready must send, "" for the phase's resume task (phaseResumeTask), and
-		// entry the entry that start must be of: the row's own for the work it names, and none for
-		// the resume, which hands the claim no work it was not already on.
+		// want is the task the ready must send, "" for the phase's resume task (phaseResumeTask).
+		// Both starts carry the existing phase entry as their fence; a level resume marks it as resend.
 		want   string
 		entry  int64
 		resume bool
 	}{
 		{name: "behind the entry its row names", given: seededEntry - 1, want: seededEntryTask, entry: seededEntry},
-		{name: "level with the entry its row names", given: seededEntry, resume: true},
+		{name: "level with the entry its row names", given: seededEntry, entry: seededEntry, resume: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -402,9 +409,9 @@ func TestTheReadyOfAWorkerBehindItsEntrySendsThatEntrysWork(t *testing.T) {
 			if tc.resume {
 				want = phaseResumeTask(t, pool, engine, entryIssue)
 			}
-			if start.Task != want || start.Entry != tc.entry || start.ResumeTask != tc.resume {
-				t.Fatalf("the ready of a claim given entry %d under a row at entry %d sent %q at entry %d, resume task %t; want %q at entry %d, resume task %t",
-					tc.given, seededEntry, start.Task, start.Entry, start.ResumeTask, want, tc.entry, tc.resume)
+			if start.Task != want || start.Entry != tc.entry || start.ResumeTask != tc.resume || start.ResendEntry != tc.resume {
+				t.Fatalf("the ready of a claim given entry %d under a row at entry %d sent %q at entry %d, resume %t, resend %t; want %q at entry %d, resume and resend %t",
+					tc.given, seededEntry, start.Task, start.Entry, start.ResumeTask, start.ResendEntry, want, tc.entry, tc.resume)
 			}
 			assertEntryUntouched(t, pool, claim.RoleTester, "the ready")
 		})
@@ -426,7 +433,11 @@ func phaseResumeTask(t *testing.T, pool *pgxpool.Pool, engine *Engine, key strin
 	if err != nil || issue == nil {
 		t.Fatalf("read %s for its resume task: the record holds it %t, error %v", key, issue != nil, err)
 	}
-	task, err := engine.ResumeTask(ctx, tx, *issue)
+	s, err := engine.PromotedScope(ctx, tx, *issue, RoleFor(issue.Phase))
+	if err != nil {
+		t.Fatalf("read the scope of %s for its resume task: %v", key, err)
+	}
+	task, err := engine.ResumeTask(ctx, tx, s)
 	if err != nil {
 		t.Fatalf("compose %s's resume task: %v", key, err)
 	}

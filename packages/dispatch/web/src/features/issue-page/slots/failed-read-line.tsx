@@ -4,9 +4,6 @@ import { pageFailedText, pageHeaderControl } from "../../../theme/classes";
 import { pageChrome } from "../page-structure";
 import { CONTROL_LABELS } from "../page-words";
 
-/** The Retry of a failed read's line, the one control the line draws. */
-export const FAILED_READ_RETRY = "[data-failed-read] button";
-
 /**
  * What a failed read's line calls as it leaves the page with the focus in it: the box the stage
  * draws its slot in (`StageBox`, `stage.tsx`) - a view's, in `ViewStage`, and the outline's -
@@ -18,9 +15,8 @@ export const FailedLineLeaves = createContext<(() => void) | undefined>(undefine
 
 export interface FailedReadLineProps {
   /** Which failure the line says, which keys its alert: a read's `errorUpdateCount`, as the
-   *  outline gives it for a read its rows come from (`outline-reads.ts`); for the names, the
-   *  count of their reads' failures since every one of them last answered
-   *  (`NamesFailure.failure`); or for an address's item whose read failed, the failures of that
+   *  outline gives it for a read its rows come from (`outline-reads.ts`); for the names,
+   *  `NamesFailure.failure`; or for an address's item whose read failed, the failures of that
    *  read since the address was followed (`address-target.ts`'s landing `failure`, through
    *  `slots/body.tsx`'s `ItemReadFailed`). The last two are no read's own count. Where it is not
    *  given, the line counts the failures it sees itself: each run it saw end while it stayed
@@ -32,6 +28,8 @@ export interface FailedReadLineProps {
   onRetry: () => void;
   /** Whether the read runs again (TanStack Query's `isFetching`). */
   retrying: boolean;
+  /** Where false, the message carries no live role, so a screen reader does not say it. */
+  speaks?: boolean;
 }
 
 /**
@@ -59,6 +57,7 @@ export function FailedReadLine({
   message,
   onRetry,
   retrying,
+  speaks = true,
 }: FailedReadLineProps): ReactNode {
   const leaves = useContext(FailedLineLeaves);
   // The failures the line has seen while drawn, for a view that names none: a run it saw end left
@@ -82,7 +81,11 @@ export function FailedReadLine({
   );
   return (
     <div className="flex flex-wrap items-center gap-3 text-sm" data-failed-read="" ref={line}>
-      <p className={pageFailedText} key={failure ?? next.failures} role="alert">
+      <p
+        className={pageFailedText}
+        key={failure ?? next.failures}
+        role={speaks ? "alert" : undefined}
+      >
         {message}
       </p>
       <button

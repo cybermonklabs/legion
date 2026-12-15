@@ -1,5 +1,3 @@
-// dialChannelNats: the channel server's NATS connection, opened with the session's credential and,
-// where that is the broker token, kept renewed for the connection's life and stopped on request.
 import { afterEach, expect, jest, spyOn, test } from "bun:test"
 import { mkdir, writeFile } from "node:fs/promises"
 import { connect, createServer, type Socket } from "node:net"
@@ -23,7 +21,6 @@ import {
 import { dialChannelNats } from "../src/channel-connection"
 import { channelConnectionName } from "../src/installed-build"
 
-/** Each row's home, removed after it, failed or not. */
 const makeDirectory = temporaryDirectories("channel-nats")
 
 /** The resolver's error for `host`, as Bun throws it through nats.js: its text names the host. */
@@ -134,7 +131,6 @@ test("dialChannelNats keeps the broker token renewed until it is stopped", async
     (text) => warnings.push(text),
     fake.dial,
   )
-  // The token is taken before the dial, so the first CONNECT presents the first one minted.
   const [first] = broker.minted
   if (first === undefined) throw new Error("the broker minted no token before the dial")
   expect(fake.presented).toEqual([first])
@@ -222,7 +218,6 @@ test("a pod session registered past the trade deadline still comes up, admitted"
     (error: unknown) => (error instanceof Error ? error.message : String(error)),
   )
   if (typeof opened === "string") throw new Error(`the channel server's start failed: ${opened}`)
-  // Admitted with the token traded once the registration landed.
   const [first] = minted
   if (first === undefined) throw new Error("the broker minted no token before the dial")
   expect(fake.presented).toEqual([first])
@@ -404,14 +399,12 @@ test("a first dial whose broker token the hub refuses twice drops it, presents t
     { delay: () => credential.ready(), random: () => 0 },
   )
   opened.stop()
-  // The start's token, and the one traded at the drop, which the third dial presented.
   expect(minted).toHaveLength(2)
   expect(fake.presented).toEqual(minted.slice(1))
   expect(warnings.filter((text) => text.includes(NATS_DIAL_TOKEN_DROPPED))).toHaveLength(1)
 }, 15_000)
 
 test("dialChannelNats runs no keeper and no follow for a connection with no broker token", async () => {
-  // The clock is the row's: moved an hour on, every timer the start left behind has fired.
   jest.useFakeTimers()
   try {
     const fake = fakeDial()
@@ -531,7 +524,6 @@ test("a token holding an unencoded / is named by none of its segments", async ()
 
 test("a stop ends the wait for the token and for the dial, and closes a connection made late", async () => {
   const STOPPING = "the channel server stopped before its NATS subscriptions reached the server"
-  // The dial: pending until after the stop, then a connection the stop must close.
   const made = Promise.withResolvers<NatsConnection>()
   let closed = 0
   const late = {
@@ -548,7 +540,6 @@ test("a stop ends the wait for the token and for the dial, and closes a connecti
     },
     "claude-envoy-channel-ses_stop",
     () => {},
-    // The stop lands once the dial has begun.
     () => {
       queueMicrotask(() => stopping.abort())
       return made.promise
@@ -563,7 +554,6 @@ test("a stop ends the wait for the token and for the dial, and closes a connecti
   await turn()
   expect(closed).toBe(1)
 
-  // The token: a trade that never answers is waited for no longer than the stop.
   const waiting = new AbortController()
   // A broker credential whose trade never answers; nothing else of it is reached before the dial.
   // The stop lands once the wait for the token has begun.
@@ -592,7 +582,6 @@ test("a stop ends the wait for the token and for the dial, and closes a connecti
   expect(await trading).toBe(STOPPING)
 })
 
-/** One dial, for a row that reads the line a dial that fails for good throws. */
 const DIAL_ONCE = { firstDelayMs: 0, maxDelayMs: 0, budgetMs: 0 }
 /** The channel server's own waits, scaled down, still for its life. */
 const QUICK_FOR_LIFE = { firstDelayMs: 5, maxDelayMs: 5, budgetMs: Number.POSITIVE_INFINITY }

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/testpool"
 )
 
 // registrarA and registrarB are two daemons' login accounts, the registrars the writes below
@@ -39,14 +40,14 @@ func TestAWriteWithoutAThumbprintKeepsTheBinding(t *testing.T) {
 	if stored, err := s.RegisterPodSession(ctx, registrarA, pod, session, "", 0); err != nil || stored.JKT != kB {
 		t.Fatalf("RegisterPodSession with no thumbprint = %+v, %v; want the binding to %s kept", stored, err, kB)
 	}
-	if registered, err := s.PodSessionRegistered(ctx, pod, session, kA); registered || !errors.Is(err, oauthstore.ErrPodSessionBoundToAnotherKey) {
-		t.Fatalf("PodSessionRegistered with %s after a write naming no key = %t, %v; want false, ErrPodSessionBoundToAnotherKey: the write removed the binding to %s", kA, registered, err, kB)
+	if registered, err := s.PodSessionRegistered(ctx, pod, session, kA); registered != "" || !errors.Is(err, oauthstore.ErrPodSessionBoundToAnotherKey) {
+		t.Fatalf("PodSessionRegistered with %s after a write naming no key = %q, %v; want no registrar, ErrPodSessionBoundToAnotherKey: the write removed the binding to %s", kA, registered, err, kB)
 	}
-	if registered, err := s.PodSessionRegistered(ctx, pod, session, kB); !registered || err != nil {
-		t.Fatalf("PodSessionRegistered with %s = %t, %v; want true", kB, registered, err)
+	if registered, err := s.PodSessionRegistered(ctx, pod, session, kB); registered == "" || err != nil {
+		t.Fatalf("PodSessionRegistered with %s = %q, %v; want a registrar", kB, registered, err)
 	}
-	if registered, err := s.PodSessionRegistered(ctx, pod, "another-session", kB); registered || err != nil {
-		t.Fatalf("PodSessionRegistered for a session never registered = %t, %v; want false and no error", registered, err)
+	if registered, err := s.PodSessionRegistered(ctx, pod, "another-session", kB); registered != "" || err != nil {
+		t.Fatalf("PodSessionRegistered for a session never registered = %q, %v; want no registrar and no error", registered, err)
 	}
 }
 
@@ -66,11 +67,11 @@ func TestALateOlderGenerationLeavesTheNewerKey(t *testing.T) {
 	if err != nil || late.JKT != kB || late.Generation != 2 || !late.ExpiresAt.Equal(newer.ExpiresAt) {
 		t.Fatalf("a late write with %s at generation 1 after %s at generation 2 = %+v, %v; want it answered the unchanged row %+v: the old incarnation's write put its key back", kA, kB, late, err, newer)
 	}
-	if registered, err := s.PodSessionRegistered(ctx, pod, session, kA); registered || !errors.Is(err, oauthstore.ErrPodSessionBoundToAnotherKey) {
-		t.Fatalf("PodSessionRegistered with the old key %s = %t, %v; want false, ErrPodSessionBoundToAnotherKey", kA, registered, err)
+	if registered, err := s.PodSessionRegistered(ctx, pod, session, kA); registered != "" || !errors.Is(err, oauthstore.ErrPodSessionBoundToAnotherKey) {
+		t.Fatalf("PodSessionRegistered with the old key %s = %q, %v; want no registrar, ErrPodSessionBoundToAnotherKey", kA, registered, err)
 	}
-	if registered, err := s.PodSessionRegistered(ctx, pod, session, kB); !registered || err != nil {
-		t.Fatalf("PodSessionRegistered with the new key %s = %t, %v; want true", kB, registered, err)
+	if registered, err := s.PodSessionRegistered(ctx, pod, session, kB); registered == "" || err != nil {
+		t.Fatalf("PodSessionRegistered with the new key %s = %q, %v; want a registrar", kB, registered, err)
 	}
 }
 
@@ -225,7 +226,7 @@ func newStoreDefaulting(t *testing.T, isolation string) (*oauthstore.Store, *pgx
 	if err != nil {
 		t.Fatalf("set the test database's default_transaction_isolation to %s: %v", isolation, err)
 	}
-	pool, err := pgxpool.New(ctx, dsn)
+	pool, err := testpool.NewPool(ctx, dsn)
 	if err != nil {
 		t.Fatalf("open pool: %v", err)
 	}
@@ -600,10 +601,10 @@ func TestAWriteTakesARowNoLiveRegistrationOfItsOwnHolds(t *testing.T) {
 			registered, err := s.PodSessionRegistered(ctx, c.pod, c.session, kOld)
 			var released *oauthstore.PodSessionReleasedError
 			switch {
-			case c.released && (registered || !errors.As(err, &released) || !errors.Is(err, oauthstore.ErrPodSessionReleased) || released.Registrar != registrarA):
-				t.Fatalf("PodSessionRegistered of %s with its own key = %t, %v; want false, ErrPodSessionReleased naming %s", c.what, registered, err, registrarA)
-			case !c.released && (registered || err != nil):
-				t.Fatalf("PodSessionRegistered of %s with its own key = %t, %v; want false and no error, as for no registration", c.what, registered, err)
+			case c.released && (registered != "" || !errors.As(err, &released) || !errors.Is(err, oauthstore.ErrPodSessionReleased) || released.Registrar != registrarA):
+				t.Fatalf("PodSessionRegistered of %s with its own key = %q, %v; want no registrar, ErrPodSessionReleased naming %s", c.what, registered, err, registrarA)
+			case !c.released && (registered != "" || err != nil):
+				t.Fatalf("PodSessionRegistered of %s with its own key = %q, %v; want no registrar and no error, as for no registration", c.what, registered, err)
 			}
 
 			stored, err := s.RegisterPodSession(ctx, registrarA, c.pod, c.session, c.jkt, 1)
@@ -625,8 +626,8 @@ func TestAWriteTakesARowNoLiveRegistrationOfItsOwnHolds(t *testing.T) {
 				t.Fatalf("%s's write of generation 1 with %q to %s = %+v, %v, leaving the row %s; want it applied, bound to %q at generation 1, expiring a retention from now, replacing %s, and the row %s: the row is taken whole",
 					registrarA, c.jkt, c.what, stored, err, row, c.jkt, kOld, want)
 			}
-			if registered, err := s.PodSessionRegistered(ctx, c.pod, c.session, kNew); !registered || err != nil {
-				t.Fatalf("PodSessionRegistered of %s with %s after %s's write took it = %t, %v; want true", c.what, kNew, registrarA, registered, err)
+			if registered, err := s.PodSessionRegistered(ctx, c.pod, c.session, kNew); registered == "" || err != nil {
+				t.Fatalf("PodSessionRegistered of %s with %s after %s's write took it = %q, %v; want a registrar", c.what, kNew, registrarA, registered, err)
 			}
 		})
 	}

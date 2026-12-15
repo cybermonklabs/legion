@@ -3,6 +3,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { ID_AMBIGUOUS } from "@legion/contracts";
 import {
+  type FetchStatus,
   QueryClient,
   QueryClientProvider,
   type QueryKey,
@@ -12,8 +13,10 @@ import {
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
+import * as ts from "typescript";
 
 import {
+  type CorrectionFeed,
   correction,
   correctionFeed,
   DELETION,
@@ -22,6 +25,10 @@ import {
 } from "../__tests__/correction-feed";
 import { graphNode } from "../__tests__/graph-fixture";
 import { messageCorrectionFields } from "../__tests__/message-fixture";
+import { sentRequest } from "../__tests__/stop-late-write";
+import { stripComments } from "../__tests__/strip-comments";
+import { heldSends } from "../features/conversation/held-sends";
+import { saveCommentEdit } from "../features/conversation/send-request";
 import { useMarginItems } from "../features/margin/useMarginItems";
 import { replyRow } from "../features/threads/replies-fixture";
 import { ApiError, ambiguousItems, api } from "./client";
@@ -46,11 +53,10 @@ import type {
   ReferenceLink,
 } from "./types";
 
-// R2 and R3 of dispatch://INFRA-1523, and the architect's ruling of 2026-11-20 07:46Z and 07:48Z:
-// a correction writes its own facts into every cached family whose answer holds a comment or an
+// A correction writes its own facts into every cached family whose answer holds a comment or an
 // issue message, or a copy of one's body or marks (`markCorrectedPost`), so a refetch that fails
-// shows no old words. The list of those families was made by hand and missed two (test round
-// 43), so it is derived here: the families the web app's source keys a query under, read as
+// shows no old words. A list of those families made by hand misses some, so it is derived here:
+// the families the web app's source keys a query under, read as
 // census query C-Q1 reads them (class C of the surface census), are each written
 // (`CORRECTED_POST_FAMILIES`) or listed as holding no post with why (`NO_POST_FAMILIES`), and
 // each listed family is still keyed somewhere.
@@ -68,16 +74,22 @@ function sourceFiles(directory: string): string[] {
   });
 }
 
-/** One source file, by its path from `web/src`, with its text. */
+/** One source file, by its path from `web/src`, with its text, its comments taken out and its
+ *  lines where they were (`stripComments`): TypeScript decides what is a comment, so a `//` or a
+ *  `/*` inside a string, a template or a regular expression is code. */
 interface Source {
   readonly path: string;
   readonly text: string;
 }
 
-const SOURCES: readonly Source[] = sourceFiles(SOURCE_ROOT).map((path) => ({
-  path: relative(SOURCE_ROOT, path),
-  text: readFileSync(path, "utf8"),
-}));
+/** The source file at `path`, from `web/src`, as this test reads its `text`. */
+function sourceOf(path: string, text: string): Source {
+  return { path, text: stripComments(text, path) };
+}
+
+const SOURCES: readonly Source[] = sourceFiles(SOURCE_ROOT).map((path) =>
+  sourceOf(relative(SOURCE_ROOT, path), readFileSync(path, "utf8"))
+);
 
 /** C-Q1's own expression, `queryKey: *\[ *"[a-zA-Z_-]+"( *, *"[a-zA-Z_-]+")?`, held at the
  *  `queryKey:` it is tried at. */
@@ -109,7 +121,7 @@ function quotedEnd(text: string, from: number): number {
 }
 
 /** The expression that starts at `from`: up to the first `,` or `;` at its own depth, or the
- *  bracket that closes the one it stands in, with its comments left out. */
+ *  bracket that closes the one it stands in. */
 function expressionAt(text: string, from: number): string {
   let depth = 0;
   let at = from;
@@ -120,16 +132,6 @@ function expressionAt(text: string, from: number): string {
       const end = quotedEnd(text, at);
       expression += text.slice(at, end);
       at = end;
-      continue;
-    }
-    if (char === "/" && text[at + 1] === "/") {
-      const end = text.indexOf("\n", at);
-      at = end < 0 ? text.length : end;
-      continue;
-    }
-    if (char === "/" && text[at + 1] === "*") {
-      const end = text.indexOf("*/", at);
-      at = end < 0 ? text.length : end + 2;
       continue;
     }
     if ("([{".includes(char)) depth += 1;
@@ -258,9 +260,9 @@ function bindingsOf(name: string, path: string, at: number): readonly Binding[] 
 }
 
 /** What a computed key resolves to: the families it can name, or a key another site keys a query
- *  under (`someQuery(…).queryKey`), which the test counts there, or a type, where the colon
- *  annotates a parameter or a field and keys nothing. */
-type Resolved = readonly string[] | "named elsewhere" | "a type";
+ *  under (`someQuery(…).queryKey`), which the test counts there. A colon that annotates a
+ *  parameter or a field never reaches here: `keyProperties` reads object-literal properties alone. */
+type Resolved = readonly string[] | "named elsewhere";
 
 /** The families `expression`, a key as written at `at` in `path`, names; undefined where no rule
  *  here reads it. */
@@ -290,6 +292,9 @@ function keyFamilies(
     if (returns.length === 0 || returns.some((one) => one === undefined)) return undefined;
     return returns.flatMap((one) => (Array.isArray(one) ? one : []));
   }
+  // An empty key is the prefix of every key, which a refresh narrows by its `when`: it keys no
+  // query, so it names no family.
+  if (/^\[\s*\]$/u.test(bare)) return [];
   if (bare.startsWith("[")) {
     const head = /^\[\s*"([a-zA-Z_-]+)"(?:\s*,\s*"([a-zA-Z_-]+)")?/u.exec(bare);
     if (head !== null) return [familyName(head[1] ?? "", head[2])];
@@ -299,6 +304,8 @@ function keyFamilies(
       : keyFamilies(expressionAt(bare, spread[0].length), path, at, seen);
   }
   if (/\.queryKey$/u.test(bare)) return "named elsewhere";
+  // A key of `undefined` names no query, so it names no family.
+  if (bare === "undefined") return [];
   const name = /^[a-zA-Z_$][\w$]*$/u.exec(bare)?.[0];
   const called = /^([a-zA-Z_$][\w$]*)\s*\(/u.exec(bare);
   const bound =
@@ -307,7 +314,6 @@ function keyFamilies(
       ? called[1]
       : undefined);
   if (bound === undefined) return undefined;
-  if (name !== undefined && /^[A-Z]/u.test(name)) return "a type";
   const bindings = bindingsOf(bound, path, at);
   if (bindings.length === 0) return undefined;
   const families: string[] = [];
@@ -334,36 +340,91 @@ interface KeySite {
   readonly families: readonly string[];
 }
 
-/** Each `queryKey:` of the source: C-Q1's literal families, and each computed key's (C-Q1's
- *  second command, `queryKey: *[^\[ ]`, and the keys neither of its commands reads: a literal
- *  spread from another key, `queryKey: [...myRepliesKey, "count"]`, or one whose array opens on
- *  the next line). A computed key in a comment is no key. */
-function keySites(): { readonly sites: KeySite[]; readonly unread: string[] } {
+/** One property of an object literal that names `queryKey`, as TypeScript parses the source, so a
+ *  `queryKey` inside a string, a template or a type is none: where its name starts, how it is
+ *  spelled, and its value as written. `"C-Q1"` is the spelling C-Q1 reads (`queryKey:`, the colon
+ *  at once after the name); `"other"` quotes the name, computes it from a string
+ *  (`["queryKey"]:`) or spaces it from its colon; a `"shorthand"` `{ queryKey }` reads the name it
+ *  hands on, so its value is that name. */
+interface KeyProperty {
+  readonly at: number;
+  readonly spelled: "C-Q1" | "other" | "shorthand";
+  readonly value: string;
+}
+
+function keyProperties({ path, text }: Source): KeyProperty[] {
+  // Most files key no query, and a file whose text never names `queryKey` holds no property.
+  if (!text.includes("queryKey")) return [];
+  const file = ts.createSourceFile(path, text, {
+    jsDocParsingMode: ts.JSDocParsingMode.ParseNone,
+    languageVersion: ts.ScriptTarget.Latest,
+  });
+  const properties: KeyProperty[] = [];
+  const visit = (node: ts.Node): void => {
+    if (ts.isShorthandPropertyAssignment(node) && node.name.text === "queryKey") {
+      properties.push({ at: node.name.getStart(file), spelled: "shorthand", value: "queryKey" });
+    } else if (ts.isPropertyAssignment(node) && propertyName(node.name) === "queryKey") {
+      const at = node.name.getStart(file);
+      properties.push({
+        at,
+        spelled: text.startsWith("queryKey:", at) ? "C-Q1" : "other",
+        value: expressionAt(text, node.initializer.getStart(file)),
+      });
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(file);
+  return properties;
+}
+
+/** The name a property of an object literal is written under, where the source writes it out: an
+ *  identifier, a string, or a string computed name (`["queryKey"]`); undefined for any other. */
+function propertyName(name: ts.PropertyName): string | undefined {
+  if (ts.isIdentifier(name) || ts.isStringLiteralLike(name)) return name.text;
+  if (ts.isComputedPropertyName(name) && ts.isStringLiteralLike(name.expression)) {
+    return name.expression.text;
+  }
+  return undefined;
+}
+
+/** Each `queryKey` property of `sources` that keys a query (`keyProperties`): C-Q1's literal
+ *  families, and each computed key's (C-Q1's second command, `queryKey: *[^\[ ]`, and the keys
+ *  neither of its commands reads: a literal spread from another key,
+ *  `queryKey: [...myRepliesKey, "count"]`, one whose array opens on the next line, a shorthand
+ *  `{ queryKey }`, and a name quoted, computed from a string or spaced from its colon). A key in a
+ *  comment is no key: a source's comments are taken out (`sourceOf`). */
+function keySites(sources: readonly Source[]): {
+  readonly sites: KeySite[];
+  readonly unread: string[];
+} {
   const sites: KeySite[] = [];
   const unread: string[] = [];
-  for (const { path, text } of SOURCES) {
-    for (const found of text.matchAll(/queryKey:/gu)) {
-      const at = found.index ?? 0;
+  for (const source of sources) {
+    const { path, text } = source;
+    for (const { at, spelled, value } of keyProperties(source)) {
       const line = text.slice(0, at).split("\n").length;
       const where = `${path}:${line}`;
       LITERAL_KEY.lastIndex = at;
-      const literal = LITERAL_KEY.exec(text);
+      const literal = spelled === "C-Q1" ? LITERAL_KEY.exec(text) : null;
       if (literal !== null) {
         sites.push({ families: [familyName(literal[1] ?? "", literal[2])], where });
         continue;
       }
-      const lineStart = text.lastIndexOf("\n", at) + 1;
-      if (/\/\/|^\s*\*/u.test(text.slice(lineStart, at))) continue;
-      const expression = expressionAt(text, at + found[0].length);
-      const resolved = keyFamilies(expression, path, at);
-      if (resolved === undefined) unread.push(`${where}: queryKey: ${expression}`);
+      // A shorthand hands on the key its name holds. A name the file binds with no `const`, `let`
+      // or `function` - a parameter, a loop variable, a field taken out of an object - holds a key
+      // made elsewhere: the test reads it where that key is written as a `queryKey` property, and
+      // nowhere where a caller passes it in as a plain argument, as it reads no such argument.
+      const own = (BINDINGS.get(value) ?? []).some((binding) => binding.path === path);
+      if (spelled === "shorthand" && !own) continue;
+      const resolved = keyFamilies(value, path, at);
+      if (resolved === undefined) unread.push(`${where}: queryKey: ${value}`);
       else if (Array.isArray(resolved)) sites.push({ families: resolved, where });
     }
   }
   return { sites, unread };
 }
 
-const { sites: KEY_SITES, unread: UNREAD_KEYS } = keySites();
+const { sites: KEY_SITES, unread: UNREAD_KEYS } = keySites(SOURCES);
 
 /** Every family the source keys a query under, with the first place it does. */
 const SOURCE_FAMILIES: ReadonlyMap<string, string> = new Map(
@@ -381,6 +442,52 @@ test("every computed query key resolves to the families it names", () => {
   // The positive control: the reader finds C-Q1's families and the computed ones C-Q1 misses.
   expect(SOURCE_FAMILIES.has("issue-messages")).toBe(true);
   expect(SOURCE_FAMILIES.has("me replies")).toBe(true);
+});
+
+// A source is read as TypeScript reads it: a `//` inside a string is code, and a comment is no
+// code. A computed key on a line after a URL was taken for a key in a comment and never read.
+test("a computed key after a string holding // on its line is a key site, and a key in a comment is none", () => {
+  const text = [
+    'useQuery({ url: "https://dispatch.example/", queryKey: open ? ["probe", "open"] : ["probe", "shut"] });',
+    "// A comment that names queryKey: someKey keys nothing.",
+  ].join("\n");
+  expect(keySites([sourceOf("probe.ts", text)])).toEqual({
+    sites: [{ families: ["probe open", "probe shut"], where: "probe.ts:1" }],
+    unread: [],
+  });
+});
+
+// A key is read however its property is spelled: a quoted name, one computed from a string, or one
+// spaced from its colon, keyed a query the guard never read. A shorthand of a name the file does
+// not bind hands on a key made elsewhere, so it is no site and nothing unread.
+test("a queryKey property quoted, computed from a string or spaced from its colon is a key site, and a shorthand of an unbound name is none", () => {
+  const text = [
+    'useQuery({ "queryKey": ["quoted", id] });',
+    'useQuery({ queryKey : ["spaced"] });',
+    "const cancel = (queryKey: QueryKey) => client.cancelQueries({ queryKey });",
+    'useQuery({ ["queryKey"]: ["computed"] });',
+  ].join("\n");
+  expect(keySites([sourceOf("probe.ts", text)])).toEqual({
+    sites: [
+      { families: ["quoted"], where: "probe.ts:1" },
+      { families: ["spaced"], where: "probe.ts:2" },
+      { families: ["computed"], where: "probe.ts:4" },
+    ],
+    unread: [],
+  });
+});
+
+// A `queryKey:` that names no property of an object literal keys nothing: one inside a string was
+// read as a key, resolved to nothing and reported unread.
+test("a string holding queryKey: is no key site and nothing unread, and a key beside it still is one", () => {
+  const text = [
+    'const url = "https://dispatch.example/queryKey:sample";',
+    'useQuery({ url, queryKey: ["x", id] });',
+  ].join("\n");
+  expect(keySites([sourceOf("probe.ts", text)])).toEqual({
+    sites: [{ families: ["x"], where: "probe.ts:2" }],
+    unread: [],
+  });
 });
 
 test("every query family the source keys is written by a correction or listed as holding no post", () => {
@@ -582,6 +689,19 @@ function threadRows(kind: "comment" | "message") {
   ];
 }
 
+/** `threads` as a Threads read (`features/issue-page/threads/thread-reads.ts`) holds them: its
+ *  first page, `{ threads, before, remaining }`, each thread with its last activity. */
+const threadsReadPages = (threads: readonly object[]) => ({
+  pageParams: [null],
+  pages: [
+    {
+      before: null,
+      remaining: 0,
+      threads: threads.map((thread) => ({ ...thread, last_activity_at: "2026-11-19T00:00:00Z" })),
+    },
+  ],
+});
+
 /** What a row reads of the post's copy an answer holds. */
 interface CopyMarks {
   readonly deleted_at?: string | null;
@@ -762,6 +882,14 @@ const ROWS: readonly WriteRow[] = [
     key: ["asks", "CORE-1", "thread"],
     kind: "comment",
   },
+  // Threads' ask pages: an ask row with its thread.
+  {
+    answer: threadsReadPages([{ id: "ask-1", thread: askThread() }]),
+    copies: (answer) => threadCopies(answer, "pages", 0, "threads", 0, "thread"),
+    family: "asks",
+    key: ["asks", "CORE-1", "threads", {}],
+    kind: "comment",
+  },
   {
     answer: [{ id: "ask-1", thread: askThread() }],
     copies: (answer) => threadCopies(answer, 0, "thread"),
@@ -838,6 +966,25 @@ const ROWS: readonly WriteRow[] = [
     key: ["comments", "CORE-1"],
     kind: "comment",
   },
+  // Threads' comment pages: a thread whose root is the post, with a reply quoting a block of it,
+  // and a thread whose reply is the post.
+  {
+    answer: threadsReadPages([
+      { comment: insertComment(), replies: [quotingReply("comment")] },
+      {
+        comment: commentOf(OTHER, { body: "Ship it?" }),
+        replies: [{ ...commentOf(), body_tree: WORDS_TREE, reply_to: OTHER }],
+      },
+    ]),
+    copies: (answer) => [
+      marksAt(answer, "pages", 0, "threads", 0, "comment"),
+      marksAt(answer, "pages", 0, "threads", 0, "replies", 0, "reply_block"),
+      marksAt(answer, "pages", 0, "threads", 1, "replies", 0),
+    ],
+    family: "comments",
+    key: ["comments", "CORE-1", "threads", { person: "in" }],
+    kind: "comment",
+  },
   {
     answer: { pageParams: [0], pages: [[postEvent("comment")]] },
     copies: (answer) => [marksAt(answer, "pages", 0, 0, "payload")],
@@ -879,6 +1026,25 @@ const ROWS: readonly WriteRow[] = [
     key: ["issue-messages", "CORE-1"],
     kind: "message",
   },
+  // Threads' message pages: a thread whose root is the post, with a reply quoting a block of it,
+  // and a thread whose reply is the post.
+  {
+    answer: threadsReadPages([
+      { message: wordyMessage(), replies: [quotingReply("message")] },
+      {
+        message: { ...messageOf(OTHER), body: "Ship it?" },
+        replies: [{ ...wordyMessage(), in_reply_to: OTHER }],
+      },
+    ]),
+    copies: (answer) => [
+      marksAt(answer, "pages", 0, "threads", 0, "message"),
+      marksAt(answer, "pages", 0, "threads", 0, "replies", 0, "reply_block"),
+      marksAt(answer, "pages", 0, "threads", 1, "replies", 0),
+    ],
+    family: "issue-messages",
+    key: ["issue-messages", "CORE-1", "threads", { person: "in" }],
+    kind: "message",
+  },
   {
     answer: {
       pageParams: [0],
@@ -890,6 +1056,8 @@ const ROWS: readonly WriteRow[] = [
             {
               ask_id: "ask-1",
               kind: "reply",
+              project: "CORE",
+              root: "CORE-1",
               reply: { body: OLD_WORDS, body_tree: WORDS_TREE, id: POST },
             },
           ],
@@ -940,6 +1108,7 @@ const ROWS: readonly WriteRow[] = [
               kind: "comment",
               relations: ["authored_by"],
               title: OLD_WORDS,
+              title_tree: WORDS_TREE,
             },
             {
               created_at: "2026-11-18T00:00:00Z",
@@ -1112,6 +1281,10 @@ for (const row of ROWS) {
     const marked = [...row.copies(answer), ...(row.deletedCopies?.(answer) ?? [])];
     expect(marked.map((copy) => copy.deleted_at)).toEqual(marked.map(() => DELETION.deleted_at));
     expect(JSON.stringify(answer)).not.toContain(OLD_WORDS);
+    if (row.family === "me answers") {
+      expect(at(answer, "pages", 0, "rows", 0, "project")).toBe("CORE");
+      expect(at(answer, "pages", 0, "rows", 0, "root")).toBe("CORE-1");
+    }
   });
 
   test(`an edit writes its time into ${row.family} (${JSON.stringify(row.key)})`, () => {
@@ -1123,6 +1296,10 @@ for (const row of ROWS) {
       row.copies(row.answer).map(() => EDITED_AT)
     );
     expect(JSON.stringify(answer)).toContain(OLD_WORDS);
+    if (row.family === "me answers") {
+      expect(at(answer, "pages", 0, "rows", 0, "project")).toBe("CORE");
+      expect(at(answer, "pages", 0, "rows", 0, "root")).toBe("CORE-1");
+    }
   });
 }
 
@@ -1399,7 +1576,7 @@ test("an answer a read out at a delete lands with the post's words keeps the del
   }
 });
 
-// Census row C.10 of dispatch://INFRA-1523: the issue's references read (`["issue", key,
+// The issue's references read (`["issue", key,
 // "references"]`, the Artifacts tab's) names a comment on another issue that links to it by the
 // head of the comment's words. The comment's delete is that other issue's event, which names the
 // issue among those whose references it changed (`references_changed`), so the feed sends the
@@ -1585,6 +1762,226 @@ test("an answer that lands carrying a later edit than a kept one keeps its own e
   await out;
   expect(client.getQueryData<MessageRead[]>(list)?.[0]?.message.edited_at).toBe(later);
   client.clear();
+});
+
+/** The words the post's edit saves, as its own read of the post answers them. */
+const NEW_WORDS = "Hold the deploy until Monday.";
+
+// The margin's save of an edit reads the issue's comments again once Dispatch has answered it
+// (`useMarginItems`'s `editComment`), so that read answers the edit, and the edit's own event can
+// arrive while it is out. The event is heard as the feed hears it, with the viewer the feed reads
+// (`markCorrectedPost`): it writes the edit's mark into the comments without giving that read up
+// or asking it again, and the mark stays in what the read lands, which here carries the new words
+// without it. The margin's other reads are seeded and fresh, so the comments read is the only one
+// out.
+test("the margin's read after its own save of an edit is neither given up nor asked again by the viewer's edit event, and lands with the edit's mark", async () => {
+  const client = new DispatchQueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  client.setQueryData(["issue", "CORE-1"], { artifacts: [SPEC], primary_artifact_id: SPEC.id });
+  client.setQueryData(["asks", "CORE-1"], []);
+  client.setQueryData(["comments", "CORE-1"], [commentOf()]);
+  client.setQueryData(["inbox"], []);
+  client.setQueryData(["user-state"], {});
+  const read = Promise.withResolvers<CommentWithTrees[]>();
+  const listComments = spyOn(api, "listComments").mockReturnValue(read.promise);
+  const places = new Map();
+  const hook = renderHook(
+    () =>
+      useMarginItems({ key: "CORE-1", kind: "issue" }, "comments", SPEC, places, places, undefined),
+    {
+      wrapper: ({ children }: { children: ReactNode }) =>
+        createElement(MemoryRouter, null, createElement(QueryClientProvider, { client }, children)),
+    }
+  );
+  const shown = () => hook.result.current.commentRecords[0];
+  try {
+    act(() => {
+      void hook.result.current.editComment(POST, () =>
+        Promise.resolve({ body: NEW_WORDS, id: POST })
+      );
+    });
+    await waitFor(() => expect(listComments).toHaveBeenCalledTimes(1));
+
+    act(() => markCorrectedPost(client, correction("comment", POST, true), "alice"));
+    expect({ edited_at: shown()?.edited_at, reads: listComments.mock.calls.length }).toEqual({
+      edited_at: EDITED_AT,
+      reads: 1,
+    });
+    await act(async () => read.resolve([commentOf(POST, { body: NEW_WORDS })]));
+    await waitFor(() => expect(shown()?.body).toBe(NEW_WORDS));
+    expect(shown()?.edited_at).toBe(EDITED_AT);
+  } finally {
+    hook.unmount();
+    listComments.mockRestore();
+    client.clear();
+  }
+});
+
+const ISSUE_COMMENTS = ["comments", "CORE-1"];
+
+/** CORE-1's comments as a page that runs the event feed reads them (`commentsPage`). */
+interface CommentsPage {
+  /** Each read after the first, out until the row answers it, in the order they went out. */
+  readonly asked: readonly ReturnType<typeof Promise.withResolvers<CommentWithTrees[]>>[];
+  readonly client: QueryClient;
+  readonly feed: CorrectionFeed;
+  /** Unmounts the page and puts back its feed, its stub of the save and its cache. */
+  close(): void;
+  /** The post as the cache holds it. */
+  post(): CommentWithTrees | undefined;
+  /** Whether a read of the list is out (`fetching`), and how many reads of it have gone out. */
+  reading(): { readonly fetchStatus: FetchStatus | undefined; readonly reads: number };
+  /** Reads the list again, for a reason of the page's own. */
+  refetch(): void;
+}
+
+/**
+ * CORE-1's comments as a page that runs the event feed reads them (`useEventFeed`, on
+ * `correctionFeed`), on the page's own client, signed in as alice, who makes each correction
+ * (`correction`): the post and another comment, before any edit. The first read answers at once,
+ * and each later one stays out until the row answers it (`asked`), so the row reads how many
+ * reads went out (`reading`) and what each lands. A save of a comment's body is answered at once.
+ */
+async function commentsPage(): Promise<CommentsPage> {
+  const asked: ReturnType<typeof Promise.withResolvers<CommentWithTrees[]>>[] = [];
+  let reads = 0;
+  const fetchComments = (): Promise<CommentWithTrees[]> => {
+    reads += 1;
+    if (reads === 1) return Promise.resolve([commentOf(), commentOf(OTHER)]);
+    const read = Promise.withResolvers<CommentWithTrees[]>();
+    asked.push(read);
+    return read.promise;
+  };
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: "alice" });
+  const saveCommentBody = spyOn(api, "saveCommentBody").mockResolvedValue({
+    body: NEW_WORDS,
+    id: POST,
+  });
+  const feed = correctionFeed(client);
+  const hook = renderHook(
+    () => {
+      useEventFeed();
+      return useQuery({ queryFn: fetchComments, queryKey: ISSUE_COMMENTS });
+    },
+    {
+      wrapper: ({ children }: { children: ReactNode }) =>
+        createElement(QueryClientProvider, { client }, children),
+    }
+  );
+  const close = () => {
+    hook.unmount();
+    feed.restore();
+    saveCommentBody.mockRestore();
+    client.clear();
+  };
+  try {
+    await waitFor(() => expect(hook.result.current.data).toBeDefined());
+    feed.start();
+  } catch (error) {
+    close();
+    throw error;
+  }
+  return {
+    asked,
+    client,
+    close,
+    feed,
+    post: () =>
+      client
+        .getQueryData<CommentWithTrees[]>(ISSUE_COMMENTS)
+        ?.find((comment) => comment.id === POST),
+    reading: () => ({ fetchStatus: client.getQueryState(ISSUE_COMMENTS)?.fetchStatus, reads }),
+    refetch: () => void hook.result.current.refetch(),
+  };
+}
+
+/** Saves the post's edit through the held-send store, as an editor whose host gave it no save of
+ *  its own does (`saveCommentEdit`), and waits until the read of the comments its landing starts
+ *  (`refreshAfter`) is out: the list's second read. */
+async function saveTheEdit(page: CommentsPage): Promise<void> {
+  const edit = {
+    base: OLD_WORDS,
+    blocks: undefined,
+    id: POST,
+    ifMatch: '"1"',
+    save: saveCommentEdit,
+  };
+  act(() => {
+    heldSends(page.client).send(
+      ["comment-edit", POST],
+      sentRequest(NEW_WORDS, null, { edit, sendKey: "edit-send" })
+    );
+  });
+  await waitFor(() => expect(page.reading()).toEqual({ fetchStatus: "fetching", reads: 2 }));
+}
+
+// A save of a comment's body by this page reads the comments again once Dispatch has answered it
+// (`refreshAfter`), so that read answers the edit, and the edit's own event can arrive while it is
+// out. The event writes the edit's mark into the comments without giving that read up or asking
+// it again, so the edit sends no read but that one, and the mark stays in what the read lands,
+// which here carries the new words without it. A read the event gave up would have been asked
+// again in the same step, so the count of reads right after the event says whether it was.
+test("the viewer's edit event that arrives while the read their save's landing started is out sends no other read, and that read lands with the edit's mark", async () => {
+  const page = await commentsPage();
+  try {
+    await saveTheEdit(page);
+    page.feed.receive(correction("comment", POST, true));
+    expect({ edited_at: page.post()?.edited_at, ...page.reading() }).toEqual({
+      edited_at: EDITED_AT,
+      fetchStatus: "fetching",
+      reads: 2,
+    });
+    page.asked[0]?.resolve([commentOf(POST, { body: NEW_WORDS }), commentOf(OTHER)]);
+    await waitFor(() => expect(page.post()?.body).toBe(NEW_WORDS));
+    expect(page.post()?.edited_at).toBe(EDITED_AT);
+  } finally {
+    page.close();
+  }
+});
+
+// Only the viewer's own edit of the comment whose save started the read is an edit that read
+// already answers. An edit of another comment, or of the same comment by someone else, gives the
+// read up and asks it again in the same step, as any correction does to a read out of a query it
+// writes (`replaceQueryData`): the page never has two reads of one query out, so a third read
+// right after the event is the second given up and asked again.
+for (const [whose, edited] of [
+  ["of another comment", correction("comment", OTHER, true)],
+  [
+    "of the post by another person",
+    { ...correction("comment", POST, true), actor: { id: "bob", kind: "user" } } as DispatchEvent,
+  ],
+] as const) {
+  test(`an edit ${whose} that arrives while the read the viewer's save of the post started is out gives that read up and asks it again`, async () => {
+    const page = await commentsPage();
+    try {
+      await saveTheEdit(page);
+      page.feed.receive(edited);
+      expect(page.reading()).toEqual({ fetchStatus: "fetching", reads: 3 });
+    } finally {
+      page.close();
+    }
+  });
+}
+
+// A save's read answers the edit only while it is out. Once it has landed, a read the page asks
+// later for a reason of its own is out at the edit's event as any read can be, and the event gives
+// it up and asks it again.
+test("the viewer's edit event that arrives once the read their save started has landed gives a later read up and asks it again", async () => {
+  const page = await commentsPage();
+  try {
+    await saveTheEdit(page);
+    page.asked[0]?.resolve([commentOf(POST, { body: NEW_WORDS }), commentOf(OTHER)]);
+    await waitFor(() => expect(page.reading()).toEqual({ fetchStatus: "idle", reads: 2 }));
+    page.refetch();
+    await waitFor(() => expect(page.reading()).toEqual({ fetchStatus: "fetching", reads: 3 }));
+
+    page.feed.receive(correction("comment", POST, true));
+    expect(page.reading()).toEqual({ fetchStatus: "fetching", reads: 4 });
+  } finally {
+    page.close();
+  }
 });
 
 // A delete empties the anchor quote of the post's own cached events where it emptied the

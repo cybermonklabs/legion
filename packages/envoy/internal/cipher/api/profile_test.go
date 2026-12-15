@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
 // gitHubAppFieldRemoved is the message C-5 gives the refusal of a body carrying github_app.
@@ -44,8 +45,8 @@ func newProfileServer(t *testing.T, mint func(secrets.MintRequest) (secrets.Mint
 
 // appSources are the two github-app secrets of a profileServer: APP_KEY, agent tier, and
 // HUMAN_APP_KEY, human tier, both testApprover's.
-func appSources() []secrets.LocalSecret {
-	return []secrets.LocalSecret{
+func appSources() []memory.Secret {
+	return []memory.Secret{
 		policytest.TypeSecret("APP_KEY", testApprover, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)),
 		policytest.TypeSecret("HUMAN_APP_KEY", testApprover, policy.TierHuman, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)),
 	}
@@ -54,13 +55,13 @@ func appSources() []secrets.LocalSecret {
 // newProfileServerOf is newProfileServer whose deployment's profiles file is file and whose
 // store holds sources, which the broker serves once each name of reread is reread, as a
 // session's reread makes the broker serve a secret stored after its last load.
-func newProfileServerOf(t *testing.T, file string, mint func(secrets.MintRequest) (secrets.Minted, error), sources []secrets.LocalSecret, reread ...string) *profileServer {
+func newProfileServerOf(t *testing.T, file string, mint func(secrets.MintRequest) (secrets.Minted, error), sources []memory.Secret, reread ...string) *profileServer {
 	t.Helper()
 	return newProfileServerAdjusted(t, file, mint, sources, func(*api.Deps) {}, reread...)
 }
 
 // newProfileServerAdjusted is newProfileServerOf with adjust applied to the deps it registers.
-func newProfileServerAdjusted(t *testing.T, file string, mint func(secrets.MintRequest) (secrets.Minted, error), sources []secrets.LocalSecret, adjust func(*api.Deps), reread ...string) *profileServer {
+func newProfileServerAdjusted(t *testing.T, file string, mint func(secrets.MintRequest) (secrets.Minted, error), sources []memory.Secret, adjust func(*api.Deps), reread ...string) *profileServer {
 	t.Helper()
 	s := &profileServer{mint: mint}
 	s.testServer = newProfiledTestServer(t, file, func(d *api.Deps) {
@@ -162,6 +163,7 @@ func minting(secrets.MintRequest) (secrets.Minted, error) {
 // route's refusal of a field it does not take. github_app_field_test.go holds the answer the field
 // gets with the setting unset.
 func TestTheGitHubAppFieldIsRefusedWithItsOwnCode(t *testing.T) {
+	t.Parallel()
 	s := newProfileServerAdjusted(t, policytest.ProfilesFile(policytest.AppProfile("APP_KEY"), policytest.AppProfile("HUMAN_APP_KEY")), minting, appSources(),
 		func(d *api.Deps) { d.Machine.GitHubAppFieldOff = true }, "APP_KEY", "HUMAN_APP_KEY")
 	grantID := s.grant(t)
@@ -232,6 +234,7 @@ func TestTheGitHubAppFieldIsRefusedWithItsOwnCode(t *testing.T) {
 // (secrets.ErrMintNoInstallation). Each is logged at WARN as a refused scope, never as the
 // operator's mint failure, beside the record of the refusal the answer recorder writes for it.
 func TestAProfileMintRefusalIs422ProfileMintRefused(t *testing.T) {
+	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
 	logged := policytest.CaptureLog(t)
 	s := newProfileServer(t, minting)
 	grantID := s.grant(t)
@@ -286,6 +289,7 @@ func TestAProfileMintRefusalIs422ProfileMintRefused(t *testing.T) {
 // profile and account, every entry the cut of the profile's permissions to what the installation
 // holds left out, and no github_app; a release whose cut left nothing out carries neither key.
 func TestTheValuesAnswerNamesWhatTheCutLeftOut(t *testing.T) {
+	t.Parallel()
 	s := newProfileServer(t, minting)
 	grantID := s.grant(t)
 
@@ -330,6 +334,7 @@ func TestTheValuesAnswerNamesWhatTheCutLeftOut(t *testing.T) {
 // for the same cause before the approval: the release wraps that refusal in requests.ErrMintFailed
 // and still carries secrets.ErrMintNoInstallation, which only createRequest answers 422.
 func TestAReleaseForAnAccountTheAppHasNoInstallationOnIsAMintFailure(t *testing.T) {
+	t.Parallel()
 	s := newProfileServer(t, minting)
 	grantID := s.grant(t)
 	s.setMint(refusing(fmt.Errorf("%w: github app 123456 has no installation on ada", secrets.ErrMintNoInstallation)))

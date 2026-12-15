@@ -74,6 +74,11 @@ func TestCloseFencesADelayedRootClaimUntilAFreshAdmission(t *testing.T) {
 	if err != nil || opened.Epoch != 2 {
 		t.Fatalf("fresh workflow admission = %+v, err %v, want epoch 2", opened, err)
 	}
+	stale := root
+	stale.TreeEpoch = 1
+	if err := store.CheckLaunch(ctx, stale); !errors.Is(err, treelifecycle.ErrEpochStale) {
+		t.Fatalf("launch of the earlier epoch = %v, want ErrEpochStale", err)
+	}
 	bound, err := store.AdmitClaim(ctx, root)
 	if err != nil || bound.TreeEpoch != 2 {
 		t.Fatalf("root claim after confirmed cleanup = %+v, err %v", bound, err)
@@ -96,6 +101,53 @@ func TestACloseOfAGenerationTheRootNeverLingeredAtReservesNothing(t *testing.T) 
 	c := supervise.Claim{Token: claim.Token("legion-legion-legion-208-architect"), Project: "legion", Tree: rootIssue, Issue: rootIssue, Role: claim.RoleArchitect, State: supervise.StateQueued}
 	if bound, err := store.AdmitClaim(ctx, c); err != nil || bound.TreeEpoch != 1 {
 		t.Fatalf("claim after the unrunnable closes = %+v, err %v; want the open epoch 1", bound, err)
+	}
+}
+
+// An open retro after a close holds no other issue (INFRA-5602's P8, as its architect ruled), and it
+// keeps its agent and its pod: the linger's end applies at its deadline and closes every other
+// claim of the tree, but the tree's cleanup is not reserved while that retro is open, since a
+// reservation would refuse every launch into the tree and wait for the retro's agent to retire.
+// While it is open the retro's agent binds the tree's open epoch, as a woken agent or the root
+// architect a finding wakes must; once it has ended the next close reserves the cleanup, which then
+// refuses a start as any reservation does.
+func TestACloseReservesNoCleanupWhileARetroAfterTheCloseIsOpen(t *testing.T) {
+	t.Parallel()
+	store := migratedStore(t)
+	ctx := context.Background()
+	openLingeringTree(t, store)
+	exec := func(what, statement string, args ...any) {
+		t.Helper()
+		if _, err := store.Pool().Exec(ctx, statement, args...); err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+	}
+	exec("seed the child whose retro is open", `insert into issues
+		(key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+		values ($1, $2, 'LEGION', 'child', 'done', 1, 'done', 'B', 1)`, childIssue, rootIssue)
+	exec("open the child's retro after its close", `insert into run_retros
+		(issue, generation, tree, started_at, retro_started_at, opened_at, bound_at, agent)
+		values ($1, 1, $2, now() - interval '2 hours', now() - interval '1 hour', now() - interval '1 hour',
+			now() + interval '23 hours', 'legion-legion-legion-209-implementer')`, childIssue, rootIssue)
+	agent := supervise.Claim{Token: claim.Token("legion-legion-legion-209-implementer"), Project: "legion", Tree: rootIssue, Issue: childIssue,
+		Role: claim.RoleImplementer, State: supervise.StateQueued}
+
+	if lifecycle, reserved, err := store.ReserveWorkflowTreeCleanup(ctx, "legion", rootIssue, 1); err != nil || reserved {
+		t.Fatalf("reserve with a retro of the tree open = %+v, reserved %t, err %v; want nothing reserved and no error", lifecycle, reserved, err)
+	}
+	bound, err := store.AdmitClaim(ctx, agent)
+	if err != nil || bound.TreeEpoch != 1 {
+		t.Fatalf("the retro's agent while the retro is open = %+v, err %v; want it bound to the open epoch 1", bound, err)
+	}
+
+	exec("end the retro", `update run_retros set ended_at = now(), outcome = 'passed', ended_by = 'report' where issue = $1`, childIssue)
+	lifecycle, reserved, err := store.ReserveWorkflowTreeCleanup(ctx, "legion", rootIssue, 1)
+	if err != nil || !reserved || lifecycle.Epoch != 1 {
+		t.Fatalf("reserve once the retro ended = %+v, reserved %t, err %v; want epoch 1 reserved", lifecycle, reserved, err)
+	}
+	if _, err := store.AdmitClaim(ctx, supervise.Claim{Token: claim.Token("legion-legion-legion-209-tester"), Project: "legion", Tree: rootIssue,
+		Issue: childIssue, Role: claim.RoleTester, State: supervise.StateQueued}); !errors.Is(err, treelifecycle.ErrCleanupReserved) {
+		t.Fatalf("a start after the reservation = %v, want the reservation's wait", err)
 	}
 }
 
@@ -285,14 +337,7 @@ func holdSerializerThenLock(t *testing.T, store *Store, lock string, step func()
 	}
 	done := make(chan error, 1)
 	go func() { done <- step() }()
-	if !testwait.Holds(5*time.Second, 20*time.Millisecond, func() bool {
-		var waiting int
-		if err := store.Pool().QueryRow(ctx, `select count(*) from pg_stat_activity
-			where datname = current_database() and wait_event_type = 'Lock' and wait_event = 'advisory'`).Scan(&waiting); err != nil {
-			t.Fatal(err)
-		}
-		return waiting > 0
-	}) {
+	if !testwait.Holds(5*time.Second, 20*time.Millisecond, func() bool { return waitingOnTheSerializer(t, store) }) {
 		t.Fatalf("the cleanup step never waited for the serializer (it returned %v)", <-done)
 	}
 	lockCtx, cancel := context.WithTimeout(ctx, 5*time.Second)

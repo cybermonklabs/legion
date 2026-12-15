@@ -80,11 +80,10 @@ describe("no text an agent reads names a native Dispatch tool", () => {
     }
   });
 
-  // The 30 s limit is a hang guard, not a budget: the row refuses every required field of every
-  // tool spec in turn, and bun's unwritten 5,000 ms per-test default is a limit on that work
-  // rather than on a hang. Measured in a 2-CPU pod: 0.14 s idle; under 16 busy loops (8 x nproc),
-  // 3.71 s at most in a whole-suite run and 2.88 s with this file alone. It fires only if a
-  // refusal never settles.
+  // The row refuses every required field of every tool spec in turn, and bun's unwritten 5,000 ms
+  // per-test default is a limit on that work rather than on a hang. Measured in a 2-CPU pod: 0.14 s
+  // idle; under 16 busy loops (8 x nproc), 3.71 s at most in a whole-suite run and 2.88 s with this
+  // file alone; the command's one guard covers it.
   test("every refusal of a spec's example with one required field removed", async () => {
     let refusals = 0;
     for (const spec of dispatchToolSpecs) {
@@ -109,7 +108,7 @@ describe("no text an agent reads names a native Dispatch tool", () => {
       }
     }
     expect(refusals).toBeGreaterThan(20);
-  }, 30_000);
+  });
 
   test("the follow notice, for an issue and for a project document", () => {
     for (const details of [
@@ -165,6 +164,17 @@ describe("no text an agent reads names a native Dispatch tool", () => {
       // A human adding this session to an ask's followers.
       dispatchFrame("ask.follower_added", {
         ask_id: "ask-1",
+        session_id: reader,
+        by: { kind: "user", id: "alice" },
+      }),
+      // A human adding this session to a comment thread's followers, and removing it.
+      dispatchFrame("thread.follower_added", {
+        comment_id: "comment-1",
+        session_id: reader,
+        by: { kind: "user", id: "alice" },
+      }),
+      dispatchFrame("thread.follower_removed", {
+        comment_id: "comment-1",
         session_id: reader,
         by: { kind: "user", id: "alice" },
       }),

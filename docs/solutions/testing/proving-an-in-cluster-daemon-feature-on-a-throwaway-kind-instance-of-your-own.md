@@ -1,5 +1,5 @@
 ---
-title: "Proving an in-cluster daemon feature on a throwaway kind instance of your own: the 2026-09-13 order's correction, the branch image by digest, a short resync, one relayed root event, an inert controller, and a teardown that leaves nothing"
+title: "Proving an in-cluster daemon feature on a throwaway kind instance of your own: the order's correction, the branch image by digest, a short resync, one relayed root event, an inert controller, and a teardown that leaves nothing"
 category: testing
 tags:
   - kind
@@ -30,7 +30,7 @@ symptoms:
   - "your rig's daemon grows trees for LEGSMOKE issues you never created"
 applies_when:
   - Proving a `runtime: kubernetes` daemon change before READY (spec acceptance that names a kind check)
-  - Deciding what a worker may stand up on the shared dev box after the 2026-09-13 order and its 2026-09-14 correction
+  - Deciding what a worker may stand up on the shared dev box after the order and its correction
   - Building the worker image for an unmerged branch
 ---
 
@@ -40,13 +40,13 @@ applies_when:
 
 ## The order and its correction
 
-After Sami had the smoke rig shut down on 2026-09-13 at 19:00Z (his words are relayed verbatim in
-https://github.com/cybermonklabs/legion/pull/1022#issuecomment-5658482554), every pre-merge rig
-was withdrawn:
+At 19:00Z on 2026-09-13, Sami asked for the Legion smoke rig to be shut down (his words are
+relayed verbatim in https://github.com/cybermonklabs/legion/pull/1022#issuecomment-5658482554).
+The order that followed was broader:
 no smoke rig, no scratch daemon, no throwaway NATS or tmux server, no throwaway OMP profile —
 [pre-merge-surface-withdrawn-by-standing-order](../legion/pre-merge-surface-withdrawn-by-standing-order-what-the-pr-carries-instead.md)
-records how a pull request carries its proof when the surface is withdrawn. On 2026-09-14 at
-19:41Z the order was corrected (LEGION-25 spec v21): a worker **may** build a throwaway instance of
+records how a pull request carries its proof when the surface is withdrawn. The order was later
+corrected: a worker **may** build a throwaway instance of
 its own — its own cluster, containers, ports, state directory, tmux server, and OMP profile —
 and **must** tear it down; what stays forbidden is the shared dev-box daemon and its state, the
 operator's `~/.omp/profiles/legion` and `~/.config/legion/*`, another issue's rig, and any pane
@@ -54,7 +54,8 @@ the worker did not start. Under the correction a reachable surface is not "withd
 Kubernetes-runtime change the kind check is required before READY, the implementer runs it on
 an instance of their own, and the tester runs it again on a *separate* instance of their own
 (LEGION-25: `legion-25b` and `legion-25t`, reproducing observation for observation). Ask the
-architect which order applies before writing "withdrawn"; do not assume the 09-13 text.
+architect which order applies before writing "withdrawn"; do not assume the order's text before
+its correction.
 
 ## The recipe (what cost time to learn)
 

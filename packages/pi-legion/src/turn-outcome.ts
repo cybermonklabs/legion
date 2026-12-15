@@ -1,9 +1,10 @@
 import { messageFor } from "@legion/envoy-client/errors";
 import { type LegionDaemonClient, retryWhileDaemonRestarts } from "@legion/pi-shared/daemon-client";
 import type { ClaimCapability } from "@legion/pi-shared/legion-phase-ops";
-import { assistantRefusal } from "@legion/pi-shared/phase-stall";
-import type { AgentEndEvent, InputEvent } from "@legion/pi-shared/pi-types";
-import { turnGoesOn } from "./turn-end";
+import { assistantRanTool, assistantRefusal } from "@legion/pi-shared/phase-stall";
+import type { AgentEndEvent, AgentEndMessage, InputEvent } from "@legion/pi-shared/pi-types";
+import { lastAssistantMessage } from "@legion/pi-shared/provider-refusal";
+import { createRunEnds, turnGoesOn } from "./turn-end";
 
 /**
  * The Oh My Pi half of the turn-outcome report (INFRA-714). Every turn this pane ends — one the
@@ -14,6 +15,37 @@ import { turnGoesOn } from "./turn-end";
  * whatever the run, unless the retry asks for a new one (`freshSession`,
  * `packages/daemon/internal/supervise/turnoutcome.go`).
  *
+ * A run sends one report at most. When a background wait ends without a wake or a scheduled
+ * continuation is dropped, the pinned host can publish the same run's end again (`createRunEnds`).
+ * The republished end takes a sequence number and sends a report only if the first end sent none:
+ * a refusal the host went on from.
+ *
+ * A run with no assistant reply of its own (`createRunEnds`) reports as clean, unless Oh My Pi
+ * ended it before its first provider request with recorded input or an unanswered tool call. Its
+ * router, cost cap or `--max-time` deadline can stop a run before that request
+ * (`packages/agent/src/agent-loop.ts:1682-1686, 1806-1836, 2146-2205` at the pinned tag).
+ * Reporting such a stop clean ended the daemon's run of provider errors, so the daemon sent the
+ * task again with no notice at six. This plugin reports it refused: a terminal end with work owed,
+ * no reply of its own, no provider request since its `agent_start` (`before_provider_request`),
+ * and no abort. The host gives an abort's end neither
+ * a `session_stop` pass nor a wait on a background job (`AgentSession.#settleStoppedAgentEnd` and
+ * `#emitSessionStopEvent`, `agent-session.ts:8860-8874, 8991-8999` there), so an end with either
+ * is no abort's. Its message is this plugin's own (`STOPPED_BEFORE_REQUEST`) and it
+ * carries no code: the pinned host gives an extension no stop of its router (the stop stays on
+ * the agent's own `agent_end`, and `#emitAgentEndNotification`, `:8851-8858`, sends no `stop`).
+ * The daemon reads the stop's class from the result of its own prompt, which carries the stop's
+ * code. The transcript of a run with no reply can still contain an earlier refusal, which must not
+ * give this run that refusal's code or status.
+ *
+ * A run with nothing to answer is no refusal, and reports clean. The pinned host sends no request
+ * for a run whose context, once it took its input, closes on an assistant reply with no tool call
+ * left to answer, or holds nothing (`firstTurnOwed` and `owesModelCall` in `agent-loop.ts` at the
+ * pinned tag). A deadline that stops a queue continuation while adopted input is outside the
+ * queues also reports clean: the extension's end carries no stop code, and the host restores the
+ * batch to the queue rather than losing it. Legion does not set an Agent deadline by convention,
+ * not enforcement. A launch that adds `--max-time` must first expose the stop code to extensions.
+ * The context's tail distinguishes input already recorded and unanswered tool calls (`owed`).
+ *
  * A refused turn's report carries the HTTP status the provider answered, where the host recorded
  * one (`errorStatus` on the assistant message that ended the turn, the field the host's own
  * `prompt_result` takes its `httpStatus` from), and the report of a turn that ran no prompt of the
@@ -21,8 +53,9 @@ import { turnGoesOn } from "./turn-end";
  * `pi.sendMessage`, an Envoy message, a background job's result — has no prompt result, so the
  * daemon judges it from this report alone, as it judges a prompted turn from that prompt's result
  * (dispatch://INFRA-4508's R4): a refusal whose status cannot clear fails the claim and holds the
- * issue, and any other refusal counts in the claim's run of provider-error turns. No status is
- * ever read out of the refusal's words.
+ * issue, and any other refusal counts in the claim's run of provider-error turns, unless the clean
+ * report of a later turn reached the daemon first. No status is ever read out of the refusal's
+ * words.
  *
  * A refused turn the host classes as OpenAI's cyber-policy refusal carries `code: "cyber_policy"`.
  * The class is the host's own: its `isCyberPolicyRefusal` (`@oh-my-pi/pi-ai/error`), handed the
@@ -38,7 +71,7 @@ import { turnGoesOn } from "./turn-end";
  * carries the class too, and the daemon reads it there not at all: that prompt's result judges it.
  *
  * Which turns a prompt ran is read the way the host decides which run a `prompt_result` reports
- * (`RpcPromptResults`, `packages/coding-agent/src/modes/rpc/rpc-prompt-results.ts:164-169` at the
+ * (`RpcPromptResults`, `packages/coding-agent/src/modes/rpc/rpc-prompt-results.ts:234-239` at the
  * pinned tag): a prompt the daemon sent arrives as `input` with `source: "rpc"` — the daemon is
  * this pane's one RPC client — and its result reports the first run that starts after it, up to
  * the first end the host does not go on from itself (`turnGoesOn`, the host's own "yielded"),
@@ -65,6 +98,12 @@ import { turnGoesOn } from "./turn-end";
  * carries the whole chunked transcript.
  */
 
+/** The message of a run Oh My Pi ended before its first provider request with no reply of its
+ * own, in this plugin's own words: the pinned host gives an extension neither the stop's code nor
+ * its text. */
+export const STOPPED_BEFORE_REQUEST =
+  "Oh My Pi ended this run with no reply and sent no provider request for it";
+
 export interface TurnOutcomeLog {
   readonly debug: (message: string, context?: Record<string, unknown>) => void;
   readonly warn: (message: string, context?: Record<string, unknown>) => void;
@@ -90,12 +129,27 @@ export interface TurnOutcomeReporter {
   readonly inputArrived: (sessionID: string, event: InputEvent) => void;
   /** A run started in the session (`agent_start`). */
   readonly runStarted: (sessionID: string) => void;
+  /** The host's `session_stop` pass tells whether the run produced a reply of its own. The host
+   * runs no pass for an abort. */
+  readonly stopPassed: (sessionID: string, lastAssistantMessage: unknown) => void;
+  /** A provider request of the session is about to go out (`before_provider_request`): the run
+   * going now sent one. */
+  readonly requestSent: (sessionID: string) => void;
   /**
    * Reports the turn that `agent_end` just ended, for the claim the session holds. Never rejects:
    * Oh My Pi does not await an `agent_end` handler, so a rejection here would be an unhandled one,
    * and nothing of the turn waits on the report either way.
    */
   readonly report: (sessionID: string, event: AgentEndEvent) => Promise<void>;
+  /**
+   * The reply of the run whose end `report` read last, as that report read it, and set before its
+   * first await, so it can be read as soon as `report` has returned its promise: undefined for an
+   * end that `createRunEnds` tells as `"no-reply"`, the end of a run that appended no reply of its
+   * own, which carries an earlier run's. A republished end the report skips leaves the reply of
+   * the end it repeats. The phase reminder's settle at an end that no `session_stop` pass
+   * reported reads it (`endClosedTurn` in `extensions/legion.ts`).
+   */
+  readonly runReply: () => AgentEndMessage | undefined;
 }
 
 export function createTurnOutcomeReporter(deps: TurnOutcomeReporterDeps): TurnOutcomeReporter {
@@ -106,6 +160,18 @@ export function createTurnOutcomeReporter(deps: TurnOutcomeReporterDeps): TurnOu
   let promptOwed = false;
   /** The run going now is a prompt's, up to the end that prompt's result reports. */
   let prompted = false;
+  /** The claim's runs' ends, which tell an end the host publishes again (`./turn-end`). */
+  const runEnds = createRunEnds();
+  /** Whether the run whose end came last has its outcome reported (sent, or under way): the host's
+   * republish of that end then sends none. A refused end the host goes on from reports nothing, so
+   * its republish reports the run. */
+  let lastRunReported = false;
+  /** The reply of the run whose end came last, as `runReply` gives it. */
+  let lastReply: AgentEndMessage | undefined;
+  /** Whether the run going now sent a provider request since its `agent_start`. */
+  let requested = false;
+  /** Whether a `session_stop` pass came since the last run's start or end. */
+  let passed = false;
   /** Whether the host classes `message`, the last of a refused turn, as OpenAI's cyber-policy
    * refusal. A host that cannot answer — its module unread, a pin without the classifier — classes
    * it as none: the turn is still reported, with no code, and the pane says why. */
@@ -130,28 +196,66 @@ export function createTurnOutcomeReporter(deps: TurnOutcomeReporterDeps): TurnOu
     },
     runStarted: (sessionID) => {
       if (deps.claim(sessionID) === undefined) return;
+      runEnds.started();
+      requested = false;
+      passed = false;
       if (promptOwed) {
         prompted = true;
         promptOwed = false;
       }
     },
+    stopPassed: (sessionID, lastAssistantMessage) => {
+      if (deps.claim(sessionID) === undefined) return;
+      runEnds.stopPassed(lastAssistantMessage);
+      passed = true;
+    },
+    requestSent: (sessionID) => {
+      if (deps.claim(sessionID) === undefined) return;
+      requested = true;
+    },
     report: async (sessionID, event) => {
       const claim = deps.claim(sessionID);
       if (claim === undefined) return;
-      const last = event.messages?.findLast((message) => message.role === "assistant");
-      const refusal = assistantRefusal(last);
+      const end = runEnds.ended(event);
+      const passCame = passed;
+      passed = false;
+      const goesOn = turnGoesOn(event);
+      const unprompted = !prompted;
+      // Even a skipped terminal end closes the prompt. The next run belongs to no prompt
+      // unless another one arrived.
+      if (!goesOn) prompted = false;
+      if (end === "republished" && lastRunReported) {
+        deps.log.debug("legion: skipped a republished turn end", { issue: claim.issue });
+        return;
+      }
+      const last = end === "no-reply" ? undefined : lastAssistantMessage(event);
+      lastReply = last;
+      // A run Oh My Pi ended before its first provider request, with no reply of its own and no
+      // abort (an abort's end has neither a pass nor a wait on a background job): refused, in this
+      // plugin's words, since its end names no stop (the header above).
+      // Conservatively count a toolUse stop without a call block, and a Cursor exec-resolved block
+      // that the host would not run again. An end with no messages read is also taken as owing one.
+      const tail = event.messages?.at(-1);
+      const stopWithToolCall = tail?.stopReason === "stop" && assistantRanTool(tail);
+      const owed =
+        event.messages === undefined ||
+        (tail !== undefined &&
+          (tail.role !== "assistant" || tail.stopReason === "toolUse" || stopWithToolCall));
+      const stoppedBeforeRequest =
+        last === undefined &&
+        !goesOn &&
+        !requested &&
+        owed &&
+        (passCame || event.awaitingAsyncWork === true);
+      const refusal = stoppedBeforeRequest ? STOPPED_BEFORE_REQUEST : assistantRefusal(last);
       // A refusal Oh My Pi goes on from ends no turn (`turnGoesOn`): the host has already scheduled
       // a retry or the next model of its fallback chain, and the end of that attempt is the turn's
       // end, reported in its turn. Counted, each fallback step was one more refused turn of the run
       // (dispatch://INFRA-4508). An end that waits only on a background job's result has settled,
       // so it is reported; so is an answered end the host goes on from, which ends the run of
       // refusals before it.
-      if (refusal !== undefined && turnGoesOn(event)) return;
-      const unprompted = !prompted;
-      // The end a prompt's result reports is the first the host does not go on from, whatever
-      // waits to run next (rpc-prompt-results.ts:164-169 at the pinned tag); a run after it is no
-      // prompt's until another prompt arrives.
-      if (!turnGoesOn(event)) prompted = false;
+      lastRunReported = refusal === undefined || !goesOn;
+      if (!lastRunReported) return;
       // Taken before the first await, so two turns can never take the same number nor take them
       // out of the order they ended in. A generation this producer has not counted within starts
       // the count again, as a fresh launch's does.
@@ -176,7 +280,7 @@ export function createTurnOutcomeReporter(deps: TurnOutcomeReporterDeps): TurnOu
           : undefined;
       // The host's class of the refusal, read after the number is taken: the classifier may wait
       // on the host's module, and the turns' order is fixed above.
-      const cyberPolicy = refusal !== undefined && (await classify(last));
+      const cyberPolicy = refusal !== undefined && last !== undefined && (await classify(last));
       const request = {
         claimToken: claim.claimToken,
         sessionId: claim.sessionID,
@@ -194,11 +298,13 @@ export function createTurnOutcomeReporter(deps: TurnOutcomeReporterDeps): TurnOu
         // daemon stores one outcome per `(generation, sequence)`, so a repeat of this report
         // writes the same cell and changes no count, and a turn that goes unreported is a turn
         // the daemon counts neither way — a refusal silently dropped is a run of refusals that
-        // comes up short. A refusal the daemon itself gives (a 4xx) will not pass on retry: it is
-        // warned about once and the turn goes uncounted, since nothing this pane can do fixes it.
+        // comes up short. A refusal the daemon itself gives is not retried: it is warned about
+        // once and the turn goes uncounted. A retired-claim refusal is the exception: the client
+        // answers undefined because the claim ended before this report arrived.
         const outcome = await retryWhileDaemonRestarts("claims/turn-outcome", () =>
           deps.daemon().turnOutcome(request)
         );
+        if (outcome === undefined) return;
         deps.log.debug("legion: reported a turn's outcome", {
           issue: claim.issue,
           role: claim.role,
@@ -220,5 +326,6 @@ export function createTurnOutcomeReporter(deps: TurnOutcomeReporterDeps): TurnOu
         });
       }
     },
+    runReply: () => lastReply,
   };
 }

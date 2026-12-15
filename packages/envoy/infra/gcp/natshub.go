@@ -145,13 +145,15 @@ type NatsHubArgs struct {
 }
 
 // NATSUserArgs are one nkey user of the hub. Exactly one of machineId, listenerMachineId,
-// dispatchMachineId, daemon, and permissions selects the user's grant. nkey is named as aws:User
-// names it, so a consumer running both clouds spells a user alike.
+// dispatchMachineId, daemon, and permissions selects the user's grant. githubWebhook goes only
+// with listenerMachineId. nkey is named as aws:User names it, so a consumer running both clouds
+// spells a user alike.
 type NATSUserArgs struct {
 	Name              string           `pulumi:"name"`
 	NKey              string           `pulumi:"nkey"`                       // the user's public key; never its seed
 	MachineID         *string          `pulumi:"machineId,optional"`         // permissions = core.HostPermissions(machineId): the user a host's listener and its sessions share
 	ListenerMachineID *string          `pulumi:"listenerMachineId,optional"` // permissions = core.ListenerHostPermissions(listenerMachineId): a listener's own user, which no session shares
+	GitHubWebhook     bool             `pulumi:"githubWebhook,optional"`     // only with listenerMachineId: permissions = core.WebhookListenerHostPermissions(listenerMachineId), for the listener that receives GitHub's webhook
 	DispatchMachineID *string          `pulumi:"dispatchMachineId,optional"` // permissions = core.DispatchPermissions(dispatchMachineId): Dispatch's user; the id is the listener's beside it
 	Daemon            bool             `pulumi:"daemon,optional"`            // permissions = core.DaemonPermissions()
 	Permissions       *PermissionsArgs `pulumi:"permissions,optional"`       // explicit
@@ -312,9 +314,6 @@ func newSettings(args *NatsHubArgs) (settings, error) {
 	}
 	if args.Subnetwork != nil && args.Network == nil {
 		return settings{}, core.InputErrorf("subnetwork", "subnetwork is set without network; the firewall needs the network the subnetwork belongs to")
-	}
-	if args.Listener != nil && args.AuthCallout != nil {
-		return settings{}, listenerBesideCallout("listener")
 	}
 	var hubListener *listenerUser
 	if args.Listener != nil {
@@ -493,16 +492,6 @@ func calloutSeedFields(callout *nats.AuthCalloutArgs) []struct{ path, value stri
 	}
 }
 
-// listenerBesideCallout refuses input, the hub's own listener, beside authCallout. Today the
-// listener connects to NATS as a user whose seed the hub stores; behind the auth service it is to
-// connect through the service with a service identity of its own instead, which arrives with
-// dispatch://INFRA-840's task t-e-13. Until then a hub with authCallout runs no listener.
-func listenerBesideCallout(input string) error {
-	return core.InputErrorf(input, "%s and authCallout: the hub's own listener connects to NATS as a user whose seed the hub stores (%s.nkey and its seed secret); "+
-		"behind the auth service it connects with a service identity instead, and its service identity arrives with dispatch://INFRA-840 (t-e-13), "+
-		"so until then a hub with authCallout runs no listener of its own", input, input)
-}
-
 // calloutRefusal is a refusal of the hub's authorization, with core's refusal of the callout, a
 // core.InputError naming core's field callout, named instead as the hub's input authCallout; any
 // other passes unchanged, privateProjects' among them, which the hub's input shares the name of.
@@ -582,11 +571,17 @@ type userKind struct {
 }
 
 // userKinds is the one table of every kind of hub user. The machine-id entries also drive the
-// hub's seed scan, shared machine-id check, and duplicate-durable check.
+// hub's seed scan, shared machine-id check, and duplicate-durable check. A listenerMachineId user
+// with githubWebhook takes the webhook listener's set, the one listener grant that may publish
+// GitHub's lane.
 func userKinds(u NATSUserArgs) [5]userKind {
+	listenerHost := core.ListenerHostPermissions
+	if u.GitHubWebhook {
+		listenerHost = core.WebhookListenerHostPermissions
+	}
 	return [5]userKind{
 		{input: "machineId", id: u.MachineID, set: u.MachineID != nil, grant: core.HostPermissions},
-		{input: "listenerMachineId", id: u.ListenerMachineID, set: u.ListenerMachineID != nil, grant: core.ListenerHostPermissions},
+		{input: "listenerMachineId", id: u.ListenerMachineID, set: u.ListenerMachineID != nil, grant: listenerHost},
 		{input: "dispatchMachineId", id: u.DispatchMachineID, set: u.DispatchMachineID != nil, fixed: core.DispatchDurables(), grant: core.DispatchPermissions},
 		{input: "daemon", set: u.Daemon, grant: func(string) core.Permissions { return core.DaemonPermissions() }},
 		{input: "permissions", set: u.Permissions != nil, grant: func(string) core.Permissions {
@@ -616,11 +611,15 @@ func selectedUserKind(where string, u NATSUserArgs) (userKind, error) {
 
 // listenerUser is the Envoy listener a hub renders a NATS user for: the input it is declared at
 // (listener or tailnet.listener), which a refusal of it names, the listener's machine id, which
-// names the user and its grant, and the public key of its seed.
+// names its durable and, in the seeded mode, the user and its grant, and the public key of its
+// seed. byToken is gcp:ClusteredNatsHub's token mode (natsAudience, newClusteredHubListenerSettings):
+// the listener connects by a projected token of its own ServiceAccount through the auth service,
+// so the hub renders no user for it and nkey is empty. gcp:NatsHub never sets it.
 type listenerUser struct {
 	path      string
 	machineID string
 	nkey      string
+	byToken   bool
 }
 
 // authorization maps a hub's users onto core's, for both hubs, gcp:NatsHub and
@@ -629,25 +628,33 @@ type listenerUser struct {
 // listener-host set when it names a listener machine id, Dispatch's set when it names a Dispatch
 // machine id, the daemon's set when daemon is true, and its own when it names permissions. The
 // listener's user follows them, named after the listener's machine id, with the listener's set for
-// that machine and a seed; the session user comes last, with the session's set and no seed, as the
-// authorization's noAuthUser. A hub needs users or a listener: with the session user alone, no
-// client could hold more than a session's grant, and no listener could run. core validates the rest
-// when it renders, a seed in a name or a rule entry first. Each machine id, of any kind, passes
-// core's shared machine-id rule and names a listener durable and queue group. An id whose durable
-// repeats another user's, of any kind, or the hub's own listener's (bus.ListenerDurable turns a
-// space into a hyphen, so "a b" and "a-b" collide) is refused as a core.InputError naming the later
-// input. Every other refusal of its own is a core.InputError too: a user's names users, the
-// listener's nkey is named under the listener's path, and the session user's nkey names
-// sessionUser, as authorizationRefusal names core's refusals of the same users. The hub's own
-// refusals name a user by its index alone: they come before core has read the names, so quoting
-// one could quote a seed. callout and privateProjects pass to core as they are: core derives
-// auth_users from the users above and refuses, as a core.InputError naming privateProjects, a
-// private project beside any of them but the callout's service user, and a service user granted
-// more than an auth service needs. With privateProjects the hub also refuses a service user that
-// names an entry of another kind than permissions: a machineId, listenerMachineId,
-// dispatchMachineId or daemon entry is a client whose seed that client stores, and naming it the
-// service's would let it connect past the service by that seed. Quoting the service user's name is
-// safe there: seededInput has refused a seed in it.
+// that machine and a seed, unless the listener connects by token (byToken): the auth service then
+// admits it, so the hub renders no user for it and auth_users holds no key of it, while its
+// durable stays reserved for it all the same. The session user comes last, with the session's set
+// and no seed, as the authorization's noAuthUser. A hub needs users or a listener: with the session
+// user alone, no client could hold more than a session's grant, and no listener could run. core
+// validates the rest when it renders, a seed in a name or a rule entry first. Each machine id, of
+// any kind, passes core's shared machine-id rule and names a listener durable and queue group. An
+// id whose durable repeats another user's, of any kind, or the hub's own listener's, seeded or by
+// token (bus.ListenerDurable turns a space into a hyphen, so "a b" and "a-b" collide) is refused as
+// a core.InputError naming the later input. Every other refusal of its own is a core.InputError
+// too: a user's names users (its githubWebhook, for the refusal below), the seeded listener's nkey
+// is named under the listener's path, and the session user's nkey names sessionUser, as
+// authorizationRefusal names core's refusals of the same users. The hub's own refusals name a user
+// by its index alone: they come before core has read the names, so quoting one could quote a seed.
+// A listener machine id with githubWebhook takes the webhook listener's set (userKinds);
+// githubWebhook beside any other kind is refused as a core.InputError naming it.
+// callout and privateProjects pass to core as they are: core derives auth_users from the users
+// above, the seeded listener's and the session user's included. So beside a callout the seeded
+// listener's user is admitted by its nkey alone, as every user of users is, and a client presenting
+// no credential still becomes the session user: none of them reaches the auth service. core
+// refuses, as a core.InputError naming privateProjects, a private project beside any of them but
+// the callout's service user, the seeded listener's user included, and a service user granted more
+// than an auth service needs; a listener by token renders no user for it to refuse. With
+// privateProjects the hub also refuses a service user that names an entry of another kind than
+// permissions: a machineId, listenerMachineId, dispatchMachineId or daemon entry is a client whose
+// seed that client stores, and naming it the service's would let it connect past the service by
+// that seed. Quoting the service user's name is safe there: seededInput has refused a seed in it.
 func authorization(users []NATSUserArgs, l *listenerUser, session *SessionUserArgs, callout *nats.AuthCalloutArgs, privateProjects bool) (core.Authorization, error) {
 	if len(users) == 0 && l == nil {
 		return core.Authorization{}, core.InputErrorf("users", "users: at least one user is required, or a listener")
@@ -665,6 +672,10 @@ func authorization(users []NATSUserArgs, l *listenerUser, session *SessionUserAr
 		kind, err := selectedUserKind(where, u)
 		if err != nil {
 			return core.Authorization{}, err
+		}
+		if u.GitHubWebhook && kind.input != "listenerMachineId" {
+			return core.Authorization{}, core.InputErrorf(where+".githubWebhook",
+				"%s.githubWebhook is set beside %s; it names the listener that receives GitHub's webhook, so only a listenerMachineId user takes it", where, kind.input)
 		}
 		if privateProjects && callout != nil && u.Name == callout.ServiceUser && kind.input != "permissions" {
 			return core.Authorization{}, core.InputErrorf("privateProjects",
@@ -690,7 +701,7 @@ func authorization(users []NATSUserArgs, l *listenerUser, session *SessionUserAr
 			Name: u.Name, NKey: u.NKey, Publish: &perms.Publish, Subscribe: &perms.Subscribe, HasSeed: true,
 		})
 	}
-	if l != nil {
+	if l != nil && !l.byToken {
 		if l.nkey == "" {
 			return core.Authorization{}, core.InputErrorf(l.path+".nkey", "%s.nkey is required", l.path)
 		}

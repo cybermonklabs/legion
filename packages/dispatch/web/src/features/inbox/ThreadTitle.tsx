@@ -1,7 +1,7 @@
 import type { MouseEvent, ReactNode } from "react";
-
 import type { MyReplyRow } from "../../api/types";
-import { textMutedOnCanvas, textPrimaryOnCanvas, unreadDotBg } from "../../theme/classes";
+import { textMutedOnCanvas, unreadDotBg } from "../../theme/classes";
+import { textPrimaryOnCanvas } from "../../theme/shell-classes";
 import { useAgentText } from "../refs/AgentName";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { EditedMark } from "../refs/PostMarks";
@@ -9,6 +9,7 @@ import { isPlainClick } from "../refs/picture-lightbox";
 import { PlainText } from "../refs/plain-text";
 import { deletedLineText, postDeletion } from "../refs/post-marks";
 import { ReferenceHostIs } from "../refs/reference-host";
+import { EMPTY_CUT } from "../refs/task-comments";
 import { textSourceKind, textSourceOf } from "../refs/text-references";
 
 /**
@@ -27,10 +28,12 @@ export function ThreadLine({
   children: (line: string | undefined) => ReactNode;
   thread: MyReplyRow;
 }): ReactNode {
-  const text = useAgentText();
+  const text = useAgentText(thread.deleted_at, thread.deleted_by);
   const deleted = postDeletion(thread);
   return deleted === null ? (
     <PlainText
+      // api/replies.go reads the root's first line (refs.FirstLine), not its whole text.
+      taskComments={EMPTY_CUT}
       markdown={thread.subject}
       source={textSourceOf(textSourceKind(thread.kind), thread.thread_id, thread.issue?.key)}
       surface="inbox-thread-title"
@@ -86,31 +89,33 @@ export function ThreadTitle({
   href?: string;
   /** What a plain click on the link does instead of following it: below 1280 px the Inbox opens
    *  the row in place. A click with a modifier or another button still follows the link. */
-  onOpen?: () => void;
+  onOpen?: (event: MouseEvent<HTMLAnchorElement>["nativeEvent"]) => void;
   thread: MyReplyRow;
 }): ReactNode {
-  const agentText = useAgentText();
+  const agentText = useAgentText(thread.deleted_at, thread.deleted_by);
   const openInPlace =
     onOpen === undefined
       ? undefined
       : (event: MouseEvent<HTMLAnchorElement>) => {
           if (!isPlainClick(event.nativeEvent)) return;
           event.preventDefault();
-          onOpen();
+          onOpen(event.nativeEvent);
         };
   const deleted = postDeletion(thread);
   const deletedWords = deleted === null ? undefined : deletedLineText(deleted, agentText);
   const text = `${className} ${
     thread.unread ? `font-semibold ${textPrimaryOnCanvas}` : textMutedOnCanvas
   }`;
-  // Below 1280 px every link is an `inline-flex` touch target (styles.css), which makes the
-  // Subject inside the title's link a flex item that draws in lines of its own: there it cuts
-  // its own line, with its own ellipsis (`truncate`), the preview and the deleted line alike - a
-  // deleting actor's name has no cap. Drawn inline, as the host's text, the host's ellipsis cuts
-  // it and `truncate` does nothing.
+  // Below 1280 px, where a pointer of the device is coarse, every link is an `inline-flex` touch
+  // target (styles.css's 44 px floor), which makes the Subject inside the title's link a flex
+  // item that draws in lines of its own: there it cuts its own line, with its own ellipsis
+  // (`truncate`), the preview and the deleted line alike - a deleting actor's name has no cap.
+  // Drawn inline, as the host's text, with a mouse and from 1280 px, the host's ellipsis cuts it
+  // and `truncate` does nothing.
   const line =
     deletedWords === undefined ? (
       <MarkdownPreview
+        taskComments={EMPTY_CUT}
         className="inline min-w-0 truncate"
         fullTitle
         lines={1}
@@ -118,6 +123,7 @@ export function ThreadTitle({
         source={textSourceOf(textSourceKind(thread.kind), thread.thread_id, thread.issue?.key)}
         surface="inbox-thread-title"
         tree={thread.subject_tree}
+        wholeText
       />
     ) : (
       <span className="inline min-w-0 truncate italic" data-post-deleted="" title={deletedWords}>

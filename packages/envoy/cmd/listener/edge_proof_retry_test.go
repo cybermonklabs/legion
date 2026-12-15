@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -42,6 +43,7 @@ func (s *switchableSpentProofs) CheckAndSetDPoPProofUsed(ctx context.Context, jt
 // starting") is answered before apiAuth reads the request, and a broker or a spent-proof store
 // that did not answer is the 503 of a check that stopped before the proof was recorded.
 func TestEdgeRetryOfAProofAfterAPreAuth503IsServed(t *testing.T) {
+	t.Parallel()
 	logger := logging.NewWithWriter("test-machine", io.Discard)
 	caller := ciphertokentest.NewCaller(t)
 	broker := edgeLBBroker(t, caller)
@@ -184,6 +186,7 @@ func (r *edgeLBRig) send(p edgeLBPresentation, peer string) *httptest.ResponseRe
 // status at or past 500, and the 500's retry is served; give no proof back, and the 503s' retries
 // are refused.
 func TestEdgeRetryOfAProofAfterAPostAuth503(t *testing.T) {
+	t.Parallel()
 	rig := newEdgeLBRig(t, true)
 	for _, tc := range []struct {
 		name, method, path, body string
@@ -216,6 +219,7 @@ func TestEdgeRetryOfAProofAfterAPostAuth503(t *testing.T) {
 // more request. Its route's 503 keeps the proof spent, and its client sends the request again with
 // a fresh proof.
 func TestEdgeAloneGivesAProofBackOnA503(t *testing.T) {
+	t.Parallel()
 	rig := newEdgeLBRig(t, false)
 	p := presentEdgeLB(t, rig.caller, http.MethodGet, "/v1/sessions", edgeLBToken, "")
 	if got := rig.send(p, "35.191.7.7:40001"); got.Code != http.StatusServiceUnavailable {
@@ -234,14 +238,18 @@ func TestEdgeAloneGivesAProofBackOnA503(t *testing.T) {
 // store that did not answer, whose 503 would be no refusal: bus.IsCASConflict reads both codes,
 // and the store answers a create refused with either as spent. The race itself is not driven
 // here: nothing orders the two writes of one create against another's, so the store's bucket
-// answers the second write's refusal itself. Control: the store reading only nats.ErrKeyExists as
-// spent; the lost create reads as a store that did not answer, and the row fails naming it.
+// answers the second write's refusal itself. The store sends its create under the request's
+// context (bus.KeyValue.CreateWithin), so the refusal arrives through the jetstream handle, as
+// jetstream's APIError, and is read through bus's mapping of it to the legacy handle's
+// (legacyAnswer); the legacy handle refuses it the same way. Both codes must read as spent,
+// not as a store that did not answer.
 func TestEdgeSpentProofsReadALostCreateAfterAReleaseAsSpent(t *testing.T) {
+	t.Parallel()
 	for _, code := range []nats.ErrorCode{nats.JSErrCodeStreamWrongLastSequence, nats.JSErrCodeStreamWrongLastSequenceConstant} {
 		if err := fmt.Errorf("record the proof: %w", &nats.APIError{Code: http.StatusBadRequest, ErrorCode: code}); !bus.IsCASConflict(err) {
 			t.Errorf("a create refused with error code %d reads as no replay", code)
 		}
-		store := spentProofs{kv: bus.NewKeyValue(lostCreate{code: code}, nil, nil)}
+		store := spentProofs{kv: bus.NewKeyValue(lostCreate{code: code}, lostCreateJS{code: code}, nil)}
 		if spent, err := store.CheckAndSetDPoPProofUsed(t.Context(), "jti-lost-create", "", "", http.MethodGet, listenerBrokerOrigin+"/v1/sessions", time.Time{}); err != nil || !spent {
 			t.Errorf("a create that lost over a released proof's marker (error code %d) = spent %v, error %v; want spent, no error", code, spent, err)
 		}
@@ -266,12 +274,24 @@ func (k lostCreate) Create(string, []byte) (uint64, error) {
 	return 0, &nats.APIError{Code: http.StatusBadRequest, ErrorCode: k.code, Description: "wrong last sequence"}
 }
 
+// lostCreateJS is lostCreate's jetstream twin: every create is refused with code, as the jetstream
+// handle reports the second write's refusal.
+type lostCreateJS struct {
+	jetstream.KeyValue
+	code nats.ErrorCode
+}
+
+func (k lostCreateJS) Create(context.Context, string, []byte, ...jetstream.KVCreateOpt) (uint64, error) {
+	return 0, &jetstream.APIError{Code: http.StatusBadRequest, ErrorCode: jetstream.ErrorCode(k.code), Description: "wrong last sequence"}
+}
+
 // A release deletes the record its own request's presentation wrote, and no other: the delete is
 // made against that record's revision. A record of the same proof written over the key after it -
 // once that first record left the bucket, as one whose age ran out does - stays, so the proof stays
 // spent. Control: the release's delete made against no revision; it deletes the later record, and
 // the proof reads unspent.
 func TestEdgeReleaseDeletesOnlyTheRecordItsRequestWrote(t *testing.T) {
+	t.Parallel()
 	client := setupPublishTestClient(t, bus.WithStreamMessageReads())
 	js, err := client.Conn.JetStream()
 	if err != nil {
@@ -314,6 +334,7 @@ func TestEdgeReleaseDeletesOnlyTheRecordItsRequestWrote(t *testing.T) {
 // replay (401), and A's is served (the balancer's retry). Control: one proofSpend shared by every
 // request; A's 503 gives back B's proof, which is served again, and A's retry is refused.
 func TestEdgeGivesBackOnlyItsOwnRequestsProof(t *testing.T) {
+	t.Parallel()
 	client := setupPublishTestClient(t, bus.WithStreamMessageReads())
 	caller := ciphertokentest.NewCaller(t)
 	broker := edgeLBBroker(t, caller)

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -47,6 +48,9 @@ type gatePublishDispatch struct {
 	noArtifacts
 	puts    []gatePublished
 	answers []error
+	// t is the test IssueEvent fails, since the fake serves no stored Dispatch event
+	// (dispatchtest.NoStoredEvents); a rig that hands the fake to a consumer sets it.
+	t testing.TB
 }
 
 func (d *gatePublishDispatch) PutStep(context.Context, string, string, dispatch.StepWrite) error {
@@ -87,25 +91,37 @@ func (d *gatePublishDispatch) taken() []gatePublished {
 func (d *gatePublishDispatch) ListIssues(context.Context, string, []string) ([]dispatch.IssueSummary, error) {
 	return nil, nil
 }
-func (d *gatePublishDispatch) GetIssue(_ context.Context, key string) (dispatch.Issue, error) {
-	return dispatch.Issue{Key: key}, nil
+func (d *gatePublishDispatch) ListChildren(context.Context, string) ([]dispatch.IssueSummary, error) {
+	return nil, nil
 }
-func (d *gatePublishDispatch) SetStatus(context.Context, string, string) (dispatch.Issue, error) {
-	return dispatch.Issue{}, nil
+func (d *gatePublishDispatch) IssueRow(_ context.Context, key string) (dispatch.Issue, error) {
+	return dispatch.Issue{Key: key}, nil
 }
 func (d *gatePublishDispatch) SetStatusAt(context.Context, dispatch.Issue, string) (dispatch.Issue, error) {
 	return dispatch.Issue{}, nil
+}
+func (d *gatePublishDispatch) SetAcceptanceStatus(context.Context, dispatch.AcceptanceWrite) (dispatch.Issue, error) {
+	return dispatch.Issue{}, nil
+}
+func (d *gatePublishDispatch) SetStatusMarked(ctx context.Context, issue dispatch.Issue, status, _ string, _ int) (dispatch.Issue, error) {
+	return d.SetStatusAt(ctx, issue, status)
 }
 func (d *gatePublishDispatch) ReleaseClaim(context.Context, string) error { return nil }
 func (d *gatePublishDispatch) HandOver(context.Context, dispatch.Issue, string) error {
 	return errors.New("gatePublishDispatch takes no hand-over")
 }
-func (d *gatePublishDispatch) PostMessage(context.Context, string, string) error { return nil }
+func (d *gatePublishDispatch) PostMessage(context.Context, string, string, string) error { return nil }
 func (d *gatePublishDispatch) MessageBodiesSince(context.Context, string, time.Time) ([]string, error) {
 	return nil, nil
 }
 func (d *gatePublishDispatch) EventsAfter(context.Context, string, int64) ([]json.RawMessage, error) {
 	return nil, nil
+}
+func (d *gatePublishDispatch) IssueEvent(_ context.Context, key string, id int64) (json.RawMessage, bool, error) {
+	return dispatchtest.NoStoredEvents(d.t, "gatePublishDispatch", key, id)
+}
+func (d *gatePublishDispatch) ProjectEvent(_ context.Context, project string, id int64) (json.RawMessage, bool, error) {
+	return dispatchtest.NoStoredEvents(d.t, "gatePublishDispatch", project, id)
 }
 func (d *gatePublishDispatch) Approval(context.Context, string) (dispatch.Approval, error) {
 	return dispatch.Approval{}, nil
@@ -119,8 +135,8 @@ func (d *gatePublishDispatch) WebhookAppInstalled(context.Context, string) (bool
 func (d *gatePublishDispatch) ArtifactChanges(context.Context, string, int, int) (dispatch.ArtifactChanges, error) {
 	return dispatch.ArtifactChanges{}, nil
 }
-func (d *gatePublishDispatch) ApprovedVersionBefore(context.Context, string, int) (int, error) {
-	return 0, nil
+func (d *gatePublishDispatch) ApprovedVersionBefore(context.Context, string, int) (int, []dispatch.Review, error) {
+	return 0, nil, nil
 }
 func (d *gatePublishDispatch) PutGatedSteps(context.Context, string, []string) error { return nil }
 
@@ -241,6 +257,7 @@ func (r *gatePublishRig) apply(id string, fact intake.Fact) {
 	if result.Refusal != nil {
 		r.t.Fatalf("apply %s was refused: %+v", id, result.Refusal)
 	}
+	settleOwedPasses(r.t, r.pool, r.engine, r.admission)
 }
 
 // published runs the board lane over the project's design-gate publications alone and answers what
@@ -469,18 +486,19 @@ func TestDesignGatesPublishSaysWhetherEachRowHoldsItsTree(t *testing.T) {
 }
 
 // Every path that empties an issue's design gates queues one publication of the empty set for each
-// issue it emptied (record.Postgres.clearGates): those rows recorded a document until the delete,
-// and Dispatch holds the set they recorded until something tells it otherwise. The delete names
-// the issues it emptied rather than the clear naming every issue it covers, so an issue of the
-// tree that held no gate row costs Dispatch no write.
+// issue it emptied (record's clearGates names them, and workflow's publishEmptied queues each
+// through the engine's store): those rows recorded a document until the delete, and Dispatch
+// holds the set they recorded until something tells it otherwise. The delete names the issues it
+// emptied rather than the clear naming every issue it covers, so an issue of the tree that held
+// no gate row costs Dispatch no write.
 //
 // The three deletes are the three the daemon makes, each driven here through the fact that makes
 // it: an adoption, which moves a queued root and its whole tree into a live tree and clears each
 // member's generation (workflow.Engine.Adopt); a re-admission, which starts a new generation of
-// the root's whole tree (record.ClearTreeGeneration); and a child set back to todo under a live
-// tree, which clears its own run alone (workflow.Engine.ReenterChild). Each tree holds more than
-// one member, so a clear that published the issue it was keyed by rather than the issues it
-// emptied would be caught.
+// the root's whole tree (workflow.Engine.ClearTreeGeneration); and a child set back to todo under
+// a live tree, which clears its own run alone (workflow.Engine.ReenterChild). Each tree holds
+// more than one member, so a clear that published the issue it was keyed by rather than the
+// issues it emptied would be caught.
 func TestClearedGenerationPublishesTheEmptySetPerIssue(t *testing.T) {
 	t.Parallel()
 	empty := []dispatch.DesignGateDocument{}

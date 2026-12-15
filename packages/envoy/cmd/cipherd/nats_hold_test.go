@@ -1,3 +1,5 @@
+//go:build unix
+
 package main
 
 import (
@@ -17,8 +19,9 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus/signedrecord"
-	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest/podclient"
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	identityboot "github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -63,13 +66,14 @@ func holdKeyText(t *testing.T) (ed25519.PrivateKey, string) {
 // the REAL compiled binary refuses before it reaches its database. With the switch false, or with
 // both, nothing is refused. Fails if the refusal goes: the binary fails on its database instead.
 func TestTheStartRefusesTheHoldReadWithoutItsOperator(t *testing.T) {
+	t.Parallel()
 	const (
 		listener = "listener/example-hub/*=system:serviceaccount:example-ns:example-listener"
 		operator = "operator/-/*=system:serviceaccount:envoy-operator:envoy-operator"
 	)
 	key := []ed25519.PublicKey{make(ed25519.PublicKey, ed25519.PublicKeySize)}
 	parse := func(raw string) []config.NATSService {
-		services, err := config.ParseNATSServices(raw)
+		services, err := config.ParseNATSServices(raw, identityboot.Settings{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -139,6 +143,7 @@ func TestTheStartRefusesTheHoldReadWithoutItsOperator(t *testing.T) {
 // key. Fails if the broker refuses to start without a row: nothing listens and /restore cannot
 // answer.
 func TestTheBrokerStartsWithNoVerifiedRow(t *testing.T) {
+	t.Parallel()
 	const (
 		podAudience     = "example-broker-pod"
 		natsAudience    = "envoy-nats"
@@ -152,9 +157,9 @@ func TestTheBrokerStartsWithNoVerifiedRow(t *testing.T) {
 	)
 	issuer := oidctest.New(t)
 	signer := issuer.PublishKey(t, "signing-key")
-	fakeSecretsFile := filepath.Join(t.TempDir(), "fake-secrets.json")
-	if err := os.WriteFile(fakeSecretsFile, []byte(`{"secrets": [
-		{"name": "`+testSecretsPrefix+`service-key", "kms_key_id": "`+testSecretsKMSKeyARN+`", "tags": {"owner": "`+service+`", "tier": "agent"}, "value": "`+secretValue+`"}
+	memorySecretsFile := filepath.Join(t.TempDir(), "memory-secrets.json")
+	if err := os.WriteFile(memorySecretsFile, []byte(`{"secrets": [
+		{"name": "`+testSecretsPrefix+`service-key", "tags": {"owner": "`+service+`", "tier": "agent"}, "value": "`+secretValue+`"}
 	]}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +170,8 @@ func TestTheBrokerStartsWithNoVerifiedRow(t *testing.T) {
 		"BROKER_DATABASE_URL="+storetest.URL(t),
 		"BROKER_LISTEN_ADDR=127.0.0.1:0",
 		"BROKER_PUBLIC_URL=http://127.0.0.1:0",
-		"BROKER_FAKE_SECRETS_FILE="+fakeSecretsFile,
+		"BROKER_SECRETS_STORE=memory",
+		"BROKER_MEMORY_SECRETS_FILE="+memorySecretsFile,
 		"BROKER_K8S_OIDC_ISSUER="+issuer.URL(),
 		"BROKER_K8S_OIDC_AUDIENCE="+podAudience,
 		"BROKER_SERVICE_LOGINS="+service+"="+loginAccount,
@@ -207,7 +213,7 @@ func TestTheBrokerStartsWithNoVerifiedRow(t *testing.T) {
 	}
 
 	t.Log("--- the secrets broker serves a pod its grant meanwhile")
-	pods := ciphertest.Pods{T: t, Base: base, Token: ciphertest.IssuerTokens(t, issuer, signer, podAudience)}
+	pods := testPods(t, base, podclient.IssuerTokens(t, issuer, signer, podAudience))
 	pod := pods.Enroll(pods.LogIn(service, loginAccount), "pod-a", podAccount)
 	reply := pods.Ask(pod, secretName)
 	if reply.State != "granted" || reply.GrantID == nil {
@@ -230,18 +236,21 @@ func TestTheBrokerStartsWithNoVerifiedRow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	request, err := http.NewRequest(http.MethodPost, base+"/v1/nats-hold/restore", bytes.NewReader(body))
+	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, base+"/v1/nats-hold/restore", bytes.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
 	}
 	request.Header.Set("Authorization", "Bearer "+natsToken(operatorAccount))
 	request.Header.Set("Content-Type", "application/json")
-	response, err := http.DefaultClient.Do(request)
+	response, err := brokerHTTP.Do(request)
 	if err != nil {
 		t.Fatal(err)
 	}
-	answer, _ := io.ReadAll(response.Body)
-	response.Body.Close()
+	defer response.Body.Close()
+	answer, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatalf("read POST /v1/nats-hold/restore: %v", err)
+	}
 	if response.StatusCode != http.StatusOK {
 		t.Fatalf("POST /v1/nats-hold/restore = %d %s, want 200", response.StatusCode, answer)
 	}

@@ -1,31 +1,49 @@
 /**
- * How a field of an issue that a pick changes - its priority, its assignee, its repository - shows
- * on each cache that draws the issue (`cacheOf`: its detail, its row of each list of issues, each
- * Inbox row of it), as a pick sets it (`pickLook`) or an answer of Dispatch's carries it
- * (`issueLook`, `answeredLooks`), and each such cache with a look put over it (`shownOn`). It
+ * How a field of an issue that a pick changes - its priority, its assignee, its repository, its due
+ * date - shows on each cache that draws the issue (`cacheOf`: its detail, its row of each list of
+ * issues, each Inbox row of it), as a pick sets it (`pickLook`) or an answer of Dispatch's carries
+ * it (`issueLook`, `answeredLooks`), and each such cache with a look put over it (`shownOn`). It
  * keeps nothing: what is live, what Dispatch last answered and when are `issue-field-writes.ts`'s.
  */
 import type { QueryClient, QueryKey } from "@tanstack/react-query";
 
+import { isPages } from "../../api/corrected-post";
 import { inboxQuery, projectDefaultAssigneesQuery } from "../../api/queries";
-import type { InboxRow, Issue, IssueDetails, IssueSummary } from "../../api/types";
+import type {
+  InboxRow,
+  Issue,
+  IssueDetails,
+  IssueSummary,
+  IssueSummaryPage,
+} from "../../api/types";
 import { issueProject } from "../../lib/issue-key";
 import type { IssueField, IssueFieldPick } from "./issue-field-writes";
 
 /** Every field of an issue a pick changes. */
-export const everyField: readonly IssueField[] = ["assignee", "priority", "repo"];
+export const everyField: readonly IssueField[] = ["assignee", "due_date", "priority", "repo"];
 
 /** The lists of issues a pick shows on beside the issue's detail: each project's
  *  (`["issues", "project", …]`, its board and its table) and each of the Priorities view
- *  (`["issues", "advances", …]`, `/priorities` and `/priorities/<id>`). */
+ *  (`["issues", "advances", …]`, `/priorities` and `/priorities/<id>`), read whole, or as the first
+ *  page of a list read in pages (`listRows`). */
 const issueLists: readonly unknown[] = ["project", "advances"];
 
 /** The key of the Inbox's read, every row of which a pick of its issue shows on. */
 export const inboxKey = inboxQuery().queryKey;
 
 /** The fields of an issue a pick changes, as its detail and its row of each list of issues carry
- *  them. */
-type IssueFields = Pick<Issue, "assignee" | "priority" | "repo" | "resolved_repo">;
+ *  them, with the priority and the repository the issue resolves to, which a pick of its own moves
+ *  too. */
+type IssueFields = Pick<
+  Issue,
+  | "assignee"
+  | "due_date"
+  | "priority"
+  | "priority_from"
+  | "repo"
+  | "resolved_priority"
+  | "resolved_repo"
+>;
 
 /** How one field of an issue shows wherever the issue is drawn: the issue's own fields, and, for
  *  the assignee, the person each of its Inbox rows waits on as Dispatch last answered it, by ask
@@ -42,12 +60,16 @@ export interface Showing {
   readonly look: Look;
 }
 
-/** How `pick` shows. An own repository is also the one the issue resolves to; an inherited one
- *  is left to Dispatch's answer. */
+/** How `pick` shows. A pick of a priority writes the issue's own alone: an own priority is the
+ *  one every surface draws, whatever the row says the issue inherits (`issuePriority`), and a
+ *  pick of none leaves what it inherits to Dispatch's answer. An own repository is also the one
+ *  the issue resolves to; an inherited one is left to Dispatch's answer. */
 export function pickLook(pick: IssueFieldPick): Look {
   switch (pick.field) {
     case "assignee":
       return { fields: { assignee: pick.value } };
+    case "due_date":
+      return { fields: { due_date: pick.value } };
     case "priority":
       return { fields: { priority: pick.value } };
     case "repo":
@@ -64,8 +86,16 @@ export function issueLook(field: IssueField, issue: Partial<IssueFields>): Look 
   switch (field) {
     case "assignee":
       return { fields: { assignee: issue.assignee } };
+    case "due_date":
+      return { fields: { due_date: issue.due_date } };
     case "priority":
-      return { fields: { priority: issue.priority } };
+      return {
+        fields: {
+          priority: issue.priority,
+          priority_from: issue.priority_from,
+          resolved_priority: issue.resolved_priority,
+        },
+      };
     case "repo":
       return { fields: { repo: issue.repo, resolved_repo: issue.resolved_repo } };
   }
@@ -80,22 +110,46 @@ function inboxRows(client: QueryClient): InboxRow[] {
 
 /** The fields of `issue` a pick changes, copied apart from the rest of it, which a kept answer
  *  then does not hold. */
-function pickedFields({ assignee, priority, repo, resolved_repo }: IssueFields): IssueFields {
-  return { assignee, priority, repo, resolved_repo };
+function pickedFields({
+  assignee,
+  due_date,
+  priority,
+  priority_from,
+  repo,
+  resolved_priority,
+  resolved_repo,
+}: IssueFields): IssueFields {
+  return { assignee, due_date, priority, priority_from, repo, resolved_priority, resolved_repo };
 }
 
-/** What an answer that is an issue carries as its own: its key, each field of it a pick changes,
- *  and the repository it resolves to. */
-const answerNames: readonly string[] = ["key", ...everyField, "resolved_repo"];
+/** What an answer that is an issue carries as its own: its key, each field of it a pick changes
+ *  but its due date, and the priority and the repository it resolves to. Named here rather than
+ *  read from `everyField`: a Dispatch that predates due dates answers an issue with none, and that
+ *  answer still settles a pick of every other field (`confirmLanding`). */
+const answerNames: readonly string[] = [
+  "key",
+  "assignee",
+  "priority",
+  "repo",
+  "priority_from",
+  "resolved_priority",
+  "resolved_repo",
+];
+
+/** Dispatch's answer to a write that is an issue: its key and each field of it a pick changes,
+ *  its due date only where the Dispatch that answered knows the field. */
+type IssueAnswer = Pick<Issue, "key"> &
+  Omit<IssueFields, "due_date"> &
+  Partial<Pick<IssueFields, "due_date">>;
 
 /** `answer`, Dispatch's answer to a write, as an issue: an object whose `key` names the issue and
- *  that carries each field of it a pick changes as its own. Undefined for any other answer - for
- *  `null`, a landing Dispatch kept no answer for, among them. */
-export function issueAnswer(answer: unknown): (IssueFields & Pick<Issue, "key">) | undefined {
+ *  that carries each field of it `answerNames` names as its own. Undefined for any other answer -
+ *  for `null`, a landing Dispatch kept no answer for, among them. */
+export function issueAnswer(answer: unknown): IssueAnswer | undefined {
   if (typeof answer !== "object" || answer === null) return undefined;
   const carried = answerNames.every((name) => Object.hasOwn(answer, name));
   if (!carried || typeof Reflect.get(answer, "key") !== "string") return undefined;
-  return answer as IssueFields & Pick<Issue, "key">;
+  return answer as IssueAnswer;
 }
 
 /** The person each of `rows`, the Inbox rows of one issue, waits on, by the row's id. */
@@ -104,14 +158,16 @@ function waitingOf(rows: readonly InboxRow[]): ReadonlyMap<string, string | unde
 }
 
 /** How `rows`, the Inbox rows of one issue, show the fields of the issue a pick changes: as the
- *  first of them carries them - its priority, and its issue's assignee where it names its issue -
- *  with the person each of them waits on. Undefined where there is no row. */
+ *  first of them carries them - its priority with the one it resolves to, and its issue's
+ *  assignee where it names its issue - with the person each of them waits on. Undefined where
+ *  there is no row. */
 function inboxLook(rows: readonly InboxRow[]): Look | undefined {
   const [row] = rows;
   if (row === undefined) return undefined;
-  const { issue, priority } = row;
+  const { issue, priority, priority_from, resolved_priority } = row;
+  const priorities = { priority, priority_from, resolved_priority };
   return {
-    fields: issue === undefined ? { priority } : { assignee: issue.assignee, priority },
+    fields: issue === undefined ? priorities : { ...priorities, assignee: issue.assignee },
     waiting: waitingOf(rows),
   };
 }
@@ -142,11 +198,20 @@ function lookOf(
   return { ...look, waiting: waitingOf(rows) };
 }
 
+/** The rows `data`, what a list of issues (`cacheOf`'s "list") holds, carries: the list itself,
+ *  or, for the first page of a list read in pages (`listingFirstPageQuery`, an infinite read
+ *  whose data is that one page under `pages`), the rows of its pages. None for any other
+ *  value. */
+function listRows(data: unknown): readonly IssueSummary[] {
+  if (isPages<IssueSummaryPage>(data)) return data.pages.flatMap((page) => page.issues ?? []);
+  return Array.isArray(data) ? (data as IssueSummary[]) : [];
+}
+
 /** The row of `issueKey` in the first list of issues the client holds that has one. */
 function listedIssue(client: QueryClient, issueKey: string): IssueSummary | undefined {
   for (const query of client.getQueryCache().getAll()) {
-    if (cacheOf(query.queryKey) !== "list" || !Array.isArray(query.state.data)) continue;
-    const row = (query.state.data as IssueSummary[]).find((each) => each.key === issueKey);
+    if (cacheOf(query.queryKey) !== "list") continue;
+    const row = listRows(query.state.data).find((each) => each.key === issueKey);
     if (row !== undefined) return row;
   }
   return undefined;
@@ -182,14 +247,13 @@ export function answeredLooks(queryKey: QueryKey, data: unknown): Map<string, Lo
     }
     return looks;
   }
-  if (!Array.isArray(data)) return looks;
   if (cache === "list") {
-    for (const row of data as IssueSummary[]) {
+    for (const row of listRows(data)) {
       if (!looks.has(row.key)) looks.set(row.key, { fields: pickedFields(row) });
     }
     return looks;
   }
-  if (cache !== "inbox") return looks;
+  if (cache !== "inbox" || !Array.isArray(data)) return looks;
   const rows = new Map<string, InboxRow[]>();
   for (const row of data as InboxRow[]) {
     if (row.issue_key === null) continue;
@@ -211,22 +275,32 @@ function withFields<T extends IssueFields>(issue: T, fields: Partial<IssueFields
 }
 
 /** `row` with `showing` over it, where the row is of its issue: `row` itself where it shows it
- *  already. A row is judged by the person it waits on, which Dispatch answers as
- *  `coalesce(a.asked_of, i.assignee, p.default_assignee)`: so a row whose ask nobody has handed on
- *  follows the assignee here, and one somebody handed to a person keeps that person whoever holds
- *  its issue. An unassign moves a row nobody handed on to its project's default assignee, taken
+ *  already. A priority shows on a row with the priority it resolves to, as the look carries them.
+ *  A row is judged by the person it waits on, which Dispatch answers as
+ *  `coalesce(a.asked_of, i.assignee, p.default_assignee)`: a row without an explicit recipient
+ *  follows the assignee here; one with an explicit recipient keeps that person whoever holds
+ *  its issue. An unassign moves a row without an explicit recipient to its project's default assignee, taken
  *  from the defaults read the Settings page holds (`projectDefaultAssigneesQuery`, `fallback`)
  *  where the client has it; where it does not, the row keeps the person it waited on until the
  *  read again names the default. It never names nobody: every project names a default, so no row
  *  Dispatch answers does, and one written so would read as an ask no person waits on. A look that
  *  names the person a row waited on as Dispatch last answered it (`Look.waiting`) puts that person
- *  back. The Inbox draws no repository. */
+ *  back. The Inbox draws no repository and no due date. */
 function showOnInboxRow(row: InboxRow, showing: Showing, fallback: string | undefined): InboxRow {
   if (row.issue_key !== showing.issueKey) return row;
   const { fields, waiting } = showing.look;
   if (showing.field === "priority") {
-    const { priority } = fields;
-    return priority === undefined || row.priority === priority ? row : { ...row, priority };
+    const {
+      priority,
+      priority_from = row.priority_from,
+      resolved_priority = row.resolved_priority,
+    } = fields;
+    if (priority === undefined) return row;
+    return row.priority === priority &&
+      row.priority_from === priority_from &&
+      row.resolved_priority === resolved_priority
+      ? row
+      : { ...row, priority, priority_from, resolved_priority };
   }
   const { assignee } = fields;
   if (showing.field !== "assignee" || assignee === undefined || row.issue === undefined) return row;
@@ -286,16 +360,29 @@ export function shownOn(
       data as IssueDetails
     );
   }
-  if (!Array.isArray(data)) return data;
   if (cache === "list") {
-    return mapRows(data as IssueSummary[], (row) =>
-      showings.reduce(
-        (issue, showing) =>
-          showing.issueKey === issue.key ? withFields(issue, showing.look.fields) : issue,
-        row
-      )
-    );
+    const shown = (rows: readonly IssueSummary[]) =>
+      mapRows(rows, (row) =>
+        showings.reduce(
+          (issue, showing) =>
+            showing.issueKey === issue.key ? withFields(issue, showing.look.fields) : issue,
+          row
+        )
+      );
+    // The first page of a list read in pages is an infinite read: each of its pages' rows are
+    // shown on, and a page, like the pages, is copied only where one of its rows changes.
+    if (isPages<IssueSummaryPage>(data)) {
+      const pages = mapRows(data.pages, (page) => {
+        const rows = page.issues ?? [];
+        const issues = shown(rows);
+        return issues === rows ? page : { ...page, issues: issues as IssueSummary[] };
+      });
+      return pages === data.pages ? data : { ...data, pages };
+    }
+    if (Array.isArray(data)) return shown(data as IssueSummary[]);
+    return data;
   }
+  if (!Array.isArray(data)) return data;
   if (cache === "inbox") {
     // Looked up once for each assignee shown on this cache, not once a row.
     const fallbacks = showings.map((showing) =>

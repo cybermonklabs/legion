@@ -61,6 +61,8 @@
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=packages/envoy/scripts/lib/rig-banner.sh
+source "$SCRIPT_DIR/lib/rig-banner.sh"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 PRINT_TRADE="$REPO_ROOT/packages/cipher-client/scripts/print-trade.ts"
 # psql is given a database URL without its password, and the password in PGPASSWORD.
@@ -405,7 +407,7 @@ start_stack() {
   local waited=0
   # A first run builds every binary, so the wait is long: 20 minutes.
   while [ "$waited" -lt 2400 ]; do
-    grep -q 'dev-stack: ready\.' "$STACK_LOG" 2>/dev/null && return 0
+    rig_banner_complete "$STACK_LOG" "${DEV_STACK_BANNER[@]}" && return 0
     kill -0 "${PIDS[0]}" 2>/dev/null || break
     sleep 0.5
     waited=$((waited + 1))
@@ -415,8 +417,14 @@ start_stack() {
   setup_fail "dev-stack.sh --project-access did not start"
 }
 
-# exported reads one "export NAME=..." line of the stack's banner, as a person copies it.
-exported() { sed -n "s/^ *export $1=//p" "$STACK_LOG" | head -n1; }
+# exported reads one "export NAME=..." line of the stack's banner, from the banner's own block of the
+# log alone (lib/rig-banner.sh): the log holds the stack's processes' output too, and a line there
+# that looks like an export runs nothing. Each value is decoded without eval, undoing the printf %q
+# escapes the banner prints on paths. A line whose value cannot be decoded reads as no value, which
+# the caller names as unread.
+exported() {
+  rig_banner_value "$STACK_LOG" "${DEV_STACK_BANNER[@]}" "$1"
+}
 
 start_stack
 declare -A banner=()
@@ -427,7 +435,7 @@ for name in AGENT_SECRETS_URL AGENT_SECRETS_ACCOUNT_TOKEN_FILE DISPATCH_URL DEV_
   DEV_STACK_PRIV_PROJECT DEV_STACK_PRIV_OWNER DEV_STACK_PRIV_SERVICE DEV_STACK_PRIV_SESSION \
   DEV_STACK_PRIV_EXCHANGE_TOKEN_FILE DEV_STACK_PRIV_POD_TOKEN_FILE DEV_STACK_PRIV_SECRET \
   DEV_STACK_AIRLOCK_KIND DEV_STACK_AIRLOCK_PROXY_URL DEV_STACK_AIRLOCK_BOUND_URL DEV_STACK_AIRLOCK_CA_CERT_FILE; do
-  banner[$name]="$(exported "$name")"
+  banner[$name]="$(exported "$name")" || setup_fail "the banner of $STACK_LOG was not read"
   [ -n "${banner[$name]}" ] || unread+=("$name")
 done
 for name in "${unread[@]}"; do
@@ -454,7 +462,7 @@ AIRLOCK_PROXY_URL="${banner[DEV_STACK_AIRLOCK_PROXY_URL]}"
 AIRLOCK_BOUND_URL="${banner[DEV_STACK_AIRLOCK_BOUND_URL]}"
 AIRLOCK_CA_CERT_FILE="${banner[DEV_STACK_AIRLOCK_CA_CERT_FILE]}"
 BIN_DIR="$STACK_DIR/bin"
-FAKE_SECRETS_FILE="$STACK_DIR/fake-secrets.json"
+MEMORY_SECRETS_FILE="$STACK_DIR/memory-secrets.json"
 signin_client_env=(AGENT_SECRETS_SIGNIN_ISSUER="${banner[AGENT_SECRETS_SIGNIN_ISSUER]}"
   AGENT_SECRETS_SIGNIN_CLIENT_ID="${banner[AGENT_SECRETS_SIGNIN_CLIENT_ID]}"
   AGENT_SECRETS_SIGNIN_CLIENT_SECRET_FILE="${banner[AGENT_SECRETS_SIGNIN_CLIENT_SECRET_FILE]}")
@@ -509,10 +517,10 @@ store_name() { printf 'example/agent-secrets/%s' "$(printf '%s' "$1" | tr '[:upp
 jq --arg priv "$(store_name "$PRIV_SECRET")" --arg pub "$(store_name "$PUB_SECRET")" --argjson tags "$priv_tags" '
   .secrets |= map(select(.name != $priv and .name != $pub))
   | .secrets += [
-      {name: $priv, kms_key_id: "arn:aws:kms:us-east-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab", tags: $tags, value: "priv-key-value"},
-      {name: $pub, kms_key_id: "arn:aws:kms:us-east-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab", tags: {owner: "shared", tier: "agent"}, value: "pub-key-value"}
-    ]' "$FAKE_SECRETS_FILE" >"$WORK_DIR/fake-secrets.json" || setup_fail "could not rewrite $FAKE_SECRETS_FILE"
-cat "$WORK_DIR/fake-secrets.json" >"$FAKE_SECRETS_FILE"
+      {name: $priv, tags: $tags, value: "priv-key-value"},
+      {name: $pub, tags: {owner: "shared", tier: "agent"}, value: "pub-key-value"}
+    ]' "$MEMORY_SECRETS_FILE" >"$WORK_DIR/memory-secrets.json" || setup_fail "could not rewrite $MEMORY_SECRETS_FILE"
+cat "$WORK_DIR/memory-secrets.json" >"$MEMORY_SECRETS_FILE"
 for secret in "$PRIV_SECRET" "$PUB_SECRET"; do
   curl -sf -X POST "$BROKER_URL/v1/secrets/$secret/reread" >/dev/null || setup_fail "the broker would not reread $secret"
 done

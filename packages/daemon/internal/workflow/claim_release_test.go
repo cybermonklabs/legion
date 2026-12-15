@@ -51,7 +51,7 @@ func TestLeaveQueuesTheClaimRelease(t *testing.T) {
 		{
 			name: "a root moved to backlog",
 			leave: func(ctx context.Context, tx pgx.Tx, engine *Engine, root, _ record.Issue) error {
-				return engine.leave(ctx, tx, root, "backlog")
+				return engine.leave(ctx, tx, root, "backlog", "a test")
 			},
 			releases: []string{"LEGION-208"},
 			kinds:    withRelease(parkedTree),
@@ -59,7 +59,7 @@ func TestLeaveQueuesTheClaimRelease(t *testing.T) {
 		{
 			name: "a root moved to icebox",
 			leave: func(ctx context.Context, tx pgx.Tx, engine *Engine, root, _ record.Issue) error {
-				return engine.leave(ctx, tx, root, "icebox")
+				return engine.leave(ctx, tx, root, "icebox", "a test")
 			},
 			releases: []string{"LEGION-208"},
 			kinds:    withRelease(parkedTree),
@@ -67,7 +67,7 @@ func TestLeaveQueuesTheClaimRelease(t *testing.T) {
 		{
 			name: "a root moved to triage",
 			leave: func(ctx context.Context, tx pgx.Tx, engine *Engine, root, _ record.Issue) error {
-				return engine.leave(ctx, tx, root, "triage")
+				return engine.leave(ctx, tx, root, "triage", "a test")
 			},
 			releases: []string{"LEGION-208"},
 			kinds:    withRelease(parkedTree),
@@ -75,7 +75,7 @@ func TestLeaveQueuesTheClaimRelease(t *testing.T) {
 		{
 			name: "a child moved to backlog",
 			leave: func(ctx context.Context, tx pgx.Tx, engine *Engine, _, child record.Issue) error {
-				return engine.leave(ctx, tx, child, "backlog")
+				return engine.leave(ctx, tx, child, "backlog", "a test")
 			},
 			releases: []string{"LEGION-209"},
 			kinds:    withRelease(parkedChild),
@@ -93,14 +93,14 @@ func TestLeaveQueuesTheClaimRelease(t *testing.T) {
 		{
 			name: "a root closed as done",
 			leave: func(ctx context.Context, tx pgx.Tx, engine *Engine, root, _ record.Issue) error {
-				return engine.leave(ctx, tx, root, "done")
+				return engine.leave(ctx, tx, root, "done", "a test")
 			},
 			kinds: parkedTree,
 		},
 		{
 			name: "a child closed as done",
 			leave: func(ctx context.Context, tx pgx.Tx, engine *Engine, _, child record.Issue) error {
-				return engine.leave(ctx, tx, child, "done")
+				return engine.leave(ctx, tx, child, "done", "a test")
 			},
 			kinds: parkedChild,
 		},
@@ -110,19 +110,23 @@ func TestLeaveQueuesTheClaimRelease(t *testing.T) {
 			name:    "a root whose tree already lingers",
 			lingers: true,
 			leave: func(ctx context.Context, tx pgx.Tx, engine *Engine, root, _ record.Issue) error {
-				return engine.leave(ctx, tx, root, "backlog")
+				return engine.leave(ctx, tx, root, "backlog", "a test")
 			},
 			kinds: map[string]int{},
 		},
 		{
-			// The claims of a tree the operator runs are the operator's to release with the rest
-			// of its cleanup, as its pod and its workspaces are.
+			// The move out of the workflow queues the release even while the operator holds the
+			// tree, and queues nothing else: the operator's claims, pod and workspaces are its own
+			// to clean up. The row releases nothing while the operator holds the tree, and records
+			// why in the issue's record (operator-tree), so a reader of the record learns why the
+			// claim stays.
 			name:     "a root whose tree the operator holds",
 			operator: true,
 			leave: func(ctx context.Context, tx pgx.Tx, engine *Engine, root, _ record.Issue) error {
-				return engine.leave(ctx, tx, root, "backlog")
+				return engine.leave(ctx, tx, root, "backlog", "a test")
 			},
-			kinds: map[string]int{},
+			releases: []string{"LEGION-208"},
+			kinds:    withRelease(map[string]int{}),
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

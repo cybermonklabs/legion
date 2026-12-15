@@ -202,7 +202,7 @@ func (r *pauseRuntime) holdPod(issue string) {
 	r.sandboxes[issue] = true
 }
 
-func (r *pauseRuntime) IssuePodRunsConfiguredImage(string) bool { return true }
+func (r *pauseRuntime) IssuePodImage(string) runtime.PodImage { return runtime.PodImageConfigured }
 
 func (r *pauseRuntime) IssueSandbox(issue string) (string, bool) {
 	r.mu.Lock()
@@ -246,6 +246,9 @@ func (r *pauseRuntime) teardown(ctx context.Context, issue string, authorize fun
 // deleted and the issues whose workspace a release read.
 func (r *pauseRuntime) podReads() (deleted, read []string) {
 	for _, call := range r.CallsOf("WorkspaceWork") {
+		read = append(read, call.Issue)
+	}
+	for _, call := range r.CallsOf("PodWorkspaceWork") {
 		read = append(read, call.Issue)
 	}
 	r.mu.Lock()
@@ -379,6 +382,9 @@ type pauseDaemonRig struct {
 	built   *built
 	o       overrides
 	d       *daemon
+	// waitFor is the wait a test sets in place of the binary's deadline (eventually), before the
+	// boot; nil for none.
+	waitFor func(what string, holds func() bool)
 
 	mu    sync.Mutex
 	sup   *supervisor
@@ -531,23 +537,32 @@ func (r *pauseDaemonRig) unfinished(issue string, role claim.Role) supervise.Cla
 		BootTokenHash: supervise.HashBootToken(pauseRigBootToken(token))}
 }
 
-// inPodRound is c in an update round over its issue's pod (pauseRigPodLocator's), opened at opened and
-// asked of c then, for the reason a pod that runs an outdated image gives.
+// inPodRound is c in an update round over its issue's pod (pauseRigPodLocator's), opened at
+// opened and asked of c then, for the reason a pod on another ServiceAccount gives: a kind that
+// breaks the pod, so the round goes on at the daemon's boot (seed scripts that drift for the pod).
+// A round found open at the boot over drift that only drains ends with no replacement at its first
+// reading (dispatch://INFRA-4754 R1).
 func inPodRound(c supervise.Claim, opened time.Time) supervise.Claim {
 	c.UpdateRound = supervise.PodRound("pod-" + strings.ToLower(c.Issue))
-	c.UpdateReasons, c.UpdateOpenedAt, c.UpdateTaskedAt = "the pod runs an image the deployment has moved on from", &opened, &opened
+	c.UpdateReasons, c.UpdateOpenedAt, c.UpdateTaskedAt = "account default, now legion-worker", &opened, &opened
 	return c
 }
 
 // seed records root as an admitted tree with its claims through the rig's open store
 // (seedWorkflowTreeIn), puts it on the board at its status, writes each claim's role prompt, and
-// stands its pod up in the runtime.
+// stands its pod up in the runtime. A claim seeded in a round (inPodRound) has its pod answer the
+// drift that round was opened over, as a pod still on the old account does.
 func (r *pauseDaemonRig) seed(root record.Issue, claims ...supervise.Claim) {
 	r.t.Helper()
 	seedWorkflowTreeIn(r.t, r.st, r.project, root, claims...)
 	r.board.show(root.Key, root.DispatchStatus)
 	for _, c := range claims {
 		writePrompt(r.t, r.cfg, c.Token)
+		if c.UpdateRound != "" {
+			drift := runtime.DriftReason{Kind: runtime.DriftAccount, Text: c.UpdateReasons}
+			r.rt.ScriptPodDrift(c.Token, drift)
+			r.rt.ScriptIssuePodDrift(root.Key, drift)
+		}
 	}
 	r.rt.holdPod(root.Key)
 }
@@ -572,8 +587,8 @@ func (r *pauseDaemonRig) boot() {
 	r.mu.Unlock()
 	r.reportListener()
 	logger := slog.New(slog.NewJSONHandler(r.logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	r.d = startDaemonWithin(r.t, r.cfg, r.o, logger, 90*time.Second)
-	testwait.Eventually(r.t, "run to hand the rig its supervisor", func() bool {
+	r.d = startDaemonLogging(r.t, r.cfg, r.o, logger)
+	r.eventually("run to hand the rig its supervisor", func() bool {
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		return r.sup != nil
@@ -659,7 +674,7 @@ func (r *pauseDaemonRig) applyFact(source, eventID string, fact intake.Fact) {
 func (r *pauseDaemonRig) awaitState(token claim.Token, state supervise.ClaimState, why string) supervise.Claim {
 	r.t.Helper()
 	var c supervise.Claim
-	testwait.Eventually(r.t, fmt.Sprintf("%s to be %s: %s", token, state, why), func() bool {
+	r.eventually(fmt.Sprintf("%s to be %s: %s", token, state, why), func() bool {
 		c = r.claim(token)
 		return c.State == state && r.count(`select count(*) from claims where token = $1 and state = $2`, string(token), string(state)) == 1
 	})
@@ -734,7 +749,7 @@ func (r *pauseDaemonRig) advance(d time.Duration) {
 func (r *pauseDaemonRig) awaitPasses() {
 	r.t.Helper()
 	since := r.mark()
-	testwait.Eventually(r.t, "two passes of the idle release at the clock's new moment", func() bool {
+	r.eventually("two passes of the idle release at the clock's new moment", func() bool {
 		seen := map[string]int{}
 		for _, msg := range []string{"idle release: the pod is kept", "unowned release: the pod is kept",
 			"unowned release: decided every pod of the project no claim owns"} {
@@ -759,9 +774,22 @@ func (r *pauseDaemonRig) awaitPasses() {
 func (r *pauseDaemonRig) awaitFullSweep() {
 	r.t.Helper()
 	before := len(r.rt.CallsOf("ReconcileOrphans"))
-	testwait.Eventually(r.t, "a whole pass of the daemon's sweep after this moment", func() bool {
+	r.eventually("a whole pass of the daemon's sweep after this moment", func() bool {
 		return len(r.rt.CallsOf("ReconcileOrphans")) >= before+2
 	})
+}
+
+// eventually waits until holds reports true, under the rig's own wait where the test set one
+// (waitFor), and otherwise until the binary's deadline (testwait.Eventually). The rig's waits for
+// its daemon (boot, awaitState, awaitPasses, awaitFullSweep, makeDue, awaitLaunch, and ready through
+// awaitState) wait through it.
+func (r *pauseDaemonRig) eventually(what string, holds func() bool) {
+	r.t.Helper()
+	if r.waitFor != nil {
+		r.waitFor(what, holds)
+		return
+	}
+	testwait.Eventually(r.t, what, holds)
 }
 
 // lines is every line of the daemon's log whose message is msg, decoded.
@@ -993,7 +1021,7 @@ func (r *pauseDaemonRig) dueNow() time.Time {
 func (r *pauseDaemonRig) makeDue(kind record.OutboxKind, issues ...string) int {
 	r.t.Helper()
 	of := fmt.Sprintf("the %s rows of %s", kind, strings.Join(issues, ", "))
-	testwait.Eventually(r.t, "no lane to hold "+of, func() bool {
+	r.eventually("no lane to hold "+of, func() bool {
 		return r.count(`select count(*) from outbox where kind = $1 and issue = any($2) and lease_token <> ''`, string(kind), issues) == 0
 	})
 	moved, err := r.pool.Exec(r.ctx, `update outbox set next_at = least(now(), $3) - interval '1 minute' where kind = $1 and issue = any($2)`,

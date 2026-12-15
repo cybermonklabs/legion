@@ -24,8 +24,10 @@ omp_natives_dir() {
 # profiles/<name> under the directory OMP_CONFIG_ROOT names, which the pinned build reads and which
 # the driver's own shell is taken not to set.
 # XDG_DATA_HOME moves only a named profile's data, and only once $XDG_DATA_HOME/omp/profiles/<name>
-# exists, and neither PI_CONFIG_DIR nor OMP_CONFIG_ROOT reaches a pane (neither daemon's pane
-# allow-list carries them).
+# exists, and neither PI_CONFIG_DIR nor OMP_CONFIG_ROOT reaches a pane: each places where Oh My Pi
+# keeps the session a resume reads, which the runtime places itself, so a pane inherits neither and
+# an operator may set neither (runtime.SessionPlacingNames,
+# packages/daemon/internal/runtime/paneenv.go).
 #
 # DIR/.omp/natives links to the operator's native module cache, the directory omp_natives_dir
 # prints. A fresh home would download that module again; removing DIR removes the link, never the
@@ -33,8 +35,10 @@ omp_natives_dir() {
 # XDG_CONFIG_HOME are exported first as the operator's own, where each already resolves, so what the
 # daemon itself runs under DIR finds what it did under the operator's HOME: `mise` the same pinned
 # Oh My Pi, `secrets` its secretsd config (the daemon resolves provider_keys with it), and gh and jj
-# their config. Panes are unaffected: the daemon moves their four XDG base directories under
-# <state_dir>/home (LEGION-206 P1).
+# their config. A pane inherits both, with the rest of the daemon's own environment less the names
+# Legion owns (PaneEnvironment, packages/daemon/internal/runtime/tmux/environment.go): the runtime
+# moves no XDG base directory, so a pane reads the directories the daemon reads, under the HOME
+# this makes.
 #
 # jj reads a leading ~/ in a config value against HOME, which is DIR once the daemon runs, so an
 # operator's `signing.key = "~/.ssh/<key>.pub"` would name a key inside DIR, where there is none.
@@ -95,20 +99,3 @@ make_omp_home() {
 omp_setup_wizard_off() {
   printf 'startup:\n  setupWizard: false\n' >>"$1"
 }
-
-# omp_session_unsets is env's -u options for the variables of the operator's own Oh My Pi session
-# that no Oh My Pi a rig starts from that session may inherit: OMP_SESSION_ID, that session's id;
-# OMPCODE, the mark Oh My Pi puts on the shells its bash tool spawns (buildSpawnEnv in
-# @oh-my-pi/pi-utils procmgr.ts); PI_CONFIG_FILES, that session's settings overlays, which Oh My Pi
-# lays over the profile it opens; ENVOY_NATS_URL, the NATS that session's Envoy plugin dials;
-# LEGION_OMP_PATH, the Oh My Pi binary that `legion controller start` and the daemon run in place
-# of omp_invocation (ResolveInvocation, packages/daemon/internal/omplaunch); and
-# OMP_SESSION_EXCLUSIVE, the variable the runtime sets to 1 in a pane or pod that resumes a
-# recorded Oh My Pi session, under which an Oh My Pi a rig resumes (--continue) exits rather than
-# moving where another live process holds the session, and which `legion controller start` also
-# drops from what it inherits (packages/daemon/cmd/legion/controller.go). `legion controller
-# start` hands Oh My Pi its caller's environment, so every rig that runs it, or an interactive omp,
-# from the operator's shell drops these first: `env "${omp_session_unsets[@]}" …` in an argv, and
-# `env ${omp_session_unsets[*]} …` in a pane's shell command, which no name here needs quoted in.
-# shellcheck disable=SC2034 # the scripts that source this file read it
-omp_session_unsets=(-u OMP_SESSION_ID -u OMPCODE -u PI_CONFIG_FILES -u ENVOY_NATS_URL -u LEGION_OMP_PATH -u OMP_SESSION_EXCLUSIVE)

@@ -8,11 +8,8 @@ import (
 	"time"
 )
 
-// Outcome is what one result of a check found: its test or query passed, failed, or could not
-// run.
 type Outcome string
 
-// The three outcomes of a result.
 const (
 	OutcomePass        Outcome = "pass"
 	OutcomeFail        Outcome = "fail"
@@ -23,7 +20,6 @@ const (
 // example (R9), where OutcomeFail means that the check failed on the fault, as it must.
 type ResultKind string
 
-// The two kinds of result.
 const (
 	ResultRun            ResultKind = "run"
 	ResultFailingExample ResultKind = "failing_example"
@@ -34,8 +30,6 @@ const (
 // in the place of CheckDigest (scenarioResult), and its tag input marks how each member reads when
 // its writer does not set it (members.go).
 type Result struct {
-	// Check is the id of the check, and CheckDigest the Digest of the check's text that ran: the
-	// procedure of the result (R7).
 	Check       string     `json:"check" input:"nonzero"`
 	CheckDigest string     `json:"-" input:"nonzero"`
 	Kind        ResultKind `json:"kind" input:"nonzero"`
@@ -47,10 +41,6 @@ type Result struct {
 	Commit  string `json:"commit" input:"zero: it read no commit; fault refuses that for a run or a failing example of a check of the code"`
 	Deploy  string `json:"deploy" input:"zero: it read no deploy; fault refuses that for a run of a check of production"`
 	GraphTx string `json:"graph_tx" input:"zero: it read no transaction; fault refuses that for a run of a check of the graph"`
-	// Job and Leg are the job that reported the result and its matrix values, "" for none (R12), and
-	// Attempt the attempt of the job's run. A caller that leaves Leg "" gives a result of no matrix;
-	// results.json sets the leg of each result, and its reader refuses one that leaves it out
-	// (scenarioResult).
 	Job     string `json:"job" input:"zero: no job reported it; fault refuses that for a run of a program check that names a job"`
 	Leg     string `json:"leg" input:"zero: the leg of no matrix, which the results of a job from before its matrix give; legFault refuses it where the runs of its job at its commit name legs"`
 	Attempt int    `json:"attempt" input:"zero: no rule reads it"`
@@ -78,12 +68,6 @@ type Result struct {
 	FaultPaths []string `json:"fault_paths" input:"zero: it names no path of a fault, so a failing example of a program check of the code counts nowhere and, as the newest, reads no_fault_paths"`
 }
 
-// resultCommit is the commit where the job of r ran, which r counts from (deriveChecks, steps 2,
-// 4 and 7): the Commit of a result of a check of the code, and else the TestCommit, the commit of
-// the test of a program check of production or of the graph, whose results name no commit (fault).
-// It is the one reading of that fact for a check whose results count at a commit
-// (countsAtACommit): the judge counts r there, and legFault groups r there with the other records
-// of its job (jobCommit).
 func resultCommit(r Result) string {
 	return cmp.Or(r.Commit, r.TestCommit)
 }
@@ -170,8 +154,6 @@ func (r Result) fault(procedure *Check) string {
 	return ""
 }
 
-// namedSubjects is the name of each subject that the result r names, of commit, deploy and
-// graph_tx, in that order.
 func namedSubjects(r Result) []string {
 	var named []string
 	for _, s := range []struct{ name, value string }{{"commit", r.Commit}, {"deploy", r.Deploy}, {"graph_tx", r.GraphTx}} {
@@ -226,7 +208,6 @@ type jobRunFile struct {
 	Ended  *bool   `json:"ended" input:"present: false is a run that has not ended"`
 }
 
-// run is the JobRun that r holds, "" and false for a member that r leaves out.
 func (r jobRunFile) run() JobRun {
 	run := JobRun{Job: r.Job, Commit: r.Commit}
 	if r.Leg != nil {

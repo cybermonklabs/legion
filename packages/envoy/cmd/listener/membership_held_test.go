@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -57,6 +57,7 @@ func listenerHeldText(person string) string {
 // Control: the Verifier leaving Caller.Held false whatever the answer says; the held token is
 // served 200 and the test fails naming it.
 func TestAPIAuthRefusesAHeldBrokerToken(t *testing.T) {
+	t.Parallel()
 	broker := ciphertokentest.NewStubBroker(t)
 	caller, stranger := ciphertokentest.NewCaller(t), ciphertokentest.NewCaller(t)
 	clock := &listenerClock{now: time.Now()}
@@ -73,7 +74,7 @@ func TestAPIAuthRefusesAHeldBrokerToken(t *testing.T) {
 	})
 	serve := func(request *http.Request) (*httptest.ResponseRecorder, string) {
 		t.Helper()
-		var logged bytes.Buffer
+		var logged logtest.Buffer
 		response := httptest.NewRecorder()
 		apiAuth(listenerAPIAuth{brokers: tokens, logger: logging.NewWithWriter("test-machine", &logged)}, next).ServeHTTP(response, request)
 		return response, logged.String()
@@ -124,6 +125,7 @@ const brokerUnavailableText = "whether this token's person may still act could n
 // test fails naming it); refuseLapsedBrokerToken with no Retry-After (the 503 carries none, and the
 // test fails naming it).
 func TestAPIAuthRefusesAnExpiredStanding(t *testing.T) {
+	t.Parallel()
 	broker := ciphertokentest.NewStubBroker(t)
 	caller := ciphertokentest.NewCaller(t)
 	clock := &listenerClock{now: time.Now()}
@@ -144,7 +146,7 @@ func TestAPIAuthRefusesAnExpiredStanding(t *testing.T) {
 	})
 	serve := func(token string) (*httptest.ResponseRecorder, string, string) {
 		t.Helper()
-		var logged bytes.Buffer
+		var logged logtest.Buffer
 		request := brokerTokenRequest(t, caller, http.MethodPost, "/v1/messages/publish", token, `{}`)
 		response := httptest.NewRecorder()
 		apiAuth(listenerAPIAuth{brokers: tokens, logger: logging.NewWithWriter("test-machine", &logged)}, next).ServeHTTP(response, request)

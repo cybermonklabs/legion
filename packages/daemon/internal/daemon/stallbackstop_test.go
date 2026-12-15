@@ -72,9 +72,7 @@ func newBackstopRig(t *testing.T) *backstopRig {
 		},
 	}
 	rig.s = &supervision{
-		cfg: cfg, log: quietLogger(), supervisor: sup, plan: plan{clock: stillClock{}},
-		refreshGate: supervise.NewRefreshGate(0),
-		enqueue: func(_ context.Context, issue string, payloads ...record.OutboxPayload) (bool, error) {
+		cfg: cfg, log: quietLogger(), supervisor: sup, plan: plan{clock: stillClock{}, enqueue: func(_ context.Context, issue string, payloads ...record.OutboxPayload) (bool, error) {
 			rig.mu.Lock()
 			defer rig.mu.Unlock()
 			rig.attempts++
@@ -83,7 +81,8 @@ func newBackstopRig(t *testing.T) *backstopRig {
 			}
 			rig.rows[issue] = append(rig.rows[issue], payloads...)
 			return true, nil
-		},
+		}},
+		refreshGate: supervise.NewRefreshGate(0),
 	}
 	// The machines tell supervision what each stall backstop ended, as the daemon's own boot
 	// wires them (openSupervision): nothing else writes the owner's notice. The rig counts each
@@ -321,6 +320,123 @@ func TestTheStallBackstopEndsAStalledTurnAndTellsTheOwnerOnce(t *testing.T) {
 	}
 }
 
+// A role the plan in force of its issue defines is the plan's role, even where the deployment
+// defines a role of that name, and it takes none of that role's own settings: the deployment
+// switches the backstop of its prober off (`worker_stall_backstop_hours` names 0 for it), and
+// LEGION-43's plan defines prober. LEGION-43's prober runs under the bound of a role the file
+// names no bound for, so its turn, silent past that bound, is ended and its session brought back.
+// LEGION-44's prober is the deployment's, whose backstop is off, and is left alone. The plan is
+// read for the name the file gives a bound of its own and for no role of Legion's.
+func TestARoleOfAPlanRunsUnderTheBackstopOfARoleTheFileNamesNoBoundFor(t *testing.T) {
+	t.Parallel()
+	rig := newBackstopRig(t)
+	rig.s.cfg.WorkerStallBackstops["prober"] = 0
+	silent := 3 * time.Hour
+	if bound := rig.s.cfg.StallBackstopFor("ghost"); bound <= 0 || bound >= silent {
+		t.Fatalf("the bound of a role the file names none for = %s, want one above 0 and below the %s the claims are silent", bound, silent)
+	}
+	var asked []string
+	rig.s.planRole = func(_ context.Context, issue string, role claim.Role) (record.PlanRole, bool, error) {
+		asked = append(asked, issue+"/"+string(role))
+		return record.PlanRole{}, issue == "LEGION-43" && role == "prober", nil
+	}
+	planned := rig.claim("prober", "LEGION-43", silent, true)
+	deployed := rig.claim("prober", "LEGION-44", silent, true)
+	working := rig.claim(claim.RoleTester, "LEGION-45", time.Minute, true)
+	claims := rig.supervising(planned, deployed, working)
+
+	rig.sweep(claims)
+
+	rig.awaitResumed(planned.Token, 1)
+	rig.settled(deployed)
+	if resumed := rig.resumes(deployed.Token); len(resumed) != 0 {
+		t.Errorf("the deployment's prober, whose backstop is off, was brought back %d times, want none", len(resumed))
+	}
+	if want := []string{"LEGION-43/prober", "LEGION-44/prober"}; !slices.Equal(asked, want) {
+		t.Errorf("the sweep read the plans of %v, want %v", asked, want)
+	}
+}
+
+// A fresh step and a missing step cannot be stalled under either possible role definition.
+// Such claims must not pay for a plan transaction, including when the deployment bound is off.
+func TestTheStallBackstopReadsNoPlanBeforeEitherBoundCanApply(t *testing.T) {
+	t.Parallel()
+	for _, off := range []bool{false, true} {
+		t.Run(fmt.Sprintf("named bound disabled=%t", off), func(t *testing.T) {
+			t.Parallel()
+			rig := newBackstopRig(t)
+			unnamed := rig.s.cfg.UnnamedStallBackstopFor("prober")
+			if unnamed <= 0 {
+				t.Fatal("the rig has no positive unnamed backstop")
+			}
+			rig.s.cfg.WorkerStallBackstops["prober"] = 2 * unnamed
+			if off {
+				rig.s.cfg.WorkerStallBackstops["prober"] = 0
+			}
+			reads := 0
+			rig.s.planRole = func(context.Context, string, claim.Role) (record.PlanRole, bool, error) {
+				reads++
+				return record.PlanRole{}, false, errors.New("this read is unnecessary")
+			}
+			fresh := rig.claim("prober", "LEGION-43", unnamed/2, true)
+			missing := rig.claim("prober", "LEGION-44", 3*unnamed, true)
+			missing.Step = supervise.StepRecord{}
+			rig.sweep(rig.supervising(fresh, missing))
+			if reads != 0 {
+				t.Fatalf("the backstop read a plan %d times for claims no bound can judge", reads)
+			}
+		})
+	}
+}
+
+// A read of the plan the stall backstop makes that fails while the daemon runs is the store's
+// fault, and one line names it. A read that fails because the sweep's context ended, the daemon
+// stopping, says nothing of the store, and the backstop writes no line for it, as no other reader
+// of that read does (refreshStalePlugins, supervise's staleRegistration, internal/api's
+// staleClaim). The stop comes during the read, so the backstop reads the plan and the read fails
+// for the stop.
+func TestTheStallBackstopLogsAFailedPlanReadOnlyWhileTheDaemonRuns(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		stopping bool
+		lines    int
+	}{
+		{"while the daemon runs", false, 1},
+		{"once the daemon is stopping", true, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newBackstopRig(t)
+			rig.s.cfg.WorkerStallBackstops["prober"] = 0
+			logs := &syncBuffer{}
+			rig.s.log = jsonLogger(logs)
+			ctx, stop := context.WithCancel(context.Background())
+			defer stop()
+			reads := 0
+			rig.s.planRole = func(ctx context.Context, issue string, role claim.Role) (record.PlanRole, bool, error) {
+				reads++
+				if tc.stopping {
+					stop()
+				}
+				if err := ctx.Err(); err != nil {
+					return record.PlanRole{}, false, fmt.Errorf("the role %s of the plan of %s: %w", role, issue, err)
+				}
+				return record.PlanRole{}, false, errors.New("the role " + string(role) + " of the plan of " + issue + ": connection refused")
+			}
+			prober := rig.claim("prober", "LEGION-43", 3*time.Hour, true)
+
+			rig.s.backstopStalledTurns(ctx, rig.supervising(prober))
+
+			if reads != 1 {
+				t.Fatalf("the backstop read the plan %d times, want once", reads)
+			}
+			if lines := loggedLines(t, logs.String(), "supervision: the stall backstop could not read the plan of the claim's issue"); len(lines) != tc.lines {
+				t.Fatalf("the backstop wrote %d lines of a failed read, want %d; it logged:\n%s", len(lines), tc.lines, logs.String())
+			}
+		})
+	}
+}
+
 // A claim whose agent has sent nothing since its turn began is judged from that turn's start,
 // which is the only moment its record holds.
 func TestTheStallBackstopJudgesAClaimWithNoCallFromItsTurnsStart(t *testing.T) {
@@ -504,7 +620,7 @@ func TestTheStallBackstopKeepsTheNewerNoticeOwedWhileTheSweepRetriedTheOlder(t *
 	newer := stopAt("toolu_newer", time.Now().Add(-backstopBound-time.Hour))
 	for _, tc := range []struct {
 		name      string
-		newerOwed string // "during" the refused retry, "after" it, or "never"
+		newerOwed string
 		told      supervise.StallBackstopStop
 		untold    supervise.StallBackstopStop
 	}{
@@ -521,7 +637,7 @@ func TestTheStallBackstopKeepsTheNewerNoticeOwedWhileTheSweepRetriedTheOlder(t *
 				notices []record.Notice
 			)
 			s := &supervision{log: quietLogger(), plan: plan{clock: stillClock{}}}
-			s.enqueue = func(_ context.Context, _ string, payloads ...record.OutboxPayload) (bool, error) {
+			s.plan.enqueue = func(_ context.Context, _ string, payloads ...record.OutboxPayload) (bool, error) {
 				mu.Lock()
 				refusing, inside := refused, during
 				during = nil
@@ -655,6 +771,7 @@ func failedArchitectStall(t *testing.T, unconfirmed bool) (record.Notice, []reco
 // its own row cannot open the finding for a process that may still be running, and nobody else
 // inside the tree would (enqueueStallNotice).
 func TestATreeArchitectsFailedStallOverAnUnconfirmedStopIsCopiedToTheController(t *testing.T) {
+	t.Parallel()
 	notice, rows := failedArchitectStall(t, true)
 	if len(rows) != 2 {
 		t.Fatalf("rows = %+v, want two: the architect's notice and the controller's copy of a claim that failed over a stop the runtime did not confirm", rows)
@@ -666,9 +783,10 @@ func TestATreeArchitectsFailedStallOverAnUnconfirmedStopIsCopiedToTheController(
 
 // A tree architect's own stall whose replacement failed its claim over a stop the runtime
 // confirmed is the architect's alone: the controller answers the `worker-died` the failure sends
-// it (workflow's claimFailed; skill://legion-controller, the `worker-stalled` row) and does
+// it (workflow's claimFailed) and does
 // nothing on the stall's copy, so the copy would wake it for nothing (enqueueStallNotice).
 func TestATreeArchitectsFailedStallOverAConfirmedStopIsNotCopiedToTheController(t *testing.T) {
+	t.Parallel()
 	if _, rows := failedArchitectStall(t, false); len(rows) != 1 {
 		t.Fatalf("rows = %+v, want the architect's notice alone: the controller answers the worker-died of a claim that failed over a stop the runtime confirmed", rows)
 	}
@@ -682,6 +800,7 @@ func TestATreeArchitectsFailedStallOverAConfirmedStopIsNotCopiedToTheController(
 // the claim working and the one that failed it alike, the stop confirmed or not, for a worker on
 // the tree's root issue and for one on a child.
 func TestTheStallBackstopTellsTheControllerNothingOfAWorkersStall(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, issue string
 	}{
@@ -724,6 +843,7 @@ func TestTheStallBackstopTellsTheControllerNothingOfAWorkersStall(t *testing.T) 
 // claim over a stop the runtime did not confirm and for no other end. The copy is written once:
 // the sweep after the one that wrote it finds nothing owed and tries no write.
 func TestARetriedStallNoticeOfATreeArchitectCopiesTheControllerOnlyWhenItFailedTheClaimOverAnUnconfirmedStop(t *testing.T) {
+	t.Parallel()
 	for _, end := range supervise.ProcessEnds() {
 		if !end.TellsOwner() {
 			continue

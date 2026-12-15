@@ -15,6 +15,8 @@ import { MarkdownBody } from "./MarkdownBody";
 import { MarkdownPreview } from "./MarkdownPreview";
 import { loadedEngine, useMarkdownHeadline, warmMarkdownRenderer } from "./markdown-engine";
 import { ReferenceHostIs } from "./reference-host";
+import { EMPTY_CUT, type TaskCommentScope, WHOLE_TEXT } from "./task-comments";
+import { COMMENT, DRAWING_CASES, formTree, withoutFormComments } from "./task-form-drawing-fixture";
 import { Unfurl } from "./Unfurl";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -31,6 +33,10 @@ const issue: IssueReferenceSummary = {
   status: "in_progress",
   title: "Design decision",
 };
+
+/** The element a reference to CORE-1 renders into, once CORE-1's summary is read: it names the
+ *  issue by its key, its status's words and its title, and draws the status mark and the key. */
+const CORE_1_DRAWN = '[aria-label="CORE-1, In progress, Design decision"]';
 
 /** One reading of the display-tree fixture, by name: the trees these rows draw are Go's own,
  *  from the file `pmdoc`'s `TestWebDisplayFixture` writes and CI checks. */
@@ -117,7 +123,7 @@ test("a preview's clamp is its own display: no display utility that outranks lin
   // Tailwind emits `.block` after `.line-clamp-N` in the same layer, so a root carrying both
   // computes `display: block` and never clamps; prose's own `max-width: 65ch` cuts the line
   // short of its host. Neither may be on the root.
-  const view = render(<MarkdownPreview lines={1} markdown="**held**" />);
+  const view = render(<MarkdownPreview taskComments={WHOLE_TEXT} lines={1} markdown="**held**" />);
   try {
     const classes = preview(view.container).className.split(/\s+/);
     expect(classes).toContain("line-clamp-1");
@@ -140,8 +146,8 @@ test("right-to-left text keeps its characters in order, its marks on the words m
   const source = "שלום **עולם**, ראה `kubectl get pods` ו-dispatch://CORE-1. مرحبا *بالعالم*";
   const view = render(
     <Providers>
-      <MarkdownPreview lines={1} markdown={source} />
-      <MarkdownBody markdown={source} />
+      <MarkdownPreview taskComments={WHOLE_TEXT} lines={1} markdown={source} />
+      <MarkdownBody taskComments={WHOLE_TEXT} markdown={source} />
     </Providers>
   );
   try {
@@ -151,10 +157,13 @@ test("right-to-left text keeps its characters in order, its marks on the words m
     );
     if (body === null) throw new Error("no MarkdownBody rendered");
     for (const element of [clamped, body]) {
-      await waitFor(() => expect(element).toHaveTextContent("Design decision"));
-      // An issue reference reads as its key then its title, as the issue list writes one.
-      expect(element.textContent).toBe(
-        "שלום עולם, ראה kubectl get pods ו-CORE-1 Design decision. مرحبا بالعالم"
+      await waitFor(() => expect(element.querySelector(CORE_1_DRAWN)).not.toBeNull());
+      // An issue reference reads as its status mark, which holds no text, then a space and its
+      // key.
+      expect(element.textContent).toBe("שלום עולם, ראה kubectl get pods ו- CORE-1. مرحبا بالعالم");
+      expect(element.querySelector(`${CORE_1_DRAWN} svg[data-status-glyph]`)).toHaveAttribute(
+        "aria-label",
+        "In progress"
       );
       expect(element.querySelector("strong")?.textContent).toBe("עולם");
       expect(element.querySelector("em")?.textContent).toBe("بالعالم");
@@ -180,6 +189,7 @@ test("a preview inside a link holds no link of its own, and a click on its refer
             <ReferenceHostIs host="control">
               <Link to="/host">
                 <MarkdownPreview
+                  taskComments={WHOLE_TEXT}
                   lines={2}
                   markdown="see [the docs](https://example.com/docs) and dispatch://CORE-1"
                 />
@@ -195,7 +205,7 @@ test("a preview inside a link holds no link of its own, and a click on its refer
   );
   try {
     const element = preview(view.container);
-    await waitFor(() => expect(element).toHaveTextContent("Design decision"));
+    await waitFor(() => expect(element.querySelector(CORE_1_DRAWN)).not.toBeNull());
     // One link on the row: the host. A nested `<a>` is a second tab stop inside the host and
     // a second target for the same click.
     expect(element.querySelector("a")).toBeNull();
@@ -203,7 +213,8 @@ test("a preview inside a link holds no link of its own, and a click on its refer
     const reference = element.querySelector<HTMLElement>("[data-dispatch-ref]");
     expect(reference?.getAttribute("data-dispatch-ref")).toBe("dispatch://CORE-1");
     expect(reference?.hasAttribute("href")).toBe(false);
-    expect(reference?.textContent).toBe("CORE-1 Design decision");
+    expect(reference?.textContent?.trim()).toBe("CORE-1");
+    expect(reference?.querySelector("svg[data-status-glyph]")).not.toBeNull();
     const docs = Array.from(element.querySelectorAll("[data-markdown-link]")).find(
       (link) => link.textContent === "the docs"
     );
@@ -229,6 +240,7 @@ test("search hits mark the runs the server matched, and a reference it matched i
   const view = render(
     <Providers>
       <MarkdownPreview
+        taskComments={EMPTY_CUT}
         highlightClassName="hit"
         lines={2}
         markdown={snippetSource(hit.markdown)}
@@ -238,9 +250,9 @@ test("search hits mark the runs the server matched, and a reference it matched i
   );
   try {
     const element = preview(view.container);
-    await waitFor(() => expect(element).toHaveTextContent("Design decision"));
+    await waitFor(() => expect(element.querySelector(CORE_1_DRAWN)).not.toBeNull());
     const marks = Array.from(element.querySelectorAll("mark"), (mark) => mark.textContent);
-    expect(marks).toEqual(["port", "CORE-1 Design decision"]);
+    expect(marks).toEqual(["port", "CORE-1"]);
     const marked = element
       .querySelector("[data-dispatch-ref] mark")
       ?.closest("[data-dispatch-ref]");
@@ -252,8 +264,18 @@ test("search hits mark the runs the server matched, and a reference it matched i
   }
 });
 
-function Headline({ max, tree }: { max: number; tree: DisplayTree }): ReactNode {
-  const headline = useMarkdownHeadline(tree, max);
+function Headline({
+  markdown,
+  max,
+  taskComments = WHOLE_TEXT,
+  tree,
+}: {
+  markdown?: string;
+  max: number;
+  taskComments?: TaskCommentScope;
+  tree?: DisplayTree;
+}): ReactNode {
+  const headline = useMarkdownHeadline(tree, max, taskComments, markdown);
   return headline === undefined ? null : (
     <output data-cut={String(headline.cut)}>{headline.text}</output>
   );
@@ -283,6 +305,25 @@ test("a headline writes a reference it has not read as written, keeps one in cod
     expect(emoji?.getAttribute("data-cut")).toBe("true");
     // A tag-shaped run reads as the literal characters a rendered body shows for it.
     expect(html?.textContent).toBe("Use Array<string> here");
+  } finally {
+    view.unmount();
+  }
+});
+
+// A title or tooltip made from a body is that body projected to one line, so it reads the raw
+// HTML in one as the body does: the `<!-- legion: … -->` footer an agent appends draws as
+// nothing.
+test("a headline of a body holding the Legion footer reads its words with no comment in them", async () => {
+  const footer = '<!-- legion: {"session":"01HQ8F3K2M4N5P6Q7R8S9T0V","phase":"retro"} -->';
+  const view = render(<Headline markdown={`**Retro** complete.\n\n${footer}`} max={60} />);
+  try {
+    const headline = await waitFor(() => {
+      const output = view.container.querySelector("output");
+      expect(output).not.toBeNull();
+      return output as HTMLElement;
+    });
+    expect(headline.textContent).toBe("Retro complete.");
+    expect(headline.getAttribute("data-cut")).toBe("false");
   } finally {
     view.unmount();
   }
@@ -358,4 +399,44 @@ test("a long ask's unfurl card shows the whole question under its cut title, for
     view.unmount();
     getAsk.mockRestore();
   }
+});
+
+/** The headline `useMarkdownHeadline` reads of `tree` under `taskComments`, and whether the tree
+ *  reads as it did before. */
+async function headlineOf(
+  tree: DisplayTree,
+  taskComments: TaskCommentScope = WHOLE_TEXT
+): Promise<{ kept: boolean; text: string | null }> {
+  const before = structuredClone(tree);
+  const view = render(<Headline max={200} taskComments={taskComments} tree={tree} />);
+  try {
+    const output = await waitFor(() => {
+      const found = view.container.querySelector("output");
+      expect(found).not.toBeNull();
+      return found as HTMLOutputElement;
+    });
+    return { kept: Bun.deepEquals(tree, before, true), text: output.textContent };
+  } finally {
+    view.unmount();
+  }
+}
+
+// The task form's comment (`task-comments.ts`) reads as nothing in a headline: the words of each
+// case's tree (`task-form-drawing-fixture.ts`) are the words of the same tree with only the form's
+// comment taken out of its JSON, and every other comment reads as written.
+for (const { hidden, name, shown, tree } of DRAWING_CASES) {
+  test(`a headline of ${name} reads as the same tree with only the form's comment taken out`, async () => {
+    const drawn = await headlineOf(tree());
+    const reference = await headlineOf(withoutFormComments(tree()));
+    expect(drawn.text).toBe(reference.text);
+    expect(drawn.kept, "the tree reads as it did before").toBe(true);
+    for (const value of shown) expect(drawn.text).toContain(value);
+    if (hidden > 0) expect(drawn.text).not.toContain("<!--");
+  });
+}
+
+test("a headline under the empty cut reads the form's comment as written", async () => {
+  const read = await headlineOf(formTree("task-form-unchecked-quote"), EMPTY_CUT);
+  expect(read.text).toBe(`${COMMENT} quoted CHARLIE`);
+  expect((await headlineOf(formTree("task-form-unchecked-quote"))).text).toBe("quoted CHARLIE");
 });

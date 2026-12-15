@@ -43,7 +43,7 @@ func TestBlockTextContentReadsTheItemCorporaAsTheItemDoes(t *testing.T) {
 		{"openers by lines by fences", openerLineFenceTexts(),
 			corpusCounts{texts: 1152, cut: 256, empty: 0, exact: 212, byRuns: 44, spanEnds: 0, setAside: 0}},
 		{"tabs, containers and nested blocks", tabAndContainerTexts,
-			corpusCounts{texts: 66, cut: 55, empty: 0, exact: 47, byRuns: 8, spanEnds: 0, setAside: 0}},
+			corpusCounts{texts: 66, cut: 56, empty: 0, exact: 48, byRuns: 8, spanEnds: 0, setAside: 0}},
 		{"random openers, markers and blank lines", randomItemTexts(7000),
 			corpusCounts{texts: 7000, cut: 6947, empty: 636, exact: 3983, byRuns: 2224, spanEnds: 48, setAside: 56}},
 	} {
@@ -55,7 +55,7 @@ func TestBlockTextContentReadsTheItemCorporaAsTheItemDoes(t *testing.T) {
 					continue
 				}
 				counts.cut++
-				content, held := blockTextContent(whole, false), heldByItsOneBlock(t, whole)
+				content, held := blockTextContent(whole, false, ""), heldByItsOneBlock(t, whole)
 				if content == "" {
 					counts.empty++
 					if same, _ := sameNodes(decodedTree(t, held), decodedTree(t, blockHoldingNothing)); !same {

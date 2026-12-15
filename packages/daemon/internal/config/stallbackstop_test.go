@@ -215,6 +215,35 @@ func TestTheStallBackstopFloorReadsTheEnvironmentsBound(t *testing.T) {
 	}
 }
 
+// Each number of the refusal that is made from the operator's own, the bound the file names and
+// the three LEGION_STALL_*_MS, is printed only where its text holds no token's run (tokenShaped),
+// which a number of many digits or a decimal of many places can hold (36000000000 milliseconds is
+// 10000h0m0s): otherwise the bound is named by its key alone, each LEGION_STALL_*_MS by its
+// variable, and the ladder they add up to as their sum (keyWithDuration, durationShown).
+func TestTheStallBackstopRefusalNamesANumberOfATokensRunByItsKeyOrVariable(t *testing.T) {
+	const tail = "): the daemon's backstop would end a turn the plugin it backs up is still recovering; set 0 to switch the backstop off for that role"
+	for _, tc := range []struct {
+		name, body, want string
+		env              map[string]string
+	}{
+		{name: "a bound of many places", body: "worker_stall_backstop_hours: {implementer: 1.0123456789}\n",
+			want: "worker_stall_backstop_hours.implementer is below the whole stall ladder the implementer's own plugin runs (4h0m0s + 5m0s + 2 × 2m0s = 4h9m0s, where the first number is the 4h0m0s bound a call no deadline judges runs on" + tail},
+		{name: "a grace of many digits", body: "worker_stall_backstop_hours: {implementer: 6}\n", env: map[string]string{"LEGION_STALL_CALL_GRACE_MS": "36000000000"},
+			want: "worker_stall_backstop_hours.implementer (6h0m0s) is below the whole stall ladder the implementer's own plugin runs (4h0m0s + LEGION_STALL_CALL_GRACE_MS + 2 × 2m0s = their sum, where the first number is the 4h0m0s bound a call no deadline judges runs on" + tail},
+		{name: "a call bound of many digits", body: "worker_stall_backstop_hours: {tester: 5}\n", env: map[string]string{"LEGION_STALL_CALL_BOUND_MS": "36000000000"},
+			want: "worker_stall_backstop_hours.tester (5h0m0s) is below the whole stall ladder the tester's own plugin runs (LEGION_STALL_CALL_BOUND_MS + 5m0s + 2 × 2m0s = their sum, where the first number is the LEGION_STALL_CALL_BOUND_MS bound a call no deadline judges runs on" + tail},
+		{name: "a step of many digits", body: "worker_stall_backstop_hours: {tester: 5}\n", env: map[string]string{"LEGION_STALL_STEP_MS": "36000000000"},
+			want: "worker_stall_backstop_hours.tester (5h0m0s) is below the whole stall ladder the tester's own plugin runs (1h0m0s + 5m0s + 2 × LEGION_STALL_STEP_MS = their sum, where the first number is the 1h0m0s bound a call no deadline judges runs on" + tail},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := Load(backstopFile(t, tc.body), envMap(tc.env))
+			if err == nil || err.Error() != tc.want {
+				t.Fatalf("Load = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
 // One LEGION_STALL_*_MS is read from the set of strings the plugin's own reader takes it from
 // and no other (`packages/pi-shared/src/stall-limits.ts`, integerSetting): the daemon's floor
 // must be computed from the bound the worker is actually running on, and a reader of another

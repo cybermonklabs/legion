@@ -1,7 +1,7 @@
 // Package registry is the Go daemon's record of the legions running on this box: which team each
 // one coordinates, the configuration it started from, and where to reach it.
 //
-// The file is `legions.json` in the state home: `$XDG_STATE_HOME/legion`, or
+// The file is `legions.json` in the state home (xdgstate.StateHome): `$XDG_STATE_HOME/legion`, or
 // `~/.local/state/legion` where that variable is unset or relative.
 package registry
 
@@ -18,6 +18,9 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/fault"
+	"github.com/sjawhar/legion/daemon/internal/xdgstate"
 )
 
 // FileName is the registry's name under `<state home>/legion/`.
@@ -26,9 +29,11 @@ const FileName = "legions.json"
 // Entry is one running legion: the team it coordinates, the configuration it was started from —
 // which is what `legion restart` starts it again with — the address and process to reach or
 // signal, and the state directory it owns. It is the daemon's whole claim on the team and on the
-// directory: there is no second record (no pid file, no lock file) that could disagree with it,
-// the way the shipped daemon's pid file did before LEGION-35
-// (docs/solutions/daemon/instance-lock-is-a-kernel-flock-not-a-pid-file.md).
+// directory on this host: there is no second record on the host (no pid file, no lock file) that
+// could disagree with it, the way the shipped daemon's pid file did before LEGION-35
+// (docs/solutions/daemon/instance-lock-is-a-kernel-flock-not-a-pid-file.md). A daemon on another
+// host, or under another state home, reads another file; the daemon's claim on its project in its
+// database is the store's hold (store.ProjectLock), which the boot takes once its store opens.
 type Entry struct {
 	Team       string `json:"team"`
 	ConfigPath string `json:"configPath"`
@@ -41,17 +46,20 @@ type Entry struct {
 	StartedAt time.Time `json:"startedAt"`
 }
 
-// Path is where the registry lives: `$XDG_STATE_HOME/legion/legions.json`, and
+// Path is where the registry lives: `legion/legions.json` under the state home every Go reader of
+// one takes (xdgstate.StateHome), with home as HOME: `$XDG_STATE_HOME/legion/legions.json`, and
 // `<home>/.local/state/legion/legions.json` where that variable is unset or relative. A nil env
 // reads the process environment.
 func Path(env func(string) string, home string) string {
 	if env == nil {
 		env = os.Getenv
 	}
-	stateHome := env("XDG_STATE_HOME")
-	if !filepath.IsAbs(stateHome) {
-		stateHome = filepath.Join(home, ".local", "state")
-	}
+	stateHome := xdgstate.StateHome(func(name string) string {
+		if name == "HOME" {
+			return home
+		}
+		return env(name)
+	})
 	return filepath.Join(stateHome, "legion", FileName)
 }
 
@@ -103,8 +111,10 @@ func Find(path, team string) (Entry, bool, error) {
 // A live legion of another team on the same state directory is refused with an error naming both
 // teams and the directory: the directory is where a legion's worker stream socket, its panes'
 // secret files, and their home live, so a second daemon on it would take over the first's socket
-// and prune the files its panes read. This is the instance lock — the registry's claim is the
-// whole of it.
+// and prune the files its panes read. This is the host's lock on a team and a state directory, and
+// the registry's claim is the whole of it. A daemon of the team on another host or under another
+// state home sees no entry here; on the same database, the store's hold on the project
+// (store.ProjectLock) makes its boot wait for the live daemon and then stop.
 //
 // The read-modify-write is inlined rather than delegated: `withLock` is a flock per call and
 // flock is per open file description, so a Claim that took the lock and called another locking
@@ -167,7 +177,7 @@ func Alive(pid int) bool {
 	if pid <= 0 {
 		return false
 	}
-	if err := syscall.Kill(pid, 0); err != nil && !errors.Is(err, syscall.EPERM) {
+	if !fault.ProcProbeExists(syscall.Kill(pid, 0)) {
 		return false
 	}
 	cmdline, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/cmdline")

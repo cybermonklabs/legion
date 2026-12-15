@@ -38,16 +38,20 @@ type keptEditorSweep struct {
 }
 
 // sweepAfterAClosedEdit builds keptEditorSweep, with an approval request opened over the document
-// before the close when requestBeforeClose is set. The close is written by SQL a minute ahead, with
-// nothing telling the room and no ask withdrawn, as a close by an older release left an issue, so
-// the store's close margin admits alice's rewording however long the run takes
+// before the close when requestBeforeClose is set. The close is written by SQL a day ahead
+// (stagedAhead), with nothing telling the room and no ask withdrawn, as a close by an older release
+// left an issue, so the store's close margin admits alice's rewording however long the run takes
 // (observedBeforeClose). The ask repair withdraws the decision and the request, writing the
 // decision's block resolved first, all in one transaction holding the issue's row, as the repair's
-// final sweep does (api.sweepIssueAskBlocksTx).
+// final sweep does (api.sweepIssueAskBlocksTx). That write, and the reopen's that writes the block
+// open again, are made while another build serves (serveTwoBuilds), whose pages read an ask's
+// state from its block: on a fleet of one build neither changes a byte of the document
+// (WriteIssueAskStates), and no settlement would follow either.
 func sweepAfterAClosedEdit(t *testing.T, requestBeforeClose bool) keptEditorSweep {
 	t.Helper()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
+	serveTwoBuilds(t, service.store)
+	service.settle = stagedAhead
 	ctx := context.Background()
 	seedServiceText(t, service, artifactID, keptEditorSpec)
 	settleCurrentGeneration(t, service, artifactID)
@@ -63,7 +67,7 @@ func sweepAfterAClosedEdit(t *testing.T, requestBeforeClose bool) keptEditorSwee
 	if err := service.warmLiveDocument(ctx, artifactID); err != nil {
 		t.Fatalf("load the document's room while DOC-1 is open: %v", err)
 	}
-	if _, err := service.store.Pool.Exec(ctx, `update issues set closed_at = now() + interval '1 minute' where key = 'DOC-1'`); err != nil {
+	if _, err := service.store.Pool.Exec(ctx, `update issues set closed_at = now() + make_interval(secs => $1) where key = 'DOC-1'`, stagedAhead.Seconds()); err != nil {
 		t.Fatalf("close DOC-1 in the database alone: %v", err)
 	}
 	// The room is warm already: warming it again is an injection the closed issue refuses.
@@ -94,8 +98,10 @@ func sweepAfterAClosedEdit(t *testing.T, requestBeforeClose bool) keptEditorSwee
 		if _, err := service.WriteIssueAskStates(ctx, "DOC-1", []model.Ask{withdrawnAsk(f.decision, closer)}, closer, true); err != nil {
 			return err
 		}
+		// The sweep's ask.resolved events are no part of what this test reads, so each withdrawal
+		// states its facts on the ask's node at the sentinel (nil held, asks.Settle).
 		for _, id := range withdrawn {
-			if _, err := WriteAskResolution(ctx, tx, model.Ask{ID: id}, model.AskResolutionWithdrawn, "Withdrawn by the close of DOC-1.", closer); err != nil {
+			if _, err := WriteAskResolution(ctx, tx, model.Ask{ID: id}, model.AskResolutionWithdrawn, "Withdrawn by the close of DOC-1.", closer, nil); err != nil {
 				return err
 			}
 		}
@@ -111,8 +117,10 @@ func sweepAfterAClosedEdit(t *testing.T, requestBeforeClose bool) keptEditorSwee
 
 // settleOwed runs the resumption over what f's document owes and waits until it owes nothing,
 // what naming that settlement, and answers the id of the newest event before the resumption ran.
-// Every write before and after it leaves its settlement to the next call: the settle delay is an
-// hour outside it.
+// The settlement runs only from the resumption's arm, at a settle window of 20 milliseconds the
+// test passes, since every write before and after it arms its settlement at a day (stagedAhead),
+// which the test never reaches: a resumption that skipped the document leaves it owed, and the
+// wait fails naming what.
 func (f keptEditorSweep) settleOwed(t *testing.T, what string) int64 {
 	t.Helper()
 	lastEvent := latestEventID(t, f.service.store)
@@ -121,7 +129,7 @@ func (f keptEditorSweep) settleOwed(t *testing.T, what string) int64 {
 		t.Fatalf("resume %s: %v", what, err)
 	}
 	waitForNoPendingSettlement(t, f.service, f.artifactID, what)
-	f.service.settle = time.Hour
+	f.service.settle = stagedAhead
 	return lastEvent
 }
 
@@ -153,7 +161,11 @@ func (f keptEditorSweep) reopen(t *testing.T) {
 		if err := f.service.MarkReopenOwedAskDocuments(ctx, "DOC-1"); err != nil {
 			return err
 		}
-		return f.service.FollowClosedIssueVersions(ctx, "DOC-1")
+		versions, err := f.service.ClosedIssueVersions(ctx, "DOC-1")
+		if err != nil {
+			return err
+		}
+		return f.service.FollowClosedIssueVersions(ctx, "DOC-1", versions)
 	}); err != nil {
 		t.Fatalf("reopen the issue: %v", err)
 	}
@@ -243,6 +255,7 @@ func askEventsOf(t *testing.T, appended []appendedEvent, kind, id string) []appe
 func TestAVersionNamesNoEditorWhoseTextItDoesNotHold(t *testing.T) {
 	t.Parallel()
 	t.Run("a closed issue's settlement of the ask repair's sweep", func(t *testing.T) {
+		t.Parallel()
 		f := sweepAfterAClosedEdit(t, false)
 		lastEvent := f.settleOwed(t, "the closed issue's settlement of the sweep")
 		swept, markdown, authors := latestDocumentVersion(t, f.service.store, f.artifactID)
@@ -265,6 +278,7 @@ func TestAVersionNamesNoEditorWhoseTextItDoesNotHold(t *testing.T) {
 	})
 
 	t.Run("the settlement after the reopen, moving a request from before the close", func(t *testing.T) {
+		t.Parallel()
 		f := sweepAfterAClosedEdit(t, true)
 		f.settleOwed(t, "the closed issue's settlement of the sweep")
 		swept := latestVersionNumber(t, f.service, f.artifactID)
@@ -280,6 +294,7 @@ func TestAVersionNamesNoEditorWhoseTextItDoesNotHold(t *testing.T) {
 	})
 
 	t.Run("the settlement after the reopen, moving a request opened after the reopen", func(t *testing.T) {
+		t.Parallel()
 		f := sweepAfterAClosedEdit(t, false)
 		f.settleOwed(t, "the closed issue's settlement of the sweep")
 		swept := latestVersionNumber(t, f.service, f.artifactID)

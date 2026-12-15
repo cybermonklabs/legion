@@ -5,8 +5,6 @@
 
 package api
 
-//ci:reads packages/envoy/**/*.go !**/*_test.go `packages/envoy/internal/dispatch/api/module_source_test.go#scanModuleSources` walks packages/envoy (infra, testdata and all) and parses every .go file it finds but the test files, for the tests that ask it for the module's sources: `packages/envoy/internal/dispatch/api/lock_level_test.go#TestNoForUpdateOnOwnerTables`, `packages/envoy/internal/dispatch/api/event_insert_guard_test.go#TestOnlyTheBrokerInsertsEvents`, `packages/envoy/internal/dispatch/api/review_order_guard_test.go#TestEveryReviewReadOrdersByReviewOrder`, `packages/envoy/internal/dispatch/api/review_write_guard_test.go#TestOnlyQueueReviewWritesReviews`, `packages/envoy/internal/dispatch/api/one_expression_guard_test.go#TestOneExpressionDecidesWhoWaitsInOneSpelling`, `packages/envoy/internal/dispatch/api/issue_route_writer_guard_test.go#TestOnlyTheIssuePatchWritesTheRoute`; that last also walks packages/envoy and reads every non-test file of it as text
-
 import (
 	"go/ast"
 	"go/parser"
@@ -242,29 +240,59 @@ func (fakeFile) IsDir() bool                { return false }
 func (fakeFile) Type() fs.FileMode          { return 0 }
 func (fakeFile) Info() (fs.FileInfo, error) { return nil, nil }
 
-// judgedIssueWriter is the source file whose writes of an issue's status, labels and parent R26
-// of dispatch://INFRA-3320 judges: the PATCH's write core (writeIssue). It calls
+// judgedIssueWriter is the source file whose writes of an issue's status, labels and parent go
+// through the one check of a write's plan: the PATCH's write core (writeIssue). It calls
 // issueWritePlanCheck before its first write.
 const judgedIssueWriter = "internal/dispatch/api/issue_patch.go"
 
 // issueWritePlanCheck is the one check of a write's plan, which a judged writer calls before its
-// first write. Its first statement is legionStatusGuard, and R24's checks come after it.
-const issueWritePlanCheck = "refuseIssueWritePlan"
-
-// issueWritePlanCheckSource is the source file that declares issueWritePlanCheck.
-const issueWritePlanCheckSource = "internal/dispatch/api/parent_status_rule.go"
-
-// legionStatusGuard is the function that judges a write of an issue's status, labels or parent
-// for R26 (legion_status_scope.go).
-const legionStatusGuard = "refuseLegionStatusWrite"
+// first write: R24's judgement of the plan (parent_status_rule.go).
+const issueWritePlanCheck = "parentStatusConflictOf"
 
 // statusLabelsOrParentWriters is every place of the module that may write an issue's status,
 // labels or parent, each with the reason it may. A path that ends in a slash is a directory, and
 // every Go file under it is that writer.
 var statusLabelsOrParentWriters = []struct{ path, reason string }{
-	{judgedIssueWriter, "the PATCH's write core, whose every write R26 judges: it calls " + issueWritePlanCheck + ", which opens with " + legionStatusGuard + ", before its first write"},
-	{"internal/dispatch/api/issue_create.go", "the creation of an issue, which R26 never refuses: it writes the new issue's parent and labels, and no status"},
+	{judgedIssueWriter, "the PATCH's write core: it calls " + issueWritePlanCheck + ", which judges R24, before its first write"},
+	{"internal/dispatch/api/issue_create.go", "the creation of an issue, which judges R24 itself (createParentConflict): it writes the new issue's parent and labels, and no status"},
 	{"cmd/dispatch-seed/", "the seeding tool, which fills an empty database before a server runs on it, and which no request reaches"},
+	{"internal/dispatch/delivery/deliveryseed/deliveryseed.go", "the delivery history fixture: it seeds synthetic issues, with their statuses, into a database that tests (through deliverytest.Seed) write for a check to count over, " +
+		serverImportsNone},
+	{"internal/dispatch/legion/legiontest/legiontest.go", "the Legion test fixture: it seeds synthetic issues, with their statuses and parents, into a test database for the tests that import it. It is no _test.go file only because Go cannot share test-only code across packages; no non-test file imports it and no request reaches it"},
+	{"internal/dispatch/mergewindow/mergewindowtest/harness.go", "the merge window test fixture: it seeds synthetic issues, with their statuses, into a test database for the tests that import it. It is no _test.go file only because Go cannot share test-only code across packages; no non-test file imports it and no request reaches it"},
+}
+
+// serverImportsNone ends the reason of each writer of statusLabelsOrParentWriters that no request
+// reaches because the server does not import its package, which
+// TestNoServerPackageImportsTheFixtureWriters holds to the server's own packages.
+const serverImportsNone = "and which no request reaches: no package of the server imports it"
+
+// TestNoServerPackageImportsTheFixtureWriters checks the one writer exempted in
+// statusLabelsOrParentWriters because no server package imports it. No function of the server's
+// call graph (copyLockGraph, every package of the module that `go list -deps ./cmd/dispatch`
+// lists, read from its source) is declared in the directory of that writer's file. A server
+// package that imported it would let a request reach writes that no check of a plan judges.
+func TestNoServerPackageImportsTheFixtureWriters(t *testing.T) {
+	t.Parallel()
+	graph := copyLockGraph(t)
+	exempt := 0
+	for _, writer := range statusLabelsOrParentWriters {
+		if !strings.HasSuffix(writer.reason, serverImportsNone) {
+			continue
+		}
+		exempt++
+		dir := filepath.Join(graph.root, filepath.FromSlash(filepath.Dir(writer.path))) + string(filepath.Separator)
+		for _, fn := range graph.functions {
+			if strings.HasPrefix(fn.source.path, dir) {
+				t.Errorf("the server's call graph holds %s, declared in %s's package, which statusLabelsOrParentWriters exempts as imported by no package of the server",
+					fn.name, writer.path)
+				break
+			}
+		}
+	}
+	if exempt != 1 {
+		t.Fatalf("statusLabelsOrParentWriters names %d writers as imported by no package of the server, want the one fixture", exempt)
+	}
 }
 
 // statusLabelsOrParentWriter answers the index in statusLabelsOrParentWriters of the writer that
@@ -278,8 +306,8 @@ func statusLabelsOrParentWriter(path string) (int, bool) {
 	return 0, false
 }
 
-// judgedIssueColumns is the three columns of Dispatch's issues table whose write R26 judges, as
-// the alternation of a regular expression.
+// judgedIssueColumns is the three columns of Dispatch's issues table whose writes the guard holds
+// to the writers it names, as the alternation of a regular expression.
 const judgedIssueColumns = "status|labels|parent_key"
 
 // statusLabelsOrParentWrite matches a statement, lower-cased with its whitespace collapsed, that
@@ -297,7 +325,7 @@ func writesStatusLabelsOrParent(statement string) bool {
 	})
 }
 
-// judgedIssueColumn says whether column is one of the three columns whose write R26 judges
+// judgedIssueColumn says whether column is one of the three columns the guard reads
 // (judgedIssueColumns).
 func judgedIssueColumn(column string) bool {
 	return slices.Contains(strings.Split(judgedIssueColumns, "|"), column)
@@ -414,71 +442,12 @@ func callsFunction(file *ast.File, name string) bool {
 	return called
 }
 
-// legionStatusGuardMissing says what is missing when the function check, which file declares,
-// does not open with R26's guard in the shape that refuseIssueWritePlan writes:
-//
-//	if err := refuseLegionStatusWrite(...); err != nil {
-//		return ..., err
-//	}
-//
-// It answers the empty string when the function opens with the guard. A guard after another
-// statement can come after a check that answers first. A guard that does not return its error
-// refuses nothing.
-func legionStatusGuardMissing(file *ast.File, check string) string {
-	for _, declared := range file.Decls {
-		function, ok := declared.(*ast.FuncDecl)
-		if !ok || function.Name.Name != check || function.Body == nil {
-			continue
-		}
-		if len(function.Body.List) == 0 || !isLegionStatusGuard(function.Body.List[0]) {
-			return "the first statement of " + check + " is not R26's guard, if err := " + legionStatusGuard + "(...); err != nil { return ..., err }"
-		}
-		return ""
-	}
-	return "it declares no function " + check
-}
-
-// isLegionStatusGuard says whether statement is an if whose init assigns the result of a call of
-// legionStatusGuard to one variable, whose condition is that variable != nil, and whose body
-// returns that variable as its last result.
-func isLegionStatusGuard(statement ast.Stmt) bool {
-	named := func(expression ast.Expr, name string) bool {
-		identifier, ok := expression.(*ast.Ident)
-		return ok && identifier.Name == name
-	}
-	guard, ok := statement.(*ast.IfStmt)
-	if !ok {
-		return false
-	}
-	init, ok := guard.Init.(*ast.AssignStmt)
-	if !ok || len(init.Lhs) != 1 || len(init.Rhs) != 1 {
-		return false
-	}
-	refusal, ok := init.Lhs[0].(*ast.Ident)
-	if !ok {
-		return false
-	}
-	if call, ok := init.Rhs[0].(*ast.CallExpr); !ok || calledName(call) != legionStatusGuard {
-		return false
-	}
-	condition, ok := guard.Cond.(*ast.BinaryExpr)
-	if !ok || condition.Op != token.NEQ || !named(condition.X, refusal.Name) || !named(condition.Y, "nil") {
-		return false
-	}
-	if len(guard.Body.List) != 1 {
-		return false
-	}
-	answer, ok := guard.Body.List[0].(*ast.ReturnStmt)
-	return ok && len(answer.Results) > 0 && named(answer.Results[len(answer.Results)-1], refusal.Name)
-}
-
-// TestOnlyTheJudgedWritersWriteAnIssuesStatusLabelsOrParent holds R26 to every write it judges.
-// R26 refuses a write of a Legion issue's status, the removal of the legion label and a move of
-// a Legion issue out from under every labelled issue, from a credential that holds neither the
-// person scope nor the legion-status scope (legion_status_scope.go). The rule holds only while
-// every write of an issue's status, labels or parent goes through its guard: a route or a job
-// that writes one of the three columns past the guard writes a Legion issue's status for any
-// caller.
+// TestOnlyTheJudgedWritersWriteAnIssuesStatusLabelsOrParent holds every write of an issue's
+// status, labels or parent to the writers it names. R24 (the parent-status rule) judges each
+// write of an issue's status or parent through parentStatusConflictOf (parent_status_rule.go), so
+// the rule holds only while every such write goes through that check or judges the rule itself: a
+// route or a job that writes one of the columns past the check can leave a parent's status out
+// of line with its children's.
 //
 // The guard reads every Go statement and call of the envoy module that writes one of the three
 // columns, in the shapes statusLabelsOrParentWrites reads, and fails:
@@ -486,15 +455,14 @@ func isLegionStatusGuard(statement ast.Stmt) bool {
 //   - for a write outside the writers statusLabelsOrParentWriters names, each with its reason;
 //   - for a named writer in which the scan finds no write, because a scan that finds nothing
 //     proves nothing;
-//   - when the judged writer, issue_patch.go, does not call refuseIssueWritePlan;
-//   - when the first statement of refuseIssueWritePlan (parent_status_rule.go) is not R26's
-//     guard, refuseLegionStatusWrite, with its refusal returned.
+//   - when the judged writer, issue_patch.go, does not call parentStatusConflictOf.
 //
 // The scan reads the module's Go source alone, so it leaves out the migrations, which are SQL. A
 // migration runs once, at the boot of the release that brings it, and no caller's request runs
-// it, so it makes no call for R26 to judge. A new writer belongs behind the guard: make it call
-// refuseIssueWritePlan before its first write, then name it here.
+// it, so it makes no call for the rule to judge. A new writer belongs behind the check: make it
+// call parentStatusConflictOf before its first write, then name it here.
 func TestOnlyTheJudgedWritersWriteAnIssuesStatusLabelsOrParent(t *testing.T) {
+	t.Parallel()
 	sources := moduleSources(t)
 	constants, err := stringConstants(sources)
 	if err != nil {
@@ -503,14 +471,10 @@ func TestOnlyTheJudgedWritersWriteAnIssuesStatusLabelsOrParent(t *testing.T) {
 	found := make([][]string, len(statusLabelsOrParentWriters))
 	var offences []string
 	judgedRead, checked := false, false
-	checkRead, guardMissing := false, ""
 	for _, source := range sources {
 		path := strings.TrimPrefix(filepath.ToSlash(source.path), moduleRoot+"/")
-		switch path {
-		case judgedIssueWriter:
+		if path == judgedIssueWriter {
 			judgedRead, checked = true, callsFunction(source.file, issueWritePlanCheck)
-		case issueWritePlanCheckSource:
-			checkRead, guardMissing = true, legionStatusGuardMissing(source.file, issueWritePlanCheck)
 		}
 		writes := statusLabelsOrParentWrites(source, constants)
 		if len(writes) == 0 {
@@ -527,7 +491,7 @@ func TestOnlyTheJudgedWritersWriteAnIssuesStatusLabelsOrParent(t *testing.T) {
 	}
 	if len(offences) > 0 {
 		t.Errorf("only the writers this guard names may write an issue's status, labels or parent, and these write one too:\n\t%s\n"+
-			"Make each writer call %s before its first write, so that R26 judges it, and name it in statusLabelsOrParentWriters.",
+			"Make each writer call %s before its first write, so that R24 judges it, and name it in statusLabelsOrParentWriters.",
 			strings.Join(offences, "\n\t"), issueWritePlanCheck)
 	}
 	for index, writer := range statusLabelsOrParentWriters {
@@ -542,15 +506,8 @@ func TestOnlyTheJudgedWritersWriteAnIssuesStatusLabelsOrParent(t *testing.T) {
 	case !judgedRead:
 		t.Errorf("the scan did not read %s, the judged writer", judgedIssueWriter)
 	case !checked:
-		t.Errorf("%s writes an issue's status, labels and parent and does not call %s, so neither R26 nor R24 judges its writes",
+		t.Errorf("%s writes an issue's status, labels and parent and does not call %s, so R24 does not judge its writes",
 			judgedIssueWriter, issueWritePlanCheck)
-	}
-	switch {
-	case !checkRead:
-		t.Errorf("the scan did not read %s, which declares %s", issueWritePlanCheckSource, issueWritePlanCheck)
-	case guardMissing != "":
-		t.Errorf("%s: %s, so R26 does not judge first each write that %s judges",
-			issueWritePlanCheckSource, guardMissing, issueWritePlanCheck)
 	}
 }
 
@@ -558,9 +515,10 @@ func TestOnlyTheJudgedWritersWriteAnIssuesStatusLabelsOrParent(t *testing.T) {
 // checks that the guard finds each. It checks that the guard finds nothing in code that writes
 // none of the three columns: an update of another column, a read of the three, a write of
 // another table, and a CopyFrom into issues of other columns. It checks that the guard tells a
-// call of refuseIssueWritePlan from a mention of it, and a refuseIssueWritePlan that opens with
-// R26's guard from one that does not. It checks that only the named writers' paths are allowed.
+// call of parentStatusConflictOf from a mention of it. It checks that only the named writers'
+// paths are allowed.
 func TestTheJudgedWriterGuardSeesAPlantedWriter(t *testing.T) {
+	t.Parallel()
 	parse := func(t *testing.T, declarations string) moduleSource {
 		t.Helper()
 		positions := token.NewFileSet()
@@ -605,38 +563,16 @@ func TestTheJudgedWriterGuardSeesAPlantedWriter(t *testing.T) {
 		t.Errorf("the guard counts %q as writes of an issue's status, labels or parent", found)
 	}
 	for body, want := range map[string]bool{
-		`s.refuseIssueWritePlan(ctx, tx, call.writer, plan)`:      true,
-		`refuseIssueWritePlan(ctx, tx, writer, plan)`:             true,
-		`log("refuseIssueWritePlan")`:                             false,
-		`judge := s.refuseIssueWritePlan; _ = judge`:              false,
-		`s.refuseIssueWritePlanLater(ctx, tx, call.writer, plan)`: false,
-		`if _, err := s.refuseIssueWritePlan(); err != nil {}`:    true,
+		`parentStatusConflictOf(ctx, tx, plan, call.writer.callerProject)`:      true,
+		`api.parentStatusConflictOf(ctx, tx, plan, writer.callerProject)`:       true,
+		`log("parentStatusConflictOf")`:                                         false,
+		`judge := parentStatusConflictOf; _ = judge`:                            false,
+		`parentStatusConflictOfLater(ctx, tx, plan, call.writer.callerProject)`: false,
+		`if _, err := parentStatusConflictOf(); err != nil {}`:                  true,
 	} {
 		if got := callsFunction(plant(t, body).file, issueWritePlanCheck); got != want {
 			t.Errorf("the guard reads %q as a call of %s: %t, want %t", body, issueWritePlanCheck, got, want)
 		}
-	}
-	const guard = "if err := refuseLegionStatusWrite(ctx, q, on, writer, plan); err != nil { return nil, err }"
-	for _, check := range []struct {
-		name, declarations string
-		opens              bool
-	}{
-		{"the guard first", "func (s *server) refuseIssueWritePlan() {\n" + guard + "\nreturn judge(plan)\n}", true},
-		{"the guard after another check", "func (s *server) refuseIssueWritePlan() {\nif refused { return nil, refusal }\n" + guard + "\n}", false},
-		{"the guard as a statement with no if", "func (s *server) refuseIssueWritePlan() {\n_ = refuseLegionStatusWrite(ctx, q, on, writer, plan)\n}", false},
-		{"the guard's refusal dropped", "func (s *server) refuseIssueWritePlan() {\nif err := refuseLegionStatusWrite(ctx, q, on, writer, plan); err != nil { log(err) }\n}", false},
-		{"another error returned", "func (s *server) refuseIssueWritePlan() {\nif err := refuseLegionStatusWrite(ctx, q, on, writer, plan); err != nil { return nil, other }\n}", false},
-		{"another function called first", "func (s *server) refuseIssueWritePlan() {\nif err := refuseLegionStatusWriteLater(ctx, q, on, writer, plan); err != nil { return nil, err }\n}", false},
-		{"an empty body", "func (s *server) refuseIssueWritePlan() {}", false},
-		{"the guard first in another function", "func (s *server) refuseIssueWritePlanLater() {\n" + guard + "\n}", false},
-	} {
-		t.Run(check.name, func(t *testing.T) {
-			missing := legionStatusGuardMissing(parse(t, check.declarations).file, issueWritePlanCheck)
-			if opens := missing == ""; opens != check.opens {
-				t.Errorf("the guard reads the planted %s as opening with %s: %t (%q), want %t",
-					issueWritePlanCheck, legionStatusGuard, opens, missing, check.opens)
-			}
-		})
 	}
 	for path, want := range map[string]bool{
 		judgedIssueWriter:                           true,
@@ -648,6 +584,24 @@ func TestTheJudgedWriterGuardSeesAPlantedWriter(t *testing.T) {
 	} {
 		if _, allowed := statusLabelsOrParentWriter(path); allowed != want {
 			t.Errorf("the guard allows %s to write an issue's status, labels or parent: %t, want %t", path, allowed, want)
+		}
+	}
+	for _, check := range []struct {
+		path string
+		want bool
+	}{
+		{"internal/dispatch/delivery/deliveryseed/deliveryseed.go", true},
+		{"internal/dispatch/legion/legiontest/legiontest.go", true},
+		{"internal/dispatch/mergewindow/mergewindowtest/harness.go", true},
+		{"internal/dispatch/delivery/deliveryseed/other.go", false},
+		{"internal/dispatch/legion/legiontest/other.go", false},
+		{"internal/dispatch/mergewindow/mergewindowtest/other.go", false},
+		{"internal/dispatch/delivery/deliveryseed/", false},
+		{"internal/dispatch/legion/legiontest/legiontest_test.go", false},
+		{"internal/dispatch/delivery/deliverytest/deliverytest.go", false},
+	} {
+		if _, allowed := statusLabelsOrParentWriter(check.path); allowed != check.want {
+			t.Errorf("the guard allows %s to write an issue's status, labels or parent: %t, want %t: a fixture seeder is named by its exact file", check.path, allowed, check.want)
 		}
 	}
 }

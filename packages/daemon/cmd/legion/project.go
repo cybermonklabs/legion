@@ -15,18 +15,22 @@ import (
 )
 
 // newProjectCommand is the operator's hand on the daemon's project as a whole, one command per
-// operator project route (internal/api/pause.go and internal/api/p0_bound.go). pause stops every
-// role of the project but the controller and holds every launch, task and admission until resume
-// lets the held work out through the wake pacing (dispatch://INFRA-3759); set-p0-bound and
-// clear-p0-bound change how many P0 issues may hold a slot outside the admission cap while the
-// daemon runs (dispatch://INFRA-5636). The daemon acts on its own project, so none names one.
+// operator project route (internal/api/pause.go and internal/api/p0_bound.go), and
+// save-workspaces. pause stops every role of the project but the controller and holds every
+// launch, task and admission until resume lets the held work out through the wake pacing
+// (dispatch://INFRA-3759); set-p0-bound and clear-p0-bound change how many P0 issues may hold a
+// slot outside the admission cap while the daemon runs (dispatch://INFRA-5636); save-workspaces
+// pushes the commits the paused project's issue pods hold and GitHub lacks before the project moves,
+// and lists what it did not save (newProjectSaveWorkspacesCommand). The daemon acts on its own
+// project, so none names one.
 func newProjectCommand(stdout, stderr io.Writer) *cobra.Command {
-	return group(&cobra.Command{Use: "project", Short: "pause or resume the daemon's project, or change its P0 bound"},
+	return group(&cobra.Command{Use: "project", Short: "pause or resume the daemon's project, change its P0 bound, or save its paused issue pods' commits"},
 		projectCommand("pause", "pause the project: stop every role but the controller and hold their work", projectPause, stdout, stderr),
 		projectCommand("resume", "end the project's pause and let the held work out through the wake pacing", projectResume, stdout, stderr),
 		projectCommand("set-p0-bound", "set how many P0 issues may hold a slot outside the cap, or none, with no restart",
 			projectSetP0Bound, stdout, stderr),
 		projectCommand("clear-p0-bound", "return the P0 bound to legion.yaml's admission_p0_bound", projectClearP0Bound, stdout, stderr),
+		newProjectSaveWorkspacesCommand(stdout, stderr),
 	)
 }
 
@@ -198,9 +202,11 @@ func p0AdmissionLine(admission api.Admission) string {
 }
 
 // pausedSummary is `legion state`'s line for the project's open pause (api.State.Paused): the
-// pause, who paused, since when and why, and the roles whose stop it still waits on, each by
-// issue and role. It is empty while the project runs, and the caller then prints nothing. The
-// reason is terminalText: the controller or the operator wrote it.
+// pause, who paused, since when and why, and the claims whose stop it still waits on, in the state's
+// order, each by its name (api.ClaimName: its issue and role, and its token beside them for the claim
+// of an agent not named for its role, so two claims of one role on one issue read apart). It is empty
+// while the project runs, and the caller then prints nothing. The reason is terminalText: the
+// controller or the operator wrote it.
 func pausedSummary(paused *api.PausedView) string {
 	if paused == nil {
 		return ""
@@ -208,17 +214,17 @@ func pausedSummary(paused *api.PausedView) string {
 	line := fmt.Sprintf("paused: pause %d since %s by %s: %s", paused.ID, paused.Since.Format(time.RFC3339),
 		pauseActorWords(paused.By), terminalText(paused.Reason))
 	if len(paused.WaitsOn) == 0 {
-		return line + "; waits on no role"
+		return line + "; waits on no claim"
 	}
-	roles := make([]string, len(paused.WaitsOn))
+	claims := make([]string, len(paused.WaitsOn))
 	for i, stop := range paused.WaitsOn {
-		roles[i] = stop.Issue + " " + string(stop.Role)
+		claims[i] = api.ClaimName(stop.Issue, stop.Role, stop.Claim)
 	}
-	noun := "roles"
-	if len(roles) == 1 {
-		noun = "role"
+	noun := "claims"
+	if len(claims) == 1 {
+		noun = "claim"
 	}
-	return fmt.Sprintf("%s; waits on %d %s — %s", line, len(roles), noun, strings.Join(roles, ", "))
+	return fmt.Sprintf("%s; waits on %d %s — %s", line, len(claims), noun, strings.Join(claims, ", "))
 }
 
 // lastPauseSummary is `legion state`'s line for the project's last pause while it runs

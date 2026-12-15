@@ -1,0 +1,3 @@
+{"Action":"run","Package":"github.com/sjawhar/envoy/internal/cipher/api","Test":"TestHealthzIsPublic"}
+{"Action":"pass","Package":"github.com/sjawhar/envoy/internal/cipher/api","Test":"TestHealthzIsPublic"}
+{"Action":"pass","Package":"github.com/sjawhar/envoy/internal/cipher/api"}

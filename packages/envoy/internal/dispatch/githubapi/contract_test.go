@@ -31,20 +31,38 @@ var contractQueries = []string{
 	"",
 }
 
-// proxyContract is what the proxy forwards and answers, from its own declarations.
+// contractCheckRunsQueries are the check-runs queries whose verdicts the contract carries, as
+// contractQueries are the workflow-runs ones.
+var contractCheckRunsQueries = []string{
+	"",
+	"per_page=100&page=2",
+	"page=1",
+	"per_page=100&page=1&page=2",
+	"per_page=100&filter=all",
+	"head_sha=" + strings.Repeat("a", 40),
+}
+
+// proxyContract is what the proxy forwards and answers, from its own declarations. A pull request
+// or issue read (referenceGroup) takes no query.
 type proxyContract struct {
 	Prefix             string          `json:"prefix"`
 	Readable           string          `json:"readable"`
+	ReferenceGroup     string          `json:"referenceGroup"`
+	CheckRunsGroup     string          `json:"checkRunsGroup"`
+	CheckRunsQuery     string          `json:"checkRunsQuery"`
+	CheckRunsChecks    map[string]bool `json:"checkRunsQueries"`
 	WorkflowRunsGroup  string          `json:"workflowRunsGroup"`
 	WorkflowRunsQuery  string          `json:"workflowRunsQuery"`
 	WorkflowRunsCommit string          `json:"workflowRunsCommit"`
 	WorkflowRunsChecks map[string]bool `json:"workflowRunsQueries"`
 	ErrorCodes         []string        `json:"errorCodes"`
+	CheckRuns          any             `json:"checkRuns"`
 	WorkflowRuns       any             `json:"workflowRuns"`
 }
 
 // fieldsOf writes a struct type as its JSON fields: "integer" or "string" for a field, a one-entry
-// list holding the fields of an element for a list of structs.
+// list holding the fields of an element for a list of structs, and {"$nullable": its fields} for a
+// field a pointer holds, which is null when GitHub gives none.
 func fieldsOf(t reflect.Type) any {
 	switch t.Kind() {
 	case reflect.Struct:
@@ -57,6 +75,8 @@ func fieldsOf(t reflect.Type) any {
 		return fields
 	case reflect.Slice:
 		return []any{fieldsOf(t.Elem())}
+	case reflect.Pointer:
+		return map[string]any{"$nullable": fieldsOf(t.Elem())}
 	case reflect.Int, reflect.Int64:
 		return "integer"
 	case reflect.String:
@@ -65,19 +85,36 @@ func fieldsOf(t reflect.Type) any {
 	panic("fieldsOf: no JSON type for " + t.String())
 }
 
-func renderContract() []byte {
-	checks := map[string]bool{}
-	for _, query := range contractQueries {
-		checks[query] = workflowRunsOfOneCommit(query)
+// verdicts is query's verdict, by the query rule of the kind of read whose group is group, for
+// each of queries.
+func verdicts(group int, queries []string) map[string]bool {
+	for _, read := range kinds {
+		if read.group == group {
+			verdicts := map[string]bool{}
+			for _, query := range queries {
+				verdicts[query] = read.query(query)
+			}
+			return verdicts
+		}
 	}
+	panic("verdicts: no kind of read fills group " + readable.SubexpNames()[group])
+}
+
+func renderContract() []byte {
+	names := readable.SubexpNames()
 	contract := proxyContract{
 		Prefix:             Prefix,
 		Readable:           readable.String(),
-		WorkflowRunsGroup:  readable.SubexpNames()[runsGroup],
+		ReferenceGroup:     names[referenceGroup],
+		CheckRunsGroup:     names[checksGroup],
+		CheckRunsQuery:     pageQuery.String(),
+		CheckRunsChecks:    verdicts(checksGroup, contractCheckRunsQueries),
+		WorkflowRunsGroup:  names[runsGroup],
 		WorkflowRunsQuery:  workflowRunsQuery.String(),
 		WorkflowRunsCommit: workflowRunsCommit,
-		WorkflowRunsChecks: checks,
+		WorkflowRunsChecks: verdicts(runsGroup, contractQueries),
 		ErrorCodes:         []string{codeMethodNotAllowed, codePathRefused, codeTokenUnavailable, codeUpstream, codeRateLimited},
+		CheckRuns:          fieldsOf(reflect.TypeFor[checkRuns]()),
 		WorkflowRuns:       fieldsOf(reflect.TypeFor[workflowRuns]()),
 	}
 	var rendered bytes.Buffer

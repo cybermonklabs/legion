@@ -67,6 +67,24 @@ type statusChangeRecovery struct {
 	Issue *model.Issue `json:"issue,omitempty"`
 }
 
+// UnmarshalJSON reads a recovery point for resumedStatusChange, refuseStatusChangeKey and
+// replayRecovered. Each stored issue's blocked_by supplies both response spellings.
+func (point *statusChangeRecovery) UnmarshalJSON(data []byte) error {
+	type stored statusChangeRecovery
+	if err := json.Unmarshal(data, (*stored)(point)); err != nil {
+		return err
+	}
+	if point.Issue != nil {
+		model.NormalizeIssueDependencies(&point.Issue.BlockedBy, &point.Issue.Needs)
+	}
+	for _, entry := range point.Changed {
+		if entry.Issue != nil {
+			model.NormalizeIssueDependencies(&entry.Issue.BlockedBy, &entry.Issue.Needs)
+		}
+	}
+	return nil
+}
+
 // holds reports whether the point holds the entry of key's step, which counts that step as made.
 // A nil point holds none.
 func (point *statusChangeRecovery) holds(key string) bool {
@@ -223,9 +241,9 @@ func queueStatusChangeStep(
 // a later write of an issue the call changed, its close's ask sweep among them, changes no answer
 // of a call that finished. A point with no answer's issue is a fault of the server's own, since
 // every finished point this build writes holds one, and is answered 500.
-func (s *server) replayStatusChange(w http.ResponseWriter, _ *http.Request, point statusChangeRecovery, _ []byte) {
+func (s *server) replayStatusChange(w http.ResponseWriter, r *http.Request, point statusChangeRecovery, _ []byte) {
 	if point.Issue == nil {
-		s.writeStatusChangeRefusal(w, errors.New("the recovery point of a finished status change holds no answer's issue"), point.Changed)
+		s.writeStatusChangeRefusal(w, r, errors.New("the recovery point of a finished status change holds no answer's issue"), point.Changed)
 		return
 	}
 	WriteJSON(w, http.StatusOK, statusChangeAnswer{Issue: *point.Issue, Changed: point.Changed})

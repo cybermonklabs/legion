@@ -1,6 +1,5 @@
 import type { z } from "zod";
 
-/** One value a field may be declared to carry exactly, as JSON holds it. */
 export type SchemaLiteral = string | number | boolean | null;
 
 export interface SchemaNode<E> {
@@ -10,7 +9,6 @@ export interface SchemaNode<E> {
 }
 
 export interface SchemaApi<E extends SchemaNode<E>> {
-  /** `maxHint` follows the over-cap message after "; ", saying what to send instead. */
   string(opts?: { min?: number; max?: number; maxHint?: string }): E;
   number(opts?: { int?: boolean; min?: number; max?: number }): E;
   boolean(): E;
@@ -23,7 +21,6 @@ export interface SchemaApi<E extends SchemaNode<E>> {
   array(item: E, opts?: { min?: number; max?: number }): E;
   unknown(): E;
   object(shape: Record<string, E>, opts?: { strict?: boolean }): E;
-  /** `message` is the refusal, or builds it from the rejected value. */
   refineObject(
     shape: Record<string, E>,
     check: (value: unknown) => boolean,

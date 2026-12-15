@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  `daemon-release-gate.sh` waits for its python3 reader before it exits, so no process of the
+  gate run outlives it. The `--clients` path reader used to keep running after the gate exited.
+time: 2026-11-29T08:25:50Z
+custom:
+    Issue: INFRA-6359

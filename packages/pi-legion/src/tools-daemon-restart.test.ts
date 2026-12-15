@@ -6,10 +6,11 @@ import type { LegionRole } from "@legion/contracts";
 import { createLegionDaemonClient, type LegionDaemonClient } from "@legion/pi-shared/daemon-client";
 import type { PiApi, RegisteredTool, SessionContext } from "@legion/pi-shared/pi-types";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { refusingOrigin } from "@legion/test-fixtures/refused-port";
 import { z } from "zod";
 import { createLegionTool } from "./tools";
 
-/** The contract the build under test speaks, which its client states on every request. */
+/** A contract the test's client states on every request. */
 const CONTRACT = 60;
 
 /** A response the daemon's own golden test wrote (`packages/daemon/internal/api`). */
@@ -90,14 +91,6 @@ function liveDaemon(refuse?: { path: string; status: number; body: object }) {
   return { url: `http://127.0.0.1:${server.port}`, answered };
 }
 
-/** A port nothing listens on: a connection to it is refused, as it is while a daemon restarts. */
-function refusingOrigin(): string {
-  const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("") });
-  const origin = `http://127.0.0.1:${server.port}`;
-  server.stop(true);
-  return origin;
-}
-
 /** A listener that accepts each connection and closes it once the request arrives, before any
  * response: the daemon going down mid-request. */
 async function closingOrigin(): Promise<string> {
@@ -114,7 +107,10 @@ async function closingOrigin(): Promise<string> {
 }
 
 /** The real daemon client over a fetch that sends its first `outage` requests to `down` (each
- * failing there with the real fetch error) and every later one to the live daemon. */
+ * failing there with the real fetch error) and every later one to the live daemon. A row whose
+ * daemon is restarting passes `refusingOrigin()` as `down`: a port the row holds bound and never
+ * listens on, so a connection to it is refused, as it is while a daemon restarts, and no other
+ * process can bind it and answer in the daemon's place. */
 function restartingClient(live: string, down: string, outage: number) {
   let sent = 0;
   const fetchFn = ((input: string | URL | Request, init?: RequestInit) => {
@@ -143,7 +139,6 @@ function toolFor(
   role: LegionRole,
   client: LegionDaemonClient,
   clock: { readonly now: () => number; readonly sleep: (ms: number) => Promise<void> },
-  completed: string[] = [],
   tree = role === "architect" ? "LEGION-207" : "LEGION-208"
 ) {
   return createLegionTool({
@@ -162,7 +157,6 @@ function toolFor(
     controllerGrant: async () => {
       throw new Error("no controller grant expected");
     },
-    onPhaseCompleted: (ctx) => completed.push(ctx.sessionManager.getSessionId()),
     onUpdateAnswered: () => undefined,
     handoffReport: async () => ({ handoffId: HANDOFF_ID, handoffVersion: 1, commit: COMMIT }),
     branchHead: async () => "",
@@ -186,19 +180,12 @@ async function run(tool: RegisteredTool, parameters: Record<string, unknown>) {
 test("handoff_complete waits out a daemon that refuses connections while it restarts, and tells the agent once", async () => {
   const live = liveDaemon();
   const clock = virtualClock();
-  const completed: string[] = [];
-  const tool = toolFor(
-    "implementer",
-    restartingClient(live.url, refusingOrigin(), 4),
-    clock,
-    completed
-  );
+  const tool = toolFor("implementer", restartingClient(live.url, refusingOrigin(), 4), clock);
 
   const { result, updates } = await run(tool, { op: "handoff_complete", summary: "Done." });
 
   expect(result.isError).toBeUndefined();
   expect(result.details).toEqual(JSON.parse(daemonFixture("handoff-complete.json")));
-  expect(completed).toEqual(["ses_208"]);
   expect(live.answered).toEqual([
     "/legion/v1/issues/LEGION-208/record",
     "/legion/v1/grants",
@@ -213,7 +200,7 @@ test("handoff_complete waits out a daemon that refuses connections while it rest
 test("handoff_complete retries a connection the daemon closed before answering, and passes on the repeat's refusal marked as possibly following an applied attempt", async () => {
   // The first attempt's three requests are closed unanswered, so the completion may have landed;
   // the daemon answers the repeat ALREADY_RECORDED, which it also answers when that attempt was
-  // refused, so the tool claims no success and leaves the phase open.
+  // refused, so the tool claims no success.
   const detail = `the implementer completion of phase implementing (round 0) naming handoff record ${HANDOFF_ID} (implement version 1) was already received; this call changed nothing`;
   const live = liveDaemon({
     path: "/legion/v1/handoff/complete",
@@ -221,13 +208,7 @@ test("handoff_complete retries a connection the daemon closed before answering, 
     body: { error: detail, code: "HANDOFF_ALREADY_RECORDED" },
   });
   const clock = virtualClock();
-  const completed: string[] = [];
-  const tool = toolFor(
-    "implementer",
-    restartingClient(live.url, await closingOrigin(), 3),
-    clock,
-    completed
-  );
+  const tool = toolFor("implementer", restartingClient(live.url, await closingOrigin(), 3), clock);
 
   const { result, updates } = await run(tool, { op: "handoff_complete", summary: "Done." });
 
@@ -236,7 +217,6 @@ test("handoff_complete retries a connection the daemon closed before answering, 
     type: "text",
     text: `POST /legion/v1/handoff/complete failed with 409 HANDOFF_ALREADY_RECORDED: ${detail} (an earlier attempt of handoff_complete lost its connection before the daemon answered, and may have been applied: read_record of your own issue says whether it landed)`,
   });
-  expect(completed).toEqual([]);
   expect(live.answered.filter((route) => route === "/legion/v1/handoff/complete")).toHaveLength(1);
   expect(updates).toHaveLength(1);
   expect(clock.waits).toEqual([500, 1000, 2000]);
@@ -283,7 +263,7 @@ test("register_gate waits out a restarting daemon", async () => {
   const live = liveDaemon();
   const clock = virtualClock();
   const client = restartingClient(live.url, refusingOrigin(), 2);
-  const tool = toolFor("architect", client, clock, [], "LEGION-208");
+  const tool = toolFor("architect", client, clock, "LEGION-208");
 
   const { result, updates } = await run(tool, {
     op: "register_gate",
@@ -318,7 +298,7 @@ test("register_plan and stop_task wait out a restarting daemon", async () => {
     const live = liveDaemon();
     const clock = virtualClock();
     const client = restartingClient(live.url, refusingOrigin(), 2);
-    const tool = toolFor("architect", client, clock, [], "LEGION-208");
+    const tool = toolFor("architect", client, clock, "LEGION-208");
 
     const { result, updates } = await run(tool, parameters);
 
@@ -368,13 +348,7 @@ test("a 409 from the daemon is its answer and is never retried", async () => {
     body: { error: NOT_NEW, code: "HANDOFF_NOT_NEW" },
   });
   const clock = virtualClock();
-  const completed: string[] = [];
-  const tool = toolFor(
-    "implementer",
-    restartingClient(live.url, refusingOrigin(), 0),
-    clock,
-    completed
-  );
+  const tool = toolFor("implementer", restartingClient(live.url, refusingOrigin(), 0), clock);
 
   const { result, updates } = await run(tool, { op: "handoff_complete", summary: "Done." });
 
@@ -388,7 +362,6 @@ test("a 409 from the daemon is its answer and is never retried", async () => {
   expect(live.answered.filter((route) => route === "/legion/v1/handoff/complete")).toHaveLength(1);
   expect(clock.waits).toEqual([]);
   expect(updates).toEqual([]);
-  expect(completed).toEqual([]);
 });
 
 test("sign_off waits out a restarting daemon with a fresh grant on each attempt, and a 409 is not retried", async () => {

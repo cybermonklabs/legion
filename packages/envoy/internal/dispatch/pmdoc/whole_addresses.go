@@ -48,9 +48,6 @@ func keepAddressesWhole(run []ast.Node, source []byte) {
 	}
 }
 
-// literalAutolink reports whether link is one of the engine's literal autolinks, which the
-// tokenizer or the transform read bare, rather than an angle autolink: every bare autolink's
-// position is its first byte (bareAutolink), an angle autolink's its `<`.
 func literalAutolink(link *ast.AutoLink, source []byte) bool {
 	return source[link.Pos()] != '<'
 }

@@ -324,16 +324,21 @@ func (s *Server) exchangeToken(w http.ResponseWriter, info connInfo, r *http.Req
 		s.refuse(w, r, info.callFor(chosen), http.StatusBadGateway, codeExchangeFailed, "the token endpoint's answer to this exchange "+err.Error())
 		return
 	}
-	token, expires := accessTokenOf(fields, s.now())
+	token, expires := accessTokenOf(fields, s.clock.Now())
 	slot := azureAccessSlot(x)
 	s.logExchanged(info, chosen.name, slot, secret.Type, token)
 	// A read of this grant like any other, so it answers by the one rule (grantRefusal): a
 	// grant that ended while the exchange ran is the read's own answer, and a read that did
 	// not happen says nothing of the store it went to, which for Postgres would be the
-	// database's user, its name and its address.
-	minted, err := s.grants.AirlockAccessPlaceholder(r.Context(), info.grant.GrantID, chosen.name, slot)
+	// database's user, its name and its address. It takes a bound of its own from here
+	// (grantReads), not the one serveBound took for the request's reads: it comes after the
+	// exchange, which takes as long as the token endpoint does, so that bound could have run
+	// out already and failed a read that never stalled.
+	reads, endReads := s.grantReads(r.Context())
+	defer endReads()
+	minted, err := s.grants.AirlockAccessPlaceholder(reads, info.grant.GrantID, chosen.name, slot)
 	if err != nil {
-		status, code, why := s.grantRefusal("azure access placeholder", err)
+		status, code, why := s.grantRefusal(reads, "azure access placeholder", err)
 		s.refuse(w, r, info.callFor(chosen), status, code, why)
 		return
 	}
@@ -359,7 +364,7 @@ func (s *Server) azureAccess(ctx context.Context, info connInfo, chosen pair, se
 	held := s.accessFor(accessKey{grant: info.grant.GrantID, name: chosen.name, slot: chosen.slot})
 	held.exchange.Lock()
 	defer held.exchange.Unlock()
-	if token, ok := held.held(s.now()); ok {
+	if token, ok := held.held(s.clock.Now()); ok {
 		return token, nil
 	}
 	x, ok := azureExchangeOf(chosen.slot)
@@ -396,7 +401,7 @@ func (s *Server) azureAccess(ctx context.Context, info connInfo, chosen pair, se
 	if err != nil {
 		return "", errors.New("the token endpoint's answer to this exchange " + err.Error())
 	}
-	token, expires := accessTokenOf(fields, s.now())
+	token, expires := accessTokenOf(fields, s.clock.Now())
 	s.logExchanged(info, chosen.name, chosen.slot, secret.Type, token)
 	held.keep(token, expires)
 	return token, nil

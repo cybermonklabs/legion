@@ -2,8 +2,6 @@ package main
 
 import (
 	"bufio"
-	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -16,10 +14,13 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -49,7 +50,7 @@ func newGoogleStandIn(t *testing.T, accounts ...string) googleStandIn {
 	t.Helper()
 	issuer := oidctest.New(t)
 	key := issuer.PublishKey(t, "google-signing-key")
-	verifier := oidc.NewLazyVerifier(issuer.URL(), listenerGoogleAudience)
+	verifier := oidc.NewLazyVerifier(issuer.URL(), listenerGoogleAudience, oidc.WithWaitArm(testwait.BoundArm(t)))
 	return googleStandIn{issuer: issuer, key: key, identities: &googleIdentities{audience: listenerGoogleAudience, verifier: verifier, accounts: accounts}}
 }
 
@@ -78,7 +79,7 @@ func newClusterIssuer(t *testing.T) clusterIssuer {
 	t.Helper()
 	issuer := oidctest.New(t)
 	key := issuer.PublishKey(t, "listener-test-key")
-	return clusterIssuer{issuer: issuer, key: key, verifier: oidc.NewLazyVerifier(issuer.URL(), listenerTestAudience)}
+	return clusterIssuer{issuer: issuer, key: key, verifier: oidc.NewLazyVerifier(issuer.URL(), listenerTestAudience, oidc.WithWaitArm(testwait.BoundArm(t)))}
 }
 
 func (c clusterIssuer) token(t *testing.T, subject string) string {
@@ -99,7 +100,7 @@ func bearerRequest(path, authorize string) *http.Request {
 
 var served = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 
-// googleRejectedMessage is the one line a refused Google identity token logs (googleIdentities.admits).
+// googleRejectedMessage is the one line a refused Google identity token logs (listenerAPIAuth.admitsGoogle).
 const googleRejectedMessage = "listener: Google identity token rejected"
 
 // ENVOY_OIDC_ACCOUNTS holds the projected-token branch to the subjects it lists: any pod of the
@@ -127,7 +128,7 @@ func TestOIDCAccountsLimitTheProjectedTokenBranch(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			var logged bytes.Buffer
+			var logged logtest.Buffer
 			recorder := httptest.NewRecorder()
 			authorize := "Bearer " + tc.token
 			apiAuth(listenerAPIAuth{verifier: cluster.verifier, accounts: tc.accounts, logger: logging.NewWithWriter("test-machine", &logged)}, served).
@@ -171,7 +172,7 @@ func TestAListedGoogleIdentityIsAdmitted(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			var logged bytes.Buffer
+			var logged logtest.Buffer
 			auth := tc.auth
 			auth.logger = logging.NewWithWriter("test-machine", &logged)
 			recorder := httptest.NewRecorder()
@@ -193,13 +194,13 @@ func TestGoogleIssuerAliasesReachTheGoogleBranch(t *testing.T) {
 	t.Parallel()
 	issuer := oidctest.New(t)
 	key := issuer.PublishKey(t, "google-signing-key")
-	keys, err := oidc.NewKeys(context.Background(), issuer.URL())
+	keys, err := oidc.NewKeys(testwait.Context(t), issuer.URL(), oidc.WithWaitArm(testwait.BoundArm(t)))
 	if err != nil {
 		t.Fatalf("oidc.NewKeys: %v", err)
 	}
 	google := &googleIdentities{
 		audience: listenerGoogleAudience,
-		verifier: oidc.DiscoveredVerifier(oidc.NewWithKeys(oidc.GoogleIssuer, listenerGoogleAudience, keys)),
+		verifier: oidc.DiscoveredVerifier(oidc.NewWithKeys(oidc.GoogleIssuer, listenerGoogleAudience, keys), oidc.WithWaitArm(testwait.BoundArm(t))),
 		accounts: []string{listenerGoogleAccount},
 	}
 	cluster := newClusterIssuer(t)
@@ -216,7 +217,7 @@ func TestGoogleIssuerAliasesReachTheGoogleBranch(t *testing.T) {
 					claims := issuer.Claims("118000000000000000001", listenerGoogleAudience)
 					claims["iss"], claims["email"], claims["email_verified"] = iss, account, true
 					raw := issuer.Mint(t, key, claims)
-					var logged bytes.Buffer
+					var logged logtest.Buffer
 					auth := listenerAPIAuth{google: google, logger: logging.NewWithWriter("test-machine", &logged)}
 					if both {
 						auth.verifier = cluster.verifier
@@ -259,7 +260,7 @@ func TestAnUnlistedGoogleIdentityIsRefused(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			var logged bytes.Buffer
+			var logged logtest.Buffer
 			recorder := httptest.NewRecorder()
 			apiAuth(listenerAPIAuth{google: google.identities, logger: logging.NewWithWriter("test-machine", &logged)}, served).
 				ServeHTTP(recorder, bearerRequest("/v1/sessions", "Bearer "+tc.token))
@@ -425,16 +426,15 @@ func TestTheSharedTokenAndTheOpenPathWarnOnceAMinute(t *testing.T) {
 	t.Parallel()
 	const shared = "expected-token"
 	cluster := newClusterIssuer(t)
-	clock := time.Date(2026, 11, 16, 12, 0, 0, 0, time.UTC)
-	now := func() time.Time { return clock }
-	var logged bytes.Buffer
+	fake := clocktest.New(time.Date(2026, 11, 16, 12, 0, 0, 0, time.UTC))
+	var logged logtest.Buffer
 	logger := logging.NewWithWriter("test-machine", &logged)
 	gate := newStartingGate("v1", logger)
 	routes := http.NewServeMux()
 	routes.Handle("/v1/sessions", served)
 	gate.open(routes)
-	closed := apiAuth(listenerAPIAuth{token: shared, verifier: cluster.verifier, logger: logger, route: gate.route, now: now}, gate)
-	open := apiAuth(listenerAPIAuth{logger: logger, route: gate.route, now: now}, gate)
+	closed := apiAuth(listenerAPIAuth{token: shared, verifier: cluster.verifier, logger: logger, route: gate.route, clock: fake}, gate)
+	open := apiAuth(listenerAPIAuth{logger: logger, route: gate.route, clock: fake}, gate)
 	caller := ciphertokentest.NewCaller(t)
 	unverified := func() *http.Request {
 		return brokerTokenRequest(t, caller, http.MethodGet, "/v1/sessions", "access-token-unverified", "")
@@ -486,7 +486,7 @@ func TestTheSharedTokenAndTheOpenPathWarnOnceAMinute(t *testing.T) {
 	}
 
 	// Inside the minute nothing more is logged, however close to its end.
-	clock = clock.Add(time.Minute - time.Second)
+	fake.Advance(time.Minute - time.Second)
 	serve(closed, bearerRequest("/v1/sessions", "Bearer "+shared))
 	serve(open, bearerRequest("/v1/sessions", ""))
 	serve(open, unverified())
@@ -495,7 +495,7 @@ func TestTheSharedTokenAndTheOpenPathWarnOnceAMinute(t *testing.T) {
 			t.Fatalf("%d lines %q a second before the minute ends, want 1; log: %s", len(found), message, logged.String())
 		}
 	}
-	clock = clock.Add(time.Second)
+	fake.Advance(time.Second)
 	serve(closed, bearerRequest("/v1/sessions", "Bearer "+shared))
 	serve(open, bearerRequest("/v1/sessions", ""))
 	serve(open, unverified())
@@ -674,7 +674,7 @@ func TestTheRouteLabelIsAPatternNeverAPath(t *testing.T) {
 func TestGoogleIssuerOnAProjectedOnlyListener(t *testing.T) {
 	t.Parallel()
 	cluster := newClusterIssuer(t)
-	keys, err := oidc.NewKeys(context.Background(), cluster.issuer.URL())
+	keys, err := oidc.NewKeys(testwait.Context(t), cluster.issuer.URL(), oidc.WithWaitArm(testwait.BoundArm(t)))
 	if err != nil {
 		t.Fatalf("oidc.NewKeys: %v", err)
 	}
@@ -688,10 +688,10 @@ func TestGoogleIssuerOnAProjectedOnlyListener(t *testing.T) {
 		wantReason string
 	}{
 		{name: "the cluster verifier refuses Google's issuer", verifier: cluster.verifier, wantStatus: http.StatusUnauthorized, wantReason: "issuer"},
-		{name: "a verifier configured for Google still admits it without a Google account list", verifier: oidc.DiscoveredVerifier(oidc.NewWithKeys(oidc.GoogleIssuer, listenerTestAudience, keys)), wantStatus: http.StatusNoContent},
+		{name: "a verifier configured for Google still admits it without a Google account list", verifier: oidc.DiscoveredVerifier(oidc.NewWithKeys(oidc.GoogleIssuer, listenerTestAudience, keys), oidc.WithWaitArm(testwait.BoundArm(t))), wantStatus: http.StatusNoContent},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var logged bytes.Buffer
+			var logged logtest.Buffer
 			recorder := httptest.NewRecorder()
 			apiAuth(listenerAPIAuth{verifier: tc.verifier, logger: logging.NewWithWriter("test-machine", &logged)}, served).
 				ServeHTTP(recorder, bearerRequest("/v1/sessions", "Bearer "+raw))
@@ -710,7 +710,7 @@ func TestAdmissionWarningsCountConcurrentAdmissions(t *testing.T) {
 	t.Parallel()
 	clock := time.Unix(0, 0)
 	warnings := newAdmissionWarnings(func() time.Time { return clock })
-	var logged bytes.Buffer
+	var logged markedLog
 	logger := logging.NewWithWriter("test-machine", &logged)
 	request := bearerRequest("/v1/sessions", "")
 	var workers sync.WaitGroup

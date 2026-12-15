@@ -175,7 +175,7 @@ func TestAMachineBuiltOverAStoredClaimReadsTheSetOffIt(t *testing.T) {
 func TestStoredClaimClearsEveryFieldTheMachineOverlays(t *testing.T) {
 	h := newHarness(t)
 	h.inPod(refusedPod)
-	awaited := podProcess(replacedPod, 2)
+	awaited := podRoundWait{pod: podProcess(replacedPod, 2), since: h.clock.Now()}
 	h.m.mu.Lock()
 	h.m.held = &RequestSuspend{Claim: h.token, By: SuspendedByOperator}
 	h.m.compacting = &compacting{}
@@ -186,7 +186,7 @@ func TestStoredClaimClearsEveryFieldTheMachineOverlays(t *testing.T) {
 	h.m.mu.Unlock()
 
 	if !reported.SuspensionHeld || reported.SuspensionHeldBy != SuspendedByOperator || !reported.Compacting || !reported.ProcessGone ||
-		reported.AwaitsPod == nil || len(reported.RegisteredPods.Pods) == 0 {
+		reported.AwaitsPod == nil || reported.AwaitsPodSince.IsZero() || len(reported.RegisteredPods.Pods) == 0 {
 		t.Fatalf("the claim the machine reports carries %+v, want every overlay set", reported)
 	}
 	if stored, want := StoredClaim(reported), StoredClaim(held); !reflect.DeepEqual(stored, want) {

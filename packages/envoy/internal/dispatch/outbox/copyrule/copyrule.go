@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// Querier is what Holder needs of a pool: one statement.
 type Querier interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 }
@@ -57,8 +56,6 @@ func Holder(
 	return nil, nil
 }
 
-// owed is one row of model.MentionCopyRuleSQL: the earlier event by, and the role topic it owes,
-// "" for the row of an event that holds the copy whoever holds which role.
 type owed struct {
 	roleTopic string
 	by        model.MentionCopyHolder

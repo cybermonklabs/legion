@@ -58,7 +58,7 @@ func cpuStack(n int64, frames ...string) cpStack {
 // httpRoot is the frames of a request goroutine down to the API middleware, root first.
 var httpRoot = []string{
 	"runtime.goexit", "net/http.(*conn).serve", "net/http.serverHandler.ServeHTTP", "net/http.(*ServeMux).ServeHTTP",
-	"net/http.HandlerFunc.ServeHTTP", dispatchPkg + "accesslog.HandlerFunc.func1", apiPkg + "trackTransactions.func1",
+	"net/http.HandlerFunc.ServeHTTP", dispatchPkg + "accesslog.HandlerFunc.func1", apiPkg + "routeContext.func1",
 	apiPkg + "(*server).refuseUnstorableParameters.func1",
 }
 
@@ -148,10 +148,11 @@ func TestCodepathsPrecedence(t *testing.T) {
 		want  string
 	}{
 		{"a handler frame above a fold frame", request(apiPkg+"(*server).getArtifactText", docsPkg+"(*Service).coldRead", docsPkg+"(*Service).foldDocument"), "HTTP getArtifactText"},
-		{"a handler loading a room", request(apiPkg+"(*server).uploadArtifact", docsPkg+"(*Service).publishLiveWrite", ygoWebsocketPkg+"(*Server).loadRoom", docsPkg+"(*renderedReplica).observe"), "HTTP uploadArtifact"},
-		{"the document websocket", request(apiPkg+"(*server).refuseUnstorableActor.func1", docsPkg+"(*Service).ServeHTTP", ygoWebsocketPkg+"(*Server).ServeHTTP", docsPkg+"(*renderedReplica).observe"), "HTTP " + docWebsocketHandler},
+		{"a handler loading a room", request(apiPkg+"(*server).uploadArtifact", docsPkg+"(*Service).publishLiveWrite", ygoWebsocketPkg+"(*Server).loadRoom", docsPkg+"(*roomRendering).observe"), "HTTP uploadArtifact"},
+		{"the document websocket", request(apiPkg+"(*server).refuseUnstorableActor.func1", docsPkg+"(*Service).ServeHTTP", ygoWebsocketPkg+"(*Server).ServeHTTP", docsPkg+"(*roomRendering).observe"), "HTTP " + docWebsocketHandler},
 		{"an API function outside a request", []string{"runtime.goexit", apiPkg + "(*deliveryHub).run", "encoding/json.Marshal"}, entryOther},
-		{"the room observer on a persistence worker", []string{"runtime.goexit", ygoWebsocketPkg + "(*Server).startPersistenceWorker.func1", docsPkg + "(*renderedReplica).observe"}, entryObserver},
+		{"the room observer on a persistence worker", []string{"runtime.goexit", ygoWebsocketPkg + "(*Server).startPersistenceWorker.func1", docsPkg + "(*roomRendering).observe"}, entryObserver},
+		{"the rendered-replica observer on a persistence worker", []string{"runtime.goexit", ygoWebsocketPkg + "(*Server).startPersistenceWorker.func1", docsPkg + "(*renderedReplica).observe"}, entryObserver},
 		{"the settle timer", []string{"runtime.goexit", "time.goFunc", docsPkg + "(*Service).scheduleSettleAfterLocked.func1", docsPkg + "(*Service).settleRoom", docsPkg + "(*PgVersioned).Compact"}, entrySettlement},
 		{"a persistence worker compacting", []string{"runtime.goexit", ygoWebsocketPkg + "(*Server).startPersistenceWorker.func1", docsPkg + "(*servicePersistenceAdapter).Compact", docsPkg + "(*PgVersioned).Compact"}, entryCompaction},
 		{"the idle sweep", []string{"runtime.goexit", ygoWebsocketPkg + "(*Server).idleSweepLoop"}, entryRoomsOther},

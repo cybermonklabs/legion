@@ -19,11 +19,16 @@ import (
 
 // planBatchNodes is how many nodes the node write under test carries, and planBatchRoles how many
 // roles the claims under test claim, two claims each. A plan that reads the batch again for each
-// row of what drives it reads it that many times, which is what the checks below count; the size
-// only has to be far past one, and small enough that the controls, which run the quadratic plan,
-// finish in seconds.
+// row of what drives it reads it that many times, which is what the checks below count. The
+// controls run that quadratic plan, so a larger batch makes them slower.
+//
+// The node batch's size is part of what TestTheNodeWritesAppendProbesEachNodeOfItsBatchOnce
+// proves. Under about 300 nodes the planner's plan for the append itself reads its batch again for
+// each row: at 200 nodes the append of the write held for its cause scans graph_nodes once for
+// each node under force_custom_plan and fails the check, not only its controls. 500 nodes hold it
+// with margin.
 const (
-	planBatchNodes = 1000
+	planBatchNodes = 500
 	planBatchRoles = 200
 )
 
@@ -56,6 +61,17 @@ func TestTheNodeWritesAppendProbesEachNodeOfItsBatchOnce(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	pool := database.Pool
+	// The statistics the plans are read over are the analyze's alone. The template leaves more dead
+	// rows in graph_nodes than autovacuum's vacuum threshold, and each explain below rolls its batch
+	// back into more. A vacuum that ran while a pass's node write had the table grown would record
+	// every page with the live rows alone, too few rows a page for the generic plan to probe
+	// graph_nodes by key rather than scan it once. So autovacuum is off on both tables of this test's
+	// own database before they are analyzed.
+	for _, table := range []string{"graph_nodes", "graph_tuples"} {
+		if _, err := pool.Exec(ctx, `alter table `+table+` set (autovacuum_enabled = false)`); err != nil {
+			t.Fatalf("turn autovacuum off on %s: %v", table, err)
+		}
+	}
 	analyzeNearEmpty(t, ctx, pool)
 	keys := explaintest.NewIndexKeys(pool)
 
@@ -109,10 +125,10 @@ func TestTheNodeWritesAppendProbesEachNodeOfItsBatchOnce(t *testing.T) {
 	} {
 		t.Run(writer.name, func(t *testing.T) {
 			queued := queuedBy(t, writer.write)
-			if len(queued) != 3 {
-				t.Fatalf("the writer queued %d statements, want the node write's two and the append", len(queued))
+			if len(queued) != 4 {
+				t.Fatalf("the writer queued %d statements, want the supertag check, the node write's two and the append", len(queued))
 			}
-			nodeWrite, appended := queued[:2], queued[2]
+			nodeWrite, appended := queued[:3], queued[3]
 			explaintest.RequireEachRowProbedOnce(t, ctx, pool, keys, storeKeys, "the append", nodeWrite, appended)
 			mark := explaintest.Parameter(t, appended.SQL, appendMark)
 			sentinel := explaintest.Parameter(t, appended.SQL, appendSentinel)

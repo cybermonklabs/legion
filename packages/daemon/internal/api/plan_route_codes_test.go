@@ -14,6 +14,8 @@ import (
 
 	"golang.org/x/tools/go/packages"
 	"golang.org/x/tools/go/types/typeutil"
+
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // The packages that say what register_plan and stop_task answer of their own: this one, whose
@@ -80,7 +82,7 @@ func TestEveryCodeThePlanRoutesAnswerIsInTheContractHistory(t *testing.T) {
 			t.Errorf("register_plan or stop_task can answer %s, and no entry of the contract history (version.go and the entry files) names it", code)
 		}
 	}
-	t.Logf("codes the two routes answer of their own, each held to the history: %v", codes)
+	t.Logf("codes the two routes answer of their own, each held to the history of version.go and %d entry files: %v", len(entries), codes)
 }
 
 // codeCensus is the type-checked source of this package, the workflow and intake: each function
@@ -98,12 +100,15 @@ type censusFunc struct {
 	info *types.Info
 }
 
-// loadCodeCensus type-checks this package, the workflow and intake from their non-test source.
+// loadCodeCensus type-checks this package, the workflow and intake from their non-test source. The
+// go command it runs works in the checkout's directory of this package (testcheckout): under
+// Bazel the working directory is the runfiles tree, which holds no module and whose links go:embed
+// refuses.
 func loadCodeCensus(t *testing.T) codeCensus {
 	t.Helper()
 	config := &packages.Config{
 		Mode: packages.NeedName | packages.NeedFiles | packages.NeedSyntax | packages.NeedTypes | packages.NeedTypesInfo,
-		Dir:  ".",
+		Dir:  testcheckout.Dir(t),
 	}
 	pkgs, err := packages.Load(config, ".", planRouteWorkflow, planRouteIntake)
 	if err != nil {

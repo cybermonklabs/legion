@@ -25,3 +25,20 @@ func TestClaimIssueIsTheIssueTheClaimIsOn(t *testing.T) {
 		t.Errorf("ClaimIssue of a token no claim holds = %q, want a refusal", got)
 	}
 }
+
+// The stored role can differ from the agent named in the token. A missing claim is refused.
+func TestClaimRoleIsTheClaimsStoredRole(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := migratedStore(t)
+	if err := s.PutClaim(ctx, supervise.Claim{Token: "legion-legion-legion-209-implementer", Project: "legion", Tree: "LEGION-208", Issue: "LEGION-209",
+		Role: claim.RoleTester, State: supervise.StateIdle}); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.ClaimRole(ctx, "legion-legion-legion-209-implementer"); err != nil || got != claim.RoleTester {
+		t.Errorf("ClaimRole = %q, %v; want tester", got, err)
+	}
+	if got, err := s.ClaimRole(ctx, "legion-legion-legion-999-implementer"); err == nil {
+		t.Errorf("ClaimRole of a token no claim holds = %q, want a refusal", got)
+	}
+}

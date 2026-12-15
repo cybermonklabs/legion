@@ -20,13 +20,15 @@ import (
 // A production run has shipped a merged pull request, so the pass records its issue's
 // issue.deployed and marks the row, each pull request in a transaction of its own
 // (recordDeployedEvent). That transaction writes its row inline, so its window holds three
-// statements: the row's marking update, the batch appending issue.deployed (the issue owner's
-// lock, which this transaction already holds, the issue's row and the insert), and the COMMIT
-// ending them. Everything that comes before the first of them holds no transaction id - the
-// shipped rows with the run that shipped each of them, read by the pass itself outside any
-// transaction (listUnrecordedShipped), and the issue's owner lock, which the append would
-// otherwise be the first to take and which is advisory (store.LockOwner).
+// statements: the batch appending issue.deployed (the issue owner's lock, which this transaction
+// already holds, the issue's row and the insert), the row's marking update, and the COMMIT ending
+// them. Everything that comes before the first of them holds no transaction id - the shipped rows
+// with the run that shipped each of them, read by the pass itself outside any transaction
+// (listUnrecordedShipped), and the issue's owner lock, which the append would otherwise be the
+// first to take and which is advisory (store.LockOwner).
 func TestXidWindowDeployedEventRecorded(t *testing.T) {
+	// Not parallel: the xid rig measures only in a test that runs alone in the process
+	// (XidTracer.Measure fails in a parallel test).
 	pool, ctx := deliveryTestPool(t)
 	tracer := storetest.NewXidTracer()
 	traced := storetest.Traced(t, pool, tracer, nil)
@@ -35,6 +37,7 @@ func TestXidWindowDeployedEventRecorded(t *testing.T) {
 	merged := time.Date(2024, 1, 1, 1, 0, 0, 0, time.UTC)
 	seedMergedPullRequest(t, ctx, traced, "acme/widgets", 601, merged, deployedIssue)
 	seedDeployRun(t, ctx, traced, 910, merged.Add(time.Hour), merged.Add(70*time.Minute), DeliveryJobConclusionSuccess)
+	attributeLinearHistory(t, ctx, traced, "acme/widgets", settings.Production())
 	broker := events.NewBroker()
 
 	var written int
@@ -50,17 +53,18 @@ func TestXidWindowDeployedEventRecorded(t *testing.T) {
 	}
 	requireDeployedEvent(t, ctx, traced, deployedIssue, "acme/widgets", 601, 910, "2024-01-01T02:10:00Z")
 	storetest.AssertXidWindows(t, report, storetest.XidWindowOf(3,
-		"the pull request's marking update, the batch appending issue.deployed and the COMMIT ending them"))
+		"the batch appending issue.deployed, the pull request's marking update and the COMMIT ending them"))
 }
 
-// A head write moves a pull request from one issue to another, so it records the move on both
-// issues (UpsertPullRequestHead, appendAttributionChange): the webhook intake's write, the
-// reconcile's refresh and the results read's read-through all make it. Its window opens at the
-// row's own lock, which headIssueBefore takes to read the issue the row held, and holds database
-// statements only: that locked read, the row's upsert, the lock of both issues' owners in lock-key
-// order (events.Broker.LockOwners), one batch per issue appending its
-// issue.pull_request_attribution_changed, and the COMMIT ending them.
+// UpsertPullRequestHead moves a pull request from one issue to another in this test. The
+// window opens with the locked read of the old issue (headIssueBefore), followed by the
+// row's upsert. Then writeHeadAttributionAndLinkRead locks both issues' owners in lock-key
+// order (events.Broker.LockOwners). It sends one batch that appends
+// issue.pull_request_attribution_changed to both issues and unparks the pull request's
+// owed link read (unparkLinkedRead). The COMMIT ends the window.
 func TestXidWindowAttributionMoveRecorded(t *testing.T) {
+	// Not parallel: the xid rig measures only in a test that runs alone in the process
+	// (XidTracer.Measure fails in a parallel test).
 	pool, ctx := deliveryTestPool(t)
 	tracer := storetest.NewXidTracer()
 	traced := storetest.Traced(t, pool, tracer, nil)
@@ -82,7 +86,7 @@ func TestXidWindowAttributionMoveRecorded(t *testing.T) {
 	if moved := attributionEvents(t, ctx, traced, reached); len(moved) != 1 || moved[0].Payload.From == nil || *moved[0].Payload.From != left {
 		t.Fatalf("XID RIG PROBLEM (not a finding about the code): %s carries %+v, want the one move the measured write recorded", reached, moved)
 	}
-	storetest.AssertXidWindows(t, report, storetest.XidWindowOf(6,
+	storetest.AssertXidWindows(t, report, storetest.XidWindowOf(5,
 		"the row's locked read of the issue it held, the row's upsert, the lock of both issues' owners, "+
-			"the batch appending issue.pull_request_attribution_changed on each of the two issues and the COMMIT ending them"))
+			"one batch appending both issue.pull_request_attribution_changed events and unparking the owed link read, and the COMMIT"))
 }

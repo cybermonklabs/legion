@@ -1,6 +1,7 @@
 package gcp
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"strconv"
@@ -82,6 +83,8 @@ type tailnetServiceHost struct {
 	name string
 	// authKeySecret and authKeyKey name the Secret and key holding the nodes' auth key, TS_AUTHKEY.
 	authKeySecret, authKeyKey string
+	// identity names the federated login instead of the auth key. A component sets only one mode.
+	identity *TailnetIdentityArgs
 	// tags are the tags every node advertises; the Service's auto-approval names them.
 	tags []string
 	// serveConfig is the path of the serve config (tailnetServeHTTPS or tailnetServeTCP) as the
@@ -101,6 +104,9 @@ type tailnetServiceHost struct {
 	// node is approved, and is ready only once tailscaled holds it. Empty for a Service that
 	// terminates no TLS (TCP forwards).
 	certificate string
+	// stuckSeconds is the advertiser's first stuck bound, tailnetAdvertiseStuckSeconds when zero.
+	// Only a test sets it, to render a smaller bound so its run makes fewer fake-clock steps.
+	stuckSeconds int
 }
 
 // tailnetServiceName is the Tailscale Service's name as tailscaled, the CLI and Tailscale's API
@@ -128,11 +134,22 @@ func tailnetServiceEnv(h tailnetServiceHost) corev1.EnvVarArray {
 	value := func(name, v string) corev1.EnvVarArgs {
 		return corev1.EnvVarArgs{Name: pulumi.String(name), Value: pulumi.String(v)}
 	}
-	env := corev1.EnvVarArray{
-		corev1.EnvVarArgs{Name: pulumi.String("TS_AUTHKEY"), ValueFrom: &corev1.EnvVarSourceArgs{
+	// Reserve space for the shared variables, both identity variables and the optional SOCKS5 server.
+	env := make(corev1.EnvVarArray, 0, 16)
+	if h.identity != nil {
+		// With '?' present, tailscaled 1.104.1 treats an omitted attribute as false. No
+		// person approves a pod, and a pod that dies without logging out must leave the tailnet.
+		env = append(env,
+			value("TS_CLIENT_ID", h.identity.ClientID+"?ephemeral=true&preauthorized=true"),
+			value("TS_AUDIENCE", h.identity.Audience),
+		)
+	} else {
+		env = append(env, corev1.EnvVarArgs{Name: pulumi.String("TS_AUTHKEY"), ValueFrom: &corev1.EnvVarSourceArgs{
 			SecretKeyRef: &corev1.SecretKeySelectorArgs{Name: pulumi.String(h.authKeySecret), Key: pulumi.String(h.authKeyKey)},
-		}},
-		// The key logs in a node with no state once; a node with state keeps it.
+		}})
+	}
+	env = append(env,
+		// The node logs in once, with the key or by the identity. A node with state keeps it.
 		value("TS_AUTH_ONCE", "true"),
 		value("TS_USERSPACE", "true"),
 		// Where tailscaled keeps its node and certificate cache (tailnetServicePaths.stateDir says
@@ -167,7 +184,7 @@ func tailnetServiceEnv(h tailnetServiceHost) corev1.EnvVarArray {
 		value("TS_LOCAL_ADDR_PORT", h.localAddr()),
 		// On the state volume, where the advertiser and the probes reach it.
 		value("TS_SOCKET", h.paths.socket()),
-	}
+	)
 	if h.socks5Server != "" {
 		env = append(env, value("TS_SOCKS5_SERVER", h.socks5Server))
 	}
@@ -325,7 +342,7 @@ func tailnetAdvertiserScript(h tailnetServiceHost) string {
 		{"service", h.service()},
 		{"certificate", h.certificate},
 		{"grace", strconv.Itoa(h.graceSeconds)},
-		{"stuck_first", strconv.Itoa(tailnetAdvertiseStuckSeconds)},
+		{"stuck_first", strconv.Itoa(cmp.Or(h.stuckSeconds, tailnetAdvertiseStuckSeconds))},
 		{"stuck_max", strconv.Itoa(tailnetAdvertiseStuckMaxSeconds)},
 		{"pause", strconv.Itoa(tailnetDrainPauseSeconds)},
 		{"attempts", strconv.Itoa(tailnetCertOrderAttempts)},
@@ -632,12 +649,11 @@ func tailnetServiceLiveness(h tailnetServiceHost) *corev1.ProbeArgs {
 	}
 }
 
-// tailnetPodSecurity is a Tailscale Service host pod's security context: one uid for every
-// container, set here and overridden by none. tailscaled writes its state and certificate cache
-// owner-only (feature/acme/certstore.go:77,132,161), and grants LocalAPI write access to a caller
-// of its own uid, so the advertiser, the preStop hook and any container that reads the cache must
-// run as the uid tailscaled runs as. The Tailscale image's containers default to root otherwise.
-func tailnetPodSecurity(uid int) *corev1.PodSecurityContextArgs {
+// restrictedPodSecurity is the pod half of the Kubernetes Pod Security Standards' restricted
+// profile, with one uid: every container runs as uid, user and group, never as root, under the
+// runtime's default seccomp profile. No container's own context overrides it. A pod whose
+// containers must share a uid, or whose image would run as root otherwise, says why at its uid.
+func restrictedPodSecurity(uid int) *corev1.PodSecurityContextArgs {
 	return &corev1.PodSecurityContextArgs{
 		RunAsUser:      pulumi.Int(uid),
 		RunAsGroup:     pulumi.Int(uid),
@@ -646,10 +662,9 @@ func tailnetPodSecurity(uid int) *corev1.PodSecurityContextArgs {
 	}
 }
 
-// tailnetContainerSecurity is every container's security context in such a pod: no privilege
-// escalation and every Linux capability dropped. tailscaled runs in userspace (TS_USERSPACE), so
-// it needs no capability and no tun device.
-func tailnetContainerSecurity() *corev1.SecurityContextArgs {
+// restrictedContainerSecurity is a container's half of that profile: no privilege escalation and
+// every Linux capability dropped.
+func restrictedContainerSecurity() *corev1.SecurityContextArgs {
 	return &corev1.SecurityContextArgs{
 		AllowPrivilegeEscalation: pulumi.Bool(false),
 		Capabilities:             &corev1.CapabilitiesArgs{Drop: pulumi.StringArray{pulumi.String("ALL")}},

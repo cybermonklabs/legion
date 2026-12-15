@@ -10,21 +10,12 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
 // membersOwedVersion is the version of the migration this file tests, so the test can migrate
 // through everything before it whatever lands beside it.
 const membersOwedVersion = 20261123224717
-
-// issuePriorityVersion is the migration that adds issues.priority, and p0StartVersion the one that
-// adds issues.resolved_known, resolved_priority and priority_from (dispatch://INFRA-5636), each of
-// which PutIssue writes.
-const (
-	issuePriorityVersion = 20261124060500
-	p0StartVersion       = 20261125181828
-)
 
 // membersOwedRelease names the release whose way back the migration's header carries, as a
 // failure to read that block names it.
@@ -47,23 +38,8 @@ func TestTheMembersOwedMarkComesOnlyOnRootsWhoseReadmissionHasStillToRun(t *test
 	ctx := context.Background()
 	store := emptyStore(t)
 	migrateThrough(t, store, membersOwedVersion-1)
-	// The seed goes through this release's PutIssue, which writes issues.priority and the resolved
-	// priority's three columns, which the waiting line's issue priority (20261124060500) and the P0
-	// start (20261125181828) add above this migration. Those are applied with the seed's schema, and
-	// Migrate, which decides each migration on its own row, then applies this one; none reads or
-	// writes another's column.
-	all, err := migrations.All()
-	if err != nil {
-		t.Fatalf("read the embedded migrations: %v", err)
-	}
-	for _, migration := range all {
-		if migration.Version != issuePriorityVersion && migration.Version != p0StartVersion {
-			continue
-		}
-		if _, err := store.apply(ctx, migration); err != nil {
-			t.Fatalf("apply %s: %v", migration.Name, err)
-		}
-	}
+	// The issues are written as the release before writes them, naming each column it writes: this
+	// release's PutIssue names columns, and reads tables, that migrations above this one add.
 	records := record.NewStore()
 	root := func(key, status string, generation uint64, at phase.Phase, linger *time.Time) record.Issue {
 		return record.Issue{Key: key, Tree: key, Project: "LEGION", Title: key, Phase: at, Generation: generation, Status: status,
@@ -74,8 +50,8 @@ func TestTheMembersOwedMarkComesOnlyOnRootsWhoseReadmissionHasStillToRun(t *test
 	lingers := time.Date(2026, 11, 23, 18, 0, 0, 0, time.UTC)
 	approved := 3
 	seed := []record.Issue{
-		root("LEGION-1", "todo", 2, phase.Admitted, nil),         // queued after its re-admission: owed
-		root("LEGION-2", "in_progress", 2, phase.Admitted, nil),  // promoted by the release before
+		root("LEGION-1", "todo", 2, phase.Admitted, nil),
+		root("LEGION-2", "in_progress", 2, phase.Admitted, nil),
 		root("LEGION-3", "todo", 2, phase.Admitted, nil),         // gate opened first, its tree's lifecycle open: owed
 		root("LEGION-31", "todo", 2, phase.Admitted, nil),        // spec opened, criteria not yet: owed
 		root("LEGION-4", "todo", 2, phase.Admitted, nil),         // gate opened first, its tree's cleanup reserved: owed
@@ -89,7 +65,11 @@ func TestTheMembersOwedMarkComesOnlyOnRootsWhoseReadmissionHasStillToRun(t *test
 	}
 	if err := Transact(ctx, store.pool, func(ctx context.Context, tx pgx.Tx) error {
 		for _, issue := range seed {
-			if err := records.PutIssue(ctx, tx, issue); err != nil {
+			if _, err := tx.Exec(ctx, `insert into issues (key, tree, project, title, parent, phase, generation, status, dispatch_status,
+				rank, handed_over, linger_until, last_dispatch_seq, repo, default_branch, github_repo)
+				values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 0, $13, $14, $15)`,
+				issue.Key, issue.Tree, issue.Project, issue.Title, issue.Parent, string(issue.Phase), int64(issue.Generation), issue.Status,
+				issue.DispatchStatus, issue.Rank, issue.HandedOver, issue.LingerUntil, issue.Repo, issue.DefaultBranch, issue.GitHubRepo); err != nil {
 				return err
 			}
 		}
@@ -110,16 +90,6 @@ func TestTheMembersOwedMarkComesOnlyOnRootsWhoseReadmissionHasStillToRun(t *test
 				return err
 			}
 		}
-		for _, key := range []string{"LEGION-3", "LEGION-31", "LEGION-4"} {
-			if err := records.PutGate(ctx, tx, record.DesignGate{Issue: key, Step: record.DesignStepSpec, ArtifactID: "artifact-" + key, LatestVersion: 3,
-				ApprovedVersion: &approved, EverOpened: true}); err != nil {
-				return err
-			}
-		}
-		if err := records.PutGate(ctx, tx, record.DesignGate{Issue: "LEGION-31", Step: record.DesignStepCriteria, ArtifactID: "criteria-LEGION-31",
-			LatestVersion: 1}); err != nil {
-			return err
-		}
 		if _, err := tx.Exec(ctx, `update issues set released_for_wait_at = $2 where key = $1`, "LEGION-62", lingers); err != nil {
 			return err
 		}
@@ -127,6 +97,15 @@ func TestTheMembersOwedMarkComesOnlyOnRootsWhoseReadmissionHasStillToRun(t *test
 	}); err != nil {
 		t.Fatalf("seed the release before's records: %v", err)
 	}
+	// The gates go through the write of the release before the hash gate (writeAsTheReleaseBefore),
+	// whose columns this schema holds: this release's PutGate names the verdict's columns too, which
+	// 20261127204213 adds above this migration.
+	for _, key := range []string{"LEGION-3", "LEGION-31", "LEGION-4"} {
+		writeAsTheReleaseBefore(t, store, record.DesignGate{Issue: key, Step: record.DesignStepSpec, ArtifactID: "artifact-" + key, LatestVersion: 3,
+			ApprovedVersion: &approved, EverOpened: true})
+	}
+	writeAsTheReleaseBefore(t, store, record.DesignGate{Issue: "LEGION-31", Step: record.DesignStepCriteria, ArtifactID: "criteria-LEGION-31",
+		LatestVersion: 1})
 
 	if _, err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate through the members' mark: %v", err)

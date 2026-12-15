@@ -59,7 +59,7 @@ have `sleeps` to call. Tell the two apart by the same three checks with the firs
 
 ## The decision: the rebase is necessary and costs nothing the rule protects
 
-The rule against unnecessary rebases (there is no rebase without a merge conflict)
+The rule against unnecessary rebases, which allows a rebase only where a merge conflict needs one,
 exists because the CI queue is slow: an unnecessary rebase spends a run.
 When the merge ref does not compile, three facts make the rebase the cheaper path, and the
 architect recorded the exception on those grounds:

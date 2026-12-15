@@ -32,18 +32,21 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // replacementRecord is the daemon's encoding of a replacement's record (store.PodReplacement's
-// Record): a round's (Round set: its recorded reasons, who made the replacement, and the read
-// before it) or a launch's own (Claim set: the launching claim and why it replaced the pod, and the
-// read through the pod's launcher). The read is heldRead's, whose fields the encoding carries
-// beside the record's own.
+// Record): a round's (Round set: its recorded reasons, who made the replacement, the repository the
+// round's pod was built from, and the read before it) or a launch's own (Claim set: the launching
+// claim and why it replaced the pod, and the read through the pod's launcher). The read is
+// heldRead's, whose fields the encoding carries beside the record's own. Its repository follows
+// the selected read through a yield or a restart, not the act that ends up telling it.
 type replacementRecord struct {
 	Round   string      `json:"round,omitempty"`
 	Reasons string      `json:"reasons,omitempty"`
@@ -58,18 +61,41 @@ type replacementRecord struct {
 // heldRead is the stored form of the read of the issue's workspace a record holds: the fields its
 // JSON carries, what the read found, or Failed, the error it failed with as the store keeps a far
 // side's error (storetext.FarSideErrorEnds). work decodes it, for a pod, into the work and the
-// error it holds.
+// error it holds. Confirmed is the person's confirmation a round's replacement went on by where
+// the read found no path of the pod that can read the workspace (workspaceRead.confirmed), nil for
+// every other read; a release before it decodes the record leniently (json.Unmarshal), so it
+// reads such a record as the failed read it holds.
 type heldRead struct {
-	Head    string   `json:"head,omitempty"`
-	Changed bool     `json:"changed,omitempty"`
-	Commits []string `json:"commits,omitempty"`
-	Count   int      `json:"count,omitempty"`
-	Failed  string   `json:"failed,omitempty"`
+	Repository string            `json:"repository,omitempty"`
+	Head       string            `json:"head,omitempty"`
+	Changed    bool              `json:"changed,omitempty"`
+	Commits    []string          `json:"commits,omitempty"`
+	Count      int               `json:"count,omitempty"`
+	Failed     string            `json:"failed,omitempty"`
+	Confirmed  *heldConfirmation `json:"confirmed,omitempty"`
 }
 
-// heldReadOf is the read a record holds of work, found, or of err, the error the read failed with.
-func heldReadOf(work runtime.WorkspaceWork, err error) heldRead {
-	return heldRead{Head: work.Head, Changed: work.Changed, Commits: work.Commits, Count: work.Count, Failed: failedText(err)}
+// heldConfirmation is a person's confirmation that the workspace of a pod no path can read may go
+// (store.PodReleaseConfirmation), as a round's replacement that went on by it keeps it: its record
+// on the store (ID), the person (ConfirmedBy), the reference to that person's word (Source) and
+// when the daemon took it (ConfirmedAt), which the architect's workspace-taken notice names
+// (workspaceTakenMessage).
+type heldConfirmation struct {
+	ID          int64     `json:"id"`
+	ConfirmedBy string    `json:"confirmedBy"`
+	Source      string    `json:"source,omitempty"`
+	ConfirmedAt time.Time `json:"confirmedAt"`
+}
+
+// heldConfirmationOf is confirmed as a round's replacement keeps it, and as the line of an act it
+// authorized names it (confirmationAttrs).
+func heldConfirmationOf(confirmed store.PodReleaseConfirmation) heldConfirmation {
+	return heldConfirmation{ID: confirmed.ID, ConfirmedBy: confirmed.ConfirmedBy, Source: confirmed.Source, ConfirmedAt: confirmed.ConfirmedAt}
+}
+
+// heldReadOf keeps the work, the error and the repository the read concerns together.
+func heldReadOf(work runtime.WorkspaceWork, err error, repo string) heldRead {
+	return heldRead{Head: work.Head, Changed: work.Changed, Commits: work.Commits, Count: work.Count, Failed: failedText(err), Repository: repo}
 }
 
 // failedText is the error of a read as the record keeps it, "" for a read that was made.
@@ -86,8 +112,10 @@ func failedText(err error) string {
 // round's replacement is the suspension of the issue's Sandbox over the pod, so it takes the pod,
 // and the pod's uid is its target (GPT-6.1 Sol's point 4).
 func roundRecordOf(issue, pod string, read workspaceRead, reasons string) (store.PodReplacement, error) {
-	encoded, err := json.Marshal(replacementRecord{Round: read.round, Reasons: reasons, By: read.by.String(), Role: read.role, At: read.at.UTC(),
-		heldRead: heldReadOf(read.work, read.err)})
+	held := heldReadOf(read.work, read.err, read.origin.StringOrEmpty())
+	held.Confirmed = read.confirmed
+	encoded, err := json.Marshal(replacementRecord{Round: read.round, Reasons: reasons, By: read.by.String(),
+		Role: read.role, At: read.at.UTC(), heldRead: held})
 	if err != nil {
 		return store.PodReplacement{}, err
 	}
@@ -98,7 +126,7 @@ func roundRecordOf(issue, pod string, read workspaceRead, reasons string) (store
 // operation identity the runtime gave it, with what the act takes, its target, and whether it takes
 // the live pod of its Sandbox with the volume (store.PodReplacement.WithPod, which the row holds).
 func launchRecordOf(taken runtime.TakenPod) (store.PodReplacement, error) {
-	encoded, err := json.Marshal(replacementRecord{Claim: taken.Claim, Why: taken.Why, heldRead: heldReadOf(taken.Work, taken.Err)})
+	encoded, err := json.Marshal(replacementRecord{Claim: taken.Claim, Why: taken.Why, heldRead: heldReadOf(taken.Work, taken.Err, taken.Repository)})
 	if err != nil {
 		return store.PodReplacement{}, err
 	}
@@ -115,7 +143,9 @@ func (r heldRead) work(pod string) (runtime.WorkspaceWork, error) {
 	return work, nil
 }
 
-// read is a round's record as the read it holds (workspaceRead), of pod.
+// read is a round's record as the read it holds (workspaceRead), of pod, with the repository the
+// round's pod was built from as its origin. A repository that does not parse is none, as a pod
+// that names none (repositoryDrift): this daemon writes only names that parse.
 func (r replacementRecord) read(pod string) workspaceRead {
 	by := viaProcess
 	switch r.By {
@@ -124,7 +154,10 @@ func (r replacementRecord) read(pod string) workspaceRead {
 	case viaLaunch.String():
 		by = viaLaunch
 	}
-	read := workspaceRead{round: r.Round, by: by, role: r.Role, at: r.At}
+	read := workspaceRead{round: r.Round, by: by, role: r.Role, at: r.At, confirmed: r.Confirmed}
+	if r.Repository != "" {
+		read.origin, _ = ghrepo.Parse("the repository the record's round's pod was built from", r.Repository)
+	}
 	read.work, read.err = r.work(pod)
 	return read
 }
@@ -138,10 +171,13 @@ func (r replacementRecord) taken(recorded store.PodReplacement) runtime.TakenPod
 }
 
 // recordedRead is a record's read decoded from its stored form (heldRead.work): the work it found,
-// or the error it failed with, as a notice is weighed (weight) and told.
+// or the error it failed with, as a notice is weighed (weight) and told, with the person's
+// confirmation a round's replacement went on by over it (heldRead.Confirmed).
 type recordedRead struct {
-	work runtime.WorkspaceWork
-	err  error
+	work       runtime.WorkspaceWork
+	err        error
+	repository string
+	confirmed  *heldConfirmation
 }
 
 // weight is how much the read tells the issue's architect: 2 for a read that found work that no
@@ -178,6 +214,7 @@ func tellingRecord(records []store.PodReplacement) (at int, read recordedRead) {
 		}
 		var decoded recordedRead
 		decoded.work, decoded.err = rec.work(r.PodUID)
+		decoded.repository, decoded.confirmed = rec.Repository, rec.Confirmed
 		if decoded.weight() > 0 && decoded.weight() >= read.weight() {
 			at, read = i, decoded
 		}
@@ -217,7 +254,7 @@ func movedRead(onto store.PodReplacement, both []store.PodReplacement) ([]byte, 
 // read the notice tells (tellingRecord) in place of the launch's own.
 func launchMessage(taken runtime.TakenPod) func(recordedRead) string {
 	return func(read recordedRead) string {
-		taken.Work, taken.Err = read.work, read.err
+		taken.Work, taken.Err, taken.Repository = read.work, read.err, read.repository
 		return launchTakenMessage(taken)
 	}
 }
@@ -286,7 +323,10 @@ func (s *supervision) forgetReplacement(ctx context.Context, recorded store.PodR
 // where it is the read that tells (movedRead), and this record goes, with nothing queued, so that
 // record alone tells the architect once its act is confirmed, and is forgotten alone where its act
 // is not made (roundReplaced; the Legion reviewer's Medium 1 on #5285 at 4b123279 and at 18d81dad).
-// It answers
+// Where the act took a pod a project's pause held, the finish ends that hold and, in the same
+// transaction, tells each wake of the issue still coming back in a release's words
+// (workflow.ReleasedWakeTask): a wake taken while the hold stood was told that the pause kept its
+// pod, which the act made false. It answers
 // what the finish did, and the store's error where it refused, which it logs: the records then stand
 // for a later sweep (finishReplacements). A record that the finish of another act took, or another
 // finish of the same act, is finished already: the finish answers it not found
@@ -313,7 +353,7 @@ func (s *supervision) finishReplacement(ctx context.Context, operation, issue, p
 	if yield {
 		yielded = movedRead
 	}
-	finish, err := s.supervisor.store.FinishPodReplacement(ctx, s.plan.project, issue, operation, yielded, notice)
+	finish, err := s.supervisor.store.FinishPodReplacement(ctx, s.plan.project, issue, operation, yielded, notice, workflow.ReleasedWakeTask)
 	switch {
 	case err != nil:
 		if ctx.Err() == nil {

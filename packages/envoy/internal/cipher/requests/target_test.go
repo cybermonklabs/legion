@@ -8,8 +8,11 @@ package requests
 import (
 	"context"
 	"crypto/ecdsa"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"net/http"
 	"reflect"
 	"slices"
 	"strings"
@@ -19,9 +22,147 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
+	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 )
+
+// TestATargetNeverWidensAWord: a dotted App's access word carries the App's github-owners accounts
+// and the word's permissions. A target outside those accounts is refused ErrTargetRefused and
+// sends no token request to GitHub; a target inside them narrows the token request to that
+// account or repository alone, with the word's permissions cut to what the installation holds.
+func TestATargetNeverWidensAWord(t *testing.T) {
+	t.Parallel()
+	service, err := proxyrulestest.NewService(proxyrulestest.ServiceOptions{Plain: true})
+	if err != nil {
+		t.Fatalf("start the GitHub stand-in: %v", err)
+	}
+	t.Cleanup(service.Close)
+
+	heldPerms := map[string]string{
+		"actions":       "write",
+		"checks":        "read",
+		"contents":      "write",
+		"issues":        "read",
+		"metadata":      "read",
+		"pull_requests": "write",
+		"statuses":      "read",
+	}
+	stand := proxyrulestest.NewGitHubStand(proxyrulestest.GitHubOptions{
+		Installations: map[string]int64{"acme": 1001, "other-org": 1002},
+		Permissions:   map[string]map[string]string{"acme": heldPerms, "other-org": heldPerms},
+	})
+	service.AnswerWith(stand.Answer)
+
+	_, pemText := githubapptest.Key(t)
+	appValue, err := json.Marshal(map[string]string{"app_id": "123456", "private_key": pemText})
+	if err != nil {
+		t.Fatalf("encode the github-app secret: %v", err)
+	}
+	app := policytest.TypeSecret("github.alice", otherPerson, policy.TierAgent, policy.TypeGitHubApp, string(appValue))
+	app.Tags[policy.TagGitHubOwners] = "acme"
+	local := memory.New(app)
+
+	st := storetest.Open(t)
+	enrollmentID, key := newEnrollment(t, st, "session", "box-a-"+t.Name(), new(otherPerson), nil)
+	m := &Machine{
+		Store:      st,
+		Policy:     policytest.Current(t, local),
+		Secrets:    local,
+		PendingTTL: 12 * time.Hour,
+		Audience:   testAudience,
+		Skew:       time.Minute,
+		Replay:     replayer(st),
+		Minters:    map[string]Minter{policy.TypeGitHubApp: secrets.GitHubApp{Base: service.URL()}.Mint},
+	}
+	m.Chain = NewChainVerifier(st, testAudience, time.Minute, m.Policy)
+
+	tokenRequests := func() []proxyrulestest.Request {
+		var asked []proxyrulestest.Request
+		for _, seen := range service.Requests() {
+			if seen.Method == http.MethodPost && strings.HasSuffix(seen.Path, "/access_tokens") {
+				asked = append(asked, seen)
+			}
+		}
+		return asked
+	}
+
+	if _, err := m.Create(t.Context(), enrollmentID, signTargetRequest(t, m, key, "github.alice.push", "https://github.com/other-org"), ""); !errors.Is(err, ErrTargetRefused) {
+		t.Fatalf("Create(github.alice.push, other-org) = %v; want ErrTargetRefused", err)
+	}
+	if asked := tokenRequests(); len(asked) != 0 {
+		t.Fatalf("outside target sent %d token requests; want none", len(asked))
+	}
+
+	for _, row := range []struct {
+		name      string
+		location  string
+		wantRepos []string
+	}{
+		{"repository target", "https://github.com/acme/widgets", []string{"widgets"}},
+		{"account target", "https://github.com/acme", nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			before := len(tokenRequests())
+			req, err := m.Create(t.Context(), enrollmentID, signTargetRequest(t, m, key, "github.alice.push", row.location), "")
+			if err != nil || req.GrantID == nil {
+				t.Fatalf("Create(github.alice.push, %s) = %+v, %v; want an automatic grant", row.location, req, err)
+			}
+			if _, err := m.Values(t.Context(), *req.GrantID, enrollmentID, ReleaseCall{}); err != nil {
+				t.Fatalf("Values(github.alice.push, %s): %v", row.location, err)
+			}
+			asked := tokenRequests()[before:]
+			if len(asked) != 1 || asked[0].Path != "/app/installations/1001/access_tokens" {
+				t.Fatalf("token requests = %+v; want one request to installation 1001", asked)
+			}
+			var body struct {
+				Repositories []string          `json:"repositories"`
+				Permissions  map[string]string `json:"permissions"`
+			}
+			if err := json.Unmarshal([]byte(asked[0].Body), &body); err != nil {
+				t.Fatalf("decode token request body %q: %v", asked[0].Body, err)
+			}
+			if !slices.Equal(body.Repositories, row.wantRepos) {
+				t.Errorf("token request repositories = %v; want %v", body.Repositories, row.wantRepos)
+			}
+			if !maps.Equal(body.Permissions, heldPerms) {
+				t.Errorf("token request permissions = %v; want %v (push cut to installation, leaving attestations out)", body.Permissions, heldPerms)
+			}
+		})
+	}
+}
+
+// TestATargetOfAnAppProfileIsRefused: an app profile's release is the App's own JSON Web Token,
+// which is the whole App's, so no target narrows it: a request naming an account or a repository
+// is refused ErrTargetRefused at Create, saying so, and the minter is never asked. The control:
+// the same profile with no target is granted.
+func TestATargetOfAnAppProfileIsRefused(t *testing.T) {
+	t.Parallel()
+	m, enrollmentID, key := targetFixture(t, policy.TierAgent, policytest.KindsFile(
+		`{"name": "APP_JWT", "source": "APP_KEY", "github": {"accounts": ["acme"], "permissions": {"metadata": "read"}, "value": "app"}, "proxy": "github"}`,
+	))
+	asked := 0
+	m.Minters = map[string]Minter{
+		policy.TypeGitHubApp: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
+			asked++
+			return secrets.Minted{Value: "not-a-secret"}, nil
+		},
+	}
+	for _, location := range []string{"https://github.com/acme", "https://github.com/acme/widgets"} {
+		if _, err := m.Create(t.Context(), enrollmentID, signTargetRequest(t, m, key, "APP_JWT", location), ""); !errors.Is(err, ErrTargetRefused) || !strings.Contains(err.Error(), "no target narrows it") {
+			t.Errorf("Create(APP_JWT --target %s) = %v; want ErrTargetRefused saying no target narrows the App's JSON Web Token", location, err)
+		}
+	}
+	if asked != 0 {
+		t.Fatalf("the minter was asked %d times for an app profile with a target; want never", asked)
+	}
+	if request, err := m.Create(t.Context(), enrollmentID, signTargetRequest(t, m, key, "APP_JWT"), ""); err != nil || request.GrantID == nil {
+		t.Fatalf("Create(APP_JWT) with no target = %+v, %v; want a grant at once", request, err)
+	}
+}
 
 // signTargetRequest signs a request object for the one name, whose locations are locations (none
 // for a request that names no target), ready for Machine.Create.
@@ -66,6 +207,7 @@ func recordedTarget(t *testing.T, m *Machine, requestID, name string) (*string, 
 // request_secrets records the target the record holds, the account and the repositories' names,
 // which the release and the reuse of a grant read; a request with no target records none.
 func TestTargetIsALocationOfTheSignedRequest(t *testing.T) {
+	t.Parallel()
 	m, enrollmentID, key := targetFixture(t, policy.TierHuman, "")
 	locations := []string{"https://github.com/ada/proofs", "https://github.com/ada/lean"}
 	request, err := m.Create(t.Context(), enrollmentID, signTargetRequest(t, m, key, "APP_KEY", locations...), "")
@@ -111,6 +253,7 @@ func TestTargetIsALocationOfTheSignedRequest(t *testing.T) {
 // release would end (checkRelease), so the reuse ends it instead of handing it back, and the
 // grants of an entry the edit left as it was are reused across it.
 func TestALiveGrantIsReusedOnlyForTheSameProfileAndTarget(t *testing.T) {
+	t.Parallel()
 	m, enrollmentID, key := targetFixture(t, policy.TierAgent, policytest.ProfilesFile(
 		policytest.AppProfile("APP_KEY"),
 		`{"name": "APP_KEY_ADA", "source": "APP_KEY", "github": {"accounts": ["ada"], "permissions": {"metadata": "read"}}}`,
@@ -179,6 +322,7 @@ func TestALiveGrantIsReusedOnlyForTheSameProfileAndTarget(t *testing.T) {
 // the approval makes releases the first request's target. One of another target is refused as a
 // second pending request for the same name (ErrRequestPending), as any other overlap is.
 func TestAPendingRequestIsJoinedOnlyForTheSameTarget(t *testing.T) {
+	t.Parallel()
 	m, enrollmentID, key := targetFixture(t, policy.TierHuman, "")
 	first, err := m.Create(t.Context(), enrollmentID, signTargetRequest(t, m, key, "APP_KEY", "https://github.com/ada"), "")
 	if err != nil || first.State != "pending" {
@@ -209,6 +353,7 @@ func TestAPendingRequestIsJoinedOnlyForTheSameTarget(t *testing.T) {
 // whose every release would refuse its target. A target the rolled profile still holds is
 // approved across the same roll as before.
 func TestAnApprovalHoldsTheTargetToTheProfileItIsGivenUnder(t *testing.T) {
+	t.Parallel()
 	const block = `"permissions": {"contents": "read", "metadata": "read"}`
 	before := policytest.ProfilesFile(`{"name": "APP_KEY", "github": {"accounts": ["ada"], "repositories": ["ada/lean", "ada/proofs"], ` + block + `}}`)
 	after := policytest.ProfilesFile(`{"name": "APP_KEY", "github": {"accounts": ["ada"], "repositories": ["ada/lean"], ` + block + `}}`)
@@ -249,6 +394,7 @@ func TestAnApprovalHoldsTheTargetToTheProfileItIsGivenUnder(t *testing.T) {
 // which every reader of IsRefusal must read as the broker's answer about a request or a grant
 // rather than as a read that did not happen, wrapped as gitHubScope and checkTarget wrap it.
 func TestATargetRefusalIsOneOfThisPackagesRefusals(t *testing.T) {
+	t.Parallel()
 	if err := fmt.Errorf("%w: APP_KEY: the target ada/site is outside the profile", ErrTargetRefused); !IsRefusal(err) {
 		t.Fatalf("IsRefusal(%v) = false; want true", err)
 	}
@@ -260,6 +406,7 @@ func TestATargetRefusalIsOneOfThisPackagesRefusals(t *testing.T) {
 // never answered a target refusal, which names the profile's accounts and repositories to a
 // requester the profile is not for.
 func TestARequesterTheProfileDoesNotListIsDeniedWhateverItsTarget(t *testing.T) {
+	t.Parallel()
 	m, enrollmentID, key := targetFixture(t, policy.TierAgent, policytest.ProfilesFile(
 		`{"name": "APP_KEY", "requesters": ["ada@example.com"], "github": {"accounts": ["ada"], "repositories": ["ada/proofs"], "permissions": {"contents": "read", "metadata": "read"}}}`,
 	))
@@ -283,6 +430,7 @@ func TestARequesterTheProfileDoesNotListIsDeniedWhateverItsTarget(t *testing.T) 
 // asked. The grant here names a target at Create, which records it, and loses it in the database
 // afterwards, the one way a grant of such a scope with no target can reach a release.
 func TestAReleaseOfABareTokenOfSeveralAccountsWithNoTargetIsRefused(t *testing.T) {
+	t.Parallel()
 	m, enrollmentID, key := targetFixture(t, policy.TierAgent, policytest.ProfilesFile(
 		`{"name": "APP_KEY", "github": {"accounts": ["acme", "ada"], "permissions": {"contents": "read", "metadata": "read"}, "value": "token"}}`,
 	))
@@ -316,6 +464,7 @@ func TestAReleaseOfABareTokenOfSeveralAccountsWithNoTargetIsRefused(t *testing.T
 // A target's repository matches the profile's without regard to case, as GitHub matches it
 // (secrets' heldBy), and the minter is asked for the profile's own spelling of it.
 func TestAReleaseMintsTheTargetsScope(t *testing.T) {
+	t.Parallel()
 	m, enrollmentID, key := targetFixture(t, policy.TierAgent, policytest.ProfilesFile(
 		`{"name": "APP_KEY", "github": {"accounts": ["acme", "ada"], "repositories": ["ada/lean", "ada/proofs", "acme/site"], "permissions": {"contents": "read", "metadata": "read"}}}`,
 	))

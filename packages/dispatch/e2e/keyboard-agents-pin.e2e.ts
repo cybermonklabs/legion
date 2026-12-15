@@ -1,6 +1,8 @@
+/** @stack real sends, uploads and read marks in flight across the pin */
 import {
   agentRow,
   type FakeSession,
+  issueOption,
   openAgents,
   pickAgentFilter,
   plannerSession,
@@ -81,7 +83,7 @@ async function roveToSilent(page: Page): Promise<Locator> {
 
 /** Back on the row itself - a click on its directory, beside its controls, which is how a
  *  reader leaves a written composer without its Discard prompt - and pinned from the keyboard.
- *  Shift+P toggles, so each caller starts from an unpinned row (`e2e/seed.ts` clears the pins
+ *  Shift+P toggles, so each caller starts from an unpinned row (`e2e/reset.ts` clears the pins
  *  between rows) and this waits for the pin it made. */
 async function pinFromRow(row: Locator, title: string): Promise<void> {
   await row.locator("[data-agent-dir]").click();
@@ -202,7 +204,7 @@ test.describe("agents page pins", () => {
       await page.keyboard.press("Enter");
       await expect(field).toBeFocused();
       await toggle.click();
-      await silentRow.getByRole("combobox", { name: "Issue" }).selectOption("CORE-1");
+      await issueOption(silentRow, "CORE-1").click();
       await field.click();
       await page.keyboard.press("End");
       await page.keyboard.type("can you take this");
@@ -387,7 +389,7 @@ test.describe("agents page pins", () => {
 
       await page.keyboard.press("Enter");
       await silentRow.getByRole("button", { name: "Choose issue" }).click();
-      await silentRow.getByRole("combobox", { name: "Issue" }).selectOption("CORE-1");
+      await issueOption(silentRow, "CORE-1").click();
       await expect(field).toHaveValue(`${silentMention} `);
       await pasteFile(field, "notes.md", "# Notes\n");
       const uploading = silentRow.getByRole("button", { name: "Uploading file…" });

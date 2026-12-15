@@ -95,7 +95,7 @@ func TestAForgetOfASessionTheClaimDoesNotHoldWaitsForItsRole(t *testing.T) {
 			a         answer
 			refused   []string
 			unnamed   bool
-			wait      bool // a refused row is a wait: it matches ErrForgetWaitsForRole and wait.ErrWaiting
+			wait      bool
 		}{
 			{"refused while the listener names the session as the role's live holder", every, answer{session, "live", nil}, []string{suspendHolder, suspendTool, holderRunsNothing, theBound}, false, true},
 			{"refused while that holder is unresponsive", every, answer{session, "unresponsive", nil}, []string{suspendHolder, suspendTool}, false, true},

@@ -58,15 +58,10 @@ function engine(mode: (typeof engines)[number]): Promise<HeadlessProofEditor> {
   return createHeadlessProof({ blockSchema, readOnly: mode === "read-only", blockId: () => "b1" });
 }
 
-/** A case's name, its markdown, the tree it draws, and the markdown that tree writes back. */
 type Case = [name: string, markdown: string, tree: string, written: string];
 
 const htmlParagraph = (value: string) => `paragraph[html(${JSON.stringify(value)})]`;
 
-/**
- * A block of HTML standing at document level, of every kind micromark opens one for: it draws as
- * a paragraph of its own text, however many lines it spans, and writes back unchanged.
- */
 const documentLevel: Case[] = [
   ["a lone open tag", "<div>\n", `doc[${htmlParagraph("<div>")}]`, "<div>\n"],
   [
@@ -164,7 +159,6 @@ const quotedParagraph = 'blockquote[paragraph["a ", html("<b>")]]';
 const reference = 'paragraph["Ref", footnote_reference[], "."]';
 const notedDefinition = 'footnote_definition[paragraph["note ", html("<b>")]]';
 
-/** Each case the lazy-line exception got wrong: the text the reader lost is back, in place. */
 const lazy: Case[] = [
   [
     "a block quote keeps its text and its HTML",
@@ -192,13 +186,6 @@ const lazy: Case[] = [
   ],
 ];
 
-/**
- * The tokenization that must not change: the copy is one line, not a disabled construct, and the
- * paragraph a block of HTML is drawn as stands exactly where the block did. A kind-7 block still
- * opens a paragraph of its own and takes the lines it swallows with it; a comment still interrupts
- * a quoted paragraph, which leaves the quote closed behind it; and a tag inside a line of text is
- * still read inline, in a paragraph and in a heading alike.
- */
 const unchanged: Case[] = [
   [
     "a complete tag that opens a paragraph of its own is still one HTML block",

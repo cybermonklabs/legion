@@ -1,8 +1,3 @@
-// push.go holds what a push of a branch starts: Pushed, which records the push against every
-// enabled source on that repository and branch, and each source's push worker, which imports the
-// source until no push it holds is newer than its last import's head lookup. The Importer fields
-// that hold this state stay in importer.go with the rest of the type.
-
 package architecture
 
 import (
@@ -14,13 +9,13 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 )
 
 // Every line push.go logs: each message is held once, here, for the code and the tests alike.
 const (
-	// pushAfterCloseMessage is Pushed's WARN line for a push that reached the importer once its
-	// Close had begun, logged before Pushed reads a source.
 	pushAfterCloseMessage = "dispatch architecture: a push reached the importer after it began to close; this process imports nothing for it, and a source on that repository and branch, if any, is imported again at its next five-minute pass"
 	// pushRefusedMessage is recordPush's WARN line for a push of a source whose worker the count
 	// refused, because Close had begun.
@@ -39,8 +34,6 @@ const (
 // Importer.pushes exists exactly while the source's push worker runs: a push that finds the entry
 // is that worker's to cover, and a push that finds none starts a worker.
 type pushedSource struct {
-	// branch is the branch the latest push named, which is the source's own; the worker's log
-	// lines name it.
 	branch string
 	// at holds when each push not yet covered was recorded, oldest first. Each is stamped under
 	// Importer.pushMu, so they are in order.
@@ -111,7 +104,7 @@ func (i *Importer) recordPush(source EnabledSource, branch string) {
 	defer i.pushMu.Unlock()
 	pending, running := i.pushes[key]
 	if !running {
-		if !i.running.begin() {
+		if !i.running.Begin(1) {
 			pushLogger(source, branch).Warn(pushRefusedMessage)
 			return
 		}
@@ -131,7 +124,10 @@ func (i *Importer) recordPush(source EnabledSource, branch string) {
 // and when the process is stopping. A source deleted since the push answers ErrNoSource, which
 // covers the pushes as any answer does while the process runs, so the worker returns, unless a
 // push recorded after that answer names the source again (a source added again under the same
-// project and repository), which it then imports.
+// project and repository), which it then imports. A flight the worker starts counts its calls to
+// GitHub under the architecture import's caller kind (githubreads.ArchitectureImport), the kind
+// the leased pass's own calls count under, since it is the same import; it records no attempt,
+// as only a leased pass does.
 //
 // One INFO line is logged for each import and one WARN line for each failed one; the failure is
 // already on the source row, as the timer's failures are, so the line is for the operator. A
@@ -143,14 +139,15 @@ func (i *Importer) recordPush(source EnabledSource, branch string) {
 // that began after coverPushes counted a failed import's pushes as covered would skip the failure
 // line as well, and nothing would be logged of an import that failed while the process ran.
 func (i *Importer) importPushes(source EnabledSource) {
-	defer i.running.done()
+	defer i.running.Done()
 	key := syncKey(source.Project, source.Repo)
+	owner := githubrate.WithCaller(i.owner, string(githubreads.ArchitectureImport))
 	for {
 		i.pushMu.Lock()
 		pending := i.pushes[key]
 		newest, branch := pending.at[len(pending.at)-1], pending.branch
 		i.pushMu.Unlock()
-		synced, servedAt, err := i.syncAfter(i.owner, source.Project, source.Repo, newest)
+		synced, servedAt, err := i.syncAfter(owner, source.Project, source.Repo, newest)
 		covered, uncovered, stopping, again := i.coverPushes(key, servedAt, err == nil || errors.Is(err, ErrNoSource))
 		switch {
 		case err == nil:
@@ -174,7 +171,6 @@ func (i *Importer) importPushes(source EnabledSource) {
 	}
 }
 
-// pushLogger is slog's default logger, read now, with source's project and repo and branch.
 func pushLogger(source EnabledSource, branch string) *slog.Logger {
 	return slog.With("project", source.Project,
 		"repo", githubapp.ShownBody(source.Repo), "branch", githubapp.ShownBody(branch))

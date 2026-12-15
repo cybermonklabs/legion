@@ -1,15 +1,16 @@
 package main
 
-//ci:reads packages/envoy/internal/dispatch/store/migrations/* TestHealthzReportsAnUnstampedCommitAsNull
-
 import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -21,18 +22,25 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -47,6 +55,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 	"github.com/sjawhar/envoy/internal/fixtureenv"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -55,6 +65,8 @@ import (
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natsurl"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 // signInEnvironment is a cookie-identity boot environment with all four sign-in settings.
@@ -281,6 +293,14 @@ func TestResolveBootConfigRefusesSignInSettingsItCannotUse(t *testing.T) {
 	const lead = "Google sign-in needs DISPATCH_SIGNIN_ISSUER, DISPATCH_SIGNIN_CLIENT_ID, DISPATCH_SIGNIN_CLIENT_SECRET and one of DISPATCH_SIGNIN_GROUP or DISPATCH_SIGNIN_DOMAIN: "
 	const both = "DISPATCH_SIGNIN_GROUP and DISPATCH_SIGNIN_DOMAIN are both set; set one: a Cognito pool's group, or a Google Workspace domain"
 	noSignIn := map[string]string{"DATABASE_URL": "postgres://dispatch", "DISPATCH_AGENT_TOKEN": "agent-token"}
+	issuerUserinfo := "madeUpIssuerUser0123:madeUpIssuerSecret0123" + "@"
+	const queryToken = "madeUpQueryToken0123456789"
+	// The two issuers the domain refusal prints through redact.URL, each written once and handed to
+	// both the environment and the rule. The path token's first letter is written %6D, an encoded
+	// "m", so the check below looks for the rest of it, the part no encoding changes.
+	const schemelessIssuer = "accounts.google.com"
+	const pathTokenTail = "adeUpPathToken0123456789"
+	const encodedPathIssuer = "https://issuer.example/%6D" + pathTokenTail
 	with := func(base, overrides map[string]string) map[string]string {
 		values := map[string]string{}
 		for name, value := range base {
@@ -306,16 +326,37 @@ func TestResolveBootConfigRefusesSignInSettingsItCannotUse(t *testing.T) {
 			lead + "DISPATCH_SIGNIN_ISSUER, DISPATCH_SIGNIN_CLIENT_ID set, DISPATCH_SIGNIN_CLIENT_SECRET, DISPATCH_SIGNIN_GROUP or DISPATCH_SIGNIN_DOMAIN missing"},
 		{"a domain under a Cognito pool", googleSignInEnvironment(map[string]string{"DISPATCH_SIGNIN_ISSUER": "https://issuer.example/pool"}),
 			"DISPATCH_SIGNIN_DOMAIN needs DISPATCH_SIGNIN_ISSUER https://accounts.google.com, since only Google's tokens carry hd; DISPATCH_SIGNIN_ISSUER is https://issuer.example/pool"},
-		{"a domain under Google's schemeless issuer", googleSignInEnvironment(map[string]string{"DISPATCH_SIGNIN_ISSUER": "accounts.google.com"}),
-			"DISPATCH_SIGNIN_DOMAIN needs DISPATCH_SIGNIN_ISSUER https://accounts.google.com, since only Google's tokens carry hd; DISPATCH_SIGNIN_ISSUER is accounts.google.com"},
+		// The issuer is printed through redact.URL, whose text is read from the rule, never written
+		// out here: a value with no scheme is no plain http(s) URL.
+		{"a domain under Google's schemeless issuer", googleSignInEnvironment(map[string]string{"DISPATCH_SIGNIN_ISSUER": schemelessIssuer}),
+			"DISPATCH_SIGNIN_DOMAIN needs DISPATCH_SIGNIN_ISSUER https://accounts.google.com, since only Google's tokens carry hd; DISPATCH_SIGNIN_ISSUER is " + redact.URL(schemelessIssuer)},
+		// A made-up token percent-encoded in the issuer's path, which loads: the domain refusal
+		// prints no part of it.
+		{"a domain under an issuer with an encoded token in its path", googleSignInEnvironment(map[string]string{"DISPATCH_SIGNIN_ISSUER": encodedPathIssuer}),
+			"DISPATCH_SIGNIN_DOMAIN needs DISPATCH_SIGNIN_ISSUER https://accounts.google.com, since only Google's tokens carry hd; DISPATCH_SIGNIN_ISSUER is " + redact.URL(encodedPathIssuer)},
 		{"a malformed domain under another issuer", googleSignInEnvironment(map[string]string{"DISPATCH_SIGNIN_ISSUER": "https://issuer.example/pool", "DISPATCH_SIGNIN_DOMAIN": "Example.com"}),
 			"DISPATCH_SIGNIN_DOMAIN needs DISPATCH_SIGNIN_ISSUER https://accounts.google.com, since only Google's tokens carry hd; DISPATCH_SIGNIN_ISSUER is https://issuer.example/pool"},
 		{"a group under Google's issuer", signInEnvironment(map[string]string{"DISPATCH_SIGNIN_ISSUER": "https://accounts.google.com"}),
 			"DISPATCH_SIGNIN_GROUP is a Cognito pool's group, and a token from https://accounts.google.com carries none; set DISPATCH_SIGNIN_DOMAIN instead"},
+		// A made-up user name and password in either issuer: refused naming the setting alone.
+		{"a sign-in issuer holding a credential", signInEnvironment(map[string]string{"DISPATCH_SIGNIN_ISSUER": "https://" + issuerUserinfo + "issuer.example/pool"}),
+			"DISPATCH_SIGNIN_ISSUER cannot be read: it holds a user name or a password, which no issuer URL has"},
+		{"a service-token issuer holding a credential", with(noSignIn, map[string]string{"DISPATCH_OIDC_ISSUER": "https://" + issuerUserinfo + "oidc.example/id/CLUSTER", "DISPATCH_OIDC_AUDIENCE": "dispatch"}),
+			"DISPATCH_OIDC_ISSUER cannot be read: it holds a user name or a password, which no issuer URL has"},
+		// A made-up token in an issuer's query or fragment, which no issuer identifier has: refused
+		// naming the setting alone, before the domain refusal would print the issuer.
+		{"a sign-in issuer with a token in its query", googleSignInEnvironment(map[string]string{"DISPATCH_SIGNIN_ISSUER": "https://issuer.example/?token=" + queryToken}),
+			"DISPATCH_SIGNIN_ISSUER cannot be read: it holds a query or a fragment, which no issuer identifier has"},
+		{"a sign-in issuer with a token in its fragment", googleSignInEnvironment(map[string]string{"DISPATCH_SIGNIN_ISSUER": "https://issuer.example/#" + queryToken}),
+			"DISPATCH_SIGNIN_ISSUER cannot be read: it holds a query or a fragment, which no issuer identifier has"},
+		{"a service-token issuer with a token in its query", with(noSignIn, map[string]string{"DISPATCH_OIDC_ISSUER": "https://oidc.example/id/CLUSTER?token=" + queryToken, "DISPATCH_OIDC_AUDIENCE": "dispatch"}),
+			"DISPATCH_OIDC_ISSUER cannot be read: it holds a query or a fragment, which no issuer identifier has"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if _, err := resolveBootConfig(envGetter(tc.env)); err == nil || err.Error() != tc.want {
 				t.Errorf("err = %v, want %q", err, tc.want)
+			} else if strings.Contains(err.Error(), pathTokenTail) {
+				t.Errorf("err = %v, which holds part of the token in the issuer's path", err)
 			}
 		})
 	}
@@ -355,6 +396,13 @@ func TestResolveBootConfigRefusesRemovedSettings(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), want) {
 				t.Errorf("%s set: err = %v, want it to name %q", name, err, want)
 			}
+		}
+	}
+	// The status-scope switch is refused at either value it took, so neither on nor off boots.
+	for _, value := range []string{"on", "off"} {
+		_, err := resolveBootConfig(envGetter(signInEnvironment(map[string]string{"DISPATCH_LEGION_STATUS_SCOPE": value})))
+		if err == nil || !strings.Contains(err.Error(), "DISPATCH_LEGION_STATUS_SCOPE is no longer read and must be unset") {
+			t.Errorf("DISPATCH_LEGION_STATUS_SCOPE=%s: err = %v, want a refusal naming it as removed", value, err)
 		}
 	}
 }
@@ -520,7 +568,8 @@ func TestResolveBootConfigRejectsAgentSecretsURLWithPathOrBadScheme(t *testing.T
 
 // Both DISPATCH_AGENT_SECRETS_URL refusals - a shape refusal (a path, or a value that does not
 // parse) and the dev sign-in's refusal of a remote broker - name a clean URL as it is and any
-// other value as redact.NotPrinted: user info, a query, escapes, a control byte.
+// other value as redact.NotPrinted: escapes, a control byte. User info, an "@" past the host and a
+// query are refused before either, by the setting alone (agentSecretsURLRefusal).
 func TestResolveBootConfigRefusesAgentSecretsURLWithoutNamingItsCredential(t *testing.T) {
 	t.Parallel()
 	shape := func(brokerURL string) settingValues {
@@ -545,10 +594,10 @@ func TestResolveBootConfigRefusesAgentSecretsURLWithoutNamingItsCredential(t *te
 	}{
 		"a clean path":                     {shape("https://broker.example.com/v1"), `DISPATCH_AGENT_SECRETS_URL="https://broker.example.com/v1"`},
 		"a clean remote broker":            {remote("https://broker.example.com"), `DISPATCH_AGENT_SECRETS_URL="https://broker.example.com"`},
-		"a path":                           {shape("https://tokuser9f3:hunter2pw@broker.example.com/v1?token=qtok77"), `DISPATCH_AGENT_SECRETS_URL="` + redact.NotPrinted + `"`},
-		"a remote broker":                  {remote("https://tokuser9f3:hunter2pw@broker.example.com?token=qtok77"), `DISPATCH_AGENT_SECRETS_URL="` + redact.NotPrinted + `"`},
-		"an '@' in a query value":          {shape("https://broker.example.com/?password=hunter@2pwSECRET"), `DISPATCH_AGENT_SECRETS_URL="` + redact.NotPrinted + `"`},
-		"a remote broker, '@' in a query":  {remote("https://broker.example.com?a=1&token=qtok@77SECRET&b=2"), `DISPATCH_AGENT_SECRETS_URL="` + redact.NotPrinted + `"`},
+		"a path":                           {shape("https://tokuser9f3:hunter2pw@broker.example.com/v1?token=qtok77"), "DISPATCH_AGENT_SECRETS_URL cannot be read: it holds a user name or a password"},
+		"a remote broker":                  {remote("https://tokuser9f3:hunter2pw@broker.example.com?token=qtok77"), "DISPATCH_AGENT_SECRETS_URL cannot be read: it holds a user name or a password"},
+		"an '@' in a query value":          {shape("https://broker.example.com/?password=hunter@2pwSECRET"), `DISPATCH_AGENT_SECRETS_URL cannot be read: an "@" stands after its host`},
+		"a remote broker, '@' in a query":  {remote("https://broker.example.com?a=1&token=qtok@77SECRET&b=2"), `DISPATCH_AGENT_SECRETS_URL cannot be read: an "@" stands after its host`},
 		"a literal '@' and an escaped one": {shape("https://ada@corp.example:hunter2pw%40127.0.0.1:1"), `DISPATCH_AGENT_SECRETS_URL="` + redact.NotPrinted + `"`},
 		"a double-escaped '@'":             {shape("https://tokuser9f3:hunter2pw%2540broker.example.com"), `DISPATCH_AGENT_SECRETS_URL="` + redact.NotPrinted + `"`},
 		"a newline forging a line":         {shape("https://broker.example.com\nFORGED"), `DISPATCH_AGENT_SECRETS_URL="` + redact.NotPrinted + `"`},
@@ -563,6 +612,177 @@ func TestResolveBootConfigRefusesAgentSecretsURLWithoutNamingItsCredential(t *te
 				t.Errorf("%s: refusal %q names %q", name, err, secret)
 			}
 		}
+	}
+}
+
+// A DISPATCH_AGENT_SECRETS_URL with no path that carries a credential booted, and Dispatch logged
+// it in every failed introspection, since net/http masks a password but not a user name or a
+// query: a made-up token as the user name, as a password, in the query, after an "@" past the host,
+// and in the fragment. Each is refused now by the setting alone, before anything connects.
+func TestResolveBootConfigRefusesACredentialInAgentSecretsURLByTheSettingAlone(t *testing.T) {
+	t.Parallel()
+	const token = "madeUpBrokerToken0123"
+	for name, row := range map[string]struct{ brokerURL, want string }{
+		"a token as the user name": {"http://" + token + "@127.0.0.1:1", "DISPATCH_AGENT_SECRETS_URL cannot be read: it holds a user name or a password, which the broker's URL has none of"},
+		"a token as the password":  {"http://dispatch:" + token + "@127.0.0.1:1", "DISPATCH_AGENT_SECRETS_URL cannot be read: it holds a user name or a password, which the broker's URL has none of"},
+		"a token in the query":     {"http://127.0.0.1:1?token=" + token, "DISPATCH_AGENT_SECRETS_URL cannot be read: it holds a query or a fragment, which the broker's URL has none of"},
+		"an @ past the host":       {"http://127.0.0.1:1?" + token + "@broker.invalid", `DISPATCH_AGENT_SECRETS_URL cannot be read: an "@" stands after its host`},
+		"a token in the fragment":  {"http://127.0.0.1:1#" + token, "DISPATCH_AGENT_SECRETS_URL cannot be read: it holds a query or a fragment, which the broker's URL has none of"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := resolveBootConfig(envGetter(map[string]string{
+				"DATABASE_URL":                              "postgres://dispatch",
+				"DISPATCH_AGENT_TOKEN":                      "agent-token",
+				"DISPATCH_IDENTITY":                         "header:X-Dispatch-User",
+				"DISPATCH_IDENTITY_HEADER_TRUSTED":          "1",
+				"DISPATCH_AGENT_SECRETS_URL":                row.brokerURL,
+				"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE": "/var/run/secrets/broker/token",
+			}))
+			if err == nil || !strings.HasPrefix(err.Error(), row.want) {
+				t.Fatalf("resolveBootConfig = %v, want %q", err, row.want)
+			}
+			if strings.Contains(err.Error(), token[:10]) {
+				t.Errorf("the refusal %q holds part of the token", err)
+			}
+		})
+	}
+}
+
+// Dispatch's shape refusals of a URL setting print the value through redact.URL, so a credential
+// in a value no credential refusal can read (one with no http scheme, written <name>:<secret>@<host>,
+// where net/url finds an opaque part and no user) prints in none: ENVOY_URL and the embeddings and
+// chat endpoints. Each still names its setting.
+func TestDispatchsURLRefusalsPrintNoCredential(t *testing.T) {
+	t.Parallel()
+	const secret = "madeUpEndpointSecret0123"
+	at := "@"
+	_, envoyErr := resolveBootConfig(envGetter(map[string]string{
+		"DATABASE_URL":                     "postgres://dispatch",
+		"DISPATCH_AGENT_TOKEN":             "agent-token",
+		"DISPATCH_IDENTITY":                "header:X-Dispatch-User",
+		"DISPATCH_IDENTITY_HEADER_TRUSTED": "1",
+		"ENVOY_URL":                        "dispatch:" + secret + at + "envoy.invalid:9020",
+	}))
+	_, embedErr := resolveAzureEmbedder(envGetter(map[string]string{"DISPATCH_AZURE_EMBED_ENDPOINT": "embed:" + secret + at + "resource.openai.azure.com/models"}))
+	_, chatErr := chatEndpoint(envGetter(map[string]string{"DISPATCH_CHAT_ENDPOINT": "chat:" + secret + at + "chat.example/v1"}), "DISPATCH_CHAT_ENDPOINT", "endpoint")
+	for setting, err := range map[string]error{"ENVOY_URL=": envoyErr, "DISPATCH_AZURE_EMBED_ENDPOINT=": embedErr, "DISPATCH_CHAT_ENDPOINT=": chatErr} {
+		if err == nil || !strings.Contains(err.Error(), setting) {
+			t.Errorf("the refusal = %v, want one naming %s", err, setting)
+			continue
+		}
+		if strings.Contains(err.Error(), secret[:10]) {
+			t.Errorf("the refusal %q holds part of the secret", err)
+		}
+	}
+}
+
+// ENVOY_URL, the three model endpoints and DISPATCH_GITHUB_API_BASE refuse a user name, a
+// password, an "@" past the host, a query and a fragment, each by the setting alone, as
+// DISPATCH_AGENT_SECRETS_URL does (credentialURLRefusal): each URL booted with any of them, and
+// Dispatch's clients printed it in their errors, which reach the API's answers (the listener
+// client's 503 and 502, the GitHub App client's 502) and, for the GitHub base, the GitHub read
+// record /healthz serves. A made-up token stands in each.
+func TestDispatchsURLSettingsRefuseACredentialByTheSettingAlone(t *testing.T) {
+	t.Parallel()
+	const token = "madeUpURLToken0123"
+	at := "@"
+	shapes := map[string]struct{ value, refusal string }{
+		"a token as the user name": {"https://" + token + at + "host.example/v1", "it holds a user name or a password"},
+		"a token as the password":  {"https://dispatch:" + token + at + "host.example/v1", "it holds a user name or a password"},
+		"an @ past the host":       {"https://host.example/" + token + at + "other.example/v1", natsurl.UserinfoPastHostReason},
+		"a token in the query":     {"https://host.example/v1?key=" + token, "it holds a query or a fragment"},
+		"a token in the fragment":  {"https://host.example/v1#" + token, "it holds a query or a fragment"},
+	}
+	settings := map[string]func(value string) map[string]string{
+		"ENVOY_URL": func(value string) map[string]string {
+			return signInEnvironment(map[string]string{"ENVOY_URL": value})
+		},
+		"DISPATCH_AZURE_EMBED_ENDPOINT": func(value string) map[string]string {
+			return azureEmbedEnvironment(map[string]string{"DISPATCH_AZURE_EMBED_ENDPOINT": value})
+		},
+		"DISPATCH_AZURE_CHAT_ENDPOINT": func(value string) map[string]string {
+			return azureChatEnvironment(map[string]string{"DISPATCH_AZURE_CHAT_ENDPOINT": value})
+		},
+		"DISPATCH_CHAT_ENDPOINT": func(value string) map[string]string {
+			return endpointChatEnvironment(map[string]string{"DISPATCH_CHAT_ENDPOINT": value})
+		},
+		"DISPATCH_GITHUB_API_BASE": func(value string) map[string]string {
+			return signInEnvironment(map[string]string{"DISPATCH_GITHUB_API_BASE": value})
+		},
+	}
+	for setting, environment := range settings {
+		for shape, row := range shapes {
+			t.Run(setting+"/"+shape, func(t *testing.T) {
+				_, err := resolveBootConfig(envGetter(environment(row.value)))
+				if err == nil || !strings.HasPrefix(err.Error(), setting+" cannot be read: "+row.refusal) {
+					t.Fatalf("resolveBootConfig = %v, want a refusal by %s: %s", err, setting, row.refusal)
+				}
+				if strings.Contains(err.Error(), token[:10]) {
+					t.Errorf("the refusal %q holds part of the token", err)
+				}
+			})
+		}
+	}
+}
+
+// redeliver-webhooks reads DISPATCH_GITHUB_API_BASE too, and refuses a credential in it by the
+// setting alone before it opens the database or connects to NATS: the DATABASE_URL here names a
+// database that does not exist, which the run never reaches. A made-up token stands in the base.
+func TestRedeliverWebhooksRefusesACredentialInTheGitHubAPIBase(t *testing.T) {
+	t.Parallel()
+	const token = "madeUpGitHubToken0123"
+	at := "@"
+	for name, base := range map[string]string{
+		"a user name and a token":  "https://ghuser:" + token + at + "ghe.invalid/api/v3",
+		"a token as the user name": "https://" + token + at + "ghe.invalid/api/v3",
+		"a token in the query":     "https://ghe.invalid/api/v3?access_token=" + token,
+	} {
+		t.Run(name, func(t *testing.T) {
+			var out bytes.Buffer
+			code := redeliverWebhooks(t.Context(), []string{"--since", "1h"}, envGetter(map[string]string{
+				"DATABASE_URL":             "postgres://dispatch@127.0.0.1:1/nonexistent",
+				"DISPATCH_GITHUB_API_BASE": base,
+			}), &out)
+			if code != 2 || !strings.HasPrefix(out.String(), "redeliver-webhooks: DISPATCH_GITHUB_API_BASE cannot be read: ") {
+				t.Fatalf("redeliverWebhooks = %d, %q; want 2 and the refusal by DISPATCH_GITHUB_API_BASE", code, out.String())
+			}
+			if strings.Contains(out.String(), token[:10]) {
+				t.Errorf("the output %q holds part of the token", out.String())
+			}
+		})
+	}
+}
+
+// With DISPATCH_DEV_SIGNIN=1 the fence that holds the database to this machine parses DATABASE_URL
+// before the store opens it. A DSN pgdsn refuses (a password holding an "@", or digits and a "/",
+// which pgx reads as the host or the port) is refused first, by the setting alone, and one pgx
+// cannot parse (a keyword DSN's `password = <secret>`, a password holding an escaped space) is
+// named through pgdsn.ConnectError, never by pgx's text, which quotes the DSN. Each password is
+// made up and built from parts.
+func TestDevSignInRefusesADatabaseURLPrintingNoPartOfItsPassword(t *testing.T) {
+	t.Parallel()
+	at := "@"
+	for name, row := range map[string]struct{ dsn, want string }{
+		"a password holding an @": {"postgres://dispatch:madeuphead0123" + at + "zqtail0123" + at + "127.0.0.1:5432/dispatch",
+			`DATABASE_URL cannot be read: it holds an "@" after its user name and password`},
+		"digits and a / in the password": {"postgres://dispatch:48213579/zqtail0123" + at + "127.0.0.1:5432/dispatch",
+			`DATABASE_URL cannot be read: it holds an "@" after its user name and password`},
+		"spaces around password's =": {"host=127.0.0.1 user=dispatch password = zqsecret0123 dbname=dispatch sslmode=requir",
+			"connect to Postgres: DATABASE_URL cannot be parsed as a Postgres DSN"},
+		"an escaped space in the password": {`host=127.0.0.1 password=zqhead\ zqtail0123 sslmode=bogus`,
+			"connect to Postgres: DATABASE_URL cannot be parsed as a Postgres DSN"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := resolveBootConfig(devSignInEnvironment(map[string]string{"DATABASE_URL": row.dsn}))
+			if err == nil || !strings.HasPrefix(err.Error(), row.want) {
+				t.Fatalf("resolveBootConfig = %v, want %q", err, row.want)
+			}
+			for _, part := range []string{"madeuphead", "zqtail", "zqsecret", "zqhead", "48213579"} {
+				if strings.Contains(err.Error(), part) {
+					t.Errorf("the refusal %q holds %q of the password", err, part)
+				}
+			}
+		})
 	}
 }
 
@@ -583,17 +803,22 @@ func TestResolveBootConfigRequiresTheAccountTokenFileWhenAgentSecretsURLSet(t *t
 }
 
 // TestDispatchReadsItsProofOrigins: DISPATCH_PROOF_ORIGINS adds origins a broker token's proof may
-// name to DISPATCH_SERVER_URL's, and they reach the verifier main builds: brokerTokenVerifier, from
-// resolveBootConfig and the server URL loadEnvoyConfig reads. A value of production's shape, which
-// lists DISPATCH_SERVER_URL's origin again beside the in-cluster one, starts Dispatch with the two:
-// a proof signed for either is accepted, and one for an origin neither setting names is refused.
-// Unset, DISPATCH_SERVER_URL's origin is the only one. An entry with a path, and one with another
-// scheme, each refuse the start naming it.
+// name to DISPATCH_SERVER_URL's, and so does DISPATCH_SERVED_ORIGINS, after them, and they reach
+// the verifier main builds: brokerTokenVerifier, from resolveBootConfig and the server URL
+// loadEnvoyConfig reads. A value of production's shape, which lists DISPATCH_SERVER_URL's origin
+// again beside the in-cluster one, starts Dispatch with the two: a proof signed for either is
+// accepted, and one for an origin neither setting names is refused. A served address is accepted
+// too, under any Host, and a former address (DISPATCH_FORMER_ORIGINS) is refused as an origin no
+// setting names is (c-l-served 4). Unset, DISPATCH_SERVER_URL's origin is the only one. An entry
+// with a path, and one with another scheme, each refuse the start naming it.
 func TestDispatchReadsItsProofOrigins(t *testing.T) {
+	t.Parallel()
 	const (
 		public    = "https://dispatch.example"
 		inCluster = "http://dispatch.internal.example:8766"
 		elsewhere = "https://dispatch.elsewhere.example"
+		served    = "https://b.example.test"
+		former    = "https://old.example.test"
 		route     = "/api/v1/whoami"
 		token     = "a-session-token-the-broker-issued"
 	)
@@ -631,7 +856,7 @@ func TestDispatchReadsItsProofOrigins(t *testing.T) {
 		if err != nil {
 			t.Fatalf("build the broker token verifier: %v", err)
 		}
-		return proofOrigins(serverURL, boot.ProofOrigins), verifier
+		return proofOrigins(serverURL, boot.ProofOrigins, boot.ServedOrigins), verifier
 	}
 	verify := func(t *testing.T, verifier *ciphertoken.Verifier, origin string) error {
 		t.Helper()
@@ -651,6 +876,42 @@ func TestDispatchReadsItsProofOrigins(t *testing.T) {
 		}
 		if err := verify(t, verifier, elsewhere); !errors.Is(err, ciphertoken.ErrProofInvalid) {
 			t.Errorf("a proof for %s, which no setting names, answered %v, want ErrProofInvalid", elsewhere, err)
+		}
+	})
+
+	t.Run("a served address and a former one", func(t *testing.T) {
+		origins, verifier := start(t, map[string]string{
+			"DISPATCH_PROOF_ORIGINS":  inCluster + "," + served,
+			"DISPATCH_SERVED_ORIGINS": served,
+			"DISPATCH_FORMER_ORIGINS": former,
+		})
+		if !slices.Equal(origins, []string{public, inCluster, served}) {
+			t.Fatalf("the verifier's origins are %q, want %q, %q and the served %q, each once", origins, public, inCluster, served)
+		}
+		for _, origin := range []string{public, inCluster, served} {
+			if err := verify(t, verifier, origin); err != nil {
+				t.Errorf("a proof for %s was refused: %v", origin, err)
+			}
+		}
+		atAnotherHost := caller.Signed(t, http.MethodGet, served+route, token)
+		atAnotherHost.Host = "dispatch.internal.example:8766"
+		if _, err := verifier.Verify(t.Context(), atAnotherHost); err != nil {
+			t.Errorf("a proof for the served %s, sent under the in-cluster Host, was refused: %v", served, err)
+		}
+		for _, origin := range []string{former, elsewhere} {
+			if err := verify(t, verifier, origin); !errors.Is(err, ciphertoken.ErrProofInvalid) {
+				t.Errorf("a proof for %s, a former address or one no setting names, answered %v, want ErrProofInvalid", origin, err)
+			}
+		}
+	})
+
+	t.Run("a served address alone", func(t *testing.T) {
+		origins, verifier := start(t, map[string]string{"DISPATCH_SERVED_ORIGINS": served})
+		if !slices.Equal(origins, []string{public, served}) {
+			t.Fatalf("the verifier's origins are %q, want %q and the served %q", origins, public, served)
+		}
+		if err := verify(t, verifier, served); err != nil {
+			t.Errorf("a proof for the served %s, with no DISPATCH_PROOF_ORIGINS, was refused: %v", served, err)
 		}
 	})
 
@@ -725,7 +986,7 @@ func TestResolveBootConfigRequiresBothOIDCVariables(t *testing.T) {
 
 func TestDispatchHandlerReportsDisabledNATS(t *testing.T) {
 	t.Parallel()
-	handler := dispatchHandler(http.NewServeMux(), metrics.New(), nil, nil, nil, nil, "", nil, issuers{}, nil)
+	handler := dispatchHandler(http.NewServeMux(), metrics.New(), nil, clock.Deadline{}, natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil)
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 
@@ -736,15 +997,18 @@ func TestDispatchHandlerReportsDisabledNATS(t *testing.T) {
 	if nats, found := health["nats"]; !found || nats != nil {
 		t.Fatalf("healthz nats = %#v, want null", nats)
 	}
+	if missing, found := health["missing_streams"]; !found || missing != nil {
+		t.Fatalf("healthz missing_streams = %#v (present %t), want null", missing, found)
+	}
 }
 
 // A process whose NATS is not connected serves every request that does not need the bus, so the
-// probe answers 200 with `ok` true and reports the bus in `nats` alone: a readiness probe that
-// failed with the bus would take every server process out of service at once.
+// probe answers 200 with `ok` true and reports the disconnected bus as `nats: false`. Failing
+// the probe when the bus disconnects would take every process out of service at once.
 func TestDispatchHandlerReportsDisconnectedNATS(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
-	handler := dispatchHandler(http.NewServeMux(), metrics.New(), database, &bus.Client{}, nil, nil, "", nil, issuers{}, nil)
+	handler := dispatchHandler(http.NewServeMux(), metrics.New(), database, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{client: &bus.Client{}, presence: newStreamPresence(streamUnknown)}, nil, nil, "", nil, nil, issuers{}, nil)
 	response := httptest.NewRecorder()
 	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 
@@ -757,6 +1021,91 @@ func TestDispatchHandlerReportsDisconnectedNATS(t *testing.T) {
 	}
 	if nats, ok := health["nats"].(bool); !ok || nats {
 		t.Fatalf("healthz nats = %#v, want false", health["nats"])
+	}
+	if missing, found := health["missing_streams"]; !found || missing != nil {
+		t.Fatalf("healthz missing_streams = %#v (present %t), want null", missing, found)
+	}
+}
+
+// The cached stream reading changes just its own field: the database still decides readiness
+// even if NATS is disabled or the notification stream is absent.
+func TestHealthzNamesAMissingStream(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	for _, row := range []struct {
+		name     string
+		presence *streamPresence
+		want     string
+	}{
+		{"NATS disabled", nil, "null"},
+		{"unknown", newStreamPresence(streamUnknown), "null"},
+		{"present", newStreamPresence(streamPresent), "[]"},
+		{"missing", newStreamPresence(streamMissing), `["ENVOY_NOTIFICATIONS"]`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var client *bus.Client
+			if row.presence != nil {
+				client = &bus.Client{}
+			}
+			for _, db := range []struct {
+				store  *store.Store
+				status int
+				ok     string
+			}{{database, http.StatusOK, "true"}, {nil, http.StatusServiceUnavailable, "false"}} {
+				response := httptest.NewRecorder()
+				handler := dispatchHandler(http.NewServeMux(), metrics.New(), db.store, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{client: client, presence: row.presence}, nil, nil, "", nil, nil, issuers{}, nil)
+				handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+				var body map[string]json.RawMessage
+				if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+					t.Fatal(err)
+				}
+				if response.Code != db.status || string(body["ok"]) != db.ok || string(body["missing_streams"]) != row.want {
+					t.Errorf("/healthz = %d %s, want %d, ok %s, missing_streams %s", response.Code, response.Body, db.status, db.ok, row.want)
+				}
+			}
+		})
+	}
+}
+
+func TestTheStreamMetricFollowsPresence(t *testing.T) {
+	t.Parallel()
+	const family = "envoy_dispatch_nats_stream_missing"
+	presence := newStreamPresence(streamUnknown)
+	registry := metrics.New()
+	registerStreamMetric(registry, presence)
+	disabled := metrics.New()
+	registerStreamMetric(disabled, nil)
+	for _, row := range []struct {
+		name     string
+		state    streamState
+		registry *metrics.Registry
+		want     string
+	}{
+		{"unknown", streamUnknown, registry, ""},
+		{"missing", streamMissing, registry, family + "{stream=\"ENVOY_NOTIFICATIONS\"} 1\n"},
+		{"present", streamPresent, registry, family + "{stream=\"ENVOY_NOTIFICATIONS\"} 0\n"},
+		{"unknown again", streamUnknown, registry, ""},
+		{"NATS disabled", streamUnknown, disabled, ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			presence.current.Store(uint32(row.state))
+			response := httptest.NewRecorder()
+			row.registry.Handler().ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+			body := response.Body.String()
+			registered := strings.Contains(body, "# TYPE "+family+" gauge\n")
+			if registered != (row.registry == registry) {
+				t.Errorf("gauge registered = %t: %s", registered, body)
+			}
+			var samples strings.Builder
+			for line := range strings.Lines(body) {
+				if strings.HasPrefix(line, family) {
+					samples.WriteString(line)
+				}
+			}
+			if got := samples.String(); got != row.want {
+				t.Errorf("stream metric sample = %q, want %q", got, row.want)
+			}
+		})
 	}
 }
 
@@ -773,7 +1122,7 @@ func TestDispatchHandlerLivezAnswersWithoutDependencies(t *testing.T) {
 		t.Errorf("the router served %s %s", r.Method, r.URL.Path)
 	})
 	response := httptest.NewRecorder()
-	dispatchHandler(router, metrics.New(), nil, nil, nil, untouchedFiles{}, "", nil, issuers{}, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/livez", nil))
+	dispatchHandler(router, metrics.New(), nil, clock.Deadline{}, natsHealth{}, nil, untouchedFiles{}, "", nil, nil, issuers{}, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/livez", nil))
 	if response.Code != http.StatusNoContent {
 		t.Fatalf("GET /livez status = %d, want %d", response.Code, http.StatusNoContent)
 	}
@@ -796,7 +1145,7 @@ func TestDispatchHandlerServesMetrics(t *testing.T) {
 	failures.Inc([2]string{"reason", "denied"})
 
 	response := httptest.NewRecorder()
-	dispatchHandler(router, registry, nil, nil, nil, untouchedFiles{}, "", nil, issuers{}, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	dispatchHandler(router, registry, nil, clock.Deadline{}, natsHealth{}, nil, untouchedFiles{}, "", nil, nil, issuers{}, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET /metrics status = %d, want %d", response.Code, http.StatusOK)
 	}
@@ -818,7 +1167,7 @@ func TestDispatchHandlerReportsTheFileStore(t *testing.T) {
 	probe := func(store files.Store) (int, map[string]any) {
 		t.Helper()
 		response := httptest.NewRecorder()
-		dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, nil, store, "", nil, issuers{}, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+		dispatchHandler(http.NewServeMux(), metrics.New(), database, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, store, "", nil, nil, issuers{}, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 		var health map[string]any
 		if err := json.NewDecoder(response.Body).Decode(&health); err != nil {
 			t.Fatalf("decode health response: %v", err)
@@ -849,7 +1198,7 @@ func TestDispatchHandlerReportsEachIssuersDiscovery(t *testing.T) {
 	probe := func(configured issuers) (int, map[string]any) {
 		t.Helper()
 		response := httptest.NewRecorder()
-		dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, nil, nil, "", nil, configured, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+		dispatchHandler(http.NewServeMux(), metrics.New(), database, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, nil, configured, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 		var health map[string]any
 		if err := json.NewDecoder(response.Body).Decode(&health); err != nil {
 			t.Fatalf("decode health response: %v", err)
@@ -863,8 +1212,8 @@ func TestDispatchHandlerReportsEachIssuersDiscovery(t *testing.T) {
 	signInIssuer.EnableCodeFlow(signInIssuer.PublishKey(t, "signing-key"), "dispatch-client", "client-secret")
 	serviceTokenIssuer.PublishKey(t, "signing-key")
 	configured := issuers{
-		signIn:        oidc.NewCodeFlow(signInIssuer.URL(), "dispatch-client", "client-secret", ""),
-		serviceTokens: oidc.NewLazyVerifier(serviceTokenIssuer.URL(), "dispatch"),
+		signIn:        oidc.NewCodeFlow(signInIssuer.URL(), "dispatch-client", "client-secret", "", oidc.WithWaitArm(testwait.BoundArm(t))),
+		serviceTokens: oidc.NewLazyVerifier(serviceTokenIssuer.URL(), "dispatch", oidc.WithWaitArm(testwait.BoundArm(t))),
 	}
 	if status, health := probe(configured); status != http.StatusOK || health["ok"] != true || health["signin"] != false || health["service_tokens"] != false {
 		t.Fatalf("healthz before either issuer is discovered: %d %v, want 200 ok with signin and service_tokens false", status, health)
@@ -889,7 +1238,7 @@ func TestHealthzReportsTheBuildCommitAndTheAppliedSchemaVersion(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	const commit = "0123456789abcdef0123456789abcdef01234567"
-	handler := dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, nil, nil, commit, nil, issuers{}, nil)
+	handler := dispatchHandler(http.NewServeMux(), metrics.New(), database, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, commit, nil, nil, issuers{}, nil)
 	probe := func() map[string]any {
 		t.Helper()
 		response := httptest.NewRecorder()
@@ -928,13 +1277,13 @@ func TestHealthzReportsTheBuildCommitAndTheAppliedSchemaVersion(t *testing.T) {
 func TestHealthzReportsAnUnstampedCommitAsNull(t *testing.T) {
 	t.Parallel()
 	response := httptest.NewRecorder()
-	dispatchHandler(http.NewServeMux(), metrics.New(), nil, nil, nil, nil, "", nil, issuers{}, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	dispatchHandler(http.NewServeMux(), metrics.New(), nil, clock.Deadline{}, natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 	var health map[string]any
 	if err := json.NewDecoder(response.Body).Decode(&health); err != nil {
 		t.Fatalf("decode health response: %v", err)
 	}
 	want := map[string]any{
-		"ok": false, "db": false, "nats": nil, "files": nil, "signin": nil, "service_tokens": nil, "github": nil,
+		"ok": false, "db": false, "nats": nil, "missing_streams": nil, "files": nil, "signin": nil, "service_tokens": nil, "github": nil,
 		"commit": nil, "fleet_commit": nil, "schema_version": nil, "outbox_publisher": false,
 		"idempotency_keys": true,
 	}
@@ -1038,7 +1387,7 @@ type gitHubReadsHealth struct {
 func probeGitHubReads(t *testing.T, database *store.Store, reads *gitHubReads) (int, gitHubReadsHealth) {
 	t.Helper()
 	response := httptest.NewRecorder()
-	dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, nil, nil, "", nil, issuers{}, reads).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+	dispatchHandler(http.NewServeMux(), metrics.New(), database, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, nil, issuers{}, reads).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 	var health gitHubReadsHealth
 	if err := json.Unmarshal(response.Body.Bytes(), &health); err != nil {
 		t.Fatalf("decode health response %s: %v", response.Body.String(), err)
@@ -1096,15 +1445,16 @@ func jsonObjectKeys(t *testing.T, raw json.RawMessage) []string {
 func TestHealthzReportsWhetherThisProcessPublishesTheOutbox(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
+	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	database := storetest.Open(t)
 	type process struct {
 		outbox  *outbox.Outbox
 		handler http.Handler
 		stop    func()
 	}
-	start := func(database *store.Store) *process {
+	start := func(database *store.Store, stoodBy func()) *process {
 		t.Helper()
-		client, err := bus.ConnectOwningStream([]string{url})
+		client, err := bus.Connect([]string{url})
 		if err != nil {
 			t.Fatalf("connect NATS: %v", err)
 		}
@@ -1115,13 +1465,14 @@ func TestHealthzReportsWhetherThisProcessPublishesTheOutbox(t *testing.T) {
 		}
 		publisher := outbox.New(outbox.Deps{
 			Store: &store.Store{Pool: pool}, Publisher: client, Broker: events.NewBroker(), Listen: database.Pool.Listener,
+			StoodBy: stoodBy,
 		})
 		ctx, cancel := context.WithCancel(context.Background())
 		done := make(chan struct{})
 		go func() { publisher.Run(ctx); close(done) }()
 		stop := func() { cancel(); <-done }
 		t.Cleanup(stop)
-		return &process{outbox: publisher, handler: dispatchHandler(http.NewServeMux(), metrics.New(), database, client, publisher, nil, "", nil, issuers{}, nil), stop: stop}
+		return &process{outbox: publisher, handler: dispatchHandler(http.NewServeMux(), metrics.New(), database, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{client: client, presence: newStreamPresence(streamUnknown)}, publisher, nil, "", nil, nil, issuers{}, nil), stop: stop}
 	}
 	probe := func(p *process) bool {
 		t.Helper()
@@ -1141,16 +1492,15 @@ func TestHealthzReportsWhetherThisProcessPublishesTheOutbox(t *testing.T) {
 		return publishing
 	}
 
-	first := start(database)
-	deadline := time.Now().Add(10 * time.Second)
-	for !probe(first) {
-		if time.Now().After(deadline) {
-			t.Fatal("healthz never reported the only outbox publishing")
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	second := start(storetest.SecondProcess(t, database))
-	time.Sleep(time.Second)
+	first := start(database, nil)
+	testwait.Until(t, "healthz to report the only outbox publishing", func() (bool, bool) {
+		publishing := probe(first)
+		return publishing, publishing
+	})
+
+	stoodBy := make(chan struct{})
+	second := start(storetest.SecondProcess(t, database), sync.OnceFunc(func() { close(stoodBy) }))
+	testwait.Receive(t, "the second outbox to try the publisher hold and find it held", stoodBy)
 	if probe(second) || !probe(first) {
 		t.Fatalf("outbox_publisher: first %t, second %t, want only the first, which holds the publisher hold", probe(first), probe(second))
 	}
@@ -1159,13 +1509,12 @@ func TestHealthzReportsWhetherThisProcessPublishesTheOutbox(t *testing.T) {
 	if probe(first) {
 		t.Fatal("healthz reported a stopped outbox publishing")
 	}
-	deadline = time.Now().Add(10 * time.Second)
-	for !probe(second) {
-		if time.Now().After(deadline) {
-			t.Fatal("healthz never reported the standby publishing once the holder stopped")
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	// TestOneProcessPublishesTheOutboxAtATime (multiprocess) checks the take-over bound.
+	// Here only the publishing state after the hand-off decides the result.
+	testwait.Until(t, "healthz to report the standby publishing once the holder stops", func() (bool, bool) {
+		publishing := probe(second)
+		return publishing, publishing
+	})
 }
 
 // /healthz says this build judges a write's Idempotency-Key (INFRA-258), which the deploy check
@@ -1176,7 +1525,7 @@ func TestHealthzReportsWhetherThisProcessPublishesTheOutbox(t *testing.T) {
 func TestHealthzReportsThatWritesTakeIdempotencyKeys(t *testing.T) {
 	t.Parallel()
 	closed := storetest.Open(t)
-	closed.Pool.Close()
+	testwait.Returns(t, "every connection of the closed database's pool to come back, so the pool closes", closed.Pool.Close)
 	for name, probe := range map[string]struct {
 		database *store.Store
 		status   int
@@ -1186,7 +1535,7 @@ func TestHealthzReportsThatWritesTakeIdempotencyKeys(t *testing.T) {
 		"no database":       {nil, http.StatusServiceUnavailable},
 	} {
 		response := httptest.NewRecorder()
-		dispatchHandler(http.NewServeMux(), metrics.New(), probe.database, nil, nil, nil, "", nil, issuers{}, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
+		dispatchHandler(http.NewServeMux(), metrics.New(), probe.database, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/healthz", nil))
 		if response.Code != probe.status {
 			t.Errorf("healthz with %s: status %d, want %d", name, response.Code, probe.status)
 		}
@@ -1248,7 +1597,7 @@ func TestHealthzAnswersWhileEveryPooledConnectionIsHeld(t *testing.T) {
 		defer connection.Release()
 	}
 
-	server := httptest.NewServer(dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, nil, nil, "", nil, issuers{}, nil))
+	server := httptest.NewServer(dispatchHandler(http.NewServeMux(), metrics.New(), database, clock.DeadlineAt(testwait.GiveUpAt(t)), natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil))
 	defer server.Close()
 	client := &http.Client{Timeout: 3 * time.Second}
 	started := time.Now()
@@ -1270,7 +1619,7 @@ func TestHealthzAnswersWhileEveryPooledConnectionIsHeld(t *testing.T) {
 // packets dropped, nothing refused and nothing reset, which is what a security-group change, an
 // availability-zone partition, or an endpoint that accepts and then stalls looks like to the
 // client. A stopped container cannot produce it - its port refuses instantly - so the probe's
-// own wait only shows here. Without store.healthProbeTimeout that wait is two minutes on a
+// own wait only shows here. Without store.HealthProbeTimeout that wait is two minutes on a
 // cold dial, which pgxpool floors it at, and unbounded once the connection is up, because an
 // http.Server request context carries no deadline: either way the probe does not answer, and
 // three polls that never answer replace the task and cancel every in-flight request of every
@@ -1279,15 +1628,17 @@ func TestHealthzAnswersWhileEveryPooledConnectionIsHeld(t *testing.T) {
 //
 // The health pool opens on the first probe, so black-holing the link before that probe leaves
 // nothing to race: the connection this test hangs on is dialled after the outage begins. That
-// makes this the cold case; the warm one, which production actually runs, is the unbounded
-// one and is measured against the real binary rather than here.
+// makes this the cold case; the warm one, which production actually runs, is the unbounded one,
+// and TestAHealthProbeOverAnOpenConnectionToAFrozenDatabaseEndsAtTheStoresBound measures it: a
+// probe over a health connection already open, to a database that then stops answering.
 func TestHealthzAnswersWhilePostgresStopsAnswering(t *testing.T) {
 	// Not parallel: it holds a step to a wall-clock bound load could break (the client's 5 s timeout
 	// around a 2 s unanswered probe).
 	migrated := storetest.Open(t)
 	dsn, err := url.Parse(migrated.Pool.Config().ConnString())
 	if err != nil {
-		t.Fatalf("parse the test database URL: %v", err)
+		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
+		t.Fatal("the test database URL does not parse")
 	}
 	var blackholed atomic.Bool
 	dsn.Host = blackholePostgres(t, dsn.Host, &blackholed)
@@ -1301,7 +1652,9 @@ func TestHealthzAnswersWhilePostgresStopsAnswering(t *testing.T) {
 		database.Pool.Close()
 	})
 
-	server := httptest.NewServer(dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, nil, nil, "", nil, issuers{}, nil))
+	// The zero clock.Deadline keeps the probe's bound at store.HealthProbeTimeout on the real clock,
+	// as main arms it: that bound is what this row tests.
+	server := httptest.NewServer(dispatchHandler(http.NewServeMux(), metrics.New(), database, clock.Deadline{}, natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil))
 	defer server.Close()
 	// The shared pool's own round trip is the control: the link works right up to the outage.
 	if _, err := database.Pool.Exec(context.Background(), "select 1"); err != nil {
@@ -1350,7 +1703,8 @@ func TestHealthzAnswersWhilePostgresAndTheBucketBothStopAnswering(t *testing.T) 
 	migrated := storetest.Open(t)
 	dsn, err := url.Parse(migrated.Pool.Config().ConnString())
 	if err != nil {
-		t.Fatalf("parse the test database URL: %v", err)
+		// url.Parse's error, and the error it wraps, can quote the URL's password, so none of it is printed.
+		t.Fatal("the test database URL does not parse")
 	}
 	var blackholed atomic.Bool
 	dsn.Host = blackholePostgres(t, dsn.Host, &blackholed)
@@ -1363,7 +1717,9 @@ func TestHealthzAnswersWhilePostgresAndTheBucketBothStopAnswering(t *testing.T) 
 		database.Pool.Close()
 	})
 	bucket := unansweringBucket{filestest.NewMemory()}
-	server := httptest.NewServer(dispatchHandler(http.NewServeMux(), metrics.New(), database, nil, nil, bucket, "", nil, issuers{}, nil))
+	// The zero clock.Deadline keeps the probe's bound at store.HealthProbeTimeout on the real clock,
+	// as main arms it: that bound is what this row tests.
+	server := httptest.NewServer(dispatchHandler(http.NewServeMux(), metrics.New(), database, clock.Deadline{}, natsHealth{}, nil, bucket, "", nil, nil, issuers{}, nil))
 	defer server.Close()
 
 	client := &http.Client{Timeout: 3 * time.Second}
@@ -1389,22 +1745,14 @@ func TestHealthzAnswersWhilePostgresAndTheBucketBothStopAnswering(t *testing.T) 
 // client waiting on a reply waits for as long as its own deadline allows.
 func blackholePostgres(t *testing.T, upstream string, blackholed *atomic.Bool) string {
 	t.Helper()
-	return proxyPostgres(t, upstream, blackholed, 0)
+	return listenPostgresProxy(t, func(client net.Conn) {
+		proxyPostgresConnection(client, upstream, blackholed)
+	})
 }
 
-// slowPostgres puts a proxy in front of upstream and returns its address. Every connection
-// through it reaches upstream dialDelay late and is then forwarded whole, and nothing is ever
-// black-holed: the only thing the proxy adds is that wait. It is how a test makes a process pay
-// for a cold dial what a loaded database charges for one, which a caller already holding a
-// connection pays nothing of.
-func slowPostgres(t *testing.T, upstream string, dialDelay time.Duration) string {
-	t.Helper()
-	return proxyPostgres(t, upstream, &atomic.Bool{}, dialDelay)
-}
-
-// proxyPostgres is the listener both proxies above are: it accepts for as long as the test runs
-// and hands each connection to proxyPostgresConnection on their terms.
-func proxyPostgres(t *testing.T, upstream string, blackholed *atomic.Bool, dialDelay time.Duration) string {
+// listenPostgresProxy listens on a loopback TCP port and returns its address. It serves each
+// accepted connection in its own goroutine and closes the listener when the test ends.
+func listenPostgresProxy(t *testing.T, serve func(client net.Conn)) string {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -1417,23 +1765,133 @@ func proxyPostgres(t *testing.T, upstream string, blackholed *atomic.Bool, dialD
 			if err != nil {
 				return
 			}
-			go proxyPostgresConnection(client, upstream, blackholed, dialDelay)
+			go serve(client)
 		}
 	}()
 	return listener.Addr().String()
 }
 
+// slowPostgresDials counts the upstream dials the proxy makes with and without a delay, and the
+// SSLRequests it rejects because they hide the startup message that names the connection's pool.
+type slowPostgresDials struct {
+	delayed     atomic.Int64
+	undelayed   atomic.Int64
+	sslRequests atomic.Int64
+}
+
+// slowPostgres puts a proxy in front of upstream and returns its address and dial counts. It
+// reads each connection's first message (slowPostgresFirstMessage) and rejects SSLRequest.
+// With delayEveryDial it delays every startup and CancelRequest it forwards by dialDelay.
+// Otherwise it delays only startups naming dispatch-health and forwards the rest at once. Nothing
+// is ever black-holed. The proxy is how a test makes a process pay for a cold dial what a loaded
+// database charges for one.
+func slowPostgres(t *testing.T, upstream string, dialDelay time.Duration, delayEveryDial bool) (string, *slowPostgresDials) {
+	t.Helper()
+	dials := new(slowPostgresDials)
+	address := listenPostgresProxy(t, func(client net.Conn) {
+		slowPostgresConnection(client, upstream, dialDelay, delayEveryDial, dials)
+	})
+	return address, dials
+}
+
+// maxPostgresFirstMessage is the longest first message the proxy reads: Postgres refuses a startup
+// packet over 10,000 bytes past its four-byte length field.
+const maxPostgresFirstMessage = 4 + 10_000
+
+// slowPostgresConnection reads the client's first message whole, with no deadline of its own,
+// and acts on slowPostgresFirstMessage's answer. It holds a delayed dial with testwait.Pause
+// before dialing upstream, so the proxy answers late on purpose. It records an SSLRequest and
+// closes that connection. When it forwards a connection, it sends the bytes it read upstream
+// and pumps both ways.
+func slowPostgresConnection(client net.Conn, upstream string, dialDelay time.Duration, delayEveryDial bool, dials *slowPostgresDials) {
+	defer client.Close()
+	var length [4]byte
+	if _, err := io.ReadFull(client, length[:]); err != nil {
+		return
+	}
+	size := binary.BigEndian.Uint32(length[:])
+	if size < 8 || size > maxPostgresFirstMessage {
+		return
+	}
+	first := make([]byte, size)
+	copy(first, length[:])
+	if _, err := io.ReadFull(client, first[4:]); err != nil {
+		return
+	}
+	switch action := slowPostgresFirstMessage(first); action {
+	case postgresForward, postgresDelay:
+		if delayEveryDial || action == postgresDelay {
+			testwait.Pause(dialDelay)
+			dials.delayed.Add(1)
+		} else {
+			dials.undelayed.Add(1)
+		}
+	case postgresRejectSSL:
+		dials.sslRequests.Add(1)
+		return
+	default:
+		return
+	}
+	server, err := net.Dial("tcp", upstream)
+	if err != nil {
+		return
+	}
+	defer server.Close()
+	if _, err := server.Write(first); err != nil {
+		return
+	}
+	go func() {
+		_, _ = io.Copy(client, server)
+		_ = client.Close()
+	}()
+	_, _ = io.Copy(server, client)
+}
+
+// postgresFirstAction is what slowPostgres does with a connection, by its first message.
+type postgresFirstAction string
+
+const (
+	postgresForward   postgresFirstAction = "forward"
+	postgresDelay     postgresFirstAction = "delay"
+	postgresRejectSSL postgresFirstAction = "reject SSLRequest"
+	postgresInvalid   postgresFirstAction = "invalid first message"
+)
+
+// slowPostgresFirstMessage uses pgproto3 to decode a complete first message and selects the
+// proxy's action.
+func slowPostgresFirstMessage(message []byte) postgresFirstAction {
+	if len(message) < 8 || len(message) > maxPostgresFirstMessage ||
+		binary.BigEndian.Uint32(message[:4]) != uint32(len(message)) {
+		return postgresInvalid
+	}
+	startup, err := pgproto3.NewBackend(bytes.NewReader(message), nil).ReceiveStartupMessage()
+	if err != nil {
+		return postgresInvalid
+	}
+	switch startup := startup.(type) {
+	case *pgproto3.StartupMessage:
+		if startup.Parameters["application_name"] == "dispatch-health" {
+			return postgresDelay
+		}
+		return postgresForward
+	case *pgproto3.SSLRequest:
+		return postgresRejectSSL
+	case *pgproto3.CancelRequest:
+		return postgresForward
+	default:
+		return postgresInvalid
+	}
+}
+
 // proxyPostgresConnection completes the client's handshake even while the link is black-holed,
-// and waits dialDelay out, before it dials upstream, which is what a dropped SYN-ACK path and a
-// slow database both leave a client holding: a connected socket nobody is answering on. The
-// kernel completes that handshake on the listening socket, so neither wait is a connection the
-// client sees refused; each is the answer taking its time.
-func proxyPostgresConnection(client net.Conn, upstream string, blackholed *atomic.Bool, dialDelay time.Duration) {
+// before it dials upstream, which is what a dropped SYN-ACK path leaves a client holding: a
+// connected socket nobody is answering on. The kernel completes that handshake on the listening
+// socket, so the wait is not a connection the client sees refused; it is the answer taking its time.
+func proxyPostgresConnection(client net.Conn, upstream string, blackholed *atomic.Bool) {
 	defer client.Close()
 	for blackholed.Load() {
 		time.Sleep(20 * time.Millisecond)
 	}
-	time.Sleep(dialDelay)
 	server, err := net.Dial("tcp", upstream)
 	if err != nil {
 		return
@@ -1498,14 +1956,27 @@ const memoryTestServeEnv = "DISPATCH_MEMORY_TEST_SERVE"
 // its tests measure processes' memory against a runner's 16 GB and were sized at that default.
 var dispatchTestParallelism = 8
 
+var twoBuildCLIDir string
+
 // TestMain runs the package's tests, or, run by a memory test with memoryTestServeEnv set, is that
-// test's Dispatch server. It sets the package's default -parallel (dispatchTestParallelism); go
-// test parses its flags inside m.Run, so a -parallel on the command line still wins. Only TestMain
-// makes a server of a copy a test starts: in a build of these tests without it, such a copy runs
-// the tests, each of which starts copies that run them again. dispatchCopy refuses to start a copy
-// in such a process (dispatchCopyRefusal), and TestACopyStartedAsTheServerRunsMain fails in such a
-// build by name.
+// test's Dispatch server. It sets the package's default -parallel (dispatchTestParallelism) before
+// parsing the command line, so an explicit -parallel still wins. It starts selected builds, and,
+// before running the tests, makes Open's template and the package's two filled templates, the boot
+// test's (issueSessionsBootTemplate) and restoreTemplate
+// (TestKeywordVersionsRestoreWritesEachWholeVectorBack), under storetest.MainEager, so no test pays
+// for them: made by that test's OpenFilled, restoreTemplate's write and fill of the short specs
+// would be in the test's own time. So making it here moves them out of that test, and saves no
+// work. Every run of the binary that runs the tests pays for it, 0.45 to 0.7 s in the pod, where
+// the write and the fill took about 0.35 s in the test's first leaf: the rest is the template's
+// copy of Open's and storetest's checks of it. That is paid by a run of other tests by name too,
+// such as the run of the rows whose bound is on time alone in CI's step "Test the rows whose bound
+// is on time, alone" (.github/workflows/ci-job-envoy-go.yaml). A copy run as the server makes
+// neither template: it runs main and exits before MainEager. Only TestMain makes a server of a copy
+// a test starts: without it, such a copy runs the tests, each of which starts copies that run them
+// again. dispatchCopy refuses to start a copy in such a process (dispatchCopyRefusal), and
+// TestACopyStartedAsTheServerRunsMain fails in such a build by name.
 func TestMain(m *testing.M) {
+	api.PanicOnMisnamedAbsentForTest()
 	if os.Getenv(memoryTestServeEnv) == "1" {
 		main()
 		os.Exit(0)
@@ -1515,7 +1986,29 @@ func TestMain(m *testing.M) {
 			panic("set this package's default -parallel: " + err.Error())
 		}
 	}
-	os.Exit(cmdtest.Run(func() int { return storetest.Main(m) }))
+	flag.Parse()
+	os.Exit(cmdtest.Run(func() int {
+		wait := startDispatchEarlyBuilds()
+		code := storetest.MainEager(m, issueSessionsBootTemplate, restoreTemplate)
+		wait()
+		if dir := newerBuildOverlay.dir; dir != "" {
+			if err := os.RemoveAll(dir); err != nil {
+				fmt.Fprintf(os.Stderr, "remove the newer build's overlay: %v\n", err)
+				if code == 0 {
+					code = 1
+				}
+			}
+		}
+		if twoBuildCLIDir != "" {
+			if err := os.RemoveAll(twoBuildCLIDir); err != nil {
+				fmt.Fprintf(os.Stderr, "remove the current CLI bundle: %v\n", err)
+				if code == 0 {
+					code = 1
+				}
+			}
+		}
+		return code
+	}))
 }
 
 // dispatchCopy is the path of this test binary, which a memory test runs as its Dispatch server
@@ -1544,6 +2037,7 @@ func dispatchCopyRefusal() error {
 // memoryTestServeEnv=1 and no other. While TestMain is in the build no copy reaches it, so this test
 // is what holds the refusal.
 func TestAProcessStartedAsTheServerStartsNoCopy(t *testing.T) {
+	// Not parallel: it sets environment variables for the whole process.
 	fixtureenv.Unset(t, memoryTestServeEnv)
 	if err := dispatchCopyRefusal(); err != nil {
 		t.Fatalf("with %s unset: %v, want no refusal", memoryTestServeEnv, err)
@@ -1612,22 +2106,23 @@ func TestWriteAnchorBlockBackfillReport(t *testing.T) {
 func TestRebuildRefsRefusesWithoutServerURL(t *testing.T) {
 	t.Parallel()
 	var output bytes.Buffer
-	if code := rebuildRefs(context.Background(), "postgres://unused", "  ", &output); code != 1 {
+	if code := rebuildRefs(context.Background(), "postgres://unused", "  ", text.Origins{}, &output); code != 1 {
 		t.Fatalf("rebuild-refs without server URL exited %d, want 1", code)
 	}
-	if !strings.Contains(output.String(), "dispatch.server_url is required") {
-		t.Fatalf("rebuild-refs refusal = %q", output.String())
+	got := output.String()
+	if !strings.Contains(got, "DISPATCH_SERVER_URL") || !strings.Contains(got, "dispatch.serverUrl") || strings.Contains(got, "dispatch.server_url") {
+		t.Fatalf("rebuild-refs refusal = %q, want DISPATCH_SERVER_URL and dispatch.serverUrl, not dispatch.server_url", got)
 	}
 	output.Reset()
-	if code := rebuildRefs(context.Background(), "", "https://dispatch.example", &output); code != 1 || !strings.Contains(output.String(), "DATABASE_URL is required") {
+	if code := rebuildRefs(context.Background(), "", "https://dispatch.example", text.NewOrigins("https://dispatch.example"), &output); code != 1 || !strings.Contains(output.String(), "DATABASE_URL is required") {
 		t.Fatalf("rebuild-refs without DATABASE_URL: code=%d output=%q", code, output.String())
 	}
 }
 
 // An argument envoy-dispatch does not know is refused, never served: the server migrates the
-// database at boot, so `envoy-dispatch census` on an image that predates the subcommand would
-// otherwise apply the very migrations the census was to inspect. backfill-embeddings is one such
-// argument now: the server's embedding queue keeps coverage itself.
+// database at boot, so a subcommand an image does not know would otherwise apply its migrations.
+// backfill-embeddings is one such argument now: the server's embedding queue keeps coverage
+// itself.
 func TestRunSubcommandRefusesAnUnknownSubcommand(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{"cenus", "backfill-embeddings"} {
@@ -1644,90 +2139,6 @@ func TestRunSubcommandRefusesAnUnknownSubcommand(t *testing.T) {
 		if strings.Contains(stderr.String(), "DATABASE_URL") || strings.Contains(stderr.String(), "backfill-embeddings,") {
 			t.Errorf("%s: stderr %q reads like a boot, or still lists backfill-embeddings", name, stderr.String())
 		}
-	}
-}
-
-// The census exits 2 when it could not be taken and 0 when nothing refuses, and prints the report
-// to stdout.
-func TestCensusSubcommandExitCodes(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	var out, errOut bytes.Buffer
-	if code := census(ctx, nil, "", &out, &errOut); code != 2 || !strings.Contains(errOut.String(), "DATABASE_URL is required") {
-		t.Errorf("no URL: exit %d, stderr %q", code, errOut.String())
-	}
-	errOut.Reset()
-	if code := census(ctx, nil, "postgres://nobody:nothing@127.0.0.1:1/none?sslmode=disable&connect_timeout=1", &out, &errOut); code != 2 || !strings.Contains(errOut.String(), "census: connect") {
-		t.Errorf("unreachable: exit %d, stderr %q", code, errOut.String())
-	}
-	if out.Len() != 0 {
-		t.Errorf("a census that could not be taken printed a report: %q", out.String())
-	}
-	database := storetest.Open(t)
-	out.Reset()
-	errOut.Reset()
-	if code := census(ctx, nil, database.Pool.Config().ConnString(), &out, &errOut); code != 0 {
-		t.Fatalf("migrated database: exit %d, stderr %q, stdout %q", code, errOut.String(), out.String())
-	}
-	if !strings.Contains(out.String(), "no pending migration") || !strings.HasSuffix(strings.TrimSpace(out.String()), "census: ok") {
-		t.Errorf("stdout:\n%s", out.String())
-	}
-}
-
-// pgmigrate.Census already prefixes its errors with "census:", so the command prints that
-// prefix once when a census cannot be taken.
-func TestCensusSubcommandPrintsACensusErrorWithOnePrefix(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	var out, errOut bytes.Buffer
-	if code := census(context.Background(), nil, database.Pool.Config().ConnString()+"&search_path=nosuch", &out, &errOut); code != 2 {
-		t.Fatalf("exit %d, want 2; stderr %q", code, errOut.String())
-	}
-	const want = "census: the connection's search_path names no schema that exists, so current_schema() is null: the census would find neither schema_migrations nor any table, and the runner can create neither; name an existing schema in the search_path\n"
-	if got := errOut.String(); got != want {
-		t.Errorf("stderr = %q, want %q", got, want)
-	}
-}
-
-// A database at 52 holding a row 0053's check refuses is refused by the embedded 0053 census,
-// exit 1, and the report names the migration, the count and the census file.
-func TestCensusSubcommandExitsOneWhenAPendingMigrationsCensusCountsRows(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	database := storetest.Open(t)
-	if _, err := database.Pool.Exec(ctx, `
-		alter table asks drop constraint asks_approval_kind_check;
-		delete from schema_migrations where version >= 53;
-		-- The template already applied 0068, which dropped users, and 0111, which dropped
-		-- delivery_settings.production_job_name; a database at 52 still has both.
-		create table users (login text primary key);
-		alter table delivery_settings add column production_job_name text;
-		-- CORE's default assignee has signed in, so 20261116015736's census counts no project
-		-- the owner fill would leave without an owner, and 0053's is the one refusal.
-		insert into people (email) values ('alice');
-		insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice');
-		insert into issues (key, project_key, number, title, created_by, rank)
-			values ('CORE-1', 'CORE', 1, 'Spec', '{"kind":"session","id":"s"}', 'U');
-		insert into asks (issue_key, author, question, options, kind, approval)
-			values ('CORE-1', '{"kind":"session","id":"s"}', 'A question?', '[]', 'question', '{}');
-	`); err != nil {
-		t.Fatalf("seed a database at 52 with a row 0053 refuses: %v", err)
-	}
-	var out, errOut bytes.Buffer
-	if code := census(ctx, nil, database.Pool.Config().ConnString(), &out, &errOut); code != 1 {
-		t.Fatalf("exit %d, want 1; stderr %q, stdout:\n%s", code, errOut.String(), out.String())
-	}
-	for _, want := range []string{
-		"census: schema version 52 (schema_migrations); pending: 0053_asks_approval_kind_check.up.sql, 0054_message_delivery_acceptance.up.sql, 0055_broadcast_idempotency_keys.up.sql",
-		"census: REFUSED 0053_asks_approval_kind_check.up.sql: its census counts 1 (0053_asks_approval_kind_check.census.sql)",
-		"census: 0055_broadcast_idempotency_keys.up.sql touches broadcasts: 0 rows, ",
-	} {
-		if !strings.Contains(out.String(), want) {
-			t.Errorf("stdout lacks %q:\n%s", want, out.String())
-		}
-	}
-	if last := strings.TrimSpace(out.String()); !strings.HasSuffix(last, "census: REFUSED (1 reason)") {
-		t.Errorf("stdout does not end with the verdict:\n%s", out.String())
 	}
 }
 
@@ -1824,6 +2235,24 @@ func TestResolveBootConfigDevSignInRequiresCookieIdentity(t *testing.T) {
 	}))
 	if err == nil || !strings.Contains(err.Error(), "DISPATCH_IDENTITY") {
 		t.Fatalf("header identity: err = %v, want a refusal naming DISPATCH_IDENTITY", err)
+	}
+}
+
+// Header identity reads identity.UserHeader alone, so no setting can make it read a credential
+// header as a person: any other name is refused, naming the one it reads, and every spelling of
+// that one is accepted.
+func TestResolveBootConfigHeaderIdentityReadsItsOwnHeaderAlone(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"Authorization", "Cookie", "Proxy-Authorization", "X-Forwarded-User"} {
+		_, err := resolveBootConfig(envGetter(headerIdentityEnvironment(map[string]string{"DISPATCH_IDENTITY": "header:" + name})))
+		if err == nil || !strings.Contains(err.Error(), name) || !strings.Contains(err.Error(), "header:X-Dispatch-User") {
+			t.Errorf("DISPATCH_IDENTITY=header:%s: err = %v, want a refusal naming it and header:X-Dispatch-User", name, err)
+		}
+	}
+	for _, name := range []string{"X-Dispatch-User", "x-dispatch-user", " X-DISPATCH-USER "} {
+		if _, err := resolveBootConfig(envGetter(headerIdentityEnvironment(map[string]string{"DISPATCH_IDENTITY": "header:" + name}))); err != nil {
+			t.Errorf("DISPATCH_IDENTITY=header:%s: %v, want accepted", name, err)
+		}
 	}
 }
 
@@ -2013,16 +2442,25 @@ const devSignInOrigin = "http://127.0.0.1:8799"
 
 // With the flag a loopback client acts as any person it names, and a person can have the App probe
 // and import any repository it is installed on, so an App private key from the environment may
-// sign calls only to a loopback host.
+// sign calls only to a loopback host. The refusal quotes the base through redact.URL, which
+// prints a plain http(s) URL as written. A base with user info, a query or a fragment, and one
+// that is no absolute http(s) URL with a host (one that does not parse among them), never reaches
+// it: boot refuses each by the setting alone (TestDispatchsURLSettingsRefuseACredentialByTheSettingAlone,
+// TestGitHubAPIBaseRefusesAValueThatIsNoHTTPURL).
 func TestDevSignInRefusesAnAppKeyThatReachesGitHub(t *testing.T) {
 	t.Parallel()
 	withKey := &auth.AppConfig{ClientID: "Iv1.app", PEM: "app private key"}
 	fromEnv := appCredentialSource{}
 	// Unset, the App calls https://api.github.com.
-	for _, base := range []string{"", "https://api.github.com", "http://10.0.0.5:9022", "http://127.0.0.1@api.github.com"} {
+	for base, shown := range map[string]string{
+		"":                               "",
+		"https://api.github.com":         "https://api.github.com",
+		"http://10.0.0.5:9022":           "http://10.0.0.5:9022",
+		"https://ghe.example.com/api/v3": "https://ghe.example.com/api/v3",
+	} {
 		err := devSignInLoadedFence(devSignInBoot(t, map[string]string{"DISPATCH_GITHUB_API_BASE": base}), devSignInOrigin, withKey, fromEnv)
-		if err == nil || !strings.Contains(err.Error(), "DISPATCH_GITHUB_API_BASE="+strconv.Quote(base)) || !strings.Contains(err.Error(), "DISPATCH_APP_PEM_B64") {
-			t.Errorf("DISPATCH_GITHUB_API_BASE=%q: err = %v, want a refusal naming DISPATCH_GITHUB_API_BASE and DISPATCH_APP_PEM_B64", base, err)
+		if err == nil || !strings.Contains(err.Error(), "DISPATCH_GITHUB_API_BASE="+strconv.Quote(shown)) || !strings.Contains(err.Error(), "DISPATCH_APP_PEM_B64") {
+			t.Errorf("DISPATCH_GITHUB_API_BASE=%q: err = %v, want a refusal naming DISPATCH_GITHUB_API_BASE=%q and DISPATCH_APP_PEM_B64", base, err, shown)
 		}
 	}
 	// The e2e harness points the App at its fake GitHub on 127.0.0.1 (packages/dispatch/e2e/run-server.sh).
@@ -2172,8 +2610,10 @@ func rowHoldsBytes(t *testing.T, database *store.Store, number int) bool {
 	return held
 }
 
-// runBackfillFiles runs envoy-dispatch backfill-files with args against database and bucket, and
-// returns its exit code and what it wrote to stdout and stderr.
+// runBackfillFiles runs envoy-dispatch backfill-files with args against database and bucket
+// through runSubcommand, as the command line does, so its store comes from files.Open and the
+// process's AWS settings (filestest.ServeS3). It returns its exit code and what it wrote to stdout
+// and stderr.
 func runBackfillFiles(t *testing.T, database *store.Store, bucket string, args ...string) (int, string) {
 	t.Helper()
 	env := envGetter(map[string]string{"DATABASE_URL": database.Pool.Config().ConnString(), "DISPATCH_FILE_STORE_BUCKET": bucket})
@@ -2182,52 +2622,78 @@ func runBackfillFiles(t *testing.T, database *store.Store, bucket string, args .
 	return code, stdout.String() + stderr.String()
 }
 
+// runBackfillFilesWithS3 runs backfillFiles with args against database and bucket, its store
+// opened on fake's configuration for any bucket name, so a bucket fake does not hold reaches fake
+// too. That opener sets and needs no environment variable, which lets a caller run in parallel;
+// runBackfillFiles keeps the runSubcommand route. It returns the exit code and what it wrote.
+func runBackfillFilesWithS3(database *store.Store, fake *filestest.S3, bucket string, args ...string) (int, string) {
+	openStore := func(_ context.Context, setting string) (files.Store, error) {
+		return files.NewS3FromConfig(fake.Config(), setting), nil
+	}
+	var out bytes.Buffer
+	code := backfillFiles(context.Background(), args, database.Pool.Config().ConnString(), bucket, openStore, &out)
+	return code, out.String()
+}
+
+// The backfill-files row passes its arguments to backfillFiles. Without them, this call exits 1
+// with "DISPATCH_FILE_STORE_BUCKET is required" rather than refusing the two flags.
+func TestTheBackfillFilesSubcommandPassesItsFlagsOn(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	var stdout, stderr bytes.Buffer
+	code := runSubcommand(ctx, []string{"backfill-files", "--verify-only", "--restore"}, envGetter(nil), &stdout, &stderr)
+	const want = "backfill-files: --verify-only and --restore cannot both be set\n"
+	if code != 2 || stdout.String() != want {
+		t.Fatalf("backfill-files --verify-only --restore: exit %d, stdout %q, stderr %q; want exit 2 and stdout %q", code, stdout.String(), stderr.String(), want)
+	}
+}
+
 // envoy-dispatch backfill-files moves every file row's bytes into the bucket and exits 0, and
 // exits 1 when it stops short; --verify-only exits 0 while every moved file reads back and 1 once
 // one does not. Those exit codes are what an operator's script reads before it trusts that the
 // rows' bytes are safe to have cleared.
 func TestBackfillFilesExitsNonZeroUntilEveryFileReadsBackFromTheBucket(t *testing.T) {
-	// Not parallel: it sets environment variables for the whole process.
+	t.Parallel()
 	database := storetest.Open(t)
 	const bucket = "example-files-bucket"
-	fake := filestest.ServeS3(t, bucket)
+	fake := filestest.NewS3Server(t, bucket)
 	body := seedBackfillFile(t, database)
 	key := files.Key(files.SHA256(body))
 
-	if code, out := runBackfillFiles(t, database, bucket, "--verify-everything"); code != 2 {
+	if code, out := runBackfillFilesWithS3(database, fake, bucket, "--verify-everything"); code != 2 {
 		t.Fatalf("backfill-files --verify-everything: exit %d, want 2:\n%s", code, out)
 	}
 	// A bucket that does not answer stops the run before any row is touched.
-	if code, out := runBackfillFiles(t, database, "example-missing-bucket"); code != 1 || !strings.Contains(out, "not reachable") || !rowHoldsBytes(t, database, 1) {
+	if code, out := runBackfillFilesWithS3(database, fake, "example-missing-bucket"); code != 1 || !strings.Contains(out, "not reachable") || !rowHoldsBytes(t, database, 1) {
 		t.Fatalf("backfill-files against a missing bucket: exit %d, row holds bytes %t, want exit 1 with the row untouched:\n%s", code, rowHoldsBytes(t, database, 1), out)
 	}
 
-	if code, out := runBackfillFiles(t, database, bucket); code != 0 || rowHoldsBytes(t, database, 1) {
+	if code, out := runBackfillFilesWithS3(database, fake, bucket); code != 0 || rowHoldsBytes(t, database, 1) {
 		t.Fatalf("backfill-files: exit %d, row holds bytes %t, want exit 0 with the row cleared:\n%s", code, rowHoldsBytes(t, database, 1), out)
 	}
 	if _, stored, held := fake.Object(key); !held || !bytes.Equal(stored, body) {
 		t.Fatalf("the bucket holds %d bytes under %s (held %t), want the file", len(stored), key, held)
 	}
-	if code, out := runBackfillFiles(t, database, bucket, "--verify-only"); code != 0 || !strings.Contains(out, "verified=1 bytes=0 failed=0") {
+	if code, out := runBackfillFilesWithS3(database, fake, bucket, "--verify-only"); code != 0 || !strings.Contains(out, "verified=1 bytes=0 failed=0") {
 		t.Fatalf("backfill-files --verify-only: exit %d, want 0 with the one file verified:\n%s", code, out)
 	}
-	if code, out := runBackfillFiles(t, database, bucket, "--verify-only", "--restore"); code != 2 {
+	if code, out := runBackfillFilesWithS3(database, fake, bucket, "--verify-only", "--restore"); code != 2 {
 		t.Fatalf("backfill-files --verify-only --restore: exit %d, want 2:\n%s", code, out)
 	}
 
 	// The rollback writes the bytes back from the bucket; a backfill moves them out again.
-	if code, out := runBackfillFiles(t, database, bucket, "--restore"); code != 0 || !strings.Contains(out, "restored=1") || !rowHoldsBytes(t, database, 1) {
+	if code, out := runBackfillFilesWithS3(database, fake, bucket, "--restore"); code != 0 || !strings.Contains(out, "restored=1") || !rowHoldsBytes(t, database, 1) {
 		t.Fatalf("backfill-files --restore: exit %d, row holds bytes %t, want exit 0 with the row filled:\n%s", code, rowHoldsBytes(t, database, 1), out)
 	}
-	if code, out := runBackfillFiles(t, database, bucket); code != 0 || rowHoldsBytes(t, database, 1) {
+	if code, out := runBackfillFilesWithS3(database, fake, bucket); code != 0 || rowHoldsBytes(t, database, 1) {
 		t.Fatalf("backfill-files after a restore: exit %d, row holds bytes %t, want exit 0 with the row cleared again:\n%s", code, rowHoldsBytes(t, database, 1), out)
 	}
 
 	fake.DeleteObject(key)
-	if code, out := runBackfillFiles(t, database, bucket, "--verify-only"); code != 1 || !strings.Contains(out, "failed=1") {
+	if code, out := runBackfillFilesWithS3(database, fake, bucket, "--verify-only"); code != 1 || !strings.Contains(out, "failed=1") {
 		t.Fatalf("backfill-files --verify-only with the object gone: exit %d, want 1 naming the failure:\n%s", code, out)
 	}
-	if code, out := runBackfillFiles(t, database, bucket, "--restore"); code != 1 || !strings.Contains(out, "FAILED version") || rowHoldsBytes(t, database, 1) {
+	if code, out := runBackfillFilesWithS3(database, fake, bucket, "--restore"); code != 1 || !strings.Contains(out, "FAILED version") || rowHoldsBytes(t, database, 1) {
 		t.Fatalf("backfill-files --restore with the object gone: exit %d, row holds bytes %t, want exit 1 with the row left empty:\n%s", code, rowHoldsBytes(t, database, 1), out)
 	}
 
@@ -2235,7 +2701,7 @@ func TestBackfillFilesExitsNonZeroUntilEveryFileReadsBackFromTheBucket(t *testin
 	// and every other row still moved.
 	addBackfillVersion(t, database, 2, []byte("other bytes"), files.SHA256(body))
 	addBackfillVersion(t, database, 3, []byte("sound bytes"), files.SHA256([]byte("sound bytes")))
-	if code, out := runBackfillFiles(t, database, bucket); code != 1 || !strings.Contains(out, "FAILED version") || !rowHoldsBytes(t, database, 2) || rowHoldsBytes(t, database, 3) {
+	if code, out := runBackfillFilesWithS3(database, fake, bucket); code != 1 || !strings.Contains(out, "FAILED version") || !rowHoldsBytes(t, database, 2) || rowHoldsBytes(t, database, 3) {
 		t.Fatalf("backfill-files over a row it cannot move: exit %d, corrupt row holds bytes %t, sound row holds bytes %t, want exit 1 with the corrupt row untouched and the sound row moved:\n%s", code, rowHoldsBytes(t, database, 2), rowHoldsBytes(t, database, 3), out)
 	}
 }
@@ -2246,43 +2712,349 @@ func TestBackfillFilesExitsNonZeroUntilEveryFileReadsBackFromTheBucket(t *testin
 // fleet columns, which registers no file_store. --verify-only and --restore, which take no bytes
 // out of a row, still run. Once those rows lapse, the backfill moves the row.
 func TestBackfillFilesRefusesWhileAProcessWithoutABucketIsLive(t *testing.T) {
-	// Not parallel: it sets environment variables for the whole process.
+	t.Parallel()
 	database := storetest.Open(t)
 	const bucket = "example-files-bucket"
-	filestest.ServeS3(t, bucket)
+	fake := filestest.NewS3Server(t, bucket)
 	ctx := context.Background()
 	seedBackfillFile(t, database)
 	var bucketless, older string
 	// The bucketless process is this build's, started without DISPATCH_FILE_STORE_BUCKET, so its
-	// row names this build's owner lock protocol; the older one's, like its build, names none.
+	// row names this build's owner lock protocol (processes.Register).
 	if err := database.Pool.QueryRow(ctx, `
 		insert into server_processes (instance, commit, signing_keys, schema_version, schema_creatable, file_store, owner_lock_protocol)
-		values (gen_random_uuid(), 'bucketless0commit', '{fingerprint}', 1, 1, false, $1) returning instance::text`, store.OwnerLockProtocol).Scan(&bucketless); err != nil {
+		values (gen_random_uuid(), 'bucketless0commit', '{fingerprint}', 1, 1, false, $1) returning instance::text`,
+		store.OwnerLockProtocol).Scan(&bucketless); err != nil {
 		t.Fatalf("add a bucketless server process: %v", err)
 	}
+	// A build that predates the fleet columns predates the owner lock protocol too: its row reads 0.
 	if err := database.Pool.QueryRow(ctx, `
 		insert into server_processes (instance, commit, signing_keys) values (gen_random_uuid(), 'older0commit', '{fingerprint}')
 		returning instance::text`).Scan(&older); err != nil {
 		t.Fatalf("add a server process of a build that predates the fleet columns: %v", err)
 	}
 
-	code, out := runBackfillFiles(t, database, bucket)
+	code, out := runBackfillFilesWithS3(database, fake, bucket)
 	if code != 1 || !rowHoldsBytes(t, database, 1) || !strings.Contains(out, bucketless) || !strings.Contains(out, older) {
 		t.Fatalf("backfill-files beside live processes without a bucket: exit %d, row holds bytes %t, want exit 1 naming %s and %s with the row untouched:\n%s",
 			code, rowHoldsBytes(t, database, 1), bucketless, older, out)
 	}
-	if code, out := runBackfillFiles(t, database, bucket, "--verify-only"); code != 0 {
+	if code, out := runBackfillFilesWithS3(database, fake, bucket, "--verify-only"); code != 0 {
 		t.Fatalf("backfill-files --verify-only beside them: exit %d, want 0:\n%s", code, out)
 	}
-	if code, out := runBackfillFiles(t, database, bucket, "--restore"); code != 0 {
+	if code, out := runBackfillFilesWithS3(database, fake, bucket, "--restore"); code != 0 {
 		t.Fatalf("backfill-files --restore beside them: exit %d, want 0:\n%s", code, out)
 	}
 
 	if _, err := database.Pool.Exec(ctx, `update server_processes set heartbeat_at = now() - interval '1 hour'`); err != nil {
 		t.Fatalf("let the processes lapse: %v", err)
 	}
-	if code, out := runBackfillFiles(t, database, bucket); code != 0 || rowHoldsBytes(t, database, 1) {
+	if code, out := runBackfillFilesWithS3(database, fake, bucket); code != 0 || rowHoldsBytes(t, database, 1) {
 		t.Fatalf("backfill-files once they lapsed: exit %d, row holds bytes %t, want exit 0 with the row cleared:\n%s", code, rowHoldsBytes(t, database, 1), out)
+	}
+}
+
+// runKeywordVersionsRestore runs envoy-dispatch keyword-versions-restore against database and
+// returns its exit code and what it wrote to stdout and stderr.
+func runKeywordVersionsRestore(t *testing.T, database *store.Store) (int, string) {
+	t.Helper()
+	env := envGetter(map[string]string{"DATABASE_URL": database.Pool.Config().ConnString()})
+	var stdout, stderr bytes.Buffer
+	code := runSubcommand(t.Context(), []string{"keyword-versions-restore"}, env, &stdout, &stderr)
+	return code, stdout.String() + stderr.String()
+}
+
+// envoy-dispatch keyword-versions-restore is the rollback of the keyword table's spec vectors: it
+// writes each issue version the pass narrowed whole again and deletes every mark. The test runs the
+// subcommand as the binary does (runKeywordVersionsRestore) over a fixture of short specs that
+// holds each kind of version the pass and the restore handle, and a comment, a message and an ask
+// (textversionstest.WriteVersionKinds), filled with every row whole (textversions.FillToHorizon):
+// a clone of restoreTemplate, which the binary writes and fills once, before the tests. It has four
+// leaves over that one database, each starting from the state the one before it leaves, so each
+// runs only where the one before it passed.
+//
+// The first sweeps the fixture (textversions.SweepToEnd): the sweep narrows replaced versions and
+// marks them 'version', and keeps whole, marked 'row', the rows of the version whose stored
+// document vector differs and of the version with no markdown. At each cut of the fixture the
+// relation a search at a past time reads (store.TextVersions) answers the same issue versions with
+// the same vectors after the sweep as with every row whole.
+//
+// The second registers a live process of this build (processes.Register), whose pass would narrow
+// each version again, beside none of an earlier build: the restore exits 1 naming that process's
+// id and commit, and writes no row and deletes no mark.
+//
+// Before the third, the parent holds every pass with a process of the earlier build
+// (textversionstest.HoldSpecVectors), beside which the restore runs from then on. The third takes
+// away the vector of the spec version a row in the middle of the marks names: the restore writes
+// every other row marked 'version' whole and exits 1 naming each row that names the gone vector,
+// which keeps its mark. The fixture's narrowed rows fit one batch of the restore's default bounds,
+// so it writes them in one transaction: the check of that fails only where the rows bound is
+// lowered below their count or the byte bound below their bytes, a zero byte bound among them. A
+// zero rows bound would make each batch read no mark, so the restore would never end.
+// textversions' TestTheRestoreWritesInBatchesWithinItsBounds proves the batches themselves, with
+// low bounds.
+//
+// The fourth gives the vector back: a run writes the rows that name it and exits 0, and the next
+// writes nothing. No mark is left, each row of the table, the posts' rows included, holds the
+// vector it held before the sweep, and each cut answers as with every row whole.
+//
+// The registration and the hold both stand until the parent test ends, whose cleanups deregister
+// and delete them: a hold deleted when the third leaf ends would leave the fourth beside the process
+// of this build alone, which the restore refuses. Each run's line counts no mark of a table a reset
+// emptied (stale=0): every mark carries the token of the cursor row the fill wrote.
+func TestKeywordVersionsRestoreWritesEachWholeVectorBack(t *testing.T) {
+	t.Parallel()
+	database := storetest.OpenFilled(t, restoreTemplate)
+	parent := t
+	// What a leaf leaves for the ones after it: the md5 of each row's vector with every row whole
+	// and after the sweep, the fixture's cuts and the issue versions at each with every row whole,
+	// the rows marked 'version', and the spec version whose vector the third leaf takes away, with
+	// its markdown and the rows that name it.
+	var (
+		whole, sweptVectors map[string]string
+		cuts                []time.Time
+		atCuts              []string
+		narrowed            []string
+		artifact, markdown  string
+		number              int
+		gone                []string
+	)
+
+	if !t.Run("the sweep narrows each replaced version and every cut answers as with each row whole", func(t *testing.T) {
+		ctx := t.Context()
+		whole = textversionstest.RowVectors(t, database)
+		cuts = keywordFixtureCuts(t, database)
+		atCuts = issueVersionsAtCuts(t, database, cuts)
+		swept, err := textversions.SweepToEnd(ctx, database)
+		if err != nil || swept.Narrowed == 0 || swept.KeptWhole == 0 {
+			t.Fatalf("the sweep did %+v, %v; want rows narrowed and rows kept whole", swept, err)
+		}
+		requireIssueVersionsAtCuts(t, database, cuts, atCuts, "after the sweep")
+		narrowed = textversionstest.MarkedKeys(t, database, "version")
+		kept := textversionstest.MarkedKeys(t, database, "row")
+		if len(narrowed) != swept.Narrowed || len(kept) != swept.KeptWhole {
+			t.Fatalf("the sweep narrowed %d rows and kept %d whole; the table holds %d marked 'version' and %d marked 'row'",
+				swept.Narrowed, swept.KeptWhole, len(narrowed), len(kept))
+		}
+		for _, special := range []struct {
+			what    string
+			version textversionstest.SpecVersion
+		}{{"a differing stored document vector", restoreKinds.Differing}, {"no markdown", restoreKinds.NoMarkdown}} {
+			marks := keywordSpecVersionMarks(t, database, special.version)
+			if len(marks) == 0 || slices.ContainsFunc(marks, func(mark string) bool { return !strings.HasSuffix(mark, "=row") }) {
+				t.Errorf("the issue rows that name the version with %s (%+v) are marked %v; want one or more, each 'row'", special.what, special.version, marks)
+			}
+		}
+		sweptVectors = textversionstest.RowVectors(t, database)
+		t.Logf("the sweep narrowed %d rows and kept %d whole; %d cuts compared", swept.Narrowed, swept.KeptWhole, len(cuts))
+	}) {
+		return
+	}
+
+	if !t.Run("beside a live process of this build it refuses and writes nothing", func(t *testing.T) {
+		// A live process of this build, and none of an earlier build: its pass would narrow again.
+		// It is deregistered when the parent test ends, so the later leaves restore beside it too.
+		const commit = "restore0commit"
+		registration, err := processes.Register(t.Context(), database.Pool, processes.Instance{
+			Commit: commit, SigningKeys: []string{"keyword-versions-restore-test-key"},
+		})
+		if err != nil {
+			t.Fatalf("register a live server process of this build: %v", err)
+		}
+		parent.Cleanup(func() {
+			if err := registration.Deregister(context.Background()); err != nil {
+				parent.Errorf("deregister the live server process of this build: %v", err)
+			}
+		})
+		code, out := runKeywordVersionsRestore(t, database)
+		if code != 1 || !strings.Contains(out, "keyword-versions-restore: written=0 failed=0 stale=0\n") ||
+			!strings.Contains(out, "keyword-versions-restore: refused: ") || !strings.Contains(out, registration.ID+" (commit "+commit+", started ") {
+			t.Fatalf("keyword-versions-restore beside a live process of this build: exit %d, want exit 1 naming %s (commit %s) and writing nothing:\n%s",
+				code, registration.ID, commit, out)
+		}
+		if !maps.Equal(textversionstest.RowVectors(t, database), sweptVectors) || !slices.Equal(textversionstest.MarkedKeys(t, database, "version"), narrowed) {
+			t.Fatalf("keyword-versions-restore wrote while it refused:\n%s", out)
+		}
+		t.Logf("the refused run printed:\n%s", out)
+	}) {
+		return
+	}
+
+	// From here on a process of the earlier build holds every pass, so the restore runs beside it.
+	// The hold is the parent test's, whose cleanup deletes its row, so the fourth leaf restores
+	// beside it too.
+	textversionstest.HoldSpecVectors(t, database)
+
+	if !t.Run("with one spec vector gone it writes every other narrowed version in one transaction and names the rows it left", func(t *testing.T) {
+		ctx := t.Context()
+		// The spec version a row in the middle of the marks names loses its vector first, with the
+		// markdown its trigger makes it of, as TestTheSpecVectorSweepNamesAVectorThatChanged takes
+		// one away.
+		middle := narrowed[len(narrowed)/2]
+		if err := database.Pool.QueryRow(ctx, `
+			select v.spec_artifact_id::text, v.spec_version, av.markdown
+			  from search_text_versions v join artifact_versions av on av.artifact_id = v.spec_artifact_id and av.number = v.spec_version
+			 where v.kind = 'issue' and v.id || '/' || v.event_seq = $1`, middle).Scan(&artifact, &number, &markdown); err != nil {
+			t.Fatalf("read the spec version %s names: %v", middle, err)
+		}
+		if err := database.Pool.QueryRow(ctx, `
+			select array_agg(s.id || '/' || s.event_seq order by s.id, s.event_seq)
+			  from search_text_versions_spec s join search_text_versions v on v.kind = 'issue' and v.id = s.id and v.event_seq = s.event_seq
+			 where s.spec_vector = 'version' and v.spec_artifact_id = $1::uuid and v.spec_version = $2`, artifact, number).Scan(&gone); err != nil {
+			t.Fatalf("read the rows that name spec version %d of %s: %v", number, artifact, err)
+		}
+		if len(gone) == 0 || len(gone) > 10 {
+			t.Fatalf("%d rows marked 'version' name spec version %d of %s (%v); the line names ten at most, and the test needs one to ten", len(gone), number, artifact, gone)
+		}
+		if _, err := database.Pool.Exec(ctx, `update artifact_versions set markdown = null where artifact_id = $1::uuid and number = $2`, artifact, number); err != nil {
+			t.Fatalf("take away the vector of spec version %d of %s: %v", number, artifact, err)
+		}
+		code, out := runKeywordVersionsRestore(t, database)
+		want := fmt.Sprintf("keyword-versions-restore: written=%d failed=%d stale=0 failed_rows=%s\n", len(narrowed)-len(gone), len(gone), strings.Join(gone, ","))
+		if code != 1 || !strings.Contains(out, want) {
+			t.Fatalf("keyword-versions-restore with spec version %d of %s gone: exit %d, want exit 1 and the line %q:\n%s", number, artifact, code, want, out)
+		}
+		left := textversionstest.MarkedKeys(t, database, "version")
+		if !slices.Equal(left, gone) || len(textversionstest.MarkedKeys(t, database, "row")) != 0 {
+			t.Fatalf("after the restore the table holds the 'version' marks %v and %d 'row' marks; want the marks of %v alone",
+				left, len(textversionstest.MarkedKeys(t, database, "row")), gone)
+		}
+		t.Logf("the run with a spec vector gone printed:\n%s", out)
+
+		// The rows it wrote, all in the one transaction of its one batch: the fixture's narrowed
+		// rows fit one batch of the restore's default bounds (textversions' newFiller).
+		var written []string
+		for _, key := range narrowed {
+			if !slices.Contains(left, key) {
+				written = append(written, key)
+			}
+		}
+		var transactions int
+		if err := database.Pool.QueryRow(ctx, `
+			select count(distinct v.xmin::text)
+			  from search_text_versions v
+			 where v.kind = 'issue' and v.id || '/' || v.event_seq = any($1::text[])`,
+			written).Scan(&transactions); err != nil {
+			t.Fatalf("read the transactions that wrote the restored rows: %v", err)
+		}
+		if transactions != 1 {
+			t.Errorf("the restore wrote %d rows in %d transactions; want one, since they fit one batch of the restore's default bounds", len(written), transactions)
+		}
+	}) {
+		return
+	}
+
+	t.Run("with the vector back it writes those rows, then nothing, and each row and each cut is as before the sweep", func(t *testing.T) {
+		// The vector back, as its trigger makes it: a run writes the rows that name it, and the next
+		// has nothing left to write.
+		if _, err := database.Pool.Exec(t.Context(), `update artifact_versions set markdown = $3 where artifact_id = $1::uuid and number = $2`, artifact, number, markdown); err != nil {
+			t.Fatalf("give spec version %d of %s its markdown back: %v", number, artifact, err)
+		}
+		code, out := runKeywordVersionsRestore(t, database)
+		if want := fmt.Sprintf("keyword-versions-restore: written=%d failed=0 stale=0\n", len(gone)); code != 0 || !strings.Contains(out, want) {
+			t.Fatalf("keyword-versions-restore with the vector back: exit %d, want exit 0 and the line %q:\n%s", code, want, out)
+		}
+		if code, out := runKeywordVersionsRestore(t, database); code != 0 || !strings.Contains(out, "keyword-versions-restore: written=0 failed=0 stale=0\n") {
+			t.Fatalf("keyword-versions-restore over a table with no mark: exit %d, want exit 0 writing nothing:\n%s", code, out)
+		}
+		if marks := len(textversionstest.MarkedKeys(t, database, "version")) + len(textversionstest.MarkedKeys(t, database, "row")); marks != 0 {
+			t.Fatalf("after the restore the table holds %d marks; want none", marks)
+		}
+		restored := textversionstest.RowVectors(t, database)
+		kinds := map[string]int{}
+		var differing []string
+		for key, vector := range whole {
+			kind, _, _ := strings.Cut(key, "/")
+			kinds[kind]++
+			if restored[key] != vector {
+				differing = append(differing, key)
+			}
+		}
+		slices.Sort(differing)
+		if len(differing) > 0 || len(restored) != len(whole) {
+			t.Errorf("after the restore the table holds %d rows, of which %d hold another vector than before the sweep (the first: %v); want its %d rows each as it was",
+				len(restored), len(differing), differing[:min(len(differing), 10)], len(whole))
+		}
+		// The posts' rows are among those compared: the restore writes issue rows alone, and leaves
+		// each of theirs as the fill wrote it.
+		for _, post := range []string{"comment", "message", "ask"} {
+			if kinds[post] == 0 {
+				t.Errorf("the table held no %s row before the sweep (its rows by kind: %v); the fixture must hold one", post, kinds)
+			}
+		}
+		requireIssueVersionsAtCuts(t, database, cuts, atCuts, "after the restore")
+		t.Logf("once the vector was back the restore wrote %d rows; each row, by kind %v, holds its vector from before the sweep; %d cuts compared",
+			len(gone), kinds, len(cuts))
+	})
+}
+
+// keywordSpecVersionMarks is the mark search_text_versions_spec holds for each issue row of the
+// keyword table that names version, in key order, each as "<key>/<event_seq>=<mark>", the mark
+// empty for a row it does not mark.
+func keywordSpecVersionMarks(t *testing.T, database *store.Store, version textversionstest.SpecVersion) []string {
+	t.Helper()
+	rows, err := database.Pool.Query(t.Context(), `
+		select v.id || '/' || v.event_seq || '=' || coalesce(s.spec_vector, '')
+		  from search_text_versions v
+		  left join search_text_versions_spec s on s.id = v.id and s.event_seq = v.event_seq
+		 where v.kind = 'issue' and v.id = $1 and v.spec_artifact_id = $2::uuid and v.spec_version = $3
+		 order by v.id, v.event_seq`, version.Issue, version.Artifact, version.Number)
+	if err != nil {
+		t.Fatalf("read the marks of the issue rows that name %+v: %v", version, err)
+	}
+	marks, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the marks of the issue rows that name %+v: %v", version, err)
+	}
+	return marks
+}
+
+// keywordFixtureCuts is the time of each event of database's log, in order: each a cut of the
+// fixture, at which the version each item's event started holds.
+func keywordFixtureCuts(t *testing.T, database *store.Store) []time.Time {
+	t.Helper()
+	rows, err := database.Pool.Query(t.Context(), `select distinct created_at from events order by 1`)
+	if err != nil {
+		t.Fatalf("read the events' times: %v", err)
+	}
+	cuts, err := pgx.CollectRows(rows, pgx.RowTo[time.Time])
+	if err != nil || len(cuts) == 0 {
+		t.Fatalf("read the events' times: %d, %v; want some", len(cuts), err)
+	}
+	return cuts
+}
+
+// issueVersionsAtCuts is, at each of cuts, the issue versions the relation a search at a past
+// time reads answers (store.TextVersions) with the md5 of the search each answers, which the
+// statement matches and ranks on: one line a cut, each version as "<key>/<event_seq>=<md5>".
+func issueVersionsAtCuts(t *testing.T, database *store.Store, cuts []time.Time) []string {
+	t.Helper()
+	answers := make([]string, len(cuts))
+	for index, cut := range cuts {
+		if err := database.Pool.QueryRow(t.Context(), `
+			select coalesce(string_agg(r.id || '/' || r.event_seq || '=' || md5(r.search::text), ',' order by r.id, r.event_seq), '')
+			  from `+store.TextVersions{Cut: cut}.SQL()+` r
+			 where r.kind = 'issue'`).Scan(&answers[index]); err != nil {
+			t.Fatalf("read the issue versions at %s: %v", cut, err)
+		}
+	}
+	return answers
+}
+
+// requireIssueVersionsAtCuts fails the test, naming the first cuts where it differs, unless the
+// relation answers at each of cuts what want holds (issueVersionsAtCuts).
+func requireIssueVersionsAtCuts(t *testing.T, database *store.Store, cuts []time.Time, want []string, when string) {
+	t.Helper()
+	got := issueVersionsAtCuts(t, database, cuts)
+	var differing []string
+	for index, cut := range cuts {
+		if got[index] != want[index] {
+			differing = append(differing, cut.UTC().Format(time.RFC3339Nano))
+		}
+	}
+	if len(differing) > 0 {
+		t.Errorf("%s the relation answers %d of the fixture's %d cuts otherwise than with every row whole, the first at %v",
+			when, len(differing), len(cuts), differing[:min(len(differing), 5)])
 	}
 }
 
@@ -2299,6 +3071,30 @@ func TestExplainMigrateErrorNamesTheDeploymentBootstrapOnAVectorPermissionDenial
 	}
 }
 
+// A pg_textsearch migration error keeps Postgres's words and names the server setup needed
+// when the extension is unavailable or its library is not preloaded.
+func TestExplainMigrateErrorNamesWhatTheServerNeedsForPgTextsearch(t *testing.T) {
+	t.Parallel()
+	for name, pgErr := range map[string]*pgconn.PgError{
+		"no pg_textsearch on the server": {Code: "0A000", Message: `extension "pg_textsearch" is not available`},
+		"its library not preloaded": {Code: "P0001",
+			Message: "pg_textsearch library not loaded. Add pg_textsearch to shared_preload_libraries and restart."},
+	} {
+		t.Run(name, func(t *testing.T) {
+			original := fmt.Errorf("apply migration 20261208053027: execute migration: migration 20261208053027_pg_textsearch.up.sql: %w", pgErr)
+			explained := explainMigrateError(original)
+			if !errors.Is(explained, original) {
+				t.Fatalf("explainMigrateError does not wrap the original error (errors.Is fails)")
+			}
+			for _, want := range []string{"shared_preload_libraries", "cloudsql.enable_pg_textsearch"} {
+				if !strings.Contains(explained.Error(), want) {
+					t.Errorf("explainMigrateError(%v) = %v, want it to name %s", original, explained, want)
+				}
+			}
+		})
+	}
+}
+
 func TestExplainMigrateErrorPassesThroughAnUnrelatedMigrationFailure(t *testing.T) {
 	t.Parallel()
 	cases := map[string]error{
@@ -2309,6 +3105,14 @@ func TestExplainMigrateErrorPassesThroughAnUnrelatedMigrationFailure(t *testing.
 		"42501 but not about the vector extension": fmt.Errorf(
 			"apply migration 43: execute migration: migration 0043_other.up.sql: %w",
 			&pgconn.PgError{Code: "42501", Message: `permission denied for table widgets`},
+		),
+		"0A000 about another extension": fmt.Errorf(
+			"apply migration 44: execute migration: migration 0044_other.up.sql: %w",
+			&pgconn.PgError{Code: "0A000", Message: `extension "widgets" is not available`},
+		),
+		"P0001 raised by another statement": fmt.Errorf(
+			"apply migration 45: execute migration: migration 0045_other.up.sql: %w",
+			&pgconn.PgError{Code: "P0001", Message: `a widget must have a name`},
 		),
 		"no PgError in the chain at all": errors.New(
 			`apply migration 72: execute migration: migration 0072_embeddings_core.up.sql: ERROR: permission denied to create extension "vector"`,
@@ -2331,7 +3135,7 @@ func TestExplainMigrateErrorPassesThroughAnUnrelatedMigrationFailure(t *testing.
 // The lines the keyword fill (textversions.Run) logs as it takes its hold and as it stands by for
 // the hold of another process, and the line a process logs at boot when DISPATCH_SEARCH_FILL=off
 // keeps it from starting the fill. This file and the multiprocess rows (multiprocess_test.go) read
-// them. The deferral is written out here rather than taken from main.go's searchFillDeferredLine,
+// them. The deferral is written out here rather than taken from startup_database.go's searchFillDeferredLine,
 // so the test holds the text an operator reads in the boot log.
 const (
 	keywordFillTookLine     = `msg="dispatch: the keyword fill took its hold; this process fills the keyword table"`
@@ -2339,19 +3143,30 @@ const (
 	keywordFillDeferredLine = `msg="dispatch: the keyword fill is deferred; this process fills no keyword table" setting=DISPATCH_SEARCH_FILL value=off`
 )
 
-// A process that the registry of live server processes refuses writes no keyword version. A live
-// peer does not share the signing keys of the process, so the process waits for admission
-// (processes.Register: until a live window and a heartbeat after its first refusal), serves
-// nothing and exits 1. Its keyword fill starts only after the registry admits it: the pause of the
-// fill reads the answers reads that this process serves, and a process that is not admitted serves
-// none. So for the whole wait, and after the exit, the fill has no hold, no row and no cursor,
-// although 200 events wait for their rows.
+// quickProcessHeartbeat is the registry pace (DISPATCH_TEST_PROCESS_HEARTBEAT) of a test process
+// that waits for the registry to admit or refuse it, in place of production's five seconds: the
+// live window stays three beats of it (cmd/dispatch/startup_preflight.go), so a refused process waits four
+// seconds for its refuser to lapse where a deployment's waits twenty, and a killed process's row
+// lapses three seconds after its last beat where a deployment's lapses fifteen. A test at this
+// pace waits no production period out, and the order of the registry's steps is the same at
+// either pace.
+const quickProcessHeartbeat = time.Second
+
+// A process that the registry of live server processes refuses writes no keyword version and no
+// BM25 word count. A live peer does not share the signing keys of the process, so the process waits
+// for admission (processes.Register: until a live window and a heartbeat after its first refusal,
+// at quickProcessHeartbeat's pace), serves nothing and exits 1. Its keyword fill and its BM25 counts
+// fill start only after the registry admits it: the pause of each fill reads the answers reads that
+// this process serves, and a process that is not admitted serves none. So for the whole wait, and
+// after the exit, the keyword fill has no hold, no row and no cursor, although 200 events wait for
+// their rows, and the BM25 counts fill's record stays at its first key, not done, although a long
+// search item waits for its counts (owesBM25Counts).
 func TestAProcessTheRegistryRefusesWritesNoKeywordVersion(t *testing.T) {
-	// Not parallel: it holds a step to a wall-clock bound load could break (the boot's wait of
-	// LiveWindow + HeartbeatInterval + 30 s past the refusing row).
+	t.Parallel()
 	database := storetest.Open(t)
 	textversionstest.SeedIssue(t, database)
 	writeKeywordFillComments(t, database, 200)
+	owesBM25Counts(t, database)
 	// The heartbeat of the peer is an hour ahead of the database's clock, so the peer stays live
 	// (processes.Live) for the whole test with no heartbeat of its own. The peer has the owner
 	// lock protocol of this build, as a peer of this build registers it (processes.admit), so the
@@ -2363,36 +3178,47 @@ func TestAProcessTheRegistryRefusesWritesNoKeywordVersion(t *testing.T) {
 		t.Fatalf("add a live peer that does not share the keys of the process: %v", err)
 	}
 
-	process := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{SigningKey: "a-key-the-peer-does-not-share"})
-	process.waitForLog(t, 30*time.Second, "a live server process refuses this one's signing keys; waiting for its heartbeat to lapse")
-	refused := time.Now()
+	process := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{
+		SigningKey: "a-key-the-peer-does-not-share",
+		Env:        map[string]string{"DISPATCH_TEST_PROCESS_HEARTBEAT": quickProcessHeartbeat.String()},
+	})
+	process.waitForLog(t, 30*time.Second, registryRefusalLine)
+	observed := time.Now()
+	// The process's live window and its whole wait (processes.Register), at its own pace.
+	liveWindow := 3 * quickProcessHeartbeat
+	wait := liveWindow + quickProcessHeartbeat
 	// The test reads the database every 250 ms until the process exits, so it sees each moment of
-	// the wait in which a fill could take the hold and write.
-	stillRunning := refused.Add(processes.LiveWindow + processes.HeartbeatInterval + 30*time.Second)
-	for waiting := true; waiting; {
-		requireNoKeywordFillWrite(t, database, fmt.Sprintf("%v into the wait for admission", time.Since(refused).Round(time.Millisecond)))
+	// the wait in which a fill could take the hold and write; each read counts three tables, too
+	// costly to ask a hundred times a second.
+	testwait.UntilPolling(t, 250*time.Millisecond, "the refused process to exit after its first refusal", func() (withOutput[time.Duration], bool) {
+		since := time.Since(observed)
+		requireNoKeywordFillWrite(t, database, fmt.Sprintf("%v into the wait for admission", since.Round(time.Millisecond)))
+		requireNoBM25CountsFillWrite(t, database, fmt.Sprintf("%v into the wait for admission", since.Round(time.Millisecond)))
+		exited := false
 		select {
 		case <-process.Exited:
-			waiting = false
-		case <-time.After(250 * time.Millisecond):
-			if time.Now().After(stillRunning) {
-				t.Fatalf("the refused process still runs %v after its first refusal:\n%s", time.Since(refused).Round(time.Millisecond), process.Output.String())
-			}
+			exited = true
+		default:
 		}
-	}
-	if waited := time.Since(refused); waited < processes.LiveWindow {
-		t.Fatalf("the refused process exited %v after its first refusal; the test needs the whole wait of %v:\n%s",
-			waited.Round(time.Millisecond), processes.LiveWindow+processes.HeartbeatInterval, process.Output.String())
-	}
-
-	if code := process.Cmd.ProcessState.ExitCode(); code != 1 ||
-		!process.logged(`msg="dispatch: register this server process"`, "signing key set does not match a live server process") {
+		return readWith(since, process.Output), exited
+	})
+	gaveUpLine := []string{`msg="dispatch: register this server process"`, "signing key set does not match a live server process"}
+	if code := process.Cmd.ProcessState.ExitCode(); code != 1 || !process.logged(gaveUpLine...) {
 		t.Fatalf("the refused process exited %d; want 1, with the refusal of the registry logged:\n%s", code, process.Output.String())
 	}
+	// Measure the admission wait by the process's own log timestamps. The test's observations
+	// above are no part of it: a loaded runner can stretch them either way.
+	gaveUpAt := process.loggedAt(t, gaveUpLine...)
+	if waited := gaveUpAt.Sub(process.loggedAt(t, registryRefusalLine)); waited < liveWindow {
+		t.Fatalf("the refused process gave up %v after its first refusal; the wait is a live window and a heartbeat, %v, and the test needs at least the window, %v:\n%s",
+			waited.Round(time.Millisecond), wait, liveWindow, process.Output.String())
+	}
+
 	requireNoKeywordFillWrite(t, database, "after the refused process exited")
-	for _, line := range []string{keywordFillTookLine, keywordFillStandbyLine} {
+	requireNoBM25CountsFillWrite(t, database, "after the refused process exited")
+	for _, line := range []string{keywordFillTookLine, keywordFillStandbyLine, bm25CountsFillBeganLine} {
 		if process.logged(line) {
-			t.Fatalf("the refused process logged %s; want a keyword fill that never started:\n%s", line, process.Output.String())
+			t.Fatalf("the refused process logged %s; want a keyword fill and a BM25 counts fill that never started:\n%s", line, process.Output.String())
 		}
 	}
 }
@@ -2426,6 +3252,54 @@ func readKeywordFillWrites(t *testing.T, database *store.Store) keywordFillWrite
 	return writes
 }
 
+// bm25CountsFillBeganLine is the line the BM25 counts fill logs as a pass that has work begins
+// (store.FillBM25CountsWhen).
+const bm25CountsFillBeganLine = `msg="dispatch: BM25 count fill began"`
+
+// bm25OwedItem is the id of the comment search item owesBM25Counts leaves without its counts.
+const bm25OwedItem = "registry-refused-long-comment"
+
+// owesBM25Counts writes a comment search item longer than the counts' threshold
+// (search_items_bm25_min_bytes) with no counts, as an item stored before migration
+// 20261213152844 is, and reopens the BM25 counts fill's record at its first key, so that fill owes
+// the item its counts. No queue row names the item, so the search items worker does not write it.
+func owesBM25Counts(t *testing.T, database *store.Store) {
+	t.Helper()
+	ctx := context.Background()
+	for _, statement := range []struct {
+		what, sql string
+		args      []any
+	}{
+		{"write a long comment search item", `insert into search_items (kind, id, written_at, node_kind, node_id, text, search)
+			values ('comment', $1, now(), 'comment', $1, repeat('The signing keys rotate on Monday. ', 200), ''::tsvector)`, []any{bm25OwedItem}},
+		{"delete the counts its trigger wrote", `delete from search_items_bm25_counts where kind = 'comment' and id = $1`, []any{bm25OwedItem}},
+		{"reopen the BM25 counts fill", `update search_items_bm25_fill set kind = '', id = '', done = false, force = false, completed_at = null`, nil},
+	} {
+		if _, err := database.Pool.Exec(ctx, statement.sql, statement.args...); err != nil {
+			t.Fatalf("%s: %v", statement.what, err)
+		}
+	}
+}
+
+// requireNoBM25CountsFillWrite fails the test when the BM25 counts fill wrote: its record moved
+// from its first key or reads done, or the item owesBM25Counts left without counts has them. when
+// says at which moment the test reads them.
+func requireNoBM25CountsFillWrite(t *testing.T, database *store.Store, when string) {
+	t.Helper()
+	var kind, id string
+	var done, counted bool
+	if err := database.Pool.QueryRow(context.Background(), `
+		select f.kind, f.id, f.done,
+		       exists (select from search_items_bm25_counts c where c.kind = 'comment' and c.id = $1)
+		  from search_items_bm25_fill f`, bm25OwedItem).Scan(&kind, &id, &done, &counted); err != nil {
+		t.Fatalf("read the BM25 counts fill's record and the owed item's counts: %v", err)
+	}
+	if kind != "" || id != "" || done || counted {
+		t.Fatalf("%s, the BM25 counts fill's record is at (%q, %q) with done %t, and the owed item has counts: %t; want the record at its first key, not done, and no counts",
+			when, kind, id, done, counted)
+	}
+}
+
 // writeKeywordFillComments commits count comment.created events of textversionstest.Issue, each a
 // new comment and so one version, appended through the broker as the routes append them, at most
 // 500 to a transaction of their own (textversionstest.CommitEvents), and answers their ids in
@@ -2450,12 +3324,6 @@ func writeKeywordFillComments(t *testing.T, database *store.Store, count int) []
 	return ids
 }
 
-// keywordFillDeferredWatch is how long a process booted with DISPATCH_SEARCH_FILL=off is watched,
-// from its admission to the registry of live server processes, for a keyword fill that started
-// anyway: longer than the 10 s a standby waits between its tries for the hold, where a fill that
-// started takes the hold the moment its process serves and writes the waiting events' rows.
-const keywordFillDeferredWatch = 15 * time.Second
-
 // keywordFillTablesEmpty is the end of the deferral line of a process booted with
 // DISPATCH_SEARCH_FILL=off on a database where neither table the keyword fill writes holds a row
 // (searchFillTableRows).
@@ -2463,27 +3331,33 @@ const keywordFillTablesEmpty = "search_text_versions_rows=none search_text_versi
 
 // DISPATCH_SEARCH_FILL decides whether a serving process starts the keyword fill. Booted with it
 // off, a process that the registry of live server processes admitted, and so serves, logs once
-// that the fill is deferred, saying that neither table the fill writes holds a row, and for
-// keywordFillDeferredWatch takes no hold of the fill's and writes no row and no cursor row, though
-// 50 events wait for their rows and 50 more are written while it serves. Booted with it on, on a
-// database of its own holding the same events, a process takes the hold, writes every event's row
-// and the cursor row, and logs no deferral; the same read that finds none of them in the off row
-// counts each of them there.
+// that the fill is deferred, saying that neither table the fill writes holds a row, and for three
+// standby retries (DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY, shortened so that a fill that started
+// anyway and was refused the hold at first has tried again twice) takes no hold of the fill's and
+// writes no row and no cursor row, though 50 events wait for their rows and 50 more are written
+// while it serves. Booted with it on, on a database of its own holding the same events, a process
+// takes the hold, writes every event's row and the cursor row, and logs no deferral; the same read
+// that finds none of them in the off row counts each of them there.
 func TestDispatchSearchFillDecidesWhetherTheKeywordFillStarts(t *testing.T) {
 	t.Parallel()
 	t.Run("off", func(t *testing.T) {
+		t.Parallel()
 		database := storetest.Open(t)
 		textversionstest.SeedIssue(t, database)
 		writeKeywordFillComments(t, database, 50)
-		process := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{Env: map[string]string{"DISPATCH_SEARCH_FILL": "off"}})
+		// Half a second gives a retry time to reach Postgres without making the three-retry watch long.
+		const standbyRetry = 500 * time.Millisecond
+		process := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{Env: map[string]string{
+			"DISPATCH_SEARCH_FILL":                    "off",
+			"DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY": standbyRetry.String(),
+		}})
 		process.waitHealthy(t)
 		awaitRegistryAdmission(t, database, process)
 		writeKeywordFillComments(t, database, 50)
-		admitted := time.Now()
-		for time.Since(admitted) < keywordFillDeferredWatch {
-			requireNoKeywordFillWrite(t, database, fmt.Sprintf("%v after the process was admitted", time.Since(admitted).Round(time.Millisecond)))
-			time.Sleep(250 * time.Millisecond)
-		}
+		testwait.Span(t, 3*standbyRetry, "No test state can show that the fill never started. "+
+			"The child process is outside synctest. The off path writes nothing after its deferral "+
+			"line that a later action could read. A fill that starts anyway tries for the hold "+
+			"immediately and retries within one standby interval.")
 		requireNoKeywordFillWrite(t, database, "at the end of the watch")
 		if lines := process.logLines(keywordFillDeferredLine); len(lines) != 1 {
 			t.Fatalf("the process logged the deferral %d times; want once:\n%s", len(lines), process.Output.String())
@@ -2498,12 +3372,13 @@ func TestDispatchSearchFillDecidesWhetherTheKeywordFillStarts(t *testing.T) {
 		}
 	})
 	t.Run("on", func(t *testing.T) {
+		t.Parallel()
 		database := storetest.Open(t)
 		textversionstest.SeedIssue(t, database)
 		before := writeKeywordFillComments(t, database, 50)
 		process := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{Env: map[string]string{"DISPATCH_SEARCH_FILL": "on"}})
 		process.waitHealthy(t)
-		process.waitForLog(t, 30*time.Second, keywordFillTookLine)
+		process.awaitLog(t, keywordFillTookLine)
 		after := writeKeywordFillComments(t, database, 50)
 		textversionstest.AwaitRowsUntil(t, database, append(before, after...), nil)
 		if writes := readKeywordFillWrites(t, database); writes.holds == 0 || writes.rows == 0 || writes.cursors == 0 {
@@ -2520,11 +3395,14 @@ func TestDispatchSearchFillDecidesWhetherTheKeywordFillStarts(t *testing.T) {
 // table makes its field some and leaves the cursor's none, and the cursor's row alone does the
 // reverse. A table the read cannot read, here the keyword table dropped, makes its field unknown
 // with the read's error, and the cursor's field still reads. The steps run in order on one
-// database, each on what the one before left.
+// database, each on what the one before left. The client's deadline of each read is on a fake
+// clock the row never moves, so no clock ends a read here and the shared wait's end
+// (testwait.Context) bounds one that hangs.
 func TestTheKeywordFillDeferralSaysWhetherEachTableHoldsARow(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
+	unmoved := clocktest.New(time.Now())
 	for _, step := range []struct {
 		name       string
 		statements []string
@@ -2547,7 +3425,7 @@ func TestTheKeywordFillDeferralSaysWhetherEachTableHoldsARow(t *testing.T) {
 				t.Fatalf("%s: %s: %v", step.name, statement, err)
 			}
 		}
-		if got := deferralFields(searchFillTableRows(ctx, database.Pool)); got != step.want {
+		if got := deferralFields(searchFillTableRows(testwait.Context(t), database.Pool, unmoved, searchFillBounds(0))); got != step.want {
 			t.Errorf("%s: the deferral's fields are\n  %s\nwant\n  %s", step.name, got, step.want)
 		}
 	}
@@ -2578,18 +3456,39 @@ func TestATableTheKeywordFillDeferralCannotReadDoesNotStopTheBoot(t *testing.T) 
 	}
 }
 
+// quickSearchFillLockTimeout is the lock timeout of the keyword fill's deferral reads in the two
+// rows below (DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT), in place of a deployment's five seconds: each
+// row waits a lock or a statement out three times, in the test's own reads and in the boot, and the
+// bounds' margins are a deployment's at either length (searchFillBounds), which is what each row
+// is about. quickSearchFill is the bounds the test's own reads take.
+const quickSearchFillLockTimeout = 500 * time.Millisecond
+
+var quickSearchFill = searchFillBounds(quickSearchFillLockTimeout)
+
+// quickSearchFillEnv is the environment of a process booted with the keyword fill off and
+// quickSearchFill's lock and statement timeouts, with the client's deadline on each read of its
+// deferral line staged past the run (DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT), so only Postgres's own
+// timeouts end those reads however slowly a loaded machine dials.
+var quickSearchFillEnv = map[string]string{
+	"DISPATCH_SEARCH_FILL":                   "off",
+	"DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT": quickSearchFillLockTimeout.String(),
+	"DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT": stagedPastTheRun.String(),
+}
+
 // A lock on a table the keyword fill writes ends the read at the server, and the boot goes on.
 // Another connection holds ACCESS EXCLUSIVE on search_text_versions_fill in a transaction it keeps
 // open for the whole test. searchFillTableRows then gives the cursor's table unknown with
 // Postgres's own lock timeout (55P03) and the keyword table still none, and a read of the cursor's
-// table alone ends with 55P03 before the client's deadline could end it; once it returned, no
-// backend of the database waits for a lock on the cursor's table, though the lock is still held.
-// A process booted with DISPATCH_SEARCH_FILL=off under the same lock logs the same fields once,
-// then serves: it answers its health check and the registry of live server processes admits it,
-// and still no backend waits for the lock.
+// table alone ends with 55P03 under a lock timeout shorter than the client's deadline; once it
+// returned, no backend of the database waits for a lock on the cursor's table, though the lock is
+// still held. A process booted with DISPATCH_SEARCH_FILL=off under the same lock logs the same
+// fields once, then serves: it answers its health check and the registry of live server processes
+// admits it, and still no backend waits for the lock. Every read here, the process's included,
+// runs at quickSearchFill's lock and statement timeouts. The client's deadline of each read here
+// is on a fake clock the row never moves, and the process's is staged past the run
+// (DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT), so only Postgres's own timeout can end a read.
 func TestALockedKeywordFillTableEndsItsReadAtTheServerAndTheBootGoesOn(t *testing.T) {
-	// Not parallel: it holds a step to a wall-clock bound load could break
-	// (requireTheServerEndsTheRead's 10 s over a 5 s lock timeout).
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	holder, err := database.Pool.Begin(ctx)
@@ -2602,13 +3501,13 @@ func TestALockedKeywordFillTableEndsItsReadAtTheServerAndTheBootGoesOn(t *testin
 	}
 	const fields = `search_text_versions_rows=none search_text_versions_fill_rows=unknown search_text_versions_fill_rows_error=ERROR: canceling statement due to lock timeout (SQLSTATE 55P03)`
 
-	if got := deferralFields(searchFillTableRows(ctx, database.Pool)); got != fields {
+	if got := deferralFields(searchFillTableRows(testwait.Context(t), database.Pool, clocktest.New(time.Now()), quickSearchFill)); got != fields {
 		t.Errorf("under the lock, the deferral's fields are\n  %s\nwant\n  %s", got, fields)
 	}
-	requireTheServerEndsTheRead(t, database, "search_text_versions_fill", "55P03")
+	requireTheServerEndsTheRead(t, database, "search_text_versions_fill", "55P03", "lock timeout", quickSearchFill)
 	requireNoKeywordFillCursorLockWait(t, database, "after the reads returned")
 
-	process := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{Env: map[string]string{"DISPATCH_SEARCH_FILL": "off"}})
+	process := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{Env: quickSearchFillEnv})
 	process.waitHealthy(t)
 	awaitRegistryAdmission(t, database, process)
 	want := keywordFillDeferredLine + ` search_text_versions_rows=none search_text_versions_fill_rows=unknown search_text_versions_fill_rows_error="ERROR: canceling statement due to lock timeout (SQLSTATE 55P03)"`
@@ -2622,12 +3521,15 @@ func TestALockedKeywordFillTableEndsItsReadAtTheServerAndTheBootGoesOn(t *testin
 // Postgres's statement timeout, and the boot goes on. search_text_versions_fill is replaced with a
 // view whose select sleeps 30 s, past the client's deadline. searchFillTableRows then gives that
 // table unknown with Postgres's own statement timeout (57014) and the keyword table still none,
-// and a read of that table alone ends with 57014 before the client's deadline could end it. A
-// process booted with DISPATCH_SEARCH_FILL=off on that database logs the same fields once, then
-// serves: it answers its health check and the registry of live server processes admits it.
+// and a read of that table alone ends with 57014 under a statement timeout shorter than the
+// client's deadline. A process booted with DISPATCH_SEARCH_FILL=off on that database logs the same
+// fields once, then serves: it answers its health check and the registry of live server processes
+// admits it. Every read here, the process's included, runs at quickSearchFill's lock and statement
+// timeouts. The client's deadline of each read here is on a fake clock the row never moves, and
+// the process's is staged past the run (DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT), so only
+// Postgres's own timeout can end a read.
 func TestASlowKeywordFillTableReadEndsAtTheServerAndTheBootGoesOn(t *testing.T) {
-	// Not parallel: it holds a step to a wall-clock bound load could break
-	// (requireTheServerEndsTheRead's 10 s over a 6 s statement timeout).
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	for _, statement := range []string{
@@ -2639,12 +3541,12 @@ func TestASlowKeywordFillTableReadEndsAtTheServerAndTheBootGoesOn(t *testing.T) 
 		}
 	}
 	const fields = `search_text_versions_rows=none search_text_versions_fill_rows=unknown search_text_versions_fill_rows_error=ERROR: canceling statement due to statement timeout (SQLSTATE 57014)`
-	if got := deferralFields(searchFillTableRows(ctx, database.Pool)); got != fields {
+	if got := deferralFields(searchFillTableRows(testwait.Context(t), database.Pool, clocktest.New(time.Now()), quickSearchFill)); got != fields {
 		t.Errorf("with a read that runs on, the deferral's fields are\n  %s\nwant\n  %s", got, fields)
 	}
-	requireTheServerEndsTheRead(t, database, "search_text_versions_fill", "57014")
+	requireTheServerEndsTheRead(t, database, "search_text_versions_fill", "57014", "statement timeout", quickSearchFill)
 
-	process := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{Env: map[string]string{"DISPATCH_SEARCH_FILL": "off"}})
+	process := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{Env: quickSearchFillEnv})
 	process.waitHealthy(t)
 	awaitRegistryAdmission(t, database, process)
 	want := keywordFillDeferredLine + ` search_text_versions_rows=none search_text_versions_fill_rows=unknown search_text_versions_fill_rows_error="ERROR: canceling statement due to statement timeout (SQLSTATE 57014)"`
@@ -2653,23 +3555,60 @@ func TestASlowKeywordFillTableReadEndsAtTheServerAndTheBootGoesOn(t *testing.T) 
 	}
 }
 
-// requireTheServerEndsTheRead reads table alone, as searchFillTableRows reads each table, and fails
-// the test unless Postgres itself ended the read: an error of the SQLSTATE code, before
-// searchFillTableReadTimeout, the client's own deadline, could end it. It judges the server's end
-// of the read by its error, not by a time that a slow box or a slow dial would stretch.
-func requireTheServerEndsTheRead(t *testing.T, database *store.Store, table, code string) {
+// requireTheServerEndsTheRead reads table alone at bounds, as searchFillTableRows reads each table,
+// on a store of the database's own that traces the read (readBounds), and fails the test unless
+// Postgres itself ends the read. The client's deadline is on a fake clock the row never moves, so
+// nothing but the server or the shared wait's end (testwait.Context) can end the read here; two
+// facts say that the server's bound comes first wherever the client's deadline runs. The setting of
+// that timeout (lock_timeout, statement_timeout) the read runs under, read in the read's own session
+// as the read begins, is set and shorter than bounds' client deadline. And the read ends with an
+// error of the SQLSTATE code whose message cancels the statement due to that timeout (lock timeout,
+// statement timeout): a cancel from the client is one Postgres reports as due to user request, or
+// the context's own error, and fails it.
+func requireTheServerEndsTheRead(t *testing.T, database *store.Store, table, code, timeout string, bounds searchFillReadBounds) {
 	t.Helper()
-	started := time.Now()
-	_, err := searchFillTableHoldsRow(context.Background(), database.Pool, table)
-	took := time.Since(started)
-	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) || pgErr.Code != code {
-		t.Errorf("the read of %s ended after %v with %v; want Postgres's own error %s", table, took.Round(time.Millisecond), err, code)
+	traced := &readBounds{read: "select exists(select 1 from public." + table + ")", setting: strings.ReplaceAll(timeout, " ", "_")}
+	_, err := searchFillTableHoldsRow(testwait.Context(t), storetest.TracedStore(t, database, traced).Pool, clocktest.New(time.Now()), table, bounds)
+	switch {
+	case !traced.seen:
+		t.Errorf("the read of %s never sent %q; want the read searchFillTableHoldsRow sends", table, traced.read)
+	case traced.err != nil:
+		t.Errorf("read %s in the session of the read of %s: %v", traced.setting, table, traced.err)
+	case traced.bound <= 0 || traced.bound >= bounds.client:
+		t.Errorf("the read of %s ran under %s = %q; want a bound above 0 and shorter than the client's deadline, %v, so that the server ends the read first",
+			table, traced.setting, traced.value, bounds.client)
 	}
-	if took >= searchFillTableReadTimeout {
-		t.Errorf("the read of %s took %v; want less than the client's deadline, %v", table, took.Round(time.Millisecond), searchFillTableReadTimeout)
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != code || !strings.Contains(pgErr.Message, "due to "+timeout) {
+		t.Errorf("the read of %s ended with %v; want Postgres's own error %s, canceling the statement due to %s", table, err, code, timeout)
 	}
 }
+
+// readBounds is a query tracer (storetest.TracedStore) that, as the statement read begins, reads
+// the setting it names in that statement's own session, on its connection and inside its
+// transaction: current_setting's text in value, and as a duration in bound. seen says the read
+// began, and err is the error of the setting's read. The tracer runs on the goroutine that sends
+// the statement.
+type readBounds struct {
+	read, setting string
+	seen          bool
+	value         string
+	bound         time.Duration
+	err           error
+}
+
+func (b *readBounds) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if b.seen || data.SQL != b.read {
+		return ctx
+	}
+	b.seen = true
+	var seconds float64
+	b.err = conn.QueryRow(ctx, `select current_setting($1), extract(epoch from current_setting($1)::interval)::float8`, b.setting).Scan(&b.value, &seconds)
+	b.bound = time.Duration(seconds * float64(time.Second))
+	return ctx
+}
+
+func (b *readBounds) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 // requireNoKeywordFillCursorLockWait fails the test when a backend of the database waits for a
 // lock on search_text_versions_fill. when says at which moment the test reads it.
@@ -2698,18 +3637,16 @@ func deferralFields(fields []any) string {
 	return strings.Join(pairs, " ")
 }
 
-// awaitRegistryAdmission waits up to 30 s for the registry of live server processes to hold a row,
-// which on a database no other process serves is the process's own: once it is admitted, the
-// process serves, and a keyword fill it started takes its hold.
+// awaitRegistryAdmission waits, through the shared wait, for the registry of live server processes
+// to hold a row, which on a database no other process serves is the process's own: once it is
+// admitted, the process serves, and a keyword fill it started takes its hold.
 func awaitRegistryAdmission(t *testing.T, database *store.Store, process *dispatchProcess) {
 	t.Helper()
-	if !testwait.Holds(30*time.Second, 50*time.Millisecond, func() bool {
+	testwait.Until(t, "the registry of live server processes to admit the process", func() (fmt.Stringer, bool) {
 		var rows int
 		if err := database.Pool.QueryRow(context.Background(), `select count(*) from server_processes`).Scan(&rows); err != nil {
 			t.Fatalf("read the registry of live server processes: %v", err)
 		}
-		return rows > 0
-	}) {
-		t.Fatalf("the registry of live server processes admitted no process within 30 s:\n%s", process.Output.String())
-	}
+		return process.Output, rows > 0
+	})
 }

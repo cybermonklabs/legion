@@ -10,7 +10,6 @@ async function treeOf(markdown: string): Promise<DocumentJSON> {
   return parseMarkdown(markdown).toJSON() as DocumentJSON;
 }
 
-/** `tree` with `mark` over the text node whose text is `quote`. */
 function marked(tree: DocumentJSON, quote: string, mark: DocumentJSON["marks"]): DocumentJSON {
   if (tree.text === quote) return { ...tree, marks: mark };
   if (tree.content === undefined) return tree;
@@ -72,7 +71,6 @@ test("setDocumentJSON refuses a type this editor has no schema for, rather than 
           type: "doc",
         })
       ).toThrow('this editor has no mark type "sparkle"');
-      // The document the reader had is still the one on the page.
       expect(view.dom.textContent).toBe("An older document.");
     },
     { access: "read" }

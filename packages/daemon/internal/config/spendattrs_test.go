@@ -83,47 +83,54 @@ func TestBothReadersAcceptTheLiveSpendAttributes(t *testing.T) {
 }
 
 // A value the detector would throw on is refused at load by whichever reader carries it, in that
-// configuration key's own sentence: the key, the variable, and the one member that is wrong with
-// what is wrong with it. The rest of the value is nobody's business and is never printed — an
-// operator reading the refusal sees the member to fix, and the attributes beside it stay out of
-// the daemon's log and out of `legion config check`'s output.
+// configuration key's own sentence: the key, the variable, and the one member that is wrong, by
+// its place among the value's comma-separated members, with what is wrong with it. No member is
+// printed: the one refused fits no grammar of the variable and can be a credential pasted there,
+// and the rest of the value is nobody's business — the attributes stay out of the daemon's log and
+// out of `legion config check`'s output.
 func TestBothReadersRefuseWhatTheDetectorWouldThrowOn(t *testing.T) {
 	long := strings.Repeat("a", 256)
 	for _, tc := range []struct {
 		name, value, reason string
-		// absent is what the refusal may not hold: the members of the value beside the one
-		// refused.
+		// absent is what the refusal may not hold: the members of the value, the one refused
+		// among them.
 		absent []string
 	}{
 		{
 			name:   "a member with two =",
 			value:  "acme.project=legion,acme.lane=legion=infra,acme.credential=gateway",
-			reason: `its member "acme.lane=legion=infra" does not split on = into exactly one key and one value`,
-			absent: []string{"acme.project", "acme.credential", "gateway"},
+			reason: `its member 2 does not split on = into exactly one key and one value`,
+			absent: []string{"acme.project", "acme.lane", "legion=infra", "acme.credential", "gateway"},
 		},
 		{
 			name:   "a member with a bare %",
 			value:  "acme.project=legion,acme.note=100%done,acme.credential=gateway",
-			reason: `its member "acme.note=100%done" has a value with a malformed percent escape`,
-			absent: []string{"acme.project", "acme.credential", "gateway"},
+			reason: `its member 2 has a value with a malformed percent escape`,
+			absent: []string{"acme.project", "acme.note", "100%done", "acme.credential", "gateway"},
 		},
 		{
 			name:   "a value over 255 characters once decoded",
 			value:  "acme.project=legion,acme.note=" + long + ",acme.credential=gateway",
-			reason: `its member "acme.note=` + long + `" has a value of 256 characters once percent-decoded, over the detector's 255`,
-			absent: []string{"acme.project", "acme.credential", "gateway"},
+			reason: `its member 2 has a value of 256 characters once percent-decoded, over the detector's 255`,
+			absent: []string{"acme.project", "acme.note", long, "acme.credential", "gateway"},
 		},
 		{
 			name:   "a member with an empty key",
 			value:  "acme.project=legion,=gateway,acme.lane=legion-infra",
-			reason: `its member "=gateway" has an empty key`,
-			absent: []string{"acme.project", "acme.lane", "legion-infra"},
+			reason: `its member 2 has an empty key`,
+			absent: []string{"acme.project", "gateway", "acme.lane", "legion-infra"},
 		},
 		{
 			name:   "a member naming the issue the runtime writes itself",
 			value:  "acme.project=legion,legion.issue=SHOP-1,acme.credential=gateway",
-			reason: `its member "legion.issue=SHOP-1" names legion.issue, which the runtime writes into every launch itself`,
-			absent: []string{"acme.project", "acme.credential", "gateway"},
+			reason: `its member 2 names legion.issue, which the runtime writes into every launch itself`,
+			absent: []string{"acme.project", "SHOP-1", "acme.credential", "gateway"},
+		},
+		{
+			name:   "a member after an empty one",
+			value:  "acme.project=legion,,acme.lane=legion=infra",
+			reason: `its member 3 does not split on = into exactly one key and one value`,
+			absent: []string{"acme.project", "acme.lane", "legion=infra"},
 		},
 	} {
 		for _, reader := range spendAttributesReaders {

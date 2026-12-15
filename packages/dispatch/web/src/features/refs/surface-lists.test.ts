@@ -10,7 +10,8 @@ import {
 } from "@legion/contracts";
 import * as ts from "typescript";
 
-import { referencesLaneFiles } from "../../../../e2e/reference-lane";
+import { stripComments } from "../../__tests__/strip-comments";
+import { pairField, pairSchema, TREE_HOLDERS, TREE_PAIRS } from "../../__tests__/tree-pairs";
 
 /**
  * The two lists say what the framework covers: `DISPATCH_WRITING_BOXES` every box a person
@@ -52,12 +53,18 @@ import { referencesLaneFiles } from "../../../../e2e/reference-lane";
  * alone, so a made broadcast's row, drawn from the body Dispatch stored, is held to that body's
  * tree.
  *
- * The stored texts are the contract's: a field with a tree beside it (`<field>_tree`) is one.
- * A stored text with no such tree in the generated contract is named by hand (`HAND_NAMED_TEXTS`),
- * with where its tree is or that the server sends none: one whose tree rides elsewhere - an
- * event's under its payload path, a hand-written shape's, the dashboard's own `excerptTree` - is
- * held to a call or an element of the dashboard that hands it beside that tree, and every one to
- * staying a text the contract's trees do not name.
+ * The stored texts are the contract's: a field of a schema that declares a tree beside it
+ * (`<field>_tree`) is one, named by the schema and the field (`TREE_PAIRS`, the one list the
+ * recordings' test holds to the OpenAPI document too). The walk reads syntax and not types, so
+ * it reads a field of a pair as a stored text wherever it is written, by its name, unless values
+ * of another kind also hold a field of that name (`TREE_HOLDERS`: an issue's `title`, a
+ * control's `label`): such a field is one only on a value reached through a property of the
+ * contract whose type names a schema of its pair, a person's node under `rows`. A stored text
+ * with no such tree in the generated contract is named by hand (`HAND_NAMED_TEXTS`), with where
+ * its tree is or that the server sends none: one whose tree rides elsewhere - an event's under
+ * its payload path, a hand-written shape's, the dashboard's own `excerptTree` - is held to a
+ * call or an element of the dashboard that hands it beside that tree, and every one to staying a
+ * text the contract's trees do not name.
  *
  * What it cannot see, since it reads each file's syntax and not its types:
  *
@@ -66,8 +73,9 @@ import { referencesLaneFiles } from "../../../../e2e/reference-lane";
  * - A stored text carried by a value that is no field read - state, a context, a ref, a store, a
  *   query's `select`, an argument of a callback - and a function of another module that answers
  *   one but is not imported by its own name.
- * - A field the dashboard names like its own words (`label`, `description`) on a value the
- *   trace does not see reached through `options`, and any field whose name no stored text has.
+ * - A field of `TREE_HOLDERS` (an ask option's `label`, a person's node's `title`) on a value the
+ *   trace does not see reached through a holder of its pair (`options`, `rows`), and any field
+ *   whose name no stored text has.
  * - What a spread (`{...props}`) hands a construct: a spread counts as handing it a source, and
  *   a tree.
  * - A stored text written into the page by the DOM itself (`textContent`, `setAttribute`,
@@ -103,20 +111,34 @@ const SCANNED_ROOTS = ["packages/dispatch/web/src", "packages/proof-editor/src"]
  *  covered box mounts - rather than a box of its own, so the walk reads no box out of it. */
 const SHARED_FIELD = "packages/dispatch/web/src/features/conversation/MentionField.tsx";
 
-/** One construct of a box the walk looks for, and the words a failure calls it by. */
+/** The editor library's own entry point. It supplies no writing box - `createProofEditor`
+ *  delegates to `constructProofEditor` - and only a host does, so the walk reads no box out of
+ *  it. */
+const EDITOR_LIBRARY = "packages/proof-editor/src/lib.ts";
+
+/** One construct of a box the walk looks for, as a file's syntax tree holds it
+ *  (`constructSitesOf`), and the words a failure calls it by. */
 interface Construct {
   readonly name: string;
-  readonly pattern: RegExp;
+  /** The functions a call of which is it, by the name its callee is written with
+   *  (`calleeNameOf`). */
+  readonly calls: readonly string[];
+  /** The elements that are it, by their tag (`tagNameOf`): an element whose tag is the name, or
+   *  a member, a namespace or a dashed name under it (`MentionField.Box`, `textarea-x`), and the
+   *  opening of one written in a string or a template (`"<textarea"`). */
+  readonly elements: readonly string[];
 }
 
 /** The two editors that host the picker in their own way: a document's body through
- *  `createProofEditor`, an agent's live conversation through assistant-ui's composer input. A box
- *  made of one picks its row beside the mount rather than on it (the document body's picker, the
- *  live conversation's triggers). The pattern skips `createProofEditor`'s own declaration in the
- *  editor package, which is no mount. */
+ *  `createProofEditor`, or `constructProofEditor` where the host binds the construction itself,
+ *  and an agent's live conversation through assistant-ui's composer input. A box made of one
+ *  picks its row beside the mount rather than on it (the document body's picker, the live
+ *  conversation's triggers). Only a call is a mount, so the declarations of `createProofEditor`
+ *  and `constructProofEditor` in the editor package are none. */
 const EDITOR_MOUNT: Construct = {
+  calls: ["createProofEditor", "constructProofEditor"],
+  elements: ["ComposerPrimitive.Input"],
   name: "an editor mount",
-  pattern: /(?<!function )\bcreateProofEditor\(|<ComposerPrimitive\.Input\b/,
 };
 
 /** The elements that mount the shared field, bare or through the composer that dresses it. A
@@ -126,12 +148,9 @@ const SHARED_FIELD_ELEMENTS: readonly string[] = ["MentionField", "MentionCompos
 /** What a box is made of: the plain textarea of a box that takes no picker, an editor that
  *  hosts the picker, and a mount of the shared field. */
 const WRITING_CONSTRUCTS: readonly Construct[] = [
-  { name: "a textarea element", pattern: /<textarea\b/ },
+  { calls: [], elements: ["textarea"], name: "a textarea element" },
   EDITOR_MOUNT,
-  {
-    name: "a mount of the shared field",
-    pattern: new RegExp(SHARED_FIELD_ELEMENTS.map((element) => `<${element}\\b`).join("|")),
-  },
+  { calls: [], elements: SHARED_FIELD_ELEMENTS, name: "a mount of the shared field" },
 ];
 
 /** What a reading surface is made of, as the walk finds it in a file's syntax tree: a mount of
@@ -242,13 +261,13 @@ const READER_MODULES: readonly string[] = [
   "packages/dispatch/web/src/features/refs/head-refs.ts",
 ];
 
-/** The API's generated contract, whose trees name the stored texts (`TREED_FIELDS`). */
+/** The API's generated contract, whose trees name the stored texts (`TREE_PAIRS`). */
 const API_CONTRACT = "packages/contracts/src/dispatch-api.generated.ts";
 
-/** A stored text the contract's scan cannot name (`TREED_FIELDS`), since no `<field>_tree` stands
- *  beside it in the generated contract: a writer's own words, where a mention reads as
- *  `[@name](address)` until something reads it. The raw-draw walk reads each as the stored text
- *  it is (`STORED_PROSE_FIELDS`). */
+/** A stored text the contract's scan cannot name (`TREE_PAIRS`), since no `<field>_tree` stands
+ *  beside it in its schema of the generated contract: a writer's own words, where a mention reads
+ *  as `[@name](address)` until something reads it. The raw-draw walk reads each as the stored
+ *  text it is (`STORED_PROSE_FIELDS`). */
 interface HandNamedText {
   /** The field the text stands in. */
   readonly field: string;
@@ -258,6 +277,10 @@ interface HandNamedText {
    *  tree as that file writes it beside the text, in one call or element (`handsWithTree`).
    *  Absent for a text no read the dashboard draws carries a tree of. */
   readonly tree?: { readonly file: string; readonly written: string };
+  /** The schemas of the generated contract that declare the text, where a pair names a field of
+   *  the same name in another schema: the check below holds these schemas alone to declaring the
+   *  field with no tree beside it. Absent for a text no pair names a field of its name. */
+  readonly schemas?: readonly string[];
 }
 
 /** The stored texts the contract's scan cannot name, each held below to what it says of its
@@ -290,7 +313,8 @@ const HAND_NAMED_TEXTS: readonly HandNamedText[] = [
   },
   {
     field: "heading",
-    what: "A decision's heading: the words its writer put above the passage. The server sends no tree beside it; its tree is the first heading of the decision's `text_tree` (`decisionHeadingTree`).",
+    what: "A decision's heading: an ask's question, else the words of the first block of the decision's own content that holds any. The server sends no tree beside it; its tree is that block of the decision's `text_tree`, or the `text_tree` of an ask's entry, which holds the question (`decisionHeadingTree`). A risk's `heading` is another text, which its own schemas tree (`RiskRead.heading`).",
+    schemas: ["Decision"],
     tree: {
       file: "packages/dispatch/web/src/features/issue/DecisionsPanel.tsx",
       written: "headingTree",
@@ -315,7 +339,8 @@ const HAND_NAMED_TEXTS: readonly HandNamedText[] = [
 interface DeletedReader {
   /** What it read, for the failure to say. */
   readonly what: string;
-  /** The module it lived in, as an importer would write the end of the specifier. */
+  /** The module it lived in, as an importer would write the end of the specifier with no
+   *  extension (`modulesNamedIn`). */
   readonly module?: string;
   /** The names it exported, each a word no source file writes now. */
   readonly names: readonly string[];
@@ -374,88 +399,135 @@ function collectSourceFiles(root: string): string[] {
 
 const SCANNED_FILES = SCANNED_ROOTS.flatMap(collectSourceFiles).sort();
 
-/** What the scanner is reading at one character. */
-type Mode = "block" | "code" | "line" | "quoted";
-
-/**
- * One file's lines with every comment of `text` blanked, so prose that names a construct - a
- * `<textarea>` an interface documents, a `createProofEditor()` an explanation mentions - is not
- * read as a mount of it. Blanks rather than drops, so a line number below is the file's own.
- *
- * It reads character by character because a comment's opening characters are also ordinary text
- * inside a string: `path="/issues/:key/*"` in `app.tsx` opens no comment, and a regex that
- * swallowed everything after it to the next comment close would quietly stop this test from
- * seeing a hundred lines of the shell. A string's own characters are left as they are: no
- * construct is written in one, and the import check below reads module specifiers.
- */
-function sourceLines(text: string): string[] {
-  const chars = [...text];
-  let mode: Mode = "code";
-  let quote = "";
-  let at = 0;
-  while (at < chars.length) {
-    const char = chars[at] as string;
-    const pair = `${char}${chars[at + 1] ?? ""}`;
-    if (mode === "code") {
-      if (pair === "//" || pair === "/*") {
-        mode = pair === "//" ? "line" : "block";
-        chars[at] = " ";
-        chars[at + 1] = " ";
-        at += 2;
-        continue;
-      }
-      if (char === '"' || char === "'" || char === "`") {
-        mode = "quoted";
-        quote = char;
-      }
-    } else if (mode === "line") {
-      if (char === "\n") {
-        mode = "code";
-      } else {
-        chars[at] = " ";
-      }
-    } else if (mode === "block") {
-      if (pair === "*/") {
-        mode = "code";
-        chars[at] = " ";
-        chars[at + 1] = " ";
-        at += 2;
-        continue;
-      }
-      if (char !== "\n") {
-        chars[at] = " ";
-      }
-    } else if (char === "\\") {
-      at += 2;
-      continue;
-    } else if (char === quote || (char === "\n" && quote !== "`")) {
-      // Only a template literal holds a newline, so one ends a `'` that was an apostrophe in
-      // text rather than the opening of a string.
-      mode = "code";
-    }
-    at += 1;
-  }
-  return chars.join("").split("\n");
-}
-
-/** Each scanned file's own text, read once: the row checks below read a word anywhere in it,
- *  the walk of the boxes reads it with its comments blanked, the pick reader parses it
- *  (`picksOf`), and so do the walks of the reading list (`TREE_BY_FILE`). */
+/** Each scanned file's own text, read once: the row checks below read a word anywhere in it, the
+ *  pick reader parses it (`picksOf`), and so does every other walk (`TREE_BY_FILE`). */
 const TEXT_BY_FILE = new Map(
   SCANNED_FILES.map((file) => [file, readFileSync(join(REPO_ROOT, file), "utf8")] as const)
 );
 
-const LINES_BY_FILE = new Map(
-  SCANNED_FILES.map((file) => [file, sourceLines(TEXT_BY_FILE.get(file) ?? "")] as const)
+/** `source` parsed as what its name says it is, so the parser ends a string, a comment and a tag
+ *  where TypeScript does, escapes included. A `.ts` file is read as no TSX, since there
+ *  `<T>value` is a type assertion rather than an element. */
+function parseSource(file: string, source: string): ts.SourceFile {
+  const kind = file.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
+  return ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, kind);
+}
+
+/** Each scanned file's syntax tree, parsed once for every walk below. */
+const TREE_BY_FILE = new Map(
+  SCANNED_FILES.map((file) => [file, parseSource(file, TEXT_BY_FILE.get(file) ?? "")] as const)
 );
+
+/** Each scanned file's lines with every comment blanked (`stripComments`), read once for the
+ *  deleted readers' check, so prose that names a deleted reader - its module in a sentence, its
+ *  name in an explanation - is not read as a use of it. Blanks rather than drops, so a line
+ *  number is the file's own. */
+const LINES_BY_FILE = new Map(
+  [...TEXT_BY_FILE].map(([file, text]) => [file, stripComments(text, file).split("\n")] as const)
+);
+
+/** An element's tag as one name: a member's parts joined by dots and a namespace's by a colon,
+ *  with none of the spaces, line breaks or comments the source may write between them, so
+ *  `<ComposerPrimitive . Input />` is `ComposerPrimitive.Input`. */
+function tagNameOf(tag: ts.JsxTagNameExpression): string {
+  if (ts.isIdentifier(tag)) {
+    return tag.text;
+  }
+  if (ts.isPropertyAccessExpression(tag)) {
+    return `${tagNameOf(tag.expression)}.${tag.name.text}`;
+  }
+  if (ts.isJsxNamespacedName(tag)) {
+    return `${tag.namespace.text}:${tag.name.text}`;
+  }
+  return "this";
+}
+
+/** The name a call's callee is written with, under what `uncast` takes off: a function's own
+ *  (`createProofEditor(...)`) or a member's (`editors.createProofEditor(...)`,
+ *  `editors["createProofEditor"](...)`); `undefined` for a callee of any other shape. */
+function calleeNameOf(callee: ts.Expression): string | undefined {
+  const at = uncast(callee);
+  if (ts.isIdentifier(at)) {
+    return at.text;
+  }
+  if (ts.isPropertyAccessExpression(at)) {
+    return at.name.text;
+  }
+  if (ts.isElementAccessExpression(at)) {
+    const key = uncast(at.argumentExpression);
+    return ts.isStringLiteralLike(key) ? key.text : undefined;
+  }
+  return undefined;
+}
+
+/** Each place `tree` writes one of `constructs`, read from its syntax: an element whose tag is
+ *  one of a construct's elements, and a call or a `new` whose callee is one of its functions,
+ *  however the source spaces, breaks or types them (`createProofEditor<Schema>` with its
+ *  arguments on the next line). A string or a template that writes the opening of one of its
+ *  elements (`"<textarea"`) is a site too, on the line the opening is on, since HTML the page is
+ *  handed draws that element as JSX does. A comment and a regex literal hold no construct. A
+ *  construct written twice on one line is one site there. */
+function constructSitesOf(tree: ts.SourceFile, constructs: readonly Construct[]): Site[] {
+  const file = tree.fileName;
+  const sites = new Map<string, Site>();
+  const add = (construct: Construct, position: number): void => {
+    const at = `${file}:${tree.getLineAndCharacterOfPosition(position).line + 1}`;
+    sites.set(`${at} ${construct.name}`, { at, construct: construct.name, file });
+  };
+  // Each construct's element openings as a string writes them, each name a whole word
+  // (`<textarea` and `<textarea>`, not `<textareas`); none for a construct with no element. Every
+  // character a pattern reads as more than itself is escaped, so a name reads as written.
+  const openings = constructs.map((construct) =>
+    construct.elements.length === 0
+      ? undefined
+      : new RegExp(
+          construct.elements
+            .map((element) => `<${element.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&")}\\b`)
+            .join("|"),
+          "g"
+        )
+  );
+  const visit = (node: ts.Node): void => {
+    const tag =
+      ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)
+        ? tagNameOf(node.tagName)
+        : undefined;
+    const callee =
+      ts.isCallExpression(node) || ts.isNewExpression(node)
+        ? calleeNameOf(node.expression)
+        : undefined;
+    const written =
+      ts.isStringLiteralLike(node) || ts.isTemplateLiteralToken(node)
+        ? node.getText(tree)
+        : undefined;
+    constructs.forEach((construct, index) => {
+      const isIt =
+        (tag !== undefined &&
+          construct.elements.some(
+            (element) =>
+              tag === element || (tag.startsWith(element) && /^\W/u.test(tag.slice(element.length)))
+          )) ||
+        (callee !== undefined && construct.calls.includes(callee));
+      if (isIt) {
+        add(construct, node.getStart(tree));
+      }
+      const opening = openings[index];
+      if (written !== undefined && opening !== undefined) {
+        for (const match of written.matchAll(opening)) {
+          add(construct, node.getStart(tree) + (match.index ?? 0));
+        }
+      }
+    });
+    ts.forEachChild(node, visit);
+  };
+  visit(tree);
+  return [...sites.values()];
+}
 
 /** Whether `file` holds any of `constructs`. */
 function holdsAny(file: string, constructs: readonly Construct[]): boolean {
-  return (
-    LINES_BY_FILE.get(file)?.some((line) =>
-      constructs.some((construct) => construct.pattern.test(line))
-    ) === true
-  );
+  const tree = TREE_BY_FILE.get(file);
+  return tree !== undefined && constructSitesOf(tree, constructs).length > 0;
 }
 
 /** Whether `file` writes `word`, comments included: a row's id is written at its site as a
@@ -573,40 +645,13 @@ interface Site {
   readonly file: string;
 }
 
-function sitesOf(constructs: readonly Construct[], skipped: ReadonlySet<string>): Site[] {
-  const sites: Site[] = [];
-  for (const file of SCANNED_FILES) {
-    if (skipped.has(file)) {
-      continue;
-    }
-    const lines = LINES_BY_FILE.get(file) ?? [];
-    lines.forEach((line, index) => {
-      for (const construct of constructs) {
-        if (construct.pattern.test(line)) {
-          sites.push({ at: `${file}:${index + 1}`, construct: construct.name, file });
-        }
-      }
-    });
-  }
-  return sites;
-}
-
-const WRITING_SITES = sitesOf(WRITING_CONSTRUCTS, new Set([SHARED_FIELD]));
+/** Every site of a box's construct, in every scanned file but the shared field's own
+ *  (`SHARED_FIELD`) and the editor library's entry point (`EDITOR_LIBRARY`). */
+const WRITING_SITES = [...TREE_BY_FILE.values()]
+  .filter((tree) => tree.fileName !== SHARED_FIELD && tree.fileName !== EDITOR_LIBRARY)
+  .flatMap((tree) => constructSitesOf(tree, WRITING_CONSTRUCTS));
 
 const WRITING_FILES = new Set(DISPATCH_WRITING_BOXES.flatMap((row) => row.files));
-
-/** `source` parsed as what its name says it is, so the parser ends a string, a comment and a tag
- *  where TypeScript does, escapes included. A `.ts` file is read as no TSX, since there
- *  `<T>value` is a type assertion rather than an element. */
-function parseSource(file: string, source: string): ts.SourceFile {
-  const kind = file.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS;
-  return ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, kind);
-}
-
-/** Each scanned file's syntax tree, parsed once for both walks of the reading list. */
-const TREE_BY_FILE = new Map(
-  SCANNED_FILES.map((file) => [file, parseSource(file, TEXT_BY_FILE.get(file) ?? "")] as const)
-);
 
 /** The line `node` starts on, counted from one as an editor counts it. */
 function lineOf(tree: ts.SourceFile, node: ts.Node): number {
@@ -907,12 +952,17 @@ function forwardedSourceComplaints(trees: readonly ts.SourceFile[]): string[] {
 
 /** What the API's contract says of the stored texts it sends. */
 interface ContractTexts {
-  /** Every field the server also sends read as a tree - `<field>_tree` beside it, or for a list
-   *  of texts `<field>_trees`, one tree for each item: a tree is what the server makes of a
-   *  writer's stored text, so the field holds one. */
-  readonly fields: readonly string[];
-  /** For each of those fields, the properties of the contract's schemas, at any depth, whose type
-   *  names a schema holding it, or a list of one (`schemasNamed`): `options` for an ask option's
+  /** Every stored text the server also sends read as a tree, as the schema that declares it and
+   *  its field (`schema.field`, as `TREE_PAIRS` writes it): a property with `<field>_tree` beside
+   *  it, or for a list of texts `<field>_trees`, one tree for each item. A tree is what the server
+   *  makes of a writer's stored text, so the field holds one in that schema. The schema is the
+   *  property the object type stands under, which for a schema of `components` is its name. */
+  readonly pairs: readonly string[];
+  /** The properties of each object type the contract declares under a property, by that
+   *  property's name: a schema of `components`' properties, by the schema's name. */
+  readonly declared: ReadonlyMap<string, ReadonlySet<string>>;
+  /** For each field of a pair, the properties of the contract's schemas, at any depth, whose type
+   *  names a schema of its pair, or a list of one (`schemasNamed`): `options` for an ask option's
    *  `label`. These are the fields a dashboard value is reached through, so neither a schema's
    *  own name nor a key of the API's operations (`responses`, `content`, `application/json`)
    *  is one. */
@@ -940,7 +990,8 @@ function schemasNamed(type: ts.TypeNode, contract: ts.SourceFile): string[] {
 function readContract(): ContractTexts {
   const source = readFileSync(join(REPO_ROOT, API_CONTRACT), "utf8");
   const contract = parseSource(API_CONTRACT, source);
-  const fields = new Set<string>();
+  const pairs = new Set<string>();
+  const declared = new Map<string, ReadonlySet<string>>();
   /** Each schema's stored fields, by the schema's name. */
   const bySchema = new Map<string, string[]>();
   /** Each property of a schema: its name and the schemas its type names (`schemasNamed`). */
@@ -959,16 +1010,18 @@ function readContract(): ContractTexts {
       const stored = [...names].filter(
         (name) => names.has(`${name}_tree`) || names.has(`${name}_trees`)
       );
-      for (const field of stored) {
-        fields.add(field);
-      }
       const owner = node.parent;
       if (
-        stored.length > 0 &&
         ts.isPropertySignature(owner) &&
         (ts.isIdentifier(owner.name) || ts.isStringLiteral(owner.name))
       ) {
-        bySchema.set(owner.name.text, stored);
+        declared.set(owner.name.text, names);
+        for (const field of stored) {
+          pairs.add(`${owner.name.text}.${field}`);
+        }
+        if (stored.length > 0) {
+          bySchema.set(owner.name.text, stored);
+        }
       }
     }
     let inside = inSchemas;
@@ -996,31 +1049,29 @@ function readContract(): ContractTexts {
       }
     }
   }
-  return { fields: [...fields].sort(), holders };
+  return { declared, holders, pairs: [...pairs].sort() };
 }
 
 const CONTRACT_TEXTS = readContract();
 
-const TREED_FIELDS = CONTRACT_TEXTS.fields;
-
-/** The fields whose value is a writer's stored text. */
+/** The fields whose value is a writer's stored text: the field of each pair (`TREE_PAIRS`), and
+ *  each text named by hand. */
 const STORED_PROSE_FIELDS = new Set([
-  ...TREED_FIELDS,
+  ...TREE_PAIRS.map(pairField),
   ...HAND_NAMED_TEXTS.map((text) => text.field),
 ]);
 
-/** The stored fields the dashboard's own controls and records also call their words by - a
- *  tab's, a menu item's or a filter's `label`, a picker row's `description`, and the `name` of a
- *  document, a project, a job or a group - so a member of one of these names is read as a stored
- *  text only on a value reached through a field of the contract that holds it
- *  (`ContractTexts.holders`; the test "reads exactly the fields of the contract that hold a
- *  label, a description or a name" lists them). Every other field is read as stored wherever it
- *  is written. */
-const UI_WORD_FIELDS: readonly string[] = ["description", "label", "name"];
+/** The stored fields that values of another kind also hold under the same name (`TREE_HOLDERS`
+ *  says which and why), so a member of one of these names is read as a stored text only on a
+ *  value reached through a field of the contract that holds it (`ContractTexts.holders`; the
+ *  test "reads exactly the fields of the contract that hold a field values of another kind also
+ *  hold" holds them to `TREE_HOLDERS`). Every other field is read as stored wherever it is
+ *  written. */
+const HELD_FIELDS: readonly string[] = Object.keys(TREE_HOLDERS);
 
-/** The fields of the contract a value holding one of `UI_WORD_FIELDS` is reached through. */
-const UI_WORD_HOLDERS = new Set(
-  UI_WORD_FIELDS.flatMap((field) => [...(CONTRACT_TEXTS.holders.get(field) ?? [])])
+/** The fields of the contract a value holding one of `HELD_FIELDS` is reached through. */
+const HELD_FIELD_HOLDERS = new Set(
+  HELD_FIELDS.flatMap((field) => [...(CONTRACT_TEXTS.holders.get(field) ?? [])])
 );
 
 /** The list methods whose callback's first parameter is each item of the list. */
@@ -1100,7 +1151,7 @@ function drawnLeaves(expression: ts.Expression): ts.Expression[] {
 const PROJECTED = Symbol("projected");
 
 /** A name holding a value reached through a field of the contract that holds one of
- *  `UI_WORD_FIELDS`: an ask's option, mapped out of its `options`. */
+ *  `HELD_FIELDS`: an ask's option, mapped out of its `options`. */
 interface Through {
   readonly through: string;
 }
@@ -1118,7 +1169,7 @@ interface ProseRecord {
 }
 
 /** What a name in a function holds: the stored-prose field it was read from, `PROJECTED`, a
- *  value reached through a holder of a field named like the dashboard's own words, a
+ *  value reached through a holder of a field values of another kind also hold (`HELD_FIELDS`), a
  *  component's props, or one of the dashboard's records that carry a stored text. */
 type Held = string | typeof PROJECTED | Through | Props | ProseRecord;
 
@@ -1681,8 +1732,9 @@ function memoAnswers(expression: ts.Expression): ts.Expression[] {
  *  stored field, as `askResolutionReason` hands back a resolution's `reason` - read off a value,
  *  through a constant of the function's own initialised with one, or through a `useMemo` of
  *  one. A call of one is read as the field it answers in the file that declares it and in every
- *  file that imports it (`rawDrawsOf`). A field named like the dashboard's own words makes no
- *  such function: what answers a `label` is a control's far more often than a record's. */
+ *  file that imports it (`rawDrawsOf`). A field values of another kind also hold (`HELD_FIELDS`)
+ *  makes no such function: what answers a `label` or a `title` is a control's or an issue's far
+ *  more often than a record's of its pair. */
 function proseAnswersOf(trees: readonly ts.SourceFile[]): Map<string, ProseAnswer> {
   const answers = new Map<string, ProseAnswer>();
   const answered = (
@@ -1697,7 +1749,7 @@ function proseAnswersOf(trees: readonly ts.SourceFile[]): Map<string, ProseAnswe
         const local = ts.isIdentifier(leaf) ? locals.get(leaf.text) : undefined;
         return local === undefined ? [] : [local];
       })
-      .find((field) => STORED_PROSE_FIELDS.has(field) && !UI_WORD_FIELDS.includes(field));
+      .find((field) => STORED_PROSE_FIELDS.has(field) && !HELD_FIELDS.includes(field));
   for (const tree of trees) {
     const answer = (owner: string | undefined, field: string | undefined): void => {
       if (owner !== undefined && field !== undefined) {
@@ -1752,8 +1804,8 @@ function proseAnswersOf(trees: readonly ts.SourceFile[]): Map<string, ProseAnswe
  * their value (`UNDRAWN_ATTRIBUTES`) - or into a template literal, outside the text a construct
  * is handed (`handedToConstruct`). A `className` is a list of classes rather than text, so
  * nothing in one is a draw, and neither is a member of a name the theme module exports
- * (`importsOf`). A field named like the dashboard's own words is a stored text only on a value
- * reached through a field that holds it (`UI_WORD_FIELDS`).
+ * (`importsOf`). A field values of another kind also hold is a stored text only on a value
+ * reached through a field that holds it (`HELD_FIELDS`).
  *
  * The field is read where it is written, as what a function that answers one hands back
  * (`answers`), as the argument of any other call whose answer is drawn - a call of the
@@ -1786,11 +1838,11 @@ function rawDrawsOf(tree: ts.SourceFile, answers: ReadonlyMap<string, ProseAnswe
     }
     return undefined;
   };
-  /** The holder of a field named like the dashboard's own words that `expression` is reached
-   *  through: a member of that name on its chain, through every `Cast`, or a name held as
+  /** The holder of a field values of another kind also hold (`HELD_FIELDS`) that `expression` is
+   *  reached through: a member of that name on its chain, through every `Cast`, or a name held as
    *  reached through one. */
   const throughOf = (expression: ts.Expression): string | undefined => {
-    if (ts.isPropertyAccessExpression(expression) && UI_WORD_HOLDERS.has(expression.name.text)) {
+    if (ts.isPropertyAccessExpression(expression) && HELD_FIELD_HOLDERS.has(expression.name.text)) {
       return expression.name.text;
     }
     if (
@@ -1810,10 +1862,10 @@ function rawDrawsOf(tree: ts.SourceFile, answers: ReadonlyMap<string, ProseAnswe
     const what = ts.isIdentifier(expression) ? heldAs(expression) : undefined;
     return typeof what === "object" && "through" in what ? what.through : undefined;
   };
-  /** Whether `field` read off `receiver` is a stored text: any stored field is, but one named
-   *  like the dashboard's own words only on a value reached through a field that holds it. */
+  /** Whether `field` read off `receiver` is a stored text: any stored field is, but one values of
+   *  another kind also hold only on a value reached through a field that holds it. */
   const storedOn = (field: string, receiver: ts.Expression): boolean =>
-    !UI_WORD_FIELDS.includes(field) ||
+    !HELD_FIELDS.includes(field) ||
     CONTRACT_TEXTS.holders.get(field)?.has(throughOf(receiver) ?? "") === true;
   /** What each mount in the file hands each prop, by `<component>.<prop>`. */
   const handed = new Map<string, ts.Expression[]>();
@@ -2000,7 +2052,7 @@ function rawDrawsOf(tree: ts.SourceFile, answers: ReadonlyMap<string, ProseAnswe
         STORED_PROSE_FIELDS.has(field) &&
         ts.isVariableDeclaration(root) &&
         (root.initializer === undefined
-          ? !UI_WORD_FIELDS.includes(field)
+          ? !HELD_FIELDS.includes(field)
           : !isProjection(root.initializer) && storedOn(field, root.initializer))
       ) {
         hold(scopeOf(node), node.name.text, field);
@@ -2130,11 +2182,21 @@ const FEATURES = "packages/dispatch/web/src/features";
  * (`every entry of the list of fields that hold no stored text is still a draw the walk finds`),
  * so the list cannot outlive the code it speaks for.
  */
+// Includes the page's class strings for a question's later paragraphs and Define's prose
+// (`ON_PAGE.prose`), Dispatch's own reason a rewrite failed, Define's name of the block a
+// citation names, and the two pieces Quote reply's Markdown of a selection is joined from
+// (`selectionMarkdown`), which a box takes as its value.
 const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string }[] = [
   {
-    file: `${FEATURES}/agents/AgentsPage.tsx`,
-    holds: "a count of the group's agents, from the page's own selection of sessions",
-    written: "groupCountLabel(agents, selected)",
+    file: "packages/dispatch/web/src/components/DisplayMenu.tsx",
+    holds:
+      "the host's own word for one choice of a display menu's section, which names a field of the table and never a value in it",
+    written: "label",
+  },
+  {
+    file: "packages/dispatch/web/src/components/DisplayMenu.tsx",
+    holds: "the host's own word for one choice of a display menu's section (`DisplayMenuOption`)",
+    written: "option.label",
   },
   {
     file: `${FEATURES}/agents/AgentsPage.tsx`,
@@ -2142,14 +2204,31 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     written: "selectionSummary(selection)",
   },
   {
-    file: `${FEATURES}/agents/AgentsPage.tsx`,
-    holds: "the page's own word for why a selected session gets no broadcast",
+    file: `${FEATURES}/agents/BroadcastComposer.tsx`,
+    holds: "the composer's own word for why a selected session gets no broadcast",
     written: "note.reason",
   },
   {
     file: `${FEATURES}/conversation/MentionComposer.tsx`,
     holds: "the host's own words for why a kind of reference cannot be picked here",
     written: "kindRefusal.text",
+  },
+  {
+    file: `${FEATURES}/conversation/MentionComposer.tsx`,
+    holds:
+      "the issue page's box's words for a refusal (`OutlineRefusal`): the composer's words for a refused send or upload, the host's own line for a mark it could not write again, the server's error message, or the wording around it",
+    written: "message",
+  },
+  {
+    file: `${FEATURES}/conversation/MentionComposer.tsx`,
+    holds:
+      "the address the composer put in the draft, written into the outgoing comment on its own line",
+    written: "seed.text",
+  },
+  {
+    file: `${FEATURES}/conversation/MentionComposer.tsx`,
+    holds: "the composer's own reason Send is unavailable, not the text of the draft",
+    written: "submitReason",
   },
   {
     file: `${FEATURES}/conversation/held-sends.ts`,
@@ -2177,9 +2256,19 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     written: "live.text",
   },
   {
-    file: `${FEATURES}/inbox/AskHandOn.tsx`,
+    file: `${FEATURES}/ask-body/AskHandOn.tsx`,
     holds: "the waiting-on badge's text colour, a class of the theme's badge tone",
     written: "tone.text",
+  },
+  {
+    file: `${FEATURES}/inbox/ComposeDialog.tsx`,
+    holds: "the server's or the send's own words for why a broadcast leaves a recipient out",
+    written: "outcome.reason",
+  },
+  {
+    file: `${FEATURES}/inbox/ComposeDialog.tsx`,
+    holds: "the unsent draft joined to its recipients for the comment request, drawn nowhere",
+    written: "prose",
   },
   {
     file: `${FEATURES}/inbox/useInboxSelection.ts`,
@@ -2193,6 +2282,18 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     written: "action.text",
   },
   {
+    file: `${FEATURES}/issue-page/LegionBlock.tsx`,
+    holds:
+      "the Legion block's heading, the page's own word (`CONTROL_LABELS.legion.heading`), as its region's name and its heading",
+    written: "LEGION.heading",
+  },
+  {
+    file: `${FEATURES}/issue-page/NodeRow.tsx`,
+    holds:
+      "the page's own word for an answer, the label of a node's answer line (`CONTROL_LABELS`)",
+    written: "CONTROL_LABELS.answer",
+  },
+  {
     file: `${FEATURES}/issue-page/NodeRow.tsx`,
     holds: "whether the reader picked this option: a boolean, drawn nowhere",
     written: "picks.includes(option.label)",
@@ -2204,14 +2305,14 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     written: "title",
   },
   {
+    file: `${FEATURES}/issue-page/useTreeKeymap.ts`,
+    holds: "the page's own word for an answer, in the label of the answer key (`CONTROL_LABELS`)",
+    written: "CONTROL_LABELS.answer",
+  },
+  {
     file: `${FEATURES}/issue/AssigneeControl.tsx`,
     holds: "the assignee badge's text colour, a class of the theme's badge tone",
     written: "tone.text",
-  },
-  {
-    file: `${FEATURES}/issue/DecisionsPanel.tsx`,
-    holds: "a tree's words joined to match an anchor quote against, drawn nowhere",
-    written: "current.text",
   },
   {
     file: `${FEATURES}/issue/PriorityControl.tsx`,
@@ -2222,6 +2323,11 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     file: `${FEATURES}/issue/RelatedItems.tsx`,
     holds: "the server's own words for why no related-item check was made",
     written: "notMadeText(check.reason, title, check.searchQuery)",
+  },
+  {
+    file: `${FEATURES}/issue/decision-text.ts`,
+    holds: "a tree's words joined to match an anchor quote against, drawn nowhere",
+    written: "current.text",
   },
   {
     file: `${FEATURES}/issue/event-description.ts`,
@@ -2245,6 +2351,12 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     written: "failed",
   },
   {
+    file: `${FEATURES}/project/issues-table-actions.ts`,
+    holds:
+      "the notice `IssuesTable.tsx` draws for what a table action did: the List's own line, which names the epic the action moved rows into or out of by its title, joined to the List's words for a list read that has not settled (`ISSUES_NOT_LOADED`) and the server's own reason for it",
+    written: "notice.text",
+  },
+  {
     file: `${FEATURES}/project/IssuesTable.tsx`,
     holds: "the table's own notice of what a table action did",
     written: "notice?.text",
@@ -2256,15 +2368,62 @@ const NOT_STORED_TEXTS: readonly { file: string; written: string; holds: string 
     written: "named",
   },
   {
-    file: `${FEATURES}/refs/RefPickerList.tsx`,
-    holds: "the picker's own name for a group of rows",
-    written: "group.heading",
+    file: `${FEATURES}/refs/RefLink.tsx`,
+    holds:
+      "the page's own deleted line (`useReferenceLabel`) drawn before a worded link to a block of a deleted document",
+    written: "drawnName(label.text, true)",
+  },
+  {
+    file: `${FEATURES}/refs/post-citation.ts`,
+    holds:
+      "a post's kind in its citation, the page's own word for it (`CITATION_WORDS`), its answer part's among them",
+    written: "kind",
   },
   {
     file: `${FEATURES}/verification/VerificationTab.tsx`,
     holds:
       "the page's words for the server's reason it cannot say where a result's commit stands, a word of its model the page words, or shows as given when it is new",
     written: "reasonWords(stands.reason, stands.repo)",
+  },
+  {
+    file: `${FEATURES}/ask-body/AskBody.tsx`,
+    holds: "the new page's class string for a question's later paragraphs, never a text",
+    written: "ON_PAGE.prose",
+  },
+  {
+    file: `${FEATURES}/inbox/DefinePopover.tsx`,
+    holds: "the new page's class string for Define's meaning and answer, never a text",
+    written: "ON_PAGE.prose",
+  },
+  {
+    file: `${FEATURES}/inbox/DefinePopover.tsx`,
+    holds:
+      "Define's name of the block a citation names (`citationLabel`): the block's own label, or the heading it stands under, as a reference's name is drawn (`RefLink`'s `named`)",
+    written: "citationLabel(text.markdown, text.blocks ?? [], blockId)",
+  },
+  {
+    file: `${FEATURES}/inbox/RewriteBadge.tsx`,
+    holds:
+      "the server's own reason a rewrite failed or was not applied (`TextRewrite.reason`), which Dispatch writes, or the badge's own words",
+    written: "reason",
+  },
+  {
+    file: `${FEATURES}/threads/selection-markdown.ts`,
+    holds:
+      "Quote reply's Markdown of the words a reader selected, as it is being written (`selectionMarkdown`): the quote a reply or answer box takes as its value (`quoteInto`), which the page never draws as characters",
+    written: "this.text",
+  },
+  {
+    file: `${FEATURES}/threads/selection-markdown.ts`,
+    holds:
+      "the words of that Markdown an inline mark wraps (`wrapSince`): a bold's, an italic's, a link's, written back into the same quote and drawn nowhere",
+    written: "core",
+  },
+  {
+    file: `${FEATURES}/writes/PendingWritesIndicator.tsx`,
+    holds:
+      "the reader's own unsent text a write in this tab kept (an edit an older page kept, or a conflict's draft), which no server stored, offered to copy as they wrote it",
+    written: "text",
   },
 ];
 
@@ -2359,10 +2518,6 @@ const UNTREED_ROWS: readonly UntreedRow[] = [
   {
     surface: "margin-suggestion-diff",
     why: "A suggestion's two sides are drawn inside a diff (`ReferenceHostIs host=\"diff\"`), where the renderer writes the characters it is handed and parses nothing (`hostDrawsMarkup`), so no tree is needed. The mounts are main's own (`margin/ThreadCard.tsx`).",
-  },
-  {
-    surface: "person-node-title",
-    why: "A node's line on a person's page reaches the page with no tree: the person nodes read (`api/person_nodes.go`) sends the first line of the node's text, cut to 240 runes, and no reading of it, so the preview parses that line on the page. A tree for it is carried to cybermonklabs/legion#4105.",
   },
 ];
 
@@ -2798,97 +2953,6 @@ function handsWithTree(tree: ts.SourceFile, field: string, written: string): boo
   return found;
 }
 
-/** The gate that holds the `dispatch_references` filter, which starts the reference rows on a
- *  pull request: an EXCLUDED filter, kept by hand (`excluded(filter, why, patterns)`), whose
- *  patterns CI's filter engine writes as they are written there into the filters file the
- *  `changes` job's paths-filter step reads, a file made at run time that no commit holds. */
-const REFERENCE_GATE = ".github/ci-gates/dispatch-references.py";
-
-/** A quoted string of Python source at `start`, whose quote is `source[start]`, read to its
- *  closing quote with each escape taken as written: the string's characters and where the source
- *  goes on after it, or `undefined` where `start` holds no quote or the string never closes. */
-function pythonString(
-  source: string,
-  start: number
-): { readonly value: string; readonly end: number } | undefined {
-  const quote = source[start];
-  if (quote !== "'" && quote !== '"') return undefined;
-  let value = "";
-  for (let at = start + 1; at < source.length; at++) {
-    const character = source[at];
-    if (character === "\\") {
-      value += source[at + 1] ?? "";
-      at++;
-    } else if (character === quote) {
-      return { end: at + 1, value };
-    } else {
-      value += character;
-    }
-  }
-  return undefined;
-}
-
-/**
- * The patterns of `dispatch_references`, read from its gate (`REFERENCE_GATE`): the quoted
- * strings of the list that is the third argument of its `excluded('dispatch_references', why,
- * [...])` call, its comments skipped, as CI's filter engine writes them. A gate that is absent,
- * that holds no such call, or whose call the reading cannot follow reads as no filter at all, so
- * the guard row below that reads the filter fails rather than this passing over nothing. The
- * paths-filter step reads its patterns with the `some-with-excludes` quantifier, so a `!` pattern
- * is an exclusion: a file is in the filter when a pattern without `!` matches it and no `!`
- * pattern does.
- */
-function referenceFilter(): { include: Bun.Glob[]; exclude: Bun.Glob[] } {
-  let source = "";
-  try {
-    source = readFileSync(join(REPO_ROOT, REFERENCE_GATE), "utf8");
-  } catch {
-    source = "";
-  }
-  const call = /\bexcluded\(\s*(['"])dispatch_references\1\s*,\s*/u.exec(source);
-  const why = call === null ? undefined : pythonString(source, call.index + call[0].length);
-  const opening = why === undefined ? null : /^\s*,\s*\[/u.exec(source.slice(why.end));
-  const patterns: string[] = [];
-  if (why !== undefined && opening !== null) {
-    let at = why.end + opening[0].length;
-    let closed = false;
-    while (at < source.length && !closed) {
-      const character = source[at] ?? "";
-      if (character === "]") {
-        closed = true;
-      } else if (character === "#") {
-        const lineEnd = source.indexOf("\n", at);
-        at = lineEnd === -1 ? source.length : lineEnd;
-        continue;
-      } else if (character === "'" || character === '"') {
-        const pattern = pythonString(source, at);
-        if (pattern === undefined) break;
-        patterns.push(pattern.value);
-        at = pattern.end;
-        continue;
-      }
-      at++;
-    }
-    if (!closed) patterns.length = 0;
-  }
-  return {
-    include: patterns.filter((pattern) => !pattern.startsWith("!")).map((p) => new Bun.Glob(p)),
-    exclude: patterns
-      .filter((pattern) => pattern.startsWith("!"))
-      .map((pattern) => new Bun.Glob(pattern.slice(1))),
-  };
-}
-
-const REFERENCE_FILTER = referenceFilter();
-
-/** Whether a pull request that changes `file` starts the reference rows. */
-function inReferenceFilter(file: string): boolean {
-  return (
-    REFERENCE_FILTER.include.some((glob) => glob.match(file)) &&
-    !REFERENCE_FILTER.exclude.some((glob) => glob.match(file))
-  );
-}
-
 /** The file, or the file and the list it is missing from: a failure a person can act on
  *  without opening anything first. */
 function listing(file: string, named: ReadonlySet<string>, list: string): string {
@@ -2928,48 +2992,30 @@ describe("the walk reads the dashboard's source", () => {
   });
 
   test("finds a non-trivial number of boxes and surfaces", () => {
-    // A guard on the patterns themselves: were one to stop matching, every check below would
-    // pass over nothing at all.
+    // A guard on the reading of the constructs: were one to stop finding its sites, every
+    // check below would pass over nothing at all.
     expect(WRITING_SITES.length).toBeGreaterThan(15);
     expect(MOUNTS.length).toBeGreaterThan(40);
   });
 
   test("reads every stored text the contract gives a tree", () => {
-    // A guard on the reading of the contract: were it to find no tree, the raw-draw walk would
-    // look for the hand-written fields alone. `selected` is an answer's chosen labels, whose
+    // A guard on the reading of the contract: the walk looks for the pairs of `TREE_PAIRS`, the
+    // one list the recordings' test holds to the OpenAPI document, and this holds that list to
+    // the pairs the generated contract declares, so a tree the API gains or loses fails here
+    // until the list names it. `AskAnswerWithTrees.selected` is an answer's chosen labels, whose
     // trees are a list beside them (`selected_trees`) rather than one tree.
-    expect(TREED_FIELDS).toEqual(
-      expect.arrayContaining([
-        "body",
-        "description",
-        "label",
-        "markdown",
-        "name",
-        "prose",
-        "question",
-        "reason",
-        "selected",
-        "snippet",
-        "subject",
-        "text",
-      ])
-    );
+    expect(CONTRACT_TEXTS.pairs).toEqual(TREE_PAIRS);
   });
 
-  test("reads exactly the fields of the contract that hold a label, a description or a name", () => {
+  test("reads exactly the fields of the contract that hold a field values of another kind also hold", () => {
     // A guard on the reading of the contract's holders, each field's whole set: a holder it
     // missed would leave that field read as a stored text on no value reached through it, and
     // one too many - a schema's own name, a key of an operation - would read it as one on any
     // value reached through a member so named.
-    const holders: Readonly<Record<string, readonly string[]>> = {
-      description: ["options", "priorities"],
-      label: ["options"],
-      name: ["linked_from", "links"],
-    };
     const read: Readonly<Record<string, readonly string[]>> = Object.fromEntries(
-      UI_WORD_FIELDS.map((field) => [field, [...(CONTRACT_TEXTS.holders.get(field) ?? [])].sort()])
+      HELD_FIELDS.map((field) => [field, [...(CONTRACT_TEXTS.holders.get(field) ?? [])].sort()])
     );
-    expect(read).toEqual(holders);
+    expect(read).toEqual(TREE_HOLDERS);
   });
 
   test("looks for raw draws across the dashboard", () => {
@@ -2982,15 +3028,121 @@ describe("the walk reads the dashboard's source", () => {
     // skips nothing, and its new file read as no reader at all.
     expect(READER_MODULES.filter((file) => !SCANNED_FILES.includes(file))).toEqual([]);
   });
+});
 
-  test("reads the reference rows' filter in its gate", () => {
-    // A guard on the reading of the gate: were it to find no filter, no covered row's file would
-    // be in it, and every covered row below would fail for a reason none of them has. The filter
-    // the reading found names every spec file the reference rows' lane runs.
-    expect(REFERENCE_FILTER.include.length).toBeGreaterThan(20);
-    const lane = referencesLaneFiles().map((file) => `packages/dispatch/${file}`);
-    expect(lane.length).toBeGreaterThan(10);
-    expect(lane.filter((file) => !inReferenceFilter(file))).toEqual([]);
+// ------------------------------------------------------------------------------------------
+// A box's construct is read from the syntax tree
+// ------------------------------------------------------------------------------------------
+
+describe("a box's construct is read from the syntax tree, however the source spells it", () => {
+  const sites = (lines: readonly string[]): string[] =>
+    constructSitesOf(parseSource("fixture.tsx", lines.join("\n")), WRITING_CONSTRUCTS).map(
+      (site) => `${site.at} ${site.construct}`
+    );
+
+  // Each a spelling the language allows: a call split, spaced or given a type argument, a tag
+  // whose name is on the line after its `<` or spaced round its dot, a construct after a regex
+  // literal that holds a comment's opening characters, and an element's opening written in a
+  // string or a template, which draws the element as HTML.
+  const spellings: readonly (readonly [string, readonly string[], string])[] = [
+    [
+      "createProofEditor's arguments on the line after its name",
+      ["const editor = createProofEditor", "  (root, options);"],
+      "fixture.tsx:1 an editor mount",
+    ],
+    [
+      "createProofEditor with a type argument",
+      ["const editor = createProofEditor<Schema>(root, options);"],
+      "fixture.tsx:1 an editor mount",
+    ],
+    [
+      "createProofEditor with a space before its paren",
+      ["const editor = createProofEditor (root, options);"],
+      "fixture.tsx:1 an editor mount",
+    ],
+    [
+      "a textarea whose name is on the line after its <",
+      ["export const Box = () => (", "  <", "    textarea value={text} />", ");"],
+      "fixture.tsx:2 a textarea element",
+    ],
+    [
+      "a MentionField whose name is on the line after its <",
+      ["export const Box = () => (", "  <", '    MentionField box="ask-answer" />', ");"],
+      "fixture.tsx:2 a mount of the shared field",
+    ],
+    [
+      "ComposerPrimitive.Input with spaces round its dot",
+      ["export const Box = () => <ComposerPrimitive . Input />;"],
+      "fixture.tsx:1 an editor mount",
+    ],
+    [
+      "a textarea after a regex literal that holds //",
+      ["const url = /https?:\\/\\//; export const Box = () => <textarea />;"],
+      "fixture.tsx:1 a textarea element",
+    ],
+    [
+      "a textarea on the line after a regex literal that holds /*",
+      ["const slashes = /\\/*/;", "export const Box = () => <textarea />;", "/** The end. */"],
+      "fixture.tsx:2 a textarea element",
+    ],
+    [
+      "a textarea's opening in a string",
+      ['const html = "<textarea rows=3></textarea>";'],
+      "fixture.tsx:1 a textarea element",
+    ],
+    [
+      "a MentionField's opening in a template with a substitution, on its second line",
+      [
+        "const html = `",
+        // biome-ignore lint/suspicious/noTemplateCurlyInString: the fixture's source holds a template literal
+        '  <MentionField box="${box}" />',
+        "`;",
+      ],
+      "fixture.tsx:2 a mount of the shared field",
+    ],
+    [
+      "a ComposerPrimitive.Input's opening in a template with no substitution",
+      ["const html = `<ComposerPrimitive.Input />`;"],
+      "fixture.tsx:1 an editor mount",
+    ],
+  ];
+
+  test.each(spellings)("%s", (_name, lines, site) => {
+    expect(sites(lines)).toEqual([site]);
+  });
+
+  test("each construct written on one line, as a person mostly writes it, is a site", () => {
+    expect(
+      sites([
+        "export const Box = () => (",
+        "  <>",
+        "    <textarea value={text} />",
+        '    <MentionField box="ask-answer" />',
+        "    <MentionComposer mutationKey={key} />",
+        "    <ComposerPrimitive.Input />",
+        "  </>",
+        ");",
+        "const editor = createProofEditor(root, options);",
+        "const other = editors.createProofEditor(root, options);",
+      ])
+    ).toEqual([
+      "fixture.tsx:3 a textarea element",
+      "fixture.tsx:4 a mount of the shared field",
+      "fixture.tsx:5 a mount of the shared field",
+      "fixture.tsx:6 an editor mount",
+      "fixture.tsx:9 an editor mount",
+      "fixture.tsx:10 an editor mount",
+    ]);
+  });
+
+  test("a comment and the editor's own declaration hold no construct", () => {
+    expect(
+      sites([
+        "// a <textarea> and createProofEditor() named in prose",
+        '/** <MentionField box="ask-answer" /> */',
+        "export function createProofEditor(root: Element) {}",
+      ])
+    ).toEqual([]);
   });
 });
 
@@ -3949,19 +4101,21 @@ describe("a stored text drawn as its characters is read from the syntax tree", (
 // ------------------------------------------------------------------------------------------
 
 describe("every box the dashboard draws is in the writing list", () => {
-  test.each(
-    WRITING_SITES.map((site) => [site.at, site.construct, site.file] as const)
-  )("%s is %s", (_at, _construct, file) => {
-    expect(listing(file, WRITING_FILES, "DISPATCH_WRITING_BOXES")).toBe(file);
-  });
+  test.each(WRITING_SITES.map((site) => [site.at, site.construct, site.file] as const))(
+    "%s is %s",
+    (_at, _construct, file) => {
+      expect(listing(file, WRITING_FILES, "DISPATCH_WRITING_BOXES")).toBe(file);
+    }
+  );
 });
 
 describe("every surface the dashboard draws names its row of the reading list", () => {
-  test.each(
-    MOUNTS.map((mount) => [mount.at, mount.construct, mount] as const)
-  )("%s is %s", (_at, _construct, mount) => {
-    expect(mountComplaint(mount)).toBe(mount.at);
-  });
+  test.each(MOUNTS.map((mount) => [mount.at, mount.construct, mount] as const))(
+    "%s is %s",
+    (_at, _construct, mount) => {
+      expect(mountComplaint(mount)).toBe(mount.at);
+    }
+  );
 });
 
 describe("every mount of a record's text hands its construct that record", () => {
@@ -4084,11 +4238,12 @@ describe("every mount of the renderer or the projection on a stored text hands i
   test.each(TREE_MOUNTS.map((mount) => [mount.at, mount] as const))("%s", (at, mount) => {
     expect(mount.complaint ?? at).toBe(at);
   });
-  test.each(
-    UNTREED_ROWS.map((row) => [row.surface] as const)
-  )("%s still has a mount its text reaches with no tree", (surface) => {
-    expect(untreedRowComplaint(surface)).toBe(surface);
-  });
+  test.each(UNTREED_ROWS.map((row) => [row.surface] as const))(
+    "%s still has a mount its text reaches with no tree",
+    (surface) => {
+      expect(untreedRowComplaint(surface)).toBe(surface);
+    }
+  );
 });
 
 describe("every stored text the contract's scan cannot name keeps what its entry says of its tree", () => {
@@ -4130,11 +4285,24 @@ describe("every stored text the contract's scan cannot name keeps what its entry
         : `${file} hands ${field} to no call or element beside ${tree.written}`
     ).toBe(field);
   });
-  test.each(
-    HAND_NAMED_TEXTS.map((text) => [text.field] as const)
-  )("%s is a text no tree of the contract's names", (field) => {
-    expect(TREED_FIELDS).not.toContain(field);
-  });
+  test.each(HAND_NAMED_TEXTS.map((text) => [text.field, text.schemas] as const))(
+    "%s is a text no tree of the contract's names",
+    (field, schemas) => {
+      // A text named with its schemas is held in those alone, since a pair of another schema
+      // names a field of its name (a risk's `heading`, beside a decision's); each of them must
+      // still declare the field, or the check would hold nothing.
+      expect({
+        treed: TREE_PAIRS.filter(
+          (pair) =>
+            pairField(pair) === field &&
+            (schemas === undefined || schemas.includes(pairSchema(pair)))
+        ),
+        undeclared: (schemas ?? []).filter(
+          (schema) => CONTRACT_TEXTS.declared.get(schema)?.has(field) !== true
+        ),
+      }).toEqual({ treed: [], undeclared: [] });
+    }
+  );
 });
 
 describe("every row drawn through the projection names the test that proves it", () => {
@@ -4165,16 +4333,17 @@ describe("no stored text is drawn as its characters outside a construct and the 
 });
 
 describe("every entry of the list of fields that hold no stored text is still a draw the walk finds", () => {
-  test.each(
-    NOT_STORED_TEXTS.map((entry) => [`${entry.file} ${entry.written}`, entry] as const)
-  )("%s", (label, entry) => {
-    const found = RAW_DRAWS.some(
-      (draw) => draw.file === entry.file && draw.written === entry.written
-    );
-    expect(found ? label : `${label} names no draw the walk finds: remove it from the list`).toBe(
-      label
-    );
-  });
+  test.each(NOT_STORED_TEXTS.map((entry) => [`${entry.file} ${entry.written}`, entry] as const))(
+    "%s",
+    (label, entry) => {
+      const found = RAW_DRAWS.some(
+        (draw) => draw.file === entry.file && draw.written === entry.written
+      );
+      expect(found ? label : `${label} names no draw the walk finds: remove it from the list`).toBe(
+        label
+      );
+    }
+  );
 });
 
 // ------------------------------------------------------------------------------------------
@@ -4182,111 +4351,210 @@ describe("every entry of the list of fields that hold no stored text is still a 
 // ------------------------------------------------------------------------------------------
 
 describe("every row of the writing list is a box the dashboard still draws", () => {
-  test.each(
-    DISPATCH_WRITING_BOXES.map((row) => [`${row.box} writing ${row.write}`, row] as const)
-  )("%s", (label: string, row: DispatchWritingBoxRow) => {
-    for (const file of row.files) {
-      expect(
-        LINES_BY_FILE.has(file) ? file : `${file} (named by ${label}) is not a source file`
-      ).toBe(file);
-    }
-    const drawn = row.files.some((file) => holdsAny(file, WRITING_CONSTRUCTS));
-    expect(drawn ? label : `${label} names no file that draws a box: ${row.files.join(", ")}`).toBe(
-      label
-    );
-    const named = row.files.some((file) => writesWord(file, row.box));
-    expect(named ? label : `no file of ${label} writes its box id: ${row.files.join(", ")}`).toBe(
-      label
-    );
-    if (row.covered) {
-      // A covered box takes the picker: a mount of the shared field in a file of it picks the
-      // row on its own attributes, or a file of it mounts an editor that hosts the picker and a
-      // file of it picks the row beside it (the document body's editor is mounted in one file
-      // and its picker picks the row in another). A comment naming the row, a string that is no
-      // pick, and a mount picking another row are none of these.
-      const editor = row.files.some((file) => holdsAny(file, [EDITOR_MOUNT]));
-      const picked = row.files.some((file) => picksBox(file, row.box, editor));
-      expect(
-        picked ? label : `no mount in a file of ${label} picks its row: ${row.files.join(", ")}`
-      ).toBe(label);
-      // A pull request runs the reference rows only where it changes a path the
-      // `dispatch_references` filter names (`REFERENCE_GATE`), so a covered box's file the filter
-      // misses is one a pull request can take the picker out of with none of those rows run.
+  test.each(DISPATCH_WRITING_BOXES.map((row) => [`${row.box} writing ${row.write}`, row] as const))(
+    "%s",
+    (label: string, row: DispatchWritingBoxRow) => {
       for (const file of row.files) {
         expect(
-          inReferenceFilter(file)
-            ? file
-            : `${file} (named by ${label}) is not in the dispatch_references filter of ${REFERENCE_GATE}`
+          LINES_BY_FILE.has(file) ? file : `${file} (named by ${label}) is not a source file`
         ).toBe(file);
       }
+      const drawn = row.files.some((file) => holdsAny(file, WRITING_CONSTRUCTS));
+      expect(
+        drawn ? label : `${label} names no file that draws a box: ${row.files.join(", ")}`
+      ).toBe(label);
+      const named = row.files.some((file) => writesWord(file, row.box));
+      expect(named ? label : `no file of ${label} writes its box id: ${row.files.join(", ")}`).toBe(
+        label
+      );
+      if (row.covered) {
+        // A covered box takes the picker: a mount of the shared field in a file of it picks the
+        // row on its own attributes, or a file of it mounts an editor that hosts the picker and a
+        // file of it picks the row beside it (the document body's editor is mounted in one file
+        // and its picker picks the row in another). A comment naming the row, a string that is no
+        // pick, and a mount picking another row are none of these.
+        const editor = row.files.some((file) => holdsAny(file, [EDITOR_MOUNT]));
+        const picked = row.files.some((file) => picksBox(file, row.box, editor));
+        expect(
+          picked ? label : `no mount in a file of ${label} picks its row: ${row.files.join(", ")}`
+        ).toBe(label);
+      }
     }
-  });
+  );
 
-  test.each(
-    DISPATCH_WRITING_BOXES.map((row) => [`${row.box} writing ${row.write}`, row] as const)
-  )("%s says why it is not covered", (label: string, row: DispatchWritingBoxRow) => {
-    // An excluded row with no reason is the one thing a list like this cannot leave behind:
-    // the box has no picker and nothing anywhere says why.
-    expect(reasonComplaint(label, row.covered, row.reason, row.files)).toBe(label);
-  });
+  test.each(DISPATCH_WRITING_BOXES.map((row) => [`${row.box} writing ${row.write}`, row] as const))(
+    "%s says why it is not covered",
+    (label: string, row: DispatchWritingBoxRow) => {
+      // An excluded row with no reason is the one thing a list like this cannot leave behind:
+      // the box has no picker and nothing anywhere says why.
+      expect(reasonComplaint(label, row.covered, row.reason, row.files)).toBe(label);
+    }
+  );
 });
 
 describe("every row of the reading list is a surface the dashboard still draws", () => {
-  test.each(
-    DISPATCH_READING_SURFACES.map((row) => [row.surface, row] as const)
-  )("%s", (label: string, row: DispatchReadingSurfaceRow) => {
-    for (const file of row.files) {
-      expect(
-        LINES_BY_FILE.has(file) ? file : `${file} (named by ${label}) is not a source file`
-      ).toBe(file);
+  test.each(DISPATCH_READING_SURFACES.map((row) => [row.surface, row] as const))(
+    "%s",
+    (label: string, row: DispatchReadingSurfaceRow) => {
+      for (const file of row.files) {
+        expect(
+          LINES_BY_FILE.has(file) ? file : `${file} (named by ${label}) is not a source file`
+        ).toBe(file);
+      }
+      if (row.rendered) {
+        // A rendered surface is a mount that names it, in a file of it: a mount in that file for
+        // another row stands in for nothing.
+        const drawn = MOUNTS.some(
+          (mount) => mount.surface === row.surface && row.files.includes(mount.file)
+        );
+        expect(drawn ? label : `${label} renders, but no mount in a file of it names it`).toBe(
+          label
+        );
+      }
+      if (row.reason !== undefined) {
+        // An excluded row's tie to the place it excuses: the site names the row rather than
+        // carrying a second copy of the reason that can drift from this one.
+        const pointed = row.files.some((file) => writesWord(file, row.surface));
+        expect(pointed ? label : `no file of ${label} points at it by name`).toBe(label);
+      }
     }
-    if (row.rendered) {
-      // A rendered surface is a mount that names it, in a file of it: a mount in that file for
-      // another row stands in for nothing.
-      const drawn = MOUNTS.some(
-        (mount) => mount.surface === row.surface && row.files.includes(mount.file)
-      );
-      expect(drawn ? label : `${label} renders, but no mount in a file of it names it`).toBe(label);
-    }
-    if (row.reason !== undefined) {
-      // An excluded row's tie to the place it excuses: the site names the row rather than
-      // carrying a second copy of the reason that can drift from this one.
-      const pointed = row.files.some((file) => writesWord(file, row.surface));
-      expect(pointed ? label : `no file of ${label} points at it by name`).toBe(label);
-    }
-  });
+  );
 
-  test.each(
-    DISPATCH_READING_SURFACES.map((row) => [row.surface, row] as const)
-  )("%s says why it is excluded", (label: string, row: DispatchReadingSurfaceRow) => {
-    expect(reasonComplaint(label, row.rendered && row.record, row.reason, row.files)).toBe(label);
-  });
+  test.each(DISPATCH_READING_SURFACES.map((row) => [row.surface, row] as const))(
+    "%s says why it is excluded",
+    (label: string, row: DispatchReadingSurfaceRow) => {
+      expect(reasonComplaint(label, row.rendered && row.record, row.reason, row.files)).toBe(label);
+    }
+  );
 });
 
 // ------------------------------------------------------------------------------------------
 // No second reader came back
 // ------------------------------------------------------------------------------------------
 
-describe("no file imports a reader this change deleted", () => {
-  test.each(
-    DELETED_READERS.map((reader) => [reader.what, reader] as const)
-  )("%s is imported nowhere", (_what: string, reader: DeletedReader) => {
-    // The patterns are the reader's own, so one is built per deleted reader rather than per
-    // line of every file the walk reads.
-    const importPattern =
-      reader.module === undefined ? undefined : new RegExp(`from "[^"]*${reader.module}"`);
-    const namePatterns = reader.names.map((name) => new RegExp(`\\b${name}\\b`));
-    const offenders: string[] = [];
-    for (const file of SCANNED_FILES) {
-      const lines = LINES_BY_FILE.get(file) ?? [];
-      lines.forEach((line, index) => {
-        const importsModule = importPattern?.test(line) === true;
-        const writesName = namePatterns.some((pattern) => pattern.test(line));
-        if (importsModule || writesName) {
-          offenders.push(`${file}:${index + 1}`);
-        }
-      });
+/** One module a file names, as `modulesNamedIn` reads it, and the line it is named on. */
+interface NamedModule {
+  readonly line: number;
+  readonly module: string;
+}
+
+/** Each module `tree` names: in an `import` or an `export` declaration, an `import x =
+ *  require(...)`, an `import(...)` of a value or of a type, and a `require(...)`, in whatever
+ *  quote, with its extension and a trailing `/index` taken off, so
+ *  `'../refs/ReferencePicker.tsx'` and `"../refs/ReferencePicker/index"` both name
+ *  `../refs/ReferencePicker`. */
+function modulesNamedIn(tree: ts.SourceFile): NamedModule[] {
+  const named: NamedModule[] = [];
+  const add = (specifier: ts.Node | undefined): void => {
+    if (specifier !== undefined && ts.isStringLiteralLike(specifier)) {
+      const module = specifier.text.replace(/\.[cm]?[jt]sx?$/u, "").replace(/\/index$/u, "");
+      named.push({ line: lineOf(tree, specifier), module });
     }
-    expect(offenders).toEqual([]);
+  };
+  const visit = (node: ts.Node): void => {
+    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
+      add(node.moduleSpecifier);
+    } else if (ts.isExternalModuleReference(node)) {
+      add(node.expression);
+    } else if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) {
+      add(node.argument.literal);
+    } else if (
+      ts.isCallExpression(node) &&
+      (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
+        (ts.isIdentifier(node.expression) && node.expression.text === "require"))
+    ) {
+      add(node.arguments[0]);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(tree);
+  return named;
+}
+
+/** Each line of `tree` that brings `reader` back, as `file:line`: one naming a module whose end
+ *  is the reader's (`modulesNamedIn`), and one whose code - `lines`, its comments blanked
+ *  (`stripComments`) - writes one of the reader's names as a word. */
+function deletedReaderUses(
+  tree: ts.SourceFile,
+  reader: DeletedReader,
+  lines: readonly string[] = stripComments(tree.text, tree.fileName).split("\n")
+): string[] {
+  const { module } = reader;
+  const found = new Set(
+    module === undefined
+      ? []
+      : modulesNamedIn(tree)
+          .filter((named) => named.module.endsWith(module))
+          .map((named) => named.line)
+  );
+  const namePatterns = reader.names.map((name) => new RegExp(`\\b${name}\\b`));
+  lines.forEach((line, index) => {
+    if (namePatterns.some((pattern) => pattern.test(line))) {
+      found.add(index + 1);
+    }
+  });
+  return [...found].sort((a, b) => a - b).map((line) => `${tree.fileName}:${line}`);
+}
+
+describe("no file imports a reader this change deleted", () => {
+  test.each(DELETED_READERS.map((reader) => [reader.what, reader] as const))(
+    "%s is imported nowhere",
+    (_what: string, reader: DeletedReader) => {
+      const offenders = [...TREE_BY_FILE].flatMap(([file, tree]) =>
+        deletedReaderUses(tree, reader, LINES_BY_FILE.get(file))
+      );
+      expect(offenders).toEqual([]);
+    }
+  );
+});
+
+describe("a deleted reader is found however a file names it", () => {
+  const reader: DeletedReader = {
+    module: "refs/ReferencePicker",
+    names: ["referencePicker"],
+    what: "the fixture's reader",
+  };
+  const uses = (source: string): string[] =>
+    deletedReaderUses(parseSource("fixture.ts", source), reader);
+
+  // Each a way the language names a module, in either quote, with or without its extension or
+  // its `/index`, and the reader's name after a regex literal that holds a comment's opening
+  // characters.
+  const spellings: readonly (readonly [string, string])[] = [
+    ["a double-quoted import", 'import { ReferencePicker } from "../refs/ReferencePicker";'],
+    ["a single-quoted import", "import { ReferencePicker } from '../refs/ReferencePicker';"],
+    [
+      "an import naming the extension",
+      'import { ReferencePicker } from "../refs/ReferencePicker.tsx";',
+    ],
+    [
+      "an import of the module's index",
+      'import { ReferencePicker } from "../refs/ReferencePicker/index";',
+    ],
+    ["a dynamic import", 'const picker = await import("../refs/ReferencePicker");'],
+    ["a single-quoted re-export", "export { ReferencePicker } from '../refs/ReferencePicker';"],
+    ["a single-quoted side-effect import", "import '../refs/ReferencePicker';"],
+    ["a require", 'const picker = require("../refs/ReferencePicker");'],
+    ["an import-equals require", 'import picker = require("../refs/ReferencePicker");'],
+    ["a type's import", 'type Picker = typeof import("../refs/ReferencePicker");'],
+    [
+      "its name after a regex literal that holds //",
+      "const url = /https?:\\/\\//; const picked = referencePicker(url);",
+    ],
+  ];
+
+  test.each(spellings)("%s", (_name, source) => {
+    expect(uses(source)).toEqual(["fixture.ts:1"]);
+  });
+
+  test("a comment naming the reader or its module is no use of it", () => {
+    expect(
+      uses(
+        [
+          '// referencePicker came from "../refs/ReferencePicker"',
+          "/* import('../refs/ReferencePicker') */",
+        ].join("\n")
+      )
+    ).toEqual([]);
   });
 });

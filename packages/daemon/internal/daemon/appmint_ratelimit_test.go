@@ -253,14 +253,15 @@ func bootStoppedWhen(t *testing.T, cfg config.Config, tokens appauth.Source, cal
 	}
 	done := make(chan error, 1)
 	go func() {
-		done <- run(ctx, cfg, log, overrides{
+		done <- run(ctx, cfg, log, bootEnviron(cfg, overrides{
 			listen:         heldListen,
 			runtime:        fakeRuntime(fake.NewRuntime(), &built{}).runtime,
 			clock:          stillClock{},
 			workflowTokens: tokens,
 			githubAPI:      repositoriesGitHub(t),
 			appCalls:       calls,
-		})
+			owedRest:       testOwedPassRest,
+		}))
 	}()
 	var ended error
 	returned := false
@@ -504,7 +505,7 @@ func TestABootStoppedWhileItWaitsOutARateLimitEndsAtOnce(t *testing.T) {
 	if waits := loggedLines(t, logs.String(), rateLimitWaitLine); len(waits) != 1 {
 		t.Errorf("rate-limit wait lines before the stop = %d, want the one: the wall clock's wait held for half a second", len(waits))
 	}
-	if stopped := loggedMessages(t, logs.String(), "legion daemon stopped before it proved its GitHub Apps' keys"); len(stopped) != 1 {
+	if stopped := loggedMessages(t, logs.String(), "legion daemon stopped while it opened its workflow"); len(stopped) != 1 {
 		t.Errorf("the stop's lines = %v, want one", stopped)
 	}
 }

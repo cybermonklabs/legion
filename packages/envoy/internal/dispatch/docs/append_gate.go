@@ -2,26 +2,29 @@ package docs
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
-)
 
-// The append gate: the one read, under the document's advisory lock the appending transaction
-// holds, that says which version an append's run of updates goes after and whether it is admitted
-// at all (gateAppend), and what each append is judged against - the cursor of the document it was
-// made on (documentCursor, appendingCursor) and, for a browser's update, what its room's observer
-// recorded with it (BrowserUpdate).
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
 
 // documentCursor is the durable version the document a write was made on holds every update
 // through: a room instance's cursor for an update made in a room, or a transaction's own view of
 // it (liveWrite.heldThrough), which adds the versions that transaction has appended itself and no
-// room holds until it publishes.
+// room holds until it publishes. droppedRefusal is the mark of the room instance the update was
+// made in (roomCursor.refusalDropped), and outlivedDelete says whether that instance was loaded
+// before a delete the document has had since (roomCursor.outlivedDelete); the gate reads both for
+// every run it judges (gateAppend).
 type documentCursor interface {
 	heldThrough() int64
+	droppedRefusal() bool
+	outlivedDelete(deletes int64) bool
 }
 
 // ErrRoomBehindHead refuses an append the gate cannot admit from the room it was made in
@@ -34,17 +37,38 @@ type documentCursor interface {
 // a replaced history until it reloads.
 var ErrRoomBehindHead = fmt.Errorf("%w: the document's room is behind its durable head", ErrServiceUnavailable)
 
+// ErrDocumentDeleted refuses an update of a room to a document its delete marked, and every
+// update of a room instance that was loaded before a delete the document has had since, whether
+// or not the document's restore has cleared the mark by then (gateAppend,
+// roomCursor.outlivedDelete): a room of this build that a person held open when the delete
+// committed, on a process that has not closed it yet - the delete's announcement on its way, or
+// its listener redialing - stores nothing after the delete, nothing it took while the document
+// was deleted among it, and what it holds is not stored after the restore either. Its room is
+// closed (Service.refuseDeletedDocumentAppend), as the announcement closes it
+// (Service.documentRemoved).
+var ErrDocumentDeleted = errors.New("docs: the document is deleted")
+
+// errRoomDroppedRefusal refuses a run of a room instance that has dropped an update the gate
+// refused (gateAppend, roomCursor.refusalDropped): the instance holds that update and the store
+// never will, and every later update of the instance can build on it, so nothing of the instance
+// is stored from then on, a joined writer's flush and the update the writer derived included. It
+// is ErrServiceUnavailable for a joined writer's caller: the retry reads the document again and
+// forks it from the store. A settlement ends on it as it ends on the refusal itself
+// (settlement.abandon). The room's own persistence takes it for the drop it makes already
+// (appendRoomTx): its call returns nil, and it starts no second close.
+var errRoomDroppedRefusal = fmt.Errorf("%w: the document's room holds an update the store refused, so nothing more of that room is stored", ErrServiceUnavailable)
+
 // appendKind is which rule the gate applies to an append (gateAppend).
 type appendKind int
 
 const (
-	// appendBrowser is a raw client delta (servicePersistenceAdapter.StoreUpdateContext): a Yjs
+	// appendBrowser is a raw client delta (servicePersistenceAdapter.StoreUpdateStored): a Yjs
 	// update commutes with whatever landed since, so it is admitted from a room that is behind
 	// with its history intact, at the head, and its room's cursor folds it in once catch-up fills
 	// the gap. A replaced history refuses it unless that history still holds every item it builds
 	// on (storedHistoryHolds, a compaction's fold), and so does a closed issue (ErrIssueClosed),
 	// unless the room's observer took the update before the close took effect
-	// (observedBeforeClose).
+	// (observedBeforeClose). A deleted document refuses every one (ErrDocumentDeleted).
 	appendBrowser appendKind = iota
 	// appendDerived is an update computed from the room's content - settlement's repair append
 	// (settleRoomWithin), a live write's fork (applyLive through the transaction's liveWrite),
@@ -53,7 +77,13 @@ const (
 	// issue's owner lock (lockArtifactOwner), the backfill stamps a closed issue's document on
 	// purpose, and a settlement, which settles a closed issue's document as an open one's,
 	// repairs a tree whose updates it has stored first (Ledger.flushThrough) and saves nothing of
-	// a room whose update the gate refused (endOnRefusedUpdate).
+	// a room whose update the gate refused (endOnRefusedUpdate). Nor for a deleted document: every
+	// route that writes a document refuses a deleted one first (410 ARTIFACT_DELETED), a
+	// settlement of one ends before it writes (settlement.documentRemoved), and the restore's own
+	// write into it, made while its row still reads deleted, is a write of no room instance: a room
+	// open when the delete committed is behind the row's count of deletes, so the write forks the
+	// stored document instead (readFork), and the gate refuses every run of such an instance, of
+	// this kind as of the other (gateAppend).
 	appendDerived
 )
 
@@ -61,24 +91,30 @@ const (
 // still taken as one made while the issue was open (observedBeforeClose). The close's notification
 // (dispatch_issue_open_changed) normally reaches every process's rooms within milliseconds of its
 // commit, and closes them (setRoomIssueOpen); the margin covers that latency, the moment between
-// the close's last statement and its commit, and the drift between this process's clock and the
-// database's over the update's age. It is measured from closed_at, which the close's transaction
-// stamps as its last statement before it commits (clock_timestamp(), in PATCH
+// the close's stamp of closed_at and its commit, and the drift between this process's clock and
+// the database's over the update's age. It is measured from closed_at, which the close's
+// transaction stamps after its last document write (clock_timestamp(), in PATCH
 // /api/v1/issues/{key}), not from the transaction's start: the close withdraws the issue's open
 // asks first, writing their blocks under each document's lock until it commits, and a browser
-// update waiting on that lock is no later for how long that took. An update observed later than
-// this is the case the gate's issue read exists for: a room on a process that has not heard the
-// close - its listener redialing, up to RedialBackoff's ceiling - still taking edits on a closed
-// issue.
+// update waiting on that lock is no later for how long that took. After the stamp the close
+// appends its events and writes no document. An update observed later than this is the case the
+// gate's issue read exists for: a room on a process that has not heard the close - its listener
+// redialing, up to RedialBackoff's ceiling - still taking edits on a closed issue.
 const closeMargin = 2 * time.Second
 
 // appendGateStatement is the gate's one read, under the document's advisory lock the appending
 // transaction holds: the head (max(version), 0 for none), the oldest stored version (min(version),
 // 0 for none), which tells a room behind an intact history from one whose history a rebuild, a
-// prune or a compaction replaced (appendGateRead.historyIntact, historyReplaced), and how long ago
+// prune or a compaction replaced (appendGateRead.historyIntact, historyReplaced), how long ago
 // the document's issue closed, in microseconds on the database's clock, null while it is open and
-// for a document of no issue (as issueOpen has it open). It is one indexed scan of one document's
-// rows at each end and one primary-key lookup each in artifacts and issues. The age is read at
+// for a document of no issue (as issueOpen has it open), whether the document is deleted
+// (artifact_deletions.deleted_at; false for a row that has gone, which the doc_updates foreign
+// key refuses itself, and for a document never deleted, which has no row there) and how many times
+// it has been deleted (artifact_deletions.delete_count; 0 for a row that has gone and for a
+// document never deleted). It is one indexed scan of one document's rows at each end and one
+// primary-key lookup in artifacts, in artifact_deletions and in issues, the artifacts row read
+// once for the issue and its row of artifact_deletions once for the mark and the count (the
+// lateral join, which leaves them null for a row that has gone). The age is read at
 // clock_timestamp(), the moment of the read, not now(), the start of the appending transaction.
 //
 // The room's cursor is no parameter of it: the bound comes back and the comparison is made in Go,
@@ -100,21 +136,33 @@ const closeMargin = 2 * time.Second
 // the rows above it go on the transaction's write phase, so the read that follows it has to
 // leave those rows out itself.
 const appendGateStatement = `
-	select coalesce(max(version), 0), coalesce(min(version), 0),
-		(select (extract(epoch from clock_timestamp() - i.closed_at) * 1000000)::bigint
-			from artifacts a join issues i on i.key = a.issue_key where a.id = $1),
-		(select ceiling from doc_checkpoints where artifact_id = $1)
-	from doc_updates where artifact_id = $1 and ($2::bigint is null or version <= $2)`
+	select h.latest, h.oldest, d.closed_micros, h.ceiling, coalesce(d.deleted, false), coalesce(d.deletes, 0)
+	from (
+		select coalesce(max(version), 0) as latest, coalesce(min(version), 0) as oldest,
+			(select ceiling from doc_checkpoints where artifact_id = $1) as ceiling
+		from doc_updates where artifact_id = $1 and ($2::bigint is null or version <= $2)
+	) h
+	left join lateral (
+		select (extract(epoch from clock_timestamp() - i.closed_at) * 1000000)::bigint as closed_micros,
+			ad.deleted_at is not null as deleted, coalesce(ad.delete_count, 0) as deletes
+		from artifacts a left join issues i on i.key = a.issue_key
+		left join artifact_deletions ad on ad.artifact_id = a.id
+		where a.id = $1
+	) d on true`
 
 // appendGateRead is what one appendGateStatement read says about a document: latest, its head
 // (0 for an empty history); oldest, the lowest stored version (0 for an empty history); closedFor,
 // how long ago its issue closed on the database's clock, nil while it is open and for a document
-// of no issue; and pruneCeiling, a crashed prune's checkpoint, nil while none stands.
+// of no issue; pruneCeiling, a crashed prune's checkpoint, nil while none stands; deleted,
+// whether its delete marked it; and deletes, how many deletes it has had, the one that marks it
+// now among them (artifact_deletions.delete_count).
 type appendGateRead struct {
 	latest       int64
 	oldest       int64
 	closedFor    *time.Duration
 	pruneCeiling *int64
+	deleted      bool
+	deletes      int64
 }
 
 // after is the read as the writes the appending transaction has already queued to the document's
@@ -134,9 +182,6 @@ func (read appendGateRead) after(pending *pendingRoom) appendGateRead {
 	return read
 }
 
-// historyIntact is whether any stored row at or below through, the reading room's cursor, remains:
-// the column the gate used to read as `min(version) <= $2`, computed here instead so the read
-// takes no cursor.
 func (read appendGateRead) historyIntact(through int64) bool {
 	return read.oldest != 0 && read.oldest <= through
 }
@@ -144,7 +189,7 @@ func (read appendGateRead) historyIntact(through int64) bool {
 // scan reads one appendGateStatement row into read.
 func (read *appendGateRead) scan(row pgx.Row) error {
 	var closedMicros *int64
-	if err := row.Scan(&read.latest, &read.oldest, &closedMicros, &read.pruneCeiling); err != nil {
+	if err := row.Scan(&read.latest, &read.oldest, &closedMicros, &read.pruneCeiling, &read.deleted, &read.deletes); err != nil {
 		return fmt.Errorf("read the document's head for the append gate: %w", err)
 	}
 	if closedMicros != nil {
@@ -158,7 +203,7 @@ func (read *appendGateRead) scan(row pgx.Row) error {
 // under the document's advisory lock that transaction's session holds. ceiling bounds the rows it
 // reads to those an interrupted prune's queued recovery leaves, nil for a read of every stored
 // row.
-func readAppendGate(ctx context.Context, q Queryer, room string, ceiling *int64) (appendGateRead, error) {
+func readAppendGate(ctx context.Context, q store.Queryer, room string, ceiling *int64) (appendGateRead, error) {
 	var read appendGateRead
 	if err := read.scan(q.QueryRow(ctx, appendGateStatement, room, ceiling)); err != nil {
 		return appendGateRead{}, err
@@ -172,7 +217,6 @@ func readAppendGate(ctx context.Context, q Queryer, room string, ceiling *int64)
 // its own.
 type appendGate struct {
 	room string
-	// ran is set once the read has scanned; err is its failure.
 	ran  bool
 	err  error
 	read appendGateRead
@@ -212,20 +256,18 @@ func (g *appendGate) result() (appendGateRead, error) {
 
 // observedBeforeClose is whether a browser update the room's observer took age ago, on this
 // process's monotonic clock, was taken no later than margin after its issue's close committed,
-// closedFor ago on the database's clock (closed_at, which the close stamps as its last statement
-// before its commit). margin is the store's (PgVersioned.closeMargin): closeMargin, unless a test
-// gave its service another (Deps.CloseMargin). Both are measured at the gate's read, so the two
-// clocks need not agree, only run at about the same rate. Such an update was made while the issue
-// was open, or before its room could have heard of the close, and is stored as it would have been
-// had its append reached the store just ahead of the close: the document owes a settlement for
-// it, which runs whether or not the issue is closed (settleRoomWithin). An update with no observed
-// time is not taken as one.
+// closedFor ago on the database's clock (closed_at, which the close stamps after its last
+// document write and just before its events and its commit). margin is the store's
+// (PgVersioned.closeMargin): closeMargin, unless a test gave its service another
+// (Deps.CloseMargin). Both are measured at the gate's read, so the two clocks need not agree, only
+// run at about the same rate. Such an update was made while the issue was open, or before its
+// room could have heard of the close, and is stored as it would have been had its append reached
+// the store just ahead of the close: the document owes a settlement for it, which runs whether or
+// not the issue is closed (settleRoomWithin). An update with no observed time is not taken as one.
 func observedBeforeClose(observed time.Time, age, closedFor, margin time.Duration) bool {
 	return !observed.IsZero() && age+margin >= closedFor
 }
 
-// updateAge is how long ago the room's observer took an update, measured at the gate's read as the
-// database measures its issue's close. An update with no observed time has no age.
 func updateAge(observed time.Time) time.Duration {
 	if observed.IsZero() {
 		return 0
@@ -236,16 +278,45 @@ func updateAge(observed time.Time) time.Duration {
 // gateAppend is the gate: the verdict over read, one appendGateStatement read of room taken under
 // the document's advisory lock the appending transaction's session holds, so no append lands
 // between that read and its own - the version the run's first update goes after (it is stored at
-// latest+1), how many of the run are admitted, ErrIssueClosed or ErrRoomBehindHead. The run comes
-// from a room instance whose cursor holds every version through through, ruled by kind, each
-// update carrying when the room's observer took it (BrowserUpdate.Observed, zero for a derived
-// write or an append with no class), and margin the store's close margin (observedBeforeClose).
+// latest+1), how many of the run are admitted, errRoomDroppedRefusal, ErrDocumentDeleted,
+// ErrIssueClosed or ErrRoomBehindHead. The run comes from a room instance, the one cursor names:
+// cursor holds every version the instance holds through (heldThrough), ruled by kind, each update
+// carrying when the room's observer took it (BrowserUpdate.Observed, zero for a derived write or
+// an append with no class), and margin the store's close margin (observedBeforeClose).
+//
+// Every run of a room instance is judged here, whichever path stores it: the room's own batch and
+// the bytes it parks (appendRoomTx), a joined writer's flush, the update a live write derives, a
+// settlement's repair and the block-id backfill's stamp (appendUpdatesTx). A run is refused whole
+// (errRoomDroppedRefusal), for either kind and before any other rule, when the instance has
+// dropped an update this gate refused (roomCursor.refusalDropped): nothing of the instance is
+// stored from then on, whatever the document's delete or issue read now, after the restore or the
+// reopen that lifted the refusal included. The mark is taken under the document's lock
+// (appendRoomTx) and read here under it, so a writer that takes the lock after the refusal finds
+// the mark whether or not the refused update has left the room's queue yet. An append that names
+// no instance - the update the room's observer recorded no class for, a cold write's own update
+// (coldFork) - has no cursor, is not gated and has no mark to read.
+//
+// A run, of either kind, of a room instance that was loaded before a delete the document has had
+// since is refused whole as well (ErrDocumentDeleted), whether the document's restore has
+// cleared the mark by now or not, and before any rule but the instance's mark
+// (roomCursor.outlivedDelete): the delete's count (artifact_deletions.delete_count) is read here
+// with the mark, and the instance recorded the count when its room loaded, so a count above the
+// instance's says the instance was open when a delete committed. The room's close for the delete
+// may not have run yet - the announcement on its way, the deleting process's own close behind a restore
+// that committed first, which finds the document live and closes nothing - and the mark alone
+// cannot tell, since the restore cleared it. Such an instance holds what its browsers typed while
+// the document was deleted, and that is stored never, whatever the mark reads. An appendBrowser
+// run to a deleted document is refused whole too (ErrDocumentDeleted), whatever the instance
+// recorded: nothing a person types into a room of it is stored after the delete commits. The
+// refusal starts the instance's close (Service.refuseDeletedDocumentAppend) and marks it
+// (roomCursor.dropRefused) where the append drops the update (appendRoomTx), as the delete's
+// does.
 //
 // An appendBrowser run is cut at the first update the document's closed issue no longer admits
 // (observedBeforeClose): the admitted updates are a prefix, because the run ascends in the order
 // the room took them and the rule is monotone in an update's age, so this stores exactly what the
 // same updates would have stored one transaction each, and ErrIssueClosed refuses the run only
-// when the prefix is empty. The rest stay queued, and each meets the gate again on its own call.
+// when the prefix is empty.
 // The whole run is refused when the room's history was replaced (historyReplaced); an
 // appendDerived run unless the room holds the head exactly. Equality for the derived rule, not
 // `through < head`: a room standing past the head holds a history the store no longer has.
@@ -259,12 +330,24 @@ func updateAge(observed time.Time) time.Duration {
 // room's cursor once for the run (markReplaced), and once the append is stored the room is closed
 // and reloaded at the head (Service.closeRoomOnReplacedHistory), rather than taking every later
 // update of its browsers down this path, a decode of the whole stored document under the
-// document's lock each.
-func gateAppend(ctx context.Context, q Queryer, room string, through int64, kind appendKind, updates []BrowserUpdate, read appendGateRead, maxPending int, margin time.Duration) (latest int64, admitted int, replaced bool, err error) {
+// document's lock each. logger is the store's, which a decode of that history writes to when the
+// history does not fold (documentThrough).
+func gateAppend(ctx context.Context, logger *slog.Logger, q store.Queryer, room string, cursor documentCursor, kind appendKind, updates []BrowserUpdate, read appendGateRead, maxPending int, margin time.Duration) (latest int64, admitted int, replaced bool, err error) {
 	if len(updates) == 0 {
 		return 0, 0, false, fmt.Errorf("append document updates: no update to append")
 	}
+	if cursor.droppedRefusal() {
+		return 0, 0, false, fmt.Errorf("%w: room %s", errRoomDroppedRefusal, room)
+	}
+	if cursor.outlivedDelete(read.deletes) {
+		return 0, 0, false, fmt.Errorf("%w: room %s was loaded before the document's delete number %d",
+			ErrDocumentDeleted, room, read.deletes)
+	}
+	through := cursor.heldThrough()
 	latest, admitted = read.latest, len(updates)
+	if kind == appendBrowser && read.deleted {
+		return 0, 0, false, fmt.Errorf("%w: room %s's document was deleted", ErrDocumentDeleted, room)
+	}
 	if kind == appendBrowser && read.closedFor != nil {
 		for admitted = 0; admitted < len(updates); admitted++ {
 			observed := updates[admitted].Observed
@@ -281,7 +364,7 @@ func gateAppend(ctx context.Context, q Queryer, room string, through int64, kind
 	switch {
 	case historyReplaced(through, latest, read.historyIntact(through)):
 		if kind == appendBrowser && latest > through {
-			holds, holdsErr := storedHistoryHolds(ctx, q, room, latest, updates, maxPending)
+			holds, holdsErr := storedHistoryHolds(ctx, logger, q, room, latest, updates, maxPending)
 			if holdsErr != nil {
 				return 0, 0, false, holdsErr
 			}
@@ -305,10 +388,11 @@ func gateAppend(ctx context.Context, q Queryer, room string, through int64, kind
 // decoded once for the whole run, not once per update. A compaction's fold keeps every item it
 // folds, so it holds what a room's update was made on; a rebuild's seed is a document of other
 // items, which a room's update parks on. A history that already parks something answers false, as
-// does a run it cannot apply: the run is admitted whole or not at all.
-func storedHistoryHolds(ctx context.Context, q Queryer, room string, head int64, updates []BrowserUpdate, maxPending int) (bool, error) {
+// does a run it cannot apply: the run is admitted whole or not at all. logger is the store's
+// (documentThrough).
+func storedHistoryHolds(ctx context.Context, logger *slog.Logger, q store.Queryer, room string, head int64, updates []BrowserUpdate, maxPending int) (bool, error) {
 	version := persistence.Version(head)
-	doc, err := documentThrough(room, version, storedUpdates(ctx, q, room, version), maxPending)
+	doc, err := documentThrough(logger, room, version, storedUpdates(ctx, q, room, version), maxPending)
 	if err != nil || doc == nil {
 		return false, err
 	}
@@ -337,15 +421,13 @@ func historyReplaced(through, latest int64, intact bool) bool {
 	return latest < through || (through > 0 && !intact)
 }
 
-// roomCursorContextKey marks a context with the cursor of the room instance an append's update was
-// made in.
 type roomCursorContextKey struct{}
 
 // withRoomCursor marks ctx with cursor for the gate (appendingCursor). The appends made from a
 // room outside any live write mark their own context, since no ledger of theirs names the document
 // they were made on: settlement's repairs (settleRoomWithin), the block-id backfill's stamp
 // (backfillBlockIDs) and the room's own append of an update its observer recorded no class for
-// (servicePersistenceAdapter.StoreUpdateContext). A room's own batch of browser updates is gated
+// (servicePersistenceAdapter.StoreUpdateStored). A room's own batch of browser updates is gated
 // on the flush it stores instead (RoomFlush, appendRoomTx).
 func withRoomCursor(ctx context.Context, cursor *roomCursor) context.Context {
 	if cursor == nil {
@@ -354,7 +436,6 @@ func withRoomCursor(ctx context.Context, cursor *roomCursor) context.Context {
 	return context.WithValue(ctx, roomCursorContextKey{}, cursor)
 }
 
-// roomCursorFrom is the cursor withRoomCursor marked ctx with, nil for a context no room marked.
 func roomCursorFrom(ctx context.Context) *roomCursor {
 	cursor, _ := ctx.Value(roomCursorContextKey{}).(*roomCursor)
 	return cursor

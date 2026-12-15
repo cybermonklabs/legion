@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // enrolCall is one launcher call the broker received: the body it carried, and the launcher
@@ -155,6 +156,14 @@ func (b *enrolBroker) calls() (enrols, revokes []enrolCall) {
 // machine's credential carries no person and nothing may read one for it.
 func machineIdentityBroker(t *testing.T, f *enrolBroker) (*Broker, *ecdsa.PrivateKey, string) {
 	t.Helper()
+	return machineIdentityBrokerOn(t, f, nil)
+}
+
+// machineIdentityBrokerOn is machineIdentityBroker whose Broker runs its timers on c (nil is the
+// wall clock). c is set in the Broker's literal, before its install starts the credential's
+// expiry watch, which reads it: setting Clock after the install would race that read.
+func machineIdentityBrokerOn(t *testing.T, f *enrolBroker, c clock.Clock) (*Broker, *ecdsa.PrivateKey, string) {
+	t.Helper()
 	key, err := proof.NewKey()
 	if err != nil {
 		t.Fatal(err)
@@ -168,6 +177,7 @@ func machineIdentityBroker(t *testing.T, f *enrolBroker) (*Broker, *ecdsa.Privat
 	}
 	b := &Broker{
 		URL: cipheraddr.New(f.srv.URL), Identity: identity, HTTP: f.srv.Client(),
+		Clock: c,
 		// The file a machine login would read its approver from, which this machine has not
 		// got: a test that sees it read is a test that caught the bug.
 		OperatorFile: filepath.Join(t.TempDir(), "no-operator-here"),
@@ -186,7 +196,12 @@ type stubSignIns struct {
 	mu        sync.Mutex
 	authority *cipherclient.Authority
 	err       error
-	refused   []string
+	// onBox, when set, is the sign-in the store holds, which SignedIn names whatever Current
+	// answers, as for a broker that is not serving; nil names authority's. onBoxErr, when set,
+	// is SignedIn's answer, as for a store with two people signed in and none named.
+	onBox    *cipherclient.Authority
+	onBoxErr error
+	refused  []string
 	// onRefused, when set, runs inside Refused, so a test makes the box's answer change
 	// exactly when the broker rejects the credential.
 	onRefused func()
@@ -208,6 +223,26 @@ func (s *stubSignIns) Refused(_ context.Context, credentialID string) error {
 		s.onRefused()
 	}
 	return nil
+}
+
+// SignedIn names the person and the box key's thumbprint of the sign-in on the box, onBox or else
+// the authority the stub answers, as the record on the box would, and nobody where there is none.
+// It neither counts as an ask nor fails with err: it reads the box, not the broker.
+func (s *stubSignIns) SignedIn() (string, string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.onBoxErr != nil {
+		return "", "", s.onBoxErr
+	}
+	record := s.onBox
+	if record == nil {
+		record = s.authority
+	}
+	if record == nil {
+		return "", "", nil
+	}
+	thumbprint, err := proof.Thumbprint(&record.Key.PublicKey)
+	return record.Operator, thumbprint, err
 }
 
 // signedIn is the authority of a person signed in on this box: a box key of their own and the

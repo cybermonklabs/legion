@@ -3,6 +3,9 @@ package cistore
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"slices"
+	"sort"
 	"strings"
 	"testing"
 )
@@ -17,7 +20,7 @@ func mkChecks(spec map[string][2]string) map[string]Check {
 
 func renderOrFail(t *testing.T, s State) (string, Summary) {
 	t.Helper()
-	sum := renderSummary(s)
+	sum := SummaryOf(s)
 	raw, err := json.Marshal(sum)
 	if err != nil {
 		t.Fatalf("marshal summary: %v", err)
@@ -72,9 +75,9 @@ func TestRenderSummaryJSON(t *testing.T) {
 	}
 	assertGroup(t, "failed", sum.Failed, []string{"infra-tests"})
 	assertGroup(t, "running", sum.Running, []string{"build-image", "snapshots"})
-	assertGroup(t, "passed", sum.Passed, []string{"classify", "review"})
+	assertGroup(t, "passed", sum.Passed, []string{"classify"})
 	assertGroup(t, "queued", sum.Queued, []string{"task-tests"})
-	assertGroup(t, "skipped", sum.Skipped, []string{"docs", "lint"})
+	assertGroup(t, "skipped", sum.Skipped, []string{"docs", "lint", "review"})
 }
 
 func TestRenderSummaryCarriesTheAttemptSetSortedByName(t *testing.T) {
@@ -230,6 +233,10 @@ func TestRenderSummaryIncludesReviewerVerdicts(t *testing.T) {
 	assertGroup(t, "failed", sum.Failed, []string{"architect"})
 }
 
+// TestClassify holds each conclusion of a completed check to its class's group in the one table
+// (cievidence.Conclusion.Class): neutral, like skipped, is no result and so skipped, and a completed
+// check whose conclusion has not completed (none, pending, waiting) is running, so it holds its
+// head.
 func TestClassify(t *testing.T) {
 	cases := []struct {
 		status, conclusion string
@@ -242,9 +249,12 @@ func TestClassify(t *testing.T) {
 		{"completed", "startup_failure", catFailed},
 		{"completed", "stale", catFailed},
 		{"completed", "success", catPassed},
-		{"completed", "neutral", catPassed},
+		{"completed", "neutral", catSkipped},
 		{"completed", "skipped", catSkipped},
 		{"completed", "some_future_conclusion", catFailed},
+		{"completed", "", catRunning},
+		{"completed", "pending", catRunning},
+		{"completed", "waiting", catRunning},
 		{"in_progress", "", catRunning},
 		{"queued", "", catQueued},
 		{"waiting", "", catQueued},
@@ -304,4 +314,30 @@ func TestRenderSummaryExample(t *testing.T) {
 	var pretty bytes.Buffer
 	_ = json.Indent(&pretty, []byte(raw), "", "  ")
 	t.Logf("EXAMPLE checks notification:\n%s", pretty.String())
+}
+
+func TestFailedChecksMatchesTheSummary(t *testing.T) {
+	t.Parallel()
+	s := State{Checks: map[string]Check{}, Statuses: map[string]Status{"legacy": {State: "failure"}, "ok": {State: "success"}, "error": {State: "error"}}}
+	for i := range 150 {
+		s.Checks[fmt.Sprintf("check-%03d", i)] = Check{Status: "completed", Conclusion: "success"}
+	}
+	s.Checks["check-149"] = Check{Status: "completed", Conclusion: "failure"}
+	s.Checks["check-148"] = Check{Status: "completed", Conclusion: "cancelled"}
+	s.Checks["check-147"] = Check{Name: "timeout", Status: "completed", Conclusion: "timed_out"}
+	want := []string{"check-148", "check-149", "error", "legacy", "timeout"}
+	if got := SummaryOf(s).FailedChecks(); !slices.Equal(got, want) {
+		t.Fatalf("FailedChecks = %v, want %v", got, want)
+	}
+	sum := SummaryOf(s)
+	fromSummary := append(slices.Clone(sum.Failed.Checks), sum.Cancelled.Checks...)
+	for _, status := range sum.Statuses {
+		if status.State == "failure" || status.State == "error" {
+			fromSummary = append(fromSummary, status.Context)
+		}
+	}
+	sort.Strings(fromSummary)
+	if !slices.Equal(fromSummary, want) {
+		t.Fatalf("summary failures = %v, want %v", fromSummary, want)
+	}
 }

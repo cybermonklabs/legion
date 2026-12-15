@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -52,6 +51,7 @@ const (
 )
 
 func TestAClosedIssuesOwedSettlementCompletes(t *testing.T) {
+	t.Parallel()
 	t.Run("AppendInsideTheCloseMargin", settleAnAppendInsideTheCloseMargin)
 	t.Run("RoomLoad", settleOnARoomLoad)
 	t.Run("Resumption", settleOnTheResumption)
@@ -79,6 +79,14 @@ type closedSettlementFixture struct {
 
 func newClosedSettlementFixture(t *testing.T) closedSettlementFixture {
 	t.Helper()
+	return newClosedSettlementFixtureTo(t, nil)
+}
+
+// newClosedSettlementFixtureTo is newClosedSettlementFixture with the service, and the store it
+// holds, writing their lines to logger (Deps.Logger); nil writes them where the default logger
+// points as each is written.
+func newClosedSettlementFixtureTo(t *testing.T, logger *slog.Logger) closedSettlementFixture {
+	t.Helper()
 	database := storetest.Open(t)
 	if _, err := database.Pool.Exec(context.Background(), `
 		insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice');
@@ -88,8 +96,10 @@ func newClosedSettlementFixture(t *testing.T) closedSettlementFixture {
 		t.Fatalf("seed project CORE: %v", err)
 	}
 	artifactID := uuid.NewString()
+	versioned := NewPgVersioned(database)
+	versioned.logger = logger
 	held := &heldStore{
-		VersionedStore: NewPgVersioned(database),
+		VersionedStore: versioned,
 		room:           artifactID,
 		entered:        make(chan struct{}),
 		release:        make(chan struct{}),
@@ -99,9 +109,10 @@ func newClosedSettlementFixture(t *testing.T) closedSettlementFixture {
 		Persistence: held,
 		Events:      events.NewBroker(),
 		Identity:    headerIdentity(database),
-		ServerURL:   "https://dispatch.example",
+		Origins:     testOrigins,
 		Settle:      time.Hour,
 		TestHooks:   true,
+		Logger:      logger,
 	})
 	testcleanup.Add(t, func() {
 		if err := service.Shutdown(context.Background()); err != nil {
@@ -247,15 +258,13 @@ func (f closedSettlementFixture) waitFor(t *testing.T, description string, condi
 }
 
 // requireEnds is requireEnds, failing with the document's settlement state (settlementState). It
-// reads roomWait once: read again for the failure text, it fails the test itself once the test
-// binary's deadline is what bounds the wait, and the state is not reported.
+// reads the socket's end as true or false (testwait.Received) rather than through
+// testwait.Receive, whose give-up fails the test itself, so the state is read and reported when
+// the wait gives up.
 func (f closedSettlementFixture) requireEnds(t *testing.T, peer *docstest.Peer, what string) {
 	t.Helper()
-	wait := roomWait(t)
-	select {
-	case <-peer.Ended:
-	case <-time.After(wait):
-		t.Fatalf("%s: the browser's socket was still open after %v\n%s", what, wait, f.settlementState())
+	if _, ended := testwait.Received(t, peer.Ended); !ended {
+		t.Fatalf("%s: the browser's socket was still open by the test's deadline\n%s", what, f.settlementState())
 	}
 }
 
@@ -485,7 +494,7 @@ type refusalWatch struct {
 func (w *refusalWatch) let() { w.once.Do(func() { close(w.release) }) }
 
 // watchRefusals installs f's refusalWatch. The parked close is let go before the service shuts
-// down: cleanups run in reverse, and Shutdown joins it (evictWG).
+// down: cleanups run in reverse, and Shutdown joins it (evictions).
 func (f closedSettlementFixture) watchRefusals(t *testing.T) *refusalWatch {
 	t.Helper()
 	watch := &refusalWatch{failedNow: make(chan struct{}), parked: make(chan struct{}), release: make(chan struct{})}
@@ -568,9 +577,8 @@ func (f closedSettlementFixture) requireOneRefusalClose(t *testing.T, watch *ref
 // append is refused too and starts no second close. Once the room has closed, the resumption
 // settles the document from the store, without the refused keystroke.
 func settleAfterItsStoreWriteIsRefused(t *testing.T) {
-	logs := &storetest.LockedLog{}
-	logtest.SetDefault(t, slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
-	f := newClosedSettlementFixture(t)
+	logs, logger := testLogger(slog.LevelInfo)
+	f := newClosedSettlementFixtureTo(t, logger)
 	watch := f.watchRefusals(t)
 	alice := f.admitBeforeTheClose(t)
 	before := latestVersionNumber(t, f.service, f.artifactID)
@@ -609,9 +617,8 @@ func settleAfterItsStoreWriteIsRefused(t *testing.T) {
 // while the room stands. Once the room has closed, the resumption settles the document from the
 // store, without the refused keystroke.
 func settleAfterTheRoomsPersistenceIsRefused(t *testing.T) {
-	logs := &storetest.LockedLog{}
-	logtest.SetDefault(t, slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
-	f := newClosedSettlementFixture(t)
+	logs, logger := testLogger(slog.LevelInfo)
+	f := newClosedSettlementFixtureTo(t, logger)
 	watch := f.watchRefusals(t)
 	var locked atomic.Int64
 	f.service.afterSettleLock = func(room string) {

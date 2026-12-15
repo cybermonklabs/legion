@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -127,7 +128,7 @@ func (s *server) gateAncestors(ctx context.Context, root dispatch.Issue, visit f
 	for parent := root.Parent; parent != nil && *parent != "" && !seen[*parent]; {
 		key := *parent
 		seen[key] = true
-		above, err := s.dispatch.GetIssue(ctx, key)
+		above, err := s.dispatch.IssueRow(ctx, key)
 		if err != nil {
 			return &readFailure{what: key, err: err}
 		}
@@ -140,14 +141,10 @@ func (s *server) gateAncestors(ctx context.Context, root dispatch.Issue, visit f
 }
 
 // stepDocumentOf is issue's document for step, as stepDocument binds one: its primary document for
-// spec, its Verification document for criteria and its decisions document for decisions; "" for an
-// issue that holds none.
+// spec and its Verification document for criteria; "" for an issue that holds none.
 func stepDocumentOf(step record.DesignStep, issue dispatch.Issue) string {
-	switch step {
-	case record.DesignStepCriteria:
+	if step == record.DesignStepCriteria {
 		return issue.VerificationArtifactID
-	case record.DesignStepDecisions:
-		return issue.DecisionsArtifactID
 	}
 	return issue.PrimaryArtifactID
 }
@@ -160,7 +157,12 @@ func reviewed(approval dispatch.Approval) bool {
 	return approval.State != "draft"
 }
 
-// approvalShown is what Dispatch shows of a document's approval, as a refusal names it.
+// approvalShown is what Dispatch shows of a document's approval, as a refusal names it. An approval
+// is named by the version a person approved: where Dispatch reports it standing for a latest
+// version above it (dispatch.Approval.Stands, R5 of dispatch://INFRA-6065), the text says so, and
+// where it does not report it standing, the text says that, and why where Dispatch still owes the
+// latest version's digest, so no refusal calls an approval one of a latest version no person
+// approved.
 func approvalShown(approval dispatch.Approval) string {
 	version := 0
 	if approval.Version != nil {
@@ -169,7 +171,16 @@ func approvalShown(approval dispatch.Approval) string {
 	by := actorNamed(approval.By)
 	switch approval.State {
 	case "approved":
-		return fmt.Sprintf("an approval of its latest version %d by %s", version, by)
+		switch {
+		case approval.Stands() && version == approval.LatestVersion:
+			return fmt.Sprintf("an approval of its latest version %d by %s", version, by)
+		case approval.Stands():
+			return fmt.Sprintf("an approval of version %d by %s, which Dispatch reports current for its latest version %d", version, by, approval.LatestVersion)
+		case approval.OwesDigest():
+			return fmt.Sprintf("an approval of version %d by %s, which Dispatch does not report current for its latest version %d while it owes that version's digest",
+				version, by, approval.LatestVersion)
+		}
+		return fmt.Sprintf("an approval of version %d by %s, which Dispatch does not report current for its latest version %d", version, by, approval.LatestVersion)
 	case "stale":
 		return fmt.Sprintf("an approval of version %d by %s, older than its latest version %d, and no open approval request", version, by, approval.LatestVersion)
 	case "changes_requested":
@@ -189,9 +200,19 @@ func approvalShown(approval dispatch.Approval) string {
 // registrationBasis checks the basis a register_gate call names, after the call's architect, root
 // and step are checked and the root's issue and own step document are read (root, own), and
 // answers the basis the registration records. It answers no basis, and true, when a person's
-// approval of the root's own document at the version the call names opens the step as today: that
-// registration records none (R1). Each refusal writes its own code, records nothing, and names what
+// approval of the root's own document that Dispatch reports standing for the version the call
+// names (dispatch.Approval.Stands, R5 of dispatch://INFRA-6065) opens the step as today: that
+// registration records none (R1). A person's approval is one Dispatch records as a person's
+// (dispatch.Approval.ByPerson). Each refusal writes its own code, records nothing, and names what
 // Dispatch shows.
+//
+// Each of its own four reads logs an approval it shows that is no person's, once, right after the
+// read and before any branch decides on it (intake.NotAPersonsApprovalLine), with a `read` field
+// that names the read: the newest review of the root's own document (`reviews`), whatever the
+// approval read before it showed, since the two reads share no review id; a nearer ancestor's
+// approval (`nearer`); the ancestor's approval (`ancestor`); and each review the loop over the
+// ancestor's reviews under an open request visits (`ancestor_reviews`). The root's own approval
+// (own) is documentOfIssue's read, which logged it.
 //
 // The reads come in a fixed order: the root's own document's reviews; the basis document; the
 // root's child_of chain up to the basis's issue, then the step's document of each ancestor below
@@ -213,17 +234,21 @@ func (s *server) registrationBasis(w http.ResponseWriter, r *http.Request, grant
 		return nil, false
 	}
 
-	// The root's own document: its latest version, a person's approval of it, and its newest review.
+	// The root's own document: its latest version, a person's approval of it that stands for that
+	// version, whatever version it approved, and its newest review.
 	if req.Version < own.LatestVersion {
 		return refuse("ROOT_VERSION_NOT_LATEST", "Dispatch shows %s's %s (%s) at version %d, and the call names version %d; a registration on a basis names the latest version of the issue's own document",
 			root.Key, step.Document(), document, own.LatestVersion, req.Version)
 	}
-	if own.ApprovedLatest() != 0 && own.By.Person() {
+	if own.Stands() && own.ByPerson() {
 		return nil, true
 	}
 	reviews, err := s.dispatch.Reviews(ctx, document)
 	if err != nil {
 		return failed(&readFailure{what: "the reviews of " + document, err: err})
+	}
+	if len(reviews) > 0 {
+		intake.LogRefusedReview(s.log, root.Key, document, reviews[0], "read", "reviews")
 	}
 	if len(reviews) > 0 && reviews[0].State == "changes_requested" {
 		return refuse("ROOT_CHANGES_REQUESTED", "the newest review of %s's %s (%s) is a changes request on version %d by %s, whatever its approval shows now; a root follows that request, so request a person's approval of the issue's own document rather than registering on a basis",
@@ -239,6 +264,7 @@ func (s *server) registrationBasis(w http.ResponseWriter, r *http.Request, grant
 	case err != nil:
 		return failed(&readFailure{what: basisID, err: err})
 	}
+	intake.LogRefusedApproval(s.log, basisID, shown, "read", "ancestor")
 	var chain []dispatch.Issue
 	var ancestor *dispatch.Issue
 	if shown.IssueKey != "" && shown.IssueKey != root.Key {
@@ -277,6 +303,7 @@ func (s *server) registrationBasis(w http.ResponseWriter, r *http.Request, grant
 		if err != nil {
 			return failed(&readFailure{what: id, err: err})
 		}
+		intake.LogRefusedApproval(s.log, id, approval, "read", "nearer")
 		if reviewed(approval) {
 			return refuse("BASIS_NOT_NEAREST", "%s stands between %s and %s on the child_of chain, and Dispatch shows on its %s (%s) %s; the basis is the nearest ancestor whose %s has a review or an open approval request, so register on %s's document or request a person's approval of the issue's own",
 				nearer.Key, root.Key, ancestor.Key, step.Document(), id, approvalShown(approval), step.Document(), nearer.Key)
@@ -301,22 +328,36 @@ func (s *server) registrationBasis(w http.ResponseWriter, r *http.Request, grant
 			ancestor.Key, record.StandsAt(*recorded), ancestor.Key, record.BasisNotYetAccepted)
 	}
 
-	// The ancestor's approval: a person's of its latest version, or its open request of that version
-	// waiting on the person (R1's second and third conditions, and the pending basis).
+	// The ancestor's approval: a person's that Dispatch reports standing for its latest version,
+	// whatever version it approved, or its open request of that latest version waiting on the
+	// person (R1's second and third conditions, and the pending basis). Either way the basis names
+	// that latest version (R5 of dispatch://INFRA-6065), and an approved basis carries the review's
+	// own mark and approver.
 	session := ""
 	if machine, holds := s.claimHolds(grant); holds {
 		session = machine.Claim().Session
 	}
 	basis := &record.GateBasis{Issue: ancestor.Key, ArtifactID: basisID, Version: req.BasisVersion, Reason: req.Reason, Session: session}
 	switch {
-	case shown.ApprovedLatest() != 0:
-		if req.BasisVersion != shown.LatestVersion {
-			return refuse("BASIS_VERSION_MISMATCH", "Dispatch shows %s's %s (%s) approved at its latest version %d, and the call names version %d; name version %d",
-				ancestor.Key, step.Document(), basisID, shown.LatestVersion, req.BasisVersion, shown.LatestVersion)
+	case shown.Stands():
+		// A refusal names the version the person approved, and, below the latest version, that
+		// Dispatch reports it current there, never an approval of a latest version nobody approved.
+		approved := shown.LatestVersion
+		if shown.Version != nil {
+			approved = *shown.Version
 		}
-		if !shown.By.Person() {
-			return refuse("BASIS_NOT_BY_PERSON", "the approval of %s's %s (%s) at version %d was given by %s, not by a person; a basis is a person's approval, so request a person's approval of the issue's own document",
-				ancestor.Key, step.Document(), basisID, shown.LatestVersion, actorNamed(shown.By))
+		approvedAt, givenAt := fmt.Sprintf("its latest version %d", approved), fmt.Sprintf("version %d", approved)
+		if approved < shown.LatestVersion {
+			current := fmt.Sprintf("version %d, which Dispatch reports current for its latest version %d", approved, shown.LatestVersion)
+			approvedAt, givenAt = current, current+","
+		}
+		if req.BasisVersion != shown.LatestVersion {
+			return refuse("BASIS_VERSION_MISMATCH", "Dispatch shows %s's %s (%s) approved at %s, and the call names version %d; name version %d",
+				ancestor.Key, step.Document(), basisID, approvedAt, req.BasisVersion, shown.LatestVersion)
+		}
+		if !shown.ByPerson() {
+			return refuse("BASIS_NOT_BY_PERSON", "the approval of %s's %s (%s) at %s was given by %s, not by a person; a basis is a person's approval, so request a person's approval of the issue's own document",
+				ancestor.Key, step.Document(), basisID, givenAt, makerNamed(shown.By, shown.Kind))
 		}
 		basis.Approval, basis.Approver = record.EventMark{Seq: shown.Seq, At: shown.At}, shown.By.Name()
 	case shown.State == "awaiting":
@@ -333,6 +374,7 @@ func (s *server) registrationBasis(w http.ResponseWriter, r *http.Request, grant
 			return failed(&readFailure{what: "the reviews of " + basisID, err: err})
 		}
 		for _, review := range basisReviews {
+			intake.LogRefusedReview(s.log, ancestor.Key, basisID, review, "read", "ancestor_reviews")
 			if review.Version == shown.LatestVersion {
 				return refuse("BASIS_REQUEST_NOT_OPEN", "version %d of %s's %s (%s) already holds a review (%s by %s), so the request open on it no longer waits for the person's answer to that version",
 					shown.LatestVersion, ancestor.Key, step.Document(), basisID, review.State, actorNamed(review.Actor))
@@ -340,7 +382,7 @@ func (s *server) registrationBasis(w http.ResponseWriter, r *http.Request, grant
 		}
 		basis.Pending = &record.PendingBasis{Ask: shown.AskID}
 	default:
-		return refuse("BASIS_NOT_APPROVED", "Dispatch shows on %s's %s (%s) %s; a basis is a person's approval of its latest version, or an open approval request of that version waiting on the person",
+		return refuse("BASIS_NOT_APPROVED", "Dispatch shows on %s's %s (%s) %s; a basis is a person's approval that Dispatch reports current for its latest version, or an open approval request of that version waiting on the person",
 			ancestor.Key, step.Document(), basisID, approvalShown(shown))
 	}
 
@@ -378,6 +420,16 @@ func (s *server) registrationBasis(w http.ResponseWriter, r *http.Request, grant
 	}
 	basis.Serves = serves
 	return basis, true
+}
+
+// makerNamed is who made a review as a refusal names them: the actor (actorNamed), and, where the
+// actor is a person and the review's kind is the cause it is no person's (a plan review), that
+// kind as well.
+func makerNamed(by dispatch.Actor, kind *string) string {
+	if dispatch.ByPerson(by, nil) && !dispatch.ByPerson(by, kind) {
+		return fmt.Sprintf("%s in a review of kind %s", actorNamed(by), dispatch.ReviewKindNamed(kind))
+	}
+	return actorNamed(by)
 }
 
 // viewFact is the ancestor the root's documents read as a view on, the view fact a registration of
@@ -466,9 +518,9 @@ type viewDocument struct {
 // view: the basis check and the view fact both ask it (R1's fourth condition, R4).
 //
 // It reads every document of the root Dispatch lists, each at its latest version, and skips a file
-// or an image, whose version is its bytes. The root is a view when its primary, Verification and
-// decisions documents hold no requirement block; its Verification document stands at a version
-// and holds at least one check; no other document holds a check, since a result is recorded only
+// or an image, whose version is its bytes. The root is a view when its primary and Verification
+// documents hold no requirement block; its Verification document stands at a version and holds at
+// least one check; no other document holds a check, since a result is recorded only
 // against a check of the Verification document while coverage counts a check in any; and every
 // check serves at least one block, each a requirement block of basis, compared by issue, document
 // and decoded block id with the reference's own version pin left aside. A refusal answers the
@@ -559,12 +611,12 @@ func (s *server) viewOf(ctx context.Context, root string, basis viewBasis) ([]st
 }
 
 // documentPart is the part a document of the root plays that viewOf reads apart, as the design-gate
-// step that records it: its primary document (the spec step's), its Verification document (the
-// criteria step's) or its decisions document (the decisions step's), each as stepDocument binds a
-// step to its document (stepRecords), and "" for any other document.
+// step that records it: its primary document (the spec step's) or its Verification document (the
+// criteria step's), each as stepDocument binds a step to its document (stepRecords), and "" for any
+// other document.
 func documentPart(artifact dispatch.Artifact) record.DesignStep {
-	for _, step := range []record.DesignStep{record.DesignStepSpec, record.DesignStepCriteria, record.DesignStepDecisions} {
-		if stepRecords(step, artifact.Primary, artifact.Role, artifact.Slug) {
+	for _, step := range []record.DesignStep{record.DesignStepSpec, record.DesignStepCriteria} {
+		if stepRecords(step, artifact.Primary, artifact.Role) {
 			return step
 		}
 	}

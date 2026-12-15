@@ -240,7 +240,7 @@ func TestALaunchWithNoDefaultBranchHeldKeepsARateLimitAsItsReadErrorAndReadsOnce
 	w.defaultBranches = newDefaultBranches(roleTokens{}, w.repositories, github.url, defaultBranchTTL, time.Now)
 	w.defaultBranches.onHold = w.heldThroughLimit
 
-	_, _, err := w.launchRepository(ctx, "LEGION-5")
+	_, _, err := launchedRepository(ctx, w, "LEGION-5")
 	if err == nil || !strings.Contains(err.Error(), "the name and default branch of zeta/tools could not be read") || !strings.Contains(err.Error(), "rate limit") {
 		t.Fatalf("the launch inside the limit = %v, want it refused for now, naming the limit", err)
 	}
@@ -250,7 +250,7 @@ func TestALaunchWithNoDefaultBranchHeldKeepsARateLimitAsItsReadErrorAndReadsOnce
 	if _, kept := w.defaultBranches.Kept("zeta/tools"); kept {
 		t.Fatal("a default branch is held for zeta/tools, want none: no record names it")
 	}
-	repo, branch, err := w.launchRepository(ctx, "LEGION-5")
+	repo, branch, err := launchedRepository(ctx, w, "LEGION-5")
 	if err != nil || repo.String() != "zeta/tools" || branch != "trunk" {
 		t.Fatalf("the next launch = %s@%s, %v; want GitHub's zeta/tools@trunk", repo, branch, err)
 	}
@@ -506,13 +506,15 @@ func TestABootsBackfillLeavesARecordGitHubDoesNotAnswerForAndTheRefresherFillsIt
 			var published [][]ghrepo.Repository
 			w := &workflowRuntime{pool: pool, records: projectRecords{Store: record.NewStore(), project: "LEGION"}, repositories: newRepositories("LEGION", ghrepo.Renames{}),
 				dispatch:        &listingDispatch{summaries: []dispatch.IssueSummary{{Key: "LEGION-7", ResolvedRepo: "zeta/tools"}, {Key: "LEGION-9", ResolvedRepo: "acme/widgets"}}},
-				dispatchProject: "LEGION", stateDir: t.TempDir(), heardWake: make(chan struct{}, 1), liveWake: make(chan struct{}, 1), log: slog.New(slog.NewJSONHandler(logs, nil)),
+				dispatchProject: "LEGION", stateDir: t.TempDir(), acts: ownActs{}, heardWake: make(chan struct{}, 1), liveWake: make(chan struct{}, 1), log: slog.New(slog.NewJSONHandler(logs, nil)),
 				defaultBranches: newDefaultBranches(roleTokens{}, nil, github.url, defaultBranchTTL, time.Now),
 				setRepositories: func(_ context.Context, repos []ghrepo.Repository) error {
 					published = append(published, repos)
 					return nil
 				}}
-			left, err := backfillRepositories(ctx, w.pool, w.records, w.dispatch, "LEGION", w.stateDir, w.defaultBranches, ghrepo.Renames{}, productionRepositoryReads(), w.log)
+			left, err := backfillRepositories(ctx, repositoryBackfill{
+				pool: w.pool, records: w.records, client: w.dispatch, project: "LEGION", stateDir: w.stateDir, acts: ownActs{}, named: w.defaultBranches, reads: productionRepositoryReads(), log: w.log,
+			})
 			if err != nil || !left {
 				t.Fatalf("backfill = left %v, %v; want LEGION-7 left and the boot going on", left, err)
 			}

@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+    Dispatch's intakes promise to replace a process that died within 17 s - the hold's 15 s and
+    one 2 s try - and could miss that when the process died just after renewing its hold and the
+    standby's try came just before the hold lapsed, since the next try came up to 2 s after the
+    lapse. A standby whose read finds the hold held now also tries again when that read says it
+    lapses, so the same case is replaced soon after the hold's 15 s.
+time: 2026-11-15T17:15:48.000000000Z
+custom:
+    Issue: pr2404

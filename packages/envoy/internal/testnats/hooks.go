@@ -1,4 +1,4 @@
-//go:build odatrace
+//go:build odatrace && unix
 
 // The hold points of the hooked nats-server. packages/envoy/scripts/forced-order.sh builds a
 // test binary whose nats-server carries the hooks of testdata/hooked/v<version>: a call at each
@@ -37,8 +37,8 @@ import (
 )
 
 // Point names an instrumented point of the hooked server: one of the hold points below, or a
-// point the overlay reports without a constant here (store.loaded, write.done, delete.closed and
-// the others testdata/hooked/v<version>/server.patch calls measure at).
+// point the overlay reports without a constant here (ack.process, store.loaded, write.done,
+// delete.closed and the others testdata/hooked/v<version>/server.patch calls measure at).
 type Point string
 
 // The hold points: what the server is about to do when it reaches each one.
@@ -84,6 +84,16 @@ const (
 	// held here holds that lock, so a publish of an id and an update's store of a new window wait
 	// for the release.
 	DedupePurged Point = "dedupe.purged"
+	// SystemAccountStore is a server's start with its system account made and its Raft send queue
+	// started, before the server stores the account where SystemAccount reads it
+	// (setSystemAccount), with no lock held. SendQRegistered is the send queue's goroutine with its
+	// client registered with the account SystemAccount answered, which Event.Account names, ""
+	// for none: a client with no account delivers nothing, so every Raft message the server sends
+	// then goes nowhere. nats-server v2.10.29's queue reads SystemAccount itself
+	// (server/sendq.go:47-48), so a hold at SystemAccountStore until SendQRegistered starts a
+	// server whose Raft messages go nowhere, as a start whose queue's goroutine ran first does.
+	SystemAccountStore Point = "system.account"
+	SendQRegistered    Point = "sendq.registered"
 
 	// ServerShutdown and ServerDown are no hold points: they are where a server's Shutdown or
 	// lame duck begins, before it stops anything, and where its Shutdown has waited for every
@@ -105,7 +115,14 @@ var missing = map[string]map[Point]string{
 		DedupeReset:                  "its purge of remembered ids takes the stream's own lock, which its update holds across the re-arm and the store of the new window, so no purge runs between the two and the point is not hooked",
 		DedupePurged:                 "its purge of remembered ids is not hooked: the order dedupe.reset forces is impossible on this version",
 	},
+	"2.15.1": {SystemAccountStore: sendQMadeWithAccount, SendQRegistered: sendQMadeWithAccount},
+	"2.15.3": {SystemAccountStore: sendQMadeWithAccount, SendQRegistered: sendQMadeWithAccount},
 }
+
+// sendQMadeWithAccount is why nats-server v2.15.1 and v2.15.3 have neither send queue point: each
+// makes its Raft send queue with the system account (newSendQ(acc)) and registers the queue's
+// client with that.
+const sendQMadeWithAccount = "its Raft send queue is made with the system account, so no start leaves the queue's client without one and the point is not hooked"
 
 // Exists reports whether the linked nats-server has the point, and why not when it has not.
 func (p Point) Exists() (bool, string) {
@@ -137,11 +154,13 @@ type Event struct {
 	Err   string
 	// Server, Account, Subject, Stream, Client and Kind describe a server point's request or
 	// message: Account is the account that sent the request at APIWorker, the publishing
-	// connection's at ClientPublish, and the stream's at StreamApply and at MetaApply; Stream is
-	// the stream's name at StreamApply, at MetaApply, at msgget.timeSelected and at the
-	// duplicate-window points, DedupeReset and DedupePurged; Client is the publishing
-	// connection's name, Kind its kind. ServerID is the ID of the server's run at ServerShutdown
-	// and ServerDown.
+	// connection's at ClientPublish, the stream's at StreamApply, at stream.signal, at
+	// ack.process and ack.processed and at MetaApply, and the Raft send queue client's at
+	// SendQRegistered, "" for none; Stream is the stream's name at StreamApply, at
+	// stream.signal, at ack.process and ack.processed, at MetaApply, at msgget.timeSelected and at
+	// the duplicate-window points, DedupeReset and DedupePurged; Subject is an acknowledgement's
+	// subject at ack.process and ack.processed; Client is the publishing connection's name, Kind
+	// its kind. ServerID is the ID of the server's run at ServerShutdown and ServerDown.
 	Server, ServerID, Account, Subject, Stream, Client, Kind string
 	// Recovering is set at StreamApply and at MetaApply while the server replays its log at start.
 	Recovering bool
@@ -234,9 +253,11 @@ func Consumer(name string) Match {
 	return Match{"consumer " + name, func(e Event) bool { return e.Consumer == name }}
 }
 
-// Stream takes the events of the stream named name: a StreamApply of it, a MetaApply of one of its
-// consumers, a message get from it (msgget.timeSelected), a duplicate-window point of it
-// (DedupeReset, DedupePurged), or a file store point of one of its consumers.
+// Stream takes the events of the stream named name: a StreamApply of it, a signal of one of its
+// stored messages to its consumers (stream.signal), an acknowledgement one of its consumers is about
+// to apply (ack.process) or has applied (ack.processed), a MetaApply of one of its consumers, a
+// message get from it (msgget.timeSelected), a duplicate-window point of it (DedupeReset,
+// DedupePurged), or a file store point of one of its consumers.
 func Stream(name string) Match {
 	return Match{"stream " + name, func(e Event) bool {
 		if e.Stream != "" {
@@ -294,11 +315,10 @@ var installed atomic.Bool
 // Hooks is the hook a test installed: every event the hooked servers of this process report
 // while it is installed, and the holds the test armed.
 type Hooks struct {
-	t       testing.TB
-	mu      sync.Mutex
-	events  []Event
-	holds   []*Hold
-	changed chan struct{}
+	t      testing.TB
+	mu     sync.Mutex
+	events []Event
+	holds  []*Hold
 	// stopping maps the ID of each server run between ServerShutdown and ServerDown to that
 	// server's store directory, and down holds the IDs of the runs whose ServerDown was reported.
 	// Keyed by run, two servers that report one store, such as two with none, each keep their
@@ -316,7 +336,7 @@ func Hook(t testing.TB) *Hooks {
 	if !installed.CompareAndSwap(false, true) {
 		t.Fatal("another test's forced-order hook is installed: tests that hook the server cannot run in parallel")
 	}
-	h := &Hooks{t: t, changed: make(chan struct{}), stopping: map[string]string{}, down: map[string]bool{}}
+	h := &Hooks{t: t, stopping: map[string]string{}, down: map[string]bool{}}
 	hook := h.report
 	natsserver.MeasureHook.Store(&hook)
 	t.Cleanup(func() {
@@ -383,8 +403,6 @@ func (h *Hooks) report(me *natsserver.MeasureEvent) {
 			break
 		}
 	}
-	close(h.changed)
-	h.changed = make(chan struct{})
 	h.mu.Unlock()
 	for _, hold := range released {
 		hold.Release()
@@ -425,26 +443,32 @@ func (h *Hooks) Events(point Point, match ...Match) []Event {
 	return found
 }
 
-// Await returns the first event at point that every match accepts, waiting for one until the
-// test's deadline (testDeadline, computed once, when Await begins), and fails t naming the point
-// and the matches when none is reported by then, however many other events come meanwhile.
+// Await returns the first event at point that every match accepts, waiting for one until the end
+// of a wait on a server's own fact (until, testDeadline, read once, when Await begins), and fails t
+// naming the point and the matches when none is reported by then; its last reading counts the
+// events reported and names the last one at point, which a match refused.
 func (h *Hooks) Await(t testing.TB, point Point, match ...Match) Event {
 	t.Helper()
-	bound := boundOf(t)
-	for {
+	var found Event
+	until(t, boundOf(t), "the hooked server to report an event at "+describe(point, match), func() (string, bool) {
 		h.mu.Lock()
-		changed := h.changed
-		for _, e := range h.events {
-			if accepts(e, point, match) {
-				h.mu.Unlock()
-				return e
+		defer h.mu.Unlock()
+		var last *Event
+		for i := range h.events {
+			if accepts(h.events[i], point, match) {
+				found = h.events[i]
+				return found.String(), true
+			}
+			if h.events[i].Point == point {
+				last = &h.events[i]
 			}
 		}
-		h.mu.Unlock()
-		if bound.over() || !awaitSignal(bound, changed) {
-			t.Fatalf("the hooked server reported no event at %s by %s, short of the test's deadline", describe(point, match), bound)
+		if last == nil {
+			return fmt.Sprintf("%d events reported, none at %s", len(h.events), point), false
 		}
-	}
+		return fmt.Sprintf("%d events reported, the last at %s refused by a match: %s", len(h.events), point, last), false
+	})
+	return found
 }
 
 // Hold arms a hold at point: the first goroutine to reach it with an event every match accepts
@@ -487,15 +511,13 @@ func SetOnReached(hold *Hold, f func()) { hold.onReached.Store(&f) }
 
 func (hold *Hold) String() string { return describe(hold.point, hold.match) }
 
-// Reached waits for the hold to be reached, until the test's deadline (testDeadline), and returns
-// the event that reached it. That event's goroutine is parked at the hold until Release, unless the
-// hold had been released before it was reached, when the event went on. It fails t, naming the
-// point and the matches, when none did.
+// Reached waits for the hold to be reached, until the end of a wait on a server's own fact
+// (receive, testDeadline), and returns the event that reached it. That event's goroutine is parked
+// at the hold until Release, unless the hold had been released before it was reached, when the
+// event went on. It fails t, naming the point and the matches, when none did by then.
 func (hold *Hold) Reached(t testing.TB) Event {
 	t.Helper()
-	if bound := boundOf(t); !awaitSignal(bound, hold.reached) {
-		t.Fatalf("the hold at %s was not reached by %s, short of the test's deadline", hold, bound)
-	}
+	receive(t, boundOf(t), "the hold at "+hold.String()+" to be reached", hold.reached)
 	return hold.event
 }
 

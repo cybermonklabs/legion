@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // guardHit is the end of guard's line for each place that it names, after "spec-check:
@@ -291,8 +293,9 @@ func testGuard(t *testing.T, binary string) {
 	})
 	t.Run("guard exits 2 on a CI directory it cannot read", func(t *testing.T) {
 		t.Parallel()
+		// Root reads each directory, so root cannot make the state; a CI job runs as another user.
 		if os.Geteuid() == 0 {
-			t.Skip("root reads a directory of mode 000")
+			skipOutsideCI(t, "root reads a directory of mode 000")
 		}
 		root := t.TempDir()
 		workflows := filepath.Join(root, ".github", "workflows")
@@ -343,12 +346,9 @@ func named(root, workflow string, lines ...int) result {
 }
 
 // ciFiles is the absolute path of testdata/ci-files/<name>, the CI directories of a repository as
-// guard reads them.
+// guard reads them: the checkout's copy, since under Bazel each file of the runfiles tree is a
+// link, which guard reads as no CI file.
 func ciFiles(t *testing.T, name string) string {
 	t.Helper()
-	dir, err := filepath.Abs(filepath.Join("testdata", "ci-files", name))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return dir
+	return testcheckout.In(t, filepath.Join("testdata", "ci-files", name))
 }

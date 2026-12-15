@@ -1,0 +1,30 @@
+-- 20261204085751_cap_prompt.up.sql — the outbox kind cap_prompt, the review round cap's prompt to
+-- one agent of a task (record.CapPrompt), which the outbox publishes with keep to that agent's role
+-- topic, as it publishes a hook prompt (the daemon's capPrompt, through publishKeptToRole).
+--
+-- It inserts the kind's one row into outbox_kinds, the table 20261203030347_outbox_kinds holds the
+-- outbox's kinds in, and rewrites no list. An earlier release leaves a cap_prompt row unrun: none
+-- of its outbox lanes lists the kind (record.LaneKinds), so a lane that starts for another row of
+-- the issue claims none of it, and its sweep starts no lane for a kind in no lane
+-- (record.Store.UnfinishedLanes). A later roll forward would then run those prompts late, at a
+-- round that has moved on, so the way back deletes them.
+--
+-- There is no down file. This directory keeps none, so the way back is the transaction that ends
+-- this header, its last paragraph (migrations.WayBack). Run it with every project's daemon on that
+-- database stopped and before the earlier image is pinned, in its place among the ways back of a
+-- rollback to a release that does not hold this migration ("The ways back a rollback runs" in
+-- docs/kubernetes.md). It deletes from outbox_kinds, which the way back of
+-- 20261207062440_drop_outbox_kinds puts back and the way back of 20261203030347_outbox_kinds drops:
+-- the store applied the one after this migration and the other before it, so this way back runs
+-- between the two. It deletes the queued cap_prompt rows first, since the foreign key from
+-- outbox.kind refuses the delete of a kind a row still carries, then the kind's row of
+-- outbox_kinds, and this migration's schema_version row, so the roll forward inserts the kind
+-- again. A prompt deleted so reaches no agent; the cap's message on the issue names each agent it
+-- was for. Each statement runs again with no error.
+--
+-- begin;
+-- delete from outbox where kind = 'cap_prompt';
+-- delete from outbox_kinds where kind = 'cap_prompt';
+-- delete from schema_version where version = 20261204085751;
+-- commit;
+insert into outbox_kinds (kind) values ('cap_prompt') on conflict do nothing;

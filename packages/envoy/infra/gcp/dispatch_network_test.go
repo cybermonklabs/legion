@@ -127,7 +127,13 @@ func runDispatchForPlan(t *testing.T, args *gcp.DispatchArgs) *pulumitest.Mocks 
 // makes, fails the test: it is no registration this derivation plans.
 func dispatchPlanBetween(t *testing.T, before, after *pulumitest.Mocks) dispatchPlan {
 	t.Helper()
-	first, second := dispatchPlanRequests(t, before), dispatchPlanRequests(t, after)
+	return dispatchPlanOf(t, dispatchPlanRequests(t, before), dispatchPlanRequests(t, after))
+}
+
+// dispatchPlanOf is dispatchPlanBetween's derivation on two runs' register requests by key
+// (dispatchPlanRequests).
+func dispatchPlanOf(t *testing.T, first, second map[dispatchPlanKey]*pulumirpc.RegisterResourceRequest) dispatchPlan {
+	t.Helper()
 	plan := dispatchPlan{}
 	for key, request := range first {
 		next, ok := second[key]
@@ -270,6 +276,7 @@ func otherExistingClusterArgs() *gcp.DispatchArgs {
 // holds the network half, Network, Subnetwork, Router, RouterNat, GlobalAddress and Connection,
 // same, and the component's own Cluster delete.
 func TestDispatchNetworkPlanOwnClusterToExistingCluster(t *testing.T) {
+	t.Parallel()
 	requireDispatchPlan(t, deriveDispatchPlan(t, dispatchArgs(), existingClusterArgs()), map[dispatchResourceName]string{
 		{networkType, "example-dispatch-network"}:        stepSame,
 		{subnetworkType, "example-dispatch"}:             stepSame,
@@ -285,6 +292,7 @@ func TestDispatchNetworkPlanOwnClusterToExistingCluster(t *testing.T) {
 // location, on the same network: the Kubernetes provider and its children follow the new
 // kubeconfig, and nothing of the network half moves. The table holds the network half same.
 func TestDispatchNetworkPlanExistingClusterToAnother(t *testing.T) {
+	t.Parallel()
 	requireDispatchPlan(t, deriveDispatchPlan(t, existingClusterArgs(), otherExistingClusterArgs()), map[dispatchResourceName]string{
 		{networkType, "example-dispatch-network"}:        stepSame,
 		{subnetworkType, "example-dispatch"}:             stepSame,
@@ -302,6 +310,7 @@ func TestDispatchNetworkPlanExistingClusterToAnother(t *testing.T) {
 // the password login dispatch holds. The table holds the network half and the four
 // RandomPasswords same, and the component's own instance, its database and its login delete.
 func TestDispatchNetworkPlanOwnInstanceToExistingInstance(t *testing.T) {
+	t.Parallel()
 	requireDispatchPlan(t, deriveDispatchPlan(t, dispatchArgs(), existingDatabaseInstanceArgs()), map[dispatchResourceName]string{
 		{networkType, "example-dispatch-network"}:               stepSame,
 		{subnetworkType, "example-dispatch"}:                    stepSame,
@@ -323,6 +332,7 @@ func TestDispatchNetworkPlanOwnInstanceToExistingInstance(t *testing.T) {
 // existingDatabaseInstance in one apply. The table holds the network half same, and the
 // component's own Cluster, DatabaseInstance, Database and User delete.
 func TestDispatchNetworkPlanOwnClusterAndInstanceToExistingOnes(t *testing.T) {
+	t.Parallel()
 	args := existingClusterArgs()
 	args.ExistingDatabaseInstance = pulumi.String(replicaConnectionName)
 	requireDispatchPlan(t, deriveDispatchPlan(t, dispatchArgs(), args), map[dispatchResourceName]string{
@@ -344,6 +354,7 @@ func TestDispatchNetworkPlanOwnClusterAndInstanceToExistingOnes(t *testing.T) {
 // Connection, through which the Cloud SQL instance keeps its private address, stay. The table
 // holds those three same and the regional three delete.
 func TestDispatchNetworkPlanRegionalNetworkFalse(t *testing.T) {
+	t.Parallel()
 	requireDispatchPlan(t, deriveDispatchPlan(t, existingClusterArgs(), existingClusterRegionalNetworkArgs(false)), map[dispatchResourceName]string{
 		{networkType, "example-dispatch-network"}:        stepSame,
 		{globalAddressType, "example-dispatch-services"}: stepSame,
@@ -361,6 +372,7 @@ func TestDispatchNetworkPlanRegionalNetworkFalse(t *testing.T) {
 // table holds the five resources clusterOnly registers, Network, Subnetwork, Router, RouterNat and
 // Cluster, same, and the GlobalAddress and the Connection, which only Dispatch registers, delete.
 func TestDispatchNetworkPlanDefaultToClusterOnly(t *testing.T) {
+	t.Parallel()
 	requireDispatchPlan(t, deriveDispatchPlan(t, dispatchArgs(), dispatchClusterOnlyArgs()), map[dispatchResourceName]string{
 		{networkType, "example-dispatch-network"}:        stepSame,
 		{subnetworkType, "example-dispatch"}:             stepSame,
@@ -370,4 +382,25 @@ func TestDispatchNetworkPlanDefaultToClusterOnly(t *testing.T) {
 		{globalAddressType, "example-dispatch-services"}: stepDelete,
 		{connectionType, "example-dispatch-services"}:    stepDelete,
 	})
+}
+
+// TestDispatchRouterNatAllocatesPortsOnDemand reads the RouterNat's registered inputs and fails
+// unless they hold every value of want: an unset endpoint-independent mapping reads nil, so it
+// fails as an enabled one does.
+func TestDispatchRouterNatAllocatesPortsOnDemand(t *testing.T) {
+	t.Parallel()
+	m, err := runDispatch(t, dispatchArgs(), true)
+	require.NoError(t, err)
+	nat := m.Named(t, routerNatType, "example-dispatch")
+	want := map[string]any{
+		"minPortsPerVm":                    1024.0,
+		"maxPortsPerVm":                    65536.0,
+		"enableDynamicPortAllocation":      true,
+		"enableEndpointIndependentMapping": false,
+	}
+	got := map[string]any{}
+	for key := range want {
+		got[key] = normalizedProperty(nat.Inputs[resource.PropertyKey(key)])
+	}
+	require.Equal(t, want, got, "the Cloud NAT sets 1,024 ports per VM at least, dynamic port allocation up to 65,536 and endpoint-independent mapping off")
 }

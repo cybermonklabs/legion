@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // TestTheSlackChannelsColumnRefusesABadList: the column holds Slack channel ids and at most 16 of
@@ -54,7 +55,7 @@ func isCheckViolation(err error) bool {
 	return errors.As(err, &pgErr) && pgErr.Code == "23514"
 }
 
-func slackChannelsOf(t *testing.T, q Querier, key string) []string {
+func slackChannelsOf(t *testing.T, q store.Queryer, key string) []string {
 	t.Helper()
 	var channels []string
 	if err := q.QueryRow(context.Background(), `select slack_channels from projects where key = $1`, key).Scan(&channels); err != nil {
@@ -85,8 +86,8 @@ func TestSetSlackChannelsStoresASortedList(t *testing.T) {
 		t.Fatalf("channels = %v (stored %v), want %v sorted and deduplicated", answer.SlackChannels, slackChannelsOf(t, database.Pool, "PUB"), want)
 	}
 	payload, ok := event.Payload.(model.ProjectAccessEventPayload)
-	if want := (model.ProjectAccessEventPayload{Project: "PUB", Change: model.AccessSlackChannelsChanged}); event.Type != "project.access_changed" || !ok || payload != want {
-		t.Fatalf("appended %s %+v, want project.access_changed carrying %+v alone, no channel id", event.Type, event.Payload, want)
+	if want := (model.ProjectAccessEventPayload{Project: "PUB", Change: model.AccessSlackChannelsChanged}); event.Type != "project.access_changed" || !ok || withoutRankRevision(t, database, payload) != want {
+		t.Fatalf("appended %s %+v, want project.access_changed carrying %+v and its rank revision alone, no channel id", event.Type, event.Payload, want)
 	}
 
 	seventeen := make([]string, 17)
@@ -116,7 +117,7 @@ func TestSetSlackChannelsStoresASortedList(t *testing.T) {
 }
 
 // changedAtOf reads project key's slack_channels_changed_at, nil while it is null.
-func changedAtOf(t *testing.T, q Querier, key string) *time.Time {
+func changedAtOf(t *testing.T, q store.Queryer, key string) *time.Time {
 	t.Helper()
 	var changedAt *time.Time
 	if err := q.QueryRow(context.Background(), `select slack_channels_changed_at from projects where key = $1`, key).Scan(&changedAt); err != nil {

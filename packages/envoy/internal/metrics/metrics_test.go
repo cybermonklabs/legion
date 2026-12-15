@@ -51,6 +51,18 @@ func TestAnOptionalGaugeWritesNoSampleWhenItsFunctionReportsNone(t *testing.T) {
 	}
 }
 
+// A nil gauge, a field a test's handler config leaves unset, takes a set and stores nothing, as a
+// nil counter takes an add; a registered gauge's set is its next scrape's sample.
+func TestANilGaugeTakesASetAndStoresNothing(t *testing.T) {
+	var unset *Gauge
+	unset.Set(7)
+	r := New()
+	r.NewGauge("envoy_test_held", "Seconds the test holds").Set(7)
+	if body := scrape(t, r); !strings.Contains(body, "\nenvoy_test_held 7\n") {
+		t.Fatalf("scrape of a gauge set to 7 lacks the sample 7:\n%s", body)
+	}
+}
+
 // A gauge set writes, at each scrape, one sample for each series its function answers then, in
 // the order of their label text whatever order the function answered them in, and nothing for a
 // series it has stopped answering: a series leaves the scrape with no call to delete it. An empty
@@ -152,4 +164,35 @@ func TestAPlainLabelValueIsWrittenAsItIs(t *testing.T) {
 	if body := scrape(t, r); body != want {
 		t.Fatalf("the scrape reads\n%s\nwant\n%s", body, want)
 	}
+}
+
+// A declared series renders at 0 before its first rise, so a reader of the counter's rise from
+// the start reads it from the declaration. One Inc renders 1, and a Declare after it leaves the 1;
+// a series nothing declared and nothing raised does not render, and neither does an Add of 0,
+// which creates no series.
+func TestADeclaredSeriesRendersAtZeroBeforeItsFirstRise(t *testing.T) {
+	t.Parallel()
+	r := New()
+	wakes := r.NewCounter("envoy_test_wakes_total", "Wakes the test counts")
+	declared := [][2]string{{"kind", "agent_message"}, {"cause", "no_entry"}}
+	const sample = `envoy_test_wakes_total{kind="agent_message",cause="no_entry"} `
+	wakes.Add(0, declared...)
+	wakes.Add(0, [2]string{"kind", "role_message"}, [2]string{"cause", "not_a_legion_role"})
+	if body := scrape(t, r); strings.Contains(body, "envoy_test_wakes_total{") {
+		t.Fatalf("a series raised by 0 and declared by nothing renders:\n%s", body)
+	}
+	wakes.Declare(declared...)
+	if body := scrape(t, r); !strings.Contains(body, "\n"+sample+"0\n") || strings.Contains(body, "role_message") {
+		t.Fatalf("the declared series does not render at 0 alone:\n%s", body)
+	}
+	wakes.Inc(declared...)
+	if body := scrape(t, r); !strings.Contains(body, "\n"+sample+"1\n") {
+		t.Fatalf("the declared series does not render 1 after one Inc:\n%s", body)
+	}
+	wakes.Declare(declared...)
+	if body := scrape(t, r); !strings.Contains(body, "\n"+sample+"1\n") {
+		t.Fatalf("a Declare after the Inc moved the series off 1:\n%s", body)
+	}
+	var unset *Counter
+	unset.Declare(declared...)
 }

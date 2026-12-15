@@ -2,13 +2,12 @@
 // binary and the REAL compiled agent-secrets client, driven over sockets against a real Postgres,
 // with the requesters tag deciding every answer. Nothing here is a unit test — the binaries are
 // the ones cmd/cipherd and cmd/cipher build, the schema is a fresh one on the test server,
-// the policy comes from a fake secrets store the broker reads off disk, and every refusal is read
+// the policy comes from a memory store file the broker reads off disk, and every refusal is read
 // off the client's own output rather than out of the broker's internals.
 package main
 
 import (
 	"bufio"
-	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -17,7 +16,6 @@ import (
 	"crypto/x509/pkix"
 	"encoding/json"
 	"encoding/pem"
-	"errors"
 	"fmt"
 	"io"
 	"math/big"
@@ -43,9 +41,11 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -167,7 +167,7 @@ const (
 )
 
 // TestRequesterRuleEndToEnd drives the whole requesters feature through the two real binaries:
-// one broker process, one fake secrets store, one Postgres schema, and two sessions enrolled the
+// one broker process, one memory store file, one Postgres schema, and two sessions enrolled the
 // two ways a person's session is enrolled — jason's through his own machine login (the device
 // grant, approved by him through the routes Dispatch relays) and aditya's through his sign-in on
 // a shared box (the RFC 8693 sign-in trade, his Google identity token with the box's as the actor
@@ -213,6 +213,7 @@ const (
 //
 // It skips when BROKER_TEST_DATABASE_URL is unset, as every Postgres-backed broker test does.
 func TestRequesterRuleEndToEnd(t *testing.T) {
+	t.Parallel()
 	databaseURL := storetest.URL(t)
 
 	// One local provider stands in for all three issuers the binary is told about, as one
@@ -232,7 +233,8 @@ func TestRequesterRuleEndToEnd(t *testing.T) {
 		"BROKER_DATABASE_URL=" + databaseURL,
 		"BROKER_LISTEN_ADDR=127.0.0.1:0",
 		"BROKER_PUBLIC_URL=http://127.0.0.1:0",
-		"BROKER_FAKE_SECRETS_FILE=" + fakeStore.path,
+		"BROKER_SECRETS_STORE=memory",
+		"BROKER_MEMORY_SECRETS_FILE=" + fakeStore.path,
 		"BROKER_MACHINE_LOGIN_URL=" + testMachineLoginURL,
 		"BROKER_K8S_OIDC_ISSUER=" + issuer.URL(),
 		"BROKER_K8S_OIDC_AUDIENCE=" + enrolmentAudience,
@@ -255,8 +257,6 @@ func TestRequesterRuleEndToEnd(t *testing.T) {
 		"BROKER_SERVICE_ACCOUNT_SECRETS=" + requesterDevAditya + "=" + requesterServiceAccount +
 			" " + requesterGCPAdmin + "=" + requesterGCPAdminAccount,
 		"BROKER_API_ACCOUNTS=" + dispatchCaller + "=" + apiAccount + " " + reviewCaller + "=" + reviewAccount,
-		// Nothing is left in flight when a row ends, so the broker exits at once.
-		"BROKER_DRAIN_SECONDS=0",
 	}, google.env()...)})
 	base := "http://" + broker.Addr
 	requireHealthy(t, broker.Addr)
@@ -264,8 +264,18 @@ func TestRequesterRuleEndToEnd(t *testing.T) {
 		t.Fatalf("the broker refused one of this run's secrets at boot; every one of them must be served:\n%s", broker.Boot)
 	}
 
-	ctx := context.Background()
+	ctx := testwait.Context(t)
 	db := connectToBroker(t, databaseURL)
+	// The access review below reads a period whose end is at least an hour old, which the route
+	// requires because an audit id is not commit order: a row of a period still open could be
+	// written after the review read it. audit is only appended to (migration 0054), so this run's
+	// rows are not moved into such a period afterwards: before the first request, the default of
+	// audit.at in this test's own database is set to an instant two days back, and every row the
+	// broker writes takes it, exactly as internal/cipher/api's own TestGrantLog does.
+	reviewedAt := time.Now().Add(-48 * time.Hour).UTC().Truncate(time.Second)
+	if _, err := db.Exec(ctx, fmt.Sprintf(`alter table audit alter column at set default '%s'::timestamptz`, reviewedAt.Format(time.RFC3339))); err != nil {
+		t.Fatalf("date this run's audit rows in a closed period: %v", err)
+	}
 
 	dispatchToken := accountToken(t, issuer, clusterKey, apiAccount)
 	reviewToken := accountToken(t, issuer, clusterKey, reviewAccount)
@@ -546,18 +556,11 @@ func TestRequesterRuleEndToEnd(t *testing.T) {
 	})
 
 	t.Run("the access review reads every refusal in the grant log, with its session and its person", func(t *testing.T) {
-		// The route refuses a period whose end is less than an hour old, because an audit id is
-		// not commit order: a row of a period still open could be written after the review read
-		// it. This run's rows were written seconds ago, so the test moves them into a period that
-		// closed two days back rather than waiting the hour out, exactly as
-		// internal/cipher/api's own TestGrantLog does.
-		at := time.Now().Add(-48 * time.Hour).UTC().Truncate(time.Second)
-		if _, err := db.Exec(ctx, `update audit set at = $1`, at); err != nil {
-			t.Fatalf("move this run's audit rows into a closed period: %v", err)
-		}
+		// Every row this run wrote is dated reviewedAt (above), in a period that closed two days
+		// back, rather than seconds ago, so the route reads it.
 		params := url.Values{
-			"since": {at.Add(-time.Hour).Format(time.RFC3339)},
-			"until": {at.Add(time.Hour).Format(time.RFC3339)},
+			"since": {reviewedAt.Add(-time.Hour).Format(time.RFC3339)},
+			"until": {reviewedAt.Add(time.Hour).Format(time.RFC3339)},
 		}
 		status, answer := plain.send(t, plain.plain, brokerCall{
 			method: http.MethodGet, path: grantLogRoute + "?" + params.Encode(),
@@ -644,21 +647,14 @@ func (s requesterSession) actor() string {
 }
 
 // run runs the real agent-secrets binary as this session and answers its exit code and both
-// streams. It fails t only when the process could not be run at all: a nonzero exit is an answer
-// this test reads, not a failure of the harness.
+// streams. A nonzero exit is an answer this test reads; a command still running when the test's
+// waits give up fails the test.
 func (s requesterSession) run(t *testing.T, cli, brokerURL string, args ...string) (code int, stdout, stderr string) {
 	t.Helper()
-	cmd := exec.Command(cli, args...)
-	cmd.Env = agentSecretsEnv(brokerURL, s.keyDir)
-	var out, errs strings.Builder
-	cmd.Stdout, cmd.Stderr = &out, &errs
-	var exit *exec.ExitError
-	if err := cmd.Run(); err != nil && !errors.As(err, &exit) {
-		t.Fatalf("agent-secrets %s as %s: %v", strings.Join(args, " "), s.actor(), err)
-	}
+	ran := runAtStart(t, "agent-secrets "+strings.Join(args, " ")+" as "+s.actor(), cli, agentSecretsEnv(brokerURL, s.keyDir), args...)
 	t.Logf("$ agent-secrets %s (as %s on %s)\n< exit %d\n< stdout: %s\n< stderr: %s",
-		strings.Join(args, " "), s.actor(), s.name, cmd.ProcessState.ExitCode(), out.String(), errs.String())
-	return cmd.ProcessState.ExitCode(), out.String(), errs.String()
+		strings.Join(args, " "), s.actor(), s.name, ran.exit, ran.stdout, ran.stderr)
+	return ran.exit, ran.stdout, ran.stderr
 }
 
 // enrolCLISession is one agent session as its launcher makes one: the real client's own keygen
@@ -839,19 +835,19 @@ func requestIDFromDenial(t *testing.T, stderr string) string {
 	return match[1]
 }
 
-// requesterStore is the fake Secrets Manager this run serves, the file
-// BROKER_FAKE_SECRETS_FILE names: the four secrets of the spec's table and the two
-// google-service-account secrets of this issue's leg, which a row may retag and have the broker
-// read again, as `agent-secrets secret retag` does in production.
+// requesterStore is the memory store this run serves, the file BROKER_MEMORY_SECRETS_FILE names:
+// the four secrets of the spec's table and the two google-service-account secrets of this issue's
+// leg, which a row may retag and have the broker read again, as `agent-secrets secret retag`
+// does in production.
 type requesterStore struct {
 	path string
-	rows []secrets.LocalSecret
+	rows []memory.Secret
 }
 
 // newRequesterStore writes the run's six secrets and answers the store that holds them.
 func newRequesterStore(t *testing.T) *requesterStore {
 	t.Helper()
-	s := &requesterStore{path: filepath.Join(t.TempDir(), "fake-secrets.json"), rows: []secrets.LocalSecret{
+	s := &requesterStore{path: filepath.Join(t.TempDir(), "memory-secrets.json"), rows: []memory.Secret{
 		requesterRow(requesterGCloudSami, sami, policy.TierHuman, requesterGCloudValue, map[string]string{
 			policy.TagRequesters: requesterDaemonService + " " + sami,
 			policy.TagMaxGrant:   requesterMaxGrant,
@@ -909,15 +905,13 @@ func requesterStoreName(name string) string {
 	return testSecretsPrefix + slug
 }
 
-// requesterRow is one secret of the fake store: its place in the store (requesterStoreName), the
-// key every secret of these tests is encrypted with (testSecretsKMSKeyARN), its owner, its tier
-// and whatever of this feature's tags the row sets.
-func requesterRow(name, owner, tier, value string, extra map[string]string) secrets.LocalSecret {
-	row := secrets.LocalSecret{
-		Name:     requesterStoreName(name),
-		KmsKeyID: testSecretsKMSKeyARN,
-		Tags:     map[string]string{policy.TagOwner: owner, policy.TagTier: tier},
-		Value:    value,
+// requesterRow is one secret of the memory store: its place in the store (requesterStoreName),
+// its owner, its tier and whatever of this feature's tags the row sets.
+func requesterRow(name, owner, tier, value string, extra map[string]string) memory.Secret {
+	row := memory.Secret{
+		Name:  requesterStoreName(name),
+		Tags:  map[string]string{policy.TagOwner: owner, policy.TagTier: tier},
+		Value: value,
 	}
 	for tag, setting := range extra {
 		row.Tags[tag] = setting
@@ -950,7 +944,7 @@ func (s *requesterStore) retag(t *testing.T, name, tag, value string) {
 		s.write(t)
 		return
 	}
-	t.Fatalf("the fake store holds no secret served as %s", name)
+	t.Fatalf("the memory store holds no secret served as %s", name)
 }
 
 // reread has the broker read one name's tags again, the route a retag is followed by, as a session

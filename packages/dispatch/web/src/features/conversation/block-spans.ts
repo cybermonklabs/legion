@@ -1,12 +1,15 @@
+import { characterStart } from "@legion/contracts/text-cut";
+
 import type { ItemBlock } from "../../api/types";
 
 /**
- * How the comment editor carries each block's id through an edit. The blocks route gives each
- * block's span in the stored body (`spansFromBlocks` moves it into the textarea's value), every
- * edit of the value moves the spans (`mapSpans`), and Save sends where each span starts in the
- * body it writes (`carriedBlocks`). The editor never splits the body: the server splits the body
- * it gets, and the block holding a carried start keeps that start's id. Offsets throughout are
- * UTF-16 code units, a JavaScript string index.
+ * How the comment editor carries each block's id through an edit. The editor's read of the
+ * comment's body (`GET /api/v2/comments/{id}/body`) gives each block's span in the stored body
+ * under the body's ETag (`spansFromBlocks` moves it into the textarea's value), every edit of the
+ * value moves the spans (`mapSpans`), and Save sends where each span starts in the body it writes
+ * (`carriedBlocks`), held to that same ETag (`editBlocks`). The editor never splits the body: the
+ * server splits the body it gets, and the block holding a carried start keeps that start's id.
+ * Offsets throughout are UTF-16 code units, a JavaScript string index.
  */
 
 /** The part of the textarea's value one edit replaced, as offsets into the value before it
@@ -42,10 +45,10 @@ export interface BlockSpans {
   readonly live: readonly BlockSpan[];
 }
 
-/** An edit's spans as the composer keeps them: the comment's revision the blocks route answered,
- *  the spans, and the value they are offsets into. */
+/** An edit's spans as the composer keeps them: the ETag of the read of the comment's body they
+ *  were read from, the spans, and the value they are offsets into. */
 export interface FollowedBlocks {
-  readonly revision: number;
+  readonly etag: string;
   readonly spans: BlockSpans;
   readonly value: string;
 }
@@ -234,9 +237,7 @@ export function carriedBlocks(
   const named = new Set<string>();
   const carried: CarriedBlock[] = [];
   for (const span of [...spans.live].sort((left, right) => left.start - right.start)) {
-    let from = span.start - lead;
-    // A character outside the Basic Multilingual Plane starts at from - 1: from is inside it.
-    if (from > 0 && (trimmed.codePointAt(from - 1) ?? 0) > 0xffff) from -= 1;
+    const from = characterStart(trimmed, span.start - lead);
     const last = carried.at(-1);
     if (
       from < 0 ||
@@ -250,4 +251,20 @@ export function carriedBlocks(
     carried.push({ from, id: span.id });
   }
   return carried;
+}
+
+/** The block ids a save held to `etag` carries, given `followed`, the comment's blocks as the
+ *  editor followed them, and `body`, the text the save sends: where each carried id starts in
+ *  `body` once trimmed. None when the editor follows no blocks, when they were read under another
+ *  ETag than the one the save is held to, or when the spans are no longer offsets into `body`;
+ *  the server then keeps each block's id by its text. Worked out once, at the press, and kept with
+ *  the send (`SentEdit.blocks`), so a Retry and a reload send exactly what its first attempt
+ *  did. */
+export function editBlocks(
+  etag: string,
+  followed: FollowedBlocks | undefined,
+  body: string
+): CarriedBlock[] | undefined {
+  if (followed === undefined || followed.etag !== etag) return undefined;
+  return carriedBlocks(followed.spans, followed.value, body.trim());
 }

@@ -17,6 +17,7 @@ package sandbox
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -66,15 +67,22 @@ func (l *tookLaunches) all() []runtime.TakenPod {
 // words in its Err ("" for a read that was made).
 func (l *tookLaunches) want(t *testing.T, want runtime.TakenPod, why, because string) {
 	t.Helper()
+	l.wantRead(t, want, why, fmt.Sprintf("why no read could be made naming %q (\"\" for a read made)", because), func(err error) bool {
+		return (err == nil) == (because == "") && (err == nil || strings.Contains(err.Error(), because))
+	})
+}
+
+// wantRead is want with the replacement's Err held to accepts in place of because's words: read
+// says what accepts takes, for the failure.
+func (l *tookLaunches) wantRead(t *testing.T, want runtime.TakenPod, why, read string, accepts func(error) bool) {
+	t.Helper()
 	taken := l.all()
 	if len(taken) != 1 {
 		t.Fatalf("the daemon was handed %d replacements %+v, want the one this launch made", len(taken), taken)
 	}
 	got := taken[0]
-	if got.Operation == "" || got.Why == "" || !strings.Contains(got.Why, why) ||
-		(got.Err == nil) != (because == "") || (got.Err != nil && !strings.Contains(got.Err.Error(), because)) {
-		t.Fatalf("the daemon was handed %+v, want an operation of its own, why it was made (naming %q), and why no read could be made naming %q (\"\" for a read made)",
-			got, why, because)
+	if got.Operation == "" || got.Why == "" || !strings.Contains(got.Why, why) || !accepts(got.Err) {
+		t.Fatalf("the daemon was handed %+v, want an operation of its own, why it was made (naming %q), and %s", got, why, read)
 	}
 	got.Operation, got.Why, got.Err = "", "", nil
 	if !reflect.DeepEqual(got, want) {
@@ -84,8 +92,8 @@ func (l *tookLaunches) want(t *testing.T, want runtime.TakenPod, why, because st
 
 // readTaken is the replacement of pod that claim's launch made, which takes act, over the read
 // through the pod's launcher that found tookCommit (oneCommitRead).
-func readTaken(claim claim.Token, pod string, act runtime.RecordedAct) runtime.TakenPod {
-	return runtime.TakenPod{Claim: claim, Issue: testTree, PodUID: pod, Act: act,
+func readTaken(claim claim.Token, pod string, act runtime.RecordedAct, repo string) runtime.TakenPod {
+	return runtime.TakenPod{Claim: claim, Issue: testTree, PodUID: pod, Act: act, Repository: repo,
 		Work: runtime.WorkspaceWork{Head: oneCommitRead.Head, Commits: []string{tookCommit}, Count: 1, PodUID: pod}}
 }
 
@@ -119,7 +127,7 @@ func TestALaunchThatReplacesAPodWhoseStreamMovedSaysWhatItTook(t *testing.T) {
 	if fresh.Sandbox.PodUID == loc.Sandbox.PodUID {
 		t.Fatalf("Resume kept the pod %s, whose launchers dial a stream this daemon does not serve", loc.Sandbox.PodUID)
 	}
-	took.want(t, readTaken(workerToken, loc.Sandbox.PodUID, runtime.PodAct(loc.Sandbox.PodUID)), "", "")
+	took.want(t, readTaken(workerToken, loc.Sandbox.PodUID, runtime.PodAct(loc.Sandbox.PodUID), workerSpec(t).Repository.String()), "", "")
 }
 
 // The launch replaces an issue Sandbox of the disk shape before the pod-owned disk, Sandbox and pod
@@ -135,7 +143,7 @@ func TestALaunchThatReplacesASandboxOfTheSupersededDiskShapeSaysWhatItTook(t *te
 		t.Fatalf("the launch kept the pod uid-pod-old of the superseded disk shape, want a pod of the Sandbox it created")
 	}
 	// The launch takes the Sandbox's live pod with its volume (WithPod).
-	want := readTaken(workerToken, "uid-pod-old", runtime.VolumeAct("uid-sandbox-superseded"))
+	want := readTaken(workerToken, "uid-pod-old", runtime.VolumeAct("uid-sandbox-superseded"), "")
 	want.WithPod = true
 	took.want(t, want, "disk shape", "")
 }
@@ -161,7 +169,7 @@ func TestALaunchThatCannotReadAKeptPodsTemplateSaysWhatItTook(t *testing.T) {
 	if fresh.Sandbox.PodUID == loc.Sandbox.PodUID {
 		t.Fatalf("Resume kept the pod %s, whose stored template says nothing of what it was built with", loc.Sandbox.PodUID)
 	}
-	took.want(t, readTaken(workerToken, loc.Sandbox.PodUID, runtime.PodAct(loc.Sandbox.PodUID)), "stored template", "")
+	took.want(t, readTaken(workerToken, loc.Sandbox.PodUID, runtime.PodAct(loc.Sandbox.PodUID), workerSpec(t).Repository.String()), "stored template", "")
 }
 
 // The reviewer's start replaces the pod the tester runs in, because the reviewer's launcher Secret
@@ -181,12 +189,14 @@ func TestALaunchIntoAPodWithUnboundLaunchersReadsThroughALauncherThatCan(t *test
 	if reviewerLoc.Sandbox.PodUID == testerLoc.Sandbox.PodUID {
 		t.Fatalf("the reviewer's start kept the pod %s, whose reviewer launcher binds another pod", testerLoc.Sandbox.PodUID)
 	}
-	took.want(t, readTaken(otherToken, testerLoc.Sandbox.PodUID, runtime.PodAct(testerLoc.Sandbox.PodUID)), "not bound", "")
+	took.want(t, readTaken(otherToken, testerLoc.Sandbox.PodUID, runtime.PodAct(testerLoc.Sandbox.PodUID), workerSpec(t).Repository.String()), "not bound", "")
 }
 
 // The control: the same replacement where no launcher of the pod says it reads a workspace. No
-// read is sent, and the daemon is handed that no read could be made, because no launcher of the
-// pod can make it.
+// read is sent, and the daemon is handed that no read could be made: each connected, ready
+// launcher of the pod said nothing of reading a workspace, so no reader of the pod can make it
+// (runtime.ErrNoWorkspaceReader, of the tester's pod). The launch takes the pod all the same, as it
+// does over any read that could not be made.
 func TestALaunchIntoAPodWithUnboundLaunchersAndNoReaderSaysNoReadCouldBeMade(t *testing.T) {
 	t.Parallel()
 	var took tookLaunches
@@ -200,24 +210,77 @@ func TestALaunchIntoAPodWithUnboundLaunchersAndNoReaderSaysNoReadCouldBeMade(t *
 		t.Fatalf("the reviewer's start kept the pod %s, whose reviewer launcher binds another pod", testerLoc.Sandbox.PodUID)
 	}
 	pod := testerLoc.Sandbox.PodUID
-	took.want(t, runtime.TakenPod{Claim: otherToken, Issue: testTree, PodUID: pod, Act: runtime.PodAct(pod), Work: runtime.WorkspaceWork{PodUID: pod}},
-		"not bound", "no launcher")
+	took.wantRead(t, runtime.TakenPod{Claim: otherToken, Issue: testTree, PodUID: pod, Act: runtime.PodAct(pod),
+		Repository: workerSpec(t).Repository.String(), Work: runtime.WorkspaceWork{PodUID: pod}},
+		"not bound", "a read that no reader of pod "+pod+" can make", func(err error) bool {
+			var noReader *runtime.NoWorkspaceReaderError
+			return errors.Is(err, runtime.ErrNoWorkspaceReader) && errors.As(err, &noReader) && noReader.Issue == testTree && noReader.PodUID == pod
+		})
 	noReadSent(t, g, workerToken, otherToken)
+}
+
+// The read a launch's own replacement makes through the pod's launcher (launchTaken)
+// sends the merged heads the launch's spec carries (runtime.SpawnSpec.MergedHeads), which the
+// daemon reads from the issue's record, so the launcher leaves each and its ancestors out and the
+// daemon is not told that the replacement took a merged pull request's final head. A spec that
+// carries more heads than the frame's bound (shimwire.MaxWorkspaceWorkMergedHeads) still replaces
+// the pod, and the daemon is handed the read's error, the frame's own refusal, with no read sent.
+// The replacement is the one of TestALaunchIntoAPodWithUnboundLaunchersReadsThroughALauncherThatCan.
+func TestALaunchsOwnReplacementReadsWithTheMergedHeadsItsSpecCarries(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		heads   []string
+		because string
+	}{
+		{name: "the heads the record names", heads: []string{strings.Repeat("a", 40), strings.Repeat("b", 40)}},
+		{name: "more heads than a frame carries", heads: headsOverTheBound(), because: "malformed frame"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var took tookLaunches
+			g := newRig(t, nil, withWorkspaceRead(oneCommitRead), withOptions(func(o *Options) { o.LaunchTook = took.record }))
+			testerLoc := g.spawn(workerSpec(t))
+			editSecret(g, roleSecretName(testerLoc.Sandbox.Name, claim.RoleReviewer), func(s *corev1.Secret) {
+				s.Annotations[launcherPodUIDAnnotation] = "uid-another-pod"
+			})
+			spec := testSpec(t, otherToken, claim.RoleReviewer, testTree)
+			spec.MergedHeads = tc.heads
+			if reviewerLoc := g.spawn(spec); reviewerLoc.Sandbox.PodUID == testerLoc.Sandbox.PodUID {
+				t.Fatalf("the reviewer's start kept the pod %s, whose reviewer launcher binds another pod", testerLoc.Sandbox.PodUID)
+			}
+			pod := testerLoc.Sandbox.PodUID
+			want := readTaken(otherToken, pod, runtime.PodAct(pod), workerSpec(t).Repository.String())
+			if tc.because != "" {
+				want.Work = runtime.WorkspaceWork{PodUID: pod}
+				took.want(t, want, "not bound", tc.because)
+				if sent := g.workspaceReadsSent(); len(sent) != 0 {
+					t.Fatalf("the pod's launchers were sent %+v, want no read: its frame is over the bound", sent)
+				}
+				return
+			}
+			took.want(t, want, "not bound", "")
+			if sent := g.workspaceReadsSent(); len(sent) != 1 || !slices.Equal(sent[0].MergedHeads, tc.heads) {
+				t.Fatalf("the pod's launchers were sent %+v, want the one read, carrying the spec's merged heads %q", sent, tc.heads)
+			}
+		})
+	}
 }
 
 // suspendedKept is a rig whose issue Sandbox keeps a volume, Suspended by a round's ReplacePod over
 // the pod that loc records, with that pod gone. failInit has that pod show a failed workspace-init
-// first, so the suspension writes the reset mark (volumeFault).
+// first, past its restart grace (initRestartGrace), so the suspension writes the reset mark
+// (volumeFault).
 func suspendedKept(t *testing.T, failInit bool, options ...rigOption) (*rig, runtime.Locator) {
 	t.Helper()
 	g := newRig(t, nil, append([]rigOption{withOptions(keptVolumes(SandboxMicroVM))}, options...)...)
 	loc := g.spawn(workerSpec(t))
 	if failInit {
 		g.editPod(loc.Sandbox.Name, "the pod store to see the failed workspace-init", func(p *corev1.Pod) {
-			p.Status = corev1.PodStatus{Phase: corev1.PodPending, InitContainerStatuses: []corev1.ContainerStatus{
-				{Name: fetchContainer, State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 0, Reason: "Completed"}}},
-				{Name: initContainer, State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 1, Reason: "Error"}}},
-			}}
+			p.Status = corev1.PodStatus{Phase: corev1.PodPending, InitContainerStatuses: []corev1.ContainerStatus{{
+				Name: initContainer, RestartCount: initRestartGrace + 1,
+				State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 1, Reason: "Error"}},
+			}}}
 		})
 	}
 	if err := g.r.ReplacePod(g.ctx, runtime.Known{Claim: workerToken, Locator: &loc}, stillDue); err != nil {

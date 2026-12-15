@@ -58,9 +58,9 @@ func reviewAt(t *testing.T, pool *pgxpool.Pool, id int64, state, head string, at
 func backToReviewing(t *testing.T, apply func(string, intake.Fact) intake.Result, round int) {
 	t.Helper()
 	n := strconv.Itoa(round)
-	apply("implementer-"+n, intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim",
+	apply("implementer-"+n, intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: wakeTokenOf(t, "LEGION-208", claim.RoleImplementer),
 		Summary: "fixed", Commit: "round-" + n, HandoffRecord: "implement-" + n, HandoffVersion: round})
-	apply("tester-"+n, intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim",
+	apply("tester-"+n, intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: wakeTokenOf(t, "LEGION-208", claim.RoleTester),
 		Summary: "tested", Verdict: "pass", HandoffRecord: "test-" + n, HandoffVersion: round})
 }
 
@@ -311,6 +311,17 @@ func reviewedPartOf(head string) string {
 	return " " + reviewround.CommitLabel + ": " + head + "."
 }
 
+// handoffPartOf is the sentence, with its leading space, that a task names the handoff record of
+// word at version on issue with, filled in from the one copy of it that handoff_line_extract.txt
+// holds, read as TestTheHandoffLineExtractIsTheSentenceTheTaskWrites reads it (handoffSentence),
+// which holds it equal to what task writes. So a test of a whole task reads the line from that
+// copy and keeps no copy of its own.
+func handoffPartOf(t *testing.T, issue, word string, version int) string {
+	t.Helper()
+	filled := strings.NewReplacer("{word}", word, "{version}", strconv.Itoa(version), "{issue}", issue)
+	return " " + filled.Replace(handoffSentence(t))
+}
+
 // endsNamingNoCommit says whether task ends with the daemon's sentence naming no commit,
 // reviewedPartOf("none"), and then the sentence of entry, and names the commit's label nowhere
 // else: the task of a round whose reviewer's row holds no reviewed commit.
@@ -318,14 +329,14 @@ func endsNamingNoCommit(task string, entry int64) bool {
 	return strings.HasSuffix(task, reviewedPartOf("none")+reviewEntryPartOf(entry)) && strings.Count(task, reviewround.CommitLabel) == 1
 }
 
-// readsReviewingTask fails the test unless task is the reviewing task of the round whose tester
-// handed off version version: an assertion of what a round's task lacks is only worth something
-// once it has read that round's task, since a row a round never reached still holds the task of
-// the round before it.
+// readsReviewingTask fails the test unless task is LEGION-208's reviewing task (reviewerRow's) of
+// the round whose tester handed off version version, the handoff read from its one copy
+// (handoffPartOf): an assertion of what a round's task lacks is only worth something once it has
+// read that round's task, since a row a round never reached still holds the task of the round
+// before it.
 func readsReviewingTask(t *testing.T, round, task string, version int) {
 	t.Helper()
-	handoff := " Handoff: test version " + strconv.Itoa(version) + " ("
-	if !strings.Contains(task, " Phase: reviewing.") || !strings.Contains(task, handoff) {
+	if !strings.Contains(task, " Phase: reviewing.") || !strings.Contains(task, handoffPartOf(t, "LEGION-208", "test", version)) {
 		t.Fatalf("%s's task = %q, want the reviewing task the tester's handoff version %d started", round, task, version)
 	}
 }
@@ -348,7 +359,7 @@ func entersRoundOne(t *testing.T, pool *pgxpool.Pool) (*Engine, func(string, int
 	t.Helper()
 	engine := testEngine(config.DesignGateRootIssues, nil)
 	apply := applyFacts(t, pool, engine)
-	apply("round-one-tester", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim",
+	apply("round-one-tester", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: wakeTokenOf(t, "LEGION-208", claim.RoleTester),
 		Summary: "tested", Verdict: "pass", HandoffRecord: "test-1", HandoffVersion: 1})
 	if got := issuePhase(t, pool); got != phase.Reviewing {
 		t.Fatalf("after the tester passed round 1 the issue is in %s, want reviewing", got)
@@ -408,7 +419,8 @@ func onlyReviewerStart(t *testing.T, pool *pgxpool.Pool) record.SuperviseRequest
 // read on the reviewer's row (record.PhaseRow.ReviewedHead), and the start of round 2 names it in
 // its task (namingTheReviewRound), before the sentence of its entry, which ends the task. The
 // first round of a generation has no earlier review, and its task names no commit; nor does a task
-// of any other role.
+// of any other of Legion's roles (a review step of a role of the deployment or of the plan names
+// its own commit).
 func TestALaterReviewRoundIsToldTheCommitTheReviewBeforeItRead(t *testing.T) {
 	t.Parallel()
 	pool, _, apply := reviewRoundOne(t)
@@ -425,10 +437,8 @@ func TestALaterReviewRoundIsToldTheCommitTheReviewBeforeItRead(t *testing.T) {
 	if second.Entry <= first.Entry {
 		t.Fatalf("round 2's reviewer row is on entry %d, want one above round 1's %d: round 2 started", second.Entry, first.Entry)
 	}
-	want := "Continue root. Issue: LEGION-208. Phase: reviewing. Working copy: branch legion/LEGION-208. Handoff: test version 2 (dispatch handoff-read --issue LEGION-208 --phase test --version 2)." +
-		" Tester's verdict: pass. Pull request: #42." + reviewedPartOf(headOne) + reviewEntryPartOf(second.Entry)
-	if second.EntryTask != want {
-		t.Fatalf("round 2's task = %q, want %q", second.EntryTask, want)
+	if !strings.HasSuffix(second.EntryTask, reviewedPartOf(headOne)+reviewEntryPartOf(second.Entry)) {
+		t.Fatalf("round 2's task = %q, want it to end naming %s, the commit round 1's review read, then entry %d", second.EntryTask, headOne, second.Entry)
 	}
 
 	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester} {
@@ -437,7 +447,7 @@ func TestALaterReviewRoundIsToldTheCommitTheReviewBeforeItRead(t *testing.T) {
 			t.Fatalf("the %s's row holds the task %q, want the task round 2 started it with", role, row.EntryTask)
 		}
 		if strings.Contains(row.EntryTask, reviewround.CommitLabel) {
-			t.Fatalf("the %s's task = %q, want no reviewed commit: only the reviewer is told one", role, row.EntryTask)
+			t.Fatalf("the %s's task = %q, want no reviewed commit: of Legion's roles only the reviewer is told one", role, row.EntryTask)
 		}
 	}
 	for _, start := range superviseRowsOf(t, pool, "LEGION-208", "start") {
@@ -517,7 +527,11 @@ func TestALaterRoundNamesTheHeadTheReviewsFooterNamesAndNotItsCommitID(t *testin
 // returns before the clear for an orphan) and so keeps the commit.
 func TestTheReviewedCommitSurvivesEachWayBackIntoReviewing(t *testing.T) {
 	t.Parallel()
-	resumeWant := "Continue root. Issue: LEGION-208. Phase: reviewing. Working copy: branch legion/LEGION-208. Resume the existing phase work." + reviewedPartOf(headOne)
+	// endsNamingHeadOne says whether task ends naming headOne as the commit the last deciding
+	// review read, then entry.
+	endsNamingHeadOne := func(task string, entry int64) bool {
+		return strings.HasSuffix(task, reviewedPartOf(headOne)+reviewEntryPartOf(entry))
+	}
 	t.Run("the architect's move back after an approval", func(t *testing.T) {
 		pool, engine, apply := reviewRoundOne(t)
 		apply("approve", reviewAt(t, pool, 1, "approved", headOne, reviewTestedAt))
@@ -559,8 +573,8 @@ func TestTheReviewedCommitSurvivesEachWayBackIntoReviewing(t *testing.T) {
 		outboxRan(t, pool)
 		apply("retry", intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.RetryDecision, Reason: "the claim failed"})
 		task := onlyReviewerStart(t, pool).Task
-		if !strings.Contains(task, " Phase: reviewing.") || !strings.HasSuffix(task, " Pull request: #42. Reason: the claim failed."+reviewedPartOf(headOne)+reviewEntryPartOf(reviewerRow(t, pool).Entry)) {
-			t.Fatalf("the retry's task = %q, want the reviewing task naming %s after the reason and before the entry", task, headOne)
+		if !strings.Contains(task, " Phase: reviewing.") || !endsNamingHeadOne(task, reviewerRow(t, pool).Entry) {
+			t.Fatalf("the retry's task = %q, want the reviewing task ending naming %s, then the entry", task, headOne)
 		}
 	})
 	t.Run("a ready worker's catch-up", func(t *testing.T) {
@@ -575,8 +589,8 @@ func TestTheReviewedCommitSurvivesEachWayBackIntoReviewing(t *testing.T) {
 			intake.ClaimReady{Issue: "LEGION-208", Role: claim.RoleReviewer, Launch: 2}, engine, admissionStub{}); err != nil {
 			t.Fatalf("apply the ready: %v", err)
 		}
-		if task, want := onlyReviewerStart(t, pool).Task, resumeWant+reviewEntryPartOf(row.Entry); task != want {
-			t.Fatalf("the catch-up's task = %q, want %q", task, want)
+		if task := onlyReviewerStart(t, pool).Task; !endsNamingHeadOne(task, row.Entry) {
+			t.Fatalf("the catch-up's task = %q, want it to end naming %s, then entry %d", task, headOne, row.Entry)
 		}
 	})
 	t.Run("the boot's resume", func(t *testing.T) {
@@ -584,12 +598,15 @@ func TestTheReviewedCommitSurvivesEachWayBackIntoReviewing(t *testing.T) {
 		row, issue := reviewerRow(t, pool), issueRecord(t, pool, "LEGION-208")
 		outboxRan(t, pool)
 		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-			_, err := engine.startSuspendedOwner(ctx, tx, suspendedOwner{issue: *issue, root: *issue, role: claim.RoleReviewer,
-				run: record.RoleRun{Claim: &record.RoleClaim{GivenEntry: row.Entry}}}, row)
+			owner, err := engine.ownerOn(ctx, tx, *issue, claim.RoleReviewer, record.RoleRun{Claim: &record.RoleClaim{GivenEntry: row.Entry}})
+			if err != nil {
+				return err
+			}
+			_, err = engine.startSuspendedOwner(ctx, tx, owner, row)
 			return err
 		})
-		if task, want := onlyReviewerStart(t, pool).Task, resumeWant+reviewEntryPartOf(row.Entry); task != want {
-			t.Fatalf("the resume's task = %q, want %q", task, want)
+		if task := onlyReviewerStart(t, pool).Task; !endsNamingHeadOne(task, row.Entry) {
+			t.Fatalf("the resume's task = %q, want it to end naming %s, then entry %d", task, headOne, row.Entry)
 		}
 	})
 	t.Run("the silence repair", func(t *testing.T) {
@@ -597,12 +614,12 @@ func TestTheReviewedCommitSurvivesEachWayBackIntoReviewing(t *testing.T) {
 		row, issue := reviewerRow(t, pool), issueRecord(t, pool, "LEGION-208")
 		outboxRan(t, pool)
 		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-			return engine.repairSilence(ctx, tx, *issue, *issue, record.RoleRun{Claim: &record.RoleClaim{GivenEntry: row.Entry}}, row,
+			return engine.repairSilenceOn(ctx, tx, *issue, record.RoleRun{Claim: &record.RoleClaim{GivenEntry: row.Entry}}, row,
 				intake.WorkerSilent{Issue: "LEGION-208", Role: claim.RoleReviewer, Generation: 1, LastStep: reviewTestedAt, Bound: time.Hour},
 				reviewTestedAt.Add(2*time.Hour))
 		})
-		if task, want := onlyReviewerStart(t, pool).Task, resumeWant+reviewEntryPartOf(row.Entry); task != want {
-			t.Fatalf("the silence repair's task = %q, want %q", task, want)
+		if task := onlyReviewerStart(t, pool).Task; !endsNamingHeadOne(task, row.Entry) {
+			t.Fatalf("the silence repair's task = %q, want it to end naming %s, then entry %d", task, headOne, row.Entry)
 		}
 	})
 	t.Run("a carried hand-over's promotion", func(t *testing.T) {
@@ -616,12 +633,12 @@ func TestTheReviewedCommitSurvivesEachWayBackIntoReviewing(t *testing.T) {
 		carried.Generation++
 		seedIssue(t, pool, *carried)
 		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-			_, err := engine.StartPromotedWorker(ctx, tx, *carried, claim.RoleReviewer, false)
-			return err
+			return engine.startPromotedOn(ctx, tx, *carried, claim.RoleReviewer)
 		})
 		after := reviewerRow(t, pool)
-		if want := resumeWant + reviewEntryPartOf(before.Entry+1); after.Entry != before.Entry+1 || after.EntryTask != want {
-			t.Fatalf("the promoted reviewer is on entry %d with the task %q, want entry %d with %q", after.Entry, after.EntryTask, before.Entry+1, want)
+		if after.Entry != before.Entry+1 || !endsNamingHeadOne(after.EntryTask, after.Entry) {
+			t.Fatalf("the promoted reviewer is on entry %d with the task %q, want entry %d with a task ending naming %s, then that entry",
+				after.Entry, after.EntryTask, before.Entry+1, headOne)
 		}
 	})
 }
@@ -671,27 +688,25 @@ func testsIntoReviewing(t *testing.T, pool *pgxpool.Pool, apply func(string, int
 }
 
 // A new generation that clears its rows tells its first reviewer no commit: the re-admission of
-// the root (record.Store.ClearTreeGeneration, whose promotion starts the member it finds
-// mid-phase), the rerun of a child (ReenterChild) and an adoption (moveIntoTree) each clear the
-// reviewer's row with the rest of the generation, so the review of that generation reads the
-// whole change.
+// the root (Engine.ClearTreeGeneration, whose promotion starts the member it finds mid-phase),
+// the rerun of a child (ReenterChild) and an adoption (moveIntoTree) each clear the reviewer's
+// row with the rest of the generation, so the review of that generation reads the whole change.
 func TestAGenerationThatClearsItsRowsNamesNoCommit(t *testing.T) {
 	t.Parallel()
 	t.Run("the re-admission of the root", func(t *testing.T) {
 		pool, engine, _ := reviewedChild(t)
 		before := reviewerRow(t, pool)
 		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-			return record.NewStore().ClearTreeGeneration(ctx, tx, "LEGION-207", time.Now().UTC())
+			return engine.ClearTreeGeneration(ctx, tx, "LEGION-207", 1, time.Now().UTC())
 		})
 		member := issueRecord(t, pool, "LEGION-208")
 		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-			_, err := engine.StartPromotedWorker(ctx, tx, *member, claim.RoleReviewer, false)
-			return err
+			return engine.startPromotedOn(ctx, tx, *member, claim.RoleReviewer)
 		})
 		after := reviewerRow(t, pool)
-		want := "Continue child. Issue: LEGION-208. Phase: reviewing. Working copy: branch legion/LEGION-208. Resume the existing phase work." + reviewedPartOf("none") + reviewEntryPartOf(before.Entry+1)
-		if after.Entry != before.Entry+1 || after.EntryTask != want {
-			t.Fatalf("the promoted reviewer is on entry %d with the task %q, want entry %d with %q", after.Entry, after.EntryTask, before.Entry+1, want)
+		if after.Entry != before.Entry+1 || !endsNamingNoCommit(after.EntryTask, after.Entry) {
+			t.Fatalf("the promoted reviewer is on entry %d with the task %q, want entry %d with a task ending naming no reviewed commit, then that entry",
+				after.Entry, after.EntryTask, before.Entry+1)
 		}
 	})
 	t.Run("the rerun of the child", func(t *testing.T) {

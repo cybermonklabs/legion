@@ -40,9 +40,9 @@ import (
 // one.
 //
 // It refuses an empty project, an empty podUID and a zero keptSince: the record could say neither
-// whose pod it is, nor which pod, nor which volume. It runs until one run commits
-// (transactUntilCommitted): a run after one whose commit reply was lost finds the row and writes
-// nothing.
+// whose pod it is, nor which pod, nor which volume. It writes through transactUntilCommitted, which
+// runs the insert again only after a run that did not commit: a run whose failure passes
+// (retryable), or a run whose commit reply was lost and that the store then says did not commit.
 func (s *Store) StartKeptPod(ctx context.Context, project, issue, podUID string, keptSince time.Time) error {
 	switch {
 	case project == "":

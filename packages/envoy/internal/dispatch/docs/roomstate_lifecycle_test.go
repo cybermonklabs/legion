@@ -32,10 +32,10 @@ func TestEveryRoomStateHolderKeepsADetachedState(t *testing.T) {
 		{
 			name: "armed settlement timer",
 			hold: func(service *Service, state *roomState) {
-				service.settleWG.Add(1)
+				service.settles.Begin(1)
 				timerID := service.nextSettleTimer.Add(1)
 				service.registerSettleTimer(timerID)
-				timer := time.NewTimer(time.Hour)
+				timer := service.clock.NewTimer(time.Hour)
 				service.attachSettleTimer(timerID, timer)
 				state.settle = timer
 			},

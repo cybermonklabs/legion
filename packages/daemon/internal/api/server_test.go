@@ -17,15 +17,20 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 type fakeSource struct {
-	state  State
-	claims []supervise.Claim
-	err    error
+	state    State
+	claims   []supervise.Claim
+	observed State
+	err      error
+	// claimErr is Claim's failure alone, when set: State, Record and ObservedState still answer.
+	claimErr error
 }
 
 func (f fakeSource) State(_ context.Context, _ pgx.Tx) (State, []supervise.Claim, error) {
@@ -33,6 +38,32 @@ func (f fakeSource) State(_ context.Context, _ pgx.Tx) (State, []supervise.Claim
 		return State{}, nil, f.err
 	}
 	return f.state, f.claims, nil
+}
+
+// Record is the state's record of one issue, answered as State answers the whole state.
+func (f fakeSource) Record(ctx context.Context, tx pgx.Tx, _ string, _ *runtime.CallerPod) (State, []supervise.Claim, error) {
+	return f.State(ctx, tx)
+}
+
+func (f fakeSource) ObservedState(_ context.Context, _ pgx.Tx) (State, []supervise.Claim, error) {
+	if f.err != nil {
+		return State{}, nil, f.err
+	}
+	return f.observed, f.claims, nil
+}
+
+// Claim is the claim of token among the claims the source answers beside its state, and false
+// where none holds token, or claimErr alone where that is set.
+func (f fakeSource) Claim(_ context.Context, _ pgx.Tx, token claim.Token) (supervise.Claim, bool, error) {
+	if f.claimErr != nil {
+		return supervise.Claim{}, false, f.claimErr
+	}
+	for _, c := range f.claims {
+		if c.Token == token {
+			return c, true, nil
+		}
+	}
+	return supervise.Claim{}, false, nil
 }
 
 func serve(t *testing.T, src StateSource, method, target string) *httptest.ResponseRecorder {
@@ -66,6 +97,8 @@ func (f *fakeStateTransactions) BeginTx(_ context.Context, opts pgx.TxOptions) (
 type fakeTx struct {
 	committed  bool
 	rolledBack bool
+	// bounded is whether the route has run its statement bound on this transaction.
+	bounded bool
 	// commitErr is the commit's answer, nil for one that committed.
 	commitErr error
 }
@@ -91,8 +124,9 @@ func (*fakeTx) Prepare(context.Context, string, string) (*pgconn.StatementDescri
 // Exec takes the one statement a route runs of its own on this transaction — the state route's
 // bound on its own statements — and refuses every other: those belong to a state source, and the
 // sources here are fakes that run none.
-func (*fakeTx) Exec(_ context.Context, sql string, _ ...any) (pgconn.CommandTag, error) {
+func (t *fakeTx) Exec(_ context.Context, sql string, _ ...any) (pgconn.CommandTag, error) {
 	if strings.HasPrefix(sql, "set local statement_timeout = ") {
+		t.bounded = true
 		return pgconn.CommandTag{}, nil
 	}
 	return pgconn.CommandTag{}, errors.New("unexpected exec: " + sql)

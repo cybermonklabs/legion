@@ -34,9 +34,9 @@
 # again in the result block of the check it touches:
 #
 #   - A key's judge is its own tag, so a check that needs other judge seconds - k10d's judge 300,
-#     and its control's 900 - retags the key in the stack's fake store and has every broker read
+#     and its control's 900 - retags the key in the stack's memory store and has every broker read
 #     it again, as an owner's `agent-secrets secret retag --judge` does. A check whose control
-#     needs another broker - k10's broker with no judge and its base-commit control, and k10g's -
+#     needs another broker - k10's broker with no judge and its control broker, and k10g's -
 #     starts one more broker on the stack's own database, stand-ins and certificate authority,
 #     and points the stack's two fronts at it by writing their backends files. Pointing the CLI
 #     straight at that broker's own port would not do: a request object's audience is the base
@@ -60,7 +60,10 @@
 #     nothing, exactly as k10d's control note says of the lifetime comparison. So k10g copies
 #     this module's source to its own work directory, takes the refusal out of all three places,
 #     builds a broker from it and runs the same request at that broker, as k10b's control is a
-#     scratch copy of one package with one import added.
+#     scratch copy of one package with one import added. k10's control is built the same way: the
+#     broker reads a key's judge tag in its own code, whatever its settings say, so k10 copies
+#     this module's source, takes out the policy loader's one read of that tag and builds its
+#     control broker from the copy (k10_control_tree).
 #
 # Usage: packages/envoy/scripts/judge-check.sh <id> [--keep-stack]
 #        <id> is k10, k10b, k10c, k10d, k10e, k10f, k10g, k43 (one judge key's guidance cannot
@@ -84,6 +87,9 @@ ENVOY_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 # never through a process's arguments (exec_with_env, broker_env_of, with_broker_env).
 # shellcheck source-path=SCRIPTDIR source=lib/exec-env.sh
 . "$SCRIPT_DIR/lib/exec-env.sh"
+# The stack's banners are read from their own blocks of its log alone (lib/rig-banner.sh).
+# shellcheck source-path=SCRIPTDIR source=lib/rig-banner.sh
+. "$SCRIPT_DIR/lib/rig-banner.sh"
 # The stack helpers this script and proxy-chain-check.sh share: await, stack_start, broker_env,
 # start_extra_broker and logged_addr.
 CHECK_NAME=judge-check
@@ -316,13 +322,12 @@ front_backends_stack() {
 	sleep 2
 }
 
-# stack_facts reads the few settings the fake store needs and that the banner does not name: the
-# namespace prefix and key the brokers serve, read from their own /v1/settings route.
+# stack_facts reads the one setting the memory store needs and that the banner does not name: the
+# namespace prefix the brokers serve, read from their own /v1/settings route.
 stack_facts() {
 	local settings
 	settings="$(curl -sS "$AGENT_SECRETS_URL/v1/settings")"
 	STACK_SECRETS_PREFIX="$(printf '%s' "$settings" | jq -r .secrets_prefix)"
-	STACK_KMS_KEY_ARN="$(printf '%s' "$settings" | jq -r '.kms_key_arn // ""')"
 }
 
 psql_stack() { pg_url_run "$STACK_DB_URL" psql -Atq -v ON_ERROR_STOP=1 "$@"; }
@@ -330,7 +335,7 @@ psql_stack() { pg_url_run "$STACK_DB_URL" psql -Atq -v ON_ERROR_STOP=1 "$@"; }
 records() { curl -sS "$AIRLOCK_RECORDS_URL/records/$1"; }
 records_count() { records "$1" | jq 'length'; }
 
-# reread_all makes every broker read one secret's name again, which is what a change to the fake
+# reread_all makes every broker read one secret's name again, which is what a change to the memory
 # store waits on. Each call is signed by this stack's session, one proof a broker (a proof is
 # single-use), so each broker answers once its own reread is done; a call with no proof is
 # answered at once, before the store is read, and the next check would race it. A broker that is
@@ -361,30 +366,30 @@ reread_all() { # <name>
 	fi
 }
 
-# add_fake_secret appends one secret to the stack's fake Secrets Manager and set_fake_tags
+# add_fake_secret appends one secret to the stack's memory store and set_fake_tags
 # replaces one secret's tags. They are how a check gets a name the stack does not hold, or moves
 # the policy version, without writing a profiles file of its own.
 add_fake_secret() { # <store name> <tags json> <value>
-	local tmp="$WORK_DIR/fake-secrets.json"
-	jq --arg name "$1" --argjson tags "$2" --arg value "$3" --arg kms "$STACK_KMS_KEY_ARN" \
-		'.secrets += [{name: $name, kms_key_id: $kms, tags: $tags, value: $value}]' \
-		"$AIRLOCK_FAKE_SECRETS_FILE" >"$tmp"
-	cat "$tmp" >"$AIRLOCK_FAKE_SECRETS_FILE"
+	local tmp="$WORK_DIR/memory-secrets.json"
+	jq --arg name "$1" --argjson tags "$2" --arg value "$3" \
+		'.secrets += [{name: $name, tags: $tags, value: $value}]' \
+		"$AIRLOCK_MEMORY_SECRETS_FILE" >"$tmp"
+	cat "$tmp" >"$AIRLOCK_MEMORY_SECRETS_FILE"
 	rm -f "$tmp"
 }
 
 set_fake_tags() { # <store name> <tags json>
-	local tmp="$WORK_DIR/fake-secrets.json"
+	local tmp="$WORK_DIR/memory-secrets.json"
 	jq --arg name "$1" --argjson tags "$2" \
 		'.secrets = [.secrets[] | if .name == $name then .tags = $tags else . end]' \
-		"$AIRLOCK_FAKE_SECRETS_FILE" >"$tmp"
-	cat "$tmp" >"$AIRLOCK_FAKE_SECRETS_FILE"
+		"$AIRLOCK_MEMORY_SECRETS_FILE" >"$tmp"
+	cat "$tmp" >"$AIRLOCK_MEMORY_SECRETS_FILE"
 	rm -f "$tmp"
 }
 
-# stored_value is what the fake store holds for one name, read straight out of the file so a
+# stored_value is what the memory store holds for one name, read straight out of the file so a
 # comparison is against the store and not against a string this script carries.
-stored_value() { jq -r --arg n "$1" '.secrets[] | select(.name == $n) | .value' "$AIRLOCK_FAKE_SECRETS_FILE"; }
+stored_value() { jq -r --arg n "$1" '.secrets[] | select(.name == $n) | .value' "$AIRLOCK_MEMORY_SECRETS_FILE"; }
 
 # --- Talking to the brokers --------------------------------------------------------------------
 
@@ -813,66 +818,63 @@ k10_pair_calls() {
 			else "mixed" end) | sort | join(",")'
 }
 
-# k10_base_control is k10's negative control: the stack's first request — the judge key, with
-# --ttl 15m, the stand answering grant — made at a broker built from the merge base of this tree
-# with origin/main (JUDGE_CHECK_BASE names another commit), the broker as it was before a key's
-# judge became its own tag, when it read the judge from the profiles file's proxy block. It runs
-# on the stack's own database, profiles file, fake store and identities, with the stack's two
-# fronts pointed at it, so the only difference is where the broker reads the judge from. The
-# base tree is first read for the field it reads the judge from; a tree without it is not the
-# broker this control is about, and the control reports UNKNOWN rather than a pass.
-k10_base_control() {
-	local base tree="$WORK_DIR/base-src" binary="$WORK_DIR/broker-base" built=0
-	base="${JUDGE_CHECK_BASE:-$(git -C "$ENVOY_DIR" merge-base HEAD origin/main 2>/dev/null)}"
-	if [ -z "$base" ]; then
-		control "UNKNOWN: no base commit to build the control broker from (git merge-base HEAD origin/main named none; fetch origin/main or set JUDGE_CHECK_BASE)"
-		fail "negative control: a broker that reads the judge from the profiles file gives the first request to a person — UNKNOWN, the control was not run"
+# k10_control_tree copies this module's source into <directory> and takes out the policy loader's
+# one read of a key's judge tag (TagJudge, in Loader.storedSecret, load.go), so every key the
+# copy's broker serves has no judge seconds. Every other line is this tree's, so that broker starts
+# on this stack's settings and reads its profiles file and store as the stack's own brokers do. It
+# answers non-zero when the read is not there to take out, or is still there after the edit: a
+# control built from a broker that reads the tag would prove nothing.
+k10_control_tree() { # <directory>
+	local dir="$1" load="$1/internal/cipher/policy/load.go"
+	mkdir -p "$dir"
+	(cd "$ENVOY_DIR" && tar -cf - --exclude=./out --exclude=./dispatch-e2e --exclude=./node_modules .) | tar -xf - -C "$dir"
+	[ "$(grep -c 'Tags\[TagJudge\]' "$load" 2>/dev/null)" = 1 ] || return 1
+	perl -0777 -pi -e 's/\n\tif raw, tagged := ls\.Tags\[TagJudge\]; tagged \{\n\t\tif s\.Judge, err = ParseJudge\(raw\); err != nil \{\n\t\t\treturn Secret\{\}, ReasonJudgeOutOfRange, "", nil\n\t\t\}\n\t\}\n/\n/' "$load"
+	[ "$(grep -c 'Tags\[TagJudge\]' "$load")" = 0 ]
+}
+
+# k10_tag_control is k10's first negative control: the stack's first request — the judge key, with
+# --ttl 15m, the stand answering grant — made at a broker built from k10_control_tree's copy of
+# this tree, which reads no key's judge tag. It runs on the stack's own database, profiles file,
+# store and identities, with the stack's two fronts pointed at it, so the only difference is the
+# judge tag that broker does not read. A tree it cannot make or build is reported UNKNOWN, and
+# fails, rather than passed.
+k10_tag_control() {
+	local tree="$WORK_DIR/k10-control-src" binary="$WORK_DIR/broker-no-judge-tag" built=0
+	local sentence="negative control: a broker that reads no key's judge tag gives the first request to a person"
+	if ! k10_control_tree "$tree"; then
+		control "UNKNOWN: the control tree under $tree could not be made: the policy loader's read of the judge tag (Tags[TagJudge] in internal/cipher/policy/load.go) was not found exactly once, or the edit did not take it out (its text no longer matches the control's pattern)"
+		fail "$sentence — UNKNOWN, the control was not run"
 		return
 	fi
-	mkdir -p "$tree"
-	git -C "$ENVOY_DIR" archive "$base" | tar -xf - -C "$tree"
-	# The guard reads what the base broker reads the judge from. A base whose policy.go defines
-	# TagJudge reads it from the key's tags, as this branch does, whatever its profiles.go holds -
-	# the field name is still there once this change merges, to refuse an old file - so it is no
-	# control. A base with no json:"judge" field reads no judge from a proxy block at all.
-	if grep -q 'TagJudge *=' "$tree/internal/cipher/policy/policy.go" 2>/dev/null; then
-		control "UNKNOWN: the base tree at $base defines TagJudge (internal/cipher/policy/policy.go), so its broker reads the judge from the key's tags, as this branch does, and is not the broker this control is about; set JUDGE_CHECK_BASE to a commit from before a key's judge became its own tag"
-		fail "negative control: a broker that reads the judge from the profiles file gives the first request to a person — UNKNOWN, the control was not run"
-		return
-	fi
-	if ! grep -q 'json:"judge"' "$tree/internal/cipher/policy/profiles.go" 2>/dev/null; then
-		control "UNKNOWN: the base tree at $base reads no judge from a proxy block (no json:\"judge\" field in internal/cipher/policy/profiles.go), so it is not the broker this control is about; set JUDGE_CHECK_BASE to a commit whose profiles file sets the judge"
-		fail "negative control: a broker that reads the judge from the profiles file gives the first request to a person — UNKNOWN, the control was not run"
-		return
-	fi
-	(cd "$tree" && GOWORK=off go build -o "$binary" ./cmd/cipherd) >"$WORK_DIR/base-build.log" 2>&1 || built=1
+	(cd "$tree" && GOWORK=off go build -o "$binary" ./cmd/cipherd) >"$WORK_DIR/k10-control-build.log" 2>&1 || built=1
 	if [ "$built" != 0 ]; then
-		control "UNKNOWN: the control broker could not be built from $base: $(tail -n 3 "$WORK_DIR/base-build.log" | tr '\n' ' ')"
-		fail "negative control: a broker that reads the judge from the profiles file gives the first request to a person — UNKNOWN, the control broker did not build"
+		control "UNKNOWN: the control broker did not build from $tree: $(tail -n 3 "$WORK_DIR/k10-control-build.log" | tr '\n' ' ')"
+		fail "$sentence — UNKNOWN, the control broker did not build"
 		return
 	fi
 	EXTRA_BROKER_BIN="$binary"
-	start_extra_broker base
+	start_extra_broker no-judge-tag
 	EXTRA_BROKER_BIN=""
 	front_backends "$EXTRA_API_ADDR" "$EXTRA_PROXY_ADDR"
 	model_answers '{"verdict":"grant","reason":"the reason names a check run, as the guidance asks"}'
 	local mark
 	mark="$(records_count model)"
 	ask 15m "$(run_reason)" "$AIRLOCK_JUDGED_SECRET"
-	local base_deciding base_url base_listed base_state base_asked
-	base_deciding="$(deciding)"
-	base_url="$(page_url)"
-	base_listed="$( [ -n "$ASK_ID" ] && listed "$ASK_RECORD" || echo no)"
-	# A run the base broker started would have reached the stand in a second or two.
+	local c_deciding c_url c_listed c_state c_asked
+	c_deciding="$(deciding)"
+	c_url="$(page_url)"
+	c_listed="$( [ -n "$ASK_ID" ] && listed "$ASK_RECORD" || echo no)"
+	# A run that broker started would have reached the stand in a second or two.
 	sleep 5
-	base_state="$( [ -n "$ASK_ID" ] && request_state "$ASK_ID" || echo "(no request: $ASK_ERR)")"
-	base_asked="$(($(records_count model) - mark))"
+	c_state="$( [ -n "$ASK_ID" ] && request_state "$ASK_ID" || echo "(no request: $ASK_ERR)")"
+	c_asked="$(($(records_count model) - mark))"
 	cancel_pending
 	front_backends_stack
-	control "the control is a broker built from $base, the merge base with origin/main, which reads the judge from the profiles file's proxy block; the stack's profiles file sets none, the keys' judge tags are what this branch reads. On the stack's own database, store and identities, with both fronts pointed at it, the first request (--ttl 15m for $AIRLOCK_JUDGED_SECRET, the stand answering grant) answered judge_deciding '$base_deciding', approve_url '$base_url', listed '$base_listed', $base_state after 5s, with the stand asked $base_asked time(s)"
-	assert "$([ "$base_deciding" = false ] && [ -n "$base_url" ] && [ "$base_listed" = yes ] && [ "$base_state" = pending ] && [ "$base_asked" = 0 ] && echo 0 || echo 1)" \
-		"negative control: with the judge setting read from the profiles file in place of the key's tags, as before this change, the first request goes to a person and the stand-in is not asked" \
-		"judge_deciding '$base_deciding', listed '$base_listed', '$base_state', the stand asked $base_asked time(s), where this branch's broker held the same request for the judge and granted it"
+	control "the control is a broker built from a copy of this module's source under $tree with one deletion: the policy loader's read of a key's judge tag (load.go, Loader.storedSecret). On the stack's own database, profiles file, store and identities, with both fronts pointed at it, the first request (--ttl 15m for $AIRLOCK_JUDGED_SECRET, the stand answering grant) answered judge_deciding '$c_deciding', approve_url '$c_url', listed '$c_listed', $c_state after 5s, with the stand asked $c_asked time(s)"
+	assert "$([ "$c_deciding" = false ] && [ -n "$c_url" ] && [ "$c_listed" = yes ] && [ "$c_state" = pending ] && [ "$c_asked" = 0 ] && echo 0 || echo 1)" \
+		"$sentence, and the stand-in is not asked" \
+		"judge_deciding '$c_deciding', listed '$c_listed', '$c_state', the stand asked $c_asked time(s), where the stack's own brokers held the same request for the judge and granted it"
 }
 
 check_k10() {
@@ -886,7 +888,7 @@ check_k10() {
 	expect "a request for a judge key beside AIRLOCK_DEMO_TOKEN, an agent-tier key the session gets at once, is held for the judge and granted by judge:<model id>, the model shown the judge key alone, and a release of that grant hands over both keys"
 	expect "each judge decision has exactly one request.judged row, carrying the six checks in order, the model, the outcome (granted, refused or handed to the person, never a deny nobody made) and the reason"
 	expect "the owner's list shows the judged grant, the owner ends it, and the next call gets 407"
-	expect "the negative control, a broker built from the merge base with origin/main (the judge setting read from the profiles file in place of the key's tags, as before this change) on the same stack: the first request goes to a person and the stand-in is not asked"
+	expect "the negative control, a broker built from a copy of this tree with the policy loader's read of a key's judge tag taken out, on the same stack and its profiles file: the first request goes to a person and the stand-in is not asked"
 	expect "the second negative control, with the checks before the model turned off (dev-airlock.sh --judge-skip-checks), asks the model about the withheld request the normal stack refuses without asking"
 
 	start_stack
@@ -1130,11 +1132,10 @@ check_k10() {
 		"the owner's list shows the judged grant, the owner ends it, and the next call gets 407" \
 		"the list named [$listed_names], the revoke answered $revoke_status, and the call went $before_status then $after_status"
 
-	# --- The negative control: a broker built from the merge base, which reads the judge from the
-	#     profiles file and not from the key's tags, on this same stack. The stack's profiles file
-	#     sets no judge, so that broker gives the judge nothing, and the first request is its
+	# --- The negative control: a broker built from a copy of this tree that reads no key's judge
+	#     tag, on this same stack. It gives the judge nothing, so the first request is its
 	#     person's card. ---
-	k10_base_control
+	k10_tag_control
 
 	stop_stack
 
@@ -1157,13 +1158,66 @@ check_k10() {
 # k10b
 ###############################################################################################
 
+# Go's startup name is the raw version only when FromToolchain accepts its lexical form.
+# Development and opaque builds instead use the compiled language version from ReleaseTags.
+k10b_startup_name() { # <raw GOVERSION> <last release tag>
+	local LC_ALL=C
+	local raw="$1" version grammar='^(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)|[a-z]+(0|[1-9][0-9]*)?)?)?$'
+	if [[ "$raw" == *"/"* || "$raw" == *'\'* || "$raw" != go* ]]; then
+		printf '%s' "$2"
+		return
+	fi
+	version="${raw#go}"
+	version="${version%%[ $'\t'-]*}"
+	if [[ "$version" =~ $grammar ]]; then
+		printf '%s' "$raw"
+	else
+		printf '%s' "$2"
+	fi
+}
+
+# Strip every package's marker, including under -deps, before an import reader sees the output.
+# Only a nonempty, consistent language tag is returned; invalid framing still strips the markers.
+k10b_strip_markers() { # <marked listing file> <imports file>
+	local LC_ALL=C
+	local line tag="" next_tag invalid=0
+	while IFS= read -r line || [ -n "$line" ]; do
+		case "$line" in
+		'#k10b-toolchain-language='*)
+			next_tag="${line#\#k10b-toolchain-language=}"
+			if [[ ! "$next_tag" =~ ^go1\.(0|[1-9][0-9]*)$ ]] || { [ -n "$tag" ] && [ "$tag" != "$next_tag" ]; }; then
+				invalid=1
+			fi
+			tag="$next_tag"
+			;;
+		*) printf '%s\n' "$line" ;;
+		esac
+	done <"$1" >"$2"
+	[ "$invalid" -eq 0 ] && [ -n "$tag" ] || return 1
+	printf '%s' "$tag"
+}
+
+# A NUL-framed decoder preserves trailing newlines in JSON strings without evaluating their bytes.
+k10b_json_field() { # <JSON file> <field> <destination variable> [allow-empty]
+	local decoded
+	IFS= read -r -d '' decoded < <(jq -j --arg field "$2" '.[$field] | select(type == "string") | ., "\u0000"' "$1") || return 1
+	printf -v "$3" '%s' "$decoded"
+	[ -n "$decoded" ] || [ "${4:-}" = allow-empty ]
+}
+
 check_k10b() {
 	expect "the judge package imports agentloop and no provider SDK directly, and makes no HTTP call to a model provider of its own"
 	expect "the negative control, a scratch copy of the package that also imports github.com/anthropics/anthropic-sdk-go, lists it among its direct imports, which the check reports as a failure"
 
-	local imports
-	imports="$(cd "$ENVOY_DIR" && go list -f '{{join .Imports "\n"}}' ./internal/cipher/judge)"
-	printf '%s\n' "$imports" >"$WORK_DIR/imports.txt"
+	local template='{{$last := ""}}{{range context.ReleaseTags}}{{$last = .}}{{end}}{{printf "#k10b-toolchain-language=%s\n" $last}}{{if .Imports}}{{join .Imports "\n"}}{{"\n"}}{{end}}'
+	local imports imports_status selected_tag marker_status
+	imports="$(cd "$ENVOY_DIR" && go list -f "$template" ./internal/cipher/judge 2>"$WORK_DIR/imports.err")"
+	imports_status=$?
+	cat "$WORK_DIR/imports.err" >&2
+	# This template always ends each package with one newline, which the assignment removes.
+	printf '%s\n' "$imports" >"$WORK_DIR/imports-marked.txt"
+	selected_tag="$(k10b_strip_markers "$WORK_DIR/imports-marked.txt" "$WORK_DIR/imports.txt")"
+	marker_status=$?
 	# Every provider SDK a model call could be made with directly, so "no provider SDK" is a
 	# list and not one name: a package that swapped anthropic-sdk-go for one of the others
 	# would still be making its own model calls.
@@ -1181,30 +1235,169 @@ check_k10b() {
 	http_files="$(cd "$ENVOY_DIR/internal/cipher/judge" && grep -l '"net/http"' ./*.go | grep -v '_test\.go$' | tr '\n' ' ')"
 	contains "model.go" "$http_files" && model_http="model.go"
 
-	observe "go list -f '{{join .Imports \"\\n\"}}' ./internal/cipher/judge: $(tr '\n' ' ' <"$WORK_DIR/imports.txt")"
+	observe "go list with toolchain markers, ./internal/cipher/judge: exit $imports_status; imports: $(tr '\n' ' ' <"$WORK_DIR/imports.txt")"
+	observe "first listing stderr: $(cat "$WORK_DIR/imports.err")"
 	observe "its net/http is in [$http_files] alone, the judge's Dispatch read; model.go, the file that calls the model, imports $(cd "$ENVOY_DIR/internal/cipher/judge" && sed -n '/^import (/,/^)/p' model.go | tr -d '\t"' | tr '\n' ' ')"
-	assert "$([ "$has_agentloop" = 0 ] && [ -z "$found" ] && [ -z "$model_http" ] && echo 0 || echo 1)" \
+	local import_observation="go list exited $imports_status; its direct imports hold github.com/sjawhar/envoy/agentloop and none of [$sdks]${found:+ (found:$found)}; the file that asks the model, model.go, imports no net/http, so the one HTTP client in the package is the Dispatch read in [$http_files]"
+	if [ "$imports_status" -ne 0 ]; then
+		import_observation="go list exited $imports_status; no SDK detection was established; diagnostic: $(cat "$WORK_DIR/imports.err")"
+	fi
+	assert "$([ "$imports_status" -eq 0 ] && [ "$has_agentloop" = 0 ] && [ -z "$found" ] && [ -z "$model_http" ] && echo 0 || echo 1)" \
 		"the judge package imports agentloop and no provider SDK directly, and makes no HTTP call to a model provider of its own" \
-		"its direct imports hold github.com/sjawhar/envoy/agentloop and none of [$sdks]${found:+ (found:$found)}; the file that asks the model, model.go, imports no net/http, so the one HTTP client in the package is the Dispatch read in [$http_files]"
+		"$import_observation"
 
 	# --- The negative control: the same package with one import added. ---
+	local control_property="negative control: the scratch copy's direct imports list anthropic-sdk-go, which the check reports as a failure"
+	if [ "$imports_status" -ne 0 ]; then
+		control "UNKNOWN: first go list exited $imports_status; no later Go command was started; diagnostic: $(cat "$WORK_DIR/imports.err")"
+		fail "$control_property — UNKNOWN: first go list exited $imports_status; $(cat "$WORK_DIR/imports.err")"
+		return
+	fi
+	if [ "$marker_status" -ne 0 ]; then
+		control "UNKNOWN: first listing's toolchain marker is missing, malformed or conflicting; no later Go command was started"
+		fail "$control_property — UNKNOWN: first listing has no consistent toolchain language tag"
+		return
+	fi
+
+	# Repeat the first listing's selection with its directory and environment unchanged.
+	local selected_status selected_root selected_version selected_goenv selected_hostos="" selected_hostarch=""
+	(cd "$ENVOY_DIR" && go env -json GOROOT GOVERSION GOENV GOHOSTOS GOHOSTARCH) >"$WORK_DIR/selected-env.json" 2>"$WORK_DIR/selected-env.err"
+	selected_status=$?
+	cat "$WORK_DIR/selected-env.err" >&2
+	observe "selected toolchain metadata: exit $selected_status; stderr: $(cat "$WORK_DIR/selected-env.err")"
+	if [ "$selected_status" -ne 0 ] ||
+		! k10b_json_field "$WORK_DIR/selected-env.json" GOROOT selected_root ||
+		! k10b_json_field "$WORK_DIR/selected-env.json" GOVERSION selected_version ||
+		! k10b_json_field "$WORK_DIR/selected-env.json" GOENV selected_goenv allow-empty; then
+		control "UNKNOWN: selected metadata failed or has no root/version/env-file identity (exit $selected_status)"
+		fail "$control_property — UNKNOWN: selected toolchain identity was not read"
+		return
+	fi
+	case "$selected_root" in /*) ;; *) selected_root="$ENVOY_DIR/$selected_root" ;; esac
+	if [ "${GOENV:-}" = off ]; then
+		selected_goenv=off
+	else
+		case "$selected_goenv" in "" | /*) ;; *) selected_goenv="$ENVOY_DIR/$selected_goenv" ;; esac
+	fi
+	k10b_json_field "$WORK_DIR/selected-env.json" GOHOSTOS selected_hostos
+	k10b_json_field "$WORK_DIR/selected-env.json" GOHOSTARCH selected_hostarch
+
+	local identity="$WORK_DIR/identity"
+	mkdir -p "$identity"
+	printf 'module github.com/sjawhar/envoy\n' >"$identity/go.mod"
+	printf 'package identity\n' >"$identity/identity.go"
+	local local_status local_root="" local_version="" local_goenv="" local_tag="" local_tag_status="not run" local_read_failure=""
+	(cd "$ENVOY_DIR" && GOTOOLCHAIN=local go env -json GOROOT GOVERSION GOENV GOHOSTOS GOHOSTARCH) >"$WORK_DIR/local-env.json" 2>"$WORK_DIR/local-env.err"
+	local_status=$?
+	cat "$WORK_DIR/local-env.err" >&2
+	observe "local toolchain metadata: exit $local_status; stderr: $(cat "$WORK_DIR/local-env.err")"
+	if [ "$local_status" -eq 0 ] &&
+		k10b_json_field "$WORK_DIR/local-env.json" GOROOT local_root &&
+		k10b_json_field "$WORK_DIR/local-env.json" GOVERSION local_version &&
+		k10b_json_field "$WORK_DIR/local-env.json" GOENV local_goenv allow-empty; then
+		case "$local_root" in /*) ;; *) local_root="$ENVOY_DIR/$local_root" ;; esac
+		if [ "${GOENV:-}" = off ]; then
+			local_goenv=off
+		else
+			case "$local_goenv" in "" | /*) ;; *) local_goenv="$ENVOY_DIR/$local_goenv" ;; esac
+		fi
+		(cd "$ENVOY_DIR" && GOROOT="$local_root" GOENV="$local_goenv" GOTOOLCHAIN=local GOWORK=off GOFLAGS=-mod=readonly go -C "$identity" list -f "$template" .) >"$WORK_DIR/local-tags.txt" 2>"$WORK_DIR/local-tags.err"
+		local_tag_status=$?
+		cat "$WORK_DIR/local-tags.err" >&2
+		if [ "$local_tag_status" -eq 0 ]; then
+			local_tag="$(k10b_strip_markers "$WORK_DIR/local-tags.txt" "$WORK_DIR/local-identity-imports.txt")"
+			local_tag_status=$?
+		fi
+		observe "local toolchain language: status $local_tag_status; tag '$local_tag'; stderr: $(cat "$WORK_DIR/local-tags.err")"
+		if [ "$local_tag_status" -ne 0 ]; then
+			local_read_failure="local tag read failed (status $local_tag_status)"
+		fi
+	else
+		local_read_failure="local identity read failed or has no root/version/env-file identity (exit $local_status)"
+	fi
+
+	local control_go="" candidate candidate_status candidate_version candidate_tag candidate_tag_status startup_name
+	if [ -z "$local_read_failure" ] && [ "$selected_root" = "$local_root" ] &&
+		[ "$selected_version" = "$local_version" ] && [ "$selected_tag" = "$local_tag" ]; then
+		# Keep the original PATH lookup, including an inherited root with a different bin/go.
+		control_go=go
+	else
+		local candidates=("$selected_root/bin/go")
+		if [ -n "$selected_hostos" ] && [ -n "$selected_hostarch" ]; then
+			candidates+=("$selected_root/bin/${selected_hostos}_${selected_hostarch}/go")
+		fi
+		IFS= read -r -d '' startup_name < <(k10b_startup_name "$selected_version" "$selected_tag"; printf '\0')
+		# Walk the original PATH, including empty and relative entries, without expanding the name.
+		local path_rest="${PATH:-}" path_entry
+		while :; do
+			path_entry="${path_rest%%:*}"
+			case "$path_entry" in
+			"") path_entry="$ENVOY_DIR" ;;
+			/*) ;;
+			*) path_entry="$ENVOY_DIR/$path_entry" ;;
+			esac
+			if [ -f "$path_entry/$startup_name" ] && [ -x "$path_entry/$startup_name" ]; then
+				candidates+=("$path_entry/$startup_name")
+				break
+			fi
+			[[ "$path_rest" == *:* ]] || break
+			path_rest="${path_rest#*:}"
+		done
+		for candidate in "${candidates[@]}"; do
+			[ -f "$candidate" ] && [ -x "$candidate" ] || continue
+			(cd "$ENVOY_DIR" && GOROOT="$selected_root" GOENV="$selected_goenv" GOTOOLCHAIN=local GOWORK=off GOFLAGS=-mod=readonly "$candidate" env -json GOVERSION) >"$WORK_DIR/candidate-env.json" 2>"$WORK_DIR/candidate-env.err"
+			candidate_status=$?
+			cat "$WORK_DIR/candidate-env.err" >&2
+			candidate_version=""
+			observe "candidate $candidate raw guard: exit $candidate_status; stderr: $(cat "$WORK_DIR/candidate-env.err")"
+			if [ "$candidate_status" -ne 0 ] ||
+				! k10b_json_field "$WORK_DIR/candidate-env.json" GOVERSION candidate_version ||
+				[ "$candidate_version" != "$selected_version" ]; then
+				continue
+			fi
+			(cd "$ENVOY_DIR" && GOROOT="$selected_root" GOENV="$selected_goenv" GOTOOLCHAIN=local GOWORK=off GOFLAGS=-mod=readonly "$candidate" -C "$identity" list -f "$template" .) >"$WORK_DIR/candidate-tags.txt" 2>"$WORK_DIR/candidate-tags.err"
+			candidate_tag_status=$?
+			cat "$WORK_DIR/candidate-tags.err" >&2
+			candidate_tag=""
+			if [ "$candidate_tag_status" -eq 0 ]; then
+				candidate_tag="$(k10b_strip_markers "$WORK_DIR/candidate-tags.txt" "$WORK_DIR/candidate-identity-imports.txt")"
+				candidate_tag_status=$?
+			fi
+			observe "candidate $candidate tag guard: status $candidate_tag_status; tag '$candidate_tag'; raw GOVERSION '$candidate_version'; stderr: $(cat "$WORK_DIR/candidate-tags.err")"
+			if [ "$candidate_tag_status" -eq 0 ] && [ "$candidate_tag" = "$selected_tag" ]; then
+				control_go="$candidate"
+				break
+			fi
+		done
+	fi
+	observe "selected identity: raw GOVERSION '$selected_version', last release tag '$selected_tag', resolved GOROOT '$selected_root', GOENV '$selected_goenv'; local metadata exit $local_status; local tag status $local_tag_status; local read failure '$local_read_failure'; control executable '$control_go'"
+	if [ -z "$control_go" ]; then
+		control "UNKNOWN: no executable passed both selected raw-version and release-tag guards"
+		fail "$control_property — UNKNOWN: no executable matches the selected toolchain identity"
+		return
+	fi
+
 	local scratch="$WORK_DIR/scratch"
 	mkdir -p "$scratch/judge"
 	cp "$ENVOY_DIR"/internal/cipher/judge/*.go "$scratch/judge/"
 	rm -f "$scratch/judge"/*_test.go
-	printf 'module github.com/sjawhar/envoy\n\ngo 1.25.0\n' >"$scratch/go.mod"
+	printf 'module github.com/sjawhar/envoy\n' >"$scratch/go.mod"
 	printf 'package judge\n\nimport _ "github.com/anthropics/anthropic-sdk-go"\n' >"$scratch/judge/scratch_provider.go"
-	local control_imports control_found=""
-	control_imports="$(cd "$scratch" && GOWORK=off GOFLAGS=-mod=mod GOPROXY=off go list -e -f '{{join .Imports "\n"}}' ./judge 2>"$WORK_DIR/scratch.err")"
+	local control_imports control_status control_found=""
+	# -mod=readonly has go list look up no module for the SDK import, which -e still lists.
+	control_imports="$(cd "$ENVOY_DIR" && GOROOT="$selected_root" GOENV="$selected_goenv" GOTOOLCHAIN=local GOWORK=off GOFLAGS=-mod=readonly "$control_go" -C "$scratch" list -e -f '{{join .Imports "\n"}}' ./judge 2>"$WORK_DIR/scratch.err")"
+	control_status=$?
+	cat "$WORK_DIR/scratch.err" >&2
+	control "scratch go list: exit $control_status; stderr: $(cat "$WORK_DIR/scratch.err")"
 	printf '%s\n' "$control_imports" >"$WORK_DIR/control-imports.txt"
 	for sdk in $sdks; do
 		grep -qF "$sdk" "$WORK_DIR/control-imports.txt" && control_found="$control_found $sdk"
 	done
 	control "a scratch copy of the package under \$TMPDIR with one file added, 'import _ \"github.com/anthropics/anthropic-sdk-go\"', lists these direct imports: $(tr '\n' ' ' <"$WORK_DIR/control-imports.txt")"
 	control "the same reading of that list finds the provider SDK[$control_found], which is the failure this check reports"
-	assert "$([ -n "$control_found" ] && echo 0 || echo 1)" \
-		"negative control: the scratch copy's direct imports list anthropic-sdk-go, which the check reports as a failure" \
-		"the scratch copy's list holds[$control_found], where the package's own holds none"
+	assert "$([ "$control_status" -eq 0 ] && [ -n "$control_found" ] && echo 0 || echo 1)" \
+		"$control_property" \
+		"the scratch copy's list exited $control_status and holds[$control_found], where the package's own holds none"
 }
 
 ###############################################################################################
@@ -1523,7 +1716,7 @@ check_k10e() {
 ###############################################################################################
 
 check_k10f() {
-	expect "both logins list the judged grant, the second login ends it, and the call after the revoke gets 407"
+	expect "the owner's login lists the judged grant of the owned secret once, neither login lists the judged grant of the shared secret, the second login still ends that grant by its id, and the call after the revoke gets 407"
 	expect "the negative control, a judged grant of an owned secret, is not in the list of a login other than its owner's"
 
 	start_stack
@@ -1533,17 +1726,21 @@ check_k10f() {
 	model_answers '{"verdict":"grant","reason":"the reason names a check run, as the guidance asks"}'
 
 	# A judged grant of the shared human-tier test secret, which nobody owns and anyone signed
-	# in approves (record.AnyoneApprover).
+	# in approves (record.AnyoneApprover). The stack's session is a service's pod, which acts for
+	# no person, so no login's list holds this grant, and its stored approver is read from its
+	# own row.
 	ask 15m "reach s.airlock.test for $open" "$AIRLOCK_SHARED_SECRET"
 	local shared_id="$ASK_ID"
 	await_granted "$shared_id" 60
-	local shared_state="$AWAIT_STATE" shared_grant shared_decider
+	local shared_state="$AWAIT_STATE" shared_grant shared_decider shared_approver
 	shared_grant="$(request_grant "$shared_id")"
 	shared_decider="$(request_decider "$shared_id")"
+	shared_approver="$(psql_stack -c "select coalesce(approver,'') from grants where id='$shared_grant'")"
 	release "$shared_grant" "$AIRLOCK_SHARED_SECRET"
 	local shared_pw="$PROXY_PASSWORD" shared_ph="$PLACEHOLDER"
 
-	# And one of the owned human-tier secret, for the control.
+	# And one of the owned human-tier secret, which records its owner, the first login, as its
+	# approver: the grant the owner's list holds, and the control.
 	ask 10m "$(run_reason)" "$AIRLOCK_JUDGED_SECRET"
 	local owned_id="$ASK_ID"
 	await_granted "$owned_id" 60
@@ -1557,13 +1754,13 @@ check_k10f() {
 	local first_list second_list
 	first_list="$(account_get "/v1/grants?approver=$first")"
 	second_list="$(account_get "/v1/grants?approver=$second")"
-	local first_has second_has first_approver second_approver
-	first_has="$(printf '%s' "$first_list" | jq -r --arg g "$shared_grant" '[.grants[] | select(.grant_id == $g)] | length')"
-	second_has="$(printf '%s' "$second_list" | jq -r --arg g "$shared_grant" '[.grants[] | select(.grant_id == $g)] | length')"
-	first_approver="$(printf '%s' "$first_list" | jq -r --arg g "$shared_grant" '[.grants[] | select(.grant_id == $g) | .approver] | first // ""')"
-	second_approver="$(printf '%s' "$second_list" | jq -r --arg g "$shared_grant" '[.grants[] | select(.grant_id == $g) | .approver] | first // ""')"
-	local owned_in_second
+	local shared_in_first shared_in_second owned_in_first owned_in_second owned_approver owned_listed_decider
+	shared_in_first="$(printf '%s' "$first_list" | jq -r --arg g "$shared_grant" '[.grants[] | select(.grant_id == $g)] | length')"
+	shared_in_second="$(printf '%s' "$second_list" | jq -r --arg g "$shared_grant" '[.grants[] | select(.grant_id == $g)] | length')"
+	owned_in_first="$(printf '%s' "$first_list" | jq -r --arg g "$owned_grant" '[.grants[] | select(.grant_id == $g)] | length')"
 	owned_in_second="$(printf '%s' "$second_list" | jq -r --arg g "$owned_grant" '[.grants[] | select(.grant_id == $g)] | length')"
+	owned_approver="$(printf '%s' "$first_list" | jq -r --arg g "$owned_grant" '[.grants[] | select(.grant_id == $g) | .approver] | first // ""')"
+	owned_listed_decider="$(printf '%s' "$first_list" | jq -r --arg g "$owned_grant" '[.grants[] | select(.grant_id == $g) | .decided_by] | first // ""')"
 
 	call_s "$shared_pw" "$shared_ph"
 	local before_status="$CALL_STATUS"
@@ -1574,20 +1771,21 @@ check_k10f() {
 	local revoked_by
 	revoked_by="$(psql_stack -c "select coalesce(revoked_by,'') from grants where id='$shared_grant'")"
 
-	observe "the judged grant of the shared secret ($shared_state, grant $shared_grant): the broker recorded '$shared_decider' as its decider on the request row and the record's own approver, '$first_approver', on the grant"
-	observe "both logins are signed in at the broker ($first: $first_in, $second: $second_in); each lists the grant ($first: $first_has row(s), $second: $second_has row(s)), and the list names its approver '$first_approver' and '$second_approver'"
-	observe "the grant list (GET /v1/grants?approver=<login>, the route agent-secrets grant list reaches) names the record's own approver and not the decider: for a judged grant the broker records the decider in requests.decided_by and the request.judged row, which for this grant read '$shared_decider' and '$(judged_actor "$shared_id")'"
-	observe "the second login's revoke answered $revoke_status and the grants row reads revoked_by '$revoked_by'; the call through the grant answered $before_status before it and $after_status after it"
-	assert "$([ "$first_in" = yes ] && [ "$second_in" = yes ] && [ "$first_has" = 1 ] && [ "$second_has" = 1 ] &&
+	observe "the judged grant of the shared secret ($shared_state, grant $shared_grant): the broker recorded '$shared_decider' as its decider on the request row and the record's own approver, '$shared_approver', on the grants row"
+	observe "both logins are signed in at the broker ($first: $first_in, $second: $second_in); neither lists the shared grant ($first: $shared_in_first row(s), $second: $shared_in_second row(s)), whose approver names no person and whose session, a service's pod, acts for no person"
+	observe "the owner's list (GET /v1/grants?approver=<login>, the route agent-secrets grant list reaches) holds the judged grant of the owned secret ($owned_grant) $owned_in_first time(s), naming the record's own approver '$owned_approver' as its approver and '$owned_listed_decider' as its decider: for a judged grant the broker records the decider in requests.decided_by and the request.judged row, which for the shared grant read '$shared_decider' and '$(judged_actor "$shared_id")'"
+	observe "the second login's revoke by the grant's id answered $revoke_status and the grants row reads revoked_by '$revoked_by'; the call through the grant answered $before_status before it and $after_status after it"
+	assert "$([ "$first_in" = yes ] && [ "$second_in" = yes ] && [ "$owned_in_first" = 1 ] &&
+		[ "$shared_in_first" = 0 ] && [ "$shared_in_second" = 0 ] && [ "$shared_approver" = anyone ] &&
 		[ "$shared_decider" = "$JUDGE_ACTOR" ] && [ "$(judged_actor "$shared_id")" = "$JUDGE_ACTOR" ] &&
 		[ "$revoke_status" = 200 ] && [ "$before_status" = 200 ] && [ "$after_status" = 407 ] && echo 0 || echo 1)" \
-		"both logins list the judged grant whose decider is judge:<model id>, the second login ends it, and the call after the revoke gets 407" \
-		"both logins signed in and each listed the grant once; its decider is '$shared_decider' on the request row and '$(judged_actor "$shared_id")' on its request.judged row, while the list's own approver field carries the record's approver '$first_approver'; the revoke answered $revoke_status and the call went $before_status then $after_status"
+		"the owner's login lists the judged grant of the owned secret once, neither login lists the judged grant of the shared secret whose decider is judge:<model id>, the second login still ends that grant by its id, and the call after the revoke gets 407" \
+		"both logins signed in and the owner listed the owned grant $owned_in_first time(s); the shared grant was in the two lists $shared_in_first and $shared_in_second time(s), its grants row names the approver '$shared_approver', and its decider is '$shared_decider' on the request row and '$(judged_actor "$shared_id")' on its request.judged row; the revoke answered $revoke_status and the call went $before_status then $after_status"
 
-	control "a judged grant of the owned human-tier secret ($owned_grant, approver $first) is in the list of a login other than its owner's $owned_in_second time(s); the shared grant is in that same list $second_has time(s)"
+	control "a judged grant of the owned human-tier secret ($owned_grant, approver $first) is in the list of a login other than its owner's $owned_in_second time(s), and in its owner's list $owned_in_first time(s)"
 	assert "$([ "$owned_in_second" = 0 ] && echo 0 || echo 1)" \
 		"negative control: a judged grant of an owned secret is not in the list of a login other than its owner's" \
-		"$second's list holds the shared grant $second_has time(s) and the owned one $owned_in_second time(s)"
+		"$second's list holds the owned grant $owned_in_second time(s) and the shared one $shared_in_second time(s)"
 
 	stop_stack
 }
@@ -1709,7 +1907,7 @@ check_k10g() {
 	control_grants="$(psql_stack -c "select count(*) from grants where request_id='$control_id'")"
 	front_backends_stack
 
-	control "the control is a broker built from a copy of this module's source under $tree with three deletions and nothing else: Create's choice of a person for an administrator's key (machine_state.go, judgeKey), the judge's admin check (judge.go, Runner.checks) and the guard currentPolicyAdmits makes for the judge (machine_state.go). It runs on the stack's own database, profiles file, fake store and identities, and the stack's two fronts were pointed at it, so the only difference between the two runs is the refusal itself. BROKER_JUDGE_TEST_SKIP_CHECKS is no control for this check and was not used: it leaves Create's choice and the transaction guard standing, so the request would still be its person's or its approval refused."
+	control "the control is a broker built from a copy of this module's source under $tree with three deletions and nothing else: Create's choice of a person for an administrator's key (machine_state.go, judgeKey), the judge's admin check (judge.go, Runner.checks) and the guard currentPolicyAdmits makes for the judge (machine_state.go). It runs on the stack's own database, profiles file, memory store and identities, and the stack's two fronts were pointed at it, so the only difference between the two runs is the refusal itself. BROKER_JUDGE_TEST_SKIP_CHECKS is no control for this check and was not used: it leaves Create's choice and the transaction guard standing, so the request would still be its person's or its approval refused."
 	control "the same --ttl 15m request for $AIRLOCK_ADMIN_SECRET at that broker was $control_state after ${AWAIT_SECONDS}s, decided by '$control_decider', with the stand asked $control_asked time(s) and $control_grants grant(s) made; its judged row: $(judged_summary "$control_id")"
 	assert "$([ "$control_state" = granted ] && [ "$control_decider" = "$JUDGE_ACTOR" ] && [ "$control_asked" -ge 1 ] && echo 0 || echo 1)" \
 		"negative control: with the admin refusal taken out of Create, the judge's checks and the decision transaction, the same request is granted by judge:<model id>" \
@@ -1883,7 +2081,7 @@ check_k8j() {
 	observe "a key with a judge tag of 1800 seconds, after a reread: the brokers answered [$over_answers]; the broker's log: ${over_line:-no refusal line for it}; GET /v1/settings judge_keys gives it '${over_judged}'"
 	local over_ok=0
 	case "$over_answers" in "" | *unsigned* | *served=true*) over_ok=1 ;; esac
-	printf '%s' "$over_answers" | tr ';' '\n' | grep -qv 'reason=judge-out-of-range' && over_ok=1
+	grep -qv 'reason=judge-out-of-range' < <(printf '%s' "$over_answers" | tr ';' '\n') && over_ok=1
 	assert "$([ "$over_ok" = 0 ] && contains "\"reason\":\"judge-out-of-range\"" "$over_line" && contains "$suffix" "$over_line" && [ -z "$over_judged" ] && echo 0 || echo 1)" \
 		"a judge tag of 1800 seconds is refused at the next policy load as judge-out-of-range, naming the key, and the judge is given nothing of it" \
 		"rereads [$over_answers]; log line ${over_line:-none}; judge_keys '${over_judged}'"

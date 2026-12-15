@@ -66,7 +66,6 @@ class IdleNats implements ChannelConnection {
 
   async *status(): AsyncGenerator<ChannelConnectionStatus> {}
 
-  /** Never closed for good. */
   closed(): Promise<Error | undefined> {
     return new Promise(() => undefined)
   }
@@ -87,7 +86,6 @@ function interest(): Interest {
   }
 }
 
-/** The listener's answer to a registration: the interest, and this session's own consumer. */
 function registered(): SubscribeResult {
   return {
     ...interest(),
@@ -111,7 +109,7 @@ test("reasserts a role claimed after channel startup on the next heartbeat", asy
     setRole: async (input) => {
       setRoles.push(input)
       reasserted.resolve()
-      return { claimed: true, interest: interest() }
+      return { claimed: true, interest: interest(), warnings: [] }
     },
     getRole: async () => ({ role: "reviewer", holder: "ses_lost", last_seen: 1, state: "live" }),
   }
@@ -152,7 +150,7 @@ test("the record a remembered role writes names this process, so another one tel
     getInterest: async () => interest(),
     unsubscribe: async () => undefined,
     unregisterSession: async () => undefined,
-    setRole: async () => ({ claimed: true, interest: interest() }),
+    setRole: async () => ({ claimed: true, interest: interest(), warnings: [] }),
     getRole: async () => ({
       role: "reviewer",
       holder: "ses_current",
@@ -210,7 +208,7 @@ test("a record another process wrote is left where it is while this process hold
     },
     setRole: async (input) => {
       claimedRoles.push(input.role)
-      return { claimed: true, interest: noInterest() }
+      return { claimed: true, interest: noInterest(), warnings: [] }
     },
     getRole: async (role) => ({ role, holder: identity.id, last_seen: 1, state: "live" }),
   })
@@ -256,7 +254,7 @@ test("a record another process wrote is pressed while this process holds no role
   const client = recordingClient([], {
     setRole: async (input) => {
       setRoles.push(input)
-      return { claimed: true, interest: noInterest() }
+      return { claimed: true, interest: noInterest(), warnings: [] }
     },
     getRole: async (role) => ({ role, holder: identity.id, last_seen: 1, state: "live" }),
   })
@@ -322,7 +320,7 @@ test("every role claim and every release carries that same instance id, not one 
     },
     setRole: async (input) => {
       claims.push(input)
-      return { claimed: true, interest: noInterest() }
+      return { claimed: true, interest: noInterest(), warnings: [] }
     },
     unsubscribe: async (input) => {
       releases.push(input)
@@ -334,8 +332,9 @@ test("every role claim and every release carries that same instance id, not one 
 
   try {
     const roleTopic = "notifications.role.reviewer"
-    await session.follow([roleTopic])
-    await session.unfollow([roleTopic])
+    const issueTopic = "notifications.dispatch.issue.DSP-5"
+    await session.follow([roleTopic, issueTopic])
+    await session.unfollow([roleTopic, issueTopic])
 
     // Read back from the registration rather than named here: the process mints it once, and
     // what matters is that the claim and the release say that same process (dispatch://INFRA-783),
@@ -346,8 +345,9 @@ test("every role claim and every release carries that same instance id, not one 
     expect(claims.filter((claim) => claim.clientInstanceID === instance)).toHaveLength(
       claims.length,
     )
+    // The release leaves the role's topic out: the role claim holds that topic, not the follow.
     expect(releases).toEqual([
-      { sessionID: "ses_claude", topics: [roleTopic], clientInstanceID: instance },
+      { sessionID: "ses_claude", topics: [issueTopic], clientInstanceID: instance },
     ])
   } finally {
     await session.shutdown()
@@ -376,7 +376,7 @@ test("a refused claim naming the predecessor itself as holder keeps that record 
     setRole: async (input) => {
       setRoles.push(input)
       if (standingClaim) return { claimed: false, holder: "ses_claude" }
-      return { claimed: true, interest: noInterest() }
+      return { claimed: true, interest: noInterest(), warnings: [] }
     },
     getRole: async (role) => ({ role, holder: identity.id, last_seen: 1, state: "live" }),
   })
@@ -388,7 +388,6 @@ test("a refused claim naming the predecessor itself as holder keeps that record 
       async () => setRoles.length >= 2,
       "a heartbeat asking again after the refusal that named this session",
     )
-    // Nothing of the live holder's was thrown away while this process waited.
     expect(await readPersistedRole(roleFile)).toEqual({
       session_id: "ses_claude",
       role: "reviewer",
@@ -406,8 +405,6 @@ test("a refused claim naming the predecessor itself as holder keeps that record 
       role: "reviewer",
       client_instance_id: options.clientInstanceID,
     })
-    // Every claim is the same one: the record's role, soft, naming the predecessor it was
-    // written for and this process.
     expect(setRoles).toEqual(
       setRoles.map(() => ({
         sessionID: "ses_claude",
@@ -506,7 +503,6 @@ test("every registration and both deregistrations carry the one client instance 
       { sessionID: "ses_old", clientInstanceID: instance },
       { sessionID: "ses_new", clientInstanceID: instance },
     ])
-    // Every registration since, the handed-off id's included, carries that same id.
     expect(subscribes.filter((input) => input.clientInstanceID === instance)).toHaveLength(
       subscribes.length,
     )

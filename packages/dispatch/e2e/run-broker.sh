@@ -31,20 +31,20 @@ set -euo pipefail
 #
 # DISPATCH_E2E_BROKER_BIN_DIR names a directory holding broker, dev-oidc-issuer and requestseed
 # that the caller built, which this run execs instead of building them from this checkout (the
-# build below; run-server.sh's DISPATCH_E2E_SERVER_BIN is the precedent). Unset, this script
-# builds them, which is what a developer's machine and an issue pod do. Its one caller is CI:
-# the shard and alone jobs of .github/workflows/dispatch-browser.yaml run in a container with
-# no Go toolchain, and that file's binaries job builds the three for them.
+# build below; run-server.sh's DISPATCH_E2E_SERVER_BIN is the precedent). A Bazel browser target
+# sets it to //packages/envoy:dispatch_e2e_binaries in its runfiles
+# (.github/scripts/dispatch-browser-built-inputs.sh): the shard legs run in a container with no Go
+# toolchain. Unset, this script builds the three into packages/envoy/out/dispatch-e2e-broker,
+# which is what a developer's machine and an issue pod do. The alone legs run in such a container
+# too, but their projects select no row of e2e/broker-approval.e2e.ts, so they start no run of
+# this script (e2e/harness-real-broker.ts).
 #
-# It serves one directory only, packages/envoy/out/dispatch-e2e-broker under this checkout, and
-# the check below refuses every other one: e2e/real-broker.ts runs requestseed out of that path
-# alone, resolved against its own module and from no variable, so a run handed any other
-# directory would exec the two binaries this script runs from it and then fail the first row
-# that seeds a request, on a path nobody named. Saying that in this header was not enough - a
-# trap written down is still a trap - so the value is refused here, at the start of the run,
-# where the name that is wrong is still in hand.
+# e2e/real-broker.ts runs requestseed itself, out of the directory this script runs the other two
+# from (its requestseedPath), so the check below asks a handed-over directory for all three at the
+# start of the run, where the name that is wrong is still in hand, rather than leaving a missing
+# requestseed to fail the first row that seeds a request.
 #
-# DATABASE_URL is the Dispatch suite's own database, which e2e/seed.ts truncates; the broker never
+# DATABASE_URL is the Dispatch suite's own database, which e2e/reset.ts truncates; the broker never
 # touches it, and runs instead in a database of its own on the same server, <that database>_broker,
 # dropped and created afresh on every start so each harness begins with no enrollment, request or
 # session.
@@ -61,46 +61,26 @@ e2e_dir="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source-path=SCRIPTDIR source=../../envoy/scripts/lib/pg-url.sh
 . "$e2e_dir/../../envoy/scripts/lib/pg-url.sh"
 
-# The one directory this script serves: the build below writes the three binaries into it, a
-# handed-over DISPATCH_E2E_BROKER_BIN_DIR must name it, and the fake secrets file is written in
-# it. It is resolved to an absolute path here because the check of that variable runs before the
-# `cd` to packages/envoy below, and one name for the directory is all the script needs.
+# The directory this script writes in: the build below writes the three binaries into it, and the
+# memory secrets file is written in it. It is resolved to an absolute path here, before the `cd`
+# to packages/envoy below, so one name for the directory is all the script needs.
 work="$(cd "$e2e_dir/../../envoy" && pwd)/out/dispatch-e2e-broker"
 
-# The three binaries the broker's harness needs; the header above says what
-# DISPATCH_E2E_BROKER_BIN_DIR holds and who sets it. The check below reads the handed-over value
-# above the `cd` to packages/envoy, so a relative value resolves against the directory this
-# script is working in when it starts, which under the harness is packages/dispatch -
-# e2e/harness-start.ts starts every listener there - and not the directory a caller exported it
-# from. A relative value written anywhere else therefore names somewhere this script does not
-# serve, and the check below refuses it by the name it was handed rather than letting it stand
-# for whatever it happens to resolve to.
-# This script execs exactly one of broker and dev-oidc-issuer per invocation and never runs
-# requestseed: e2e/real-broker.ts runs that one itself, out of
-# packages/envoy/out/dispatch-e2e-broker, the fixed path the build below writes to and the one
-# the shard and alone jobs download the binaries into. That is why the check below asks a
-# handed-over directory for requestseed too, and why it refuses a directory that is not that
-# one.
-# Unset, the build below is this checkout's, as it always was: a developer's machine and an
-# issue pod set this no more than they set DISPATCH_E2E_SERVER_BIN. The build is skipped only
-# when the caller hands the directory over, never on a comparison of what is newer than what: a
-# test like that has to be right about every input go list names, and when it is wrong it serves
-# a stale broker and the suite tests the wrong build.
+# The directory the binaries are exec'd from: the one DISPATCH_E2E_BROKER_BIN_DIR names, else
+# `$work`. A relative value is made absolute against the directory this script starts in, before
+# the `cd` to packages/envoy below: under the harness that is packages/dispatch, where
+# e2e/harness-start.ts starts every listener and where the Playwright worker that runs
+# e2e/real-broker.ts runs, which takes the value against its own directory.
+# The build is skipped only when the caller hands the directory over, never on a comparison of
+# what is newer than what: a test like that has to be right about every input go list names, and
+# when it is wrong it serves a stale broker and the suite tests the wrong build.
 prebuilt_bin="${DISPATCH_E2E_BROKER_BIN_DIR:-}"
+bin_dir=$work
 if [ -n "$prebuilt_bin" ]; then
-  # The handed-over value against `$work`, which is resolved the way e2e/real-broker.ts resolves
-  # that directory: against this script's own place in the checkout, never against the caller's
-  # directory. Both sides go through `cd <dir> && pwd -P`, so a trailing slash, a `..` and a
-  # symlinked checkout compare as the one path they name, and a value naming anywhere else is
-  # refused here rather than in the first row that seeds a request, minutes later and nowhere
-  # near its cause.
-  handed=$(cd "$prebuilt_bin" 2>/dev/null && pwd -P) || handed=""
-  if [ -z "$handed" ] || [ "$handed" != "$(cd "$work" 2>/dev/null && pwd -P)" ]; then
-    echo "run-broker.sh: DISPATCH_E2E_BROKER_BIN_DIR=$DISPATCH_E2E_BROKER_BIN_DIR is not packages/envoy/out/dispatch-e2e-broker of this checkout, the one directory it serves: e2e/real-broker.ts runs requestseed out of that path alone, so a row that seeds a request would fail there whatever this script exec'd from somewhere else" >&2
-    exit 2
-  fi
+  bin_dir=$prebuilt_bin
+  [[ "$bin_dir" == /* ]] || bin_dir="$PWD/$bin_dir"
   for binary in broker dev-oidc-issuer requestseed; do
-    if [ ! -x "$work/$binary" ]; then
+    if [ ! -x "$bin_dir/$binary" ]; then
       echo "run-broker.sh: DISPATCH_E2E_BROKER_BIN_DIR=$DISPATCH_E2E_BROKER_BIN_DIR holds no executable $binary" >&2
       exit 2
     fi
@@ -130,10 +110,9 @@ launcher_account=system:serviceaccount:example-system:example-launcher
 pod_account=system:serviceaccount:example:example-worker
 dispatch_account=system:serviceaccount:example-ns:example-dispatch
 
-# The namespace and key the fake secrets sit under; the key is an example ARN in AWS's
-# documentation account, and nothing here calls AWS.
+# The namespace the memory secrets sit under; the broker reads them from the file below
+# (BROKER_SECRETS_STORE=memory), and nothing here calls a cloud.
 secrets_prefix=example/agent-secrets/
-secrets_kms_key_arn=arn:aws:kms:us-east-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab
 
 case "$mode" in
   issuer | broker) ;;
@@ -164,7 +143,7 @@ cd "$e2e_dir/../../envoy"
 # listener's. One build of the three binaries per checkout, under a lock, so the two listeners
 # starting at once build them once: the second waits, and Go rewrites nothing that did not change.
 # out/ is ignored, so nothing built here is tracked. The work directory is made whether or not
-# this run builds: the fake secrets file below is written in it, and with the binaries handed
+# this run builds: the memory secrets file below is written in it, and with the binaries handed
 # over it is the only thing this script still writes there.
 mkdir -p "$work"
 if [ -z "$prebuilt_bin" ]; then
@@ -177,7 +156,7 @@ if [ "$mode" = issuer ]; then
   # whose one callback is the approval page's on loopback, taken at whatever port the broker row
   # binds. An authorization with nobody queued signs alice in, so every sign-in that reaches the
   # issuer ends with a person; her hd claim is signin_domain, the domain the broker requires.
-  exec "$work/dev-oidc-issuer" \
+  exec "$bin_dir/dev-oidc-issuer" \
     --code-flow "$signin_client=$signin_secret_file=http://127.0.0.1/signin/callback" \
     --sign-in-as "alice@$signin_domain"
 fi
@@ -199,7 +178,7 @@ broker_psql() { pg_url_run "$DATABASE_URL" psql_without_hostaddr -X -q -v ON_ERR
 broker_psql -c "drop database if exists \"$broker_database\" with (force)" \
   -c "create database \"$broker_database\""
 
-# The fake Secrets Manager: a human-tier secret each of the suite's people owns, which a pod's
+# The memory store: a human-tier secret each of the suite's people owns, which a pod's
 # request waits on that person to approve, and a shared one anyone signed in may approve.
 #
 # The file is renamed into place rather than written in place, which is what keeps it safe. Each
@@ -212,25 +191,25 @@ broker_psql -c "drop database if exists \"$broker_database\" with (force)" \
 # The name carries this stack's server as the URL spells it, which told the stacks apart while
 # each served on a TCP port of its own. Every stack now serves on a unix socket, and its URL's
 # authority is `postgres://postgres@` for all of them (the socket's directory is in the URL's
-# `host=` parameter, which the regex at :188 does not read), so every stack of a run writes and
+# `host=` parameter, which the regex at :187 does not read), so every stack of a run writes and
 # reads one shared file again. The atomic rename is what makes that safe: a reader sees one
 # whole file or another, never a truncated one, and every stack writes the same constants, so
 # which write lands last does not matter.
-fake_secrets_stack="$(printf '%s' "$broker_server" | tr -c 'A-Za-z0-9_.-' '_')"
-fake_secrets_file="$work/fake-secrets-$broker_database-$fake_secrets_stack.json"
+memory_secrets_stack="$(printf '%s' "$broker_server" | tr -c 'A-Za-z0-9_.-' '_')"
+memory_secrets_file="$work/memory-secrets-$broker_database-$memory_secrets_stack.json"
 (
   umask 077
-  cat >"$fake_secrets_file.$$.tmp" <<EOF
+  cat >"$memory_secrets_file.$$.tmp" <<EOF
 {"secrets": [
-  {"name": "${secrets_prefix}alice-deploy-key", "kms_key_id": "${secrets_kms_key_arn}",
+  {"name": "${secrets_prefix}alice-deploy-key",
    "tags": {"owner": "alice@${signin_domain}", "tier": "human"}, "value": "alice-deploy-value"},
-  {"name": "${secrets_prefix}bob-deploy-key", "kms_key_id": "${secrets_kms_key_arn}",
+  {"name": "${secrets_prefix}bob-deploy-key",
    "tags": {"owner": "bob@${signin_domain}", "tier": "human"}, "value": "bob-deploy-value"},
-  {"name": "${secrets_prefix}shared-deploy-key", "kms_key_id": "${secrets_kms_key_arn}",
+  {"name": "${secrets_prefix}shared-deploy-key",
    "tags": {"owner": "shared", "tier": "human"}, "value": "shared-deploy-value"}
 ]}
 EOF
-  mv -f "$fake_secrets_file.$$.tmp" "$fake_secrets_file"
+  mv -f "$memory_secrets_file.$$.tmp" "$memory_secrets_file"
 )
 
 # The broker discovers its token issuer before it listens and refuses to boot without it. The
@@ -265,8 +244,8 @@ exec_broker() {
     BROKER_METRICS_LISTEN_ADDR="127.0.0.1:0" \
     BROKER_MACHINE_LOGIN_URL="http://127.0.0.1:$e2e_port/credentials/machine" \
     BROKER_SECRETS_PREFIX="$secrets_prefix" \
-    BROKER_SECRETS_KMS_KEY_ARN="$secrets_kms_key_arn" \
-    BROKER_FAKE_SECRETS_FILE="$fake_secrets_file" \
+    BROKER_SECRETS_STORE=memory \
+    BROKER_MEMORY_SECRETS_FILE="$memory_secrets_file" \
     BROKER_DRAIN_SECONDS=0 \
     BROKER_K8S_OIDC_ISSUER="$issuer_url" \
     BROKER_K8S_OIDC_AUDIENCE="$pod_audience" \
@@ -281,6 +260,6 @@ exec_broker() {
     XDG_CACHE_HOME=/nonexistent \
     XDG_CONFIG_HOME=/nonexistent \
     XDG_DATA_HOME=/nonexistent
-  exec "$work/broker"
+  exec "$bin_dir/broker"
 }
 exec_broker

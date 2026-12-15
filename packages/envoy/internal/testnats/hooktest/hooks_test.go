@@ -101,22 +101,17 @@ func (c *heldConsumer) state(t *testing.T, file string) *natsserver.ConsumerStat
 	return state
 }
 
-// awaitFloor waits for C's file to hold the ack floor floor. The wait ends on that state, bounded
-// only by the test binary's deadline (testwait.UntilPolling): the server's flusher writes the file
+// awaitFloor waits for C's file to hold the ack floor floor. The wait ends on that state, through
+// the shared wait with no bound of its own (testwait.Until): the server's flusher writes the file
 // after the ack lands, which a loaded machine delays without anything being wrong, so a fixed span
-// (reachWithin, before) failed the row when the write came late. It reads the file every
-// floorPoll.
+// (reachWithin, before) failed the row when the write came late.
 func (c *heldConsumer) awaitFloor(t *testing.T, file string, floor uint64) {
 	t.Helper()
-	testwait.UntilPolling(t, floorPoll, fmt.Sprintf("C's %s to reach ack floor %d", file, floor), func() (string, bool) {
+	testwait.Until(t, fmt.Sprintf("C's %s to reach ack floor %d", file, floor), func() (string, bool) {
 		state := c.state(t, file)
 		return fmt.Sprintf("%+v", state), state != nil && state.AckFloor.Stream == floor
 	})
 }
-
-// floorPoll is how often awaitFloor reads C's file: the 20 ms its fixed-span loop read it at
-// before.
-const floorPoll = 20 * time.Millisecond
 
 // staysBelow watches C's file for held, and fails when it reaches the ack floor floor.
 func (c *heldConsumer) staysBelow(t *testing.T, file string, floor uint64) {
@@ -365,7 +360,8 @@ func TestForcedOrderAStopReleasesTheHoldOnItsServer(t *testing.T) {
 // must still park. The test delays the first report until the second call has returned, then
 // restarts the server on its store and holds a request on it. Before the harness kept its
 // shutdown state by run, the late report marked the store stopping for good and the request was
-// answered through the armed hold. On v2.15.1 Shutdown reports once, and the test checks that.
+// answered through the armed hold. On v2.15.1 and v2.15.3 Shutdown reports once, and the test
+// checks that.
 func TestForcedOrderALateShutdownOfAnEndedRunHoldsNothing(t *testing.T) {
 	store := t.TempDir()
 	start := func() *natsserver.Server {
@@ -776,7 +772,7 @@ func TestForcedOrderHoldsACommittedEntryBeforeItsLeaderStoresIt(t *testing.T) {
 }
 
 // A point no row above holds at is held to the same contract: msgget.timeSelected, the sequence a
-// message get by start_time chose (v2.15.1 alone: 2.10.29's message get takes no start_time).
+// message get by start_time chose (v2.15.1 and v2.15.3: 2.10.29's message get takes no start_time).
 // Its event names its server, its store and its stream, so OnServer and Stream take it and the
 // server's Stop releases the goroutine it parks. Before it carried its server and store, the
 // hold was never reached on the server, and without OnServer it parked an API worker that the

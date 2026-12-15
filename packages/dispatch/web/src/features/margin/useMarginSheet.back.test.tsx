@@ -4,11 +4,11 @@ import { render, screen, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
+import { STOPPED_NOTES } from "../../__tests__/draft-matrix-fixture";
 import { heldDraftWords, stopReplySend } from "../../__tests__/stop-late-write";
 import { ApiError, api } from "../../api/client";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { buildIssuePath } from "../refs/routes";
-import { SendStoppedError } from "../writes/keyed-write";
+import { buildIssuePath } from "../refs/page-routes";
 import { Margin } from "./Margin";
 import { MarginProvider, marginReplySendKey } from "./margin-context";
 import { comment, issue, PHONE_WIDTH, stubViewport } from "./margin-fixture";
@@ -22,9 +22,10 @@ beforeAll(async () => {
 /** What a refusal Dispatch gave says in the reply composer. */
 const refusedText = "Couldn't send — the server is down";
 
-/** What a send the reader stopped says in its composer at its own address: Dispatch has not
- *  confirmed it, and its Retry asks again under its own key. */
-const stoppedText = new SendStoppedError().message;
+/** What a send the reader stopped says in its composer at its own address, in a comment's words:
+ *  Dispatch has not confirmed it, it may have been posted, and its Retry asks again under its own
+ *  key. */
+const stoppedText = STOPPED_NOTES.comment;
 
 /** The issue's margin on a phone, over the one comment thread `comment` roots, in `queryClient`. */
 function phoneMargin(queryClient: QueryClient): () => void {

@@ -4,7 +4,6 @@ import (
 	"context"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -12,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -55,7 +55,7 @@ func TestTheStoreHoldsNodesAndAppendedTuples(t *testing.T) {
 
 	// A resolution that reads a live holder: the claim store names it, and its record was
 	// written now, so the holder is live by every window the resolution judges it with.
-	held := roleClaimStub{holder: holder, lastSeen: time.Now().UnixMilli()}
+	held := liveClaim(holder)
 	deps := Deps{Store: database, Publisher: &recordingPublisher{}, Broker: broker,
 		RoleClaims: held, Sessions: held}
 	appendEvent(t, database, broker, model.Event{
@@ -76,9 +76,8 @@ func TestTheStoreHoldsNodesAndAppendedTuples(t *testing.T) {
 
 	// A resolution that reads the role unclaimed ends the claim. The holder is gone from the
 	// claim store, which is what a session that stopped leaves behind it.
-	unheld := roleClaimStub{lastSeen: time.Now().UnixMilli()}
 	deps = Deps{Store: database, Publisher: &recordingPublisher{}, Broker: broker,
-		RoleClaims: unheld, Sessions: unheld}
+		RoleClaims: unclaimedRoles, Sessions: unclaimedRoles}
 	appendEvent(t, database, broker, model.Event{
 		IssueKey: new(key), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
 		Payload: model.Message{ID: "0f9c2d2b-6a16-4b2f-9b2a-7c5a1a6d4f11", IssueKey: new(key), Body: "for a role nobody holds"},
@@ -121,13 +120,13 @@ func TestTheStoreHoldsNodesAndAppendedTuples(t *testing.T) {
 func requireBaseAttributes(t *testing.T, database *store.Store, written []graphstore.Node) {
 	t.Helper()
 	ctx := context.Background()
-	rows, err := database.Pool.Query(ctx, `select kind, id from graph_nodes order by kind, id`)
+	rows, err := database.Pool.Query(ctx, `select kind, id, supertag from graph_nodes order by kind, id`)
 	if err != nil {
 		t.Fatalf("read the nodes the store holds: %v", err)
 	}
 	held, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (graphstore.Node, error) {
 		var node graphstore.Node
-		return node, row.Scan(&node.Kind, &node.ID)
+		return node, row.Scan(&node.Kind, &node.ID, &node.Supertag)
 	})
 	if err != nil {
 		t.Fatalf("read the nodes the store holds: %v", err)
@@ -138,7 +137,17 @@ func requireBaseAttributes(t *testing.T, database *store.Store, written []graphs
 		}
 	}
 	for _, node := range held {
-		read, found, err := graphstore.ReadNode(ctx, database.Pool, node.Kind, node.ID)
+		var read graphstore.Node
+		var found bool
+		var err error
+		switch node.Supertag {
+		case schemanodes.KindSupertag:
+			read, found, err = graphstore.ReadNode[schemanodes.SupertagAttributes](ctx, database.Pool, node.Kind, node.ID)
+		case schemanodes.KindAttribute:
+			read, found, err = graphstore.ReadNode[schemanodes.AttributeAttributes](ctx, database.Pool, node.Kind, node.ID)
+		default:
+			read, found, err = graphstore.ReadAnyNode(ctx, database.Pool, node.Kind, node.ID)
+		}
 		if err != nil || !found {
 			t.Fatalf("read the %s node %s: found %t, %v", node.Kind, node.ID, found, err)
 		}

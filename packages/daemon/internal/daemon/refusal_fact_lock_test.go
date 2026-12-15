@@ -18,14 +18,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// A refused row's finish takes the lock every fact applies under (intake.SerializeFacts) only
-// when it drops a hand-over's fence, an input of the end of a merge's run that its transaction
-// settles as a fact's does (settling). Every other refused row writes nothing a fact reads, so it
-// finishes while a fact holds the lock: here an ordinary status row Dispatch refused for good
-// finishes within seconds, its notice queued and its row gone. The control is the hand-over's
-// refusal, on the same pool and under the same held lock: it waits on the lock, has not finished
-// while the lock is held, and finishes and drops its fence once the lock is free.
-func TestOnlyARefusedRowThatDropsAFenceWaitsOnTheFactLock(t *testing.T) {
+// A refused hand-over's finish takes the lock every fact applies under (intake.SerializeFacts)
+// because it drops a hand-over's fence, an input of the end of a merge's run that its transaction
+// settles as a fact's does (settling). An ordinary refused status row writes nothing a fact reads,
+// so it finishes while a fact holds the lock: here it finishes within seconds, its notice queued
+// and its row gone. The control is the hand-over's refusal, on the same pool and under the same
+// held lock: it waits on the lock, has not finished while the lock is held, and finishes and drops
+// its fence once the lock is free.
+func TestARefusedHandOverWaitsOnTheFactLockAndAnOrdinaryStatusRowDoesNot(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
@@ -206,7 +206,12 @@ func holdFactLock(t *testing.T, pool *store.Pool) pgx.Tx {
 // advisory lock: the fact lock is the only one the outbox takes, so a waiter is an outbox
 // transaction queued behind the fact that holds it.
 func factLockWaited(pool *store.Pool) bool {
-	return testwait.Holds(10*time.Second, 10*time.Millisecond, func() bool {
+	return factLockWaitedWithin(pool, 10*time.Second)
+}
+
+// factLockWaitedWithin is factLockWaited within bound.
+func factLockWaitedWithin(pool *store.Pool, bound time.Duration) bool {
+	return testwait.Holds(bound, 10*time.Millisecond, func() bool {
 		var waiting int
 		err := pool.QueryRow(context.Background(), `select count(*) from pg_locks
 			where locktype = 'advisory' and not granted

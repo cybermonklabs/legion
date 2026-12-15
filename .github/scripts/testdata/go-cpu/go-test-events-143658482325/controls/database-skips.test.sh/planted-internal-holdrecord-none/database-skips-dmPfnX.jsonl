@@ -1,0 +1,8 @@
+{"Time":"2026-12-02T18:12:06.865141596Z","Action":"start","Package":"github.com/sjawhar/envoy/internal/holdrecord"}
+{"Time":"2026-12-02T18:12:06.904839586Z","Action":"run","Package":"github.com/sjawhar/envoy/internal/holdrecord","Test":"TestNewRefusesAnIncompleteConfiguration"}
+{"Time":"2026-12-02T18:12:06.904899276Z","Action":"output","Package":"github.com/sjawhar/envoy/internal/holdrecord","Test":"TestNewRefusesAnIncompleteConfiguration","Output":"=== RUN   TestNewRefusesAnIncompleteConfiguration\n","OutputType":"frame"}
+{"Time":"2026-12-02T18:12:06.90583451Z","Action":"output","Package":"github.com/sjawhar/envoy/internal/holdrecord","Test":"TestNewRefusesAnIncompleteConfiguration","Output":"--- PASS: TestNewRefusesAnIncompleteConfiguration (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-02T18:12:06.905845231Z","Action":"pass","Package":"github.com/sjawhar/envoy/internal/holdrecord","Test":"TestNewRefusesAnIncompleteConfiguration","Elapsed":0}
+{"Time":"2026-12-02T18:12:06.905852071Z","Action":"output","Package":"github.com/sjawhar/envoy/internal/holdrecord","Output":"PASS\n","OutputType":"frame"}
+{"Time":"2026-12-02T18:12:06.909325756Z","Action":"output","Package":"github.com/sjawhar/envoy/internal/holdrecord","Output":"ok  \tgithub.com/sjawhar/envoy/internal/holdrecord\t0.044s\n"}
+{"Time":"2026-12-02T18:12:06.909352229Z","Action":"pass","Package":"github.com/sjawhar/envoy/internal/holdrecord","Elapsed":0.044}

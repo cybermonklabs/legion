@@ -1,15 +1,20 @@
+//go:build unix
+
 package testnats
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net"
-	"strconv"
+	"runtime"
+	"slices"
 	"strings"
 	"sync"
-	"time"
+	"syscall"
+	"testing"
 )
 
 // relay holds the port a server's URL names for the test's life and joins each connection it
@@ -22,18 +27,27 @@ import (
 // client's bytes to the server at a message boundary while the server's bytes keep reaching the
 // client, and a barrier then sends the server a PING of the relay's own on each connection and
 // waits for its PONG, which is how Server.Reload keeps a reload clear of client traffic. A gate's
-// relay and a cluster's route relays cannot be held.
+// relay and a cluster's route relays cannot be held. The relay of a client port can also announce
+// a version of its own (newRelay's announce, Announcing): it writes that version into every INFO
+// the server sends a client, the first one and each one after it.
 type relay struct {
-	listener   net.Listener
+	listener   *net.TCPListener
 	target     func() (string, error)
 	clientPort bool
-	done       chan struct{}
-	closing    sync.Once
+	// announce is the version a client port's relay writes into each INFO, "" for the server's
+	// own.
+	announce string
+	done     chan struct{}
+	closing  sync.Once
 
 	mu sync.Mutex
 	// gate is nil while the relay moves bytes, and open while it is frozen: every copy waits for
 	// it to close, which thawing does.
 	gate chan struct{}
+	// replies is nil while a client port's relay passes what the server sends its clients, and
+	// open while it holds those bytes (freezeReplies): the copies from the server wait for it to
+	// close as well as for gate, and the copies to the server go on.
+	replies chan struct{}
 	// holds is how many holds are in force and closed whether the relay has closed; moved is
 	// signalled whenever either changes.
 	holds  int
@@ -67,9 +81,10 @@ type joined struct {
 func (j *joined) port() int { return j.upstream.LocalAddr().(*net.TCPAddr).Port }
 
 // newRelay starts a relay that serves listener and dials target for each connection it accepts;
-// clientPort says it is the relay of a server's client port, which a hold can stop.
-func newRelay(listener net.Listener, target func() (string, error), clientPort bool) *relay {
-	r := &relay{listener: listener, target: target, clientPort: clientPort, done: make(chan struct{}), joins: map[*joined]struct{}{}}
+// clientPort says it is the relay of a server's client port, which a hold can stop, and announce,
+// for such a relay, the version it writes into each INFO, "" for none.
+func newRelay(listener *net.TCPListener, target func() (string, error), clientPort bool, announce string) *relay {
+	r := &relay{listener: listener, target: target, clientPort: clientPort, announce: announce, done: make(chan struct{}), joins: map[*joined]struct{}{}}
 	r.moved = sync.NewCond(&r.mu)
 	go r.serve()
 	return r
@@ -96,7 +111,7 @@ func (r *relay) join(client net.Conn) {
 		_ = client.Close()
 		return
 	}
-	upstream, err := net.DialTimeout("tcp", address, dialTimeout)
+	upstream, err := net.Dial("tcp", address)
 	if err != nil {
 		_ = client.Close()
 		return
@@ -121,9 +136,11 @@ func (r *relay) join(client net.Conn) {
 // closes it: a client that ends its side has the server read the end of the stream after
 // everything the client sent, as a client connected to the server itself does, and the server's
 // replies are read and dropped until the server closes. What the server sends the client passes
-// through j.received, which drops the PONGs that answer the relay's own PINGs (barrier).
+// through j.received, which drops the PONGs that answer the relay's own PINGs (barrier), writes
+// the relay's announced version into each INFO, and waits in the relay while the relay is frozen
+// or holds the server's replies (freezeReplies).
 func (r *relay) joinClient(client, upstream net.Conn) {
-	j := &joined{upstream: upstream, drop: map[int64]bool{}, received: protocolStream{fromServer: true}}
+	j := &joined{upstream: upstream, drop: map[int64]bool{}, received: protocolStream{fromServer: true, announce: r.announce}}
 	r.mu.Lock()
 	r.joins[j] = struct{}{}
 	r.mu.Unlock()
@@ -138,12 +155,12 @@ func (r *relay) joinClient(client, upstream net.Conn) {
 	buffer := make([]byte, 32*1024)
 	delivering := true
 	for {
-		r.pass()
+		r.passReplies()
 		read, err := upstream.Read(buffer)
 		if read > 0 {
 			passed := j.received.filter(buffer[:read], func() bool { return r.pong(j) })
 			if len(passed) > 0 && delivering {
-				r.pass()
+				r.passReplies()
 				if _, err := client.Write(passed); err != nil {
 					delivering = false
 				}
@@ -226,20 +243,50 @@ func (r *relay) pass() {
 	}
 }
 
+// passReplies waits while the relay is frozen or holds the server's replies, and returns at once
+// once it does neither or has closed.
+func (r *relay) passReplies() {
+	for {
+		r.mu.Lock()
+		gate := r.gate
+		if gate == nil {
+			gate = r.replies
+		}
+		r.mu.Unlock()
+		if gate == nil {
+			return
+		}
+		select {
+		case <-gate:
+		case <-r.done:
+			return
+		}
+	}
+}
+
 // freeze stops the relay moving bytes and returns the func that starts it again, which runs once
 // however often it is called.
-func (r *relay) freeze() func() {
+func (r *relay) freeze() func() { return r.shut(&r.gate) }
+
+// freezeReplies stops a client port's relay passing what the server sends its clients, while what
+// they send goes on reaching the server, and returns the func that passes them again, which runs
+// once however often it is called.
+func (r *relay) freezeReplies() func() { return r.shut(&r.replies) }
+
+// shut opens the gate *gate names, under which the copies it guards wait, unless one is open
+// already, and returns the func that closes it again.
+func (r *relay) shut(gate *chan struct{}) func() {
 	r.mu.Lock()
-	if r.gate == nil {
-		r.gate = make(chan struct{})
+	if *gate == nil {
+		*gate = make(chan struct{})
 	}
-	gate := r.gate
+	held := *gate
 	r.mu.Unlock()
 	return sync.OnceFunc(func() {
 		r.mu.Lock()
-		owned := r.gate == gate
+		owned := *gate == held
 		if owned {
-			r.gate = nil
+			*gate = nil
 		}
 		r.mu.Unlock()
 		// A second freeze while this one held the gate shares it: only the thaw that still owns
@@ -247,7 +294,7 @@ func (r *relay) freeze() func() {
 		if !owned {
 			return
 		}
-		close(gate)
+		close(held)
 	})
 }
 
@@ -256,14 +303,17 @@ func (r *relay) freeze() func() {
 // there, with the func that lets the writes through again, which runs once however often it is
 // called. Holds nest: the relay writes again once every hold has been released. Bytes a client
 // sends meanwhile wait in the relay, as a freeze keeps them, while the server's own bytes keep
-// reaching the client. Within connectTimeout, or by the end of bound (the caller's test's
-// deadline, testDeadline) when that comes first, hold fails on a frozen relay, whose PONGs barrier
-// could not read, on a connection the relay cannot read as NATS protocol, and on one that stays
-// part-way through an operation; the func it returns must run all the same.
-func (r *relay) hold(bound waitEnd) (func(), error) {
+// reaching the client. hold fails at once on a relay that is frozen or holds the server's replies,
+// whose PONGs barrier could not read, and on a connection the relay cannot read as NATS protocol,
+// and the func it returns must run all the same; a connection that stays part-way through an
+// operation is waited for until end (await), which fails t when it comes. That failure ends the
+// calling goroutine inside hold, so hold never returns the func to its caller: hold then releases
+// its hold itself, as the goroutine ends, and the relay writes the clients' bytes again.
+func (r *relay) hold(t testing.TB, end waitEnd) (func(), error) {
+	t.Helper()
 	r.mu.Lock()
 	r.holds++
-	frozen := r.gate != nil
+	frozen := r.gate != nil || r.replies != nil
 	r.mu.Unlock()
 	release := sync.OnceFunc(func() {
 		r.mu.Lock()
@@ -271,20 +321,33 @@ func (r *relay) hold(bound waitEnd) (func(), error) {
 		r.moved.Broadcast()
 		r.mu.Unlock()
 	})
+	// await fails t when end comes, which ends this goroutine (runtime.Goexit, as t.Fatalf does)
+	// before hold returns; the deferred call then releases the hold no caller can.
+	returned := false
+	defer func() {
+		if !returned {
+			release()
+		}
+	}()
 	if frozen {
-		return release, errors.New("the relay is frozen, so the server's answer to the relay's PING could not reach it")
+		returned = true
+		return release, errors.New("the relay is frozen or holds the server's replies, so the server's answer to the relay's PING could not reach it")
 	}
-	return release, r.await("every client's bytes to the server to stop at the end of an operation", bound, func() (bool, error) {
+	err := r.await(t, end, "every client's bytes to the server to stop at the end of an operation", func() (string, bool, error) {
+		var partway []string
 		for j := range r.joins {
 			if j.sent.broken != nil {
-				return false, fmt.Errorf("the relay cannot read what the client on port %d sends as NATS protocol: %w", j.port(), j.sent.broken)
+				return "", false, fmt.Errorf("the relay cannot read what the client on port %d sends as NATS protocol: %w", j.port(), j.sent.broken)
 			}
 			if j.writing || !j.sent.atBoundary() {
-				return false, nil
+				partway = append(partway, fmt.Sprintf("port %d (writing %t, at the end of an operation %t)", j.port(), j.writing, j.sent.atBoundary()))
 			}
 		}
-		return true, nil
+		slices.Sort(partway)
+		return fmt.Sprintf("%d of %d connections part-way through an operation: %v", len(partway), len(r.joins), partway), len(partway) == 0, nil
 	})
+	returned = true
+	return release, err
 }
 
 // enter waits while a hold is in force and j's stream to the server is at the end of an operation,
@@ -314,13 +377,13 @@ func (r *relay) leave(j *joined, written []byte) {
 
 // barrier sends the server a PING of the relay's own on each connection whose client has sent its
 // CONNECT, with a hold in force, and returns once the server has answered each with its PONG or
-// closed the connection, within connectTimeout or by the end of bound when that comes first. The
-// server reads a connection in order and answers a PING only once it has processed everything
-// before it, so every request a client sent before the hold has been processed: the server's
-// unlocked read of a service import's account (Server.Reload), and the importing account's lock it
-// takes after that read, are behind it, which orders them before a reload's write under that lock.
-// The client never sees that PONG.
-func (r *relay) barrier(bound waitEnd) error {
+// closed the connection, waiting until end (await). The server reads a connection in order and
+// answers a PING only once it has processed everything before it, so every request a client sent
+// before the hold has been processed: the server's unlocked read of a service import's account
+// (Server.Reload), and the importing account's lock it takes after that read, are behind it, which
+// orders them before a reload's write under that lock. The client never sees that PONG.
+func (r *relay) barrier(t testing.TB, end waitEnd) error {
+	t.Helper()
 	type ping struct {
 		j      *joined
 		number int64
@@ -341,52 +404,81 @@ func (r *relay) barrier(bound waitEnd) error {
 		// A write that fails is a connection the server has closed, which the wait below sees.
 		_, _ = p.j.upstream.Write([]byte("PING\r\n"))
 	}
-	return r.await("the server's answer to the relay's PING on every connection", bound, func() (bool, error) {
+	return r.await(t, end, "the server's answer to the relay's PING on every connection", func() (string, bool, error) {
+		var unanswered []string
 		for _, p := range pings {
 			if _, open := r.joins[p.j]; open && p.j.pongs < p.number {
-				return false, nil
+				unanswered = append(unanswered, fmt.Sprintf("port %d (%d PONGs of the %d that answer it)", p.j.port(), p.j.pongs, p.number))
 			}
 		}
-		return true, nil
+		return fmt.Sprintf("%d of %d PINGs unanswered on open connections: %v", len(unanswered), len(pings), unanswered), len(unanswered) == 0, nil
 	})
 }
 
-// await waits, within connectTimeout or until the end of bound when that comes first, for
-// settled, called under the relay's mu, to say the relay's connections are where it wants them,
-// and returns settled's error, or one naming what it waited for if the time ran out. A relay that
-// has closed has nothing to wait for. bound is the caller's test's own (testDeadline), so a Reload
-// whose wait reaches that deadline fails its test by name rather than spend the binary's last
-// seconds.
-func (r *relay) await(what string, bound waitEnd, settled func() (bool, error)) error {
-	deadline := time.Now().Add(connectTimeout)
-	cut := bound.bounded && bound.end.Before(deadline)
-	if cut {
-		deadline = bound.end
-	}
-	for {
+// await waits until end (until), the end of the caller's Reload (testDeadline), for settled, called
+// under the relay's mu, to say the relay's connections are where it wants them, or to answer an
+// error, and returns that error. A relay that has closed has nothing to wait for. A try that finds
+// the connections not yet there reads what settled names of them.
+func (r *relay) await(t testing.TB, end waitEnd, what string, settled func() (reading string, done bool, err error)) error {
+	t.Helper()
+	var failed error
+	until(t, end, what, func() (string, bool) {
 		r.mu.Lock()
-		done, err := settled()
-		closed := r.closed
-		r.mu.Unlock()
-		if done || closed || err != nil {
-			return err
+		defer r.mu.Unlock()
+		reading, done, err := settled()
+		switch {
+		case err != nil:
+			failed = err
+			return err.Error(), true
+		case r.closed:
+			return "the relay has closed", true
 		}
-		if time.Now().After(deadline) {
-			if cut {
-				return fmt.Errorf("waited for %s until %s, short of the test's deadline", what, bound)
-			}
-			return fmt.Errorf("waited %s for %s", connectTimeout, what)
-		}
-		time.Sleep(barrierPoll)
-	}
+		return reading, done
+	})
+	return failed
 }
 
 // Close frees the port the relay held and releases every copy a freeze or a hold holds, which then
-// runs on as a free copy does: a copy keeps running until one of its endpoints ends.
-func (r *relay) Close() {
+// runs on until one of its endpoints ends. It reports listener shutdown errors to t.
+func (r *relay) Close(t testing.TB) {
+	t.Helper()
 	r.closing.Do(func() {
 		close(r.done)
+		// A child forked while the relay listens, such as a parallel test's child binary, inherits
+		// a copy of the listener and can hold it after Close returns, until it execs or exits.
+		// Closing the relay's descriptor alone leaves the address answering dials while any copy
+		// is open.
+		//
+		// On Linux the shutdown stops the socket itself from listening, so every copy refuses
+		// dials, and a copy still open blocks no SO_REUSEADDR bind such as Gate.Open's beside its
+		// reservation.
+		//
+		// Holding ForkLock for reading across the shutdown and the close keeps a fork out
+		// meanwhile, which gVisor needs before the next bind takes the port: in an issue pod, with
+		// the shutdown alone, the regression test's gate rows failed their reopen with "bind:
+		// address already in use", and with the lock held they pass.
+		//
+		// Elsewhere the close under ForkLock is all there is: Darwin refuses shutdown on a
+		// listening socket with ENOTCONN, and StartGate refuses every system but Linux.
+		syscall.ForkLock.RLock()
+		if runtime.GOOS == "linux" {
+			raw, err := r.listener.SyscallConn()
+			if err != nil {
+				t.Errorf("get the raw listener for relay at %s: %v", r.listener.Addr(), err)
+			} else {
+				var shutdownErr error
+				if err := raw.Control(func(fd uintptr) {
+					shutdownErr = syscall.Shutdown(int(fd), syscall.SHUT_RDWR)
+				}); err != nil {
+					t.Errorf("control the listener for relay at %s: %v", r.listener.Addr(), err)
+				}
+				if shutdownErr != nil {
+					t.Errorf("shut down the listener for relay at %s: %v", r.listener.Addr(), shutdownErr)
+				}
+			}
+		}
 		_ = r.listener.Close()
+		syscall.ForkLock.RUnlock()
 		r.mu.Lock()
 		r.closed = true
 		r.moved.Broadcast()
@@ -401,8 +493,8 @@ const maxControlLine = 1 << 20
 
 // protocolStream reads one direction of a connection to a NATS server as the reading side's parser
 // does: a control line ends at its LF, and a message line (PUB or HPUB from a client, MSG or HMSG
-// from the server) is followed by as many bytes as its last field says and a CRLF. It is shown the
-// stream in order, in pieces split anywhere.
+// from the server) is followed by as many bytes as its last field says and a CRLF (payloadAfter).
+// It is shown the stream in order, in pieces split anywhere.
 type protocolStream struct {
 	// fromServer says the stream is the server's to the client.
 	fromServer bool
@@ -415,6 +507,9 @@ type protocolStream struct {
 	// connected says a client's stream has sent its CONNECT, and pings counts its PINGs.
 	connected bool
 	pings     int64
+	// announce, on the server's stream, is the version filter writes into each INFO, "" for the
+	// server's own.
+	announce string
 }
 
 // atBoundary reports whether the stream so far ends between two operations.
@@ -436,7 +531,7 @@ func (p *protocolStream) toBoundary(data []byte) int {
 		return len(data)
 	}
 	line := append(p.line[:len(p.line):len(p.line)], data[:end+1]...)
-	payload, err := payloadAfter(string(line), p.fromServer)
+	payload, err := payloadAfter(line, p.fromServer)
 	if err != nil {
 		return len(data)
 	}
@@ -445,6 +540,20 @@ func (p *protocolStream) toBoundary(data []byte) int {
 
 // wrote records the next piece of a client's stream, which reached the server.
 func (p *protocolStream) wrote(piece []byte) {
+	p.lines(piece, func(line []byte) {
+		switch operation(line) {
+		case "CONNECT":
+			p.connected = true
+		case "PING":
+			p.pings++
+		}
+	})
+}
+
+// lines reads piece, the next bytes of the stream, and hands whole each control line it reads
+// whole, LF included, before it passes over the message that follows the line, if any
+// (payloadAfter). A stream that cannot be read is read no further (broken).
+func (p *protocolStream) lines(piece []byte, whole func(line []byte)) {
 	for len(piece) > 0 && p.broken == nil {
 		if p.payload > 0 {
 			taken := min(p.payload, len(piece))
@@ -452,26 +561,22 @@ func (p *protocolStream) wrote(piece []byte) {
 			piece = piece[taken:]
 			continue
 		}
-		rest, whole := p.read(piece)
+		rest, done := p.read(piece)
 		piece = rest
-		if !whole {
+		if !done {
 			return
 		}
-		switch operation(p.line) {
-		case "CONNECT":
-			p.connected = true
-		case "PING":
-			p.pings++
-		}
-		p.payload, p.broken = payloadAfter(string(p.line), p.fromServer)
+		whole(p.line)
+		p.payload, p.broken = payloadAfter(p.line, p.fromServer)
 		p.line = p.line[:0]
 	}
 }
 
 // filter returns what of piece, the server's next bytes to the client, the client is to get: all
-// of it but each PONG that drop, asked of every PONG in order, says to drop. A control line is
-// passed on once it is whole, so no PONG is passed on in part; once the stream cannot be read,
-// everything is passed on as it comes.
+// of it but each PONG that drop, asked of every PONG in order, says to drop, and with each INFO
+// carrying the stream's announced version where it has one (announced). A control line is passed
+// on once it is whole, so no PONG and no INFO is passed on in part; once the stream cannot be
+// read, everything is passed on as it comes.
 func (p *protocolStream) filter(piece []byte, drop func() bool) []byte {
 	var passed []byte
 	for len(piece) > 0 {
@@ -494,13 +599,50 @@ func (p *protocolStream) filter(piece []byte, drop func() bool) []byte {
 			}
 			return passed
 		}
-		if operation(p.line) != "PONG" || !drop() {
+		switch op := operation(p.line); {
+		case op == "PONG" && drop():
+		case op == "INFO" && p.announce != "":
+			line, err := announced(p.line, p.announce)
+			if err != nil {
+				// The client reads the server's own INFO, and with it the server's version, which
+				// a test of the announced one then reads and names.
+				p.broken = err
+				line = p.line
+			}
+			passed = append(passed, line...)
+		default:
 			passed = append(passed, p.line...)
-			p.payload, p.broken = payloadAfter(string(p.line), p.fromServer)
+			p.payload, p.broken = payloadAfter(p.line, p.fromServer)
 		}
 		p.line = p.line[:0]
 	}
 	return passed
+}
+
+// announced is the INFO line line with version in place of the server's own: the JSON object
+// after the operation, every other field of it as the server wrote it, its version field version.
+// A client applies each INFO whole (nats.go's processInfo at the connect, and processAsyncInfo for
+// each later one, the one the server sends with its first PONG among them), so a version written
+// into the first INFO alone would be gone once the client read the next.
+func announced(line []byte, version string) ([]byte, error) {
+	body := bytes.TrimSpace(line)
+	if len(body) < len("INFO") {
+		return nil, fmt.Errorf("an INFO line holds no object: %q", line)
+	}
+	var info map[string]json.RawMessage
+	if err := json.Unmarshal(bytes.TrimSpace(body[len("INFO"):]), &info); err != nil {
+		return nil, fmt.Errorf("an INFO line's object does not decode: %w: %q", err, line)
+	}
+	quoted, err := json.Marshal(version)
+	if err != nil {
+		return nil, err
+	}
+	info["version"] = quoted
+	object, err := json.Marshal(info)
+	if err != nil {
+		return nil, err
+	}
+	return append(append([]byte("INFO "), object...), "\r\n"...), nil
 }
 
 // read adds piece to the control line being read, up to the line's LF, and returns the rest of
@@ -528,25 +670,22 @@ func operation(line []byte) string {
 }
 
 // payloadAfter is how many bytes follow the control line line before the next one: a message's
-// payload and its CRLF after a PUB or an HPUB from a client, or a MSG or an HMSG from the server,
-// and none after any other operation.
-func payloadAfter(line string, fromServer bool) (int, error) {
-	fields := strings.Fields(line)
+// payload and its CRLF after a PUB or an HPUB from a client, whose line it reads with messageLine,
+// or after a MSG or an HMSG from the server, whose size it reads with messageSize; none after any
+// other operation. A message line of a form its reader refuses is an error, which says why.
+func payloadAfter(line []byte, fromServer bool) (int, error) {
+	fields := bytes.Fields(line)
 	if len(fields) == 0 {
 		return 0, nil
 	}
 	arguments := len(fields) - 1
-	switch op := strings.ToUpper(fields[0]); {
-	case !fromServer && op == "PUB":
-		// PUB <subject> [reply-to] <#bytes>
-		if arguments != 2 && arguments != 3 {
-			return 0, fmt.Errorf("a PUB line has %d arguments: %q", arguments, line)
+	switch op := strings.ToUpper(string(fields[0])); {
+	case !fromServer && (op == "PUB" || op == "HPUB"):
+		_, _, size, err := messageLine(line)
+		if err != nil {
+			return 0, err
 		}
-	case !fromServer && op == "HPUB":
-		// HPUB <subject> [reply-to] <#header bytes> <#total bytes>
-		if arguments != 3 && arguments != 4 {
-			return 0, fmt.Errorf("an HPUB line has %d arguments: %q", arguments, line)
-		}
+		return size + len("\r\n"), nil
 	case fromServer && op == "MSG":
 		// MSG <subject> <sid> [reply-to] <#bytes>
 		if arguments != 3 && arguments != 4 {
@@ -560,8 +699,8 @@ func payloadAfter(line string, fromServer bool) (int, error) {
 	default:
 		return 0, nil
 	}
-	size, err := strconv.Atoi(fields[len(fields)-1])
-	if err != nil || size < 0 {
+	size, ok := messageSize(fields[len(fields)-1])
+	if !ok {
 		return 0, fmt.Errorf("a message line's size is not a count of bytes: %q", line)
 	}
 	return size + len("\r\n"), nil

@@ -1,4 +1,3 @@
-import { isViewer } from "./event-refresh";
 import type { ReadHold } from "./query-client";
 import type { DispatchEvent } from "./types";
 
@@ -14,6 +13,15 @@ import type { DispatchEvent } from "./types";
  */
 type WriteEvent = NonNullable<ReadHold["endsOn"]>;
 
+/** Whether `login` is the signed-in viewer's, compared as the server compares logins. */
+export function isViewer(login: string | undefined, viewer: string | undefined): boolean {
+  return (
+    login !== undefined &&
+    viewer !== undefined &&
+    login.trim().toLowerCase() === viewer.trim().toLowerCase()
+  );
+}
+
 /** An agent's pin (`PUT /api/v1/me/agents/{session}/state`): that session's state, the viewer's.
  *  The event names the session, so a pin of another session leaves the hold; a read mark of the
  *  same session (the live view's, or Mark all read's on an Agent row) publishes the same event,
@@ -26,7 +34,7 @@ export function agentStateWritten(sessionId: string): WriteEvent {
 }
 
 /** Whether `event`'s actor is the viewer: a write from this page is the signed-in person's. */
-function byViewer(event: DispatchEvent, viewer: string | undefined): boolean {
+export function byViewer(event: DispatchEvent, viewer: string | undefined): boolean {
   return event.actor.kind === "user" && isViewer(event.actor.id, viewer);
 }
 

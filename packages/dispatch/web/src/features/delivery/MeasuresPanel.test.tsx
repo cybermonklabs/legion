@@ -3,7 +3,9 @@ import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
+import { TABLE_SHELL } from "../../__tests__/table-shell";
 import type { DeliveryDailyPoint, DeliveryMeasuresResponse } from "../../api/types";
+import { borderDefault } from "../../theme/shell-classes";
 import { MeasuresPanel } from "./MeasuresPanel";
 
 afterEach(cleanup);
@@ -164,6 +166,22 @@ test("the panel shows the six KPI cards, each with its badge, number and target"
   expect(p0.getByText(/^no claim or route, as of /)).toBeDefined();
 });
 
+test("the panel shows lead-time median and p90 in minutes and hours", () => {
+  renderPanel({
+    ...fixtureMeasures,
+    measures: {
+      ...fixtureMeasures.measures,
+      lead_time: {
+        ...fixtureMeasures.measures.lead_time,
+        opened_to_merge: { median_minutes: 5, p90_minutes: 120, max_minutes: 120 },
+      },
+    },
+  });
+  const opened = within(card("PR open \u2192 merge"));
+  expect(opened.getByText("5.0m")).toBeInTheDocument();
+  expect(opened.getByText("2.0h")).toBeInTheDocument();
+});
+
 test("met, missed and no-data badges follow the response's status", () => {
   renderPanel({
     ...fixtureMeasures,
@@ -266,6 +284,23 @@ test("the definitions fold opens to the definition cards and the per-day table, 
     "100.0%",
     "0",
   ]);
+});
+
+test("the per-day table pads its cells 2 px above and below, in a box with a rounded border", async () => {
+  const user = userEvent.setup();
+  renderPanel(fixtureMeasures);
+  await user.click(screen.getByRole("button", { name: "Definitions & alternatives" }));
+  const table = screen.getByRole("table", { name: "Per day (UTC), newest first" });
+  const cells = Array.from(table.querySelectorAll("tbody td"));
+  // Every one of the window's 29 days, six cells each.
+  expect(cells.length).toBe(29 * 6);
+  // `py-0.5` is 0.125rem: a row is the 16 px line, 2 px above and below it, and its top border.
+  const unpadded = cells.filter((cell) => !cell.classList.contains("py-0.5"));
+  expect(unpadded.map((cell) => `${cell.textContent}: ${cell.className}`)).toEqual([]);
+  const box = table.closest(TABLE_SHELL);
+  expect(box?.className.split(" ")).toEqual(
+    expect.arrayContaining(["rounded", "border", ...borderDefault.split(" ")])
+  );
 });
 
 test("a pending read shows the six cards' frame with an ellipsis for each number", () => {

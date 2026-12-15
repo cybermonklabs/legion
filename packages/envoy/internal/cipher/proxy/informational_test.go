@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestAnInformationalAnswerCarriesNoProxyHeader: the bound host's service answers an allowed
@@ -42,7 +43,7 @@ func TestAnInformationalAnswerCarriesNoProxyHeader(t *testing.T) {
 		early = append(early, informational{code: code, forwarded: header.Values(forwardedHeader), code2: header.Values(codeHeader), link: header.Get("Link")})
 		return nil
 	}}
-	request, err := http.NewRequestWithContext(httptrace.WithClientTrace(t.Context(), trace), http.MethodPost, "https://"+boundHost+mintedPath, strings.NewReader(`{"verdict":"pass"}`))
+	request, err := http.NewRequestWithContext(httptrace.WithClientTrace(testwait.Context(t), trace), http.MethodPost, "https://"+boundHost+mintedPath, strings.NewReader(`{"verdict":"pass"}`))
 	if err != nil {
 		t.Fatal(err)
 	}

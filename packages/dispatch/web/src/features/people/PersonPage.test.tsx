@@ -3,11 +3,12 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 
+import { displayTree } from "../../__tests__/display-trees";
 import { api } from "../../api/client";
 import type { IssueReferenceSummary, PersonNode, PersonNodes } from "../../api/types";
+import { PERSON_PATH } from "../../app-route-paths";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ReferenceNamesProvider } from "../refs/reference-names";
-import { PERSON_PATH } from "../refs/routes";
 import { PersonPage } from "./PersonPage";
 
 // The line draws through the shared renderer, whose Markdown engine loads lazily, and the rows
@@ -25,8 +26,9 @@ const named: IssueReferenceSummary = {
   title: "Warm the cache",
 };
 
-/** One comment alice wrote, as the person nodes read sends it: the first line of its text, which
- *  holds a mark and a reference, and no tree of that line. */
+/** One comment alice wrote, as a Dispatch from before `title_tree` sends it: the first line of
+ *  its text, which holds a mark and a reference, and no tree of that line, so the page reads the
+ *  line's own parse. */
 const node: PersonNode = {
   created_at: "2026-11-20T09:00:00Z",
   href: "/issues/CORE-1/comments/comment-1",
@@ -38,7 +40,8 @@ const node: PersonNode = {
 
 // The reading list's `person-node-title`: the line is drawn by the renderer, never as the
 // characters its author typed. Its mark is drawn as a mark, so no `**` shows, and its reference
-// reads as its target's key and title, a link to that issue.
+// reads as its target, a link to that issue: the issue's status mark and its key on one line, its
+// title in the link's accessible name alone.
 test("a node's line is drawn through the renderer, its marks drawn and a reference read as its target", async () => {
   const listPersonNodes = spyOn(api, "listPersonNodes").mockResolvedValue({
     limit: 50,
@@ -65,12 +68,19 @@ test("a node's line is drawn through the renderer, its marks drawn and a referen
     const list = await view.findByRole("list", { name: "Person nodes" });
     const [row] = within(list).getAllByRole("listitem");
     if (row === undefined) throw new Error("the page drew no row for the node");
-    await waitFor(() => expect(row.textContent).toContain("Ask CORE-9 Warm the cache first."));
+    const reference = await within(row).findByRole("link", {
+      name: "CORE-9, In progress, Warm the cache",
+    });
+    expect(reference).toHaveAttribute("href", "/issues/CORE-9");
+    expect(row.textContent?.replace(/\s+/g, " ")).toContain("Ask CORE-9 first.");
+    expect(row.textContent).not.toContain("Warm the cache");
     expect(row.textContent).not.toContain("**");
     expect(row.textContent).not.toContain("dispatch://");
-    const reference = row.querySelector('a[href="/issues/CORE-9"]');
-    expect(reference?.textContent).toBe("CORE-9 Warm the cache");
-    expect(row.querySelector("strong")?.textContent).toBe("CORE-9 Warm the cache");
+    const mark = reference.querySelector("svg[data-status-glyph]");
+    expect(mark).toHaveAttribute("aria-label", "In progress");
+    expect(mark?.parentElement).toHaveClass("whitespace-nowrap");
+    expect(reference.textContent?.trim()).toBe("CORE-9");
+    expect(row.querySelector("strong")?.textContent?.trim()).toBe("CORE-9");
   } finally {
     view.unmount();
     getIssueSummary.mockRestore();
@@ -192,6 +202,27 @@ test("a row whose comment its author edited says so after its kind, and one nobo
       expect(page.row("comment-standing")?.textContent).toContain("Ship it on Friday.");
     });
     expect(page.row("comment-standing")?.textContent).not.toContain("edited");
+  } finally {
+    page.restore();
+  }
+});
+
+// The line is drawn from the reading the person nodes read sends of it (`title_tree`), never a
+// parse of the title: drawn from the title's markdown, the row would read `Thursday` where the
+// tree reads `Friday`.
+test("a node's line is drawn from the tree the person nodes read sends of it", async () => {
+  const page = renderPage([
+    commentNode("comment-treed", {
+      title: "Ship it on Thursday.",
+      title_tree: displayTree("Ship it on Friday."),
+    }),
+  ]);
+
+  try {
+    await waitFor(() => {
+      expect(page.row("comment-treed")?.textContent).toContain("Ship it on Friday.");
+    });
+    expect(page.row("comment-treed")?.textContent).not.toContain("Thursday");
   } finally {
     page.restore();
   }

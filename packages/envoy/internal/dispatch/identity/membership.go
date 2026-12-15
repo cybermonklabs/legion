@@ -9,6 +9,7 @@ import (
 
 	"golang.org/x/sync/singleflight"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/oidc"
 )
@@ -51,6 +52,9 @@ type Membership struct {
 	SignIn   Refresher
 	Rule     SignInRule
 
+	// Clock bounds the refresh, not the confirmation's age. A nil Clock uses clock.Real().
+	Clock clock.Timeouts
+
 	// refreshes holds one refresh per person in flight in this process: a page load's many
 	// requests share it. Another server process refreshes on its own, so two processes that find
 	// one confirmation lapsed at once may each refresh it; each records the refresh token its
@@ -61,7 +65,8 @@ type Membership struct {
 // Confirm returns nil when email may still use Dispatch, ErrNoIdentity when their sign-in has
 // ended (now or earlier), an error matching ErrSignInUnavailable, the refresh's own failure in its
 // chain, when the confirmation has lapsed and the issuer could not renew it now, and any other
-// error when the membership could not be read or recorded.
+// error when the membership could not be read or recorded. The refresh is bounded by
+// refreshTimeout on m.Clock.
 func (m *Membership) Confirm(ctx context.Context, email string) error {
 	membership, found, err := m.People.Membership(ctx, email)
 	if err != nil {
@@ -73,7 +78,11 @@ func (m *Membership) Confirm(ctx context.Context, email string) error {
 	// The refresh belongs to the person, not to the request that found it due: a browser
 	// hanging up must neither cancel it nor have its cancellation read as the issuer's refusal.
 	_, err, _ = m.refreshes.Do(email, func() (any, error) {
-		refreshCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), refreshTimeout)
+		c := m.Clock
+		if c == nil {
+			c = clock.Real()
+		}
+		refreshCtx, cancel := c.WithTimeout(context.WithoutCancel(ctx), refreshTimeout)
 		defer cancel()
 		return nil, m.refresh(refreshCtx, email)
 	})

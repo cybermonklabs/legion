@@ -64,6 +64,7 @@ func phaseStartTask(t *testing.T, pool *pgxpool.Pool, role claim.Role, at phase.
 // task is built from the record's view fact alone, so an issue whose registration recorded none
 // carries no such sentence.
 func TestEveryPhaseTaskOfAViewNamesTheAncestorsRequirements(t *testing.T) {
+	t.Parallel()
 	alice := dispatch.Actor{Kind: "user", ID: "alice"}
 	for _, tc := range []struct {
 		name     string
@@ -94,36 +95,36 @@ func TestEveryPhaseTaskOfAViewNamesTheAncestorsRequirements(t *testing.T) {
 				t.Fatalf("the root = %s after admission's pass, want planning", got)
 			}
 			planner := phaseStartTask(t, pool, claim.RolePlanner, phase.Planning)
-			want := "Continue root. Issue: LEGION-208. Phase: planning."
+			want := "Working copy: branch legion/LEGION-208.\nContinue root. Issue: LEGION-208. Phase: planning."
 			if tc.view {
 				want += " " + viewTaskSentence
 			}
-			// The view sentence comes right after the opening, before the step's standing (its
-			// working copy, its task and its place on the walk), which every step's task carries.
-			if !strings.HasPrefix(planner, want+" Working copy: ") {
-				t.Fatalf("the planner's task = %q, want it to open with %q and then the step's working copy", planner, want)
+			// The task opens with the step's working copy line, then the continue line; the view
+			// sentence comes right after the continue line, before the task's place on the walk.
+			if !strings.HasPrefix(planner, want+" Task: ") {
+				t.Fatalf("the planner's task = %q, want it to open with %q and then the step's task", planner, want)
 			}
 			if got := phaseResumeTask(t, pool, engine, gatedRoot); !strings.HasPrefix(got, want+" ") {
 				t.Fatalf("the resume task of the planning phase = %q, want it to open with %q", got, want)
 			}
 
-			complete("plan", intake.HandoffComplete{Generation: 1, Issue: gatedRoot, Role: claim.RolePlanner, Claim: "plan-claim",
+			complete("plan", intake.HandoffComplete{Generation: 1, Issue: gatedRoot, Role: claim.RolePlanner, Claim: claim.Token(treeRoleToken(t, gatedRoot, claim.RolePlanner)),
 				HandoffRecord: "plan-1", HandoffVersion: 1})
 			implementer := phaseStartTask(t, pool, claim.RoleImplementer, phase.Implementing)
 			assertViewSentence(t, "the implementer's task", implementer, tc.view)
 
 			seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: gatedRoot, Repo: "sjawhar/legion", Number: 42,
 				Branch: "legion/" + gatedRoot, HeadSHA: "head", CheckedHead: "head", Failing: []string{}})
-			complete("implement", intake.HandoffComplete{Generation: 1, Issue: gatedRoot, Role: claim.RoleImplementer, Claim: "implement-claim",
+			complete("implement", intake.HandoffComplete{Generation: 1, Issue: gatedRoot, Role: claim.RoleImplementer, Claim: claim.Token(treeRoleToken(t, gatedRoot, claim.RoleImplementer)),
 				Commit: "fix-1", HandoffRecord: "implement-1", HandoffVersion: 1})
 			tester := phaseStartTask(t, pool, claim.RoleTester, phase.Testing)
 			assertViewSentence(t, "the tester's task", tester, tc.view)
 
-			complete("test", intake.HandoffComplete{Generation: 1, Issue: gatedRoot, Role: claim.RoleTester, Claim: "test-claim", Verdict: "pass",
+			complete("test", intake.HandoffComplete{Generation: 1, Issue: gatedRoot, Role: claim.RoleTester, Claim: claim.Token(treeRoleToken(t, gatedRoot, claim.RoleTester)), Verdict: "pass",
 				HandoffRecord: "test-1", HandoffVersion: 1})
 			reviewer := phaseStartTask(t, pool, claim.RoleReviewer, phase.Reviewing)
 			assertViewSentence(t, "the reviewer's task", reviewer, tc.view)
-			if !strings.Contains(reviewer, "Pull request: #42.") {
+			if !strings.Contains(reviewer, "Pull request: sjawhar/legion#42.") {
 				t.Fatalf("the reviewer's task = %q, want it to name the pull request as well", reviewer)
 			}
 		})
@@ -133,6 +134,7 @@ func TestEveryPhaseTaskOfAViewNamesTheAncestorsRequirements(t *testing.T) {
 // The production check's task names a view's ancestor's requirements as every phase task does, in
 // the line after its first, and the check of an issue that is no view names none.
 func TestTheProductionCheckTaskOfAViewNamesTheAncestorsRequirements(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		viewOf string

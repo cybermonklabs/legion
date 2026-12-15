@@ -83,7 +83,7 @@ func (g *memoryGrants) grant(t *testing.T, digest string, expires time.Time) (st
 		t.Fatal(err)
 	}
 	grant := oauthstore.MintedGrant{
-		ID: uuid.NewString(), PlaceholderSHA256: placeholderHash(held),
+		ID: uuid.NewString(), PlaceholderSHA256: placeholder.Hash(held),
 		Subject: "ada@example.com", Session: "ses_minted_test", Principal: "ada@example.com",
 		Scopes: []string{"test-scope"}, Extra: map[string]any{"person": "ada@example.com"},
 		ExpiresAt: expires.UTC().Truncate(time.Microsecond), EntryDigest: digest,
@@ -114,6 +114,7 @@ func withMintedKind(m *Machine, grants *memoryGrants, tokens *mintedTokens) *Mac
 // in it the stored AUTO_TOKEN is served by its own name and the dpop block of its name binds it,
 // under the grant the session got of AUTO_TOKEN while no block held its name.
 func TestAStoredSecretUnderADPoPEntryIsNeverReleased(t *testing.T) {
+	t.Parallel()
 	m, enr, key, _ := newPlaceholderFixture(t, bound(rule("AUTO_TOKEN", "example")))
 	_, grantID := grantOf(t, m, enr, key, "read it", "AUTO_TOKEN")
 	checked, err := m.checkRelease(t.Context(), grantID, enr, "")
@@ -149,6 +150,7 @@ func TestAStoredSecretUnderADPoPEntryIsNeverReleased(t *testing.T) {
 // row of airlock_placeholders holds the same hash for a live secret grant: the connection read
 // never falls through to the secret store's placeholders.
 func TestAnEndedMintedPlaceholderIsNeverReadAsASecretPlaceholder(t *testing.T) {
+	t.Parallel()
 	m, enr, key, _ := newPlaceholderFixture(t, bound(rule("AUTO_TOKEN", "example")))
 	grants := &memoryGrants{}
 	withMintedKind(m, grants, &mintedTokens{})
@@ -157,7 +159,7 @@ func TestAnEndedMintedPlaceholderIsNeverReadAsASecretPlaceholder(t *testing.T) {
 		t.Fatal(err)
 	}
 	held, _ := grants.grant(t, testEntryDigest, time.Now().Add(-time.Second))
-	if _, err := m.Store.Pool.Exec(t.Context(), `update airlock_placeholders set placeholder_sha256 = $1 where grant_id = $2`, placeholderHash(held), grantID); err != nil {
+	if _, err := m.Store.Pool.Exec(t.Context(), `update airlock_placeholders set placeholder_sha256 = $1 where grant_id = $2`, placeholder.Hash(held), grantID); err != nil {
 		t.Fatal(err)
 	}
 	if conn, err := m.AirlockConnection(t.Context(), held); !errors.Is(err, ErrGrantNotLive) || conn.GrantID != "" {
@@ -169,6 +171,7 @@ func TestAnEndedMintedPlaceholderIsNeverReadAsASecretPlaceholder(t *testing.T) {
 // a minted grant's, so one whose word no kind of this broker serves opens nothing and is never
 // read as a secret grant's placeholder, even where airlock_placeholders holds its hash.
 func TestAPlaceholderOfNoMintedKindOpensNothing(t *testing.T) {
+	t.Parallel()
 	m, enr, key, _ := newPlaceholderFixture(t, bound(rule("AUTO_TOKEN", "example")))
 	withMintedKind(m, &memoryGrants{}, &mintedTokens{})
 	_, grantID := grantOf(t, m, enr, key, "read it", "AUTO_TOKEN")
@@ -179,7 +182,7 @@ func TestAPlaceholderOfNoMintedKindOpensNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.Store.Pool.Exec(t.Context(), `update airlock_placeholders set placeholder_sha256 = $1 where grant_id = $2`, placeholderHash(held), grantID); err != nil {
+	if _, err := m.Store.Pool.Exec(t.Context(), `update airlock_placeholders set placeholder_sha256 = $1 where grant_id = $2`, placeholder.Hash(held), grantID); err != nil {
 		t.Fatal(err)
 	}
 	if conn, err := m.AirlockConnection(t.Context(), held); !errors.Is(err, ErrGrantNotLive) || conn.GrantID != "" {
@@ -196,6 +199,7 @@ func TestAPlaceholderOfNoMintedKindOpensNothing(t *testing.T) {
 // the grant's token for the pod's key, with no end of its own, since the grant's end is the
 // connection read's. A minted grant is answered no access-token placeholder.
 func TestAMintedPlaceholderIsAnsweredFromItsGrant(t *testing.T) {
+	t.Parallel()
 	m, _, _, _ := newPlaceholderFixture(t, proxyrules.Rules{})
 	grants, tokens := &memoryGrants{}, &mintedTokens{}
 	withMintedKind(m, grants, tokens)
@@ -232,6 +236,7 @@ func TestAMintedPlaceholderIsAnsweredFromItsGrant(t *testing.T) {
 // no values, and no token is minted for it; nor does any grant on a broker whose kind serves under
 // no digest at all.
 func TestAMintedGrantOfAnotherEntryIsNotLive(t *testing.T) {
+	t.Parallel()
 	m, _, _, _ := newPlaceholderFixture(t, proxyrules.Rules{})
 	grants, tokens := &memoryGrants{}, &mintedTokens{}
 	withMintedKind(m, grants, tokens)

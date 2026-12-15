@@ -25,10 +25,10 @@ type docVersions struct {
 }
 
 // planVersionDocs is every document the step's in-window edits and uploads write to, most
-// versions first, ties by artifact id. It walks the very schedule loadgen run sends (planWrites
-// over openLoopPlan's stream 1, each write drawn by planEvent), so the counts are the run's own
-// plan: a pure function of the seed file, -sessions, -events, -warmup, -duration, -event-mix and
-// -rng-seed. It plans, so it counts no write that the run then loses to an error.
+// versions first, ties by artifact id. Given the run's inputs, it walks the same arrivals
+// (planWrites over openLoopPlan's stream 1, each write drawn by planEvent). The counts depend
+// on the seed file, -sessions, -events, -warmup, -duration, -schedule, -event-mix and -rng-seed.
+// They include planned writes even if the run loses those writes to an error.
 func planVersionDocs(cfg runConfig, sf seedFile) []docVersions {
 	st := newStep(cfg, sf, log.New(io.Discard, "", 0), 0)
 	// Any start gives the same plan: every arrival is start plus a sum of drawn nanoseconds, and
@@ -74,6 +74,7 @@ func runPlanDocs(args []string) error {
 	sessions := fs.Int("sessions", -1, "the step's sessions (required)")
 	warmup := fs.Duration("warmup", 30*time.Second, "the step's warm-up before the measured window")
 	duration := fs.Duration("duration", 180*time.Second, "the step's measured window")
+	scheduleFlag := fs.String("schedule", "", "load factors over the window, <factor>x:<duration>,...; each factor multiplies -events, and the window is the durations' total")
 	mixFlag := fs.String("event-mix", defaultEventMix, "the step's event mix: a preset ("+eventMixPresetNames()+") or kind=weight,...")
 	rngSeed := fs.Uint64("rng-seed", 1, "the step's seed of the event schedule")
 	top := fs.Int("top", 20, "documents to print, the most written first")
@@ -84,6 +85,20 @@ func runPlanDocs(args []string) error {
 		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
 	}
 	mix, err := parseEventMix(*mixFlag)
+	if err != nil {
+		return err
+	}
+	sched, err := parseSchedule(*scheduleFlag)
+	if err != nil {
+		return err
+	}
+	var durationSet bool
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "duration" {
+			durationSet = true
+		}
+	})
+	*duration, err = scheduleWindow(sched, *duration, durationSet)
 	if err != nil {
 		return err
 	}
@@ -110,6 +125,7 @@ func runPlanDocs(args []string) error {
 	docs := planVersionDocs(runConfig{
 		sessions: *sessions, events: *events, warmup: *warmup, duration: *duration,
 		mix: mix, rngSeed: *rngSeed,
+		schedule: sched,
 	}, sf)
 	if len(docs) > *top {
 		docs = docs[:*top]

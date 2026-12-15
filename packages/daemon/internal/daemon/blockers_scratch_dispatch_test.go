@@ -26,7 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
-	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -73,9 +73,8 @@ import (
 //  10. the roots of step 8 are admitted when that blocker closes.
 func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
-	// The NATS server is taken first: testnats.URL empties it of every stream, and Dispatch
-	// reconciles ENVOY_NOTIFICATIONS on it on its first connection, which the daemon then consumes
-	// from.
+	// testnats.URL empties the server of streams. The scratch fixture provisions
+	// ENVOY_NOTIFICATIONS before Dispatch starts, and the daemon consumes from it.
 	natsURL := testnats.URL(t)
 	baseURL, token := startScratchDispatchWithNATS(t, natsURL)
 
@@ -422,13 +421,20 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	}
 	t.Logf("release_children of %s and %s out of backlog answered %s", stalled, ready, answer)
 	want = api.WaveReleaseResponse{
-		Released: []string{stalled, ready}, Started: []string{ready},
+		Released: []string{stalled, ready}, Started: []string{},
 		Held: []api.HeldChild{{Issue: stalled, BlockedBy: []string{blocked}}},
 	}
-	if !reflect.DeepEqual(released, want) {
-		t.Fatalf("release_children answered %s; want %s held on %s and %s started, both by the release's own writes", answer, stalled, blocked, ready)
+	// Started reports the snapshot at the end of the request. The rank reader may
+	// finish before that snapshot or after it; the held child must never be started.
+	if slices.Equal(released.Started, []string{ready}) {
+		want.Started = []string{ready}
 	}
-	state, body = settled(t, d, "read "+stalled+" and "+ready+" as the release recorded them", func(api.State) bool { return true })
+	if !reflect.DeepEqual(released, want) {
+		t.Fatalf("release_children answered %s; want both released, %s held on %s, and at most %s started", answer, stalled, blocked, ready)
+	}
+	state, body = settled(t, d, "start the ready child after release and the rank read", func(s api.State) bool {
+		return s.Issues[ready].Phase != "" && s.Issues[ready].Phase != phase.Admitted
+	})
 	t.Logf("the state once the release of %s and %s answered:\n%s", stalled, ready, body)
 	if waits, ok := blockedOn(state, stalled); state.Issues[stalled].Phase != phase.Admitted || !ok || !slices.Equal(waits, []string{blocked}) {
 		t.Fatalf("Legion took %s, answered held on %s, to %s with admission.blocked = %v; want it held at %s waiting on %s, "+
@@ -809,10 +815,17 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	//
 	// The tree's end is read off the daemon's own tree_lifecycles row, since the state shows none: a
 	// root set back to todo while its tree's cleanup is still running waits for that cleanup, and is
-	// promoted at the next fact or controller tick after it, of which this test has neither.
+	// promoted at the next fact or controller tick after it, of which this test has neither. A tree
+	// whose retro after a close is still open reserves no cleanup at its linger's end, so its
+	// lifecycle stays open and a todo waits for nothing (an open retro holds no other issue,
+	// dispatch://INFRA-5602/comment/cb340baf-4cb2-4c11-8ae2-801e623daa5e): the issues this tree
+	// closed hold such retros, which nothing in this test reports, so the tree's end is its cleanup
+	// confirmed, or no cleanup started while one of them is open.
 	var cleaned bool
-	settled(t, d, "finish the cleanup of "+free+"'s tree", func(api.State) bool {
-		if err := pool.QueryRow(t.Context(), `select cleanup_confirmed_at is not null from tree_lifecycles where tree = $1`, free).
+	settled(t, d, "finish the cleanup of "+free+"'s tree, or leave it open for its open retros", func(api.State) bool {
+		if err := pool.QueryRow(t.Context(), `select cleanup_confirmed_at is not null
+			or (not cleanup_started and exists (select 1 from run_retros r where r.tree = $1 and r.opened_at is not null and r.ended_at is null))
+			from tree_lifecycles where tree = $1`, free).
 			Scan(&cleaned); err != nil {
 			t.Fatalf("read the lifecycle of %s's tree: %v", free, err)
 		}
@@ -972,22 +985,28 @@ func registerLaunch(t *testing.T, d *daemon, launch runtime.SpawnSpec) (string, 
 	return session, registered.Secret
 }
 
-// blockersDatabase is a Postgres database of this daemon's own, dropped when the test ends. The
-// daemon migrates it itself at boot. It matters because of one table: processed_events, keyed by
-// (source, event_id) alone. The scratch Dispatch numbers its own events from one in a database of
-// its own, so every run publishes `dispatch-1` again, and a daemon sharing the test server's
-// database with every other test would take this run's events for ones already processed and skip
-// them. The admission slot index, unique across the whole database, is a second reason.
+// blockersDatabase is a Postgres database of this daemon's own, dropped when the test ends: a fresh
+// clone of the package's migrated template on each call (testpg.Clone), so the daemon's boot finds
+// nothing left to migrate, and two daemons a test boots on two calls hold a database each. It
+// matters because of one table: processed_events, keyed by (source, event_id) alone. The scratch
+// Dispatch numbers its own events from one in a database of its own, so every run publishes
+// `dispatch-1` again, and a daemon sharing a database with another daemon would take this run's
+// events for ones already processed and skip them. The admission slot index, unique across the
+// whole database, is a second reason.
 func blockersDatabase(t *testing.T) string {
 	t.Helper()
-	return testdb.Database(t, "legion_blockers_test")
+	return testpg.Clone(t, "legion_blockers_test")
 }
 
 // blockersGitHub is GitHub's REST API as this daemon's boot and its outbox call it: a repository's
-// default branch, the ref of that branch, and the create of an issue branch, for any repository.
-// The issue-branch row admission queues runs before the tree's architect starts, so a daemon whose
-// GitHub answers nothing would never launch the architect whose grant this test needs. Any other
-// request is a 404, logged rather than failed: nothing this test asserts on reads GitHub.
+// default branch, the ref of that branch, the create of an issue branch, and the root tree of the
+// branch's commit, for any repository. The issue-branch row admission queues runs before the
+// tree's architect starts, so a daemon whose GitHub answers nothing would never launch the
+// architect whose grant this test needs. The controller's capability reads its default
+// repository's role file and skills at that commit (repositoryRoles.fetch): the role file is a 404,
+// no file, and the root tree holds neither `.omp` nor `.claude`, a repository with no skills, as a
+// public repository without them answers. Any other request is a 404, logged rather than failed:
+// nothing this test asserts on reads GitHub.
 func blockersGitHub(t *testing.T) string {
 	t.Helper()
 	const head = "c0ffee0123456789abcdef0123456789abcdef01"
@@ -1009,6 +1028,8 @@ func blockersGitHub(t *testing.T) string {
 			_, _ = io.WriteString(w, `{"full_name":"`+owner+"/"+name+`","default_branch":"main"}`)
 		case r.Method == http.MethodGet && tail == "git/ref/heads/main":
 			_, _ = io.WriteString(w, `{"ref":"refs/heads/main","object":{"sha":"`+head+`","type":"commit"}}`)
+		case r.Method == http.MethodGet && tail == "git/trees/"+head:
+			_, _ = io.WriteString(w, `{"sha":"`+head+`","tree":[],"truncated":false}`)
 		case r.Method == http.MethodPost && tail == "git/refs":
 			w.WriteHeader(http.StatusCreated)
 			_, _ = io.WriteString(w, `{"ref":"refs/heads/legion","object":{"sha":"`+head+`"}}`)
@@ -1020,8 +1041,11 @@ func blockersGitHub(t *testing.T) string {
 }
 
 // scratchDispatchClient is the test's own client of the scratch Dispatch server; the daemon has
-// its own.
-var scratchDispatchClient = &http.Client{Timeout: 10 * time.Second}
+// its own. It sets no span of its own: each request waits for its reply under replyContext. Its
+// transport is its own, since another test's httptest.Server.Close closes the idle connections
+// of http.DefaultTransport under a request about to reuse one
+// (docs/testing/a-request-on-httpdefaulttransport-beside-other-tests-servers.md).
+var scratchDispatchClient = &http.Client{Transport: &http.Transport{}}
 
 // dispatchCall sends one request to the scratch Dispatch server as the person `smoke` — the
 // trusted identity header the harness starts the server with — and decodes its answer into `into`
@@ -1036,7 +1060,9 @@ func dispatchCall(t *testing.T, baseURL, method, path string, body, into any) {
 		}
 		reader = bytes.NewReader(encoded)
 	}
-	request, err := http.NewRequest(method, baseURL+path, reader)
+	ctx, cancel := replyContext(t)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, method, baseURL+path, reader)
 	if err != nil {
 		t.Fatalf("build %s %s: %v", method, path, err)
 	}
@@ -1067,9 +1093,8 @@ func dispatchCall(t *testing.T, baseURL, method, path string, body, into any) {
 // the label is a session's, so the root is the controller's triage wake and never a person's
 // handover the daemon would queue as todo itself (LEGION-755) ahead of the test's own write, which
 // moves it on. A child is created by the person, as a person files the issue that the tree's
-// architect then releases: Dispatch refuses a session that is no architect a create under a parent
-// Legion runs (403 DOCUMENT_WRITER_NOT_ARCHITECT), and a person's label hands over a root alone
-// (intake's LabelledTriageRoot).
+// architect then releases: a person's label hands over a root alone (intake's
+// LabelledTriageRoot), so the child is no handover.
 func createBlockersIssue(t *testing.T, baseURL, project, title, parent string, waits []string) string {
 	t.Helper()
 	body := map[string]any{"project": project, "title": title, "labels": []string{"legion"}}

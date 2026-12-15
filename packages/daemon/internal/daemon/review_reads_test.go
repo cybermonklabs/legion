@@ -133,11 +133,12 @@ func reviewReadRuntime(pool *store.Pool, api string) *workflowRuntime {
 // session on, and the claim each of the reviewer's completions carries.
 const captureReviewClaim claim.Token = "legion-capture-capture-1-reviewer"
 
-// seedReviewerSession records the reviewer claim of project's issue with session, under the token
-// the daemon starts the reviewer under (workflow's reviewerToken: claim.NewToken of the project's
-// token), as a registration records it: the session and its transcript. A claim already recorded
-// takes the session given, as a registration writes it on the claim the outbox made with none; an
-// empty session is that claim before any registration.
+// seedReviewerSession records the reviewer claim of project's issue with session, under the
+// reviewer role's own token (claim.NewToken of the project's token), the claim the daemon starts
+// the reviewer under where the reviewer's row runs no step of a plan, as each row here does
+// (workflow's reviewersClaim), as a registration records it: the session and its transcript. A
+// claim already recorded takes the session given, as a registration writes it on the claim the
+// outbox made with none; an empty session is that claim before any registration.
 func seedReviewerSession(t *testing.T, pool *store.Pool, project, issue, session string) {
 	t.Helper()
 	projectToken, err := claim.ProjectToken(project)

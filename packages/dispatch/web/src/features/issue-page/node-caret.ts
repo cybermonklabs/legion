@@ -1,9 +1,6 @@
-import type { Fragment, Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
-import type * as ProseMirrorState from "@milkdown/kit/prose/state";
-import type { EditorState, Plugin, Transaction } from "@milkdown/kit/prose/state";
-import type { EditorView } from "@milkdown/kit/prose/view";
-import type * as YProseMirror from "y-prosemirror";
+import type { EditorView, holdEditsToBlock as holdEditsInEditor } from "@legion/proof-editor";
 
+import type { DisplayTree } from "../../api/types";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import { refocusWhenSettled } from "../doc/refocus-when-settled";
 import { scrollElementToTop } from "../doc/scroll-block";
@@ -76,27 +73,26 @@ export function drawsBlock(host: HTMLElement, blockId: string | undefined): bool
  * editor take it as its own at once. The editor reads a selection put in it only once the
  * browser reports the change - its observer listens for the document's `selectionchange`
  * (`prosemirror-view`'s `DOMObserver`) - which the browser does a task later, and later still on
- * a busy page. Until then a key the editor handles itself (Delete, Backspace, Enter, through its
- * keymap) acts on the editor's own selection, and the editor writes that selection back over the
- * DOM's as it takes the focus (its focus handler, 20 ms after it) and as it redraws: measured in
- * Chromium on a busy page, the editor held the focus with its selection at the top of the
- * document for 0.27 to 0.84 s after Enter put the caret in a statement, and ten Deletes pressed
- * then removed the spec's first heading. So the report is made here, in the same task: the
- * editor reads the selection on it, and the browser's own report, when it comes, holds nothing
- * new. One move, rather than a selection emptied and then filled: where a change of the
- * selection is reported the moment it is made (happy-dom), the emptied one reads as a caret out
- * of the block (`caretOutOfBlock`), which places it again, and again.
+ * a busy page, or as it handles a key itself, which reads the page's caret first (its keydown
+ * flush, `patches/prosemirror-view@1.42.3.patch`). Until then the editor writes its own selection
+ * back over the DOM's as it takes the focus (its focus handler, 20 ms after it) and as it
+ * redraws. So the report is made here, in the same task: the editor reads the selection on it,
+ * and the browser's own report, when it comes, holds nothing new. One move, rather than a
+ * selection emptied and then filled: where a change of the selection is reported the moment it
+ * is made (happy-dom), the emptied one reads as a caret out of the block (`caretOutOfBlock`),
+ * which places it again, and again.
  */
-export function selectInEditor(anchor: Point, focus: Point = anchor): void {
+function selectInEditor(anchor: Point, focus: Point = anchor): void {
   window.getSelection()?.setBaseAndExtent(anchor[0], anchor[1], focus[0], focus[1]);
   document.dispatchEvent(new Event("selectionchange"));
 }
 
 /**
  * Whether the editor in `host` holds the focus with the caret out of `blockId`'s block, where
- * `caretInBlock` put it: the caret moves out with the editable as the editor makes its views
- * again (`useNodeEditing.ts`). False where the editor draws no such block, where `caretInBlock`
- * puts no caret either.
+ * `caretInBlock` put it: ProseMirror writes its own selection over a caret it has not read yet,
+ * as it takes the focus and as it redraws (`selectInEditor`), which moves the caret out
+ * (`useNodeEditing.ts`). False where the editor draws no such block, where `caretInBlock` puts
+ * no caret either.
  */
 export function caretOutOfBlock(host: HTMLElement, blockId: string | undefined): boolean {
   const drawn = drawnBlock(host, blockId);
@@ -105,9 +101,10 @@ export function caretOutOfBlock(host: HTMLElement, blockId: string | undefined):
   return anchor === null || anchor === undefined || !drawn.block.contains(anchor);
 }
 
-/** The keys `confineKey` leaves to a row's editor wherever its selection stands, and has it read
- *  no caret for: Escape, which ends the editing (`useNodeEditing.ts`), and the modifiers, held for
- *  the next key. None of them edits. Tab is no such key: Milkdown answers it in a list item. */
+/** The keys `confineKey` leaves to a row's editor wherever its selection stands: Escape, which
+ *  ends the editing (`useNodeEditing.ts`), and the modifiers, held for the next key. None of them
+ *  edits. `listTabPlugin` (`@legion/proof-editor`'s `list-tab.ts`) can move a list item on Tab or
+ *  Shift+Tab. */
 const PASSING_KEYS: Readonly<Record<string, true>> = {
   Alt: true,
   AltGraph: true,
@@ -147,7 +144,7 @@ const EDITING_CHORDS: Readonly<Record<string, true>> = {
 export const MAC_PLATFORM = /Mac|iP(hone|[oa]d)/;
 
 /** A place in the page, as each end of a selection is one. */
-export type Point = readonly [node: Node, offset: number];
+type Point = readonly [node: Node, offset: number];
 
 /**
  * Keeps a key pressed in the editor in `host` from taking its caret out of `blockId`'s block,
@@ -174,15 +171,11 @@ export type Point = readonly [node: Node, offset: number];
  * extends the selection to the block's end it stops at. A Mac's Ctrl+A is the editor's own move
  * to the start of the line's paragraph (`prosemirror-commands`' `macBaseKeymap`), which stays in
  * the block, and is left to it.
- *
- * `view` is that editor's view, as the page handed it to the row (`useNodeEditing.ts`), whose own
- * selection a key the editor answers acts on.
  */
 export function confineKey(
   host: HTMLElement,
   blockId: string | undefined,
-  event: KeyboardEvent,
-  view: EditorView | undefined
+  event: KeyboardEvent
 ): void {
   if (event.defaultPrevented || PASSING_KEYS[event.key] === true) return;
   const editable = editableHolding(host, event.target);
@@ -191,17 +184,13 @@ export function confineKey(
   const selected = block === null ? null : selectionIn(block);
   if (block === null || selected === null) {
     if (event.key === "Tab") {
-      // Tab is how the reader leaves an editor with no caret in the block, so its default - the
-      // focus moving on - stays. But Milkdown answers Tab and Shift+Tab in a list item, on its own
-      // selection wherever that stands (SinkListItem, LiftListItem): an edit no hold may be on to
-      // refuse yet (`useNodeEditing.ts`), and where one is, the hold refuses the edit but the
-      // keymap still prevents the key's default, which holds the focus in the editor. So the key
-      // goes no further than the element this is called at in the capture phase, the row's box
-      // (`useNodeEditing.ts`): ProseMirror's listener on the editable never hears it. The
-      // listeners that hear a key before the box - the window's and the document's in the
-      // capture phase, and the box's own for Escape - hear it as before. The page's keymap
-      // listens on the window in the bubble phase, so it no longer hears this Tab, and it binds
-      // no Tab in an editable anyway (`shell/keymap.ts`'s `isEditableTarget`).
+      // `listTabPlugin` (`@legion/proof-editor`'s `list-tab.ts`) could edit another block
+      // before the hold is on or consume the key after the hold refuses the edit.
+      // Stop both keys in the box's capture phase (`useNodeEditing.ts`) without cancelling
+      // the browser's focus move. ProseMirror's listener on the editable, including the table
+      // keymap, and the box's bubble-phase Tab listener do not get the key. Window and document
+      // capture listeners run before the box. The page keymap's window listener runs in the
+      // bubble phase and binds neither key in an editable (`shell/keymap.ts`'s `isEditableTarget`).
       event.stopPropagation();
     } else if (couldEdit(event)) {
       event.preventDefault();
@@ -210,45 +199,13 @@ export function confineKey(
   }
   const taken = keyAtBlock(event, block, ...selected);
   if (taken === undefined) {
-    // The editor answers a key on its own selection, which it reads from the page only once the
-    // browser reports a move of the caret, a task later: in a Job like CI's, Backspace right after
-    // ArrowRight at a heading's start acted at the start, and the letter before the caret stayed
-    // (2 runs of 10). Tab and Shift+Tab are such keys: Milkdown sinks and lifts the list item its
-    // own selection is in (SinkListItem, LiftListItem), so a Tab right after ArrowDown to the next
-    // item, before the browser reported the move, would sink the item the caret had left. So
-    // before each key that goes on to the editor with the selection in the block, Escape and the
-    // modifiers aside (`PASSING_KEYS`), the editor reads the caret now where the page's selection
-    // is not the editor's own (`holdsSelection`). Only there: the read is the document's
-    // `selectionchange`, which every listener on the page hears, and the editor's action bar reads
-    // each one on a touch selection as the reader's new selection, which it hides and shows again
-    // 400 ms later (`@legion/proof-editor`'s `dispatch-action-bar.ts`): read before every key, the
-    // bar blinked at each Ctrl+C on a touch device with a keyboard. Not during a composition: the
-    // input method holds the caret then, and ProseMirror reads the page itself as a composition
-    // starts and as it ends, and leaves a key pressed in one alone (`inOrNearComposition`).
-    if (!event.isComposing && event.key !== "Process" && !holdsSelection(view, ...selected)) {
-      document.dispatchEvent(new Event("selectionchange"));
-    }
+    // The editor reads the page's caret itself as it handles a key outside a composition
+    // (`prosemirror-view`'s keydown flush, `patches/prosemirror-view@1.42.3.patch`), so the key
+    // acts where the browser's caret stands.
     return;
   }
   event.preventDefault();
   if (taken !== null) selectInEditor(...taken);
-}
-
-/** Whether the editor `view` holds the selection from `anchor` to `focus` the page shows as its
- *  own: its anchor and its head stand where those do. A place it cannot read - one outside its
- *  document, or any in an editor torn down, where `posAtDOM` throws - reads as another, as does
- *  every place where the row holds no view. */
-function holdsSelection(view: EditorView | undefined, anchor: Point, focus: Point): boolean {
-  if (view === undefined) return false;
-  try {
-    const { selection } = view.state;
-    return (
-      view.posAtDOM(anchor[0], anchor[1]) === selection.anchor &&
-      view.posAtDOM(focus[0], focus[1]) === selection.head
-    );
-  } catch {
-    return false;
-  }
 }
 
 /** The elements the browser stops at for Tab unless a negative `tabindex` says otherwise, and
@@ -362,113 +319,54 @@ function couldEdit(event: KeyboardEvent): boolean {
   return event.altKey || EDITING_CHORDS[event.key.toLowerCase()] === true;
 }
 
-/** What the hold on a row's editor is built of: ProseMirror's plugins, and the key y-prosemirror
- *  marks each transaction the collaboration brings with. Both are the editor library's own,
- *  which sits behind its own `import()` (`doc/editor.ts`), so they are imported here only once a
- *  row is edited, and kept from then on. */
-export type HoldParts = readonly [state: typeof ProseMirrorState, sync: typeof YProseMirror];
-let loadingHoldParts: Promise<HoldParts> | undefined;
+/** What the hold on a row's editor is built of: the editor library's `holdEditsToBlock`, whose
+ *  ProseMirror plugin keeps the editor's own edits to the row's block. The library sits behind
+ *  its own `import()` (`doc/editor.ts`), so it is imported here only once a row is edited, and
+ *  kept from then on. */
+export type EditsHold = typeof holdEditsInEditor;
+let loadingEditsHold: Promise<EditsHold> | undefined;
 
 /** Loads what `holdEditsToBlock` is built of, once. A row asks for it as it starts editing, so
  *  it has loaded by the time the page hands the row its editor, and the row gives the hold what
  *  this answers. A load that failed is the caller's to answer for, and the next call loads
  *  again. */
-export function loadEditsHold(): Promise<HoldParts> {
-  loadingHoldParts ??= importWhenOnline(() =>
-    Promise.all([import("@milkdown/kit/prose/state"), import("y-prosemirror")])
-  ).catch((error: unknown) => {
-    loadingHoldParts = undefined;
-    throw error;
-  });
-  return loadingHoldParts;
+export function loadEditsHold(): Promise<EditsHold> {
+  loadingEditsHold ??= importWhenOnline(() => import("@legion/proof-editor"))
+    .then((editor) => editor.holdEditsToBlock)
+    .catch((error: unknown) => {
+      loadingEditsHold = undefined;
+      throw error;
+    });
+  return loadingEditsHold;
 }
-
-/** The attribute a block of the editor's document holds its id in (`@legion/proof-editor`'s
- *  `BLOCK_ID_ATTR`), which it draws as `BLOCK_ID_ATTRIBUTE`. */
-const BLOCK_ID_PROPERTY = "blockId";
 
 /**
  * Holds every edit the editor `view` makes of its own to the block `heldBlock` names, while the
- * row holds the editor: a ProseMirror plugin whose `filterTransaction` refuses a transaction of
- * the editor's own that changes anything outside that block - a join with the block beside it, a
- * split into two, a block made around it or beside it - or changes the block's own type or
- * attributes - a heading lowered a level, a paragraph made a heading, a quote, a list or a code
- * block - or puts a line break in a heading of it, or leaves the selection outside it. The
- * editor's keymap, its input rules, a paste, a drop and every change the browser makes to the page
- * that the editor reads back reach the document as such a transaction, so none of them needs a
- * guard of its own: a refused one changes nothing, and the editor draws the page again from its
- * document.
+ * row holds the editor (`@legion/proof-editor`'s `holdEditsToBlock` says which edits it keeps
+ * out, and how a change of the document an edit of the reader's makes reaches `onOwnEdit`).
  *
- * A heading stores as one line of markdown, and measured in Chromium, two lines pasted at the
- * start of a decision's `## ` heading stored it as a heading of two lines, `Two\`, `lines...` and
- * `---` under them. A heading's `id` is no attribute the reader edits: Milkdown derives it from the
- * heading's words (`syncHeadingIdPlugin`), and writes it in a transaction of its own after every
- * change of them, to each heading whose name that change moves.
- *
- * Every transaction the collaboration brings applies, wherever it lands, each marked with
- * y-prosemirror's `ySyncPluginKey`: what y-prosemirror draws from the room - a collaborator's
- * edit, the span of a mark set there - and the editor's projection of the room's `marks` map
- * (`doc/editor.ts`'s `bindRemoteMarks`, through `proof-sdk-upstream`'s `applyRemoteMarks`, which
- * marks its transaction as y-prosemirror marks its own), which carries the marks' records and
- * takes the spans of the suggestions the room has accepted or rejected out of the text. The
- * block's place is mapped through each transaction, and found again by its id where one moved it
- * elsewhere. Mod-z is answered first by Milkdown's own history, as a local transaction this
- * filter checks like any other: two rows of one document share one editor, so an undo that would
- * take back an earlier row's edit, outside this row's block, is refused. A transaction that
- * changes neither the document nor the selection - a decoration drawn, a mark stored for the next
- * letter - leaves the document as it was, and applies.
- *
- * The plugin goes on once `parts` have loaded - what it is built of, which the row asks for as it
+ * The hold goes on once `hold` has loaded - what it is built of, which the row asks for as it
  * starts editing (`loadEditsHold`) - and `onHeld` is called as it goes on: the row puts no caret
- * in the editor before that (`useNodeEditing.ts`). Where they had loaded before the page handed
+ * in the editor before that (`useNodeEditing.ts`). Where it had loaded before the page handed
  * the editor over, that is in the task it was handed over in, before a key or a press can reach
- * the editor; the editor may have drawn the document by then. A load that failed puts no plugin
+ * the editor; the editor may have drawn the document by then. A load that failed puts no hold
  * on, and is the row's to answer for, which asked for it. A change of the editor's plugins makes
- * ProseMirror make each plugin's view again (`useNodeEditing.ts`). The collaborators' cursors go
- * on later in the same way, keeping every plugin the editor holds (`@legion/proof-editor`'s
- * `installCollabCursorsWhenReady`). While `heldBlock` names no block, or the document holds no
- * block of its id, no edit of the editor's own goes in. Answers what lets the hold go, or keeps
- * it from going on.
- *
- * A hold let go leaves its plugin on the editor, refusing nothing and looking for no block, as no
- * plugin did. Taking it off would change the editor's plugins again: ProseMirror then makes every
- * plugin's view again (`prosemirror-view`'s `updatePluginViews`), and y-prosemirror's view, made
- * with no mapping, draws the whole document again from the room in one transaction
- * (`sync-plugin.js`'s `_forceRerender`), as read in both libraries' sources. The tree lets go of
- * its hold as it goes (`useNodeEditing.ts`), on an editor the page is about to destroy, where
- * taking the plugin off drew the whole document - a spec of some 160 rows - again for nothing.
+ * ProseMirror make each plugin's view again (`useNodeEditing.ts`). Answers what lets the hold
+ * go, or keeps it from going on.
  */
 export function holdEditsToBlock(
   view: EditorView,
   heldBlock: () => string | undefined,
-  parts: Promise<HoldParts>,
-  onHeld: () => void
+  hold: Promise<EditsHold>,
+  onHeld: () => void,
+  onOwnEdit?: (block: DisplayTree) => void
 ): () => void {
   let letGo = false;
-  void parts.then(
-    ([state, sync]) => {
+  let release: (() => void) | undefined;
+  void hold.then(
+    (loaded) => {
       if (letGo || view.isDestroyed) return;
-      const plugin: Plugin<number | undefined> = new state.Plugin<number | undefined>({
-        filterTransaction: (transaction, editorState) =>
-          letGo ||
-          transaction.getMeta(sync.ySyncPluginKey) !== undefined ||
-          (!transaction.docChanged && !transaction.selectionSet) ||
-          keepsToBlock(transaction, editorState, heldBlock(), plugin.getState(editorState)),
-        // The block's start, as last found: the guess a transaction checks before it searches.
-        state: {
-          apply: (transaction, start, _, { doc }) => {
-            if (letGo) return undefined;
-            if (!transaction.docChanged) return start;
-            return blockStart(
-              doc,
-              heldBlock(),
-              start === undefined ? undefined : transaction.mapping.map(start, 1)
-            );
-          },
-          init: (_, { doc }) => blockStart(doc, heldBlock(), undefined),
-        },
-      });
-      view.updateState(view.state.reconfigure({ plugins: [...view.state.plugins, plugin] }));
+      release = loaded(view, heldBlock, onOwnEdit);
       onHeld();
     },
     // The row answers for a load that failed, which asked for it.
@@ -476,98 +374,8 @@ export function holdEditsToBlock(
   );
   return () => {
     letGo = true;
+    release?.();
   };
-}
-
-/** Where `blockId`'s block starts in `doc`: at `guess` where that block still stands there, else
- *  wherever the document holds it, and undefined where it holds no such block. */
-function blockStart(
-  doc: ProseMirrorNode,
-  blockId: string | undefined,
-  guess: number | undefined
-): number | undefined {
-  if (blockId === undefined) return undefined;
-  if (guess !== undefined && doc.nodeAt(guess)?.attrs[BLOCK_ID_PROPERTY] === blockId) return guess;
-  let found: number | undefined;
-  doc.descendants((node, position) => {
-    if (found !== undefined) return false;
-    if (node.attrs[BLOCK_ID_PROPERTY] !== blockId) return !node.isTextblock;
-    found = position;
-    return false;
-  });
-  return found;
-}
-
-/** Whether `transaction`, one of the editor's own in `state`, keeps to `blockId`'s block, found
- *  from `guess`: the block stands after it where the mapping puts it, one node of the type and
- *  attributes it had, with no more line breaks in its headings; what stands before it and after
- *  it reads as it did; and the selection is inside it. */
-function keepsToBlock(
-  transaction: Transaction,
-  state: EditorState,
-  blockId: string | undefined,
-  guess: number | undefined
-): boolean {
-  const from = blockStart(state.doc, blockId, guess);
-  const block = from === undefined ? null : state.doc.nodeAt(from);
-  if (from === undefined || block === null) return false;
-  const to = from + block.nodeSize;
-  // Content put right before the block, or right after it, is outside it.
-  const start = transaction.mapping.map(from, 1);
-  const end = transaction.mapping.map(to, -1);
-  const kept = transaction.doc.nodeAt(start);
-  const { selection } = transaction;
-  // A transaction of no step on this very document - a selection moved, which most of them are -
-  // leaves the block's lines and all that stands around it as they were, so they are not read.
-  const unchanged = !transaction.docChanged && transaction.doc === state.doc;
-  return (
-    kept !== null &&
-    start + kept.nodeSize === end &&
-    kept.hasMarkup(block.type, attributesAsRead(block, kept), block.marks) &&
-    (unchanged ||
-      (headingBreaks(kept) <= headingBreaks(block) &&
-        sameReading(state.doc.content.cut(0, from), transaction.doc.content.cut(0, start)) &&
-        sameReading(state.doc.content.cut(to), transaction.doc.content.cut(end)))) &&
-    selection.from > start &&
-    selection.to < end
-  );
-}
-
-/** `node`'s attributes, but for a heading's `id`, which reads as `other`'s: Milkdown derives it
- *  from the heading's words (`holdEditsToBlock`). */
-function attributesAsRead(node: ProseMirrorNode, other: ProseMirrorNode): ProseMirrorNode["attrs"] {
-  return node.type.name === "heading" ? { ...node.attrs, id: other.attrs.id } : node.attrs;
-}
-
-/** Whether `before` and `after` hold the same nodes, by type, attributes, marks and text, a
- *  heading's `id` aside (`attributesAsRead`). */
-function sameReading(before: Fragment, after: Fragment): boolean {
-  if (before.eq(after)) return true;
-  if (before.childCount !== after.childCount) return false;
-  for (let index = 0; index < before.childCount; index += 1) {
-    const was = before.child(index);
-    const is = after.child(index);
-    if (
-      !is.hasMarkup(was.type, attributesAsRead(was, is), was.marks) ||
-      (was.isText ? was.text !== is.text : !sameReading(was.content, is.content))
-    ) {
-      return false;
-    }
-  }
-  return true;
-}
-
-/** The line breaks the headings of `node` hold: a hard break reads as one
- *  (`@milkdown/preset-commonmark`'s `leafText`), as a line of text does. */
-function headingBreaks(node: ProseMirrorNode): number {
-  let breaks = 0;
-  const count = (each: ProseMirrorNode): boolean => {
-    if (each.type.name !== "heading") return !each.isTextblock;
-    breaks += each.textContent.split("\n").length - 1;
-    return false;
-  };
-  if (count(node)) node.descendants(count);
-  return breaks;
 }
 
 /**

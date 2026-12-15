@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 // notesHeader is the spanned table's third header, longer than the opening words (40 characters) a
@@ -35,7 +36,7 @@ func TestBlocksListATablesRowsAndCellsWhereTheBlockRoutePlacesThem(t *testing.T)
 	issue := createInteractionIssue(t, handler, "TEST", "Table rows",
 		"Intro.\n\n| # | Line | Due |\n| --- | --- | --- |\n| 1 | Backfill | Oct 1 |\n| 2 | Red-team loop | Today |\n")
 	peer := connectBrowserPeer(t, documentService, issue.PrimaryArtifactID)
-	t.Cleanup(peer.close)
+	testcleanup.Add(t, peer.close)
 	peer.edit(t, func(tree *pmdoc.Node) error {
 		tree.Children = append(tree.Children, spannedCellsTable())
 		return nil
@@ -83,10 +84,12 @@ func TestBlocksListATablesRowsAndCellsWhereTheBlockRoutePlacesThem(t *testing.T)
 // Owner spanning nothing, so its Oct 1 is under Due where the first one's is under Owner; and
 // delete_row on one of its listed rows removes that row.
 func TestBlocksOfAHeldDocumentShareOneSpanBudget(t *testing.T) {
+	// Not parallel: it reads the whole process's heap statistics (runtime.ReadMemStats, TotalAlloc)
+	// around its request, which every goroutine's allocations move.
 	documentService, handler, _ := browserDocumentService(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Spanned tables", "Intro.\n")
 	peer := connectBrowserPeer(t, documentService, issue.PrimaryArtifactID)
-	t.Cleanup(peer.close)
+	testcleanup.Add(t, peer.close)
 	peer.edit(t, func(tree *pmdoc.Node) error {
 		tree.Children = append(tree.Children, spannedCellsTable())
 		for range 6 {
@@ -164,7 +167,7 @@ func TestDeleteColumnWithAListedColumnRemovesThatCell(t *testing.T) {
 	documentService, handler, _ := browserDocumentService(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Listed column", "Intro.\n")
 	peer := connectBrowserPeer(t, documentService, issue.PrimaryArtifactID)
-	t.Cleanup(peer.close)
+	testcleanup.Add(t, peer.close)
 	peer.edit(t, func(tree *pmdoc.Node) error {
 		tree.Children = append(tree.Children, spannedCellsTable())
 		return nil
@@ -237,8 +240,11 @@ func budgetSpendingTable() *pmdoc.Node {
 // the attributes the browser editor gives a cell.
 func pastedCell(kind, value string, colspan, rowspan int) *pmdoc.Node {
 	return &pmdoc.Node{
-		Type:     kind,
-		Attrs:    pmdoc.Attrs{"alignment": nil, "colspan": colspan, "colwidth": nil, "rowspan": rowspan},
+		Type: kind,
+		Attrs: pmdoc.Attrs{Core: pmdoc.TableCellAttrs{
+			Alignment: pmdoc.Null[string](), Colspan: pmdoc.Some(float64(colspan)),
+			Colwidth: pmdoc.Null[[]float64](), Rowspan: pmdoc.Some(float64(rowspan)),
+		}},
 		Children: []*pmdoc.Node{{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: value}}}},
 	}
 }

@@ -188,7 +188,7 @@ func refusedEscape[T string | []byte](s T) bool {
 		if s[i] != '\\' {
 			continue
 		}
-		i++ // the escaped character, a backslash among them
+		i++
 		if i == len(s) || s[i] != 'u' {
 			continue
 		}
@@ -196,7 +196,7 @@ func refusedEscape[T string | []byte](s T) bool {
 		if !ok {
 			continue
 		}
-		i += 4 // the last hex digit
+		i += 4
 		switch {
 		case r == 0, 0xDC00 <= r && r <= 0xDFFF:
 			return true

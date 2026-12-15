@@ -157,6 +157,7 @@ func refusalRecords(capture *logtest.Recorder, answerID string) []map[string]any
 // grant's authorization_pending and slow_down write no record and are counted. No record holds
 // the value of a secret the port released, or a refusal's message.
 func TestEveryWriterOfTheAPIPortWritesOneRefusalRecord(t *testing.T) {
+	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
 	var failDeviceLogin, draining atomic.Bool
@@ -172,7 +173,7 @@ func TestEveryWriterOfTheAPIPortWritesOneRefusalRecord(t *testing.T) {
 		// One reread an hour from an address, so the second answers writeError's 429.
 		d.RereadLimit = &ratelimit.Limit{Every: time.Hour, Burst: 1}
 		// The Envoy listener, a listed caller that holds no decision's power.
-		d.APIAccounts[listenerAccount] = ciphertest.Caller(t, listenerCaller)
+		d.APIAccounts[inCluster(listenerAccount)] = ciphertest.Caller(t, listenerCaller)
 	})
 	// A server whose page and account routes take one request an hour from an address, so the
 	// second answers the approval page's own 429 (Page.WriteRateLimited).

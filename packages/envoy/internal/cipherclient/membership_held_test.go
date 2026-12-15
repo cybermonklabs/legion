@@ -12,6 +12,7 @@ package cipherclient
 import (
 	"context"
 	"errors"
+	"net/http"
 	"net/url"
 	"strings"
 	"sync/atomic"
@@ -34,6 +35,7 @@ const directoryHeldDescription = "Google's Workspace Directory no longer confirm
 // stops on, in either of its wordings, and the wire corpus both clients replay holds one row for
 // each wording and says the same of each.
 func TestMembershipHeldIsNotPermanent(t *testing.T) {
+	t.Parallel()
 	for _, description := range []string{heldDescription, directoryHeldDescription} {
 		refused := &RefusedError{Status: 400, Code: "membership_held", Description: description}
 		if refused.Permanent() {
@@ -76,6 +78,7 @@ func TestMembershipHeldIsNotPermanent(t *testing.T) {
 // this machine's own identity, each later enrolment trades again, and the first after the
 // release is the person's.
 func TestMembershipHeldKeepsTheSignInAuthority(t *testing.T) {
+	t.Parallel()
 	const person = "ada@example.com"
 	var held atomic.Bool
 	held.Store(true)
@@ -120,6 +123,7 @@ func TestMembershipHeldKeepsTheSignInAuthority(t *testing.T) {
 // person instead; TestMembershipHeldKeepsTheSignInAuthority asserts that through a real
 // PersonIdentity.
 func TestARefusalNamesTheIdentityItRefused(t *testing.T) {
+	t.Parallel()
 	const tokenFile = "/var/run/secrets/tokens/not-a-secret-path"
 	for _, tc := range []struct {
 		name   string
@@ -133,7 +137,7 @@ func TestARefusalNamesTheIdentityItRefused(t *testing.T) {
 			broker := newStubBroker(t, func(int, url.Values) (int, map[string]any) {
 				return 400, map[string]any{"error": "invalid_grant", "error_description": "no entry lists this identity"}
 			})
-			client, err := New(Config{BrokerURL: cipheraddr.New(broker.URL()), Key: testKey(t), Subject: tc.source})
+			client, err := New(Config{BrokerURL: cipheraddr.New(broker.URL()), Key: testKey(t), Subject: tc.source, HTTP: &http.Client{Transport: ownTransport(t)}})
 			if err != nil {
 				t.Fatal(err)
 			}

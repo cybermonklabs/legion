@@ -14,7 +14,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/appauth"
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -205,7 +208,7 @@ func TestAReadOfABlockedHeadAsksForItsRollup(t *testing.T) {
 				return batchAnswer(t, asked, node)
 			})
 			w := readRuntime(pool, api.URL, quietLogger())
-			state, incomplete, _, err := w.readMergeState(context.Background(), "CAPTURE-1")
+			state, incomplete, _, err := w.readMergeState(context.Background(), ownWork("CAPTURE-1"))
 			if err != nil || state != record.MergeStateBlocked {
 				t.Fatalf("the read answered %s, %v; want blocked", state, err)
 			}
@@ -217,6 +220,38 @@ func TestAReadOfABlockedHeadAsksForItsRollup(t *testing.T) {
 				t.Fatalf("the read is incomplete = %t, want %t", incomplete, wantIncomplete)
 			}
 		})
+	}
+}
+
+func TestAReadOfATechnicallyReviewedConflictAsksForItsRollup(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	captureInTesting(t, pool)
+	ctx := context.Background()
+	if _, err := pool.Exec(ctx, `update issues set phase = 'reviewing', status = 'needs_review' where key = 'CAPTURE-1';
+		update pull_requests set conflicting_head = head_sha where issue = 'CAPTURE-1'`); err != nil {
+		t.Fatal(err)
+	}
+	records := record.NewStore()
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		return records.PutPhase(ctx, tx, record.PhaseRow{Issue: "CAPTURE-1", Role: claim.RoleReviewer,
+			HandoffCommit: "code", HandoffRecord: "review-record", HandoffVersion: 1})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rest := `{"number":86,"state":"open","base":{"ref":"main"},"head":{"ref":"legion/CAPTURE-1","sha":"code"},"mergeable":false,"mergeable_state":"dirty"}`
+	api := pullStandInWith(t, rest, func(asked []int) string {
+		node := batchNode(86, "code", "CONFLICTING", "DIRTY")
+		node["commits"] = rollupOf("code", "PENDING")
+		return batchAnswer(t, asked, node)
+	})
+	w := readRuntime(pool, api.URL, quietLogger())
+	state, _, _, err := w.readMergeState(ctx, ownWork("CAPTURE-1"))
+	if err != nil || state != record.MergeStateDirty {
+		t.Fatalf("merge-state read returned %s, %v; want dirty", state, err)
+	}
+	if got := recordedPull(t, pool, "CAPTURE-1"); got.HeadChecks != record.HeadChecksRunning || got.MergeForward != nil {
+		t.Fatalf("checks = %s, merge request = %+v; want running checks and no request", got.HeadChecks, got.MergeForward)
 	}
 }
 
@@ -319,9 +354,9 @@ func TestAClimbWhoseFirstReadFailsHandsTheHeadToItsBase(t *testing.T) {
 	rig := newReadRig(t, approvedOnMain, func(int32) pullAnswer { return cleanPull })
 	rig.refuseREST.Store(true)
 	rig.start(t)
-	testwait.Eventually(t, "the base's read to end the round", func() bool {
+	testwait.Eventually(t, "the base's read to end the round and log its follow line", func() bool {
 		got, _ := capturePhase(t, rig.pool)
-		return got == phase.Accepting
+		return got == phase.Accepting && len(rig.follows(t)) > 0
 	})
 	const climbRead = "read GitHub's merge state for an issue whose read was asked for"
 	refused := loggedLines(t, rig.logs.String(), climbRead)
@@ -387,7 +422,7 @@ func TestABaseReadWhoseMintFailsStillTellsAPersistentNull(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	go rig.w.readMergeStates(ctx)
-	rig.w.queueBaseRead(ghrepo.MustParse("acme/widgets"), "main", map[string]string{"CAPTURE-1": "code"}, false)
+	rig.w.queueBaseReads(ghrepo.MustParse("acme/widgets"), "main", []baseRequest{{pull: ownWork("CAPTURE-1"), head: "code"}}, false)
 	testwait.Eventually(t, "the review-stuck notice of the null mergeable", func() bool {
 		return len(noticeReasons(t, rig.pool, "review-stuck")) > 0
 	})
@@ -429,7 +464,7 @@ func TestABlockedRestReadTakesItsVerdictFromTheGraphQLAnswer(t *testing.T) {
 		return batchAnswer(t, asked, batchNode(86, "code", "CONFLICTING", "DIRTY"))
 	})
 	w := readRuntime(pool, api.URL, quietLogger())
-	state, _, _, err := w.readMergeState(context.Background(), "CAPTURE-1")
+	state, _, _, err := w.readMergeState(context.Background(), ownWork("CAPTURE-1"))
 	if err != nil || state != record.MergeStateDirty {
 		t.Fatalf("the read answered %s, %v; want the GraphQL answer's dirty", state, err)
 	}
@@ -486,8 +521,8 @@ func TestARateLimitedStartReadHandsEveryHeadLeftToItsBase(t *testing.T) {
 	w.readIssuesAtStart(ctx)
 	for _, key := range []string{"CAPTURE-1", "CAPTURE-2"} {
 		testwait.Eventually(t, key+"'s round to end on its base's read after the start read was rate-limited", func() bool {
-			issue, _, err := issueRecord(context.Background(), pool, record.NewStore(), key)
-			return err == nil && issue != nil && issue.Phase == phase.Accepting
+			recorded, err := issueRecord(context.Background(), pool, record.NewStore(), key, "")
+			return err == nil && recorded.issue != nil && recorded.issue.Phase == phase.Accepting
 		})
 	}
 	if got := restReads.Load(); got != 1 {
@@ -549,7 +584,7 @@ func TestAWholeAnswerIsRecordedAtItsOwnReadTime(t *testing.T) {
 		return batchAnswer(t, asked, batchNode(86, "code", "MERGEABLE", "BLOCKED"))
 	})
 	w := readRuntime(pool, api.URL, quietLogger())
-	if state, _, _, err := w.readMergeState(context.Background(), "CAPTURE-1"); err != nil || state != record.MergeStateBlocked {
+	if state, _, _, err := w.readMergeState(context.Background(), ownWork("CAPTURE-1")); err != nil || state != record.MergeStateBlocked {
 		t.Fatalf("the read answered %s, %v; want blocked", state, err)
 	}
 	servedAt := time.Unix(0, served.Load()).UTC().Truncate(time.Microsecond)

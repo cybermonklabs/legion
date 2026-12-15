@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
@@ -45,7 +46,7 @@ func TestAnErrorShowsGitHubsBodyToABound(t *testing.T) {
 		{"a commit read", "status 500: ", func() error { _, err := failing.Ref(ctx, "ghs_test", "acme", "widgets", "main"); return err }},
 		{"a branch read", "status 500: ", func() error { _, err := failing.Branch(ctx, "ghs_test", "acme", "widgets", "main"); return err }},
 		{"a directory read", "status 500: ", func() error {
-			_, err := failing.Dir(ctx, "ghs_test", "acme", "widgets", "abc", "notes")
+			_, err := failing.Dir(ctx, "ghs_test", "acme", "widgets", "abc", "notes", notes.IsNote)
 			return err
 		}},
 		{"a blob read", "status 500: ", func() error {
@@ -53,7 +54,7 @@ func TestAnErrorShowsGitHubsBodyToABound(t *testing.T) {
 				SHA: "abc", Files: []githubapp.DirFile{{Name: "a.md", Path: "notes/a.md", SHA: "def", Size: 1}}})
 			return err
 		}},
-		{"a delivery listing", "status 500: ", func() error { _, err := failing.Deliveries(ctx, time.Now().Add(-time.Hour), nil); return err }},
+		{"a delivery listing", "status 500: ", func() error { _, err := failing.DeliveryPage(ctx, ""); return err }},
 		{"a redelivery", "status 500: ", func() error { return failing.Redeliver(ctx, 7) }},
 	} {
 		t.Run(strings.ReplaceAll(call.name, " ", "_"), func(t *testing.T) {

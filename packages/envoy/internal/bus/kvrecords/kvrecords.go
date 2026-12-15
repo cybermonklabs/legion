@@ -45,7 +45,9 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/signedrecord"
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // Format is the copy's format, which its manifest names.
@@ -73,6 +75,11 @@ const (
 	maxPasses  = 10
 	maxCatchUp = 30 * time.Second
 )
+
+// walkClock is the clock a walk times its passes after the first on, against maxCatchUp: the real
+// clock. Only a test of this package replaces it (holdWalkClock), so that the catch-up bound
+// does not end a walk whose pass bound the test reads.
+var walkClock = clock.Real()
 
 // The keys ForRestore knows by name. SentinelKey and HoldBarrierKeyPrefix are the bucket's system
 // keys, which a restore skips: the bucket's re-creation writes its own sentinel, and a barrier key
@@ -397,11 +404,21 @@ type apiError struct {
 }
 
 // request asks subject with body through nc within requestTimeout, and decodes the answer into out,
-// returning its error when it carries one.
+// returning its error when it carries one. It asks through the bus's request helper for a
+// connection no bus client owns (bus.RequestConfirmedOnConn), from an inbox of nc's own, whose
+// prefix is the one the operator's grant subscribes (natsgrant.OperatorInbox): a request the
+// grant refuses fails at once with bus.ErrPublishDenied, and one whose reply the connection's drop
+// or close lost fails at that loss with bus.ErrRequestLostWithConnection, rather than at
+// requestTimeout. Each request subscribes its inbox, flushes its publish and unsubscribes the
+// inbox, where nats.go's own request shares one reply subscription: the walk of
+// TestAKeyRewrittenDuringTheWalkIsInTheCopy, 2,001 sequences in two passes, took 0.58 to 0.62 s
+// through nats.go's request and 1.96 to 2.05 s through the helper, measured on a pod of two CPUs,
+// against maxCatchUp's 30 s for the passes after the first and maxPasses, which counts passes and
+// no time, so neither bound widens.
 func request(ctx context.Context, nc *nats.Conn, subject string, body []byte, out any) (*apiError, error) {
 	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
-	msg, err := nc.RequestWithContext(ctx, subject, body)
+	msg, err := bus.RequestConfirmedOnConn(ctx, nc, subject, body)
 	if err != nil {
 		return nil, fmt.Errorf("kvrecords: %s: %w", subject, err)
 	}
@@ -584,13 +601,13 @@ func walk(ctx context.Context, nc *nats.Conn, manifest *Manifest, created time.T
 			return records.Bytes(), nil
 		}
 		if pass == 1 {
-			caughtUp = time.Now()
+			caughtUp = walkClock.Now()
 		}
 		if pass >= maxPasses {
 			return nil, fmt.Errorf("kvrecords: %s's last_seq still moved after %d passes, the walk's bound (from %d to %d): the bucket is written faster than it is walked",
 				stream, maxPasses, manifest.LastSeq, last)
 		}
-		if spent := time.Since(caughtUp); spent > maxCatchUp {
+		if spent := walkClock.Now().Sub(caughtUp); spent > maxCatchUp {
 			return nil, fmt.Errorf("kvrecords: %s's last_seq still moved after %s of passes past the first, the walk's bound of %s (from %d to %d): the bucket is written faster than it is walked",
 				stream, spent.Round(time.Second), maxCatchUp, manifest.LastSeq, last)
 		}

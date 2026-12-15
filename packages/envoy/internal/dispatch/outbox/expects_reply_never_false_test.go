@@ -1,7 +1,5 @@
 package outbox
 
-//ci:reads packages/contracts/src/dispatch-api*.ts dispatchEventTypes globs ../../../../contracts/src/dispatch-api*.ts and reads each module the glob finds (the .test.ts files skips apart)
-
 import (
 	"encoding/json"
 	"fmt"
@@ -14,7 +12,6 @@ import (
 	"regexp"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -29,7 +26,7 @@ import (
 // It reads two things:
 //
 //   - every event type the outbox can build an envelope for, taken from the contract's own
-//     DispatchEvent union (packages/contracts/src/dispatch-api.ts), so a type added there is
+//     DispatchEvent union (packages/contracts/src/dispatch-api-events.ts), so a type added there is
 //     covered here without an edit. Each is built as an issue's event and as a document's, the
 //     two owners envelope() has, marshalled as the bus marshals it, and refused if the field is
 //     present as anything but "optional" or "required".
@@ -60,7 +57,7 @@ func TestNoDispatchServerPathWritesExpectsReplyFalse(t *testing.T) {
 					t.Parallel()
 					event := owner.event
 					event.Type = eventType
-					event.CreatedAt = time.Now()
+					event.CreatedAt = fixtureTime
 					event.Payload = map[string]any{
 						"id":          "00000000-0000-0000-0000-000000000030",
 						"artifact_id": "00000000-0000-0000-0000-000000000040",

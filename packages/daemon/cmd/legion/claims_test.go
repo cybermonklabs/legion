@@ -25,12 +25,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	legionclaim "github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/supervise/supervisetest"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testport"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -105,14 +108,66 @@ func (s *memoryClaims) Create(ctx context.Context, c supervise.Claim, _ string) 
 	return m, true, nil
 }
 
-func (s *memoryClaims) Claims(context.Context) ([]supervise.Claim, error) {
+// supervised is every claim the machines hold, in token order: the daemon's whole list, which each
+// keyed read below filters as the store's own read would.
+func (s *memoryClaims) supervised() []supervise.Claim {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	claims := make([]supervise.Claim, 0, len(s.machines))
 	for _, m := range s.machines {
 		claims = append(claims, m.Claim())
 	}
-	return claims, nil
+	slices.SortFunc(claims, func(a, b supervise.Claim) int { return strings.Compare(string(a.Token), string(b.Token)) })
+	return claims
+}
+
+// supervisedWhere is the claims of supervised that keep answers true for.
+func (s *memoryClaims) supervisedWhere(keep func(supervise.Claim) bool) []supervise.Claim {
+	var kept []supervise.Claim
+	for _, c := range s.supervised() {
+		if keep(c) {
+			kept = append(kept, c)
+		}
+	}
+	return kept
+}
+
+// firstSupervisedWhere is the first claim of supervised that keep answers true for, and false
+// where none does: a keyed read of one claim.
+func (s *memoryClaims) firstSupervisedWhere(keep func(supervise.Claim) bool) (supervise.Claim, bool, error) {
+	claims := s.supervised()
+	if at := slices.IndexFunc(claims, keep); at >= 0 {
+		return claims[at], true, nil
+	}
+	return supervise.Claim{}, false, nil
+}
+
+func (s *memoryClaims) EveryClaimOfProject(context.Context) ([]supervise.Claim, error) {
+	return s.supervised(), nil
+}
+
+func (s *memoryClaims) ClaimsPage(_ context.Context, after legionclaim.Token, limit int) ([]supervise.Claim, bool, error) {
+	page := s.supervisedWhere(func(c supervise.Claim) bool { return c.Token > after })
+	if len(page) > limit {
+		return page[:limit], true, nil
+	}
+	return page, false, nil
+}
+
+func (s *memoryClaims) ClaimOfProject(_ context.Context, token legionclaim.Token) (supervise.Claim, bool, error) {
+	return s.firstSupervisedWhere(func(c supervise.Claim) bool { return c.Token == token })
+}
+
+func (s *memoryClaims) IssueClaims(_ context.Context, issue string) ([]supervise.Claim, error) {
+	return s.supervisedWhere(func(c supervise.Claim) bool { return c.Issue == issue }), nil
+}
+
+func (s *memoryClaims) TreeLiveClaims(_ context.Context, tree string) ([]supervise.Claim, error) {
+	return s.supervisedWhere(func(c supervise.Claim) bool { return c.Tree == tree && c.State != supervise.StateRetired }), nil
+}
+
+func (s *memoryClaims) GrantClaim(_ context.Context, issue, tree, session string) (supervise.Claim, bool, error) {
+	return s.firstSupervisedWhere(func(c supervise.Claim) bool { return c.Issue == issue && c.Tree == tree && c.HoldsSession(session) })
 }
 
 // Step is the step record the rows hold, as the store's own narrow read answers it
@@ -151,6 +206,9 @@ func (s *memoryClaims) PutClaimAndDelivery(context.Context, supervise.Claim, sup
 
 func (s *memoryClaims) RetireDelivery(context.Context, supervise.Claim, string) error { return nil }
 
+// MarkDeliveryRan marks nothing: these rows keep no delivery.
+func (s *memoryClaims) MarkDeliveryRan(context.Context, legionclaim.Token, string) error { return nil }
+
 // PutClaimStep records the step columns on the row alone, as the store's own narrow write does;
 // these tests read none of them.
 func (s *memoryClaims) PutClaimStep(_ context.Context, token legionclaim.Token, step supervise.StepRecord) (bool, error) {
@@ -174,6 +232,14 @@ func (s *memoryClaims) ClaimByBootTokenHash(_ context.Context, hash []byte) (sup
 		}
 	}
 	return supervise.Claim{}, false, nil
+}
+
+// ReadClaim is the row of token, as the store's own read answers it; these rows keep no delivery.
+func (s *memoryClaims) ReadClaim(_ context.Context, token legionclaim.Token) (supervise.Claim, bool, error) {
+	s.rowsMu.Lock()
+	defer s.rowsMu.Unlock()
+	row, known := s.rows[token]
+	return row, known, nil
 }
 
 // The tree barrier is the store's, held to its own tests: here every tree is open at epoch 1, and
@@ -278,9 +344,13 @@ func newOperatorDaemon(t *testing.T) *operatorDaemon {
 		PluginContract: api.DaemonAPIVersion(),
 		RefreshGate:    supervise.NewRefreshGate(0),
 	}
+	// The server reads a record of its own: the operator's spawn reads the claim of the agent on the
+	// role's step (api's workerToken) before it reaches a claim machine.
+	records := testpg.CloneStore(t, "legion_cmd_claims")
 	handler := api.NewServer("127.0.0.1", 0, api.Options{
 		Steps:      config.DesignGateRootIssues.Steps(),
 		Supervisor: claims, Trees: claims, Releaser: rt, BootTokens: tokens, Project: claimsProject, OperatorToken: claimsOperatorToken, Log: quiet,
+		Pool: records.Pool(), Record: record.NewStore(),
 	}).Handler
 
 	d := &operatorDaemon{t: t, runtime: rt, conns: conns, claimSupervisor: claims, tokenFile: writeFile(t, "operator-token", claimsOperatorToken+"\n")}
@@ -384,6 +454,18 @@ func (d *operatorDaemon) post(path string, body any, into any) {
 			d.t.Fatalf("decode %s's answer %s: %v", path, answer, err)
 		}
 	}
+}
+
+// runtimeCallsOf waits until rt has seen at least n calls of method, and returns every call of it
+// then. A route that can start a claim (a resume, a retry) answers once the start is under way,
+// before the start reaches the runtime (api's startUnderWay), so a row reads the runtime's calls
+// only once they have come, and holds the count it reads to what it wants.
+func runtimeCallsOf(t *testing.T, rt *fake.Runtime, method string, n int) []fake.Call {
+	t.Helper()
+	return testwait.Until(t, fmt.Sprintf("the runtime to see %d %s calls", n, method), func() ([]fake.Call, bool) {
+		calls := rt.CallsOf(method)
+		return calls, len(calls) >= n
+	})
 }
 
 // ready has the claim's agent register and declare itself ready, as the plugin does at boot.
@@ -557,7 +639,7 @@ func TestClaimsSuspendResumeAndStopDriveTheClaim(t *testing.T) {
 		if out != step.want {
 			t.Fatalf("%s stdout = %q, want %q", step.action, out, step.want)
 		}
-		if calls := d.runtime.CallsOf(step.method); len(calls) != 1 {
+		if calls := runtimeCallsOf(t, d.runtime, step.method, 1); len(calls) != 1 {
 			t.Fatalf("after %s the runtime saw %v, want one %s", step.action, d.runtime.Methods(), step.method)
 		}
 	}
@@ -602,7 +684,7 @@ func TestClaimsRetryPostsToTheClaimsRetryRoute(t *testing.T) {
 	if want := "legion-legion-legion-208-architect architect LEGION-208 launching - 4 0 - - - -\n"; out != want {
 		t.Fatalf("retry stdout = %q, want %q", out, want)
 	}
-	if spawns := d.runtime.CallsOf("Spawn"); len(spawns) != 4 {
+	if spawns := runtimeCallsOf(t, d.runtime, "Spawn", 4); len(spawns) != 4 {
 		t.Fatalf("the runtime saw %d spawns, want the retry's launch after the three refused", len(spawns))
 	}
 
@@ -823,15 +905,24 @@ func TestClaimsListPodUpdateLine(t *testing.T) {
 				}
 				answer = encoded
 			}
-			var out bytes.Buffer
-			if err := printClaims(&out, answer); err != nil {
-				t.Fatalf("print the listing: %v", err)
-			}
-			if out.String() != testCase.want+"\n" {
-				t.Fatalf("the listing is %q, want %q", out.String(), testCase.want+"\n")
+			if listing := listingOf(t, answer); listing != testCase.want+"\n" {
+				t.Fatalf("the listing is %q, want %q", listing, testCase.want+"\n")
 			}
 		})
 	}
+}
+
+// listingOf is what `legion claims list` prints for answer, a page that holds every claim: decoded
+// as the command decodes each page (decodeAnswer), then written as one listing (writeClaims).
+func listingOf(t *testing.T, answer []byte) string {
+	t.Helper()
+	var list api.OperatorClaims
+	if err := decodeAnswer(answer, &list); err != nil {
+		t.Fatalf("decode the daemon's answer: %v", err)
+	}
+	var out bytes.Buffer
+	writeClaims(&out, list)
+	return out.String()
 }
 
 // The head a worker reports when it answers an update round is an agent's own string, which
@@ -932,7 +1023,7 @@ func TestClaimsPrintsTheDaemonsRefusalAndFails(t *testing.T) {
 				return append(args, "--tree", "LEGION-208", "--issue", "LEGION-210", "--role", "controller",
 					"--prompt-file", writeFile(d.t, "controller.md", "Control."))
 			},
-			want: `the daemon answered 400 Bad Request: role "controller" is not a role`,
+			want: `the daemon answered 400 Bad Request: role "controller" is not one of architect, planner, implementer, tester, reviewer, merger, or a role of this deployment`,
 		},
 		{
 			name: "a bearer the daemon does not hold",
@@ -989,7 +1080,7 @@ func TestClaimsFindsTheDaemonFromTheConfiguration(t *testing.T) {
 	d := newOperatorDaemon(t)
 	dir := t.TempDir()
 	config := filepath.Join(dir, "legion.yaml")
-	body := fmt.Sprintf("project: demo\nbind: 127.0.0.1\nport: %d\npostgres_dsn: postgres://legion@127.0.0.1:5432/legion\nstate_dir: %s\n", d.port, dir)
+	body := fmt.Sprintf("project: DEMO\nbind: 127.0.0.1\nport: %d\npostgres_dsn: postgres://legion@127.0.0.1:5432/legion\nstate_dir: %s\n", d.port, dir)
 	if err := os.WriteFile(config, []byte(body), 0o600); err != nil {
 		t.Fatalf("write the config: %v", err)
 	}
@@ -1006,7 +1097,7 @@ func TestClaimsRefusesAMissingFlagBeforeReachingTheDaemon(t *testing.T) {
 	token := writeFile(t, "operator-token", claimsOperatorToken)
 	for _, sub := range []struct {
 		name  string
-		flags [][2]string // every required flag, with a valid value
+		flags [][2]string
 	}{
 		{"spawn", [][2]string{{"operator-token-file", token}, {"tree", "LEGION-208"}, {"issue", "LEGION-208"}, {"role", "architect"}}},
 		{"deliver", [][2]string{{"operator-token-file", token}, {"claim", string(architectClaim)}, {"task", "Review the plan."}}},
@@ -1048,7 +1139,9 @@ func TestClaimsRefusesAMissingFlagBeforeReachingTheDaemon(t *testing.T) {
 
 // The bearer is read by config.ReadPrivateSecretPointer's rules: a token file that cannot be read,
 // holds nothing but whitespace, is not a regular file, or that its group or others can read fails
-// the command naming the path, and nothing is sent.
+// the command, and nothing is sent. A file that was opened is named by its path; one that could not
+// be read by the flag and the system's reason alone, since the flag is where a person who pasted
+// the token itself puts it.
 func TestClaimsRefusesAnOperatorTokenFileItCannotRead(t *testing.T) {
 	t.Parallel()
 	files := map[string]func(t *testing.T) string{
@@ -1100,8 +1193,12 @@ func TestClaimsRefusesAnOperatorTokenFileItCannotRead(t *testing.T) {
 				}
 				want := "legion claims " + sub[0] + ": --operator-token-file "
 				if !strings.HasPrefix(errb, want+"names "+path+", which ") &&
-					!strings.HasPrefix(errb, want+path+" is readable by its group or others (mode 0640); chmod 0600 it") {
-					t.Fatalf("stderr = %q, want it to start %q and name the path", errb, want)
+					!strings.HasPrefix(errb, want+path+" is readable by its group or others (mode 0640); chmod 0600 it") &&
+					!strings.HasPrefix(errb, want+"names a file that could not be read: ") {
+					t.Fatalf("stderr = %q, want it to start %q and name the path or the reason", errb, want)
+				}
+				if strings.Contains(errb, "could not be read") && strings.Contains(errb, path) {
+					t.Fatalf("stderr = %q names the path of a file that could not be read", errb)
 				}
 				d.wantNothingReached()
 			})
@@ -1299,16 +1396,13 @@ func TestTheClaimsListPrintsTheCause(t *testing.T) {
 		t.Fatalf("encode the daemon's answer: %v", err)
 	}
 
-	var out bytes.Buffer
-	if err := printClaims(&out, answer); err != nil {
-		t.Fatalf("print the listing: %v", err)
-	}
+	listing := listingOf(t, answer)
 
 	want := "legion-legion-legion-208-implementer implementer LEGION-208 failed died 4 " + thisBinarysContract + " - - - -\n" +
 		"legion-legion-legion-209-tester tester LEGION-209 working - 1 " + thisBinarysContract + " - - - -\n" +
 		podUpdateNotSwept + "\n"
-	if out.String() != want {
-		t.Fatalf("the listing is %q, want %q", out.String(), want)
+	if listing != want {
+		t.Fatalf("the listing is %q, want %q", listing, want)
 	}
 }
 
@@ -1345,22 +1439,19 @@ func TestTheClaimsListPrintsTheLeakCheckCause(t *testing.T) {
 		t.Fatalf("encode the daemon's answer: %v", err)
 	}
 
-	var out bytes.Buffer
-	if err := printClaims(&out, answer); err != nil {
-		t.Fatalf("print the listing: %v", err)
-	}
+	listing := listingOf(t, answer)
 
 	quoted := strconv.Quote(sentence)
 	want := "legion-legion-controller controller  launching - 2 0 - - - " + quoted + "\n" +
 		"legion-legion-legion-209-tester tester LEGION-209 failed launch_refused 3 " + thisBinarysContract + " - - - " + quoted + "\n" +
 		podUpdateNotSwept + "\n"
-	if out.String() != want {
-		t.Fatalf("the listing is %q, want %q", out.String(), want)
+	if listing != want {
+		t.Fatalf("the listing is %q, want %q", listing, want)
 	}
 
 	forged := list.Claims[0]
 	forged.LeakCheckCause = sentence + "\nlegion-legion-legion-299-tester tester LEGION-299 ready - 1 0 - - - -"
-	out.Reset()
+	var out bytes.Buffer
 	writeClaimLine(&out, forged)
 	if rows := strings.Count(out.String(), "\n"); rows != 1 {
 		t.Fatalf("one claim printed %d rows: %q", rows, out.String())

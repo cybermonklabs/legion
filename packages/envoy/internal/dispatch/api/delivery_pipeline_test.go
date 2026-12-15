@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery/deliverytest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/measures"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -167,9 +168,9 @@ func TestDeliveryPipelineCardKeysSurviveReorderedCards(t *testing.T) {
 	t.Parallel()
 	started := pipelineFixtureTime(32, 8, 0)
 	cards := []measures.DeployJobCard{
-		{CardID: pipelineStagingApplyCard, Production: delivery.Production{JobNames: []string{"staging-release / apply"}}},
-		{CardID: pipelineProductionApplyCard, Production: delivery.Production{JobNames: []string{"widgets-release / widgets-release"}}},
-		{CardID: pipelineStagingE2ECard, Production: delivery.Production{JobNames: []string{"staging-e2e / run"}}},
+		{CardID: measures.CardStagingApply, Production: delivery.Production{JobNames: []string{"staging-release / apply"}}},
+		{CardID: measures.CardProductionApply, Production: delivery.Production{JobNames: []string{"widgets-release / widgets-release"}}},
+		{CardID: measures.CardStagingE2E, Production: delivery.Production{JobNames: []string{"staging-e2e / run"}}},
 	}
 	timings := measures.DeployJobs(
 		[]delivery.DeliveryRun{{RunID: 1, StartedAt: started}},
@@ -181,9 +182,9 @@ func TestDeliveryPipelineCardKeysSurviveReorderedCards(t *testing.T) {
 		cards,
 		measures.ShownDays(pipelineFixtureTime(32, 12, 0)),
 	)
-	stagingE2E := optionalDeployJobTiming(timings, pipelineStagingE2ECard)
-	stagingApply := optionalDeployJobTiming(timings, pipelineStagingApplyCard)
-	production := timings[pipelineProductionApplyCard]
+	stagingE2E := optionalDeployJobTiming(timings, measures.CardStagingE2E)
+	stagingApply := optionalDeployJobTiming(timings, measures.CardStagingApply)
+	production := timings[measures.CardProductionApply]
 	if stagingE2E == nil || stagingE2E.Job != "staging-e2e / run" {
 		t.Fatalf("staging_e2e = %+v, want its card's timing", stagingE2E)
 	}
@@ -272,6 +273,11 @@ func TestGetDeliveryPipelineComputesTheFixture(t *testing.T) {
 			t.Fatalf("seed PR %d: %v", pr.number, err)
 		}
 	}
+	// Each pull request's deploy, as the attribution step stores it over this linear main, and a
+	// deploy from the route before PR 11's merge (recordDeployBefore), the repository's first, so
+	// PR 11 counts its lead time.
+	deliverytest.ShipAsALinearHistory(t, pool)
+	recordDeployBefore(t, pool, "acme/widgets", pipelineFixtureTime(32, 6, 0))
 
 	raw, body := getDeliveryPipeline(t, handler, "at="+pipelineAt)
 	if want := []string{"2026-09-26", "2026-09-27", "2026-09-28", "2026-09-29", "2026-09-30", "2026-10-01", "2026-10-02"}; strings.Join(body.Days, ",") != strings.Join(want, ",") {

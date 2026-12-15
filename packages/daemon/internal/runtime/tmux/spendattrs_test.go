@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
@@ -79,15 +80,15 @@ func TestEveryPaneCarriesTheOperatorsSpendAttributesWithItsOwnIssueAndRole(t *te
 // The spend attributes are the operator's to set in `runtime.tmux.pane_env`, which is how the
 // deployment states what its whole machine is billed under: the runtime writes each launch's issue
 // and role into the value the operator wrote rather than over it (composed, panePairs), so
-// checkPaneEnv accepts the name where it refuses every name the runtime sets alone.
+// the one rule accepts the name where it refuses every name the runtime sets alone.
 func TestCheckPaneEnvAcceptsTheOperatorsSpendAttributes(t *testing.T) {
-	if err := checkPaneEnv(map[string]string{runtime.SpendAttributesVariable: operatorSpendAttributes}, nil); err != nil {
-		t.Errorf("checkPaneEnv with the operator's own spend attributes: %v", err)
+	if err := refusedPaneVariables(map[string]string{runtime.SpendAttributesVariable: operatorSpendAttributes}, nil); err != nil {
+		t.Errorf("CheckOperatorNames with the operator's own spend attributes: %v", err)
 	}
 }
 
 // A provider key of the composed name is refused at construction — boot, before any pane — as a
-// provider key of a runtime-owned name is (readProviderKeyNames, beside
+// provider key of a runtime-owned name is (CheckOperatorNames, beside
 // TestNewRefusesAProviderKeyEveryPaneCarries): panePairs sets OTEL_RESOURCE_ATTRIBUTES on every
 // pane whatever the operator wrote, so the pane's shim would refuse to start over a name its own
 // environment already holds (internal/shim/config.go, LEGION-186) and Oh My Pi would never open.
@@ -106,8 +107,8 @@ func TestNewRefusesAProviderKeyOfTheComposedSpendAttributes(t *testing.T) {
 		Project: "omp", StateDir: stateDir, StreamAddress: "unix:///s", DaemonURL: "http://127.0.0.1:1",
 		EnvoyURL: "http://127.0.0.1:2", Launchers: ompOnly("omp"), StopGrace: time.Second, ProbeInterval: time.Second,
 		AdoptTimeout: time.Second, Conns: fake.NewConns(), Environ: []string{"PATH=/usr/bin:/bin"},
-		Executable: func() (string, error) { return "/opt/legion", nil }, ProviderEnvDir: dir, GitHubCredential: staticCredential,
-		ControllerCredential: staticControllerCredential, GH: fakeGH, ClaimRepository: acmeWidgets,
+		Executable: func() (string, error) { return "/opt/legion", nil }, ProviderEnvDir: dir, GitHubBundles: appauth.BundlesOf(staticCredential),
+		ControllerCredential: staticControllerCredential, GH: fakeGH, ClaimRepository: acmeWidgets, ClaimRole: claimNamedRole,
 	})
 	want := "tmux runtime: provider key " + runtime.SpendAttributesVariable + " is a variable every pane already carries"
 	if err == nil || err.Error() != want {

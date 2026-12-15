@@ -65,10 +65,13 @@ func putBackARetakenConfirmation(ctx context.Context, tx pgx.Tx, token claim.Tok
 	if !confirmed {
 		return nil
 	}
-	if _, err := tx.Exec(ctx, `insert into parked_decisions (issue, ref, decision, actor, at, held_by_claim, held_by_delivery)
-		select named.issue, named.ref, named.decision, named.actor, named.at, $1, $2
+	if _, err := tx.Exec(ctx, `insert into parked_decisions (issue, ref, decision, actor, at, seq, artifact, version,
+			held_by_claim, held_by_delivery)
+		select named.issue, named.ref, named.decision, named.actor, named.at, nullif(named.seq, 0),
+			coalesce(named.artifact, ''), nullif(named.version, 0), $1, $2
 		from jsonb_to_recordset(coalesce($3::jsonb -> 'decisions', '[]'::jsonb))
-			as named (ref text, at timestamptz, issue text, decision text, actor text)
+			as named (ref text, at timestamptz, issue text, decision text, actor text, seq bigint, artifact text,
+				version integer)
 		join issues owner on owner.key = named.issue
 		join claims holder on holder.token = $1 and holder.tree = owner.tree
 		where named.decision is not null and named.actor is not null
@@ -130,12 +133,18 @@ func holdKeptDecisions(ctx context.Context, tx pgx.Tx, token claim.Token, delive
 
 // tellKeptDecisions is the confirmation's own write: the turn carrying this delivery has started,
 // so every row it holds whose issue still stands in the claim's tree has been told and is deleted,
-// and every row whose issue has left is KEPT again for the tree it stands in now to name.
+// and every row whose issue has left is KEPT again for the tree it stands in now to name. Each
+// table's statement is written out whole, so each text the loop sends is one fixed text.
 func tellKeptDecisions(ctx context.Context, tx pgx.Tx, token claim.Token, delivery string) error {
-	for _, table := range []string{"parked_decisions", "readmitted_approvals"} {
-		if _, err := tx.Exec(ctx, `delete from `+table+` using claims holder, issues owner
-			where holder.token = $1 and owner.key = `+table+`.issue and `+table+`.held_by_claim = $1
-			and `+table+`.held_by_delivery = $2 and owner.tree = holder.tree`, string(token), delivery); err != nil {
+	for _, statement := range []string{
+		`delete from parked_decisions using claims holder, issues owner
+			where holder.token = $1 and owner.key = parked_decisions.issue and parked_decisions.held_by_claim = $1
+			and parked_decisions.held_by_delivery = $2 and owner.tree = holder.tree`,
+		`delete from readmitted_approvals using claims holder, issues owner
+			where holder.token = $1 and owner.key = readmitted_approvals.issue and readmitted_approvals.held_by_claim = $1
+			and readmitted_approvals.held_by_delivery = $2 and owner.tree = holder.tree`,
+	} {
+		if _, err := tx.Exec(ctx, statement, string(token), delivery); err != nil {
 			return fmt.Errorf("tell what the delivery %s on %s held: %w", delivery, token, err)
 		}
 	}

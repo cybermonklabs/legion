@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"sync"
 	"testing"
 	"time"
 
@@ -31,7 +30,7 @@ import (
 // left behind, so the state showed a working tree with a quiet worker; the claim was never given
 // the phase's new entry, so every completion its worker reported was refused
 // HANDOFF_STALE_ENTRY, as a completion of an entry behind the one the phase is on
-// (api/handoff.go's staleEntry); and no restart cured it, because the record a restart rebuilds
+// (intake.StaleEntry); and no restart cured it, because the record a restart rebuilds
 // the claim from carries that same row. Only a start under a row of its own did — an operator's
 // retry of the phase's worker.
 //
@@ -111,10 +110,11 @@ func TestAStartWrittenOverAnOwedRowStillReachesTheWorker(t *testing.T) {
 
 	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup,
 		tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), now: func() time.Time { return clock },
-		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
-			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
+		acts: outboxActs{
+			provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
+				return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
+			},
 		},
-		remove: func(context.Context, workspace.Workspace, sync.Locker) error { return nil },
 	}
 	if err := runner.RunOnce(ctx); err != nil {
 		t.Fatalf("run the start of the phase entered again: %v", err)

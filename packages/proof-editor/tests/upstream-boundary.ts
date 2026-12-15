@@ -2,25 +2,26 @@
  * The upstream boundary carries real types.
  *
  * proof-sdk ships sources no consumer's tsc program may open (docs/upstream.md, "Resolving the
- * modules"). Before `upstream/` existed, every name crossing that boundary resolved to `any`:
+ * modules"). Before the declarations existed, every name crossing that boundary resolved to `any`:
  * the opaque declaration they were mapped to was a script, not a module, so each import
  * silently became `any` under the copied files' `@ts-nocheck` — 49 bindings, and with them
- * `ProofEditorHandle.applyRemoteMarks`, whose mark records Dispatch builds.
+ * `ProofEditorHandle.applyRemoteMarks`, whose mark records Dispatch builds. Now each import
+ * resolves through the `types` condition of the packed tarball's `exports`, to the declarations
+ * `scripts/build-upstream-tarball.ts` emitted from the pinned sources into its `types/`.
  *
  * This file has no runtime: `bun run typecheck` is what runs it. `Assert<NotAny<T>>` resolves
  * to `never` when `T` is `any`, which no `true` satisfies, and an `@ts-expect-error` case fails
  * as an unused directive the moment the shape it rejects stops being rejected.
- * `tests/upstream-pin.test.ts` is the other half — declarations that no longer match the pinned
- * sources are stale, and stale declarations are a lie tsc cannot catch.
+ * `tests/upstream-pin.test.ts` is the other half — packed declarations that no longer match the
+ * pinned sources are stale, and stale declarations are a lie tsc cannot catch.
  */
 
-import type { setCurrentActor } from "proof-sdk-upstream/src/editor/actor";
+import type { getCurrentActor, setCurrentActor } from "proof-sdk-upstream/src/editor/actor";
 import type {
   agentCursorCtx,
   agentCursorPlugin,
 } from "proof-sdk-upstream/src/editor/plugins/agent-cursor";
 import type { arrowCommentPlugin } from "proof-sdk-upstream/src/editor/plugins/arrow-comment";
-import type { authoredTrackerPlugin } from "proof-sdk-upstream/src/editor/plugins/authored-tracker";
 import type {
   collabCursorBuilder,
   collabSelectionBuilder,
@@ -60,34 +61,25 @@ import type {
 } from "proof-sdk-upstream/src/editor/schema/code-block-ext";
 import type { frontmatterSchema } from "proof-sdk-upstream/src/editor/schema/frontmatter";
 import type { proofMarkPlugins } from "proof-sdk-upstream/src/editor/schema/proof-marks";
-import type { remarkProofMarksPlugin } from "proof-sdk-upstream/src/editor/schema/remark-proof-marks-plugin";
-import type { generateMarkId } from "proof-sdk-upstream/src/formats/marks.js";
+import type { generateMarkId } from "proof-sdk-upstream/src/formats/marks";
 import type {
   proofMarkHandler,
   remarkProofMarks,
-} from "proof-sdk-upstream/src/formats/remark-proof-marks.js";
+} from "proof-sdk-upstream/src/formats/remark-proof-marks";
 
 import type { CreateProofEditorOptions, ProofEditorHandle } from "../src/lib";
 
 type NotAny<T> = 0 extends 1 & T ? false : true;
 type Assert<T extends true> = T;
 
-/** Every name this package imports across the upstream boundary, and the two the public API
- *  re-exports. A row resolves to `never` — which fails to compile — when its name is `any`. */
 export type UpstreamBoundaryIsTyped = [
-  // editor/actor
+  Assert<NotAny<typeof getCurrentActor>>,
   Assert<NotAny<typeof setCurrentActor>>,
-  // editor/plugins/agent-cursor
   Assert<NotAny<typeof agentCursorCtx>>,
   Assert<NotAny<typeof agentCursorPlugin>>,
-  // editor/plugins/arrow-comment
   Assert<NotAny<typeof arrowCommentPlugin>>,
-  // editor/plugins/authored-tracker
-  Assert<NotAny<typeof authoredTrackerPlugin>>,
-  // editor/plugins/collab-cursors
   Assert<NotAny<typeof collabCursorBuilder>>,
   Assert<NotAny<typeof collabSelectionBuilder>>,
-  // editor/plugins/find-highlights
   Assert<NotAny<typeof findHighlightsPlugin>>,
   // editor/plugins/heatmap-decorations
   Assert<NotAny<HeatMapMode>>,
@@ -112,28 +104,16 @@ export type UpstreamBoundaryIsTyped = [
   Assert<NotAny<StoredMark>>,
   Assert<NotAny<typeof suggestReplace>>,
   Assert<NotAny<typeof unresolve>>,
-  // editor/plugins/mermaid-diagrams
   Assert<NotAny<typeof renderProofMermaidSvg>>,
-  // editor/plugins/placeholder
   Assert<NotAny<typeof placeholderPlugin>>,
-  // editor/plugins/suggestions
   Assert<NotAny<typeof suggestionsPlugins>>,
-  // editor/plugins/table-keyboard
   Assert<NotAny<typeof tableKeyboardPlugin>>,
-  // editor/plugins/task-checkboxes
   Assert<NotAny<typeof taskCheckboxesPlugin>>,
-  // editor/schema/code-block-ext
   Assert<NotAny<typeof codeBlockExtPlugins>>,
   Assert<NotAny<typeof codeBlockSchemaExt>>,
-  // editor/schema/frontmatter
   Assert<NotAny<typeof frontmatterSchema>>,
-  // editor/schema/proof-marks
   Assert<NotAny<typeof proofMarkPlugins>>,
-  // editor/schema/remark-proof-marks-plugin
-  Assert<NotAny<typeof remarkProofMarksPlugin>>,
-  // formats/marks
   Assert<NotAny<typeof generateMarkId>>,
-  // formats/remark-proof-marks
   Assert<NotAny<typeof proofMarkHandler>>,
   Assert<NotAny<typeof remarkProofMarks>>,
   // The public API, as Dispatch reads it.

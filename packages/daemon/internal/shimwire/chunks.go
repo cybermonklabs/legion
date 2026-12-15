@@ -79,35 +79,58 @@ type Reassembler struct {
 	byteLength int
 	nextIndex  int
 	payload    []byte
+	// skipping is the id of the sequence whose chunks Push passes over, "" when there is none.
+	skipping string
 }
 
-// Push adds one chunk. It returns the whole logical frame once the last one lands, nil while
-// more are expected, and an error naming the bound a chunk broke — which also drops the
-// sequence, so the next chunk has to start a new one. Nothing is ever returned truncated.
+// Push adds one chunk. It returns a frame only when it is whole. An error reports a dropped
+// sequence. In particular, when chunk 0 interrupts a sequence, Push reports the old sequence as
+// Interrupt would, but keeps the new one.
+//
+// An older shim could replay the rest of a sequence whose start went to a broken connection.
+// If a chunk arrives after index 0 and its sequence is not in progress, Push reports it once.
+// If this also interrupts a sequence in progress, the same error names both. Push then skips the
+// rest of the dropped sequence with (nil, nil). It also skips the rest when a chunk breaks its
+// own sequence, including when it fails validation or payload decoding and its id matches the
+// sequence in progress. A chunk 0, a different id or Interrupt ends the skip.
 //
 // The frame is returned as bytes rather than a decoded Frame so nothing is lost on the way
 // through: Decode reads it exactly as it reads a plain line.
 func (r *Reassembler) Push(chunk RPCChunk) ([]byte, error) {
+	if r.skipping != "" {
+		if chunk.ChunkID == r.skipping && chunk.Index != 0 {
+			return nil, nil
+		}
+		r.skipping = ""
+	}
 	if err := chunk.validate(); err != nil {
-		r.drop()
+		r.breakSequence(chunk.ChunkID)
 		return nil, err
 	}
 	payload, err := decodeChunkData(chunk.Data)
 	if err != nil {
-		r.drop()
+		r.breakSequence(chunk.ChunkID)
 		return nil, err
+	}
+	var abandoned error
+	if chunk.Index == 0 {
+		abandoned = r.Interrupt()
 	}
 	if !r.active {
 		if chunk.Index != 0 {
-			r.drop()
-			return nil, fmt.Errorf("%w: a sequence starts at index 0, not %d", ErrChunkSequence, chunk.Index)
+			return nil, fmt.Errorf("%w: %s", ErrChunkSequence, r.skip(chunk))
 		}
 		r.active = true
 		r.chunkID, r.count, r.byteLength, r.nextIndex = chunk.ChunkID, chunk.Count, chunk.ByteLength, 0
 		r.payload = r.payload[:0]
 	}
-	if r.chunkID != chunk.ChunkID || r.count != chunk.Count || r.byteLength != chunk.ByteLength || r.nextIndex != chunk.Index {
-		r.drop()
+	if r.chunkID != chunk.ChunkID {
+		// Only a chunk past index 0 gets here with another id. A chunk 0 starts its own sequence.
+		abandoned := r.Interrupt()
+		return nil, fmt.Errorf("%w, and %s", abandoned, r.skip(chunk))
+	}
+	if r.count != chunk.Count || r.byteLength != chunk.ByteLength || r.nextIndex != chunk.Index {
+		r.breakSequence(chunk.ChunkID)
 		return nil, fmt.Errorf(
 			"%w: expected chunk %d of %q (%d chunks, %d bytes), got chunk %d of %q (%d chunks, %d bytes)",
 			ErrChunkSequence, r.nextIndex, r.chunkID, r.count, r.byteLength,
@@ -118,11 +141,12 @@ func (r *Reassembler) Push(chunk RPCChunk) ([]byte, error) {
 	r.nextIndex++
 	if len(r.payload) > r.byteLength {
 		declared := r.byteLength
-		r.drop()
+		r.breakSequence(chunk.ChunkID)
 		return nil, fmt.Errorf("%w: more bytes than the declared %d", ErrChunkSequence, declared)
 	}
 	if r.nextIndex < r.count {
-		return nil, nil
+		// A chunk 0 always ends here because validate requires at least two chunks.
+		return nil, abandoned
 	}
 	if len(r.payload) != r.byteLength {
 		got, declared := len(r.payload), r.byteLength
@@ -139,11 +163,15 @@ func (r *Reassembler) Push(chunk RPCChunk) ([]byte, error) {
 	return frame, nil
 }
 
-// Interrupt drops a half-built sequence when something that is not a chunk arrives on the same
-// stream: the sender abandoned it, and joining its chunks to whatever comes next would build a
-// frame nobody sent (worker-rpc.ts:348-349). It reports what it dropped, and nothing when there
-// was nothing to drop.
+// Building reports whether Push is collecting a sequence. It is false while Push is skipping one.
+func (r *Reassembler) Building() bool {
+	return r.active
+}
+
+// Interrupt drops a half-built sequence and reports it. A plain frame or a new chunk 0 marks
+// the old sequence as abandoned (worker-rpc.ts:348-349). Interrupt ends a skip without an error.
 func (r *Reassembler) Interrupt() error {
+	r.skipping = ""
 	if !r.active {
 		return nil
 	}
@@ -152,6 +180,21 @@ func (r *Reassembler) Interrupt() error {
 	return fmt.Errorf(
 		"%w: %q abandoned after %d of %d chunks", ErrChunkSequence, chunkID, index, count,
 	)
+}
+
+// skip makes Push pass over the rest of chunk's sequence and names what it dropped.
+func (r *Reassembler) skip(chunk RPCChunk) string {
+	r.skipping = chunk.ChunkID
+	return fmt.Sprintf("%q dropped: its start was not on this stream (chunk %d of %d came first)", chunk.ChunkID, chunk.Index, chunk.Count)
+}
+
+// breakSequence drops the sequence being built. When chunkID is that sequence's id, its own chunk
+// broke it, so Push passes over the rest of its chunks.
+func (r *Reassembler) breakSequence(chunkID string) {
+	if r.active && chunkID == r.chunkID {
+		r.skipping = chunkID
+	}
+	r.drop()
 }
 
 func (r *Reassembler) drop() {

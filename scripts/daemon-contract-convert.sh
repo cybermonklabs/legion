@@ -138,7 +138,6 @@ die() {
 }
 
 report=0
-# The ref the branch merges, and the name messages give it: main, or the ref --base names.
 onto=refs/remotes/origin/main
 onto_name=main
 rev=
@@ -162,14 +161,6 @@ cd "$root"
 onto_sha=$(git rev-parse --verify -q "$onto^{commit}") || die "cannot read $onto"
 head_sha=$(git rev-parse --verify -q "${rev:-HEAD}^{commit}") || die "cannot read ${rev:-HEAD}"
 
-# convert_py runs the conversion's reading and writing, one phase per call:
-#   analyze report|convert HEAD MAIN NAME STATE REQUESTS REQUESTS_AT
-#                                                  steps 1 to 4 over the merge base of HEAD and
-#                                                  MAIN, the ref the branch merges, which messages
-#                                                  call NAME (convert writes them, STATE, and the
-#                                                  entries' request parts at REQUESTS, which is
-#                                                  `git rev-parse --git-path REQUESTS_AT`)
-#   finish STATE                                   step 6 and the commit message, after the merge
 convert_py() {
   python3 - "$@" <<'PY'
 import bisect

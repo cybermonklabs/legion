@@ -5,11 +5,11 @@ import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
 
-import { realHostTool } from "@legion/test-fixtures/host-tools";
+import { hostTool } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import type { Server, Subprocess } from "bun";
 
-import type { DispatchProcess } from "../harness-processes";
+import { type DispatchProcess, responseAttributionHeader } from "../harness-processes";
 import type { ProxiedRequest, ProxiedSocket } from "../round-robin-proxy";
 import { eventually, rowLimit, runBounded } from "./bounded-subprocess";
 
@@ -31,6 +31,7 @@ const { WebSocket: WsClient } = require("ws") as {
 
 const proxyScript = fileURLToPath(new URL("../round-robin-proxy.ts", import.meta.url));
 const harnessPortsModule = fileURLToPath(new URL("../harness-ports.ts", import.meta.url));
+const harnessProcessesModule = fileURLToPath(new URL("../harness-processes.ts", import.meta.url));
 const runServer = fileURLToPath(new URL("../run-server.sh", import.meta.url));
 // run-server.sh runs the server from packages/envoy, without the trailing slash `pwd` drops.
 const envoyDirectory = fileURLToPath(new URL("../../../envoy", import.meta.url));
@@ -142,9 +143,9 @@ const childHome = temporaryDirectory("round-robin-proxy-home");
 /** One link, `python3`, to python3 itself, first on the PATH of each run-server.sh run below:
  *  run-server.sh starts held-port.py with the python3 on PATH, and a mise shim there would read
  *  `childHome` for its config, refuse the caller's mise config above the checkout as untrusted
- *  or find no version, and exit 1 before the server starts (`realHostTool`). */
+ *  or find no version, and exit 1 before the server starts (`hostTool`). */
 const realPython = temporaryDirectory("round-robin-proxy-python");
-const python3 = realHostTool("python3");
+const python3 = hostTool("python3");
 beforeAll(() => {
   if (python3 !== null) symlinkSync(python3, join(realPython, "python3"));
 });
@@ -236,14 +237,37 @@ describe("round-robin proxy", () => {
     }
     expect(answers).toEqual(["a", "b", "a", "b"]);
     expect(await proxyRequests()).toEqual([
-      { method: "GET", path: "/who?n=1", upstream: "a" },
-      { method: "GET", path: "/who?n=1", upstream: "b" },
-      { method: "GET", path: "/who?n=1", upstream: "a" },
-      { method: "GET", path: "/who?n=1", upstream: "b" },
+      { id: expect.any(String), method: "GET", path: "/who?n=1", upstream: "a" },
+      { id: expect.any(String), method: "GET", path: "/who?n=1", upstream: "b" },
+      { id: expect.any(String), method: "GET", path: "/who?n=1", upstream: "a" },
+      { id: expect.any(String), method: "GET", path: "/who?n=1", upstream: "b" },
     ]);
     for (const seen of [...a.seen, ...b.seen]) {
       expect([seen.host, seen.origin]).toEqual([`127.0.0.1:${proxyPort}`, origin]);
     }
+  });
+
+  test("attributes each response to its answering upstream and one fresh request log entry", async () => {
+    const ids: string[] = [];
+    for (const upstream of ["a", "b", "a"] as const) {
+      const response = await get("/who", { "X-Dispatch-E2E-Process": upstream });
+      expect(await response.text()).toBe(upstream);
+      const attribution = JSON.parse(response.headers.get(responseAttributionHeader) ?? "null");
+      expect(attribution).toEqual({
+        id: expect.any(String),
+        origin: (upstream === "a" ? a : b).server.url.origin,
+        process: upstream,
+      });
+      expect((await proxyRequests()).at(-1)).toEqual({
+        id: attribution.id,
+        method: "GET",
+        path: "/who",
+        upstream,
+      });
+      ids.push(attribution.id);
+    }
+    expect(new Set(ids).size).toBe(ids.length);
+    expect((await get("/_proxy/requests")).headers.get(responseAttributionHeader)).toBeNull();
   });
 
   test("an answer the upstream gzipped reaches the caller whole", async () => {
@@ -367,7 +391,9 @@ describe("round-robin proxy", () => {
     expect((await get("/api/v1/_proxy/requests")).status).toBe(404);
     expect((await Bun.fetch(`${origin}/_proxy/requests`, { method: "DELETE" })).status).toBe(405);
     expect((await get("/_proxy/reset")).status).toBe(405);
-    expect(await proxyRequests()).toEqual([{ method: "GET", path: "/who", upstream: "a" }]);
+    expect(await proxyRequests()).toEqual([
+      { id: expect.any(String), method: "GET", path: "/who", upstream: "a" },
+    ]);
     expect([...a.seen, ...b.seen].map((seen) => seen.path)).toEqual(["/who"]);
 
     // The reset empties both logs and starts both alternations over at A: an unpinned socket took
@@ -457,6 +483,112 @@ describe("round-robin proxy", () => {
     expect((await reader.read()).done).toBe(true);
     expect(a.seen).toEqual([]);
   });
+  test("a request pinned to a stopped process goes to the other, and the log names the other", async () => {
+    expect((await Bun.fetch(`${origin}/_proxy/stopped/a`, { method: "POST" })).status).toBe(204);
+    expect(await answeredBy("/who", { "X-Dispatch-E2E-Process": "a" })).toBe("b");
+    expect(await answeredBy("/who", { Cookie: "dispatch-e2e-process=a" })).toBe("b");
+    expect(await answeredBy("/assets/index-1.js", { Cookie: "dispatch-e2e-page=a" })).toBe("b");
+    expect(await answeredBy("/api/v1/issues", { Cookie: "dispatch-e2e-api=a" })).toBe("b");
+    expect(await answeredBy("/unpinned")).toBe("b");
+    expect(a.seen).toEqual([]);
+    expect(b.seen.map((seen) => seen.path)).toEqual([
+      "/who",
+      "/who",
+      "/assets/index-1.js",
+      "/api/v1/issues",
+      "/unpinned",
+    ]);
+    expect(await proxyRequests()).toEqual([
+      { id: expect.any(String), method: "GET", path: "/who", upstream: "b" },
+      { id: expect.any(String), method: "GET", path: "/who", upstream: "b" },
+      { id: expect.any(String), method: "GET", path: "/assets/index-1.js", upstream: "b" },
+      { id: expect.any(String), method: "GET", path: "/api/v1/issues", upstream: "b" },
+      { id: expect.any(String), method: "GET", path: "/unpinned", upstream: "b" },
+    ]);
+  });
+
+  test("a websocket upgrade pinned to a stopped process opens on the other", async () => {
+    expect((await Bun.fetch(`${origin}/_proxy/stopped/b`, { method: "POST" })).status).toBe(204);
+    const pinned = openSocket({ Cookie: "dispatch-e2e-process=b" });
+    expect(await pinned.received(1)).toEqual(["opened on a"]);
+    const unpinned = openSocket({});
+    expect(await unpinned.received(1)).toEqual(["opened on a"]);
+    expect(b.seen).toEqual([]);
+    expect((await proxySockets()).map((entry) => entry.upstream)).toEqual(["a", "a"]);
+    pinned.socket.close();
+    unpinned.socket.close();
+    await Promise.all([pinned.closed, unpinned.closed]);
+  });
+
+  test("a /_test/ request while a process is stopped goes to the other alone and answers its status", async () => {
+    expect((await Bun.fetch(`${origin}/_proxy/stopped/a`, { method: "POST" })).status).toBe(204);
+    a.hookStatus = 500;
+    b.hookStatus = 200;
+    const ok = await Bun.fetch(`${origin}/api/v1/live/_test/disconnect`, { method: "POST" });
+    expect([ok.status, await ok.text()]).toEqual([200, "hook on b"]);
+    b.hookStatus = 503;
+    const failed = await Bun.fetch(`${origin}/api/v1/live/_test/disconnect`, { method: "POST" });
+    expect([failed.status, await failed.text()]).toEqual([503, "hook on b"]);
+    expect(a.seen).toEqual([]);
+    expect(await proxyRequests()).toEqual([
+      {
+        id: expect.any(String),
+        method: "POST",
+        path: "/api/v1/live/_test/disconnect",
+        upstream: "b",
+      },
+      {
+        id: expect.any(String),
+        method: "POST",
+        path: "/api/v1/live/_test/disconnect",
+        upstream: "b",
+      },
+    ]);
+  });
+
+  test("a started process takes its pins and its turns again", async () => {
+    expect((await Bun.fetch(`${origin}/_proxy/stopped/a`, { method: "POST" })).status).toBe(204);
+    expect(await answeredBy("/who", { "X-Dispatch-E2E-Process": "a" })).toBe("b");
+    expect(await answeredBy("/who")).toBe("b");
+
+    expect((await Bun.fetch(`${origin}/_proxy/started/a`, { method: "POST" })).status).toBe(204);
+    expect(await answeredBy("/who", { "X-Dispatch-E2E-Process": "a" })).toBe("a");
+    expect(await answeredBy("/who", { "X-Dispatch-E2E-Process": "b" })).toBe("b");
+    const turns = [await answeredBy("/who"), await answeredBy("/who")];
+    expect(turns.sort()).toEqual(["a", "b"]);
+  });
+
+  test("a stop or start that names no process is refused 400, and changes nothing", async () => {
+    expect((await Bun.fetch(`${origin}/_proxy/stopped/b`, { method: "POST" })).status).toBe(204);
+    for (const path of [
+      "/_proxy/stopped/c",
+      "/_proxy/stopped/",
+      "/_proxy/stopped",
+      "/_proxy/stopped/A",
+      "/_proxy/started/c",
+      "/_proxy/started/",
+      "/_proxy/started",
+    ]) {
+      const response = await Bun.fetch(`${origin}${path}`, { method: "POST" });
+      expect(response.status, path).toBe(400);
+      expect(await response.json()).toMatchObject({
+        error: expect.stringContaining('the processes are "a" and "b"'),
+      });
+    }
+    expect(await answeredBy("/who", { "X-Dispatch-E2E-Process": "b" })).toBe("a");
+    expect(await answeredBy("/who", { "X-Dispatch-E2E-Process": "a" })).toBe("a");
+  });
+
+  test("/_proxy/reset leaves a stopped process stopped", async () => {
+    expect((await Bun.fetch(`${origin}/_proxy/stopped/a`, { method: "POST" })).status).toBe(204);
+    expect(await answeredBy("/who", { "X-Dispatch-E2E-Process": "a" })).toBe("b");
+    expect((await Bun.fetch(`${origin}/_proxy/reset`, { method: "POST" })).status).toBe(204);
+    expect(await proxyRequests()).toEqual([]);
+    expect(await proxySockets()).toEqual([]);
+    expect(await answeredBy("/who", { "X-Dispatch-E2E-Process": "a" })).toBe("b");
+    expect(await answeredBy("/who")).toBe("b");
+    expect(a.seen).toEqual([]);
+  });
 });
 
 describe("DISPATCH_E2E_PROCESSES", () => {
@@ -544,6 +676,7 @@ describe("DISPATCH_E2E_PROCESSES", () => {
           DISPATCH_E2E_PORT: "8777",
           DISPATCH_E2E_SERVER_BIN: binary,
           DISPATCH_E2E_SERVER_WEB_DIST: "/given/web",
+          DISPATCH_E2E_WEB_DIST: "/tree/web",
           FAKE_BROKER_PORT: "9024",
           FAKE_ENVOY_PORT: "9021",
           FAKE_GITHUB_PORT: "9022",
@@ -555,6 +688,17 @@ describe("DISPATCH_E2E_PROCESSES", () => {
             "DISPATCH_LISTEN_FD=none socket=none DISPATCH_PORT=8777 " +
             "DISPATCH_SERVER_URL=http://127.0.0.1:8777\n"
         );
+
+        // The dist the harness names this server comes first, then this tree's, which a Bazel
+        // browser target names in DISPATCH_E2E_WEB_DIST, then the web/dist a local run builds.
+        const { DISPATCH_E2E_SERVER_WEB_DIST: _given, ...unnamed } = environment;
+        const tree = await run(["bash", runServer], unnamed);
+        expect(tree.code, tree.stderr).toBe(0);
+        expect(tree.stdout).toContain(" DISPATCH_WEB_DIST=/tree/web ");
+        const { DISPATCH_E2E_WEB_DIST: _tree, ...local } = unnamed;
+        const built = await run(["bash", runServer], local);
+        expect(built.code, built.stderr).toBe(0);
+        expect(built.stdout).toContain(" DISPATCH_WEB_DIST=../dispatch/web/dist ");
 
         const missing = await run(["bash", runServer], {
           ...environment,
@@ -585,7 +729,44 @@ describe("DISPATCH_E2E_PROCESSES", () => {
         rmSync(directory, { force: true, recursive: true });
       }
     },
-    rowLimit("short", "short", "short")
+    rowLimit("short", "short", "short", "short", "short")
+  );
+
+  test(
+    "webDistOf names DISPATCH_E2E_WEB_DIST as A's dist, and B's where nothing names B's own",
+    async () => {
+      // A child per environment, which imports the module itself: `binaryB` is read at its load.
+      const dists = async (env: Record<string, string>) => {
+        const { code, stderr, stdout } = await run(
+          [
+            "bun",
+            "-e",
+            `const { webDistOf } = await import(${JSON.stringify(harnessProcessesModule)});` +
+              'console.log(JSON.stringify({ a: webDistOf("a"), b: webDistOf("b") }));',
+          ],
+          { BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0", ...env }
+        );
+        expect(code, stderr).toBe(0);
+        return JSON.parse(stdout) as { a: string; b: string };
+      };
+      const local = fileURLToPath(new URL("../../web/dist", import.meta.url));
+      expect(await dists({})).toEqual({ a: local, b: local });
+      expect(await dists({ DISPATCH_E2E_WEB_DIST: "" })).toEqual({ a: local, b: local });
+      expect(await dists({ DISPATCH_E2E_WEB_DIST: "/bazel/web_dist" })).toEqual({
+        a: "/bazel/web_dist",
+        b: "/bazel/web_dist",
+      });
+      // A relative path is read from packages/envoy, where the server runs.
+      const fromEnvoy = fileURLToPath(new URL("../../../out/web", import.meta.url));
+      expect(await dists({ DISPATCH_E2E_WEB_DIST: "../out/web" })).toEqual({
+        a: fromEnvoy,
+        b: fromEnvoy,
+      });
+      expect(
+        await dists({ DISPATCH_E2E_WEB_DIST: "/bazel/web_dist", DISPATCH_E2E_WEB_DIST_B: "/b/web" })
+      ).toEqual({ a: "/bazel/web_dist", b: "/b/web" });
+    },
+    rowLimit("short", "short", "short", "short", "short")
   );
 
   test(

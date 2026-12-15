@@ -149,6 +149,9 @@ func init() {
 		}},
 		// The listener's kept role messages and their drain cursors, each a role lane's.
 		{family: "notifications.envoy.kept.>", read: func(rest []string) (string, string) {
+			if rest[0] == "for" && len(rest) >= 4 {
+				rest = rest[2:]
+			}
 			if (rest[0] == "role" || rest[0] == "cursor") && len(rest) >= 2 {
 				return roleLaneProject(rest[1:]), ""
 			}
@@ -157,9 +160,10 @@ func init() {
 		// Where a deleted session consumer stopped, which names a session and no project.
 		{family: "notifications.envoy.resume.>", read: noProject},
 		// A role a session took from another, named by its claim's key (RoleClaimKey) before the
-		// previous holder and the attempt: a key of one token, a role's bare name, works for the
-		// role's own project, and a key of two, a free-form role under a project, for the project
-		// it names first, as its kept lane reads it.
+		// previous holder and the attempt - or, for a handover record, before the replaced session
+		// and handover-<claimant> (bus.HandoverSubject), the same tokens: a key of one token, a
+		// role's bare name, works for the role's own project, and a key of two, a free-form role
+		// under a project, for the project it names first, as its kept lane reads it.
 		{family: "notifications.envoy.takeover.>", read: func(rest []string) (string, string) {
 			if len(rest) == 4 {
 				return projectOfToken(rest[0]), ""
@@ -206,6 +210,8 @@ func SubjectProject(subject string) (project, repo string, ok bool) {
 
 // keptLane splits a kept lane's role or cursor name into its kind and the tokens after it, and
 // reports false for any other name.
+// Keep-time lanes have no twin: no earlier listener read or wrote them, and the role's
+// spelling is part of the lane's address.
 func keptLane(topic string) (kind string, rest []string, ok bool) {
 	lane, found := strings.CutPrefix(topic, keptPrefix)
 	if !found {

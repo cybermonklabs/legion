@@ -7,12 +7,11 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
-  type Stats,
   statfsSync,
 } from "node:fs";
-import { chmod, lstat, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { onHookClock, spawnWithinAsync } from "./row-clock";
 
 /** What {@link temporaryDirectories} takes. */
 export type TemporaryDirectoriesOptions = {
@@ -24,7 +23,6 @@ export type TemporaryDirectoriesOptions = {
   root?: string;
 };
 
-/** What {@link temporaryDirectory} takes. */
 export type TemporaryDirectoryOptions = {
   /**
    * Returns the path under `realpathSync` of its parent, `root` or else `tmpdir()`. A macOS
@@ -38,11 +36,8 @@ export type TemporaryDirectoryOptions = {
 
 /** What {@link memoryRoot} takes. */
 export type MemoryRootOptions = {
-  /** The bytes the tmpfs must have free, 0 by default: see {@link memoryRoot}. */
   need?: number;
-  /** The mount table it reads, `/proc/self/mountinfo` by default, for a test of its own. */
   mountinfo?: string;
-  /** The mount point it judges, `/dev/shm` by default, for a test of its own. */
   at?: string;
 };
 
@@ -73,7 +68,7 @@ export function memoryRoot(options: MemoryRootOptions = {}): string {
   const mount = text
     .split("\n")
     .map((line) => line.split(" "))
-    .filter((fields) => fields[4] === at)
+    .filter((fields) => mountPoint(fields[4] ?? "") === at)
     .at(-1);
   if (mount === undefined) return tmpdir();
   const flags = (mount[5] ?? "").split(",");
@@ -88,11 +83,53 @@ export function memoryRoot(options: MemoryRootOptions = {}): string {
   }
 }
 
+/** A mount point as the path it names: mountinfo writes a space, a tab, a newline and a
+ *  backslash in it as `\` and three octal digits, so a line still splits on spaces. */
+function mountPoint(field: string): string {
+  return field.replace(/\\([0-7]{3})/g, (_, octal: string) =>
+    String.fromCharCode(Number.parseInt(octal, 8))
+  );
+}
+
 /**
  * Makes one fresh directory and returns its path. `suffix` goes into the directory's name, so a
  * test that makes several says which is which.
  */
 export type TemporaryDirectoryMaker = (suffix?: string) => string;
+
+/**
+ * The limit each hook of this fixture gives Bun: `Infinity`, which Bun 1.4.4 reads as none
+ * whether a hook waits for a process through `Bun.spawnSync` or awaits the `exited` of a
+ * `Bun.spawn`, as these hooks do. A limit of 0 is not the same: under it a hook that awaits a
+ * `Bun.spawn`'s `exited` ends at about 5 s with no failure, and Bun kills the process as a
+ * dangling one, while a hook that runs `Bun.spawnSync` waits for the process's end (a probe of
+ * each form, for an afterEach and an afterAll, with a process of 7 s).
+ *
+ * What a hook waits for is the removal, and the removal runs as a process of its own
+ * (`remove-trees.ts`) through spawnWithinAsync, on a clock of its own at the limit the running
+ * file states (`onHookClock` of `row-clock.ts`): a removal that ends passes however slow the disk,
+ * and one that never ends is killed within the file's limit and fails its hook naming the
+ * directories it was removing. A file that states no limit gives the removal no clock: in CI a
+ * removal there that never ends is stopped by the job's own timeout, and its folder is not named.
+ * The hook awaits the process, so a removal waiting on a loaded disk holds the hook alone, never
+ * the process's event loop.
+ *
+ * A limit of Bun's own would be the wrong bound. These hooks used to remove in this process, and
+ * Bun judges a synchronous hook only after it returns, so a limit stopped no removal that never
+ * returned and failed only one that had ended: on the devbox one removal of a row's folder of a
+ * few files ran past Bun's 5 s at a 1-minute load of 476, and failed a row whose assertions had
+ * all passed; a removal of a copy of the role texts took 36 s at a load of about 690; and the
+ * afterAll of `score.test.ts`, removing its staged runs, ran past a limit of 60 s at a load of 570.
+ * Now that the removal is a process, a limit of Bun's kills that process at the limit and fails
+ * the hook, a removal that would have ended among them.
+ *
+ * The making stays in this process: it is one `mkdirSync`, no tree to walk, under the same limit
+ * of none.
+ */
+const NO_HOOK_LIMIT = Number.POSITIVE_INFINITY;
+
+/** The script each removal runs, as a process of its own. */
+const REMOVAL_SCRIPT = join(import.meta.dir, "remove-trees.ts");
 
 /**
  * Registers the removal of every directory the returned maker makes, and returns the maker.
@@ -127,10 +164,9 @@ export type TemporaryDirectoryMaker = (suffix?: string) => string;
  *
  * The `afterEach` attempts every directory even when one of them cannot be removed, since the
  * directories are independent and one refusal must not leave the rest on disk, and reports the
- * refusals together at the end. It removes them asynchronously, so a removal waiting on a loaded
- * disk holds the hook alone, never the process's event loop. Like every hook, it states no bound of
- * its own (`docs/testing.md`): its bound is the command's `--timeout`, or the default a file whose
- * package sets no measured one takes from `@legion/test-fixtures/hang-guard` above its first row.
+ * refusals together at the end. It removes them in a process of its own that it awaits, so a
+ * removal waiting on a loaded disk holds the hook alone, never the process's event loop, under the
+ * hook limit and the clock NO_HOOK_LIMIT describes.
  */
 export function temporaryDirectories(
   prefix: string,
@@ -140,7 +176,7 @@ export function temporaryDirectories(
   const made: string[] = [];
   afterEach(async () => {
     await removeEvery(made.splice(0));
-  });
+  }, NO_HOOK_LIMIT);
   return (suffix) => {
     const directory = mkdtempSync(join(root, nameTemplate(prefix, suffix)));
     made.push(directory);
@@ -172,6 +208,13 @@ export function temporaryDirectories(
  * The name is the prefix, a dash and eight random hexadecimal characters, two more than
  * `mkdtemp` adds. The directory is made exclusively, so `mode` applies to it and a path that
  * somehow exists already fails the file rather than handing two suites one directory.
+ *
+ * The `afterAll` waits for the removal, under the hook limit and the clock NO_HOOK_LIMIT
+ * describes, so the directory is gone before the next file runs and before the `bun test`
+ * process ends. A removal it did not wait for could still be running when the process ends:
+ * nothing runs at that end to wait for it, and a Bazel target's runner lists the process's
+ * TMPDIR as soon as the process exits and fails the target on what is there
+ * (`bazel/bun/runner.sh`, `--tmpdir-left-empty`).
  */
 export function temporaryDirectory(
   prefix: string,
@@ -185,10 +228,10 @@ export function temporaryDirectory(
   );
   beforeAll(() => {
     mkdirSync(directory, { mode: 0o700 });
-  });
+  }, NO_HOOK_LIMIT);
   afterAll(async () => {
-    await removeTree(directory);
-  });
+    await removeEvery([directory]);
+  }, NO_HOOK_LIMIT);
   return directory;
 }
 
@@ -212,77 +255,28 @@ function nameTemplate(prefix: string, suffix: string | undefined): string {
 }
 
 /**
- * Removes every directory of `directories`, newest first, so one made inside another goes before
- * the directory holding it. Every tree is attempted even when one of them refuses, since the
- * directories are independent and one refusal must not leave the rest on disk, and the refusals
- * are reported together at the end: a hook that stopped at the first failure would leave every
- * later directory behind and name only the one it stopped on (the behaviour
- * `packages/envoy-client/test/temp-dir.ts` had, which this fixture took over from it).
+ * Removes every directory of `directories` in a process of its own (`remove-trees.ts`, which
+ * removes them newest first, attempts each one even when another refuses, and reports the
+ * refusals together), on the hook's own clock (NO_HOOK_LIMIT says why). Its working directory is
+ * this package's, whatever the caller's is: bun reads a `bunfig.toml` from the directory it
+ * starts in, and a test's own could preload something into the removal.
  */
 async function removeEvery(directories: readonly string[]): Promise<void> {
-  const failures: string[] = [];
-  for (const directory of [...directories].reverse()) {
-    try {
-      await removeTree(directory);
-    } catch (error) {
-      failures.push(`${directory}: ${error instanceof Error ? error.message : String(error)}`);
-    }
+  if (directories.length === 0) return;
+  const removal = await onHookClock(() =>
+    spawnWithinAsync(
+      {
+        part: `the removal of ${directories.join(", ")}`,
+        boundMs: Number.POSITIVE_INFINITY,
+      },
+      [process.execPath, REMOVAL_SCRIPT, ...directories],
+      { cwd: import.meta.dir }
+    )
+  );
+  if (removal.exitCode !== 0) {
+    const said = removal.stderr.trim();
+    throw new Error(
+      said === "" ? `the removal of ${directories.join(", ")} exited ${removal.exitCode}` : said
+    );
   }
-  if (failures.length > 0) {
-    throw new Error(`temporary directories left behind:\n  ${failures.join("\n  ")}`);
-  }
-}
-
-/**
- * Removes one tree, making every directory in it writable, searchable and readable first.
- * `rm` alone fails on a tree a test made read-only on purpose, and a test can make one without
- * meaning to: Go's module cache writes 0555 directories and 0444 files, so a suite that runs `go`
- * under its temporary directory leaves a tree nothing can unlink.
- */
-async function removeTree(directory: string): Promise<void> {
-  await makeWritable(directory);
-  await rm(directory, { recursive: true, force: true });
-}
-
-/** `chmod -R u+rwx` on a tree's directories, following no symlink. A path already gone is
- * nothing to do. */
-async function makeWritable(path: string): Promise<void> {
-  const entry = await makeSelfWritable(path);
-  if (entry === undefined || !entry.isDirectory()) return;
-  let entries: string[];
-  try {
-    entries = await readdir(path);
-  } catch {
-    return;
-  }
-  for (const name of entries) await makeWritable(join(path, name));
-}
-
-/**
- * `chmod u+rwx` on one path when it is a directory, following no symlink. Answers what it found
- * there, or nothing for a path that is gone or a symlink.
- *
- * A file's own mode is left alone: unlinking a file needs write permission on the directory
- * holding it, never on the file, and a file in a temporary tree can be a hard link to one
- * outside it, whose mode is the same inode's.
- */
-async function makeSelfWritable(path: string): Promise<Stats | undefined> {
-  let entry: Stats;
-  try {
-    entry = await lstat(path);
-  } catch {
-    return undefined;
-  }
-  if (entry.isSymbolicLink()) return undefined;
-  if (!entry.isDirectory()) return entry;
-  const mode = entry.mode & 0o7777;
-  const wanted = mode | 0o700;
-  if (wanted !== mode) {
-    try {
-      await chmod(path, wanted);
-    } catch {
-      // A mode this user cannot set is left to rm to report.
-    }
-  }
-  return entry;
 }

@@ -10,12 +10,21 @@ import (
 
 	"github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/googleidentity"
+	"github.com/sjawhar/envoy/internal/redact"
 )
 
 // ServiceUser is the CONNECT user a service presents beside its platform identity token as the
-// password, which is how the auth service tells a service's credential from a session's.
+// password, which is how the auth service tells a service's credential from a session's. It asks
+// for the service's account's entry of BROKER_NATS_SERVICES of any kind but stepdown, and never
+// for a stepdown entry (StepDownUser).
 const ServiceUser = "service"
+
+// StepDownUser is the CONNECT user a client presents beside its platform identity token to ask for
+// its account's stepdown entry of BROKER_NATS_SERVICES, whose grant is natsgrant.StepDown
+// (StepDown). One account may hold a stepdown entry and an entry of another kind, and the user
+// names which: StepDownUser the stepdown entry, ServiceUser the other.
+const StepDownUser = "stepdown"
 
 // ServiceRenewBefore is how long before the token it connected with lapses a service's connection
 // moves to a later one: the auth service answers a service's user with its token's expiry, and a
@@ -55,19 +64,36 @@ type TokenReader interface {
 // at expiry. Once it has reconnected, the Keeper waits for that reconnect to present a token
 // before it reads the next expiry.
 func Service(reader TokenReader) (nats.Option, Keeper) {
-	credential := &serviceCredential{reader: reader}
+	return serviceCredentialOf(reader, ServiceUser)
+}
+
+// StepDown is the credential of the leader step-down service: Service's, its option and its
+// Keeper alike, presenting user StepDownUser at each CONNECT and at each probe, so the auth
+// service answers the account's stepdown entry of BROKER_NATS_SERVICES, with natsgrant.StepDown,
+// and never another entry the account holds.
+func StepDown(reader TokenReader) (nats.Option, Keeper) {
+	return serviceCredentialOf(reader, StepDownUser)
+}
+
+// serviceCredentialOf is the option and the Keeper of a service's credential that presents user
+// and the token reader answers.
+func serviceCredentialOf(reader TokenReader, user string) (nats.Option, Keeper) {
+	credential := &serviceCredential{user: user, reader: reader}
 	return allOf(nats.UserInfoHandler(credential.userInfo), nats.IgnoreAuthErrorAbort()), credential
 }
 
-// serviceCredential is Service's state: the reader and the token the last CONNECT presented.
+// serviceCredential is Service's and StepDown's state: the CONNECT user it presents, the reader
+// and the token the last CONNECT presented.
 type serviceCredential struct {
+	user   string
 	reader TokenReader
 
 	mu        sync.Mutex
 	presented string
 }
 
-// userInfo is the CONNECT's user and password: ServiceUser and the token reader answers now.
+// userInfo is the CONNECT's user and password: the credential's user and the token reader
+// answers now.
 func (c *serviceCredential) userInfo() (string, string) {
 	token, err := c.reader.Read()
 	if err != nil {
@@ -76,7 +102,7 @@ func (c *serviceCredential) userInfo() (string, string) {
 	c.mu.Lock()
 	c.presented = token
 	c.mu.Unlock()
-	return ServiceUser, token
+	return c.user, token
 }
 
 func (c *serviceCredential) token() string {
@@ -132,7 +158,7 @@ func (c *serviceCredential) admitLater(ctx context.Context, nc *nats.Conn, prese
 	cutoff := expiry.Add(-serviceProbeCutoff)
 	for time.Now().Before(cutoff) && c.token() == presented {
 		if token, err := c.reader.Read(); err == nil {
-			if later, err := expiryOf(token); err == nil && later.After(expiry) && probe(nc, token) == nil {
+			if later, err := expiryOf(token); err == nil && later.After(expiry) && probe(nc, c.user, token) == nil {
 				return true, true
 			}
 		}
@@ -143,9 +169,9 @@ func (c *serviceCredential) admitLater(ctx context.Context, nc *nats.Conn, prese
 	return false, true
 }
 
-// probe dials a throwaway connection where nc connects, presenting token as the password of user
-// ServiceUser, and closes it: nil when the server admitted it, which for a service means the auth
-// service answers and admits token now.
+// probe dials a throwaway connection where nc connects, presenting token as the password of user,
+// the credential's own, and closes it: nil when the server admitted it, which for a service means
+// the auth service answers and admits token now, for the entry user asks for.
 //
 // It reaches the server as nc does, through the fields of nc's options that say where and how:
 // its servers, name, TLS, dialer, websocket proxy path and headers, and timeout. It reads them as
@@ -162,7 +188,7 @@ func (c *serviceCredential) admitLater(ctx context.Context, nc *nats.Conn, prese
 // reconnects, and has no callbacks: nc's ConnectedCB starts a Keeper beside the connection it
 // makes (internal/bus, keepAlongside), and its handlers would report the probe's connect and close
 // as nc's own.
-func probe(nc *nats.Conn, token string) error {
+func probe(nc *nats.Conn, user, token string) error {
 	from := &nc.Opts
 	opts := nats.GetDefaultOptions()
 	opts.Url, opts.Servers, opts.NoRandomize, opts.IgnoreDiscoveredServers = from.Url, from.Servers, from.NoRandomize, from.IgnoreDiscoveredServers
@@ -173,7 +199,7 @@ func probe(nc *nats.Conn, token string) error {
 	opts.Timeout, opts.Dialer, opts.CustomDialer, opts.SkipHostLookup = from.Timeout, from.Dialer, from.CustomDialer, from.SkipHostLookup
 	opts.ProxyPath, opts.Compression = from.ProxyPath, from.Compression
 	opts.WebSocketConnectionHeaders, opts.WebSocketConnectionHeadersHandler = from.WebSocketConnectionHeaders, from.WebSocketConnectionHeadersHandler
-	opts.User, opts.Password = ServiceUser, token
+	opts.User, opts.Password = user, token
 	opts.AllowReconnect = false
 	conn, err := opts.Connect()
 	if err != nil {
@@ -199,19 +225,27 @@ func sleep(ctx context.Context, d time.Duration) bool {
 }
 
 // ServiceFile is the token in the file at path, read afresh at every Read: a projected Kubernetes
-// ServiceAccount token, which the kubelet rewrites in place.
-func ServiceFile(path string) TokenReader { return serviceFile(path) }
+// ServiceAccount token, which the kubelet rewrites in place. setting is what the caller read path
+// from (a variable or a flag), which a failed Read names: a file that could not be read is named
+// by setting and the system's reason alone (redact.File), never by path or by the error's own
+// text, which repeats it, since path is where a person who pasted the token itself put it. A file
+// that was read, and is empty, is named by its path too.
+func ServiceFile(path, setting string) TokenReader {
+	return serviceFile{path: path, setting: setting}
+}
 
-type serviceFile string
+type serviceFile struct {
+	path, setting string
+}
 
 func (f serviceFile) Read() (string, error) {
-	contents, err := os.ReadFile(string(f))
+	contents, err := os.ReadFile(f.path)
 	if err != nil {
-		return "", fmt.Errorf("natscred: read the service token %s: %w", string(f), err)
+		return "", fmt.Errorf("natscred: %s names a service token file that could not be read: %w", f.setting, redact.File(err))
 	}
 	token := strings.TrimSpace(string(contents))
 	if token == "" {
-		return "", fmt.Errorf("natscred: the service token %s is empty", string(f))
+		return "", fmt.Errorf("natscred: the service token file %s, which %s names, is empty", f.path, f.setting)
 	}
 	return token, nil
 }
@@ -220,21 +254,34 @@ func (f serviceFile) Read() (string, error) {
 const googleReadTimeout = 10 * time.Second
 
 // ServiceGoogle is this VM's Google identity token for audience, minted by its metadata server at
-// every Read (cipherclient.MetadataIdentity).
-func ServiceGoogle(audience string) TokenReader {
-	return serviceGoogle{identity: cipherclient.NewMetadataIdentity(audience)}
+// every Read (googleidentity.Token). setting is what the caller read audience from (a variable or
+// a flag), which a failed Read names: the audience is a value a person can paste a credential
+// into, so it prints whole only where internal/redact's allow-list prints it, a plain http(s) URL,
+// and by setting alone otherwise.
+func ServiceGoogle(audience, setting string) TokenReader {
+	return serviceGoogle{audience: audience, setting: setting}
 }
 
 type serviceGoogle struct {
-	identity *cipherclient.MetadataIdentity
+	audience, setting string
 }
 
 func (g serviceGoogle) Read() (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), googleReadTimeout)
 	defer cancel()
-	token, _, err := g.identity.Token(ctx)
+	token, err := googleidentity.Token(ctx, g.audience)
 	if err != nil {
-		return "", fmt.Errorf("natscred: read %s: %w", g.identity.Describe(), err)
+		return "", fmt.Errorf("natscred: read %s: %w", g.describe(), err)
 	}
 	return token, nil
+}
+
+// describe names the token Read reads by the setting its audience came from, never
+// AGENT_SECRETS_MACHINE_AUDIENCE, the setting of agent-secrets' own Google identity.
+func (g serviceGoogle) describe() string {
+	audience := "the audience " + g.setting + " names"
+	if redact.Clean(g.audience) {
+		audience = g.audience + " (" + g.setting + ")"
+	}
+	return "this machine's Google identity token for " + audience + " (" + googleidentity.MetadataHostVar + " names the metadata server)"
 }

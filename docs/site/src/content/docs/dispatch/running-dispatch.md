@@ -13,8 +13,8 @@ sign-in. Its source is `packages/envoy/cmd/dispatch`, and the web app it serves 
 Pin the image by digest. Each `ghcr.io/cybermonklabs/legion/envoy:<commit>` image that
 `.github/workflows/release-envoy-listener.yaml` publishes carries a GitHub artifact attestation
 from that workflow (images published before attestation began carry none), and a tag does not say
-which run pushed it (a run dispatched by hand from any branch pushes one too), so accept a digest
-only when a run on `main` built it:
+which run pushed it (a branch's run gets one too, pushed by `.github/workflows/image-candidate.yaml`
+with no attestation), so accept a digest only when a run on `main` built it:
 
 ```bash
 gh attestation verify oci://ghcr.io/cybermonklabs/legion/envoy@sha256:… --repo cybermonklabs/legion \
@@ -35,16 +35,19 @@ docker buildx imagetools inspect ghcr.io/cybermonklabs/legion/envoy:<that commit
 
 | Need | Setting | Notes |
 | --- | --- | --- |
-| Postgres | `DATABASE_URL` | Required. Dispatch keeps everything here and applies its own migrations at start. Leave `pool_max_conns` out of the URL; Dispatch refuses it. |
-| A shared agent token | `DISPATCH_AGENT_TOKEN` | Required to start. A fallback credential for agents; agents normally use personal tokens made in Settings. To change it without locking agents out, set the new value followed by the old one, separated by a space, until every agent has moved, then the new one alone. |
+| Postgres | `DATABASE_URL` | Required. Dispatch keeps everything here and applies its own migrations at start. Leave `pool_max_conns` out of the URL; Dispatch refuses it. Dispatch also refuses a URL holding an `@` after its user name and password, naming the variable alone: write each `@` in a password, a user name or a query value as `%40`, and a `/` in a password as `%2F`. A database name holding an `@` is refused however it is written. |
+| A shared agent token | `DISPATCH_AGENT_TOKEN` | Optional. Unset or empty, Dispatch accepts no shared agent token, and every caller presents a credential of its own. A fallback credential for agents; agents normally sign in through the secrets broker, as a person's sign-in on a box (`agent-secrets login`) or a Dispatch sign-in its person approves for chosen scopes (`dispatch login --device --scope`), and otherwise use personal tokens made in Settings. To change it without locking agents out, set the new value followed by the old one, separated by a space, until every agent has moved, then the new one alone. |
 | Google sign-in | `DISPATCH_SIGNIN_ISSUER`, `DISPATCH_SIGNIN_CLIENT_ID`, `DISPATCH_SIGNIN_CLIENT_SECRET`, and `DISPATCH_SIGNIN_GROUP` or `DISPATCH_SIGNIN_DOMAIN` | The OpenID Connect issuer people sign in through, Dispatch's client there and that client's secret, and exactly one of: the group a person must be in, through a Cognito sign-in pool; or the Google Workspace domain whose people may sign in, with Google itself as the issuer. Required for the default cookie sign-in. [Signing people in](#signing-people-in) covers both. |
-| The browser address | `DISPATCH_SERVER_URL` | The exact address people type, such as `https://dispatch.internal.example`. Dispatch's client at the issuer lists this address followed by `/auth/callback` as a callback URL. |
+| The browser address | `DISPATCH_SERVER_URL` | Dispatch's canonical address: the exact address people type, such as `https://dispatch.internal.example`. Dispatch's client at the issuer lists this address followed by `/auth/callback` as a callback URL, and does the same for each served address. Dispatch answers a request whose `Host` names none of its other addresses as this one. |
+| More addresses | `DISPATCH_SERVED_ORIGINS`, `DISPATCH_FORMER_ORIGINS` | The other addresses Dispatch serves, and the addresses it served before and serves no more, each a comma-separated list of origins ([More than one address](#more-than-one-address)). |
+| Sites that may frame the conversation page | `DISPATCH_CONVERSATION_FRAME_ORIGINS` | The `https` origins that may show an issue's conversation page in a frame, comma-separated, none by default; every other page refuses every frame ([Frames and the page policy](#frames-and-the-page-policy)). |
+| A proxy in front | `DISPATCH_TRUSTED_PROXY_RANGES` | The proxies whose `X-Forwarded-For` Dispatch trusts, as comma-separated CIDR ranges, none by default ([Behind a proxy](#behind-a-proxy)). |
 | The GitHub App | `DISPATCH_APP_CLIENT_ID`, `DISPATCH_APP_PEM_B64` | `DISPATCH_APP_PEM_B64` holds the App's private key as the PEM GitHub gives or the base64 of that PEM; a key that does not parse stops boot. Without the App the server starts, but the web app's GitHub reads answer `503` and architecture sources cannot be saved. |
 | A stable session key | `DISPATCH_SIGNING_KEY` | Signs sign-in cookies and seals the issuer's refresh tokens Dispatch stores. It holds one key, or several separated by spaces: the first signs and seals, and every one is accepted, which is how the key is changed without signing anyone out ([Changing the session key](#changing-the-session-key)). When unset, Dispatch creates one under `~/.local/share/dispatch`; keep that directory on a volume, or every restart signs everyone out. Give every server the same keys when you run more than one: a server whose keys another running server does not share refuses to start ([Running more than one copy](#running-more-than-one-copy)). |
-| An Envoy listener | `ENVOY_URL` | Where the Agents page finds live agent sessions. Defaults to `http://127.0.0.1:9020`. |
-| NATS | `NATS_URLS`, `NATS_NKEY_SEED_FILE` | Where Dispatch publishes its events for agents. The Agents page's live view also needs it. Dispatch refuses a NATS server on another machine unless `ENVOY_ALLOW_REMOTE_NATS=1`. A NATS that is down, or refuses Dispatch's credential, when Dispatch starts does not stop it: Dispatch serves, connects once NATS answers, and publishes what was written meanwhile. Set `DISPATCH_NATS_DISABLED=1` to run without it. |
+| An Envoy listener | `ENVOY_URL` | Where the Agents page finds live agent sessions. Defaults to `http://127.0.0.1:9020`. A user name, a password, an `@` after its host, a query or a fragment is refused, naming the setting alone, as for each model endpoint, `DISPATCH_AGENT_SECRETS_URL` and `DISPATCH_GITHUB_API_BASE`. |
+| NATS | `NATS_URLS`, `NATS_NKEY_SEED_FILE` | Where Dispatch publishes its events for agents. The Agents page's live view also needs it. Dispatch refuses a NATS server on another machine unless `ENVOY_ALLOW_REMOTE_NATS=1`. Dispatch starts if it cannot reach NATS, but refuses to start if NATS confirms that the notification stream is missing. Set `DISPATCH_NATS_DISABLED=1` to run without NATS. |
 | An address to listen on | `DISPATCH_LISTEN_HOST`, `DISPATCH_PORT` | Port `8766` by default. |
-| Meaning search | `DISPATCH_EMBEDDER`, and for Azure the `DISPATCH_AZURE_*` settings | Search by meaning embeds text with Cohere Embed v4 on AWS Bedrock (the default, with the AWS SDK's region and credentials) or on Azure AI Foundry (`DISPATCH_EMBEDDER=azure`: the endpoint, the deployment's tokens-per-minute quota, and either the deployment's key or a keyless sign-in through a federated token). Without it, search answers by words alone and says so. The server embeds everything it already holds by itself, at start and every ten minutes; `GET /api/v1/search/coverage` shows how far it has got. |
+| Meaning search | `DISPATCH_EMBEDDER`, and for Azure the `DISPATCH_AZURE_*` settings | Search by meaning embeds text with Cohere Embed v4 on AWS Bedrock (the default, with the AWS SDK's region and credentials) or on Azure AI Foundry (`DISPATCH_EMBEDDER=azure`: the endpoint, the deployment's tokens-per-minute quota, and either the deployment's key or a keyless sign-in through a federated token). Without it, search answers by words alone and says so. The server embeds everything it already holds by itself, at start and every ten minutes; `GET /api/v2/search-coverage` shows how far it has got. |
 
 These are the settings most deployments need, not all of them. The full list, generated from the
 server, is in [Configuration](/legion/dispatch/reference/configuration/).
@@ -55,22 +58,24 @@ A Dispatch that reaches NATS only through a SOCKS5 proxy, such as a tailnet side
 `ENVOY_NATS_SOCKS5_PROXY` to the proxy's `host:port` (for example `127.0.0.1:1055`) with
 `ENVOY_ALLOW_REMOTE_NATS=1`, and every NATS connection then goes through the proxy, which is
 handed each server's host name unresolved.
-Dispatch's server creates and updates the `ENVOY_NOTIFICATIONS` stream as the Envoy listener
-does, so give it the listener's `ENVOY_NATS_REPLICAS` and `ENVOY_STREAM_MAX_BYTES`
-([Running the listener](/legion/dispatch/envoy/#running-the-listener)): it creates the stream and
-its webhook redelivery bucket with that many copies, raises one it finds with fewer, raises a
-smaller byte limit, or none, to its own, never lowers either, and with no byte limit of its own
-keeps the one the stream has. The stream holds the most copies and the largest limit any Envoy
-program of the deployment carries, so a clustered deployment sets both alike in every listener and
-in Dispatch's server. Like the listener, it reads the stream again every 30 seconds and raises
-copies and a limit a start with other settings lowered
-([Keeping the stream](/legion/dispatch/envoy/#keeping-the-stream)).
+Dispatch never creates or changes `ENVOY_NOTIFICATIONS`.
+Before starting Dispatch on a new bus, start a [shared Envoy listener](/legion/dispatch/envoy/#running-the-listener) and wait for it to provision the stream.
+Dispatch waits up to five seconds to connect, then up to five seconds for a stream read.
+If the stream exists, Dispatch starts.
+If NATS confirms it is missing, Dispatch exits with an error before binding a port.
+If Dispatch cannot connect or cannot read the stream, it logs the problem and starts serving.
+It checks again after connecting and while connected, and the outbox retries unpublished events once the stream is available.
+
+Dispatch uses `ENVOY_NATS_REPLICAS` only for its webhook redelivery bucket.
+It creates the bucket or raises its replica count when the sweep opens it.
+Set `ENVOY_STREAM_MAX_BYTES` on the listener alone.
+Dispatch ignores the setting and warns at startup if it is set.
 
 People sign in through a Cognito sign-in pool or with Google directly by default, and Dispatch
 names each person by their lowercase email. `DISPATCH_IDENTITY=iap` names people from the
 assertion Google Cloud's Identity-Aware Proxy signs instead
 ([Behind Identity-Aware Proxy](#behind-identity-aware-proxy)).
-`DISPATCH_IDENTITY=header:<Header-Name>` names people by a request header; it is for
+`DISPATCH_IDENTITY=header:X-Dispatch-User` names people by the `X-Dispatch-User` header; it is for
 tests and local harnesses only, needs `DISPATCH_IDENTITY_HEADER_TRUSTED=1`, and refuses every
 `DISPATCH_SIGNIN_*` setting. Serve Dispatch over HTTPS. `DISPATCH_INSECURE_COOKIE=1` is only for
 trying it over plain HTTP on your own machine.
@@ -104,7 +109,8 @@ start, naming what is wrong.
 
 The Google client to create, in the Google Cloud console of the organization whose Workspace it
 is, is a **web application** OAuth client with `<DISPATCH_SERVER_URL>/auth/callback` as an
-authorized redirect URI. Set its OAuth consent screen's user type to **Internal**, so that only the
+authorized redirect URI, and `<address>/auth/callback` for each served address ([More than one address](#more-than-one-address)).
+Set its OAuth consent screen's user type to **Internal**, so that only the
 organization's own accounts can complete the sign-in at Google. Google accepts an `https` redirect
 whose host ends in a public suffix, or plain `http` to a loopback address such as
 `http://127.0.0.1:8766/auth/callback` for a server on your own machine. Its client ID and secret
@@ -123,9 +129,12 @@ and goes through. Logout ends Dispatch's session only, not the issuer's.
 
 Dispatch does not need the issuer to start. It reads the issuer's settings in the background,
 retrying until the issuer answers, and until then a sign-in answers `503 SIGNIN_UNAVAILABLE` while
-agents, and people whose hour has not lapsed, are served. A sign-in started on one server completes
-on whichever server the issuer sends the browser back to, since what it needs travels in a signed
-cookie, as long as every server has the same `DISPATCH_SERVER_URL`.
+agents, and people whose hour has not lapsed, are served. A sign-in whose ID token Dispatch cannot
+check, because the issuer's key set cannot be read, answers `503 SIGNIN_UNAVAILABLE` too, never a
+refusal, and the person's next sign-in after the keys can be read again goes through. A sign-in
+started on one server completes on whichever server the issuer sends the browser back to, since
+what it needs travels in a signed cookie, as long as every server has the same
+`DISPATCH_SERVER_URL` and `DISPATCH_SERVED_ORIGINS`.
 
 A person is their email address, so an address that passes from one account to another is one
 person to Dispatch. With Google directly, Dispatch also records the Google account (its `sub`,
@@ -162,6 +171,94 @@ return to domain mode unprotected: the same Google account signing in again find
 `sub` still on the row, so nothing ends sessions a pool-era cookie still held. Everyone then signs
 in again under the new issuer; a refresh token left from the old one would be refused at the
 first hourly confirmation, and is still redeemable at the old issuer until it is revoked there.
+
+## More than one address
+
+Dispatch serves a list of addresses.
+`DISPATCH_SERVER_URL` is the first one, the canonical address.
+`DISPATCH_SERVED_ORIGINS` lists the others, comma-separated, such as `https://a.example.test,https://b.example.test`.
+Each entry is an `http` or `https` address with no path, written as a browser writes it: a lowercase scheme and host, and no default port.
+Dispatch compares the `Origin` that a browser sends with an entry as written, so it refuses to start on any other spelling.
+
+Dispatch picks the address a request came to by the request's `Host` alone.
+It compares the host name without regard to case or a trailing dot, and the port as a number, where the scheme's default port (443 for `https`, 80 for `http`) is equal to no port.
+A forwarded header, such as `X-Forwarded-Host`, picks nothing.
+A request to a served address is answered as that address:
+
+- A write from a page there must come from that address.
+
+- Google sign-in starts there and ends at that address's `/auth/callback`, so the Google client lists the callback of the canonical address and the callback of each served address.
+
+- A signed agent request may name that address.
+
+- The session cookie is the canonical address's cookie, host-only on the served host, so a person signed in at one address is not signed in at another.
+
+A request to the same host at another port, or to a host that no setting names, is answered as the canonical address.
+
+`DISPATCH_FORMER_ORIGINS` lists, in the same way, the addresses Dispatch served before.
+A link to a Dispatch page written at a served or a former address is a reference to that page, in the server and in the web app, and the web app opens it at the address the reader is on.
+A former address takes no sign-in and no write made as a person.
+At a former address, at any port:
+
+- `/auth/start` and `/auth/callback` answer `404`.
+
+- Every write that carries a session cookie or an Identity-Aware Proxy assertion, and no `Authorization` header, answers `403` "invalid request origin", whatever its `Origin`.
+
+- A document socket (`GET /ws/doc/<id>`) opened with a session cookie or an Identity-Aware Proxy assertion answers the same `403`, because it carries edits as the person.
+
+- A signed agent request that names the address is refused.
+
+- A read, and an agent's write that carries an `Authorization` header, are answered as at the canonical address.
+
+So a former address passes no cookie check, no sign-in and no proof check.
+
+No two addresses of Dispatch share a host name: the canonical address, the served addresses and the former addresses, compared by name at any port.
+Dispatch refuses to start on two addresses with one host name, on an entry spelt otherwise, on either list without `DISPATCH_SERVER_URL`, and on either list with `DISPATCH_DEV_SIGNIN=1`.
+It also refuses a former address on the host name of a `DISPATCH_PROOF_ORIGINS` entry.
+The web app reads the list from `GET /auth/whoami`, which names the canonical address, each served address and each former address, in that order.
+The `dispatch` command reads the same list from `GET /api/v1/whoami`, so a link at any of them is the same reference.
+Each line of the access log names the `Host` of its request in `host`, so you see which addresses callers still use before you remove one.
+
+To move from one address to another, such as from a tailnet address to a load balancer's, serve both for a while and then the new one alone:
+
+1. Serve both addresses.
+   Set `DISPATCH_SERVER_URL` to the load balancer's address, which makes it the canonical address.
+   Set `DISPATCH_SERVED_ORIGINS` to the tailnet address, which keeps it served.
+   On `envoy-infra`'s `gcp:Dispatch`, set `publicOrigin` to the load balancer's address and keep the tailnet inputs: the tailnet name is then a served address.
+   List the callback of each address in the Google client first.
+
+2. Read the access log's `host` until no caller that matters uses the tailnet address.
+
+3. Serve the load balancer's address alone.
+   Move the tailnet address from `DISPATCH_SERVED_ORIGINS` to `DISPATCH_FORMER_ORIGINS`.
+   On `gcp:Dispatch`, unset the tailnet inputs and list the tailnet name in `formerOrigins` (`packages/envoy/infra/README.md`, "Moving from the tailnet address to a load balancer's address").
+
+A server closes its listener when its stop signal arrives, and then has 30 seconds to answer the requests it holds and stop.
+So a connection that a load balancer opens after the signal is refused.
+On `gcp:Dispatch`, two inputs set how the server's pod stops:
+
+- `preStopSeconds`, 5 by default, is how long the pod waits before the signal.
+  The server keeps answering during the wait, while the pod's removal from routing reaches every proxy and load balancer that sends to it.
+
+- `terminationGracePeriodSeconds`, 35 by default, is the pod's grace period.
+  It holds the wait and then the server's 30 seconds, so `gcp:Dispatch` refuses one under `preStopSeconds` plus 30.
+
+A load balancer that takes longer than 5 seconds to stop sending requests to a stopping pod needs a longer wait, and a grace period raised with it.
+
+## Frames and the page policy
+
+Every page Dispatch serves carries `Strict-Transport-Security: max-age=31536000; includeSubDomains`, `X-Content-Type-Options: nosniff` and a Content-Security-Policy in report-only mode, and every file it serves carries `nosniff`.
+The report-only policy allows Dispatch's own scripts alone: `'self'`, and each inline script of the page served by that script's SHA-256, the browser RUM configuration element among them when RUM is on, which Dispatch reads from the page it serves, so a new build of the web app needs no change to the server.
+It blocks nothing: a browser sends each thing the policy would refuse to `POST /api/csp-reports`, and Dispatch logs the report's directive, the blocked origin and the page path, never a whole address, and counts it ([Metrics](#metrics)).
+A later change enforces the policy once the reports show what Dispatch's own pages need.
+
+Every page refuses to be shown in a frame of any site, with `Content-Security-Policy: frame-ancestors 'none'` and `X-Frame-Options: DENY`, but one: an issue's conversation page, `/issues/<key>/conversation`, which another site can show in a panel.
+Dispatch matches that page on the path as the browser sent it, so a path that only cleans to it, with a trailing slash, an encoded slash, or dot segments behind an encoded slash, is another page and refuses every frame.
+`DISPATCH_CONVERSATION_FRAME_ORIGINS` names the sites that may frame it, comma-separated, such as `https://evals.example,https://dashboards.example`.
+That page then carries `frame-ancestors` with those origins alone and no `X-Frame-Options`, which can name no site.
+Unset or empty, the conversation page carries no frame protection, as it did before any page carried one, and every other page still refuses every frame.
+Dispatch refuses to start on an entry that is not an `https` origin written as a browser writes it, or that is on the host name, at any port, of one of its own addresses (`DISPATCH_SERVER_URL`, a served or a former address, a `DISPATCH_PROOF_ORIGINS` entry).
+On `gcp:Dispatch`, the input `conversationFrameOrigins` sets it (`packages/envoy/infra/README.md`).
 
 ## Behind Identity-Aware Proxy
 
@@ -259,13 +356,15 @@ with Docker, Bun, and Go installed:
    packages/envoy/scripts/dev-postgres.sh
    ```
 
-   It runs a container named `dispatch-pg` on `127.0.0.1:55432` from a pinned image, pgvector on
-   PostgreSQL 18 (Dispatch's migrations need its `vector` extension, and 18 is the version
-   Dispatch's tests and dev databases run), and starts or reuses that container when it is already
-   there. The migrations also need `btree_gin`, a contrib extension that PostgreSQL includes, and a
-   migration creates each of the two extensions. A `dispatch-pg` made from another image or
-   PostgreSQL major is refused, with the commands that dump its databases and restore them into a
-   new container on the right one.
+   It runs a container named `dispatch-pg` on `127.0.0.1:55432` from a pinned image, pgvector on PostgreSQL 18 with `pg_textsearch` 1.5.1 preloaded.
+   PostgreSQL 18 is the version Dispatch's tests and dev databases run.
+   It starts or reuses that container when it is already there.
+   Dispatch's migrations need `vector`, `btree_gin` (a contrib extension that PostgreSQL includes) and `pg_textsearch`.
+   A migration creates each of the three extensions.
+   A server must load `pg_textsearch` in `shared_preload_libraries`, or its migration fails and the boot says so.
+   On Cloud SQL, the database flag `cloudsql.enable_pg_textsearch` loads it, which restarts the instance.
+   A `dispatch-pg` made from another image or PostgreSQL major is refused, with the commands that dump its databases and restore them into a new container on the right one.
+   So is one whose server does not preload both `pg_stat_statements` and `pg_textsearch`, a stopped one created without `-c pg_textsearch.compress_segments=off`, which the script does not start, and a running one whose server reports `pg_textsearch.compress_segments` as anything but `off`: pg_textsearch 1.5.1 cannot read a compressed posting block near a segment's end.
 
 2. Build the web app:
 
@@ -309,9 +408,10 @@ Sign in, then open **Settings**:
 
 - **Projects**: create your first project, with a key such as `CORE` and a name.
 - **Projects → Default assignee**: name the person each project's unowned work lands on, in the
-  projects table's own column. An issue created with no assignee, by an agent on the shared token
-  and under no parent that names one, goes to that person, and so does every question on an issue
-  nobody holds. Every project names one, so the page moves a default from one person to another
+  projects table's own column. An issue created without `unassigned: true` or an assignee, by an
+  agent on the shared token and under no parent that names one, goes to that person. A question
+  without an explicit recipient on an unassigned issue also reaches that person. Every project
+  names one, so the page moves a default from one person to another
   and clears none. A person moves it here, and an agent names a project's first one in the call
   that creates the project.
 - **Projects → Default repository**: name the repository each project's work is done in, in the
@@ -338,13 +438,37 @@ Sign in, then open **Settings**:
 - **Agent tokens**: make a token for each agent you run.
   [Dispatch for agents](/legion/dispatch/for-agents/#connecting-an-agent) covers the rest.
 
+## Rewrite and Define
+
+Rewrite lets a person have an open question rewritten for them, and Define has the words they select defined ([Rewrite](/legion/dispatch/inbox-and-asks/#rewrite), [Define](/legion/dispatch/inbox-and-asks/#define)).
+Both are off until you set their model group, and on whenever it is set.
+
+| Setting | Values | Default |
+| --- | --- | --- |
+| `DISPATCH_REVIEWER_RULES`: the rule sets a rewrite and a definition apply | a comma list of `noslop`, `phrases`, `reader_words` and `ask_parts` | `noslop,phrases,reader_words,ask_parts` |
+
+Their model group is `DISPATCH_REWRITE_DEFINE_MODEL_*`.
+It takes `_KIND` (`azure` or `anthropic`), `_ENDPOINT`, `_DEPLOYMENT` and `_TOKENS_PER_MINUTE`, and `_API_VERSION` and `_SCOPE` for `azure` or `_KEY_FILE` for `anthropic`.
+An `azure` group signs in with the same keyless Azure settings as the embedder.
+An `anthropic` group's `_ENDPOINT` is https, or http to a host inside the cluster (localhost, a loopback address, or a Service name ending `.svc` or `.cluster.local`), since each call carries the group's key.
+The group is unset by default.
+A group set in part, a setting its kind does not read, and an http endpoint outside the cluster stop Dispatch from starting, naming the setting.
+
+Every caller of one model deployment in a Dispatch process shares one quota, which `DISPATCH_MODEL_DEPLOYMENT_QUOTAS` sets as `name=tokens_per_minute,…`.
+Each call holds its prompt's estimated tokens and its whole reply bound, 32,768 tokens, before it is sent.
+Dispatch does not start when the group's `_TOKENS_PER_MINUTE`, or its deployment's quota, is not more than the least a call is charged: that bound and the shortest system prompt of a rewrite or a definition.
+So set well more: the group makes at most about ceiling / (bound + prompt) calls a minute.
+Nor does Dispatch start when `DISPATCH_AZURE_CHAT_TOKENS_PER_MINUTE`, or the quota of the answerer's deployment, is not more than the least an answerer call is charged: its rules and its search tool, which every call sends.
+
+The full list of settings is in [Configuration](/legion/dispatch/reference/configuration/), and the server's guide (`packages/envoy/cmd/dispatch/README.md`, "Rewrite and Define") says what each part does.
+
 ## Health check
 
 `GET /healthz` needs no credential. It answers `200` while the server can serve requests, which is
 while Postgres answers:
 
 ```json
-{"ok":true,"db":true,"nats":null,"files":null,"signin":null,"service_tokens":null,"github":null,"commit":null,"fleet_commit":null,"schema_version":121,"outbox_publisher":false}
+{"ok":true,"db":true,"nats":null,"missing_streams":null,"files":null,"signin":null,"service_tokens":null,"github":null,"commit":null,"fleet_commit":null,"schema_version":121,"outbox_publisher":false}
 ```
 
 It is a readiness check, not a liveness check: it fails while the database cannot be reached, so a
@@ -357,6 +481,9 @@ balancer's or Kubernetes' readiness probe at it.
 - `nats` is whether NATS is connected, or `null` when NATS is turned off. A server serves while NATS
   is down, so it never decides `ok` or the status, and a NATS that stops answering without closing
   the connection reads `false` within three seconds.
+- `missing_streams` is `[]` if the last stream read found `ENVOY_NOTIFICATIONS` and `["ENVOY_NOTIFICATIONS"]` if it confirmed the stream was missing.
+  It is `null` when presence is unknown or NATS is turned off.
+  It reports a cached result and does not decide `ok` or the status.
 - `files` is whether the file store's bucket (`DISPATCH_FILE_STORE_BUCKET`) answered within two
   seconds, or `null` when no bucket is set. It never decides `ok` or the status: a bucket that
   stops answering is `200` with `files: false`, so an outage of the bucket fails uploads and
@@ -376,8 +503,8 @@ balancer's or Kubernetes' readiness probe at it.
   server publishes at a time, so a healthy server can say `false`, and it always does when NATS is
   turned off. It never decides `ok` or the status.
 
-A check that needs NATS, the bucket or sign-in asserts `nats: true`, `files: true` or `signin: true`
-itself.
+A check that needs the notification stream asserts both `nats: true` and `missing_streams: []`.
+A check that needs the bucket or sign-in asserts `files: true` or `signin: true` itself.
 
 ### GitHub reads
 
@@ -432,7 +559,7 @@ that the GitHub client counts on every request a pass sends:
 
 - GitHub gave no answer: a network error, the client's own 20-second timeout, or a body the client
   could not read or that was past its size limit.
-- GitHub answered with a 5xx status or with 401.
+- GitHub answered with a 408, a 5xx status or 401.
 - A rate limit: a 429, a 403 that carries a limit, a GraphQL answer that reports a limit (also
   with status 200), or a limit already recorded that held the request before it was sent.
 
@@ -495,7 +622,7 @@ counts.
 ## Metrics
 
 `GET /metrics` needs no credential either, so whoever reaches the server's HTTP port can read it.
-It answers in the Prometheus text format with two counters and four gauges.
+It answers in the Prometheus text format.
 `envoy_dispatch_outbox_publish_failures_total` counts each destination of an event publish that
 was not reached, labelled `reason`. `denied` is a publish NATS refused under the server's own
 grant, `refused` one NATS refuses however often it is retried, `unanswered` a forward NATS took
@@ -512,9 +639,13 @@ here rather than with the failures above, and its event's back-off is logged at 
 (`dispatch outbox: event waits for its role's holder`). An event that reaches the dead-letter
 threshold logs at ERROR however it was held.
 
-A copy of a comment's mention waits until every earlier event of its issue that a session may
-take first has been published, so the session takes them in order. The wait has no limit, so it
-shows. `envoy_dispatch_mention_sends_held` counts the mention sends that wait, and
+A copy of a comment's mention waits until every earlier event of its issue that its recipient may
+take first has been published, so the recipient takes them in order. The recipient is the
+mentioned session, or, for a mention Dispatch publishes for a role no live session holds, that
+role: such a copy waits behind an earlier event the outbox still owes the issue's topics, any
+session, or the role itself, and, where the listener keeps the copy, the first session that holds
+the role live takes the role's kept copies in the order they were kept. The wait has no limit, so
+it shows. `envoy_dispatch_mention_sends_held` counts the mention sends that wait, and
 `envoy_dispatch_mention_send_held_oldest_seconds` is how long the oldest of them has waited.
 `envoy_dispatch_outbox_fallback_copies_held` and
 `envoy_dispatch_outbox_fallback_copy_held_oldest_seconds` are the same for the copies the outbox
@@ -523,6 +654,158 @@ and anyone who reaches the port reads this endpoint. A copy that waits a minute 
 that names the owner, the earlier event and that event's last publish error. The cause is the
 earlier event's failed publish, which logs `dispatch outbox: publish event` at ERROR at each
 attempt and counts in `envoy_dispatch_outbox_publish_failures_total`.
+
+Four more counters count events worth watching.
+`envoy_dispatch_document_replacements_unguarded_total` counts the whole-document uploads that
+replaced a document without naming the version they replace, which Dispatch takes unchecked until
+every client names one, and `envoy_dispatch_file_replacements_unguarded_total` counts the same for
+files and pictures. `envoy_dispatch_result_roles_named_total` counts the result writes whose body
+named a role, labelled `held`: `yes` where that role is the one Dispatch recorded, `no` where it is
+not. `envoy_dispatch_search_record_failures_total` counts the search records that could not be
+stored; each of those searches still answered.
+
+The other three series count this server's calls to GitHub, from every part of Dispatch, the calls
+signed with the App's own credential included. `envoy_dispatch_github_requests_total` counts each
+call, labelled `installation`, `resource`, `caller` and `status_class`. `installation` is the
+installation whose token the call carried, `app-<id>` for a call the App's own credential signed
+(the App's id, else its client ID), or `none`. `resource` is the budget GitHub named for the call
+(`core`, `graphql`, `search` or another), or `none` where the answer named none or there was no
+answer. `caller` is the part of Dispatch that made the call, one of the kinds the
+[rate reading](#github-rate-reading) lists. `status_class` is `2xx`, `3xx`, `4xx`, `5xx`, or
+`error` for a call that got no answer. `envoy_dispatch_github_request_seconds` is a histogram of the
+seconds each call took to its answer's headers or to its error, labelled `resource` and `caller`,
+in buckets up to 20 seconds, the client's own limit on a call.
+`envoy_dispatch_github_graphql_points_total` counts the GraphQL points that the calls with an
+installation's token cost, labelled `installation` and `caller`: how far each answer raised
+GitHub's used count over the largest this server had read in that hour, none for the first answer
+of an hour. GitHub's used count covers the whole installation, so a rise can include points another
+server or program spent. An answer of `304 Not Modified` and a call to `GET /rate_limit` cost
+nothing and are in none of the three. No label holds a repository, a path or a token.
+
+`envoy_dispatch_csp_reports_total` counts each Content-Security-Policy report that `POST /api/csp-reports` took, labelled `directive`, the directive the report names, or `other` for a name the CSP standard does not have, and `format`, `csp-report` or `reports+json`, the form the browser sent it in.
+`envoy_dispatch_csp_reports_refused_total` counts each request the route refused, labelled `reason`: `too_large` for a body over 64 KiB or of more than 100 reports, `not_a_report`, `content_type`, and `rate` past the route's limit of 10 reports a second with a burst of 100, for each server process.
+A refused request writes no report line, so the two together say whether the count of reports is whole.
+Both labels take a fixed set of values, though anyone who reaches the route writes them.
+
+## GitHub rate reading
+
+Each server with the GitHub App's private key reads the App's rate counters: at start, every 10
+minutes, and in the last minute before each counter reset of any installation. A reading is due 45
+seconds before a reset, or at once when the reading before it ended inside that last minute. Each
+reading lists the App's installations, reads first the ones in a counter's last minute, and logs
+one `github_rate_reading` line for each of them to stderr. The line is JSON, though the rest of the
+log is text, so a log store such as Cloud Logging keeps its fields. A reading costs each
+installation one REST core call, and one more when the server lists the installation's
+repositories again: at its first reading, and after GitHub no longer has the repository it read
+before. It holds:
+
+- `program` (`dispatch`), `process` (the server's host name) and `project` (empty).
+- `app_id`, `app_slug`, `owner` and `installation_id`, which name the installation, and
+  `installations`, how many installations the list held. The App's id and slug come from the
+  fresh installation list, which names both for each installation, so a renamed App does not keep
+  its old slug until the server restarts. The server asks GitHub's `GET /app` only when the list
+  names neither, and a failure there fails no reading.
+- `permissions`: each permission the installation grants the App, with its access, as the
+  installation list named them. It is `{}` when the list named none, and it is on the line of a
+  reading that failed too. A permission the list names with a value that is not text is left out.
+- `before_reset`, true when the line was written in the last minute before a reset of one of this
+  installation's counters, including on a regular pass. A reading that failed there is a
+  `before_reset` line too, with its `error`: that minute was tried and read nothing. Once a line of
+  an installation is written in a counter's last minute, the server takes no other reading for
+  that reset, even when GitHub's next answer names the reset a second later. If that line failed,
+  the hour has no last-minute reading of that counter: the server does not ask GitHub again until
+  the reset.
+- For the REST core counter and the GraphQL counter: `core_used`, `core_limit` and `core_reset`,
+  and `graphql_used`, `graphql_limit` and `graphql_reset`, with each reset in RFC 3339 UTC. The
+  used count is the largest observed in the established window, not necessarily the latest answer.
+- `core_own` and `graphql_own`: the calls this server made on that counter since its last reset,
+  by the part of Dispatch that made them. Those are `architecture_import`, `delivery_reconcile`
+  and `ci_reconcile` (three of the loops above; the import a push of a source's branch starts
+  counts as `architecture_import` too), `ci_verify` (the CI verify loop), `merge_window` (the
+  merge window's reconcile and its evaluator), `merge_group_cancel` (the cancel worker),
+  `merge_bot` (the merge bot's reads), `webhook_intake` (the delivery intakes), `results`
+  (the results read, whichever route reads it), `proxy` (the GitHub proxy), `api` (every other
+  route of the API), `rate_reading` (the reading itself) and `other` (a call no part of Dispatch
+  names, which none makes). `webhook_redelivery` appears only if the sweep calls GitHub with an
+  installation's token; today it calls with the App's own credential alone.
+
+A reading of an installation that has used its whole budget still carries the counters. Its reads
+are sent even while the server holds back its other reads of that installation, and GitHub names
+the counter in a refusal too: about 6 + 2N core calls an hour of each such installation from each
+server, N being the App's installations. A secondary limit is different: GitHub asks a client to
+send nothing while one holds, and may ban an integration that goes on. So once GitHub answers one
+of this server's calls with an installation's token with a secondary limit, the server sends that
+installation's reading nothing until the end GitHub asked for (its `Retry-After`, else a minute,
+at most an hour), and the line carries the hold as its `error`. A reading that fails carries
+`error` in place of the counters: for example, when GitHub refuses the installation's token, does
+not answer, or a counter resets before the server reads its own-call counts. A zero-used answer
+is an idle counter: it starts no window and moves none. While a window is live, a non-idle reset
+more than five minutes from its first reset produces a separate `github_rate_conflict` diagnostic.
+For the reading's own conflicting answer, it carries `counter`, raw `core_used`, `core_limit`
+and `core_reset` (or the `graphql_` fields), and the reading's `program`, `process`, `app_id`,
+`owner` and `installation_id`. Its reason is in `conflict`; the diagnostic has no `error` field.
+Include those raw used counts when measuring an owner's hourly peak: they can exceed the held
+counters on the normal reading, which also has no error.
+Accepted resets cannot extend the window beyond five minutes after its first reset. Each
+accepted answer's own reset schedules its last-minute reading. A new window starts only after
+the stored reset passes. An `error` holds at
+most 1,024 bytes: a longer one is cut at a whole character and ends with the length it was cut
+from. So a reading logs a line for each installation listed. A list that fails, or that holds no
+installation, logs one line with its `error` and no `permissions`. A reading that fails keeps the
+resets the server read before, so the reading before those resets is still taken.
+
+GitHub counts every caller of an installation together. Its used counts are REST requests or
+GraphQL points, while the server's own counts are answered calls. A GraphQL query can cost several
+points, and a refused REST call can cost nothing, so subtracting the own counts does not measure
+the use of the other servers or programs. A call that only the App's own credential makes, such as
+the webhook redelivery sweep's, the installation list, an installation lookup or a token mint, is
+charged to no installation, so neither own count holds it: the line's `app_jwt_own` counts those
+calls instead, every one GitHub answered since the server started, by the part of Dispatch that
+made them. `/metrics` counts them with every other call (`envoy_dispatch_github_requests_total`,
+under the installation `app-<id>`), a call GitHub did not answer among them, with the status class
+`error`. No count holds a call to GitHub's `GET /rate_limit` endpoint, nor an answer of
+`304 Not Modified`, which GitHub does not charge. A read of a repository that is named
+`rate_limit` is counted.
+
+### Native cost receipts
+
+Dispatch also emits `github-native-cost-receipt/v1` JSON records to stderr from its one shared
+GitHub counter. The stream starts before its installation-sending clients, keeps one immutable
+execution ID across the interval, checkpoints every minute even without requests, and closes at
+orderly shutdown. Keep each participant's full stream from its opening receipt through its close
+or its first checkpoint after the approved interval, including requests that span a boundary. A
+restart is a new participant, even on the same host.
+
+The legacy own-call fields above remain counts. Native receipts keep HTTP-attempt counts,
+answered REST request units and received GraphQL primary points separate, by caller and
+installation. REST request units include answered 304 and `/rate_limit` requests; they do not
+claim charged REST points. A GraphQL price, including zero, is retained before pacing or an
+early error return and is not discarded by a reset change.
+
+Use the shared reader, built from its pinned checkout root, with an approved
+`github-native-cost-manifest/v1` manifest:
+
+```sh
+BIN=/absolute/owned/scratch/github-native-cost
+MANIFEST=/absolute/path/manifest.json
+go -C packages/envoy build -o "$BIN" ./cmd/github-native-cost
+"$BIN" --manifest "$MANIFEST"
+```
+
+Run the binary directly, not with `go run`, to preserve `PASS`/exit 0, `FAIL`/exit 3 and
+`UNKNOWN`/exit 4. The manifest fixes the prospective half-open interval, deployed revision, App,
+caller, repositories, sending installations and separate native budgets before outcomes. Supply
+independent deployment/process membership for every eligible execution, including quiet senders,
+joins and leaves; do not derive that population from cost logs. The reader checks the supplied
+population against stream sequences, attempt pairing and start/closing coverage, but cannot
+authenticate the census or its approval. Missing membership or receipts, unknown installations,
+unfinished or unpriced judged-caller attempts and unbounded timeout penalties leave the result
+`UNKNOWN`, without a passing budget verdict. Boundary uncertainty is reported as lower/upper
+amounts: PASS requires every upper amount within budget; FAIL requires a lower amount above
+budget with complete evidence. Sampled installation usage is never a caller charge or budget,
+and reading-only historical inputs remain `UNKNOWN`. `packages/envoy/githubrate/native-cost.md`
+publishes the complete schemas, membership rules, JSON result fields and reusable
+PASS/FAIL/UNKNOWN fixtures.
 
 ## Behind a proxy
 
@@ -544,6 +827,23 @@ instead: a closed issue's document, and also a page on an open issue whose `sche
 longer matches the server's, such as a tab left open across an upgrade. A proxy whose idle timeout
 is longer than about 20 seconds therefore never closes either one.
 
+`DISPATCH_TRUSTED_PROXY_RANGES` lists the proxies whose `X-Forwarded-For` Dispatch trusts: comma-separated CIDR ranges, each written as its network, such as `10.129.0.0/23`.
+It is empty by default, so Dispatch trusts no proxy, and a range of length 0, such as `0.0.0.0/0`, refuses the start.
+So does an IPv4-mapped IPv6 range, such as `::ffff:10.129.0.0/119`, which no peer is ever inside, since Dispatch reads each peer's address as the IPv4 address it holds: write it as an IPv4 range.
+The setting decides the caller address of each request, which the access log names in `address` and the broker token check's per-address limit counts.
+From a listed proxy, the caller address is the entry second from the right of the one `X-Forwarded-For` line: the client address that a proxy such as Google's internal Application Load Balancer appends before the address of its forwarding rule.
+An IPv6 client is keyed by the /64 that holds its address, since one host or one site holds a whole /64.
+Dispatch never reads an entry to the left of it, because the caller wrote it.
+A request from a listed proxy whose header that proxy could not have written is answered `400` with the code `FORWARDED_FOR_INVALID`, before any credential is read.
+Such a header is not one line, holds fewer than two entries, or has a second entry from the right that is no IP address.
+So a proxy that appends the client alone cannot be listed.
+A request from any other peer keeps the rightmost `X-Forwarded-For` entry as its caller address, or the connection's own address when there is none.
+On `envoy-infra`'s `gcp:Dispatch`, `trustedProxyRanges` renders the setting.
+
+Dispatch keeps an idle client connection open for 650 seconds.
+An internal Application Load Balancer keeps an idle connection to a backend for 600 seconds, a value Google fixes, and asks for a backend idle timeout above it.
+A server that closed an idle connection first could close it at the instant the balancer sent a request on it, and that request would fail with a `502`.
+
 ## Running more than one copy
 
 Dispatch runs as more than one server against one database, so a new version rolls out without
@@ -556,12 +856,13 @@ one. Three things have to be true first; Dispatch checks the first for you.
   servers that are running in the database, with a fingerprint of each key that reveals nothing of
   it, and a server whose keys a running server does not share refuses to start: it logs why,
   naming the other server and the steps of [changing the session key](#changing-the-session-key),
-  and exits before it serves anything. Before it exits it waits up to 15 seconds and one more
-  report (5 seconds) for the other server to stop reporting in, so a server started right after
-  another was killed, which never removed itself from the database, starts once the killed
-  server's record lapses; a server that is running keeps reporting in and keeps it refused. A
-  rolling update to a changed key stalls the same way on the first new server while the old ones
-  keep serving. A server that stopped reporting in for longer than 15 seconds (frozen, or cut off
+  and exits before it serves anything.
+  Before it exits it waits up to the [registry's live window](/legion/dispatch/reference/limits/) and one more
+  [heartbeat interval](/legion/dispatch/reference/limits/) for the other server to stop reporting in,
+  so a server started right after another was killed, which never removed itself from the database, starts once the killed server's record lapses.
+  A server that is running keeps reporting in and keeps it refused.
+  A rolling update to a changed key stalls the same way on the first new server while the old ones keep serving.
+  A server that stopped reporting in for longer than the [registry's live window](/legion/dispatch/reference/limits/) (frozen, or cut off
   from the database) is not counted meanwhile, so it checks its keys again before it counts once
   more: beside a running server whose keys it does not share, it logs why, finishes the requests
   it is answering, and exits 1.
@@ -574,25 +875,22 @@ one. Three things have to be true first; Dispatch checks the first for you.
   ([Migrations](#migrations)), because a rolling update runs both versions against the one
   database while it lasts.
 
-A second server also costs connections, and Postgres counts them per server. Each server opens up
-to 64 connections for requests, up to 27 for the work it runs once across the servers, the
-delivery intakes' holds and the keyword fill's hold,
-up to 8 for saving what people type in documents, up to 4 for loading
-documents, up to 2 for compacting documents, up to 2 for the background fill of documents'
-display trees, one for the health check, two for publishing
-notifications, up to 2 for reading where the event log is safe to stream from (the event horizon),
-and one for its entry in the list of running servers, which it renews every five seconds. It also
-holds up to five more open for as long as it runs. Four of them wait on Postgres notifications:
-one for delivery, one for the live socket's event-feed relay, one for publishing notifications,
-and one that the server shares for everything else, its document sessions and the waking of its
-background work when the rows that work reads change included. The other servers on the same
-database find each server by the name of that shared connection. The fifth sends the cursors of
-the server's document sessions and its questions and answers to the other servers about a
-document. It opens the first time the server has one to send. A document edit's own notification
-goes out in the transaction that writes the edit, and needs no connection of its own. That is 118
-connections for one server at its ceiling, and twice that for two, past a default Postgres's
-limit of 100. Check the database's connection limit before you start the second server: a limit
-sized for one server, with whatever else uses that database counted in, is the thing that runs
+A second server also costs connections, and Postgres counts them per server.
+Each server opens connections up to the [pool limits](/legion/dispatch/reference/limits/) for requests,
+for the work it runs once across the servers, the intakes' holds and the keyword fill's hold,
+for saving what people type in documents, for loading documents, for compacting documents,
+for the background fill of documents' display trees, for the health check, for publishing notifications,
+for reading where the event log is safe to stream from (the event horizon), and for its entry in the list of running servers,
+which it renews at the [registry heartbeat interval](/legion/dispatch/reference/limits/).
+It also holds [listener connections](/legion/dispatch/reference/limits/) open while it runs.
+The [connections that wait on Postgres notifications](/legion/dispatch/reference/limits/) are for delivery, the live socket's event-feed relay, publishing notifications,
+and one that the server shares for everything else, its document sessions and the waking of its background work when the rows that work reads change included.
+The other servers on the same database find each server by the name of that shared connection.
+A separate connection sends the cursors of the server's document sessions and its questions and answers to the other servers about a document.
+It opens the first time the server has one to send.
+A document edit's own notification goes out in the transaction that writes the edit, and needs no connection of its own.
+The [connection budgets for one server and for two servers](/legion/dispatch/reference/limits/) show why two servers at their ceiling exceed the default Postgres limit of 100.
+Check the database's connection limit before you start the second server: a limit sized for one server, with whatever else uses that database counted in, is the thing that runs
 out.
 
 What a reader sees while two servers are serving:
@@ -644,15 +942,28 @@ What a reader sees while two servers are serving:
   versions can still leave a page asking for files no server has.
 - A document that a server of the earlier version removes or makes again during the rollout can
   leave this version's record of it out of step: `envoy-dispatch census --store` then names it
-  `orphaned` or `gone`. Once the rollout is done, run `envoy-dispatch backfill-graph-store` for
-  `gone`; an `orphaned` line says `no in-band cure, unless an older build's removal made it during a two-build roll: this build's block-index tick then states that node gone`.
+  `orphaned` or `gone`. An `orphaned` line says `no in-band cure, unless an older build's removal made it during a two-build roll: this build's block-index tick then states that node gone`.
+- Once the rollout is done, run `envoy-dispatch backfill-graph-store`. It gives each run of the
+  command bar recorded before this version its interaction node, and it clears each `gone` line.
 - A comment that a server of the earlier version writes during the rollout, and a document block
   it indexes then, can keep a record that names no project: `envoy-dispatch census --store` then
   names it `unscoped`. Once every server runs this version, run
   `envoy-dispatch backfill-graph-store` again, which gives it its project.
-- The dashboard's **A new version is available** notice waits until every server runs one
-  version: while two versions are serving, nobody is told to reload. A page that fails to load one
-  of its files reloads itself, at most three times in five minutes.
+- The dashboard's build check offers **A new version is available** only once every server runs
+  one version, so while two versions are serving it tells nobody to reload. A page that receives
+  an event it cannot read offers the same notice at once, even during the rollout; a Reload then
+  can load the earlier version again, which offers it again at the next such event, and nothing
+  is lost. A page that fails to load one of its files reloads itself, at most three times in five
+  minutes.
+- Every page names its version to Dispatch. Once every server has run one version for an hour,
+  and no server of another version has run in that hour, Dispatch closes the live connection of a
+  page of another version, which then offers the same notice, even if its reader dismissed it,
+  and receives no live updates until it reloads. The hour counts from when the last server of
+  another version stopped, so a rollout that took longer, a rollback, and a rollout stopped
+  halfway and undone each give open pages their hour. A page in a background tab reloads itself
+  instead, within the same budget of three reloads in five minutes, unless it has a change still
+  being sent, an open dialog or a field with text in it. While two versions are serving, no page
+  is closed for its version.
 - Signing in works whichever server each step reaches, and a sign-in made on one server is good on
   the other.
 
@@ -663,9 +974,10 @@ earlier version again.
 
 ## Migrations
 
-Dispatch applies its database migrations every time it starts, before it serves anything. Servers
-starting together take turns, so a migration runs once. Each migration waits at most five seconds
-for a lock. When something holds the table longer, the start fails and names the migration and
+Dispatch applies its database migrations every time it starts, before it serves anything.
+Servers starting together take turns, so a migration runs once.
+Each migration waits for a lock up to the [default migration lock timeout](/legion/dispatch/reference/limits/).
+When something holds the table longer, the start fails and names the migration and
 what it waited on; end the holder, or let it finish, and start again.
 
 Dispatch records each migration it applies: the name and sha256 of the file the version first
@@ -699,21 +1011,18 @@ ran, as the auto-deployer does, which goes back to the image that was running. A
 database ran before this check is not detected: the first start records its own file. To see
 what a start would do, without changing the database, run
 `DATABASE_URL='<your database URL>' envoy-dispatch versions` with the image you mean to roll
-out, where the server would run, as you run its census. On the Kubernetes component
-(`packages/envoy/infra/README.md`, "The pods"), both run in a one-off pod of that image under the
+out, where the server would run. On the Kubernetes component
+(`packages/envoy/infra/README.md`, "The pods"), it runs in a one-off pod of that image under the
 app's account, with the app's Cloud SQL Auth Proxy sidecar and its `DATABASE_URL`; the README
 gives the commands.
 
-Before you roll a new version out, you can see what its migrations will touch:
-
-```sh
-DATABASE_URL='<your database URL>' envoy-dispatch census
-```
-
-It reads the database without changing it, and reports each pending migration's tables, their
-sizes, and any long-running transactions in the way. Run before a deploy, it is a gate: a census
-that refuses, such as one counting rows a migration would rewrite, should fail the deploy before
-any server moves. Dispatch repairs rows it already holds in code, at start, for that reason.
+Dispatch has no pre-deploy migration census: `envoy-dispatch census` with no flag exits 2. CI
+lints each migration a change adds with Squawk, a maintained PostgreSQL migration linter.
+Dispatch applies each migration at start under a lock timeout, with retries.
+Each transactional migration also runs under a five-minute statement timeout, which it can change
+with `SET LOCAL statement_timeout`. A concurrent index build or drop gets no runner-set statement
+timeout. A migration that exceeds its timeout fails that start.
+Dispatch repairs rows it already holds in code, at start, rather than in a migration.
 
 A new version rolls into the running one: every migration Dispatch ships is written to leave the
 version before it able to read and write the database, so both can run against it while the roll
@@ -729,7 +1038,7 @@ never happening: the one that adds each issue's repository (migration `0113`) ho
 until you clear the parent of an ancestor that still loads. That release was deployed with the
 running server stopped first, and no server older than it has run against the database since.
 
-The release that moves live updates onto one WebSocket per tab and keys every write (INFRA-258)
+The release that moves live updates onto one WebSocket per tab and adds keyed writes (INFRA-258)
 is one of those changes: deploy it with no server of the earlier version running. An earlier
 server ignores a write's `Idempotency-Key`, so while both run a write whose answer was lost can be
 run once by each: the page and the `dispatch` command both retry such a write, and its retry can
@@ -751,30 +1060,68 @@ writes that table, so every broadcast send fails while the rest of that version 
 before the deploy needs a reload: its event route is gone and it shows
 **Live updates unavailable**, and its broadcast body still carries a field the new server refuses.
 
-From that release on, every page write that could otherwise happen twice carries an
-`Idempotency-Key`, and Dispatch keeps each key's answer for 24 hours, so a change tried again after
-a lost answer, a timeout or an outage is made once. `PUT`, `DELETE`, and the sign-out
-(`POST /auth/logout`) carry no key; the first two are already idempotent and sign-out cannot create
-content twice. The `dispatch` command keys every `POST` and `PATCH` it makes. A page that has not
-heard back keeps trying and says so, and a script that calls the API itself can send a key of its
-own ([For agents](/legion/dispatch/for-agents/#the-http-api)).
+From that release on, every page write that could otherwise happen twice carries an `Idempotency-Key`.
+Dispatch keeps each key's answer for 24 hours, so a change tried again after a lost answer, a timeout or an outage is made once.
+`PUT`, `DELETE`, and the sign-out (`POST /auth/logout`) carry no key.
+The first two are already idempotent and sign-out cannot create content twice.
+The `dispatch` command keys its `POST` and `PATCH` writes, except for raw `dispatch api` requests.
+Its delivery-rank read uses an unkeyed `POST`.
+A page that has not heard back keeps trying and says so.
+A script that calls the API itself can send a key of its own ([For agents](/legion/dispatch/for-agents/#the-http-api)).
 
 The release that lets a project import its components from several repositories (migration
 `0117`) is deployed the same way: stop every server of the earlier version, or scale it to zero,
 before the new version starts, and never start a version older than it again. An older server
 cannot work with the new database: saving an architecture source fails with a server error, an
 import that changes a project's components fails, and an import of an empty architecture folder
-deletes the components of every source of the project. Its census refuses while any component
-belongs to a project with no architecture source, which only a change made directly in the
-database leaves behind; delete those rows on the version still running, then take the census
-again:
+deletes the components of every source of the project. That release's migration refuses while
+any component belongs to a project with no architecture source, which only a change made
+directly in the database leaves behind; delete those rows on the version still running, then
+start the new version again:
 
 ```sql
 delete from components c
 where not exists (select 1 from architecture_sources s where s.project_key = c.project_key);
 ```
 
+The first `legion-envoy` release that carries pull request #4274 serves `/api/v2` beside
+`/api/v1`, while the web app and the `dispatch` command stay on `/api/v1`. It needs no migration
+step of its own: the server serves both versions, so a page or a `dispatch` command of either
+release works against either while the release rolls.
+
 ## The HTTP API
 
-`GET /api/v1` lists every API route with its method, who may call it, and a description. The
-[HTTP API reference](/legion/dispatch/reference/api/) is the same list.
+Dispatch serves two versions of its API side by side. `/api/v2`, from the first `legion-envoy`
+release that carries pull request #4274, is the one to call: every list answers
+`{items, total, limit, offset}`, a query key a route does not
+declare is refused `400 QUERY_KEY_UNKNOWN`, and every write takes an `Idempotency-Key`.
+`GET /api/v2/delivery/measures`,
+`GET /api/v2/delivery/pipeline`, `GET /api/v2/delivery/timeline`, `GET` and
+`PUT /api/v2/settings/delivery`, `GET /api/v2/projects/{key}/legion/board`,
+`GET /api/v2/projects/{key}/legion/observations`, and `GET`, `PUT` and
+`DELETE /api/v2/projects/{key}/legion/daemon` keep their `/api/v1` shape, so the OpenAPI document
+lists no refusal codes for them, a query key they do not declare is not refused, and their `PUT`
+and `DELETE` take no `Idempotency-Key`.
+The observation-history route validates its own windows and paging at both versions.
+Invalid windows or repeated window/filter keys return `400 INVALID_QUERY`; invalid or repeated paging values return `400 INVALID_LIMIT` or `400 INVALID_OFFSET`.
+The test hooks under `/api/v2/_test/`, which a server
+serves only with `DISPATCH_TEST_HOOKS=1`, keep their `/api/v1` rules the same way.
+`GET /api/v2` lists every route with its method, who may call it, what it serves and a
+description, with no credential, and the [HTTP API reference](/legion/dispatch/reference/api/) is
+the same list.
+
+`/api/v1` is deprecated. `GET /api/v1` and the
+[HTTP API v1 reference](/legion/dispatch/reference/api-v1/) list its routes, which keep the
+answers they had but for a few fixes of this release (the `unsettled` member a document's text
+read adds among them), and from that release on an answer
+carries a `Deprecation` header and a `Link` header (`rel="successor-version"`)
+naming the `/api/v2` route that answers for it, or `GET /api/v2`. The web app sets no `User-Agent` of its own: its requests carry its
+browser's, so the access log does not name it.
+
+`/api/v1` ends at the instant `DISPATCH_API_V1_END` names, an RFC 3339 time with its offset, such
+as `2027-01-01T00:00:00Z`; `envoy-infra`'s `gcp:Dispatch` component sets it from its `apiV1End`
+input. While the instant is ahead, an `/api/v1` answer carries a `Sunset` header naming it.
+Once it has passed, a path under `/api/v1` answers `410 API_V1_ENDED`, pointing to
+`GET /api/v2`. Dispatch reads the clock on each request, so the end needs no restart, and it
+refuses to start on a value that is not an RFC 3339 time. Unset, `/api/v1` has no end: leave it so
+until no client you run still calls `/api/v1`, since such a client fails every call once it ends.

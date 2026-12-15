@@ -7,9 +7,7 @@
 package main
 
 import (
-	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -20,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
-	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
@@ -58,7 +56,7 @@ var personPodMapping = []string{
 
 // TestAPersonsPodReadsThePersonsAgentSecretWithNoApproval drives the REAL compiled broker on a
 // real Postgres. A local OIDC issuer stands in for the cluster's ServiceAccount token issuer
-// (BROKER_K8S_OIDC_ISSUER). The fake secrets store holds one secret, owned by ada at the agent
+// (BROKER_K8S_OIDC_ISSUER). The memory store's file holds one secret, owned by ada at the agent
 // tier. Each pod is the REAL compiled agent-secrets, which runs as a pod runs it: `enroll --pod
 // --service <its login service>` with the projected token of its own account, bound to its own
 // pod.
@@ -75,12 +73,13 @@ var personPodMapping = []string{
 //
 // It skips when BROKER_TEST_DATABASE_URL is unset, as every Postgres-backed broker test does.
 func TestAPersonsPodReadsThePersonsAgentSecretWithNoApproval(t *testing.T) {
+	t.Parallel()
 	databaseURL := storetest.URL(t)
 	issuer := oidctest.New(t)
 	clusterKey := issuer.PublishKey(t, "cluster-key")
 	store := &requesterStore{
-		path: filepath.Join(t.TempDir(), "fake-secrets.json"),
-		rows: []secrets.LocalSecret{requesterRow(personPodSecret, personPodPerson, policy.TierAgent, personPodSecretValue, nil)},
+		path: filepath.Join(t.TempDir(), "memory-secrets.json"),
+		rows: []memory.Secret{requesterRow(personPodSecret, personPodPerson, policy.TierAgent, personPodSecretValue, nil)},
 	}
 	store.write(t)
 	cli := buildAgentSecrets(t)
@@ -89,11 +88,10 @@ func TestAPersonsPodReadsThePersonsAgentSecretWithNoApproval(t *testing.T) {
 		"BROKER_DATABASE_URL=" + databaseURL,
 		"BROKER_LISTEN_ADDR=127.0.0.1:0",
 		"BROKER_PUBLIC_URL=http://127.0.0.1:0",
-		"BROKER_FAKE_SECRETS_FILE=" + store.path,
+		"BROKER_SECRETS_STORE=memory",
+		"BROKER_MEMORY_SECRETS_FILE=" + store.path,
 		"BROKER_K8S_OIDC_ISSUER=" + issuer.URL(),
 		"BROKER_K8S_OIDC_AUDIENCE=" + personPodAudience,
-		// Nothing is left in flight when the test ends, so the broker exits at once.
-		"BROKER_DRAIN_SECONDS=0",
 	}, personPodMapping...)})
 	base := "http://" + broker.Addr
 	if refused := recordsWith(broker.Boot, policy.RefusedMessage, nil); len(refused) != 0 {
@@ -191,6 +189,7 @@ func TestAPersonsPodReadsThePersonsAgentSecretWithNoApproval(t *testing.T) {
 //
 // It skips when BROKER_TEST_DATABASE_URL is unset, as every Postgres-backed broker test does.
 func TestAPersonsPodNamesItsProjectsThroughTheBinaries(t *testing.T) {
+	t.Parallel()
 	const (
 		privProject, elseProject = "PRIV", "ELSE"
 		privKey, privValue       = "ADA_PRIV_KEY", "ada-priv-value"
@@ -203,7 +202,7 @@ func TestAPersonsPodNamesItsProjectsThroughTheBinaries(t *testing.T) {
 		privProject: {Visibility: "private", Owner: privateOwner, Listed: []string{personPodPerson}},
 		elseProject: {Visibility: "private", Owner: privateOwner},
 	}
-	store := &requesterStore{path: filepath.Join(t.TempDir(), "fake-secrets.json"), rows: []secrets.LocalSecret{
+	store := &requesterStore{path: filepath.Join(t.TempDir(), "memory-secrets.json"), rows: []memory.Secret{
 		requesterRow(privKey, policy.OwnerShared, policy.TierAgent, privValue, map[string]string{policy.TagProject: privProject}),
 		requesterRow(elseKey, policy.OwnerShared, policy.TierAgent, "else-value", map[string]string{policy.TagProject: elseProject}),
 	}}
@@ -221,12 +220,12 @@ func TestAPersonsPodNamesItsProjectsThroughTheBinaries(t *testing.T) {
 			"BROKER_DATABASE_URL=" + databaseURL,
 			"BROKER_LISTEN_ADDR=127.0.0.1:0",
 			"BROKER_PUBLIC_URL=http://127.0.0.1:0",
-			"BROKER_FAKE_SECRETS_FILE=" + store.path,
+			"BROKER_SECRETS_STORE=memory",
+			"BROKER_MEMORY_SECRETS_FILE=" + store.path,
 			"BROKER_K8S_OIDC_ISSUER=" + issuer.URL(),
 			"BROKER_K8S_OIDC_AUDIENCE=" + personPodAudience,
 			"BROKER_PROJECT_ACCESS_URL=" + dispatch.URL,
 			"BROKER_PROJECT_ACCESS_TOKEN_FILE=" + tokenFile,
-			"BROKER_DRAIN_SECONDS=0",
 		}, personPodMapping...)})
 		requireHealthy(t, broker.Addr)
 		broker.AwaitRecord(t, "project access check", map[string]any{"state": "on"})
@@ -246,17 +245,12 @@ func TestAPersonsPodNamesItsProjectsThroughTheBinaries(t *testing.T) {
 		tokenPath := filepath.Join(t.TempDir(), podUID+"-token")
 		writeWhole(t, tokenPath, mintPodToken(t, issuer, clusterKey, personPodAdaAccount, personPodAudience, podUID))
 		session := requesterSession{name: podUID, runtimeID: podUID, person: personPodPerson, keyDir: filepath.Join(t.TempDir(), podUID)}
-		cmd := exec.Command(cli, "enroll", "--pod", "--service", personPodAdaService, "--pod-token-file", tokenPath, "--out", session.keyDir)
-		cmd.Env = append(agentSecretsEnv(base, session.keyDir), env...)
-		var out, errs strings.Builder
-		cmd.Stdout, cmd.Stderr = &out, &errs
-		var exit *exec.ExitError
-		if err := cmd.Run(); err != nil && !errors.As(err, &exit) {
-			t.Fatalf("agent-secrets enroll --pod as %s's pod %s: %v", personPodPerson, podUID, err)
-		}
-		t.Logf("$ %s agent-secrets %s\n< exit %d\n< stdout: %s\n< stderr: %s", strings.Join(env, " "), strings.Join(cmd.Args[1:], " "), cmd.ProcessState.ExitCode(), out.String(), errs.String())
-		session.enrollmentID = strings.TrimSpace(out.String())
-		return session, cmd.ProcessState.ExitCode(), errs.String()
+		args := []string{"enroll", "--pod", "--service", personPodAdaService, "--pod-token-file", tokenPath, "--out", session.keyDir}
+		ran := runAtStart(t, "agent-secrets enroll --pod as "+personPodPerson+"'s pod "+podUID, cli,
+			append(agentSecretsEnv(base, session.keyDir), env...), args...)
+		t.Logf("$ %s agent-secrets %s\n< exit %d\n< stdout: %s\n< stderr: %s", strings.Join(env, " "), strings.Join(args, " "), ran.exit, ran.stdout, ran.stderr)
+		session.enrollmentID = strings.TrimSpace(ran.stdout)
+		return session, ran.exit, ran.stderr
 	}
 
 	t.Log("--- ada's pod with AGENT_SECRETS_PROJECTS=PRIV enrols naming PRIV")
@@ -293,6 +287,7 @@ func TestAPersonsPodNamesItsProjectsThroughTheBinaries(t *testing.T) {
 // it, which shows that the loader reads the configured services: the refusal is the login
 // service's, not an empty service list. It needs no database.
 func TestASecretOwnedByAMappedAccountsLoginServiceIsRefusedAtLoad(t *testing.T) {
+	t.Parallel()
 	const (
 		loginOwnedSecret   = "PERSON_ADA_KEY"
 		serviceOwnedSecret = "SERVICE_KEY"
@@ -321,12 +316,12 @@ func TestASecretOwnedByAMappedAccountsLoginServiceIsRefusedAtLoad(t *testing.T) 
 	if err != nil {
 		t.Fatalf("config.Load of the person-pod deployment: %v", err)
 	}
-	if cfg.PodOperators[personPodAdaAccount] != personPodPerson || cfg.ServiceLogins[personPodAdaAccount] != personPodAdaService {
+	if cfg.PodOperators[personPodAdaAccount] != personPodPerson || cfg.ServiceLogins[personPodAdaAccount].Service != personPodAdaService {
 		t.Fatalf("config.Load maps %s to %q under login service %q, want %s under %s: the owner tag below must name a mapped account's login service",
-			personPodAdaAccount, cfg.PodOperators[personPodAdaAccount], cfg.ServiceLogins[personPodAdaAccount], personPodPerson, personPodAdaService)
+			personPodAdaAccount, cfg.PodOperators[personPodAdaAccount], cfg.ServiceLogins[personPodAdaAccount].Service, personPodPerson, personPodAdaService)
 	}
 
-	set := policytest.Current(t, secrets.NewLocal(
+	set := policytest.Current(t, memory.New(
 		policytest.Secret(loginOwnedSecret, personPodAdaService, policy.TierAgent, "login-owned-value"),
 		policytest.Secret(serviceOwnedSecret, registeredService, policy.TierAgent, "service-owned-value"),
 	), serviceNames(cfg)...).Get()

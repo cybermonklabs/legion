@@ -5,11 +5,13 @@ import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "re
 import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { KeymapProvider } from "../../shell/KeymapProvider";
+import { focusPageMain } from "../../shell/roving";
 import { presetPath } from "../issue-address";
+import { framesByHand } from "../outline-fixtures";
 import { CONTROL_LABELS } from "../page-words";
-import { TAB_STOP_ROW } from "../tree-focus";
+import { FAILED_READ_RETRY, TAB_STOP_ROW } from "../tree-focus";
 import { useIssueKeymap } from "../useIssueKeymap";
-import { FAILED_READ_RETRY, FailedReadLine } from "./failed-read-line";
+import { FailedReadLine } from "./failed-read-line";
 import { ViewStage } from "./stage";
 
 // A failed read's line, as each view drawn in the stage is to draw it. The views here are
@@ -190,6 +192,30 @@ test("a read that names its failures says each again while its line stays drawn,
     ).not.toBe(second);
     expect(view.getByRole("button", { name: "Retry" }), "a failure drew a new Retry").toBe(retry);
     expect(document.activeElement, "a failure took the focus off the Retry").toBe(retry);
+  } finally {
+    view.unmount();
+  }
+});
+
+// A screen reader says an alert as it is drawn, so a line that stands again for a failure it
+// already said is drawn with no live role: its words and its Retry are drawn as ever. A line
+// drawn with nothing said of it speaks.
+test("a line drawn not to speak carries no live role, and draws its words and Retry", () => {
+  const words = "Couldn't read the statements.";
+  const view = render(
+    <FailedReadLine message={words} onRetry={() => undefined} retrying={false} speaks={false} />
+  );
+  try {
+    expect(view.queryByRole("alert"), "a line drawn not to speak spoke").toBeNull();
+    const line = view.getByText(words);
+    expect(line, "a line drawn not to speak carries a live role").not.toHaveAttribute("role");
+    expect(line, "a line drawn not to speak is a live region").not.toHaveAttribute("aria-live");
+    expect(view.getByRole("button", { name: "Retry" }), "no Retry was drawn").toBeInTheDocument();
+    view.rerender(<FailedReadLine message={words} onRetry={() => undefined} retrying={false} />);
+    expect(view.getByText(words), "a line drawn as ever does not speak").toHaveAttribute(
+      "role",
+      "alert"
+    );
   } finally {
     view.unmount();
   }
@@ -418,16 +444,24 @@ function RefusedTreeView({ late }: { late: boolean }): ReactNode {
 
 /** The issue page's chords (`useIssueKeymap`), a control elsewhere on the page, and a stage that
  *  draws the Verification view at that view's address. */
-function ChordPage({ late }: { late: boolean }): ReactNode {
+function ChordPage({ late, landing = false }: { late: boolean; landing?: boolean }): ReactNode {
   useIssueKeymap(ISSUE);
   const { pathname } = useLocation();
   return (
     <>
       <button type="button">Elsewhere</button>
       {pathname === presetPath(ISSUE, "verification") ? (
-        <ViewStage>
-          <RefusedTreeView late={late} />
-        </ViewStage>
+        landing ? (
+          <div aria-label={CONTROL_LABELS.tree} hidden role="tree" tabIndex={-1}>
+            <button data-node-row="" tabIndex={0} type="button">
+              Drawn row
+            </button>
+          </div>
+        ) : (
+          <ViewStage>
+            <RefusedTreeView late={late} />
+          </ViewStage>
+        )
       ) : null}
     </>
   );
@@ -487,10 +521,12 @@ test("the chord that opens a view with no row brings its failed read's Retry on 
     const retry = await page.findByRole("button", { name: "Retry" });
     await waitFor(() => expect(document.activeElement).toBe(retry));
     await frames(2);
-    // Its top is brought 8 px below the band, which nothing publishes here (`bringOnScreen`).
-    expect(scrolled, "the Retry the chord reached was left above the screen").toHaveBeenCalledWith({
-      top: -108,
-    });
+    // Its top is brought 8 px below the band, which nothing publishes here (`bringOnScreen`). The
+    // move goes through readers-place.ts's moveTheBox, which scrolls the page by (0, dy).
+    expect(scrolled, "the Retry the chord reached was left above the screen").toHaveBeenCalledWith(
+      0,
+      -108
+    );
   } finally {
     page.unmount();
     boxes.mockRestore();
@@ -671,7 +707,7 @@ test("a view opened from another page gives its failed read's Retry the focus th
 function PageChangeMain({ children }: { children: ReactNode }): ReactNode {
   const main = useRef<HTMLElement>(null);
   useEffect(() => {
-    main.current?.focus();
+    focusPageMain(main.current);
   }, []);
   return (
     <main ref={main} tabIndex={-1}>
@@ -731,3 +767,55 @@ test("a view that draws its rows in the commit its page mounts in takes back the
     page.unmount();
   }
 });
+
+test.each(["reader act", "unrelated focus loss", "no later act"] as const)(
+  "the view chord's reachPart retry respects a %s",
+  async (after) => {
+    const held = framesByHand();
+    const page = render(
+      <MemoryRouter initialEntries={[presetPath(ISSUE, "conversation")]}>
+        <KeymapProvider>
+          <ChordPage landing late={false} />
+        </KeymapProvider>
+      </MemoryRouter>
+    );
+    const controls = render(
+      <div>
+        <button type="button">Another control</button>
+      </div>
+    );
+    try {
+      const source = page.getByRole("button", { name: "Elsewhere" });
+      act(() => source.focus());
+      await userEvent.keyboard("tk");
+      const tree = page.container.querySelector<HTMLElement>('[role="tree"]');
+      if (tree === null) throw new Error("the view chord drew no tree");
+      expect(tree).toHaveAttribute("hidden");
+      expect(held.asked()).toHaveLength(1);
+      await held.run();
+      expect(held.asked()).toHaveLength(1);
+      if (after === "reader act") {
+        act(() => window.dispatchEvent(new WheelEvent("wheel")));
+      } else if (after === "unrelated focus loss") {
+        const elsewhere = controls.getByRole("button", { name: "Another control" });
+        act(() => elsewhere.focus());
+        expect(elsewhere).toHaveFocus();
+        elsewhere.remove();
+        expect(document.body).toHaveFocus();
+      }
+      tree.hidden = false;
+      await held.run();
+      expect(document.activeElement, "reachPart ignored the chord's focus watch").toBe(
+        after === "no later act"
+          ? page.getByRole("button", { name: "Drawn row" })
+          : after === "reader act"
+            ? source
+            : document.body
+      );
+    } finally {
+      page.unmount();
+      controls.unmount();
+      held.restore();
+    }
+  }
+);

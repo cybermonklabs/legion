@@ -1,13 +1,12 @@
 /**
- * The draft matrix, Inbox thread box row (INFRA-1503).
+ * The draft matrix, Inbox thread box row.
  *
- * Every composer host is held to one rule (`.dispatch/architecture/dispatch-web.md`, "A composer's
- * draft - typed, refused or stopped - goes where the person takes it, and stays where the host
- * moved away from"): the reader's own move with the composer's own control takes the draft with
- * it, and a move of the host's carries nothing: the text stays with the address it was written
- * for, and is there when the reader comes back to it. A refused or stopped send's note
- * stays at its own address. Each cell writes a draft in one state, typed and never sent, refused
- * by Dispatch, or stopped by the reader, makes one move, and asserts where the text ends.
+ * Every composer host is held to one rule (`useKeptDrafts`): the reader's own move with the
+ * composer's own control takes the draft with it, and a move of the host's carries nothing: the
+ * text stays with the address it was written for, and is there when the reader comes back to it. A
+ * refused or stopped send's note stays at its own address. Each cell writes a draft in one state,
+ * typed and never sent, refused by Dispatch, or stopped by the reader, makes one move, and asserts
+ * where the text ends.
  *
  * Host: the Inbox reading column's thread box (`ThreadBody`), a standing box: the thread's own
  * reply, which nothing ends, drawn afresh for each row the column moves to (`ReadingPane`), and,
@@ -59,7 +58,6 @@ import { beforeAll, expect, type Mock, spyOn, test } from "bun:test";
 import type { MutationKey, QueryClient } from "@tanstack/react-query";
 import { act, screen, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import {
   BODY,
@@ -75,6 +73,7 @@ import {
   signedInAsReader,
 } from "../../__tests__/draft-matrix-fixture";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { statesOf } from "../../__tests__/registry-states";
 import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
 import { api } from "../../api/client";
 import type {
@@ -147,6 +146,8 @@ function commentRow(overrides: Partial<MyReplyThreadRow>): MyReplyThreadRow {
     unread: false,
     unread_count: 0,
     version: 1,
+    priority_from: null,
+    resolved_priority: null,
     ...overrides,
   };
 }
@@ -262,7 +263,12 @@ async function openColumn(
   const client = commentsClient();
   const reads = [
     spyOn(api, "getArtifact").mockRejectedValue(new Error("no document seeded")),
-    spyOn(api, "getArtifactText").mockResolvedValue({ markdown: "", token: "", version: null }),
+    spyOn(api, "getArtifactText").mockResolvedValue({
+      markdown: "",
+      token: "",
+      version: null,
+      unsettled: true,
+    }),
     // The column reads one field of the issue: whether it is closed.
     spyOn(api, "getIssue").mockResolvedValue({ closed_at: null } as unknown as IssueDetails),
     // A newer answer is fetched by invalidating every read, the comments too, which a box drawn
@@ -271,6 +277,7 @@ async function openColumn(
       rootComment(issueKey === "CORE-1" ? "comment-1" : "comment-9", issueKey),
     ]),
     spyOn(api, "listAgents").mockResolvedValue([planner]),
+    spyOn(api, "listAgentStates").mockImplementation(statesOf([planner])),
   ];
   const listAgentMessages = spyOn(api, "listAgentMessages").mockResolvedValue(
     plannerThread(["reply-1"])

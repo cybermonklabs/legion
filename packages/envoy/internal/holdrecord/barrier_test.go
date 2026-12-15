@@ -55,7 +55,6 @@ func lastBySubject(t *testing.T, conn *natsgo.Conn, stream, subject string) (str
 // would not cover, is refused before anything is sent.
 func TestTheBarrierIsAnAcknowledgedPut(t *testing.T) {
 	cluster := testnats.StartCluster(t, 3)
-	cluster.AwaitReady(t)
 	conn := testnats.Connect(t, cluster.URL())
 	t.Cleanup(conn.Close)
 	cluster.CreateKeyValue(t, conn, &natsgo.KeyValueConfig{Bucket: "envoy_sessions", Replicas: 3, Storage: natsgo.FileStorage})

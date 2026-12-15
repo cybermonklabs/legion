@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
@@ -25,15 +26,19 @@ const eventPayloadPrefix = "payload"
 //
 // Each payload is read for its texts once. The texts, their sums, the one query of their stored
 // trees and the reading of what that query did not answer all belong to the reader, so nothing
-// here walks a payload a second time and no text is hashed twice.
+// here walks a payload a second time and no text is hashed twice. Each text is registered in the
+// mode eventPayloadTexts names for it, the one the publish path stores it in
+// (storeEventDisplayTrees), rather than in the reader's: a comment's, a suggestion's or a
+// message's body in the body mode its own row's tree is read in (shapedComment.shape), and every
+// other text in the latest mode.
 func attachEventTrees(events []model.Event, reader *displayTreeReader) {
 	if reader == nil {
 		return
 	}
 	for index := range events {
 		event := &events[index]
-		eventPayloadTexts(events[index], func(path, text string) {
-			reader.textInto(func(tree json.RawMessage) {
+		eventPayloadTexts(events[index], func(path, text string, mode pmdoc.DisplayMode) {
+			reader.into(mode, func(tree json.RawMessage) {
 				if event.Trees == nil {
 					event.Trees = make(map[string]json.RawMessage, 1)
 				}
@@ -73,13 +78,18 @@ func eventDisplayTrees(event model.Event) map[string]json.RawMessage {
 // as the database stored it (readEvents) and a publish as the type the write built, and both have
 // to answer the same keys.
 //
+// mode is the display mode the text is read and stored in: the body of a comment, a suggestion or
+// a message in the body mode (pmdoc.DisplayBody) as that post's own row is, so its HTML comments
+// draw as nothing, and every other text - an ask's, the question a comment replies to - in the
+// latest mode.
+//
 // The event's type says which fields can hold a text, and only those are read: the whole payload
 // of a feed's event is several times the size of its body, and a decode of all of it -
 // generically, as a map of raw members - was the warm read's largest cost. An event of a type
 // that can hold no stored text is not read at all. A field the payload does not hold, or holds as
 // null or as anything but a string, is read as the empty string, which is no text: it is never
 // visited.
-func eventPayloadTexts(event model.Event, visit func(path, text string)) {
+func eventPayloadTexts(event model.Event, visit func(path, text string, mode pmdoc.DisplayMode)) {
 	ask := strings.HasPrefix(event.Type, "ask.")
 	if !ask && !eventTypeHoldsBody(event.Type) {
 		return
@@ -94,8 +104,8 @@ func eventPayloadTexts(event model.Event, visit func(path, text string)) {
 	}
 	question := !strings.HasPrefix(event.Type, "message.")
 	body, askQuestion := eventBodyTexts(payload, question)
-	visitText(visit, eventPayloadPrefix, "body", body)
-	visitText(visit, eventPayloadPrefix, "ask_question", askQuestion)
+	visitText(visit, pmdoc.DisplayBody, eventPayloadPrefix, "body", body)
+	visitText(visit, pmdoc.DisplayLatest, eventPayloadPrefix, "ask_question", askQuestion)
 }
 
 // eventTypeHoldsBody reports whether an event of this type can carry a stored body. The comment
@@ -141,10 +151,14 @@ type askEventTexts struct {
 // appends is - decodes to no texts, and a field of an unexpected type is left as it stood, which
 // for a text is the empty string and is visited for nothing: a malformed field costs its own
 // tree and no other's. That is what the decode's error says, and why it is not read.
-func askEventPayloadTexts(raw json.RawMessage, visit func(path, text string)) {
+//
+// Every text here is an ask's and is visited in the latest mode an ask's texts are read in
+// everywhere, the `body` member included: no ask payload carries one, and the body mode is for the
+// posts that do (eventPayloadTexts).
+func askEventPayloadTexts(raw json.RawMessage, visit func(path, text string, mode pmdoc.DisplayMode)) {
 	var payload askEventTexts
 	_ = json.Unmarshal(raw, &payload)
-	visitText(visit, eventPayloadPrefix, "body", payload.Body)
+	visitText(visit, pmdoc.DisplayLatest, eventPayloadPrefix, "body", payload.Body)
 	visitAskContentTexts(visit, eventPayloadPrefix, texttrees.AskContentOf(payload.Ask))
 	if payload.Previous != nil {
 		visitAskContentTexts(
@@ -153,28 +167,28 @@ func askEventPayloadTexts(raw json.RawMessage, visit func(path, text string)) {
 	}
 	if previous := payload.PreviousAnswer; previous != nil {
 		if previous.Text != nil {
-			visitText(visit, eventPayloadPrefix+".previous_answer", "text", *previous.Text)
+			visitText(visit, pmdoc.DisplayLatest, eventPayloadPrefix+".previous_answer", "text", *previous.Text)
 		}
 		for index, label := range previous.Selected {
-			visitText(visit, eventPayloadPrefix+".previous_answer.selected", strconv.Itoa(index), label)
+			visitText(visit, pmdoc.DisplayLatest, eventPayloadPrefix+".previous_answer.selected", strconv.Itoa(index), label)
 		}
 	}
 }
 
 // visitAskContentTexts visits the texts of one ask-shaped object standing at path, each under
-// the path its field answers by (texttrees.AskText.Path).
-func visitAskContentTexts(visit func(path, text string), path string, content texttrees.AskContent) {
-	texttrees.VisitAskTexts(content, func(text texttrees.AskText) { visit(text.Path(path), text.Text) })
+// the path its field answers by (texttrees.AskText.Path) and in the latest mode.
+func visitAskContentTexts(visit func(path, text string, mode pmdoc.DisplayMode), path string, content texttrees.AskContent) {
+	texttrees.VisitAskTexts(content, func(text texttrees.AskText) { visit(text.Path(path), text.Text, pmdoc.DisplayLatest) })
 }
 
-// visitText visits text under "<path>.<name>", where there is something in it. A field the payload
-// does not hold, or holds as null or as anything but a string, decoded to the empty string, which
-// has no tree to read or store.
-func visitText(visit func(path, text string), path, name, text string) {
+// visitText visits text under "<path>.<name>" in mode, where there is something in it. A field
+// the payload does not hold, or holds as null or as anything but a string, decoded to the empty
+// string, which has no tree to read or store.
+func visitText(visit func(path, text string, mode pmdoc.DisplayMode), mode pmdoc.DisplayMode, path, name, text string) {
 	if text == "" {
 		return
 	}
-	visit(path+"."+name, text)
+	visit(path+"."+name, text, mode)
 }
 
 // eventPayloadJSON is the event's payload as JSON, whatever it is held as: the JSON the database

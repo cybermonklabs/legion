@@ -1,13 +1,12 @@
 /**
- * The draft matrix, Agents row (INFRA-1503).
+ * The draft matrix, Agents row.
  *
- * Every composer host is held to one rule (`.dispatch/architecture/dispatch-web.md`, "A composer's
- * draft - typed, refused or stopped - goes where the person takes it, and stays where the host
- * moved away from"): the reader's own move with the composer's own control takes the draft with
- * it, and a move of the host's carries nothing: the text stays with the address it was written
- * for, and is there when the reader comes back to it. A refused or stopped send's note
- * stays at its own address. Each cell writes a draft in one state, typed and never sent, refused
- * by Dispatch, or stopped by the reader, makes one move, and asserts where the text ends.
+ * Every composer host is held to one rule (`useKeptDrafts`): the reader's own move with the
+ * composer's own control takes the draft with it, and a move of the host's carries nothing: the
+ * text stays with the address it was written for, and is there when the reader comes back to it. A
+ * refused or stopped send's note stays at its own address. Each cell writes a draft in one state,
+ * typed and never sent, refused by Dispatch, or stopped by the reader, makes one move, and asserts
+ * where the text ends.
  *
  * Host: an Agents row's composer (`AgentMessageComposer` in `AgentsPage`'s row), one box for the
  * session, whose reply the row's Reply buttons move, whose issue picker is the reader's own
@@ -34,6 +33,7 @@
  * | The row first opened                           | no (4) | no (4)  | no (4)  |
  * | The row folded, filtered out or scrolled past  | no (5) | no (5)  | no (5)  |
  * | The session leaves the list, or none is listed | no (6) | no (6)  | no (6)  |
+ * | The reads that group the rows still out (2 s)  | no (14)| no (14) | no (14) |
  * | A list item drawn as a group's heading         | no (7) | no (7)  | no (7)  |
  * | The page reloaded, then back (off)             | cell   | cell    | cell    |
  * | The message replied to leaves the list         | cell   | cell    | cell    |
@@ -83,6 +83,7 @@ import {
   REFUSAL,
   REFUSED_NOTE,
 } from "../../__tests__/draft-matrix-fixture";
+import { panelOf, pickNamed } from "../../__tests__/list-picks";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { answerAgentStates } from "../../__tests__/send-answers";
 import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
@@ -112,8 +113,8 @@ const ROW_KEY: MutationKey = ["agent-composer", "planner-session"];
 
 /** What the composer says of a stopped send the reader took elsewhere with the composer's own
  *  control, off a reply or off the direct message. */
-const MOVED_REPLY_NOTE = movedNote("as a reply");
-const MOVED_MESSAGE_NOTE = movedNote("as a direct message");
+const MOVED_REPLY_NOTE = movedNote("message", "as a reply");
+const MOVED_MESSAGE_NOTE = movedNote("message", "as a direct message");
 
 /** What Send says while the host has the composer away from where its refused draft lives. */
 const WRITTEN_AS_REPLY =
@@ -140,12 +141,16 @@ const coreIssue: IssueSummary = {
   progress: { tasks: null, children: null },
   parent: null,
   blocked_by: [],
+  needs: [],
   primary_artifact_id: "artifact-1",
   priority: null,
+  priority_from: null,
+  resolved_priority: null,
   rank: "U",
   route: null,
   repo: null,
   resolved_repo: null,
+  due_date: null,
   route_holder: null,
   route_status: null,
   route_status_reason: null,
@@ -507,9 +512,8 @@ async function leaveTheAgentsPageAndComeBack(user: UserEvent): Promise<void> {
 
 // The Agents page is the route element of `/agents` (`app.tsx`), so leaving it for another page
 // unmounts the page, its rows and the composer, and the reader's way back opens the row again.
-// `.dispatch/architecture/dispatch-web.md` holds it to "a composer its host moves from reply to
-// reply, or takes off the page ... keeps what the field holds for the reply it answers, or for
-// none."
+// A composer its host moves from reply to reply, or takes off the page, keeps what the field holds
+// for the reply it answers, or for none.
 for (const held of HELD) {
   test(`${HOST} · the Agents page left, then back · ${held}`, async () => {
     const page = await openAgents();
@@ -611,11 +615,12 @@ for (const held of HELD) {
     const page = await openAgents();
     try {
       await holdAtSession(page, held);
-      await page.user.click(within(row()).getByRole("button", { name: "Choose issue" }));
-      await page.user.selectOptions(
-        await within(row()).findByRole("combobox", { name: "Issue" }),
-        coreIssue.key
-      );
+      const trigger = within(row()).getByRole("button", { name: pickNamed("Choose issue") });
+      await page.user.click(trigger);
+      // The list is portalled out of the row, so its option is found in the panel the trigger
+      // names.
+      const option = `${coreIssue.key} · ${coreIssue.title}`;
+      await page.user.click(await within(panelOf(trigger)).findByRole("option", { name: option }));
       // The issue's seed names Planner as the link a pick writes (`seededDraft`).
       await waitFor(() =>
         expect(field().value).toBe(`[@Planner](dispatch://agent/planner-session) ${BODY}`)

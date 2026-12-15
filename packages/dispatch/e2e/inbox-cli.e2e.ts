@@ -1,3 +1,4 @@
+/** @stack real runs `dispatch inbox` against the server and compares it with the page */
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -278,8 +279,10 @@ async function seedInbox(): Promise<SeededInbox> {
     {
       approve_url: "https://secrets.internal.example/approve/record-inbox-cli",
       approver: "alice",
+      dispatch_scopes: null,
       identifiers: ["ROLLOUT_API_KEY"],
       kind: "agent_secret",
+      reason: "",
       record_id: "record-inbox-cli",
       requested_at: new Date().toISOString(),
       session: { enrollment: worker.session_id, request: worker.session_id },
@@ -288,8 +291,10 @@ async function seedInbox(): Promise<SeededInbox> {
       {
         approve_url: "https://secrets.internal.example/approve/record-inbox-cli-expired",
         approver: "alice",
+        dispatch_scopes: null,
         identifiers: ["RETIRED_API_KEY"],
         kind: "agent_secret",
+        reason: "",
         record_id: "record-inbox-cli-expired",
         requested_at: new Date(Date.now() - 2 * 3_600_000).toISOString(),
         session: { enrollment: worker.session_id, request: worker.session_id },
@@ -331,11 +336,15 @@ async function seedInbox(): Promise<SeededInbox> {
   };
 }
 
+// SLOW(>=2s): it seeds seven issues, six asks, an approval request, a document, two credential
+// requests, a reply thread and an answered message, mints a token on Settings, runs the real
+// `dispatch inbox` in a fresh `bun` process, then makes five writes under the token around eight
+// loads of Settings, the Inbox, the answers page, the Agents page and two issues.
 // @pr: Sign-in and tokens: `dispatch inbox` under a person's own token lists what the page lists, and every act it makes is theirs.
 test("dispatch inbox under the person's own token lists the Inbox page's own rows, and every act the token makes is the person's with their agent beside it @pr", async ({
   browser,
 }) => {
-  // Cold `bun` starts for the command, a seeded workspace and a page of its own.
+  // Fresh `bun` processes for the command, a seeded workspace and a page of its own.
   test.setTimeout(240_000);
   const seeded = await seedInbox();
   const home = mkdtempSync(join(tmpdir(), "dispatch-inbox-cli-"));
@@ -558,7 +567,7 @@ test("dispatch inbox under the person's own token lists the Inbox page's own row
 test("dispatch inbox lists the reader's unread threads, the page's own thread rows: the thread an agent wrote in and the message a session answered, each with its owner, its replier and its age", async ({
   browser,
 }) => {
-  // A cold `bun` start for the command, a seeded workspace and a page of its own.
+  // A fresh `bun` process for the command, a seeded workspace and a page of its own.
   test.setTimeout(240_000);
   await seedInbox();
   const home = mkdtempSync(join(tmpdir(), "dispatch-inbox-cli-threads-"));

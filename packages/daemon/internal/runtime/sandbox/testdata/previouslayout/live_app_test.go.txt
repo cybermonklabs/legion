@@ -1,8 +1,8 @@
 //go:build e2e
 
-// Stage 4a's previous-layout App overlay. scripts/e2e/stage4a-sandbox-runtime.sh copies this file
+// Stage 4a's previous-layout App overlay. Copy this file
 // over live_app_test.go of the checkout of the commit LEGION_E2E_PREVIOUS_IMAGE was built from
-// (main at daemon API contract 37 or 38), beside fixture_test.go.txt, before it builds that
+// (main at daemon API contract 37 or 38), beside fixture_test.go.txt, before building that
 // commit's Stage 4a harness. That commit's harness read the implement App's private key from a
 // secret store; the live proofs now hold no key, only the secrets broker's github-app secret, whose
 // release of installation tokens the token command prints (lib/github-apps.sh's

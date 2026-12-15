@@ -79,7 +79,12 @@ import (
 //
 // Every row's reload onto authorization waits as a rollout's applies do (beforeAuthorization), more
 // than 10 s after each server's start; the check's window opens at that reload's hangup.
+//
+// Each row's client and monitoring listeners use a test-local loopback address (testport.LoopbackIP).
+// On Linux, clients left dialing 127.0.0.1 cannot reach that address.
+// Peers name route ports before startup, so those endpoints must stay reserved.
 func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
+	t.Parallel()
 	keys := newLiveHubKeys(t)
 	renders := map[string]*clusteredHubRender{}
 	for _, stage := range gcp.ClusteredHubRouteStages {
@@ -98,6 +103,7 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 	}
 
 	t.Run("the hub's servers alone", func(t *testing.T) {
+		t.Parallel()
 		h := newStagedHub(t, renders, natsServer, password)
 		rec := record(t, h)
 		h.reload(t, "routes")
@@ -163,6 +169,7 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 	})
 
 	t.Run("an impostor named as a hub server", func(t *testing.T) {
+		t.Parallel()
 		h := newStagedHub(t, renders, natsServer, password)
 		rec := record(t, h)
 		_, monitor := startPeer(t, natsServer, h.release+"-1", "127.0.0.2", h.routePorts[:1])
@@ -198,6 +205,7 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 	})
 
 	t.Run("a peer that left before the check", func(t *testing.T) {
+		t.Parallel()
 		h := newStagedHub(t, renders, natsServer, password)
 		rec := record(t, h)
 		peer, monitor := startPeer(t, natsServer, h.release+"-2", "127.0.0.3", h.routePorts[:1])
@@ -231,6 +239,7 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 	})
 
 	t.Run("a peer that left before authorization", func(t *testing.T) {
+		t.Parallel()
 		h := newStagedHub(t, renders, natsServer, password)
 		rec := record(t, h)
 		peer, monitor := startPeer(t, natsServer, h.release+"-2", "127.0.0.3", h.routePorts[:1])
@@ -269,6 +278,7 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 	})
 
 	t.Run("a password the authorization reload refuses", func(t *testing.T) {
+		t.Parallel()
 		digits := strings.Repeat("7", 24) + "1234"
 		h := newStagedHub(t, renders, natsServer, digits)
 		rec := record(t, h)
@@ -302,6 +312,7 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 	}
 
 	t.Run("an impostor at a pod's own address", func(t *testing.T) {
+		t.Parallel()
 		h := newStagedHub(t, renders, natsServer, password)
 		rec := record(t, h)
 		_, monitor := startPeer(t, natsServer, h.release+"-1", "127.0.0.1", h.routePorts[:1])
@@ -352,6 +363,7 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 	})
 
 	t.Run("a refused route login from another address", func(t *testing.T) {
+		t.Parallel()
 		h, rec := staged(t, password)
 		report := routes.Check(ctx, h, rec)
 		require.Equal(t, routes.Clean, report.Verdict(), "control: before the login; findings: %v", report.Findings)
@@ -369,6 +381,7 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 	})
 
 	t.Run("a bare connection held open while the log is read", func(t *testing.T) {
+		t.Parallel()
 		h, rec := staged(t, password)
 		s := h.servers[0]
 		bare := &bareOnLog{stagedHub: h, t: t, pod: s.name, from: "127.0.0.9"}
@@ -398,6 +411,7 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 	})
 
 	t.Run("lines a client writes", func(t *testing.T) {
+		t.Parallel()
 		h, rec := staged(t, password)
 		s := h.servers[1]
 		forged := strings.Repeat("A", 3000) + " [INF] Starting nats-server"
@@ -427,6 +441,7 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 	})
 
 	t.Run("a rollback before authorization", func(t *testing.T) {
+		t.Parallel()
 		h := newStagedHub(t, renders, natsServer, password)
 		rec := record(t, h)
 		h.reload(t, "routes")
@@ -452,12 +467,14 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 	})
 
 	t.Run("a record taken after authorization", func(t *testing.T) {
+		t.Parallel()
 		h, _ := staged(t, password)
 		_, err := routes.Take(ctx, h, "envoy", h.release, time.Now())
 		require.ErrorContains(t, err, "authorization is already in force on "+h.servers[0].name+", "+h.servers[1].name+", "+h.servers[2].name)
 	})
 
 	t.Run("an empty password", func(t *testing.T) {
+		t.Parallel()
 		h, rec := staged(t, "")
 		report := routes.Check(ctx, h, rec)
 		require.Equal(t, routes.Unknown, report.Verdict(), "findings: %v", report.Findings)
@@ -465,11 +482,12 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 			require.True(t, findingNames(report, routes.Unknown, s.name, "authorization is not in force: its route port took a route login with the user route and no password"),
 				"%s: findings: %v", s.name, report.Findings)
 		}
-		drawn := reservePorts(t, 3)
-		startReady(t, "stranger", exec.Command(natsServer, "-n", "stranger", "-a", "127.0.0.7", "-p", strconv.Itoa(drawn[0]), "-m", strconv.Itoa(drawn[1]),
-			"--cluster_name", "envoy-nats", "--cluster", "nats://"+net.JoinHostPort("127.0.0.7", strconv.Itoa(drawn[2])),
-			"--cluster_advertise", net.JoinHostPort("127.0.0.7", strconv.Itoa(drawn[2])),
-			"--routes", fmt.Sprintf("nats://%s:@127.0.0.1:%d", "route", h.servers[0].route)), listeningForRoutesOn("127.0.0.7", drawn[2]))
+		startRoutePeer(t, "stranger", "127.0.0.7", func(route int) *exec.Cmd {
+			return exec.Command(natsServer, "-n", "stranger", "-a", "127.0.0.7", "-p", "-1", "-m", "-1",
+				"--cluster_name", "envoy-nats", "--cluster", "nats://"+net.JoinHostPort("127.0.0.7", strconv.Itoa(route)),
+				"--cluster_advertise", net.JoinHostPort("127.0.0.7", strconv.Itoa(route)),
+				"--routes", fmt.Sprintf("nats://%s:@127.0.0.1:%d", "route", h.servers[0].route))
+		})
 		within(t, 30*time.Second, "the stranger in the hub's routes", func() error {
 			if ok, err := routedTo(h, "127.0.0.7", ""); err != nil || !ok {
 				return fmt.Errorf("no hub server holds the stranger yet (%v)", err)
@@ -479,6 +497,7 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 	})
 
 	t.Run("a restart during the check", func(t *testing.T) {
+		t.Parallel()
 		h, rec := staged(t, password)
 		last := h.servers[2]
 		report := routes.Check(ctx, &restartOnLog{stagedHub: h, t: t, pod: last.name}, rec)
@@ -511,6 +530,7 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 	}
 
 	t.Run("lines a route peer writes through its server name before authorization", func(t *testing.T) {
+		t.Parallel()
 		h := newStagedHub(t, renders, natsServer, password)
 		rec := record(t, h)
 		s := h.servers[0]
@@ -531,6 +551,7 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 	})
 
 	t.Run("a start line a reader writes through its server name, first in a rotated log", func(t *testing.T) {
+		t.Parallel()
 		h, rec := staged(t, password)
 		pastStartWindow(h)
 		forged := map[string]string{
@@ -561,6 +582,7 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 	})
 
 	t.Run("route connections from other addresses that named no server", func(t *testing.T) {
+		t.Parallel()
 		h, rec := staged(t, password)
 		report := routes.Check(ctx, h, rec)
 		require.Equal(t, routes.Clean, report.Verdict(), "control: before them; findings: %v", report.Findings)
@@ -596,6 +618,7 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 	})
 
 	t.Run("a route peer with the password that names itself with an empty name", func(t *testing.T) {
+		t.Parallel()
 		h, rec := staged(t, password)
 		s := h.servers[0]
 		f := dialFakeRoute(t, "127.0.0.5", s.route, "route", password, "")
@@ -630,6 +653,7 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 	})
 
 	t.Run("a client's line that names a route connection's refused login", func(t *testing.T) {
+		t.Parallel()
 		h, rec := staged(t, password)
 		s := h.servers[0]
 		f := dialFakeRoute(t, "127.0.0.5", s.route, "route", password, "rogue")
@@ -664,6 +688,7 @@ func TestRouteCheckRefusesARouteThatIsNotTheHubs(t *testing.T) {
 	})
 
 	t.Run("a route peer's name that ends as a route connection's", func(t *testing.T) {
+		t.Parallel()
 		h := newStagedHub(t, renders, natsServer, password)
 		rec := record(t, h)
 		s := h.servers[0]

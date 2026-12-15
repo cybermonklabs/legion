@@ -8,7 +8,7 @@
 // does, through gates (testnats.StartGate) the test can close. The stand-in takes every message
 // from the relay of its own session consumer (bus.DeliverSubject), as a session in consumer
 // delivery does, and answers each frame received and done; it holds no subscription of its own on
-// any topic. While three senders publish a role message, a team topic message and a GitHub topic
+// any topic. While three senders publish a role message, a team topic message and a WhatsApp topic
 // message every 250 ms for at least a minute, it moves the stand-in to another server by a
 // lame-duck shutdown or a forced kill of the server it is on, holding it off the hub for the
 // window a plugin's reconnect wait leaves.
@@ -49,7 +49,7 @@ const (
 	serverChangeSession  = "ses_server_change_standin"
 	serverChangeRole     = "server-change-holder"
 	serverChangeTeam     = "notifications.team.server-change"
-	serverChangeCaptured = "notifications.github.legion-test.server_change.pr.1"
+	serverChangeCaptured = "notifications.whatsapp.legion-test.server_change"
 	serverChangeReplicas = 3
 
 	// serverChangeSendInterval is how often each sender sends one numbered message.
@@ -73,9 +73,10 @@ const (
 	serverChangeHeartbeat = 30 * time.Second
 
 	// serverChangeAttemptTimeout and serverChangeRetryDelay are envoy-client's publish attempt and
-	// the wait before its one retry (contracts.ListenerCallTimeout and
+	// the longest wait before its one retry (contracts.ListenerCallTimeout and
 	// contracts.ListenerCallRetryDelay, generated from LISTENER_CALL_TIMEOUT_MS and
-	// LISTENER_CALL_RETRY_DELAY_MS in packages/contracts).
+	// LISTENER_CALL_RETRY_DELAY_MS in packages/contracts). envoy-client draws that wait uniformly
+	// from half of it to all of it; this stand-in always waits all of it (publish).
 	serverChangeAttemptTimeout = contracts.ListenerCallTimeout
 	serverChangeRetryDelay     = contracts.ListenerCallRetryDelay
 
@@ -96,9 +97,11 @@ const (
 // serverChangeKinds names each kind and the topic its sender publishes to: a role topic the
 // stand-in holds, whose lane takes core NATS and whose forward the listener stores on the
 // holder's agent subject (startRoleForward); a team topic, the one namespace an agent names
-// itself; and a GitHub topic. The stream stores the last two under the topic itself, and the
-// stand-in's consumer filters on both, so every kind reaches it through the relay of that
-// consumer and none through a subscription of its own.
+// itself; and a WhatsApp topic, a stream subject of its own beside the team topic. The publish
+// route refuses GitHub's lane and Dispatch's lane by name, so the third kind is on neither. The
+// stream stores the last two under the topic itself, and the stand-in's consumer filters on both,
+// so every kind reaches it through the relay of that consumer and none through a subscription of
+// its own.
 var serverChangeKinds = [kindCount]struct{ name, topic string }{
 	{"role", contracts.RoleTopicPrefix + serverChangeRole},
 	{"team", serverChangeTeam},
@@ -192,6 +195,10 @@ type serverChangeRun struct {
 // crosses the hub, and through the holder's listener H, so the publish route runs on the machine
 // the stand-in registered through.
 func TestServerChange(t *testing.T) {
+	// Not parallel: it orders each disruption by a time.Sleep, opening the stand-in's gates 1.5 s
+	// after its drop (serverChangeGateWindow), inside its 2 s reconnect wait, and requires each
+	// 3 s quiet window (serverChangeQuiet) to pass with the stand-in unmoved and every message
+	// received.
 	runs := []serverChangeRun{
 		{name: "senders through S"},
 		{name: "senders through H", sendThroughHolder: true},
@@ -463,6 +470,8 @@ func (s *serverChangeSoak) onReconnect(at time.Time, server string) {
 // the stream stored for it was relayed and acknowledged, so the assertions read every copy the
 // relay had to send. It waits serverChangeRecovery and not the tail, because a relay the last
 // outage paused sends again only after its backoff (relayPauseFirst, doubling to relayPauseMax).
+// It reads past a reading of the consumer's default state, which shows nothing waiting while
+// messages can still wait (consumerDrained).
 // A consumer that does not drain is logged, not fatal: the assertions then name the messages that
 // are actually missing.
 func (s *serverChangeSoak) awaitConsumerDrained(t *testing.T) {
@@ -475,7 +484,7 @@ func (s *serverChangeSoak) awaitConsumerDrained(t *testing.T) {
 	for {
 		info, err := s.js.ConsumerInfo(bus.Stream, consumer)
 		switch {
-		case err == nil && info.NumPending == 0 && info.NumAckPending == 0:
+		case err == nil && consumerDrained(info):
 			return
 		case time.Now().After(deadline):
 			t.Logf("the stand-in's consumer still held messages %s after the last send: %+v, %v",
@@ -534,8 +543,9 @@ func (s *serverChangeSoak) sendEvery(kind int, stop <-chan struct{}) {
 
 // publish sends message through the senders' listener's POST /v1/messages/publish (via) as
 // envoy-client's publish does: a UUID idempotency key, a 5 s timeout per attempt, and one retry
-// after 250 ms with the same key on a 5xx or a transport error. Any other answer than 200 from the
-// last attempt is the sender's error.
+// with the same key on a 5xx or a transport error. envoy-client draws its wait before that retry
+// uniformly from 125 to 250 ms; this stand-in always waits the longest, serverChangeRetryDelay.
+// Any other answer than 200 from the last attempt is the sender's error.
 func (s *serverChangeSoak) publish(message *soakMessage) {
 	defer close(message.done)
 	kind := serverChangeKinds[message.kind]

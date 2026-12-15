@@ -44,6 +44,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -209,7 +210,7 @@ func TestAPrivateProjectsObjectAnswersAsAMissingObjectToAnotherProjectsToken(t *
 				return rig.send(t, token, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{"body": "A remark."})
 			}
 		}
-		rig.refusedAsMissing(t, []string{private}, http.StatusForbidden, codeProjectScope, private, missingIssue,
+		rig.refusedAsMissing(t, []string{private}, http.StatusForbidden, apicode.ProjectScope.V1Name(), private, missingIssue,
 			comment(scopedToken, private), comment(scopedToken, missingIssue))
 		requireTaken(t, "the comment of the token that names the private project", comment(namingToken, private)(), http.StatusCreated)
 	})
@@ -383,7 +384,7 @@ func TestAPrivateParentOrBlockedByTargetAnswersAsAMissingIssueToAnotherProjectsT
 // TestTheReadsUnderTheLocksAnswerAPrivateKeyAsAMissingKey: readCreateParent, validateIssueParent
 // and writeBlockedBy, the reads under the locks of a create's parent, of a PATCH's parent and of a
 // blocked_by target, each answer a parent or a target of a private project that the caller does
-// not name with the error of a key that no issue holds, parentNotFound and blockedByNotFound, in
+// not name with the error of a key that no issue holds, parentNotFound and issueWaitsInput.notFound, in
 // status, code and message. Through HTTP, foreignDependencyTargets refuses such a key before each
 // read, so this test calls each one directly, in a transaction of the test database that it rolls
 // back, and so holds the branch of each. With a caller that names the private project, each takes
@@ -409,7 +410,9 @@ func TestTheReadsUnderTheLocksAnswerAPrivateKeyAsAMissingKey(t *testing.T) {
 			return validateIssueParent(ctx, tx, own, caller, key)
 		}},
 		{"writeBlockedBy", "BLOCKED_BY_INPUT", func(tx pgx.Tx, caller, key string) error {
-			return writeBlockedBy(ctx, tx, own, brokerTestProject, caller, []string{key})
+			return writeBlockedBy(ctx, tx, own, brokerTestProject, caller, issueWaitsInput{
+				targets: []string{key}, provided: true, field: blockedByMember,
+			})
 		}},
 	} {
 		t.Run(site.name, func(t *testing.T) {
@@ -431,10 +434,10 @@ func TestTheReadsUnderTheLocksAnswerAPrivateKeyAsAMissingKey(t *testing.T) {
 				t.Fatalf("%s of the missing key %s answered %v, want its 400 %s", site.name, missingIssue, err, site.code)
 			}
 			want := strings.ReplaceAll(missing.message, missingIssue, private)
-			if refused.status != http.StatusBadRequest || refused.code != site.code ||
-				refused.status != missing.status || refused.code != missing.code || refused.message != want {
+			if refused.code.Status() != http.StatusBadRequest || refused.code.V1Name() != site.code ||
+				refused.code != missing.code || refused.message != want {
 				t.Errorf("%s answers %d %s %q for the private key and %d %s %q for a missing key, want one 400 %s",
-					site.name, refused.status, refused.code, refused.message, missing.status, missing.code, missing.message, site.code)
+					site.name, refused.code.Status(), refused.code.V1Name(), refused.message, missing.code.Status(), missing.code.V1Name(), missing.message, site.code)
 			}
 			if err := answer(privateTestProject, private); err != nil {
 				t.Errorf("%s for a caller that names %s answered %v, want the key taken", site.name, privateTestProject, err)
@@ -483,7 +486,7 @@ func TestTheResultRoutesSecondChecksAnswerAPrivateCheckAsAMissingOne(t *testing.
 			},
 		},
 		{
-			name: "refuseRetractionOfUncoveredCheck", code: codeProjectScope, status: http.StatusForbidden,
+			name: "refuseRetractionOfUncoveredCheck", code: apicode.ProjectScope.V1Name(), status: http.StatusForbidden,
 			check: func(tx pgx.Tx, caller string) error {
 				return refuseRetractionOfUncoveredCheck(ctx, tx, caller, parent)
 			},
@@ -511,7 +514,7 @@ func TestTheResultRoutesSecondChecksAnswerAPrivateCheckAsAMissingOne(t *testing.
 				t.Fatalf("%s took the private project's check k1, want the answer of a target that does not exist", site.name)
 			}
 			refused := httptest.NewRecorder()
-			rig.served.writeHandlerError(refused, err)
+			rig.served.writeHandlerError(refused, httptest.NewRequest(http.MethodGet, "/api/v1/issues", nil), err)
 			if code, _ := refusalOf(t, refused); refused.Code != site.status || code != site.code {
 				t.Fatalf("%s of the private project's check k1: status=%d body=%s, want %d %s",
 					site.name, refused.Code, refused.Body.String(), site.status, site.code)
@@ -618,7 +621,7 @@ func TestAResultOnAPrivateProjectsCheckAnswersAsAMissingCheckToAnotherProjectsTo
 			}
 		}
 		for _, reason := range []string{"The run was against the wrong commit.", " "} {
-			rig.refusedAsMissing(t, []string{own, parent}, http.StatusForbidden, codeProjectScope, result, missingResult,
+			rig.refusedAsMissing(t, []string{own, parent}, http.StatusForbidden, apicode.ProjectScope.V1Name(), result, missingResult,
 				retract(scopedToken, result, reason), retract(scopedToken, missingResult, reason))
 		}
 		keyed := func(id, key, reason string) *httptest.ResponseRecorder {
@@ -805,15 +808,15 @@ func privateRow(written string) string {
 // every pair, the private child included, so each call below that would leave the parent out of
 // line is refused and changes nothing, and its answer names the child nowhere:
 //
-//   - a status change to done with include_children: 403 BROWSER_SIGN_IN_REQUIRED, which a request
-//     that presents a token gets before the rule, also for its dry run.
+//   - a status change to done with include_children, and its dry run: 409 PARENT_STATUS_CONFLICT
+//     with no issue listed, since the call leaves the child out.
 //   - a status change to done, and its dry run: 409 PARENT_STATUS_CONFLICT with no issue listed.
 //   - a status change to backlog with include_children over a child in work, and its dry run: 409
 //     PARENT_STATUS_CONFLICT with no issue listed, since the call leaves the child out.
 //   - a PATCH of the status to done: 409 PARENT_STATUS_CONFLICT with no issue listed.
 //
 // With the token that names the private project, the status change to done and the PATCH list the
-// child, and the status change to backlog with include_children moves the child and is taken. The
+// child, and each status change with include_children moves the child and is taken. The
 // rule refuses an acceptance write over such a child before its open-child check, so
 // TestAnAcceptanceWriteLeavesOutAPrivateProjectsOpenChild holds its 409 FOREIGN_CHILD_OPEN with the
 // rule off.
@@ -881,8 +884,10 @@ func TestAParentStatusConflictLeavesOutAPrivateProjectsIssue(t *testing.T) {
 
 	t.Run("a status change to done with include_children", func(t *testing.T) {
 		body := map[string]any{"status": "done", "include_children": true}
-		refused(t, "the call", closeWithChildren, http.StatusForbidden, "BROWSER_SIGN_IN_REQUIRED", nil, statusChange(scopedToken, closeWithChildren, body))
-		refused(t, "the dry run", closeWithChildren, http.StatusForbidden, "BROWSER_SIGN_IN_REQUIRED", nil, statusChange(scopedToken, closeWithChildren, dryRun(body)))
+		refused(t, "the call", closeWithChildren, http.StatusConflict, "PARENT_STATUS_CONFLICT", []string{}, statusChange(scopedToken, closeWithChildren, body))
+		refused(t, "the dry run", closeWithChildren, http.StatusConflict, "PARENT_STATUS_CONFLICT", []string{}, statusChange(scopedToken, closeWithChildren, dryRun(body)))
+		requireTaken(t, "the call of the token that names the private project", statusChange(namingToken, closeWithChildren, body)(), http.StatusOK)
+		ruleRig{database: rig.database}.requireIssue(t, closeWithChildren.child, "done", closeWithChildren.parent)
 	})
 
 	t.Run("a status change to done", func(t *testing.T) {

@@ -1,6 +1,10 @@
 package delivery
 
-import "sync"
+import (
+	"sync"
+
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
+)
 
 // keyedRunner runs handle on items one key at a time and on different keys at once: items of one
 // key run in the order run was given them, each after the one before it has returned, and an item
@@ -17,21 +21,21 @@ type keyedRunner[T any] struct {
 	mu sync.Mutex
 	// queued holds a key for each key with a goroutine, mapped to the items waiting behind the one
 	// in its handler, oldest first.
-	queued  map[string][]T
-	stopped bool
-	running sync.WaitGroup
+	queued map[string][]T
+	// drains counts each key's goroutine (drain) while it runs, and refuses every item once stop
+	// has stopped it: run reads Stopped and stop calls Stop under mu, so an item queued behind a
+	// running key is refused as an item that would start a drain is.
+	drains duty.Work
 }
 
 func newKeyedRunner[T any](handle func(T)) *keyedRunner[T] {
 	return &keyedRunner[T]{handle: handle, queued: map[string][]T{}}
 }
 
-// run hands item to key's goroutine, starting one when key has none, and reports whether it took
-// item: once stop has run it takes nothing, and the caller still owns item.
 func (r *keyedRunner[T]) run(key string, item T) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.stopped {
+	if r.drains.Stopped() {
 		return false
 	}
 	if waiting, active := r.queued[key]; active {
@@ -39,15 +43,13 @@ func (r *keyedRunner[T]) run(key string, item T) bool {
 		return true
 	}
 	r.queued[key] = nil
-	r.running.Add(1)
-	go r.drain(key, item)
+	// Stop runs under mu, which this holds, so a runner the check above found not stopped admits
+	// the drain.
+	r.drains.Go(func() { r.drain(key, item) })
 	return true
 }
 
-// drain handles item, then each item queued behind it on key, and returns once key's queue is
-// empty, removing key so the next item of it starts a goroutine of its own.
 func (r *keyedRunner[T]) drain(key string, item T) {
-	defer r.running.Done()
 	for {
 		r.handle(item)
 		r.mu.Lock()
@@ -65,13 +67,10 @@ func (r *keyedRunner[T]) drain(key string, item T) {
 	}
 }
 
-// stop makes run refuse every later item and returns the items still waiting behind their keys,
-// which no handler will now take: the caller owns them. The items already in their handlers run
-// on; wait waits for them.
 func (r *keyedRunner[T]) stop() []T {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.stopped = true
+	r.drains.Stop()
 	var waiting []T
 	for key, items := range r.queued {
 		waiting = append(waiting, items...)
@@ -80,7 +79,6 @@ func (r *keyedRunner[T]) stop() []T {
 	return waiting
 }
 
-// wait returns once no handler is running.
 func (r *keyedRunner[T]) wait() {
-	r.running.Wait()
+	r.drains.Wait()
 }

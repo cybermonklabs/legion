@@ -2,6 +2,7 @@ import { beforeAll, describe, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { skipWithoutIgnoreMasks } from "@legion/test-fixtures/held-process";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 
@@ -19,7 +20,7 @@ const withoutMasks = skipWithoutIgnoreMasks(
   "packages/dispatch/e2e/__tests__/signal-ignores.test.ts"
 );
 const module = fileURLToPath(new URL("../signal-ignores.ts", import.meta.url));
-const stubs = temporaryDirectory("signal-ignores-");
+const stubs = temporaryDirectory("signal-ignores-", { root: bunModuleRoot() });
 const script = join(stubs, "read.ts");
 /** A preload that has the module read a status file that does not exist, as on a machine with no
  *  /proc, so whether a signal was ignored is unknown to it. */
@@ -117,8 +118,9 @@ describe.skipIf(withoutMasks)("where the mask can be read", () => {
   );
 });
 
-// Where the mask cannot be read the harness arms what it armed before it read one: SIGINT and
-// SIGTERM, and no SIGHUP or SIGQUIT listener, which could undo a `nohup` it cannot see.
+// Where the mask cannot be read, the harness arms what it armed before it read the mask at all:
+// SIGINT and SIGTERM, and no SIGHUP or SIGQUIT listener. So `nohup`'s SIGHUP ignore holds there,
+// and of a non-interactive shell's `&` job's two ignores, SIGQUIT's holds and SIGINT's does not.
 test(
   "where the mask cannot be read, every signal is unknown and only SIGINT and SIGTERM are armed",
   async () => {

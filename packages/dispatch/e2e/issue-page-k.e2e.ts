@@ -1,3 +1,4 @@
+/** @stack real the view orders the plan's blocks and needs the server stored */
 import type { Locator, Page, Route } from "@playwright/test";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import {
@@ -9,16 +10,25 @@ import {
   STATE_LINES,
   wordsIn,
 } from "../web/src/features/issue-page/page-words";
-import { blockNodeId } from "../web/src/features/issue-page/tree-drafts";
-import { createComment, createNamedVersion, getArtifact, getIssue } from "./api";
+import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
+import {
+  createComment,
+  createIssue,
+  createIssueArtifact,
+  createNamedVersion,
+  createProject,
+  getArtifact,
+  getIssue,
+} from "./api";
+import { expectStillOnBody, scrollOffsets } from "./frames";
 import {
   type PlanOrderSeed,
   seedPlanOrder,
   seedWholeIssue,
   type WholeIssueSeed,
 } from "./issue-layout-seed";
-import { PLAN_ORDER_TASKS, requirementBlockId } from "./issue-layout-seed-text";
-import { gotoIssue, issuePage, phase, presetToggle } from "./issue-page";
+import { PLAN_ORDER_TASKS, requirementBlockId, specBlockRef } from "./issue-layout-seed-text";
+import { gotoIssue, issuePage, openDetails, phase, presetToggle } from "./issue-page";
 import {
   DESKTOP,
   drawnRows,
@@ -33,6 +43,7 @@ import {
   rowOf,
   tree,
 } from "./issue-page-g";
+import { liveUpdateTakesTheParentLink } from "./issue-page-h";
 import { focusedNodeId, focusInside, idsOf, onScreen } from "./issue-page-i";
 import {
   chromeTexts,
@@ -44,8 +55,11 @@ import {
   seedPlanMarks,
   stepLayouts,
 } from "./issue-page-k";
+import { withIssuePage } from "./issue-page-option";
 import { expect, test } from "./test";
+import { expectLoadSettled, watchApiRequests } from "./traffic";
 import { assertPageFits } from "./unclipped";
+import { asUser } from "./users";
 
 /**
  * The Plan view's rows of the new issue page, read on the real stack. Each row turns the new
@@ -266,7 +280,7 @@ async function expectRetryAfterAFailedFirstRead(page: Page, seeded: WholeIssueSe
   };
   await page.route(BLOCKS_READ, refuse);
   try {
-    await gotoIssue(page, `/issues/${seeded.key}`);
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectIssuePageDrawn(page);
     // The page places its first focus once, when the reads its first rows come from have
     // answered: on the question that waits on the reader, whatever reads failed (`IssueTree.tsx`).
@@ -723,7 +737,7 @@ test("the Plan view's chart is reached in order with the keyboard @phone", async
 
     // `t p` turns Plan on from the conversation, and puts the focus on the first step's row. The
     // page's opening puts the focus on a row first, and the focus leaves for the page after it.
-    await gotoIssue(page, `/issues/${seeded.key}`);
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectIssuePageDrawn(page);
     await expectOpeningLanded(page);
     await focusThePage(page);
@@ -816,7 +830,7 @@ test("the Plan view's chart is reached in order with the keyboard @phone", async
     await nodeRow(page, step(T.loose)).first().focus();
     await page.keyboard.press("Enter");
     await expect(page, `Enter on ${T.loose} does not go to it in the conversation`).toHaveURL(
-      new RegExp(`/issues/${seeded.key}#b-${T.loose}$`)
+      new RegExp(`/issues/${seeded.key}/conversation#b-${T.loose}$`)
     );
 
     // Back on /plan, Tab goes from "Chart" to "Steps", then into the chart at its first step;
@@ -1349,4 +1363,60 @@ test("the Plan view names a needed task by its words, with no mark of their sour
       expectPlainNeed((await needs())[0] ?? "");
     }
   });
+});
+
+// WebKit: the "A focused control taken away" clause reads both the stage's take and the chart's
+// deferred landing after parent removal; see `web/src/components/focus-place.ts`'s module doc.
+// SLOW(>=2s): seeds two tasks, holds the plan's blocks, and waits for a live parent removal.
+test("a late Plan chart address after a reader act and a live focus loss keeps focus on the body and scrolls nothing @webkit", async ({
+  browser,
+}) => {
+  await createProject({ key: "VLP", name: "View landings" });
+  const parent = await createIssue({ project: "VLP", title: "Parent" });
+  const issue = await createIssue({
+    force: true,
+    parent: parent.key,
+    project: "VLP",
+    spec: ":::requirement{#r1}\nThe chart draws every task of the plan.\n:::\n",
+    title: "A late plan task",
+  });
+  const serves = specBlockRef(issue.key, "r1");
+  const plan = await createIssueArtifact(issue.key, {
+    content: `The plan.\n\n:::plan_task{#t1 serves="${serves}"}\nStand the harness up.\n:::\n\n:::plan_task{#t2 serves="${serves}"}\nRead the chart back.\n:::\n`,
+    name: "plan.md",
+  });
+  const task = blockNodeId((await getArtifact(plan.artifact.id)).slug, "t2");
+  const reader = await asUser(browser, "alice");
+  try {
+    await withIssuePage(reader, "alice");
+    const page = await reader.newPage();
+    await page.setViewportSize(DESKTOP);
+    const blocks = Promise.withResolvers<void>();
+    let held = 0;
+    await page.route(
+      (url) => url.pathname === `/api/v1/artifacts/${plan.artifact.id}/blocks`,
+      async (route) => {
+        held += 1;
+        await blocks.promise;
+        await route.continue();
+      }
+    );
+    const traffic = watchApiRequests(page);
+    await gotoIssue(page, `${presetPath(issue.key, "plan")}#b-t2`);
+    await expect.poll(() => held).toBeGreaterThan(0);
+    await expect(planBody(page)).toBeVisible();
+    await expect(planBody(page).locator("[data-node-row]")).toHaveCount(0);
+    await openDetails(page);
+    await liveUpdateTakesTheParentLink(page, issue.key, parent.key);
+    const row = planBody(page).locator(`[data-node-row][data-node-id="${task}"]`);
+    await expect(row).toHaveCount(0);
+    const offsets = await scrollOffsets(page);
+    const before = await offsets();
+    blocks.resolve();
+    await expect(row).toHaveCount(1);
+    await expectLoadSettled(traffic);
+    await expectStillOnBody(page, offsets, before, "the addressed task's chart row was drawn");
+  } finally {
+    await reader.close();
+  }
 });

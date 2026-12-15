@@ -13,20 +13,20 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-	"weak"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 	ygsync "github.com/reearth/ygo/sync"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // storedOrderRounds is how many rounds TestStoredOrderSoak runs. The default fits the package in
@@ -377,6 +377,7 @@ func TestStoredOrderChecker(t *testing.T) {
 // the check reads its markdown and reports no mismatch where that markdown reads as the render.
 // A version holding other text than the fold is still a mismatch, whatever its stamp.
 func TestStoredOrderReadsAVersionOfAnotherRendererVersionAsTheTreeItSpells(t *testing.T) {
+	t.Parallel()
 	another := pmdoc.RendererVersion - 1
 	for _, test := range []struct {
 		name     string
@@ -454,7 +455,7 @@ func heldAppendService(t *testing.T) (service *Service, artifactID string, enter
 		Persistence: held,
 		Events:      events.NewBroker(),
 		Identity:    headerIdentity(database),
-		ServerURL:   "https://dispatch.example",
+		Origins:     testOrigins,
 		Settle:      time.Hour,
 	})
 	release = func() {
@@ -476,11 +477,7 @@ func heldAppendService(t *testing.T) (service *Service, artifactID string, enter
 // awaitHeldAppend returns once the held append has reached the store.
 func awaitHeldAppend(t *testing.T, entered <-chan struct{}) {
 	t.Helper()
-	select {
-	case <-entered:
-	case <-time.After(roomWait(t)):
-		t.Fatal("bob's append never reached the store")
-	}
+	testwait.Receive(t, "bob's append to reach the store", entered)
 }
 
 // onFirst returns a hook for room that runs do the first time it is called for it.
@@ -737,7 +734,7 @@ func TestStoredOrderRemeasuredClassMovesCreditAndSettlement(t *testing.T) {
 // stores do not grow with the time its checks take.
 func soakTyping(t *testing.T, service *Service, serverURL, artifactID string, gap time.Duration, paused *atomic.Bool) {
 	t.Helper()
-	peer := connectPeer(t, serverURL, artifactID, "alice")
+	peer := connectWriter(t, serverURL, artifactID, "alice")
 	fragment := peer.Doc.GetXmlFragment(fragmentName)
 	stopped := make(chan struct{})
 	var done sync.WaitGroup
@@ -777,7 +774,7 @@ func soakTyping(t *testing.T, service *Service, serverURL, artifactID string, ga
 					return
 				default:
 				}
-				update := docstest.Transact(peer.Doc, change)
+				update := docspeer.Transact(peer.Doc, change)
 				if update == nil {
 					continue
 				}
@@ -795,12 +792,7 @@ func soakTyping(t *testing.T, service *Service, serverURL, artifactID string, ga
 	testcleanup.Add(t, func() {
 		close(stopped)
 		done.Wait()
-		client := peer.Doc.ClientID()
-		sent := peer.Doc.StateVector().Clock(client)
-		waitFor(t, 30*time.Second, "the room to apply the peer's last update", func() bool {
-			room := service.srv.GetDoc(artifactID)
-			return room == nil || room.StateVector().Clock(client) >= sent
-		})
+		awaitPeerApplied(t, service, artifactID, peer)
 		if typing.Add(-1) > 0 {
 			return
 		}
@@ -835,8 +827,8 @@ func (s *soakStore) AppendUpdateTx(ctx context.Context, tx pgx.Tx, room string, 
 }
 
 // unstoredRoomUpdates counts the room's updates not yet stored: committed and not yet classified
-// (its replica's log), classified and not handed to the store (pendingUpdates), and handed and not
-// yet committed (durableAppends).
+// (its rendering state's log), classified and not handed to the store (pendingUpdates), and handed
+// and not yet committed (durableAppends).
 func (s *Service) unstoredRoomUpdates(room string) int {
 	state := s.room(room)
 	state.mu.Lock()
@@ -844,10 +836,8 @@ func (s *Service) unstoredRoomUpdates(room string) int {
 	state.mu.Unlock()
 	unstored += int(state.durableAppends.Load())
 	if live := s.srv.GetDoc(room); live != nil {
-		if listed, ok := s.replicas.Load(weak.Make(live)); ok {
-			if replica := listed.(weak.Pointer[renderedReplica]).Value(); replica != nil {
-				unstored += replica.log.Pending()
-			}
+		if rendering := s.renderingOf(live); rendering != nil {
+			unstored += rendering.log.Pending()
 		}
 	}
 	return unstored
@@ -884,7 +874,7 @@ func TestStoredOrderSoak(t *testing.T) {
 		Persistence: watched,
 		Events:      events.NewBroker(),
 		Identity:    headerIdentity(database),
-		ServerURL:   "https://dispatch.example",
+		Origins:     testOrigins,
 		Settle:      30 * time.Millisecond,
 	})
 	watched.service.Store(service)

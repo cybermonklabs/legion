@@ -29,15 +29,19 @@ func pinAgent(t *testing.T, handler http.Handler, login, sessionID string, pinne
 // altogether, so the sidebar would have nothing to draw.
 func TestUserAgentPinIsAcceptedAloneAndReadBackWithNoOtherMark(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
-	before := time.Now().UTC().Add(-time.Second)
+	handler, database := newTestHandlerWithStore(t)
+	// The pin is stamped with the database's now() in the write's transaction, so it is bracketed
+	// by two readings of that clock: one before the request, one after its answer.
+	before := databaseNow(t, database.Pool)
 	written := pinAgent(t, handler, "alice", "s1", true)
+	after := databaseNow(t, database.Pool)
 	if written.PinnedAt == nil || written.ClearedBefore != nil || written.ReadThrough != nil || written.UnreadReplies != 0 {
 		t.Fatalf("the pin write answered %#v, want the pin alone", written)
 	}
 	at := parseTimestamp(t, *written.PinnedAt)
-	if at.Before(before) || at.After(time.Now().UTC().Add(time.Minute)) {
-		t.Fatalf("pinned_at = %s, want the server's own clock at the write", at)
+	if at.Before(before) || at.After(after) {
+		t.Fatalf("pinned_at = %s, want the database's now() at the write, between %s and %s", at,
+			before.UTC().Format(time.RFC3339Nano), after.UTC().Format(time.RFC3339Nano))
 	}
 	got := unreadReplies(t, handler, "alice", "s1")
 	if got.PinnedAt == nil || !parseTimestamp(t, *got.PinnedAt).Equal(at) ||
@@ -90,10 +94,12 @@ func TestUserAgentPinIsOnePinWhateverTheCasingOfTheirLogin(t *testing.T) {
 // leaves the pin, so a person who clears a pinned agent keeps it in their sidebar.
 func TestUserAgentPinAndClearAreOneRecordAndNeitherWriteTouchesTheOther(t *testing.T) {
 	t.Parallel()
-	handler := newTestHandler(t)
-	// Truncated as TestPerUserAgentStateRoundTripsAndIsIsolated truncates: timestamptz holds
-	// microseconds, so a nanosecond the write sends is not one the read answers with.
-	cleanedAt := time.Now().UTC().Add(-time.Minute).Truncate(time.Millisecond)
+	handler, database := newTestHandlerWithStore(t)
+	// A minute behind the database's clock, the one the route's least(cutoff, now()) stores the
+	// Clear on, so the Clear is stored as sent. Truncated as
+	// TestPerUserAgentStateRoundTripsAndIsIsolated truncates: timestamptz holds microseconds, so
+	// a nanosecond the write sends is not one the read answers with.
+	cleanedAt := databaseNow(t, database.Pool).UTC().Add(-time.Minute).Truncate(time.Millisecond)
 	cleared := dispatchRequest(t, handler, http.MethodPut, "/api/v1/me/agents/s1/state", map[string]any{
 		"cleared_before": cleanedAt.Format(time.RFC3339Nano),
 	}, "alice")

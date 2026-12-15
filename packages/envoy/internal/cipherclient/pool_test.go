@@ -18,10 +18,12 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
 func TestPoolIdentityMintsThroughTheSecurityTokenServiceAndIAMCredentials(t *testing.T) {
+	t.Parallel()
 	const (
 		externalToken  = "the.credential.this.machine.holds"
 		federatedToken = "federated-access-token"
@@ -68,8 +70,10 @@ func TestPoolIdentityMintsThroughTheSecurityTokenServiceAndIAMCredentials(t *tes
 			TokenAudience:           clientID,
 			SecurityTokenServiceURL: securityTokenService + "/v1/token",
 			IAMCredentialsURL:       iamCredentials,
+			HTTP:                    &http.Client{Transport: ownTransport(t)},
 		},
 		Session: "example-fleet-session",
+		HTTP:    &http.Client{Transport: ownTransport(t)},
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -124,6 +128,7 @@ func TestPoolIdentityMintsThroughTheSecurityTokenServiceAndIAMCredentials(t *tes
 // credential is a failure before the broker is asked at all, and the error says where it
 // happened rather than reading as a broker that is down.
 func TestPoolIdentityRefusedByTheSecurityTokenServiceNamesIt(t *testing.T) {
+	t.Parallel()
 	securityTokenService := newRawServer(t, func(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, `{"error":"invalid_grant","error_description":"the subject token is not this provider's"}`, http.StatusBadRequest)
 	})
@@ -140,7 +145,9 @@ func TestPoolIdentityRefusedByTheSecurityTokenServiceNamesIt(t *testing.T) {
 			Subject: NewProjectedToken(external), Audience: "//iam.googleapis.com/example",
 			ServiceAccount: "example-fleet@example-project.iam.gserviceaccount.com", TokenAudience: "example-client",
 			SecurityTokenServiceURL: securityTokenService + "/v1/token", IAMCredentialsURL: "http://127.0.0.1:1",
+			HTTP: &http.Client{Transport: ownTransport(t)},
 		},
+		HTTP: &http.Client{Transport: ownTransport(t)},
 	})
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -151,6 +158,48 @@ func TestPoolIdentityRefusedByTheSecurityTokenServiceNamesIt(t *testing.T) {
 	}
 	if len(broker.Requests()) != 0 {
 		t.Error("the client traded at the broker with no identity token minted")
+	}
+}
+
+// TestPoolIdentityWithNoClientMintsThroughTheDefaultClient: a PoolIdentity with no HTTP makes
+// both of its calls, the security token service's and IAM Credentials' generateIdToken, through
+// http.DefaultClient, the default its nil client stands for, which carries those two requests,
+// and answers the identity token the mint produced for the federated access token the security
+// token service answered.
+func TestPoolIdentityWithNoClientMintsThroughTheDefaultClient(t *testing.T) {
+	// Not parallel: it writes http.DefaultClient, the default its PoolIdentity's nil HTTP stands for
+	securityTokenService, _ := federatedExchange(t)
+	iamCredentials, _ := federationIAM(t)
+	external := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(external, []byte("the.credential.this.machine.holds\n"), 0o600); err != nil {
+		t.Fatalf("write the external credential: %v", err)
+	}
+	pool := &PoolIdentity{
+		Subject:                 NewProjectedToken(external),
+		Audience:                "//iam.googleapis.com/projects/000000000000/locations/global/workloadIdentityPools/example-pool/providers/example-provider",
+		ServiceAccount:          "example-fleet@example-project.iam.gserviceaccount.com",
+		TokenAudience:           "example-machine-client-id",
+		SecurityTokenServiceURL: securityTokenService + "/v1/token",
+		IAMCredentialsURL:       iamCredentials,
+	}
+	transport := ownTransport(t)
+	var carried atomic.Int64
+	saved := http.DefaultClient
+	http.DefaultClient = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		carried.Add(1)
+		return transport.RoundTrip(r)
+	})}
+	t.Cleanup(func() { http.DefaultClient = saved })
+
+	token, _, err := pool.Token(context.Background())
+	if err != nil {
+		t.Fatalf("Token: %v", err)
+	}
+	if token != "robot-identity-token" {
+		t.Errorf("Token answered %q, want robot-identity-token, which generateIdToken mints only for the federated access token the security token service answered", token)
+	}
+	if n := carried.Load(); n != 2 {
+		t.Errorf("http.DefaultClient carried %d requests, want 2: the security token service's and generateIdToken's", n)
 	}
 }
 

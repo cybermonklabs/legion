@@ -1,7 +1,7 @@
 // person_pod_test.go drives a pod whose Kubernetes account BROKER_POD_OPERATORS maps to a person
 // (Machine.PodOperators). Such a pod asks for secrets as that person asks from the person's dev
 // box. It acts for that person only while the setting still maps its account to that person.
-// The grant log and the person's grant list read the enrollment row, which keeps the person.
+// The grant log keeps that recorded person; the grant list uses who the session acts for now.
 package requests
 
 import (
@@ -121,6 +121,7 @@ func listsGrant(t *testing.T, m *Machine, person, grantID string) bool {
 // person. Another person's agent-tier secret waits for its owner. A shared agent-tier secret is
 // granted. A service's secret is denied. The request.created audit row names the person.
 func TestPersonPodIsDecidedAsItsPerson(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	m, pod, key := newPersonPodFixture(t)
 	for _, want := range []struct {
@@ -162,6 +163,7 @@ func TestPersonPodIsDecidedAsItsPerson(t *testing.T) {
 // granted to the person's mapped pod. Another person's mapped pod and a Legion worker pod are
 // not on the list, so each is denied requester-not-listed.
 func TestPersonPodIsOnTheListThatNamesItsPerson(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	m, pod, key := newPersonPodFixture(t)
 	granted, err := m.Create(ctx, pod, signRequestFor(t, m, key, anHour, personPodListed), "")
@@ -212,6 +214,7 @@ func TestPersonPodIsOnTheListThatNamesItsPerson(t *testing.T) {
 // the refused reuse after the change reachable. The release once the entry is back shows that
 // the setting, and nothing else, refused the grant.
 func TestPersonPodGrantsFollowTheSetting(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		// change applies the setting's change to the map.
@@ -328,10 +331,11 @@ func TestPersonPodGrantsFollowTheSetting(t *testing.T) {
 
 // TestPersonPodGrantsAreThePersonsToSee: the person's grant list (GrantsForApprover, which GET
 // /v1/grants serves) lists the mapped pod's grants to the person and to no other person. The
-// grant log (store.ReadGrantLog) names the person on each decision of the pod. Both read the
-// enrollment row. So a request the pod makes after the setting drops the account still names the
-// person in the grant log, although its request.created audit row names no person.
+// grant log (store.ReadGrantLog) names the recorded person on each decision of the pod. A request
+// the pod makes after the setting drops the account still names the person in the grant log,
+// although its request.created audit row names no person.
 func TestPersonPodGrantsAreThePersonsToSee(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	m, pod, key := newPersonPodFixture(t)
 	since := time.Now().Add(-time.Hour)

@@ -11,12 +11,13 @@ import (
 )
 
 // TestAnIssuesRolesAreTheKnownRolesInTheirOrderThenTheRestByName: Roles lists every claim with its
-// state, a `retired` one and a role legionagents.Roles does not name included, the known roles in
+// state, a `retired` one and a role legionclaim.Roles does not name included, the known roles in
 // that list's order (planner before implementer, which no sort by name gives) and the rest after
-// them by name. A claim written `null`, the sampler's word for a claim gone, and a claim whose
+// them by name. A claim written `null`, the intake's word for a claim gone, and a claim whose
 // value is no string are no claim. Working is the roles whose claim is `working`, by name, which
 // is the board card's order.
 func TestAnIssuesRolesAreTheKnownRolesInTheirOrderThenTheRestByName(t *testing.T) {
+	t.Parallel()
 	var empty IssueState
 	if roles, working := empty.Roles(), empty.Working(); roles == nil || len(roles) != 0 || working == nil || len(working) != 0 {
 		t.Errorf("an issue with no claim has roles %#v and roles in a turn %#v, want two empty lists, never nil", roles, working)
@@ -56,6 +57,7 @@ func TestAnIssuesRolesAreTheKnownRolesInTheirOrderThenTheRestByName(t *testing.T
 // which is not their sorted order here. A nil Admission, a project whose daemon recorded none,
 // places nothing and blocks nothing.
 func TestAPlaceInTheWaitingLineCountsFromOneAndTheBlockersKeepTheDaemonsOrder(t *testing.T) {
+	t.Parallel()
 	admission := &Admission{
 		Waiting: []string{"INFRA-3", "INFRA-16", "INFRA-2", "INFRA-17", "INFRA-18"},
 		Blocked: []BlockedIssue{{Issue: "INFRA-4", BlockedBy: []string{"INFRA-9", "INFRA-7"}}, {Issue: "INFRA-5"}},
@@ -95,11 +97,12 @@ func TestAPlaceInTheWaitingLineCountsFromOneAndTheBlockersKeepTheDaemonsOrder(t 
 // TestReadIssueReadsOneIssueItsProjectsAdmissionAndWhetherItsPhaseWasSeenToStart: ReadIssue answers
 // one issue's newest observations and nothing of another issue, its project's admission block and
 // no other project's, and whether a `phase` row older than the newest holds a value distinct from
-// the newest one's, a `null` counting as a value. Two equal rows in a row, which the sampler never
+// the newest one's, a `null` counting as a value. Two equal rows in a row, which the intake never
 // writes, are no start: a probe that asked only whether an older row exists would call that one
 // seen. An issue whose newest phase is `null`, or that has no row, is not recorded, and an
 // admission block written `null` is none.
 func TestReadIssueReadsOneIssueItsProjectsAdmissionAndWhetherItsPhaseWasSeenToStart(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	seedLegionProject(t, database, "INFRA", "http://127.0.0.1:1")
 	seedLegionProject(t, database, "OTHER", "http://127.0.0.1:1")

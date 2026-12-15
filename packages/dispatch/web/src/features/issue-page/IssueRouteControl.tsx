@@ -2,14 +2,14 @@ import type { ReactNode, Ref } from "react";
 
 import { AGENT_LIST_REFILLING } from "../../api/client";
 import type { IssueDetails } from "../../api/types";
-import { focusVisibleRing, pageInkText, pageQuietText } from "../../theme/classes";
+import { focusVisibleRing, pageInkText, pageQuietText } from "../../theme/shell-classes";
 import {
   RouteReachUnknownMarker,
   UnreachableRouteMarker,
   UnresponsiveRouteMarker,
 } from "../issue/RouteReach";
 import { AgentName, useAgentText } from "../refs/AgentName";
-import { sessionOfAddress } from "../refs/routes";
+import { sessionOfAddress } from "../refs/party-mention";
 import { detailsOpener } from "./details-rows";
 import { authorText, pageChrome } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
@@ -48,10 +48,10 @@ export function IssueRouteControl({
   onEdit: () => void;
   writes: IssueHeaderWrites;
 }): ReactNode {
-  const agentText = useAgentText();
   // The route the control names and judges: the draft, so a route being saved reads at once; on
   // a closed issue, the saved route.
   const route = isClosed ? (issue.route ?? "") : writes.drafts.route;
+  const agentText = useAgentText(route);
   const routeSession = sessionOfAddress(route);
   const routeLabel = `Messages default to ${
     route === ""

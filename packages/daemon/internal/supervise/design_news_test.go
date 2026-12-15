@@ -15,7 +15,7 @@ import (
 // the gate's opening. The machine carries it as the bytes the start wrote (Delivery.News).
 const queuedNews = `{"task":"Review the change. Issue: LEGION-209. Phase: reviewing.",` +
 	`"items":[{"issue":"LEGION-209","audience":"holder","step":"spec","artifact":"artifact-spec","from":3,"to":5},` +
-	`{"issue":"LEGION-209","audience":"holder","step":"decisions","artifact":"artifact-decisions","from":1,"to":2}],` +
+	`{"issue":"LEGION-209","audience":"holder","step":"criteria","artifact":"artifact-criteria","from":1,"to":2}],` +
 	`"openings":[{"issue":"LEGION-209","audience":"holder"}]}`
 
 // queuedTask is the text the start queued with it, rendered when the start ran.
@@ -202,7 +202,7 @@ func restoredUnsentNews(t *testing.T, answer *designNewsAnswer, prompted bool) *
 	}
 	h.conns.Register(testToken, h.conn)
 	h.conn.SetStreaming(true)
-	h.conn.RefusePrompt(busyAnswer)
+	h.conn.FailPrompt(busyRefusal())
 	h.start(restored)
 	return h
 }
@@ -314,10 +314,10 @@ func TestATaskCarryingNoNewsIsNeverPutToDesignNews(t *testing.T) {
 // request's own mark (RequestDeliver.NewsOnly), never the news's.
 const newsOnlyNews = `{"task":"",` +
 	`"items":[{"issue":"LEGION-209","audience":"holder","step":"spec","artifact":"artifact-spec","from":3,"to":5},` +
-	`{"issue":"LEGION-209","audience":"holder","step":"decisions","artifact":"artifact-decisions","from":1,"to":2}]}`
+	`{"issue":"LEGION-209","audience":"holder","step":"criteria","artifact":"artifact-criteria","from":1,"to":2}]}`
 
 // newsCarryingStart is one start that carries news of the approved design, and what DesignNews
-// answers of its task once the record has moved under it: its decisions item stopped standing.
+// answers of its task once the record has moved under it: its criteria item stopped standing.
 type newsCarryingStart struct {
 	name      string
 	start     RequestDeliver
@@ -362,7 +362,7 @@ func TestATaskCarryingNewsABusyAnswerHoldsIsSentOnceMoreAtTheTurnsEnd(t *testing
 			h := newsHarness(t, answer)
 			h.reach(StateReady)
 			h.conn.SetStreaming(true)
-			h.conn.RefusePrompt(busyAnswer)
+			h.conn.FailPrompt(busyRefusal())
 
 			h.must(tc.start)
 			h.wantPrompts(1)
@@ -420,7 +420,7 @@ func TestATaskCarryingNewsIsConfirmedByTheLateTurnOfItsFirstPrompt(t *testing.T)
 			if len(answer.asked) != 2 {
 				t.Fatalf("DesignNews was asked %d times, want twice: once at each send", len(answer.asked))
 			}
-			h.must(StreamPromptResult{Claim: testToken, DeliveryID: resend, Error: busyAnswer})
+			h.must(StreamPromptResult{Claim: testToken, DeliveryID: resend, Error: busyWords, Outcome: runtime.OutcomeAgentBusy})
 			h.wantState(StateWorking)
 			task := h.pending().ID
 
@@ -464,7 +464,7 @@ func TestATaskCarryingNewsTakesTheRelaunchDeliverysPlace(t *testing.T) {
 		h := newsHarness(t, answer)
 		h.reach(StateIdle)
 		h.observe(runtime.Gone)
-		h.conn.RefusePrompt(busyAnswer)
+		h.conn.FailPrompt(busyRefusal())
 		h.relaunched()
 		h.conn.FailPrompt(nil)
 		if p := h.pending(); !relaunchTask(p.ID) || len(h.outstanding()) != 0 {

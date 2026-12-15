@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { chmodSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { refusingOrigin } from "@legion/test-fixtures/refused-port";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { postSlackReply, SLACK_BOT_TOKEN_SECRET } from "../slack-post";
+import { postSlackReply, SLACK_BOT_TOKEN_SECRET, trailingPunctuationReads } from "../slack-post";
 
 // A stand-in for the secrets broker's client: it records its arguments and, as the exec form does
 // once the broker grants the secret, runs the command after `--` with the secret in its
@@ -112,7 +113,7 @@ function brokerEnvironment(mode: string, slackURL: string) {
 const reply = { channel: "C00000000", threadTs: "1700000000.000100", text: "Filed as ACME-12." };
 
 describe("postSlackReply", () => {
-  test("posts through the broker's exec form with the granted token and answers Slack's ts", async () => {
+  test("replies in the thread the call names with the broker's granted token and answers Slack's ts", async () => {
     const slack = fakeSlack({ ok: true, channel: "C00000000", ts: "1700000000.000200" });
     const { env, args } = brokerEnvironment("granted", slack.url);
 
@@ -139,6 +140,29 @@ describe("postSlackReply", () => {
       "0s",
     ]);
     expect(argv.slice(argv.indexOf("--") + 1, argv.indexOf("--") + 3)).toEqual(["bun", "-e"]);
+  });
+
+  test("posts a new channel message when the call names no thread", async () => {
+    const slack = fakeSlack({ ok: true, channel: "C00000000", ts: "1700000000.000200" });
+    const { env, args } = brokerEnvironment("granted", slack.url);
+
+    const posted = await postSlackReply(
+      { channel: "C00000000", text: "Filed as ACME-12." },
+      { env }
+    );
+
+    expect(slack.calls).toHaveLength(1);
+    const body = slack.calls[0]?.body;
+    expect(body).toEqual({ channel: "C00000000", text: "Filed as ACME-12." });
+    expect(posted).toStrictEqual({ channel: "C00000000", ts: "1700000000.000200" });
+    const argv = readFileSync(args, "utf-8").trimEnd().split("\n");
+    expect(argv.slice(0, argv.indexOf("--"))).toEqual([
+      SLACK_BOT_TOKEN_SECRET,
+      "--reason",
+      "slack_post: new message in Slack channel C00000000",
+      "--wait",
+      "0s",
+    ]);
   });
 
   test("a pending grant posts nothing and names the broker's state", async () => {
@@ -185,7 +209,7 @@ describe("postSlackReply", () => {
     const said = await outcome(env);
 
     expect(said).toContain(
-      "slack_post's poster exited 1 without an answer: the reply may have been posted"
+      "slack_post's poster exited 1 without an answer: the message may have been posted, and posting it again may post it twice"
     );
     expect(said).not.toContain("nothing was posted");
     expect(said).not.toContain("agent-secrets: LEGION_SLACK_BOT_TOKEN");
@@ -359,15 +383,13 @@ describe("postSlackReply", () => {
     expect(slack.calls).toHaveLength(1);
   });
 
-  test("a Slack that does not answer is a failure that says the reply may have been posted", async () => {
-    // A port nothing listens on: the poster's request fails after the grant.
-    const closed = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response() });
-    const url = `http://127.0.0.1:${closed.port}/api`;
-    closed.stop(true);
-    const { env } = brokerEnvironment("granted", url);
+  test("a Slack that does not answer is a failure that says the message may have been posted", async () => {
+    // A port this row holds bound and never listens on (`refusingOrigin`), so the poster's request
+    // is refused after the grant, and no other process can bind it to give an answer of its own.
+    const { env } = brokerEnvironment("granted", `${refusingOrigin()}/api`);
 
     await expect(postSlackReply(reply, { env })).rejects.toThrow(
-      "the reply may have been posted, and posting it again may put it in the thread twice"
+      "Slack did not answer chat.postMessage: the message may have been posted, and posting it again may post it twice"
     );
   });
 
@@ -397,7 +419,7 @@ describe("postSlackReply", () => {
         "in an error page",
         (authorization) =>
           new Response(`<html>bad gateway ${authorization}</html>`, { status: 502 }),
-        "chat.postMessage answered HTTP 502 with a body that is not Slack's JSON: the reply may have been posted",
+        "chat.postMessage answered HTTP 502 with a body that is not Slack's JSON: the message may have been posted, and posting it again may post it twice",
       ],
       [
         "as Slack's error code",
@@ -407,13 +429,13 @@ describe("postSlackReply", () => {
       [
         "as the posted ts",
         (authorization) => Response.json({ ok: true, channel: "C00000000", ts: authorization }),
-        "chat.postMessage answered ok with a ts or channel that is not Slack's: the reply may have been posted",
+        "chat.postMessage answered ok with a ts or channel that is not Slack's: the message may have been posted, and posting it again may post it twice",
       ],
       [
         "as the posted channel",
         (authorization) =>
           Response.json({ ok: true, channel: authorization, ts: "1700000000.000200" }),
-        "chat.postMessage answered ok with a ts or channel that is not Slack's: the reply may have been posted",
+        "chat.postMessage answered ok with a ts or channel that is not Slack's: the message may have been posted, and posting it again may post it twice",
       ],
     ];
     for (const [name, answer, want] of cases) {
@@ -430,16 +452,48 @@ describe("postSlackReply", () => {
     }
   });
 
-  // The 30 s limit is a hang guard, not a budget: the row stands a fake Slack and a broker
-  // environment up once per refusal code, four times over, and bun's unwritten 5,000 ms per-test
-  // default is a limit on that work rather than on a hang. Measured in a 2-CPU pod: 1.34 s idle;
-  // under 16 busy loops (8 x nproc), 4.02 s at most in a whole-suite run and 2.84 s with this file
-  // alone. It fires only if a post never answers.
+  // The row stands a fake Slack and a broker environment up once per refusal code, four times over,
+  // and bun's unwritten 5,000 ms per-test default is a limit on that work rather than on a hang.
+  // Measured in a 2-CPU pod: 1.34 s idle; under 16 busy loops (8 x nproc), 4.02 s at most in a
+  // whole-suite run and 2.84 s with this file alone; the command's one guard covers it.
   test("a Slack error code it knows comes back as Slack spelled it", async () => {
     for (const code of ["channel_not_found", "is_archived", "ratelimited", "invalid_auth"]) {
       const slack = fakeSlack({ ok: false, error: code });
       const { env } = brokerEnvironment("granted", slack.url);
       expect(await outcome(env)).toBe(`Slack refused chat.postMessage: ${code}`);
     }
-  }, 30_000);
+  });
+});
+
+// Each http(s) URL of a reply is read again without the punctuation a sentence puts after it
+// (`withoutTrailingPunctuation`), and nothing bounds the reply's length before that read. A run of
+// those marks followed by any other character is the text the end-anchored
+// `/[.,;:!?)\]}]+$/` it once ran read from every start in the run: about the square of the run,
+// which no count sees inside a regular expression. The trim is a loop now, and the count is of
+// the characters it reads, at two lengths of each run.
+describe("the trailing punctuation a reply's URL is read without", () => {
+  /** The characters the trim read for one reply `text`, refused once read: no broker client is
+   *  on PATH, so nothing is asked of a broker. */
+  async function readsFor(text: string): Promise<number> {
+    const before = trailingPunctuationReads();
+    await expect(postSlackReply({ ...reply, text }, { env: { PATH: "" } })).rejects.toThrow(
+      "agent-secrets is not on PATH"
+    );
+    return trailingPunctuationReads() - before;
+  }
+
+  const n = 20_000;
+
+  test("a URL that ends in a run of marks costs the run once", async () => {
+    const short = await readsFor(`see https://example.com${".".repeat(n)}`);
+    const long = await readsFor(`see https://example.com${".".repeat(2 * n)}`);
+    // The run is read from its end, once, and the character before it stops the read.
+    expect(short).toBe(n + 1);
+    expect(long).toBe(2 * n + 1);
+  });
+
+  test("a run of marks followed by a letter costs one read", async () => {
+    expect(await readsFor(`see https://example.com${".".repeat(n)}b`)).toBe(1);
+    expect(await readsFor(`see https://example.com${".".repeat(2 * n)}b`)).toBe(1);
+  });
 });

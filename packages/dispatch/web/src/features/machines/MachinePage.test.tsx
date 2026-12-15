@@ -1,11 +1,12 @@
 import { expect, spyOn, test } from "bun:test";
+import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
 import { api } from "../../api/client";
-import type { Agent, TmuxPlace, UserAgentStates } from "../../api/types";
+import type { Agent, SessionAskCount, TmuxPlace, UserAgentStates } from "../../api/types";
 import { MachinePage } from "./MachinePage";
 
 const HOST = "sand-devbox";
@@ -49,10 +50,19 @@ function id(letter: string): string {
   return letter.repeat(16);
 }
 
-function renderMachine(agents: readonly Agent[], host = HOST, agentState: UserAgentStates = {}) {
+/** The machine page over `agents`, with `agentState` the viewer's per-agent state and `sessions`
+ *  what the by-session count read answers. The Inbox is not answered: a read of it reaches the
+ *  network, which fails the row. */
+function renderMachine(
+  agents: readonly Agent[],
+  host = HOST,
+  agentState: UserAgentStates = {},
+  sessions: readonly SessionAskCount[] = []
+) {
   const listAgents = spyOn(api, "listAgents").mockResolvedValue([...agents]);
-  // The two reads the page takes its `Needs you` count from, which the shell already makes.
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
+  const getSessionAskCounts = spyOn(api, "getSessionAskCounts").mockResolvedValue({
+    sessions: [...sessions],
+  });
   const whoAmI = spyOn(api, "whoAmI").mockResolvedValue({
     event_head: "0",
     kind: "user",
@@ -70,10 +80,11 @@ function renderMachine(agents: readonly Agent[], host = HOST, agentState: UserAg
   return {
     close: () => {
       view.unmount();
-      for (const spy of [listAgents, getInbox, whoAmI, getMyAgentState]) {
+      for (const spy of [listAgents, getSessionAskCounts, whoAmI, getMyAgentState]) {
         spy.mockRestore();
       }
     },
+    getSessionAskCounts,
     listAgents,
   };
 }
@@ -288,6 +299,21 @@ test("a machine whose sessions are in no pane says so and opens the Agents page 
   }
 });
 
+// The Agents page's `?machine=` is written whole at any length, so a host longer than
+// `SEARCH_QUERY_MAX` still has its link, and the link names the whole host.
+test("a machine whose name is past the address's cap names itself and links to the Agents page for all of it", async () => {
+  const host = "h".repeat(SEARCH_QUERY_MAX + 1);
+  const machine = renderMachine([session(id("a"), undefined, { host, machine_id: host })], host);
+  try {
+    expect((await screen.findByRole("heading", { level: 1 })).textContent).toBe(host);
+    expect(
+      screen.queryByRole("link", { name: "Agents on this machine" })?.getAttribute("href")
+    ).toBe(`/agents?machine=${host}`);
+  } finally {
+    machine.close();
+  }
+});
+
 test("a machine no session names says that, rather than drawing nothing", async () => {
   const machine = renderMachine([session(id("a"), PLACE)], "other-box");
   try {
@@ -361,6 +387,21 @@ test("a pane whose session the viewer has unread replies from reads Needs you", 
 
     await waitFor(() => expect(state.getAttribute("data-state")).toBe("needs-you"));
     expect(state.textContent).toBe("Needs you");
+  } finally {
+    machine.close();
+  }
+});
+
+test("a pane whose session has an ask waiting on the viewer reads Needs you, from the by-session read", async () => {
+  const machine = renderMachine([session(id("a"), PLACE), session(id("b"), undefined)], HOST, {}, [
+    { issue_keys: ["CORE-1"], session_id: id("a"), waiting_on_agent: 0, waiting_on_you: 1 },
+  ]);
+  try {
+    const state = await screen.findByTestId("window-pane-state");
+
+    await waitFor(() => expect(state.getAttribute("data-state")).toBe("needs-you"));
+    expect(state.textContent).toBe("Needs you");
+    expect(machine.getSessionAskCounts).toHaveBeenCalledTimes(1);
   } finally {
     machine.close();
   }

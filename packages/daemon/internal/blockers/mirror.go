@@ -30,11 +30,13 @@ import (
 // issue.claimed and issue.released events (intake.DispatchClaim), which say nothing else of the
 // issue and are kept even when they arrive before the issue's first row.
 //
-// One path it never sees: an intake.ObservedIssue of an issue already recorded whose event was
-// prepared in place of none applies no handler at all (intake.settleObserved sets handlers to
-// nil), so its view of the issue reaches no mirror write. Nothing depends on that observation —
-// the issue's next event, the periodic turn or the next boot's reconcile writes the row, and until
-// then the row holds the last thing Dispatch said.
+// Two paths it never sees, since intake.settleObserved applies no handler at all to either. An
+// intake.ObservedIssue of an issue already recorded whose event was prepared in place of none: its
+// view of the issue reaches no mirror write, and nothing depends on that observation — the issue's
+// next event, the periodic turn or the next boot's reconcile writes the row, and until then the row
+// holds the last thing Dispatch said. And a view of an unrecorded issue that settleObserved holds
+// back as outdated, for the reason it gives there. An outdated event of an unrecorded issue does
+// reach it, and its own fences, by sequence, leave every value as the newer fact wrote it.
 type Mirror struct {
 	store   record.Store
 	project string
@@ -80,9 +82,10 @@ func (m *Mirror) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 			// The release's read carries the child's status, blockers and parent, so its reading
 			// carries those and leaves every other value as the copy holds it. The parent is among
 			// them because the children-first rule (record.ChildWaitsOf) reads the child under the
-			// parent that read showed. The project is this daemon's, since a parent link never
-			// crosses a project and the release adopts the children of a root of its own; a row
-			// written under no project would drop out of every project's read of its children.
+			// parent that read showed. The project is this daemon's, since the release adopts only
+			// issues of its own project (api's releasableChild ends a chain before an ancestor of
+			// another project); a row written under no project would drop out of every project's
+			// read of its children.
 			reading := record.DispatchReading{Key: child.Issue, Project: m.project, Seq: child.Seq,
 				Status: record.Carry(child.Status), Parent: record.Carry(child.Parent), Blockers: record.Carry(child.BlockedBy)}
 			if err := m.put(ctx, tx, reading); err != nil {
@@ -138,7 +141,7 @@ func Observed(project string, summary dispatch.IssueSummary) intake.IssueStatus 
 		parent = *summary.Parent
 	}
 	return intake.IssueStatus{Key: summary.Key, Project: project, Status: summary.Status, Blockers: summary.BlockedBy,
-		Seq: summary.LastSeq, ClaimedBy: summary.ClaimedBy, ClaimKnown: !summary.ClaimUnread, Parent: parent,
+		Seq: summary.LastSeq, RankRevision: summary.RankRevision, ClaimedBy: summary.ClaimedBy, ClaimKnown: !summary.ClaimUnread, Parent: parent,
 		Labels: summary.Labels, Rank: summary.Rank}
 }
 

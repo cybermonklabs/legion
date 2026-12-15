@@ -6,7 +6,9 @@ import { MemoryRouter } from "react-router-dom";
 
 import { api } from "../../api/client";
 import type { Agent } from "../../api/types";
+import releaseCaptures from "./fixtures/tmux-3.8-release-captures.json";
 import type { MachinePane, MachineWindow } from "./machine-model";
+import { capturedLayout, capturedPanes } from "./tmux-capture-fixture";
 import { type PaneCounts, WindowDrawing } from "./WindowDrawing";
 
 /** A viewer who is owed nothing by any session: the drawing takes the counts, it never reads
@@ -82,7 +84,7 @@ test("a window is drawn at its own aspect ratio, each pane at the layout's perce
     />
   );
   try {
-    expect(screen.getByTestId("window-drawing").getAttribute("data-drawn")).toBe("layout");
+    expect(screen.getByTestId("window-drawing")).toHaveAttribute("data-drawn", "layout");
     // 80 columns by 24 rows, in cells one wide and two tall: 1440 × 2 × 24 / 80.
     const layout = screen.getByTestId("window-layout");
     expect(layout.style.height).toBe("864px");
@@ -133,12 +135,12 @@ test("a pane names its session and its state; one with no session says so and sh
   );
   try {
     const [top, left, right] = boxes();
-    expect(top.getAttribute("data-agent")).toBe("a".repeat(16));
+    expect(top).toHaveAttribute("data-agent", "a".repeat(16));
     expect(within(top).getByText("Planner")).toBeDefined();
     expect(within(top).getByTestId("window-pane-state").textContent).toBe("Idle");
     // Unseen for half an hour: the registry's own silence, which is Quiet.
     expect(within(left).getByTestId("window-pane-state").textContent).toBe("Quiet");
-    expect(right.getAttribute("data-agent")).toBeNull();
+    expect(right).not.toHaveAttribute("data-agent");
     expect(right.textContent).toBe("Pane 2No agent");
   } finally {
     view.unmount();
@@ -190,12 +192,58 @@ test("a zoomed pane is marked, and a pane two sessions name says how many", () =
   );
   try {
     const [top, left] = boxes();
-    expect(top.getAttribute("data-zoomed")).toBe("true");
+    expect(top).toHaveAttribute("data-zoomed", "true");
     expect(within(top).getByTestId("window-pane-zoomed").textContent).toBe("Zoomed");
-    expect(left.getAttribute("data-zoomed")).toBe("false");
+    expect(left).toHaveAttribute("data-zoomed", "false");
     expect(within(left).getByTestId("window-pane-others").textContent).toBe(
       "1 other session names this pane"
     );
+  } finally {
+    view.unmount();
+    agents.mockRestore();
+  }
+});
+
+test("a zoomed pane is marked in the complete saved JSON tiled layout", () => {
+  const agents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const capture = releaseCaptures["zoomed-saved-tiled"];
+  // The capture's `zoomed` is its window's flag, and every session in that window reports it.
+  const panes = capturedPanes(capture).map(({ cell, paneIndex }, index) => {
+    const reported = session(String(index).repeat(16), `Zoomed window pane ${paneIndex}`);
+    return pane(cell.paneId, paneIndex, reported, { zoomed: capture.zoomed });
+  });
+  const view = draw(
+    <WindowDrawing
+      counts={NOTHING_OWED}
+      now={NOW}
+      width={1440}
+      window={window(panes, capturedLayout(capture))}
+    />
+  );
+  try {
+    expect(screen.getByTestId("window-drawing").getAttribute("data-drawn")).toBe("layout");
+    expect(screen.queryByTestId("window-pane-list")).toBeNull();
+    const layout = screen.getByTestId("window-layout");
+    expect([layout.getAttribute("data-columns"), layout.getAttribute("data-rows")]).toEqual([
+      "200",
+      "60",
+    ]);
+    const drawn = boxes();
+    expect(drawn.map((box) => box.getAttribute("data-pane"))).toEqual(
+      panes.map((reported) => reported.paneId)
+    );
+    // The saved boxes, where `list-panes` gave the zoomed pane the whole window.
+    const places = drawn.map(({ style }) => [style.left, style.top, style.width, style.height]);
+    expect(places).toEqual([
+      ["0%", "0%", "50%", "100%"],
+      [`${(101 / 200) * 100}%`, "0%", `${(99 / 200) * 100}%`, "100%"],
+    ]);
+    expect(drawn.map((box) => box.getAttribute("data-zoomed"))).toEqual(["true", "true"]);
+    for (const [index, reported] of panes.entries()) {
+      expect(within(drawn[index]).getByTestId("window-pane-zoomed").textContent).toBe("Zoomed");
+      const link = { name: reported.session.title };
+      expect(within(drawn[index]).getAllByRole("link", link)).toHaveLength(1);
+    }
   } finally {
     view.unmount();
     agents.mockRestore();
@@ -227,7 +275,7 @@ test("a pane box too narrow or too short to read draws the window as a list, and
     expect(screen.queryByTestId("window-pane")).toBeNull();
     const [narrow, short] = screen.getAllByTestId("window-pane-list");
     for (const list of [narrow, short]) {
-      expect(list.getAttribute("data-reason")).toBe("panes-too-small");
+      expect(list).toHaveAttribute("data-reason", "panes-too-small");
       expect(within(list).getByTestId("window-pane-list-reason").textContent).toBe(
         "A pane of this window would be too small to read at this width, so its panes are listed in layout order instead."
       );
@@ -263,7 +311,7 @@ test("a window with no layout, and one whose layout will not read, are lists wit
   );
   try {
     const [absent, refused] = screen.getAllByTestId("window-pane-list");
-    expect(absent.getAttribute("data-reason")).toBe("no-layout");
+    expect(absent).toHaveAttribute("data-reason", "no-layout");
     expect(within(absent).getByTestId("window-pane-list-reason").textContent).toBe(
       "This window reported no layout, so its panes are listed by pane index instead."
     );
@@ -273,7 +321,7 @@ test("a window with no layout, and one whose layout will not read, are lists wit
         .getAllByTestId("window-pane-row")
         .map((row) => row.getAttribute("data-pane"))
     ).toEqual(["%7", "%4"]);
-    expect(refused.getAttribute("data-reason")).toBe("unreadable-layout");
+    expect(refused).toHaveAttribute("data-reason", "unreadable-layout");
     expect(within(refused).getByTestId("window-pane-list-reason").textContent).toBe(
       "This window's layout could not be read, so its panes are listed by pane index instead."
     );
@@ -282,6 +330,55 @@ test("a window with no layout, and one whose layout will not read, are lists wit
     agents.mockRestore();
   }
 });
+
+test.each(["positive-mixed", "negative-offset"] as const)(
+  "a floating layout lists every reported session instead of drawing a tiled subset: %s",
+  (arrangement) => {
+    const agents = spyOn(api, "listAgents").mockResolvedValue([]);
+    const capture = releaseCaptures[arrangement];
+    const panes = capturedPanes(capture).map(({ cell, paneIndex }, index) => {
+      const reported = session(String(index).repeat(16), `${arrangement} pane ${paneIndex}`);
+      return pane(cell.paneId, paneIndex, reported);
+    });
+    // A later report can name a pane the captured layout has not heard of yet.
+    panes.push(pane("%7", 3, session("d".repeat(16), "Just split")));
+    const view = draw(
+      <WindowDrawing
+        counts={NOTHING_OWED}
+        now={NOW}
+        width={1440}
+        window={window(panes, capturedLayout(capture))}
+      />
+    );
+    try {
+      const drawing = screen.getByTestId("window-drawing");
+      expect(drawing.getAttribute("data-drawn")).toBe("list");
+      expect(screen.queryByTestId("window-layout")).toBeNull();
+      expect(screen.queryByTestId("window-pane")).toBeNull();
+      const list = screen.getByTestId("window-pane-list");
+      expect(list.getAttribute("data-reason")).toBe("unreadable-layout");
+      const rows = within(list).getAllByTestId("window-pane-row");
+      expect(rows.map((row) => row.getAttribute("data-pane"))).toEqual(
+        panes.map((pane) => pane.paneId)
+      );
+      expect(rows.map((row) => row.getAttribute("data-pane-index"))).toEqual(
+        panes.map((pane) => String(pane.paneIndex))
+      );
+      expect(rows.map((row) => row.getAttribute("data-agent"))).toEqual(
+        panes.map((pane) => pane.session.session_id)
+      );
+      for (const [index, reported] of panes.entries()) {
+        const link = { name: reported.session.title };
+        expect(within(rows[index]).getAllByRole("link", link)).toHaveLength(1);
+        expect(within(drawing).getAllByRole("link", link)).toHaveLength(1);
+      }
+      expect(screen.queryByTestId("window-unnamed-panes")).toBeNull();
+    } finally {
+      view.unmount();
+      agents.mockRestore();
+    }
+  }
+);
 
 test("a pane whose session holds an open ask waiting on the viewer needs them", () => {
   const agents = spyOn(api, "listAgents").mockResolvedValue([]);
@@ -302,12 +399,10 @@ test("a pane whose session holds an open ask waiting on the viewer needs them", 
   try {
     const [top, left] = boxes();
 
-    expect(within(top).getByTestId("window-pane-state").getAttribute("data-state")).toBe(
-      "needs-you"
-    );
+    expect(within(top).getByTestId("window-pane-state")).toHaveAttribute("data-state", "needs-you");
     expect(within(top).getByTestId("window-pane-state").textContent).toBe("Needs you");
     // The count is this session's alone: the pane beside it reads its own activity.
-    expect(within(left).getByTestId("window-pane-state").getAttribute("data-state")).toBe("idle");
+    expect(within(left).getByTestId("window-pane-state")).toHaveAttribute("data-state", "idle");
   } finally {
     view.unmount();
     agents.mockRestore();
@@ -330,7 +425,8 @@ test("a pane whose session has replies the viewer has not read needs them too", 
     />
   );
   try {
-    expect(within(boxes()[0]).getByTestId("window-pane-state").getAttribute("data-state")).toBe(
+    expect(within(boxes()[0]).getByTestId("window-pane-state")).toHaveAttribute(
+      "data-state",
       "needs-you"
     );
   } finally {
@@ -358,14 +454,12 @@ test("a pane the drawn layout does not name is named under the window, drawn or 
         width={1440}
         window={window(panes, THREE_PANES)}
       />
-      {/* The same window too narrow to draw: the list walks the layout's cells as well. */}
       <WindowDrawing
         counts={NOTHING_OWED}
         now={NOW}
         width={150}
         window={window(panes, THREE_PANES)}
       />
-      {/* No layout at all: the list is the model's own panes, so none of them is left out. */}
       <WindowDrawing counts={NOTHING_OWED} now={NOW} width={1440} window={window(panes)} />
     </>
   );
@@ -378,8 +472,8 @@ test("a pane the drawn layout does not name is named under the window, drawn or 
       );
       const rows = within(block).getAllByTestId("window-unnamed-pane-row");
       expect(rows.map((row) => row.getAttribute("data-pane"))).toEqual(["%7"]);
-      expect(rows[0].getAttribute("data-agent")).toBe(split.session_id);
-      expect(rows[0].getAttribute("data-pane-index")).toBe("3");
+      expect(rows[0]).toHaveAttribute("data-agent", split.session_id);
+      expect(rows[0]).toHaveAttribute("data-pane-index", "3");
       expect(within(rows[0]).getByRole("link", { name: "Just split" })).toBeDefined();
     }
     // Neither the drawing nor the list holds `%7` itself: both walk the layout's own cells.
@@ -422,7 +516,7 @@ test("a session whose pane a fresher session took is named in that pane's box", 
   try {
     const others = within(boxes()[1]).getByTestId("window-pane-others");
     expect(others.textContent).toBe("2 other sessions name this pane");
-    expect(others.getAttribute("title")).toBe("Other sessions naming this pane: Stray, Moved");
+    expect(others).toHaveAttribute("title", "Other sessions naming this pane: Stray, Moved");
     expect(
       within(others)
         .getAllByTestId("window-pane-other")

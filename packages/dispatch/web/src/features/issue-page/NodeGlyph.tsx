@@ -36,7 +36,11 @@ const GLYPH_PATHS: Readonly<Record<string, string>> = {
   image: "M2 3 h12 v10 h-12 Z M2 11 l4 -4 l3 3 l2 -2 l3 3",
   issue: "M8 1 a7 7 0 1 0 0.01 0 Z",
   message: "M1 4 h14 v8 h-14 Z M1 4 l7 5 l7 -5",
+  /** A plan role: the plan task's frame with a head and shoulders inside it. */
+  "plan-role": "M2 2 h12 v12 h-12 Z M8 4.5 a1.5 1.5 0 1 0 0.01 0 Z M5 12 a3 2.5 0 0 1 6 0",
   "plan-task": "M2 2 h12 v12 h-12 Z M5 8 h6",
+  /** A reading, an agent's reading of a person's answer: an open book. */
+  reading: "M1 3 h5 l2 2 l2 -2 h5 v10 h-5 l-2 2 l-2 -2 h-5 Z M8 5 v10",
   requirement: "M3 1 h10 v14 l-5 -4 l-5 4 Z",
   result: "M8 2 l2 4 l4 1 l-3 3 l1 4 l-4 -2 l-4 2 l1 -4 l-3 -3 l4 -1 Z",
   /** Who wrote the node, one shape per kind of author, drawn beside the author's name. */
@@ -47,14 +51,14 @@ const GLYPH_PATHS: Readonly<Record<string, string>> = {
   "ask-answered": "M2 9 l4 4 l8 -10",
   "ask-open": "M8 2 a6 6 0 1 0 0.01 0 Z M8 6 v3 M8 11.5 v0.5",
   "ask-declined": ASK_CLOSED,
+  "ask-document-deleted": ASK_CLOSED,
   "ask-resolved": ASK_CLOSED,
   "ask-retracted": ASK_CLOSED,
   "ask-withdrawn": ASK_CLOSED,
-  /** A check's seven states. The retracted one is the passed tick struck through, because a
-   *  retracted check is a pass taken back; the unreadable one is an empty frame, because the
-   *  page has nothing of its own to draw there. */
+  /** The retracted check is a pass taken back, so its tick is struck through. */
   "check-failed": "M4 4 l8 8 M12 4 l-8 8",
   "check-no-result": "M2 8 h12",
+  "check-not-yet-due": "M4 2 h8 M4 14 h8 M5 2 v2 l6 8 v2 M11 2 v2 l-6 8 v2",
   "check-older": "M8 2 a6 6 0 1 0 0.01 0 Z M8 5 v3 l2 2",
   "check-passed": "M2 9 l4 4 l8 -10",
   "check-retracted": "M3 9 l3 3 l7 -9 M2 14 l12 -12",

@@ -9,6 +9,7 @@
 // request, and asks the model `createAskGate` resolved for the charter
 // call, on the same chain, deadline, transcript and stop. It never imports `askgate-core.ts`: the
 // walk, the dump and the stop are passed in, so the core owns them once for both calls.
+import { uploadStoredName } from "@legion/contracts/dispatch-tools";
 import { askBlocks, type NewAsk, newAsks, openingOf } from "@legion/envoy-client/askgate-new-asks";
 import {
   type DocumentBlocks,
@@ -377,12 +378,12 @@ function askName(ask: NewAsk): string {
 }
 
 /**
- * The name an upload's document is stored under: Dispatch trims the name it is given
- * (`packages/envoy/internal/dispatch/api/artifacts.go`), while the dry run prints it as the
+ * The name an upload's document is stored under (`uploadStoredName`): Dispatch trims the name it
+ * is given with Go's `strings.TrimSpace`, which is not `trim`, while the dry run prints it as the
  * command wrote it, so the read and the comparison both go by the trimmed one.
  */
 const uploadName = (input: Readonly<Record<string, unknown>>) =>
-  typeof input.name === "string" ? input.name.trim() : undefined;
+  typeof input.name === "string" ? uploadStoredName(input.name) : undefined;
 
 /**
  * The new asks a call opens, read from `first` (the scan of its arguments): a retype gets its
@@ -420,6 +421,8 @@ async function readAsks(
     const asks = first.map((ask): JudgedAsk => {
       if (ask.kind !== "retype") return ask;
       // The server does not strip a `#` from the block a retype names; the block list never holds one.
+      // A block whose id the answer left out (`DocumentBlock.id`) matches no id, so its retype is
+      // judged without its text.
       const block = blocks.find((held) => held.id === (ask.id ?? "").replace(/^#/, ""));
       if (block === undefined) {
         textMissing = true;

@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# The lint job's Biome step: `biome check .` over the whole tree, run with the Biome that bun.lock
+# The lint-fast job's Biome step: `biome check .` over the whole tree, run with the Biome that bun.lock
 # pins, with Biome's own output and exit status, and a failure for each file that Biome skips for
 # its size.
 #
-# Biome reads nothing of a file at or above files.maxSize. It prints an info diagnostic ("The size
-# of the file is ..., which exceeds the configured maximum of ...") and still exits 0. Biome 2.4.11
-# has no setting that raises that diagnostic's severity, and --error-on-warnings covers warnings
-# only. So a file that grew past the limit dropped out of the check, and the step stayed green.
+# Biome reads nothing of a file at or above files.maxSize. It prints a diagnostic ("The size of the
+# file is ..., which exceeds the configured maximum of ...") and still exits 0: an info up to Biome
+# 2.4.11, a warning from 2.4.12 (biomejs/biome#9980), and this step runs without
+# --error-on-warnings. So a file that grew past the limit dropped out of the check, and the step
+# stayed green.
 #
 # Biome decides which limit applies to a file: biome.json's, an override's, or Biome's default of
 # 1 MiB under a nested configuration that extends nothing, which --files-max-size does not change.
@@ -21,7 +22,7 @@
 # file. A run that read nothing is never reported clean.
 #
 # Run from anywhere, after `bun install`: .github/scripts/check-biome-tree.sh
-# CI runs it in ci.yaml's lint job, and its tests (check-biome-tree.test.sh) in ci.yaml's test job.
+# CI runs it in ci.yaml's lint-fast job, and its tests (check-biome-tree.test.sh) in ci.yaml's test job.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
@@ -43,8 +44,11 @@ biome_status=${PIPESTATUS[0]}
 set -e
 
 # Each size diagnostic is a header line `<path> check`, which a rule of `━` follows, and then, as
-# its first non-blank line, `  i The size of the file is ..., which exceeds the configured maximum
-# of ...`. The rule is matched as any text, since bash reads `━` byte by byte outside a UTF-8 locale.
+# its first non-blank line, `  <mark> The size of the file is ..., which exceeds the configured
+# maximum of ...`, where the mark is the severity's: `i` for the info of Biome 2.4.11, `!` for the
+# warning of the pinned 2.5.15. Biome 2.5.15
+# prints the summary before the diagnostics, which this loop does not depend on. The rule and the
+# mark are matched as any text, since bash reads `━` byte by byte outside a UTF-8 locale.
 skipped=()
 messages=()
 pending=""
@@ -54,7 +58,7 @@ while IFS= read -r line; do
     continue
   fi
   [ -n "${line// /}" ] || continue
-  if [[ "$line" =~ ^\ \ i\ (The\ size\ of\ the\ file\ is\ .*exceeds\ the\ configured\ maximum.*)$ ]]; then
+  if [[ "$line" =~ ^\ \ [^\ ]+\ (The\ size\ of\ the\ file\ is\ .*exceeds\ the\ configured\ maximum.*)$ ]]; then
     if [ -z "$pending" ]; then
       echo "check-biome-tree: Biome printed a size diagnostic with no file header before it, so this check cannot name the file Biome skipped: ${BASH_REMATCH[1]}" >&2
       exit 2
@@ -65,8 +69,8 @@ while IFS= read -r line; do
   pending=""
 done < "$log"
 
-# escape_message <text>: text as a workflow command's message, escaped as ci_filter_coverage.py's
-# escape_annotation_message does: %, CR and LF, and the `##[` a legacy runner command starts with.
+# escape_message <text>: text as a workflow command's message, escaped as check-workflow-files.sh's
+# escape_message does: %, CR and LF, and the `##[` a legacy runner command starts with.
 escape_message() {
   local text=${1//'%'/%25}
   text=${text//$'\r'/%0D}
@@ -74,7 +78,7 @@ escape_message() {
   printf '%s' "${text//'##['/%23%23%5B}"
 }
 
-# escape_property <text>: text as a workflow command's property value, as ci_filter_coverage.py's
+# escape_property <text>: text as a workflow command's property value, as check-workflow-files.sh's
 # escape_property writes it: escaped as a message is, and its ":" and "," too, since the runner
 # ends the properties at `::` and splits them on `,`.
 escape_property() {

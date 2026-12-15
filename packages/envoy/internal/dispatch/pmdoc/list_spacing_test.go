@@ -137,7 +137,7 @@ func TestQuotedItemsAreTightWhereTheirTypedBlocksEndInBlankLines(t *testing.T) {
 			if item == nil {
 				t.Fatalf("ParseForWrite(%q) read no list item", test.markdown)
 			}
-			if spread, _ := item.Attrs["spread"].(bool); spread {
+			if listSpread(item).Value() {
 				t.Errorf("ParseForWrite(%q) reads its outer item spread, want tight, as the browser editor's parser reads it", test.markdown)
 			}
 		})
@@ -245,7 +245,7 @@ func TestQuotedListsAreSpreadWhereTheBrowserEditorsExitLands(t *testing.T) {
 			if list == nil {
 				t.Fatalf("ParseForWrite(%q) read no list", test.markdown)
 			}
-			if spread, _ := list.Attrs["spread"].(bool); spread != test.spread {
+			if spread := listSpread(list).Value(); spread != test.spread {
 				t.Errorf("ParseForWrite(%q) reads its list spread = %v, want %v, as the browser editor's parser reads it", test.markdown, spread, test.spread)
 			}
 		})
@@ -322,7 +322,7 @@ func TestAListInADefinitionInATypedBlockIsReadSpreadAsTheBrowserReadsItOrRefused
 			t.Errorf("ParseForWrite(%q) read no list item", markdown)
 			continue
 		}
-		if spread, _ := item.Attrs["spread"].(bool); !spread {
+		if !listSpread(item).Value() {
 			t.Errorf("ParseForWrite(%q) stores its first list item tight; the browser editor reads it spread, so a write must read it spread or refuse it", markdown)
 		}
 	}

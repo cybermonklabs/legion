@@ -1,3 +1,4 @@
+/** @stack real answers and answer changes written, then re-read on other surfaces */
 import {
   answerAsk,
   createAsk,
@@ -11,7 +12,12 @@ import {
   getIssueEvents,
   listMyAnswers,
 } from "./api";
-import { documentEditor } from "./editor";
+import { documentEditor, holdFirstRequest } from "./editor";
+import { focusLabel } from "./focus";
+import { expectStillOnBody, scrollOffsets } from "./frames";
+import { onBody } from "./keyboard-issue";
+import { answeredReplyPreview } from "./reference-surfaces";
+import { safariPress } from "./safari-press";
 import { navigateInApp } from "./sends";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
@@ -40,6 +46,201 @@ async function expectFocusedAskTurn(page: Page, id: string): Promise<void> {
   await expect(turn).toBeVisible();
   await expect(turn).toBeInViewport();
 }
+
+// SLOW(>=2s): Seed 51 recorded answers through the server to cross the real page boundary.
+test("Show more keeps the focus while the next page of answers is read", async ({ page }) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Paged answers" });
+  const oldest = await createAsk(
+    issue.key,
+    { options: shipOrHold, question: "Oldest ask?" },
+    session
+  );
+  await answerAsk(oldest.id, { expected_edited_at: null, selected: ["Ship"] });
+  for (let index = 0; index < 50; index += 1) {
+    const ask = await createAsk(
+      issue.key,
+      { options: shipOrHold, question: `Ship batch ${index}?` },
+      session
+    );
+    await answerAsk(ask.id, { expected_edited_at: null, selected: ["Ship"] });
+  }
+
+  const { held } = await holdFirstRequest(
+    page,
+    /\/api\/v1\/me\/answers\?(?:[^#]*&)?offset=50(?:&|$)/u,
+    {
+      method: "GET",
+    }
+  );
+  await page.goto("/answers");
+  const older = answerRows(page).filter({ hasText: "Oldest ask?" });
+  const more = page.getByRole("button", { name: /^(?:Show more|Loading…)$/u });
+  await expect(answerRows(page)).toHaveCount(50);
+  await expect(older).toHaveCount(0);
+  await answerRows(page).last().getByRole("button", { name: "Change answer" }).focus();
+  await page.keyboard.press("Tab");
+  await expect(more).toHaveText("Show more");
+  await expect(more).toBeFocused();
+  await page.keyboard.press("Enter");
+
+  const read = await held;
+  await expect(more).toHaveText("Loading…");
+  await expect.poll(() => focusLabel(more, "Show more")).toBe("Show more");
+  await expect(more).toHaveAttribute("aria-disabled", "true");
+  await read.continue();
+  await expect(answerRows(page)).toHaveCount(51);
+  await expect(older).toHaveAttribute("data-answer-row", oldest.id);
+});
+
+// SLOW(>=2s): Open the change form through a cold thread read after loading the Answers page.
+test("a row Change answer puts the focus on the form it opens", async ({ page }) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Changeable answer" });
+  const ask = await createAsk(issue.key, { options: shipOrHold, question: "Ship it?" }, session);
+  await answerAsk(ask.id, { expected_edited_at: null, selected: ["Hold"] });
+
+  await page.goto("/answers");
+  const row = answerRows(page).filter({ hasText: "Ship it?" });
+  await expect(row).toHaveAttribute("data-answer-row", ask.id);
+  const change = row.getByRole("button", { name: "Change answer", exact: true });
+  const card = page.locator(`[data-answer-card="${ask.id}"]`);
+  await expect(card).toHaveCount(0);
+  await row.getByRole("link", { name: "Open", exact: true }).focus();
+  await page.keyboard.press("Tab");
+  await expect(change).toBeFocused();
+  await page.keyboard.press("Enter");
+
+  const first = card.getByRole("radio", { name: "Ship", exact: true });
+  await expect(card.getByRole("radio", { name: "Hold", exact: true })).toBeChecked();
+  await expect.poll(() => focusLabel(first, "Ship")).toBe("Ship");
+});
+
+// The reader's own press of Change answer hands the focus to the form it opens, in every browser.
+// Safari focuses no button a pointer press lands on: its press of Change answer walks up to the
+// nearest element above it with a `tabindex`, the page's main element (`<main tabIndex={-1}>`),
+// and focuses that. The press then takes Change answer away, and the card shows "Loading the ask"
+// while the ask's thread is read. The main element holds the card, and the reader has not moved
+// since the press, so that focus is the press's own, and the form takes it as the thread lands, as
+// it takes the focus a keyboard press leaves on the body (the row above). The press is made as
+// Safari makes it (`safariPress`), since Playwright's WebKit on Linux focuses a pressed button;
+// the row below is the case the reader moved the focus and a live update took it away, where the
+// body keeps it.
+// `@webkit` for Safari's press, which the `webkit` project lists: the press is the row's own, so
+// the row fails in every engine where the form takes only a focus on the body.
+// SLOW(>=2s): a cold load of the Answers page, then the thread read held open while the focus
+// Safari's press left is read, and let land.
+test("a pointer press of Change answer, as Safari makes it, hands the focus to the form when its thread lands @webkit", async ({
+  page,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Changeable answer" });
+  const ask = await createAsk(issue.key, { options: shipOrHold, question: "Ship it?" }, session);
+  await answerAsk(ask.id, { expected_edited_at: null, selected: ["Hold"] });
+
+  // Hold the thread read, as a slow server would, so the focus the press left is read while the
+  // card is still loading.
+  const { held } = await holdFirstRequest(
+    page,
+    new RegExp(`/api/v1/asks/${ask.id}(?:[?#]|$)`, "u"),
+    { method: "GET" }
+  );
+  await page.goto("/answers");
+  const row = answerRows(page).filter({ hasText: "Ship it?" });
+  await expect(row).toHaveAttribute("data-answer-row", ask.id);
+  const change = row.getByRole("button", { name: "Change answer", exact: true });
+  const card = page.locator(`[data-answer-card="${ask.id}"]`);
+  await expect(card).toHaveCount(0);
+  await safariPress(change);
+
+  const read = await held;
+  await expect(card.getByRole("status", { name: "Loading the ask" })).toBeVisible();
+  await expect(change, "the press left Change answer on the page").toHaveCount(0);
+  await expect(
+    page.getByTestId("main-content"),
+    "Safari's press of Change answer left the focus off the page's main element"
+  ).toBeFocused();
+
+  await read.continue();
+  const first = card.getByRole("radio", { name: "Ship", exact: true });
+  await expect(card.getByRole("radio", { name: "Hold", exact: true })).toBeChecked();
+  await expect
+    .poll(
+      () => focusLabel(first, "Ship"),
+      "a pointer press of Change answer, as Safari makes it, left the focus off the form once its thread landed"
+    )
+    .toBe("Ship");
+});
+
+// The change form takes the focus as its thread lands only while the reader has not moved it
+// since the press, so a focus on the page's body then says only that a control went, not who took
+// it. Here the reader moves to another row's Change answer while the thread is loading, and that
+// answer is then changed through the API with no act of theirs: its row reads "Changed since" and
+// loses its Change answer, and the focus falls to the body, where the form opening leaves it,
+// scrolling nothing. A form that took any focus on the body for one the press left there would
+// pull the reader into its options. `@webkit` for Safari's press, which the `webkit` project lists,
+// as the row above: the form takes the focus that press walks to, the page's main element, for the
+// press's own, and this row shows, in WebKit too, that it takes none a live update left on the
+// body.
+// SLOW(>=2s): Two answered asks seeded through the server, a cold load of the Answers page, and a
+// thread read held open across a change of the other answer, which the page reads through its
+// live feed.
+test("a change form whose thread lands after a live update took away the control the reader moved to leaves the focus on the body @webkit", async ({
+  page,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Changeable answers" });
+  const opened = await createAsk(issue.key, { options: shipOrHold, question: "Ship it?" }, session);
+  const other = await createAsk(issue.key, { options: shipOrHold, question: "Hold it?" }, session);
+  await answerAsk(other.id, { expected_edited_at: null, selected: ["Hold"] });
+  await answerAsk(opened.id, { expected_edited_at: null, selected: ["Hold"] });
+
+  const { held } = await holdFirstRequest(
+    page,
+    new RegExp(`/api/v1/asks/${opened.id}(?:[?#]|$)`, "u"),
+    { method: "GET" }
+  );
+  await page.goto("/answers");
+  const openedRow = page.locator(`[data-answer-row="${opened.id}"]`);
+  const otherRows = page.locator(`[data-answer-row="${other.id}"]`);
+  await expect(openedRow).toContainText("Ship it?");
+  await expect(otherRows).toHaveCount(1);
+  await expect(otherRows).toContainText("Hold it?");
+  const change = openedRow.getByRole("button", { name: "Change answer", exact: true });
+  const otherChange = otherRows.getByRole("button", { name: "Change answer", exact: true });
+  const card = page.locator(`[data-answer-card="${opened.id}"]`);
+  await change.focus();
+  await expect(change).toBeFocused();
+  await page.keyboard.press("Enter");
+
+  // The thread read is out, and the reader moves to the other row's Change answer.
+  const read = await held;
+  await expect(card.getByRole("status", { name: "Loading the ask" })).toBeVisible();
+  await otherChange.focus();
+  await expect(otherChange).toBeFocused();
+
+  // That answer changes with no act of the reader's: its row reads as history and its Change
+  // answer goes, which drops the focus to the body.
+  const { ask: current } = await getAsk(other.id);
+  await answerAsk(other.id, {
+    expected_answer_at: current.answer?.at,
+    expected_edited_at: current.edited_at,
+    selected: ["Ship"],
+  });
+  const replaced = otherRows.filter({ hasText: "Changed since" });
+  await expect(replaced, "the live update drew no replaced row").toHaveCount(1);
+  await expect(replaced.getByRole("button", { name: "Change answer" })).toHaveCount(0);
+  await expect
+    .poll(() => onBody(page), "the Change answer went and the focus did not fall to the body")
+    .toBe(true);
+  const offsets = await scrollOffsets(page);
+  const before = await offsets();
+
+  await read.continue();
+  // The form is drawn, which is when it decides whether to take the focus.
+  await expect(card.getByRole("radio", { name: "Hold", exact: true })).toBeChecked();
+  await expectStillOnBody(page, offsets, before, "the change form opened");
+});
 
 // SLOW(>=2s): Two people need two contexts: alice's answers page and bob's empty one are the same
 // claim from both sides, and each context pays its own sign-in and first load.
@@ -273,7 +474,13 @@ test("changing a decision block's answer rewrites the block in the document", as
       { intervals: [50, 50, 100, 200, 500] }
     )
     .toBe(true);
-  const documentText = async () => (await getArtifactText(issue.primary_artifact_id)).markdown;
+  // The text routes answer the decision's answer in their asks, read from the ask; their markdown
+  // holds none of it.
+  const shipAnswer = async () => {
+    const text = await getArtifactText(issue.primary_artifact_id);
+    expect(text.markdown).not.toMatch(/\s(state|answered_by|answered_at|selected|answer)="/);
+    return text.asks?.find((entry) => entry.block_id === "ship-decision");
+  };
 
   const alice = await asUser(browser, "alice");
   try {
@@ -282,16 +489,15 @@ test("changing a decision block's answer rewrites the block in the document", as
     const block = documentEditor(page).locator('[data-dispatch-ask-block="ship-decision"]');
     const hosted = block.locator("article[data-testid^=ask-]");
     await expect(hosted).toBeVisible();
-    await hosted.getByRole("button", { name: "Add a note or answer in your own words" }).click();
-    await hosted.getByLabel("Your answer").fill("Release tonight.");
+    await hosted.getByLabel("Ask a question back").fill("Release tonight.");
     await hosted.getByRole("radio", { name: "Ship Release it" }).check();
     await hosted.getByRole("button", { exact: true, name: "Answer" }).click();
     await expect(block).toContainText("Answered by alice");
 
-    await expect.poll(documentText).toContain('selected="[&#x22;Ship&#x22;]"');
-    const first = await documentText();
-    expect(first).toContain('answer="Release tonight."');
-    const firstAnsweredAt = /answered_at="([^"]+)"/.exec(first)?.[1];
+    await expect.poll(async () => (await shipAnswer())?.selected).toEqual(["Ship"]);
+    const first = await shipAnswer();
+    expect(first?.answer).toBe("Release tonight.");
+    const firstAnsweredAt = first?.answered_at;
     expect(firstAnsweredAt).toBeDefined();
 
     // The compact card shows the note the change seeds, so it is cleared on purpose, not sent
@@ -306,12 +512,81 @@ test("changing a decision block's answer rewrites the block in the document", as
     );
     await expect(block.getByText("Show 1 earlier answer")).toBeVisible();
 
-    await expect.poll(documentText).toContain('selected="[&#x22;Hold&#x22;]"');
-    const second = await documentText();
-    expect(second).not.toMatch(/\sanswer="/);
-    const secondAnsweredAt = /answered_at="([^"]+)"/.exec(second)?.[1];
+    await expect.poll(async () => (await shipAnswer())?.selected).toEqual(["Hold"]);
+    const second = await shipAnswer();
+    expect(second?.answer).toBeUndefined();
+    const secondAnsweredAt = second?.answered_at;
     expect(secondAnsweredAt).toBeDefined();
     expect(Date.parse(secondAnsweredAt ?? "")).toBeGreaterThan(Date.parse(firstAnsweredAt ?? ""));
+  } finally {
+    await alice.close();
+  }
+});
+
+// A reply on the answers page is Markdown its author wrote, formatted and then cut, rather than
+// a first block with every later one flattened behind it. Three rendered lines, clamped by the
+// browser, so a long reply says there is more without the row growing to hold it.
+test("the answers page formats a reply and clamps it to three lines", async ({
+  browser,
+}, testInfo) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Build question" });
+  const ask = await createAsk(
+    issue.key,
+    { options: shipOrHold, question: "Which build?" },
+    session
+  );
+  // Long enough that its rendered text runs past three lines at any width this project uses, so
+  // the clamp has something to cut.
+  const reply = [
+    "**Nightly** counts, with these caveats:",
+    "",
+    "- the nightly job starts at 02:00 UTC and tags nothing it builds, so a tag you see on",
+    "  one of its artefacts was put there by somebody else afterwards",
+    "- a tagged build is a release, never a nightly, however it was started and whoever",
+    "  started it, and the release notes name it as such",
+    "- a rerun keeps the first run's number, so a rerun of last night's build is that build",
+    "  again and not a second one to count",
+    "- a build from a branch other than main is nobody's nightly, even on the nightly",
+    "  schedule, because the schedule names the branch it builds",
+    "",
+    "```sh",
+    "bun run build --nightly --branch main",
+    "```",
+    "",
+    "Ask the release owner before any of that changes, and say here what they answered, so",
+    "the next person reading this thread does not have to ask them again.",
+  ].join("\n");
+  await createComment(issue.key, { ask_id: ask.id, body: reply });
+
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.goto("/answers");
+    const row = page.locator(`[data-answer-row="${ask.id}"]`).first();
+    await expect(row).toContainText("Replied:");
+    const quoted = answeredReplyPreview(row);
+    await expect(quoted).toContainText("Nightly counts");
+    await expect(quoted.locator("strong")).toHaveText("Nightly");
+
+    // Every block is in it, formatted: no source character of the bold, the list or the fence.
+    await expect(quoted).toContainText("a tagged build is a release");
+    await expect(quoted).toContainText("bun run build --nightly");
+    // The fence is a code element holding the command, not three backticks and a language.
+    await expect(quoted.locator("code")).toHaveText("bun run build --nightly --branch main");
+    await expect(row).not.toContainText("**");
+    await expect(row).not.toContainText("`");
+    await expect(row).not.toContainText("- the nightly job");
+
+    // Three lines, and there is more behind the cut.
+    await expect(quoted).toHaveCSS("-webkit-line-clamp", "3");
+    await expect
+      .poll(() => quoted.evaluate((element) => element.scrollHeight > element.clientHeight))
+      .toBe(true);
+    await page.screenshot({
+      fullPage: true,
+      path: testInfo.outputPath(`answers-clamped-reply-${testInfo.project.name}.png`),
+    });
   } finally {
     await alice.close();
   }

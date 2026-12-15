@@ -2,12 +2,14 @@ import { describe, expect, test } from "bun:test";
 import projectTokens from "../fixtures/project-tokens.json";
 import {
   controllerToken,
+  isStepRole,
   LEGION_ROLES,
   legionProjectToken,
   parseRoleToken,
   roleToken,
   roleTopic,
   sanitizeToken,
+  tokenAgent,
 } from "./legion-roles";
 
 const ENVOY_ROLE_TOKEN = /^[a-z0-9][a-z0-9_-]*$/;
@@ -61,9 +63,57 @@ describe("role token grammar", () => {
     );
   });
 
-  test("rejects a token for another project or an unknown role", () => {
+  // A token's last part, the agent's name, is read by its fields since the roles of a deployment
+  // (the deployment roles' contract entry), so a token that ends in no Legion role but in a name of
+  // the step grammar, `operator`, parses with that name as its `role`.
+  test("rejects a token for another project, the controller as an issue's role, or a role outside the grammar", () => {
     expect(parseRoleToken("other", controllerToken("omp"))).toBeUndefined();
-    expect(parseRoleToken("omp", "legion-omp-legion-42-operator")).toBeUndefined();
+    expect(parseRoleToken("omp", "legion-omp-legion-42-operator")).toEqual({
+      project: "omp",
+      issue: "LEGION-42",
+      role: "operator",
+    });
+    expect(parseRoleToken("omp", "legion-omp-legion-42-controller")).toBeUndefined();
+    expect(parseRoleToken("omp", `legion-omp-legion-42-${"a".repeat(33)}`)).toBeUndefined();
+    expect(parseRoleToken("omp", "legion-omp-legion-42-")).toBeUndefined();
+  });
+
+  test("a role token of a deployment role parses by its fields", () => {
+    expect(parseRoleToken("acme", "legion-acme-acme-1-code-checker")).toEqual({
+      project: "acme",
+      issue: "ACME-1",
+      role: "code-checker",
+    });
+    // The Go daemon's claim.NewToken spells the same token for the same role.
+    expect(roleToken("acme", "ACME-1", "checker")).toBe("legion-acme-acme-1-checker");
+    expect(() => roleToken("acme", "ACME-1", "controller")).toThrow(
+      "Invalid Legion role: controller"
+    );
+  });
+});
+
+describe("isStepRole", () => {
+  test("isStepRole is each role of the step grammar but the controller", () => {
+    for (const role of ["implementer", "merger", "checker", "code-checker"]) {
+      expect(isStepRole(role), role).toBeTrue();
+    }
+    for (const role of ["controller", "Checker", "", "a".repeat(33)]) {
+      expect(isStepRole(role), role).toBeFalse();
+    }
+  });
+
+  // A role of a deployment may take no name an issue pod uses for itself: the Go daemon's loader
+  // refuses each (claim.PodNames), so no claim of such a role exists.
+  test.each([
+    "launcher",
+    "legion-testpg",
+    "panic",
+    "runtime",
+    "testpg",
+    "workload-identity",
+    "session-writer",
+  ])("isStepRole refuses %s, a name an issue pod uses for itself", (role) => {
+    expect(isStepRole(role)).toBeFalse();
   });
 });
 
@@ -123,6 +173,30 @@ describe("sanitizeToken", () => {
 
       expect(sanitizeToken(randomTokenPart())).toMatch(ENVOY_ROLE_TOKEN);
       expect(token).toMatch(ENVOY_ROLE_TOKEN);
+    }
+  });
+});
+
+describe("tokenAgent", () => {
+  test("reads the agent of a claim token as the Go daemon's claim.Token.Cut does, needing no project", () => {
+    for (const [token, agent] of [
+      ["legion-omp-legion-42-implementer", "implementer"],
+      ["legion-omp-legion-801-implementer-2", "implementer-2"],
+      ["legion-acme-acme-1-code-checker", "code-checker"],
+      ["legion-other-legion-42-tester", "tester"],
+      ["legion-omp-legion-42-controller", undefined],
+      ["legion-omp-controller", undefined],
+      ["legion-omp-legion-42-sub-owner", undefined],
+      ["legion-omp-legion-42-launcher", undefined],
+      ["legion-omp-legion-42-", undefined],
+      ["legion-omp-legion-42", undefined],
+      ["legion-omp-42-implementer", undefined],
+      ["legion-omp-1legion-42-implementer", undefined],
+      [`legion-omp-legion-42-${"a".repeat(33)}`, undefined],
+      ["not-a-token", undefined],
+      ["", undefined],
+    ] as const) {
+      expect(tokenAgent(token)).toBe(agent);
     }
   });
 });

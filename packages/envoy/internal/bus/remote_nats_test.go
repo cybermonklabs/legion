@@ -16,6 +16,31 @@ import (
 	"github.com/sjawhar/envoy/internal/testsocks5"
 )
 
+// LoopbackNATSServer is LocalNATSURL's one reading of a URL, with the server it names: the host
+// and port of a loopback URL's authority and nothing else of it, and "" for any URL it does not
+// vouch for, so a caller that names the server it checked names nothing of a rejected URL.
+// LocalNATSURL answers exactly its ok. The user info is built at run time, so no literal reads as
+// a URL's user info to a scan of the source.
+func TestLoopbackNATSServerNamesTheCheckedServerAlone(t *testing.T) {
+	t.Parallel()
+	at := string(rune(64))
+	for _, c := range []struct{ raw, server string }{
+		{"nats://user:pw" + at + "127.0.0.1:4222/a?b=1#c", "127.0.0.1:4222"},
+		{"127.0.0.1:4223", "127.0.0.1:4223"},
+		{"NATS://tok" + at + "localhost.:4224", "localhost.:4224"},
+		{"nats://[::1]:4225", "[::1]:4225"},
+		{"nats://localhost", "localhost"},
+		{"nats://user:pw" + at + "db.example:4222", ""},
+		{"nats://s3cret:4222", ""},
+		{"nats://user:pa/ss" + at + "127.0.0.1:4222", ""},
+	} {
+		server, ok := bus.LoopbackNATSServer(c.raw)
+		if server != c.server || ok != (c.server != "") || bus.LocalNATSURL(c.raw) != ok {
+			t.Errorf("LoopbackNATSServer(%q) = %q, %v and LocalNATSURL = %v, want %q", strings.ReplaceAll(c.raw, at, "<at>"), server, ok, bus.LocalNATSURL(c.raw), c.server)
+		}
+	}
+}
+
 // A deployment of the stream still creates it and reconciles what it finds on the NATS it names.
 func TestConnectOwningStreamStillReconcilesTheDeployedStream(t *testing.T) {
 	t.Parallel()
@@ -42,6 +67,8 @@ func TestConnectOwningStreamStillReconcilesTheDeployedStream(t *testing.T) {
 // names production - so a bare envoy-dispatch would otherwise reconcile production's stream
 // before its own database check failed. Each deployment sets the variable instead.
 func TestConnectOwningStreamRefusesANATSServerThatIsNotThisMachines(t *testing.T) {
+	// Not parallel: it changes something the whole process shares: it calls t.Setenv
+	// (bus.AllowRemoteEnvVar).
 	uri := testnats.URL(t)
 	js := deployStream(t, uri)
 	before := streamConfig(t, js)
@@ -120,6 +147,8 @@ func TestConnectRefusesANATSServerThatIsNotThisMachines(t *testing.T) {
 // Reaching another machine's NATS is a run saying so, and is still no reason to write the stream
 // there.
 func TestConnectReachesANonLocalNATSWhenTheRunSaysSo(t *testing.T) {
+	// Not parallel: it changes something the whole process shares: it calls t.Setenv
+	// (bus.AllowRemoteEnvVar).
 	uri := testnats.URL(t)
 	js := deployStream(t, uri)
 	before := streamConfig(t, js)
@@ -142,6 +171,8 @@ func TestConnectReachesANonLocalNATSWhenTheRunSaysSo(t *testing.T) {
 // settings table) reads the reach and the credential there and nowhere else, for Connect,
 // ConnectOwningStream and Dial alike. Every case fails before it dials.
 func TestAHandedEnvironmentReplacesTheProcessEnvironment(t *testing.T) {
+	// Not parallel: it changes something the whole process shares: it calls t.Setenv
+	// (bus.AllowRemoteEnvVar), which is the environment the row reads back.
 	const remote = "nats://nats.example:4222"
 	t.Setenv(bus.AllowRemoteEnvVar, "1")
 	t.Setenv("NATS_NKEY_SEED_FILE", filepath.Join(t.TempDir(), "the process's seed"))
@@ -261,10 +292,11 @@ func remoteLookingURL(t *testing.T, uri string) string {
 	return ""
 }
 
-// checkRefusal fails t unless err, a connect's refusal of remote, names the server and the
-// override and carries none of remote's credential. The refusal is logged, so it names the server
-// without its userinfo: nats.go authenticates with a URL's userinfo, a user name alone as a token
-// and user:password as a password, so either part is a secret.
+// checkRefusal fails t unless err, a connect's refusal of remote, the one URL of its list, names
+// the URL by its position and the override, and carries none of remote: the refusal is logged, so
+// it names no part of the URL. nats.go authenticates with a URL's userinfo, a user name alone as a
+// token and user:password as a password, so either part is a secret, and a URL's host can be a
+// piece of a credential a comma split (refuseRemoteNATS).
 func checkRefusal(t *testing.T, err error, remote string) {
 	t.Helper()
 	parsed, parseErr := url.Parse(remote)
@@ -272,14 +304,12 @@ func checkRefusal(t *testing.T, err error, remote string) {
 		t.Fatalf("read the refused URL %q: %v", remote, parseErr)
 	}
 	userinfo := parsed.User
-	parsed.User = nil
-	server := parsed.String()
 	refusal := err.Error()
-	if !strings.Contains(refusal, server) || !strings.Contains(refusal, bus.AllowRemoteEnvVar) {
-		t.Errorf("refusal %q does not name both the server %s and the override %s", refusal, server, bus.AllowRemoteEnvVar)
+	if !strings.Contains(refusal, "NATS server URL 1 of 1 names another machine") || !strings.Contains(refusal, bus.AllowRemoteEnvVar) {
+		t.Errorf("refusal %q does not name both the server's position and the override %s", refusal, bus.AllowRemoteEnvVar)
 	}
-	if strings.Contains(refusal, "@") {
-		t.Errorf("refusal %q carries an @, which only a URL's userinfo puts there", refusal)
+	if strings.Contains(refusal, parsed.Host) || strings.Contains(refusal, "@") {
+		t.Errorf("refusal %q carries the server %s, or an @, which only a URL's userinfo puts there", refusal, parsed.Host)
 	}
 	if userinfo == nil {
 		return

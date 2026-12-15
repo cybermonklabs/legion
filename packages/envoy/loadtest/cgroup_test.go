@@ -280,6 +280,65 @@ func TestCgroupMergeReadsOnlyWhatTheStepNeedsAndRefusesUnreadableInput(t *testin
 	}
 }
 
+// TestCgroupMergeReadsALineWithAndWithoutMemoryMax: a samples file whose lines hold memory_max
+// (digits, "max", and "" on a failed read) beside lines without it merges to the same cgroup.json,
+// byte for byte, as the same samples in today's shape alone, and the reader keeps each line's
+// memory.max text: digits or "max" as written, "" for a line without the key or a failed read.
+func TestCgroupMergeReadsALineWithAndWithoutMemoryMax(t *testing.T) {
+	failedAt := cgWinStart.Add(101 * time.Second)
+	failed := fmt.Sprintf(`{"at":"%s","role":"dispatch","pod":"dispatch-0","container":"dispatch","error":"exec: container not found"`,
+		failedAt.Format(time.RFC3339Nano))
+	series := defaultSeries("dispatch", 2)
+	today := series.lines(nil, nil)
+	texts := []string{"", "34359738368", "max"}
+	want := map[string]string{failedAt.Format(time.RFC3339Nano): ""}
+	withMax := make([]string, 0, len(today)+1)
+	for i, line := range today {
+		if text := texts[i%len(texts)]; text != "" {
+			line = strings.TrimSuffix(line, "}") + `,"memory_max":"` + text + `"}`
+		}
+		withMax = append(withMax, line)
+		want[series.from.Add(time.Duration(i)*5*time.Second).Format(time.RFC3339Nano)] = texts[i%len(texts)]
+	}
+	today = append(today, failed+"}")
+	withMax = append(withMax, failed+`,"memory_max":""}`)
+
+	cfToday, dirToday := mergeLines(t, today)
+	_, dirWithMax := mergeLines(t, withMax)
+	d := cfToday.Roles["dispatch"]
+	if d.Samples != 120 || d.FailedReads != 1 || !nearPtr(d.CoresMean, 2) || cfToday.Failed {
+		t.Fatalf("today's lines: samples %d, failed reads %d, cores_mean %v, failed %v; want 120, 1, 2 and not failed",
+			d.Samples, d.FailedReads, deref(d.CoresMean), cfToday.Failed)
+	}
+	gotToday, err := os.ReadFile(filepath.Join(dirToday, "cgroup.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotWithMax, err := os.ReadFile(filepath.Join(dirWithMax, "cgroup.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(gotWithMax) != string(gotToday) {
+		t.Errorf("cgroup.json of the lines with memory_max differs from today's:\n%s\nwant:\n%s", gotWithMax, gotToday)
+	}
+
+	samples := filepath.Join(dirWithMax, "cgroup.jsonl")
+	roles, err := readCgroupSamples(samples, cgWinStart.Add(-time.Hour), cgWinEnd, cgWinEnd.Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := roles["dispatch"].in
+	if len(in) != len(withMax) {
+		t.Fatalf("the reader kept %d samples of %d lines", len(in), len(withMax))
+	}
+	for _, s := range in {
+		at := s.At.Format(time.RFC3339Nano)
+		if text, ok := want[at]; !ok || s.MemoryMax != text {
+			t.Errorf("sample at %s: memory_max %q, want %q", at, s.MemoryMax, text)
+		}
+	}
+}
+
 // cgPiecewise is the dispatch role's samples every 5 s from `from` to `to`, on the 5 s grid of
 // `from`: over each 5 s the usage rises by coresAt(the interval's start) cores. skip drops samples.
 func cgPiecewise(from, to time.Time, coresAt func(time.Time) float64, skip func(time.Time) bool) []string {

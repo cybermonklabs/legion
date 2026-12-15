@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
+import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import * as path from "node:path";
-import type { LegionState } from "@legion/contracts/legion-api";
 import {
   LegionActivityRequest,
   type LegionSessionActivityBody,
@@ -9,9 +9,11 @@ import {
 import { ASYNC_JOB_KIND, SUBAGENT_KIND } from "@legion/pi-shared/session-activity";
 import {
   type Block,
+  bunOptionsPath,
   type Cleanup,
   call,
   deliveryFor,
+  isRequestOf,
   isSelfCheck,
   messageStream,
   ompNatsGuard,
@@ -21,7 +23,20 @@ import {
   spawnRpc,
   writeStandinProfile,
 } from "@legion/pi-shared/test/omp-harness";
+import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import {
+  markIndex,
+  markRecord,
+  stampAfter,
+  stepsOf,
+  TIMER_APIS,
+  TIMER_RECORD_FILE,
+  TIMER_RECORD_ROOTS,
+  type TimerStep,
+} from "@legion/test-fixtures/timer-record";
+import { completeLines } from "@legion/test-fixtures/transcript-lines";
+import { span, until } from "@legion/test-fixtures/wait";
 
 // What the pinned Oh My Pi reports of a role session's own background work (INFRA-945), which is
 // the whole input to the daemon's idle rule: a claim that reports background work keeps its pod,
@@ -38,11 +53,7 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 //     `subagent`;
 //   - a named `bash` service — it is *not* reported, and this case pins that it is not. A service
 //     runs outside the session's job manager, so `getAsyncJobSnapshot()` never names it and the
-//     daemon cannot know it is there. That is what the worker prompt tells a worker
-//     (packages/daemon/internal/prompts/go/worker-common.md: "A named Oh My Pi `bash` service
-//     does not keep the pod: it runs outside your session's job manager, so your session reports
-//     nothing about it"), and the case fails if a pin starts reporting one, because the prompt
-//     would then be telling a worker to throw away work the daemon could have kept.
+//     daemon cannot know it is there.
 //
 // The pane is a role session as a pod runs one: pi-envoy's extension and this package's root (the
 // root, not extensions/legion.ts, so Oh My Pi discovers the `agents/` beside it), the role's
@@ -56,7 +67,35 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 // where the pi-legion job supplies both (`ompNatsGuard`).
 const { skip, setup } = ompNatsGuard();
 
-/** The pane's role, tree and issue; the daemon's state below moves the issue past this phase. */
+/** How often the pane reads the host's snapshot of its background work: the period the case sets
+ *  through `LEGION_SESSION_ACTIVITY_PERIOD_MS`, which extensions/legion.ts reads at load in place
+ *  of the 5 s every deployment reads on (`SESSION_ACTIVITY_PERIOD_MS`). The service-only phase
+ *  lasts `SERVICE_ONLY_MS` whatever the period, and the short period puts many readings inside
+ *  it; the job's and the subagent's reports after it each wait on a reading too, so a short
+ *  period is what they wait on. What the pane reads of the host is the same at any period: the
+ *  period only says how soon a reading comes. */
+const SESSION_ACTIVITY_PERIOD_MS = 250;
+
+/** The readings of the pane's activity interval the case waits for after the named service's
+ *  first heartbeat: the first is a reading made with the service running, which would send a
+ *  report naming it if the host reported it, and the four after it are more readings with the
+ *  service running. */
+const READINGS_AFTER_THE_SERVICE = 5;
+
+/** How long the service-only phase lasts from the case's sight of the service's first heartbeat:
+ *  `main`'s three 5 s periods and 2 s. A report sent at the first reading after the service
+ *  started has at least 12 s to reach the stand-in before the case reads every report, as on
+ *  `main`. No event says that a report sent at a reading has arrived: the pane records nothing of
+ *  a report it sent, and the stand-in sees one only once it is there, so only time lets a late
+ *  one arrive. A report naming the service that arrived after this phase would reach the next
+ *  step, which would take it for the job's. */
+const SERVICE_ONLY_MS = 3 * 5_000 + 2_000;
+
+/** The file whose timers the pane's timer record keeps: the entry that arms the activity interval
+ *  (`@legion/test-fixtures/timer-record`). */
+const LEGION_ENTRY = path.join(import.meta.dir, "legion.ts");
+
+/** The pane's role, tree and issue; the stand-in daemon answers that this claim owes nothing. */
 const ROLE = "implementer";
 const TREE = "ACT-1";
 const ISSUE = "ACT-2";
@@ -71,10 +110,6 @@ const REGISTRATION_SECRET = fixtureSecret("reg");
  */
 const ASSIGNMENT = `Implement ${ISSUE}. ACT-ROLE-ASSIGNMENT.`;
 
-/** The first line of agents/deep-worker.md's body, which Oh My Pi puts in the subagent's system
- *  prompt: the one thing that tells the subagent's own Messages request from a role turn. */
-const DEEP_WORKER_SYSTEM = "You are an autonomous coding worker";
-
 /** The name of the service the case starts, which the host requires to be unique in the session. */
 const SERVICE_NAME = "activity-service";
 
@@ -82,32 +117,31 @@ const SERVICE_NAME = "activity-service";
  *  reading the case makes of what the session reports. */
 const ASYNC_JOB_SECONDS = 600;
 
-/** How long the case waits for one thing the pane owes it before failing on it. */
-const DEADLINE_MS = 90_000;
-
-/**
- * The reporting period the pane's own interval runs on (`SESSION_ACTIVITY_PERIOD_MS` in
- * extensions/legion.ts), and how long the case watches for a report that must not come. Three
- * periods and a margin: a report of the service would have to arrive inside one of them, since
- * the pane reads the host's snapshot once a period and sends whenever the reading changed.
- */
-const REPORT_PERIOD_MS = 5_000;
-const QUIET_WATCH_MS = 3 * REPORT_PERIOD_MS + 2_000;
+// The one row of this file starts a cold role pane (a pinned Oh My Pi binary spawning and
+// registering over NATS, which reads 5-6 s) and then watches it over several of its activity
+// readings, so it needs more than Bun's 5000 ms default in every mode: `bun run test`'s workers
+// declare 300000 ms (`test-timeout-preload.ts`), but a run of this file alone takes no worker and
+// keeps 5000 ms. It takes a guard of its own, as the cases of `legion-stall-watchdog-omp.test.ts`
+// do: the row calls `useRowGuard` for the shared wait's deadline and passes the same value as
+// `test`'s third argument for Bun's row kill, and the afterEach, whose cleanup kills a real Oh My
+// Pi, passes it as its own hook timeout.
+const COLD_PANE_GUARD_MS = 300_000;
 
 const cleanup: Cleanup = [];
 afterEach(async () => {
   for (const step of cleanup.splice(0).reverse()) await step();
-});
+}, COLD_PANE_GUARD_MS);
 
 /** A Messages request's whole conversation, as one string to find texts in. */
 function conversation(request: Request): string {
   return JSON.stringify(request.body.messages ?? null);
 }
 
-/** Whether a Messages request is the subagent's own: only its system prompt is deep-worker's. */
-function isSubagentRequest(request: Request): boolean {
-  return JSON.stringify(request.body.system ?? null).includes(DEEP_WORKER_SYSTEM);
-}
+/** Whether a Messages request is the subagent's own: only its system prompt carries the body of
+ *  agents/deep-worker.md, which the pane loads from this package's root. */
+const isSubagentRequest = isRequestOf(
+  path.resolve(import.meta.dir, "..", "agents", "deep-worker.md")
+);
 
 /**
  * Whether a Messages request is a turn of the role's own conversation: it carries the daemon's
@@ -127,20 +161,18 @@ interface Held {
   reply(blocks: readonly Block[]): void;
 }
 
-/** Polls `probe` until it returns a value, failing on `what` at the deadline or when omp exits. */
-async function until<T>(
+/** Waits through the shared wait until `probe` returns a value; omp's exit ends it at once. */
+async function waitFor<T>(
   what: string,
   probe: () => T | undefined | Promise<T | undefined>,
   closed: { readonly error?: unknown }
 ): Promise<T> {
-  const deadline = Date.now() + DEADLINE_MS;
-  for (;;) {
+  const answered = await until(what, async () => {
     if (closed.error !== undefined) throw closed.error;
     const value = await probe();
-    if (value !== undefined) return value;
-    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
-    await Bun.sleep(50);
-  }
+    return value === undefined ? undefined : { value };
+  });
+  return answered.value;
 }
 
 /** The role pane the case runs, and what it lets the case do to it. */
@@ -153,20 +185,30 @@ interface RolePane {
   readonly workspace: string;
   /** Waits for a held Messages request `match` accepts that the case has not taken yet. */
   next(what: string, match: (request: Request) => boolean): Promise<Held>;
-  /** Polls `probe` until it returns a value, failing at the deadline or when omp exits. */
+  /** Waits through the shared wait until `probe` returns a value, failing at the row's deadline
+   * or when omp exits. */
   until<T>(what: string, probe: () => T | undefined | Promise<T | undefined>): Promise<T>;
+  /** Every timer the pane's own plugin code armed and fired so far, in the pane process's order,
+   *  and the case's marks (`@legion/test-fixtures/timer-record`, a preload of the pane). */
+  timerRecord(): Promise<readonly TimerStep[]>;
+  /** Writes a mark named `mark` into the timer record, from the case's process. */
+  markRecord(mark: string): void;
+  /** The timer record from one read that holds `mark` and a stamp of the pane's writer after it,
+   *  whose canary saw every timer call wrapped: a record still written after the mark. */
+  recordThrough(mark: string): Promise<readonly TimerStep[]>;
 }
 
 /**
  * Starts one Legion role pane on the real Oh My Pi: pi-envoy's extension and this package's root,
  * the role's LEGION_* environment against a stand-in that is the model gateway, the daemon's
- * claim, grant, state and activity routes and the Envoy listener. The daemon's state reports the
- * issue past this role's phase, so the phase-stall follow-up (src/phase-stall.ts) puts no reminder
- * in front of the pane, adds no turn of its own, and leaves the report's `phase` half closed and
- * unchanging — so a report the pane sends between turns is one its background work changed. Every
- * Messages request is held for the case except a side request — the task label, a self-check, a
- * skill's routing-hint compression — which is answered at once with one word, since none of them
- * is a turn and a held one would stall the host inside the work the case is reading.
+ * claim, grant, owed and activity routes and the Envoy listener. The daemon answers that the claim
+ * owes nothing (`POST /legion/v1/claims/owed`), so the phase reminder (src/phase-reminder.ts)
+ * puts no reminder in front of the pane, adds no turn of its own, and arms no timer once the
+ * first turn has started — so the report's `phase` half is null and unchanging from then on, and
+ * a report the pane sends between turns is one its background work changed. Every Messages
+ * request is held for the case except a side request — the task label, a self-check, a skill's
+ * routing-hint compression — which is answered at once with one word, since none of them is a
+ * turn and a held one would stall the host inside the work the case is reading.
  */
 async function startRolePane(): Promise<RolePane> {
   const { binary, nats } = setup();
@@ -231,10 +273,7 @@ async function startRolePane(): Promise<RolePane> {
       grants += 1;
       return Response.json({ grantId: `act-grant-${grants}`, expiresAt: "2099-01-01T00:00:00Z" });
     }
-    // The reminder's record check reads one issue's record (dispatch://INFRA-2694).
-    if (url.pathname === `/legion/v1/issues/${ISSUE}/record`) {
-      return Response.json(MOVED_ON.issues[ISSUE]);
-    }
+    if (url.pathname === "/legion/v1/claims/owed") return Response.json({ owes: false, work: "" });
     if (url.pathname.startsWith("/legion/")) {
       return Response.json({ error: `no stand-in route ${url.pathname}` }, { status: 404 });
     }
@@ -263,6 +302,14 @@ async function startRolePane(): Promise<RolePane> {
   await writeStandinProfile(home, base, ["  deep: standin/standin-model"]);
 
   const closed: { error?: unknown } = {};
+  const timerRecordFile = path.join(home, "timer-record.jsonl");
+  // The record of the timers extensions/legion.ts arms, as a preload of the pane's process, the
+  // way legion-background-subagent-omp.test.ts installs it (the pinned binary is a compiled Bun
+  // executable, which reads `BUN_OPTIONS`): the case reads from it the period the pane armed its
+  // activity interval with, and each reading that interval made.
+  const timerRecordPreload = bunOptionsPath(
+    Bun.resolveSync("@legion/test-fixtures/timer-record-preload", import.meta.dir)
+  );
   const rpc = spawnRpc(
     binary,
     {
@@ -287,6 +334,10 @@ async function startRolePane(): Promise<RolePane> {
         LEGION_BOOT_TOKEN: "act-boot",
         LEGION_STATE_DIR: path.join(workspace, ".state"),
         LEGION_WORKSPACE: workspace,
+        LEGION_SESSION_ACTIVITY_PERIOD_MS: String(SESSION_ACTIVITY_PERIOD_MS),
+        [TIMER_RECORD_FILE]: timerRecordFile,
+        [TIMER_RECORD_ROOTS]: import.meta.dir,
+        BUN_OPTIONS: `--preload ${timerRecordPreload}`,
       },
       onFrame: () => undefined,
     },
@@ -297,19 +348,37 @@ async function startRolePane(): Promise<RolePane> {
   });
   rpc.send({ type: "prompt", message: ASSIGNMENT });
 
-  await until(
+  await waitFor(
     "the pane's registration with the Envoy listener",
     () => requests.find((request) => request.path === "/v1/interests/subscribe"),
     closed
   );
 
   const taken = new Set<Held>();
+  const timerRecord = async (): Promise<readonly TimerStep[]> => {
+    // A record that is missing or cannot be read fails the row, never reads as empty: an empty
+    // record holds no interval, and the check of the pane's period below would read a defect.
+    let text: string;
+    try {
+      text = await readFile(timerRecordFile, "utf8");
+    } catch (error) {
+      throw new Error(
+        `the pane's timer record ${timerRecordFile} could not be read: ${String(error)}`
+      );
+    }
+    // Only the pane's own steps, and the case's marks: a child of the pane that is handed the
+    // record's variables anyway writes under its own process id.
+    return stepsOf(
+      completeLines(text).map((line) => JSON.parse(line) as unknown),
+      rpc.pid
+    ) as TimerStep[];
+  };
   return {
     reports,
     malformed,
     workspace,
     async next(what, match) {
-      const request = await until(
+      const request = await waitFor(
         what,
         () => held.find((candidate) => !taken.has(candidate) && match(candidate.request)),
         closed
@@ -317,50 +386,38 @@ async function startRolePane(): Promise<RolePane> {
       taken.add(request);
       return request;
     },
-    until: (what, probe) => until(what, probe, closed),
+    until: (what, probe) => waitFor(what, probe, closed),
+    timerRecord,
+    markRecord: (mark) => markRecord(timerRecordFile, mark),
+    async recordThrough(mark) {
+      const { steps, stamp } = await waitFor(
+        `the pane's timer record to be written after the mark ${JSON.stringify(mark)} (a ` +
+          "record whose writer stopped, or a read that returns an old copy, never is)",
+        async () => {
+          const read = await timerRecord();
+          const after = stampAfter(read, markIndex(read, mark));
+          return markIndex(read, mark) >= 0 && after !== undefined
+            ? { steps: read, stamp: after }
+            : undefined;
+        },
+        closed
+      );
+      const unseen = TIMER_APIS.filter((api) => !stamp.canary.includes(api));
+      if (unseen.length > 0) {
+        throw new Error(
+          "the pane's timer record holds no canary, so its timer wrapping is not installed: " +
+            `the stamp after ${JSON.stringify(mark)} saw no canary through ${unseen.join(", ")}`
+        );
+      }
+      return steps;
+    },
   };
 }
-
-/**
- * The daemon's state with the issue past this pane's phase: the reviewer works it now, so the
- * phase-stall follow-up has no reminder for this role and the case's turns are its own.
- */
-const MOVED_ON = {
-  daemon: {
-    project: "ACT",
-    schemaVersion: 1,
-    boots: 1,
-    firstBootAt: "2026-10-30T14:03:27Z",
-    startedAt: "2026-10-31T09:15:02Z",
-  },
-  admission: { cap: 1, active: [TREE], waiting: [], blocked: [] },
-  issues: {
-    [ISSUE]: {
-      key: ISSUE,
-      generation: 1,
-      phase: "reviewing",
-      status: "in_progress",
-      repo: "acme/widgets",
-      defaultBranch: "main",
-      workers: {},
-    },
-  },
-  pendingStatusWrites: [],
-  heldOutboxRows: [],
-  strandedClaims: [],
-  capabilities: [],
-  repositories: {
-    live: [{ repo: "acme/widgets", apps: { implement: true, review: true } }],
-    withoutWebhookApp: [],
-    caches: [],
-  },
-  settings: { review_round_cap: 3, worker_boot_timeout_seconds: 120 },
-  consumers: [],
-} satisfies LegionState;
 
 test.skipIf(skip)(
   "what a role session reports of its background work on the real Oh My Pi: a backgrounded bash job and a task subagent reach the daemon, a named bash service does not",
   async () => {
+    useRowGuard(COLD_PANE_GUARD_MS);
     const pane = await startRolePane();
     const heartbeat = path.join(pane.workspace, "service-heartbeat.log");
     /** How many ticks the service has written, which is how the case knows it is running. */
@@ -386,18 +443,58 @@ test.skipIf(skip)(
     const started = await pane.until("the service's first heartbeat", async () =>
       (await ticks()) > 0 ? await ticks() : undefined
     );
+    const serviceSeenAt = Date.now();
     const beforeTheService = pane.reports.length;
 
     // Nothing else of the session is running — the role's turn is held by the stand-in, which is
     // the host waiting on the model, not background work of the session's own. The pane reads the
-    // host's snapshot once a period and sends only what changed, so a service the host reported
-    // would show here as a new report naming a kind. A real clock is what shows it: the
-    // proposition is that the host reported nothing new over three of its own periods, and a
-    // host that reports nothing emits no signal to await.
-    await Bun.sleep(QUIET_WATCH_MS);
+    // host's snapshot once a period (`SESSION_ACTIVITY_PERIOD_MS`, which the case sets short; 5 s
+    // in every deployment, extensions/legion.ts) and sends a report between turns only when the
+    // reading changed, so a service the host reported would change the reading and be sent at the
+    // first reading after the service's start. Whether it is reported is an absence: no state of
+    // the pane says the service was read and left out. The readings themselves are in the pane's
+    // timer record, though, each one a firing of the interval the pane armed at that period. So
+    // the case reads from the record that the pane armed its readings at the period the case set,
+    // since a pane that kept its own 5 s would make the short wait below prove nothing, and waits
+    // for `READINGS_AFTER_THE_SERVICE` of those readings after the service's first heartbeat. It
+    // then holds the rest of `SERVICE_ONLY_MS` from that heartbeat, for a report sent at any of
+    // the readings to arrive. Then it reads every report since. One that came before the service
+    // started tells nothing of it.
+    const heartbeatMark = `the service's first heartbeat (${randomUUID()})`;
+    pane.markRecord(heartbeatMark);
+    const armed = (await pane.recordThrough(heartbeatMark)).filter(
+      (step): step is Extract<TimerStep, { timer: number }> =>
+        "timer" in step && step.from.startsWith(`${LEGION_ENTRY}:`)
+    );
+    const readingIntervals = armed.filter((step) => step.delayMs === SESSION_ACTIVITY_PERIOD_MS);
+    expect(
+      readingIntervals,
+      `the timers extensions/legion.ts armed, of which one alone, the activity interval, is to be at the ${SESSION_ACTIVITY_PERIOD_MS} ms the case set: ${JSON.stringify(armed)}`
+    ).toHaveLength(1);
+    const readingTimer = readingIntervals[0]?.timer;
+    await pane.until(
+      `${READINGS_AFTER_THE_SERVICE} of the pane's activity readings after the service's first heartbeat`,
+      async () => {
+        const steps = await pane.timerRecord();
+        const readings = steps
+          .slice(markIndex(steps, heartbeatMark) + 1)
+          .filter((step) => "fired" in step && step.fired === readingTimer).length;
+        return readings >= READINGS_AFTER_THE_SERVICE ? readings : undefined;
+      }
+    );
+    await span(
+      Math.max(0, serviceSeenAt + SERVICE_ONLY_MS - Date.now()),
+      "a report sent at one of those readings may still be on its way to the stand-in, and one naming the service is an absence of nothing the pane can signal: only time lets it arrive"
+    );
+    // The service is running all the while: it wrote a heartbeat after its first, and more by the
+    // end.
     const serviceTicks = await ticks();
     expect(serviceTicks).toBeGreaterThan(started);
-    expect(pane.reports.length).toBeGreaterThan(0);
+    // The pane sends its first report once a period, which a loaded machine stretches, so the
+    // case waits for that report rather than reading it is already there.
+    await pane.until("the session's first activity report", () =>
+      pane.reports.length > 0 ? pane.reports.length : undefined
+    );
     for (const report of pane.reports.slice(beforeTheService)) {
       expect(report.backgroundWork).toEqual({ running: false, kinds: [] });
     }
@@ -460,5 +557,5 @@ test.skipIf(skip)(
         `across ${pane.reports.length} reports`
     );
   },
-  300_000
+  COLD_PANE_GUARD_MS
 );

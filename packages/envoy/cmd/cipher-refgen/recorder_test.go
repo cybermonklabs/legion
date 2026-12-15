@@ -1,9 +1,5 @@
 package main
 
-//ci:reads packages/envoy/internal/cipher/api/*.go !**/*_test.go TestARefusalIsWrittenOnlyThroughARegisteredWriter checkRefusalWrites(repo root) parses it
-//ci:reads packages/envoy/internal/cipher/approval/*.go !**/*_test.go TestARefusalIsWrittenOnlyThroughARegisteredWriter checkRefusalWrites(repo root) parses it
-//ci:reads packages/envoy/internal/cipher/proxy/*.go !**/*_test.go TestARefusalIsWrittenOnlyThroughARegisteredWriter checkRefusalWrites(repo root) parses it
-
 import (
 	"fmt"
 	"maps"
@@ -32,6 +28,10 @@ func writePageRefusal(w http.ResponseWriter, status int, code, msg, approveURL s
 }
 
 func writeHoldRefusal(w http.ResponseWriter, status int, code, msg string) { writeJSON(w, status) }
+
+func writeLifetimeRefusal(w http.ResponseWriter, status int, code, msg string, maxSeconds int) { writeJSON(w, status) }
+
+func writeSuccessorRefusal(w http.ResponseWriter, status int, code, msg string, end any) { writeJSON(w, status) }
 
 func writeJSON(w http.ResponseWriter, status int) { w.WriteHeader(status) }
 

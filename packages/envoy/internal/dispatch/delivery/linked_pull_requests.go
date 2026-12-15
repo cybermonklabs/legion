@@ -2,10 +2,7 @@ package delivery
 
 import (
 	"context"
-	"errors"
 	"fmt"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -14,8 +11,7 @@ import (
 // linkedPullRequestTerms are the `with recursive` terms of the pull requests the external links
 // of the issue $1 name in a repository the issue does not resolve to: linked_pulls (repo,
 // number, url), one row per link of the form https://github.com/<owner>/<repo>/pull/<n>, the
-// repository lowercased, as refs.ExternalRepo spells an issue's own repository, and under the
-// canonical name it is called today (refs.CanonicalRepoSQL over renames).
+// repository lowercased, as refs.ExternalRepo spells an issue's own repository.
 //
 // Such a pull request is one of the issue's heads when the results are read, as a pull request
 // attributed to the issue is (Attributor.HeadAttributedTo, Attributor.HeadsAttributedTo). An
@@ -25,8 +21,8 @@ import (
 // the attribution there, and only there. A link to a pull request of the repository the issue
 // resolves to adds nothing, since the attribution, of which that link is the first source,
 // alone decides which of that repository's pull requests are the issue's. The terms hold the
-// issue to a repository by the attribution's own rule, over the same rename pairs, so the two
-// cannot disagree about which repository is the issue's.
+// issue to a repository by the attribution's own rule, so the two cannot disagree about which
+// repository is the issue's.
 //
 // The link names the pull request and not its head: the head is the stored row's, matched by the
 // repository and the number, so a push that moves the head moves the basis with it, as it does
@@ -45,29 +41,40 @@ import (
 // the name's 100 characters and a name that is empty, `.` or `..` once a trailing `.git` is
 // trimmed, is held where a read puts the name into a GitHub path (refs.SplitGitHubRepo).
 //
-// The number is bounded to nine digits so that the cast cannot fail on a link a person typed.
+// The number is bounded to nine digits so that the cast cannot fail on a link a person typed. The
+// pattern is pullRequestURLPattern, which LeaveLinkedHeadsUnread matches too.
 //
 // linked_pulls is materialized: it is the handful of pull requests one issue links, read once,
 // so a join of it to the heads compares each head with a stored name and number, rather than
-// evaluating the link's pattern and the canonical name's expression again for every head it
-// meets, as it would for the laid heads of a read-only caller's read (answeredHeadsRelation).
-func linkedPullRequestTerms(renames refs.Renames) string {
+// evaluating the link's pattern again for every head it meets, as it would for the laid heads of
+// a read-only caller's read (answeredHeadsRelation).
+func linkedPullRequestTerms() string {
 	return `subjects as (select $1::text as key), ` + refs.IssueRepoTerms + `,
 	linked_pulls as materialized (
-		select ` + refs.CanonicalRepoSQL(renames, "link.repo") + ` as repo, link.number, link.url
+		select link.repo as repo, link.number, link.url
 		from (
 			select parsed.url, lower(parsed.part[1] || '/' || parsed.part[2]) as repo, parsed.part[3]::int as number
 			from (
-				select l.url, regexp_match(l.url, '^https://github\.com/(` + refs.GitHubOwnerPattern + `)/(` + refs.GitHubNamePattern + `)/pull/([1-9][0-9]{0,8})$') as part
+				select l.url, regexp_match(l.url, '` + pullRequestURLPattern + `') as part
 				from issue_external_links l where l.issue_key = $1
 			) parsed
 			where parsed.part is not null and parsed.part[2] not in ('.', '..')
 		) link
 		join issues i on i.key = $1
 		` + refs.IssueRepoJoin + `
-		where not ` + attributionHeld(renames, "link.repo") + `
+		where not ` + attributionHeld("link.repo") + `
 	)`
 }
+
+// pullRequestURLPattern is a pull request's own URL as a link names it,
+// https://github.com/<owner>/<repo>/pull/<n>, with the owner and the name held to GitHub's patterns
+// (refs.GitHubOwnerPattern, refs.GitHubNamePattern) and the number to nine digits. PostgreSQL's and
+// Go's regular expressions read its text alike, so linkedPullRequestTerms matches it in SQL and
+// LeaveLinkedHeadsUnread in Go (pullRequestLink) from one text. The scheme and host match without
+// case; the SQL read keeps the path's case, while LeaveLinkedHeadsUnread lowercases the whole URL
+// as attribution compares a link. A name of `.` or `..` matches it and is no repository; each
+// caller refuses those two names.
+const pullRequestURLPattern = `^[hH][tT][tT][pP][sS]://[gG][iI][tT][hH][uU][bB]\.[cC][oO][mM]/(` + refs.GitHubOwnerPattern + `)/(` + refs.GitHubNamePattern + `)/pull/([1-9][0-9]{0,8})$`
 
 // linkedHeadJoin joins each linked_pulls row, l, to the stored head row of the pull request it
 // names, h: the same number in the same repository, compared without case, since a row written
@@ -85,9 +92,9 @@ type LinkedPullRequest struct {
 }
 
 // linkedPullRequestsQuery reads linkedPullRequestTerms in the order the links are listed in.
-// NewAttributor builds it once, as it builds every statement of the rename pairs.
-func linkedPullRequestsQuery(renames refs.Renames) string {
-	return `with recursive ` + linkedPullRequestTerms(renames) + `
+// NewAttributor builds it once, as it builds every statement of the Attributor.
+func linkedPullRequestsQuery() string {
+	return `with recursive ` + linkedPullRequestTerms() + `
 	select repo, number from linked_pulls order by url`
 }
 
@@ -95,7 +102,7 @@ func linkedPullRequestsQuery(renames refs.Renames) string {
 // the issue does not resolve to, in the order the issue lists its links. The result route reads
 // it to say which repositories a result of the issue may name a commit of (api/results_linked.go,
 // refuseUnknownCommit), so the route and the results read take one list.
-func (a *Attributor) LinkedPullRequests(ctx context.Context, q refs.Queryer, issueKey string) ([]LinkedPullRequest, error) {
+func (a *Attributor) LinkedPullRequests(ctx context.Context, q store.Queryer, issueKey string) ([]LinkedPullRequest, error) {
 	rows, err := q.Query(ctx, a.linkedQuery, issueKey)
 	if err != nil {
 		return nil, fmt.Errorf("read the pull requests %s links: %w", issueKey, err)
@@ -118,8 +125,8 @@ func (a *Attributor) LinkedPullRequests(ctx context.Context, q refs.Queryer, iss
 // headAttributedQuery is HeadAttributedTo's statement: its first arm the attributed rows, read
 // through pull_request_heads_issue_head, and its second the linked ones, read through
 // pull_request_heads_repo_head (`lower(repo), head_sha`).
-func headAttributedQuery(renames refs.Renames) string {
-	return `with recursive ` + linkedPullRequestTerms(renames) + `
+func headAttributedQuery() string {
+	return `with recursive ` + linkedPullRequestTerms() + `
 	select exists (
 		select 1 from pull_request_heads
 		where issue_key = $1 and head_sha = $2 and state in ('open', 'merged')
@@ -145,51 +152,17 @@ func (a *Attributor) HeadAttributedTo(ctx context.Context, pool *store.Pool, iss
 	return found, nil
 }
 
-// baseBranchMergedInQuery is BaseBranchMergedIn's statement after its WITH list: the linked rows
-// of headsAttributedQuery's second arm, held to one repository and to the merged state, in
-// BaseBranchMergedFor's order.
-var baseBranchMergedInQuery = `
-	select h.base_ref from linked_pulls l
-	` + linkedHeadJoin + `
-	where lower(l.repo) = lower($2) and h.state = 'merged'
-	order by h.event_at desc nulls last, h.number desc
-	limit 1`
-
-// baseBranchMergedInRead is baseBranchMergedInQuery whole, for both callers, its linked pull
-// requests read over renames (linkedPullRequestTerms). NewAttributor builds it once from its
-// rename pairs.
-func baseBranchMergedInRead(renames refs.Renames) headsStatement {
-	return newHeadsStatement(linkedPullRequestTerms(renames), baseBranchMergedInQuery, 2, "")
+// mergeInRead lists linked merged pull requests over the same stored or request-local heads.
+func mergeInRead() headsStatement {
+	return newHeadsStatement(linkedPullRequestTerms(), mergeInQuery, 2, "")
 }
 
-// BaseBranchMergedIn is BaseBranchMergedFor for a repository issueKey does not resolve to: the
-// branch the merged pull request that the issue's external links name in repoFull merged into
-// (linkedPullRequestTerms), and "" where Dispatch holds no merge of such a pull request. An
-// issue whose work spans two repositories links the pull request it has in the second one,
-// and the attribution can never give that pull request to it, so BaseBranchMergedFor, which
-// reads the attributed rows, never names that merge. The results read measures an
-// `after_merge` result whose commit the second repository holds against the branch answered
-// here (api/results_comparison.go).
-//
-// The rows are ordered as BaseBranchMergedFor orders them, and the empty answer means what its
-// empty answer means: no branch to measure against. A link to a pull request of the
-// repository the issue resolves to names nothing here, as it names nothing in
-// HeadsAttributedTo, so a repoFull the issue resolves to answers "". repoFull is compared
-// without case with the canonical name each link is read under, as every other comparison of
-// a repository here is.
-//
-// The linked rows are read through pull_request_heads_repo_head's leading column, one
-// repository's rows for each linked pull request, as HeadsAttributedTo's are. answers is the
-// caller's request's, as HeadsAttributedTo takes them.
-func (a *Attributor) BaseBranchMergedIn(ctx context.Context, q refs.Queryer, issueKey, repoFull string, answers HeadAnswers) (string, error) {
-	query, args := a.mergedInRead.query(answers, issueKey, repoFull)
-	var branch string
-	err := q.QueryRow(ctx, query, args...).Scan(&branch)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", nil
-	}
-	if err != nil {
-		return "", fmt.Errorf("read the merged linked pull request base branch of %s in %s: %w", issueKey, repoFull, err)
-	}
-	return branch, nil
-}
+var mergeInQuery = `
+	select ` + mergedColumns + ` from (
+		select distinct h.repo, h.number, h.base_ref, h.head_sha, h.merge_commit_sha,
+			h.merged_at, h.attribution_rule
+		from linked_pulls l
+		` + linkedHeadJoin + `
+		where lower(l.repo) = lower($2) and h.state = 'merged'
+	) merged
+	order by ` + NewestMergeFirst

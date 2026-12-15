@@ -35,6 +35,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/testpool"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -123,6 +124,10 @@ func (s *switchStore) RetireDelivery(ctx context.Context, c supervise.Claim, del
 	return s.now().RetireDelivery(ctx, c, deliveryID)
 }
 
+func (s *switchStore) MarkDeliveryRan(ctx context.Context, token claim.Token, deliveryID string) error {
+	return s.now().MarkDeliveryRan(ctx, token, deliveryID)
+}
+
 func (s *switchStore) PutClaimStep(ctx context.Context, token claim.Token, step supervise.StepRecord) (bool, error) {
 	return s.now().PutClaimStep(ctx, token, step)
 }
@@ -137,6 +142,10 @@ func (s *switchStore) ClaimHolds(ctx context.Context, project string, token clai
 
 func (s *switchStore) ReleaseHolds(ctx context.Context, c supervise.Claim, holds []supervise.Hold) ([]supervise.Hold, error) {
 	return s.now().ReleaseHolds(ctx, c, holds)
+}
+
+func (s *switchStore) ReadClaim(ctx context.Context, token claim.Token) (supervise.Claim, bool, error) {
+	return s.now().ReadClaim(ctx, token)
 }
 
 // detachedWrites is the real store as the rig hands it out: every call Machine.write bounds runs
@@ -173,6 +182,10 @@ func (s detachedWrites) PutClaimAndDelivery(ctx context.Context, c supervise.Cla
 
 func (s detachedWrites) RetireDelivery(ctx context.Context, c supervise.Claim, deliveryID string) error {
 	return withoutTheClaimWriteDeadline(ctx, func(ctx context.Context) error { return s.Store.RetireDelivery(ctx, c, deliveryID) })
+}
+
+func (s detachedWrites) MarkDeliveryRan(ctx context.Context, token claim.Token, deliveryID string) error {
+	return withoutTheClaimWriteDeadline(ctx, func(ctx context.Context) error { return s.Store.MarkDeliveryRan(ctx, token, deliveryID) })
 }
 
 func (s detachedWrites) ReleaseHolds(ctx context.Context, c supervise.Claim, holds []supervise.Hold) ([]supervise.Hold, error) {
@@ -262,7 +275,9 @@ func refusing(behind supervise.Store, token claim.Token, err error) *claimWriteF
 //
 // pgxpool dials nothing when it is built, so the pool is built at once and the write's
 // transaction is where the wait begins. The proxy dials no server, so the address it proxies is
-// one nothing serves.
+// one nothing serves. PoolConfig keeps the daemon's BeforeConnect hook that lowers a bounded
+// write's dial, and testpool.Size gives the pool the test pools' size, since Outage's DSN names
+// none.
 func blocked(t *testing.T, behind supervise.Store, token claim.Token) *claimWriteFault {
 	t.Helper()
 	outage := testdb.Outage(t, "postgres://legion@127.0.0.1:1/legion?sslmode=disable")
@@ -270,6 +285,9 @@ func blocked(t *testing.T, behind supervise.Store, token claim.Token) *claimWrit
 	config, err := store.PoolConfig(outage.DSN)
 	if err != nil {
 		t.Fatalf("configure a pool on the database that never answers: %v", err)
+	}
+	if err := testpool.Size(config); err != nil {
+		t.Fatalf("size the pool on the database that never answers: %v", err)
 	}
 	raw, err := pgxpool.NewWithConfig(context.Background(), config)
 	if err != nil {
@@ -287,7 +305,8 @@ func blocked(t *testing.T, behind supervise.Store, token claim.Token) *claimWrit
 
 // brokenConnection is the server saying the connection under the statement failed: class 08,
 // which is an answer about the connection and not about the statement, and so one the rule owes
-// (supervise's writeOwed). It is what a claim write meets when the database goes away under it.
+// (fault.ClaimWrite). It is what a claim write meets when the database goes away
+// under it.
 func brokenConnection() *pgconn.PgError {
 	return &pgconn.PgError{Code: "08006", Message: "server closed the connection unexpectedly", Severity: "FATAL"}
 }
@@ -366,6 +385,10 @@ type owedWriteRig struct {
 	// and an operator read it by.
 	logs  *syncBuffer
 	write time.Duration
+	// extend is what a test sets in each boot's Deps beside the rig's own, before the boot
+	// restores a claim (supervise.NewMachine copies its Deps), nil for nothing: the hook a refused
+	// write tells, a broker, a clock the test moves.
+	extend func(*supervise.Deps)
 }
 
 // newOwedWriteRig seeds each role's claim in a database of its own and supervises them, with
@@ -428,8 +451,11 @@ func (r *owedWriteRig) boot() {
 		PluginContract: api.DaemonAPIVersion(),
 		RefreshGate:    supervise.NewRefreshGate(0),
 	}
+	if r.extend != nil {
+		r.extend(&sup.deps)
+	}
 	r.t.Cleanup(sup.stop)
-	stored, err := sup.Claims(r.ctx)
+	stored, err := sup.EveryClaimOfProject(r.ctx)
 	if err != nil {
 		r.t.Fatalf("read the stored claims: %v", err)
 	}

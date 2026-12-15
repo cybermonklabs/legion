@@ -86,7 +86,6 @@ tip=$(git rev-parse --verify --quiet "${main}^{commit}") ||
 work=$(mktemp -d "${TMPDIR:-/tmp}/daemon-contract-order.XXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 
-# Every commit <rev> holds, and main's first-parent line, newest first.
 git rev-list "$head" >"$work/held"
 git rev-list --first-parent "$tip" >"$work/main"
 
@@ -127,8 +126,6 @@ added() {
     sed -En "s#^([0-9]+) ${entry#^}#\\1 \\2#p" | sort -s -k1,1n -k2,2 | cut -d' ' -f2
 }
 
-# rank <set>: the ids of the file <set> (in id order) in the order standard input first names
-# them, then the ones it never names, in id order.
 rank() {
   awk '
     FILENAME == ARGV[1] { order[++n] = $1; wanted[$1] = 1; next }
@@ -143,12 +140,8 @@ comm -12 "$work/at-base" "$work/at-rev" >"$work/first"
 comm -13 "$work/at-base" "$work/at-rev" >"$work/then"
 
 {
-  # 1. Main's first-parent history up to B, each commit read against its first parent, and the
-  # root alone.
   git rev-list --first-parent --reverse --parents "$base" | awk '{ print (NF > 1 ? $1 " " $2 : $1) }' |
     added | rank "$work/first"
-  # 2. <rev>'s first-parent line past B: in the order it adds them where it holds no merge
-  # commit, else none named, so rank prints them in id order.
   git rev-list --first-parent --reverse --parents "$head" "^$base" >"$work/line"
   if awk 'NF > 2 { found = 1 } END { exit !found }' "$work/line"; then
     rank "$work/then" </dev/null

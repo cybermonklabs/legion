@@ -50,6 +50,8 @@ test("a write whose session switches after an attempt that may have landed ends 
       silenceMs: 5_000,
       inFlightPauseMs: 10,
       inFlightWithinMs: 5_000,
+      runPauseMs: 10,
+      runWithinMs: 0,
     },
   });
 
@@ -65,4 +67,4 @@ test("a write whose session switches after an attempt that may have landed ends 
   expect(asked).toHaveLength(1);
   // The broker was asked for the second session's token too; it never reached Dispatch.
   expect(broker.trades).toHaveLength(2);
-}, 20_000);
+});

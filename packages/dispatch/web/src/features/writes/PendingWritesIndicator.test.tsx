@@ -1,25 +1,31 @@
 import { expect, jest, spyOn, test } from "bun:test";
-import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts";
+import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 
+import { stubFailedCopy } from "../../__tests__/clipboard";
 import { jump, realClock } from "../../__tests__/fake-clock";
-import { keptTab, keyMinted } from "../../__tests__/kept-sends-harness";
+import {
+  keptLongAgo,
+  keptTab,
+  keyMinted,
+  sameKeyRetryWords,
+} from "../../__tests__/kept-sends-harness";
+import { watchMoves } from "../../__tests__/laid-out-rows";
 import { answerSends } from "../../__tests__/send-answers";
+import { sentRequest } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, type WriteBounds, type WriteMethod } from "../../api/client";
+import { composerSend, heldSends } from "../conversation/held-sends";
+import { saveCommentEdit } from "../conversation/send-request";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
-import {
-  expiredRetryNote,
-  FIRST_BACKOFF_MS,
-  SEND_DEADLINE_MS,
-  sameKeyRetryNote,
-} from "./keyed-write";
+import { FIRST_BACKOFF_MS, SEND_DEADLINE_MS } from "./keyed-write";
 import { PendingWritesIndicator } from "./PendingWritesIndicator";
 import { KEPT_SEND_RESUME_MS } from "./write-storage";
 import { defineWriteKind, plainWrite, type Writes, writesOf } from "./write-store";
+import { expiredRetryNote, sameKeyRetryNote } from "./write-words";
 
 /** One write the indicator shows, labelled `label`, its attempt `write`, which makes a request of
  *  `method`. */
@@ -68,6 +74,181 @@ test("the indicator shows nothing while no write is out", () => {
   }
 });
 
+// Legacy comment saves visible in the shell are checked on take-up even when stopped or old.
+// Reads do not resend the edit, and a failed read offers Check again rather than a same-key Retry.
+// The record that page kept is not this build's to write: it stays byte for byte through every
+// read, failed or not, until the reader uses or discards the edit or a read shows that it landed.
+for (const left of ["stopped", "pressed long ago"] as const) {
+  test(`a legacy kept edit ${left} in Pending changes reads automatically and offers only a read-specific retry`, async () => {
+    const user = userEvent.setup();
+    const firstRead = Promise.withResolvers<never>();
+    const answer = { blocks: [], body: "Base", id: "comment-1", indexed: false };
+    const read = spyOn(api, "getCommentBody")
+      .mockReturnValueOnce(firstRead.promise)
+      .mockResolvedValue({ answer, etag: '"3"' });
+    const patch = spyOn(api, "saveCommentBody").mockResolvedValue(undefined);
+    const send = spyOn(api, "send").mockResolvedValue(undefined as never);
+    const { client, unmount } = mountIndicator();
+    try {
+      const key = keyMinted(Date.now() - IDEMPOTENCY_KEY_TTL_MS - 1);
+      const request = sentRequest("My kept edit", null, {
+        edit: { base: "Base", id: "comment-1", olderBuild: true, save: saveCommentEdit },
+        sendKey: key,
+      });
+      const detail = composerSend.keep?.({
+        draft: { ask: request.ask, draft: request.draft },
+        mutationKey: ["comment-edit", "comment-1"],
+        request,
+        rowKey: key,
+      });
+      if (detail === undefined) throw new Error("expected a kept composer record");
+      const name = `dispatch.write:${key}`;
+      const bytes = JSON.stringify({
+        carried: "PATCH",
+        detail: {
+          ...detail,
+          request: { ...detail.request, edit: { base: "Base", id: "comment-1" } },
+        },
+        key,
+        keyed: true,
+        kind: composerSend.name,
+        label: "Comment edit",
+        login: "alice",
+        made: "saved",
+        presentation: "indicator",
+        pressedAt: left === "pressed long ago" ? Date.now() - KEPT_SEND_RESUME_MS - 1 : Date.now(),
+        request: {
+          body: { body: "My kept edit" },
+          method: "PATCH",
+          path: "/api/v1/comments/comment-1",
+        },
+        sent: true,
+        state:
+          left === "stopped"
+            ? { refusal: { kind: "stopped" }, status: "refused" }
+            : { status: "sending" },
+        target: null,
+        version: 1,
+      });
+      sessionStorage.setItem(name, bytes);
+      act(() => writesOf(client).resume("alice"));
+      await waitFor(() => expect(read).toHaveBeenCalledTimes(1));
+      const pending = screen.getByRole("region", { name: "Pending changes" });
+      const checking = pending.textContent ?? "";
+      expect(checking).toContain("Checking whether your edit was saved");
+      expect(checking).not.toContain("Saving");
+      act(() => firstRead.reject(refusal));
+      const check = await within(pending).findByRole("button", { name: "Check again" });
+      const failed = pending.textContent ?? "";
+      expect(failed).not.toMatch(/Retry|sends it again|not saved|Not saved/);
+      const keptThroughFailure = sessionStorage.getItem(name) === bytes;
+      await user.click(check);
+      await within(pending).findByText(
+        "This comment does not hold your kept edit. Open its editor to compare it with the current comment. Nothing was sent."
+      );
+      expect(within(pending).queryByRole("button", { name: /Retry|Check again/ })).toBeNull();
+      expect(pending.textContent).toContain("My kept edit");
+      expect({
+        kept: { afterCheck: sessionStorage.getItem(name) === bytes, keptThroughFailure },
+        patch: patch.mock.calls,
+        read: read.mock.calls.length,
+        send: send.mock.calls,
+      }).toEqual({
+        kept: { afterCheck: true, keptThroughFailure: true },
+        patch: [],
+        read: 2,
+        send: [],
+      });
+    } finally {
+      unmount();
+      read.mockRestore();
+      patch.mockRestore();
+      send.mockRestore();
+    }
+  });
+}
+
+// A save of an edit held to the body its editor read is kept as a write Pending changes shows, so
+// that the build before this one, which takes it up in no editor, lists it there
+// (`WriteKind.keptInIndicator`). In this build it is its editor's, as it was before it was kept
+// so: Pending changes lists nothing of it while it is out in the page that pressed it, nor once a
+// reload has taken it up again, out or stopped, while the editor's store holds it, held to the
+// If-Match it was pressed with.
+for (const left of ["out", "stopped"] as const) {
+  test(`a kept save of an edit ${left} stays out of this build's Pending changes, pressed and taken up again`, async () => {
+    const send = spyOn(api, "send").mockImplementation((request, bounds) => {
+      bounds.sent?.(request);
+      return Promise.withResolvers<never>().promise;
+    });
+    const editKey = ["comment-edit", "comment-1"];
+    const name = "dispatch.write:send-edit";
+    const pressing = mountIndicator();
+    let taking: { readonly client: QueryClient; readonly unmount: () => void } | undefined;
+    try {
+      const request = sentRequest("My edit", null, {
+        edit: {
+          base: "Base",
+          blocks: undefined,
+          id: "comment-1",
+          ifMatch: '"3"',
+          save: saveCommentEdit,
+        },
+        sendKey: "send-edit",
+      });
+      act(() => {
+        heldSends(pressing.client).send(editKey, request);
+      });
+      await settle();
+      const kept: unknown = JSON.parse(sessionStorage.getItem(name) ?? "null");
+      if (kept === null || typeof kept !== "object") {
+        throw new Error("expected the save kept in the tab");
+      }
+      const pressed = {
+        held: heldSends(pressing.client).get(editKey)?.status,
+        kept: "presentation" in kept ? kept.presentation : undefined,
+        shown: screen.queryByTestId("pending-writes"),
+      };
+      // The page goes, and the tab keeps the save as that page left it.
+      act(() => writesOf(pressing.client).clear());
+      sessionStorage.setItem(
+        name,
+        JSON.stringify(
+          left === "stopped"
+            ? { ...kept, state: { refusal: { kind: "stopped" }, status: "refused" } }
+            : kept
+        )
+      );
+      const sends = send.mock.calls.length;
+      taking = mountIndicator();
+      const { client } = taking;
+      act(() => writesOf(client).resume("alice"));
+      await settle();
+      const held = heldSends(client).get(editKey);
+      expect({
+        pressed,
+        takenUp: {
+          held: held?.status,
+          ifMatch: held?.request.edit?.ifMatch,
+          sent: send.mock.calls.slice(sends).map(([made]) => made.ifMatch),
+          shown: screen.queryByTestId("pending-writes"),
+        },
+      }).toEqual({
+        pressed: { held: "sending", kept: "indicator", shown: null },
+        takenUp: {
+          held: left === "stopped" ? "refused" : "sending",
+          ifMatch: '"3"',
+          sent: left === "stopped" ? [] : ['"3"'],
+          shown: null,
+        },
+      });
+    } finally {
+      taking?.unmount();
+      pressing.unmount();
+      send.mockRestore();
+    }
+  });
+}
+
 // What a write is, how many are out, and what the reader may do about each: the count while they
 // are within their deadline, the "not confirmed" line and Stop trying once one is late, and -
 // once the reader stops it - its name with Retry and Discard. A write that lands leaves.
@@ -104,13 +285,14 @@ test("the indicator counts the writes out, names a late one, and clears when it 
     expect(within(indicator).getByText("CORE-2 pinned")).toBeTruthy();
     expect(within(indicator).getAllByRole("button", { name: "Stop trying" })).toHaveLength(2);
 
-    // Stop trying ends the first one: it names itself with why, and offers Retry and Discard.
+    // Stop trying ends the first one: it names itself with what it may have been, and offers
+    // Retry and Discard.
     await user.click(
       within(indicator).getAllByRole("button", { name: "Stop trying" })[0] as Element
     );
     await jump(30 * 60_000);
     expect(
-      within(indicator).getByText(/^Not saved: CORE-1 set to done — Dispatch has not confirmed it/)
+      within(indicator).getByText(/^Not confirmed: CORE-1 set to done — it may have been saved\./)
     ).toBeTruthy();
     expect(within(indicator).getByRole("button", { name: "Retry" })).toBeTruthy();
     expect(within(indicator).getByRole("button", { name: "Discard" })).toBeTruthy();
@@ -200,9 +382,10 @@ async function lateInlineWrite(writes: Writes, attempt: Promise<never>): Promise
 // Stop trying, pressed by keyboard, keeps the focus while the write's last attempt is out: it
 // reads Stopping… and refuses a press (`aria-disabled`) rather than turn disabled, which in
 // Chromium would move the focus to the page's body (`emulateChromiumFocusFixup` does that here),
-// so a second Enter stops nothing more. Once that attempt fails the write is refused, its own
-// surface shows the refusal, and the indicator goes: the focus goes back to the control it came
-// from, rather than staying on the page's body.
+// so a second Enter stops nothing more. Once that attempt fails - at once here, while Stopping…
+// still holds the press live (`armHandOff`) - the write is refused, its own surface shows the
+// refusal, and the indicator goes: the focus goes back to the control it came from, rather than
+// staying on the page's body.
 test("a Stop trying pressed by keyboard keeps the focus while it stops, and gives it back as the indicator goes", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
@@ -230,6 +413,7 @@ test("a Stop trying pressed by keyboard keeps the focus while it stops, and give
     expect(stop).toHaveFocus();
 
     attempt.reject(refusal);
+    await settle();
     await jump(30 * 60_000);
     expect(screen.queryByTestId("pending-writes")).not.toBeInTheDocument();
     expect(elsewhere).toHaveFocus();
@@ -328,8 +512,9 @@ test("a press that leaves the indicator drawn keeps the focus in it, in the same
     expect(secondStop).toHaveFocus();
 
     second.reject(refusal);
+    await settle();
     await jump(30 * 60_000);
-    const line = within(indicator).getByText(/^Not saved: CORE-2 set to done/);
+    const line = within(indicator).getByText(/^Not confirmed: CORE-2 set to done/);
     const stopped = within(line.closest("li") as HTMLElement);
     expect(stopped.getByRole("button", { name: "Retry" })).toHaveFocus();
 
@@ -508,6 +693,7 @@ test("a key after a pointer press no click ended lets the indicator note where t
     await settle();
 
     attempt.reject(refusal);
+    await settle();
     await jump(30 * 60_000);
     expect(screen.queryByTestId("pending-writes")).not.toBeInTheDocument();
     expect(elsewhere).toHaveFocus();
@@ -519,9 +705,11 @@ test("a key after a pointer press no click ended lets the indicator note where t
 });
 
 // A touch that scrolls the indicator's list ends in a `pointercancel` and no `click`, which ends
-// the press as a key does: the focus a Stop trying pressed by keyboard hands to its row's Retry,
-// once its write is refused, is noted as the focus coming in, so the Discard the reader then
-// presses gives the focus back to where it came from as the indicator goes.
+// the press as a key does. The touch lands on the Stop trying the reader pressed by keyboard, so
+// that press stays armed (`armHandOff` ends an armed press at a pointer press outside its control)
+// and the going of Stop trying, once its write is refused, is a loss the reader caused: the focus
+// Stop trying hands to its row's Retry then is noted as the focus coming in, so the Discard the
+// reader then presses gives the focus back to where it came from as the indicator goes.
 test("a touch press on the indicator that the browser cancels lets it note the focus it hands on", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
@@ -536,17 +724,18 @@ test("a touch press on the indicator that the browser cancels lets it note the f
     const elsewhere = screen.getByRole("button", { name: "Elsewhere" });
     act(() => elsewhere.focus());
     await user.tab();
-    expect(within(indicator).getByRole("button", { name: "Stop trying" })).toHaveFocus();
+    const stop = within(indicator).getByRole("button", { name: "Stop trying" });
+    expect(stop).toHaveFocus();
     await user.keyboard("{Enter}");
     await settle();
-    const list = within(indicator).getByRole("list");
     act(() => {
       for (const type of ["pointerdown", "pointercancel"]) {
-        list.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerType: "touch" }));
+        stop.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerType: "touch" }));
       }
     });
 
     attempt.reject(refusal);
+    await settle();
     await jump(30 * 60_000);
     expect(within(indicator).getByRole("button", { name: "Retry" })).toHaveFocus();
     await user.tab();
@@ -589,6 +778,7 @@ test("a press elsewhere that leaves the focus in the indicator keeps where the f
     expect(stop).toHaveFocus();
 
     attempt.reject(refusal);
+    await settle();
     await jump(30 * 60_000);
     expect(screen.queryByTestId("pending-writes")).not.toBeInTheDocument();
     expect(elsewhere).toHaveFocus();
@@ -600,9 +790,212 @@ test("a press elsewhere that leaves the focus in the indicator keeps where the f
   }
 });
 
-// A write Dispatch refused says so in its own words, and its Retry asks again - under a key of
-// its own, since Dispatch replays the refusal it stored under the first.
-test("a refused write names Dispatch's reason, and Retry sends it again", async () => {
+// A write that ends by itself is no press of the reader's: with nothing armed (`armHandOff`), the
+// going of its Stop trying while it holds the focus is answered as the page answered such a loss
+// before it had any hand-off (`components/focus-place.ts`). The indicator moves no focus and
+// scrolls nothing, whether the write lands and its row goes or Dispatch refuses it and its row
+// draws Retry in Stop trying's place: the focus stays on the page's body.
+test("a write that lands by itself, or is refused, while its Stop trying holds the focus leaves the focus on the body and scrolls nothing", async () => {
+  for (const end of ["lands", "is refused"] as const) {
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    const second = Promise.withResolvers<unknown>();
+    const { unmount, writes } = mountOnPage();
+    const moves = watchMoves();
+    try {
+      indicatorWrite(writes, "CORE-1 set to done", "PATCH", () => new Promise(() => undefined));
+      indicatorWrite(writes, "CORE-2 set to done", "PATCH", () => second.promise);
+      await settle();
+      await jump(SEND_DEADLINE_MS);
+      const indicator = screen.getByTestId("pending-writes");
+      const [, secondStop] = within(indicator).getAllByRole("button", {
+        name: "Stop trying",
+      });
+      act(() => screen.getByRole("button", { name: "Elsewhere" }).focus());
+      await user.tab();
+      await user.tab();
+      expect(secondStop).toHaveFocus();
+
+      const asked = moves.focused.length;
+      if (end === "lands") second.resolve(null);
+      else second.reject(verdict);
+      await settle();
+      expect(secondStop, `the write that ${end} kept its Stop trying`).not.toBeInTheDocument();
+      if (end === "is refused") {
+        expect(
+          within(indicator).getByRole("button", { name: "Retry" }),
+          "the Retry a refused write's row draws took the focus"
+        ).not.toHaveFocus();
+      }
+      expect(
+        document.body,
+        `a write that ${end} by itself moved the focus off the page's body`
+      ).toHaveFocus();
+      expect(moves.focused.slice(asked)).toEqual([]);
+      expect(moves.scrolled).toEqual([]);
+    } finally {
+      moves.restore();
+      unmount();
+      realClock();
+    }
+  }
+});
+
+/** Lays the indicator's list out as a browser draws it, which happy-dom does not: a box that
+ *  scrolls (`overflow-y-auto`), scrolled so that each row whose words `away` matches stands above
+ *  its top, out of the reader's sight, and every other row inside it; and the control the reader
+ *  comes to the indicator from (`Elsewhere`) scrolled off the window's top. Answers what gives
+ *  happy-dom its own boxes back. */
+function scrollAway(away: RegExp): () => void {
+  const style = document.createElement("style");
+  style.textContent = ".overflow-y-auto{overflow-y:auto}";
+  document.head.append(style);
+  const real = Element.prototype.getBoundingClientRect;
+  const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    // The box the named writes scroll in, under the panel's status line.
+    if (this.matches('[data-testid="pending-writes"] [aria-label="Each pending change"]')) {
+      return new DOMRect(0, 400, 400, 192);
+    }
+    if (this.matches("button") && this.textContent === "Elsewhere") {
+      return new DOMRect(0, -200, 80, 28);
+    }
+    const row = this.closest("[data-pending-write]");
+    if (row === null) return real.call(this);
+    return new DOMRect(0, away.test(row.textContent ?? "") ? 300 : 450, 80, 28);
+  });
+  return () => {
+    boxes.mockRestore();
+    style.remove();
+  };
+}
+
+/** Focuses `control` as a keyboard reader reaches it: from `Elsewhere`, a Tab at a time. */
+async function tabTo(user: UserEvent, control: HTMLElement): Promise<void> {
+  act(() => screen.getByRole("button", { name: "Elsewhere" }).focus());
+  for (let tabs = 0; tabs < 10 && document.activeElement !== control; tabs += 1) {
+    await user.tab();
+  }
+  expect(control).toHaveFocus();
+}
+
+// The reader's own press arms the indicator's hand-off (`armOnPress`). Stop trying once its write
+// is refused, Retry and Discard at once, each pressed by keyboard, take away the row the press was
+// made in, and the focus goes on, with nothing scrolled, to the first control of the indicator the
+// reader can see: past the row before it, scrolled out of the list's sight, to the row after it.
+// Where no control of the indicator is in sight, nor the control they came to it from, the focus
+// goes to the page's main region.
+for (const press of ["Stop trying", "Retry", "Discard"] as const) {
+  test(`a ${press} pressed by keyboard that takes its row away puts the focus on a control of the indicator in sight, else on the main region`, async () => {
+    for (const shown of [true, false]) {
+      jest.useFakeTimers();
+      const user = userOnFakeClock();
+      const last = Promise.withResolvers<never>();
+      const { unmount, writes } = mountOnPage();
+      const laidOut = scrollAway(/CORE-1/);
+      const moves = watchMoves();
+      try {
+        indicatorWrite(writes, "CORE-1 set to done", "PATCH", () => Promise.reject(verdict));
+        if (press === "Stop trying") {
+          act(() => {
+            void writes
+              .run({
+                detail: null,
+                inline: true,
+                kind: plainWrite,
+                label: "CORE-2 set to done",
+                method: "PATCH",
+                presentation: "indicator",
+                write: () => last.promise,
+              })
+              .catch(() => undefined);
+          });
+        } else {
+          let attempts = 0;
+          indicatorWrite(writes, "CORE-2 set to done", "PATCH", () => {
+            attempts += 1;
+            return attempts === 1 ? Promise.reject(verdict) : last.promise;
+          });
+        }
+        if (shown) {
+          indicatorWrite(writes, "CORE-3 set to done", "PATCH", () => Promise.reject(verdict));
+        }
+        await settle();
+        if (press === "Stop trying") await jump(SEND_DEADLINE_MS);
+        const indicator = screen.getByTestId("pending-writes");
+        const second = within(indicator)
+          .getByText(/CORE-2/)
+          .closest("li") as HTMLElement;
+        await tabTo(user, within(second).getByRole("button", { name: press }));
+
+        const asked = moves.focused.length;
+        await user.keyboard("{Enter}");
+        if (press === "Stop trying") last.reject(refusal);
+        await settle();
+        expect(within(indicator).queryByText(/CORE-2/)).not.toBeInTheDocument();
+        const landed = shown
+          ? within(
+              within(indicator)
+                .getByText(/CORE-3/)
+                .closest("li") as HTMLElement
+            ).getByRole("button", { name: "Retry" })
+          : document.getElementById("main-content");
+        if (landed === null) throw new Error("the page draws no main content");
+        expect(landed).toHaveFocus();
+        expect(moves.focused.slice(asked)).toEqual([
+          { options: { preventScroll: true }, target: landed },
+        ]);
+        expect(moves.scrolled).toEqual([]);
+      } finally {
+        moves.restore();
+        laidOut();
+        unmount();
+        realClock();
+      }
+    }
+  });
+}
+
+// A press whose row stays takes nothing away: Stop trying pressed by keyboard stays in its row,
+// reading Stopping… while its write's last attempt is out, and keeps the focus, though the press
+// armed the indicator's hand-off and the row before it is scrolled out of sight; the indicator
+// asks for no focus and no scroll.
+test("a Stop trying pressed by keyboard whose row stays keeps the focus, with nothing moved", async () => {
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const { unmount, writes } = mountOnPage();
+  const laidOut = scrollAway(/CORE-1/);
+  const moves = watchMoves();
+  try {
+    indicatorWrite(writes, "CORE-1 set to done", "PATCH", () => Promise.reject(verdict));
+    indicatorWrite(writes, "CORE-2 set to done", "PATCH", () => new Promise(() => undefined));
+    await settle();
+    await jump(SEND_DEADLINE_MS);
+    const stop = within(screen.getByTestId("pending-writes")).getByRole("button", {
+      name: "Stop trying",
+    });
+    await tabTo(user, stop);
+
+    const asked = moves.focused.length;
+    await user.keyboard("{Enter}");
+    await settle();
+    expect(stop).toHaveTextContent("Stopping…");
+    expect(stop).toHaveFocus();
+    expect(moves.focused.slice(asked)).toEqual([]);
+    expect(moves.scrolled).toEqual([]);
+  } finally {
+    moves.restore();
+    laidOut();
+    unmount();
+    realClock();
+  }
+});
+
+// A write Dispatch refused says so in its own words, in a line that is no `alert`, and its Retry
+// asks again - under a key of its own, since Dispatch replays the refusal it stored under the
+// first.
+test("a refused write names Dispatch's reason in a line that is no alert, and Retry sends it again", async () => {
   const user = userEvent.setup();
   const tab = keptTab();
   const patchIssue = spyOn(api, "patchIssue").mockRejectedValueOnce(verdict);
@@ -619,6 +1012,7 @@ test("a refused write names Dispatch's reason, and Retry sends it again", async 
     expect(
       within(indicator).getByText("Not saved: CORE-1 set to done — the key names another write")
     ).toBeTruthy();
+    expect(within(indicator).queryByRole("alert")).toBeNull();
     expect(within(indicator).queryByRole("status")).not.toBeInTheDocument();
 
     patchIssue.mockResolvedValueOnce({ key: "CORE-1" } as never);
@@ -762,9 +1156,11 @@ test("a write whose key has run out says a Retry saves it again, with Retry and 
     const indicator = screen.getByTestId("pending-writes");
     expect(
       within(indicator).getByText(
-        `Not saved: CORE-1 set to done — Dispatch has not confirmed it. ${expiredRetryNote("saved")}`
+        `Not confirmed: CORE-1 set to done — it may have been saved. ${expiredRetryNote("saved")}`
       )
     ).toBeTruthy();
+    // Its line is no `alert`, as no line of a refused write is, whatever ended it.
+    expect(within(indicator).queryByRole("alert")).toBeNull();
     expect(attempts).toBe(1);
     expect(within(indicator).getByRole("button", { name: "Retry" })).toBeTruthy();
 
@@ -864,6 +1260,44 @@ test("a conflict reads why, offers the reader's text to copy and Discard, and no
   }
 });
 
+// When neither the clipboard nor the legacy fallback copies the reader's draft from a conflict,
+// the button says so rather than claiming "Copied".
+test("a conflict's Copy your text button reports copy failure rather than Copied when copying fails", async () => {
+  const user = userEvent.setup();
+  const restoreCopy = stubFailedCopy();
+  const { client, unmount } = mountIndicator();
+  const writes = writesOf(client);
+  const text = "My title,\n  on two lines";
+  try {
+    act(() => {
+      void writes
+        .run({
+          detail: { text },
+          kind: draftedWrite,
+          label: "Rename the priority “P1”",
+          method: "PATCH",
+          presentation: "indicator",
+          write: () =>
+            Promise.reject(
+              new ApiError(409, { code: "PRIORITY_CHANGED", error: "the title was written" })
+            ),
+        })
+        .catch(() => undefined);
+    });
+    await settle();
+    const indicator = await screen.findByTestId("pending-writes");
+
+    await user.click(within(indicator).getByRole("button", { name: "Copy your text" }));
+    expect(
+      await within(indicator).findByRole("button", { name: "Copy failed - select the text" })
+    ).toBeTruthy();
+    expect(within(indicator).queryByRole("button", { name: "Copied" })).toBeNull();
+  } finally {
+    unmount();
+    restoreCopy();
+  }
+});
+
 // A conflict a page mounted now settles with the reader is that page's: the line draws nothing
 // of it while the page holds it, and draws it again, with the reader's text to copy and no
 // Retry, once the page has gone and handed it back.
@@ -953,9 +1387,9 @@ test("a new priority whose id is taken reads why, with its title to copy and no 
   }
 });
 
-// Any other refusal of a write carrying the reader's text reads as every refusal does, with
-// Retry and Discard: a 500 says nothing of what the write goes over.
-test("a 500 refusal still reads Not saved with its reason, Retry and Discard", async () => {
+// Any other refusal of a write carrying the reader's text reads as every refusal does, in a line
+// that is no `alert`, with Retry and Discard: a 500 says nothing of what the write goes over.
+test("a 500 refusal still reads Not saved with its reason in a line that is no alert, Retry and Discard", async () => {
   const { client, unmount } = mountIndicator();
   const writes = writesOf(client);
   try {
@@ -969,6 +1403,7 @@ test("a 500 refusal still reads Not saved with its reason, Retry and Discard", a
     expect(
       within(indicator).getByText("Not saved: Rename the priority “P1” — the server failed")
     ).toBeTruthy();
+    expect(within(indicator).queryByRole("alert")).toBeNull();
     expect(within(indicator).getByRole("button", { name: "Retry" })).toBeTruthy();
     expect(within(indicator).getByRole("button", { name: "Discard" })).toBeTruthy();
     expect(within(indicator).queryByRole("button", { name: "Copy your text" })).toBeNull();
@@ -1003,7 +1438,7 @@ test("a stopped write that sends no key says its Retry sends the same change aga
   try {
     expect(
       within(indicator).getByText(
-        "Not saved: Source removed — Dispatch has not confirmed it. A Retry sends the same change again, which is the same however often it is made."
+        "Not confirmed: Source removed — it may have been saved. A Retry sends the same change again, which is the same however often it is made."
       )
     ).toBeTruthy();
   } finally {
@@ -1017,7 +1452,7 @@ test("a stopped write that goes under its key says its Retry asks again under th
   try {
     expect(
       within(indicator).getByText(
-        `Not saved: CORE-1 set to done — Dispatch has not confirmed it. ${sameKeyRetryNote("saved")}`
+        `Not confirmed: CORE-1 set to done — it may have been saved. ${sameKeyRetryNote("saved")}`
       )
     ).toBeTruthy();
   } finally {
@@ -1026,9 +1461,10 @@ test("a stopped write that goes under its key says its Retry asks again under th
   }
 });
 
-// A write a reload interrupted too long ago comes back refused, for the reader to Retry: a `PUT`
-// kept from its press as one that sends no key (`KeptWrite.keyed`) says its Retry sends the same
-// change again, not that it asks again under the same key.
+// A write a reload interrupted too long ago, after its request went out, comes back as one the
+// reader stopped, for the reader to Retry: a `PUT` kept from its press as one that sends no key
+// (`KeptWrite.keyed`) says it may have been made and that its Retry sends the same change again,
+// not that it asks again under the same key.
 test("a write a reload interrupted says what its Retry does by whether it sends a key", async () => {
   const key = "kept-pin";
   window.sessionStorage.setItem(
@@ -1055,11 +1491,119 @@ test("a write a reload interrupted says what its Retry does by whether it sends 
     act(() => writesOf(client).resume("alice"));
     expect(
       await screen.findByText(
-        "Not saved: CORE-2 pinned — this page was closed before Dispatch confirmed it. A Retry sends the same change again, which is the same however often it is made."
+        "Not confirmed: CORE-2 pinned — it may have been saved. A Retry sends the same change again, which is the same however often it is made."
       )
     ).toBeTruthy();
   } finally {
     unmount();
     window.sessionStorage.removeItem(`dispatch.write:${key}`);
+  }
+});
+
+// A write the reader stopped may have landed: its row says that Dispatch has not confirmed it and
+// what it may have been, in the write's own word for what it does once it lands, never that it
+// was not saved, and its Retry asks again under the write's own key. Its line is no `alert`, as
+// no line of a refused write is, whatever ended it.
+test("unknown outcome: a stopped write reads Not confirmed with what it may have been, with no alert, and its Retry keeps its key", async () => {
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const { client, unmount } = mountIndicator();
+  const keys: string[] = [];
+  try {
+    act(() => {
+      void writesOf(client)
+        .run({
+          detail: null,
+          kind: plainWrite,
+          label: "Reply on “Ship it?”",
+          made: "posted",
+          method: "POST",
+          presentation: "indicator",
+          write: (bounds) => {
+            keys.push(bounds.key);
+            bounds.sent?.({ method: "POST", path: "/api/v1/asks/ask-1/comments" });
+            return Promise.reject(refusal);
+          },
+        })
+        .catch(() => undefined);
+    });
+    await settle();
+    await jump(SEND_DEADLINE_MS);
+    const indicator = screen.getByTestId("pending-writes");
+    await user.click(within(indicator).getByRole("button", { name: "Stop trying" }));
+    await jump(30 * 60_000);
+    const line = within(indicator).getByText(
+      `Not confirmed: Reply on “Ship it?” — it may have been posted. ${sameKeyRetryWords("posted")}`
+    );
+    expect(within(indicator).queryByText(/Not saved/)).toBeNull();
+    expect(within(indicator).queryByRole("alert")).toBeNull();
+
+    const tried = keys.length;
+    await user.click(
+      within(line.closest("li") as HTMLElement).getByRole("button", { name: "Retry" })
+    );
+    await settle();
+    expect(keys.length).toBeGreaterThan(tried);
+    expect(new Set(keys)).toEqual(new Set([keys[0]]));
+  } finally {
+    unmount();
+    realClock();
+  }
+});
+
+/** Has the store of `client` take up, as the app does once signed in, a write of alice's kept in
+ *  the tab, pressed longer ago than a page makes one again on its own, that was still out when the
+ *  page went: labelled `label`, doing `made` once it lands, its key having carried `carried` -
+ *  `null` where no request went out under it (`keptLongAgo`). */
+function resumedInterrupted(
+  client: QueryClient,
+  label: string,
+  made: string,
+  carried: WriteMethod | null
+): void {
+  keptLongAgo(keyMinted(Date.now()), label, made, carried, {
+    status: carried === null ? "queued" : "sending",
+  });
+  act(() => writesOf(client).resume("alice"));
+}
+
+// A write a reload interrupted after its request went out may have landed as much as one the
+// reader stopped: its row says so, in the write's own word for what it does once it lands, and
+// offers Retry under its key and Discard, with no `alert`. It never says it was not saved.
+test("unknown outcome: a write a reload interrupted after its request went out reads Not confirmed with what it may have been, with no alert", async () => {
+  const { client, unmount } = mountIndicator();
+  try {
+    resumedInterrupted(client, "Approval of spec.md", "recorded", "POST");
+    const indicator = await screen.findByTestId("pending-writes");
+    const line = within(indicator).getByText(
+      `Not confirmed: Approval of spec.md — it may have been recorded. ${sameKeyRetryWords("recorded")}`
+    );
+    const row = within(line.closest("li") as HTMLElement);
+    expect(row.getByRole("button", { name: "Retry" })).toBeTruthy();
+    expect(row.getByRole("button", { name: "Discard" })).toBeTruthy();
+    expect(within(indicator).queryByText(/Not saved|Not sent/)).toBeNull();
+    expect(within(indicator).queryByRole("alert")).toBeNull();
+  } finally {
+    unmount();
+  }
+});
+
+// A write a reload interrupted before any request of it went out never reached Dispatch: its row
+// alone says it was not saved, because the page closed before it went out, and what its Retry
+// does. Its line is no `alert`, as no line of a refused write is, whatever ended it.
+test("nothing went out: a write a reload interrupted before its request went out reads Not saved, closed before it went out, with no alert", async () => {
+  const { client, unmount } = mountIndicator();
+  try {
+    resumedInterrupted(client, "Answer to “Ship it?”", "saved", null);
+    const indicator = await screen.findByTestId("pending-writes");
+    const line = within(indicator).getByText(
+      `Not saved: Answer to “Ship it?” — this page was closed before it went out. ${sameKeyRetryWords("saved")}`
+    );
+    const row = within(line.closest("li") as HTMLElement);
+    expect(row.getByRole("button", { name: "Retry" })).toBeTruthy();
+    expect(row.getByRole("button", { name: "Discard" })).toBeTruthy();
+    expect(within(indicator).queryByRole("alert")).toBeNull();
+  } finally {
+    unmount();
   }
 });

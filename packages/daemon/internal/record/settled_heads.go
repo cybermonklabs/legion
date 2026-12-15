@@ -8,9 +8,11 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// The two kinds of row pull_request_settled_heads holds (migration 20261120144241): the pull
-// request's own memory of its settled heads (PullRequest.SettledHeads), and the memory its open
-// head run was anchored with (HeadRun.Settled).
+// The two kinds of row pull_request_settled_heads holds (migration 20261120144241), each keyed by
+// its pull request's repository and number (migration 20261204192929), so each pull request of an
+// issue keeps its own, however many stand on one branch: the pull request's own memory of its
+// settled heads (PullRequest.SettledHeads), and the memory its open head run was anchored with
+// (HeadRun.Settled).
 const (
 	settledOfPullRequest = "pull_request"
 	settledOfHeadRun     = "head_run"
@@ -107,12 +109,12 @@ func entryOfFence(head string, fence []byte) (Settlement, error) {
 	return entry, nil
 }
 
-// loadSettledHeads reads what pr remembers of its settled heads, both kinds in one query and each
-// in its order: the pull request's own into SettledHeads, and its open run's into Run.Settled. A
-// row of a run where pr has no run open is one a write left before the run closed, which the next
-// write deletes, and is passed over. No row is a nil list.
+// loadSettledHeads reads what pr remembers of its settled heads, the rows of its repository, in
+// the spelling its row holds (the foreign key on pull_requests (repo, number) keeps the two alike),
+// and its number, both kinds in one query and each in its order (keepSettledHead).
 func loadSettledHeads(ctx context.Context, tx pgx.Tx, pr *PullRequest) error {
-	rows, err := tx.Query(ctx, `select kind, head, fence from pull_request_settled_heads where issue = $1 order by kind, position`, pr.Issue)
+	rows, err := tx.Query(ctx, `select kind, head, fence from pull_request_settled_heads where repo = $1 and number = $2 order by kind, position`,
+		pr.Repo, pr.Number)
 	if err != nil {
 		return fmt.Errorf("read the settled heads: %w", err)
 	}
@@ -123,24 +125,80 @@ func loadSettledHeads(ctx context.Context, tx pgx.Tx, pr *PullRequest) error {
 		if err := rows.Scan(&kind, &head, &fence); err != nil {
 			return fmt.Errorf("read the settled heads: %w", err)
 		}
-		var list *[]Settlement
-		switch {
-		case kind == settledOfPullRequest:
-			list = &pr.SettledHeads
-		case kind == settledOfHeadRun && pr.Run != nil:
-			list = &pr.Run.Settled
-		default:
-			continue
-		}
-		entry, err := entryOfFence(head, fence)
-		if err != nil {
+		if err := keepSettledHead(pr, kind, head, fence); err != nil {
 			return err
 		}
-		*list = append(*list, entry)
 	}
 	if err := rows.Err(); err != nil {
 		return fmt.Errorf("read the settled heads: %w", err)
 	}
+	return nil
+}
+
+// loadEachSettledHeads reads what each of prs, pull requests of issue, remembers of its settled
+// heads in one query for all of them: each gets the rows of its own repository and number, in the
+// order loadSettledHeads reads them. A row of a pull request none of prs names is passed over, as
+// a read of each of prs alone would never see it. No prs reads nothing.
+func loadEachSettledHeads(ctx context.Context, tx pgx.Tx, issue string, prs []PullRequest) error {
+	if len(prs) == 0 {
+		return nil
+	}
+	type pullKey struct {
+		repo   string
+		number int
+	}
+	byKey := make(map[pullKey]*PullRequest, len(prs))
+	for i := range prs {
+		byKey[pullKey{repo: prs[i].Repo, number: prs[i].Number}] = &prs[i]
+	}
+	rows, err := tx.Query(ctx, `select h.repo, h.number, h.kind, h.head, h.fence from pull_request_settled_heads h
+		join pull_requests pr on pr.repo = h.repo and pr.number = h.number
+		where pr.issue = $1 order by h.repo, h.number, h.kind, h.position`, issue)
+	if err != nil {
+		return fmt.Errorf("read the settled heads: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var repo, kind, head string
+		var number int
+		var fence []byte
+		if err := rows.Scan(&repo, &number, &kind, &head, &fence); err != nil {
+			return fmt.Errorf("read the settled heads: %w", err)
+		}
+		pr := byKey[pullKey{repo: repo, number: number}]
+		if pr == nil {
+			continue
+		}
+		if err := keepSettledHead(pr, kind, head, fence); err != nil {
+			return err
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("read the settled heads: %w", err)
+	}
+	return nil
+}
+
+// keepSettledHead puts the settled head of kind, head and fence, a row of
+// pull_request_settled_heads of pr's issue and branch, where pr keeps it: the pull request's own
+// into SettledHeads, and its open run's into Run.Settled. A row of a run where pr has no run open
+// is one a write left before the run closed, which the next write deletes, and is passed over. No
+// row is a nil list.
+func keepSettledHead(pr *PullRequest, kind, head string, fence []byte) error {
+	var list *[]Settlement
+	switch {
+	case kind == settledOfPullRequest:
+		list = &pr.SettledHeads
+	case kind == settledOfHeadRun && pr.Run != nil:
+		list = &pr.Run.Settled
+	default:
+		return nil
+	}
+	entry, err := entryOfFence(head, fence)
+	if err != nil {
+		return err
+	}
+	*list = append(*list, entry)
 	return nil
 }
 
@@ -154,9 +212,10 @@ type settledRow struct {
 }
 
 // putSettledHeads writes what pr remembers of its settled heads, both kinds, in one statement,
-// after pr's own row: it deletes each row of pr's issue whose kind and head pr no longer holds,
-// the rows of a run when pr has none open among them, and writes each entry at its place in its
-// list. An entry whose place and fence are as stored writes no new version of its row.
+// after pr's own row, whose repository it writes in the spelling pr carries: it deletes each row of
+// pr's repository and number whose kind and head pr no longer holds, the rows of a run when pr has
+// none open among them, and writes each entry at its place in its list. An entry whose place and
+// fence are as stored writes no new version of its row.
 func putSettledHeads(ctx context.Context, tx pgx.Tx, pr PullRequest) error {
 	size := len(pr.SettledHeads)
 	if pr.Run != nil {
@@ -177,15 +236,15 @@ func putSettledHeads(ctx context.Context, tx pgx.Tx, pr PullRequest) error {
 	}
 	if _, err := tx.Exec(ctx, `with held as (
 			select kind, position, head, fence
-			from jsonb_to_recordset($2::jsonb) as entry(kind text, position smallint, head text, fence jsonb)),
+			from jsonb_to_recordset($3::jsonb) as entry(kind text, position smallint, head text, fence jsonb)),
 		gone as (
-			delete from pull_request_settled_heads stored where stored.issue = $1
+			delete from pull_request_settled_heads stored where stored.repo = $1 and stored.number = $2
 				and not exists (select 1 from held where held.kind = stored.kind and held.head = stored.head))
-		insert into pull_request_settled_heads (issue, kind, position, head, fence)
-		select $1, kind, position, head, fence from held
-		on conflict (issue, kind, head) do update set position = excluded.position, fence = excluded.fence
+		insert into pull_request_settled_heads (repo, number, kind, position, head, fence)
+		select $1, $2, kind, position, head, fence from held
+		on conflict (repo, number, kind, head) do update set position = excluded.position, fence = excluded.fence
 		where (pull_request_settled_heads.position, pull_request_settled_heads.fence)
-			is distinct from (excluded.position, excluded.fence)`, pr.Issue, encoded); err != nil {
+			is distinct from (excluded.position, excluded.fence)`, pr.Repo, pr.Number, encoded); err != nil {
 		return fmt.Errorf("write the settled heads: %w", err)
 	}
 	return nil

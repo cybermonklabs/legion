@@ -2,10 +2,12 @@ package supervise
 
 import (
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 )
 
 // compactInstructions stands for what the API sends with every compaction: the instructions
@@ -173,6 +175,32 @@ func waitForCompacting(t *testing.T, h *harness) {
 	t.Fatal("the claim never reported itself being compacted with the compaction held at its connection")
 }
 
+// compactOverAnOwedTake runs a compaction whose take the rule owes: the take's write fails with a
+// broken connection, the claim is taken all the same and Oh My Pi is asked, and the store takes
+// writes again before the compaction ends, so the end's decision makes the owed write at its head
+// (repair). before is called once the compaction is held at the connection, with the take still
+// unwritten. It answers what Machine.Compact did.
+func compactOverAnOwedTake(t *testing.T, h *harness, before func()) error {
+	t.Helper()
+	release := h.conn.HoldCompact()
+	h.store.fail("PutClaim", brokenConnection())
+	compacted := make(chan error, 1)
+	go func() { compacted <- h.m.Compact(h.ctx, testCompactInstructions) }()
+	waitForCompacting(t, h)
+	h.m.mu.Lock()
+	owed := h.m.owedWrite != nil
+	h.m.mu.Unlock()
+	if !owed {
+		t.Fatal("the take whose write failed with a broken connection left no write owed")
+	}
+	if before != nil {
+		before()
+	}
+	h.store.fail("PutClaim", nil)
+	release()
+	return <-compacted
+}
+
 // A turn that ends while the session is being compacted leaves the claim exactly where it is: a
 // turn can start and end under the compaction, a background turn among them, and taking its end
 // for the compaction's end would hand the claim its owed task while Oh My Pi is still writing the
@@ -256,90 +284,159 @@ func TestATurnThatStartsDuringACompactionKeepsTheClaimWorkingUntilItEnds(t *test
 }
 
 // A claim that was ready is ready again when the compaction ends: no turn of it has begun or
-// ended, so idling it would say one had. The rollback of a take the store would not write
-// restores the same state.
+// ended, so idling it would say one had. The rollback of a take the rule refuses restores the same
+// state; a take whose write the rule owes is a compaction asked, which gives the claim back ready
+// at its end.
 func TestACompactionGivesBackAReadyClaimReady(t *testing.T) {
-	h := newHarness(t)
-	h.reach(StateReady)
-	h.store.fail("PutClaim", errors.New("the store is down"))
+	t.Run("refused", func(t *testing.T) {
+		h := newHarness(t)
+		h.reach(StateReady)
+		h.store.fail("PutClaim", checkRefusal())
 
-	refused := h.m.Compact(h.ctx, testCompactInstructions)
+		refused := h.m.Compact(h.ctx, testCompactInstructions)
 
-	if refused == nil {
-		t.Fatal("a compaction the store would not write the take of answered no error")
-	}
-	if got := h.state(); got != StateReady {
-		t.Fatalf("the claim is %s after the take was rolled back, want the ready it was", got)
-	}
-	if got := len(h.conn.Compactions()); got != 0 {
-		t.Fatalf("Oh My Pi was asked for %d compactions, want none: the claim was never taken", got)
-	}
-	h.store.fail("PutClaim", nil)
-
-	if err := h.m.Compact(h.ctx, testCompactInstructions); err != nil {
-		t.Fatalf("compact: %v", err)
-	}
-
-	h.m.Wait()
-	if got := h.state(); got != StateReady {
-		t.Fatalf("the compacted claim is %s, want the ready it was: no turn of it has ended", got)
-	}
-	if got := h.store.load(h.token).State; got != StateReady {
-		t.Fatalf("the stored claim is %s, want ready", got)
-	}
-}
-
-// A compaction whose take the store would not write asked Oh My Pi nothing and sent the claim
-// nothing, so it is told apart from a compaction that ran and was refused: its caller answers
-// a failure rather than report a compaction that did not run, which carries the claim's task
-// with it (api's compact).
-func TestACompactionTheStoreWouldNotTakeSaysNothingWasAsked(t *testing.T) {
-	notices := 0
-	h := ladderStuck(t, &notices)
-	h.store.fail("PutClaim", errors.New("the store is down"))
-
-	err := h.m.Compact(h.ctx, testCompactInstructions)
-
-	if !errors.Is(err, ErrCompactNotTaken) {
-		t.Fatalf("a compaction the store would not take answered %v, want ErrCompactNotTaken", err)
-	}
-	if got := len(h.conn.Compactions()); got != 0 {
-		t.Fatalf("Oh My Pi was asked for %d compactions, want none", got)
-	}
-	h.wantPrompts(ladderSends)
-}
-
-// A compaction the store would not take puts back the end it dated as well as the state: its take
-// closes a turn the claim's times still show open (compactStart), and a write that fails leaves
-// the claim exactly as it found it, in memory and in the store. A claim left with the end dated
-// and no compaction running would read as in no turn, and the controller keeper would never end
-// the turn that is still open (dispatch://INFRA-2045 R2).
-func TestACompactionTheStoreWouldNotTakeLeavesTheCutOffTurnOpen(t *testing.T) {
-	h := newHarness(t)
-	h.reach(StateReady)
-	h.must(StreamTurnStart{Claim: h.token})
-	// A displacement cuts the turn off without dating its end, and the relaunched agent stands
-	// ready with that turn still open.
-	h.observeDisplaced(runtime.Gone)
-	h.relaunched()
-	before := h.claim()
-	if !before.LastTurnStart.After(before.LastTurnEnd) {
-		t.Fatalf("the relaunched claim's turn started %s and the last ended %s, want the cut-off turn still open", before.LastTurnStart, before.LastTurnEnd)
-	}
-	h.advance(time.Minute)
-	h.store.fail("PutClaim", errors.New("the store is down"))
-
-	if err := h.m.Compact(h.ctx, testCompactInstructions); !errors.Is(err, ErrCompactNotTaken) {
-		t.Fatalf("a compaction the store would not take answered %v, want ErrCompactNotTaken", err)
-	}
-
-	h.store.fail("PutClaim", nil)
-	for where, got := range map[string]Claim{"the machine": h.claim(), "the store": h.store.load(h.token)} {
-		if got.State != before.State || !got.LastTurnEnd.Equal(before.LastTurnEnd) {
-			t.Errorf("%s reads the claim %s with its last turn ended %s, want %s and %s as the compaction found them",
-				where, got.State, got.LastTurnEnd, before.State, before.LastTurnEnd)
+		if refused == nil {
+			t.Fatal("a compaction the store refused the take of answered no error")
 		}
+		if got := h.state(); got != StateReady {
+			t.Fatalf("the claim is %s after the take was rolled back, want the ready it was", got)
+		}
+		if got := len(h.conn.Compactions()); got != 0 {
+			t.Fatalf("Oh My Pi was asked for %d compactions, want none: the claim was never taken", got)
+		}
+		h.store.fail("PutClaim", nil)
+		// The next compaction comes a probe interval on, past the window in which no claim write of
+		// the refused claim reaches the store.
+		h.advance(testProbe)
+
+		if err := h.m.Compact(h.ctx, testCompactInstructions); err != nil {
+			t.Fatalf("compact: %v", err)
+		}
+
+		h.m.Wait()
+		if got := h.state(); got != StateReady {
+			t.Fatalf("the compacted claim is %s, want the ready it was: no turn of it has ended", got)
+		}
+		if got := h.store.load(h.token).State; got != StateReady {
+			t.Fatalf("the stored claim is %s, want ready", got)
+		}
+	})
+	t.Run("owed", func(t *testing.T) {
+		h := newHarness(t)
+		h.reach(StateReady)
+
+		if err := compactOverAnOwedTake(t, h, nil); err != nil {
+			t.Fatalf("a compaction whose take was owed answered %v, want it run", err)
+		}
+
+		h.m.Wait()
+		if got := len(h.conn.Compactions()); got != 1 {
+			t.Fatalf("Oh My Pi was asked for %d compactions, want the one the owed take asked for", got)
+		}
+		if got := h.state(); got != StateReady {
+			t.Fatalf("the compacted claim is %s, want the ready it was: no turn of it has ended", got)
+		}
+		if got := h.store.load(h.token).State; got != StateReady {
+			t.Fatalf("the stored claim is %s, want ready", got)
+		}
+	})
+}
+
+// A compaction whose take the rule refuses asked Oh My Pi nothing and sent the claim nothing, so
+// it is told apart from a compaction that ran and was refused: its caller answers a failure rather
+// than report a compaction that did not run, which carries the claim's task with it (api's
+// compact). A take whose write the rule owes is a compaction that ran, and its end sends the task.
+func TestACompactionTheStoreWouldNotTakeSaysNothingWasAsked(t *testing.T) {
+	t.Run("refused", func(t *testing.T) {
+		notices := 0
+		h := ladderStuck(t, &notices)
+		h.store.fail("PutClaim", checkRefusal())
+
+		err := h.m.Compact(h.ctx, testCompactInstructions)
+
+		if !errors.Is(err, ErrCompactNotTaken) {
+			t.Fatalf("a compaction the store refused answered %v, want ErrCompactNotTaken", err)
+		}
+		if got := len(h.conn.Compactions()); got != 0 {
+			t.Fatalf("Oh My Pi was asked for %d compactions, want none", got)
+		}
+		h.wantPrompts(ladderSends)
+	})
+	t.Run("owed", func(t *testing.T) {
+		notices := 0
+		h := ladderStuck(t, &notices)
+
+		if err := compactOverAnOwedTake(t, h, nil); err != nil {
+			t.Fatalf("a compaction whose take was owed answered %v, want it run", err)
+		}
+
+		h.m.Wait()
+		if got := len(h.conn.Compactions()); got != 1 {
+			t.Fatalf("Oh My Pi was asked for %d compactions, want the one the owed take asked for", got)
+		}
+		h.wantPrompts(ladderSends + 1)
+	})
+}
+
+// A compaction the store refuses puts back the end it dated as well as the state: its take closes
+// a turn the claim's times still show open (compactStart), and a write the rule refuses leaves the
+// claim exactly as it found it, in memory and in the store. A claim left with the end dated and no
+// compaction running would read as in no turn, and the controller keeper would never end the turn
+// that is still open (dispatch://INFRA-2045 R2). A take whose write the rule owes keeps the end it
+// dated with the compaction it runs, in memory, while the store still holds the turn open.
+func TestACompactionTheStoreWouldNotTakeLeavesTheCutOffTurnOpen(t *testing.T) {
+	openTurn := func(t *testing.T) (*harness, Claim) {
+		h := newHarness(t)
+		h.reach(StateReady)
+		h.must(StreamTurnStart{Claim: h.token})
+		// A displacement cuts the turn off without dating its end, and the relaunched agent
+		// stands ready with that turn still open.
+		h.observeDisplaced(runtime.Gone)
+		h.relaunched()
+		before := h.claim()
+		if !before.LastTurnStart.After(before.LastTurnEnd) {
+			t.Fatalf("the relaunched claim's turn started %s and the last ended %s, want the cut-off turn still open", before.LastTurnStart, before.LastTurnEnd)
+		}
+		h.advance(time.Minute)
+		return h, before
 	}
+	t.Run("refused", func(t *testing.T) {
+		h, before := openTurn(t)
+		h.store.fail("PutClaim", checkRefusal())
+
+		if err := h.m.Compact(h.ctx, testCompactInstructions); !errors.Is(err, ErrCompactNotTaken) {
+			t.Fatalf("a compaction the store refused answered %v, want ErrCompactNotTaken", err)
+		}
+
+		h.store.fail("PutClaim", nil)
+		for where, got := range map[string]Claim{"the machine": h.claim(), "the store": h.store.load(h.token)} {
+			if got.State != before.State || !got.LastTurnEnd.Equal(before.LastTurnEnd) {
+				t.Errorf("%s reads the claim %s with its last turn ended %s, want %s and %s as the compaction found them",
+					where, got.State, got.LastTurnEnd, before.State, before.LastTurnEnd)
+			}
+		}
+	})
+	t.Run("owed", func(t *testing.T) {
+		h, before := openTurn(t)
+
+		err := compactOverAnOwedTake(t, h, func() {
+			if got := h.claim(); got.State != StateWorking || !got.LastTurnEnd.Equal(h.clock.Now()) {
+				t.Errorf("the machine reads the claim %s with its last turn ended %s, want working with the end the take dated, %s",
+					got.State, got.LastTurnEnd, h.clock.Now())
+			}
+			if got := h.store.load(h.token); got.State != before.State || !got.LastTurnEnd.Equal(before.LastTurnEnd) {
+				t.Errorf("the store reads the claim %s with its last turn ended %s, want %s and %s: the take's write is owed",
+					got.State, got.LastTurnEnd, before.State, before.LastTurnEnd)
+			}
+		})
+		if err != nil {
+			t.Fatalf("a compaction whose take was owed answered %v, want it run", err)
+		}
+		h.m.Wait()
+		if got := h.store.load(h.token); got.LastTurnEnd.Before(before.LastTurnStart) {
+			t.Errorf("the store reads the last turn ended %s, before the turn the take closed began at %s", got.LastTurnEnd, before.LastTurnStart)
+		}
+	})
 }
 
 // A compaction of a claim whose shim is not connected asks nothing and takes nothing: the daemon
@@ -531,6 +628,423 @@ func TestAParkedRelaunchRefusedAtItsTurnRecordsThatItsProcessIsGone(t *testing.T
 	}
 	if got := view.Locator; got == nil || *got != dead {
 		t.Fatalf("the claim records %+v, want the dead process the refusal kept, %+v", got, dead)
+	}
+}
+
+// A false death during a compaction leaves the end of that compaction owing the claim what it owes
+// a claim no death touched: the claim back as the compaction found it, over the same process at
+// the same generation, and the task it owes sent once. The gone verdict drops the compaction with
+// the process it ran over and keeps it on the machine (judge, compactionLostProcess,
+// Machine.lostCompaction), and the pacing parks the death's relaunch, so the claim stands working
+// over its process with no turn running. A running verdict then ends the death, recorded in one
+// place (reportedProcess) and given back in one place (returnDroppedCompaction) whichever way it
+// comes: the runtime's report while the relaunch still waits, which drops that relaunch (judge,
+// dropOutlivedRelaunch), or a door's read after the relaunch's turn was refused (ReadProcess). The
+// process ran on, so the compaction ran over a live session. Where its end comes after the
+// verdict, Machine.Compact answers nil, as it answers a compaction no death touched. Where it came
+// before, the end was fenced as no longer the claim's own and answered ErrCompactProcessGone
+// (ownsCompaction), so compactEnded never ran, and the claim is given back at the verdict instead.
+//
+// The negative control is the running verdict not giving the compaction back (no call of
+// returnDroppedCompaction in judge or ReadProcess): every row fails, the end answering
+// ErrCompactProcessGone in the rows where it comes after the verdict, and in each the claim stays
+// working with the owed task unprompted, since nothing hands a working claim its task
+// (sendPending). The clears of the dropped compaction at a turn's start and end change nothing
+// here (turnStarted, turnStartedWhileBusy, turnEnded): no turn runs.
+func TestACompactionAFalseDeathDroppedGivesTheClaimBackAtTheRunningVerdict(t *testing.T) {
+	verdicts := []struct {
+		name string
+		// find is the running verdict over the claim the gone report left working over kept,
+		// the process it records, with its relaunch waiting as waiting.
+		find func(t *testing.T, h *harness, waiting WakeWaiting, kept runtime.Locator)
+	}{
+		{"the runtime's report while the relaunch waits", func(t *testing.T, h *harness, _ WakeWaiting, _ runtime.Locator) {
+			h.observe(runtime.Alive)
+			if got := h.m.View().WakeWaiting; got != nil {
+				t.Fatalf("premise: the claim names wake %+v after the report found its process running, want none: the report drops the death's relaunch", got)
+			}
+		}},
+		{"a door's read after a refused relaunch", func(t *testing.T, h *harness, waiting WakeWaiting, kept runtime.Locator) {
+			refuseParkedRelaunch(t, h, waiting, kept)
+			readRunning(t, h)
+		}},
+	}
+	for _, end := range []struct {
+		name  string
+		after bool
+	}{
+		{"the end after the running verdict", true},
+		{"the end before the running verdict", false},
+	} {
+		for _, verdict := range verdicts {
+			t.Run(end.name+", "+verdict.name, func(t *testing.T) {
+				notices := 0
+				h := ladderStuck(t, &notices, pacedDeps(wakeRate))
+				owed := h.pending().ID
+				release, compacted := h.compactHeld()
+				kept, generation, started := h.locator(), h.generation(), h.starts(h.token)
+
+				// A claim of the wave takes the turn the limiter had saved, so the relaunch this
+				// death charges waits for the next one rather than running where it is raised.
+				queueAhead(h, 1)
+				h.observe(runtime.Gone)
+				waiting := h.wantWaitingWake(WakeLaunch)
+				if got := h.claim(); got.State != StateWorking || got.Locator == nil || *got.Locator != kept {
+					t.Fatalf("premise: after the gone report the claim is %s over %+v, want it working over the process the park kept, %+v",
+						got.State, got.Locator, kept)
+				}
+				h.wantPrompts(ladderSends)
+
+				if !end.after {
+					release()
+					if err := <-compacted; !errors.Is(err, ErrCompactProcessGone) {
+						t.Fatalf("premise: the compaction that ended before the running verdict answered %v, want ErrCompactProcessGone", err)
+					}
+					h.m.Wait()
+				}
+				verdict.find(t, h, waiting, kept)
+				if end.after {
+					release()
+					if err := <-compacted; err != nil {
+						t.Errorf("the compaction that ended after the running verdict answered %v, want nil: it ran over a live session", err)
+					}
+				}
+				h.m.Wait()
+
+				if got := h.state(); got != StateIdle {
+					t.Errorf("the claim is %s, want it given back idle, as the compaction found it", got)
+				}
+				if got := h.claim().Locator; got == nil || *got != kept {
+					t.Errorf("the claim records %+v, want the process the running verdict found, %+v", got, kept)
+				}
+				if got := h.generation(); got != generation {
+					t.Errorf("the claim is at generation %d, want %d: nothing relaunched it", got, generation)
+				}
+				if got := h.starts(h.token); got != started {
+					t.Errorf("the runtime was asked to start the claim %d times, want the %d before the gone report", got, started)
+				}
+				if prompts := h.prompts(); len(prompts) != ladderSends+1 {
+					t.Errorf("prompts sent = %d, want %d: the task the claim owes sent once more", len(prompts), ladderSends+1)
+				} else if got := prompts[ladderSends].DeliveryID; got != owed {
+					t.Errorf("the claim given back was sent %q, want the task it owed, %q", got, owed)
+				}
+			})
+		}
+	}
+}
+
+// A kept end is given back at a verdict of alive alone: a process alive at a stale address is one
+// repoint relaunches, and the task the compaction's end owes waits for that relaunch rather than
+// going to the process it replaces (returnDroppedCompaction, judge, repoint). The false death
+// drops the compaction and the pacing parks its relaunch, the compaction's end comes while the
+// compaction is dropped and is kept on it, and the runtime's next report finds the process alive
+// at a stale address: that report drops the death's relaunch and raises repoint's, which the
+// pacing parks too, and the claim is sent nothing. The kept end stays until that relaunch lets the
+// process go (letGo), and the relaunched agent's ready sends the owed task once.
+//
+// The negative control is the give-back made at every running verdict (returnDroppedCompaction
+// without its runtime.Alive guard on a kept end): the stale address report gives the claim back
+// and prompts the process the parked relaunch replaces, so the claim is sent the task before the
+// relaunch.
+func TestACompactionEndKeptOverAStaleAddressWaitsForTheRelaunchsReady(t *testing.T) {
+	notices := 0
+	h := ladderStuck(t, &notices, pacedDeps(wakeRate))
+	owed := h.pending().ID
+	release, compacted := h.compactHeld()
+
+	// A claim of the wave takes the turn the limiter had saved, so the relaunch this death
+	// charges waits for the next one rather than running where it is raised.
+	queueAhead(h, 1)
+	h.observe(runtime.Gone)
+	h.wantWaitingWake(WakeLaunch)
+	release()
+	if err := <-compacted; !errors.Is(err, ErrCompactProcessGone) {
+		t.Fatalf("premise: the compaction that ended while its process was taken for dead answered %v, want ErrCompactProcessGone", err)
+	}
+	h.m.Wait()
+	h.wantPrompts(ladderSends)
+
+	h.observe(runtime.StaleAddress)
+	waiting := h.wantWaitingWake(WakeLaunch)
+	h.m.Wait()
+	h.wantPrompts(ladderSends)
+	if got := h.state(); got != StateWorking {
+		t.Fatalf("the claim is %s after the stale address report, want it working until the relaunch lets its process go", got)
+	}
+
+	h.advance(waiting.At.Sub(h.clock.Now()))
+	h.wantState(StateLaunching)
+	h.connect()
+	h.register()
+	h.m.Wait()
+	h.wantPrompts(ladderSends)
+	h.ready()
+	h.m.Wait()
+	prompts := h.wantPrompts(ladderSends + 1)
+	if got := prompts[ladderSends].DeliveryID; got != owed {
+		t.Errorf("the relaunched claim was sent %q at its ready, want the task it owed, %q", got, owed)
+	}
+}
+
+// A compaction a false death dropped whose end is still to come is put back in flight at the
+// runtime's report of its process alive at a stale address, as at a report of it alive: the
+// process runs on until the relaunch that replaces it lets it go, so the compaction runs over a
+// live session and its end is the claim's own again (returnDroppedCompaction, ownsCompaction). The
+// false death drops the compaction and the pacing parks its relaunch, and the report at the stale
+// address then drops the death's relaunch, puts the compaction back and raises repoint's
+// relaunch, which the pacing parks too (judge, repoint). The compaction's end then answers nil and
+// gives the claim back idle, as the compaction found it (compactEnded), and the task that end owes
+// waits for the relaunch rather than going to the process at the stale address (sendPending's
+// launchWaits): the relaunched agent's ready sends it once.
+//
+// The negative control is returnDroppedCompaction putting a compaction whose end is still to come
+// back at runtime.Alive alone: the stale address report leaves the compaction dropped, so the
+// claim reports none, and its end answers ErrCompactProcessGone and leaves the claim working.
+func TestAStaleAddressReportRestoresAnUnendedCompactionAFalseDeathDroppedAndHoldsItsTaskForTheRelaunch(t *testing.T) {
+	notices := 0
+	h := ladderStuck(t, &notices, pacedDeps(wakeRate))
+	owed := h.pending().ID
+	release, compacted := h.compactHeld()
+
+	// A claim of the wave takes the turn the limiter had saved, so the relaunch this death
+	// charges waits for the next one rather than running where it is raised.
+	queueAhead(h, 1)
+	h.observe(runtime.Gone)
+	h.wantWaitingWake(WakeLaunch)
+	h.wantPrompts(ladderSends)
+
+	h.observe(runtime.StaleAddress)
+	waiting := h.wantWaitingWake(WakeLaunch)
+	if !h.m.View().Compacting {
+		t.Error("after the stale address report the claim reports no compaction, want the one the false death dropped back in flight")
+	}
+	h.wantPrompts(ladderSends)
+
+	release()
+	if err := <-compacted; err != nil {
+		t.Errorf("the compaction that ended after the stale address report answered %v, want nil: it ran over a live session", err)
+	}
+	h.m.Wait()
+	h.wantState(StateIdle)
+	h.wantWakeDueAt(waiting)
+	h.wantPrompts(ladderSends)
+
+	h.advance(waiting.At.Sub(h.clock.Now()))
+	h.wantState(StateLaunching)
+	h.connect()
+	h.register()
+	h.m.Wait()
+	h.wantPrompts(ladderSends)
+	h.ready()
+	h.m.Wait()
+	prompts := h.wantPrompts(ladderSends + 1)
+	if got := prompts[ladderSends].DeliveryID; got != owed {
+		t.Errorf("the relaunched claim was sent %q at its ready, want the task it owed, %q", got, owed)
+	}
+}
+
+// A door's read that finds the process alive at a stale address leaves a compaction a false death
+// dropped where it is, though its end is still to come: the read makes no repoint, so no relaunch
+// follows it, and a compaction put back there would give the claim back at its end and prompt the
+// process at the stale address, whose addresses may never reach the daemon again (repoint). The
+// false death drops the compaction and the pacing parks its relaunch, whose turn the lifecycle
+// recheck refuses, so the claim stands working over its process with no wake left (runWake,
+// relaunchRefused), and a door's read then finds the process at a stale address (ReadProcess). The
+// compaction's end, which comes after that read, is no longer the claim's own: it answers
+// ErrCompactProcessGone and is kept on the dropped compaction (Machine.fence, compacting.ended),
+// and the claim stays working and is sent nothing. The sweep's report of the stale address raises
+// repoint's relaunch, and the relaunched agent's ready sends the owed task once.
+//
+// The negative control is ReadProcess calling returnDroppedCompaction without its runtime.Alive
+// guard: the read puts the compaction back at the stale address, so its end is the claim's own
+// again, answers nil, gives the claim back idle and prompts the process at the stale address, and
+// prompts sent is ladderSends+1 before any relaunch.
+func TestADoorsReadAtAStaleAddressLeavesTheCompactionAFalseDeathDroppedToTheRelaunch(t *testing.T) {
+	notices := 0
+	h := ladderStuck(t, &notices, pacedDeps(wakeRate))
+	owed := h.pending().ID
+	release, compacted := h.compactHeld()
+	kept := h.locator()
+
+	// A claim of the wave takes the turn the limiter had saved, so the relaunch this death
+	// charges waits for the next one rather than running where it is raised.
+	queueAhead(h, 1)
+	h.observe(runtime.Gone)
+	refuseParkedRelaunch(t, h, h.wantWaitingWake(WakeLaunch), kept)
+
+	h.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.StaleAddress})
+	if got := h.m.ReadProcess(h.ctx); got != ProcessRuns {
+		t.Fatalf("premise: the read of the process at a stale address answered %q, want %q", got, ProcessRuns)
+	}
+	release()
+	if err := <-compacted; !errors.Is(err, ErrCompactProcessGone) {
+		t.Errorf("the compaction that ended after a read at a stale address answered %v, want ErrCompactProcessGone: no relaunch followed the read", err)
+	}
+	h.m.Wait()
+	if got := h.state(); got != StateWorking {
+		t.Errorf("the claim is %s after the compaction's end, want it working until a relaunch lets its process go", got)
+	}
+	h.wantPrompts(ladderSends)
+
+	h.observe(runtime.StaleAddress)
+	waiting := h.wantWaitingWake(WakeLaunch)
+	h.m.Wait()
+	h.wantPrompts(ladderSends)
+
+	h.advance(waiting.At.Sub(h.clock.Now()))
+	h.wantState(StateLaunching)
+	h.connect()
+	h.register()
+	h.m.Wait()
+	h.wantPrompts(ladderSends)
+	h.ready()
+	h.m.Wait()
+	prompts := h.wantPrompts(ladderSends + 1)
+	if got := prompts[ladderSends].DeliveryID; got != owed {
+		t.Errorf("the relaunched claim was sent %q at its ready, want the task it owed, %q", got, owed)
+	}
+}
+
+// refuseParkedRelaunch runs the turn of the parked relaunch waiting with the store unable to
+// answer its lifecycle recheck, so the relaunch is refused and the claim keeps kept, its process,
+// stored working with no wake left (runWake, relaunchRefused).
+func refuseParkedRelaunch(t *testing.T, h *harness, waiting WakeWaiting, kept runtime.Locator) {
+	t.Helper()
+	store := &unansweredCheckLaunchStore{memStore: h.store, failing: true}
+	h.m.deps.Store = store
+	h.advance(waiting.At.Sub(h.clock.Now()))
+	store.failing = false
+	if view := h.m.View(); view.State != StateWorking || view.Locator == nil || *view.Locator != kept || view.WakeWaiting != nil {
+		t.Fatalf("premise: after the refused relaunch the claim is %s over %+v naming wake %+v, want it working over %+v naming none",
+			view.State, view.Locator, view.WakeWaiting, kept)
+	}
+}
+
+// A turn that ends between a false death and the running verdict takes the claim out of working,
+// so it clears the compaction the false death dropped (turnEnded, Machine.lostCompaction): that
+// compaction no longer explains any working, and the turn's end has given the claim back itself.
+// A turn starts under the held compaction and is marked on it (turnStartedWhileBusy,
+// compacting.inTurn), the gone report drops the compaction with that mark and the pacing parks the
+// death's relaunch, and the turn's end idles the claim. The runtime's report that the process runs
+// then drops the relaunch and finds no compaction to give back (judge, returnDroppedCompaction),
+// so the idle claim reports no compaction, and the compaction's end is no longer the claim's own
+// and answers ErrCompactProcessGone.
+//
+// The negative control is turnEnded without its clear of Machine.lostCompaction: the running
+// verdict puts the compaction back in flight over the idle claim, and its end meets the idle
+// claim's ignore of it (onCompactEnded) and answers nil, so the idle claim goes on reporting itself
+// compacted after the compaction is over.
+func TestATurnThatEndsAfterAFalseDeathDuringACompactionLeavesTheRunningVerdictNoCompaction(t *testing.T) {
+	notices := 0
+	h := ladderStuck(t, &notices, pacedDeps(wakeRate))
+	release, compacted := h.compactHeld()
+	h.must(StreamTurnStart{Claim: h.token})
+
+	// A claim of the wave takes the turn the limiter had saved, so the relaunch this death
+	// charges waits for the next one rather than running where it is raised.
+	queueAhead(h, 1)
+	h.observe(runtime.Gone)
+	h.wantWaitingWake(WakeLaunch)
+	h.mustQuiet(StreamTurnEnd{Claim: h.token})
+	h.wantState(StateIdle)
+
+	h.observe(runtime.Alive)
+	if view := h.m.View(); view.WakeWaiting != nil || view.Compacting {
+		t.Errorf("after the running verdict the claim names wake %+v and reports Compacting %v, want no wake and no compaction: the turn's end cleared the dropped one",
+			view.WakeWaiting, view.Compacting)
+	}
+	release()
+	if err := <-compacted; !errors.Is(err, ErrCompactProcessGone) {
+		t.Errorf("the compaction's end answered %v, want ErrCompactProcessGone: the claim holds no compaction", err)
+	}
+	h.m.Wait()
+	if view := h.m.View(); view.State != StateIdle || view.Compacting {
+		t.Errorf("after the compaction's end the claim is %s and reports Compacting %v, want it idle and not compacting", view.State, view.Compacting)
+	}
+}
+
+// A running verdict gives the claim back from the compaction a false death dropped in the state
+// the compaction took it from, ready or idle (compacting.back), whichever path brings that
+// verdict: the runtime's report while the death's relaunch waits (onObservation, observe), the
+// probe of a closed connection (onClosed, closed) and the retry of an uncertain probe
+// (onProbeTimer, reprobe), the last two once the relaunch was refused at its turn, since a probe
+// asks nothing while a launch waits (probe). Each row's decision ends the claim in a state its row
+// names (Machine.handle), so the rows name ready and idle among their ends. The compaction's end
+// came while the compaction was dropped and was kept on it (Machine.fence, compacting.ended), so
+// the verdict gives the claim back with that end, and the task handed to the claim while it was
+// compacting is sent (returnDroppedCompaction, compactionOver).
+//
+// The negative control is the rows without the ends this gives them (ready on onObservation's,
+// ready and idle on onClosed's and onProbeTimer's): every row but the runtime's report over an
+// idle claim fails with errOutsideRow, answered by the decision or logged by the timer's.
+func TestARunningVerdictGivesTheClaimBackFromACompactionAFalseDeathDroppedThroughEveryRow(t *testing.T) {
+	verdicts := []struct {
+		name string
+		// find brings the running verdict over the claim the gone report left working over kept,
+		// with its relaunch waiting as waiting, and answers the fault the verdict's decision
+		// answered or logged.
+		find func(t *testing.T, h *harness, waiting WakeWaiting, kept runtime.Locator) error
+	}{
+		{"the runtime's report while the relaunch waits", func(t *testing.T, h *harness, _ WakeWaiting, kept runtime.Locator) error {
+			return h.handle(RuntimeObservation{Observation: runtime.Observation{Locator: kept, Kind: runtime.Alive, At: h.clock.Now()}})
+		}},
+		{"a closed connection's probe", func(t *testing.T, h *harness, waiting WakeWaiting, kept runtime.Locator) error {
+			refuseParkedRelaunch(t, h, waiting, kept)
+			h.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Alive})
+			return h.handle(StreamClosed{Claim: h.token})
+		}},
+		{"an uncertain probe's retry", func(t *testing.T, h *harness, waiting WakeWaiting, kept runtime.Locator) error {
+			refuseParkedRelaunch(t, h, waiting, kept)
+			h.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Uncertain}, fake.ProbeResult{Kind: runtime.Alive})
+			if err := h.handle(StreamClosed{Claim: h.token}); err != nil {
+				t.Fatalf("premise: the closed connection's uncertain probe answered %v", err)
+			}
+			if got := h.state(); got != StateWorking {
+				t.Fatalf("premise: after the uncertain probe the claim is %s, want it still working", got)
+			}
+			h.advance(testProbe)
+			// A timer's decision answers no caller: its fault is logged (fire).
+			if lines := h.logs.lines(errOutsideRow.Error()); len(lines) != 0 {
+				return fmt.Errorf("the probe timer's decision logged %v", lines)
+			}
+			return nil
+		}},
+	}
+	for _, back := range []ClaimState{StateReady, StateIdle} {
+		for _, verdict := range verdicts {
+			t.Run(string(back)+", "+verdict.name, func(t *testing.T) {
+				h := pacedHarness(t, wakeRate)
+				h.reach(back)
+				release, compacted := h.compactHeld()
+				h.must(RequestDeliver{Claim: h.token, Task: "A task handed over while the session is compacted.", ID: "handed"})
+				owed, kept, generation := h.pending().ID, h.locator(), h.generation()
+
+				h.observe(runtime.Gone)
+				waiting := h.wantWaitingWake(WakeLaunch)
+				release()
+				if err := <-compacted; !errors.Is(err, ErrCompactProcessGone) {
+					t.Fatalf("premise: the compaction that ended while its process was taken for dead answered %v, want ErrCompactProcessGone", err)
+				}
+				h.m.Wait()
+				sent := len(h.prompts())
+
+				if err := verdict.find(t, h, waiting, kept); err != nil {
+					t.Fatalf("the running verdict answered %v, want nil: its row ends the claim %s", err, back)
+				}
+				h.m.Wait()
+
+				if view := h.m.View(); view.State != back || view.Compacting || view.Locator == nil || *view.Locator != kept {
+					t.Errorf("the claim is %s over %+v reporting Compacting %v, want it given back %s over %+v, as the compaction found it",
+						view.State, view.Locator, view.Compacting, back, kept)
+				}
+				if got := h.generation(); got != generation {
+					t.Errorf("the claim is at generation %d, want %d: nothing relaunched it", got, generation)
+				}
+				if prompts := h.prompts()[sent:]; len(prompts) != 1 || prompts[0].DeliveryID != owed {
+					t.Errorf("the claim given back was sent %+v, want one prompt of the task it was handed, %q", prompts, owed)
+				}
+			})
+		}
 	}
 }
 

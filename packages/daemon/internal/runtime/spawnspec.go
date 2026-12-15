@@ -12,7 +12,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 )
 
 // envName is a name a shell accepts as a variable, which is also a valid Kubernetes Secret key.
@@ -25,58 +24,87 @@ func IsEnvName(name string) bool { return envName.MatchString(name) }
 // daemon's state directory the daemon prunes it (internal/daemon/secrets.go): a claim's files go
 // when the claim is written with no process, and at boot every regular file that no claim with a
 // process owns goes, except the Dispatch token file; subdirectories are never pruned, except a
-// claim's `-gh` directory (GHConfigDir), which goes with the claim's files. So a claim's file is
-// named for its claim token (`<claim>` or `<claim>-<name>`), and a file the daemon holds across
-// claims is a subdirectory (config.ProviderEnvDir) or is kept by name in boot's prune. In a
-// Sandbox pod it is on the worker container's memory-backed state volume, which goes with the pod.
+// claim's `-gh` directory (GHConfigDir), which goes with the claim's files. A claim owns the names
+// ClaimOwns lists for its token and no other, and a file the daemon holds across claims is a
+// subdirectory (config.ProviderEnvDir) or is kept by name in boot's prune. In a Sandbox pod it is
+// on the worker container's memory-backed state volume, which goes with the pod.
 func SecretsDir(stateDir string) string { return filepath.Join(stateDir, "secrets") }
 
 // SecretFilePath is the secret file name in SecretsDir: `<state_dir>/secrets/<name>`.
 func SecretFilePath(stateDir, name string) string { return filepath.Join(SecretsDir(stateDir), name) }
 
-// GitHubCredential is the daemon's one function a runtime calls for a role's GitHub credential
-// files: a gh bundle (ghconfig.Bundle), one directory of gh files per owner account the role's
-// GitHub App is installed on, each holding that account's installation lease minted at the
-// role's own permissions — the implement App's write set, the review App's review set — and no
-// directory holding a narrower one, since a token reaches every repository its installation
-// holds and the daemon asks GitHub to narrow it no further (INFRA-2543). The bundle's default,
-// which GH_CONFIG_DIR names, is the directory repo routes to (ghconfig.RouteDir): its recorded
-// owner's, or, for a repository a configured rename moved, the directory of the owner it moved
-// to. That is the whole of what repo decides: a role writes in every repository its App
-// reaches, whichever owner's it is.
-// The runtime writes the bundle under the agent's bundle root (LEGION_GH_OWNERS_DIR) and
-// rewrites it from the same function, asked for the same repository, as the leases near their
-// expiry. A call that names no repository takes the first owner the mint answered for, sorted,
-// as its default, which is what a tmux tree pane whose claim the daemon records no repository
-// for gets; its directories hold the role's own leases as any other call's do. A controller's
-// bundle is no call of this at all, at its launch as at its refresh: it comes from
-// ControllerCredential, which answers by owner and is the one bundle of reading leases. A call
-// for an App installed on no account that names no repository is ErrNoGitHubOwner.
-type GitHubCredential func(ctx context.Context, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error)
-
 // ControllerCredential is the daemon's one function a runtime calls for the project controller's
-// own gh bundle (appauth.ControllerCredential), which answers by default owner where
-// GitHubCredential answers by repository: a controller works no repository, so a bundle asked
-// for by one would take its default from the first owner the project serves, sorted, and a
-// project that gained an owner sorting before it would move a running controller's default away
-// from the directory its launch fixed as GH_CONFIG_DIR. A refresh asks it for the owner the
-// controller's launch recorded; a launch asks for none, taking the first owner, which is the
-// default it then records.
+// own gh bundle (appauth.ControllerCredential), which answers by default owner where a role's
+// credential (appauth.RoleCredential) answers by repository: a controller works no repository,
+// so a bundle asked for by one would take its default from the first owner the project serves,
+// sorted, and a project that gained an owner sorting before it would move a running controller's
+// default away from the directory its launch fixed as GH_CONFIG_DIR. A refresh asks it for the
+// owner the controller's launch recorded; a launch asks for none, taking the first owner, which
+// is the default it then records.
 type ControllerCredential func(ctx context.Context, defaultOwner string) (ghconfig.Bundle, error)
 
-// ErrNoGitHubOwner is the refusal of a GitHubCredential or a ControllerCredential when the App is
+// ErrNoGitHubOwner is the refusal of a role's credential (appauth.RoleCredential, which a runtime
+// reaches through a walk's memo, appauth.Bundles) or of a ControllerCredential when the App is
 // installed on no account and the call names no repository, so the bundle has no GitHub owner to
 // mint a lease for (appauth's mintBundle). A controller then runs with gh acting as nobody, its gh
 // directory empty.
 var ErrNoGitHubOwner = errors.New("the App is installed on no account, so there is no GitHub owner to mint a lease for")
 
-// GHConfigDir is the tmux pane's bundle root (LEGION_GH_OWNERS_DIR): `<state_dir>/secrets/<claim>-gh`,
-// the directory holding the claim's gh bundle (ghconfig.WriteBundle), named for its claim token so
-// the daemon prunes it with the claim's other secret files. Its default owner's directory
-// (ghconfig.Dir) is the pane's GH_CONFIG_DIR. A pod has no use for it: there the files are a
-// Secret volume the manifest mounts.
+// GHConfigDir is the tmux pane's bundle root (LEGION_GH_OWNERS_DIR): `<state_dir>/secrets/<claim>-gh`
+// (claim.GHDirSuffix), the directory holding the claim's gh bundle (ghconfig.WriteBundle), named
+// for its claim token so the daemon prunes it with the claim's other secret files (ClaimOwns). Its
+// default owner's directory (ghconfig.Dir) is the pane's GH_CONFIG_DIR. A pod has no use for it:
+// there the files are a Secret volume the manifest mounts.
 func GHConfigDir(stateDir string, token claim.Token) string {
-	return SecretFilePath(stateDir, string(token)+"-gh")
+	return SecretFilePath(stateDir, string(token)+claim.GHDirSuffix)
+}
+
+// RolePromptFile follows a claim's token and a "-" in the name of the daemon's copy of the prompt of
+// the claim's role, where an owner's plan defines the role (internal/daemon's planRolePromptName).
+const RolePromptFile = "role-prompt.md"
+
+// ClaimFile names a file a launch owns in SecretsDir, after its claim's token.
+func ClaimFile(token claim.Token, name string) string {
+	return string(token) + "-" + name
+}
+
+// claimFiles are the names a launch writes for its claim in SecretsDir after the claim's token and
+// a "-": the file of each launch secret, named for it lowercased (LaunchSecrets, the tmux runtime's
+// secretFiles), the claim's system prompt (WriteSystemPrompt) and the daemon's copy of its role's
+// prompt (RolePromptFile). With the token itself, the file of its boot token (secretFiles), and the
+// gh directory (GHConfigDir), they are every name a launch writes there, and this is the one list of
+// them (ClaimOwns): a launch that writes a file of another name adds the name here, or boot's prune
+// takes the file from a live claim. Each holds a "." or a "_", which no claim token holds, so no
+// token followed by "-" and one of them is another claim's token.
+var claimFiles = func() []string {
+	names := []string{SystemPromptFile, RolePromptFile}
+	for _, secret := range LaunchSecrets {
+		names = append(names, strings.ToLower(secret))
+	}
+	return names
+}()
+
+// ClaimOwns reports whether name, an entry of SecretsDir that is a directory where dir is true, is
+// one a launch writes for the claim token: the token itself and token, "-" and a name of
+// claimFiles, each a file, and the claim's gh directory (GHConfigDir), a directory. A name is
+// matched whole, never by a prefix, since one claim's token can extend another's with a "-": a
+// role of an owner's plan can be named `reviewer-security` beside Legion's `reviewer`, a second
+// agent of a role is named `implementer-2`, and the project controller's token
+// `legion-<project>-controller` begins the token of every claim of an issue whose Dispatch
+// project is CONTROLLER. A token can end in `-gh`, so the file of its boot token can bear the name
+// of the gh directory of the token before it; that name is owned as a directory alone.
+func ClaimOwns(token claim.Token, name string, dir bool) bool {
+	rest, ok := strings.CutPrefix(name, string(token))
+	switch {
+	case !ok:
+		return false
+	case dir:
+		return rest == claim.GHDirSuffix
+	case rest == "":
+		return true
+	}
+	file, ok := strings.CutPrefix(rest, "-")
+	return ok && slices.Contains(claimFiles, file)
 }
 
 // ValidateSpawnSpec is the refusal every runtime makes before anything touches its disk, its
@@ -113,7 +141,7 @@ func ValidateSpawnSpec(spec SpawnSpec, runtimeOwned map[string]bool) error {
 		return refuse("%v", err)
 	}
 	if !backend.Runs(spec.Role) {
-		return refuse("the %s does not run on %s (%s), which runs only %s: %s", spec.Role, Of(spec.Backend), backend.Name, JoinRoles(backend.Roles), backend.Why)
+		return refuse("the %s does not run on %s (%s), which runs only %s: %s", spec.Role, Of(spec.Backend), backend.Name, backend.RunsWhat(), backend.Why)
 	}
 	for _, name := range slices.Sorted(maps.Keys(spec.Env)) {
 		switch {
@@ -140,7 +168,7 @@ func ValidateSpawnSpec(spec SpawnSpec, runtimeOwned map[string]bool) error {
 }
 
 // validateClaimShape is a workflow claim's launch: on an issue of a tree, with a role, under the
-// token those derive.
+// token of one agent of that issue.
 func validateClaimShape(spec SpawnSpec, refuse func(string, ...any) error) error {
 	for _, field := range []struct{ name, value string }{
 		{"project", spec.Project}, {"tree", spec.Tree}, {"issue", spec.Issue},
@@ -160,16 +188,21 @@ func validateClaimShape(spec SpawnSpec, refuse func(string, ...any) error) error
 	if !claim.IsRole(spec.Role) {
 		return refuse("%q is not a role", spec.Role)
 	}
-	// The token is what every runtime names the claim's workspace, Secret and pod after, and it is
-	// derived from the project, issue and role rather than carried beside them. A spec whose token
-	// is another claim's would run this claim's work under that claim's name, on its workspace and
-	// beside its credentials.
-	token, err := claim.NewToken(spec.Project, spec.Issue, spec.Role)
+	// The token is what every runtime names the claim's workspace, Secret and pod after: the token
+	// of one agent of the spec's issue (claim.AgentToken), whose name need not be the spec's role,
+	// since an agent runs the steps of each role its key names. A spec whose token is another
+	// issue's would run this issue's work under that claim's name, on its workspace and beside its
+	// credentials. A token that names no agent of an issue (claim.Token.Cut) is refused.
+	_, name, ok := spec.Claim.Cut()
+	if !ok {
+		return refuse("the claim token names no agent of an issue")
+	}
+	token, err := claim.AgentToken(spec.Project, spec.Issue, name)
 	if err != nil {
 		return refuse("%w", err)
 	}
 	if token != spec.Claim {
-		return refuse("the claim token of %s/%s/%s is %s", spec.Project, spec.Issue, spec.Role, token)
+		return refuse("the claim token of %s/%s/%s is %s", spec.Project, spec.Issue, name, token)
 	}
 	// Each runtime provisions the issue's workspace at the repository's default branch, by name.
 	if !spec.Repository.IsZero() && spec.DefaultBranch == "" {

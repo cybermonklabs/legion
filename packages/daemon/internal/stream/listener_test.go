@@ -379,7 +379,7 @@ func TestTheListenerEndsWithItsContext(t *testing.T) {
 	path := shortSocketPath(t)
 	h := startListener(t, harnessOptions{addr: "unix://" + path})
 	p := h.connect(testToken)
-	pre := dial(t, h.listener.Addr()) // a connection still in its hello phase
+	pre := dial(t, h.listener.Addr())
 
 	awaited := async(func() error {
 		_, err := h.listener.Await(context.Background(), "legion-acme-LEGION-2-planner")
@@ -717,6 +717,55 @@ func TestADrainMarkFollowsEveryEventQueuedBeforeIt(t *testing.T) {
 	h.stop()
 	select {
 	case <-h.listener.Drain(testClaim):
+	default:
+		t.Fatal("an ended listener's mark is not answered at once")
+	}
+}
+
+// A pass mark (Pass) comes behind every event the listener had queued when it was asked for. Asked
+// once a connection is gone from Conn, it comes behind every frame that connection sent: here its
+// final totals and its Closed. What the consumer closes is what the asker waits on. An ended
+// listener queues no mark, and its answer is closed at once.
+func TestAPassMarkFollowsEveryFrameOfAConnectionThatIsGone(t *testing.T) {
+	h := startListener(t, harnessOptions{})
+	p := dial(t, h.listener.Addr())
+	p.hello(testToken)
+	p.expect(shimwire.TypeHelloAck)
+	final := shimwire.Totals{Read: 1, Counts: []shimwire.ModelCount{}}
+	p.send(shimwire.ModelTotalsFinal{Totals: final})
+	p.conn.Close()
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(time.Millisecond) {
+		if _, ok := h.listener.Conn(testClaim); !ok {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the closed connection is still answered by Conn after 10 s")
+		}
+	}
+	done := h.listener.Pass()
+	if got := h.next(); got != (Hello{Claim: testClaim, Generation: testGeneration}) {
+		t.Fatalf("first event = %#v, want the hello", got)
+	}
+	if got, ok := h.next().(FinalTotals); !ok || got.Claim != testClaim || got.Totals.Read != 1 {
+		t.Fatalf("second event = %#v, want the final totals the connection sent", got)
+	}
+	if got := h.next(); got != (Closed{Claim: testClaim}) {
+		t.Fatalf("third event = %#v, want the connection's Closed", got)
+	}
+	mark, ok := h.next().(Passed)
+	if !ok {
+		t.Fatalf("fourth event = %#v, want the pass mark", mark)
+	}
+	select {
+	case <-done:
+		t.Fatal("the mark's answer is closed before its consumer took it")
+	default:
+	}
+	close(mark.Done)
+	<-done
+	h.stop()
+	select {
+	case <-h.listener.Pass():
 	default:
 		t.Fatal("an ended listener's mark is not answered at once")
 	}

@@ -2,6 +2,8 @@ package events
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"os"
 	"strings"
 	"sync"
@@ -52,16 +54,23 @@ func TestAnchorRefreshEventsDoNotWakeAgents(t *testing.T) {
 // Quiet and Notify answer different questions, and the difference is the whole point of Quiet:
 // an agent's comment, document or ask wakes nobody (Notify false) but is the activity a session
 // following `notifications.dispatch.issue.<KEY>.>` subscribed for, so it is not quiet.
+//
+// An issue.updated whose changed names resolved_priority or priority_from alone is the event a
+// write to another issue appends on each issue whose resolved priority, or the issue it comes
+// from, it moved (dispatch://INFRA-5793/spec#b-j-events): quiet whoever wrote it, in the typed
+// payload the append holds and in the map the outbox decodes. A changed that also names another
+// field, or names none, is an ordinary edit.
 func TestQuietSeparatesAnAgentsActivityFromBookkeeping(t *testing.T) {
 	t.Parallel()
 	broker := NewBroker()
 	agent := model.Actor{Kind: "session", ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7"}
 	person := model.Actor{Kind: "user", ID: "alice"}
-	for _, tc := range []struct {
+	type quietCase struct {
 		name  string
 		event model.Event
 		quiet bool
-	}{
+	}
+	cases := []quietCase{
 		{name: "an agent's comment", event: model.Event{Type: "comment.created", Actor: agent}, quiet: false},
 		{name: "an agent's document", event: model.Event{Type: "artifact.created", Actor: agent}, quiet: false},
 		{name: "an agent's ask", event: model.Event{Type: "ask.opened", Actor: agent}, quiet: false},
@@ -69,9 +78,12 @@ func TestQuietSeparatesAnAgentsActivityFromBookkeeping(t *testing.T) {
 		{name: "a person's comment", event: model.Event{Type: "comment.created", Actor: person}, quiet: false},
 		{name: "a delivery receipt", event: model.Event{Type: "comment.delivery", Actor: agent}, quiet: true},
 		{name: "a message receipt", event: model.Event{Type: "message.delivery", Actor: person}, quiet: true},
+		{name: "a message withdrawn by a stop", event: model.Event{Type: "message.withdrawn", Actor: person}, quiet: true},
 		{name: "an anchor refresh", event: model.Event{Type: "comment.anchor_refreshed", Actor: person}, quiet: true},
 		{name: "per-viewer bookkeeping", event: model.Event{Type: "user_state.updated", Actor: person}, quiet: true},
 		{name: "a priority's write", event: model.Event{Type: "priority.updated", Actor: person, Payload: model.PriorityEventPayload{ID: "ship-the-daemon", Change: model.PriorityChanged}}, quiet: true},
+		{name: "a late index's publication", event: model.Event{Type: "references.published", Actor: person}, quiet: true},
+		{name: "the daemon's change of an issue's role holders", event: model.Event{Type: "issue.role_holders_changed", Actor: model.Actor{Kind: "session", ID: "legion-daemon:ACME"}}, quiet: true},
 		{
 			name: "a targeted message its session already had",
 			event: model.Event{Type: "message.created", Actor: person, Payload: model.MessageEventPayload{
@@ -127,7 +139,35 @@ func TestQuietSeparatesAnAgentsActivityFromBookkeeping(t *testing.T) {
 			event: model.Event{Type: "artifact.version", Actor: agent, Payload: map[string]any{"version": map[string]any{"named": true}}},
 			quiet: false,
 		},
+	}
+	for _, resolved := range []struct {
+		changed []string
+		quiet   bool
+	}{
+		{[]string{"resolved_priority"}, true},
+		{[]string{"priority_from"}, true},
+		{[]string{"resolved_priority", "priority_from"}, true},
+		{[]string{"priority", "resolved_priority"}, false},
+		{[]string{}, false},
+		{nil, false},
 	} {
+		what := "an issue update with no changed"
+		mapped := map[string]any{"key": "T-2", "resolved_priority": 0, "priority_from": "T-1"}
+		if resolved.changed != nil {
+			what = fmt.Sprintf("an issue update whose changed is %q", resolved.changed)
+			names := make([]any, len(resolved.changed))
+			for i, field := range resolved.changed {
+				names[i] = field
+			}
+			mapped["changed"] = names
+		}
+		typed := model.IssueEventPayload{Issue: model.Issue{Key: "T-2", ResolvedPriority: new(0), PriorityFrom: new("T-1")}, Changed: resolved.changed}
+		cases = append(cases,
+			quietCase{name: what, event: model.Event{Type: "issue.updated", Actor: person, Payload: typed}, quiet: resolved.quiet},
+			quietCase{name: what + ", as the outbox scanned it", event: model.Event{Type: "issue.updated", Actor: person, Payload: mapped}, quiet: resolved.quiet},
+		)
+	}
+	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := Quiet(tc.event); got != tc.quiet {
 				t.Fatalf("Quiet(%s by %s) = %t, want %t", tc.event.Type, tc.event.Actor.Kind, got, tc.quiet)
@@ -136,6 +176,40 @@ func TestQuietSeparatesAnAgentsActivityFromBookkeeping(t *testing.T) {
 			wantNotify := !tc.quiet && tc.event.Actor.Kind == "user"
 			if got := broker.Notify(tc.event); got != wantNotify {
 				t.Fatalf("Notify(%s by %s) = %t, want %t", tc.event.Type, tc.event.Actor.Kind, got, wantNotify)
+			}
+		})
+	}
+}
+
+// On a closed issue, a document's delete rewrites each ask the close withdrew to document_deleted,
+// and its restore rewrites each back to withdrawn, each with an ask.resolved by the person who
+// deleted or restored it, marked quiet (model.AskEventPayload.Quiet): the ask was closed and stays
+// closed. That event is quiet and wakes nobody, in the typed payload the append holds and in the
+// map the outbox decodes. The same resolution not marked quiet is a person's close of an open ask,
+// which wakes the route.
+func TestAQuietAskResolutionWakesNobody(t *testing.T) {
+	t.Parallel()
+	broker := NewBroker()
+	person := model.Actor{Kind: "user", ID: "alice"}
+	resolution := &model.AskResolution{Kind: model.AskResolutionDocumentDeleted, Reason: "Withdrawn by the delete of design.md.", Actor: person}
+	resolved := model.Ask{ID: "ask-1", State: "resolved", Resolution: resolution}
+	for _, tc := range []struct {
+		name    string
+		payload any
+		quiet   bool
+	}{
+		{name: "a closed ask's rewrite", payload: model.AskEventPayload{Ask: resolved, Quiet: true, ThreadLogins: []string{}}, quiet: true},
+		{name: "that rewrite as the outbox scanned it", payload: map[string]any{"id": "ask-1", "state": "resolved", "quiet": true, "thread_logins": []any{}}, quiet: true},
+		{name: "a person's close of an open ask", payload: model.AskEventPayload{Ask: resolved}, quiet: false},
+		{name: "that close as the outbox scanned it", payload: map[string]any{"id": "ask-1", "state": "resolved"}, quiet: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			event := model.Event{Type: "ask.resolved", Actor: person, Payload: tc.payload}
+			if got := Quiet(event); got != tc.quiet {
+				t.Fatalf("Quiet = %t, want %t", got, tc.quiet)
+			}
+			if got := broker.Notify(event); got == tc.quiet {
+				t.Fatalf("Notify = %t, want %t", got, !tc.quiet)
 			}
 		})
 	}
@@ -267,6 +341,16 @@ func TestAppendRejectsEventsWithoutAValidOwnerOrAgentTarget(t *testing.T) {
 			want:  "ownerless priority event requires type priority.updated and a priority id",
 		},
 		{
+			name:  "publication payload naming no document",
+			event: model.Event{Type: "references.published", Payload: model.ReferencesPublishedEventPayload{Version: 1}},
+			want:  "ownerless references event requires type references.published and an artifact id",
+		},
+		{
+			name:  "publication payload under another type",
+			event: model.Event{Type: "priority.updated", Payload: model.ReferencesPublishedEventPayload{ArtifactID: unlinkedID, Version: 1}},
+			want:  "ownerless references event requires type references.published and an artifact id",
+		},
+		{
 			name: "both owners",
 			event: model.Event{
 				IssueKey:   new("PP-1"),
@@ -370,6 +454,50 @@ func TestAppendWritesAPriorityEventWithNoOwnerAndNoWake(t *testing.T) {
 	}
 }
 
+func TestAppendWritesAReferencesPublishedEventWithNoOwner(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	log := &statementLog{}
+	traced := storetest.TracedStore(t, database, log).Pool
+	tx, err := traced.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(t.Context())
+	broker := NewBroker()
+	payload := model.ReferencesPublishedEventPayload{
+		ArtifactID: "00000000-0000-4000-8000-000000000001", Version: 3, VersionEventID: new(int64(42)),
+	}
+	since := log.mark()
+	appended, err := broker.Append(t.Context(), tx, model.Event{
+		Type: "references.published", Actor: model.Actor{Kind: "system", ID: "block-index"}, Payload: payload,
+	})
+	if err != nil {
+		t.Fatalf("append publication: %v", err)
+	}
+	if appended.Seq != 0 || appended.Notify || appended.Project != "" ||
+		appended.IssueKey != nil || appended.ArtifactID != nil || appended.ProjectKey != nil {
+		t.Fatalf("publication has an owner or notifies: %+v", appended)
+	}
+	if log.count(since, "for no key update") != 0 || log.count(since, "pg_advisory_xact_lock") != 0 {
+		t.Fatal("an ownerless publication took an owner lock")
+	}
+	if log.count(since, "pg_current_xact_id") == 0 {
+		t.Fatal("publication drew an event id without taking its transaction id")
+	}
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	var stored model.ReferencesPublishedEventPayload
+	if err := database.Pool.QueryRow(t.Context(), `select payload from events where id = $1`, appended.ID).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if stored.ArtifactID != payload.ArtifactID || stored.Version != payload.Version ||
+		stored.VersionEventID == nil || *stored.VersionEventID != *payload.VersionEventID {
+		t.Fatalf("stored publication = %+v, want %+v", stored, payload)
+	}
+}
+
 func TestChildAndParentPatchesCompleteWithoutDeadlock(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -469,10 +597,10 @@ func appendEvent(t *testing.T, database *store.Store, broker *Broker, event mode
 }
 
 // TestMain runs the package's tests storetest.DefaultParallel at a time (SetDefaultParallel), under
-// storetest.Main.
+// storetest.MainEager.
 func TestMain(m *testing.M) {
 	storetest.SetDefaultParallel()
-	os.Exit(storetest.Main(m))
+	os.Exit(storetest.MainEager(m))
 }
 
 // statementLog records the text of every statement a pool's connections send, a pipeline's one by
@@ -812,5 +940,140 @@ func TestEventIDSequenceCachesOneValue(t *testing.T) {
 	}
 	if cache != 1 {
 		t.Fatalf("events_id_seq caches %d values, want 1", cache)
+	}
+}
+
+func TestAMessageWithdrawnKeepsItsOwnerAndWakesNobody(t *testing.T) {
+	t.Parallel()
+	broker := NewBroker()
+	event := model.Event{
+		Type: "message.withdrawn", Actor: model.Actor{Kind: "user", ID: "alice"},
+		Payload: model.MessageWithdrawnEventPayload{MessageID: "a-message", Attempt: 2,
+			SessionID: "stopped", Target: "session:recipient", TurnID: "turn"},
+	}
+	for _, owner := range []struct {
+		issue *string
+		key   string
+	}{
+		{nil, "agent:recipient"},
+		{new("TEST-1"), issueOwnerPrefix + "TEST-1"},
+	} {
+		event.IssueKey = owner.issue
+		key, err := eventOwnerKey(event)
+		if err != nil || key != owner.key || !Quiet(event) || broker.Notify(event) {
+			t.Fatalf("owner = %q (%v), quiet = %t, notify = %t; want %q and no wake", key, err, Quiet(event), broker.Notify(event), owner.key)
+		}
+	}
+}
+
+// The stored and returned issue events carry the revision left by their transaction.
+func TestIssueEventsCarryTheRankRevision(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	seedEventOwners(t, db)
+	broker := NewBroker()
+	for _, tc := range []struct {
+		name, update string
+		want         int64
+	}{
+		{"title", `update issues set title = 'renamed' where key = 'PP-1'`, 0},
+		{"rank", `update issues set rank = 'A' where key = 'PP-1'`, 1},
+		{"title again", `update issues set title = 'renamed again' where key = 'PP-1'`, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			tx, err := db.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(context.WithoutCancel(ctx))
+			if _, err := tx.Exec(ctx, tc.update); err != nil {
+				t.Fatal(err)
+			}
+			event, err := broker.Append(ctx, tx, model.Event{
+				IssueKey: new("PP-1"), Type: "issue.updated", Actor: model.Actor{Kind: "user", ID: "alice"},
+				Payload: model.IssueEventPayload{Issue: model.Issue{Key: "PP-1"}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			payload, ok := event.Payload.(model.IssueEventPayload)
+			if !ok || payload.RankRevision == nil || *payload.RankRevision != tc.want {
+				t.Fatalf("returned payload = %#v, want revision %d", event.Payload, tc.want)
+			}
+			var raw []byte
+			if err := tx.QueryRow(ctx, `select payload from events where id = $1`, event.ID).Scan(&raw); err != nil {
+				t.Fatal(err)
+			}
+			var stored struct {
+				RankRevision *int64 `json:"rank_revision"`
+			}
+			if err := json.Unmarshal(raw, &stored); err != nil || stored.RankRevision == nil || *stored.RankRevision != tc.want {
+				t.Fatalf("stored payload = %s (%v), want revision %d", raw, err, tc.want)
+			}
+			if err := tx.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+// A setting change or a visibility change and its project event commit the same revision.
+func TestProjectEventsCarryTheRankRevision(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, change string
+		event        model.Event
+	}{
+		{"setting", `insert into project_rank_orders (project_key, rank_order) values ('PP', 'board_rank_alone')`, model.Event{
+			ProjectKey: new("PP"), Type: "project.updated", Actor: model.Actor{Kind: "user", ID: "alice"},
+			Payload: model.Project{Key: "PP", RankOrder: "board_rank_alone"},
+		}},
+		{"visibility", `update projects set visibility = 'private' where key = 'PP'`, model.Event{
+			ProjectKey: new("PP"), Type: "project.access_changed", Actor: model.Actor{Kind: "user", ID: "alice"},
+			Payload: model.ProjectAccessEventPayload{Project: "PP", Change: model.AccessVisibilityChanged},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			db := storetest.Open(t)
+			seedEventOwners(t, db)
+			ctx := t.Context()
+			tx, err := db.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(context.WithoutCancel(ctx))
+			if _, err := tx.Exec(ctx, tc.change); err != nil {
+				t.Fatal(err)
+			}
+			event, err := NewBroker().Append(ctx, tx, tc.event)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var returned *int64
+			switch payload := event.Payload.(type) {
+			case model.Project:
+				returned = payload.RankRevision
+			case model.ProjectAccessEventPayload:
+				returned = payload.RankRevision
+			}
+			if returned == nil || *returned != 1 {
+				t.Fatalf("returned project payload = %#v, want revision 1", event.Payload)
+			}
+			var stored struct {
+				RankRevision *int64 `json:"rank_revision"`
+			}
+			var raw []byte
+			if err := tx.QueryRow(ctx, `select payload from events where id = $1`, event.ID).Scan(&raw); err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal(raw, &stored); err != nil || stored.RankRevision == nil || *stored.RankRevision != 1 {
+				t.Fatalf("stored project payload = %s (%v), want revision 1", raw, err)
+			}
+			if err := tx.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }

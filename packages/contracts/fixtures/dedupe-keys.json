@@ -25,6 +25,15 @@
       "names": true
     },
     {
+      "name": "a ghostwispr.<delivery> key, which does not name its event",
+      "envelope": {
+        "source": "ghostwispr",
+        "source_event_id": "delivery-8",
+        "dedupe_key": "ghostwispr.delivery-8"
+      },
+      "names": false
+    },
+    {
       "name": "a publish key the listener minted",
       "envelope": { "source": "agent", "dedupe_key": "publish.0123456789abcdef0123456789abcdef" },
       "names": true

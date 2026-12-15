@@ -57,9 +57,15 @@ func TestTheSweepWaitsAtMostTwoMinutesBetweenSweeps(t *testing.T) {
 					defer close(done)
 					(&redeliver.Sweeper{}).RunUnderLease(ctx, redeliver.Interval, gate)
 				}()
-				time.Sleep(20 * redeliver.Interval)
+				// Advance the bubble's clock to exercise the loop for twenty intervals.
+				synctest.Sleep(20 * redeliver.Interval)
 				cancel()
-				<-done
+				synctest.Wait()
+				select {
+				case <-done:
+				default:
+					t.Fatal("RunUnderLease did not return after cancellation")
+				}
 
 				mu.Lock()
 				defer mu.Unlock()

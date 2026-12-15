@@ -50,6 +50,9 @@ ENVOY_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 # never through a process's arguments (exec_with_env, broker_env_of, with_broker_env).
 # shellcheck source-path=SCRIPTDIR source=lib/exec-env.sh
 . "$SCRIPT_DIR/lib/exec-env.sh"
+# The stack's banners are read from their own blocks of its log alone (lib/rig-banner.sh).
+# shellcheck source-path=SCRIPTDIR source=lib/rig-banner.sh
+. "$SCRIPT_DIR/lib/rig-banner.sh"
 # The stack helpers this script and judge-check.sh share: await, stack_start, broker_env,
 # start_extra_broker, log_records and logged_addr.
 CHECK_NAME=proxy-chain-check
@@ -221,7 +224,7 @@ shape() { printf 'len=%d sha256=%s' "${#1}" "$(digest "$1")"; }
 # (lib/check-stack.sh's stack_start), then the stored value the demo profile releases.
 start_stack() {
 	stack_start --one-broker
-	DEMO_VALUE="$(jq -r '.secrets[] | select(.name | endswith("airlock-demo-token")) | .value' "$AIRLOCK_FAKE_SECRETS_FILE")"
+	DEMO_VALUE="$(jq -r '.secrets[] | select(.name | endswith("airlock-demo-token")) | .value' "$AIRLOCK_MEMORY_SECRETS_FILE")"
 	echo "proxy-chain-check: the stack is up (broker pid ${BROKER_PIDS[0]}, work directory $AIRLOCK_DIR)" >&2
 }
 
@@ -389,7 +392,7 @@ check_k27() {
 	expect "when the stand-in answers again, the broker logs a new intermediate"
 	expect "a second broker process started while the stand-in fails is not ready"
 	expect "after adding a host and applying the stand-in's policy first, the call to the new host succeeds after the roll"
-	expect "negative control: with the renewal margin at 0, the call at 5 days and 1 minute still uses the first intermediate, and no renewal line is logged"
+	expect "negative control: with the renewal margin at 0, the call at 5 days and 1 minute still uses the first intermediate, and no second 'proxy intermediate' line is logged"
 
 	start_stack
 	write_client
@@ -451,7 +454,7 @@ check_k27() {
 	margin="$(log_records 'proxy certificate authority' "$control_log" | jq -r '.[0].renew_before // ""')"
 	control "a broker started with BROKER_PROXY_TEST_RENEWAL_MARGIN=0s (its log: renew_before=$margin) took its first intermediate, serial $control_serial; with the clock at 5 days and 1 minute after its start, ${wait_for}s later (three times the ${renewal_seconds}s the stack's broker took to renew, 20 at least) it had logged $control_count intermediate line(s); the call through it: $CALL_SUMMARY"
 	assert "$([ "$control_count" = 1 ] && [ "$CALL_STATUS" = 0 ] && [ "$CALL_SIGNER_SERIAL" = "$(serial_norm "${control_serial:-x}")" ] && echo 0 || echo 1)" \
-		"negative control: with the renewal margin at 0, the call at 5 days and 1 minute still uses the first intermediate, and no renewal line is logged" \
+		"negative control: with the renewal margin at 0, the call at 5 days and 1 minute still uses the first intermediate, and no second 'proxy intermediate' line is logged" \
 		"$control_count line(s), the call signed by ${CALL_SIGNER_SERIAL:-none} against the first $control_serial"
 	stop_broker "$control_pid"
 

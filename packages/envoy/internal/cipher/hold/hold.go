@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/dispatchread"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -99,8 +100,19 @@ type Config struct {
 	Log *slog.Logger
 	// Metrics is the registry broker_hold_unchecked_total is counted on; nil counts nothing.
 	Metrics *metrics.Registry
-	// Now is the clock the gate's memories are timed by; nil is time.Now.
+	// Now is the clock the gate's memories are timed by; nil is time.Now. In production it and
+	// Clock are both the wall clock; a test may move them as two timelines. Now is not Clock's
+	// Now because the callers that set Now alone, to a moment their tests move, check under
+	// contexts whose deadlines are the wall clock's: one clock for both would read those
+	// deadlines against the test's moment, and bound the ask by a span no caller chose.
 	Now func() time.Time
+	// Clock is what each ask of Dispatch is bounded on: the timer of askTimeout, or of the
+	// caller's deadline less readReserve, and the reading of how much of that deadline is left;
+	// nil is clock.Real(), as cmd/cipherd leaves it. A test hands it a clocktest.Fake it moves to
+	// the ask's bound, apart from Now, and sets a caller's deadline on a real context at a moment
+	// of that fake's timeline, since a fake's own deadline context reports its parent's deadline
+	// (clocktest, "Deadline contexts").
+	Clock clock.Clock
 	// RequireDeadline is BROKER_HOLD_REQUIRES_DEADLINE, which an IAP deployment's broker sets:
 	// Dispatch's answer that a person is not held then serves only with a deadline
 	// (not_held_until), and a person of whom the broker keeps no answer is not served while
@@ -114,6 +126,8 @@ type Gate struct {
 	log       *slog.Logger
 	unchecked *metrics.Counter
 	now       func() time.Time
+	// clock is Config.Clock, clock.Real() when that is nil.
+	clock clock.Clock
 	// requireDeadline is Config.RequireDeadline.
 	requireDeadline bool
 
@@ -129,7 +143,7 @@ type Gate struct {
 // New builds the gate.
 func New(cfg Config) *Gate {
 	g := &Gate{
-		access: cfg.Access, log: cfg.Log, now: cfg.Now, requireDeadline: cfg.RequireDeadline,
+		access: cfg.Access, log: cfg.Log, now: cfg.Now, clock: cfg.Clock, requireDeadline: cfg.RequireDeadline,
 		warned: map[string]time.Time{},
 	}
 	if g.log == nil {
@@ -137,6 +151,9 @@ func New(cfg Config) *Gate {
 	}
 	if g.now == nil {
 		g.now = time.Now
+	}
+	if g.clock == nil {
+		g.clock = clock.Real()
 	}
 	if cfg.Metrics != nil {
 		g.unchecked = cfg.Metrics.NewCounter("broker_hold_unchecked_total",
@@ -166,7 +183,9 @@ func New(cfg Config) *Gate {
 // failure memory (projectaccess.failureTTL) is shared with MemberKind, so a trade's membership
 // decision and its hold retry together; the gate keeps no second failure memory. A caller with no
 // more than readReserve left asks nothing: it is answered from the client's young cached answer
-// when there is one (CacheTTL), and else from the kept row.
+// when there is one (CacheTTL), and else from the kept row. The bound's timer and the reading of
+// what is left of the caller's deadline are on Config.Clock; the gate's clock, below and
+// elsewhere, is Config.Now.
 //
 // A held answer, fresh or kept, is errHeld whatever deadline it carries. A not-held answer, fresh,
 // cached or kept, whose deadline is not after the gate's clock is errUncheckable, and so is
@@ -183,7 +202,7 @@ func (g *Gate) checkUntil(ctx context.Context, person string) (time.Time, error)
 	}
 	bound := askTimeout
 	if deadline, ok := ctx.Deadline(); ok {
-		if left := time.Until(deadline) - readReserve; left < bound {
+		if left := deadline.Sub(g.clock.Now()) - readReserve; left < bound {
 			bound = left
 		}
 	}
@@ -200,7 +219,7 @@ func (g *Gate) checkUntil(ctx context.Context, person string) (time.Time, error)
 		}
 		return g.unasked(ctx, person, errNoTimeToAsk)
 	}
-	askCtx, cancel := context.WithTimeout(ctx, bound)
+	askCtx, cancel := g.clock.WithTimeout(ctx, bound)
 	answer, err := g.access.Person(askCtx, person)
 	cancel()
 	switch {
