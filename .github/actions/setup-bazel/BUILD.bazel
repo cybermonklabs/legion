@@ -37,6 +37,18 @@ harness_test(
     ],
 )
 
+# The scripts that write a job's ~/.bazelrc (home-rc.sh, then sandbox-rc.sh over sandbox.bazelrc),
+# which the planner's test runs into a fixture home before it hashes a base commit.
+filegroup(
+    name = "home_rc",
+    srcs = [
+        "home-rc.sh",
+        "sandbox.bazelrc",
+        "sandbox-rc.sh",
+    ],
+    visibility = ["//tools/bazelci/cmd/bazel-shards:__pkg__"],
+)
+
 # Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
 filegroup(
     name = "all_files",
