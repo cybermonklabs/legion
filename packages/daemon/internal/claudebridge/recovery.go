@@ -23,9 +23,7 @@ import (
 //
 //   - C4: the read fails. The delivery stays owed (B3) and is not handed over, also where the
 //     journal holds its take; a redelivery gets the answer a live bridge gives a frame no read
-//     decided (refuseUnread). Nothing is recorded that a later read could not overturn. The
-//     transcript is read again on the clock until a read succeeds, which decides the delivery as
-//     the restart would have (decideOwed).
+//     decided (refuseUnread). Nothing is recorded that a later read could not overturn.
 //   - C2: the transcript holds the delivery's own row, a fold attachment naming it, or a row whose
 //     parent chain reaches its attempt UUID, in the session's transcript or its sidechain files.
 //     It is taken (a decided record), not handed over again.
@@ -57,8 +55,7 @@ import (
 // line saved behind undecided input (JournalHeld). decidedTaken is a restart's decided record of
 // its take, stopTarget the record of a stop that targeted it (JournalStopTarget), and marked
 // whether an owed or undecided record marks it, so that its client holds it until a settled or
-// refused receipts line (receiptsOwed). rereads counts the reads of the transcript that failed
-// again while the restart's failed read keeps it owed (decideOwed).
+// refused receipts line (receiptsOwed).
 type attemptState struct {
 	handover     *JournalRecord
 	held         *JournalRecord
@@ -68,7 +65,6 @@ type attemptState struct {
 	decidedTaken bool
 	refused      int
 	marked       bool
-	rereads      int
 	output       bool
 	outcome      string
 	decided      bool
@@ -275,21 +271,17 @@ func (r *recoveryRead) file(path string, sidechain bool) error {
 
 // recoverJournal decides, once the journal is open, each attempt an earlier bridge handed over
 // that the journal leaves undecided. It waits, reading again rereadDelay apart on the clock,
-// while a Claude Code process a handover names still lives. Once it has decided, it is called
-// again on the clock only to read the transcript for the attempts a failed read left owed
-// (decideOwed).
+// while a Claude Code process a handover names still lives.
 func (b *bridge) recoverJournal() {
-	if b.recovered {
-		b.decideOwed()
-		return
-	}
 	var open []JournalAttempt
 	for a, s := range b.attempts {
 		if s.handover != nil && s.earlier && s.outcome == "" {
 			open = append(open, a)
 		}
 	}
-	b.inHandoverOrder(open)
+	slices.SortFunc(open, func(x, y JournalAttempt) int {
+		return int(b.attempts[x].handover.Seq) - int(b.attempts[y].handover.Seq)
+	})
 	for _, a := range open {
 		h := b.attempts[a].handover
 		if h.ClaudePID == 0 {
@@ -315,9 +307,6 @@ func (b *bridge) recoverJournal() {
 			b.recoverAttempt(a, read, err)
 		}
 		b.recheckQueue()
-		if err != nil {
-			b.rereadOwed()
-		}
 	}
 	b.reportRecovered()
 	// Held only once the restart has reported every attempt it decided, so no count it reports
@@ -326,64 +315,6 @@ func (b *bridge) recoverJournal() {
 		b.hold(d, HeldAwaitingTake)
 	}
 	b.startQueued()
-}
-
-func (b *bridge) inHandoverOrder(attempts []JournalAttempt) {
-	slices.SortFunc(attempts, func(x, y JournalAttempt) int {
-		return int(b.attempts[x].handover.Seq) - int(b.attempts[y].handover.Seq)
-	})
-}
-
-// decideOwed reads the transcript, the main file and the subagent files, for the attempts a
-// failed read at the restart left owed, and once a read succeeds decides each as the restart
-// would have (recoverAttempt): the Claude Code it went to is gone, so the capture's witness
-// proves that its turn reached no model, and the frame is handed over once more where C1 holds,
-// or withdrawn late where a stop meant to withdraw it. A Send the live process answered
-// transcript_unread is no such attempt: it stays owed until its row, a cancel's drop or a restart
-// decides it. A read that fails again is made again on the clock (rereadOwed).
-func (b *bridge) decideOwed() {
-	owed := b.owedAttempts()
-	if len(owed) == 0 {
-		return
-	}
-	read, err := b.cfg.readForRecovery()
-	if err != nil {
-		b.log.Printf("the read of the restored transcript failed again: %v", err)
-		b.rereadOwed()
-		return
-	}
-	b.log.Printf("a read of the restored transcript succeeded: the restart decides the %d attempts its failed read left owed", len(owed))
-	for _, a := range owed {
-		b.attempts[a].outcome = ""
-		b.recoverAttempt(a, read, nil)
-	}
-	b.recheckQueue()
-	b.reportRecovered()
-	b.startQueued()
-}
-
-// owedAttempts are the attempts a failed read at the restart left owed, in handover order.
-func (b *bridge) owedAttempts() []JournalAttempt {
-	var owed []JournalAttempt
-	for a, s := range b.attempts {
-		if s.outcome == recoveredOwed {
-			owed = append(owed, a)
-		}
-	}
-	b.inHandoverOrder(owed)
-	return owed
-}
-
-// rereadOwed reads the transcript again for the attempts a failed read left owed, where any are,
-// after a wait on the clock that backs off with each failure (readBackoff).
-func (b *bridge) rereadOwed() {
-	owed := b.owedAttempts()
-	if len(owed) == 0 {
-		return
-	}
-	s := b.attempts[owed[0]]
-	s.rereads++
-	b.recoverRetry = b.cfg.clock().After(readBackoff(s.rereads))
 }
 
 // restoreHeld queues, at the queue's head in record order, each line an earlier bridge saved
