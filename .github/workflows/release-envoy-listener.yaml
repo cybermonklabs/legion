@@ -1065,9 +1065,9 @@ jobs:
           TAG: ${{ steps.assets.outputs.tag }}
         run: |
           previous=$(git for-each-ref --count=1 --sort=-v:refname --merged "$GITHUB_SHA" --no-contains "$GITHUB_SHA" \
-            --format='%(refname:strip=2)' 'refs/tags/legion-envoy-v*')
+            --format='%(refname:strip=2)' "refs/tags/${ENVOY_RELEASE_TAG_PREFIX}*")
           if [ -z "$previous" ]; then
-            echo "::warning::no legion-envoy-v* release before $TAG is in the history of $GITHUB_SHA, so no two-build run is dispatched"
+            echo "::warning::no $ENVOY_RELEASE_TAG_PREFIX* release before $TAG is in the history of $GITHUB_SHA, so no two-build run is dispatched"
             exit 0
           fi
           commit=$(git rev-parse --verify "refs/tags/$previous^{commit}")
