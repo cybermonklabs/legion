@@ -417,14 +417,12 @@ type identifierComparisonConfig struct {
 }
 
 // identifierEffectConfig is how a comparison binds the request effects its answers carry
-// (compareIdentifierRequestEffects): compatibility list v1's clauses for stored rows and listener
-// reads, the calls whose order the producer does not fix, and the keys each signed credential is
-// verified by.
+// (compareIdentifierRequestEffects): compatibility list v1's clauses for stored rows, the calls
+// whose order the producer does not fix, and the keys each signed credential is verified by. The
+// listener interests reads a list entry explains follow from the comparison's own compatibility
+// rules (identifierInterestReadsEntry).
 type identifierEffectConfig struct {
-	TableCompat []r4TableCompatibilityRule
-	// InterestReads names the list v1 entry whose write answer B builds by reading the listener's
-	// interests in each subject B stored the write's events on.
-	InterestReads   string
+	TableCompat     []r4TableCompatibilityRule
 	ConcurrentCalls []identifierConcurrentCalls
 	// TokenKeys verifies a JSON Web Token a call carries, by its issuer and key id
 	// (identifierTokenKeyName).
@@ -527,7 +525,7 @@ func compareIdentifierAnswersUnrecorded(left, right identifierObservedAnswer, cf
 	}
 
 	// B-to-H must never accept W-to-B compatibility-list exclusions.
-	if cfg.Mode == compareBToH && (len(cfg.CompatRules) > 0 || len(cfg.Effects.TableCompat) > 0 || cfg.Effects.InterestReads != "") {
+	if cfg.Mode == compareBToH && (len(cfg.CompatRules) > 0 || len(cfg.Effects.TableCompat) > 0) {
 		res.Differences = append(res.Differences, "b-to-h comparison forbids w-to-b compatibility rules")
 		return res
 	}
@@ -7083,9 +7081,6 @@ func compareR4Answers(left, right r4Observation, cfg r4ComparisonConfig, answerP
 		if len(cfg.CompatRules) > 0 {
 			ansCfg.CompatRules = append(slices.Clone(cfg.CompatRules), ansCfg.CompatRules...)
 		}
-		if cfg.Mode == compareWToB && ansCfg.Effects.InterestReads == "" {
-			ansCfg.Effects.InterestReads = identifierInterestReadsEntry(ansCfg.CompatRules)
-		}
 		if perms := answerPerms[name]; len(perms) > 0 {
 			ansCfg.R4Permissions = append(slices.Clone(ansCfg.R4Permissions), perms...)
 		}
@@ -7109,21 +7104,6 @@ func compareR4Answers(left, right r4Observation, cfg r4ComparisonConfig, answerP
 		res.absorb(ansRes, "answer:"+name+": ", "answer:"+name+":")
 		res.liftUnexamined(ansRes, "answer:"+name+":")
 	}
-}
-
-// identifierInterestReadsEntry is the compatibility list v1 entry among rules whose write answer B
-// builds by reading the listener's interests in each subject it stored the write's events on, as
-// identifierRefusalBuildWToBRules names it beside that entry's answer rule (WB-1, WB-3, WB-4), so
-// an R4 answer that takes the entry takes those reads out of B's listener log as a core answer
-// does; "" where rules hold none of them.
-func identifierInterestReadsEntry(rules []identifierCompatibilityRule) string {
-	for _, rule := range rules {
-		switch rule.ID {
-		case "WB-1", "WB-3", "WB-4":
-			return rule.ID
-		}
-	}
-	return ""
 }
 
 func compareR4Tables(left, right r4Observation, cfg r4ComparisonConfig, tablePerms map[string]map[string]identifierR4Permission, tableCompat map[string][]scopedCompatRule, res *identifierComparisonResult) {
@@ -9726,9 +9706,6 @@ func identifierRefusalBuildWToBConfig(wObs, rightObs identifierObservedAnswer, i
 	}
 	effects := in.Effects
 	effects.TableCompat = append(slices.Clone(effects.TableCompat), in.Rules.TableCompat...)
-	if in.Rules.InterestReads != "" {
-		effects.InterestReads = in.Rules.InterestReads
-	}
 	cfg := identifierComparisonConfig{
 		Mode:           mode,
 		IDBinder:       binder,
@@ -9860,12 +9837,10 @@ func identifierDecodedBody(obs identifierObservedAnswer) any {
 }
 
 // identifierWToBRules is compatibility list v1 as it applies to one case: the rules of its answer,
-// those of the request_keys row it stored, and the entry whose recipients explain the listener
-// interests reads B makes for the write.
+// and those of the request_keys row it stored.
 type identifierWToBRules struct {
-	Answer        []identifierCompatibilityRule
-	TableCompat   []r4TableCompatibilityRule
-	InterestReads string
+	Answer      []identifierCompatibilityRule
+	TableCompat []r4TableCompatibilityRule
 }
 
 // identifierWToBCase is what list v1's entries are chosen by for one refusal-build case: the
@@ -9919,7 +9894,6 @@ func identifierRefusalBuildWToBRules(c identifierWToBCase) identifierWToBRules {
 	case succeeded && c.W.Status == c.B.Status && wIsObj && bIsObj && !wHasRecipients && bHasRecipients:
 		if want, pattern, ok := identifierWB1Want(c.BEffects); ok {
 			out.Answer = append(out.Answer, identifierWB1WithPattern(want, pattern))
-			out.InterestReads = "WB-1"
 			// WB-1's storage clause names B's stored answer; a route whose answer holds a secret
 			// stores none on either side (api answerHoldsSecret), and its null columns compare
 			// exactly.
@@ -9938,7 +9912,6 @@ func identifierRefusalBuildWToBRules(c identifierWToBCase) identifierWToBRules {
 	case !c.Keyed && c.Prefer:
 		if want, _, ok := identifierWB1Want(c.BEffects); ok {
 			out.Answer = append(out.Answer, wb3UnkeyedPreferEnvelope(want))
-			out.InterestReads = "WB-3"
 		}
 	default:
 		if c.Prefer {
@@ -9950,7 +9923,6 @@ func identifierRefusalBuildWToBRules(c identifierWToBCase) identifierWToBRules {
 		} else {
 			out.Answer = append(out.Answer, wb4KeyedWireNoPrefer(isNoContent))
 		}
-		out.InterestReads = "WB-4"
 		if key, found := identifierStoredRequestKey(c.BEffects); found {
 			out.TableCompat = append(out.TableCompat,
 				wb4StoredStatusTableRule(r4TableLocation("request_keys", key, "after.status")),
@@ -12267,6 +12239,21 @@ func identifierEffectCompatTables(rules []r4TableCompatibilityRule, res *identif
 	return byTable, used
 }
 
+// identifierInterestReadsEntry is the compatibility list v1 entry among a comparison's rules whose
+// write answer B builds by reading the listener's interests in each subject it stored the write's
+// events on (WB-1, WB-3, WB-4), or "" where the rules hold none of them. A core answer and an R4
+// observation's answer each take their entry from their own rules here and lose those reads in
+// identifierInterestReads alone, so the two paths cannot treat the same reads differently.
+func identifierInterestReadsEntry(rules []identifierCompatibilityRule) string {
+	for _, rule := range rules {
+		switch rule.ID {
+		case "WB-1", "WB-3", "WB-4":
+			return rule.ID
+		}
+	}
+	return ""
+}
+
 // identifierInterestReads takes from right's listener calls each interests read list v1's rule
 // names: GET /v1/interests/ of a subject right stored a notification on within the same window.
 // It answers the calls left and how many it took.
@@ -12447,11 +12434,13 @@ func compareIdentifierRequestEffects(lAnswer, rAnswer identifierObservedAnswer, 
 	rightProbes := maps.Clone(right.Probes)
 	// The rule takes reads out of the listener log B observed; a log B never observed stays absent
 	// rather than appearing as an observed empty log on one side.
-	if _, observed := rightCalls["listener"]; observed && cfg.Effects.InterestReads != "" {
-		kept, taken := identifierInterestReads(right, cfg.Effects.InterestReads, res)
-		rightCalls["listener"] = kept
-		if _, ok := rightProbes["listener_requests"]; ok {
-			rightProbes["listener_requests"] -= taken
+	if entry := identifierInterestReadsEntry(cfg.CompatRules); entry != "" {
+		if _, observed := rightCalls["listener"]; observed {
+			kept, taken := identifierInterestReads(right, entry, res)
+			rightCalls["listener"] = kept
+			if _, ok := rightProbes["listener_requests"]; ok {
+				rightProbes["listener_requests"] -= taken
+			}
 		}
 	}
 	for _, spec := range cfg.Effects.ConcurrentCalls {
@@ -14969,6 +14958,67 @@ func TestIdentifierRequestEffectBindingsRejectOtherSources(t *testing.T) {
 		res = compareR4BToH(bCause, hCause, r4ComparisonConfig{Permitted: []r4PermittedTransform{copyAt("sync-1")}})
 		if res.Equal || !slices.ContainsFunc(res.Differences, func(d string) bool { return strings.Contains(d, "after.cause") }) {
 			t.Fatalf("the same change in another column of the permitted row must fail: %v", res.Differences)
+		}
+	})
+
+	t.Run("interest-reads-leave-a-core-answer-and-an-r4-answer-alike", func(t *testing.T) {
+		const stored = "notifications.dispatch.issue.K-1.issue.created"
+		read := func(subject string) map[string]any {
+			query := "subject=" + url.QueryEscape(subject)
+			return identifierProbeCall(http.MethodGet, "/v1/interests/", http.StatusOK, &identifierCapturedRequest{
+				Host: "127.0.0.1:2002", EscapedPath: "/v1/interests/", RawQuery: query, RequestURI: "/v1/interests/?" + query,
+				Query: map[string]any{"subject": []any{subject}}, Header: map[string]any{},
+			})
+		}
+		event := func(id int64) map[string][]r4TableRow {
+			return map[string][]r4TableRow{"events": {{Key: fmt.Sprintf("id=%d", id), Columns: map[string]any{
+				"operation": "added", "after": map[string]any{"id": json.Number(strconv.FormatInt(id, 10)), "type": "issue.created", "payload": map[string]any{}},
+			}}}}
+		}
+		write := func(win identifierTimeWindow, body string, d *identifierRequestEffectDelta) identifierObservedAnswer {
+			return identifierObservedAnswer{Method: http.MethodPost, Status: http.StatusCreated, Header: http.Header{}, Body: []byte(body), Window: win, RequestEffects: d}
+		}
+		const plain, withRecipients = `{"key":"K-1"}` + "\n", `{"key":"K-1","write_recipients":{"known":true,"items":[],"event_ids":[7]}}` + "\n"
+		w := func(body string) identifierObservedAnswer {
+			return write(lWin, body, delta(lWin, 10, map[string]string{"listener": "127.0.0.1:1001"},
+				map[string][]map[string]any{"nats": {message(11, `{"k":"v"}`)}, "listener": {}}, event(3)))
+		}
+		b := func(reads ...map[string]any) identifierObservedAnswer {
+			return write(rWin, withRecipients, delta(rWin, 40, map[string]string{"listener": "127.0.0.1:2002"},
+				map[string][]map[string]any{"nats": {message(41, `{"k":"v"}`)}, "listener": append([]map[string]any{}, reads...)}, event(7)))
+		}
+		absorbed := func(res identifierComparisonResult, at string) []string {
+			var reads []string
+			for _, binding := range res.Bindings {
+				if binding.Kind == "compat" && strings.HasSuffix(binding.Source, ":interests-read") {
+					reads = append(reads, binding.Source+" "+strings.TrimPrefix(binding.Path, at))
+				}
+			}
+			slices.Sort(reads)
+			return reads
+		}
+		for _, c := range []struct {
+			name   string
+			w, b   identifierObservedAnswer
+			absorb bool
+		}{
+			{"wb-1-with-a-read-of-a-subject-b-stored", w(plain), b(read(stored)), true},
+			{"wb-1-with-a-read-of-a-subject-b-did-not-store", w(plain), b(read("notifications.dispatch.issue.K-2.issue.created")), false},
+			{"no-wb-1-for-the-answer", w(withRecipients), b(read(stored)), false},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				rules := identifierRefusalBuildWToBRules(identifierWToBCase{Method: http.MethodPost, Path: "/api/v1/issues", W: c.w, B: c.b, BEffects: c.b.RequestEffects})
+				core := compareIdentifierAnswersUnrecorded(c.w, c.b, identifierRefusalBuildWToBConfig(c.w, c.b, identifierRefusalBuildWToB{Rules: rules}))
+				r4 := compareR4WToB(r4Observation{Answers: map[string]identifierObservedAnswer{"write": c.w}}, r4Observation{Answers: map[string]identifierObservedAnswer{"write": c.b}}, r4ComparisonConfig{CompatRules: rules.Answer})
+				coreReads, r4Reads := absorbed(core, ""), absorbed(r4, "answer:write:")
+				if !slices.Equal(coreReads, r4Reads) || core.Equal != r4.Equal {
+					t.Fatalf("the core and an R4 answer must treat B's interests reads alike: core equal=%v reads=%v, R4 equal=%v reads=%v\ncore: %v\nR4: %v",
+						core.Equal, coreReads, r4.Equal, r4Reads, core.Differences, r4.Differences)
+				}
+				if took := len(coreReads) > 0; took != c.absorb || core.Equal != c.absorb {
+					t.Fatalf("reads taken=%v and equal=%v, want both %v: %v", took, core.Equal, c.absorb, core.Differences)
+				}
+			})
 		}
 	})
 }
