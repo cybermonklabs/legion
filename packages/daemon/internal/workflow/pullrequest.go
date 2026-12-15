@@ -1871,7 +1871,8 @@ func (e *Engine) tellPullRequestAtAnotherHead(ctx context.Context, tx pgx.Tx, s 
 	if err != nil {
 		return err
 	}
-	working := e.WorkingCopyArg(issue, pr.Branch)
+	agent, _ := worker.Slot()
+	working := e.WorkingCopyArg(issue, pr.Branch, agent)
 	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect,
 		Reason: fmt.Sprintf("%s's implementer completed at %s, and its pull request #%d on %s %s is open at %s as the daemon records it, so %s stays in implementing: the daemon moves it on only on a pull request at the commit the completion reports. "+
 			"Tell its implementer (envoy_publish to `%s%s`): if %s holds %s, to stand on it (`jj -R %s git fetch`, then `jj -R %s new %s@origin`), write its handoff record with `head` set to %s and complete again; "+

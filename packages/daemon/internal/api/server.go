@@ -293,7 +293,7 @@ type Options struct {
 	// text names for a task on a branch of its own, and "$LEGION_WORKSPACE", the issue's working
 	// copy, for the issue's own branch. Nil, a server built with no workflow, names
 	// "$LEGION_WORKSPACE" for every branch.
-	WorkingCopyArg func(issue record.Issue, branch string) string
+	WorkingCopyArg func(issue record.Issue, branch string, agent claim.Agent) string
 	// PromptAgents is the sorted names of every task agent the role prompts dispatch
 	// (prompts.RoleReferences), which the registration answers so a session's capability report
 	// measures the agents its role is told to run (LEGION-663). Nil or empty answers an empty list.
@@ -482,7 +482,7 @@ type server struct {
 	handoffCompleted func(issue, task string)
 	// workingCopyArg is Options.WorkingCopyArg, never nil here: NewServer names
 	// "$LEGION_WORKSPACE" for every branch where the caller hands none.
-	workingCopyArg func(issue record.Issue, branch string) string
+	workingCopyArg func(issue record.Issue, branch string, agent claim.Agent) string
 	// promptAgents and capabilityReported are Options.PromptAgents and Options.CapabilityReported,
 	// claimActivity Options.ClaimActivity.
 	promptAgents       []string
@@ -548,7 +548,7 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 	}
 	workingCopyArg := opts.WorkingCopyArg
 	if workingCopyArg == nil {
-		workingCopyArg = func(record.Issue, string) string { return `"$LEGION_WORKSPACE"` }
+		workingCopyArg = func(record.Issue, string, claim.Agent) string { return `"$LEGION_WORKSPACE"` }
 	}
 	s := &server{
 		state:                opts.State,

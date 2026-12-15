@@ -31,9 +31,8 @@ import (
 // the default.
 //
 // What charges nothing is an event that says nothing against the agent: an agent in a turn of its
-// own is working, not refusing the work; a prompt that never reached the agent (the transport, an
-// identity the daemon could not mint, or the issue's mark of its start at the branch, which the
-// daemon's store could not read or write) was no answer of the agent's; and a provider error is
+// own is working, not refusing the work; a prompt that never reached the agent (the transport, or
+// an identity the daemon could not mint) was no answer of the agent's; and a provider error is
 // the provider's, which a claim counts in a run of its own (Claim.ProviderErrorRun) rather than in
 // a budget that would fail every claim at once in an outage. The end of a process that never
 // registered as the session its claim records with no file says nothing against the agent either
@@ -53,8 +52,6 @@ func Charges(o runtime.Outcome) bool {
 		return false
 	case runtime.OutcomePromptRefused:
 		return true
-	case runtime.OutcomeBranchStartMarkUnavailable:
-		return false
 	case runtime.OutcomeTransportLost:
 		return false
 	case runtime.OutcomeNoTurnStarted:
@@ -107,8 +104,7 @@ func failureCause(o runtime.Outcome) FailureCause {
 
 // sendOutcome is the outcome of a send that failed (refused): the member the error carries, where
 // the package that read the far side's answer minted one (runtime.RefusalOutcome: internal/stream's
-// refusal of a prompt); else the runtime's own sentinel for the daemon's store of the issue's mark
-// of its start at the branch; else, for an error that is no answer about the prompt at all — the
+// refusal of a prompt); else, for an error that is no answer about the prompt at all — the
 // transport, or a refusal of the negotiation ahead of it, which mints nothing — the transport. A
 // prompt refusal that carries no member is OutcomeUnrecognised: nothing here reads the refusal's
 // words, and whether the agent was busy is the next rule's (agentRefusalOutcome).
@@ -116,11 +112,8 @@ func sendOutcome(err error) runtime.Outcome {
 	if minted := runtime.RefusalOutcome(err); minted != runtime.OutcomeUnrecognised {
 		return minted
 	}
-	switch {
-	case errors.Is(err, runtime.ErrPromptRefused):
+	if errors.Is(err, runtime.ErrPromptRefused) {
 		return runtime.OutcomeUnrecognised
-	case errors.Is(err, runtime.ErrBranchStartMarkUnavailable):
-		return runtime.OutcomeBranchStartMarkUnavailable
 	}
 	return runtime.OutcomeTransportLost
 }
@@ -149,9 +142,8 @@ func sendOutcome(err error) runtime.Outcome {
 // budget of the turn doing the work. Neither fact is the agent's words, and the code is read by
 // the stream alone, which mints OutcomeAgentBusy from code session_busy; so a busy outcome comes
 // back as it is, unasked, and so does every outcome that is no answer of the agent's (a lost
-// transport, a mark of the start at the branch the daemon's store could not read). A refusal that
-// neither fact nor its code
-// makes busy comes back as the stream minted it, and is charged.
+// transport). A refusal that neither fact nor its code makes busy comes back as the stream minted
+// it, and is charged.
 //
 // The facts are what keep a pod on the earlier worker image from being charged for being busy:
 // its Oh My Pi gives its busy refusal no code, and a pod moves onto this image only at its update

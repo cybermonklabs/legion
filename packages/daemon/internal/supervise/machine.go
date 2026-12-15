@@ -1619,28 +1619,18 @@ type Deps struct {
 	// rest, so without it a root whose wait was held by an untaken task would wait for the next
 	// tick. Nil tells no one. It is called inside the machine's decision, so it returns at once.
 	TaskConfirmed func(c Claim)
-	// BranchStarted reads whether the issue's mark that a turn of a task of d's generation, whose
-	// prompt carried the command that starts the working copy at its branch, began stands
-	// (Delivery.StartAt, the daemon's issues.branch_started_generation), and MarkBranchStarted
-	// raises that mark to d's generation, answering nil only once the mark is durable. Every phase
-	// worker's task of a next change written before the mark stands names the branch, so more than
-	// one task of a generation can carry a start, and every role of the issue works the one working
-	// copy: the role that read the command starts it, and the roles after it work in it.
-	//
-	// So a send of such a task reads the mark before its prompt, and carries no command where the
-	// mark stands at its task's generation: another role read it, and may have worked in the copy
-	// since. The mark is raised once nothing can take back that a turn of a task whose
-	// acknowledged prompt carried the command ran (raiseBranchStart), never at the prompt: Oh My
-	// Pi can acknowledge a prompt and run no turn of it, or answer it busy after a turn of another
-	// input's started. The write only raises the mark: one made again of a mark that stands
-	// changes nothing. A read that fails is the send's failure
-	// (runtime.ErrBranchStartMarkUnavailable): no prompt goes, and the task's next send reads
-	// again; it runs on the send's own goroutine. A write that fails is logged and fails nothing;
-	// it runs in the decision that completes the last of the mark's conditions: in practice the
-	// prompt's clean result, or the acknowledgement where the task's turn was settled first. Both
-	// run under the claim-write bound (Machine.bounded) and write no claim row. Nil reads no mark
-	// and writes none: every such task carries the command.
-	BranchStarted     func(ctx context.Context, c Claim, d Delivery) (bool, error)
+	// MarkBranchStarted raises the issue's mark that a turn of a task of d's generation, whose
+	// prompt carried the command that starts the role's own working copy at its branch, ran
+	// (Delivery.StartAt, the daemon's issues.branch_started_generation) to d's generation, answering
+	// nil only once the mark is durable. Every send of such a task carries the command, since each
+	// agent session starts a copy of its own; the mark is for the readers of the record. It is
+	// raised once nothing can take back that a turn of a task whose acknowledged prompt carried the
+	// command ran (raiseBranchStart), never at the prompt: Oh My Pi can acknowledge a prompt and run
+	// no turn of it, or answer it busy after a turn of another input's started. The write only
+	// raises the mark: one made again of a mark that stands changes nothing. A write that fails is
+	// logged and fails nothing; it runs in the decision that completes the last of the mark's
+	// conditions, under the claim-write bound (Machine.bounded), and writes no claim row. Nil writes
+	// no mark.
 	MarkBranchStarted func(ctx context.Context, c Claim, d Delivery) error
 	// LaunchStarted reports the actual process start, before the write that records its locator.
 	// It receives that process's generation and profile, never a candidate that started nothing.

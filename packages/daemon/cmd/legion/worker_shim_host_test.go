@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/testexec"
+	legionclaim "github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/daemon"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
@@ -982,10 +983,11 @@ func TestTheRealSwitchRoundTripsEachOpWithTheHost(t *testing.T) {
 			if _, err := rig.provision(t, daemon.PaneAnswers{Store: &countingLock{}, Token: rig.mint}); err != nil {
 				t.Fatalf("provision the issue again: %v", err)
 			}
-			task, err := workspace.TaskLocation(rig.located, rig.located.Bookmark+".extra")
+			copies, err := workspace.TaskLocations(rig.located, rig.located.Bookmark+".extra", []legionclaim.Agent{"tester"})
 			if err != nil {
 				t.Fatal(err)
 			}
+			task := copies[1]
 			aside, unrelated := task.Dir+".removing", rig.located.Dir+".join"
 			if made := asThePaneUser(t, t.Context(), rig.host, "mkdir", "-m", "0700", task.Dir, aside, unrelated); made.Exit != 0 {
 				t.Fatalf("make the pane user's task copy and interrupted removal: %+v", made)

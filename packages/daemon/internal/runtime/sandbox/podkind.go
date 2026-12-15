@@ -714,7 +714,7 @@ func (issuePod) agentEnv(l launch) []corev1.EnvVar {
 			{Name: "LEGION_ISSUE", Value: l.spec.Issue},
 		},
 		trailer,
-		[]corev1.EnvVar{{Name: "LEGION_WORKSPACE", Value: l.workspace}},
+		[]corev1.EnvVar{{Name: "LEGION_WORKSPACE", Value: l.workspace}, {Name: workspace.AgentEnv, Value: string(l.slot())}},
 		review,
 		restore,
 		ghAgentEnv(l),

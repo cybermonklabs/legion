@@ -1,0 +1,226 @@
+package workspace
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+)
+
+// AgentEnv names the agent session a role's process is, the name its claim token ends in
+// (claim.Token.Slot), in every role's environment: `legion working-copy` makes that session's own
+// working copies with it, and the session's end removes them (RemoveSessionCopies).
+const AgentEnv = "LEGION_AGENT"
+
+// agentCopyMarker stands between the name of a branch's working copy (<KEY> for the issue's own
+// branch, <KEY>.<part> for a task's, workspaceName) and the agent session whose copy it is, in
+// the copy's directory and jj workspace name: <KEY>.agent.<agent>. Each agent session works in a
+// copy of its own, a workspace of the issue's shared clone, so its edits reach another session
+// only as commits it pushes. An agent's name holds no dot (claim.IsRole), so the last marker of a
+// name ends its branch's part, and no task's part ends with it: a slug holds no dot, and a later
+// give's part ends in digits.
+const agentCopyMarker = ".agent."
+
+// CopyName is the name of agent's own working copy of the branch whose working copy name is name
+// (<KEY> or <KEY>.<part>): the name Location takes in place of an issue key for the copy's
+// directory, lower-cased, beside the issue's workspace (copyLocation).
+func CopyName(name string, agent claim.Agent) string { return name + agentCopyMarker + string(agent) }
+
+// CopyDir is the directory of the working copy agent, an agent session of the issue, works the
+// branch branch in, derived from the directory of the issue's own workspace, issueWorkspace (a
+// role's LEGION_WORKSPACE), the branch and the agent, never from a path anyone sends: the
+// directory beside the issue's that copyLocation names. issueWorkspace must be a workspace
+// Location names, and branch one of its issue's: a branch of another issue is refused, and so is
+// a name no agent can take.
+func CopyDir(issueWorkspace, branch string, agent claim.Agent) (string, error) {
+	issue, err := locationOf(issueWorkspace)
+	if err != nil {
+		return "", err
+	}
+	located, err := copyLocation(issue, branch, agent)
+	if err != nil {
+		return "", err
+	}
+	return located.Dir, nil
+}
+
+// copyLocation is the working copy agent works branch in, beside issue, the issue's own workspace:
+// a workspace of the same clone, in the same directory of workspaces, named for the branch's
+// working copy (taskLocation) and the agent (agentCopyMarker), on the branch's bookmark. It is a
+// copy that starts at its branch and nowhere else (Workspace.TaskCopy): the issue's provisioning
+// made the issue's own branch in the clone, and the daemon makes a task's on GitHub at its start.
+func copyLocation(issue Workspace, branch string, agent claim.Agent) (Workspace, error) {
+	if !claim.IsRole(claim.Role(agent)) || strings.Contains(string(agent), ".") {
+		return Workspace{}, fmt.Errorf("%q names no agent session of an issue, so it has no working copy", agent)
+	}
+	located, err := taskLocation(issue, branch)
+	if err != nil {
+		return Workspace{}, err
+	}
+	located.Dir = filepath.Join(filepath.Dir(located.Dir), CopyName(filepath.Base(located.Dir), agent))
+	located.TaskCopy = true
+	return located, nil
+}
+
+// copyNamed is the working copy beside issue whose directory's name is name, and whether name is
+// one: an agent session's copy of the issue's own branch or of a task's (copyLocation), or the
+// shared copy of a task's branch an earlier release made (taskLocation), each with the removal
+// aside a Remove cut short left (removingSuffix) read as the copy itself. issue's own directory
+// is no copy of it.
+func copyNamed(issue Workspace, name string) (Workspace, bool) {
+	name = strings.TrimSuffix(name, removingSuffix)
+	key := filepath.Base(issue.Dir)
+	base, agent := name, ""
+	if cut := strings.LastIndex(name, agentCopyMarker); cut >= 0 {
+		base, agent = name[:cut], name[cut+len(agentCopyMarker):]
+	}
+	branch := issue.Bookmark
+	if part, ok := strings.CutPrefix(base, key+"."); ok {
+		branch += "." + part
+	} else if base != key || agent == "" {
+		return Workspace{}, false
+	}
+	located, err := taskLocation(issue, branch)
+	if agent != "" && err == nil {
+		located, err = copyLocation(issue, branch, claim.Agent(agent))
+	}
+	if err != nil || !located.TaskCopy || located.Dir != filepath.Join(filepath.Dir(issue.Dir), name) {
+		return Workspace{}, false
+	}
+	return located, true
+}
+
+// TaskLocations is the working copy of branch, a task's own branch of issue's plan, of each agent
+// of agents, and the shared copy an earlier release made of it: what the removal of the working
+// copies of a task a later version of the plan removed hands Remove (the daemon's removeTaskCopy).
+// It reads no file, so a copy that is not there is one Remove removes as nothing. issue must be a
+// working copy Location names, and branch a task's own branch of its issue: a branch of another
+// issue is refused, and so is the issue's own, whose copies go only with the issue's removal.
+func TaskLocations(issue Workspace, branch string, agents []claim.Agent) ([]Workspace, error) {
+	if !located(issue) {
+		return nil, fmt.Errorf("the workspace %#v is not a workspace Location names", issue)
+	}
+	shared, err := taskLocation(issue, branch)
+	if err != nil {
+		return nil, err
+	}
+	if !shared.TaskCopy {
+		return nil, fmt.Errorf("branch %s is the issue's own, whose working copies go with the issue", branch)
+	}
+	copies := []Workspace{shared}
+	for _, agent := range agents {
+		own, err := copyLocation(issue, branch, agent)
+		if err != nil {
+			return nil, err
+		}
+		copies = append(copies, own)
+	}
+	return copies, nil
+}
+
+// SessionCopies is the directory of each working copy agent's session made beside the issue's own
+// workspace issueWorkspace (copyLocation), its copy of the issue's own branch and of each task's,
+// in name order, read from that one directory as TaskCopies reads it. issueWorkspace must be a
+// workspace Location names, on its issue's own branch, issue.
+func SessionCopies(issueWorkspace, issue string, agent claim.Agent) ([]string, error) {
+	located, err := issueLocation(issueWorkspace, issue)
+	if err != nil {
+		return nil, err
+	}
+	copies, err := TaskCopies(located)
+	if err != nil {
+		return nil, err
+	}
+	var own []string
+	for _, copy := range copies {
+		if strings.HasSuffix(copy.Dir, agentCopyMarker+string(agent)) {
+			own = append(own, copy.Dir)
+		}
+	}
+	return own, nil
+}
+
+// issueLocation is the workspace Location names at dir for issue, on the issue's own branch as
+// its key is written (locationOf reads the key back lower-cased from the directory).
+func issueLocation(dir, issue string) (Workspace, error) {
+	located, err := locationOf(dir)
+	if err != nil {
+		return Workspace{}, err
+	}
+	if filepath.Base(located.Dir) != strings.ToLower(issue) {
+		return Workspace{}, fmt.Errorf("the workspace %s is not the issue %s's own", dir, issue)
+	}
+	located.Bookmark = Bookmark(issue)
+	return located, nil
+}
+
+// RemoveSessionCopies removes each working copy of agent's session beside the issue's own
+// workspace issueWorkspace (SessionCopies) once the session has ended and the copy holds nothing
+// origin does not hold, so a pod's disk holds a copy only while its session runs or while the copy
+// holds unpushed work: a copy with work stays for the session's next launch, whose `legion
+// working-copy` finds it as it was. Each copy is read under its own lock (lockTaskCopy), which a
+// `legion working-copy` of the same copy takes, so a next launch of the session that makes the copy
+// again waits for the removal, and the read snapshots the copy before it asks what it holds
+// (copyWorkRevset). The removal itself is Remove's, under the clone's lock (CloneLock). It answers
+// the directories it removed, and the first error it met, after trying every copy.
+func RemoveSessionCopies(ctx context.Context, run Runner, issueWorkspace, issue string, agent claim.Agent, log func(string)) ([]string, error) {
+	copies, err := SessionCopies(issueWorkspace, issue, agent)
+	if err != nil {
+		return nil, err
+	}
+	located, err := issueLocation(issueWorkspace, issue)
+	if err != nil {
+		return nil, err
+	}
+	var removed []string
+	var first error
+	for _, dir := range copies {
+		gone, err := removeSessionCopy(ctx, run, located, dir, log)
+		if err != nil {
+			first = errors.Join(first, fmt.Errorf("remove the working copy %s of %s's session: %w", dir, agent, err))
+			continue
+		}
+		if gone {
+			removed = append(removed, dir)
+		}
+	}
+	return removed, first
+}
+
+// removeSessionCopy removes the working copy at dir beside issue when it holds nothing origin does
+// not hold, and answers whether it did.
+func removeSessionCopy(ctx context.Context, run Runner, issue Workspace, dir string, log func(string)) (bool, error) {
+	copy, ok := copyNamed(issue, filepath.Base(dir))
+	if !ok {
+		return false, fmt.Errorf("%s is no working copy of %s", dir, issue.Dir)
+	}
+	unlock, err := lockTaskCopy(ctx, copy.Dir, log)
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
+	if _, err := os.Lstat(copy.Dir); err == nil {
+		if _, err := RunCheckedIn(ctx, run, copy, []string{"jj", "log", "-r", "@", "--no-graph", "-T", "commit_id"}); err != nil {
+			return false, err
+		}
+		held, err := RunCheckedIn(ctx, run, copy, []string{"jj", "log", "--ignore-working-copy", "-r", copyWorkRevset, "--no-graph", "-T", `commit_id ++ "\n"`, "--limit", "1"})
+		if err != nil {
+			return false, err
+		}
+		if held.Stdout != "" {
+			log(fmt.Sprintf("The working copy %s holds work origin does not hold (commit %s); it stays for its session's next launch", copy.Dir, strings.TrimSpace(held.Stdout)))
+			return false, nil
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return false, err
+	}
+	if err := Remove(ctx, run, copy, CloneLock(copy.Clone)); err != nil {
+		return false, err
+	}
+	return true, nil
+}

@@ -842,7 +842,41 @@ func runRoleShim(stop context.Context, cfg RoleInitConfig, exits <-chan os.Signa
 	// and the wait ends the moment the role has no process left. Nothing of the role outlives its
 	// report.
 	endRoleProcesses(cfg, stopArrived)
+	if !stopArrived {
+		removeSessionCopies(cfg)
+	}
 	return nil
+}
+
+// removeSessionCopies removes each working copy of the session this generation was
+// (workspace.AgentEnv) that holds nothing origin does not hold, once every process of the role has
+// ended, so no process of the session writes in a copy while the removal reads it
+// (workspace.RemoveSessionCopies): a pod's disk then holds an agent session's copies only while it
+// runs or while they hold unpushed work, which its next launch finds as it was. Each jj and git
+// runs in the role's own unprivileged user namespace, as the role's shim ran them. A container's
+// stop removes nothing: its pod goes with the stop, and a kept volume keeps the copies for the
+// session's launch in the next pod. A role told no workspace or no agent, the controller, has none,
+// and a failed removal is said on the role's log and leaves the copy for the issue's removal.
+func removeSessionCopies(cfg RoleInitConfig) {
+	dir, issue, agent := os.Getenv("LEGION_WORKSPACE"), os.Getenv("LEGION_ISSUE"), os.Getenv(workspace.AgentEnv)
+	if dir == "" || issue == "" || agent == "" {
+		return
+	}
+	git, jj := CompiledOnPath("git"), CompiledOnPath("jj")
+	if git == "" || jj == "" {
+		roleLogf(cfg, "role-init: no compiled git and jj on PATH, so the working copies of %s stay on the volume", agent)
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), workspace.CommandTimeout)
+	defer cancel()
+	run := workspace.NewRunnerEntering(roleSetupStarter, workspace.CommandTimeout, map[string]string{"git": git, "jj": jj}, enterRoleUserNamespace(0))
+	removed, err := workspace.RemoveSessionCopies(ctx, run, dir, issue, claim.Agent(agent), func(line string) { roleLogf(cfg, "role-init: %s", line) })
+	for _, copy := range removed {
+		roleLogf(cfg, "role-init: removed the working copy %s of %s, which held nothing unpushed", copy, agent)
+	}
+	if err != nil {
+		roleLogf(cfg, "role-init: %v", err)
+	}
 }
 
 // terminateRole asks every process of the role to leave with SIGTERM: the first step of the

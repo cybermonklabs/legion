@@ -78,17 +78,18 @@ const restoreAtLaunchBudget = 2 * time.Minute
 // own start besides.
 const DefaultRestoreBudget = 3 * time.Minute
 
-// restoreAtLaunch puts each working copy back on its saved work before the shim says hello and
-// starts the agent: a role that resumes mid-task must not work on a copy without its work. It runs
-// once for the launch, whatever the stream's reconnects, and while the daemon still counts the
-// launch as provisioning. The issue's own copy comes back within the launch's restore bounds, or the
-// launch ends with the restore's failure, which the daemon reads as a failed launch; its saved
-// branch stays on origin, and no save pushes over it (workspace.SaveWork). Each task's copy that a
-// save names is then made again on its task's branch (workspace.ProvisionTask, as `legion
-// working-copy` makes it) and put back, within Config.RestoreBudget, since a checkout's time follows
-// the repository's size. A copy the budget does not reach, or whose restore fails, is put back by
-// the role's own `legion working-copy` of that task, which a role runs before it changes a file
-// there.
+// restoreAtLaunch puts the working copies of this launch's agent session back on their saved work
+// before the shim says hello and starts the agent: a role that resumes mid-task must not work on a
+// copy without its work. It runs once for the launch, whatever the stream's reconnects, and while
+// the daemon still counts the launch as provisioning. The issue's own workspace comes back within
+// the launch's restore bounds, or the launch ends with the restore's failure, which the daemon
+// reads as a failed launch; its saved branch stays on origin, and no save pushes over it
+// (workspace.SaveWork). Each copy of the session's own (workspace.AgentEnv) that a save names is
+// then made again on its branch (workspace.ProvisionTask, as `legion working-copy` makes it) and
+// put back, within Config.RestoreBudget, since a checkout's time follows the repository's size. A
+// copy the budget does not reach, or whose restore fails, is put back by the role's own `legion
+// working-copy` of that branch, which a role runs before it changes a file there. Another
+// session's copies wait for that session's launch.
 func (s *shim) restoreAtLaunch() error {
 	if shimwire.EnvValue(s.cfg.Env, shimwire.RestoreSavedWorkEnv) != "1" || shimwire.EnvValue(s.cfg.Env, "LEGION_WORKSPACE") == "" {
 		return nil
@@ -116,24 +117,31 @@ func (s *shim) restoreAtLaunch() error {
 		s.log.Printf("[worker-shim] list the saved working copies of %s: %v; each task's `legion working-copy` restores its own", issue, err)
 		return nil
 	}
+	agent := shimwire.EnvValue(s.cfg.Env, workspace.AgentEnv)
 	tasks, cancel := context.WithTimeout(opened.ctx, budget)
 	defer cancel()
 	for _, copy := range copies {
-		slug, task := strings.CutPrefix(copy, strings.ToLower(issue)+".")
-		if !task {
+		name, own := strings.CutSuffix(copy, ".agent."+agent)
+		if agent == "" || !own {
+			continue
+		}
+		branch := claim.IssueBranch(issue)
+		if slug, task := strings.CutPrefix(name, strings.ToLower(issue)+"."); task {
+			branch = claim.TaskBranch(issue, slug)
+		} else if name != strings.ToLower(issue) {
 			continue
 		}
 		if tasks.Err() != nil {
-			s.log.Printf("[worker-shim] the launch's restore budget of %s is spent; the saved working copy %s waits for its task's `legion working-copy`", budget, copy)
+			s.log.Printf("[worker-shim] the launch's restore budget of %s is spent; the saved working copy %s waits for its `legion working-copy`", budget, copy)
 			continue
 		}
 		run := workspace.NewRunner(s.children.Starter(), budget, map[string]string{"git": git, "jj": opened.jj})
-		made, err := workspace.ProvisionTask(tasks, tasks, run, opened.dir, claim.TaskBranch(issue, slug), func(line string) { s.log.Printf("[worker-shim] %s", line) })
+		made, err := workspace.ProvisionTask(tasks, tasks, run, opened.dir, branch, claim.Agent(agent), func(line string) { s.log.Printf("[worker-shim] %s", line) })
 		if err == nil {
 			err = s.restoreCopy(opened, git, issue, made.Dir)
 		}
 		if err != nil {
-			s.log.Printf("[worker-shim] restore the saved working copy %s: %v; its task's `legion working-copy` asks again", copy, err)
+			s.log.Printf("[worker-shim] restore the saved working copy %s: %v; its `legion working-copy` asks again", copy, err)
 		}
 	}
 	return nil

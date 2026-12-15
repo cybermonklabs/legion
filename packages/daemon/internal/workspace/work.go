@@ -7,8 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-
-	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
 // The workspace read: whether the workspace every role of an issue shares holds work that no
@@ -179,17 +177,17 @@ func readWork(run func(args ...string) (string, error), jj, dir, revset string, 
 	return head, changed, OutputLines(listed), nil
 }
 
-// SnapshotTaskWorkingCopies records the working copy of each task of issue that the clone of the
-// issue's own working copy dir holds, before a read of the clone's work (ReadWork): WorkRevset
-// counts the working copy of every workspace of the clone (working_copies()), and jj counts a
-// working copy only as its last snapshot left it, while no jj command may have run in a task's
-// working copy since its agent last wrote there. A task's working copy is the workspace of the
-// clone named for its branch without legion/ and lower-cased, beside the issue's own (TaskDir),
-// the part after the key read whole, a later give's `<slug>.<n>` included. A workspace of any
-// other name — the clone's own, whose working copy is never snapshotted (onClone), or one of no
-// task's branch — is not read, and neither is one whose directory is gone. guard, when not nil,
-// runs on each task's directory before any jj command does, as the caller guards the issue's own
-// directory (the launcher's GuardJJ), and its refusal is the read's.
+// SnapshotTaskWorkingCopies records each working copy beside the issue's own working copy dir
+// that the clone holds, before a read of the clone's work (ReadWork): WorkRevset counts the working
+// copy of every workspace of the clone (working_copies()), and jj counts a working copy only as its
+// last snapshot left it, while no jj command may have run in a copy since its agent last wrote
+// there. The copies are each agent session's copy of the issue's own branch and of a task's
+// branch, and the shared copy of a task's branch an earlier release made: the workspaces of the
+// clone copyNamed reads as such, beside the issue's own. A workspace of any other name — the
+// clone's own, whose working copy is never snapshotted (onClone), or one of no branch of the issue
+// — is not read, and neither is one whose directory is gone. guard, when not nil, runs on each
+// copy's directory before any jj command does, as the caller guards the issue's own directory
+// (the launcher's GuardJJ), and its refusal is the read's.
 //
 // run runs one command in the directory it is given, the one its -R names (RunCommand under the
 // caller's budget, starter and environment), and answers its trimmed standard output. global are
@@ -216,22 +214,21 @@ func snapshotTaskCopies(run func(dir string, args ...string) (string, error), jj
 	if err != nil {
 		return nil, err
 	}
+	issueCopy, err := issueLocation(dir, issue)
+	if err != nil {
+		return nil, err
+	}
 	var copies []string
-	prefix := strings.ToLower(issue) + "."
 	for _, name := range OutputLines(listed) {
-		part, ok := strings.CutPrefix(name, prefix)
-		if !ok {
+		copy, ok := copyNamed(issueCopy, name)
+		if !ok || filepath.Base(copy.Dir) != name {
 			continue
 		}
-		branch := claim.TaskBranch(issue, part)
-		taskDir, err := TaskDir(dir, branch)
-		if err != nil || filepath.Base(taskDir) != name {
-			continue
-		}
+		taskDir := copy.Dir
 		if _, err := os.Lstat(taskDir); errors.Is(err, fs.ErrNotExist) {
 			continue
 		} else if err != nil {
-			return nil, fmt.Errorf("the working copy of %s: %w", branch, err)
+			return nil, fmt.Errorf("the working copy of %s: %w", copy.Bookmark, err)
 		}
 		if guard != nil {
 			if err := guard(taskDir); err != nil {
