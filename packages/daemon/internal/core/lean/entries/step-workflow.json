@@ -29,7 +29,8 @@
       "Cores.Acceptance.Workflow.StillDropsMergerOwed",
       "Cores.Acceptance.Workflow.StuckForgesApproval",
       "Cores.Acceptance.Workflow.StuckForgetsHeldStart",
-      "Cores.Acceptance.Workflow.Transport"
+      "Cores.Acceptance.Workflow.Transport",
+      "Cores.Acceptance.Workflow.AwaitStateUnheld"
     ],
     "archive": "Cores.Workflow.Link"
   },
@@ -2115,6 +2116,16 @@
       "test": "TestLean_Acc_EntryForgetsHeldStart_refutes",
       "valid": "AccWf.EntryForgetsHeldStart.case_facts",
       "valid_test": "TestLean_Acc_EntryForgetsHeldStart_case_facts"
+    },
+    {
+      "id": "acc-await-state-unheld",
+      "kind": "lean",
+      "module": "Cores.Acceptance.Workflow.AwaitStateUnheld",
+      "refutes": "Workflow.await_agent_holds_start",
+      "witness": "AccWf.AwaitStateUnheld.refutes",
+      "test": "TestLean_Acc_AwaitStateUnheld_refutes",
+      "valid": "AccWf.AwaitStateUnheld.control",
+      "valid_test": "TestLean_Acc_AwaitStateUnheld_control"
     },
     {
       "id": "acc-identity-and-controls-id-report",
