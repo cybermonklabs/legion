@@ -302,3 +302,78 @@ func TestTheAnswerHoldMasksEverySpellingOfAHiddenName(t *testing.T) {
 		}
 	}
 }
+
+// TestASightFilteredRowResolvesNoViewerForAnAnswerItHoldsNothingOf drives the gate's promise of
+// the caller's viewer (sight.go's viewerCell): a sightFiltered row whose handler answers 304, as
+// most polls of the question map do, reads no row at all, and the same row answering a JSON body
+// reads what its caller sees once. The row is driven through the two layers each one of the table
+// is mounted in, the gate and the answer hold.
+//
+// Control: make holdToSight's sightFiltered branch resolve as it did, `r, _, _, err :=
+// s.requestViewer(r); next(w, r)`: the 304 then sends one statement, and the line "a 304 of a
+// sightFiltered row sent 1 statements, want none" fails.
+func TestASightFilteredRowResolvesNoViewerForAnAnswerItHoldsNothingOf(t *testing.T) {
+	t.Parallel()
+	tour := newRouteTour(t)
+	f := sightFixtureOn(t, sightTourRig(tour), nil)
+	counter := &storetest.StatementCounter{}
+	served := &server{deps: tour.served.deps}
+	served.deps.Store = &store.Store{Pool: storetest.Traced(t, f.rig.database.Pool, counter, nil)}
+	row := apiRoute{routeRow: routeRow{Method: http.MethodGet, Pattern: "/api/v1/sight-filtered-row", Sight: sightFiltered}}
+	mounted := func(next http.HandlerFunc) http.HandlerFunc { return served.holdToSight(row, served.holdAnswers(next)) }
+	request := func() *http.Request {
+		return httptest.NewRequest(http.MethodGet, "/api/v1/sight-filtered-row", nil).
+			WithContext(resolvedCallerContext(t, tour, sightOutsider))
+	}
+	notModified := httptest.NewRecorder()
+	at := counter.Count()
+	mounted(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNotModified) })(notModified, request())
+	if read := counter.Count() - at; notModified.Code != http.StatusNotModified || read != 0 {
+		t.Errorf("a 304 of a sightFiltered row answered %d and sent %d statements, want 304 and none",
+			notModified.Code, read)
+	}
+	answered := httptest.NewRecorder()
+	at = counter.Count()
+	mounted(func(w http.ResponseWriter, _ *http.Request) {
+		WriteJSON(w, http.StatusOK, map[string]string{"recorder": f.hiddenSession})
+	})(answered, request())
+	if read := counter.Count() - at; answered.Code != http.StatusOK || read == 0 {
+		t.Errorf("a JSON answer of a sightFiltered row answered %d and sent %d statements, want 200 and at least one",
+			answered.Code, read)
+	}
+	if body := answered.Body.String(); strings.Contains(body, f.hiddenSession) {
+		t.Errorf("the JSON answer is %s, want no name of HIDDEN's session", body)
+	}
+}
+
+// TestAnAnswerWhoseCallersSightCannotBeReadIsNotWritten drives the promise's failure: the viewer
+// of a sightFiltered row is resolved at the answer hold's decision, and a resolve that fails
+// answers the server's error in place of the body, which has not been written yet.
+//
+// Control: in answerHoldWriter.decide, drop the `case err != nil` arm so a failed resolve falls to
+// the viewer that sees nothing: the answer is then held rather than refused, and the line "want
+// the server's error" fails with a 200.
+func TestAnAnswerWhoseCallersSightCannotBeReadIsNotWritten(t *testing.T) {
+	t.Parallel()
+	tour := newRouteTour(t)
+	f := sightFixtureOn(t, sightTourRig(tour), nil)
+	row := apiRoute{routeRow: routeRow{Method: http.MethodGet, Pattern: "/api/v1/sight-filtered-row", Sight: sightFiltered}}
+	ended, cancel := context.WithCancel(resolvedCallerContext(t, tour, sightOutsider))
+	cancel()
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/sight-filtered-row", nil).WithContext(ended)
+	recorder := httptest.NewRecorder()
+	tour.served.holdToSight(row, tour.served.holdAnswers(func(w http.ResponseWriter, _ *http.Request) {
+		WriteJSON(w, http.StatusOK, map[string]string{"recorder": f.hiddenSession})
+	}))(recorder, request)
+	if recorder.Code == http.StatusOK || strings.Contains(recorder.Body.String(), f.hiddenSession) {
+		t.Errorf("an answer whose caller's sight could not be read: %d %s, want the server's error and no name",
+			recorder.Code, recorder.Body.String())
+	}
+}
+
+// resolvedCallerContext is a context naming login as the request's caller, as the identity the
+// tour's server reads names one, so a gate's own resolve reads that caller's projects.
+func resolvedCallerContext(t *testing.T, tour *routeTour, login string) context.Context {
+	t.Helper()
+	return context.WithValue(context.Background(), resolvedCallerKey{}, resolvedCaller{actor: model.BrowserActor(login)})
+}
