@@ -553,9 +553,9 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 			return nil, err
 		}
 	}
-	waitCtx, stopWatching := watch.bound(ctx)
+	requestCtx, stopWatching := watch.bound(ctx)
 	defer stopWatching()
-	err = c.publishConfirmedOn(ctx, waitCtx, watch, &nats.Msg{Subject: msg.Subject, Reply: inbox, Header: msg.Header, Data: msg.Data})
+	err = c.publishConfirmedOn(ctx, requestCtx, watch, &nats.Msg{Subject: msg.Subject, Reply: inbox, Header: msg.Header, Data: msg.Data})
 	if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
 		// A reply already queued answers a request the connection's loss cut off in its flush.
 		// replied stays false: the connection was lost, so the inbox ends off the caller's
@@ -572,12 +572,12 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 			(*begins)()
 		}
 	}
-	reply, waitErr := replies.NextMsgWithContext(waitCtx)
+	reply, waitErr := replies.NextMsgWithContext(requestCtx)
 	if waitErr != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, cmp.Or(err, ctxErr)
 		}
-		lost, named := watch.lossOf(ctx, waitCtx, waitErr)
+		lost, named := watch.lossOf(ctx, requestCtx, waitErr)
 		if !named {
 			return nil, waitErr
 		}
@@ -675,9 +675,9 @@ func (c *Client) requestCoreOn(ctx context.Context, watch connWatch, subject, re
 	}
 	replied := false
 	defer func() { endReplies(subscription, replied && lifeCurrent(life)) }()
-	waitCtx, stopWatching := watch.bound(ctx)
+	requestCtx, stopWatching := watch.bound(ctx)
 	defer stopWatching()
-	err = c.publishConfirmedOn(ctx, waitCtx, watch, &nats.Msg{Subject: subject, Reply: reply, Header: header})
+	err = c.publishConfirmedOn(ctx, requestCtx, watch, &nats.Msg{Subject: subject, Reply: reply, Header: header})
 	if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
 		// A reply already queued answers a request the connection's loss cut off in its flush, as
 		// requestConfirmedOn's does.
@@ -699,12 +699,12 @@ func (c *Client) requestCoreOn(ctx context.Context, watch connWatch, subject, re
 	var answer *nats.Msg
 	select {
 	case answer = <-replies:
-	case <-waitCtx.Done():
+	case <-requestCtx.Done():
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, cmp.Or(err, ctxErr)
 		}
-		if !lostWithConnection(waitCtx) {
-			return nil, waitCtx.Err()
+		if !lostWithConnection(requestCtx) {
+			return nil, requestCtx.Err()
 		}
 		select {
 		case answer = <-replies:

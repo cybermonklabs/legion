@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -1330,7 +1331,11 @@ func TestAConfirmedRequestWhoseFlushFollowsTheDropAnswersTheLossAtTheDrop(t *tes
 	forms := confirmedRequestForms("ses_flush_after_drop")
 	// The stored read again, as cmd/listener's kept-role sweep makes it across a role's keep guard:
 	// under its caller's lock (WithLockHeld).
-	locked := forms[0]
+	read := slices.IndexFunc(forms, func(form confirmedRequestForm) bool { return form.name == "stored read" })
+	if read < 0 {
+		t.Fatal(`confirmedRequestForms has no form named "stored read"`)
+	}
+	locked := forms[read]
 	locked.name, locked.mark = "stored read under its caller's lock", WithLockHeld
 	for _, form := range append(forms, locked) {
 		t.Run(form.name, func(t *testing.T) {
@@ -1596,7 +1601,7 @@ func TestAConfirmedRequestWhoseConnectionIsLostBeforeItsPublishSendsNothingUnder
 			var attempts atomic.Int64
 			letGo := func() { released.Do(func() { close(release) }) }
 			t.Cleanup(letGo)
-			begins := func(watched context.Context) {
+			begins := func(requestCtx context.Context) {
 				attempts.Add(1)
 				held := false
 				first.Do(func() { held = true })
@@ -1605,7 +1610,7 @@ func TestAConfirmedRequestWhoseConnectionIsLostBeforeItsPublishSendsNothingUnder
 				}
 				close(entered)
 				<-release
-				<-watched.Done()
+				<-requestCtx.Done()
 			}
 			client.beforeConfirmedPublish.Store(&begins)
 			t.Cleanup(func() { client.beforeConfirmedPublish.Store(nil) })
