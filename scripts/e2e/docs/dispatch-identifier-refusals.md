@@ -574,6 +574,8 @@ The test seeds one isolated database (`storetest.Empty`), which it drops at its 
   Current `H` stores bare 204 and array answers, with recipient metadata in the private space-bearing stored-successor header, rather than a canonical public envelope.
   Preferred responses are negotiated from that stored value.
   The wire-answer migration repairs older canonical rows; that independent migration is not an identifier or R4 exception.
+  Each first object answer of `H`, and of the image, holds exactly the members its stored rows give it: an issue create's answer also holds `needs` and `rank_revision` (the issue's delivery-rank revision, 0 for an issue with no revision row), which `W`'s does not.
+  The finished status change's table guard spans the request and the settle after it, and leaves out, beside the tables the case compares, those an accepted status change writes (`recoveryStatusChangeWrites`): its route's, and those of the system comments it leaves, their references, nodes and tuples included.
 
 - Before `H` stops, the test waits until no document edit notice is due (`document_edit_notices`), since the image would send one `H` left owed, and lets `H`'s background passes settle.
   Once `H` has stopped, the test reads every table of schema `public` in one read-only repeatable-read transaction: every row, in primary key order, with a value over 4096 bytes kept as its digest, and the schema (each column's type, not null, default, identity and generation, and each constraint, index and trigger), with the database's `now()`.
@@ -606,6 +608,7 @@ Against the recovery image the test asserts:
 - Each abandoned status change resumes once, preserving existing step rows and key identity while adding exactly one attempt and one step.
   The full ordered changed entries, issue snapshots, moved values and recipient event values follow the pre-call sequence and independently read source events.
   Exactly two linked system comments and the expected ordered events are added, and later replays add none.
+  Its table guard is the finished status change's.
 
 - A fresh lone-CR label write is accepted and stored byte for byte, with one warning in the recovery log that does not hold the value.
 
