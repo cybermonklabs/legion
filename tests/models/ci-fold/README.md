@@ -37,6 +37,8 @@ Normalizing after each raw update relates the two interpretations in both direct
 Concrete scripts keep their literal generation assertions, including 1..6 and exact `g+1`/`g+2`; replay must never use finite ranks.
 `timeClass` is not a generation name: normalization leaves every projection's class unchanged and still ranks only `(C,P,L)` jointly, renaming a present `claim.gen` with the same ranking.
 The class-only rule moves only `C`, by one raw step and never twice in one write, so `C` stays the greatest live name and I1 and K=P below still hold.
+The stored concluded value and the series' kept carried-conflict entries are not generation names either: normalization leaves them unchanged and still ranks only `(C,P,L)`.
+A concluded change moves only `C`, by the same one raw step of `rearmProjections`, so I1 and K=P still hold.
 
 ### Claims and the inductive generation argument
 
@@ -55,8 +57,8 @@ A claim may outlive a re-arm, so claim presence does not imply `K == C`.
 
 For the following induction only, let `claim.snap` mean the snapshot taken at claim creation.
 It is a mathematical history value, not a model variable or a saved projection.
-Let `H(o) = (o.id, o.status, o.conclusion, o.other.id, o.other.status, o.other.conclusion)`.
-`H` is time-free: it holds no `timeClass`, as Go's snapshot hash holds no `ObservedAt`.
+Let `H(o) = (o.id, o.status, o.conclusion, o.other.id, o.other.status, o.other.conclusion, o.concluded.id, o.concluded.conclusion)`.
+`H` is time-free: it holds no `timeClass`, as Go's snapshot hash holds no `ObservedAt`; it holds the concluded run's id and conclusion, as that hash does.
 The two simultaneous inductive facts are:
 
 - **I1:** `claim.present && K == C ==> !o.legacy && claim.snap == H(o)`.
@@ -71,19 +73,19 @@ K=P depends on the action graph's fused claim/publication, not on safe groups.
 | --- | --- | --- | --- |
 | `init` | No claim. | `C=P=L=0`, absent `K=0`. | Already canonical. |
 | `advance`, `changeConclusion`, `rerun`, `secondApp`, `listOnSecondPullRequest` | Change GitHub only, not the claimed PR projection. | Preserve C, P, L and claim. | None. |
-| `rearmProjections` | A snapshot-changing derived write advances C, making any current claim old. A legacy-to-derived restore can leave C unchanged only when the incoming claim was already old or absent: I1 excludes a current claim on legacy input. A class-only write under a current claim advances C (`classRearms`), so that claim becomes old; with no current claim it leaves any claim as it was. Non-rearming writes of a derived record preserve H. | Increment C once exactly when `rearms` or `classRearms` holds, never twice; preserve K, P and L, including an old claim. | Raw helper; its caller normalizes. |
-| `commit` (`recreate`, committing `observe`, `answerRead`, `answerPartialRead`, `answerUnreadable`) | Named projections use `rearmProjections` and take their derived time class; bare answers name no PR, so evidence changes alone do not change a claim's H or a projection's class. | P/L/K unchanged; named projections may advance C. | Joint tuple after all named writes. |
+| `rearmProjections` | A snapshot-changing derived write advances C, making any current claim old; a change of the stored concluded value is such a write (`concludedRearms`). A legacy-to-derived restore can leave C unchanged only when the incoming claim was already old or absent: I1 excludes a current claim on legacy input. A class-only write under a current claim advances C (`classRearms`), so that claim becomes old; with no current claim it leaves any claim as it was. Non-rearming writes of a derived record preserve H. | Increment C once exactly when `rearms`, `concludedRearms` or `classRearms` holds, never twice; preserve K, P and L, including an old claim. | Raw helper; its caller normalizes. |
+| `commit` (`recreate`, committing `observe`, `answerRead`, `answerPartialRead`, `answerUnreadable`) | Named projections use `rearmProjections` and take their derived time class and concluded value; bare answers name no PR, so evidence changes alone do not change a claim's H or a projection's class or concluded value. | P/L/K unchanged; named projections may advance C. | Joint tuple after all named writes. |
 | Non-committing `observe` | Uses the same projection/re-arm rule even at unchanged evidence sequence. | P/L/K unchanged; C may advance. | Joint tuple. |
-| `legacyWrite` | Its guard requires a primary tuple or time-class change. A tuple change makes `rearms` advance C before setting legacy and dropping other entries. A class-only change advances C where the record is settled or its claim is current (`classRearms`); otherwise no current claim exists and C stays. Any retained claim is old. | C+1 for a tuple change; for a class-only change C+1 exactly when settled or the claim is current, else +0; preserve K, P and L. Alternating writes remain unbounded concretely. | Joint tuple. |
-| `legacyCarryMasked` | Enabled only on a masked in-progress projection. A current claim was created on completed entries; reaching this mask from it required a rearming H change. Thus any claim is already old before this metadata-only drop of Ext. | Preserve C, K, P, L and the time class. | None. |
-| `legacyObserve`, unclaimed | No claim before or after the fused old claim/mark; dropping Ext cannot falsify I1. | Copy C to L; C/P unchanged; K absent; time class kept. | Joint tuple. |
-| `legacyObserve`, claimed | Clears the claim before dropping Ext, so I1's antecedent is false. | C+1, clear K; preserve P, L and the time class; no publication. | Joint tuple after reclaim. |
+| `legacyWrite` | Its guard requires a primary tuple or time-class change. A tuple change makes `rearms` advance C before setting legacy and dropping other entries and the concluded value. A class-only change advances C where the record is settled or its claim is current (`classRearms`); otherwise no current claim exists and C stays. The build before hashes no concluded value, so dropping it advances nothing. Any retained claim is old. | C+1 for a tuple change; for a class-only change C+1 exactly when settled or the claim is current, else +0; preserve K, P and L. Alternating writes remain unbounded concretely. | Joint tuple. |
+| `legacyCarryMasked` | Enabled only on a masked in-progress projection. A current claim was created on completed entries; reaching this mask from it required a rearming H change. Thus any claim is already old before this metadata-only drop of Ext and the concluded value. | Preserve C, K, P, L and the time class. | None. |
+| `legacyObserve`, unclaimed | No claim before or after the fused old claim/mark; dropping Ext and the concluded value cannot falsify I1. | Copy C to L; C/P unchanged; K absent; time class kept. | Joint tuple. |
+| `legacyObserve`, claimed | Clears the claim before dropping Ext and the concluded value, so I1's antecedent is false. | C+1, clear K; preserve P, L and the time class; no publication. | Joint tuple after reclaim. |
 | `summarizePull`, skipped | Not ready or shared `settled` means no write, including no claim clearing. | Preserve C/P/L/K. | Outer `summary` only. |
-| `restorePull` before claim or publish | Its write triggers are time-free. Named projection changes follow `rearmProjections`; an H-changing write, or a class-only write, under a current claim therefore makes K<C. A hash-preserving derived bridge keeps I1 true, including a recreated evidence series without a guard. | Preserve P and K; may increment C once by `rearms` or `classRearms`; the written projection takes its derived time class. | Outer `summary` only. |
+| `restorePull` before claim or publish | Its write triggers are time-free. Named projection changes follow `rearmProjections`; an H-changing write, or a class-only write, under a current claim therefore makes K<C. A hash-preserving derived bridge keeps I1 true, including a recreated evidence series without a guard. | Preserve P and K; may increment C once by `rearms`, `concludedRearms` or `classRearms`; the written projection takes its derived time class and concluded value. | Outer `summary` only. |
 | Current-claim renew | Before the bridge, I1 gives nonlegacy input and the original H. The post-bridge generation/H recheck refuses any change and retains the old claim; a class-only bridge write advances C under the current claim, so the recheck refuses it too. Otherwise the same pass emits the same snapshot. | Emission copies C to P with K=C; marking clears K, crashing retains K=P=C. Refusal moves no P/K. | Outer `summary` only. |
-| Old-claim reclaim, then pre-claim bridge | Reclaim clears K; the bridge cannot create another claim because the cached generation CAS is now stale. | C+1 and clear K, then +0 for a restore-only bridge or +1 for `rearms` or `classRearms` (+1/+2 total); preserve P/L and emit nothing. | Once after the whole summary pass. |
+| Old-claim reclaim, then pre-claim bridge | Reclaim clears K; the bridge cannot create another claim because the cached generation CAS is now stale. | C+1 and clear K, then +0 for a restore-only bridge or +1 for `rearms`, `concludedRearms` or `classRearms` (+1/+2 total); preserve P/L and emit nothing. | Once after the whole summary pass. |
 | Unclaimed pre-claim bridge and `settle` | Every bridge write defers. Otherwise repaired restoration has supplied a nonlegacy record and unchanged H, so the fused claim+emission creates exactly that snapshot. Marking leaves no claim. | The only newly persistent claim is a crash publication: K=P=C. A normal publication copies C to P and clears K. | Outer `summary` only. |
-| `expire`, `startRead`, `publishRevision`, `crashBeforeRevisionMark` | Preserve the PR projection, its time class and the claim, even when evidence expires. | Preserve C/P/L/K. | None. |
+| `expire`, `startRead`, `publishRevision`, `crashBeforeRevisionMark` | Preserve the PR projection, its time class, its concluded value and the claim, even when evidence expires. | Preserve C/P/L/K. | None. |
 | `summary` (`publishSettlements`, `crashBeforeSettlementMark`) | Compose the cases above in PR 1, PR 2 order. Neither PR's generation feeds the other's. | No generation write beyond those cases; a P move never leaves an older claim. | Joint tuple after both raw visits and raw crash guard. |
 
 The table covers all 20 leaves, including initialization, and every internal generation writer.
@@ -257,12 +259,12 @@ A stored entry with no time takes any time; a stored start takes a start or a co
 At an equal time main's status rank decides, a completion above the other statuses.
 A write requires a change of the primary id, status, conclusion or time class.
 So a masked in-progress entry with no time takes both an in-progress observation, which supplies its start, and a queued observation with no time.
-A write drops the marker and `other_runs`, sets `legacy`, stores `o`'s own time class and represents schema 1.
+A write drops the marker, `other_runs` and the concluded value, sets `legacy`, stores `o`'s own time class and represents schema 1.
 It never writes evidence.
 `legacyObserve(p)` uses the same settled refusal as this build, so it cannot republish a generation either build already marked.
 On a completed, unsettled, unclaimed record it publishes the primary-only group on a separate channel and marks at C, dropping Ext with no increment.
 On a claimed record it instead reclaims only: C+1, clear claim, drop Ext and leave the legacy publication L unchanged.
-Both branches keep the primary entry and its time class.
+Both branches keep the primary entry and its time class and drop the concluded value.
 
 `rearmProjections` models both `rearm` and `sealRecord`: each snapshot-changing write of an existing record advances generation by 1, except a restoring-only write.
 Creation goes from 0 to 1.
@@ -275,7 +277,7 @@ Without active evidence guard entry is prior + 1, repeated guarded writes and a 
 The published entry remains separate from the projection; an outstanding claim retains its own generation through re-arms.
 
 `legacyCarryMasked(p)` models a metadata-only write by the build before.
-It drops `ext` while retaining the masked primary CI entry and its time class, moves no generation and adds no evidence input.
+It drops `ext` and the concluded value while retaining the masked primary CI entry and its time class, moves no generation and adds no evidence input.
 The record stays legacy.
 
 ### Primary entry time class
@@ -299,17 +301,41 @@ The build before's `legacyWrite` hashes neither side's `ext`, so its class-only 
 This rule covers the current verify-off rig only: its stores never set `WithVerify`, its claim checks refuse `Claim.Verify`, and no writer creates `Ext.Publishing`.
 The current-claim case does not cover production publishing marks without a claim; a verify-on, give-up or release extension needs its own model scope and proof.
 
+### Concluded value
+
+Each PR's primary entry keeps `concluded`, the run it keeps below its own (`Check.Concluded`): an id and a conclusion, or `NO_CONCLUDED`.
+This build stores it when it writes the record; the build before neither keeps nor hashes it.
+The model's conclusion domain has no skipped conclusion, so the value never decides a group or a settlement entry; it takes part in the snapshot, re-arming and the bridge.
+`projectionOf` derives it from the record and the value of the record the write replaces (the carried value).
+An entry projected completed concludes and keeps none.
+An entry projected in progress, also for an unresolved or guarded run or for a shared name masked by the other App's run, keeps the higher id of the highest readable run below it (completed, neither unresolved nor guarded) and the carried value.
+The carried value counts only below the entry, where its run is neither unresolved nor guarded and the series holds that run not completed or completed with the carried conclusion.
+
+Every change that bridges the PR records meets each record's carried value with the series' run of its id, after the change's own input, so a completion of that run in the same change meets it too (`carryConcluded`):
+
+- Against a run the series has not seen complete it changes nothing: it adds no run, no App and no guard, and only competes for `concluded`.
+- Against a completed run with the same conclusion it changes nothing.
+- Against a completed run with a different conclusion it is a second completed observation of that run: the run becomes unresolved at this version and asks a read, and `concluded` takes neither value.
+- Against an unresolved run it leaves the run unresolved.
+
+In the last two cases the record keeps the value in `carriedConflicts`, by run id and exact conclusion, until the series expires; a carried value equal to a kept entry changes nothing, also after a read settles the run.
+A bare read answer and an expiry write no PR projection, so neither recomputes a stored value.
+`concludedRearms` advances C once for a write of this build whose stored value differs, a regain of a value the build before dropped included, as `sealRecord` does.
+The model's records that keep a value have a primary that is not completed or is projected in progress, so no settlement or claim stands at that snapshot, and the restore that moves no generation, which needs a settled or claimed skipped primary, is left to the Go tests.
+`requiresRestore` and the renew comparison read no concluded value: they run only on a record whose stored primary is completed, which keeps none, and a derived value is set only where the derived primary is not completed, which they compare already.
+Skipped primaries, the whole-read hold, partial and unreadable answers against the value and the holds, repeated expiry, late completion and records from both older writers are covered by Go tests, not by the model.
+
 ## State and actions
 
 | State | Meaning |
 | --- | --- |
 | `github` | Source run states, the one conclusion change, all observations, listed PRs and whether the name has two Apps. |
-| `record` | Current evidence series, working source fields, provenance, holds, last full rows, guards, name's run, completeness and read ask. |
+| `record` | Current evidence series, working source fields, provenance, holds, last full rows, guards, name's run, completeness, read ask and kept carried-conflict entries. |
 | `seq` | Last committed head version, retained across expiry. |
 | `reached` | Highest genuine source statuses and resolved failures reached in the current series, and the name's highest id/source status. |
 | `reads` | Number of reads begun and at most one pending snapshot, its time and source boundary. |
 | `sender` | Owed frozen revisions, the publication awaiting a mark and the last published revision. |
-| `projections` | Each PR's persisted primary and other-App entries, the primary entry's time class, marker flags and legacy flag. |
+| `projections` | Each PR's persisted primary and other-App entries, the primary entry's time class and concluded value, marker flags and legacy flag. |
 | `settlements` | Each PR's generation, explicit claim `{present, gen}`, publication snapshot, highest published rank and emission-time `passSafe` observation. |
 | `legacySettlements` | The build before's separate publication channel. |
 | `events` | Expiry and crash counts. |
@@ -403,6 +429,7 @@ A read omitting a held rerun keeps its genuine sparse source state, omits it fro
 | `aReclaimBeforeARearmingBridgeAdvancesTwiceTest` | Reclaim plus a rearming bridge is exactly +2 C, no new claim and no emission. |
 | `aClaimedLegacyObserveOnlyReclaimsTest` | Frozen main's claimed pass only reclaims; its next unclaimed pass can publish and mark at C. |
 | `aLegacyPrimaryTimestampClearsOnRecreationTest` | After expiry a legacy in-progress write leaves PR 1's run 2 with a start time at C=3; recreation bridges it as a held display, so the derived entry has no time and another App's run 1, a class-only legacy-to-derived restore that advances C once to 4. |
+| `aConcludedOlderRunRearmsAQueuedPrimaryTest` | GitHub completes run 1 and creates rerun 2; the record is made from queued run 2 at C=1, then the older completed run 1 arrives: the entry stays queued but keeps run 1 as its concluded value, so C=2, as main's writer re-arms; the same run again and, after expiry, the carried value with queued run 2 and run 1 again keep the value and C=2. |
 
 No model-only trace establishes a production outcome.
 
@@ -412,7 +439,7 @@ No model-only trace establishes a production outcome.
 The manifest registers it as `go_tests` entry `replay` (`^TestTheFoldAgreesWithTheCIFoldModel$`) backing the hold property `foldAgrees`.
 All package tests run non-parallel.
 
-For the 15 deterministic schedules named in the plan, the adapter invokes the pinned `quint parse` (`--out` and `--source-map`) on the real `ci_fold.qnt`, verifies single-file closure and `ci_fold_core(NORMALIZE = false) as core`, preserves parsed argument expressions verbatim into single `val` bindings in generated `driver_<scheduleName>` modules, and writes one deterministic `tests/models/ci-fold/ci_fold_schedules.qnt` plus a copied `.github/ci-tools.yaml` inside a canonical `t.TempDir()` under a dedicated `t.Chdir` subtest so nothing is written into the checkout.
+For the 16 deterministic schedules named in the plan, the adapter invokes the pinned `quint parse` (`--out` and `--source-map`) on the real `ci_fold.qnt`, verifies single-file closure and `ci_fold_core(NORMALIZE = false) as core`, preserves parsed argument expressions verbatim into single `val` bindings in generated `driver_<scheduleName>` modules, and writes one deterministic `tests/models/ci-fold/ci_fold_schedules.qnt` plus a copied `.github/ci-tools.yaml` inside a canonical `t.TempDir()` under a dedicated `t.Chdir` subtest so nothing is written into the checkout.
 Each schedule asserts exact trace length `executableSteps + 1`, resolves `...Of(t)` helper picks against the unique pre-state pending read of time `t`, and compares `mbtStep` against the driver's independently exported `expectedCall`.
 Outside that subtest, sampled replay runs the unchanged concrete domain (`ci_fold`, seed `0x51ae`, 12 traces, 200 samples, 20 steps), requiring all 20 leaves (`init` and all 19 protocol leaves) and an observation of run 1 while run 2 is completed.
 

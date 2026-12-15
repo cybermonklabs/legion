@@ -74,8 +74,13 @@ module ci_fold_core {
     provenance: int, held: bool, full: RunText, guard: int, covered: bool }
   // An observation (read 0) or a read answer of one run, as CompareRun takes it.
   type Incoming = { status: int, conclusion: str, read: int, boundary: int }
+  // The run a check keeps below its own (Check.Concluded): its id and conclusion, id 0 for none.
+  type ConcludedRun = { id: int, conclusion: str }
   // The evidence record of the head in its current series. `named` is the name's run: the
   // highest check-run id the record holds (cievidence.NewestRunOfName), 0 for none.
+  // `carriedConflicts` keeps, by run id and exact conclusion, each pull request's concluded value
+  // the series took as a conflict of its run (carryConcluded), so bridging it again changes
+  // nothing, also after a read settles the run.
   type Record = {
     present: bool,
     series: int,
@@ -83,6 +88,7 @@ module ci_fold_core {
     named: int,
     complete: bool,
     readAsked: bool,
+    carriedConflicts: Set[ConcludedRun],
   }
   // A read of the whole head: its read time, its snapshot boundary (the head sequence when it
   // began) and GitHub's state of each run then.
@@ -114,9 +120,11 @@ module ci_fold_core {
   type Projected = { id: int, status: int, conclusion: str, guarded: bool }
   // A pull request's persisted record of the name: the name's run (`checks[name]`) with the class
   // of its one time (`observed_at`, `timeClass`), whether the marker holds it, whether the build
-  // before wrote the record last (`legacy`: no `ext`, schema 1), and the other App's newest run of
-  // a shared name (`ext.other_runs`), which keeps no time class: no re-arm or snapshot reads it.
-  type Projection = { id: int, status: int, conclusion: str, timeClass: int, guarded: bool, legacy: bool, other: Projected }
+  // before wrote the record last (`legacy`: no `ext`, schema 1), the other App's newest run of a
+  // shared name (`ext.other_runs`), which keeps no time class: no re-arm or snapshot reads it, and
+  // the concluded run the name's entry keeps (`checks[name].concluded`), stored when this build
+  // writes the record; the build before neither keeps nor hashes it.
+  type Projection = { id: int, status: int, conclusion: str, timeClass: int, guarded: bool, legacy: bool, other: Projected, concluded: ConcludedRun }
 
   // A settlement's entry for the name: the run of the highest check-run id, the name's group
   // (failed where any App's newest run of it failed), and whether the evidence held a run of the
@@ -161,7 +169,8 @@ module ci_fold_core {
     provenance: 0, held: false, full: NO_RUN_TEXT, guard: 0, covered: false }
   pure val NO_ENTRY: Entry = { id: 0, conclusion: NONE, unresolved: false }
   pure val NO_PROJECTED: Projected = { id: 0, status: ABSENT, conclusion: NONE, guarded: false }
-  pure val NO_PROJECTION: Projection = { id: 0, status: ABSENT, conclusion: NONE, timeClass: TIME_ABSENT, guarded: false, legacy: false, other: NO_PROJECTED }
+  pure val NO_CONCLUDED: ConcludedRun = { id: 0, conclusion: NONE }
+  pure val NO_PROJECTION: Projection = { id: 0, status: ABSENT, conclusion: NONE, timeClass: TIME_ABSENT, guarded: false, legacy: false, other: NO_PROJECTED, concluded: NO_CONCLUDED }
   pure val NO_PUBLISHED: Published = { generation: 0, entry: NO_ENTRY }
   pure val NO_CLAIM: Claim = { present: false, gen: 0 }
   pure val NO_SETTLEMENT: Settlement =
@@ -174,6 +183,7 @@ module ci_fold_core {
     named: 0,
     complete: false,
     readAsked: false,
+    carriedConflicts: Set(),
   }
 
   pure def newRecord(series: int): Record = { ...noRecord(series), present: true }
@@ -332,6 +342,26 @@ module ci_fold_core {
   pure def bridgedRecord(r: Record, ps: int -> Projection, at: int, active: bool): Record =
     bridgeProjection(bridgeProjection(r, ps.get(1), at, active), ps.get(2), at, active)
 
+  // A pull request's stored concluded value meets the series' run of its id after the change's
+  // own input, so a completion of that run in the same change meets it too. It is no source
+  // observation of a run the series has not seen complete, adds no run and seeds no guard. Against
+  // a completed run it is a second completed observation (takeRun): a different conclusion leaves
+  // the run unresolved and asks a read. The series keeps each value that changed a run, and each
+  // value it met while the run was unresolved, so bridging it again changes nothing.
+  pure def carryConcluded(r: Record, c: ConcludedRun, at: int): Record =
+    if (c.id == 0 or r.carriedConflicts.contains(c)) r
+    else {
+      val held = r.runs.get(c.id)
+      val taken = takeRun(held, { status: COMPLETED, conclusion: c.conclusion, read: 0, boundary: 0 }, at)
+      if (held.unresolved) { ...r, carriedConflicts: r.carriedConflicts.union(Set(c)) }
+      else if (sourceStatus(held) != COMPLETED or taken == held) r
+      else { ...r, runs: r.runs.set(c.id, taken), carriedConflicts: r.carriedConflicts.union(Set(c)), readAsked: true }
+    }
+
+  // The concluded values of every pull request's record, in PR order 1 then 2.
+  pure def carriedRecord(r: Record, ps: int -> Projection, at: int): Record =
+    carryConcluded(carryConcluded(r, ps.get(1).concluded, at), ps.get(2).concluded, at)
+
   // The highest check-run id that runs holds, or named where that is higher.
   pure def highest(runs: int -> Run, named: int): int =
     IDS.fold(named, (n, id) => if (id > n and runs.get(id).status != ABSENT) id else n)
@@ -357,8 +387,9 @@ module ci_fold_core {
       read: rd.time,
       boundary: rd.boundary,
     }, at), rd.answer.get(id), rd.boundary))
-    { ...base, runs: runs, named: highest(runs, base.named), complete: whole and not(anyHeld(runs)),
-      readAsked: anyUnresolved(runs) or anyGuarded(runs) or anyHeld(runs) }
+    val taken = carriedRecord({ ...base, runs: runs }, ps, at)
+    { ...taken, named: highest(taken.runs, base.named), complete: whole and not(anyHeld(taken.runs)),
+      readAsked: anyUnresolved(taken.runs) or anyGuarded(taken.runs) or anyHeld(taken.runs) }
   }
 
   // The record after an answer of a read that read GitHub not whole (RecordUnreadable), at the
@@ -368,7 +399,7 @@ module ci_fold_core {
   // read began (`last`, the head sequence before this change).
   pure def unreadableRecord(r: Record, rd: Read, ps: int -> Projection, last: int, at: int): Record = {
     val before = if (r.present) r else newRecord(r.series + 1)
-    val base = bridgedRecord(before, ps, at, r.present)
+    val base = carriedRecord(bridgedRecord(before, ps, at, r.present), ps, at)
     val newer = base != before or last > rd.boundary
     { ...base, complete: false, readAsked: newer and base.readAsked }
   }
@@ -426,12 +457,32 @@ module ci_fold_core {
   pure def timeClassOf(status: int): int =
     if (status == COMPLETED) TIME_COMPLETED else if (status == IN_PROGRESS) TIME_STARTED else TIME_ABSENT
 
+  // A run that concludes below a newer entry of its name (concludes): completed, and neither
+  // unresolved nor guarded. A display's lower bound is queued, so never one.
+  pure def readable(held: Run): bool = sourceStatus(held) == COMPLETED and not(held.unresolved) and held.guard == 0
+
+  // The concluded run of the name's entry (Check.Concluded, as main's applyCheckRun keeps it). An
+  // entry shown completed concludes and keeps none; one shown in progress, also for a hidden run,
+  // keeps the higher id of the highest readable run below it and the value its record carries. A
+  // carried value counts only below the entry, where its run is neither unresolved nor guarded and
+  // the series holds that run not completed or completed with the carried conclusion.
+  pure def concludedOf(r: Record, primary: Projected, carried: ConcludedRun): ConcludedRun =
+    if (primary.id == 0 or primary.status == COMPLETED) NO_CONCLUDED
+    else {
+      val lower = IDS.fold(NO_CONCLUDED, (c, id) =>
+        if (id < primary.id and id > c.id and readable(r.runs.get(id))) { id: id, conclusion: r.runs.get(id).conclusion } else c)
+      val candidate = carried.id > 0 and carried.id < primary.id and not(hiddenRun(r, carried.id))
+        and (sourceStatus(r.runs.get(carried.id)) != COMPLETED or r.runs.get(carried.id).conclusion == carried.conclusion)
+      if (candidate and carried.id > lower.id) carried else lower
+    }
+
   // evidenceCheck loses an unresolved or guarded completion's conclusion: the persisted PR entry is
   // in_progress with no conclusion, and the marker holds the run's id with no conclusion. For a
   // shared name the name's entry projects so while either App's newest run of it is unresolved or
-  // guarded. The entry's time class is the named run's own, from its unmasked status. A bare read
-  // answer changes no PR projection.
-  pure def projectionOf(r: Record, shared: bool): Projection = {
+  // guarded. The entry's time class is the named run's own, from its unmasked status. `carried` is
+  // the concluded value of the record this write replaces. A bare read answer changes no PR
+  // projection.
+  pure def projectionOf(r: Record, shared: bool, carried: ConcludedRun): Projection = {
     val other = otherOf(r, shared)
     val named = projectedRun(r, r.named, hiddenRun(r, r.named) or hiddenRun(r, other))
     {
@@ -442,11 +493,12 @@ module ci_fold_core {
       guarded: named.guarded,
       legacy: false,
       other: projectedRun(r, other, hiddenRun(r, other)),
+      concluded: concludedOf(r, named, carried),
     }
   }
 
   pure def project(ps: int -> Projection, prs: Set[int], r: Record, shared: bool): int -> Projection =
-    PULL_REQUESTS.mapBy(p => if (prs.contains(p)) projectionOf(r, shared) else ps.get(p))
+    PULL_REQUESTS.mapBy(p => if (prs.contains(p)) projectionOf(r, shared, ps.get(p).concluded) else ps.get(p))
 
   // The snapshot's entries of a projection: the name's entry, and the other App's run.
   pure def checkOf(o: Projection): Observation = { id: o.id, status: o.status, conclusion: o.conclusion }
@@ -508,6 +560,13 @@ module ci_fold_core {
     },
   }
 
+  // A change of the concluded value, which this build's snapshot hashes (State.Hash) and the build
+  // before neither keeps nor hashes. This build's write that regains a value the build before
+  // dropped re-arms too: the model's records that keep one never stand settled or claimed at that
+  // snapshot, so sealRecord's restore exemption never applies to them.
+  pure def concludedRearms(before: Projection, after: Projection): bool =
+    not(after.legacy) and before.concluded != after.concluded
+
   // Each snapshot-changing write of an existing record advances generation by one, except a
   // restoring-only write; a class-only write advances it where classRearms holds, and no write
   // advances it twice. Creation is 0 to 1; the build before's snapshot hash ignores `ext`.
@@ -515,7 +574,8 @@ module ci_fold_core {
     PULL_REQUESTS.mapBy(p => {
       val s = ss.get(p)
       val settledBefore = legacySettled(s, ls.get(p))
-      if (not(rearms(before.get(p), after.get(p), settledBefore) or classRearms(before.get(p), after.get(p), s, ls.get(p)))) s
+      if (not(rearms(before.get(p), after.get(p), settledBefore) or concludedRearms(before.get(p), after.get(p))
+        or classRearms(before.get(p), after.get(p), s, ls.get(p)))) s
       else { ...s, generation: s.generation + 1 }
     })
 
@@ -691,7 +751,7 @@ module ci_fold_core {
 
   // Every observation-created series is incomplete and asks a whole read, including queued.
   action recreate(o: Observation): bool = {
-    val r = observeRecord(bridgedRecord(newRecord(record.series + 1), projections, seq + 1, false), o, seq + 1)
+    val r = carriedRecord(observeRecord(bridgedRecord(newRecord(record.series + 1), projections, seq + 1, false), o, seq + 1), projections, seq + 1)
     all {
       not(record.present),
       github.inflight.contains(o),
@@ -703,7 +763,7 @@ module ci_fold_core {
   // The webhook names every listed PR. Even an equal/older input writes those projections,
   // while committing no evidence version unless the bridge or observation changes it.
   action observe(o: Observation): bool = {
-    val r = observeRecord(bridgedRecord(record, projections, seq + 1, true), o, seq + 1)
+    val r = carriedRecord(observeRecord(bridgedRecord(record, projections, seq + 1, true), o, seq + 1), projections, seq + 1)
     val ps = project(projections, github.pullRequests, r, github.shared)
     val generations = normalizeGenerations(rearmProjections(settlements, projections, ps, legacySettlements), legacySettlements)
     all {
@@ -857,7 +917,7 @@ module ci_fold_core {
   // change of its time alone advances the generation only where rearm does (classRearms). It never
   // writes the evidence record.
   action legacyWrite(p: int, o: Observation): bool = {
-    val ps = projections.set(p, { id: o.id, status: o.status, conclusion: o.conclusion, timeClass: timeClassOf(o.status), guarded: false, legacy: true, other: NO_PROJECTED })
+    val ps = projections.set(p, { id: o.id, status: o.status, conclusion: o.conclusion, timeClass: timeClassOf(o.status), guarded: false, legacy: true, other: NO_PROJECTED, concluded: NO_CONCLUDED })
     val generations = normalizeGenerations(rearmProjections(settlements, projections, ps, legacySettlements), legacySettlements)
     all {
       github.pullRequests.contains(p),
@@ -893,7 +953,7 @@ module ci_fold_core {
       reached' = reached,
       reads' = reads,
       sender' = sender,
-      projections' = projections.set(p, { ...o, guarded: false, legacy: true, other: NO_PROJECTED }),
+      projections' = projections.set(p, { ...o, guarded: false, legacy: true, other: NO_PROJECTED, concluded: NO_CONCLUDED }),
       settlements' = settlements,
       legacySettlements' = legacySettlements,
       events' = events,
@@ -921,7 +981,7 @@ module ci_fold_core {
       reached' = reached,
       reads' = reads,
       sender' = sender,
-      projections' = projections.set(p, { ...o, guarded: false, legacy: true, other: NO_PROJECTED }),
+      projections' = projections.set(p, { ...o, guarded: false, legacy: true, other: NO_PROJECTED, concluded: NO_CONCLUDED }),
       settlements' = generations.settlements,
       legacySettlements' = generations.legacySettlements,
       events' = events,
@@ -967,7 +1027,7 @@ module ci_fold_core {
     (o.status == COMPLETED and hiddenRun(r, o.id)) or (o.other.status == COMPLETED and hiddenRun(r, o.other.id))
 
   pure def requiresRestore(r: Record, o: Projection, shared: bool): bool = {
-    val derived = projectionOf(r, shared)
+    val derived = projectionOf(r, shared, o.concluded)
     val differs =
     r.present and (checkOf(o) != checkOf(derived) or otherCheckOf(o) != otherCheckOf(derived))
     (r.present and o.legacy) or differs
@@ -980,9 +1040,9 @@ module ci_fold_core {
     else {
       val active = pass.evidence.present
       val base = if (active) pass.evidence else newRecord(pass.evidence.series + 1)
-      val trial = bridgeProjection(base, o, pass.sequence + 1, active)
+      val trial = carryConcluded(bridgeProjection(base, o, pass.sequence + 1, active), o.concluded, pass.sequence + 1)
       if (trial != pass.evidence or gated(pass.evidence, o) or requiresRestore(pass.evidence, o, shared)) {
-        val r = bridgedRecord(base, pass.projections, pass.sequence + 1, active)
+        val r = carriedRecord(bridgedRecord(base, pass.projections, pass.sequence + 1, active), pass.projections, pass.sequence + 1)
         val ps = project(pass.projections, Set(p), r, shared)
         val ss = rearmProjections(pass.settlements, pass.projections, ps, ls)
         // A rewrite the evidence already accounts for commits no evidence version.
@@ -1701,7 +1761,7 @@ module ci_fold {
       .then(core::publishSettlements)
       .expect(core::seq == 3)
       .then(core::observe(core::completed(1, core::FAILURE)))
-      .expect(core::seq == 3 and core::record.runs.get(1).guard == 0 and not(core::record.readAsked) and core::projections.get(1) == { id: 1, status: core::COMPLETED, conclusion: core::FAILURE, timeClass: core::TIME_COMPLETED, guarded: false, legacy: false, other: core::NO_PROJECTED })
+      .expect(core::seq == 3 and core::record.runs.get(1).guard == 0 and not(core::record.readAsked) and core::projections.get(1) == { id: 1, status: core::COMPLETED, conclusion: core::FAILURE, timeClass: core::TIME_COMPLETED, guarded: false, legacy: false, other: core::NO_PROJECTED, concluded: core::NO_CONCLUDED })
       .then(core::publishSettlements)
       .expect(core::settlements.get(1).published.entry == { id: 1, conclusion: core::FAILURE, unresolved: false } and core::settlements.get(1).published.generation > 1 and core::neverBackward)
 
@@ -2454,14 +2514,47 @@ module ci_fold {
       .then(core::expire)
       .then(core::legacyWrite(1, { id: 2, status: core::IN_PROGRESS, conclusion: core::NONE }))
       .expect(core::projections.get(1) == { id: 2, status: core::IN_PROGRESS, conclusion: core::NONE,
-          timeClass: core::TIME_STARTED, guarded: false, legacy: true, other: core::NO_PROJECTED }
+          timeClass: core::TIME_STARTED, guarded: false, legacy: true, other: core::NO_PROJECTED, concluded: core::NO_CONCLUDED }
         and core::settlements.get(1).generation == 3 and not(core::settlements.get(1).claim.present)
         and not(core::settled(core::settlements.get(1), core::legacySettlements.get(1))))
       .then(core::recreate(core::completed(1, core::SUCCESS)))
       .expect(core::projections.get(1) == { id: 2, status: core::IN_PROGRESS, conclusion: core::NONE,
           timeClass: core::TIME_ABSENT, guarded: true, legacy: false,
-          other: { id: 1, status: core::IN_PROGRESS, conclusion: core::NONE, guarded: true } }
+          other: { id: 1, status: core::IN_PROGRESS, conclusion: core::NONE, guarded: true }, concluded: core::NO_CONCLUDED }
         and core::settlements.get(1).generation == 4)
+
+  // GitHub completes run 1 and creates its rerun 2; the record is made from queued run 2, then the
+  // older completed run 1 arrives. The primary stays queued, but it keeps run 1 as its concluded
+  // run, which moves its snapshot and generation as main's applyCheckRun does; the same run again
+  // changes nothing. After expiry the bridge carries that value, so the queued primary keeps its
+  // snapshot and generation, also when run 1 arrives again.
+  run aConcludedOlderRunRearmsAQueuedPrimaryTest =
+    core::init
+      .then(core::advance(1))
+      .then(core::advance(1))
+      .then(core::rerun)
+      .then(core::recreate(core::QUEUED_2))
+      .expect(core::seq == 1 and core::projections.get(1) == { id: 2, status: core::QUEUED, conclusion: core::NONE,
+          timeClass: core::TIME_ABSENT, guarded: false, legacy: false, other: core::NO_PROJECTED, concluded: core::NO_CONCLUDED }
+        and core::settlements.get(1).generation == 1)
+      .then(core::observe(core::completed(1, core::SUCCESS)))
+      .expect(core::seq == 2 and core::projections.get(1) == { id: 2, status: core::QUEUED, conclusion: core::NONE,
+          timeClass: core::TIME_ABSENT, guarded: false, legacy: false, other: core::NO_PROJECTED,
+          concluded: { id: 1, conclusion: core::SUCCESS } }
+        and core::settlements.get(1).generation == 2)
+      .then(core::observe(core::completed(1, core::SUCCESS)))
+      .expect(core::seq == 2 and core::projections.get(1).concluded == { id: 1, conclusion: core::SUCCESS }
+        and core::settlements.get(1).generation == 2)
+      .then(core::expire)
+      .then(core::recreate(core::QUEUED_2))
+      .expect(core::seq == 3 and core::record.runs.get(1) == core::NOT_HELD and core::record.carriedConflicts == Set()
+        and core::projections.get(1).status == core::QUEUED
+        and core::projections.get(1).concluded == { id: 1, conclusion: core::SUCCESS }
+        and core::settlements.get(1).generation == 2)
+      .then(core::observe(core::completed(1, core::SUCCESS)))
+      .expect(core::seq == 4 and core::record.runs.get(1).status == core::COMPLETED and not(core::record.runs.get(1).unresolved)
+        and core::record.carriedConflicts == Set() and core::projections.get(1).concluded == { id: 1, conclusion: core::SUCCESS }
+        and core::settlements.get(1).generation == 2 and core::neverBackward)
 }
 
 // TLC sees only this instance, with jointly ranked live names and constant diagnostics.
