@@ -100,4 +100,80 @@ def WaitingAttestationPlaceCandidate (s : State) (task : String) (place : Int64)
     ∃ target ∈ s.tasks, target.id = task ∧ target.state = TaskRunning ∧
       target.wait = WaitAttestation ∧ place = target.«at» + 1
 
+/-! ## The task of an id -/
+
+theorem taskIndex_loop (id : String) : ∀ (l : List Task) (k : Nat),
+    (Id.run (forIn l ((none : Option (Nat × Bool)), k) fun t (p : Option (Nat × Bool) × Nat) =>
+      if (t.id == id) = true then pure (ForInStep.done (some (p.2, true), p.2))
+      else pure (ForInStep.yield (none, p.2 + 1)))).1 =
+      (l.findIdx? (fun t => t.id == id)).map (fun j => (j + k, true))
+  | [], k => rfl
+  | a :: l, k => by
+    simp only [List.forIn_cons]
+    by_cases ha : (a.id == id) = true
+    · simp [ha, List.findIdx?_cons]
+    · have := taskIndex_loop id l (k + 1)
+      simp only [ha, Bool.false_eq_true, ↓reduceIte] at this ⊢
+      simp only [List.findIdx?_cons, ha, Bool.false_eq_true, ↓reduceIte, Option.map_map]
+      refine this.trans ?_
+      congr 1
+      funext j
+      simp only [Function.comp, Nat.add_assoc, Nat.add_comm 1 k]
+
+theorem taskIndex_eq (l : List Task) (id : String) :
+    taskIndex l id = match l.findIdx? (fun t => t.id == id) with
+      | some j => (j, true)
+      | none => (0, false) := by
+  have h := taskIndex_loop id l 0
+  unfold taskIndex
+  simp only [Id.run_bind] at h ⊢
+  rw [h]
+  cases l.findIdx? (fun t => t.id == id) <;> rfl
+
+/-- The task `taskIndex` finds is a task of the list with that id. -/
+theorem taskIndex_found {l : List Task} {id : String} (h : (taskIndex l id).2 = true) :
+    (taskIndex l id).1 < l.length ∧ l.getD (taskIndex l id).1 default ∈ l ∧
+      (l.getD (taskIndex l id).1 default).id = id := by
+  rw [taskIndex_eq] at h ⊢
+  rcases hf : l.findIdx? (fun t => t.id == id) with _ | j
+  · simp [hf] at h
+  · obtain ⟨hj, hp, -⟩ := List.findIdx?_eq_some_iff_getElem.mp hf
+    simp only [hf, List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hj, Option.getD_some]
+    exact ⟨hj, List.getElem_mem hj, by simpa using hp⟩
+
+/-- Where `taskIndex` finds none, no task of the list has that id. -/
+theorem taskIndex_absent {l : List Task} {id : String} (h : (taskIndex l id).2 = false) :
+    ∀ t ∈ l, t.id ≠ id := by
+  rw [taskIndex_eq] at h
+  rcases hf : l.findIdx? (fun t => t.id == id) with _ | j
+  · intro t ht hid
+    have := List.findIdx?_eq_none_iff.mp hf t ht
+    simp [hid] at this
+  · simp [hf] at h
+
+theorem taskIndex_ids {l l' : List Task} (h : l.map (·.id) = l'.map (·.id)) (id : String) :
+    taskIndex l id = taskIndex l' id := by
+  have e : ∀ m : List Task, m.findIdx? (fun t => t.id == id) = (m.map (·.id)).findIdx? (· == id) := by
+    intro m
+    rw [List.findIdx?_map]
+    rfl
+  rw [taskIndex_eq, taskIndex_eq, e l, e l', h]
+
+theorem set_getD_self {α : Type} [Inhabited α] : ∀ (l : List α) (i : Nat), l.set i (l.getD i default) = l
+  | [], _ => rfl
+  | a :: l, 0 => by simp
+  | a :: l, i + 1 => by
+    simp only [List.set_cons_succ, List.getD_cons_succ]
+    rw [set_getD_self l i]
+
+theorem map_id_set {l : List Task} {i : Nat} {x : Task} (h : (l.getD i default).id = x.id) :
+    (l.set i x).map (·.id) = l.map (·.id) := by
+  rw [List.map_set]
+  conv => rhs; rw [← set_getD_self l i, List.map_set]
+  rw [h]
+
+theorem getD_set_self {α : Type} [Inhabited α] {l : List α} {i : Nat} {x : α} (h : i < l.length) :
+    (l.set i x).getD i default = x := by
+  simp [List.getD_eq_getElem?_getD, h]
+
 end Workflow.C5Frames
