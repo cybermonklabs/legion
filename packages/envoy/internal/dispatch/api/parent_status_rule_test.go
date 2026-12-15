@@ -1066,12 +1066,12 @@ func TestARelationshipWhoseParentIsListedHoldsTheRuleOverAChildOfAnUnlistedProje
 	})
 }
 
-// TestARelationshipWhoseParentIsUnlistedIsOutsideTheRule: under a parent of a project the setting
+// TestARelationshipWhoseParentIsUnlistedIsOutsideTheRule: under a root of a project the setting
 // does not list, a child of a listed project is outside the rule until the parent's project is
 // listed: the parent's close over that open child is taken, the child's reopen under the closed
 // parent is taken and leaves the parent closed, since no issue of an unlisted project is
 // reopened, and a create or a move of an open issue of the listed project under the closed parent
-// is taken.
+// is taken, since no closed issue of a listed project stands above it.
 func TestARelationshipWhoseParentIsUnlistedIsOutsideTheRule(t *testing.T) {
 	t.Parallel()
 	rig := newListedRuleRig(t)
@@ -1110,4 +1110,34 @@ func TestARelationshipWhoseParentIsUnlistedIsOutsideTheRule(t *testing.T) {
 		rig.requireIssue(t, moved, "todo", parent)
 		rig.requireIssue(t, parent, "done", "")
 	})
+}
+
+// TestACreateOrMoveUnderAClosedParentIsRefusedWhileAListedClosedIssueAboveWouldGainAnOpenOne: rule
+// 1 holds for each closed issue of a listed project over every issue below it, not only over its
+// children. Under a closed parent of an unlisted project that stands under a closed issue of a
+// listed project, a create of an issue of either project, and a move of an open issue under that
+// parent, are refused 409 PARENT_STATUS_CONFLICT, since the listed grandparent would gain an open
+// issue below it. A create reopens nothing: the parent and the grandparent stay closed, and the
+// moved issue keeps no new parent.
+func TestACreateOrMoveUnderAClosedParentIsRefusedWhileAListedClosedIssueAboveWouldGainAnOpenOne(t *testing.T) {
+	t.Parallel()
+	rig := newListedRuleRig(t)
+	grandparent := rig.fileIn(t, ruleProject, "Listed grandparent closed over a closed unlisted parent", "in_progress", "")
+	parent := rig.fileIn(t, ruleUnlistedProject, "Unlisted parent closed under it", "done", grandparent)
+	setIssueStatus(t, rig.handler, grandparent, "done")
+	moved := rig.fileIn(t, ruleProject, "Listed open issue kept off the closed parent", "todo", "")
+	for _, write := range []ruleWrite{
+		{http.MethodPost, "/api/v1/issues", map[string]any{"project": ruleProject, "title": "Listed child filed under the closed parent", "parent": parent, "force": true}},
+		{http.MethodPost, "/api/v1/issues", map[string]any{"project": ruleUnlistedProject, "title": "Unlisted child filed under the closed parent", "parent": parent, "force": true}},
+		patchOf(moved, map[string]any{"parent": parent}),
+	} {
+		requireRefusedByTheRule(t, write, rig.send(t, write))
+	}
+	rig.requireIssue(t, grandparent, "done", "")
+	rig.requireIssue(t, parent, "done", grandparent)
+	rig.requireIssue(t, moved, "todo", "")
+	var children int
+	if err := rig.database.Pool.QueryRow(context.Background(), `select count(*) from issues where parent_key = $1`, parent).Scan(&children); err != nil || children != 0 {
+		t.Errorf("the refused writes left %d issues under %s (%v), want none", children, parent, err)
+	}
 }
