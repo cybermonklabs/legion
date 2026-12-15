@@ -35,7 +35,10 @@ import {
   arrayParamHas,
   attachWaitCase,
   awaitQuietComments,
+  BACKLOG_COHORT_CHUNK,
+  BACKLOG_COHORT_LIMIT,
   type BootCohort,
+  BUDGET_DEBT,
   beginAttempt,
   blockIndexPasses,
   bootServer,
@@ -44,6 +47,7 @@ import {
   boundedShutdownEvidence,
   browserDeleteUpdate,
   browserParagraphUpdate,
+  budgetRate,
   CONCURRENT_INDEX_BUILD,
   COPY_RULE_APPLICATIONS,
   type CommentListBuild,
@@ -55,8 +59,10 @@ import {
   changedWindowMarkdown,
   chooseKeptList,
   claimCommitCase,
+  claimDriveSpec,
   cohortBackends,
   cohortBoot,
+  cohortChunks,
   commentListFormPair,
   commentListKept,
   commentListReach,
@@ -66,10 +72,14 @@ import {
   commentListSpeedSummary,
   commentListUnwarmed,
   commitWrote,
+  completionProbe,
   confirmCohort,
   contentionVerdict,
+  coverageDriveSpec,
   DECISIONS_STEP_HELD,
   type DrainPoll,
+  debtTokenRead,
+  debtWrittenRead,
   defaultWaitGrade,
   drainRetired,
   drainSettled,
@@ -77,6 +87,7 @@ import {
   endSite,
   estimateMs,
   type FillBatch,
+  FOREIGN_IDENTITY,
   fillBatchCase,
   fillBatchOf,
   fillsSettled,
@@ -87,12 +98,14 @@ import {
   IN_HOLD_EMBEDDED,
   intendedWaiters,
   invocationWitness,
+  KEY_FILL_STAGE,
+  KEY_FILL_TARGET,
   type LivenessHistory,
   type LivenessOwner,
+  LONGEST_WRITER_BOUND_S,
   type LoadSpanRead,
   type LoggedWindow,
   livenessCase,
-  livenessProbe,
   lockWaitBudget,
   lockWaitOwners,
   lockWaitSchedule,
@@ -115,8 +128,13 @@ import {
   type NodePauseInput,
   newLockWaitsFile,
   notApplicableAtBase,
+  OWED_CLAIMED,
+  OWED_STAGE,
+  OWED_TEXT_HASH,
   type OwnerSource,
   observationHealth,
+  owedDriveSpec,
+  owedRetryDriveSpec,
   ownerlessRefusals,
   type ParkedRead,
   PUBLISHER_HOLD_SHARE_STATEMENT,
@@ -136,6 +154,7 @@ import {
   type RefusalBacklogRecord,
   type RefusedOwner,
   type RestartAdmission,
+  ROW_CLAIMED,
   readRollbackRows,
   readWitnessMissing,
   reconcileEvidence,
@@ -144,9 +163,11 @@ import {
   refusalBacklogSection,
   refusedAfterMs,
   relationWaitMs,
+  renewDriveSpec,
   restartAuxServer,
   retireCohort,
   retireIntake,
+  retryDriveSpec,
   rollbackLines,
   rollbackTable,
   rowHoldStatements,
@@ -157,6 +178,8 @@ import {
   type ServerTransaction,
   SITES,
   type SmallCase,
+  SOURCE_COPIED,
+  type StagedProof,
   SWEEP_ELIGIBILITY_MARGIN_S,
   samplerCoverage,
   searchExclusionCase,
@@ -177,8 +200,10 @@ import {
   statementExecutions,
   statementLogWitness,
   storageGate,
+  stubBatches,
   type TryDrive,
   taskProgressProof,
+  throttleSlot,
   transactionEvidence,
   tryDriveCase,
   tryDriveOrder,
@@ -189,6 +214,8 @@ import {
   type WaitSampling,
   type WindowRow,
   type WindowState,
+  WRITER_BOUNDS,
+  type WriterDrive,
   waitProblems,
   watchProtectedRead,
   windowInvocations,
@@ -199,6 +226,8 @@ import {
   withPostWindowStorage,
   withSamplerCoverage,
   writeLockWaits,
+  writerDriveProof,
+  writerDriveReason,
   writerName,
   writerReach,
 } from "./short-transactions";
@@ -1556,19 +1585,25 @@ function flatBacklog(fromUs: number, toUs: number): RefusalBacklogRecord {
     unattached_projects: null,
     task_progress_drift: null,
   });
-  const cohort = (ids: string[]) => ({ owed: ids.length, ids, left_us: ids.map(() => toUs) });
+  const cohort = (ids: string[]) => ({
+    owed: ids.length,
+    ids,
+    left_sample: ids.map(() => 1),
+    truncated: false,
+  });
+  const read = (atUs: number) => ({ from_us: atUs, to_us: atUs + 1000 });
   return {
-    schema: "short-transactions/refusal-backlog/v3",
+    schema: "short-transactions/refusal-backlog/v4",
     every_s: 60,
     started_us: fromUs,
     ended_us: toUs,
     samples: [
-      { at_us: fromUs, figures, ages_s: ages(30, 20), errors: {} },
-      { at_us: toUs, figures, ages_s: ages(5, 3), errors: {} },
+      { at_us: fromUs, figures, ages_s: ages(30, 20), errors: {}, cohorts_read: read(fromUs) },
+      { at_us: toUs, figures, ages_s: ages(5, 3), errors: {}, cohorts_read: read(toUs) },
     ],
     cohorts: {
-      pending_embeddings: cohort(Array.from({ length: 40 }, (_, index) => `issue\tA-${index}`)),
-      owed_issues: cohort(["B-1", "B-2"]),
+      pending_embeddings: cohort(Array.from({ length: 40 }, (_, index) => `issue\tA-${index}\t1`)),
+      owed_issues: cohort(["\tB-1\t1", "\tB-2\t1"]),
       owner_repairs: cohort([]),
       unattached_projects: cohort([]),
       task_progress_drift: cohort([]),
@@ -15410,14 +15445,19 @@ test("G3: the post-window bounds count the comment-list step, two boots, the war
   );
   // Two boots of 300 s, the warm-ups' 600 s, the reads' 1200 s, the stops' 45 s and a minute.
   expect(bounds.comment_list_s).toBe(2505);
-  // Three try drives, each a 120 s reach, a 6 s hold and a 180 s wait for the cursor (918); B1's
-  // 1,200 s span and a cold reset (1,500); B2's copy and build of 1,800 s each, a cold reset, its
-  // 120 s PATCH and its 180 s wait for the write (4,200); B6's cold reset and 600 s span (900);
-  // B4's control hold, its 120 s reach and 6 s hold, its 180 s wait and its 120 s PATCH (432);
-  // B3's cold reset and 180 s span (480); B5's 240 s span and an owner's 180 s bound past it (420);
-  // twelve statement logs, each two 10 s reloads and three 5 s settling reads (420); and 30
-  // statements of 60 s (1,800).
-  expect(bounds.meaning_cases_s).toBe(11070);
+  // Three fill try drives, each a 120 s reach, a 6 s hold and a 200 s wait for its row's copy
+  // (978); the claim, owed and coverage drives, each its reach (120, 120, 780 s), a 6 s hold, its
+  // writer's bound (10, 200, 780 s) and the commit's 200 s for the work to come through (2,628);
+  // the renewal, retry and owed-retry drives, each three stagings of two budget waits (150, 45,
+  // 45 s) with their claim's 30 s and 15 s past the call, a 6 s hold and a 125 s claim, then its
+  // writer's bound and the commit's (4,494); B1's 1,200 s span and a cold reset (1,500); B2's
+  // copy and build of 1,800 s each, a cold reset, its 120 s PATCH and its 200 s wait for the write
+  // (4,220); B6's cold reset and 600 s span (900); B4's control hold, its 120 s reach and 6 s hold,
+  // its 200 s wait and its 120 s PATCH (452); B3's cold reset and 180 s span (480); B5's 780 s
+  // span, the longest writer's 780 s bound past it and the commit's 200 s (1,760); twelve statement
+  // logs, each two 10 s reloads and three 5 s settling reads (420); and 30 statements of 60 s
+  // (1,800).
+  expect(bounds.meaning_cases_s).toBe(19632);
   expect(bounds.total_s).toBe(
     bounds.small_cases_s +
       bounds.meaning_cases_s +
@@ -18241,8 +18281,8 @@ test("R12 A3: a partition attach open past 5 s in the measured window fails the 
 const MEANING_INVOCATION = { what: "w", started_us: 0, ended_us: 0, status: null, detail: "" };
 
 /**
- * meaningFigures is one server transaction of a case: 300 ms long by its commit timestamp, its own
- * lines as long, 1,000 pages read or hit.
+ * meaningFigures is one server transaction of a case: its start logged, its upper end 300 ms after
+ * it, its own lines as long, 1,000 pages read or hit.
  */
 function meaningFigures(key: string, change: Partial<MeaningFigures> = {}): MeaningFigures {
   return {
@@ -18257,8 +18297,8 @@ function meaningFigures(key: string, change: Partial<MeaningFigures> = {}): Mean
     blocks_touched: 1000,
     unsized: [],
     started_ms: 1000,
+    start_logged: true,
     length_ms: 300,
-    end_proven: true,
     ran_ms: change.length_ms ?? 300,
     ...change,
   };
@@ -18427,8 +18467,8 @@ function serverTx(change: Partial<ServerTransaction> = {}): ServerTransaction {
     xid: null,
     app: "envoy-dispatch",
     started_ms: 1000,
+    start_logged: true,
     ended_ms: 1300,
-    end_proven: true,
     last_ms: change.ended_ms ?? 1300,
     outcome: "committed",
     statements: [],
@@ -18618,7 +18658,7 @@ test("R13 B2: the server's commit is found by the issue it carries and counts on
   expect(commitWrote(commit(1, "rolled back"))).toBe(false);
 });
 
-test("R13 D: a fill try drive passes where the server's batch in the hold was refused within 1 s and a later batch wrote after the release; an unbounded wait, a late refusal, a failure or no write after fails, and a hold not past 5 s or a batch that never met the lock proves nothing", () => {
+test("R13 D: a fill try drive passes where the server's batch in the hold was refused within 1 s and the held row's copy was written after the release; an unbounded wait, a late refusal, a failure or no copy after fails, and a hold not past 5 s or a batch that never met the lock proves nothing", () => {
   const drive = (change: Partial<TryDrive> = {}): TryDrive => ({
     holder: "begin; select 1",
     held_ms: 6000,
@@ -18632,7 +18672,8 @@ test("R13 D: a fill try drive passes where the server's batch in the hold was re
     },
     after: { key: "7@1#3/2", length_ms: 300, written: 180 },
     refusals: [],
-    passed_us: null,
+    copied_us: 9,
+    passed_us: 8,
     observed_us: 0,
     ...change,
   });
@@ -18663,8 +18704,8 @@ test("R13 D: a fill try drive passes where the server's batch in the hold was re
       during: { key: "k", length_ms: 30, refused_after_ms: null, outcome: "error", detail: "boom" },
     }).reasons
   ).toEqual(["the server's batch in the hold failed otherwise than by a refusal: boom"]);
-  expect(judged({ after: null }).reasons).toEqual([
-    "no batch of the server's fill wrote rows within 180 s of the release",
+  expect(judged({ copied_us: null, passed_us: null }).reasons).toEqual([
+    `the held row's copy was not written with its vector, model and owner within ${WRITER_BOUNDS.commit.bound_s} s of the release`,
   ]);
   expect(judged({ held_ms: 4000 }).verdict).toBe("unproven");
   expect(judged({ during: null }).verdict).toBe("unproven");
@@ -18740,13 +18781,15 @@ function logAt(seconds: number): number {
   return Date.parse("2026-12-14T05:00:00.000Z") + seconds * 1000;
 }
 
-test("R14 3: a committed server transaction with an xid ends at its commit timestamp; one with none, or ended in an error, only by the next line its backend logged, so an end bounded past the case's bound is unproven and one its own lines prove long fails", () => {
+test("R14 3: a server transaction with no xid, or ended in an error, ends only at the next line its backend logged, so an end bounded past the case's bound is unproven and one its own lines prove long fails", () => {
   const text = "select last_id, changed from public.meaning_vectors_repair_owner_batch($1, $2)";
   const plan = `duration: 290.000 ms  plan:\n\tQuery Text: ${text}\n\tFunction Scan on meaning_vectors_repair_owner_batch  (actual rows=1.00 loops=1)\n\t  Buffers: shared hit=30 read=6`;
   const log = [
+    witnessLine("05.000", 31, "9/4", "LOG", `duration: 0.500 ms  bind s1: ${text}`),
     witnessLine("05.000", 31, "9/4", "LOG", `execute s1: ${text}`),
     witnessLine("05.300", 31, "9/4", "LOG", plan, 812),
     witnessLine("05.300", 31, "9/4", "LOG", "duration: 300.000 ms", 812),
+    witnessLine("06.000", 32, "8/2", "LOG", `duration: 0.500 ms  bind s1: ${text}`),
     witnessLine("06.000", 32, "8/2", "LOG", `execute s1: ${text}`),
     witnessLine("06.001", 32, "8/2", "ERROR", "canceling statement due to lock timeout"),
     witnessLine("06.001", 32, "8/2", "STATEMENT", text),
@@ -18761,18 +18804,12 @@ test("R14 3: a committed server transaction with an xid ends at its commit times
   expect(tx("9/4", read)).toMatchObject({
     xid: "812",
     outcome: "committed",
+    started_ms: logAt(5) - 0.5,
+    start_logged: true,
     ended_ms: logAt(9),
-    end_proven: false,
     last_ms: logAt(5.3),
   });
-  expect(tx("8/2", read)).toMatchObject({
-    outcome: "rolled back",
-    ended_ms: logAt(6.002),
-    end_proven: false,
-  });
-  const proven = withCommitTimes(read, new Map([["812", logAt(5.35)]]));
-  expect(tx("9/4", proven)).toMatchObject({ ended_ms: logAt(5.35), end_proven: true });
-  expect(tx("8/2", proven)).toMatchObject({ end_proven: false });
+  expect(tx("8/2", read)).toMatchObject({ outcome: "rolled back", ended_ms: logAt(6.002) });
   const judged = (transactions: ServerTransaction[]) =>
     meaningBoundedCase(
       "meaning-repair-cold",
@@ -18783,19 +18820,17 @@ test("R14 3: a committed server transaction with an xid ends at its commit times
       MEANING_INVOCATION,
       {}
     );
-  expect(judged(proven)).toMatchObject({ verdict: "pass", reasons: [] });
-  // The undo control: with no commit timestamp the repair is bounded only at 4,000 ms.
   expect(judged(read)).toMatchObject({
     verdict: "unproven",
     reasons: [
-      `${tx("9/4", read).key}'s end is only bounded, by the next line its backend logged 4000 ms after its start, not under 2500 ms`,
+      `${tx("9/4", read).key}'s upper end, the next line its backend logged, came 4001 ms after its start, not under 2500 ms`,
     ],
   });
   const bounded = (change: Partial<MeaningFigures>) =>
     meaningBoundedCase(
       "c",
       "s",
-      [meaningFigures("7@1#3/9", { end_proven: false, length_ms: 4000, ...change })],
+      [meaningFigures("7@1#3/9", { length_ms: 4000, ...change })],
       2500,
       0.687,
       MEANING_INVOCATION,
@@ -18811,7 +18846,6 @@ test("R14 3: a committed server transaction with an xid ends at its commit times
   const rowTry =
     "select set_config('lock_timeout', $1, true), set_config('statement_timeout', $1, true)";
   const probe = serverTx({
-    end_proven: false,
     ended_ms: 4000,
     last_ms: 2000,
     statements: [
@@ -18829,7 +18863,6 @@ test("R14 3: a committed server transaction with an xid ends at its commit times
   expect(defaultWaitGrade({ ...probe, last_ms: 3500 })).toBe("protected");
   // A refusal is timed by its error line, which ends its lock wait, whatever its bound end.
   const refusal = serverTx({
-    end_proven: false,
     ended_ms: 6000,
     outcome: "rolled back",
     statements: [{ text: "with v as (select 1)", params: null, at_ms: 1000, ended_ms: null }],
@@ -18851,6 +18884,7 @@ test("R14 3: a committed server transaction with an xid ends at its commit times
     },
     after: { key: "7@1#3/2", length_ms: 300, written: 180 },
     refusals: [],
+    copied_us: 9,
     passed_us: null,
     observed_us: 0,
   };
@@ -19042,7 +19076,6 @@ test("R14 6: a bounded case keeps every attempt: a refusal is exempt only where 
   const refusal = (key: string, change: Partial<MeaningFigures> = {}) =>
     meaningFigures(key, {
       error: "canceling statement due to lock timeout",
-      end_proven: false,
       length_ms: 4,
       ran_ms: 2,
       ...change,
@@ -19149,7 +19182,7 @@ test("R13 B4: at the head no server transaction waits on the held default partit
   ).toMatchObject({
     verdict: "fail",
     reasons: [
-      "the issue's copy was not written within 180 s of the release, though its writer was refused 1 times",
+      `the issue's copy was not written within ${WRITER_BOUNDS.commit.bound_s} s of the release, though its writer was refused 1 times`,
     ],
   });
   expect(judged({ landed_us: LOAD_END + 3 * S }).reasons).toEqual([
@@ -19167,13 +19200,21 @@ function livenessHistory(...events: [number, "refused" | "written"][]): Liveness
   return events.map(([at, what]) => ({ at_us: at * S, what }));
 }
 
-test("R14 7: the liveness record of every converted writer comes from the staged drives and B5 together: each owed period must end in its own debt written within 180 s, and a writer never seen refused and then written leaves it unproven", () => {
+test("R14 7: the liveness record of every converted writer comes from the staged drives and B5 together: each owed period must end in its own debt written within its writer's bound, and a writer never seen refused and then written leaves it unproven", () => {
   const owner = (
     site: string,
     name: string,
     history: LivenessHistory,
     observedS = 1000
-  ): LivenessOwner => ({ site, owner: name, source: "B5", history, observed_us: observedS * S });
+  ): LivenessOwner => ({
+    site,
+    owner: name,
+    source: "B5",
+    history,
+    tokens: history.filter((event) => event.what === "refused").map(() => '{"captured":true}'),
+    completed_us: history.at(-1)?.what === "written" ? (history.at(-1)?.at_us ?? null) : null,
+    observed_us: observedS * S,
+  });
   const written = livenessHistory([0, "refused"], [2, "written"]);
   const all = MAIN_WAITS_TRY_SITES.map((site) => owner(site, `issue/${site}`, written));
   expect(livenessCase(all, {}, [], MEANING_INVOCATION)).toMatchObject({
@@ -19192,7 +19233,7 @@ test("R14 7: the liveness record of every converted writer comes from the staged
     [
       ...rest,
       owner("repair", "comment_block/x", written),
-      owner("repair", "comment_block/y", livenessHistory([900, "refused"])),
+      owner("repair", "comment_block/y", livenessHistory([950, "refused"])),
     ],
     {},
     [],
@@ -19210,17 +19251,17 @@ test("R14 7: the liveness record of every converted writer comes from the staged
       MEANING_INVOCATION
     ).reasons[0]
   ).toMatch(
-    /^repair comment_block\/x \(B5\) was refused at .* and its debt not written within 180 s$/
+    /^repair comment_block\/x \(B5\) was refused at .* and its debt not written within its writer's 70 s$/
   );
   // A later refusal opens a new period and leaves the earlier write standing.
   const again = owner(
     "fill",
     "issue/A-3",
-    livenessHistory([0, "refused"], [2, "written"], [500, "refused"], [690, "written"])
+    livenessHistory([0, "refused"], [2, "written"], [500, "refused"], [590, "written"])
   );
   expect(livenessCase([...all, again], {}, [], MEANING_INVOCATION).reasons).toEqual([
     expect.stringMatching(
-      /^fill issue\/A-3 \(B5\) was written 190 s after its refusal at .*, past 180 s$/
+      /^fill issue\/A-3 \(B5\) was written 90 s after its refusal at .*, past its writer's 69.5 s$/
     ),
   ]);
   expect(livenessCase(all, {}, ["BETA"], MEANING_INVOCATION).reasons).toEqual([
@@ -19249,6 +19290,8 @@ test("R14 7: the liveness record of every converted writer comes from the staged
       owner: "issue/W-1",
       source: `lock-waits ${commitSite}`,
       history: livenessHistory([1, "refused"], [9, "written"]),
+      tokens: [JSON.stringify({ proof: commitSite })],
+      completed_us: 9 * S,
       observed_us: 9 * S,
     },
   ]);
@@ -19258,11 +19301,22 @@ test("R14 7: the liveness record of every converted writer comes from the staged
       { id: commitSite, arm: "head", reached, completion: { ...completion, ok: false } },
     ])[0]?.history
   ).toEqual(livenessHistory([1, "refused"]));
+  const proof: StagedProof = {
+    owner: "BETA",
+    token: '{"project":"BETA"}',
+    written_us: 5 * S,
+    completed_us: 5 * S,
+  };
   expect(
     stagedOwners(
       "meaning-attach-move",
-      [refusal(1, "attach", "BETA"), refusal(2, "attach", "BETA"), refusal(3, "fill", "")],
-      5 * S,
+      [
+        refusal(1, "attach", "BETA"),
+        refusal(2, "attach", "BETA"),
+        refusal(3, "fill", ""),
+        refusal(4, "attach", "GAMMA"),
+      ],
+      proof,
       6 * S
     )
   ).toEqual([
@@ -19271,6 +19325,18 @@ test("R14 7: the liveness record of every converted writer comes from the staged
       owner: "BETA",
       source: "meaning-attach-move",
       history: livenessHistory([1, "refused"], [2, "refused"], [5, "written"]),
+      tokens: ['{"project":"BETA"}'],
+      completed_us: 5 * S,
+      observed_us: 6 * S,
+    },
+    // The drive's proof is its own owner's alone: another owner's debt was captured by nothing.
+    {
+      site: "attach",
+      owner: "GAMMA",
+      source: "meaning-attach-move",
+      history: livenessHistory([4, "refused"]),
+      tokens: [null],
+      completed_us: null,
       observed_us: 6 * S,
     },
   ]);
@@ -19283,15 +19349,20 @@ test("R14 7: the liveness record of every converted writer comes from the staged
   ).toEqual({ fill: 2 });
 });
 
-test("R14 8: a refused owner's debt is its own site's, read as of its refusal: an owed issue no longer owed and embedded after it, the owner's rows settled and copied with their vectors and model, its repairs queued by then gone; a refusal naming no owner has none to read", () => {
+test("R14 8: a refused owner's embedding come all the way through is read apart from its writer's transition: an owed issue no longer owed and embedded after it, the owner's rows settled and copied with their vectors and model; a site whose debt is no embedding, or a refusal naming no owner, has none to read", () => {
   // The undo control: round 13 read any change of the fill's cursor for an ownerless refusal.
-  expect(livenessProbe("fill", "", 1)).toBeNull();
-  expect(livenessProbe("claim", "", 1)).toBeNull();
-  const owed = livenessProbe("owed", "issue/A-1", 5_000_000);
+  expect(completionProbe("fill", "", 1)).toBeNull();
+  expect(completionProbe("claim", "", 1)).toBeNull();
+  const owed = completionProbe("owed", "issue/A-1", 5_000_000);
   expect(owed?.params).toEqual(["issue", "A-1", "5000000"]);
   expect(owed?.sql).toContain("o.issue_key = $2 and o.owed_at <= to_timestamp($3::float8 / 1e6)");
   expect(owed?.sql).toContain("e.embedded_at >= to_timestamp($3::float8 / 1e6)");
-  const commit = livenessProbe("commit", "comment_block/c-1", 7);
+  // An owed text that did not change leaves the embedding as it was: its hash still the text's.
+  expect(owed?.sql).toContain(`or e.content_hash = ${OWED_TEXT_HASH}`);
+  expect(OWED_TEXT_HASH.replace(/\s+/g, " ")).toContain(
+    "encode(sha256(convert_to( issue_embedding_text(i.title, issue_embedding_spec(i.key)), 'UTF8')), 'hex') from issues i where i.key = $2"
+  );
+  const commit = completionProbe("commit", "comment_block/c-1", 7);
   const commitSql = commit?.sql.replace(/\s+/g, " ") ?? "";
   expect(commit?.params).toEqual(["comment_block", "c-1", "7"]);
   expect(commitSql).toContain(
@@ -19301,13 +19372,11 @@ test("R14 8: a refused owner's debt is its own site's, read as of its refusal: a
     "coalesce(e.pending_since, e.created_at) <= to_timestamp($3::float8 / 1e6)"
   );
   expect(commitSql).not.toContain("project_key is null");
-  expect(livenessProbe("project-key-fill", "issue/A-1", 7)?.sql).toContain(
+  expect(completionProbe("project-key-fill", "issue/A-1", 7)?.sql).toContain(
     "or e.project_key is null"
   );
-  expect(livenessProbe("repair", "comment_block/c-1", 7)?.sql).toContain(
-    "queued_at <= to_timestamp($3::float8 / 1e6)"
-  );
-  expect(livenessProbe("attach", "BETA", 7)?.params).toEqual(["BETA"]);
+  expect(completionProbe("repair", "comment_block/c-1", 7)).toBeNull();
+  expect(completionProbe("attach", "BETA", 7)).toBeNull();
 });
 
 test("R12 B: meaning-cases binds its arrays as PostgreSQL literals and refuses a storage floor that is not a positive number", () => {
@@ -19395,13 +19464,19 @@ function growingBacklog(): RefusalBacklogRecord {
       ...fills.map((at) => refusal(at, "fill", "")),
     ],
     owners: [
-      { site: "commit", owner: "issue/A-1", history: [T0, ...commits].map(refused) },
+      {
+        site: "commit",
+        owner: "issue/A-1",
+        history: [T0, ...commits].map(refused),
+        tokens: ['{"captured":true}'],
+      },
       {
         site: "claim",
         owner: "issue/A-2",
         history: [...claims.map(refused), { at_us: LOAD_END + 20 * S, what: "written" }],
+        tokens: ['{"captured":true}'],
       },
-      { site: "fill", owner: "", history: fills.map(refused) },
+      { site: "fill", owner: "", history: fills.map(refused), tokens: [null] },
     ],
   };
 }
@@ -19469,20 +19544,26 @@ test("R14 9 10: the refusal backlog follows each backlog's first cohort by ident
   // The undo control of finding 9: the oldest owed row drained (its age fell from 20 s to 3 s), and
   // a younger row of the cohort still owed at the end fails it.
   const stale = growingBacklog();
-  stale.cohorts.owed_issues = { owed: 2, ids: ["B-1", "B-2"], left_us: [LOAD_END, null] };
+  stale.cohorts.owed_issues = {
+    owed: 2,
+    ids: ["\tB-1\t1", "\tB-2\t1"],
+    left_sample: [1, null],
+    truncated: false,
+  };
   expect(refusalBacklogSection(stale, WINDOW_START, WINDOW_END).failures).toContainEqual(
-    "1 of the 2 owed_issues rows owed at the window's start still owed at its end (B-2)"
+    "1 of the 2 owed_issues rows owed at the window's start still owed the same generation at its end (\tB-2\t1)"
   );
-  // A row that left only after the end read is still owed at it.
+  // A row first found gone only by a sample after the endpoint is still owed at it.
   const leftLate = growingBacklog();
   leftLate.cohorts.owed_issues = {
     owed: 2,
-    ids: ["B-1", "B-2"],
-    left_us: [LOAD_END, WINDOW_END + 3 * S],
+    ids: ["\tB-1\t1", "\tB-2\t1"],
+    left_sample: [1, 2],
+    truncated: false,
   };
   expect(
     refusalBacklogSection(leftLate, WINDOW_START, WINDOW_END).backlog.owed_issues.cohort
-  ).toEqual({ owed: 2, followed: 2, stuck: 1, stuck_ids: ["B-2"] });
+  ).toEqual({ owed: 2, followed: 2, truncated: false, stuck: 1, stuck_ids: ["\tB-2\t1"] });
   const unidentified = growingBacklog();
   unidentified.cohorts.pending_embeddings = null;
   expect(refusalBacklogSection(unidentified, WINDOW_START, WINDOW_END).failures).toContainEqual(

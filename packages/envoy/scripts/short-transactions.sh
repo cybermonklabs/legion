@@ -148,6 +148,11 @@ readonly st_drain_quiet_ms=10000
 # The most a cold case waits for that: a full batch of 96 rows, each up to the queue's 5 s client
 # deadline, is 480 s.
 readonly st_drain_limit_s=600
+# A diagnostic's stub embedder answers 429 to every this-many-th batch it decodes
+# (loadtest/stubembed.go -throttle-every), which the throttled writer drives aim at their own
+# batch's call by sending the stub batches of their own first (short-transactions.ts StubPad); it
+# is past the batches a window at the recipe's rates sends, and a counted run's stub throttles none.
+readonly st_stub_throttle_every=50000
 
 # What a command made, each empty until it exists, for st_cleanup to undo.
 st_work=""
@@ -159,6 +164,9 @@ st_clock_pid=""
 st_lock_sampler_pid=""
 # The turned tries' refusal and backlog sampler (short-transactions.ts refusal-backlog).
 st_backlog_pid=""
+# The project-key fill's drive at a head diagnostic's first boot (short-transactions.ts
+# key-fill-drive), which holds a row's owner key across the boot.
+st_key_fill_pid=""
 # The lock-wait phase's NATS server and Envoy listener (st_start_listener), and the listener's URL.
 st_natsd_pid=""
 st_listener_pid=""
@@ -747,6 +755,7 @@ st_cleanup() {
   st_stop_pid "$st_clock_pid"
   st_stop_pid "$st_lock_sampler_pid"
   st_stop_pid "$st_backlog_pid"
+  st_stop_pid "$st_key_fill_pid"
   st_stop_pid "$st_load_pid"
   st_stop_pid "$st_listener_pid"
   st_stop_pid "$st_oidc_pid"
@@ -783,16 +792,19 @@ st_arm_cleanup() {
   trap 'st_cleanup 143' TERM
 }
 
-# st_start_stub LOADGEN PORT [QUERY_VECTORS]: starts loadgen's stub embedder
+# st_start_stub LOADGEN PORT [QUERY_VECTORS [THROTTLE_EVERY]]: starts loadgen's stub embedder
 # (loadtest/stubembed.go) on PORT with a key and certificate of this run's own, and waits for it
 # to serve. The port is fixed rather than chosen by the kernel: it is part of the embedder's
 # identity (azure:<host:port>/<deployment>), which every vector of the fixture carries. With
 # QUERY_VECTORS the stub answers each search query that file names with its vector
 # (-query-vectors): a drive gives it the fixture's, and a fixture, which sends no search, none.
+# With THROTTLE_EVERY it answers 429 to every that-many-th batch (-throttle-every), which only a
+# diagnostic asks for (st_stub_throttle_every).
 st_start_stub() {
-  local loadgen=$1 port=$2 query_vectors=${3:-} waited=0
+  local loadgen=$1 port=$2 query_vectors=${3:-} throttle_every=${4:-} waited=0
   local calibration=()
   [[ -z "$query_vectors" ]] || calibration=(-query-vectors "$query_vectors")
+  [[ -z "$throttle_every" ]] || calibration+=(-throttle-every "$throttle_every")
   (umask 077 && openssl rand -hex 24 >"$st_work/stub-key") || st_die "could not make the stub's key"
   "$loadgen" stub-embed -key-file "$st_work/stub-key" -listen "127.0.0.1:$port" \
     -cert-out "$st_work/stub-embed.pem" "${calibration[@]}" >"$st_work/stub-embed.log" 2>&1 &
@@ -2247,13 +2259,34 @@ st_drive() {
     st_die "could not count the vectors of another identity"
   [[ "$foreign" == 0 ]] || st_die "$foreign vectors of the copy carry another identity than the stub's"
 
-  st_start_stub "$loadgen" "$stub_port" "$st_work/query-vectors.json"
+  st_start_stub "$loadgen" "$stub_port" "$st_work/query-vectors.json" ${diagnostic:+"$st_stub_throttle_every"}
   st_server_inputs "$commit" "$binary" "$stub_port" "$listen_limit"
   local boot1_start
   boot1_start="$(st_now_us)"
+  # A head diagnostic stages the project-key fill's refusal at this first boot, whose fill pass the
+  # recipe controls and no later boot runs (short-transactions.ts key-fill-drive): before the boot
+  # it unlabels one row, puts the fill's cursor before it and holds the row's owner key; once the
+  # booted server logs the fill's refusal of it, it lets go and follows the row to its project
+  # (key-fill-drive.json, which the meaning cases read).
+  local key_fill=""
+  if [[ -n "$diagnostic" && "$expect" != baseline ]]; then
+    key_fill="$st_work/key-fill"
+    ST_KEY_FILL_DATABASE="$admin_conninfo" bun "$st_ts" key-fill-drive --database-env ST_KEY_FILL_DATABASE \
+      --logs-file "$key_fill.logs" --ready "$key_fill.ready" --out "$st_out/key-fill-drive.json" \
+      >"$st_out/logs/key-fill-drive.log" 2>&1 &
+    st_key_fill_pid=$!
+    local key_waited=0
+    until [[ -s "$key_fill.ready" ]] || ! kill -0 "$st_key_fill_pid" 2>/dev/null; do
+      [[ "$key_waited" -lt 600 ]] || st_die "the project-key fill's drive did not hold its row within 120 s"
+      sleep 0.2
+      key_waited=$((key_waited + 1))
+    done
+  fi
   st_log "first boot: the server migrates and fills what it owes (log boot1.log)"
   st_log_names["baseline-server"]=boot1.log
   baseline_start
+  [[ -z "$key_fill" ]] || printf '%s\n' "$baseline_work/logs" >"$key_fill.logs" ||
+    st_die "could not name the first boot's logs to the project-key fill's drive"
   st_check_commit "$commit"
   st_evidence_boot
   # The first boot serves until every leased fill pass it started has run (short-transactions.ts
@@ -2271,6 +2304,12 @@ st_drive() {
     --limit-s "$fill_limit" --arm "$fills_arm" --database-env ST_FILLS_DATABASE \
     --out "$st_out/fills.json" ||
     st_die "the first boot's fills did not all run (fills.json): $(bun "$st_ts" get --file "$st_out/fills.json" --key verdict 2>/dev/null || printf 'no record')"
+  # The drive follows its row while the server that labels it still serves.
+  if [[ -n "$key_fill" ]]; then
+    wait "$st_key_fill_pid" ||
+      st_log "the project-key fill's drive exited $? (logs/key-fill-drive.log, key-fill-drive.json)"
+    st_key_fill_pid=""
+  fi
   # The preflight runs once fills has succeeded, on the same boot before it stops: while the
   # search indexes build in the background the server refuses a search 503
   # SEARCH_ITEMS_NOT_FILLED, which fails the preflight as any refusal but the two below does. A
@@ -2841,6 +2880,9 @@ st_post_window_cases() {
     --url "$baseline_url" --token-env ST_AGENT_TOKEN --admin-env ST_SMALL_ADMIN \
     --fixture "$fixture_json" --out "$st_out/small-cases.json" >"$st_out/logs/small-cases.log" 2>&1 ||
     st_log "the load cases ended in an error or at their ${small_s} s bound (logs/small-cases.log); the summary finds no small-cases.json"
+  # The writer drives put the queue's token budget in debt (its rate from the stub's quota) and aim
+  # the stub's throttled batch at their own (its URL, its -throttle-every, and its key, certificate
+  # and log in --work); the project-key fill's drive ran at the first boot (key-fill-drive.json).
   st_log "the meaning vector cases run under it (logs/meaning-cases.log, meaning-cases.json)"
   ST_AGENT_TOKEN="$baseline_token" ST_SMALL_ADMIN="$admin_conninfo" \
     timeout --signal=TERM --kill-after=30 "${meaning_s}s" bun "$st_ts" meaning-cases \
@@ -2848,7 +2890,9 @@ st_post_window_cases() {
     --fixture "$fixture_json" --server-log "$baseline_log" --min-ms-per-block "$min_ms_per_block" \
     --recipe-sh "$st_self" --postgres-control "$st_postgres_control" --postgres-data "$st_postgres_data" \
     --work "$st_work" --backup-ref "short-transactions-diagnostic-$(basename -- "$st_out")" \
-    --lock-waits "$st_out/lock-waits.json" \
+    --lock-waits "$st_out/lock-waits.json" --tokens-per-minute "$st_tokens_per_minute" \
+    --stub-url "https://127.0.0.1:$stub_port" --stub-throttle-every "$st_stub_throttle_every" \
+    --key-fill-drive "$st_out/key-fill-drive.json" \
     --out "$st_out/meaning-cases.json" >"$st_out/logs/meaning-cases.log" 2>&1 ||
     st_log "the meaning vector cases ended in an error or at their ${meaning_s} s bound (logs/meaning-cases.log); the summary finds no meaning-cases.json"
   while :; do
