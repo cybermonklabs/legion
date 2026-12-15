@@ -13,6 +13,7 @@ import (
 	"log"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -420,8 +421,12 @@ type bridge struct {
 	owedReads    int
 	// receiptConns is each open receipts connection (receipts.go).
 	receiptConns map[*receiptsWatch]struct{}
-	// syncWaits is each person's Send taken whose answer waits for a sync of its row (answerSynced).
-	syncWaits []syncWait
+	// syncWaits is each person's Send answered take_unrecorded, or to be once its owed mark is
+	// durable, whose row no sync covered at its take, until its bound (holdUnsynced).
+	syncWaits []*syncWait
+	// rowFoundWaits is each take a restart decided whose own row its read found and no sync had
+	// covered yet, until one does (recordRowsFound).
+	rowFoundWaits []delivery
 	// claudePID and claudeStart are the Claude Code process the handover records name
 	// (processStart), and captureID the capture whose start the journal holds, "" where none
 	// runs.
@@ -475,6 +480,9 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 		offered: make(map[string]struct{}), claimed: make(map[string]struct{})}
 	b.frames = shimwire.NewWriter(&b.encoded)
 	b.rows.log, b.rows.fsync, b.rows.recording = b.log, cfg.syncTranscript, cfg.recordingSyncFailure
+	if config, err := claudeConfigDir(cfg.Env); err == nil {
+		b.rows.root = filepath.Clean(config)
+	}
 	b.rows.changed = make(chan struct{}, 1)
 	defer b.rows.close()
 	b.reports = startTurnReports(cfg, b.log)
@@ -634,7 +642,10 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 			answerAll(b.pending, errClaudeExited)
 			answerAll(b.undecided, errClaudeExited)
 			for _, w := range b.syncWaits {
-				b.refuseUnsynced(w.d, "Claude Code exited before a sync of the transcript covered its row", true)
+				if !w.held {
+					w.held = true
+					b.refuseUnsynced(w.d, "Claude Code exited before a sync of the transcript covered its row", true)
+				}
 			}
 			b.syncWaits = nil
 			for _, c := range b.cardReads {
@@ -722,7 +733,8 @@ func Run(ctx context.Context, cfg Config) (int, error) {
 		case o := <-b.journalOpening:
 			b.journalOpenEnded(o)
 		case <-b.rows.changed:
-			b.answerSyncWaits()
+			b.endSyncWaits()
+			b.recordRowsFound()
 			b.publishReceipts()
 		case <-b.syncBound():
 			b.expireSyncWait()

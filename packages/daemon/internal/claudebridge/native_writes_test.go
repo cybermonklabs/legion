@@ -2088,16 +2088,16 @@ func TestAStopPastItsBoundHandsOnItsStepsDeliveriesWithTheirStepsBound(t *testin
 }
 
 // powerLoss models a machine crash on a disk that survives, for the native transcript: of each
-// file it keeps what the file held when the bridge last fsynced it, of each directory whether the
-// bridge fsynced it, and nothing else. failFirst, where set, fails that many of the first fsyncs of
-// a file, and failDir that many of the first fsyncs of a directory; hold, where set, holds every
-// fsync until it is closed.
+// file it keeps what the file held when the bridge last fsynced it, of each directory the entries
+// it held as an fsync of it that succeeded began, and nothing else. failFirst, where set, fails
+// that many of the first fsyncs of a file, and failDir that many of the first fsyncs of a
+// directory; hold, where set, holds every fsync until it is closed.
 type powerLoss struct {
 	mu                    sync.Mutex
 	failFirst, failDir    int
 	hold                  chan struct{}
 	synced                map[string][]byte
-	dirs                  map[string]bool
+	dirs                  map[string]map[string]bool
 	attempts              map[string]int
 	fileFailed, dirFailed int
 }
@@ -2109,7 +2109,7 @@ func (p *powerLoss) sync(file *os.File) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.attempts == nil {
-		p.synced, p.dirs, p.attempts = make(map[string][]byte), make(map[string]bool), make(map[string]int)
+		p.synced, p.dirs, p.attempts = make(map[string][]byte), make(map[string]map[string]bool), make(map[string]int)
 	}
 	p.attempts[file.Name()]++
 	info, err := file.Stat()
@@ -2121,7 +2121,16 @@ func (p *powerLoss) sync(file *os.File) error {
 			p.dirFailed++
 			return errors.New("input/output error")
 		}
-		p.dirs[file.Name()] = true
+		entries, err := os.ReadDir(file.Name())
+		if err != nil {
+			return err
+		}
+		if p.dirs[file.Name()] == nil {
+			p.dirs[file.Name()] = make(map[string]bool)
+		}
+		for _, entry := range entries {
+			p.dirs[file.Name()][entry.Name()] = true
+		}
 		return file.Sync()
 	}
 	if p.fileFailed < p.failFirst {
@@ -2137,12 +2146,16 @@ func (p *powerLoss) sync(file *os.File) error {
 }
 
 // after is what path holds once the power is back: what its last fsync kept, where the fsync of
-// its directory kept its entry, and no file otherwise.
-func (p *powerLoss) after(path string) ([]byte, bool) {
+// each directory from its own up to root, the Claude configuration directory, kept the entry below
+// it, and no file otherwise.
+func (p *powerLoss) after(path, root string) ([]byte, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	data, ok := p.synced[path]
-	return data, ok && p.dirs[filepath.Dir(path)]
+	for entry := path; ok && entry != root && entry != filepath.Dir(entry); entry = filepath.Dir(entry) {
+		ok = p.dirs[filepath.Dir(entry)][filepath.Base(entry)]
+	}
+	return data, ok
 }
 
 func (p *powerLoss) failures() int {
@@ -2163,33 +2176,33 @@ func (p *powerLoss) attemptsAt(path string) int {
 	return p.attempts[path]
 }
 
-// sendAnswered writes the marked person's Send id of uuid with script to r and checks its answer:
-// taken, or, where unread, transcript_unread, as a Send whose row no sync covers is answered
-// (answerSynced).
+// sendAnswered writes the marked person's Send id of uuid with script to r and reads its answer as
+// claude-envoy takes it: taken once a sync covers its row (takenOnceSynced), or, where unread, its
+// row being one no sync can cover, transcript_unread (unreadOnceSynced).
 func sendAnswered(t *testing.T, r *rig, id, uuid, script string, unread bool) {
 	t.Helper()
 	inbox := r.dialInbox()
 	inbox.writeLine(marked(id, uuid, script))
-	got := inbox.answer()
-	switch {
-	case !unread && got != (InboxAnswer{ID: id, OK: true}):
-		t.Fatalf("%s got %+v, want taken; the bridge logged:\n%s", id, got, r.log)
-	case unread && (got.ID != id || got.OK || got.Code != codeTranscriptUnread):
-		t.Fatalf("%s got %+v, want %s; the bridge logged:\n%s", id, got, codeTranscriptUnread, r.log)
+	if unread {
+		r.unreadOnceSynced(inbox, id)
+	} else {
+		r.takenOnceSynced(inbox, id)
 	}
 }
 
 // A rewrite of the journal settles a take for good by its row only once a sync of the transcript
-// it read that row from, and of the transcript's directory, has covered the row: a power loss on a
-// disk that survives then keeps the row, though the rewrite dropped the take, and the restart
-// answers the Send's redelivery taken from the row and never hands the Send over again. One failed
-// fsync of the file is never tried again: the take whose row lay in the file before it stays, its
-// Send answered transcript_unread, and the restart answers the redelivery from the take; the later
-// Sends, whose rows the file got after the failure, settle once a later fsync covers them, so the
-// journal stays bounded. A failed fsync of the directory leaves every take of that file, the later
-// Sends' among them, though the file's own fsync succeeded, and each of those Sends is answered
-// transcript_unread, as is the redelivery after the power loss, whose row is gone. The journal
-// keeps what its own syncs made durable.
+// it read that row from, and of each directory from the transcript's up to the Claude
+// configuration directory, has covered the row: a power loss on a disk that survives then keeps
+// the row, though the rewrite dropped the take, and the restart answers the Send's redelivery
+// taken from the row and never hands the Send over again. The control, which fsyncs the
+// transcript's own directory alone, loses the entries above it, so the restart finds neither take
+// nor row and hands the Send over again. One failed fsync of the file is never tried again: the
+// take whose row lay in the file before it stays, its Send answered transcript_unread, and the
+// restart answers the redelivery from the take; the later Sends, whose rows the file got after the
+// failure, settle once a later fsync covers them, so the journal stays bounded. A failed fsync of
+// the directory leaves every take of that file, the later Sends' among them, though the file's own
+// fsync succeeded, and each of those Sends is answered transcript_unread, as is the redelivery
+// after the power loss, whose row is gone. The journal keeps what its own syncs made durable.
 func TestATakeARewriteSettledSurvivesAPowerLoss(t *testing.T) {
 	const script = "script queued,started,init,row,echo,assistant,completed,result:self:1"
 	for _, row := range []struct {
@@ -2244,7 +2257,7 @@ func TestATakeARewriteSettledSurvivesAPowerLoss(t *testing.T) {
 				r.waitFor("a rewrite to settle the Send's take by its synced row", func() bool { return !take(dispatchUUID) })
 			}
 			again := r.crashed(files, nil, func(cfg *Config) {
-				if data, kept := loss.after(transcript); kept {
+				if data, kept := loss.after(transcript, filepath.Dir(r.record)); kept {
 					writeRestored(t, filepath.Join(envValue(cfg.Env, "CLAUDE_CONFIG_DIR"), "projects", "project", sessionID+".jsonl"), string(data))
 				}
 			})
@@ -2257,18 +2270,24 @@ func TestATakeARewriteSettledSurvivesAPowerLoss(t *testing.T) {
 	}
 }
 
-// Only a person's Send whose client takes receipts waits for its row's fsync, and only its own
-// answer does: with every fsync held, a step that ends without its echo is answered taken from the
-// row the read found, a stop whose step ended so is answered stopped from that read, and a later
-// Send's records are appended and it is handed over and taken, while that Send's answer waits.
-// Meanwhile no rewrite settles a take by those rows, none being synced; once the fsync goes on,
-// the Send is answered taken, and the next rewrite settles them.
+// No read, answer, stop or append waits for a transcript fsync, nor does a later line of the
+// connection a Send waits on: with every fsync held, a step that ends without its echo is answered
+// taken from the row the read found, a stop whose step ended so is answered stopped from that
+// read, and a person's Send whose client takes receipts is taken and answered take_unrecorded at
+// once, so the next Send its client writes on the same connection, as claude-envoy writes each line
+// once the one before is answered, is taken and answered so too. While each such Send waits for
+// its row's sync its attempt is reported held awaiting_take, which Dispatch shows as the waiting
+// line alone. Meanwhile no rewrite settles a take by those rows and no settled line goes out, none
+// being synced; once the fsync goes on, the receipts connection gets each Send's settled line, its
+// hold is cleared, and the next rewrite settles the rows' takes. The control, which answers such a
+// Send only once a sync covers its row, answers neither Send while the fsync is held; a bridge that
+// answers them take_unrecorded with no held report leaves Dispatch nothing to show.
 func TestAHeldTranscriptSyncHoldsNoReadAnswerStopOrAppend(t *testing.T) {
-	files, loss := &journalFiles{}, &powerLoss{hold: make(chan struct{})}
+	files, loss, reports := &journalFiles{}, &powerLoss{hold: make(chan struct{})}, &fakeHeld{}
 	release := sync.OnceFunc(func() { close(loss.hold) })
 	t.Cleanup(release)
 	r := startRigWith(t, readAhead, &stopClock{}, func(cfg *Config) {
-		cfg.journalFile, cfg.rewriteEvery, cfg.syncTranscript = files.open, 1, loss.sync
+		cfg.journalFile, cfg.rewriteEvery, cfg.syncTranscript, cfg.Held = files.open, 1, loss.sync, reports
 		answerVersion(t, cfg, preLifecycleVersion)
 	}, "-p", "--resume", sessionID)
 	answered := func(c *inboxClient, id, what string) stopWireAnswer {
@@ -2296,18 +2315,39 @@ func TestAHeldTranscriptSyncHoldsNoReadAnswerStopOrAppend(t *testing.T) {
 	}
 	answered(g, "g", "G's answer from its row")
 	e := r.dialInbox()
-	e.writeLine(marked("e", otherUUID, "script init,echo,assistant,result:self:1"))
+	held := func(id string) {
+		t.Helper()
+		got, ok := e.answerWithin(10 * time.Second)
+		if !ok {
+			t.Fatalf("%s waited on the held fsync; the bridge logged:\n%s", id, r.log)
+		}
+		if got.ID != id || got.OK || got.Code != codeTakeUnrecorded {
+			t.Fatalf("%s got %+v, want %s", id, got, codeTakeUnrecorded)
+		}
+	}
+	const script = "script init,echo,assistant,result:self:1"
+	eLine, eAttempt := guardedSend(t, "e", "dispatch-e", 1, script)
+	hLine, hAttempt := guardedSend(t, "h", "dispatch-h", 1, script)
+	e.writeLine(eLine)
+	held("e")
+	r.reported(reports, heldCall{method: "Attempt", attempt: eAttempt, reason: HeldAwaitingTake})
+	e.writeLine(hLine)
+	held("h")
+	r.reported(reports, heldCall{method: "Attempt", attempt: hAttempt, reason: HeldAwaitingTake})
+	receipts := r.receiptsReading("receipts")
+	receipts.noAnswer()
 	take := func(uuid string) bool { return r.journalHolds(JournalTake, uuid) != nil }
-	r.waitFor("the later Send's take", func() bool { return take(otherUUID) })
-	e.noAnswer()
-	if loss.syncedAny() || !take(cancelF) || !take(cancelG) {
-		t.Fatalf("a take settled by a row no fsync had covered: F's take kept %t, G's %t", take(cancelF), take(cancelG))
+	eUUID, hUUID := eLine["uuid"].(string), hLine["uuid"].(string)
+	if loss.syncedAny() || !take(cancelF) || !take(cancelG) || !take(eUUID) || !take(hUUID) {
+		t.Fatalf("a take settled by a row no fsync had covered, or one missing: F's take kept %t, G's %t, E's %t, H's %t", take(cancelF), take(cancelG), take(eUUID), take(hUUID))
+	}
+	if slices.Contains(reports.taken(), heldCall{method: "Attempt", attempt: eAttempt, reason: HeldNone}) {
+		t.Fatalf("E's hold was cleared before its settled line went out:\n%s", heldCallsString(reports.taken()))
 	}
 	release()
-	answered(e, "e", "the later Send once a sync covers its row")
-	h := r.dialInbox()
-	h.writeLine(marked("h", "b1111111-1111-4111-8111-111111111111", "script init,echo,assistant,result:self:1"))
-	answered(h, "h", "the Send after the fsync")
+	receipts.receiptsOf(JournalAckSettled, "e", "h")
+	r.reported(reports, heldCall{method: "Attempt", attempt: eAttempt, reason: HeldNone})
+	r.reported(reports, heldCall{method: "Attempt", attempt: hAttempt, reason: HeldNone})
 	r.waitFor("a rewrite to settle F's and G's takes by their synced rows", func() bool { return !take(cancelF) && !take(cancelG) })
 }
 
@@ -2351,9 +2391,7 @@ func TestARestartsDecidedTakeSurvivesAPowerLoss(t *testing.T) {
 			// The later Send's records give the journal rewrites of its own after the sync.
 			later := r.dialInbox()
 			later.writeLine(marked("later", otherUUID, script))
-			if got := later.answer(); got != (InboxAnswer{ID: "later", OK: true}) {
-				t.Fatalf("the later Send got %+v, want taken", got)
-			}
+			r.takenOnceSynced(later, "later")
 			if row.failFirst == 0 {
 				r.waitFor("a rewrite to settle the take by its synced row", func() bool { return !take(dispatchUUID) })
 			} else {
@@ -2366,15 +2404,13 @@ func TestARestartsDecidedTakeSurvivesAPowerLoss(t *testing.T) {
 				}
 			}
 			again := r.crashed(files, nil, func(cfg *Config) {
-				if data, kept := loss.after(transcript); kept {
+				if data, kept := loss.after(transcript, filepath.Dir(r.record)); kept {
 					writeRestored(t, filepath.Join(envValue(cfg.Env, "CLAUDE_CONFIG_DIR"), "projects", "project", sessionID+".jsonl"), string(data))
 				}
 			})
 			offered := again.dialInbox()
 			offered.writeLine(marked("send", dispatchUUID, script))
-			if got := offered.answer(); got != (InboxAnswer{ID: "send", OK: true}) {
-				t.Fatalf("the Send's redelivery got %+v, want taken", got)
-			}
+			again.takenOnceSynced(offered, "send")
 			if n := again.writes(dispatchUUID); n != 0 {
 				t.Fatalf("after the power loss the restart handed the Send over %d times: its take and its row were both lost", n)
 			}
@@ -2446,11 +2482,11 @@ func TestARestartBarsTheRowsAFailedTranscriptSyncBarred(t *testing.T) {
 }
 
 // No row of a file whose fsync failed counts before the failure's record is durable: while the
-// record is held back, the bridge fsyncs that file no more, the later Sends, whose rows came after
-// the failure, are taken and their takes appended, but their answers wait and their takes stay;
-// once the record is durable, a later fsync covers those rows, they are answered taken and their
-// takes settle. The Send whose row lay before the failure is answered transcript_unread at once,
-// and its take stays.
+// record is held back, the bridge fsyncs that file no more, and the later Sends, whose rows came
+// after the failure, are taken, their takes appended and they are answered take_unrecorded, but
+// no settled line of theirs goes out and their takes stay; once the record is durable, a later
+// fsync covers those rows, their settled lines go out and their takes settle. The Send whose row
+// lay before the failure is answered transcript_unread, and its take stays.
 func TestALaterRowWaitsForTheRecordOfAFailedTranscriptSync(t *testing.T) {
 	const script = "script queued,started,init,row,echo,assistant,completed,result:self:1"
 	files, loss := &journalFiles{}, &powerLoss{failFirst: 1}
@@ -2485,20 +2521,173 @@ func TestALaterRowWaitsForTheRecordOfAFailedTranscriptSync(t *testing.T) {
 	if testwait.Holds(2*time.Second, 10*time.Millisecond, func() bool { return loss.attemptsAt(transcript) > 1 || !take(otherUUID) }) {
 		t.Fatalf("before the failure's record was durable the bridge fsynced the transcript %d times, or settled the later Send's take (kept: %t)", loss.attemptsAt(transcript), take(otherUUID))
 	}
-	later.noAnswer()
+	later.refusedAs("later", codeTakeUnrecorded)
+	third.refusedAs("third", codeTakeUnrecorded)
+	receipts := r.receiptsReading("receipts")
+	receipts.noAnswer()
 	released()
 	r.waitFor("the journal to hold the failure", func() bool { return len(r.journalOf(JournalSyncFailed)) == 1 })
-	for _, c := range []struct {
-		inbox *inboxClient
-		id    string
-	}{{later, "later"}, {third, "third"}} {
-		if got := c.inbox.answer(); got != (InboxAnswer{ID: c.id, OK: true}) {
-			t.Fatalf("%s got %+v once the failure's record was durable, want taken", c.id, got)
-		}
-	}
+	receipts.receiptsOf(JournalAckSettled, "later", "third")
 	sendAnswered(t, r, "fourth", "d2222222-2222-4222-8222-222222222222", script, false)
 	r.waitFor("the later Send's take to settle once the failure's record is durable", func() bool { return !take(otherUUID) })
 	if !take(dispatchUUID) {
 		t.Fatal("a rewrite settled the take whose row lay in the file before the failed fsync")
 	}
+}
+
+// A person's Send whose row no sync covers within unreadBound of its take, every fsync held, is
+// answered take_unrecorded at once. At the bound a receipts connection that reads transcript_unread
+// lines gets one, with which its client posts the not-yet-known reply, while an older one gets
+// none, and the Send's owed mark stays: once the fsync goes on, both get its settled line, with
+// which its client posts its write receipt. The control, which answers the Send only once a sync
+// covers its row, gives it no answer while the fsync is held.
+func TestASendWhoseRowNoSyncCoversWithinTheBoundGetsATranscriptUnreadLine(t *testing.T) {
+	files, loss, clock := &journalFiles{}, &powerLoss{hold: make(chan struct{})}, &stopClock{}
+	release := sync.OnceFunc(func() { close(loss.hold) })
+	t.Cleanup(release)
+	r := startRigWith(t, readAhead, clock, func(cfg *Config) {
+		cfg.journalFile, cfg.syncTranscript = files.open, loss.sync
+	}, "-p", "--resume", sessionID)
+	inbox := r.dialInbox()
+	inbox.writeLine(marked("send", dispatchUUID, sendScript))
+	if got, ok := inbox.answerWithin(10 * time.Second); !ok || got.ID != "send" || got.OK || got.Code != codeTakeUnrecorded {
+		t.Fatalf("the Send got %+v (answered %t), want %s at once; the bridge logged:\n%s", got, ok, codeTakeUnrecorded, r.log)
+	}
+	reading, older := r.receiptsReading("reading"), r.receiptClient("older")
+	reading.noAnswer()
+	clock.raise(unreadBound)
+	if line := reading.receiptsOf(codeTranscriptUnread, "send")["send"]; !strings.Contains(line.Error, fmt.Sprintf("within %v of its take", unreadBound)) {
+		t.Fatalf("the transcript_unread line is %+v, want one that says no sync covered the row within the bound", line)
+	}
+	older.noAnswer()
+	if r.journalHolds(JournalOwed, dispatchUUID) == nil {
+		t.Fatal("the Send's owed mark is gone")
+	}
+	release()
+	reading.receiptsOf(JournalAckSettled, "send")
+	older.receipt(JournalAckSettled, "send", dispatchUUID, 0)
+}
+
+// A transcript file below a directory that cannot be opened has its rows fail as a failed fsync
+// of that directory does, and the syncs go on: the Send whose row lies there, answered
+// take_unrecorded while its fsync is held, gets a transcript_unread line, and the journal holds the
+// failure. The control stops syncing at the failed open, and the Send waits on with no answer.
+func TestATranscriptDirectoryThatCannotBeOpenedFailsItsRows(t *testing.T) {
+	began, hold := make(chan struct{}, 1), make(chan struct{})
+	release := sync.OnceFunc(func() { close(hold) })
+	t.Cleanup(release)
+	r := startRigWith(t, readAhead, &stopClock{}, func(cfg *Config) {
+		cfg.journalFile = (&journalFiles{}).open
+		cfg.syncTranscript = func(file *os.File) error {
+			select {
+			case began <- struct{}{}:
+			default:
+			}
+			<-hold
+			return file.Sync()
+		}
+	}, "-p", "--resume", sessionID)
+	inbox := r.dialInbox()
+	inbox.writeLine(marked("send", dispatchUUID, sendScript))
+	r.stepEnds()
+	if got, ok := inbox.answerWithin(10 * time.Second); !ok || got.ID != "send" || got.OK || got.Code != codeTakeUnrecorded {
+		t.Fatalf("the Send got %+v (answered %t), want %s; the bridge logged:\n%s", got, ok, codeTakeUnrecorded, r.log)
+	}
+	testwait.Receive(t, "the held fsync of the Send's row", began)
+	project := filepath.Join(filepath.Dir(r.record), "projects", "project")
+	if err := os.Rename(project, project+"-moved"); err != nil {
+		t.Fatal(err)
+	}
+	release()
+	r.receiptsReading("reading").receiptsOf(codeTranscriptUnread, "send")
+	r.waitFor("the journal to hold the failure, which bars every row of the file", func() bool {
+		return slices.ContainsFunc(r.journalOf(JournalSyncFailed), func(f JournalRecord) bool { return f.DirectoryFailed })
+	})
+}
+
+// A failed fsync whose record the journal fails to write once stays unrecorded: no later row of
+// its file counts until the journal records again, when the record is appended again, and a
+// restart on the same file bars the rows below the failure, so a line marked row_seen of the Send
+// whose row lay there is answered transcript_unread. The control marks the failure recorded though
+// its append failed: the later Send settles with the journal holding no record of the failure.
+func TestASyncFailureWhoseRecordFailsIsRecordedOnceTheJournalRecordsAgain(t *testing.T) {
+	const script = "script queued,started,init,row,echo,assistant,completed,result:self:1"
+	files, loss := &journalFiles{failSyncOf: `"kind":"sync_failed"`}, &powerLoss{failFirst: 1}
+	configure := func(cfg *Config) { cfg.journalFile, cfg.syncTranscript = files.open, loss.sync }
+	r := startRigWith(t, readAhead, nil, configure, "-p", "--resume", sessionID)
+	transcript := filepath.Join(filepath.Dir(r.record), "projects", "project", sessionID+".jsonl")
+	sendAnswered(t, r, "send", dispatchUUID, script, true)
+	r.waitFor("the failed append of the failure's record", files.failedOnce)
+	sendAnswered(t, r, "later", otherUUID, script, false)
+	if len(r.journalOf(JournalSyncFailed)) == 0 {
+		t.Fatalf("the later Send's row counted while the journal held no record of the failure: %+v", r.journal())
+	}
+	again := r.crashed(files, nil, func(cfg *Config) {
+		configure(cfg)
+		restored := filepath.Join(envValue(cfg.Env, "CLAUDE_CONFIG_DIR"), "projects", "project", sessionID+".jsonl")
+		if err := os.MkdirAll(filepath.Dir(restored), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		// A link keeps the file's device and inode, as a restart on the same disk does.
+		if err := os.Link(transcript, restored); err != nil {
+			t.Fatal(err)
+		}
+	})
+	seen := again.dialInbox()
+	seen.writeLine(seenLine(""))
+	seen.refusedAs("send", codeTranscriptUnread)
+}
+
+// writebackErrors models the kernel's report of a writeback error to the fsyncs of a transcript
+// file (lib/errseq.c): an error reaches each handle open when it happened, and a handle opened
+// after it only where no fsync has seen it yet. Each handle counts as opened at its first fsync,
+// which follows its open at once. Directories sync as they are.
+type writebackErrors struct {
+	mu      sync.Mutex
+	errors  int
+	seen    bool
+	handles map[*os.File]int
+}
+
+func (w *writebackErrors) sync(file *os.File) error {
+	if info, err := file.Stat(); err == nil && info.IsDir() {
+		return file.Sync()
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.handles == nil {
+		w.handles = make(map[*os.File]int)
+	}
+	sample, open := w.handles[file]
+	if !open {
+		sample = w.errors
+		if !w.seen {
+			sample = max(w.errors-1, 0)
+		}
+	}
+	if sample < w.errors {
+		w.handles[file], w.seen = w.errors, true
+		return errors.New("input/output error")
+	}
+	w.handles[file] = sample
+	return file.Sync()
+}
+
+// failSeenElsewhere is a writeback error of the file that another process's fsync sees first.
+func (w *writebackErrors) failSeenElsewhere() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.errors, w.seen = w.errors+1, true
+}
+
+// The bridge keeps one handle of a transcript file open from its first fsync on, so a writeback
+// error another process's fsync saw first still reaches the bridge's next fsync, and the Send
+// whose row that fsync was for is answered transcript_unread. The control, which opens the file
+// again for each fsync, takes no error on its new handle and settles that Send.
+func TestTheBridgeKeepsOneHandleOfATranscriptFileForEachError(t *testing.T) {
+	errs := &writebackErrors{}
+	r := startRigWith(t, readAhead, nil, func(cfg *Config) { cfg.syncTranscript = errs.sync }, "-p", "--resume", sessionID)
+	sendAnswered(t, r, "first", otherUUID, sendScript, false)
+	errs.failSeenElsewhere()
+	sendAnswered(t, r, "second", dispatchUUID, sendScript, true)
 }

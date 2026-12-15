@@ -410,9 +410,7 @@ func TestEachKindOfTakeEvidenceAnswersTaken(t *testing.T) {
 			inbox.writeLine(marked("send", dispatchUUID, "script "+row.script))
 			r.stepEnds()
 			if row.taken {
-				if answer := inbox.answer(); answer != (InboxAnswer{ID: "send", OK: true}) {
-					t.Fatalf("answer = %+v, want taken; the bridge logged:\n%s", answer, r.log)
-				}
+				r.takenOnceSynced(inbox, "send")
 			} else {
 				inbox.noAnswer()
 				clock.raise(5 * unreadBound)
@@ -571,9 +569,7 @@ func TestALaterDeliveryWaitsForAFrameStillInClaudeCodesQueue(t *testing.T) {
 	later.writeLine(InboxDelivery{ID: "later", UUID: laterUUID, Content: "say the later one"})
 	r.logged("Envoy delivery later waits")
 	r.release("start")
-	if answer := inbox.answer(); answer != (InboxAnswer{ID: "send", OK: true}) {
-		t.Fatalf("answer = %+v, want taken by its echo", answer)
-	}
+	r.takenOnceSynced(inbox, "send")
 	r.quiet()
 	if n := r.writes(laterUUID); n != 0 {
 		t.Fatalf("the later delivery was written while the first ran:\n%s\nthe bridge logged:\n%s", r.recorded(), r.log)
@@ -820,9 +816,7 @@ func lifecycleShownWith(t *testing.T, clock Clock, configure func(*Config)) *rig
 	first := r.dialInbox()
 	first.writeLine(marked("first", settledUUID, sendScript))
 	r.stepEnds()
-	if got := first.answer(); got != (InboxAnswer{ID: "first", OK: true}) {
-		t.Fatalf("the first frame got %+v, want taken", got)
-	}
+	r.takenOnceSynced(first, "first")
 	return r
 }
 
@@ -985,12 +979,8 @@ func TestAStartedFrameIsARunningTurnWithNoBound(t *testing.T) {
 		t.Fatalf("a running turn was bounded; the bridge logged:\n%s\nthe reporter took:\n%s", r.log, heldCallsString(held.taken()))
 	}
 	r.release("thaw")
-	if got := running.answer(); got != (InboxAnswer{ID: "running", OK: true}) {
-		t.Fatalf("the running frame got %+v, want taken", got)
-	}
-	if got := g.answer(); got != (InboxAnswer{ID: "g", OK: true}) {
-		t.Fatalf("Send g got %+v, want taken", got)
-	}
+	r.takenOnceSynced(running, "running")
+	r.takenOnceSynced(g, "g")
 	r.stepEnds()
 	writtenInOrder(t, r, dispatchUUID, gLine["uuid"].(string))
 }
@@ -1119,9 +1109,7 @@ func TestAFrameOfAClaudeCodeWithNoLifecycleStatesHasItsHandOverBound(t *testing.
 		inbox := r.dialInbox()
 		inbox.writeLine(marked("send", dispatchUUID, "say taken"))
 		r.stepEnds()
-		if got := inbox.answer(); got != (InboxAnswer{ID: "send", OK: true}) {
-			t.Fatalf("the echoed frame got %+v, want taken", got)
-		}
+		r.takenOnceSynced(inbox, "send")
 		clock.advance(4 * unreadBound)
 		inbox.noAnswer()
 		r.quiet()

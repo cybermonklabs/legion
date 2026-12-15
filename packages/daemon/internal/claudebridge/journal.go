@@ -108,15 +108,19 @@ const (
 	// JournalFailedWrite marks the hand-overs of a turn during which an append failed: Handovers.
 	JournalFailedWrite JournalKind = "failed_write"
 	// JournalDecided is a recorded decision: ID, UUID, Outcome, and RowFound where a sync had made
-	// the take's own row, or a fold naming it, which the restart's read found, durable.
+	// the take's own row, or a fold naming it, which the restart's read found, durable. Where no
+	// sync had covered that row yet, a later decided record says RowFound once one does
+	// (recordRowsFound).
 	JournalDecided JournalKind = "decided"
 	// JournalOwed and JournalUndecided keep an obligation: ID and UUID. Where the delivery's
 	// handover has ReceiptRequired, each also marks that its take or refusal, recorded before or
 	// after the mark, is answered by a settled or refused line on the receipts connection. The
 	// bridge makes the mark durable before it sends such a late line, and appends one when it
-	// records a frame it answered frame_unrecorded and when it answers a marked person's Send
-	// transcript_unread (markUnread). The mark of a line marked row_seen, which no handover of
-	// this bridge's may hold, carries the line's Message and ReceiptRequired itself (oweSeen).
+	// records a frame it answered frame_unrecorded, when it answers a marked person's Send
+	// transcript_unread (markUnread), and before it answers one take_unrecorded whose row no sync
+	// covers yet (holdUnsynced). The mark of a line marked row_seen, which no handover of
+	// this bridge's may hold, carries the line's Message and ReceiptRequired itself (oweSeen), and
+	// so does the mark of a Send held for its row's sync, whose take may have no handover here.
 	JournalOwed      JournalKind = "owed"
 	JournalUndecided JournalKind = "undecided"
 	// JournalRefused is a refusal of a frame the bridge handed over from its own queue: ID, UUID
@@ -124,8 +128,8 @@ const (
 	// held it behind undecided input (saveBehind), whose client holds it until such a line, with
 	// Reason, the withdrawal's words, which that refused line carries.
 	JournalRefused JournalKind = "refused"
-	// JournalAck is the plugin's acknowledgement of a settled or refused line: ID, UUID and Of,
-	// and Count for Of=refused. The ack retires only that refusal number.
+	// JournalAck is the plugin's acknowledgement of a settled, refused or transcript_unread line:
+	// ID, UUID and Of, and Count for Of=refused. The ack retires only that refusal number.
 	JournalAck JournalKind = "ack"
 	// JournalCheckpoint is the journal's own record of its highest seq, which only a rewrite
 	// writes and Records leaves out.
@@ -166,12 +170,19 @@ const (
 	// handover of its attempt and no withdrawn record of its message follows. A rewrite drops it
 	// with its settled attempt, and once a withdrawn record names its message.
 	JournalHeld JournalKind = "held"
-	// JournalSyncFailed is a failed fsync of a file of Claude Code's transcript or of its
-	// directory (transcriptRows): Dev and Ino, the file's; Size, the file's size once its fsync
-	// failed; and DirectoryFailed where it was the directory's. No row of that file that starts
-	// below Size, and where DirectoryFailed no row of it, settles a take in this bridge or a later
-	// one, also where another file comes to have that device and inode.
+	// JournalSyncFailed is a failed fsync of a file of Claude Code's transcript or of a directory
+	// above it (transcriptRows): Dev and Ino, the file's; Size, the file's size once its fsync
+	// failed; and DirectoryFailed where the failure bars every row of the file: a directory's
+	// fsync failed, or the file or a directory could not be stat'ed or opened. No row of that file
+	// that starts below Size, and where DirectoryFailed no row of it, settles a take in this bridge
+	// or a later one, also where another file comes to have that device and inode.
 	JournalSyncFailed JournalKind = "sync_failed"
+	// JournalUnsynced is a take that owes its client a settled line whose row no sync covered:
+	// ID, UUID and Reason, why, either that no sync can cover it any more or that none did within
+	// unreadBound of the take. It owes a transcript_unread line, which goes out only on a receipts
+	// connection that reads it (publishReceipts). The settled line stays owed, and goes out once a
+	// sync covers the row, which for a row no sync can cover never happens.
+	JournalUnsynced JournalKind = "unsynced"
 )
 
 const (
@@ -186,8 +197,9 @@ const (
 	JournalOutcomeTaken    = "taken"
 	JournalOutcomeNotTaken = "not_taken"
 
-	JournalAckSettled = "settled"
-	JournalAckRefused = "refused"
+	JournalAckSettled  = "settled"
+	JournalAckRefused  = "refused"
+	JournalAckUnsynced = "transcript_unread"
 )
 
 // JournalAttempt is one delivery's attempt: the inbox delivery id and the attempt UUID.
@@ -282,7 +294,7 @@ func checkJournalRecord(r JournalRecord) error {
 			return errors.New("a released record needs its delivery id")
 		}
 		return nil
-	case JournalHandover, JournalHeld, JournalTake, JournalDecided, JournalOwed, JournalUndecided, JournalRefused, JournalAck, JournalStopTarget:
+	case JournalHandover, JournalHeld, JournalTake, JournalDecided, JournalOwed, JournalUndecided, JournalRefused, JournalAck, JournalStopTarget, JournalUnsynced:
 		if r.ID == "" || r.UUID == "" {
 			return fmt.Errorf("a %s record needs its delivery id and attempt uuid", r.Kind)
 		}
@@ -293,11 +305,15 @@ func checkJournalRecord(r JournalRecord) error {
 			return errors.New("a held record of an unmarked line needs its Dispatch message")
 		case r.Kind == JournalRefused && r.Count < 1:
 			return errors.New("a refused record needs its refusal number")
+		case r.Kind == JournalUnsynced && r.Reason == "":
+			return errors.New("an unsynced record needs its reason")
 		case r.Kind == JournalAck && r.Of == JournalAckRefused && r.Count < 1:
 			return errors.New("an ack of a refused line needs its refusal number")
 		case r.Kind == JournalAck && r.Of == JournalAckSettled && r.Count != 0:
 			return errors.New("an ack of a settled line carries no refusal number")
-		case r.Kind == JournalAck && r.Of != JournalAckSettled && r.Of != JournalAckRefused:
+		case r.Kind == JournalAck && r.Of == JournalAckUnsynced && r.Count != 0:
+			return errors.New("an ack of a transcript_unread line carries no refusal number")
+		case r.Kind == JournalAck && r.Of != JournalAckSettled && r.Of != JournalAckRefused && r.Of != JournalAckUnsynced:
 			return fmt.Errorf("an ack of unknown line %q", r.Of)
 		}
 		return nil
@@ -332,9 +348,10 @@ func (j *Journal) CaptureStarted(captureID string, before uint64) bool {
 	})
 }
 
-// JournalReceipt is a settled or refused line the plugin has not acknowledged yet. Count is the
-// refusal number for a refused line, and zero for a settled line. Reason is the error a refused
-// line carries where its record names one (Journal.Receipts); no ack names it.
+// JournalReceipt is a settled, refused or transcript_unread line the plugin has not acknowledged
+// yet. Count is the refusal number for a refused line, and zero for any other. Reason is the error
+// a refused or transcript_unread line carries where its record names one (Journal.Receipts); no
+// ack names it.
 type JournalReceipt struct {
 	Attempt JournalAttempt
 	Of      string
@@ -560,12 +577,12 @@ func parseJournal(data []byte) ([]journalEntry, error) {
 
 // receiptsOwed reads the receipt obligations entries hold. A delivery handed over, or held behind
 // undecided input (JournalHeld), with receipt_required that an owed or undecided record marks,
-// before or after its take, owes the plugin a line for each take (settled) and refused record
-// (refused) of it that no later ack of that line answers; so does a delivery whose owed mark
-// carries receipt_required itself, a line marked row_seen (oweSeen). owed holds each with the
-// record it answers. waiting holds every such delivery that owes a line, or whose mark no take or
-// refused record has answered yet. A take of a delivery no record marks was answered on its own
-// request, and owes nothing.
+// before or after its take, owes the plugin a line for each take (settled), refused record
+// (refused) and unsynced record (transcript_unread) of it that no later ack of that line answers;
+// so does a delivery whose owed mark carries receipt_required itself, a line marked row_seen
+// (oweSeen). owed holds each with the record it answers. waiting holds every such delivery that
+// owes a line, or whose mark no take or refused record has answered yet. A take of a delivery no
+// record marks was answered on its own request, and owes nothing.
 func receiptsOwed(entries []journalEntry) (owed map[JournalReceipt]JournalRecord, waiting map[JournalAttempt]bool) {
 	capable := make(map[JournalAttempt]bool)
 	marked := make(map[JournalAttempt]bool)
@@ -592,6 +609,8 @@ func receiptsOwed(entries []journalEntry) (owed map[JournalReceipt]JournalRecord
 			receipt.Of = JournalAckSettled
 		case JournalRefused:
 			receipt.Of, receipt.Count = JournalAckRefused, r.Count
+		case JournalUnsynced:
+			receipt.Of = JournalAckUnsynced
 		case JournalAck:
 			receipt.Of, receipt.Count = r.Of, r.Count
 			delete(owed, receipt)
@@ -760,8 +779,8 @@ func (j *Journal) Records() []JournalRecord {
 	return records
 }
 
-// Receipts are the settled and refused lines the durable records owe the plugin, in record
-// order: what the bridge writes on each receipts connection until each ack.
+// Receipts are the settled, refused and transcript_unread lines the durable records owe the
+// plugin, in record order: what the bridge writes on each receipts connection until each ack.
 func (j *Journal) Receipts() []JournalReceipt {
 	j.mu.Lock()
 	defer j.mu.Unlock()

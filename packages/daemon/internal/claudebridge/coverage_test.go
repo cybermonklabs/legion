@@ -242,9 +242,7 @@ func TestTheCapturesStartAndEachHandoverNameTheClaudeCodeVersion(t *testing.T) {
 			r := coverageRig(t, row.answers, row.extra...)
 			inbox := r.dialInbox()
 			inbox.writeLine(marked("send", dispatchUUID, sendScript))
-			if got := inbox.answer(); got != (InboxAnswer{ID: "send", OK: true}) {
-				t.Fatalf("answer = %+v, want taken", got)
-			}
+			r.takenOnceSynced(inbox, "send")
 			var start *JournalRecord
 			for _, record := range r.journal() {
 				if record.Kind == JournalCaptureStart {
@@ -278,9 +276,7 @@ func TestABridgeWhoseCaptureDoesNotStartKnowsTheClaudeCodeVersion(t *testing.T) 
 			r := coverageRig(t, row.answers, "CLAUDE_CODE_USE_FOUNDRY=1")
 			inbox := r.dialInbox()
 			inbox.writeLine(marked("send", dispatchUUID, sendScript))
-			if got := inbox.answer(); got != (InboxAnswer{ID: "send", OK: true}) {
-				t.Fatalf("answer = %+v, want taken", got)
-			}
+			r.takenOnceSynced(inbox, "send")
 			r.logged("no capture starts")
 			if start := r.journalHolds(JournalCaptureStart, ""); start != nil {
 				t.Fatalf("a capture started: %+v", start)

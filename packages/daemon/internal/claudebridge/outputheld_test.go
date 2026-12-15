@@ -212,9 +212,7 @@ func TestACaptureHeldAnswerIsHeldOutputOfTheHandover(t *testing.T) {
 				at := slices.Index(calls, shown)
 				return at >= 0 && slices.Contains(calls[at+1:], heldCall{method: "Session", reason: HeldNone})
 			})
-			if got := inbox.answer(); got != (InboxAnswer{ID: "send", OK: true}) {
-				t.Fatalf("answer = %+v, want taken", got)
-			}
+			r.takenOnceSynced(inbox, "send")
 			if !strings.Contains(r.recorded(), `model 200 {"ok":true}`) {
 				t.Fatalf("Claude Code did not get the answer once its record was durable:\n%s", r.recorded())
 			}

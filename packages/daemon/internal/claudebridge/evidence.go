@@ -568,27 +568,42 @@ func (b *bridge) offerAgain(d delivery) {
 // answerTaken answers d taken once its take record is durable. While the record cannot be
 // written, a marked line is answered take_unrecorded, which claims nothing about a write, and
 // later gets a settled line, its owed mark recorded before it; an unmarked line's request stays
-// pending until the record is durable.
+// pending until the record is durable. A take that may come to owe a settled line so, or by its
+// answer (answerSynced), is pinned until its answer goes out or the owed mark that makes it owe
+// that line is durable (transcriptRows.pin).
 func (b *bridge) answerTaken(d delivery, evidence string) {
 	if d.uuid == "" {
 		d.respond(nil)
 		return
 	}
-	deferred := false
+	deferred, pinned := false, syncAnswered(d)
+	if pinned {
+		b.rows.pin(d.uuid)
+	}
+	unpin := func() {
+		if pinned {
+			b.rows.unpin(d.uuid)
+		}
+	}
 	op := &journalOp{records: []JournalRecord{{Kind: JournalTake, ID: d.id, UUID: d.uuid, Evidence: evidence, RowFound: evidence == JournalEvidenceRow}}}
 	op.durable = func() {
 		b.unhold(d)
 		if deferred {
-			b.record(&journalOp{records: []JournalRecord{markRecord(JournalOwed, d)}, durable: func() {}, unwritable: keepTrying})
+			b.record(&journalOp{records: []JournalRecord{markRecord(JournalOwed, d)}, durable: unpin, unwritable: keepTrying})
 			return
 		}
 		b.answerSynced(d)
+		unpin()
 	}
 	op.unwritable = func(err error) bool {
 		b.log.Printf("the take of Envoy delivery %s waits for the journal: %v", d.id, err)
 		if d.receipts && d.answer != nil {
 			d.refuse(codeTakeUnrecorded, recordUnrecorded("this delivery's take", err)+"; a settled line follows once it can")
 			d.answer, deferred = nil, true
+			if !pinned {
+				pinned = true
+				b.rows.pin(d.uuid)
+			}
 		}
 		b.hold(d, HeldRecordUnsaved)
 		return true
