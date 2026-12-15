@@ -25,8 +25,8 @@ See `packages/dispatch/e2e/README.md`, "The concurrent-edit witness", for the ob
 When both are the checkout's commit, the driver builds that checkout, with dirty execution refused unless explicitly allowed.
 Otherwise it extracts a Git archive of the exact source commit and overlays the harness and fixture set resolved from the harness commit's tree.
 The set matches `packages/dispatch/e2e/witness/*`, `packages/dispatch/e2e/concurrent-witness*.e2e.ts`, `packages/dispatch/e2e/__tests__/witness-*.test.ts` and `packages/envoy/internal/dispatch/pmdoc/testdata/corpus/witness-*.md`.
-It also requires five explicit paths there: `packages/dispatch/e2e/api.ts`, `packages/dispatch/e2e/seed.ts`, `packages/dispatch/e2e/unread-caret.ts`, `packages/dispatch/web/src/__tests__/pmdoc-fixtures.ts` and `packages/envoy/internal/dispatch/pmdoc/testdata/fixtures.json`.
-These are witness specs and helpers, their unit tests, the test API and seed helpers, the test fixture loader and generated witness fixtures; no production runtime file is overlaid.
+It also requires six explicit paths there: `packages/dispatch/e2e/api.ts`, `packages/dispatch/e2e/reset.ts`, `packages/dispatch/e2e/seed.ts`, `packages/dispatch/e2e/unread-caret.ts`, `packages/dispatch/web/src/__tests__/pmdoc-fixtures.ts` and `packages/envoy/internal/dispatch/pmdoc/testdata/fixtures.json`.
+These are witness specs and helpers, their unit tests, the test API, reset and seed helpers, the test fixture loader and generated witness fixtures; no production runtime file is overlaid.
 The sorted set writes `overlay-files.txt` and selects `overlay.patch`, the exact source-to-harness diff for those paths.
 The driver fetches an explicit source or harness commit when the checkout does not hold it, then resolves the set.
 It uses `.github/scripts/fetch-depth-if-shallow.sh` so a fetch deepens a shallow clone without making a full clone shallow.

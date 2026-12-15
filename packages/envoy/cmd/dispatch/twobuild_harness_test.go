@@ -34,6 +34,11 @@
 // keep it out of that build, but the CI planner's filter for a tag (TaggedFilter in
 // tools/bazelci/configurations/tagged.go) takes a tag only in its bare form and refuses a file
 // whose constraint names it any other way. It holds no test, so it adds none to any tag's filter.
+//
+// Rows normally call t.Parallel first. They resolve every shared database template before
+// reserving with dispatchSlots.reserve the maximum number of Dispatch processes they run at
+// once, and reserve before the first such process starts. A row that runs only one process at
+// a time needs no reservation. A row with a documented reason to run alone keeps that ordering.
 
 package main
 

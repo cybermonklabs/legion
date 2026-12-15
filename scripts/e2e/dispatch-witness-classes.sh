@@ -72,6 +72,7 @@ dispatch_witness_resolve_overlay() {
   )
   local explicit=(
     packages/dispatch/e2e/api.ts
+    packages/dispatch/e2e/reset.ts
     packages/dispatch/e2e/seed.ts
     packages/dispatch/e2e/unread-caret.ts
     packages/dispatch/web/src/__tests__/pmdoc-fixtures.ts

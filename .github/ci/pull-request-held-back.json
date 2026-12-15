@@ -8,6 +8,7 @@
   "pi-legion": null,
   "dispatch-browser": {
     "shard": null,
+    "embedder": null,
     "multiprocess-witness": null
   },
   "envoy-infra-go": null,
@@ -31,7 +32,9 @@
   "dispatch-ui": {
     "dispatch-ui": null
   },
-  "text-checks": null,
+  "text-checks": {
+    "text-checks": null
+  },
   "envoy-session-stall": null,
   "envoy-refill": null,
   "lint": {

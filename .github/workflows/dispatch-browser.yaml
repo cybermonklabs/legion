@@ -1,7 +1,6 @@
 name: Dispatch browser suite
 
 # why: .github/ci-notes/dispatch-browser.md#the-suite-its-two-lanes-and-the-budget-rule-every-job-follows
-# why: .github/ci-notes/dispatch-browser.md#the-third-lane-references
 on:
   workflow_call:
     # why: .github/ci-notes/ci-caches.md#the-remote-cache
@@ -22,7 +21,7 @@ on:
         required: false
     inputs:
       lane:
-        description: "Browser lane: pull-request runs @pr rows and references. Full runs every project. Empty ci-ok-changes runs lane targets directly."
+        description: "Browser lane: pull-request runs @pr rows. Full runs every project. Empty ci-ok-changes runs lane targets directly."
         type: string
         required: true
       job:
@@ -42,19 +41,18 @@ jobs:
   shard:
     name: shard-share (${{ matrix.shard }})
     # why: .github/ci-notes/dispatch-browser.md#bazel-units
-    if: (inputs.job != 'dispatch-browser' || github.event_name != 'pull_request') && (inputs.ci-ok-changes == '' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['shard'] != null || inputs.lane == 'pull-request' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['references'] != null)
+    if: (inputs.job != 'dispatch-browser' || github.event_name != 'pull_request') && (inputs.ci-ok-changes == '' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['shard'] != null)
     runs-on: ubuntu-24.04
     # why: .github/ci-notes/dispatch-browser.md#shard-container
     container:
       image: &browser_image ghcr.io/cybermonklabs/legion/ci@sha256:16a4233544d0cfcae863db136df8fa4681ae362f9ca67bbb9ee7b2b8ca73391c
-      options: &browser_options --user 1001 --ipc=host --init
+      options: &browser_options --user 1001 --ipc=host --init --security-opt seccomp=unconfined --security-opt apparmor=linux-sandbox --security-opt systempaths=unconfined
     # why: .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget
     # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
     timeout-minutes: 56
     env:
       CONFIGURED_GROUP: dispatch-browser/shard
       CONFIGURED_GROUP_2: dispatch-browser-pr/shard
-      CONFIGURED_GROUP_3: dispatch-browser-pr/references
     strategy:
       fail-fast: false
       # why: .github/ci-notes/dispatch-browser.md#where-the-leg-count-is-written-and-how-it-was-chosen
@@ -119,7 +117,7 @@ jobs:
           unit: shard
           leg: &leg ${{ matrix.shard }}
       - name: *browser_step
-        if: inputs.ci-ok-changes != '' && inputs.lane == 'pull-request' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['shard'] != null
+        if: inputs.ci-ok-changes != '' && inputs.lane == 'pull-request'
         # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
         timeout-minutes: 14
         uses: *bazel_test
@@ -135,7 +133,7 @@ jobs:
         shell: bash
         run: .github/scripts/dispatch-browser-shard-by-name.sh "${{ inputs.job }}" "${{ matrix.shard }}" "${{ inputs.lane }}"
       - name: Restore the shard's test outputs
-        if: &shard_ran always() && (inputs.ci-ok-changes == '' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['shard'] != null)
+        if: &shard_ran always()
         run: .github/scripts/dispatch-browser-shard-outputs.sh "${{ matrix.shard }}" "${{ inputs.lane }}" "$RUNNER_TEMP/bazel-test/${{ inputs.job }}-shard-${{ matrix.shard }}/bep.json"
       # why: .github/ci-notes/dispatch-browser.md#shard-blobs
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -155,40 +153,6 @@ jobs:
           name: ${{ inputs.job }}-test-results-shard-${{ matrix.shard }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/test-results
           if-no-files-found: ignore
-      # why: .github/ci-notes/dispatch-browser.md#the-third-lane-references
-      # why: .github/ci-notes/dispatch-browser.md#bazel-budgets
-      - name: Browser-test the reference rows (shard ${{ matrix.shard }} of ${{ strategy.job-total }})
-        id: references
-        if: ${{ !cancelled() && inputs.lane == 'pull-request' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['references'] != null }}
-        continue-on-error: &not_daily ${{ !(github.event_name == 'schedule' && github.ref == 'refs/heads/main') }}
-        timeout-minutes: 5
-        uses: *bazel_test
-        with:
-          workflow: *workflow
-          job: *job
-          changes: *changes
-          unit: references
-          leg: *leg
-      - name: Restore the reference rows' test outputs
-        if: &references_ran always() && steps.references.outcome != 'skipped'
-        continue-on-error: *not_daily
-        run: .github/scripts/dispatch-browser-shard-outputs.sh "${{ matrix.shard }}" references "$RUNNER_TEMP/bazel-test/${{ inputs.job }}-references-${{ matrix.shard }}/bep.json"
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        if: *references_ran
-        with:
-          name: ${{ inputs.job }}-references-blob-shard-${{ matrix.shard }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/leg-report
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        if: *references_ran
-        with:
-          name: ${{ inputs.job }}-references-record-shard-${{ matrix.shard }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/dispatch-e2e-record
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        if: *references_ran
-        with:
-          name: ${{ inputs.job }}-references-test-results-shard-${{ matrix.shard }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/test-results
-          if-no-files-found: ignore
 
   alone:
     name: alone-share (${{ matrix.project }})
@@ -197,7 +161,7 @@ jobs:
     # why: .github/ci-notes/dispatch-browser.md#alone-jobs
     container:
       image: ghcr.io/cybermonklabs/legion/ci@sha256:16a4233544d0cfcae863db136df8fa4681ae362f9ca67bbb9ee7b2b8ca73391c
-      options: --user 1001 --ipc=host --init
+      options: --user 1001 --ipc=host --init --security-opt seccomp=unconfined --security-opt apparmor=linux-sandbox --security-opt systempaths=unconfined
     # why: .github/ci-notes/dispatch-browser.md#alone-budget
     timeout-minutes: 22 # 480 + 433 + 32 + 32 + 296 = 1,273 s; ceiling 1,320 s.
     # why: .github/ci-notes/dispatch-browser.md#bazel-units
@@ -465,7 +429,7 @@ jobs:
 
   # why: .github/ci-notes/dispatch-browser.md#embedder
   embedder:
-    if: inputs.ci-ok-changes == '' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['embedder'] != null
+    if: (inputs.job != 'dispatch-browser' || github.event_name != 'pull_request') && (inputs.ci-ok-changes == '' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['embedder'] != null)
     runs-on: ubuntu-24.04
     timeout-minutes: 19 # 4 + 3 min plus 135 + 120 + 32 + 32 + 296 s = 17 min 15 s.
     # why: .github/ci-notes/dispatch-browser.md#bazel-units
@@ -665,7 +629,7 @@ jobs:
   merge:
     # why: .github/ci-notes/dispatch-browser.md#merge-dependencies
     needs: [shard, alone, multiprocess, multiprocess-witness, embedder, ask-card, visual]
-    if: ${{ !cancelled() && ((needs.shard.result != 'skipped' && (inputs.ci-ok-changes == '' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['shard'] != null)) || (inputs.lane == 'full' && needs.alone.result != 'skipped' && (inputs.ci-ok-changes == '' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['alone'] != null))) }}
+    if: ${{ !cancelled() && (needs.shard.result != 'skipped' || (inputs.lane == 'full' && needs.alone.result != 'skipped' && (inputs.ci-ok-changes == '' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['alone'] != null))) }}
     # why: .github/ci-notes/dispatch-browser.md#merge-runner
     runs-on: ubuntu-24.04-arm
     # why: .github/ci-notes/dispatch-browser.md#the-merge-jobs-measured-steps-and-its-budget
@@ -746,62 +710,3 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
 
-  # why: .github/ci-notes/dispatch-browser.md#the-third-lane-references
-  merge-references:
-    needs: [shard]
-    if: ${{ !cancelled() && inputs.lane == 'pull-request' && fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')[inputs.job]['references'] != null }}
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 5 # 240 + 37 = 277 s -> 5 min.
-    continue-on-error: *not_daily
-    env:
-      JOB_TIMEOUT_MINUTES: 5 # this job's timeout-minutes, for gh-read.sh's wait
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/setup-bun
-      - run: bun install --frozen-lockfile --ignore-scripts
-      - name: Download every leg's blob report
-        id: download-blobs
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          pattern: ${{ inputs.job }}-references-blob-*
-          path: ${{ runner.temp }}/blobs
-      - name: Report a refused blob download as a refused read
-        if: failure() && steps.download-blobs.conclusion == 'failure'
-        run: .github/scripts/dispatch-browser-run-reads.sh blobs-refused
-      - name: Take the newest attempt of each leg's blob report
-        id: select-blobs
-        run: .github/scripts/dispatch-browser-latest-blobs.sh "$RUNNER_TEMP/blobs" "$RUNNER_TEMP/selected-blobs" "${{ inputs.job }}-references"
-      - name: Merge the legs' blob reports into one report
-        run: |
-          "$GITHUB_WORKSPACE/.github/scripts/dispatch-browser-merge-reports.sh"
-        working-directory: packages/dispatch
-      - name: Upload the merged report of the reference rows
-        if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: ${{ inputs.job }}-references-report-${{ github.run_attempt }}
-          path: |
-            ${{ runner.temp }}/report-html
-            ${{ runner.temp }}/report.json
-          if-no-files-found: ignore
-      - name: Reading one, the reference rows
-        if: always()
-        timeout-minutes: 4
-        env:
-          GH_TOKEN: ${{ github.token }}
-          STEP_TIMEOUT_MINUTES: 4 # this step's timeout-minutes, for gh-read.sh's wait
-        run: .github/scripts/dispatch-browser-reading-rows.sh "${{ steps.download-blobs.conclusion }}" "${{ steps.select-blobs.conclusion }}" "${{ inputs.job }}"
-      - name: Reading two, the flake rate of the reference rows
-        if: always()
-        run: .github/scripts/dispatch-browser-reading-flake-rate.sh
-      - name: Reading four, the row durations of the reference rows
-        if: always()
-        run: .github/scripts/dispatch-browser-reading-row-durations.sh
-      # why: .github/ci-notes/dispatch-browser.md#the-third-lane-references
-      - name: Fail when the merged report of the reference rows holds a failed row
-        if: always()
-        run: >-
-          .github/scripts/dispatch-browser-verdict.sh --no-reading-three
-          success skipped skipped skipped

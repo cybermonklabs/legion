@@ -45,8 +45,8 @@
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 
 import { createIssue } from "./api";
+import { resetDatabase } from "./reset";
 import { searchPath } from "./search";
-import { resetDatabase } from "./seed";
 import { serveWithoutDisplayTrees } from "./strip-trees";
 import {
   definitionBrowserParseRow,

@@ -801,7 +801,7 @@ index f6a77895481df7e95de7d17b707360d85331917e..f58d84f79fca4a1d5a45a2d5637309c3
  
  /**
 diff --git a/src/run.ts b/src/run.ts
-index 7753a6bdc22824bec993b186b17ded773b7912e8..b131ae313da7b2977bffc184c98670e54b958f95 100644
+index d930ab86afd906ca695e312516ed3bdf754344f5..88eb88cad18f1149d07ec7287ffe9c0aefc99802 100644
 --- a/src/run.ts
 +++ b/src/run.ts
 @@ -1,16 +1,19 @@
@@ -824,15 +824,16 @@ index 7753a6bdc22824bec993b186b17ded773b7912e8..b131ae313da7b2977bffc184c98670e5
 +import { pipeline } from "node:stream/promises";
 +import { StringDecoder } from "node:string_decoder";
 +import { filtered_output } from "./legion";
- 
- /** Shape returned by the streaming runner. */
- export type RunnerResult = {
-@@ -20,29 +23,12 @@ export type RunnerResult = {
+ import {
+ 	type FlushTarget,
+ 	find_flush_target,
+@@ -25,30 +28,12 @@ export type RunnerResult = {
  	temp_file_path: string;
  };
  
 -/** Minimal type shape for spawn() result so `as unknown as` avoids @types/node version-specific narrowing. */
 -type ChildProcessHandle = {
+-	pid?: number;
 -	stdout: OutputStream | null;
 -	stderr: OutputStream | null;
 -	exitCode: number | null;
@@ -858,7 +859,7 @@ index 7753a6bdc22824bec993b186b17ded773b7912e8..b131ae313da7b2977bffc184c98670e5
   */
  const MAX_HEAD_BYTES = 150_000;
  
-@@ -52,8 +38,8 @@ const RANDOM_BYTES_LENGTH = 4;
+@@ -58,8 +43,8 @@ const RANDOM_BYTES_LENGTH = 4;
  /**
   * Runs the CodeGraph CLI via streaming `spawn` — no shell interpolation.
   *
@@ -869,10 +870,10 @@ index 7753a6bdc22824bec993b186b17ded773b7912e8..b131ae313da7b2977bffc184c98670e5
   *
   * On spawn failure (binary missing), resolves with descriptive text and
   * an empty temp_file_path so callers never see a thrown error.
-@@ -73,19 +59,26 @@ export const run_codegraph = (
- 		const rand = randomBytes(RANDOM_BYTES_LENGTH).toString("hex");
- 		const action =
+@@ -81,21 +66,28 @@ export const run_codegraph = (
  			args.length > 0 && typeof args[0] === "string" ? args[0] : "unknown";
+ 		const write_action =
+ 			action === "init" || action === "index" || action === "sync";
 -		const temp_file_path = join(
 -			tmpdir(),
 -			`codegraph-${action}-${ts}-${rand}.txt`,
@@ -886,6 +887,8 @@ index 7753a6bdc22824bec993b186b17ded773b7912e8..b131ae313da7b2977bffc184c98670e5
 +		const stderr_path = `${temp_base}.err`;
  		let stop_message: string | undefined;
  		let force_stop: NodeJS.Timeout | undefined;
+ 		// The database a stopped write had open: flushed once the CLI is gone (wal_flush.ts).
+ 		let flush_target: FlushTarget | undefined;
  		let settled = false;
  
 -		const file_stream = createWriteStream(temp_file_path, { flags: "w" });
@@ -905,7 +908,7 @@ index 7753a6bdc22824bec993b186b17ded773b7912e8..b131ae313da7b2977bffc184c98670e5
  			if (settled) {
  				return;
  			}
-@@ -93,28 +86,37 @@ export const run_codegraph = (
+@@ -103,32 +95,42 @@ export const run_codegraph = (
  			clearTimeout(deadline);
  			clearTimeout(force_stop);
  			signal?.removeEventListener("abort", on_abort);
@@ -922,6 +925,11 @@ index 7753a6bdc22824bec993b186b17ded773b7912e8..b131ae313da7b2977bffc184c98670e5
 -			stdio: ["ignore", "pipe", "pipe"],
 -		}) as unknown as ChildProcessHandle;
 -		const stopped = (message: string, forced = false): void => {
++			// The CLI has exited, or was killed: flush the log a stopped write left (wal_flush.ts).
+ 			if (flush_target !== undefined) {
+ 				start_wal_flush(flush_target);
+ 				flush_target = undefined;
+ 			}
 -			settle(
 -				{
 -					stdout_head: message,
@@ -964,7 +972,7 @@ index 7753a6bdc22824bec993b186b17ded773b7912e8..b131ae313da7b2977bffc184c98670e5
  		};
  		const stop = (message: string): void => {
  			if (settled || stop_message !== undefined) {
-@@ -129,7 +131,7 @@ export const run_codegraph = (
+@@ -143,7 +145,7 @@ export const run_codegraph = (
  				// A descendant can keep a pipe open after the CLI exits.
  				child.stdout?.destroy();
  				child.stderr?.destroy();
@@ -972,8 +980,8 @@ index 7753a6bdc22824bec993b186b17ded773b7912e8..b131ae313da7b2977bffc184c98670e5
 +				void settle(null);
  			}, STOP_GRACE_MS);
  			if (child.exitCode === null && child.signalCode === null) {
- 				child.kill("SIGTERM");
-@@ -146,59 +148,36 @@ export const run_codegraph = (
+ 				if (write_action && child.pid !== undefined) {
+@@ -160,59 +162,36 @@ export const run_codegraph = (
  		}, deadline_ms);
  		const on_abort = (): void => stop("CodeGraph execution was cancelled.");
  
@@ -1055,3 +1063,58 @@ index 7753a6bdc22824bec993b186b17ded773b7912e8..b131ae313da7b2977bffc184c98670e5
 +		written: pipeline(stream, createWriteStream(path, { flags: "w" })),
 +	};
  };
+diff --git a/src/wal_flush.ts b/src/wal_flush.ts
+index 22ddfbbe6ab8acaea449cc67c64b81ac59d9c3fc..9438b7dacfbe7a891f7b0ee3792ae6936610ebd4 100644
+--- a/src/wal_flush.ts
++++ b/src/wal_flush.ts
+@@ -101,6 +101,17 @@ const write_run_holds = () =>
+ 		const cli = argv.findIndex((arg) => arg.endsWith("/codegraph.js") || arg.endsWith("/codegraph"));
+ 		return cli >= 0 && WRITE_ACTIONS.includes(argv[cli + 1]) && holds_database(pid);
+ 	});
++// The lease is shared between pod roles, whose process namespaces are not.
++// Keep this aligned with warmLeaseStale in internal/workspace/codegraph.go.
++const WARM_LEASE_STALE_MS = 60000;
++const warm_lease_active = () => {
++	try {
++		return Date.now() - fs.statSync(path.join(path.dirname(db), "legion-warm.lock")).mtimeMs < WARM_LEASE_STALE_MS;
++	} catch (err) {
++		if (err && err.code === "ENOENT") return false;
++		throw err;
++	}
++};
+ const main = async () => {
+ 	let st;
+ 	try {
+@@ -112,9 +123,9 @@ const main = async () => {
+ 		return record({ flush: "skipped", why: "another file is at the database path now" });
+ 	}
+ 	const wait_until = Date.now() + Number(hold_wait);
+-	while (write_run_holds()) {
++	while (warm_lease_active() || write_run_holds()) {
+ 		if (Date.now() >= wait_until) {
+-			return record({ flush: "skipped", why: "another write run holds the database" });
++			return record({ flush: "skipped", why: warm_lease_active() ? "a warm-up lease is active" : "another write run holds the database" });
+ 		}
+ 		await require("node:timers/promises").setTimeout(1000);
+ 	}
+@@ -131,6 +142,9 @@ const main = async () => {
+ 	if (String(st.dev) !== dev || String(st.ino) !== ino) {
+ 		return record({ flush: "skipped", why: "another file is at the database path now" });
+ 	}
++	if (warm_lease_active()) {
++		return record({ flush: "skipped", why: "a warm-up lease is active" });
++	}
+ 	const { DatabaseSync } = require("node:sqlite");
+ 	const started = Date.now();
+ 	const con = new DatabaseSync(db);
+@@ -138,6 +152,10 @@ const main = async () => {
+ 		// PASSIVE copies frames without waiting for the writer lock. Keep the subsequent
+ 		// TRUNCATE wait below CodeGraph's 5-second writer busy timeout.
+ 		const passive = con.prepare("PRAGMA wal_checkpoint(PASSIVE)").get();
++		// A warm-up may have started while PASSIVE copied the frames.
++		if (warm_lease_active()) {
++			return record({ flush: "skipped", why: "a warm-up lease is active", passive });
++		}
+ 		con.exec("PRAGMA busy_timeout = 1000");
+ 		const r = con.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get();
+ 		record({
