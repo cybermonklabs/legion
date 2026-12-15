@@ -9,7 +9,7 @@ Usage: packages/envoy/scripts/test-postgres-lifecycle.py <launcher> <root> <case
 directory under <root>, named for the case and its options. The script exits 0 when the case
 holds, and raises with the reason when it does not.
 """
-import argparse, fcntl, os, pathlib, select, signal, subprocess, time
+import argparse, fcntl, os, pathlib, select, shutil, signal, subprocess, time
 
 parser = argparse.ArgumentParser()
 parser.add_argument("script")
@@ -152,6 +152,18 @@ def reaper_session_ends(session=None):
     session = session or int((state / "reaper-session").read_text())
     until("the end of the reaper's session", lambda: not session_members(session), None)
     no_scratch_left()
+
+
+def reaper_session_ends_keeping(kept):
+    """Waits until no process of the reaper's session is left, with one path in the launcher's
+    TMPDIR that is not the run's to remove."""
+    until("the end of the reaper's session",
+          lambda: not session_members(int((state / "reaper-session").read_text())), None)
+    left = [path.name for path in tmp.iterdir() if path != kept]
+    if left:
+        raise RuntimeError(f"{case}: the run left {left} in the launcher's TMPDIR")
+    if not kept.is_dir():
+        raise RuntimeError(f"{case}: the run removed the directory another user put at the name")
 
 
 def require(stderr, *present, absent=()):
@@ -305,8 +317,8 @@ try:
         # The reaper has removed the container and reported it, and the launcher's lookup that
         # confirms it is held when a SIGKILL ends the launcher: the reaper still removes the
         # scratch directory. In removal-retried, a sitecustomize on PYTHONPATH makes the reaper's
-        # first pass remove nothing, as when an entry made during it, or a file NFS keeps while it
-        # is open, keeps the directory: the reaper removes it in a later pass.
+        # first pass remove nothing, as a file NFS keeps as a hidden entry while it is open does:
+        # the reaper removes it in a later pass.
         ps_gate = where / "ps-gate"
         overrides = {"FAKE_PS_GATE": str(ps_gate), "FAKE_PS_GATE_FOR": "launcher"}
         if args.case == "removal-retried":
@@ -334,6 +346,43 @@ try:
         foreign_kept()
         if args.case == "removal-retried" and len((where / "rmtree-passes").read_text().splitlines()) < 2:
             raise RuntimeError(f"{case}: the reaper's removal ran {(where / 'rmtree-passes').read_text()!r}, not twice")
+    elif args.case == "scratch-name-replaced":
+        # Another user takes the scratch name while the command runs: the directory the reaper made
+        # is removed and a directory of symbolic links stands in its place. Cleanup keeps its files
+        # through the descriptor it took of the directory the reaper made, so it writes none of
+        # them through the name: it reports that it could look nothing up, the link's target keeps
+        # its text, and the launcher removes no path it did not make.
+        victim = where / "victim.txt"
+        victim.write_text("precious\n")
+        proc = start(gated_command)
+        until("the command", lambda: (where / "command-started").exists(), proc)
+        made = [path for path in tmp.iterdir() if path.is_dir()]
+        if len(made) != 1:
+            raise RuntimeError(f"{case}: the launcher's TMPDIR holds {[p.name for p in made]}, not one directory")
+        shutil.rmtree(made[0])
+        made[0].mkdir()
+        for name in ("report", "out", "err"):
+            (made[0] / name).symlink_to(victim)
+        command_gate.touch()
+        # Cleanup keeps no file in a directory that is gone, so it waits for the reaper's report
+        # and then says it looked nothing up.
+        status = proc.wait(timeout=60)
+        if victim.read_text() != "precious\n":
+            raise RuntimeError(f"{case}: the launcher wrote through the name: victim holds {victim.read_text()!r}")
+        if status != 1:
+            raise RuntimeError(f"{case}: status {status}, want 1")
+        stderr = (where / "stderr").read_bytes()
+        require(stderr, "so cleanup kept no files and looked nothing up",
+                absent=["No such file or directory", "did not complete its cleanup", "cannot list "])
+        until("the reaper's removal", lambda: not (state / "exists").exists(), None)
+        reaper_session_ends_keeping(made[0])
+        if victim.read_text() != "precious\n":
+            raise RuntimeError(f"{case}: a process of the run wrote through the name: victim holds {victim.read_text()!r}")
+        if sorted(path.name for path in made[0].iterdir()) != ["err", "out", "report"]:
+            raise RuntimeError(f"{case}: the launcher changed the directory another user put there")
+        shutil.rmtree(made[0])
+        no_scratch_left()
+        foreign_kept()
     elif args.case == "reaper-stopped-after-report":
         # The reaper has reported its removal, the launcher's confirming lookup is held, and every
         # process left of the reaper's session is stopped when the lookup answers: the launcher's

@@ -435,7 +435,7 @@ else
 fi
 cp "$workflow" "$tree_workflow"
 cp "$settings" "$tree/.github/scripts/postgres-service-settings.sh"
-for drift in name volume privileged port docker_host path extra_service volumes credentials ports command bad_quote tmpfs_size tmpfs_zero step_env; do
+for drift in name volume privileged port docker_host path extra_service volumes credentials ports command bad_quote tmpfs_size tmpfs_zero tmpfs_last_zero tmpfs_percent tmpfs_blocks step_env; do
   cp "$workflow" "$tree_workflow"
   python3 - "$tree_workflow" "$drift" <<'PY'
 import sys
@@ -466,6 +466,12 @@ elif drift == "tmpfs_size":
     service["options"] += " --tmpfs /var/run/postgresql:rw"
 elif drift == "tmpfs_zero":
     service["options"] += " --tmpfs /var/run/postgresql:rw,size=0"
+elif drift == "tmpfs_last_zero":
+    service["options"] += " --tmpfs /var/run/postgresql:rw,size=4g,size=0"
+elif drift == "tmpfs_percent":
+    service["options"] += " --tmpfs /var/run/postgresql:rw,size=50%"
+elif drift == "tmpfs_blocks":
+    service["options"] += " --tmpfs /var/run/postgresql:rw,size=4g,nr_blocks=0"
 elif drift == "step_env":
     step = next(s for s in job["steps"] if "postgres-service-settings.sh" in s.get("run", ""))
     step["env"]["PGHOST"] = "/fixture"
@@ -483,7 +489,9 @@ PY
     path) needle=PATH ;;
     extra_service) needle=other ;;
     bad_quote) needle=services.postgres.options ;;
-    tmpfs_size | tmpfs_zero) needle="a --tmpfs that is not <directory>:<options> with a size= above 0" ;;
+    tmpfs_size) needle="a --tmpfs with no size=" ;;
+    tmpfs_zero | tmpfs_last_zero | tmpfs_percent) needle="whose last size= is not a number above 0" ;;
+    tmpfs_blocks) needle="a --tmpfs with an nr_blocks=" ;;
     step_env) needle="read-back step's env has unsupported name 'PGHOST'" ;;
     *) needle=$drift ;;
   esac
@@ -513,6 +521,29 @@ if [ "$status" -ne 0 ] || ! grep -q '^run ' "$calls" || ! removed_after_command;
 else
   pass "a command: with the same words, two spaces apart: the run starts the server"
 fi
+cp "$workflow" "$tree_workflow"
+
+# The sizes the memory limit adds are the ones the kernel reads: an upper-case unit, a terabyte,
+# and the last size= of a repeated list.
+for sizes in 'rw,size=4G:11' 'rw,size=1t:1031' 'rw,size=1g,size=2g:9'; do
+  python3 - "$workflow" "$tree_workflow" "${sizes%%:*}" <<'PY'
+import sys
+import yaml
+source, path, options = sys.argv[1:]
+with open(source, encoding="utf-8") as f:
+    workflow = yaml.safe_load(f)
+service = workflow["jobs"]["envoy-go-race-api-legs"]["services"]["postgres"]
+service["options"] = service["options"].replace("/var/lib/postgresql:rw,size=4g", "/var/lib/postgresql:" + options)
+with open(path, "w", encoding="utf-8") as f:
+    yaml.safe_dump(workflow, f)
+PY
+  run_case "$tree/packages/envoy/scripts/test-postgres.sh" -- bash -c "$record"
+  if [ "$status" -ne 0 ] || [ "$(after_flag --memory)" != "$(( ${sizes##*:} << 30 ))" ]; then
+    fail "a --tmpfs of ${sizes%%:*}: the memory limit adds ${sizes##*:} GiB in all"
+  else
+    pass "a --tmpfs of ${sizes%%:*}: the memory limit adds ${sizes##*:} GiB in all"
+  fi
+done
 cp "$workflow" "$tree_workflow"
 
 # A path the reaper did not make is never removed. A stand-in od fixes the random parts, so the
@@ -557,6 +588,29 @@ if [ "$status" -ne 0 ] || ! removed_after_command \
   fail "a python3 that forks: the run passes and leaves no scratch directory"
 else
   pass "a python3 that forks: the run passes and leaves no scratch directory"
+fi
+
+# A python3 first on PATH that runs the reaper as a background job, which a shell with no job
+# control gives /dev/null as its input: the reaper would read that input's immediate end as the
+# launcher's end and remove the scratch directory under a live launcher. The handshake stops it
+# before it makes a directory or a container.
+mkdir -p "${temporary_dir}/background-python" "${temporary_dir}/background-tmp"
+cat >"${temporary_dir}/background-python/python3" <<EOF
+#!/bin/sh
+# Only the reaper, so that the launcher's own readers keep their heredoc on standard input.
+case \$* in
+  *test-postgres-reaper.py*) "$(python3 -c 'import sys; print(sys.executable)')" "\$@" & wait \$! ;;
+  *) exec "$(python3 -c 'import sys; print(sys.executable)')" "\$@" ;;
+esac
+EOF
+chmod +x "${temporary_dir}/background-python/python3"
+run_case "$script" PATH="${temporary_dir}/background-python:${temporary_dir}/bin:${PATH}" \
+  TMPDIR="${temporary_dir}/background-tmp" -- bash -c "$record"
+if [ "$status" -eq 0 ] || [ -e "$state/run" ] || [ -n "$(ls -A "${temporary_dir}/background-tmp")" ] \
+  || ! grep -qF "the Docker reaper made nothing" "$err"; then
+  fail "a python3 that gives the reaper another input: the run makes no directory and no container"
+else
+  pass "a python3 that gives the reaper another input: the run makes no directory and no container"
 fi
 
 sed -i "s|^\( *image: \).*|\1example.invalid/postgres:18|" "$tree_workflow"
@@ -647,6 +701,7 @@ terminated-before-reaper-starts --bash-env
 launcher-killed-after-reaper-reports
 reaper-stopped-after-report
 removal-retried
+scratch-name-replaced
 reaper-fails-after-launcher-killed
 reaper-fails-launcher-alive
 job-control-inherited

@@ -13,8 +13,8 @@ scripts/test-postgres.sh -- go test ./internal/dispatch/api -run '^TestName$' -c
 The launcher takes the image, service environment, options and both URLs from the API race workflow, the settings from CI's list, and the `DATA_TMPFS` of the job's read-back step.
 It refuses unsupported service fields, options and environment names instead of silently ignoring changes.
 It sets CPU and memory limits on the local server, checks the settings with CI's read-back, and passes the command's exit status through unless cleanup fails.
-The CI password is a public throwaway value passed on Docker's command line.
-The limit is 4 CPUs, matching the API race runner, and 7 GiB of memory plus the size of each tmpfs the service mounts, which the workflow's `--tmpfs` must give: the data directory's 4 GiB in the API race workflow, since what a tmpfs holds counts against the container's memory.
+The CI password is a public throwaway value passed on Docker's command line, and the workflow's `POSTGRES_HOST_AUTH_METHOD: trust` lets any client of the published port in without it; the port is a loopback one, so that client is a local user or a container of the same daemon, and what it reaches is the run's own test data.
+The limit is 4 CPUs, matching the API race runner, and 7 GiB of memory plus the size of each `--tmpfs` of the service, which must give a size above 0: the data directory's 4 GiB in the API race workflow, since what a tmpfs holds counts against the container's memory.
 `docker stats --no-stream` sampled a complete API package run at 2.76 GiB over 824 samples and a 20-minute timed-out run at 3.23 GiB over 412 samples, both with the data directory on the image's volume.
 The 7 GiB part is 2.17 times the higher sampled peak; the completed run had test failures and one skip, not a passing suite.
 
@@ -28,11 +28,17 @@ The reaper's Docker clients and the launcher's run in separate sessions, so an i
 A signal sent only to the launcher can wait for its foreground command to return; terminating the launcher does not terminate that command.
 The reaper makes the launcher's scratch directory under `$TMPDIR` once it runs in a session of its own, before it starts the container.
 The directory's name ends in 64 random bits that reach the reaper in its environment, which only its owner can read, so another user cannot take the name first.
-The launcher asks the reaper for its removal with a line on the reaper's input and holds that input open until it ends, so the input's end comes only once the launcher has ended, whatever process is the reaper's parent, also where a `python3` on `PATH` runs the reaper as its child.
-After its report the reaper ends, so the launcher's error output ends with the launcher, and a child of the reaper waits for the end of that input, then removes the directory.
-That child repeats the removal while an entry keeps the directory, for up to 15 seconds, longer than the 12 seconds for which one of cleanup's Docker calls can hold a file there, which NFS keeps as a hidden entry while it is open; so the child ends just after the launcher, or at most those 15 seconds later.
-The launcher removes the directory as it ends; after a SIGKILL of the launcher, or of its process group, at any point, the reaper's child removes it, and before the reaper has a session of its own no directory exists yet.
-Only a SIGKILL of the reaper can leave it: with the launcher's, as it leaves the container (below), or alone between making the directory and reporting it.
+The launcher asks the reaper for its removal with a line on the reaper's input and holds that input open until it ends, and the reaper makes nothing until it has read a handshake line that only the launcher writes on it.
+An input whose first line is not that handshake, such as the `/dev/null` that a shell with no job control gives a background job, ends the run before any directory or container exists; a `python3` on `PATH` that passes its own input on, in the foreground or as a child, gives the reaper the lifeline, whose end says that the launcher has ended.
+As soon as the reaper reports the directory made, the launcher takes a descriptor of it and reaches its files only through that descriptor: a wrapper that passes the handshake on and then ends the input early would let the reaper's child remove the directory under a live launcher, and the launcher still writes and reads nothing through the name, which another user could then take.
+Where the directory the reaper made is gone, cleanup's writes there fail, and it says that it looked nothing up and exits nonzero.
+Both the launcher and the reaper's child remove the name only while the name still holds the directory the reaper made, so whatever another user puts there instead stays as it is.
+After its report the reaper ends, unless it cannot make a child, so the launcher's error output ends with the launcher, and a child of the reaper waits for the end of that input, then removes the directory.
+That child repeats the removal while an entry keeps the directory, for up to 15 seconds, longer than the 12 seconds for which one of cleanup's Docker calls can hold a file there, which NFS keeps as a hidden entry while it is open.
+After a run that ends normally the child ends just after the launcher, or at most those 15 seconds later.
+After a SIGKILL of the launcher, or of its process group, the reaper forks that child only once its own `docker run`, `docker ps` and `docker rm` have answered, and those calls have no time limit of their own: with a `docker rm` slowed by 20 seconds, the directory went 26.3 seconds after the SIGKILL, and a daemon that never answers leaves it.
+The launcher removes the directory as it ends; before the reaper has a session of its own no directory exists yet.
+Killing the reaper can leave the directory, with any signal it does not handle, which is every signal but SIGINT: with the launcher's, as it leaves the container (below), alone between making the directory and reporting it, or by killing its waiting child before the launcher's SIGKILL.
 If the reaper dies, the launcher reports failure, waits for any in-flight Docker start to finish, and removes the labelled container itself.
 If the container is still there at the end of those ten seconds, or a lookup fails or does not answer, the launcher says which, prints the command to inspect the label, and exits nonzero.
 A lookup whose output the launcher cannot read counts as failed.
@@ -40,6 +46,8 @@ Docker may still finish a removal that did not answer in time, so the report of 
 When the reaper has reported its removal, the launcher's lookup only confirms it: if that lookup fails or does not answer, as on a slow daemon, the launcher says the removal is unconfirmed and prints the inspect command, but keeps the command's exit status.
 From the moment the run ends, whether the command returned, the launcher reported an error, a command it runs outside its functions failed under `set -e`, or HUP, INT or TERM ended it, those three signals are ignored until cleanup sets its own handling, so one of them in that instant cannot skip cleanup.
 More of those signals that arrived together with the one that ended the run cannot cut cleanup's waits short either, also when the launcher's parent ignored or blocked one of the three, or a signal the launcher does not use, such as USR2.
+The run then ends with the status of the trap Bash runs first: 130 where INT ended the command, and otherwise the lowest-numbered pending signal's, 129 for HUP with INT.
+A group SIGHUP or SIGTERM that kills the command makes Bash print its own notice for it on the error output, `Hangup` or `Terminated`; a group SIGINT makes it print none.
 In Bash 5.1 to 5.3, unlike 4.4 and 5.0, a signal Bash still holds as pending ends every wait at once; cleanup sends HUP, INT and TERM to itself under a trap that ignores all three once it runs: only a signal Bash could trap and receive can be pending, so one of them reaches Bash, whose pass over its pending traps then forgets every pending signal.
 Cleanup ignores HUP and TERM and waits for Docker, also for a reaper whose daemon does not answer.
 The first interrupt during cleanup says so; a second one stops waiting, prints `docker ps -a --filter label=<this run's label>` and exits 130, while a live reaper and the Docker calls already sent go on.

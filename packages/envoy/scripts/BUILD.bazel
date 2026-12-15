@@ -285,6 +285,9 @@ harness_test(
 # the script reads: the API race job's and CI's own.
 harness_test(
     name = "test_postgres_test",
+    # The harness takes about 150 s on an idle box, and more than Bazel's 300 s default on a
+    # loaded one; "long" gives it the 900 s that the unit's own --test_timeout gives it on CI.
+    timeout = "long",
     src = "test-postgres.test.sh",
     data = [
         ":files",
