@@ -1078,6 +1078,7 @@ for (const host of ["Claude Code", "Codex"] as const) {
         const snapshot = JSON.parse(await readFile(file, "utf8"))
         expect(snapshot).toEqual({
           handled: [key],
+          handled_before_receipts: [],
           commands: [[key, savedStatus]],
           rows: [],
         })
