@@ -872,22 +872,13 @@ func (s *server) defineSubject(ctx context.Context, input defineInput, person mo
 		deletedAt               *time.Time
 		deletedBy               []byte
 	)
-	read, args := `
-		select a.kind, a.session_id is not null,
-			coalesce((select i.project_key from issues i where i.key = a.issue_key), a.project_key, ''),
-			v.number, coalesce(v.markdown, ''), a.slug, a.name, ad.deleted_at, ad.deleted_by
-		from artifacts a
-		left join lateral (
-			select number, markdown from artifact_versions
-			where artifact_id = a.id and ($2::int is null or number = $2)
-			order by number desc limit 1
-		) v on true
-		left join artifact_deletions ad on ad.artifact_id = a.id
-		where a.id = $1::uuid`, []any{document, input.Version}
-	if sees != nil {
-		read, args = read+definedDocumentHeld, append(args, access.VisibilityArgument(*sees))
+	var row pgx.Row
+	if sees == nil {
+		row = s.deps.Store.Pool.QueryRow(ctx, definedDocumentRead, document, input.Version)
+	} else {
+		row = s.deps.Store.Pool.QueryRow(ctx, definedDocumentHeldRead, document, input.Version, access.VisibilityArgument(*sees))
 	}
-	err := s.deps.Store.Pool.QueryRow(ctx, read, args...).Scan(&kind, &agentOwned, &project, &version, &markdown,
+	err := row.Scan(&kind, &agentOwned, &project, &version, &markdown,
 		&held.Slug, &held.Name, &deletedAt, &deletedBy)
 	if err == nil {
 		if held.DeletedAt, held.DeletedBy, err = model.DeletedPostMark(deletedAt, deletedBy); err != nil {
@@ -919,10 +910,27 @@ func (s *server) defineSubject(ctx context.Context, input defineInput, person mo
 	}, nil
 }
 
-// definedDocumentHeld is what Define's read of the document it names adds for a caller that does
-// not see every row, which binds its viewer at $3: a document that viewer does not see is no row,
-// and so answers as one nobody holds.
-var definedDocumentHeld = ` and ` + access.DocumentClause("a", "$3")
+// definedDocumentRead is Define's read of the document it names: its kind, whether an agent's
+// session owns it, its project, the version $2 names (the newest where it is null) and that
+// version's text, its slug and name, and its delete. definedDocumentHeldRead is it for a caller
+// that does not see every row, which binds its viewer at $3: a document that viewer does not see
+// is no row, and so answers as one nobody holds. Each is named where it is sent, so the guard over
+// a keyed write's bare statements (TestEveryKeyedWriteCommitsInsideATransactionTheMarkHooks)
+// reads both.
+const definedDocumentRead = `
+		select a.kind, a.session_id is not null,
+			coalesce((select i.project_key from issues i where i.key = a.issue_key), a.project_key, ''),
+			v.number, coalesce(v.markdown, ''), a.slug, a.name, ad.deleted_at, ad.deleted_by
+		from artifacts a
+		left join lateral (
+			select number, markdown from artifact_versions
+			where artifact_id = a.id and ($2::int is null or number = $2)
+			order by number desc limit 1
+		) v on true
+		left join artifact_deletions ad on ad.artifact_id = a.id
+		where a.id = $1::uuid`
+
+var definedDocumentHeldRead = definedDocumentRead + ` and ` + access.DocumentClause("a", "$3")
 
 // definedAskMissing is Define's 404 of an ask_id no ask has, and of one the caller does not see.
 func definedAskMissing(askID string) error {
