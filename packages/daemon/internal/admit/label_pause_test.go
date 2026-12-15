@@ -16,7 +16,7 @@ import (
 )
 
 // labelRoot is a root handed to Legion that runs in implementing on its slot, its tree open.
-const labelRoot = "LEGION-RUN"
+const labelRoot = "LEGION-77"
 
 func runningLabelledRoot(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
