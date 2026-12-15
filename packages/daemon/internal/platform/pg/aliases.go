@@ -6,7 +6,7 @@ import (
 )
 
 // The driver's names that a daemon file outside this package uses, under this package, so that a
-// file moved onto the typed transaction (INFRA-8411) names no driver package. Each is pgx's own
+// file moved onto the typed transaction names no driver package. Each is pgx's own
 // type, value or function: errors.Is and errors.As keep their answers, and a value of one passes
 // where the driver's is asked for.
 
