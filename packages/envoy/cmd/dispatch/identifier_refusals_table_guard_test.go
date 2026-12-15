@@ -89,6 +89,11 @@ func captureEffectTables(ctx context.Context, pool *pgxpool.Pool, extraTables []
 		Rows:   map[string]identifierSnapshotTable{},
 		At:     time.Now(),
 	}
+	xactStart, err := identifierReadXact(ctx, pool)
+	if err != nil {
+		return identifierEffectSnapshot{}, err
+	}
+	snap.XactStart = xactStart
 
 	for _, tbl := range tables {
 		var exists bool
@@ -187,6 +192,19 @@ func captureEffectTables(ctx context.Context, pool *pgxpool.Pool, extraTables []
 		return identifierEffectSnapshot{}, err
 	}
 	snap.Unlisted = unlisted
+	if snap.XactEnd, err = identifierReadXact(ctx, pool); err != nil {
+		return identifierEffectSnapshot{}, err
+	}
+	return snap, nil
+}
+
+// identifierReadXact reads the database's transaction snapshot, pg_current_snapshot(), which an
+// effect snapshot keeps at its two ends (identifierEffectSnapshot.XactStart, XactEnd).
+func identifierReadXact(ctx context.Context, pool *pgxpool.Pool) (string, error) {
+	var snap string
+	if err := pool.QueryRow(ctx, `SELECT pg_current_snapshot()::text`).Scan(&snap); err != nil {
+		return "", fmt.Errorf("read the transaction snapshot: %w", err)
+	}
 	return snap, nil
 }
 
