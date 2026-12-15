@@ -17,10 +17,10 @@ func TestUnifiedNoticeProducersKeepDistinctObligations(t *testing.T) {
 	}
 	initial := workflow.State{Issue: issue, Tree: "LEG-1", Generation: 3, Owner: owner,
 		PullRequest: workflow.PullRequest{State: workflow.PullRequestOpen, Head: "h2"},
-		Tasks: []workflow.Task{{ID: "a", Line: line, At: 1, State: workflow.TaskRunning}},
-		Runs: []workflow.Run{{Task: "a", Place: 1, Role: "auditor", Claim: issue + "/auditor", Entry: 1, Given: true}},
-		Owed: []workflow.Owed{{Effect: 2, Claim: issue + "/auditor", Task: "a", Place: 1, Role: "auditor", Entry: 1}},
-		LastEffect: 2}
+		Tasks:       []workflow.Task{{ID: "a", Line: line, At: 1, State: workflow.TaskRunning}},
+		Runs:        []workflow.Run{{Task: "a", Place: 1, Role: "auditor", Claim: issue + "/auditor", Entry: 1, Given: true}},
+		Owed:        []workflow.Owed{{Effect: 2, Claim: issue + "/auditor", Task: "a", Place: 1, Role: "auditor", Entry: 1}},
+		LastEffect:  2}
 	report := workflow.Report{Key: "auditor-fail", Claim: issue + "/auditor", Role: "auditor", Task: "a",
 		Generation: 3, Serving: 3, Entry: 1, Commit: "h2", Verdict: workflow.VerdictFail}
 	_, workflowEffects := workflow.Step(initial, workflow.NewReport(5000, report))
