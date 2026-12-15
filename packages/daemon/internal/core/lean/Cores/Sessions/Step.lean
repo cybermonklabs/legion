@@ -110,12 +110,17 @@ def State.recipient (s : State) (a : Agent) : Bool :=
     let i := s.issueOf a
     a.issue == "" || (i.status == Workflow && i.admission != 0 && i.op.kind != OpPark)
 
+/-- `eligible`: whether `w` wants a session of `a` now. A desired session is the agent of an open
+step, the retro, the merger, the production check or a notice's recipient (R9), so a want of reason
+architect is none of them; a stopped task wants no agent (v51 R42); and an issue's agent is wanted
+only while its issue is in the workflow, where the retro and the production check run too. -/
 def State.eligible (s : State) (w : Want) (a : Agent) : Bool :=
   let i := s.issueOf a
   if w.reason == ReasonController then a.issue == ""
-  else if w.reason == ReasonStep || w.reason == ReasonMerger || w.reason == ReasonArchitect then
-    i.status == Workflow && i.admission != 0 && !s.paused
-  else if w.reason == ReasonRetro || w.reason == ReasonCheck then i.status != Backlog && !s.paused
+  else if w.reason == ReasonStep || w.reason == ReasonMerger then
+    i.status == Workflow && i.admission != 0 && !s.paused && !a.taskStopped
+  else if w.reason == ReasonRetro || w.reason == ReasonCheck then
+    i.status == Workflow && !s.paused && !a.taskStopped
   else if w.reason == ReasonNotice then s.recipient a
   else false
 
@@ -535,7 +540,13 @@ def Ctx.issueFactsSet (c : Ctx) (ev : IssueFacts) : Ctx :=
             c.modIssue ev.issue fun i => { i with op := {
               kind := OpPark, phase := PhaseDraining, epoch, admission := is.admission, drainBy := now + drain } }
           else if op.phase == PhaseRestoring || op.phase == PhaseDropping then
-            c.modOp ev.issue fun o => { o with «then» := OpPark, admission := is.admission }
+            -- The park to come keeps the allocation it holds, counted until its work is safe; the
+            -- allocation of a run admitted since is given back.
+            if op.«then» == OpPark && op.admission != 0 then
+              if is.admission != 0 && is.admission != op.admission then
+                c.emit_ { kind := EffectReturnSlot, returnSlot := { issue := is.key, admission := is.admission } }
+              else c
+            else c.modOp ev.issue fun o => { o with «then» := OpPark, admission := is.admission }
           else if op.kind == OpReplace then c.modOp ev.issue fun o => { o with kind := OpPark, admission := is.admission }
           else if op.back then
             let c := if op.admission != 0 && op.admission != is.admission then
@@ -701,10 +712,6 @@ def Ctx.opStep (c : Ctx) (k : String) : Ctx :=
         if !c.s.agentsOf k fun a => live a.proc || a.proc == ProcStopping then
           (c.modOp k fun o => { o with phase := PhaseReleasing }).emitPhase k
         else c
-    else if op.phase == PhaseReleased then
-      if is.status == Closed && c.s.agentsOf k c.s.wanted then
-        (c.modOp k fun o => { o with phase := PhaseRestoring }).emitPhase k
-      else c
     else c
 
 /-- `opOf`: the issue whose operation awaits `effect` in `phase`. -/

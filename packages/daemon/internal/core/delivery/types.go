@@ -157,13 +157,15 @@ const (
 	NoticeAccepted   NoticePhase = "accepted"
 )
 
-// Attempt is one publish of a notice, to one recipient's launch. N 0 names none.
+// Attempt is one publish of a notice, to one recipient's launch. N 0 names none. Shown marks an
+// attempt that a turn of that launch showed: the turn_ended of that launch carries its notice.
 type Attempt struct {
 	N          int64
 	Recipient  string
 	Launch     int64
 	Effect     core.EffectID
 	AcceptedAt core.Time
+	Shown      bool
 }
 
 // Notice is a message owed to To. Telling marks a notice the composed step made to tell an

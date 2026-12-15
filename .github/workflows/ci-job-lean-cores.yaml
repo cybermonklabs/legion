@@ -299,7 +299,9 @@ jobs:
         run: |
           events="$RUNNER_TEMP/go-test-events/lean-cores-$ID.jsonl"
           [ -s "$events" ] || { echo "::error::$events holds no go test event, so no test the entry names can be read as passed"; exit 1; }
-          mapfile -t names < <(jq -r '.theorems[].test, (.faults // [] | .[] | select(.kind == "go") | .test)' <<< "$ENTRY")
+          # Each theorem's test, and each planted fault's: a Go fault's test, and a Lean fault's
+          # witness test with its unchanged-copy control, which the entry names as `valid_test`.
+          mapfile -t names < <(jq -r '[.theorems[].test, (.faults // [] | .[] | .test, .valid_test)] | map(select(. != null)) | unique | .[]' <<< "$ENTRY")
           ((${#names[@]})) || { echo "::error::entry $ID names no test, so nothing shows its theorems hold"; exit 1; }
           failed=0
           for name in "${names[@]}"; do

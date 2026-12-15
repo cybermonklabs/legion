@@ -847,8 +847,10 @@ func (st *stepping) settleAttestations() {
 		if t.State != TaskRunning || t.Wait != WaitAttestation || !ready || !ok {
 			continue
 		}
+		// A step's work stands once its row completed, or on a reviewer's own approval (doc.go): a row
+		// of any role not completed, or no row at all (the zero row rowAt answers), stands not yet.
 		row := rowAt(st.s.Rows, t.ID, t.At, step.Role)
-		if row.Role == Reviewer && row.Completed == 0 && (row.Decision.State != DecisionApproved || row.Decision.Person) {
+		if row.Completed == 0 && (row.Decision.State != DecisionApproved || row.Decision.Person) {
 			continue
 		}
 		rejected := row.Verdict == VerdictFail || row.Decision.State == DecisionChangesRequested

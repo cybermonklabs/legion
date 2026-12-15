@@ -104,7 +104,10 @@ func TestAStartOfATaskTheWorkflowCoreOwedTellsTheCoreItReachedItsClaim(t *testin
 			}
 			owed := core.EffectID(request.OwedEffect)
 			if tc.noOwe {
-				request.OwedEffect = 0
+				// A start that owes nothing carries no owed effect and no obligation of one: the
+				// obligation and its generation name the owe, and the decoder refuses either without
+				// the owed effect it matches (record's validateOutboxPayload).
+				request.OwedEffect, request.Obligation, request.ObligationGeneration = 0, nil, 0
 				payload, err := json.Marshal(request)
 				if err != nil {
 					t.Fatal(err)

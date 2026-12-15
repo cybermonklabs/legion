@@ -15,13 +15,12 @@ theorem drop_on_restart_breaks_obligation_kept : ¬ Kept stepDropOnRestart := by
   rintro ⟨hkept, -⟩
   have hx : find? task (stateAt stepDropOnRestart defaultLimits dropOnRestartRun 1).entries =
       some (newEntry defaultLimits 1000 121000 (deliver task)) := by decide
-  rcases (hkept defaultLimits _ (restartEvent 2000) task _ hx).1 with ⟨x', hx', -⟩ | ⟨-, hperm⟩
+  rcases (hkept defaultLimits _ (restartEvent 2000) task _ hx).1 with ⟨x', hx', -⟩ | ⟨-, hend⟩
   · have hgone : find? task (stepDropOnRestart defaultLimits (stateAt stepDropOnRestart
         defaultLimits dropOnRestartRun 1) (restartEvent 2000)).1.entries = none := by decide
     rw [hgone] at hx'
     cases hx'
-  · simp only [PermittedEnd] at hperm
-    revert hperm
+  · revert hend
     decide
 
 /-- info: 'Daemon.Faults.drop_on_restart_breaks_obligation_kept' depends on axioms: [propext] -/

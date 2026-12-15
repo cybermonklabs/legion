@@ -75,8 +75,10 @@
 //   - the Target's own volume after its good save, or no volume at all, is released; before a
 //     good save the loss is told as unsaved: once.
 //
-// A released park of a closed issue gets no admission: once an agent of the issue is wanted, it
-// restores the pod, and its drop ends the park.
+// An issue's agent starts only while its issue is in the workflow, whatever wants it: a retro or a
+// production-check want of a closed issue, or of an issue with no facts, starts nothing. A released
+// park of a closed issue restores its pod only after the issue returns to the workflow (a reopen),
+// and its drop ends the park.
 //
 // An issue_facts that moves an issue from any other status ("" of an issue first known through
 // pod_seen or desired included) to backlog opens a park when the issue has an allocation, a pod, or

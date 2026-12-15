@@ -364,11 +364,12 @@ func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 		t.Fatalf("the tester's row the earlier release moved into testing is %+v, want its last round's handoff cleared and its entry raised at %s, the rest of %+v kept",
 			got, earlierStart, testerRow)
 	}
-	// The ways back of the plan roles' and the plan's migrations drop columns this release's read of
-	// a phases row names, so they run once the reads above are done; the earlier release's writes
-	// name neither those columns nor the plan's tables, so the store is the same as had they run
-	// first. Plan roles' runs first: plan_roles has a foreign key to issue_plans, which
-	// rollBackOwnersPlans drops.
+	// The ways back of the handoff report's, the plan roles' and the plan's migrations drop columns
+	// this release's read of a phases row names, so they run once the reads above are done; the
+	// earlier release's writes name neither those columns nor the plan's tables, so the store is the
+	// same as had they run first. The handoff report's runs first, as the newest of them; then plan
+	// roles': plan_roles has a foreign key to issue_plans, which rollBackOwnersPlans drops.
+	r.rollBackHandoffReport()
 	r.rollBackPlanRoles()
 	r.rollBackOwnersPlans()
 	var left *string
@@ -499,6 +500,15 @@ func (r *stepRecordsRig) rollBackStepRecords() {
 	r.exec(block)
 }
 
+// rollBackHandoffReport runs the way back of 20261214115944_phase_handoff_report
+// (handoffReportMigration) after the current-record reads finish: it drops phases.handoff_report
+// and phases.handoff_session, which this release's read of a phases row names, and adds
+// last_handoff again. It runs before rollBackPlanRoles, as a rollback runs the newer way back first.
+func (r *stepRecordsRig) rollBackHandoffReport() {
+	r.t.Helper()
+	r.exec(headerWayBack(r.t, handoffReportMigration))
+}
+
 // rollBackPlanRoles removes plan_roles and phases.reviewed_heads after the current-record reads
 // finish and before rollBackOwnersPlans drops issue_plans, which plan_roles references.
 // Deleting its migration row makes the roll forward recreate the table and column.
@@ -508,7 +518,8 @@ func (r *stepRecordsRig) rollBackPlanRoles() {
 }
 
 // rollBackAboveTheStepKey runs the shared migration chain above the key of a phases row by its
-// step, with only plan roles deferred to rollBackPlanRoles for the current-record reads.
+// step, with only the handoff report and plan roles deferred to rollBackHandoffReport and
+// rollBackPlanRoles for the current-record reads.
 // Other blocks keep the order migrations.WaysBackAbove gives them, and none is omitted.
 // Project-scoped blocks run for the rig's project; global blocks run once.
 //
@@ -570,10 +581,10 @@ func (r *stepRecordsRig) rollBackAboveTheStepKey(starts []string) []string {
 		}
 		return nil
 	}
-	roles := wayBackOf(r.t, planRolesMigration)
+	roles, handoffReport := wayBackOf(r.t, planRolesMigration), headerWayBack(r.t, handoffReportMigration)
 	testrollback.Run(r.t, stepKey.Version, 0, []string{r.cfg.Project}, func(block string) error {
-		if block == roles {
-			return nil // roles runs after the current-record reads finish.
+		if block == roles || block == handoffReport {
+			return nil // roles and the handoff report run after the current-record reads finish.
 		}
 		return apply(block)
 	})
@@ -602,7 +613,8 @@ func (r *stepRecordsRig) rollBackStepKey() {
 // key of a phases row by its step runs before it (rollBackStepKey,
 // the last paragraph of its migration's header), since this one drops step_task and step_place
 // and that key with them. The migrations above the phase key already ran through
-// rollBackAboveTheStepKey, or, for plan roles, rollBackPlanRoles after the reads.
+// rollBackAboveTheStepKey, or, for the handoff report and plan roles, rollBackHandoffReport and
+// rollBackPlanRoles after the reads.
 // This helper runs the remaining selected plan-table conversions, including outbox kinds before
 // task copies, which rewrites its kind check and drops branch.
 func (r *stepRecordsRig) rollBackOwnersPlans() {
