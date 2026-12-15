@@ -1,0 +1,473 @@
+package claudebridge
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"net"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
+	"github.com/sjawhar/legion/daemon/internal/ompsessions"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
+)
+
+// guestPowerLossVariable names the case and phase of
+// TestTheDeliveryJournalSurvivesLossOfUnsyncedWritesAndLauncherRestore, "<case> write" or
+// "<case> check", which only scripts/e2e/guest-power-loss.sh sets, inside the guest kernel it
+// boots. guestEvidenceVariable names a directory of the guest's memory, which the simulated power
+// loss leaves as it is: what a phase saw, as Dispatch and the plugin would have. guestDiskVariable
+// names a directory on the device the loss cuts, where a case that runs no bridge keeps its
+// journal; a case that runs one keeps it under TMPDIR, which the script points at the device.
+const (
+	guestPowerLossVariable = "LEGION_GUEST_POWER_LOSS"
+	guestEvidenceVariable  = "LEGION_GUEST_EVIDENCE"
+	guestDiskVariable      = "LEGION_GUEST_DISK"
+)
+
+// guestReadyLine is what a write phase prints once it has reached the point its case is cut at,
+// and the script kills the test binary when it reads it.
+const guestReadyLine = "GUEST-POWER-LOSS READY"
+
+// guestEvidence is what a write phase saw before the cut, which its check phase holds the
+// journal to after the loss.
+type guestEvidence struct {
+	// Journal is the journal's absolute path.
+	Journal string `json:"journal"`
+	// Line is the exact line the bridge handed to Claude Code.
+	Line []byte `json:"line,omitempty"`
+	// Answered is whether the inbox client read the bridge's answer to the frame.
+	Answered bool `json:"answered"`
+	// Output is whether the bridge forwarded the turn's tool start.
+	Output bool `json:"output"`
+	// Durable are the ids of the frames Append answered durable.
+	Durable []string `json:"durable,omitempty"`
+	// Database and DSNFile are the store's database, which the check phase drops, and the file
+	// naming its URL.
+	Database string `json:"database,omitempty"`
+	DSNFile  string `json:"dsn_file,omitempty"`
+}
+
+// TestTheDeliveryJournalSurvivesLossOfUnsyncedWritesAndLauncherRestore is the named test `the
+// delivery journal survives loss of unsynced writes and launcher restore`. It runs only inside the
+// guest kernel scripts/e2e/guest-power-loss.sh boots, where the journal sits on a device-mapper
+// device (dm-flakey) that discards every write no fsync made durable when the script simulates a
+// power loss; elsewhere it skips. Each case runs twice: its write phase drives the journal to the
+// point the case is cut at, records what it saw, and blocks until the script kills the test binary;
+// the script then cuts the power, and the check phase, a new process, reads what is left.
+//
+//   - b1-boundary: the real bridge over the rig's fake Claude Code, cut at B1's sync-before-answer
+//     boundary, with the take's record written and its sync held. The handover's exact frame and
+//     the capture's start, both synced before Claude Code read the frame, survive, and where the
+//     inbox client read a take answer before the cut, so does the take.
+//   - answer-observed: the same bridge cut once the inbox client read the take answer and the
+//     bridge forwarded the turn's tool start. The handover's exact frame, the take and the output
+//     record survive, in that order.
+//   - create-or-replace: a journal created in a new directory, then replaced by a second open's
+//     rewrite, cut right after the appends behind that rewrite. Every frame answered durable
+//     survives. The device holds ext4 with no journal of its own, so a rename is durable only
+//     through the directory's fsync.
+//   - launcher-restore: a journal whose store is a PostgreSQL database, cut after its appends,
+//     then restored into a fresh workspace from the store alone, as the launcher restores the
+//     journal's row (claudeKeeper in internal/launcher), and opened on its store. Every frame
+//     answered durable survives.
+func TestTheDeliveryJournalSurvivesLossOfUnsyncedWritesAndLauncherRestore(t *testing.T) {
+	value := os.Getenv(guestPowerLossVariable)
+	if value == "" {
+		t.Skip(guestPowerLossVariable + " is unset: this test runs only in the guest kernel of scripts/e2e/guest-power-loss.sh")
+	}
+	name, _, _ := strings.Cut(value, " ")
+	evidence := filepath.Join(os.Getenv(guestEvidenceVariable), name+".json")
+	switch value {
+	case "b1-boundary write":
+		guestB1Boundary(t, evidence)
+	case "answer-observed write":
+		guestAnswerObserved(t, evidence)
+	case "create-or-replace write":
+		guestCreateOrReplace(t, evidence)
+	case "launcher-restore write":
+		guestLauncherRestore(t, evidence)
+	case "b1-boundary check", "answer-observed check":
+		guestCheckFrame(t, name, readGuestEvidence(t, evidence))
+	case "create-or-replace check":
+		guestCheckDurable(t, readGuestEvidence(t, evidence), JournalOptions{})
+	case "launcher-restore check":
+		guestCheckRestore(t, readGuestEvidence(t, evidence))
+	default:
+		t.Fatalf("%s=%q names no case and phase", guestPowerLossVariable, value)
+	}
+}
+
+// guestB1Boundary sends one frame through the real bridge, frees the syncs up to the take's, and
+// holds that one: the take's record is written and not durable, and B1 holds its answer back.
+func guestB1Boundary(t *testing.T, evidence string) {
+	files := &journalFiles{}
+	files.holdSyncs(t)
+	r := journalRig(t, files, nil, readAhead, nil, "-p", "--resume", sessionID)
+	journalStarts(t, files)
+	inbox := r.dialInbox()
+	inbox.writeLine(marked("send", dispatchUUID, sendScript))
+	heldSync(t, files, "the handover's sync").free()
+	heldSync(t, files, "the take's sync")
+	line, err := userLine(sendScript, nil, dispatchUUID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	answered := inbox.answersWithin(2 * time.Second)
+	writeGuestEvidence(t, evidence, guestEvidence{Journal: r.journalPath(), Line: line, Answered: answered})
+	guestReady(t, "b1-boundary")
+}
+
+// guestAnswerObserved sends one frame through the real bridge and waits for what an observer
+// sees of it: the take answer, then the turn's tool start.
+func guestAnswerObserved(t *testing.T, evidence string) {
+	const script = "script queued,started,init,echo,tool:toolu_1,result:self:1,completed"
+	r := journalRig(t, &journalFiles{}, nil, readAhead, nil, "-p", "--resume", sessionID)
+	inbox := r.dialInbox()
+	inbox.writeLine(marked("send", dispatchUUID, script))
+	r.expect("agent_start", nil)
+	if got := inbox.answer(); got != (InboxAnswer{ID: "send", OK: true}) {
+		t.Fatalf("answer = %+v, want taken", got)
+	}
+	if name := r.tool(); name != "toolu_1" {
+		t.Fatalf("the bridge forwarded tool %q, want toolu_1", name)
+	}
+	line, err := userLine(script, nil, dispatchUUID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeGuestEvidence(t, evidence, guestEvidence{Journal: r.journalPath(), Line: line, Answered: true, Output: true})
+	guestReady(t, "answer-observed")
+}
+
+// guestCreateOrReplace creates a journal in a new directory, appends to it, closes it, opens it
+// again, which replaces the file with a rewrite, and appends again, the second journal left open
+// as a bridge that dies leaves it.
+func guestCreateOrReplace(t *testing.T, evidence string) {
+	path := guestJournalPath(t)
+	var durable []string
+	for round := range 2 {
+		j, err := OpenJournal(context.Background(), JournalOptions{Path: path})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range 10 {
+			id := fmt.Sprintf("open%d-%02d", round, i)
+			if err := j.Append(journalFrame(id)); err != nil {
+				t.Fatal(err)
+			}
+			durable = append(durable, id)
+		}
+		if round == 0 {
+			if err := j.Close(); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	writeGuestEvidence(t, evidence, guestEvidence{Journal: path, Durable: durable})
+	guestReady(t, "create-or-replace")
+}
+
+// guestLauncherRestore keeps a journal whose store is a database of its own on the server
+// LEGION_TEST_PG_DSN names, and appends to it. The database outlives this process, which the
+// script kills, and the check phase drops it.
+func guestLauncherRestore(t *testing.T, evidence string) {
+	ctx := context.Background()
+	database, url := guestDatabase(t)
+	dsnFile := filepath.Join(filepath.Dir(evidence), "launcher-restore.dsn")
+	if err := os.WriteFile(dsnFile, []byte(url+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path := guestJournalPath(t)
+	store := guestStore(t, dsnFile, path)
+	j, err := OpenJournal(ctx, JournalOptions{Path: path, Sink: store})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var durable []string
+	for i := range 20 {
+		id := fmt.Sprintf("stored-%02d", i)
+		if err := j.Append(journalFrame(id)); err != nil {
+			t.Fatal(err)
+		}
+		durable = append(durable, id)
+	}
+	writeGuestEvidence(t, evidence, guestEvidence{Journal: path, Durable: durable, Database: database, DSNFile: dsnFile})
+	guestReady(t, "launcher-restore")
+}
+
+// guestCheckFrame holds the journal left after the loss to what the bridge's observer saw.
+func guestCheckFrame(t *testing.T, name string, seen guestEvidence) {
+	records := guestRecords(t, seen.Journal, JournalOptions{})
+	position := func(kind JournalKind, match func(JournalRecord) bool) int {
+		return slices.IndexFunc(records, func(r JournalRecord) bool { return r.Kind == kind && match(r) })
+	}
+	ofFrame := func(r JournalRecord) bool { return r.UUID == dispatchUUID }
+	if position(JournalCaptureStart, func(JournalRecord) bool { return true }) < 0 {
+		t.Errorf("the journal holds no capture start, which was durable before Claude Code started: %v", journalKinds(records))
+	}
+	handover := position(JournalHandover, ofFrame)
+	if handover < 0 {
+		t.Fatalf("the journal holds no handover of the frame, which was durable before Claude Code read it: %v", journalKinds(records))
+	}
+	if got := records[handover].Line; string(got) != string(seen.Line) {
+		t.Errorf("the handover holds the line %q, want the exact frame %q", got, seen.Line)
+	}
+	take := position(JournalTake, ofFrame)
+	if seen.Answered && take < 0 {
+		t.Errorf("the inbox client read the take answered before the loss, and the journal after it holds no take: %v", journalKinds(records))
+	}
+	if take >= 0 && take < handover {
+		t.Errorf("the take comes before the handover: %v", journalKinds(records))
+	}
+	if seen.Output {
+		output := position(JournalOutput, func(r JournalRecord) bool {
+			return slices.Equal(r.Handovers, []JournalAttempt{{ID: "send", UUID: dispatchUUID}}) &&
+				r.MessageID == "msg_toolu_1" && slices.Equal(r.ToolUseIDs, []string{"toolu_1"})
+		})
+		switch {
+		case output < 0:
+			t.Errorf("the bridge forwarded the tool start before the loss, and the journal after it holds no output record of it: %v", journalKinds(records))
+		case output < take:
+			t.Errorf("the output record comes before the take: %v", journalKinds(records))
+		}
+	}
+	t.Logf("%s: the journal after the loss holds %v", name, journalKinds(records))
+}
+
+// guestCheckDurable holds the journal left after the loss, opened with opts, to every frame its
+// write phase saw answered durable.
+func guestCheckDurable(t *testing.T, seen guestEvidence, opts JournalOptions) {
+	records := guestRecords(t, seen.Journal, opts)
+	held := map[string]bool{}
+	for _, r := range records {
+		if r.Kind == JournalHandover {
+			held[r.ID] = true
+		}
+	}
+	var lost []string
+	for _, id := range seen.Durable {
+		if !held[id] {
+			lost = append(lost, id)
+		}
+	}
+	if len(lost) > 0 {
+		t.Errorf("%d of the %d frames answered durable are not in the journal after the loss: %v", len(lost), len(seen.Durable), lost)
+	}
+	t.Logf("the journal after the loss holds %d records, %d frames answered durable", len(records), len(seen.Durable))
+}
+
+// guestCheckRestore restores the journal from its store into a fresh workspace, as the launcher
+// restores the journal's row before the bridge starts (claudeKeeper.open in internal/launcher),
+// and holds the journal its store then opens to every frame answered durable.
+func guestCheckRestore(t *testing.T, seen guestEvidence) {
+	ctx := context.Background()
+	defer guestDropDatabase(t, seen.Database)
+	if _, err := os.Stat(seen.Journal); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("the fresh workspace already holds %s (%v): the check must start without the pod's disk", seen.Journal, err)
+	}
+	conn, err := ompsessions.Connect(ctx, seen.DSNFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row, ok, err := ompsessions.Read(ctx, conn, seen.Journal)
+	closeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	_ = conn.Close(closeCtx)
+	cancel()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ok {
+		t.Fatalf("the store holds no row of the journal %s", seen.Journal)
+	}
+	if err := os.MkdirAll(filepath.Dir(seen.Journal), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(seen.Journal, row, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	guestCheckDurable(t, seen, JournalOptions{Sink: guestStore(t, seen.DSNFile, seen.Journal)})
+}
+
+// guestRecords opens the journal at path with opts, as a restarted bridge does, and answers what
+// it holds.
+func guestRecords(t *testing.T, path string, opts JournalOptions) []JournalRecord {
+	t.Helper()
+	opts.Path = path
+	j, err := OpenJournal(context.Background(), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := j.Close(); err != nil {
+			t.Error(err)
+		}
+	}()
+	return j.Records()
+}
+
+// guestJournalPath is a journal's path in a new directory on the device the loss cuts. The
+// directory is made durable first, as a session's configuration directory is long before its
+// bridge starts, so the case holds the journal's own syncs alone: this is the test's own fsync of
+// each directory, never the journal's (syncJournalDir), which a control head removes.
+func guestJournalPath(t *testing.T) string {
+	t.Helper()
+	disk := os.Getenv(guestDiskVariable)
+	if disk == "" {
+		t.Fatalf("%s names no directory on the device the loss cuts", guestDiskVariable)
+	}
+	path := claudelaunch.JournalPath(filepath.Join(disk, "config"), sessionID)
+	for _, dir := range []string{filepath.Join(disk, "config"), filepath.Dir(path)} {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		for _, synced := range []string{dir, filepath.Dir(dir)} {
+			d, err := os.Open(synced)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = d.Sync()
+			if closeErr := d.Close(); err == nil {
+				err = closeErr
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	return path
+}
+
+// guestStore is the journal's store, opened as the bridge opens it from its environment.
+func guestStore(t *testing.T, dsnFile, path string) *ompsessions.JournalStore {
+	t.Helper()
+	store, err := ompsessions.OpenJournalStore([]string{
+		ompsessions.StorageVariable + "=" + ompsessions.SQLStorage,
+		ompsessions.DSNFileVariable + "=" + dsnFile,
+	}, path)
+	if err != nil || store == nil {
+		t.Fatalf("OpenJournalStore = %v, %v", store, err)
+	}
+	return store
+}
+
+// guestDatabase makes an empty database on the server LEGION_TEST_PG_DSN names, with JIT off,
+// and answers its name and URL. Nothing drops it here: the write phase ends killed, and the
+// check phase drops it (guestDropDatabase).
+func guestDatabase(t *testing.T) (string, string) {
+	t.Helper()
+	ctx := context.Background()
+	dsn := os.Getenv("LEGION_TEST_PG_DSN")
+	if dsn == "" {
+		t.Fatal("LEGION_TEST_PG_DSN names no server for the journal's store")
+	}
+	name, err := testdb.RandomName("legion_guest_journal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin := guestAdmin(t)
+	defer admin.Close(ctx)
+	if _, err := admin.Exec(ctx, "create database "+name+" strategy file_copy"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := admin.Exec(ctx, testdb.WithoutJIT(name)); err != nil {
+		t.Fatal(err)
+	}
+	url, err := testdb.DatabaseURL(dsn, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return name, url
+}
+
+// guestDropDatabase drops the store's database the write phase made.
+func guestDropDatabase(t *testing.T, name string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	admin := guestAdmin(t)
+	defer admin.Close(ctx)
+	if err := testdb.Drop(ctx, admin, name); err != nil {
+		t.Error(err)
+	}
+}
+
+// guestAdmin is a connection to the postgres database of the server LEGION_TEST_PG_DSN names.
+func guestAdmin(t *testing.T) *pgx.Conn {
+	t.Helper()
+	url, err := testdb.DatabaseURL(os.Getenv("LEGION_TEST_PG_DSN"), "postgres")
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := pgx.Connect(context.Background(), url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return conn
+}
+
+// journalPath is the absolute path of the journal of the rig's bridge.
+func (r *rig) journalPath() string {
+	return claudelaunch.JournalPath(filepath.Dir(r.record), sessionID)
+}
+
+// answersWithin is whether the inbox answers anything within d.
+func (c *inboxClient) answersWithin(d time.Duration) bool {
+	c.t.Helper()
+	if err := c.conn.SetReadDeadline(time.Now().Add(d)); err != nil {
+		c.t.Fatal(err)
+	}
+	line, err := c.answers.ReadBytes('\n')
+	var timeout net.Error
+	if errors.As(err, &timeout) && timeout.Timeout() && len(line) == 0 {
+		return false
+	}
+	if err != nil {
+		c.t.Fatalf("inbox read %q: %v", line, err)
+	}
+	return true
+}
+
+// writeGuestEvidence writes seen where the check phase reads it, whole or not at all.
+func writeGuestEvidence(t *testing.T, path string, seen guestEvidence) {
+	t.Helper()
+	data, err := json.Marshal(seen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path+".partial", data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(path+".partial", path); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func readGuestEvidence(t *testing.T, path string) guestEvidence {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("the write phase left no evidence: %v", err)
+	}
+	var seen guestEvidence
+	if err := json.Unmarshal(data, &seen); err != nil {
+		t.Fatal(err)
+	}
+	return seen
+}
+
+// guestReady prints the line the script kills the test binary at, and waits for that kill.
+func guestReady(t *testing.T, name string) {
+	t.Helper()
+	fmt.Printf("%s %s\n", guestReadyLine, name)
+	time.Sleep(24 * time.Hour)
+	t.Fatal("the script never killed the write phase")
+}

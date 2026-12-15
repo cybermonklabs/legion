@@ -245,6 +245,10 @@ The older command that [the overview](docs/overview.md) names, `bun scripts/sema
 
 ### [Negative control](docs/claude-bridge-redelivery.md#negative-control)
 
+## [guest-power-loss.sh](docs/guest-power-loss.md)
+
+### [Negative controls](docs/guest-power-loss.md#negative-controls)
+
 ## [with-managed-settings.sh](docs/with-managed-settings.md)
 
 ## [nats-callout-sessions.sh](docs/nats-callout-sessions.md)

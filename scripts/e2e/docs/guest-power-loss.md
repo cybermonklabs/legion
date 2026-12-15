@@ -1,0 +1,90 @@
+# guest-power-loss.sh
+
+- `guest-power-loss.sh`
+
+  boots a pinned Debian kernel under QEMU and, inside it, cuts the power under the Claude Code bridge's delivery journal.
+  It checks that every record the journal answered durable is still there after the loss, that the bridge answered nothing before the record that decides it was durable, and that a journal whose pod's disk is gone comes back whole from its store.
+  Manual: the daemon's own test binary in the guest, the fake Claude Code of the bridge's tests, a PostgreSQL server for one case, and no daemon, no Envoy and no real Claude Code.
+
+Run from the checkout on Linux x86-64 with go, curl, sha256sum, dpkg-deb, dpkg-query, ldd, xz, gzip, getent, timeout and a writable, absolute `TMPDIR`.
+It needs no privilege and no `/dev/kvm`: QEMU emulates the guest (TCG), so it runs as an ordinary user in a container, under gVisor too.
+The launcher-restore case also needs `LEGION_TEST_PG_DSN` to name a PostgreSQL server over TCP, as `postgres://<user>:<password>@<host>[:<port>]/<database>`, whose user may create and drop databases.
+
+```bash
+bash scripts/e2e/guest-power-loss.sh
+bash scripts/e2e/guest-power-loss.sh --cases create-or-replace
+```
+
+`--cases` takes a comma-separated list and defaults to all four.
+A whole run took under 2 minutes in a container of 7 CPUs, about 30 s of it in the emulated guest.
+
+## What it fetches
+
+`scripts/e2e/guest-power-loss.pins` names 100 Debian 13 (trixie) packages, each with its version, its path and its SHA-256, as the Packages index of `https://snapshot.debian.org/archive/debian/20261201T000000Z/` gives them: QEMU and its firmware, the cloud kernel `linux-image-6.12.117+deb13-cloud-amd64`, `busybox-static`, `dmsetup`, `e2fsprogs`, `cpio`, and the libraries they load.
+The script fetches each package the image has not installed from that snapshot, refuses one whose SHA-256 differs, and unpacks it in its work directory.
+It uses a package the image has installed as it is, and its log names that package's version beside the pin.
+
+## The guest
+
+The script builds the daemon's `internal/claudebridge` test binary from the checkout and puts it in a busybox initramfs with the kernel's `virtio_blk`, `dm-mod`, `dm-flakey` and network modules, `dmsetup` and `e2fsck`.
+It also copies the package's `testdata` there, and the guest runs the test binary in that copy, as `go test` runs one in its package's directory: the bridge's fake Claude Code reads its fixtures from there.
+The guest's disk is a 1 GiB image holding ext4 with no journal, under a dm-flakey device.
+The guest turns periodic writeback off, so only an fsync puts a write on the device before the cut.
+With no journal, a rename reaches the device only through its directory's fsync, never with a later fsync of another file, so the loss shows a missing directory fsync.
+
+A power loss is three steps.
+The guest loads a dm-flakey table that drops every write, unmounts the file system, so that its page cache goes nowhere, and loads the normal table again.
+Then `e2fsck -fy` checks the file system, as a machine checks one with no journal at boot after a crash, and the guest mounts it again.
+What the remount reads is only what an fsync put on the device before the cut.
+
+## The named test
+
+`TestTheDeliveryJournalSurvivesLossOfUnsyncedWritesAndLauncherRestore`, in `packages/daemon/internal/claudebridge/guestpowerloss_test.go`, is the named test `the delivery journal survives loss of unsynced writes and launcher restore`.
+It skips unless `LEGION_GUEST_POWER_LOSS` names a case and a phase, which only this script sets.
+For each case the guest runs the test twice.
+The write phase drives the journal to the case's cut, writes what it saw to the guest's memory, which the loss does not touch, and prints a ready line.
+The guest then kills it and its fake Claude Code with SIGKILL, cuts the power, and runs the check phase, a new process, against what is left.
+
+- Case `b1-boundary` runs the real bridge (`Run`) over the fake Claude Code its tests use, and sends one marked frame through its inbox.
+  It frees the journal's syncs up to the handover's and holds the take's: the take's record is written and not durable, the point where B1 holds the bridge's answer back.
+  After the loss the journal must hold the capture's start and the frame's handover with the exact line the bridge wrote to Claude Code, and, where the inbox client read an answer before the cut, the take too.
+
+- Case `answer-observed` runs the same bridge and is cut once the inbox client has read the take answer and the bridge has forwarded the turn's tool start.
+  After the loss the journal must hold the handover with its exact line, the take, and the output record of the tool, in that order.
+
+- Case `create-or-replace` opens a journal in a new directory, appends ten frames, closes it, opens it again, which replaces the file with a rewrite, and appends ten more, and is cut there.
+  After the loss the journal must hold all twenty frames.
+
+- Case `launcher-restore` opens a journal whose store is a new database on the `LEGION_TEST_PG_DSN` server, as the bridge opens its store from its environment, and appends twenty frames.
+  After the loss the guest deletes the journal's directory, as a new pod starts with nothing of the old one's disk.
+  The check phase restores the journal's row from the store into that directory, as the launcher does before the bridge starts (`claudeKeeper` in `packages/daemon/internal/launcher/claude.go`), opens the journal on its store, and must find all twenty frames; it then drops the database.
+  The guest reaches the server only through QEMU's user network with `restrict=on` and one forward, of `10.0.2.100:5432`, which starts busybox `nc` to the server for each connection.
+
+Real Claude Code is not needed for any case.
+What the cases check is the journal's own durability: which records the bridge fsyncs, and in what order against its answers and its forwarded output.
+The fake Claude Code gives the bridge the same lines a real one does for that (the frame read, its echo, a tool use, a result), and Claude Code's own transcript is outside the journal.
+
+## Evidence and exit
+
+The script prints its work directory and keeps it.
+`guest.log` there is the guest's console: each phase's test output, prefixed with the guest's case and phase, `e2fsck`'s report of each loss, and one `GUEST-RESULT` line for each case.
+The script then prints one `PASS` or `FAIL` line for each case.
+Exit 0 means every case passed, 1 means a case failed, and 2 means a prerequisite was refused.
+
+## Negative controls
+
+Each control is the same command at a head with one change.
+
+- Answer before the take is durable: `answerTaken`, in `packages/daemon/internal/claudebridge/evidence.go`, answers the delivery before it records the take.
+  `b1-boundary` fails: the inbox client reads the answer while the take's sync is held, and the take is gone after the loss.
+
+- No fsync of an append: `Append`, in `packages/daemon/internal/claudebridge/journal.go`, writes its batch without `j.file.Sync()`.
+  `answer-observed` fails, since every record after the open is gone, and `create-or-replace` loses the ten frames of its second open.
+  `b1-boundary` fails after its 300 s bound, since its write phase waits for a sync to hold that no append makes.
+  `launcher-restore` passes, since its store holds each batch.
+
+- No directory fsync: `syncJournalDir`, in the same file, returns nil without syncing.
+  `create-or-replace` fails: the rename of the second open's rewrite never reached the device, so the directory still names the first open's file, which that rename deleted; `e2fsck` clears the name, and none of the twenty frames is left.
+
+- No store append: `Append` skips `j.sink.Append`.
+  `launcher-restore` fails, since the restored row holds none of the twenty frames.
